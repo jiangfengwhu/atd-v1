@@ -33,6 +33,8 @@ export interface SafetyActionMenuProps {
   hideReposts?: boolean;
   hideBlock?: boolean;
   reportLabel?: string;
+  threadMuteLabel?: string;
+  threadUnmuteLabel?: string;
   onAddToList?: () => void;
   onHideReposts?: () => void;
   onShowReposts?: () => void;
@@ -64,6 +66,8 @@ export function SafetyActionMenu({
   hideReposts = false,
   hideBlock = false,
   reportLabel = '举报',
+  threadMuteLabel = '静音此对话',
+  threadUnmuteLabel = '取消静音对话',
   onAddToList,
   onHideReposts,
   onShowReposts,
@@ -180,12 +184,12 @@ export function SafetyActionMenu({
               {isThreadMuted ? (
                 <>
                   <Bell className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                  <span>取消静音对话</span>
+                  <span>{threadUnmuteLabel}</span>
                 </>
               ) : (
                 <>
                   <BellOff className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                  <span>静音此对话</span>
+                  <span>{threadMuteLabel}</span>
                 </>
               )}
             </button>

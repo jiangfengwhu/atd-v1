@@ -19,6 +19,10 @@ import {
 import { runInBackground } from '../lib/background';
 import { projectProtectedContent } from '../lib/content-protection';
 import { USER_SESSION_COOKIE, USER_SESSION_VAULT_COOKIE } from '../lib/cookies';
+import {
+  getDmRequestCount,
+  syncDmConversationStatesOnSend,
+} from '../lib/dm-conversation-state';
 import { checkDmPermissionsBatch } from '../lib/dm-privacy';
 import {
   buildFeedbackTicketsStatementsForPostIds,
@@ -4848,6 +4852,12 @@ postRoutes.post('/:id/share-dm', async (c) => {
     ),
   );
 
+  const dmStateOutcome = await syncDmConversationStatesOnSend(c.env.DB, {
+    senderId: user.id,
+    recipientIds: uniqueRecipients,
+    nowIso,
+  });
+
   await c.env.DB.batch(statements);
 
   const metrics = await c.env.DB.prepare(
@@ -4867,37 +4877,74 @@ postRoutes.post('/:id/share-dm', async (c) => {
   runInBackground(
     c,
     async () => {
-      const [senderUnread, ...receiverUnreads] = await Promise.all([
+      const [
+        senderUnread,
+        senderRequestCount,
+        receiverUnreads,
+        receiverRequestCounts,
+      ] = await Promise.all([
         getMessagesUnreadCount(c.env.DB, user.id),
-        ...createdMessages.map((m) =>
-          getMessagesUnreadCount(c.env.DB, m.receiverId),
+        getDmRequestCount(c.env.DB, user.id),
+        Promise.all(
+          createdMessages.map((m) =>
+            getMessagesUnreadCount(c.env.DB, m.receiverId),
+          ),
+        ),
+        Promise.all(
+          createdMessages.map((m) => getDmRequestCount(c.env.DB, m.receiverId)),
         ),
       ]);
 
       const pushResults = await Promise.all(
-        createdMessages.flatMap((msg, idx) => [
-          pushUserEventWithResult(c.env, msg.receiverId, {
-            type: 'dm:new',
-            message: msg,
-            sender: senderPayload,
-            receiverId: msg.receiverId,
-            totalUnread: receiverUnreads[idx] ?? 1,
-          }),
-          pushUserEvent(c.env, user.id, {
-            type: 'dm:new',
-            message: msg,
-            sender: senderPayload,
-            receiverId: msg.receiverId,
-            totalUnread: senderUnread,
-          }),
-        ]),
+        createdMessages.flatMap((msg, idx) => {
+          const receiverState = dmStateOutcome.recipients.get(
+            msg.receiverId,
+          ) ?? {
+            requestStatus: 'accepted' as const,
+            isMuted: false,
+          };
+          const shouldNotifyReceiver =
+            receiverState.requestStatus !== 'declined';
+          return [
+            shouldNotifyReceiver
+              ? pushUserEventWithResult(c.env, msg.receiverId, {
+                  type: 'dm:new',
+                  message: msg,
+                  sender: senderPayload,
+                  receiverId: msg.receiverId,
+                  totalUnread: receiverUnreads[idx] ?? 0,
+                  requestStatus: receiverState.requestStatus,
+                  isMuted: receiverState.isMuted,
+                  requestCount: receiverRequestCounts[idx] ?? 0,
+                })
+              : Promise.resolve({ ok: false as const, delivered: 0 }),
+            pushUserEvent(c.env, user.id, {
+              type: 'dm:new',
+              message: msg,
+              sender: senderPayload,
+              receiverId: msg.receiverId,
+              totalUnread: senderUnread,
+              requestStatus: 'accepted',
+              isMuted: false,
+              requestCount: senderRequestCount,
+            }),
+          ];
+        }),
       );
 
       if (isWebPushConfigured(c.env)) {
         await Promise.allSettled(
           createdMessages.map((msg, idx) => {
+            const receiverState = dmStateOutcome.recipients.get(
+              msg.receiverId,
+            ) ?? {
+              requestStatus: 'accepted' as const,
+              isMuted: false,
+            };
             const receiverPushRes = pushResults[idx * 2];
             if (
+              receiverState.requestStatus === 'accepted' &&
+              !receiverState.isMuted &&
               receiverPushRes &&
               typeof receiverPushRes === 'object' &&
               receiverPushRes.ok &&

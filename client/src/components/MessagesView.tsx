@@ -2,6 +2,9 @@ import { DM_REACTION_EMOJIS, isWithinDmRecallWindow } from '@shared/dm';
 import {
   AlertCircle,
   ArrowDown,
+  Ban,
+  Bell,
+  BellOff,
   Check,
   CheckCheck,
   ChevronLeft,
@@ -39,8 +42,10 @@ import {
   api,
   type ConversationItem,
   type DirectMessageItem,
+  type DmConversationBox,
   type DmPolicy,
   type DmReactionItem,
+  type DmRequestStatus,
   type MessageBlockState,
   type UserProfile,
 } from '@/lib/api';
@@ -234,6 +239,16 @@ export function MessagesView({
   const [dmBlockedReason, setDmBlockedReason] = React.useState<string | null>(
     null,
   );
+  const [activeBox, setActiveBox] = React.useState<DmConversationBox>('inbox');
+  const [requestCount, setRequestCount] = React.useState(0);
+  const [activeRequestStatus, setActiveRequestStatus] =
+    React.useState<DmRequestStatus>('accepted');
+  const [activeConversationMuted, setActiveConversationMuted] =
+    React.useState(false);
+  const [requestActionBusy, setRequestActionBusy] = React.useState<
+    'accept' | 'decline' | null
+  >(null);
+  const [muteSaving, setMuteSaving] = React.useState(false);
   const [newDmOpen, setNewDmOpen] = React.useState(false);
   const [privacyOpen, setPrivacyOpen] = React.useState(false);
   const [dmPolicy, setDmPolicy] = React.useState<DmPolicy>(
@@ -277,6 +292,11 @@ export function MessagesView({
   activePeerIdRef.current = activePeerId;
   const activePeerRef = React.useRef<PeerSummary | null>(activePeer);
   activePeerRef.current = activePeer;
+  const activeBoxRef = React.useRef<DmConversationBox>(activeBox);
+  activeBoxRef.current = activeBox;
+  const activeRequestStatusRef =
+    React.useRef<DmRequestStatus>(activeRequestStatus);
+  activeRequestStatusRef.current = activeRequestStatus;
   const conversationsDeduperRef = React.useRef(
     createConversationsFetchDeduper<
       Awaited<ReturnType<typeof api.listConversations>>
@@ -309,6 +329,14 @@ export function MessagesView({
     setLoadingMoreConversations(false);
     setLoadMoreError(null);
     setConversationSearch('');
+    setActiveBox('inbox');
+    activeBoxRef.current = 'inbox';
+    setRequestCount(0);
+    setActiveRequestStatus('accepted');
+    activeRequestStatusRef.current = 'accepted';
+    setActiveConversationMuted(false);
+    setRequestActionBusy(null);
+    setMuteSaving(false);
     setOpenReactionPickerMsgId(null);
     setDeleteTargetMsg(null);
     setDeletingMsg(false);
@@ -455,7 +483,8 @@ export function MessagesView({
   };
 
   const loadConversations = React.useCallback(
-    async (silent = false) => {
+    async (silent = false, boxOverride?: DmConversationBox) => {
+      const targetBox = boxOverride ?? activeBoxRef.current;
       if (!silent) {
         conversationsGenerationRef.current += 1;
         loadingMoreConversationsRef.current = false;
@@ -466,11 +495,15 @@ export function MessagesView({
       }
       const deduper = conversationsDeduperRef.current;
       const { seq, promise, isOwner } = deduper.acquire(() =>
-        api.listConversations(),
+        api.listConversations(undefined, undefined, targetBox),
       );
       try {
         const res = await promise;
-        if (!isMountedRef.current || !deduper.isCurrentSeq(seq)) {
+        if (
+          !isMountedRef.current ||
+          !deduper.isCurrentSeq(seq) ||
+          activeBoxRef.current !== targetBox
+        ) {
           return;
         }
         if (isOwner) {
@@ -491,6 +524,9 @@ export function MessagesView({
           hasMoreConversationsRef.current = refreshed.hasMore;
           setConversations(applied.conversations);
           setHasMoreConversations(refreshed.hasMore);
+          if (typeof res.requestCount === 'number') {
+            setRequestCount(res.requestCount);
+          }
           setListError(null);
           onUnreadUpdated(applied.totalUnread);
         }
@@ -515,6 +551,26 @@ export function MessagesView({
     [onUnreadUpdated],
   );
 
+  const handleSwitchBox = React.useCallback(
+    (nextBox: DmConversationBox) => {
+      if (nextBox === activeBoxRef.current) return;
+      conversationsDeduperRef.current.invalidate();
+      conversationsGenerationRef.current += 1;
+      loadingMoreConversationsRef.current = false;
+      activeBoxRef.current = nextBox;
+      conversationsRef.current = [];
+      hasMoreConversationsRef.current = false;
+      setActiveBox(nextBox);
+      setConversations([]);
+      setHasMoreConversations(false);
+      setLoadingMoreConversations(false);
+      setLoadMoreError(null);
+      setConversationSearch('');
+      void loadConversations(false, nextBox);
+    },
+    [loadConversations],
+  );
+
   const handleLoadMoreConversations = React.useCallback(async () => {
     if (
       loadingList ||
@@ -525,16 +581,22 @@ export function MessagesView({
     }
 
     const generation = conversationsGenerationRef.current;
+    const targetBox = activeBoxRef.current;
     const offset = conversationsRef.current.length;
     loadingMoreConversationsRef.current = true;
     setLoadingMoreConversations(true);
     setLoadMoreError(null);
 
     try {
-      const res = await api.listConversations(CONVERSATIONS_PAGE_SIZE, offset);
+      const res = await api.listConversations(
+        CONVERSATIONS_PAGE_SIZE,
+        offset,
+        targetBox,
+      );
       if (
         !isMountedRef.current ||
-        generation !== conversationsGenerationRef.current
+        generation !== conversationsGenerationRef.current ||
+        activeBoxRef.current !== targetBox
       ) {
         return;
       }
@@ -548,6 +610,9 @@ export function MessagesView({
       hasMoreConversationsRef.current = nextHasMore;
       setConversations(merged);
       setHasMoreConversations(nextHasMore);
+      if (typeof res.requestCount === 'number') {
+        setRequestCount(res.requestCount);
+      }
     } catch (err) {
       if (
         !isMountedRef.current ||
@@ -590,6 +655,11 @@ export function MessagesView({
         );
         setCanMessagePeer(res.canMessage !== false);
         setDmBlockedReason(res.dmBlockedReason ?? null);
+        const resolvedRequestStatus: DmRequestStatus =
+          res.requestStatus ?? 'accepted';
+        activeRequestStatusRef.current = resolvedRequestStatus;
+        setActiveRequestStatus(resolvedRequestStatus);
+        setActiveConversationMuted(Boolean(res.muted));
         if (silent) {
           const prevMessages = messagesRef.current;
           const prevIds = new Set(prevMessages.map((m) => m.id));
@@ -661,6 +731,7 @@ export function MessagesView({
           messages: res.messages,
           conversations: conversationsRef.current,
           silent,
+          requestStatus: resolvedRequestStatus,
           isDocumentVisible,
           scrollMetrics: silent ? scrollContainerRef.current : null,
         });
@@ -852,6 +923,11 @@ export function MessagesView({
     setBlockState({ isBlockedByMe: false, hasBlockedMe: false });
     setCanMessagePeer(true);
     setDmBlockedReason(null);
+    activeRequestStatusRef.current = 'accepted';
+    setActiveRequestStatus('accepted');
+    setActiveConversationMuted(false);
+    setRequestActionBusy(null);
+    setMuteSaving(false);
     setConfirmBlockOpen(false);
     setBlockError(null);
     setDeleteTargetMsg(null);
@@ -918,6 +994,7 @@ export function MessagesView({
         messages: messagesRef.current,
         conversations: conversationsRef.current,
         silent: true,
+        requestStatus: activeRequestStatusRef.current,
         isDocumentVisible,
         scrollMetrics,
       });
@@ -1003,6 +1080,13 @@ export function MessagesView({
           }
         }
       } else if (event.type === 'dm:new') {
+        if (typeof event.requestCount === 'number') {
+          setRequestCount(event.requestCount);
+        }
+        if (event.requestStatus === 'declined') {
+          onUnreadUpdated(event.totalUnread);
+          return;
+        }
         const msg = event.message;
         const peerId =
           msg.senderId === currentUser.id ? event.receiverId : msg.senderId;
@@ -1010,6 +1094,9 @@ export function MessagesView({
         const isViewingThread = activePeerId === peerId;
         const isLoadedThread =
           isViewingThread && activePeerRef.current?.id === peerId;
+        const resolvedEventStatus: DmRequestStatus =
+          event.requestStatus ??
+          (isLoadedThread ? activeRequestStatusRef.current : 'accepted');
         const isDocumentVisible =
           typeof document === 'undefined'
             ? true
@@ -1017,6 +1104,7 @@ export function MessagesView({
         const shouldMarkRead = shouldMarkRealtimeDmRead({
           isIncoming,
           isLoadedThread,
+          requestStatus: resolvedEventStatus,
           isDocumentVisible,
           scrollMetrics: scrollContainerRef.current,
         });
@@ -1078,16 +1166,66 @@ export function MessagesView({
           sender: event.sender,
           isIncoming,
           shouldMarkRead,
+          activeBox: activeBoxRef.current,
+          requestStatus: resolvedEventStatus,
+          isMuted: event.isMuted,
         });
         if (convUpdate.foundPeer) {
           conversationsRef.current = convUpdate.conversations;
           setConversations(convUpdate.conversations);
-        } else if (!isIncoming) {
+        } else if (
+          !isIncoming &&
+          activeBoxRef.current === 'inbox' &&
+          resolvedEventStatus === 'accepted'
+        ) {
           void loadConversations(true);
         }
 
         if (!shouldMarkRead) {
           onUnreadUpdated(event.totalUnread);
+        }
+      } else if (event.type === 'dm:state_updated') {
+        setRequestCount(event.requestCount);
+        onUnreadUpdated(event.totalUnread);
+        if (activePeerIdRef.current === event.peerId) {
+          activeRequestStatusRef.current = event.requestStatus;
+          setActiveRequestStatus(event.requestStatus);
+          setActiveConversationMuted(event.muted);
+          if (event.requestStatus === 'declined') {
+            setActivePeerId(null);
+          }
+        }
+        const belongsToCurrentBox =
+          activeBoxRef.current === 'requests'
+            ? event.requestStatus === 'request'
+            : event.requestStatus === 'accepted';
+        const existingInList = conversationsRef.current.some(
+          (c) => c.peer.id === event.peerId,
+        );
+        if (!belongsToCurrentBox) {
+          if (existingInList) {
+            setConversations((prev) => {
+              const next = prev.filter((c) => c.peer.id !== event.peerId);
+              conversationsRef.current = next;
+              return next;
+            });
+          }
+        } else if (existingInList) {
+          setConversations((prev) => {
+            const next = prev.map((c) =>
+              c.peer.id === event.peerId
+                ? {
+                    ...c,
+                    requestStatus: event.requestStatus,
+                    muted: event.muted,
+                  }
+                : c,
+            );
+            conversationsRef.current = next;
+            return next;
+          });
+        } else {
+          void loadConversations(true);
         }
       } else if (event.type === 'dm:read') {
         setConversations((prev) => {
@@ -1272,6 +1410,123 @@ export function MessagesView({
       }
     }
   }, [blocking, loadConversations, loadThread]);
+
+  const handleAcceptRequest = React.useCallback(async () => {
+    const peer = activePeerRef.current;
+    if (!peer || requestActionBusy) return;
+    setRequestActionBusy('accept');
+    setThreadError(null);
+    try {
+      const res = await api.acceptConversationRequest(peer.id);
+      if (!isMountedRef.current) return;
+      activeRequestStatusRef.current = 'accepted';
+      setActiveRequestStatus('accepted');
+      setActiveConversationMuted(res.muted);
+      setRequestCount(res.requestCount);
+      onUnreadUpdated(res.totalUnread);
+      if (activeBoxRef.current === 'requests') {
+        handleSwitchBox('inbox');
+      } else {
+        void loadConversations(true, 'inbox');
+      }
+      void api
+        .markConversationRead(peer.id)
+        .then((readRes) => {
+          if (!isMountedRef.current) return;
+          onUnreadUpdated(readRes.totalUnread);
+          setConversations((prev) => {
+            const updated = markConversationReadLocally(prev, peer.id);
+            if (!updated.unreadCleared) return prev;
+            conversationsRef.current = updated.conversations;
+            return updated.conversations;
+          });
+        })
+        .catch(() => {});
+    } catch (err) {
+      if (isMountedRef.current) {
+        setThreadError(
+          err instanceof ApiError
+            ? err.message
+            : '接受消息请求失败，请稍后重试',
+        );
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setRequestActionBusy(null);
+      }
+    }
+  }, [handleSwitchBox, loadConversations, onUnreadUpdated, requestActionBusy]);
+
+  const handleDeclineRequest = React.useCallback(async () => {
+    const peer = activePeerRef.current;
+    if (!peer || requestActionBusy) return;
+    setRequestActionBusy('decline');
+    setThreadError(null);
+    try {
+      const res = await api.declineConversationRequest(peer.id);
+      if (!isMountedRef.current) return;
+      activeRequestStatusRef.current = 'declined';
+      setActiveRequestStatus('declined');
+      setRequestCount(res.requestCount);
+      onUnreadUpdated(res.totalUnread);
+      setConversations((prev) => {
+        const next = prev.filter((c) => c.peer.id !== peer.id);
+        conversationsRef.current = next;
+        return next;
+      });
+      setActivePeerId(null);
+    } catch (err) {
+      if (isMountedRef.current) {
+        setThreadError(
+          err instanceof ApiError
+            ? err.message
+            : '拒绝消息请求失败，请稍后重试',
+        );
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setRequestActionBusy(null);
+      }
+    }
+  }, [onUnreadUpdated, requestActionBusy]);
+
+  const handleToggleMuteConversation = React.useCallback(async () => {
+    const peer = activePeerRef.current;
+    if (!peer || muteSaving) return;
+    const nextMuted = !activeConversationMuted;
+    setMuteSaving(true);
+    setThreadError(null);
+    try {
+      const res = nextMuted
+        ? await api.muteConversation(peer.id)
+        : await api.unmuteConversation(peer.id);
+      if (!isMountedRef.current) return;
+      setActiveConversationMuted(res.muted);
+      setRequestCount(res.requestCount);
+      onUnreadUpdated(res.totalUnread);
+      setConversations((prev) => {
+        const next = prev.map((c) =>
+          c.peer.id === peer.id ? { ...c, muted: res.muted } : c,
+        );
+        conversationsRef.current = next;
+        return next;
+      });
+    } catch (err) {
+      if (isMountedRef.current) {
+        setThreadError(
+          err instanceof ApiError
+            ? err.message
+            : nextMuted
+              ? '开启免打扰失败，请稍后重试'
+              : '取消免打扰失败，请稍后重试',
+        );
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setMuteSaving(false);
+      }
+    }
+  }, [activeConversationMuted, muteSaving, onUnreadUpdated]);
 
   const isThreadReady = Boolean(
     activePeerId &&
@@ -1478,6 +1733,8 @@ export function MessagesView({
   // unless there is no history and the peer cannot be messaged.
   const displayConversations = React.useMemo(() => {
     if (
+      activeBox === 'inbox' &&
+      activeRequestStatus === 'accepted' &&
       activePeer &&
       shouldInsertSyntheticConversation({
         hasActivePeer: true,
@@ -1497,12 +1754,17 @@ export function MessagesView({
           createdAt: new Date().toISOString(),
         },
         unreadCount: 0,
+        requestStatus: 'accepted',
+        muted: activeConversationMuted,
       };
       return [synthetic, ...conversations];
     }
     return conversations;
   }, [
+    activeBox,
+    activeConversationMuted,
     activePeer,
+    activeRequestStatus,
     canMessagePeer,
     conversations,
     currentUser.id,
@@ -1780,10 +2042,60 @@ export function MessagesView({
         >
           <div className="shrink-0 space-y-2 border-b border-line-subtle px-4 py-3">
             <div
+              role="tablist"
+              aria-label="私信收件箱分类"
+              className="grid grid-cols-2 gap-1 rounded-xl bg-surface-subtle p-1"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeBox === 'inbox'}
+                data-testid="messages-tab-inbox"
+                onClick={() => handleSwitchBox('inbox')}
+                className={cn(
+                  'inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition',
+                  activeBox === 'inbox'
+                    ? 'bg-surface text-ink-primary shadow-sm'
+                    : 'text-ink-secondary hover:text-ink-primary',
+                )}
+              >
+                <span>收件箱</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeBox === 'requests'}
+                data-testid="messages-tab-requests"
+                onClick={() => handleSwitchBox('requests')}
+                className={cn(
+                  'inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition',
+                  activeBox === 'requests'
+                    ? 'bg-surface text-ink-primary shadow-sm'
+                    : 'text-ink-secondary hover:text-ink-primary',
+                )}
+              >
+                <span>消息请求</span>
+                {requestCount > 0 && (
+                  <span
+                    data-testid="messages-requests-badge"
+                    className={cn(
+                      'inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-bold',
+                      activeBox === 'requests'
+                        ? 'bg-accent text-accent-foreground'
+                        : 'bg-accent-soft text-accent-text',
+                    )}
+                  >
+                    {requestCount > 99 ? '99+' : requestCount}
+                  </span>
+                )}
+              </button>
+            </div>
+            <div
               data-testid="messages-conversation-count"
               className="text-xs font-semibold text-ink-secondary"
             >
-              会话列表 ({displayConversations.length}
+              {activeBox === 'requests' ? '消息请求' : '会话列表'} (
+              {displayConversations.length}
               {hasMoreConversations ? '+' : ''})
             </div>
             <div className="relative">
@@ -1843,22 +2155,26 @@ export function MessagesView({
             <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
               <MessageSquare className="h-8 w-8 text-ink-muted" />
               <p className="mt-3 text-sm font-medium text-ink-secondary">
-                还没有私信会话
+                {activeBox === 'requests' ? '暂无消息请求' : '还没有私信会话'}
               </p>
               <p className="mt-1 text-xs text-ink-muted">
-                搜索社区成员昵称，直接发起第一条私信对话
+                {activeBox === 'requests'
+                  ? '来自未关注用户的私信请求会隔离显示在这里，接受前不会发送已读回执'
+                  : '搜索社区成员昵称，直接发起第一条私信对话'}
               </p>
-              <Button
-                type="button"
-                variant="gradient"
-                size="sm"
-                data-testid="messages-empty-new-dm-button"
-                onClick={() => setNewDmOpen(true)}
-                className="mt-4 h-8 gap-1.5 px-3.5 text-xs"
-              >
-                <MessageSquarePlus className="h-3.5 w-3.5" />
-                发起私信
-              </Button>
+              {activeBox === 'inbox' && (
+                <Button
+                  type="button"
+                  variant="gradient"
+                  size="sm"
+                  data-testid="messages-empty-new-dm-button"
+                  onClick={() => setNewDmOpen(true)}
+                  className="mt-4 h-8 gap-1.5 px-3.5 text-xs"
+                >
+                  <MessageSquarePlus className="h-3.5 w-3.5" />
+                  发起私信
+                </Button>
+              )}
             </div>
           ) : filteredConversations.length === 0 ? (
             <div
@@ -1940,8 +2256,17 @@ export function MessagesView({
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-sm font-semibold text-ink-primary">
-                            {conv.peer.nickname}
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate text-sm font-semibold text-ink-primary">
+                              {conv.peer.nickname}
+                            </span>
+                            {conv.muted && (
+                              <BellOff
+                                data-testid={`dm-conversation-muted-icon-${conv.peer.id}`}
+                                aria-label="已开启免打扰"
+                                className="h-3.5 w-3.5 shrink-0 text-ink-muted"
+                              />
+                            )}
                           </span>
                           <span className="shrink-0 text-[10px] text-ink-muted">
                             {formatRelativeTime(conv.lastMessage.createdAt)}
@@ -1955,7 +2280,15 @@ export function MessagesView({
                             )}
                           </p>
                           {conv.unreadCount > 0 && (
-                            <span className="inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-danger px-1.5 text-[10px] font-bold text-white">
+                            <span
+                              data-testid={`dm-conversation-unread-${conv.peer.id}`}
+                              className={cn(
+                                'inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full px-1.5 text-[10px] font-bold',
+                                conv.muted || conv.requestStatus === 'request'
+                                  ? 'bg-surface-muted text-ink-secondary'
+                                  : 'bg-danger text-white',
+                              )}
+                            >
                               {conv.unreadCount}
                             </span>
                           )}
@@ -2100,9 +2433,48 @@ export function MessagesView({
                         </p>
                       </div>
                     </button>
+                    <button
+                      type="button"
+                      disabled={muteSaving}
+                      data-testid="dm-header-mute-button"
+                      aria-label={
+                        activeConversationMuted ? '取消免打扰' : '消息免打扰'
+                      }
+                      title={
+                        activeConversationMuted ? '取消免打扰' : '消息免打扰'
+                      }
+                      onClick={() => void handleToggleMuteConversation()}
+                      className={cn(
+                        'inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1.5 text-xs font-medium transition-colors disabled:opacity-50',
+                        activeConversationMuted
+                          ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
+                          : 'text-ink-muted hover:bg-surface-muted hover:text-ink-primary',
+                      )}
+                    >
+                      {muteSaving ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : activeConversationMuted ? (
+                        <BellOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Bell className="h-3.5 w-3.5" />
+                      )}
+                      {activeConversationMuted && (
+                        <span className="hidden sm:inline">已免打扰</span>
+                      )}
+                    </button>
                     <SafetyActionMenu
                       ariaLabel="会话安全操作"
                       triggerTestId="dm-safety-menu"
+                      threadMuteTestId="dm-safety-menu-mute"
+                      isThreadMuted={activeConversationMuted}
+                      threadMuteLabel="消息免打扰"
+                      threadUnmuteLabel="取消免打扰"
+                      onMuteThread={() => {
+                        void handleToggleMuteConversation();
+                      }}
+                      onUnmuteThread={() => {
+                        void handleToggleMuteConversation();
+                      }}
                       isBlocked={blockState.isBlockedByMe}
                       hideBlock={Boolean(activePeer.isOfficial)}
                       reportLabel="举报用户"
@@ -2704,18 +3076,107 @@ export function MessagesView({
                   </div>
                 )}
 
-              <MessageComposer
-                activePeerId={activePeerId}
-                currentUserId={currentUser.id}
-                isThreadReady={isThreadReady}
-                isComposerDisabled={isComposerDisabled}
-                sending={sending}
-                placeholder={composerPlaceholder}
-                draftsByPeerRef={draftsByPeerRef}
-                pendingImagesByPeerRef={pendingImagesByPeerRef}
-                onSubmitMessage={submitMessage}
-                onError={setThreadError}
-              />
+              {activeRequestStatus === 'request' &&
+              !blockState.isBlockedByMe &&
+              !blockState.hasBlockedMe &&
+              activePeer ? (
+                <div
+                  data-testid="dm-request-action-banner"
+                  className="shrink-0 border-t border-line-subtle bg-surface px-4 py-3.5 sm:px-5"
+                >
+                  <p className="text-xs font-semibold text-ink-primary">
+                    来自 {activePeer.nickname} 的私信请求
+                  </p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-ink-muted">
+                    你尚未关注对方。接受请求前，对方不会收到你的已读回执，也不会打扰主收件箱未读提醒。
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="gradient"
+                      size="sm"
+                      disabled={requestActionBusy !== null}
+                      data-testid="dm-request-accept-button"
+                      onClick={() => void handleAcceptRequest()}
+                      className="h-8 gap-1.5 px-3.5 text-xs"
+                    >
+                      {requestActionBusy === 'accept' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Check className="h-3.5 w-3.5" />
+                      )}
+                      接受
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={requestActionBusy !== null}
+                      data-testid="dm-request-decline-button"
+                      onClick={() => void handleDeclineRequest()}
+                      className="h-8 gap-1.5 px-3.5 text-xs"
+                    >
+                      {requestActionBusy === 'decline' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <X className="h-3.5 w-3.5" />
+                      )}
+                      拒绝
+                    </Button>
+                    {!activePeer.isOfficial && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={requestActionBusy !== null || blocking}
+                        data-testid="dm-request-block-button"
+                        onClick={() => {
+                          setBlockError(null);
+                          setConfirmBlockOpen(true);
+                        }}
+                        className="h-8 gap-1.5 px-3 text-xs text-danger-fg hover:bg-danger-bg"
+                      >
+                        <Ban className="h-3.5 w-3.5" />
+                        拉黑
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={requestActionBusy !== null}
+                      data-testid="dm-request-report-button"
+                      onClick={() => {
+                        setReportTarget({
+                          targetType: 'user',
+                          targetId: activePeer.id,
+                          targetAuthorId: activePeer.id,
+                          targetAuthorNickname: activePeer.nickname,
+                          targetAuthorIsOfficial: activePeer.isOfficial,
+                          previewText: activePeer.bio || activePeer.nickname,
+                        });
+                      }}
+                      className="h-8 gap-1 px-2.5 text-xs text-ink-muted hover:text-danger-fg"
+                    >
+                      <Flag className="h-3.5 w-3.5" />
+                      举报
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <MessageComposer
+                  activePeerId={activePeerId}
+                  currentUserId={currentUser.id}
+                  isThreadReady={isThreadReady}
+                  isComposerDisabled={isComposerDisabled}
+                  sending={sending}
+                  placeholder={composerPlaceholder}
+                  draftsByPeerRef={draftsByPeerRef}
+                  pendingImagesByPeerRef={pendingImagesByPeerRef}
+                  onSubmitMessage={submitMessage}
+                  onError={setThreadError}
+                />
+              )}
             </>
           )}
         </div>
