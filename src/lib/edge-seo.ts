@@ -84,6 +84,7 @@ export type SeoRouteMatch =
   | { kind: 'topics_index' }
   | { kind: 'post'; id: string }
   | { kind: 'user'; id: string }
+  | { kind: 'starter_pack'; id: string }
   | { kind: 'topic'; tag: string }
   | { kind: 'private'; label: string }
   | { kind: 'not_found' }
@@ -223,6 +224,23 @@ interface SeoUserPostRow {
   likes_count: number;
   comments_count: number;
   created_at: string;
+}
+
+interface SeoStarterPackRow {
+  id: string;
+  owner_id: string;
+  title: string;
+  description: string;
+  created_at: string;
+  updated_at: string;
+  creator_nickname: string;
+  creator_avatar_url: string;
+}
+
+interface SeoStarterPackMemberRow {
+  id: string;
+  nickname: string;
+  bio: string;
 }
 
 interface CountRow {
@@ -415,6 +433,15 @@ export function classifySeoRoute(pathname: string): SeoRouteMatch {
     }
     const id = safeDecodeParam(rest);
     return { kind: 'user', id: id ?? '' };
+  }
+
+  if (normalized.startsWith('/starter-packs/')) {
+    const rest = normalized.slice('/starter-packs/'.length);
+    if (!rest || rest.includes('/')) {
+      return { kind: 'not_found' };
+    }
+    const id = safeDecodeParam(rest);
+    return { kind: 'starter_pack', id: id ?? '' };
   }
 
   if (normalized === '/topics') {
@@ -954,7 +981,7 @@ export async function buildHomeSeoDocument(
 
 function buildNotFoundSeoDocument(
   siteName: string,
-  entityLabel: '页面' | '帖子' | '用户' | '话题',
+  entityLabel: '页面' | '帖子' | '用户' | '话题' | '关注包',
   origin?: string,
   includeFallbackHtml = true,
 ): SeoDocument {
@@ -1810,6 +1837,198 @@ export async function buildUserSeoDocument(
   };
 }
 
+export function buildStarterPackSeoUrl(origin: string, packId: string): string {
+  return `${normalizeOrigin(origin)}/starter-packs/${encodeURIComponent(packId)}`;
+}
+
+export async function buildStarterPackSeoDocument(
+  db: D1Database,
+  origin: string,
+  packId: string,
+  options?: BuildSeoDocumentOptions,
+): Promise<SeoDocument> {
+  const visitorMode = options?.visitorMode ?? 'crawler';
+  const includeFallbackHtml = visitorMode === 'crawler';
+
+  if (!packId) {
+    const siteRow = await db
+      .prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1')
+      .first<SiteNameRow>();
+    return buildNotFoundSeoDocument(
+      normalizeSiteName(siteRow ?? undefined),
+      '关注包',
+      origin,
+      includeFallbackHtml,
+    );
+  }
+
+  let siteResult: { results?: unknown[] } | undefined;
+  let packResult: { results?: unknown[] } | undefined;
+  let membersCountResult: { results?: unknown[] } | undefined;
+  let previewMembersResult: { results?: unknown[] } | undefined;
+
+  if (includeFallbackHtml) {
+    [siteResult, packResult, membersCountResult, previewMembersResult] =
+      await db.batch([
+        db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+        db
+          .prepare(
+            `SELECT sp.id, sp.owner_id, sp.title, sp.description, sp.created_at, sp.updated_at,
+                    u.nickname AS creator_nickname,
+                    COALESCE(up.avatar_url, '') AS creator_avatar_url
+             FROM starter_packs sp
+             JOIN users u ON u.id = sp.owner_id AND u.status = 'active'
+             LEFT JOIN user_profiles up ON up.user_id = u.id
+             WHERE sp.id = ?
+             LIMIT 1`,
+          )
+          .bind(packId),
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt
+             FROM starter_pack_members spm
+             JOIN users u ON u.id = spm.member_user_id AND u.status = 'active'
+             WHERE spm.pack_id = ?`,
+          )
+          .bind(packId),
+        db
+          .prepare(
+            `SELECT u.id, u.nickname, COALESCE(up.bio, '') AS bio
+             FROM starter_pack_members spm
+             JOIN users u ON u.id = spm.member_user_id AND u.status = 'active'
+             LEFT JOIN user_profiles up ON up.user_id = u.id
+             WHERE spm.pack_id = ?
+             ORDER BY spm.added_at ASC, u.id ASC
+             LIMIT 12`,
+          )
+          .bind(packId),
+      ]);
+  } else {
+    [siteResult, packResult, membersCountResult] = await db.batch([
+      db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+      db
+        .prepare(
+          `SELECT sp.id, sp.owner_id, sp.title, sp.description, sp.created_at, sp.updated_at,
+                  u.nickname AS creator_nickname,
+                  COALESCE(up.avatar_url, '') AS creator_avatar_url
+           FROM starter_packs sp
+           JOIN users u ON u.id = sp.owner_id AND u.status = 'active'
+           LEFT JOIN user_profiles up ON up.user_id = u.id
+           WHERE sp.id = ?
+           LIMIT 1`,
+        )
+        .bind(packId),
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM starter_pack_members spm
+           JOIN users u ON u.id = spm.member_user_id AND u.status = 'active'
+           WHERE spm.pack_id = ?`,
+        )
+        .bind(packId),
+    ]);
+  }
+
+  const siteName = normalizeSiteName(
+    siteResult?.results?.[0] as SiteNameRow | undefined,
+  );
+  const pack = packResult?.results?.[0] as SeoStarterPackRow | undefined;
+
+  if (!pack) {
+    return buildNotFoundSeoDocument(
+      siteName,
+      '关注包',
+      origin,
+      includeFallbackHtml,
+    );
+  }
+
+  const membersCount = Number(
+    (membersCountResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0,
+  );
+  const canonicalUrl = buildStarterPackSeoUrl(origin, pack.id);
+  const creatorUrl = buildUserSeoUrl(origin, pack.owner_id);
+  const title = `${pack.title} - ${pack.creator_nickname}的关注包 - ${siteName}`;
+  const rawDescription = pack.description.trim()
+    ? `${pack.description.trim()}（由 ${pack.creator_nickname} 推荐，共 ${membersCount} 位创作者）`
+    : `由 ${pack.creator_nickname} 整理的推荐关注包，包含 ${membersCount} 位值得关注的创作者，支持一键全部关注。`;
+  const description = makeContentPreview(rawDescription, 160);
+
+  const creatorAvatarUrl = resolvePublicImageUrl(
+    pack.creator_avatar_url,
+    origin,
+  );
+  const defaultOgImage = `${normalizeOrigin(origin)}${DEFAULT_OG_IMAGE_PATH}`;
+  const ogImage = isRasterOgImageUrl(creatorAvatarUrl)
+    ? creatorAvatarUrl
+    : defaultOgImage;
+  const ogImageAlt = `${pack.title} - ${pack.creator_nickname}的关注包`;
+
+  const jsonLd: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'CollectionPage',
+    name: pack.title,
+    description,
+    url: canonicalUrl,
+    dateCreated: pack.created_at,
+    dateModified: pack.updated_at,
+    author: {
+      '@type': 'Person',
+      name: pack.creator_nickname,
+      url: creatorUrl,
+    },
+    mainEntity: {
+      '@type': 'ItemList',
+      numberOfItems: membersCount,
+    },
+  };
+
+  let fallbackHtml = '';
+  if (includeFallbackHtml) {
+    const previewMembers = (previewMembersResult?.results ??
+      []) as SeoStarterPackMemberRow[];
+    const membersHtml = previewMembers
+      .map((member) => {
+        const bioPart = member.bio.trim()
+          ? ` — ${escapeHtml(makeContentPreview(member.bio.trim(), 80))}`
+          : '';
+        return `<li><a href="/users/${encodeURIComponent(member.id)}">${escapeHtml(member.nickname)}</a>${bioPart}</li>`;
+      })
+      .join('');
+
+    fallbackHtml = [
+      '<main data-edge-seo="starter-pack">',
+      '<header>',
+      `<h1>${escapeHtml(pack.title)}</h1>`,
+      `<p>创建者：<a href="/users/${encodeURIComponent(pack.owner_id)}">${escapeHtml(pack.creator_nickname)}</a> · 共 ${membersCount} 位推荐创作者</p>`,
+      `<p>${escapeHtml(description)}</p>`,
+      '</header>',
+      '<section aria-label="推荐成员">',
+      '<h2>推荐成员</h2>',
+      membersHtml ? `<ul>${membersHtml}</ul>` : '<p>暂无推荐成员</p>',
+      '</section>',
+      '<p><a href="/">返回社区首页</a></p>',
+      '</main>',
+    ].join('');
+  }
+
+  return {
+    status: 200,
+    title,
+    description,
+    canonicalUrl,
+    robots: DEFAULT_INDEX_ROBOTS,
+    ogType: 'website',
+    ogSiteName: siteName,
+    ogImage,
+    ogImageAlt,
+    twitterCard: 'summary',
+    jsonLd,
+    fallbackHtml,
+    cacheControl: PUBLIC_CACHE_CONTROL,
+  };
+}
+
 export async function buildTopicSeoDocument(
   db: D1Database,
   origin: string,
@@ -2616,6 +2835,8 @@ export function buildEdgeSeoCacheKey(
     }
   } else if (routeMatch.kind === 'post') {
     pathname = `/posts/${encodeURIComponent(routeMatch.id)}`;
+  } else if (routeMatch.kind === 'starter_pack') {
+    pathname = `/starter-packs/${encodeURIComponent(routeMatch.id)}`;
   } else {
     pathname = `/users/${encodeURIComponent(routeMatch.id)}`;
     const page = parseUserSeoPage(reqUrl.searchParams);
@@ -2642,7 +2863,7 @@ function isCacheableSeoDocument(doc: SeoDocument): boolean {
 
 type PublicSeoRouteMatch = Extract<
   SeoRouteMatch,
-  { kind: 'home' | 'topics_index' | 'post' | 'user' | 'topic' }
+  { kind: 'home' | 'topics_index' | 'post' | 'user' | 'starter_pack' | 'topic' }
 >;
 
 async function buildPublicSeoDocument(
@@ -2672,6 +2893,14 @@ async function buildPublicSeoDocument(
       origin,
       routeMatch.id,
       searchParams,
+      options,
+    );
+  }
+  if (routeMatch.kind === 'starter_pack') {
+    return await buildStarterPackSeoDocument(
+      db,
+      origin,
+      routeMatch.id,
       options,
     );
   }
