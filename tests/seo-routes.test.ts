@@ -3185,4 +3185,201 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       ]);
     }
   });
+
+  it('includes /starter-packs in sitemap-static.xml and serves filtered sitemap-starter-packs-:page.xml shards', async () => {
+    const spPrefix = `seo_sp_${Date.now()}`;
+    const pubOwnerId = `${spPrefix}_pub_owner`;
+    const privOwnerId = `${spPrefix}_priv_owner`;
+    const deactOwnerId = `${spPrefix}_deact_owner`;
+    const activeMemberId = `${spPrefix}_active_member`;
+    const deactMemberId = `${spPrefix}_deact_member`;
+
+    const validPackId = `${spPrefix}_valid_pack`;
+    const emptyPackId = `${spPrefix}_empty_pack`;
+    const privOwnerPackId = `${spPrefix}_priv_owner_pack`;
+    const deactOwnerPackId = `${spPrefix}_deact_owner_pack`;
+    const deactMemberOnlyPackId = `${spPrefix}_deact_member_pack`;
+    const ts = '2026-12-25T05:00:00.000Z';
+
+    await rawDb.batch([
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, is_private, status, created_at, updated_at)
+           VALUES (?, ?, 'PublicOwner', 's1', 0, 'active', ?, ?)`,
+        )
+        .bind(pubOwnerId, `${pubOwnerId}@example.com`, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, is_private, status, created_at, updated_at)
+           VALUES (?, ?, 'PrivateOwner', 's2', 1, 'active', ?, ?)`,
+        )
+        .bind(privOwnerId, `${privOwnerId}@example.com`, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, is_private, status, created_at, updated_at)
+           VALUES (?, ?, 'DeactOwner', 's3', 0, 'deactivated', ?, ?)`,
+        )
+        .bind(deactOwnerId, `${deactOwnerId}@example.com`, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, is_private, status, created_at, updated_at)
+           VALUES (?, ?, 'ActiveMember', 's4', 0, 'active', ?, ?)`,
+        )
+        .bind(activeMemberId, `${activeMemberId}@example.com`, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, is_private, status, created_at, updated_at)
+           VALUES (?, ?, 'DeactMember', 's5', 0, 'deactivated', ?, ?)`,
+        )
+        .bind(deactMemberId, `${deactMemberId}@example.com`, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at)
+           VALUES (?, ?, '有效公开关注包', 'desc', ?, ?)`,
+        )
+        .bind(validPackId, pubOwnerId, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at)
+           VALUES (?, ?, '零成员关注包', 'desc', ?, ?)`,
+        )
+        .bind(emptyPackId, pubOwnerId, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at)
+           VALUES (?, ?, '私密创建者关注包', 'desc', ?, ?)`,
+        )
+        .bind(privOwnerPackId, privOwnerId, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at)
+           VALUES (?, ?, '停用创建者关注包', 'desc', ?, ?)`,
+        )
+        .bind(deactOwnerPackId, deactOwnerId, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at)
+           VALUES (?, ?, '仅停用成员关注包', 'desc', ?, ?)`,
+        )
+        .bind(deactMemberOnlyPackId, pubOwnerId, ts, ts),
+      rawDb
+        .prepare(
+          'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(validPackId, activeMemberId, ts),
+      rawDb
+        .prepare(
+          'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(privOwnerPackId, activeMemberId, ts),
+      rawDb
+        .prepare(
+          'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(deactOwnerPackId, activeMemberId, ts),
+      rawDb
+        .prepare(
+          'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(deactMemberOnlyPackId, deactMemberId, ts),
+    ]);
+
+    try {
+      const indexRes = await app.fetch(
+        new Request('https://community.example.com/sitemap.xml'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(indexRes.status, 200);
+      const indexXml = await indexRes.text();
+      assert.ok(
+        indexXml.includes(
+          '<loc>https://community.example.com/sitemap-starter-packs-1.xml</loc>',
+        ),
+      );
+
+      const staticRes = await app.fetch(
+        new Request('https://community.example.com/sitemap-static.xml'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(staticRes.status, 200);
+      const staticXml = await staticRes.text();
+      assert.ok(
+        staticXml.includes(
+          '<loc>https://community.example.com/starter-packs</loc>',
+        ),
+      );
+
+      const shardRes = await app.fetch(
+        new Request(
+          'https://community.example.com/sitemap-starter-packs-1.xml',
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(shardRes.status, 200);
+      assert.equal(
+        shardRes.headers.get('cache-control'),
+        SITEMAP_LATEST_CACHE_CONTROL,
+      );
+      const shardXml = await shardRes.text();
+      assert.ok(
+        shardXml.includes(
+          `<loc>https://community.example.com/starter-packs/${validPackId}</loc>`,
+        ),
+      );
+      assert.ok(!shardXml.includes(emptyPackId));
+      assert.ok(!shardXml.includes(privOwnerPackId));
+      assert.ok(!shardXml.includes(deactOwnerPackId));
+      assert.ok(!shardXml.includes(deactMemberOnlyPackId));
+
+      const invalidShardRes = await app.fetch(
+        new Request(
+          'https://community.example.com/sitemap-starter-packs-0.xml',
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(invalidShardRes.status, 404);
+      assert.equal(invalidShardRes.headers.get('cache-control'), 'no-store');
+
+      const outOfRangeShardRes = await app.fetch(
+        new Request(
+          'https://community.example.com/sitemap-starter-packs-9999.xml',
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(outOfRangeShardRes.status, 404);
+      assert.equal(outOfRangeShardRes.headers.get('cache-control'), 'no-store');
+    } finally {
+      await rawDb.batch([
+        rawDb
+          .prepare(
+            'DELETE FROM starter_pack_members WHERE pack_id IN (?, ?, ?, ?, ?)',
+          )
+          .bind(
+            validPackId,
+            emptyPackId,
+            privOwnerPackId,
+            deactOwnerPackId,
+            deactMemberOnlyPackId,
+          ),
+        rawDb
+          .prepare('DELETE FROM starter_packs WHERE id IN (?, ?, ?, ?, ?)')
+          .bind(
+            validPackId,
+            emptyPackId,
+            privOwnerPackId,
+            deactOwnerPackId,
+            deactMemberOnlyPackId,
+          ),
+        rawDb
+          .prepare('DELETE FROM users WHERE id IN (?, ?, ?, ?, ?)')
+          .bind(
+            pubOwnerId,
+            privOwnerId,
+            deactOwnerId,
+            activeMemberId,
+            deactMemberId,
+          ),
+      ]);
+    }
+  });
 });

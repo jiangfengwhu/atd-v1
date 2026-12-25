@@ -119,11 +119,12 @@ import {
   buildModerationListHref,
   buildPostHref,
   buildStarterPackHref,
+  buildStarterPacksIndexHref,
   buildTopicRssHref,
   buildTopicsIndexHref,
-  buildUserHref,
   type FeedBrowserUrlOptions,
   type FeedSort,
+  getBrowserUrlForView,
   handleClientNavigation,
   parseRouteLocation,
   resolveCanonicalPath,
@@ -371,6 +372,12 @@ const StarterPackDetailView = React.lazy(() =>
   })),
 );
 
+const StarterPacksDirectoryView = React.lazy(() =>
+  import('@/components/StarterPacksDirectoryView').then((m) => ({
+    default: m.StarterPacksDirectoryView,
+  })),
+);
+
 export function CommunityPage() {
   const initialRoute = React.useMemo(
     () => parseRouteLocation(window.location.pathname, window.location.search),
@@ -445,6 +452,9 @@ export function CommunityPage() {
   const [topicsPage, setTopicsPage] = React.useState(
     initialRoute.view === 'topics' ? initialRoute.page : 1,
   );
+  const [starterPacksPage, setStarterPacksPage] = React.useState(
+    initialRoute.view === 'starter_packs' ? initialRoute.page : 1,
+  );
   const [profilePage, setProfilePage] = React.useState(
     initialRoute.view === 'profile' ? initialRoute.page : 1,
   );
@@ -511,6 +521,12 @@ export function CommunityPage() {
     userId: string;
     nickname: string | null;
     notFound: boolean;
+  } | null>(null);
+  const [viewingStarterPackMeta, setViewingStarterPackMeta] = React.useState<{
+    packId: string;
+    title?: string;
+    creatorNickname?: string;
+    notFound?: boolean;
   } | null>(null);
   const [returnRoute, setReturnRoute] = React.useState<{
     view: Exclude<ActiveNav, 'post'>;
@@ -664,36 +680,6 @@ export function CommunityPage() {
     }
   }, []);
 
-  const getBrowserUrlForView = React.useCallback(
-    (
-      nav: ActiveNav,
-      profileId: string | null,
-      currentUserId?: string,
-      feedOpts?: FeedBrowserUrlOptions,
-    ) => {
-      if (nav === 'bookmarks') return '/bookmarks';
-      if (nav === 'notifications') return '/notifications';
-      if (nav === 'messages') return '/messages';
-      if (nav === 'profile') {
-        if (!profileId || profileId === 'me' || profileId === currentUserId) {
-          return '/profile';
-        }
-        return buildUserHref(profileId, feedOpts?.page);
-      }
-      return buildFeedBrowserUrl({
-        tag: feedOpts?.tag,
-        listId: feedOpts?.listId,
-        sort: feedOpts?.sort,
-        query: feedOpts?.query,
-        author: feedOpts?.author,
-        since: feedOpts?.since,
-        until: feedOpts?.until,
-        page: feedOpts?.page,
-      });
-    },
-    [],
-  );
-
   const normalizeProfileId = React.useCallback((profileId: string | null) => {
     if (profileId === 'me') {
       return userRef.current?.id ?? 'me';
@@ -781,6 +767,8 @@ export function CommunityPage() {
         setPage(parsed.page);
       } else if (parsed.view === 'topics') {
         setTopicsPage(parsed.page);
+      } else if (parsed.view === 'starter_packs') {
+        setStarterPacksPage(parsed.page);
       } else if (parsed.view === 'profile') {
         setProfilePage(parsed.page);
       }
@@ -1222,50 +1210,51 @@ export function CommunityPage() {
   postsRef.current = posts;
 
   React.useEffect(() => {
-    let nextTitle: string | null = null;
-    if (activeNav === 'post' && detailPostId) {
-      if (detailPostMeta && detailPostMeta.postId === detailPostId) {
-        if (detailPostMeta.title) {
-          nextTitle = `${detailPostMeta.title} | ${siteName}`;
-        } else if (detailPostMeta.notFound) {
-          nextTitle = `帖子不存在 - ${siteName}`;
-        }
-      } else {
-        const cachedPost = postsRef.current.find((p) => p.id === detailPostId);
-        if (cachedPost) {
-          const headline = extractPostHeadline(cachedPost.content, 60);
-          nextTitle = `${headline} - ${cachedPost.author.nickname} | ${siteName}`;
-        }
-      }
-    } else if (activeNav === 'profile') {
-      const targetProfileId =
-        viewingUserId === 'me' ? (user?.id ?? 'me') : viewingUserId;
-      if (
-        viewingProfileMeta &&
-        targetProfileId &&
-        viewingProfileMeta.userId === targetProfileId
-      ) {
-        if (viewingProfileMeta.nickname) {
-          nextTitle = `${viewingProfileMeta.nickname}的主页 - ${siteName}`;
-        } else if (viewingProfileMeta.notFound) {
-          nextTitle = `用户不存在 - ${siteName}`;
-        }
-      } else if (
+    const matchedStarterPackMeta =
+      activeNav === 'starter_pack' &&
+      viewingStarterPackId &&
+      viewingStarterPackMeta?.packId === viewingStarterPackId
+        ? viewingStarterPackMeta
+        : null;
+    const matchedPostMeta =
+      activeNav === 'post' &&
+      detailPostId &&
+      detailPostMeta?.postId === detailPostId
+        ? detailPostMeta
+        : null;
+    const cachedPost =
+      activeNav === 'post' && detailPostId && !matchedPostMeta
+        ? postsRef.current.find((p) => p.id === detailPostId)
+        : undefined;
+    const targetProfileId =
+      viewingUserId === 'me' ? (user?.id ?? 'me') : viewingUserId;
+    const matchedProfileMeta =
+      activeNav === 'profile' &&
+      targetProfileId &&
+      viewingProfileMeta?.userId === targetProfileId
+        ? viewingProfileMeta
+        : null;
+
+    const nextTitle = resolveCommunityPageTitle({
+      activeNav,
+      siteName,
+      activeTag,
+      sort,
+      page,
+      topicsPage,
+      starterPacksPage,
+      detailPostMeta: matchedPostMeta,
+      fallbackPostTitle: cachedPost
+        ? `${extractPostHeadline(cachedPost.content, 60)} - ${cachedPost.author.nickname}`
+        : null,
+      viewingProfileMeta: matchedProfileMeta,
+      fallbackProfileNickname:
         user &&
         (!viewingUserId || viewingUserId === 'me' || viewingUserId === user.id)
-      ) {
-        nextTitle = `${user.nickname}的主页 - ${siteName}`;
-      }
-    } else {
-      nextTitle = resolveCommunityPageTitle({
-        activeNav,
-        siteName,
-        activeTag,
-        sort,
-        page,
-        topicsPage,
-      });
-    }
+          ? user.nickname
+          : null,
+      starterPackMeta: matchedStarterPackMeta,
+    });
 
     if (nextTitle && document.title !== nextTitle) {
       document.title = nextTitle;
@@ -1276,6 +1265,7 @@ export function CommunityPage() {
       detailPostId,
       viewingUserId,
       starterPackId: viewingStarterPackId,
+      starterPackNotFound: Boolean(matchedStarterPackMeta?.notFound),
       currentUserId: user?.id,
       activeTag,
       listId: activeListId,
@@ -1288,9 +1278,11 @@ export function CommunityPage() {
       page:
         activeNav === 'topics'
           ? topicsPage
-          : activeNav === 'profile'
-            ? profilePage
-            : page,
+          : activeNav === 'starter_packs'
+            ? starterPacksPage
+            : activeNav === 'profile'
+              ? profilePage
+              : page,
     });
     let canonicalLink = document.querySelector<HTMLLinkElement>(
       'link[rel="canonical"]',
@@ -1357,10 +1349,12 @@ export function CommunityPage() {
     sort,
     page,
     topicsPage,
+    starterPacksPage,
     profilePage,
     detailPostId,
     detailPostMeta,
     viewingProfileMeta,
+    viewingStarterPackMeta,
     viewingUserId,
     viewingStarterPackId,
     user,
@@ -1543,9 +1537,11 @@ export function CommunityPage() {
           page:
             target.view === 'topics'
               ? topicsPage
-              : target.view === 'profile'
-                ? profilePage
-                : page,
+              : target.view === 'starter_packs'
+                ? starterPacksPage
+                : target.view === 'profile'
+                  ? profilePage
+                  : page,
         }),
       );
     }
@@ -1688,18 +1684,27 @@ export function CommunityPage() {
     [navigateToFeedWithReset, syncFeedBrowserUrlWithOverrides],
   );
 
-  const openStarterPacksEntry = React.useCallback(() => {
-    const openModal = () => {
-      setOnboardingInitialStep(2);
-      setOnboardingEntrySource('discover');
-      setOnboardingOpen(true);
-    };
-    if (!user) {
-      requireAuthThen(openModal);
-      return;
-    }
-    openModal();
-  }, [requireAuthThen, user]);
+  const goStarterPacksIndex = React.useCallback(
+    (targetPage = 1) => {
+      const safePage =
+        Number.isInteger(targetPage) && targetPage >= 1 ? targetPage : 1;
+      setStarterPacksPage(safePage);
+      setDetailPostId(null);
+      setActiveNav('starter_packs');
+      setViewingUserId(null);
+      setAccountMenuOpen(false);
+      setDiscoverDrawerOpen(false);
+      syncUrl(buildStarterPacksIndexHref(safePage));
+      mainRef.current?.scrollTo({ top: 0 });
+      window.scrollTo({ top: 0 });
+    },
+    [syncUrl],
+  );
+
+  const openStarterPacksEntry = React.useCallback(
+    () => goStarterPacksIndex(1),
+    [goStarterPacksIndex],
+  );
 
   const changeFeedSort = (
     nextSort: FeedSort,
@@ -1795,6 +1800,7 @@ export function CommunityPage() {
   };
 
   const goStarterPack = (packId: string) => {
+    setViewingStarterPackMeta(null);
     setViewingStarterPackId(packId);
     navigateTopView('starter_pack', buildStarterPackHref(packId));
   };
@@ -4737,6 +4743,20 @@ export function CommunityPage() {
                   </div>
                 )}
 
+                {activeNav === 'starter_packs' && (
+                  <div className="pt-5">
+                    <React.Suspense fallback={<ViewFallback />}>
+                      <StarterPacksDirectoryView
+                        page={starterPacksPage}
+                        onChangePage={goStarterPacksIndex}
+                        onOpenStarterPack={goStarterPack}
+                        onOpenUserProfile={goUserProfile}
+                        onGoFeed={handleGoFeed}
+                      />
+                    </React.Suspense>
+                  </div>
+                )}
+
                 {activeNav === 'starter_pack' && viewingStarterPackId && (
                   <div className="pt-5">
                     <React.Suspense fallback={<ViewFallback />}>
@@ -4744,9 +4764,11 @@ export function CommunityPage() {
                         packId={viewingStarterPackId}
                         user={user}
                         onGoBack={handleGoFeed}
+                        onOpenStarterPacks={() => goStarterPacksIndex(1)}
                         onOpenUserProfile={goUserProfile}
                         onRequireAuth={requireAuthThen}
                         onToast={showToast}
+                        onPackMetaChange={setViewingStarterPackMeta}
                         onFollowStateChanged={() => {
                           setProfileRefreshKey((k) => k + 1);
                           setDiscoverRefreshKey((k) => k + 1);

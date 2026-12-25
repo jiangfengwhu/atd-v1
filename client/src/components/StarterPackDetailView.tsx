@@ -49,14 +49,23 @@ const StarterPackEditorDialog = React.lazy(() =>
   })),
 );
 
+export interface StarterPackMetaUpdate {
+  packId: string;
+  title?: string;
+  creatorNickname?: string;
+  notFound?: boolean;
+}
+
 export interface StarterPackDetailViewProps {
   packId: string;
   user: UserProfile | null;
   onGoBack: () => void;
+  onOpenStarterPacks?: () => void;
   onOpenUserProfile: (userId: string) => void;
   onRequireAuth: (pendingAction?: () => void) => void;
   onToast?: ShowToastFn;
   onFollowStateChanged?: () => void;
+  onPackMetaChange?: (meta: StarterPackMetaUpdate) => void;
 }
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -112,10 +121,12 @@ export function StarterPackDetailView({
   packId,
   user,
   onGoBack,
+  onOpenStarterPacks,
   onOpenUserProfile,
   onRequireAuth,
   onToast,
   onFollowStateChanged,
+  onPackMetaChange,
 }: StarterPackDetailViewProps) {
   const [loadStatus, setLoadStatus] =
     React.useState<StarterPackLoadStatus>('loading');
@@ -138,6 +149,8 @@ export function StarterPackDetailView({
   const loadSeqRef = React.useRef(0);
   const pendingPostAuthRef = React.useRef(false);
   const prevPackIdRef = React.useRef<string | null>(null);
+  const onPackMetaChangeRef = React.useRef(onPackMetaChange);
+  onPackMetaChangeRef.current = onPackMetaChange;
 
   React.useEffect(() => {
     return () => {
@@ -159,6 +172,12 @@ export function StarterPackDetailView({
         setMembers(res.members);
         setLoadError(null);
         setLoadStatus('ready');
+        onPackMetaChangeRef.current?.({
+          packId: res.pack.id,
+          title: res.pack.title,
+          creatorNickname: res.pack.creator.nickname,
+          notFound: false,
+        });
       } catch (err) {
         if (seq !== loadSeqRef.current) return;
         const classified = classifyStarterPackLoadError(err);
@@ -167,6 +186,10 @@ export function StarterPackDetailView({
           setMembers([]);
           setLoadError(null);
           setLoadStatus('not_found');
+          onPackMetaChangeRef.current?.({
+            packId,
+            notFound: true,
+          });
         } else if (!silent) {
           setLoadError(classified.errorMessage);
           setLoadStatus('error');
@@ -451,14 +474,27 @@ export function StarterPackDetailView({
   return (
     <div data-testid="starter-pack-detail-view" className="space-y-5">
       <div className="flex items-center justify-between">
-        <button
-          type="button"
-          onClick={onGoBack}
-          className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-ink-secondary transition hover:bg-surface hover:text-ink-primary"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          <span>返回社区</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {onOpenStarterPacks ? (
+            <a
+              href="/starter-packs"
+              onClick={(e) => handleClientNavigation(e, onOpenStarterPacks)}
+              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-ink-secondary transition hover:bg-surface hover:text-ink-primary"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>关注包目录</span>
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={onGoBack}
+              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-ink-secondary transition hover:bg-surface hover:text-ink-primary"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>返回社区</span>
+            </button>
+          )}
+        </div>
 
         {pack.isOwner && (
           <div className="flex items-center gap-2">
@@ -742,6 +778,12 @@ export function StarterPackDetailView({
             onSaved={(updatedPack, updatedMembers) => {
               setPack(updatedPack);
               setMembers(updatedMembers);
+              onPackMetaChangeRef.current?.({
+                packId: updatedPack.id,
+                title: updatedPack.title,
+                creatorNickname: updatedPack.creator.nickname,
+                notFound: false,
+              });
               onToast?.('关注包已更新', 'success');
             }}
           />

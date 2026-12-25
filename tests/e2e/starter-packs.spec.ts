@@ -315,4 +315,205 @@ test.describe('Independent User Starter Packs & Shareable Landing Page', () => {
       await privCreatorCtx.dispose();
     }
   });
+
+  test('guest navigates via DiscoverSidebar to /starter-packs directory, verifies sitemap shards, creator SSR cross-links, and SPA title & 404 canonical sync', async ({
+    browser,
+    playwright,
+    baseURL,
+  }) => {
+    const origin = baseURL || 'http://127.0.0.1:8787';
+    const curatorCtx = await playwright.request.newContext({ baseURL: origin });
+    const privCuratorCtx = await playwright.request.newContext({
+      baseURL: origin,
+    });
+    const memberCtx = await playwright.request.newContext({ baseURL: origin });
+
+    try {
+      const suffix = Date.now().toString().slice(-5);
+      const curator = await loginApiUser(
+        curatorCtx,
+        makeEmail('sp-seo-curator'),
+        `SEO策展人_${suffix}`,
+      );
+      await loginApiUser(
+        privCuratorCtx,
+        makeEmail('sp-seo-priv-curator'),
+        `私密策展人_${suffix}`,
+      );
+      await privCuratorCtx.put('/api/users/me/privacy', {
+        data: { isPrivate: true },
+      });
+      const member = await loginApiUser(
+        memberCtx,
+        makeEmail('sp-seo-member'),
+        `优质成员_${suffix}`,
+      );
+
+      // Seed valid public pack, 0-member pack, and private-creator pack
+      const packTitle = `前端工程化关注包_${suffix}`;
+      const validRes = await curatorCtx.post('/api/starter-packs', {
+        data: {
+          title: packTitle,
+          description: '收录社区前端与全栈工程师',
+          memberUserIds: [member.id],
+        },
+      });
+      expect(validRes.status()).toBe(201);
+      const validPackId = ((await validRes.json()) as { pack: { id: string } })
+        .pack.id;
+
+      const emptyRes = await curatorCtx.post('/api/starter-packs', {
+        data: {
+          title: `空关注包_${suffix}`,
+          description: '暂无成员',
+          memberUserIds: [],
+        },
+      });
+      expect(emptyRes.status()).toBe(201);
+      const emptyPackId = ((await emptyRes.json()) as { pack: { id: string } })
+        .pack.id;
+
+      const privPackRes = await privCuratorCtx.post('/api/starter-packs', {
+        data: {
+          title: `私密作者关注包_${suffix}`,
+          description: '不应进入 sitemap',
+          memberUserIds: [member.id],
+        },
+      });
+      expect(privPackRes.status()).toBe(201);
+      const privPackId = (
+        (await privPackRes.json()) as { pack: { id: string } }
+      ).pack.id;
+
+      // 1. Verify sitemap.xml, sitemap-static.xml, and sitemap-starter-packs-1.xml
+      const indexRes = await curatorCtx.get('/sitemap.xml');
+      expect(indexRes.status()).toBe(200);
+      const indexXml = await indexRes.text();
+      expect(indexXml).toContain('/sitemap-starter-packs-1.xml');
+
+      const staticRes = await curatorCtx.get('/sitemap-static.xml');
+      expect(staticRes.status()).toBe(200);
+      expect(await staticRes.text()).toContain('/starter-packs</loc>');
+
+      const shardRes = await curatorCtx.get('/sitemap-starter-packs-1.xml');
+      expect(shardRes.status()).toBe(200);
+      const shardXml = await shardRes.text();
+      expect(shardXml).toContain(`/starter-packs/${validPackId}</loc>`);
+      expect(shardXml).not.toContain(emptyPackId);
+      expect(shardXml).not.toContain(privPackId);
+
+      // 2. Verify crawler SSR on /starter-packs, /users/:id, and /starter-packs/:id
+      const dirSeoRes = await curatorCtx.get('/starter-packs', {
+        headers: { 'User-Agent': 'Googlebot/2.1' },
+      });
+      expect(dirSeoRes.status()).toBe(200);
+      const dirSeoHtml = await dirSeoRes.text();
+      expect(dirSeoHtml).toContain('推荐关注包目录');
+      expect(dirSeoHtml).toContain(`/starter-packs/${validPackId}`);
+      expect(dirSeoHtml).toContain('BreadcrumbList');
+
+      const userSeoRes = await curatorCtx.get(`/users/${curator.id}`, {
+        headers: { 'User-Agent': 'Googlebot/2.1' },
+      });
+      expect(userSeoRes.status()).toBe(200);
+      const userSeoHtml = await userSeoRes.text();
+      expect(userSeoHtml).toContain('推荐关注包');
+      expect(userSeoHtml).toContain(`/starter-packs/${validPackId}`);
+
+      const detailSeoRes = await curatorCtx.get(
+        `/starter-packs/${validPackId}`,
+        { headers: { 'User-Agent': 'Googlebot/2.1' } },
+      );
+      expect(detailSeoRes.status()).toBe(200);
+      const detailSeoHtml = await detailSeoRes.text();
+      expect(detailSeoHtml).toContain('BreadcrumbList');
+      expect(detailSeoHtml).toContain('itemListElement');
+      expect(detailSeoHtml).toContain('href="/starter-packs"');
+
+      const emptySeoRes = await curatorCtx.get(
+        `/starter-packs/${emptyPackId}`,
+        {
+          headers: { 'User-Agent': 'Googlebot/2.1' },
+        },
+      );
+      expect(emptySeoRes.status()).toBe(200);
+      expect(await emptySeoRes.text()).toContain('noindex, follow');
+
+      // 3. Guest visits /, clicks DiscoverSidebar native <a href="/starter-packs">, browses directory, and opens detail
+      const guestCtx = await browser.newContext({
+        baseURL: origin,
+        viewport: { width: 1440, height: 900 },
+        userAgent:
+          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+      });
+      const guestPage = await guestCtx.newPage();
+      try {
+        await guestPage.goto('/', { waitUntil: 'networkidle' });
+        const sidebarEntry = guestPage.getByTestId(
+          'discover-starter-packs-btn',
+        );
+        await expect(sidebarEntry).toBeVisible();
+        await expect(sidebarEntry).toHaveAttribute('href', '/starter-packs');
+
+        // Clicking as guest navigates directly to /starter-packs without login modal
+        await sidebarEntry.click();
+        await expect(guestPage).toHaveURL(/\/starter-packs$/);
+        await expect(
+          guestPage.getByTestId('starter-packs-directory-view'),
+        ).toBeVisible();
+        await expect(guestPage.locator('#auth-email')).toHaveCount(0);
+        await expect(
+          guestPage.getByTestId(`starter-pack-directory-card-${validPackId}`),
+        ).toBeVisible();
+        await expect(guestPage).toHaveTitle(/推荐关注包目录/);
+
+        await guestPage.screenshot({
+          path: '/tmp/starter-packs-directory.png',
+          fullPage: false,
+        });
+
+        // Click into detail page and verify SPA title & canonical sync
+        await guestPage
+          .getByTestId(`starter-pack-directory-card-${validPackId}`)
+          .getByRole('link', { name: new RegExp(packTitle) })
+          .click();
+        await expect(guestPage).toHaveURL(
+          new RegExp(`/starter-packs/${validPackId}$`),
+        );
+        await expect(
+          guestPage.getByTestId('starter-pack-detail-view'),
+        ).toBeVisible();
+        await expect(guestPage).toHaveTitle(
+          new RegExp(`${packTitle} - ${curator.nickname}的关注包`),
+        );
+        const validCanonical = await guestPage
+          .locator('head link[rel="canonical"]')
+          .getAttribute('href');
+        expect(validCanonical).toContain(`/starter-packs/${validPackId}`);
+
+        await guestPage.screenshot({
+          path: '/tmp/starter-packs-detail.png',
+          fullPage: false,
+        });
+
+        // Navigate to 404 starter pack and verify title & canonical removal
+        await guestPage.goto('/starter-packs/does-not-exist-pack-999', {
+          waitUntil: 'networkidle',
+        });
+        await expect(
+          guestPage.getByTestId('starter-pack-not-found'),
+        ).toBeVisible();
+        await expect(guestPage).toHaveTitle(/关注包不存在/);
+        await expect(
+          guestPage.locator('head link[rel="canonical"]'),
+        ).toHaveCount(0);
+      } finally {
+        await guestCtx.close();
+      }
+    } finally {
+      await curatorCtx.dispose();
+      await privCuratorCtx.dispose();
+      await memberCtx.dispose();
+    }
+  });
 });

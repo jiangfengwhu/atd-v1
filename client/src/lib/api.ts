@@ -1090,6 +1090,18 @@ export interface StarterPackFollowAllResponse extends BatchFollowResponse {
   skippedCount: number;
 }
 
+export interface StarterPacksDirectoryResponse {
+  packs: UserStarterPackItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+    hasPrev: boolean;
+    hasNext: boolean;
+  };
+}
+
 export interface RequestJsonInit extends RequestInit {
   timeoutMs?: number;
   skipUnauthorizedEvent?: boolean;
@@ -1859,6 +1871,16 @@ export const api = {
   },
 
   // User Starter Packs (independent public shareable packs)
+  getStarterPacksDirectory: (page = 1, limit = 24) => {
+    const sp = new URLSearchParams();
+    sp.set('page', String(page));
+    sp.set('limit', String(limit));
+    return requestJson<StarterPacksDirectoryResponse>(
+      `/api/starter-packs/directory?${sp.toString()}`,
+      { skipUnauthorizedEvent: true },
+    );
+  },
+
   listUserStarterPacks: (userId?: string) => {
     const qs = userId ? `?userId=${encodeURIComponent(userId)}` : '';
     return requestJson<{

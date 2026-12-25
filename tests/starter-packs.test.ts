@@ -1151,4 +1151,143 @@ describe('User Starter Packs API (/api/starter-packs)', () => {
       [m1, m3BlockedByViewer, m4BlockedViewer, m5, m6],
     );
   });
+
+  it('serves anonymous paginated GET /api/starter-packs/directory filtering private/inactive creators and 0-member packs', async () => {
+    const pubOwnerId = uid('dir_pub_owner');
+    const privOwnerId = uid('dir_priv_owner');
+    const member1Id = uid('dir_member_1');
+    const member2Id = uid('dir_member_2');
+
+    await Promise.all([
+      seedUser(db, {
+        id: pubOwnerId,
+        email: `${pubOwnerId}@example.com`,
+        nickname: '广场公开策展人',
+      }),
+      seedUser(db, {
+        id: privOwnerId,
+        email: `${privOwnerId}@example.com`,
+        nickname: '广场私密策展人',
+        isPrivate: true,
+      }),
+      seedUser(db, {
+        id: member1Id,
+        email: `${member1Id}@example.com`,
+        nickname: '广场成员甲',
+      }),
+      seedUser(db, {
+        id: member2Id,
+        email: `${member2Id}@example.com`,
+        nickname: '广场成员乙',
+      }),
+    ]);
+
+    const futureBase = Date.now() + 3_600_000;
+    const t1 = new Date(futureBase + 1000).toISOString();
+    const t2 = new Date(futureBase + 2000).toISOString();
+    const t3 = new Date(futureBase + 3000).toISOString();
+    const t4 = new Date(futureBase + 4000).toISOString();
+
+    const validPackA = `${runPrefix}_dir_a`;
+    const validPackB = `${runPrefix}_dir_b`;
+    const emptyPack = `${runPrefix}_dir_empty`;
+    const privOwnerPack = `${runPrefix}_dir_priv`;
+
+    await db.batch([
+      db
+        .prepare(
+          'INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .bind(validPackA, pubOwnerId, '广场测试包A', 'desc A', t1, t1),
+      db
+        .prepare(
+          'INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .bind(validPackB, pubOwnerId, '广场测试包B', 'desc B', t2, t2),
+      db
+        .prepare(
+          'INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .bind(emptyPack, pubOwnerId, '广场零成员包', 'empty', t3, t3),
+      db
+        .prepare(
+          'INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .bind(privOwnerPack, privOwnerId, '广场私密作者包', 'priv', t4, t4),
+      db
+        .prepare(
+          'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(validPackA, member1Id, t1),
+      db
+        .prepare(
+          'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(validPackB, member1Id, t2),
+      db
+        .prepare(
+          'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(validPackB, member2Id, t2),
+      db
+        .prepare(
+          'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(privOwnerPack, member1Id, t4),
+    ]);
+
+    const res1 = await req('/api/starter-packs/directory?page=1&limit=1');
+    assert.equal(res1.status, 200);
+    assert.equal(res1.headers.get('vary'), 'Cookie');
+    assert.equal(
+      res1.headers.get('cache-control'),
+      'public, max-age=30, stale-while-revalidate=60',
+    );
+    const json1 = (await res1.json()) as {
+      packs: Array<{
+        id: string;
+        membersCount: number;
+        previewMembers: Array<{ id: string }>;
+      }>;
+      pagination: {
+        page: number;
+        limit: number;
+        total: number;
+        totalPages: number;
+        hasPrev: boolean;
+        hasNext: boolean;
+      };
+    };
+    assert.equal(json1.pagination.page, 1);
+    assert.equal(json1.pagination.limit, 1);
+    assert.ok(json1.pagination.total >= 2);
+    assert.equal(json1.pagination.hasPrev, false);
+    assert.equal(json1.pagination.hasNext, true);
+    assert.equal(json1.packs[0].id, validPackB);
+    assert.equal(json1.packs[0].membersCount, 2);
+    assert.equal(json1.packs[0].previewMembers.length, 2);
+
+    const res2 = await req('/api/starter-packs/directory?page=2&limit=1');
+    assert.equal(res2.status, 200);
+    const json2 = (await res2.json()) as {
+      packs: Array<{ id: string }>;
+      pagination: {
+        page: number;
+        hasPrev: boolean;
+      };
+    };
+    assert.equal(json2.pagination.page, 2);
+    assert.equal(json2.pagination.hasPrev, true);
+    assert.equal(json2.packs[0].id, validPackA);
+
+    const resAll = await req('/api/starter-packs/directory?page=1&limit=36');
+    assert.equal(resAll.status, 200);
+    const allIds = (
+      (await resAll.json()) as { packs: Array<{ id: string }> }
+    ).packs.map((p) => p.id);
+    assert.ok(allIds.includes(validPackA));
+    assert.ok(allIds.includes(validPackB));
+    assert.ok(!allIds.includes(emptyPack));
+    assert.ok(!allIds.includes(privOwnerPack));
+  });
 });
