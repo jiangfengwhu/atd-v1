@@ -2813,6 +2813,18 @@ export function CommunityPage() {
     setMobileAccountOpen(false);
     const previousUserId = user?.id;
     realtimeClient.disconnect();
+    // Unsubscribe current browser push endpoint before invalidating session
+    // when logging out the active account (or all accounts) to avoid cross-account leakage.
+    if (!options?.userId || options.userId === previousUserId || options.all) {
+      try {
+        const { cleanupPushSubscriptionOnLogout } = await import(
+          '@/lib/webPush'
+        );
+        await cleanupPushSubscriptionOnLogout();
+      } catch {
+        // Best-effort cleanup; never block logout
+      }
+    }
     try {
       const res = await api.logout(options);
       applyAccountTransition(res.activeUser, res.accounts, previousUserId);

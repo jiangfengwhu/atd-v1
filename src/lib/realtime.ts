@@ -461,6 +461,7 @@ export interface PushUserEventOptions {
 
 export interface PushUserEventResult {
   ok: boolean;
+  delivered?: number;
   skippedReason?: 'no_binding' | 'budget_exhausted';
   error?: string;
 }
@@ -514,8 +515,15 @@ export async function pushUserEventWithResult(
       );
       return { ok: false, error: errMsg };
     }
+    const data = (await res.json().catch(() => null)) as {
+      delivered?: unknown;
+    } | null;
+    const delivered =
+      typeof data?.delivered === 'number' && Number.isFinite(data.delivered)
+        ? data.delivered
+        : undefined;
     budget?.recordPushSuccess();
-    return { ok: true };
+    return { ok: true, delivered };
   } catch (err) {
     budget?.recordPushFailure();
     const errorMessage = err instanceof Error ? err.message : String(err);
