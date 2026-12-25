@@ -14,12 +14,6 @@ import { buildNotificationRecipientSafetyFilter } from './safety';
 
 export type PostSubscriptionPolicy = 'everyone' | 'followers' | 'none';
 
-export const POST_SUBSCRIPTION_POLICIES: readonly PostSubscriptionPolicy[] = [
-  'everyone',
-  'followers',
-  'none',
-];
-
 export const DEFAULT_POST_SUBSCRIPTION_POLICY: PostSubscriptionPolicy =
   'followers';
 

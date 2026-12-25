@@ -32,9 +32,6 @@ export type NotificationFilterAction = 'accept' | 'filter' | 'drop';
 export type NotificationFilteredReason =
   'not_following' | 'not_follower' | 'new_account' | 'no_avatar';
 
-export const NOTIFICATION_FILTER_ACTIONS: readonly NotificationFilterAction[] =
-  ['accept', 'filter', 'drop'];
-
 export const NEW_ACCOUNT_WINDOW_DAYS = 30;
 export const NEW_ACCOUNT_WINDOW_MS =
   NEW_ACCOUNT_WINDOW_DAYS * 24 * 60 * 60 * 1000;
@@ -230,20 +227,6 @@ export function evaluateNotificationPolicy(
   }
 
   return { action: 'accept', reason: null };
-}
-
-export function isNotificationAllowedByPreferences(
-  prefs: NotificationPreferences,
-  type: NotificationType,
-  recipientFollowsActor: boolean,
-): boolean {
-  const decision = evaluateNotificationPolicy(prefs, type, {
-    recipientFollowsActor,
-    actorFollowsRecipient: true,
-    actorCreatedAt: null,
-    actorAvatarUrl: 'https://example.invalid/avatar.png',
-  });
-  return decision.action === 'accept';
 }
 
 export async function getNotificationPreferences(
@@ -953,17 +936,6 @@ export function buildSerializedNotificationStatement(
        LIMIT 1`,
     )
     .bind(notificationId);
-}
-
-export async function fetchSerializedNotification(
-  db: D1Database,
-  notificationId: string,
-) {
-  const row = await buildSerializedNotificationStatement(
-    db,
-    notificationId,
-  ).first<NotificationRow>();
-  return row ? serializeNotification(row) : null;
 }
 
 /**

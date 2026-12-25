@@ -12,9 +12,9 @@ import {
   OFFICIAL_TRENDS_USER_ID,
 } from '../src/lib/official';
 import {
+  buildNotificationSuppressionStatement,
   getBlockStateBetween,
   hasBlockBetween,
-  shouldSuppressNotification,
 } from '../src/lib/safety';
 import {
   deleteModerationListCascade,
@@ -434,10 +434,12 @@ describe('Moderation Lists API & Dynamic Safety Filtering', () => {
       'Spammer notification must be hidden in mute mode',
     );
 
-    assert.equal(
-      await shouldSuppressNotification(db, subscriberId, spammerId),
-      true,
-    );
+    const suppressedRow = await buildNotificationSuppressionStatement(
+      db,
+      subscriberId,
+      spammerId,
+    ).first<{ ok: number }>();
+    assert.equal(Boolean(suppressedRow?.ok), true);
     // In mute mode, hasBlockBetween must be false
     assert.equal(await hasBlockBetween(db, subscriberId, spammerId), false);
 
@@ -620,14 +622,12 @@ describe('Moderation Lists API & Dynamic Safety Filtering', () => {
       await getBlockStateBetween(db, subscriberId, OFFICIAL_FEEDBACK_USER_ID),
       { isBlockedByMe: false, hasBlockedMe: false },
     );
-    assert.equal(
-      await shouldSuppressNotification(
-        db,
-        subscriberId,
-        OFFICIAL_FEEDBACK_USER_ID,
-      ),
-      false,
-    );
+    const officialSuppressedRow = await buildNotificationSuppressionStatement(
+      db,
+      subscriberId,
+      OFFICIAL_FEEDBACK_USER_ID,
+    ).first<{ ok: number }>();
+    assert.equal(Boolean(officialSuppressedRow?.ok), false);
 
     // Both self post and official post remain visible in feed under block-mode subscription
     const feedRes = await req(
