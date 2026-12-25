@@ -633,27 +633,6 @@ export function buildNotificationSuppressionStatement(
 }
 
 /**
- * Returns true if a notification from actorId to recipientId must be suppressed
- * due to bidirectional block, active mute with mute_notifications enabled,
- * or active moderation list subscription.
- */
-export async function shouldSuppressNotification(
-  db: D1Database,
-  recipientId: string,
-  actorId: string,
-  nowIso: string = new Date().toISOString(),
-): Promise<boolean> {
-  if (!recipientId || !actorId || recipientId === actorId) return false;
-  const row = await buildNotificationSuppressionStatement(
-    db,
-    recipientId,
-    actorId,
-    nowIso,
-  ).first<{ ok: number }>();
-  return Boolean(row?.ok);
-}
-
-/**
  * Builds index-backed NOT EXISTS clauses to hide content authored by
  * bidirectionally blocked users, actively muted users, or active moderation list members.
  * Always exempts viewerId themselves; block-mode moderation lists never apply to official accounts.
@@ -846,26 +825,6 @@ export function buildIsThreadMutedStatement(
        LIMIT 1`,
     )
     .bind(postId, userId);
-}
-
-/**
- * Returns true if the thread containing postId (normalized via COALESCE(thread_root_id, id))
- * is muted by userId. For 'quote' notifications, also checks the quoted post's thread root.
- */
-export async function isThreadMutedForUser(
-  db: D1Database,
-  userId: string,
-  postId: string | null | undefined,
-  options?: { type?: string },
-): Promise<boolean> {
-  if (!userId || !postId) return false;
-  const row = await buildIsThreadMutedStatement(
-    db,
-    userId,
-    postId,
-    options,
-  ).first<{ ok: number }>();
-  return Boolean(row?.ok);
 }
 
 /**

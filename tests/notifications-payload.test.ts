@@ -7,8 +7,10 @@ import { getPlatformProxy } from 'wrangler';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
 import {
-  fetchSerializedNotification,
+  buildSerializedNotificationStatement,
   NOTIFICATION_POST_CONTENT_PREVIEW_SQL,
+  type NotificationRow,
+  serializeNotification,
 } from '../src/lib/notifications';
 import { makeContentPreview } from '../src/lib/validation';
 import { notificationRoutes } from '../src/routes/notifications';
@@ -221,7 +223,7 @@ describe('Notification post payload trimming and preview consistency', () => {
     }
   });
 
-  it('omits post.content and preserves contentPreview & imageUrl in GET /api/notifications and fetchSerializedNotification', async () => {
+  it('omits post.content and preserves contentPreview & imageUrl in GET /api/notifications and buildSerializedNotificationStatement', async () => {
     const res = await req('/api/notifications?limit=20');
     assert.equal(res.status, 200);
     const data = (await res.json()) as {
@@ -267,8 +269,12 @@ describe('Notification post payload trimming and preview consistency', () => {
     assert.ok(followItem);
     assert.equal(followItem.post, null);
 
-    // Realtime helper fetchSerializedNotification matches the same contract
-    const rtLong = await fetchSerializedNotification(db, longNotifId);
+    // Realtime statement + serializer match the same contract
+    const rtLongRow = await buildSerializedNotificationStatement(
+      db,
+      longNotifId,
+    ).first<NotificationRow>();
+    const rtLong = rtLongRow ? serializeNotification(rtLongRow) : null;
     assert.ok(rtLong?.post);
     assert.equal('content' in rtLong.post, false);
     assert.deepEqual(rtLong.post, {
@@ -277,16 +283,32 @@ describe('Notification post payload trimming and preview consistency', () => {
       imageUrl: '/api/uploads/sample-long.png',
     });
 
-    const rtLeadingWs = await fetchSerializedNotification(db, leadingWsNotifId);
+    const rtLeadingWsRow = await buildSerializedNotificationStatement(
+      db,
+      leadingWsNotifId,
+    ).first<NotificationRow>();
+    const rtLeadingWs = rtLeadingWsRow
+      ? serializeNotification(rtLeadingWsRow)
+      : null;
     assert.ok(rtLeadingWs?.post);
     assert.equal(
       rtLeadingWs.post.contentPreview,
       makeContentPreview(leadingWsPostContent, 80),
     );
 
-    const rtDeleted = await fetchSerializedNotification(db, deletedPostNotifId);
+    const rtDeletedRow = await buildSerializedNotificationStatement(
+      db,
+      deletedPostNotifId,
+    ).first<NotificationRow>();
+    const rtDeleted = rtDeletedRow ? serializeNotification(rtDeletedRow) : null;
     assert.ok(rtDeleted);
     assert.equal(rtDeleted.post, null);
+
+    const rtMissingRow = await buildSerializedNotificationStatement(
+      db,
+      `${prefix}_missing`,
+    ).first<NotificationRow>();
+    assert.equal(rtMissingRow, null);
   });
 
   it('still filters muted words appearing past the 240-char SQL preview window', async () => {

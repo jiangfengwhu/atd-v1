@@ -12,7 +12,7 @@ import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
-  isNotificationAllowedByPreferences,
+  evaluateNotificationPolicy,
   mapUnreadByTypeRows,
   sumUnreadByType,
 } from '../src/lib/notifications';
@@ -133,17 +133,22 @@ async function explainPlanDetails(
 
 describe('follow_request notification pure helpers', () => {
   it('always allows follow_request notifications regardless of preferences', () => {
-    assert.equal(
-      isNotificationAllowedByPreferences(
+    assert.deepEqual(
+      evaluateNotificationPolicy(
         {
           ...DEFAULT_NOTIFICATION_PREFERENCES,
           follow: false,
           onlyFromFollowing: true,
         },
         'follow_request',
-        false,
+        {
+          recipientFollowsActor: false,
+          actorFollowsRecipient: false,
+          actorCreatedAt: null,
+          actorAvatarUrl: null,
+        },
       ),
-      true,
+      { action: 'accept', reason: null },
     );
   });
 
