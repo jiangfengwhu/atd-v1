@@ -771,6 +771,11 @@ export interface UnreadByType {
   quote: number;
 }
 
+export type NotificationFilterAction = 'accept' | 'filter' | 'drop';
+
+export type NotificationFilteredReason =
+  'not_following' | 'not_follower' | 'new_account' | 'no_avatar';
+
 export interface NotificationPreferences {
   like: boolean;
   comment: boolean;
@@ -779,6 +784,10 @@ export interface NotificationPreferences {
   quote: boolean;
   follow: boolean;
   onlyFromFollowing: boolean;
+  forNotFollowing: NotificationFilterAction;
+  forNotFollowers: NotificationFilterAction;
+  forNewAccounts: NotificationFilterAction;
+  forNoAvatar: NotificationFilterAction;
 }
 
 export type NotificationActorSummary = PostAuthor & {
@@ -794,6 +803,7 @@ export interface NotificationItem {
   contentPreview: string;
   createdAt: string;
   latestCreatedAt?: string;
+  filteredReason?: NotificationFilteredReason | null;
   followRequestStatus?: 'pending' | 'approved' | 'resolved';
   actor: NotificationActorSummary;
   actors?: NotificationActorSummary[];
@@ -2151,7 +2161,7 @@ export const api = {
 
   // Notifications
   listNotifications: (params?: {
-    type?: 'all' | NotificationType;
+    type?: 'all' | 'filtered' | NotificationType;
     limit?: number;
     offset?: number;
     grouped?: boolean;
@@ -2169,6 +2179,7 @@ export const api = {
       total: number;
       unreadCount: number;
       unreadByType: UnreadByType;
+      filteredCount?: number;
     }>(`/api/notifications${qs ? `?${qs}` : ''}`);
   },
 
@@ -2194,9 +2205,41 @@ export const api = {
     requestJson<{
       notificationsUnread: number;
       unreadByType: UnreadByType;
+      filteredCount?: number;
       messagesUnread: number;
       totalUnread: number;
     }>('/api/notifications/unread-count'),
+
+  approveFilteredNotification: (id: string) =>
+    requestJson<{
+      ok: true;
+      id: string;
+      alreadyApproved?: boolean;
+      notification: NotificationItem | null;
+      unreadCount: number;
+      unreadByType: UnreadByType;
+      filteredCount: number;
+    }>(`/api/notifications/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+    }),
+
+  dismissFilteredNotification: (id: string) =>
+    requestJson<{
+      ok: true;
+      id: string;
+      filteredCount: number;
+    }>(`/api/notifications/filtered/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  clearFilteredNotifications: () =>
+    requestJson<{
+      ok: true;
+      deletedCount: number;
+      filteredCount: number;
+    }>('/api/notifications/filtered', {
+      method: 'DELETE',
+    }),
 
   markNotificationsRead: (
     payload:

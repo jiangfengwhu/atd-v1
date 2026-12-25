@@ -6,6 +6,7 @@ import {
   CheckCheck,
   ChevronDown,
   ChevronUp,
+  Filter,
   Heart,
   Layers,
   Loader2,
@@ -14,6 +15,8 @@ import {
   RefreshCw,
   Repeat2,
   Settings,
+  ShieldAlert,
+  Trash2,
   UserCheck,
   UserPlus,
   Users,
@@ -36,6 +39,7 @@ import {
   ApiError,
   api,
   type NotificationActorSummary,
+  type NotificationFilteredReason,
   type NotificationItem,
   type NotificationType,
   type UnreadByType,
@@ -58,7 +62,7 @@ import {
 } from '@/lib/safetySync';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
-type FilterType = 'all' | NotificationType;
+type FilterType = 'all' | 'filtered' | NotificationType;
 
 interface NotificationsViewProps {
   onUnreadUpdated: (unreadCount: number) => void;
@@ -76,7 +80,15 @@ const FILTER_TABS: Array<{ value: FilterType; label: string }> = [
   { value: 'quote', label: '引用' },
   { value: 'follow', label: '关注' },
   { value: 'follow_request', label: '关注申请' },
+  { value: 'filtered', label: '已过滤' },
 ];
+
+const FILTERED_REASON_LABELS: Record<NotificationFilteredReason, string> = {
+  not_following: '未关注的人',
+  not_follower: '非粉丝',
+  new_account: '新注册账号',
+  no_avatar: '无自定义头像',
+};
 
 const EMPTY_STATE_BY_FILTER: Record<
   FilterType,
@@ -114,6 +126,11 @@ const EMPTY_STATE_BY_FILTER: Record<
   follow_request: {
     title: '暂无待审批关注申请',
     description: '开启私密账号后，新的关注申请会出现在这里等待你的批准或拒绝',
+  },
+  filtered: {
+    title: '暂无已过滤通知',
+    description:
+      '命中“移入已过滤”策略的低信任来源提醒会收纳在这里，方便你随时审阅放行或忽略',
   },
 };
 
@@ -204,8 +221,13 @@ export function NotificationsView({
   const [unreadCount, setUnreadCount] = React.useState(0);
   const [unreadByType, setUnreadByType] =
     React.useState<UnreadByType>(EMPTY_UNREAD_BY_TYPE);
+  const [filteredCount, setFilteredCount] = React.useState(0);
   const [markingAll, setMarkingAll] = React.useState(false);
   const [markingCategory, setMarkingCategory] = React.useState(false);
+  const [clearingFiltered, setClearingFiltered] = React.useState(false);
+  const [filteredActionBusyIds, setFilteredActionBusyIds] = React.useState<
+    Set<string>
+  >(() => new Set());
   const [actionError, setActionError] = React.useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [requestActionBusyIds, setRequestActionBusyIds] = React.useState<
@@ -268,6 +290,9 @@ export function NotificationsView({
       if (isMountedRef.current && isCurrent()) {
         setUnreadCount(res.unreadCount);
         setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+        if (typeof res.filteredCount === 'number') {
+          setFilteredCount(res.filteredCount);
+        }
         onUnreadUpdated(res.unreadCount);
       }
       return {
@@ -289,6 +314,9 @@ export function NotificationsView({
         if (isMountedRef.current && isCurrent()) {
           setUnreadCount(res.unreadCount);
           setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+          if (typeof res.filteredCount === 'number') {
+            setFilteredCount(res.filteredCount);
+          }
           onUnreadUpdated(res.unreadCount);
         }
         return {
@@ -311,6 +339,9 @@ export function NotificationsView({
         if (isCurrent()) {
           setUnreadCount(res.unreadCount);
           setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+          if (typeof res.filteredCount === 'number') {
+            setFilteredCount(res.filteredCount);
+          }
           onUnreadUpdated(res.unreadCount);
         }
         return {
@@ -522,6 +553,7 @@ export function NotificationsView({
   const handleMarkCategoryRead = async () => {
     if (
       filter === 'all' ||
+      filter === 'filtered' ||
       (unreadByType[filter] ?? 0) === 0 ||
       markingCategory ||
       markingAll
@@ -832,10 +864,118 @@ export function NotificationsView({
     }
   };
 
+  const handleApproveFilteredNotification = async (item: NotificationItem) => {
+    if (filteredActionBusyIds.has(item.id) || clearingFiltered) return;
+    setActionError(null);
+    setFilteredActionBusyIds((prev) => {
+      const next = new Set(prev);
+      next.add(item.id);
+      return next;
+    });
+
+    try {
+      const res = await api.approveFilteredNotification(item.id);
+      if (!isMountedRef.current) return;
+      setNotifications((prev) => prev.filter((n) => n.id !== item.id));
+      setNotificationsTotal((prev) => Math.max(0, prev - 1));
+      setFilteredCount(res.filteredCount);
+      setUnreadCount(res.unreadCount);
+      setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+      onUnreadUpdated(res.unreadCount);
+      onToast?.('已放行至主通知列表', 'success');
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      const msg =
+        err instanceof ApiError ? err.message : '放行通知失败，请稍后重试';
+      setActionError(msg);
+      onToast?.(msg, 'error');
+    } finally {
+      if (isMountedRef.current) {
+        setFilteredActionBusyIds((prev) => {
+          if (!prev.has(item.id)) return prev;
+          const next = new Set(prev);
+          next.delete(item.id);
+          return next;
+        });
+      }
+    }
+  };
+
+  const handleDismissFilteredNotification = async (item: NotificationItem) => {
+    if (filteredActionBusyIds.has(item.id) || clearingFiltered) return;
+    setActionError(null);
+    setFilteredActionBusyIds((prev) => {
+      const next = new Set(prev);
+      next.add(item.id);
+      return next;
+    });
+
+    try {
+      const res = await api.dismissFilteredNotification(item.id);
+      if (!isMountedRef.current) return;
+      setNotifications((prev) => prev.filter((n) => n.id !== item.id));
+      setNotificationsTotal((prev) => Math.max(0, prev - 1));
+      setFilteredCount(res.filteredCount);
+      onToast?.('已忽略该通知', 'info');
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      const msg =
+        err instanceof ApiError ? err.message : '忽略通知失败，请稍后重试';
+      setActionError(msg);
+      onToast?.(msg, 'error');
+    } finally {
+      if (isMountedRef.current) {
+        setFilteredActionBusyIds((prev) => {
+          if (!prev.has(item.id)) return prev;
+          const next = new Set(prev);
+          next.delete(item.id);
+          return next;
+        });
+      }
+    }
+  };
+
+  const handleClearAllFiltered = async () => {
+    if (
+      clearingFiltered ||
+      (filteredCount === 0 && notifications.length === 0)
+    ) {
+      return;
+    }
+    setClearingFiltered(true);
+    setActionError(null);
+    try {
+      await api.clearFilteredNotifications();
+      if (!isMountedRef.current) return;
+      setNotifications([]);
+      setNotificationsTotal(0);
+      setFilteredCount(0);
+      onToast?.('已清空全部已过滤通知', 'info');
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : '清空已过滤通知失败，请稍后重试';
+      setActionError(msg);
+      onToast?.(msg, 'error');
+    } finally {
+      if (isMountedRef.current) {
+        setClearingFiltered(false);
+      }
+    }
+  };
+
   const handleOpenNotification = async (item: NotificationItem) => {
+    const isFilteredItem =
+      filter === 'filtered' || Boolean(item.filteredReason);
     const isDeletedPost =
       item.type !== 'follow' && item.type !== 'follow_request' && !item.post;
     if (isDeletedPost) {
+      if (isFilteredItem) {
+        onToast?.('原动态已被删除，无法跳转查看');
+        return;
+      }
       if (!item.isRead) {
         const marked = await markSingleNotificationRead(item);
         if (marked) {
@@ -847,7 +987,9 @@ export function NotificationsView({
       return;
     }
 
-    void markSingleNotificationRead(item);
+    if (!isFilteredItem) {
+      void markSingleNotificationRead(item);
+    }
 
     if (item.type === 'follow' && isGroupedNotificationCard(item)) {
       toggleExpandGroup(item);
@@ -870,6 +1012,7 @@ export function NotificationsView({
 
   const getTabUnreadCount = (tab: FilterType) => {
     if (tab === 'all') return unreadCount;
+    if (tab === 'filtered') return 0;
     return unreadByType[tab] ?? 0;
   };
 
@@ -893,38 +1036,62 @@ export function NotificationsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {filter !== 'all' && getTabUnreadCount(filter) > 0 && (
+          {filter === 'filtered' ? (
             <Button
               type="button"
               variant="outline"
               size="sm"
-              disabled={markingCategory || markingAll}
-              onClick={handleMarkCategoryRead}
+              data-testid="notifications-clear-filtered-btn"
+              disabled={
+                clearingFiltered ||
+                (filteredCount === 0 && notifications.length === 0)
+              }
+              onClick={() => void handleClearAllFiltered()}
               className="h-9 rounded-full px-4 text-xs font-semibold"
             >
-              {markingCategory ? (
+              {clearingFiltered ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <CheckCheck className="h-3.5 w-3.5" />
+                <Trash2 className="h-3.5 w-3.5" />
               )}
-              将本分类标为已读
+              全部清空
             </Button>
+          ) : (
+            <>
+              {filter !== 'all' && getTabUnreadCount(filter) > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={markingCategory || markingAll}
+                  onClick={handleMarkCategoryRead}
+                  className="h-9 rounded-full px-4 text-xs font-semibold"
+                >
+                  {markingCategory ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CheckCheck className="h-3.5 w-3.5" />
+                  )}
+                  将本分类标为已读
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={unreadCount === 0 || markingAll || markingCategory}
+                onClick={handleMarkAllRead}
+                className="h-9 rounded-full px-4 text-xs font-semibold"
+              >
+                {markingAll ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CheckCheck className="h-3.5 w-3.5" />
+                )}
+                全部标为已读
+              </Button>
+            </>
           )}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={unreadCount === 0 || markingAll || markingCategory}
-            onClick={handleMarkAllRead}
-            className="h-9 rounded-full px-4 text-xs font-semibold"
-          >
-            {markingAll ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <CheckCheck className="h-3.5 w-3.5" />
-            )}
-            全部标为已读
-          </Button>
           <Button
             type="button"
             variant="outline"
@@ -938,13 +1105,14 @@ export function NotificationsView({
         </div>
       </div>
 
-      {/* Category Filter Tabs with Per-Type Unread Red Dots */}
+      {/* Category Filter Tabs with Per-Type Unread Red Dots and Neutral Filtered Badge */}
       <div
         role="tablist"
         aria-label="通知分类"
         className="inline-flex flex-wrap gap-1.5 rounded-full border border-line-subtle bg-surface p-1.5 shadow-card"
       >
         {FILTER_TABS.map((tab) => {
+          const isFilteredTab = tab.value === 'filtered';
           const tabUnread = getTabUnreadCount(tab.value);
           return (
             <button
@@ -952,6 +1120,7 @@ export function NotificationsView({
               type="button"
               role="tab"
               aria-selected={filter === tab.value}
+              data-testid={`notifications-tab-${tab.value}`}
               onClick={() => handleSelectFilter(tab.value)}
               className={cn(
                 'relative inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition',
@@ -961,7 +1130,21 @@ export function NotificationsView({
               )}
             >
               <span>{tab.label}</span>
-              {tabUnread > 0 && (
+              {isFilteredTab && filteredCount > 0 && (
+                <span
+                  data-testid="notifications-filtered-count-badge"
+                  title={`有 ${filteredCount} 条已过滤通知待审阅`}
+                  className={cn(
+                    'inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1.5 text-[10px] font-semibold leading-none',
+                    filter === tab.value
+                      ? 'bg-white/20 text-accent-foreground'
+                      : 'border border-line-strong bg-surface-muted text-ink-secondary',
+                  )}
+                >
+                  {filteredCount > 99 ? '99+' : filteredCount}
+                </span>
+              )}
+              {!isFilteredTab && tabUnread > 0 && (
                 <span
                   role="status"
                   aria-label={`${tab.label}有 ${tabUnread} 条未读`}
@@ -974,6 +1157,20 @@ export function NotificationsView({
           );
         })}
       </div>
+
+      {filter === 'filtered' && (
+        <div
+          data-testid="notifications-filtered-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-line-subtle bg-surface-subtle px-4 py-3 text-xs text-ink-secondary"
+        >
+          <div className="flex items-start gap-2">
+            <Filter className="mt-0.5 h-4 w-4 shrink-0 text-ink-muted" />
+            <span>
+              以下通知命中了你的来源过滤规则，已自动隔离且不计入主未读红点。点击“放行”可移回主通知列表，点击“忽略”或“全部清空”将永久移除。
+            </span>
+          </div>
+        </div>
+      )}
 
       {lastMutedThread && (
         <div
@@ -1052,6 +1249,13 @@ export function NotificationsView({
                 item.type !== 'follow_request' &&
                 !item.post;
               const isFollowRequest = item.type === 'follow_request';
+              const isFilteredItem =
+                filter === 'filtered' || Boolean(item.filteredReason);
+              const isFilteredBusy =
+                filteredActionBusyIds.has(item.id) || clearingFiltered;
+              const filteredReasonLabel = item.filteredReason
+                ? FILTERED_REASON_LABELS[item.filteredReason]
+                : null;
               const localDecision = requestDecisions[item.actor.id];
               const isRequestPending =
                 isFollowRequest &&
@@ -1103,12 +1307,12 @@ export function NotificationsView({
                     className={cn(
                       'flex items-start justify-between gap-3 sm:gap-4 rounded-2xl border p-3.5 sm:p-4 transition',
                       isDeletedPost
-                        ? item.isRead
+                        ? item.isRead || isFilteredItem
                           ? 'border-line-subtle bg-surface opacity-70'
                           : 'border-accent/30 bg-surface-elevated opacity-75 shadow-sm'
                         : cn(
                             'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2',
-                            item.isRead
+                            item.isRead || isFilteredItem
                               ? 'border-line-subtle bg-surface hover:border-line-strong hover:bg-surface-subtle'
                               : 'border-accent/30 bg-surface-elevated shadow-sm hover:border-accent/50',
                           ),
@@ -1159,7 +1363,9 @@ export function NotificationsView({
                           aria-label={`查看 ${item.actor.nickname} 的主页`}
                           onClick={(e) => {
                             e.stopPropagation();
-                            void markSingleNotificationRead(item);
+                            if (!isFilteredItem) {
+                              void markSingleNotificationRead(item);
+                            }
                             onOpenUserProfile(item.actor.id);
                           }}
                           className="relative shrink-0 mt-0.5 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
@@ -1170,7 +1376,7 @@ export function NotificationsView({
                             avatarUrl={item.actor.avatarUrl}
                             size="md"
                           />
-                          {!item.isRead && (
+                          {!item.isRead && !isFilteredItem && (
                             <span
                               role="img"
                               aria-label="未读"
@@ -1195,6 +1401,15 @@ export function NotificationsView({
                               <Icon className="h-3 w-3" />
                               {meta.label}
                             </Badge>
+                            {filteredReasonLabel && (
+                              <span
+                                data-testid="notification-filtered-reason-badge"
+                                className="inline-flex items-center gap-1 rounded-full border border-line-strong bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+                              >
+                                <ShieldAlert className="h-3 w-3 text-ink-muted" />
+                                已过滤：{filteredReasonLabel}
+                              </span>
+                            )}
                             {item.post?.threadCount &&
                               item.post.threadCount > 1 && (
                                 <span className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-muted">
@@ -1206,7 +1421,8 @@ export function NotificationsView({
                               {formatRelativeTime(displayTimestamp)}
                             </span>
                           </div>
-                          {item.type !== 'follow' &&
+                          {!isFilteredItem &&
+                            item.type !== 'follow' &&
                             item.type !== 'follow_request' &&
                             item.post && (
                               <button
@@ -1511,7 +1727,45 @@ export function NotificationsView({
                       </div>
                     </div>
 
-                    {isFollowRequest && (
+                    {isFilteredItem && (
+                      <div className="flex shrink-0 items-center gap-2 self-center">
+                        <Button
+                          type="button"
+                          size="sm"
+                          data-testid={`notification-approve-filtered-${item.id}`}
+                          disabled={isFilteredBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleApproveFilteredNotification(item);
+                          }}
+                          className="h-8 px-3 text-xs"
+                        >
+                          {isFilteredBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Check className="h-3.5 w-3.5" />
+                          )}
+                          放行
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          data-testid={`notification-dismiss-filtered-${item.id}`}
+                          disabled={isFilteredBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDismissFilteredNotification(item);
+                          }}
+                          className="h-8 px-3 text-xs"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          忽略
+                        </Button>
+                      </div>
+                    )}
+
+                    {!isFilteredItem && isFollowRequest && (
                       <div className="flex shrink-0 items-center gap-2 self-center">
                         {isRequestPending ? (
                           <>

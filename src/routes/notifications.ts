@@ -1,15 +1,19 @@
 import { Hono } from 'hono';
 import { runInBackground } from '../lib/background';
 import {
+  buildNotificationsFilteredCountStatement,
   buildNotificationsUnreadByTypeStatement,
+  buildSerializedNotificationStatement,
   FOLLOW_REQUEST_APPROVED_PREVIEW,
   GROUPED_NOTIFICATION_IDS_LIMIT,
   GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT,
   type GroupedNotificationRow,
   getNotificationPreferences,
+  isValidNotificationFilterAction,
   mapUnreadByTypeRows,
   NOTIFICATION_GROUP_KEY_SQL,
   NOTIFICATION_POST_CONTENT_PREVIEW_SQL,
+  type NotificationFilterAction,
   type NotificationPreferences,
   type NotificationRow,
   type NotificationType,
@@ -41,6 +45,8 @@ const VALID_TYPES = new Set([
   'repost',
   'quote',
 ]);
+
+const VALID_QUERY_TYPES = new Set([...VALID_TYPES, 'filtered']);
 
 function buildGroupWhereClause(
   parsed: ParsedNotificationGroupKey,
@@ -95,7 +101,7 @@ notificationRoutes.get('/', async (c) => {
   const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
 
   if (
-    !VALID_TYPES.has(type) ||
+    !VALID_QUERY_TYPES.has(type) ||
     grouped === null ||
     limitRaw === '' ||
     offsetRaw === '' ||
@@ -107,6 +113,9 @@ notificationRoutes.get('/', async (c) => {
   ) {
     return c.json({ error: '通知查询参数无效' }, 400);
   }
+
+  const isFilteredQuery = type === 'filtered';
+  const useGrouped = grouped && !isFilteredQuery;
 
   const safety = buildNotificationVisibilityFilter(
     'n.actor_id',
@@ -130,11 +139,14 @@ notificationRoutes.get('/', async (c) => {
     clauses.push(...mutedWords.clauses);
     safetyParams.push(...mutedWords.params);
   }
-  const baseWhere =
-    type === 'all' ? 'n.recipient_id = ?' : 'n.recipient_id = ? AND n.type = ?';
+  const baseWhere = isFilteredQuery
+    ? 'n.recipient_id = ? AND n.filtered_reason IS NOT NULL'
+    : type === 'all'
+      ? 'n.recipient_id = ? AND n.filtered_reason IS NULL'
+      : 'n.recipient_id = ? AND n.type = ? AND n.filtered_reason IS NULL';
   const whereSql = `${baseWhere} AND ${clauses.join(' AND ')}`;
   const filterBindings =
-    type === 'all'
+    isFilteredQuery || type === 'all'
       ? [user.id, ...safetyParams]
       : [user.id, type, ...safetyParams];
   const needsPostsJoin = hasNotificationMutedWords || hasMutedThreads;
@@ -151,6 +163,15 @@ notificationRoutes.get('/', async (c) => {
       hasMutedThreads,
     },
   );
+  const filteredCountStmt = buildNotificationsFilteredCountStatement(
+    c.env.DB,
+    user.id,
+    {
+      nowIso,
+      hasMutedWordRules: hasNotificationMutedWords,
+      hasMutedThreads,
+    },
+  );
   const isThreadMutedSql = hasMutedThreads
     ? `CASE WHEN p.id IS NOT NULL AND EXISTS (
               SELECT 1 FROM user_muted_threads umt_me
@@ -159,7 +180,7 @@ notificationRoutes.get('/', async (c) => {
             ) THEN 1 ELSE 0 END AS is_thread_muted`
     : '0 AS is_thread_muted';
 
-  if (!grouped) {
+  if (!useGrouped) {
     const countStmt = c.env.DB.prepare(
       `SELECT COUNT(*) AS total ${countFromSql} WHERE ${whereSql}`,
     ).bind(...filterBindings);
@@ -168,7 +189,7 @@ notificationRoutes.get('/', async (c) => {
       : [...filterBindings, limit, offset];
     const rowsStmt = c.env.DB.prepare(
       `SELECT n.id, n.recipient_id, n.actor_id, n.type, n.post_id, n.comment_id,
-              n.content_preview, n.is_read, n.created_at,
+              n.content_preview, n.is_read, n.created_at, n.filtered_reason,
               u.nickname AS actor_nickname, u.avatar_seed AS actor_avatar_seed,
               COALESCE(up.avatar_url, '') AS actor_avatar_url,
               COALESCE(up.bio, '') AS actor_bio,
@@ -191,23 +212,34 @@ notificationRoutes.get('/', async (c) => {
        LIMIT ? OFFSET ?`,
     ).bind(...rowsBindings);
 
-    const [countRes, unreadRes, rowsRes] = await c.env.DB.batch([
-      countStmt,
-      unreadStmt,
-      rowsStmt,
-    ]);
+    const batchStmts = isFilteredQuery
+      ? [countStmt, unreadStmt, rowsStmt]
+      : [countStmt, unreadStmt, rowsStmt, filteredCountStmt];
+    const batchResults = await c.env.DB.batch(batchStmts);
+    const countRes = batchResults[0];
+    const unreadRes = batchResults[1];
+    const rowsRes = batchResults[2];
+    const filteredCountRes = isFilteredQuery ? undefined : batchResults[3];
 
     const countRow = countRes.results?.[0] as { total: number } | undefined;
+    const total = Number(countRow?.total ?? 0);
     const unreadByType = mapUnreadByTypeRows(
       unreadRes.results as UnreadByTypeRow[] | undefined,
     );
+    const filteredCount = isFilteredQuery
+      ? total
+      : Number(
+          (filteredCountRes?.results?.[0] as { cnt?: number } | undefined)
+            ?.cnt ?? 0,
+        );
     const rows = (rowsRes.results ?? []) as NotificationRow[];
 
     return c.json({
       notifications: rows.map(serializeNotification),
-      total: Number(countRow?.total ?? 0),
+      total,
       unreadCount: sumUnreadByType(unreadByType),
       unreadByType,
+      filteredCount,
     });
   }
 
@@ -326,15 +358,16 @@ notificationRoutes.get('/', async (c) => {
      ORDER BY rn.latest_created_at DESC, rn.id DESC`,
   ).bind(...groupedRowsBindings);
 
-  const [countRes, unreadRes, rowsRes] = await c.env.DB.batch([
-    groupedCountStmt,
-    unreadStmt,
-    groupedRowsStmt,
-  ]);
+  const [countRes, unreadRes, rowsRes, filteredCountRes] = await c.env.DB.batch(
+    [groupedCountStmt, unreadStmt, groupedRowsStmt, filteredCountStmt],
+  );
 
   const countRow = countRes.results?.[0] as { total: number } | undefined;
   const unreadByType = mapUnreadByTypeRows(
     unreadRes.results as UnreadByTypeRow[] | undefined,
+  );
+  const filteredCount = Number(
+    (filteredCountRes.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0,
   );
   const rows = (rowsRes.results ?? []) as GroupedNotificationRow[];
 
@@ -343,6 +376,7 @@ notificationRoutes.get('/', async (c) => {
     total: Number(countRow?.total ?? 0),
     unreadCount: sumUnreadByType(unreadByType),
     unreadByType,
+    filteredCount,
   });
 });
 
@@ -410,7 +444,7 @@ notificationRoutes.get('/groups/:groupKey/actors', async (c) => {
   const fromSql = needsPostsJoin
     ? 'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id'
     : 'FROM notifications n';
-  const whereSql = `n.recipient_id = ? AND ${clauses.join(' AND ')}`;
+  const whereSql = `n.recipient_id = ? AND n.filtered_reason IS NULL AND ${clauses.join(' AND ')}`;
 
   const countStmt = c.env.DB.prepare(
     `SELECT COUNT(DISTINCT n.actor_id) AS total ${fromSql} WHERE ${whereSql}`,
@@ -471,13 +505,18 @@ notificationRoutes.get('/unread-count', async (c) => {
     return c.json({ error: '请先登录' }, 401);
   }
 
-  const [unreadRes, messagesRes] = await c.env.DB.batch([
+  const [unreadRes, messagesRes, filteredCountRes] = await c.env.DB.batch([
     buildNotificationsUnreadByTypeStatement(c.env.DB, user.id, {
       nowIso,
       hasMutedWordRules: hasNotificationMutedWords,
       hasMutedThreads,
     }),
     buildMessagesUnreadCountStatement(c.env.DB, user.id),
+    buildNotificationsFilteredCountStatement(c.env.DB, user.id, {
+      nowIso,
+      hasMutedWordRules: hasNotificationMutedWords,
+      hasMutedThreads,
+    }),
   ]);
 
   const unreadByType = mapUnreadByTypeRows(
@@ -486,9 +525,13 @@ notificationRoutes.get('/unread-count', async (c) => {
   const messagesRow = messagesRes.results?.[0] as { cnt: number } | undefined;
   const messagesUnread = Number(messagesRow?.cnt ?? 0);
   const notificationsUnread = sumUnreadByType(unreadByType);
+  const filteredCount = Number(
+    (filteredCountRes.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0,
+  );
   return c.json({
     notificationsUnread,
     unreadByType,
+    filteredCount,
     messagesUnread,
     totalUnread: notificationsUnread + messagesUnread,
   });
@@ -566,7 +609,7 @@ notificationRoutes.post('/read', async (c) => {
     const updateStmt = c.env.DB.prepare(
       `UPDATE notifications
        SET is_read = 1
-       WHERE recipient_id = ? AND is_read = 0 AND ${groupWhere.clause}`,
+       WHERE recipient_id = ? AND is_read = 0 AND filtered_reason IS NULL AND ${groupWhere.clause}`,
     ).bind(user.id, ...groupWhere.params);
 
     const [, unreadRes] = await c.env.DB.batch([updateStmt, unreadStmt]);
@@ -601,10 +644,10 @@ notificationRoutes.post('/read', async (c) => {
     const updateStmt =
       body.type === 'all'
         ? c.env.DB.prepare(
-            'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND is_read = 0',
+            'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND is_read = 0 AND filtered_reason IS NULL',
           ).bind(user.id)
         : c.env.DB.prepare(
-            'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND type = ? AND is_read = 0',
+            'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND type = ? AND is_read = 0 AND filtered_reason IS NULL',
           ).bind(user.id, body.type);
 
     const [, unreadRes] = await c.env.DB.batch([updateStmt, unreadStmt]);
@@ -632,7 +675,7 @@ notificationRoutes.post('/read', async (c) => {
 
   if (body.all === true) {
     const updateStmt = c.env.DB.prepare(
-      'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND is_read = 0',
+      'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND is_read = 0 AND filtered_reason IS NULL',
     ).bind(user.id);
 
     const [, unreadRes] = await c.env.DB.batch([updateStmt, unreadStmt]);
@@ -679,7 +722,7 @@ notificationRoutes.post('/read', async (c) => {
   const updateStmt = c.env.DB.prepare(
     `UPDATE notifications
      SET is_read = 1
-     WHERE recipient_id = ? AND is_read = 0 AND id IN (${placeholders})`,
+     WHERE recipient_id = ? AND is_read = 0 AND filtered_reason IS NULL AND id IN (${placeholders})`,
   ).bind(user.id, ...uniqueIds);
 
   const [, unreadRes] = await c.env.DB.batch([updateStmt, unreadStmt]);
@@ -700,6 +743,149 @@ notificationRoutes.post('/read', async (c) => {
   );
 
   return c.json({ ok: true, unreadCount, unreadByType });
+});
+
+notificationRoutes.post('/:id/approve', async (c) => {
+  const nowIso = new Date().toISOString();
+  const { user, hasNotificationMutedWords, hasMutedThreads } =
+    await getSessionUserForNotifications(c, nowIso);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const notificationId = c.req.param('id')?.trim();
+  if (!notificationId) {
+    return c.json({ error: '通知 ID 无效' }, 400);
+  }
+
+  const updateRes = await c.env.DB.prepare(
+    `UPDATE notifications
+     SET filtered_reason = NULL
+     WHERE id = ? AND recipient_id = ? AND filtered_reason IS NOT NULL`,
+  )
+    .bind(notificationId, user.id)
+    .run();
+
+  const changed = Number(updateRes.meta.changes ?? 0);
+  if (changed === 0) {
+    const existing = await c.env.DB.prepare(
+      'SELECT id FROM notifications WHERE id = ? AND recipient_id = ? LIMIT 1',
+    )
+      .bind(notificationId, user.id)
+      .first<{ id: string }>();
+    if (!existing) {
+      return c.json({ error: '已过滤通知不存在或已处理' }, 404);
+    }
+  }
+
+  const [notifRes, unreadRes, filteredCountRes] = await c.env.DB.batch([
+    buildSerializedNotificationStatement(c.env.DB, notificationId),
+    buildNotificationsUnreadByTypeStatement(c.env.DB, user.id, {
+      nowIso,
+      hasMutedWordRules: hasNotificationMutedWords,
+      hasMutedThreads,
+    }),
+    buildNotificationsFilteredCountStatement(c.env.DB, user.id, {
+      nowIso,
+      hasMutedWordRules: hasNotificationMutedWords,
+      hasMutedThreads,
+    }),
+  ]);
+
+  const notifRow = notifRes.results?.[0] as NotificationRow | undefined;
+  const notification = notifRow ? serializeNotification(notifRow) : null;
+  const unreadByType = mapUnreadByTypeRows(
+    unreadRes.results as UnreadByTypeRow[] | undefined,
+  );
+  const unreadCount = sumUnreadByType(unreadByType);
+  const filteredCount = Number(
+    (filteredCountRes.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0,
+  );
+
+  if (changed > 0 && notification) {
+    runInBackground(
+      c,
+      () =>
+        pushUserEvent(c.env, user.id, {
+          type: 'notification:new',
+          notification,
+          unreadCount,
+          unreadByType,
+        }),
+      'notifications-approve-filtered-push',
+    );
+  }
+
+  return c.json({
+    ok: true,
+    id: notificationId,
+    alreadyApproved: changed === 0,
+    notification,
+    unreadCount,
+    unreadByType,
+    filteredCount,
+  });
+});
+
+notificationRoutes.delete('/filtered/:id', async (c) => {
+  const nowIso = new Date().toISOString();
+  const { user, hasNotificationMutedWords, hasMutedThreads } =
+    await getSessionUserForNotifications(c, nowIso);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const notificationId = c.req.param('id')?.trim();
+  if (!notificationId) {
+    return c.json({ error: '通知 ID 无效' }, 400);
+  }
+
+  const deleteRes = await c.env.DB.prepare(
+    `DELETE FROM notifications
+     WHERE id = ? AND recipient_id = ? AND filtered_reason IS NOT NULL`,
+  )
+    .bind(notificationId, user.id)
+    .run();
+
+  if (!deleteRes.meta.changes || deleteRes.meta.changes === 0) {
+    return c.json({ error: '已过滤通知不存在或已处理' }, 404);
+  }
+
+  const filteredCountRes = await buildNotificationsFilteredCountStatement(
+    c.env.DB,
+    user.id,
+    {
+      nowIso,
+      hasMutedWordRules: hasNotificationMutedWords,
+      hasMutedThreads,
+    },
+  ).first<{ cnt?: number }>();
+
+  return c.json({
+    ok: true,
+    id: notificationId,
+    filteredCount: Number(filteredCountRes?.cnt ?? 0),
+  });
+});
+
+notificationRoutes.delete('/filtered', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const deleteRes = await c.env.DB.prepare(
+    `DELETE FROM notifications
+     WHERE recipient_id = ? AND filtered_reason IS NOT NULL`,
+  )
+    .bind(user.id)
+    .run();
+
+  return c.json({
+    ok: true,
+    deletedCount: Number(deleteRes.meta.changes ?? 0),
+    filteredCount: 0,
+  });
 });
 
 notificationRoutes.get('/preferences', async (c) => {
@@ -728,10 +914,49 @@ notificationRoutes.put('/preferences', async (c) => {
     typeof body.mention !== 'boolean' ||
     typeof body.repost !== 'boolean' ||
     typeof body.quote !== 'boolean' ||
-    typeof body.follow !== 'boolean' ||
-    typeof body.onlyFromFollowing !== 'boolean'
+    typeof body.follow !== 'boolean'
   ) {
     return c.json({ error: '通知偏好参数无效' }, 400);
+  }
+
+  const hasNewPolicyFields =
+    body.forNotFollowing !== undefined ||
+    body.forNotFollowers !== undefined ||
+    body.forNewAccounts !== undefined ||
+    body.forNoAvatar !== undefined;
+
+  let forNotFollowing: NotificationFilterAction;
+  let forNotFollowers: NotificationFilterAction;
+  let forNewAccounts: NotificationFilterAction;
+  let forNoAvatar: NotificationFilterAction;
+
+  if (hasNewPolicyFields) {
+    if (
+      !isValidNotificationFilterAction(body.forNotFollowing) ||
+      !isValidNotificationFilterAction(body.forNotFollowers) ||
+      !isValidNotificationFilterAction(body.forNewAccounts) ||
+      !isValidNotificationFilterAction(body.forNoAvatar)
+    ) {
+      return c.json({ error: '通知过滤策略参数无效' }, 400);
+    }
+    if (
+      body.onlyFromFollowing !== undefined &&
+      typeof body.onlyFromFollowing !== 'boolean'
+    ) {
+      return c.json({ error: '通知偏好参数无效' }, 400);
+    }
+    forNotFollowing = body.forNotFollowing;
+    forNotFollowers = body.forNotFollowers;
+    forNewAccounts = body.forNewAccounts;
+    forNoAvatar = body.forNoAvatar;
+  } else {
+    if (typeof body.onlyFromFollowing !== 'boolean') {
+      return c.json({ error: '通知偏好参数无效' }, 400);
+    }
+    forNotFollowing = body.onlyFromFollowing ? 'drop' : 'accept';
+    forNotFollowers = 'accept';
+    forNewAccounts = 'accept';
+    forNoAvatar = 'accept';
   }
 
   const nextPreferences: NotificationPreferences = {
@@ -741,7 +966,11 @@ notificationRoutes.put('/preferences', async (c) => {
     repost: body.repost,
     quote: body.quote,
     follow: body.follow,
-    onlyFromFollowing: body.onlyFromFollowing,
+    onlyFromFollowing: forNotFollowing === 'drop',
+    forNotFollowing,
+    forNotFollowers,
+    forNewAccounts,
+    forNoAvatar,
   };
 
   const preferences = await upsertNotificationPreferences(
