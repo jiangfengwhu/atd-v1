@@ -18,10 +18,6 @@ export interface MentionTrigger {
   query: string;
 }
 
-export type MentionSegment =
-  | { type: 'text'; value: string }
-  | { type: 'mention'; raw: string; mention: PostMentionItem };
-
 export type EditorMentionSegment =
   | { type: 'text'; value: string }
   | {
@@ -128,61 +124,4 @@ export function buildMentionLookup(
   }
 
   return lookup;
-}
-
-/**
- * Split plain text into plain segments and resolved clickable @mention segments.
- * Accepts either a raw mentions array or a pre-built lookup map from buildMentionLookup.
- * Unresolved @tokens and email addresses remain untouched plain text.
- */
-export function splitContentByMentions(
-  content: string,
-  mentions?: PostMentionItem[] | ReadonlyMap<string, PostMentionItem>,
-): MentionSegment[] {
-  if (!content) return [];
-  if (!mentions) {
-    return [{ type: 'text', value: content }];
-  }
-
-  const lookup = Array.isArray(mentions)
-    ? buildMentionLookup(mentions)
-    : mentions;
-  if (lookup.size === 0) {
-    return [{ type: 'text', value: content }];
-  }
-
-  const segments: MentionSegment[] = [];
-  let lastIndex = 0;
-
-  for (const match of content.matchAll(MENTION_PATTERN)) {
-    const matchIndex = match.index ?? 0;
-    const token = match[1]?.trim();
-    if (!token) continue;
-    const resolved = lookup.get(token.toLowerCase());
-    if (!resolved) continue;
-
-    if (matchIndex > lastIndex) {
-      segments.push({
-        type: 'text',
-        value: content.slice(lastIndex, matchIndex),
-      });
-    }
-
-    segments.push({
-      type: 'mention',
-      raw: match[0],
-      mention: resolved,
-    });
-
-    lastIndex = matchIndex + match[0].length;
-  }
-
-  if (lastIndex < content.length) {
-    segments.push({
-      type: 'text',
-      value: content.slice(lastIndex),
-    });
-  }
-
-  return segments;
 }

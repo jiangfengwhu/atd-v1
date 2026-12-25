@@ -1,9 +1,7 @@
 import { expect, test, type WebSocketRoute } from '@playwright/test';
 import type { PostMentionItem } from '../../client/src/lib/api';
-import {
-  buildMentionLookup,
-  splitContentByMentions,
-} from '../../client/src/lib/mentions';
+import { buildMentionLookup } from '../../client/src/lib/mentions';
+import { parsePostContent } from '../../client/src/lib/postTextParser';
 
 const SAMPLE_MENTIONS: PostMentionItem[] = [
   {
@@ -290,29 +288,68 @@ async function setupCommonMocks(
 }
 
 test.describe('Feed memoization & text parsing regression', () => {
-  test('splitContentByMentions reuses a pre-built lookup Map with identical MentionSegment output', () => {
-    const samples = [
-      '你好 @Alice 和 @alice_dev，以及 @官方反馈 和 @official！',
-      '邮箱 test@Alice.com 和未知 @nobody 不应被解析，但 @官方 应该解析。',
-      '纯文本内容，不包含任何提及。',
-      '',
-    ];
-
+  test('buildMentionLookup and parsePostContent resolve mentions case-insensitively and handle empty inputs', () => {
     const lookup = buildMentionLookup(SAMPLE_MENTIONS);
+    expect(lookup.get('alice')).toEqual(SAMPLE_MENTIONS[0]);
+    expect(lookup.get('alice_dev')).toEqual(SAMPLE_MENTIONS[0]);
+    expect(lookup.get('官方团队')).toEqual(SAMPLE_MENTIONS[1]);
+    expect(lookup.get('官方反馈')).toEqual(SAMPLE_MENTIONS[1]);
+    expect(lookup.get('官方')).toEqual(SAMPLE_MENTIONS[1]);
+    expect(lookup.get('official')).toEqual(SAMPLE_MENTIONS[1]);
 
-    for (const text of samples) {
-      expect(splitContentByMentions(text, lookup)).toEqual(
-        splitContentByMentions(text, SAMPLE_MENTIONS),
-      );
-    }
+    const parsedResolved = parsePostContent(
+      '你好 @Alice 和 @alice_dev，以及 @官方反馈 和 @official！',
+      SAMPLE_MENTIONS,
+    );
+    expect(
+      parsedResolved.nodes
+        .filter((node) => node.type === 'mention')
+        .map((node) => ({ raw: node.raw, userId: node.mention.userId })),
+    ).toEqual([
+      { raw: '@Alice', userId: 'user-alice' },
+      { raw: '@alice_dev', userId: 'user-alice' },
+      { raw: '@官方反馈', userId: 'user-official' },
+      { raw: '@official', userId: 'user-official' },
+    ]);
+
+    const parsedFiltered = parsePostContent(
+      '邮箱 test@Alice.com 和未知 @nobody 不应被解析，但 @官方 应该解析。',
+      SAMPLE_MENTIONS,
+    );
+    expect(
+      parsedFiltered.nodes.map((node) =>
+        node.type === 'mention'
+          ? { type: 'mention', raw: node.raw, userId: node.mention.userId }
+          : { type: node.type, value: node.value },
+      ),
+    ).toEqual([
+      {
+        type: 'plain',
+        value: '邮箱 test@Alice.com 和未知 @nobody 不应被解析，但 ',
+      },
+      { type: 'mention', raw: '@官方', userId: 'user-official' },
+      { type: 'plain', value: ' 应该解析。' },
+    ]);
+
+    expect(
+      parsePostContent('纯文本内容，不包含任何提及。', SAMPLE_MENTIONS).nodes,
+    ).toEqual([
+      {
+        type: 'plain',
+        key: 'plain-0',
+        value: '纯文本内容，不包含任何提及。',
+      },
+    ]);
+    expect(parsePostContent('', SAMPLE_MENTIONS).nodes).toEqual([]);
 
     const emptyLookup = buildMentionLookup([]);
     expect(emptyLookup.size).toBe(0);
-    expect(splitContentByMentions('hello @Alice', emptyLookup)).toEqual([
-      { type: 'text', value: 'hello @Alice' },
+    expect(buildMentionLookup(undefined).size).toBe(0);
+    expect(parsePostContent('hello @Alice', []).nodes).toEqual([
+      { type: 'plain', key: 'plain-0', value: 'hello @Alice' },
     ]);
-    expect(splitContentByMentions('hello @Alice', undefined)).toEqual([
-      { type: 'text', value: 'hello @Alice' },
+    expect(parsePostContent('hello @Alice', undefined).nodes).toEqual([
+      { type: 'plain', key: 'plain-0', value: 'hello @Alice' },
     ]);
   });
 

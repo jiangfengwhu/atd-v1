@@ -1,3 +1,4 @@
+import { extractHashtagsFromContent } from '@shared/hashtags';
 import { type PostLanguageCode, SUPPORTED_LANGUAGES } from '@shared/languages';
 import {
   AlertTriangle,
@@ -30,7 +31,6 @@ import {
   type ReplyPolicy,
   type UserProfile,
 } from '@/lib/api';
-import { extractHashtagsFromContent } from '@/lib/hashtags';
 import {
   type InitialMediaImage,
   isSupportedImageFile,

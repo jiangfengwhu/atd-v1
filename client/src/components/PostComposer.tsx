@@ -1,3 +1,4 @@
+import { extractHashtagsFromContent } from '@shared/hashtags';
 import {
   formatLanguageLabel,
   formatLanguageShortLabel,
@@ -95,7 +96,6 @@ import {
   type ThreadPostDraftItem,
   writePostDraft,
 } from '@/lib/draftStorage';
-import { extractHashtagsFromContent } from '@/lib/hashtags';
 import type { ComposerInitialHandoff } from '@/lib/inlineComposerDraftCheck';
 import {
   resolveInitialComposerLanguage,
