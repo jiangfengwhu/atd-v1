@@ -1,3 +1,4 @@
+import type { DmRequestStatus } from '../../shared/dm';
 import { PRESENCE_REGISTRY_DO_NAME } from '../realtime/presence';
 import type { Bindings } from '../types';
 
@@ -91,6 +92,17 @@ export type RealtimeServerEvent =
       };
       receiverId: string;
       totalUnread: number;
+      requestStatus?: DmRequestStatus;
+      isMuted?: boolean;
+      requestCount?: number;
+    }
+  | {
+      type: 'dm:state_updated';
+      peerId: string;
+      requestStatus: DmRequestStatus;
+      muted: boolean;
+      totalUnread: number;
+      requestCount: number;
     }
   | { type: 'dm:read'; peerId: string; totalUnread: number }
   | {

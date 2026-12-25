@@ -1,6 +1,7 @@
 import type {
   DirectMessageItem,
   DmReactionItem,
+  DmRequestStatus,
   NotificationItem,
   NotificationType,
   UnreadByType,
@@ -45,6 +46,17 @@ export type RealtimeEvent =
       };
       receiverId: string;
       totalUnread: number;
+      requestStatus?: DmRequestStatus;
+      isMuted?: boolean;
+      requestCount?: number;
+    }
+  | {
+      type: 'dm:state_updated';
+      peerId: string;
+      requestStatus: DmRequestStatus;
+      muted: boolean;
+      totalUnread: number;
+      requestCount: number;
     }
   | { type: 'dm:read'; peerId: string; totalUnread: number }
   | { type: 'dm:peer_read'; peerId: string; readAt: string }

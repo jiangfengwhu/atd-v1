@@ -1294,7 +1294,8 @@ export function CommunityPage() {
       } else if (
         event.type === 'dm:new' ||
         event.type === 'dm:read' ||
-        event.type === 'dm:recalled'
+        event.type === 'dm:recalled' ||
+        event.type === 'dm:state_updated'
       ) {
         setMessagesUnread(event.totalUnread);
       } else if (event.type === 'connected' && event.reconnected) {

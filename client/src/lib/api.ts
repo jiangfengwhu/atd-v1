@@ -1,4 +1,5 @@
 import type { CommentSortMode } from '@shared/comments';
+import type { DmConversationBox, DmRequestStatus } from '@shared/dm';
 import type {
   FeaturedTagItem,
   FeaturedTagSuggestionItem,
@@ -27,6 +28,8 @@ import type {
 export type {
   CloudPostDraftDto,
   CommentSortMode,
+  DmConversationBox,
+  DmRequestStatus,
   FeaturedTagItem,
   FeaturedTagSuggestionItem,
   PostCleanupPolicy,
@@ -836,6 +839,8 @@ export interface ConversationItem {
     createdAt: string;
   };
   unreadCount: number;
+  requestStatus?: DmRequestStatus;
+  muted?: boolean;
 }
 
 export interface DirectMessageItem {
@@ -2582,15 +2587,22 @@ export const api = {
     );
   },
 
-  listConversations: (limit?: number, offset?: number) => {
+  listConversations: (
+    limit?: number,
+    offset?: number,
+    box: DmConversationBox = 'inbox',
+  ) => {
     const sp = new URLSearchParams();
     if (limit !== undefined) sp.set('limit', String(limit));
     if (offset !== undefined) sp.set('offset', String(offset));
+    if (box && box !== 'inbox') sp.set('box', box);
     const qs = sp.toString();
     return requestJson<{
       conversations: ConversationItem[];
       totalUnread: number;
+      requestCount?: number;
       hasMore: boolean;
+      box?: DmConversationBox;
     }>(`/api/messages/conversations${qs ? `?${qs}` : ''}`);
   },
 
@@ -2609,12 +2621,64 @@ export const api = {
       canMessage?: boolean;
       dmBlockedReason?: string | null;
       peerDmPolicy?: DmPolicy;
+      requestStatus?: DmRequestStatus;
+      muted?: boolean;
       messages: DirectMessageItem[];
       total: number;
       hasMore: boolean;
     }>(
       `/api/messages/with/${encodeURIComponent(peerId)}?limit=${limit}&offset=${offset}`,
     ),
+
+  acceptConversationRequest: (peerId: string) =>
+    requestJson<{
+      ok: true;
+      peerId: string;
+      requestStatus: DmRequestStatus;
+      muted: boolean;
+      totalUnread: number;
+      requestCount: number;
+    }>(`/api/messages/with/${encodeURIComponent(peerId)}/accept`, {
+      method: 'POST',
+    }),
+
+  declineConversationRequest: (peerId: string) =>
+    requestJson<{
+      ok: true;
+      peerId: string;
+      requestStatus: DmRequestStatus;
+      muted: boolean;
+      totalUnread: number;
+      requestCount: number;
+    }>(`/api/messages/with/${encodeURIComponent(peerId)}/decline`, {
+      method: 'POST',
+    }),
+
+  muteConversation: (peerId: string) =>
+    requestJson<{
+      ok: true;
+      peerId: string;
+      requestStatus: DmRequestStatus;
+      muted: boolean;
+      mutedAt: string | null;
+      totalUnread: number;
+      requestCount: number;
+    }>(`/api/messages/with/${encodeURIComponent(peerId)}/mute`, {
+      method: 'PUT',
+    }),
+
+  unmuteConversation: (peerId: string) =>
+    requestJson<{
+      ok: true;
+      peerId: string;
+      requestStatus: DmRequestStatus;
+      muted: boolean;
+      mutedAt: string | null;
+      totalUnread: number;
+      requestCount: number;
+    }>(`/api/messages/with/${encodeURIComponent(peerId)}/mute`, {
+      method: 'DELETE',
+    }),
 
   sendMessage: (peerId: string, content: string, images?: string[]) =>
     requestJson<{

@@ -1,4 +1,8 @@
-import { DM_RECALL_WINDOW_MS } from '@shared/dm';
+import {
+  DM_RECALL_WINDOW_MS,
+  type DmConversationBox,
+  type DmRequestStatus,
+} from '@shared/dm';
 import type {
   ConversationItem,
   DirectMessageItem,
@@ -16,11 +20,15 @@ export function shouldMarkThreadRead(params: {
   messages: readonly Pick<DirectMessageItem, 'receiverId' | 'isRead'>[];
   conversations: readonly Pick<ConversationItem, 'peer' | 'unreadCount'>[];
   silent: boolean;
+  requestStatus?: DmRequestStatus;
   isDocumentVisible?: boolean;
   scrollMetrics?: ScrollMetrics | null;
   nearBottomThreshold?: number;
 }): boolean {
   if (params.activePeerId !== params.peerId) {
+    return false;
+  }
+  if (params.requestStatus && params.requestStatus !== 'accepted') {
     return false;
   }
   if (params.silent) {
@@ -51,11 +59,15 @@ export function shouldMarkThreadRead(params: {
 export function shouldMarkRealtimeDmRead(params: {
   isIncoming: boolean;
   isLoadedThread: boolean;
+  requestStatus?: DmRequestStatus;
   isDocumentVisible?: boolean;
   scrollMetrics?: ScrollMetrics | null;
   threshold?: number;
 }): boolean {
   if (!params.isIncoming || !params.isLoadedThread) {
+    return false;
+  }
+  if (params.requestStatus && params.requestStatus !== 'accepted') {
     return false;
   }
   if (params.isDocumentVisible === false) {
@@ -74,6 +86,9 @@ export interface ApplyRealtimeDmToConversationsParams {
   sender?: ConversationItem['peer'] | null;
   isIncoming: boolean;
   shouldMarkRead: boolean;
+  activeBox?: DmConversationBox;
+  requestStatus?: DmRequestStatus;
+  isMuted?: boolean;
 }
 
 export interface ApplyRealtimeDmToConversationsResult {
@@ -84,8 +99,36 @@ export interface ApplyRealtimeDmToConversationsResult {
 export function applyRealtimeDmToConversations(
   params: ApplyRealtimeDmToConversationsParams,
 ): ApplyRealtimeDmToConversationsResult {
-  const { conversations, peerId, message, sender, isIncoming, shouldMarkRead } =
-    params;
+  const {
+    conversations,
+    peerId,
+    message,
+    sender,
+    isIncoming,
+    shouldMarkRead,
+    activeBox = 'inbox',
+    requestStatus,
+    isMuted,
+  } = params;
+  const resolvedStatus: DmRequestStatus = requestStatus ?? 'accepted';
+  if (resolvedStatus === 'declined') {
+    const filtered = conversations.filter((c) => c.peer.id !== peerId);
+    return {
+      conversations: filtered,
+      foundPeer: filtered.length !== conversations.length,
+    };
+  }
+  const belongsToActiveBox =
+    activeBox === 'requests'
+      ? resolvedStatus === 'request'
+      : resolvedStatus === 'accepted';
+  if (!belongsToActiveBox) {
+    return {
+      conversations: [...conversations],
+      foundPeer: false,
+    };
+  }
+
   const lastMessage: ConversationItem['lastMessage'] = {
     id: message.id,
     senderId: message.senderId,
@@ -105,6 +148,8 @@ export function applyRealtimeDmToConversations(
             peer: sender,
             lastMessage,
             unreadCount: shouldMarkRead ? 0 : 1,
+            requestStatus: resolvedStatus,
+            muted: Boolean(isMuted),
           },
           ...conversations,
         ],
@@ -122,6 +167,8 @@ export function applyRealtimeDmToConversations(
   const updatedItem: ConversationItem = {
     ...existing,
     lastMessage,
+    requestStatus: resolvedStatus,
+    ...(isMuted !== undefined ? { muted: isMuted } : {}),
     unreadCount: isIncoming
       ? shouldMarkRead
         ? 0
@@ -145,10 +192,15 @@ export interface LocalReadResult {
 }
 
 export function computeTotalUnread(
-  conversations: readonly Pick<ConversationItem, 'unreadCount'>[],
+  conversations: readonly Pick<
+    ConversationItem,
+    'unreadCount' | 'muted' | 'requestStatus'
+  >[],
 ): number {
   let total = 0;
   for (const conv of conversations) {
+    if (conv.muted) continue;
+    if (conv.requestStatus && conv.requestStatus !== 'accepted') continue;
     if (conv.unreadCount > 0) {
       total += conv.unreadCount;
     }
@@ -210,7 +262,12 @@ export function applyPendingReadPeers(
   let changed = false;
   const nextConversations = conversations.map((conv) => {
     if (readPeerIds.has(conv.peer.id) && conv.unreadCount > 0) {
-      clearedUnread += conv.unreadCount;
+      if (
+        !conv.muted &&
+        (!conv.requestStatus || conv.requestStatus === 'accepted')
+      ) {
+        clearedUnread += conv.unreadCount;
+      }
       changed = true;
       return { ...conv, unreadCount: 0 };
     }

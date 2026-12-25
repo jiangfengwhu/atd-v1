@@ -116,6 +116,12 @@ describe('DM rich interactions: images, reactions, recall, delete-for-self, read
         .bind(crypto.randomUUID(), u.id, tokenHash, futureExp, now)
         .run();
     }
+    await db
+      .prepare(
+        'INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
+      )
+      .bind(bobId, aliceId, now)
+      .run();
   });
 
   after(async () => {
@@ -142,6 +148,18 @@ describe('DM rich interactions: images, reactions, recall, delete-for-self, read
           .bind(id)
           .run();
       }
+      await db
+        .prepare(
+          'DELETE FROM dm_conversation_states WHERE user_id IN (?, ?, ?) OR peer_id IN (?, ?, ?)',
+        )
+        .bind(aliceId, bobId, carolId, aliceId, bobId, carolId)
+        .run();
+      await db
+        .prepare(
+          'DELETE FROM user_follows WHERE follower_id IN (?, ?, ?) OR following_id IN (?, ?, ?)',
+        )
+        .bind(aliceId, bobId, carolId, aliceId, bobId, carolId)
+        .run();
       await db
         .prepare(
           'DELETE FROM user_blocks WHERE blocker_id IN (?, ?, ?) OR blocked_id IN (?, ?, ?)',
