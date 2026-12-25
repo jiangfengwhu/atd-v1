@@ -1,3 +1,9 @@
+import {
+  type CommentSortMode,
+  DEFAULT_COMMENT_SORT,
+  mergeCommentsBySort,
+  normalizeCommentSort,
+} from '@shared/comments';
 import { extractHashtagsFromContent } from '@shared/hashtags';
 import {
   formatLanguageLabel,
@@ -10,6 +16,7 @@ import {
   Bell,
   BellOff,
   Bookmark,
+  ChevronDown,
   ChevronRight,
   Eye,
   EyeOff,
@@ -420,26 +427,20 @@ function LazyDetailSafetyActionMenu(
 
 const INITIAL_COMMENT_PAGINATION: CommentPagination = {
   totalTopLevel: 0,
+  hiddenTopLevelCount: 0,
+  sort: DEFAULT_COMMENT_SORT,
   hasMore: false,
   nextCursor: null,
 };
 
-function mergeCommentsChronologically(
-  existing: CommentItem[],
-  incoming: CommentItem[],
-): CommentItem[] {
-  const byId = new Map<string, CommentItem>();
-  for (const item of existing) {
-    byId.set(item.id, item);
-  }
-  for (const item of incoming) {
-    byId.set(item.id, { ...item, replies: item.replies ?? [] });
-  }
-  return Array.from(byId.values()).sort(
-    (a, b) =>
-      a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
-  );
-}
+const COMMENT_SORT_OPTIONS: Array<{
+  value: CommentSortMode;
+  label: string;
+}> = [
+  { value: 'oldest', label: '最早' },
+  { value: 'newest', label: '最新' },
+  { value: 'following_first', label: '关注优先' },
+];
 
 export { getPostSummaryTitle };
 
@@ -530,12 +531,34 @@ export function PostDetailView({
     Set<string>
   >(() => new Set());
   const [comments, setComments] = React.useState<CommentItem[]>([]);
+  const [commentSort, setCommentSort] = React.useState<CommentSortMode>(() =>
+    normalizeCommentSort(currentUser?.defaultCommentSort),
+  );
+  const [switchingCommentSort, setSwitchingCommentSort] = React.useState(false);
+  const commentSortSeqRef = React.useRef(0);
   const [commentPagination, setCommentPagination] =
     React.useState<CommentPagination>(INITIAL_COMMENT_PAGINATION);
   const [loadingMoreComments, setLoadingMoreComments] = React.useState(false);
   const [loadMoreCommentsError, setLoadMoreCommentsError] = React.useState<
     string | null
   >(null);
+  const [hiddenDrawerOpen, setHiddenDrawerOpen] = React.useState(false);
+  const [hiddenComments, setHiddenComments] = React.useState<CommentItem[]>([]);
+  const [hiddenPagination, setHiddenPagination] =
+    React.useState<CommentPagination>(INITIAL_COMMENT_PAGINATION);
+  const [loadingHiddenComments, setLoadingHiddenComments] =
+    React.useState(false);
+  const [hiddenCommentsLoaded, setHiddenCommentsLoaded] = React.useState(false);
+  const [hiddenCommentsError, setHiddenCommentsError] = React.useState<
+    string | null
+  >(null);
+  const [togglingHiddenCommentIds, setTogglingHiddenCommentIds] =
+    React.useState<Set<string>>(() => new Set());
+  const [togglingHiddenReplyIds, setTogglingHiddenReplyIds] = React.useState<
+    Set<string>
+  >(() => new Set());
+  const [expandedHiddenReplyCommentIds, setExpandedHiddenReplyCommentIds] =
+    React.useState<Set<string>>(() => new Set());
   const [loading, setLoading] = React.useState(true);
   const [submittingComment, setSubmittingComment] = React.useState(false);
   const [replyTarget, setReplyTarget] = React.useState<{
@@ -733,17 +756,31 @@ export function PostDetailView({
     setRelatedPosts([]);
     setThreadPosts([]);
     setExpandedSiblingCwIds(new Set());
+    setSwitchingCommentSort(false);
+    setHiddenDrawerOpen(false);
+    setHiddenComments([]);
+    setHiddenPagination(INITIAL_COMMENT_PAGINATION);
+    setLoadingHiddenComments(false);
+    setHiddenCommentsLoaded(false);
+    setHiddenCommentsError(null);
+    setTogglingHiddenCommentIds(new Set());
+    setTogglingHiddenReplyIds(new Set());
+    setExpandedHiddenReplyCommentIds(new Set());
 
     api
       .getPost(postId)
       .then((res) => {
         if (cancelled) return;
+        const resolvedSort = normalizeCommentSort(res.commentPagination?.sort);
         setPost(res.post);
         setThreadPosts(res.threadPosts ?? []);
         setComments(res.comments);
+        setCommentSort(resolvedSort);
         setCommentPagination(
           res.commentPagination ?? {
             totalTopLevel: res.comments.length,
+            hiddenTopLevelCount: 0,
+            sort: resolvedSort,
             hasMore: false,
             nextCursor: null,
           },
@@ -838,9 +875,15 @@ export function PostDetailView({
           setPost(res.post);
           setThreadPosts(res.threadPosts ?? []);
           setComments(res.comments);
+          const resolvedSort = normalizeCommentSort(
+            res.commentPagination?.sort,
+          );
+          setCommentSort(resolvedSort);
           setCommentPagination(
             res.commentPagination ?? {
               totalTopLevel: res.comments.length,
+              hiddenTopLevelCount: 0,
+              sort: resolvedSort,
               hasMore: false,
               nextCursor: null,
             },
@@ -1038,11 +1081,12 @@ export function PostDetailView({
         .getPostComments(requestPostId, {
           cursor: nextCursor,
           limit: COMMENT_PAGE_SIZE,
+          sort: commentSort,
         })
         .then((res) => {
           if (activePostIdRef.current !== requestPostId) return;
           setComments((prev) =>
-            mergeCommentsChronologically(prev, res.comments),
+            mergeCommentsBySort(prev, res.comments, commentSort),
           );
           setCommentPagination(res.commentPagination);
         })
@@ -1071,6 +1115,7 @@ export function PostDetailView({
     comments,
     commentPagination.hasMore,
     commentPagination.nextCursor,
+    commentSort,
     loadingMoreComments,
   ]);
 
@@ -1498,9 +1543,12 @@ export function PostDetailView({
             : undefined,
         );
         setComments((prev) =>
-          mergeCommentsChronologically(prev, [
-            { ...res.comment, replies: res.comment.replies ?? [] },
-          ]),
+          mergeCommentsBySort(
+            prev,
+            [{ ...res.comment, replies: res.comment.replies ?? [] }],
+            commentSort,
+            { prependForCustomSort: true },
+          ),
         );
         setCommentPagination((prev) => ({
           ...prev,
@@ -1523,6 +1571,7 @@ export function PostDetailView({
       }
     },
     [
+      commentSort,
       currentUser,
       isAdmin,
       onRequireAuth,
@@ -1532,10 +1581,65 @@ export function PostDetailView({
     ],
   );
 
+  const handleChangeCommentSort = async (nextSort: CommentSortMode) => {
+    if (!post || nextSort === commentSort) return;
+    if (nextSort === 'following_first' && !currentUser) {
+      onRequireAuth();
+      return;
+    }
+
+    const requestPostId = post.id;
+    const seq = ++commentSortSeqRef.current;
+    setCommentSort(nextSort);
+    setSwitchingCommentSort(true);
+    setLoadMoreCommentsError(null);
+
+    if (currentUser) {
+      api
+        .updateCommentPreferences({ defaultCommentSort: nextSort })
+        .catch(() => {
+          // Non-blocking preference sync
+        });
+    }
+
+    try {
+      const res = await api.getPostComments(requestPostId, {
+        limit: COMMENT_PAGE_SIZE,
+        sort: nextSort,
+      });
+      if (
+        activePostIdRef.current !== requestPostId ||
+        commentSortSeqRef.current !== seq
+      ) {
+        return;
+      }
+      setComments(res.comments);
+      setCommentPagination(res.commentPagination);
+    } catch (err) {
+      if (
+        activePostIdRef.current !== requestPostId ||
+        commentSortSeqRef.current !== seq
+      ) {
+        return;
+      }
+      setLoadMoreCommentsError(
+        err instanceof ApiError ? err.message : '切换评论排序失败，请重试',
+      );
+    } finally {
+      if (
+        activePostIdRef.current === requestPostId &&
+        commentSortSeqRef.current === seq
+      ) {
+        setSwitchingCommentSort(false);
+      }
+    }
+  };
+
   const handleLoadMoreComments = async () => {
     if (
       !post ||
       loadingMoreComments ||
+      switchingCommentSort ||
       !commentPagination.hasMore ||
       !commentPagination.nextCursor
     ) {
@@ -1543,15 +1647,19 @@ export function PostDetailView({
     }
 
     const requestPostId = post.id;
+    const activeSort = commentSort;
     setLoadingMoreComments(true);
     setLoadMoreCommentsError(null);
     try {
       const res = await api.getPostComments(requestPostId, {
         cursor: commentPagination.nextCursor,
         limit: COMMENT_PAGE_SIZE,
+        sort: activeSort,
       });
       if (activePostIdRef.current !== requestPostId) return;
-      setComments((prev) => mergeCommentsChronologically(prev, res.comments));
+      setComments((prev) =>
+        mergeCommentsBySort(prev, res.comments, activeSort),
+      );
       setCommentPagination(res.commentPagination);
     } catch (err) {
       if (activePostIdRef.current !== requestPostId) return;
@@ -1563,6 +1671,221 @@ export function PostDetailView({
         setLoadingMoreComments(false);
       }
     }
+  };
+
+  const handleLoadHiddenComments = async (options?: { append?: boolean }) => {
+    if (!post || loadingHiddenComments) return;
+    const append = Boolean(options?.append);
+    if (append && (!hiddenPagination.hasMore || !hiddenPagination.nextCursor)) {
+      return;
+    }
+
+    const requestPostId = post.id;
+    setLoadingHiddenComments(true);
+    setHiddenCommentsError(null);
+    try {
+      const res = await api.getPostComments(requestPostId, {
+        limit: COMMENT_PAGE_SIZE,
+        sort: 'newest',
+        hiddenOnly: true,
+        ...(append && hiddenPagination.nextCursor
+          ? { cursor: hiddenPagination.nextCursor }
+          : {}),
+      });
+      if (activePostIdRef.current !== requestPostId) return;
+      setHiddenComments((prev) =>
+        append
+          ? mergeCommentsBySort(prev, res.comments, 'newest')
+          : res.comments,
+      );
+      setHiddenPagination(res.commentPagination);
+      setHiddenCommentsLoaded(true);
+      setCommentPagination((prev) => ({
+        ...prev,
+        hiddenTopLevelCount:
+          res.commentPagination.hiddenTopLevelCount ??
+          res.commentPagination.totalTopLevel,
+      }));
+    } catch (err) {
+      if (activePostIdRef.current !== requestPostId) return;
+      setHiddenCommentsError(
+        err instanceof ApiError ? err.message : '加载已隐藏回复失败，请重试',
+      );
+    } finally {
+      if (activePostIdRef.current === requestPostId) {
+        setLoadingHiddenComments(false);
+      }
+    }
+  };
+
+  const handleToggleHiddenDrawer = () => {
+    const nextOpen = !hiddenDrawerOpen;
+    setHiddenDrawerOpen(nextOpen);
+    if (nextOpen && !hiddenCommentsLoaded && !loadingHiddenComments) {
+      void handleLoadHiddenComments();
+    }
+  };
+
+  const handleHideComment = async (target: CommentItem) => {
+    if (!post || togglingHiddenCommentIds.has(target.id)) return;
+    const requestPostId = post.id;
+    setTogglingHiddenCommentIds((prev) => new Set(prev).add(target.id));
+    setActionError(null);
+    try {
+      const res = await api.hideComment(requestPostId, target.id);
+      if (activePostIdRef.current !== requestPostId) return;
+      const hiddenItem: CommentItem = {
+        ...target,
+        hiddenByAuthor: true,
+        hiddenAt: res.hiddenAt,
+      };
+      setComments((prev) => prev.filter((item) => item.id !== target.id));
+      setCommentPagination((prev) => ({
+        ...prev,
+        totalTopLevel: Math.max(0, prev.totalTopLevel - 1),
+        hiddenTopLevelCount: (prev.hiddenTopLevelCount ?? 0) + 1,
+      }));
+      if (hiddenCommentsLoaded || hiddenDrawerOpen) {
+        setHiddenComments((prev) =>
+          mergeCommentsBySort(prev, [hiddenItem], 'newest'),
+        );
+      }
+      onToastRef.current?.('已隐藏该评论，可随时在底部取消隐藏');
+    } catch (err) {
+      if (activePostIdRef.current !== requestPostId) return;
+      setActionError(err instanceof ApiError ? err.message : '隐藏评论失败');
+    } finally {
+      setTogglingHiddenCommentIds((prev) => {
+        const next = new Set(prev);
+        next.delete(target.id);
+        return next;
+      });
+    }
+  };
+
+  const handleUnhideComment = async (target: CommentItem) => {
+    if (!post || togglingHiddenCommentIds.has(target.id)) return;
+    const requestPostId = post.id;
+    setTogglingHiddenCommentIds((prev) => new Set(prev).add(target.id));
+    setActionError(null);
+    try {
+      await api.unhideComment(requestPostId, target.id);
+      if (activePostIdRef.current !== requestPostId) return;
+      const restoredItem: CommentItem = {
+        ...target,
+        hiddenByAuthor: false,
+        hiddenAt: null,
+      };
+      setHiddenComments((prev) => prev.filter((item) => item.id !== target.id));
+      setComments((prev) =>
+        mergeCommentsBySort(prev, [restoredItem], commentSort, {
+          prependForCustomSort: true,
+        }),
+      );
+      setCommentPagination((prev) => ({
+        ...prev,
+        totalTopLevel: prev.totalTopLevel + 1,
+        hiddenTopLevelCount: Math.max(0, (prev.hiddenTopLevelCount ?? 1) - 1),
+      }));
+      onToastRef.current?.('已取消隐藏，评论已恢复显示');
+    } catch (err) {
+      if (activePostIdRef.current !== requestPostId) return;
+      setActionError(
+        err instanceof ApiError ? err.message : '取消隐藏评论失败',
+      );
+    } finally {
+      setTogglingHiddenCommentIds((prev) => {
+        const next = new Set(prev);
+        next.delete(target.id);
+        return next;
+      });
+    }
+  };
+
+  const handleHideReply = async (commentId: string, replyId: string) => {
+    if (!post || togglingHiddenReplyIds.has(replyId)) return;
+    const requestPostId = post.id;
+    setTogglingHiddenReplyIds((prev) => new Set(prev).add(replyId));
+    setActionError(null);
+    try {
+      const res = await api.hideCommentReply(requestPostId, commentId, replyId);
+      if (activePostIdRef.current !== requestPostId) return;
+      const patchReplies = (list: CommentItem[]) =>
+        list.map((cm) =>
+          cm.id === commentId
+            ? {
+                ...cm,
+                replies: (cm.replies ?? []).map((rp) =>
+                  rp.id === replyId
+                    ? { ...rp, hiddenByAuthor: true, hiddenAt: res.hiddenAt }
+                    : rp,
+                ),
+              }
+            : cm,
+        );
+      setComments(patchReplies);
+      setHiddenComments(patchReplies);
+      onToastRef.current?.('已隐藏该回复，可随时展开取消隐藏');
+    } catch (err) {
+      if (activePostIdRef.current !== requestPostId) return;
+      setActionError(err instanceof ApiError ? err.message : '隐藏回复失败');
+    } finally {
+      setTogglingHiddenReplyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(replyId);
+        return next;
+      });
+    }
+  };
+
+  const handleUnhideReply = async (commentId: string, replyId: string) => {
+    if (!post || togglingHiddenReplyIds.has(replyId)) return;
+    const requestPostId = post.id;
+    setTogglingHiddenReplyIds((prev) => new Set(prev).add(replyId));
+    setActionError(null);
+    try {
+      await api.unhideCommentReply(requestPostId, commentId, replyId);
+      if (activePostIdRef.current !== requestPostId) return;
+      const patchReplies = (list: CommentItem[]) =>
+        list.map((cm) =>
+          cm.id === commentId
+            ? {
+                ...cm,
+                replies: (cm.replies ?? []).map((rp) =>
+                  rp.id === replyId
+                    ? { ...rp, hiddenByAuthor: false, hiddenAt: null }
+                    : rp,
+                ),
+              }
+            : cm,
+        );
+      setComments(patchReplies);
+      setHiddenComments(patchReplies);
+      onToastRef.current?.('已取消隐藏，回复已恢复显示');
+    } catch (err) {
+      if (activePostIdRef.current !== requestPostId) return;
+      setActionError(
+        err instanceof ApiError ? err.message : '取消隐藏回复失败',
+      );
+    } finally {
+      setTogglingHiddenReplyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(replyId);
+        return next;
+      });
+    }
+  };
+
+  const toggleHiddenRepliesForComment = (commentId: string) => {
+    setExpandedHiddenReplyCommentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(commentId)) {
+        next.delete(commentId);
+      } else {
+        next.add(commentId);
+      }
+      return next;
+    });
   };
 
   const handleOpenReply = (
@@ -2898,9 +3221,55 @@ export function PostDetailView({
             className="rounded-2xl border border-line-subtle bg-surface p-5 shadow-card space-y-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-sm font-bold text-ink-primary">
-                <MessageCircle className="h-4 w-4 text-ink-secondary" />
-                <h2>评论 ({post.commentsCount})</h2>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex items-center gap-1.5 text-sm font-bold text-ink-primary">
+                  <MessageCircle className="h-4 w-4 text-ink-secondary" />
+                  <h2>评论 ({post.commentsCount})</h2>
+                </div>
+                <fieldset
+                  aria-label="评论排序方式"
+                  data-testid="comment-sort-selector"
+                  className="inline-flex items-center rounded-full border border-line-subtle bg-surface-subtle p-0.5 text-xs"
+                >
+                  {COMMENT_SORT_OPTIONS.map((opt) => {
+                    const isActive = commentSort === opt.value;
+                    const isDisabled =
+                      opt.value === 'following_first' && !currentUser;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        data-testid={`comment-sort-${opt.value}`}
+                        aria-pressed={isActive}
+                        disabled={isDisabled}
+                        title={
+                          isDisabled
+                            ? '登录后可使用关注优先排序'
+                            : `按${opt.label}排序`
+                        }
+                        onClick={() => {
+                          void handleChangeCommentSort(opt.value);
+                        }}
+                        className={cn(
+                          'rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors',
+                          isActive
+                            ? 'bg-surface text-ink-primary shadow-sm'
+                            : isDisabled
+                              ? 'cursor-not-allowed text-ink-muted opacity-50'
+                              : 'text-ink-secondary hover:text-ink-primary',
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                  {switchingCommentSort && (
+                    <Loader2
+                      aria-label="切换排序中"
+                      className="mx-1.5 h-3 w-3 animate-spin text-ink-muted"
+                    />
+                  )}
+                </fieldset>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 {post.language && (
@@ -3031,7 +3400,20 @@ export function PostDetailView({
               <ul className="space-y-3">
                 {comments.map((cm) => {
                   const replies = cm.replies ?? [];
+                  const visibleReplies = replies.filter(
+                    (rp) => !rp.hiddenByAuthor,
+                  );
+                  const hiddenReplies = replies.filter((rp) =>
+                    Boolean(rp.hiddenByAuthor),
+                  );
+                  const hiddenRepliesExpanded =
+                    expandedHiddenReplyCommentIds.has(cm.id);
                   const isReplyingHere = replyTarget?.commentId === cm.id;
+                  const canModerateHidden =
+                    isAdmin ||
+                    Boolean(currentUser && currentUser.id === post.author.id);
+                  const canHideComment =
+                    canModerateHidden && (isAdmin || !cm.ticketEvent);
                   const canDeleteComment =
                     isAdmin ||
                     (Boolean(currentUser) &&
@@ -3145,6 +3527,21 @@ export function PostDetailView({
                                   <span>举报</span>
                                 </button>
                               )}
+                              {canHideComment && (
+                                <button
+                                  type="button"
+                                  data-testid={`hide-comment-btn-${cm.id}`}
+                                  disabled={togglingHiddenCommentIds.has(cm.id)}
+                                  onClick={() => {
+                                    void handleHideComment(cm);
+                                  }}
+                                  className="inline-flex items-center gap-0.5 text-xs font-medium text-ink-muted transition-colors hover:text-ink-primary disabled:opacity-50"
+                                  aria-label="隐藏评论"
+                                >
+                                  <EyeOff className="h-3 w-3" />
+                                  <span>隐藏</span>
+                                </button>
+                              )}
                               {canDeleteComment && (
                                 <button
                                   type="button"
@@ -3187,149 +3584,296 @@ export function PostDetailView({
                         </div>
                       </div>
 
-                      {replies.length > 0 && (
-                        <ul className="ml-6 sm:ml-8 space-y-2 border-l-2 border-line-subtle pl-3">
-                          {replies.map((rp) => (
-                            <li
-                              key={rp.id}
-                              id={`comment-${rp.id}`}
-                              data-highlighted={
-                                highlightedCommentId === rp.id
-                                  ? 'true'
-                                  : undefined
-                              }
-                              className={cn(
-                                'flex gap-2 rounded-xl px-2 py-1.5 -mx-2 text-xs motion-safe:transition-colors duration-300',
-                                highlightedCommentId === rp.id &&
-                                  'ring-2 ring-accent bg-accent-soft/50',
-                              )}
-                            >
-                              <a
-                                href={buildUserHref(rp.author.id)}
-                                onClick={(e) =>
-                                  handleAuthorLinkClick(rp.author.id, e)
-                                }
-                                aria-label={`查看 ${rp.author.nickname} 的主页`}
-                                className="shrink-0 mt-0.5"
-                              >
-                                <AvatarBadge
-                                  nickname={rp.author.nickname}
-                                  seed={rp.author.avatarSeed}
-                                  avatarUrl={rp.author.avatarUrl}
-                                  size="sm"
-                                />
-                              </a>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center justify-between gap-2">
-                                  <div className="flex flex-wrap items-center gap-1">
-                                    <a
-                                      href={buildUserHref(rp.author.id)}
-                                      onClick={(e) =>
-                                        handleAuthorLinkClick(rp.author.id, e)
-                                      }
-                                      className="font-semibold text-ink-primary hover:text-accent-text"
-                                    >
-                                      {rp.author.nickname}
-                                    </a>
-                                    {rp.replyToUser && (
-                                      <span className="text-ink-muted">
-                                        回复 @{rp.replyToUser.nickname}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="flex items-center gap-2 shrink-0">
-                                    <time
-                                      dateTime={rp.createdAt}
-                                      className="text-[11px] text-ink-muted"
-                                    >
-                                      {formatRelativeTime(rp.createdAt)}
-                                    </time>
-                                    <button
-                                      type="button"
-                                      disabled={post.canReply === false}
-                                      title={
-                                        post.canReply === false
-                                          ? post.replyDisabledReason ||
-                                            getReplyPolicyOption(
-                                              post.replyPolicy,
-                                            ).disabledReason ||
-                                            '当前无法回复'
-                                          : undefined
-                                      }
-                                      onClick={() =>
-                                        handleOpenReply(
-                                          cm.id,
-                                          rp.author.nickname,
-                                          rp.author.id,
-                                        )
-                                      }
-                                      className={cn(
-                                        'text-[11px] font-medium',
-                                        post.canReply === false
-                                          ? 'cursor-not-allowed text-ink-muted opacity-50'
-                                          : 'text-ink-secondary hover:text-accent-text',
-                                      )}
-                                    >
-                                      回复
-                                    </button>
-                                    {currentUser?.id !== rp.author.id && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          if (!currentUser) {
-                                            onRequireAuth();
-                                            return;
+                      {(visibleReplies.length > 0 ||
+                        hiddenReplies.length > 0) && (
+                        <div className="ml-6 sm:ml-8 space-y-2 border-l-2 border-line-subtle pl-3">
+                          {visibleReplies.length > 0 && (
+                            <ul className="space-y-2">
+                              {visibleReplies.map((rp) => (
+                                <li
+                                  key={rp.id}
+                                  id={`comment-${rp.id}`}
+                                  data-highlighted={
+                                    highlightedCommentId === rp.id
+                                      ? 'true'
+                                      : undefined
+                                  }
+                                  className={cn(
+                                    'flex gap-2 rounded-xl px-2 py-1.5 -mx-2 text-xs motion-safe:transition-colors duration-300',
+                                    highlightedCommentId === rp.id &&
+                                      'ring-2 ring-accent bg-accent-soft/50',
+                                  )}
+                                >
+                                  <a
+                                    href={buildUserHref(rp.author.id)}
+                                    onClick={(e) =>
+                                      handleAuthorLinkClick(rp.author.id, e)
+                                    }
+                                    aria-label={`查看 ${rp.author.nickname} 的主页`}
+                                    className="shrink-0 mt-0.5"
+                                  >
+                                    <AvatarBadge
+                                      nickname={rp.author.nickname}
+                                      seed={rp.author.avatarSeed}
+                                      avatarUrl={rp.author.avatarUrl}
+                                      size="sm"
+                                    />
+                                  </a>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        <a
+                                          href={buildUserHref(rp.author.id)}
+                                          onClick={(e) =>
+                                            handleAuthorLinkClick(
+                                              rp.author.id,
+                                              e,
+                                            )
                                           }
-                                          setReportTarget({
-                                            targetType: 'comment',
-                                            targetId: rp.id,
-                                            targetAuthorId: rp.author.id,
-                                            targetAuthorNickname:
+                                          className="font-semibold text-ink-primary hover:text-accent-text"
+                                        >
+                                          {rp.author.nickname}
+                                        </a>
+                                        {rp.replyToUser && (
+                                          <span className="text-ink-muted">
+                                            回复 @{rp.replyToUser.nickname}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="flex items-center gap-2 shrink-0">
+                                        <time
+                                          dateTime={rp.createdAt}
+                                          className="text-[11px] text-ink-muted"
+                                        >
+                                          {formatRelativeTime(rp.createdAt)}
+                                        </time>
+                                        <button
+                                          type="button"
+                                          disabled={post.canReply === false}
+                                          title={
+                                            post.canReply === false
+                                              ? post.replyDisabledReason ||
+                                                getReplyPolicyOption(
+                                                  post.replyPolicy,
+                                                ).disabledReason ||
+                                                '当前无法回复'
+                                              : undefined
+                                          }
+                                          onClick={() =>
+                                            handleOpenReply(
+                                              cm.id,
                                               rp.author.nickname,
-                                            targetAuthorIsOfficial:
-                                              rp.author.isOfficial,
-                                            previewText: rp.content,
-                                          });
-                                        }}
-                                        className="text-[11px] font-medium text-ink-muted hover:text-danger-fg"
-                                      >
-                                        举报
-                                      </button>
-                                    )}
-                                    {(isAdmin ||
-                                      (Boolean(currentUser) &&
-                                        (currentUser?.id === rp.author.id ||
-                                          currentUser?.id ===
-                                            post.author.id))) && (
-                                      <button
-                                        type="button"
-                                        data-testid={`delete-reply-btn-${rp.id}`}
-                                        onClick={() => {
-                                          setDeleteReplyError(null);
-                                          setDeleteReplyTarget({
-                                            commentId: cm.id,
-                                            replyId: rp.id,
-                                          });
-                                        }}
-                                        className="text-[11px] font-medium text-ink-muted transition-colors hover:text-danger-fg"
-                                      >
-                                        删除
-                                      </button>
-                                    )}
+                                              rp.author.id,
+                                            )
+                                          }
+                                          className={cn(
+                                            'text-[11px] font-medium',
+                                            post.canReply === false
+                                              ? 'cursor-not-allowed text-ink-muted opacity-50'
+                                              : 'text-ink-secondary hover:text-accent-text',
+                                          )}
+                                        >
+                                          回复
+                                        </button>
+                                        {currentUser?.id !== rp.author.id && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              if (!currentUser) {
+                                                onRequireAuth();
+                                                return;
+                                              }
+                                              setReportTarget({
+                                                targetType: 'comment',
+                                                targetId: rp.id,
+                                                targetAuthorId: rp.author.id,
+                                                targetAuthorNickname:
+                                                  rp.author.nickname,
+                                                targetAuthorIsOfficial:
+                                                  rp.author.isOfficial,
+                                                previewText: rp.content,
+                                              });
+                                            }}
+                                            className="text-[11px] font-medium text-ink-muted hover:text-danger-fg"
+                                          >
+                                            举报
+                                          </button>
+                                        )}
+                                        {canModerateHidden && (
+                                          <button
+                                            type="button"
+                                            data-testid={`hide-reply-btn-${rp.id}`}
+                                            disabled={togglingHiddenReplyIds.has(
+                                              rp.id,
+                                            )}
+                                            onClick={() => {
+                                              void handleHideReply(
+                                                cm.id,
+                                                rp.id,
+                                              );
+                                            }}
+                                            className="inline-flex items-center gap-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink-primary disabled:opacity-50"
+                                            aria-label="隐藏回复"
+                                          >
+                                            <EyeOff className="h-3 w-3" />
+                                            <span>隐藏</span>
+                                          </button>
+                                        )}
+                                        {(isAdmin ||
+                                          (Boolean(currentUser) &&
+                                            (currentUser?.id === rp.author.id ||
+                                              currentUser?.id ===
+                                                post.author.id))) && (
+                                          <button
+                                            type="button"
+                                            data-testid={`delete-reply-btn-${rp.id}`}
+                                            onClick={() => {
+                                              setDeleteReplyError(null);
+                                              setDeleteReplyTarget({
+                                                commentId: cm.id,
+                                                replyId: rp.id,
+                                              });
+                                            }}
+                                            className="text-[11px] font-medium text-ink-muted transition-colors hover:text-danger-fg"
+                                          >
+                                            删除
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <p className="mt-0.5 whitespace-pre-wrap text-ink-secondary break-words">
+                                      <HashtagText
+                                        content={rp.content}
+                                        mentions={rp.mentions}
+                                        onSelectTag={handleSelectTag}
+                                        onSelectMention={handleSelectMention}
+                                      />
+                                    </p>
                                   </div>
-                                </div>
-                                <p className="mt-0.5 whitespace-pre-wrap text-ink-secondary break-words">
-                                  <HashtagText
-                                    content={rp.content}
-                                    mentions={rp.mentions}
-                                    onSelectTag={handleSelectTag}
-                                    onSelectMention={handleSelectMention}
-                                  />
-                                </p>
-                              </div>
-                            </li>
-                          ))}
-                        </ul>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+
+                          {hiddenReplies.length > 0 && (
+                            <div className="pt-1 space-y-2">
+                              <button
+                                type="button"
+                                data-testid={`toggle-hidden-replies-${cm.id}`}
+                                aria-expanded={hiddenRepliesExpanded}
+                                onClick={() =>
+                                  toggleHiddenRepliesForComment(cm.id)
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink-primary"
+                              >
+                                <EyeOff className="h-3 w-3" />
+                                <span>
+                                  {hiddenRepliesExpanded
+                                    ? `收起已隐藏的 ${hiddenReplies.length} 条回复`
+                                    : `已隐藏 ${hiddenReplies.length} 条回复 · 点击展开`}
+                                </span>
+                                {hiddenRepliesExpanded ? (
+                                  <ChevronDown className="h-3 w-3" />
+                                ) : (
+                                  <ChevronRight className="h-3 w-3" />
+                                )}
+                              </button>
+
+                              {hiddenRepliesExpanded && (
+                                <ul className="space-y-2">
+                                  {hiddenReplies.map((rp) => (
+                                    <li
+                                      key={rp.id}
+                                      id={`comment-${rp.id}`}
+                                      data-testid={`hidden-reply-item-${rp.id}`}
+                                      className="flex gap-2 rounded-xl border border-dashed border-line-subtle bg-surface/70 px-2.5 py-2 text-xs"
+                                    >
+                                      <a
+                                        href={buildUserHref(rp.author.id)}
+                                        onClick={(e) =>
+                                          handleAuthorLinkClick(rp.author.id, e)
+                                        }
+                                        aria-label={`查看 ${rp.author.nickname} 的主页`}
+                                        className="shrink-0 mt-0.5 opacity-80"
+                                      >
+                                        <AvatarBadge
+                                          nickname={rp.author.nickname}
+                                          seed={rp.author.avatarSeed}
+                                          avatarUrl={rp.author.avatarUrl}
+                                          size="sm"
+                                        />
+                                      </a>
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <a
+                                              href={buildUserHref(rp.author.id)}
+                                              onClick={(e) =>
+                                                handleAuthorLinkClick(
+                                                  rp.author.id,
+                                                  e,
+                                                )
+                                              }
+                                              className="font-semibold text-ink-secondary hover:text-accent-text"
+                                            >
+                                              {rp.author.nickname}
+                                            </a>
+                                            <span className="inline-flex items-center gap-0.5 rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-medium text-ink-muted">
+                                              <EyeOff className="h-2.5 w-2.5" />
+                                              作者已隐藏
+                                            </span>
+                                            {rp.replyToUser && (
+                                              <span className="text-ink-muted">
+                                                回复 @{rp.replyToUser.nickname}
+                                              </span>
+                                            )}
+                                          </div>
+                                          <div className="flex items-center gap-2 shrink-0">
+                                            <time
+                                              dateTime={rp.createdAt}
+                                              className="text-[11px] text-ink-muted"
+                                            >
+                                              {formatRelativeTime(rp.createdAt)}
+                                            </time>
+                                            {canModerateHidden && (
+                                              <button
+                                                type="button"
+                                                data-testid={`unhide-reply-btn-${rp.id}`}
+                                                disabled={togglingHiddenReplyIds.has(
+                                                  rp.id,
+                                                )}
+                                                onClick={() => {
+                                                  void handleUnhideReply(
+                                                    cm.id,
+                                                    rp.id,
+                                                  );
+                                                }}
+                                                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-accent-text transition-colors hover:underline disabled:opacity-50"
+                                              >
+                                                <Eye className="h-3 w-3" />
+                                                <span>取消隐藏</span>
+                                              </button>
+                                            )}
+                                          </div>
+                                        </div>
+                                        <p className="mt-0.5 whitespace-pre-wrap text-ink-muted break-words">
+                                          <HashtagText
+                                            content={rp.content}
+                                            mentions={rp.mentions}
+                                            onSelectTag={handleSelectTag}
+                                            onSelectMention={
+                                              handleSelectMention
+                                            }
+                                          />
+                                        </p>
+                                      </div>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       )}
 
                       {isReplyingHere && (
@@ -3389,6 +3933,191 @@ export function PostDetailView({
                     </Button>
                   )}
                 </div>
+              </div>
+            )}
+            {((commentPagination.hiddenTopLevelCount ?? 0) > 0 ||
+              hiddenComments.length > 0) && (
+              <div
+                data-testid="hidden-comments-drawer"
+                className="border-t border-line-subtle pt-3.5 space-y-3"
+              >
+                <button
+                  type="button"
+                  data-testid="hidden-comments-toggle"
+                  aria-expanded={hiddenDrawerOpen}
+                  onClick={handleToggleHiddenDrawer}
+                  className="flex w-full items-center justify-between rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <EyeOff className="h-3.5 w-3.5 text-ink-muted" />
+                    <span>
+                      已隐藏的回复 (
+                      {Math.max(
+                        commentPagination.hiddenTopLevelCount ?? 0,
+                        hiddenComments.length,
+                      )}
+                      )
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted">
+                    <span>{hiddenDrawerOpen ? '收起' : '点击查看'}</span>
+                    {hiddenDrawerOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                  </span>
+                </button>
+
+                {hiddenDrawerOpen && (
+                  <div
+                    data-testid="hidden-comments-list"
+                    className="space-y-2.5"
+                  >
+                    {loadingHiddenComments && hiddenComments.length === 0 ? (
+                      <div className="flex items-center justify-center gap-2 py-4 text-xs text-ink-muted">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>正在加载已隐藏的回复...</span>
+                      </div>
+                    ) : hiddenCommentsError ? (
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-fg">
+                        <span>{hiddenCommentsError}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void handleLoadHiddenComments();
+                          }}
+                          className="font-semibold underline"
+                        >
+                          重试
+                        </button>
+                      </div>
+                    ) : hiddenComments.length === 0 ? (
+                      <p className="py-3 text-center text-xs text-ink-muted">
+                        暂无已隐藏的评论
+                      </p>
+                    ) : (
+                      <>
+                        <ul className="space-y-2.5">
+                          {hiddenComments.map((cm) => {
+                            const canModerateHidden =
+                              isAdmin ||
+                              Boolean(
+                                currentUser &&
+                                  currentUser.id === post.author.id,
+                              );
+                            return (
+                              <li
+                                key={cm.id}
+                                data-testid={`hidden-comment-item-${cm.id}`}
+                                className="rounded-2xl border border-dashed border-line-subtle bg-surface-subtle/70 p-3.5 text-sm space-y-2"
+                              >
+                                <div className="flex gap-2.5">
+                                  <a
+                                    href={buildUserHref(cm.author.id)}
+                                    onClick={(e) =>
+                                      handleAuthorLinkClick(cm.author.id, e)
+                                    }
+                                    aria-label={`查看 ${cm.author.nickname} 的主页`}
+                                    className="shrink-0 mt-0.5 opacity-80"
+                                  >
+                                    <AvatarBadge
+                                      nickname={cm.author.nickname}
+                                      seed={cm.author.avatarSeed}
+                                      avatarUrl={cm.author.avatarUrl}
+                                      size="sm"
+                                    />
+                                  </a>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                        <a
+                                          href={buildUserHref(cm.author.id)}
+                                          onClick={(e) =>
+                                            handleAuthorLinkClick(
+                                              cm.author.id,
+                                              e,
+                                            )
+                                          }
+                                          className="truncate font-semibold text-ink-secondary hover:text-accent-text"
+                                        >
+                                          {cm.author.nickname}
+                                        </a>
+                                        <span
+                                          data-testid={`hidden-comment-badge-${cm.id}`}
+                                          className="inline-flex items-center gap-0.5 rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-medium text-ink-muted"
+                                        >
+                                          <EyeOff className="h-2.5 w-2.5" />
+                                          作者已隐藏
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center gap-2 shrink-0">
+                                        <time
+                                          dateTime={cm.createdAt}
+                                          className="text-[11px] text-ink-muted"
+                                        >
+                                          {formatRelativeTime(cm.createdAt)}
+                                        </time>
+                                        {canModerateHidden && (
+                                          <button
+                                            type="button"
+                                            data-testid={`unhide-comment-btn-${cm.id}`}
+                                            disabled={togglingHiddenCommentIds.has(
+                                              cm.id,
+                                            )}
+                                            onClick={() => {
+                                              void handleUnhideComment(cm);
+                                            }}
+                                            className="inline-flex items-center gap-0.5 text-xs font-medium text-accent-text transition-colors hover:underline disabled:opacity-50"
+                                          >
+                                            <Eye className="h-3 w-3" />
+                                            <span>取消隐藏</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <p className="mt-1 whitespace-pre-wrap text-ink-muted break-words">
+                                      <HashtagText
+                                        content={cm.content}
+                                        mentions={cm.mentions}
+                                        onSelectTag={handleSelectTag}
+                                        onSelectMention={handleSelectMention}
+                                      />
+                                    </p>
+                                  </div>
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+
+                        {hiddenPagination.hasMore && (
+                          <div className="flex justify-center pt-1">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={loadingHiddenComments}
+                              onClick={() => {
+                                void handleLoadHiddenComments({ append: true });
+                              }}
+                              className="h-8 rounded-full px-4 text-xs font-medium"
+                            >
+                              {loadingHiddenComments ? (
+                                <>
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  <span>加载中...</span>
+                                </>
+                              ) : (
+                                <span>加载更多已隐藏评论</span>
+                              )}
+                            </Button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </section>
