@@ -2,6 +2,11 @@ import { BarChart3, Check, CheckCircle2, Clock, Loader2 } from 'lucide-react';
 import * as React from 'react';
 import { ApiError, api, type PollSummary } from '@/lib/api';
 import { getPerfHook } from '@/lib/perfHook';
+import {
+  formatPollRemaining,
+  isPollExpired,
+  schedulePollRefresh,
+} from '@/lib/pollTimer';
 import { cn } from '@/lib/utils';
 
 interface PostPollCardProps {
@@ -12,23 +17,6 @@ interface PostPollCardProps {
   onPollUpdated?: (postId: string, poll: PollSummary) => void;
   onToast?: (message: string) => void;
   className?: string;
-}
-
-function formatPollRemaining(expiresAt: string, expired: boolean): string {
-  const diffMs = Date.parse(expiresAt) - Date.now();
-  if (expired || !Number.isFinite(diffMs) || diffMs <= 0) {
-    return '已结束';
-  }
-  const totalMinutes = Math.ceil(diffMs / 60000);
-  if (totalMinutes < 60) {
-    return totalMinutes <= 1 ? '剩余不到 1 分钟' : `剩余 ${totalMinutes} 分钟`;
-  }
-  const totalHours = Math.ceil(diffMs / 3600000);
-  if (totalHours < 24) {
-    return `剩余 ${totalHours} 小时`;
-  }
-  const totalDays = Math.ceil(diffMs / 86400000);
-  return `剩余 ${totalDays} 天`;
 }
 
 export const PostPollCard = React.memo(function PostPollCard({
@@ -42,6 +30,8 @@ export const PostPollCard = React.memo(function PostPollCard({
 }: PostPollCardProps) {
   getPerfHook()?.onPostPollCardRender?.(postId);
   const [poll, setPoll] = React.useState<PollSummary>(initialPoll);
+  const [nowMs, setNowMs] = React.useState<number>(() => Date.now());
+  const prevInitialPollRef = React.useRef<PollSummary>(initialPoll);
   const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
   const [submitting, setSubmitting] = React.useState(false);
   const [pendingOptionId, setPendingOptionId] = React.useState<string | null>(
@@ -50,11 +40,30 @@ export const PostPollCard = React.memo(function PostPollCard({
   const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    setPoll(initialPoll);
+    if (prevInitialPollRef.current !== initialPoll) {
+      prevInitialPollRef.current = initialPoll;
+      setPoll(initialPoll);
+      setNowMs(Date.now());
+    }
   }, [initialPoll]);
 
-  const isExpired = poll.expired || Date.parse(poll.expiresAt) <= Date.now();
+  const isExpired = isPollExpired(poll.expiresAt, poll.expired, nowMs);
   const showResults = poll.voted || isExpired;
+
+  React.useEffect(() => {
+    return schedulePollRefresh({
+      expiresAt: poll.expiresAt,
+      expired: poll.expired,
+      nowMs,
+      onTick: setNowMs,
+    });
+  }, [poll.expiresAt, poll.expired, nowMs]);
+
+  React.useEffect(() => {
+    if (isExpired) {
+      setSelectedIds((prev) => (prev.length > 0 ? [] : prev));
+    }
+  }, [isExpired]);
   const ownSet = React.useMemo(
     () => new Set(poll.ownOptionIds),
     [poll.ownOptionIds],
@@ -134,7 +143,7 @@ export const PostPollCard = React.memo(function PostPollCard({
     );
   };
 
-  const remainingText = formatPollRemaining(poll.expiresAt, isExpired);
+  const remainingText = formatPollRemaining(poll.expiresAt, isExpired, nowMs);
 
   return (
     <div
@@ -182,35 +191,38 @@ export const PostPollCard = React.memo(function PostPollCard({
                     isLeader ? 'bg-accent/20' : 'bg-surface-muted/90',
                   )}
                 />
-                <div className="relative flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-1.5">
+                <div className="relative flex items-start justify-between gap-2.5">
+                  <div className="flex min-w-0 flex-1 items-start gap-1.5">
                     {isOwn && (
                       <CheckCircle2
-                        className="h-3.5 w-3.5 shrink-0 text-accent"
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent"
                         aria-hidden="true"
                       />
                     )}
-                    <span
-                      className={cn(
-                        'truncate text-ink-primary',
-                        isLeader && 'font-semibold',
-                      )}
-                    >
-                      {opt.label}
-                    </span>
-                    {isOwn && (
-                      <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent-text">
-                        已选
+                    <div className="min-w-0 flex-1 leading-snug">
+                      <span
+                        title={opt.label}
+                        className={cn(
+                          'break-words text-ink-primary',
+                          isLeader && 'font-semibold',
+                        )}
+                      >
+                        {opt.label}
                       </span>
-                    )}
+                      {isOwn && (
+                        <span className="ml-1.5 inline-flex shrink-0 items-center rounded-full bg-accent-soft px-1.5 py-0.5 align-middle text-[10px] font-medium leading-none text-accent-text">
+                          已选
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
-                    <span className="text-[11px] text-ink-muted">
+                  <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap pt-0.5 tabular-nums">
+                    <span className="text-[11px] leading-none text-ink-muted">
                       {opt.votesCount} 票
                     </span>
                     <span
                       className={cn(
-                        'min-w-[2.5rem] text-right font-semibold',
+                        'min-w-[2.5rem] text-right font-semibold leading-none',
                         isLeader ? 'text-accent-text' : 'text-ink-secondary',
                       )}
                     >
@@ -235,7 +247,7 @@ export const PostPollCard = React.memo(function PostPollCard({
                 key={opt.id}
                 data-testid={`poll-option-${opt.position}`}
                 className={cn(
-                  'flex w-full cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-left text-xs sm:text-[13px] transition-colors',
+                  'flex w-full cursor-pointer items-start gap-2.5 rounded-xl border px-3 py-2 text-left text-xs transition-colors focus-within:outline-none focus-within:ring-2 focus-within:ring-accent focus-within:ring-offset-1 focus-within:ring-offset-surface sm:text-[13px]',
                   submitting && 'cursor-not-allowed opacity-60',
                   checked
                     ? 'border-accent bg-accent-soft/60 font-medium text-ink-primary'
@@ -252,7 +264,7 @@ export const PostPollCard = React.memo(function PostPollCard({
                 <span
                   aria-hidden="true"
                   className={cn(
-                    'flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors',
+                    'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors',
                     checked
                       ? 'border-accent bg-accent text-accent-foreground'
                       : 'border-line-strong bg-surface',
@@ -260,7 +272,12 @@ export const PostPollCard = React.memo(function PostPollCard({
                 >
                   {checked && <Check className="h-3 w-3" />}
                 </span>
-                <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                <span
+                  title={opt.label}
+                  className="min-w-0 flex-1 break-words leading-snug"
+                >
+                  {opt.label}
+                </span>
               </label>
             );
           })}
@@ -274,7 +291,7 @@ export const PostPollCard = React.memo(function PostPollCard({
                 e.stopPropagation();
                 void submitVote(selectedIds);
               }}
-              className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-1.5 text-xs font-semibold text-accent-foreground transition hover:opacity-95 disabled:pointer-events-none disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-1.5 text-xs font-semibold text-accent-foreground transition hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50"
             >
               {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               <span>
@@ -307,11 +324,16 @@ export const PostPollCard = React.memo(function PostPollCard({
                   e.stopPropagation();
                   void submitVote([opt.id]);
                 }}
-                className="flex w-full items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface px-3 py-2 text-left text-xs font-medium text-ink-primary transition-colors hover:border-accent/60 hover:bg-accent-soft/40 disabled:cursor-not-allowed disabled:opacity-60 sm:text-[13px]"
+                className="flex w-full items-start justify-between gap-2 rounded-xl border border-line-subtle bg-surface px-3 py-2 text-left text-xs font-medium text-ink-primary transition-colors hover:border-accent/60 hover:bg-accent-soft/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface disabled:cursor-not-allowed disabled:opacity-60 sm:text-[13px]"
               >
-                <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                <span
+                  title={opt.label}
+                  className="min-w-0 flex-1 break-words leading-snug"
+                >
+                  {opt.label}
+                </span>
                 {isPending && (
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+                  <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
                 )}
               </button>
             );

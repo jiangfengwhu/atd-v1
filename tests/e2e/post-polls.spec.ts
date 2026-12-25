@@ -190,4 +190,283 @@ test.describe('D1 native post polls E2E', () => {
     ).toBeVisible();
     await guestContext.close();
   });
+
+  test('renders 50-char options multi-line at 375px and desktop with visible keyboard focus rings', async ({
+    page,
+  }) => {
+    const captureScreens = process.env.CAPTURE_POLL_SCREENSHOTS === '1';
+    const stamp = Date.now();
+    const authorEmail = `poll-ux-${stamp}@example.com`;
+    await loginViaApi(page, authorEmail, `PollUx${stamp % 1000}`);
+
+    const longOpt1 =
+      '在移动端三百七十五像素视口下完整展示最多五十个中文字符的长投票选项文案测试一二三四五六七八九十甲乙';
+    const longOpt2 =
+      '支持自然换行并且保证右侧票数与百分比列宽不被挤压也不会发生折行或横向溢出的第二条超长中文投票选项';
+    expect(longOpt1.length).toBeLessThanOrEqual(50);
+    expect(longOpt2.length).toBeLessThanOrEqual(50);
+
+    // 1) Multi-choice poll with 50-char Chinese options
+    const multiRes = await page.request.post('/api/posts', {
+      data: {
+        content: `移动端多行排版与键盘焦点测试 ${stamp}`,
+        poll: {
+          options: [longOpt1, longOpt2],
+          multiple: true,
+          durationSeconds: 86400,
+        },
+      },
+    });
+    expect(multiRes.status()).toBe(201);
+    const multiPostId = ((await multiRes.json()) as { post: { id: string } })
+      .post.id;
+
+    // 2) Single-choice poll with 50-char Chinese options
+    const singleRes = await page.request.post('/api/posts', {
+      data: {
+        content: `单选多行排版与焦点环测试 ${stamp}`,
+        poll: {
+          options: [longOpt1, longOpt2],
+          multiple: false,
+          durationSeconds: 86400,
+        },
+      },
+    });
+    expect(singleRes.status()).toBe(201);
+    const singlePostId = ((await singleRes.json()) as { post: { id: string } })
+      .post.id;
+
+    // Test at 375px mobile viewport
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`/posts/${multiPostId}`);
+
+    const multiCard = page.getByTestId(`post-poll-card-${multiPostId}`);
+    await expect(multiCard).toBeVisible();
+
+    const opt0Label = multiCard.getByTestId('poll-option-0');
+    const opt0Text = opt0Label.locator('span[title]').first();
+    await expect(opt0Text).toHaveAttribute('title', longOpt1);
+    await expect(opt0Text).toHaveText(longOpt1);
+
+    // Verify multi-line wrapping without horizontal truncation/overflow
+    const multiLayoutMetrics = await opt0Text.evaluate((el) => {
+      const style = window.getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      return {
+        whiteSpace: style.whiteSpace,
+        textOverflow: style.textOverflow,
+        height: rect.height,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      };
+    });
+    expect(multiLayoutMetrics.whiteSpace).not.toBe('nowrap');
+    expect(multiLayoutMetrics.height).toBeGreaterThan(36);
+    expect(multiLayoutMetrics.scrollWidth).toBeLessThanOrEqual(
+      multiLayoutMetrics.clientWidth + 1,
+    );
+
+    // Keyboard focus-within ring on multi-choice <label> wrapping sr-only checkbox
+    const checkbox0 = opt0Label.locator('input[type="checkbox"]');
+    await checkbox0.focus();
+    const labelFocusBoxShadow = await opt0Label.evaluate(
+      (el) => window.getComputedStyle(el).boxShadow,
+    );
+    expect(labelFocusBoxShadow).not.toBe('none');
+
+    if (captureScreens) {
+      await multiCard.screenshot({
+        path: '/tmp/poll-mobile-375-multi-focus.png',
+      });
+    }
+
+    // Space toggles checkbox via keyboard, then submit
+    await page.keyboard.press('Space');
+    await expect(checkbox0).toBeChecked();
+    await expect(
+      multiCard.getByTestId(`poll-submit-button-${multiPostId}`),
+    ).toContainText('投票 (1)');
+
+    await multiCard.getByTestId(`poll-submit-button-${multiPostId}`).click();
+    const resultsContainer = page.getByTestId(
+      `post-poll-results-${multiPostId}`,
+    );
+    await expect(resultsContainer).toBeVisible();
+
+    const resultRow0 = resultsContainer.getByTestId('poll-result-option-0');
+    const resultLabel0 = resultRow0.locator('span[title]').first();
+    await expect(resultLabel0).toHaveAttribute('title', longOpt1);
+    await expect(resultRow0).toContainText('已选');
+    await expect(resultRow0).toContainText('1 票');
+    await expect(resultRow0).toContainText('100%');
+
+    // Verify result text wraps cleanly and vote count + percentage do not wrap or overflow
+    const resultMetrics = await resultRow0.evaluate((row) => {
+      const label = row.querySelector('span[title]') as HTMLElement | null;
+      const stats = row.querySelector('.tabular-nums') as HTMLElement | null;
+      const rowRect = row.getBoundingClientRect();
+      const statsRect = stats?.getBoundingClientRect();
+      return {
+        labelHeight: label ? label.getBoundingClientRect().height : 0,
+        statsHeight: statsRect ? statsRect.height : 0,
+        statsRightInsideRow: statsRect
+          ? statsRect.right <= rowRect.right + 1
+          : false,
+        rowOverflowX: row.scrollWidth > row.clientWidth + 1,
+      };
+    });
+    expect(resultMetrics.labelHeight).toBeGreaterThan(36);
+    expect(resultMetrics.statsHeight).toBeLessThan(28);
+    expect(resultMetrics.statsRightInsideRow).toBe(true);
+    expect(resultMetrics.rowOverflowX).toBe(false);
+
+    if (captureScreens) {
+      await multiCard.screenshot({ path: '/tmp/poll-mobile-375-results.png' });
+    }
+
+    // Desktop 1280px check for results view
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await expect(resultsContainer).toBeVisible();
+    if (captureScreens) {
+      await multiCard.screenshot({
+        path: '/tmp/poll-desktop-1280-results.png',
+      });
+    }
+
+    // Single-choice poll: verify multi-line wrapping at 375px and keyboard focus-visible ring
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`/posts/${singlePostId}`);
+    const singleCard = page.getByTestId(`post-poll-card-${singlePostId}`);
+    await expect(singleCard).toBeVisible();
+    const singleOpt0 = singleCard.getByTestId('poll-option-0');
+    const singleOpt0Text = singleOpt0.locator('span[title]').first();
+    await expect(singleOpt0Text).toHaveAttribute('title', longOpt1);
+    const singleHeight = await singleOpt0Text.evaluate(
+      (el) => el.getBoundingClientRect().height,
+    );
+    expect(singleHeight).toBeGreaterThan(36);
+
+    // Focus single-choice option via keyboard Tab to activate :focus-visible
+    await singleOpt0.evaluate((el) => (el as HTMLElement).focus());
+    await page.keyboard.press('Tab');
+    const singleOpt1 = singleCard.getByTestId('poll-option-1');
+    await expect(singleOpt1).toBeFocused();
+    const singleFocusBoxShadow = await singleOpt1.evaluate(
+      (el) => window.getComputedStyle(el).boxShadow,
+    );
+    expect(singleFocusBoxShadow).not.toBe('none');
+  });
+
+  test('auto-updates countdown across boundaries, switches to results on expiry without extra requests, and syncs on visibilitychange', async ({
+    page,
+  }) => {
+    const stamp = Date.now();
+    const authorEmail = `poll-timer-${stamp}@example.com`;
+    await loginViaApi(page, authorEmail, `PollTimer${stamp % 1000}`);
+
+    const createRes = await page.request.post('/api/posts', {
+      data: {
+        content: `实时倒计时与自动切换结果态测试 ${stamp}`,
+        poll: {
+          options: ['选项甲', '选项乙'],
+          multiple: true,
+          durationSeconds: 86400,
+        },
+      },
+    });
+    expect(createRes.status()).toBe(201);
+    const postId = ((await createRes.json()) as { post: { id: string } }).post
+      .id;
+
+    // 1) Smart timer refresh across minute boundaries -> expiry -> auto results view
+    const baseNow = Date.parse('2026-06-15T12:00:00.000Z');
+    const expiresInTwoMinFiveSec = new Date(baseNow + 125_000).toISOString();
+
+    await page.clock.install({ time: baseNow });
+
+    let postDetailFetchCount = 0;
+    await page.route(`**/api/posts/${postId}`, async (route) => {
+      if (route.request().method() === 'GET') {
+        postDetailFetchCount += 1;
+        const response = await route.fetch();
+        const json = (await response.json()) as {
+          post?: { poll?: { expiresAt: string; expired: boolean } };
+        };
+        if (json.post?.poll) {
+          json.post.poll.expiresAt = expiresInTwoMinFiveSec;
+          json.post.poll.expired = false;
+        }
+        await route.fulfill({ response, json });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.goto(`/posts/${postId}`);
+    const pollCard = page.getByTestId(`post-poll-card-${postId}`);
+    await expect(pollCard).toBeVisible();
+    await expect(pollCard).toContainText('剩余 3 分钟');
+
+    // Select an uncommitted option before expiry
+    await pollCard.getByTestId('poll-option-0').click();
+    await expect(
+      pollCard.getByTestId(`poll-submit-button-${postId}`),
+    ).toContainText('投票 (1)');
+
+    const fetchesBeforeExpiry = postDetailFetchCount;
+
+    // Cross 2m boundary (5s) -> "剩余 2 分钟"
+    await page.clock.fastForward(5_000);
+    await expect(pollCard).toContainText('剩余 2 分钟');
+
+    // Cross 1m boundary (60s) -> "剩余不到 1 分钟"
+    await page.clock.fastForward(60_000);
+    await expect(pollCard).toContainText('剩余不到 1 分钟');
+
+    // Cross expiration (60s) -> switches to results view with "已结束" and 0 extra API calls
+    await page.clock.fastForward(60_000);
+    await expect(page.getByTestId(`post-poll-results-${postId}`)).toBeVisible();
+    await expect(pollCard).toContainText('已结束');
+    await expect(
+      pollCard.getByTestId(`poll-submit-button-${postId}`),
+    ).toHaveCount(0);
+    expect(postDetailFetchCount).toBe(fetchesBeforeExpiry);
+
+    // 2) visibilitychange immediately switches to results when returning to visible after expiry
+    const expiresInFiveMin = new Date(baseNow + 5 * 60_000).toISOString();
+    await page.unroute(`**/api/posts/${postId}`);
+    await page.clock.setFixedTime(baseNow);
+    await page.route(`**/api/posts/${postId}`, async (route) => {
+      if (route.request().method() === 'GET') {
+        const response = await route.fetch();
+        const json = (await response.json()) as {
+          post?: { poll?: { expiresAt: string; expired: boolean } };
+        };
+        if (json.post?.poll) {
+          json.post.poll.expiresAt = expiresInFiveMin;
+          json.post.poll.expired = false;
+        }
+        await route.fulfill({ response, json });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.goto(`/posts/${postId}`);
+    await expect(pollCard).toBeVisible();
+    await expect(pollCard).toContainText('剩余 5 分钟');
+
+    // Advance Date.now() past expiry without running timers, then fire visibilitychange -> visible
+    await page.clock.setFixedTime(baseNow + 6 * 60_000);
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'visible',
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await expect(page.getByTestId(`post-poll-results-${postId}`)).toBeVisible();
+    await expect(pollCard).toContainText('已结束');
+  });
 });

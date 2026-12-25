@@ -33,6 +33,7 @@
     "tests/media-upload-queue.test.ts",
     "tests/mobile-lcp-and-route-static-import.test.ts",
     "tests/notification-preferences-queue.test.ts",
+    "tests/poll-timer.test.ts",
     "tests/post-actions-optimistic.test.ts",
     "tests/post-detail-orchestration.test.ts",
     "tests/post-subscriptions-pagination.test.ts",
