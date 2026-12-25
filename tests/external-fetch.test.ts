@@ -800,4 +800,237 @@ describe('src/lib/external-fetch fetchSafeExternalHtml pipeline', () => {
     assert.equal(pendingDnsChecks.size, 0);
     assert.equal(verifiedHosts.has('dup.example.com'), true);
   });
+
+  it('supports httpsOnly, allowEmptyContentType, injected fetchImpl (DoH rebinding & CNAME), and external signal', async () => {
+    let httpTargetFetched = false;
+    let rebindTargetFetched = false;
+    let cnameTargetFetched = false;
+
+    const customFetch: typeof fetch = async (input, init) => {
+      const urlStr = getRequestUrl(input);
+      const parsed = new URL(urlStr);
+
+      if (
+        parsed.hostname === 'cloudflare-dns.com' &&
+        parsed.pathname === '/dns-query'
+      ) {
+        const name = (parsed.searchParams.get('name') || '').toLowerCase();
+        const type = parsed.searchParams.get('type') === 'AAAA' ? 'AAAA' : 'A';
+        if (name === 'rebind.example.com') {
+          return type === 'A'
+            ? createDohJsonResponse([{ type: 1, data: '127.0.0.1' }])
+            : createDohJsonResponse([]);
+        }
+        if (name === 'cname-internal.example.com') {
+          return type === 'A'
+            ? createDohJsonResponse([
+                { type: 5, data: 'metadata.google.internal' },
+                { type: 1, data: '93.184.216.34' },
+              ])
+            : createDohJsonResponse([]);
+        }
+        return type === 'A'
+          ? createDohJsonResponse([{ type: 1, data: '93.184.216.34' }])
+          : createDohJsonResponse([]);
+      }
+
+      if (urlStr === 'https://downgrade.example.com/start') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'http://downgrade.example.com/plain' },
+        });
+      }
+      if (urlStr === 'http://downgrade.example.com/plain') {
+        httpTargetFetched = true;
+        return new Response('<html><title>HTTP</title></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        });
+      }
+      if (urlStr === 'https://rebind.example.com/article') {
+        rebindTargetFetched = true;
+        return new Response('<html></html>', { status: 200 });
+      }
+      if (urlStr === 'https://cname-internal.example.com/article') {
+        cnameTargetFetched = true;
+        return new Response('<html></html>', { status: 200 });
+      }
+      if (urlStr === 'https://empty-ct.example.com/page') {
+        return new Response(
+          new TextEncoder().encode(
+            '<html><head><title>No CT</title></head></html>',
+          ),
+          {
+            status: 200,
+          },
+        );
+      }
+      if (urlStr === 'https://slow-abort.example.com/page') {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    // 1. httpsOnly rejects initial http:// URL and http:// redirect downgrade
+    assert.equal(
+      isAllowedPublicHttpUrl(new URL('http://example.com/page'), {
+        httpsOnly: true,
+      }),
+      false,
+    );
+    assert.equal(
+      isAllowedPublicHttpUrl(new URL('https://example.com/page'), {
+        httpsOnly: true,
+      }),
+      true,
+    );
+
+    const httpInitBlocked = await fetchSafeExternalHtml(
+      'http://downgrade.example.com/plain',
+      {
+        timeoutMs: 1000,
+        maxBytes: 4096,
+        userAgent: 'TestBot/1.0',
+        fetchImpl: customFetch,
+        httpsOnly: true,
+      },
+    );
+    assert.deepEqual(httpInitBlocked, {
+      ok: false,
+      reason: 'blocked_or_unsupported_url',
+    });
+
+    const downgradeBlocked = await fetchSafeExternalHtml(
+      'https://downgrade.example.com/start',
+      {
+        timeoutMs: 1000,
+        maxBytes: 4096,
+        userAgent: 'TestBot/1.0',
+        fetchImpl: customFetch,
+        httpsOnly: true,
+      },
+    );
+    assert.deepEqual(downgradeBlocked, {
+      ok: false,
+      reason: 'blocked_or_unsupported_url',
+    });
+    assert.equal(httpTargetFetched, false);
+
+    // Default httpsOnly: false still permits http:// redirect
+    const downgradeAllowed = await fetchSafeExternalHtml(
+      'https://downgrade.example.com/start',
+      {
+        timeoutMs: 1000,
+        maxBytes: 4096,
+        userAgent: 'TestBot/1.0',
+        fetchImpl: customFetch,
+      },
+    );
+    assert.equal(downgradeAllowed.ok, true);
+    assert.equal(httpTargetFetched, true);
+
+    // 2. Injected fetchImpl works with assertPublicDnsHost & blocks DNS rebinding + CNAME to internal
+    await assert.rejects(
+      () =>
+        assertPublicDnsHost(
+          'rebind.example.com',
+          AbortSignal.timeout(1000),
+          undefined,
+          undefined,
+          customFetch,
+        ),
+      BlockedExternalHostError,
+    );
+
+    const rebindRes = await fetchSafeExternalHtml(
+      'https://rebind.example.com/article',
+      {
+        timeoutMs: 1000,
+        maxBytes: 4096,
+        userAgent: 'TestBot/1.0',
+        fetchImpl: customFetch,
+        httpsOnly: true,
+      },
+    );
+    assert.deepEqual(rebindRes, {
+      ok: false,
+      reason: 'blocked_or_unsupported_url',
+    });
+    assert.equal(rebindTargetFetched, false);
+
+    const cnameRes = await fetchSafeExternalHtml(
+      'https://cname-internal.example.com/article',
+      {
+        timeoutMs: 1000,
+        maxBytes: 4096,
+        userAgent: 'TestBot/1.0',
+        fetchImpl: customFetch,
+        httpsOnly: true,
+      },
+    );
+    assert.deepEqual(cnameRes, {
+      ok: false,
+      reason: 'blocked_or_unsupported_url',
+    });
+    assert.equal(cnameTargetFetched, false);
+
+    // 3. allowEmptyContentType: false (default) rejects empty Content-Type; true allows it
+    const emptyCtRejected = await fetchSafeExternalHtml(
+      'https://empty-ct.example.com/page',
+      {
+        timeoutMs: 1000,
+        maxBytes: 4096,
+        userAgent: 'TestBot/1.0',
+        fetchImpl: customFetch,
+      },
+    );
+    assert.deepEqual(emptyCtRejected, { ok: false, reason: 'non_html' });
+
+    const emptyCtAllowed = await fetchSafeExternalHtml(
+      'https://empty-ct.example.com/page',
+      {
+        timeoutMs: 1000,
+        maxBytes: 4096,
+        userAgent: 'TestBot/1.0',
+        fetchImpl: customFetch,
+        allowEmptyContentType: true,
+      },
+    );
+    assert.equal(emptyCtAllowed.ok, true);
+
+    // 4. External AbortSignal (pre-aborted and mid-flight abort)
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const preAbortRes = await fetchSafeExternalHtml(
+      'https://empty-ct.example.com/page',
+      {
+        timeoutMs: 1000,
+        maxBytes: 4096,
+        userAgent: 'TestBot/1.0',
+        fetchImpl: customFetch,
+        signal: preAborted.signal,
+      },
+    );
+    assert.deepEqual(preAbortRes, { ok: false, reason: 'timeout' });
+
+    const midController = new AbortController();
+    setTimeout(() => midController.abort(), 30);
+    const midAbortRes = await fetchSafeExternalHtml(
+      'https://slow-abort.example.com/page',
+      {
+        timeoutMs: 5000,
+        maxBytes: 4096,
+        userAgent: 'TestBot/1.0',
+        fetchImpl: customFetch,
+        signal: midController.signal,
+      },
+    );
+    assert.deepEqual(midAbortRes, { ok: false, reason: 'timeout' });
+  });
 });
