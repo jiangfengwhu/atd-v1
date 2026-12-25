@@ -2356,10 +2356,17 @@ export const api = {
     );
   },
 
-  listConversations: () =>
-    requestJson<{ conversations: ConversationItem[]; totalUnread: number }>(
-      '/api/messages/conversations',
-    ),
+  listConversations: (limit?: number, offset?: number) => {
+    const sp = new URLSearchParams();
+    if (limit !== undefined) sp.set('limit', String(limit));
+    if (offset !== undefined) sp.set('offset', String(offset));
+    const qs = sp.toString();
+    return requestJson<{
+      conversations: ConversationItem[];
+      totalUnread: number;
+      hasMore: boolean;
+    }>(`/api/messages/conversations${qs ? `?${qs}` : ''}`);
+  },
 
   getMessagesWith: (peerId: string, limit = 50, offset = 0) =>
     requestJson<{

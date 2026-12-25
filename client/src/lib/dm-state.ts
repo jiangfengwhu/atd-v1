@@ -1,3 +1,4 @@
+import { DM_RECALL_WINDOW_MS } from '@shared/dm';
 import type {
   ConversationItem,
   DirectMessageItem,
@@ -6,6 +7,7 @@ import type {
 
 export const NEAR_BOTTOM_THRESHOLD_PX = 120;
 export const DEFAULT_DM_BLOCKED_REASON = '对方暂不接收私信';
+export const CONVERSATIONS_PAGE_SIZE = 50;
 
 export function shouldMarkThreadRead(params: {
   peerId: string;
@@ -329,4 +331,135 @@ export async function executeUnblockAndRefreshProfile(params: {
   if (params.isStillViewingUser(params.userId)) {
     params.onProfileRefreshed(refreshed.user);
   }
+}
+
+export function mergeConversationsByPeerId(
+  existing: readonly ConversationItem[],
+  incoming: readonly ConversationItem[],
+  mode: 'append' | 'refresh' = 'append',
+): ConversationItem[] {
+  if (mode === 'refresh') {
+    const merged: ConversationItem[] = [];
+    const seen = new Set<string>();
+    for (const item of incoming) {
+      if (seen.has(item.peer.id)) continue;
+      seen.add(item.peer.id);
+      merged.push(item);
+    }
+    for (const item of existing) {
+      if (seen.has(item.peer.id)) continue;
+      seen.add(item.peer.id);
+      merged.push(item);
+    }
+    return merged;
+  }
+
+  const seen = new Set<string>();
+  const merged: ConversationItem[] = [];
+  for (const item of existing) {
+    if (seen.has(item.peer.id)) continue;
+    seen.add(item.peer.id);
+    merged.push(item);
+  }
+  for (const item of incoming) {
+    if (seen.has(item.peer.id)) continue;
+    seen.add(item.peer.id);
+    merged.push(item);
+  }
+  return merged;
+}
+
+export function resolveConversationsRefresh(params: {
+  existing: readonly ConversationItem[];
+  incoming: readonly ConversationItem[];
+  serverHasMore: boolean;
+  prevHasMore: boolean;
+  silent: boolean;
+}): {
+  conversations: ConversationItem[];
+  hasMore: boolean;
+} {
+  const serverHasMore = Boolean(
+    params.serverHasMore && params.incoming.length > 0,
+  );
+  if (!params.silent || params.existing.length === 0 || !serverHasMore) {
+    return {
+      conversations: mergeConversationsByPeerId([], params.incoming, 'refresh'),
+      hasMore: serverHasMore,
+    };
+  }
+
+  const merged = mergeConversationsByPeerId(
+    params.existing,
+    params.incoming,
+    'refresh',
+  );
+  const alreadyLoadedBeyondFirstPage =
+    params.existing.length > params.incoming.length;
+  return {
+    conversations: merged,
+    hasMore: alreadyLoadedBeyondFirstPage ? params.prevHasMore : true,
+  };
+}
+
+export function formatMessageDeletePreview(
+  msg: Pick<
+    DirectMessageItem,
+    'content' | 'images' | 'sharedPost' | 'recalledAt'
+  >,
+  maxLength = 120,
+): string {
+  if (msg.recalledAt) {
+    return '已撤回的消息';
+  }
+  const trimmed = msg.content.trim();
+  if (trimmed) {
+    return trimmed.length > maxLength
+      ? `${trimmed.slice(0, maxLength)}…`
+      : trimmed;
+  }
+  if (Array.isArray(msg.images) && msg.images.length > 0) {
+    return msg.images.length > 1 ? `[图片] ×${msg.images.length}` : '[图片]';
+  }
+  if (msg.sharedPost) {
+    const preview = msg.sharedPost.contentPreview?.trim();
+    if (preview) {
+      const full = `[分享了动态] ${preview}`;
+      return full.length > maxLength ? `${full.slice(0, maxLength)}…` : full;
+    }
+    return '[分享了动态]';
+  }
+  return '私信消息';
+}
+
+export function getNextDmRecallExpiryDelayMs(params: {
+  messages: readonly Pick<
+    DirectMessageItem,
+    'senderId' | 'recalledAt' | 'createdAt'
+  >[];
+  currentUserId: string;
+  nowMs?: number;
+}): number | null {
+  const nowMs = params.nowMs ?? Date.now();
+  let minDelayMs: number | null = null;
+
+  for (const msg of params.messages) {
+    if (msg.senderId !== params.currentUserId || msg.recalledAt) {
+      continue;
+    }
+    const createdMs = Date.parse(msg.createdAt);
+    if (!Number.isFinite(createdMs)) {
+      continue;
+    }
+    if (nowMs - createdMs > DM_RECALL_WINDOW_MS) {
+      continue;
+    }
+    const expiresAtMs = createdMs + DM_RECALL_WINDOW_MS + 1;
+    const delayMs = Math.max(1, expiresAtMs - nowMs);
+    if (minDelayMs === null || delayMs < minDelayMs) {
+      minDelayMs = delayMs;
+    }
+  }
+
+  return minDelayMs;
 }
