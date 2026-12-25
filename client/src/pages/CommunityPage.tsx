@@ -87,6 +87,7 @@ import {
   api,
   type PollSummary,
   type PostItem,
+  type PublicUserProfile,
   type QuotedPostSummary,
   type RecommendedUserItem,
   resetUnauthorizedThrottle,
@@ -2922,6 +2923,69 @@ export function CommunityPage() {
   const resolvedProfileId =
     viewingUserId === 'me' ? (user?.id ?? null) : viewingUserId;
 
+  const goMessagesRef = React.useRef(goMessages);
+  goMessagesRef.current = goMessages;
+
+  const handleProfileRequireAuth = React.useCallback(() => {
+    requireAuthThen();
+  }, [requireAuthThen]);
+
+  const handleOpenEditProfile = React.useCallback(() => {
+    setProfileOpen(true);
+  }, []);
+
+  const handleOpenSafetyLists = React.useCallback(
+    (tab: 'privacy' | 'blocks' | 'mutes' | 'words' | 'threads' = 'blocks') => {
+      setSafetyListsTab(tab);
+      setSafetyListsOpen(true);
+    },
+    [],
+  );
+
+  const handleOpenAccountSecurity = React.useCallback(
+    (tab: 'sessions' | 'email' | 'lifecycle' = 'sessions') => {
+      setAccountSecurityTab(tab);
+      setAccountSecurityOpen(true);
+    },
+    [],
+  );
+
+  const handleOpenDataExport = React.useCallback(() => {
+    setDataExportOpen(true);
+  }, []);
+
+  const handleProfileStartMessage = React.useCallback((peerId: string) => {
+    goMessagesRef.current(peerId);
+  }, []);
+
+  const handleProfileUserListsChanged = React.useCallback(() => {
+    void loadUserLists();
+    if (activeListIdRef.current) {
+      feedLoadedKeyRef.current = null;
+    }
+  }, [loadUserLists]);
+
+  const handleProfileCurrentUserUpdated = React.useCallback(
+    (updated: UserProfile) => {
+      setUser(updated);
+      setProfileRefreshKey((k) => k + 1);
+      setAuthRevision((r) => r + 1);
+    },
+    [],
+  );
+
+  const handleProfileLoaded = React.useCallback(
+    (loadedProfile: PublicUserProfile | null, loadErr: string | null) => {
+      if (!resolvedProfileId) return;
+      setViewingProfileMeta({
+        userId: resolvedProfileId,
+        nickname: loadedProfile?.nickname ?? null,
+        notFound: Boolean(!loadedProfile && loadErr),
+      });
+    },
+    [resolvedProfileId],
+  );
+
   const isFeedMounted =
     activeNav === 'feed' ||
     (activeNav === 'post' && returnRoute.view === 'feed');
@@ -4764,23 +4828,17 @@ export function CommunityPage() {
                           refreshKey={profileRefreshKey}
                           shareSync={shareSync}
                           postSync={postSync}
-                          onRequireAuth={() => requireAuthThen()}
-                          onOpenEditProfile={() => setProfileOpen(true)}
-                          onOpenSafetyLists={(tab = 'blocks') => {
-                            setSafetyListsTab(tab);
-                            setSafetyListsOpen(true);
-                          }}
-                          onOpenAccountSecurity={(tab = 'sessions') => {
-                            setAccountSecurityTab(tab);
-                            setAccountSecurityOpen(true);
-                          }}
-                          onOpenDataExport={() => setDataExportOpen(true)}
+                          onRequireAuth={handleProfileRequireAuth}
+                          onOpenEditProfile={handleOpenEditProfile}
+                          onOpenSafetyLists={handleOpenSafetyLists}
+                          onOpenAccountSecurity={handleOpenAccountSecurity}
+                          onOpenDataExport={handleOpenDataExport}
                           onOpenPost={openPostDetail}
                           onOpenUserProfile={goUserProfile}
                           onOpenStarterPack={goStarterPack}
                           onOpenModerationList={goModerationList}
                           onSelectTag={handleSelectTagFromAnyView}
-                          onStartMessage={(peerId) => goMessages(peerId)}
+                          onStartMessage={handleProfileStartMessage}
                           onQuotePost={handleRequestQuotePost}
                           onDetachQuote={handleDetachQuote}
                           onShareViaDm={handleRequestShareViaDm}
@@ -4793,28 +4851,13 @@ export function CommunityPage() {
                           onEditPost={handleEditPost}
                           onDeletePost={handleDeletePost}
                           onViewHistory={handleViewHistory}
-                          onUserListsChanged={() => {
-                            void loadUserLists();
-                            if (activeListIdRef.current) {
-                              feedLoadedKeyRef.current = null;
-                            }
-                          }}
+                          onUserListsChanged={handleProfileUserListsChanged}
                           onLikeChanged={handlePostLikeChanged}
                           onBookmarkChanged={handlePostBookmarkChanged}
                           onPollUpdated={handlePollUpdated}
                           onPinChanged={handleProfilePinChanged}
-                          onCurrentUserUpdated={(updated) => {
-                            setUser(updated);
-                            setProfileRefreshKey((k) => k + 1);
-                            setAuthRevision((r) => r + 1);
-                          }}
-                          onProfileLoaded={(loadedProfile, loadErr) => {
-                            setViewingProfileMeta({
-                              userId: resolvedProfileId,
-                              nickname: loadedProfile?.nickname ?? null,
-                              notFound: Boolean(!loadedProfile && loadErr),
-                            });
-                          }}
+                          onCurrentUserUpdated={handleProfileCurrentUserUpdated}
+                          onProfileLoaded={handleProfileLoaded}
                         />
                       </React.Suspense>
                     ) : authLoaded ? (

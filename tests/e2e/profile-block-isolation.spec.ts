@@ -81,12 +81,28 @@ test.describe('Profile bidirectional block isolation & unblock refresh', () => {
         (await contextA.request.post(`/api/users/${userB.id}/block`)).status(),
       ).toBe(200);
 
-      // 1) User A visits User B's profile -> zero /activity requests, placeholder shown, no Tabs.Root
+      // 1) User A visits User B's profile -> parallel /activity returns empty items, placeholder shown, no Tabs.Root
       const pageA = await contextA.newPage();
-      const activityRequestsA: string[] = [];
-      pageA.on('request', (req) => {
-        if (req.url().includes(`/api/users/${userB.id}/activity`)) {
-          activityRequestsA.push(req.url());
+      const activityResponsesA: Array<{
+        url: string;
+        itemsCount: number;
+        total: number;
+      }> = [];
+      pageA.on('response', async (res) => {
+        if (res.url().includes(`/api/users/${userB.id}/activity`)) {
+          try {
+            const json = (await res.json()) as {
+              items?: unknown[];
+              total?: number;
+            };
+            activityResponsesA.push({
+              url: res.url(),
+              itemsCount: Array.isArray(json.items) ? json.items.length : -1,
+              total: typeof json.total === 'number' ? json.total : -1,
+            });
+          } catch {
+            // ignore non-json responses
+          }
         }
       });
 
@@ -99,19 +115,38 @@ test.describe('Profile bidirectional block isolation & unblock refresh', () => {
       ).toContainText('已隐藏该用户的动态');
       await expect(pageA.locator('[role="tablist"]')).toHaveCount(0);
       await expect(pageA.getByText(postBText)).toHaveCount(0);
-      expect(activityRequestsA).toEqual([]);
+      for (const entry of activityResponsesA) {
+        expect(entry.itemsCount).toBe(0);
+        expect(entry.total).toBe(0);
+      }
 
       await pageA.screenshot({
         path: '/tmp/profile-blocked-by-me.png',
         fullPage: false,
       });
 
-      // 2) User B visits User A's profile -> zero /activity requests, placeholder shown, no Tabs.Root
+      // 2) User B visits User A's profile -> parallel /activity returns empty items, placeholder shown, no Tabs.Root
       const pageB = await contextB.newPage();
-      const activityRequestsB: string[] = [];
-      pageB.on('request', (req) => {
-        if (req.url().includes(`/api/users/${userA.id}/activity`)) {
-          activityRequestsB.push(req.url());
+      const activityResponsesB: Array<{
+        url: string;
+        itemsCount: number;
+        total: number;
+      }> = [];
+      pageB.on('response', async (res) => {
+        if (res.url().includes(`/api/users/${userA.id}/activity`)) {
+          try {
+            const json = (await res.json()) as {
+              items?: unknown[];
+              total?: number;
+            };
+            activityResponsesB.push({
+              url: res.url(),
+              itemsCount: Array.isArray(json.items) ? json.items.length : -1,
+              total: typeof json.total === 'number' ? json.total : -1,
+            });
+          } catch {
+            // ignore non-json responses
+          }
         }
       });
 
@@ -124,7 +159,10 @@ test.describe('Profile bidirectional block isolation & unblock refresh', () => {
       ).toContainText('暂时无法查看对方动态');
       await expect(pageB.locator('[role="tablist"]')).toHaveCount(0);
       await expect(pageB.getByText(postAText)).toHaveCount(0);
-      expect(activityRequestsB).toEqual([]);
+      for (const entry of activityResponsesB) {
+        expect(entry.itemsCount).toBe(0);
+        expect(entry.total).toBe(0);
+      }
 
       await pageB.screenshot({
         path: '/tmp/profile-has-blocked-me.png',
@@ -132,6 +170,7 @@ test.describe('Profile bidirectional block isolation & unblock refresh', () => {
       });
 
       // 3) User A clicks "解除拉黑" in top banner -> profile refreshes and activity tabs load
+      const beforeUnblockCount = activityResponsesA.length;
       const unblockBtn = pageA.getByRole('button', { name: '解除拉黑' });
       await expect(unblockBtn).toBeVisible();
       await unblockBtn.click();
@@ -141,7 +180,7 @@ test.describe('Profile bidirectional block isolation & unblock refresh', () => {
       ).toHaveCount(0);
       await expect(pageA.locator('[role="tablist"]')).toBeVisible();
       await expect(pageA.getByText(postBText)).toBeVisible();
-      expect(activityRequestsA.length).toBeGreaterThan(0);
+      expect(activityResponsesA.length).toBeGreaterThan(beforeUnblockCount);
 
       await pageA.screenshot({
         path: '/tmp/profile-after-unblock.png',

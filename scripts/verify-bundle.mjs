@@ -39,6 +39,16 @@ const LAZY_POST_DETAIL_CHUNK_PREFIXES = [
   'SharePostMenu-',
 ];
 
+const LAZY_PROFILE_VIEW_CHUNK_PREFIXES = [
+  'AddToListDialog-',
+  'ConfirmDialog-',
+  'FeaturedTagsManager-',
+  'MuteOptionsDialog-',
+  'ReportDialog-',
+  'SafetyActionMenu-',
+  'UserHoverCard-',
+];
+
 const FORBIDDEN_IN_ENTRY = [
   'react-easy-crop',
   'reactEasyCrop',
@@ -95,6 +105,7 @@ const REQUIRED_CHUNK_PREFIXES = [
   'adminApi-',
   ...LAZY_COMMUNITY_CHUNK_PREFIXES,
   ...LAZY_POST_DETAIL_CHUNK_PREFIXES,
+  ...LAZY_PROFILE_VIEW_CHUNK_PREFIXES,
 ];
 
 function formatKb(bytes) {
@@ -270,6 +281,34 @@ while (postDetailQueue.length > 0) {
   }
 }
 
+// Verify static import graph starting from ProfileView never statically imports UserHoverCard or its 6 lazy-loaded dialogs/menus
+const profileViewFile = assetFiles.find((f) => f.startsWith('ProfileView-'));
+const profileViewStats = getChunkStats(path.join(assetsDir, profileViewFile));
+const visitedProfileViewChunks = new Set();
+const profileViewQueue = [profileViewFile];
+while (profileViewQueue.length > 0) {
+  const current = profileViewQueue.shift();
+  if (!current || visitedProfileViewChunks.has(current)) continue;
+  visitedProfileViewChunks.add(current);
+  const currentPath = path.join(assetsDir, current);
+  if (!fs.existsSync(currentPath)) continue;
+  const currentStats = getChunkStats(currentPath);
+  for (const match of currentStats.content.matchAll(staticImportRe)) {
+    const importedFile = match[1];
+    const matchedLazyPrefix = LAZY_PROFILE_VIEW_CHUNK_PREFIXES.find((prefix) =>
+      importedFile.startsWith(prefix),
+    );
+    if (matchedLazyPrefix) {
+      fail(
+        `ProfileView static graph chunk ${current} statically imports ${importedFile}. ${matchedLazyPrefix.slice(0, -1)} must be lazy-loaded on demand.`,
+      );
+    }
+    if (!visitedProfileViewChunks.has(importedFile)) {
+      profileViewQueue.push(importedFile);
+    }
+  }
+}
+
 const postInteractionsFile = assetFiles.find((f) =>
   f.startsWith('PostInteractionsDialog-'),
 );
@@ -312,6 +351,9 @@ console.log(
 );
 console.log(
   `  PostDetailView (${postDetailFile}): ${formatKb(postDetailStats.rawBytes)} raw | ${formatKb(postDetailStats.gzipBytes)} gzip`,
+);
+console.log(
+  `  ProfileView (${profileViewFile}): ${formatKb(profileViewStats.rawBytes)} raw | ${formatKb(profileViewStats.gzipBytes)} gzip`,
 );
 console.log(
   `  PostInteractionsDialog (${postInteractionsFile}): ${formatKb(postInteractionsStats.rawBytes)} raw | ${formatKb(postInteractionsStats.gzipBytes)} gzip`,
