@@ -65,6 +65,25 @@ export function toggleSelectedFeaturedTag(
 }
 
 /**
+ * Reconcile the currently selected featured tag against an updated featured
+ * tags list using case-insensitive matching. Returns `null` when the selected
+ * tag has been removed so stale filters are cleared immediately.
+ */
+export function reconcileSelectedFeaturedTag(
+  selectedTag: string | null,
+  nextTags: ReadonlyArray<{ tag: string }>,
+): string | null {
+  const normalizedSelected = selectedTag?.trim().toLowerCase();
+  if (!normalizedSelected) {
+    return null;
+  }
+  const stillExists = nextTags.some(
+    (item) => item.tag.trim().toLowerCase() === normalizedSelected,
+  );
+  return stillExists ? selectedTag : null;
+}
+
+/**
  * Compute a deterministic cache key for ProfileView's activity fetch effect.
  * Includes `q` and `tag` only on searchable tabs so switching filters cleanly
  * re-triggers loading from offset 0 while non-searchable tabs stay unaffected.

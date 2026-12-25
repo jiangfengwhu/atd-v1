@@ -20,7 +20,6 @@ import {
   Image as ImageIcon,
   ImageOff,
   ImagePlus,
-  ListPlus,
   Loader2,
   Lock,
   MessageCircle,
@@ -66,6 +65,7 @@ import {
   resolveFollowToggleResponse,
   useFollowToggle,
 } from '@/hooks/useFollowToggle';
+import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
   applyOptimisticToggleInList,
@@ -111,6 +111,7 @@ import {
   buildProfileActivitySearchParams,
   hasActiveProfileFilters,
   isSearchableProfileTab,
+  reconcileSelectedFeaturedTag,
   toggleSelectedFeaturedTag,
 } from '@/lib/profile-search';
 import {
@@ -257,6 +258,134 @@ function LazyProfileSafetyActionMenu(
     </LazyMenuBoundary>
   );
 }
+
+interface ProfileSelfActionsMenuProps {
+  includeFollowRequests: boolean;
+  onOpenFeaturedTags: () => void;
+  onOpenFollowRequests?: () => void;
+  onOpenSafetyLists?: () => void;
+  onOpenDataExport?: () => void;
+}
+
+const ProfileSelfActionsMenu = React.memo(function ProfileSelfActionsMenu({
+  includeFollowRequests,
+  onOpenFeaturedTags,
+  onOpenFollowRequests,
+  onOpenSafetyLists,
+  onOpenDataExport,
+}: ProfileSelfActionsMenuProps) {
+  const [open, setOpen] = React.useState(false);
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const menuRef = React.useRef<HTMLDivElement | null>(null);
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
+
+  const closeMenu = React.useCallback(() => {
+    setOpen(false);
+  }, []);
+
+  const { handleMenuKeyDown } = useMenuKeyboard({
+    open,
+    onClose: closeMenu,
+    containerRef,
+    menuRef,
+    triggerRef,
+  });
+
+  return (
+    <div ref={containerRef} className="relative inline-flex">
+      <button
+        ref={triggerRef}
+        type="button"
+        data-testid="profile-more-actions-btn"
+        aria-label="更多设置"
+        title="更多设置"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((prev) => !prev);
+        }}
+        className="relative z-[1] inline-flex h-9 w-9 items-center justify-center rounded-full border border-line-strong bg-surface text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary"
+      >
+        <MoreHorizontal className="h-4 w-4" />
+      </button>
+
+      {open && (
+        <div
+          ref={menuRef}
+          role="menu"
+          data-testid="profile-more-actions-menu"
+          aria-label="更多设置"
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={handleMenuKeyDown}
+          className="absolute right-0 top-full z-40 mt-1.5 w-44 max-w-[calc(100vw-2.5rem)] rounded-2xl border border-line-strong bg-surface p-1.5 shadow-xl"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="profile-more-featured-tags-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen(false);
+              onOpenFeaturedTags();
+            }}
+            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+          >
+            <Hash className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+            <span>管理精选话题</span>
+          </button>
+
+          {includeFollowRequests && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="profile-follow-requests-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                onOpenFollowRequests?.();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+            >
+              <Lock className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+              <span>关注审批</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="profile-safety-lists-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen(false);
+              onOpenSafetyLists?.();
+            }}
+            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+          >
+            <Shield className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+            <span>隐私与屏蔽</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="profile-data-export-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen(false);
+              onOpenDataExport?.();
+            }}
+            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+          >
+            <Download className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+            <span>数据导出</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
 
 type ActivityTab =
   | 'posts'
@@ -862,6 +991,29 @@ const ProfilePrivateNoteEditor = React.memo(function ProfilePrivateNoteEditor({
   const trimmedCount = Array.from(noteDraft.trim()).length;
   const isOverLimit = trimmedCount > MAX_PRIVATE_NOTE_LENGTH;
 
+  if (!noteEditing && !savedNote) {
+    return (
+      <div data-testid="profile-private-note-section" className="mt-2.5">
+        <button
+          type="button"
+          data-testid="profile-private-note-add-btn"
+          onClick={() => {
+            setNoteDraft('');
+            setNoteError(null);
+            setNoteEditing(true);
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-ink-muted transition hover:bg-surface-subtle hover:text-accent-text"
+        >
+          <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>添加私密备注</span>
+          <span className="text-[11px] font-normal text-ink-muted/80">
+            （仅自己可见）
+          </span>
+        </button>
+      </div>
+    );
+  }
+
   return (
     <>
       <div
@@ -1291,19 +1443,38 @@ function ProfileViewInner({
   const [featuredTagsDialogOpen, setFeaturedTagsDialogOpen] =
     React.useState(false);
 
+  const profileRef = React.useRef<PublicUserProfile | null>(null);
+  profileRef.current = profile;
+
+  const applyFeaturedTagsUpdate = React.useCallback(
+    (
+      nextTags: NonNullable<PublicUserProfile['featuredTags']>,
+      targetUserId?: string,
+    ) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile?.isSelf) return;
+      if (targetUserId && targetUserId !== currentProfile.id) return;
+      setProfile((prev) => {
+        if (!prev?.isSelf) return prev;
+        if (targetUserId && targetUserId !== prev.id) return prev;
+        return {
+          ...prev,
+          featuredTags: nextTags,
+        };
+      });
+      setSelectedFeaturedTag((prevTag) =>
+        reconcileSelectedFeaturedTag(prevTag, nextTags),
+      );
+    },
+    [],
+  );
+
   React.useEffect(() => {
     const handleFeaturedTagsUpdated = (event: Event) => {
       const detail = (event as CustomEvent<FeaturedTagsUpdatedEventDetail>)
         .detail;
       if (!detail || !Array.isArray(detail.featuredTags)) return;
-      setProfile((prev) => {
-        if (!prev?.isSelf) return prev;
-        if (detail.userId && detail.userId !== prev.id) return prev;
-        return {
-          ...prev,
-          featuredTags: detail.featuredTags,
-        };
-      });
+      applyFeaturedTagsUpdate(detail.featuredTags, detail.userId);
     };
     window.addEventListener(
       FEATURED_TAGS_UPDATED_EVENT,
@@ -1315,7 +1486,7 @@ function ProfileViewInner({
         handleFeaturedTagsUpdated,
       );
     };
-  }, []);
+  }, [applyFeaturedTagsUpdate]);
 
   const activeSearchFilters = React.useMemo(
     () => ({
@@ -2661,61 +2832,59 @@ function ProfileViewInner({
 
             <div className="flex flex-wrap items-center gap-2 pt-3">
               {profile.isSelf ? (
-                <>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={onOpenEditProfile}
-                    className="h-9 px-4"
-                  >
-                    <Edit3 className="h-3.5 w-3.5" />
-                    编辑资料
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    data-testid="profile-follow-requests-btn"
-                    onClick={() => onOpenSafetyLists?.('privacy')}
-                    className="h-9 px-3.5"
-                  >
-                    <Lock className="h-3.5 w-3.5" />
-                    <span>关注审批</span>
-                    {(profile.pendingFollowRequestsCount ?? 0) > 0 && (
-                      <span
-                        data-testid="profile-follow-requests-badge"
-                        className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold text-accent-foreground"
+                (() => {
+                  const showDirectFollowRequestsBtn =
+                    Boolean(profile.isPrivate) ||
+                    (profile.pendingFollowRequestsCount ?? 0) > 0;
+                  return (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={onOpenEditProfile}
+                        className="h-9 px-4"
                       >
-                        {(profile.pendingFollowRequestsCount ?? 0) > 99
-                          ? '99+'
-                          : profile.pendingFollowRequestsCount}
-                      </span>
-                    )}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    data-testid="profile-safety-lists-btn"
-                    onClick={() => onOpenSafetyLists?.('blocks')}
-                    className="h-9 px-3.5"
-                  >
-                    <Shield className="h-3.5 w-3.5" />
-                    隐私与屏蔽
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    data-testid="profile-data-export-btn"
-                    onClick={() => onOpenDataExport?.()}
-                    className="h-9 px-3.5"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    数据导出
-                  </Button>
-                </>
+                        <Edit3 className="h-3.5 w-3.5" />
+                        编辑资料
+                      </Button>
+                      {showDirectFollowRequestsBtn && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          data-testid="profile-follow-requests-btn"
+                          onClick={() => onOpenSafetyLists?.('privacy')}
+                          className="h-9 px-3.5"
+                        >
+                          <Lock className="h-3.5 w-3.5" />
+                          <span>关注审批</span>
+                          {(profile.pendingFollowRequestsCount ?? 0) > 0 && (
+                            <span
+                              data-testid="profile-follow-requests-badge"
+                              className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold text-accent-foreground"
+                            >
+                              {(profile.pendingFollowRequestsCount ?? 0) > 99
+                                ? '99+'
+                                : profile.pendingFollowRequestsCount}
+                            </span>
+                          )}
+                        </Button>
+                      )}
+                      <ProfileSelfActionsMenu
+                        includeFollowRequests={!showDirectFollowRequestsBtn}
+                        onOpenFeaturedTags={() =>
+                          setFeaturedTagsDialogOpen(true)
+                        }
+                        onOpenFollowRequests={() =>
+                          onOpenSafetyLists?.('privacy')
+                        }
+                        onOpenSafetyLists={() => onOpenSafetyLists?.('blocks')}
+                        onOpenDataExport={() => onOpenDataExport?.()}
+                      />
+                    </>
+                  );
+                })()
               ) : (
                 <>
                   <FollowActionButton
@@ -2836,32 +3005,23 @@ function ProfileViewInner({
                       </Button>
                     );
                   })()}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    data-testid="profile-add-to-list-btn"
-                    disabled={
-                      Boolean(profile.isBlockedByMe) ||
-                      Boolean(profile.hasBlockedMe)
-                    }
-                    onClick={() => {
-                      if (!currentUser) {
-                        onRequireAuth();
-                        return;
-                      }
-                      setAddToListOpen(true);
-                    }}
-                    className="h-9 px-3.5"
-                  >
-                    <ListPlus className="h-3.5 w-3.5" />
-                    加入列表
-                  </Button>
                   <LazyProfileSafetyActionMenu
                     ariaLabel="用户安全操作"
                     triggerTestId="profile-safety-menu"
+                    addToListTestId="profile-add-to-list-btn"
                     triggerClassName="h-9 w-9 border border-line-strong bg-surface"
                     onToast={onToast}
+                    onAddToList={
+                      !profile.isBlockedByMe && !profile.hasBlockedMe
+                        ? () => {
+                            if (!currentUser) {
+                              onRequireAuth();
+                              return;
+                            }
+                            setAddToListOpen(true);
+                          }
+                        : undefined
+                    }
                     isMuted={
                       profile.isDirectlyMutedByMe ??
                       (Boolean(profile.isMutedByMe) &&
@@ -3474,138 +3634,149 @@ function ProfileViewInner({
           onValueChange={(v) => setActiveTab(v as ActivityTab)}
           className="space-y-4"
         >
-          {/* Featured Tags Bar & In-Page Search */}
-          <div className="space-y-3">
-            {((profile.featuredTags && profile.featuredTags.length > 0) ||
-              profile.isSelf) && (
-              <section
-                data-testid="profile-featured-tags-bar"
-                aria-label="精选话题"
-                className="rounded-2xl border border-line-subtle bg-surface px-4 py-3 shadow-sm"
+          {/* Compact Featured Tags & In-Page Search Toolbar */}
+          {(() => {
+            const hasFeaturedTags = Boolean(
+              profile.featuredTags && profile.featuredTags.length > 0,
+            );
+            return (
+              <div
+                data-testid="profile-search-bar"
+                className="rounded-2xl border border-line-subtle bg-surface p-3 shadow-sm"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-ink-secondary">
-                    <Hash
-                      className="h-3.5 w-3.5 text-accent-text"
-                      aria-hidden="true"
-                    />
-                    <span>精选话题</span>
-                  </div>
-                  {profile.isSelf && (
+                {hasFeaturedTags && profile.featuredTags && (
+                  <section
+                    data-testid="profile-featured-tags-bar"
+                    aria-label="精选话题"
+                    className="mb-2.5 border-b border-line-subtle/70 pb-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 pr-1 text-xs font-semibold text-ink-secondary">
+                          <Hash
+                            className="h-3.5 w-3.5 text-accent-text"
+                            aria-hidden="true"
+                          />
+                          <span>精选话题</span>
+                        </span>
+                        {profile.featuredTags.map((item) => {
+                          const isSelected =
+                            selectedFeaturedTag !== null &&
+                            selectedFeaturedTag.toLowerCase() ===
+                              item.tag.toLowerCase();
+                          return (
+                            <button
+                              key={item.tag}
+                              type="button"
+                              data-testid={`profile-featured-tag-${item.tag}`}
+                              aria-pressed={isSelected}
+                              onClick={() => handleToggleFeaturedTag(item.tag)}
+                              className={cn(
+                                'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium transition',
+                                isSelected
+                                  ? 'border-accent bg-accent text-accent-foreground shadow-sm'
+                                  : 'border-line-subtle bg-surface-subtle text-ink-secondary hover:border-accent/45 hover:bg-accent-soft/60 hover:text-accent-text',
+                              )}
+                            >
+                              <span>#{item.tag}</span>
+                              <span
+                                className={cn(
+                                  'rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums',
+                                  isSelected
+                                    ? 'bg-white/20 text-accent-foreground'
+                                    : 'bg-surface text-ink-muted',
+                                )}
+                              >
+                                {item.postsCount}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {profile.isSelf && (
+                        <button
+                          type="button"
+                          data-testid="profile-featured-tags-manage-btn"
+                          onClick={() => setFeaturedTagsDialogOpen(true)}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-accent-text transition hover:bg-accent-soft/70"
+                        >
+                          <SlidersHorizontal className="h-3 w-3" />
+                          管理
+                        </button>
+                      )}
+                    </div>
+                  </section>
+                )}
+
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <ProfileSearchInput
+                    userId={userId}
+                    resetNonce={searchResetNonce}
+                    profileNickname={profile.nickname}
+                    effectiveTab={effectiveTab}
+                    onEnsureSearchableTab={handleEnsureSearchableTab}
+                    onDebouncedQueryChange={setDebouncedSearchQuery}
+                  />
+
+                  {profile.isSelf && !hasFeaturedTags && (
                     <button
                       type="button"
                       data-testid="profile-featured-tags-manage-btn"
+                      aria-label="添加精选话题"
+                      title="添加精选话题"
                       onClick={() => setFeaturedTagsDialogOpen(true)}
-                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-accent-text transition hover:bg-accent-soft/70"
+                      className="inline-flex h-9 shrink-0 items-center justify-center gap-1 rounded-xl border border-line-subtle bg-surface-subtle px-2.5 text-xs font-medium text-ink-secondary transition hover:border-accent/45 hover:bg-accent-soft/60 hover:text-accent-text"
                     >
-                      <SlidersHorizontal className="h-3 w-3" />
-                      {profile.featuredTags && profile.featuredTags.length > 0
-                        ? '管理'
-                        : '添加精选话题'}
+                      <Hash className="h-3.5 w-3.5 text-accent-text" />
+                      <span>精选话题</span>
                     </button>
                   )}
-                </div>
 
-                {profile.featuredTags && profile.featuredTags.length > 0 ? (
-                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                    {profile.featuredTags.map((item) => {
-                      const isSelected =
-                        selectedFeaturedTag !== null &&
-                        selectedFeaturedTag.toLowerCase() ===
-                          item.tag.toLowerCase();
-                      return (
-                        <button
-                          key={item.tag}
-                          type="button"
-                          data-testid={`profile-featured-tag-${item.tag}`}
-                          aria-pressed={isSelected}
-                          onClick={() => handleToggleFeaturedTag(item.tag)}
-                          className={cn(
-                            'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition',
-                            isSelected
-                              ? 'border-accent bg-accent text-accent-foreground shadow-sm'
-                              : 'border-line-subtle bg-surface-subtle text-ink-secondary hover:border-accent/45 hover:bg-accent-soft/60 hover:text-accent-text',
-                          )}
-                        >
-                          <span>#{item.tag}</span>
-                          <span
-                            className={cn(
-                              'rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums',
-                              isSelected
-                                ? 'bg-white/20 text-accent-foreground'
-                                : 'bg-surface text-ink-muted',
-                            )}
-                          >
-                            {item.postsCount}
+                  {isFilteringActive && (
+                    <div
+                      data-testid="profile-search-active-summary"
+                      className="flex flex-wrap items-center justify-between gap-2 sm:justify-end"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-secondary">
+                        {selectedFeaturedTag && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 font-medium text-accent-text">
+                            #{selectedFeaturedTag}
                           </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <p className="mt-1.5 text-xs text-ink-muted">
-                    置顶展示你最常分享的主题标签，帮助访客一键浏览对应历史动态。
-                  </p>
-                )}
-              </section>
-            )}
-
-            <div
-              data-testid="profile-search-bar"
-              className="flex flex-col gap-2 rounded-2xl border border-line-subtle bg-surface p-3 shadow-sm sm:flex-row sm:items-center"
-            >
-              <ProfileSearchInput
-                userId={userId}
-                resetNonce={searchResetNonce}
-                profileNickname={profile.nickname}
-                effectiveTab={effectiveTab}
-                onEnsureSearchableTab={handleEnsureSearchableTab}
-                onDebouncedQueryChange={setDebouncedSearchQuery}
-              />
-
-              {isFilteringActive && (
-                <div
-                  data-testid="profile-search-active-summary"
-                  className="flex flex-wrap items-center justify-between gap-2 sm:justify-end"
-                >
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-secondary">
-                    {selectedFeaturedTag && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 font-medium text-accent-text">
-                        #{selectedFeaturedTag}
-                      </span>
-                    )}
-                    {debouncedSearchQuery && (
-                      <span className="max-w-[160px] truncate rounded-full bg-surface-muted px-2.5 py-0.5 font-medium text-ink-primary">
-                        “{debouncedSearchQuery}”
-                      </span>
-                    )}
-                    {isSearchableProfileTab(effectiveTab) &&
-                      !activity.loading && (
-                        <span className="text-[11px] text-ink-muted tabular-nums">
-                          共 {activity.total} 条
-                        </span>
-                      )}
-                    {!isSearchableProfileTab(effectiveTab) && (
-                      <span className="text-[11px] text-ink-muted">
-                        筛选仅作用于发帖与媒体
-                      </span>
-                    )}
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid="profile-search-reset-btn"
-                    onClick={handleResetProfileSearch}
-                    className="h-8 gap-1 rounded-xl px-2.5 text-xs"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    重置筛选
-                  </Button>
+                        )}
+                        {debouncedSearchQuery && (
+                          <span className="max-w-[160px] truncate rounded-full bg-surface-muted px-2.5 py-0.5 font-medium text-ink-primary">
+                            “{debouncedSearchQuery}”
+                          </span>
+                        )}
+                        {isSearchableProfileTab(effectiveTab) &&
+                          !activity.loading && (
+                            <span className="text-[11px] text-ink-muted tabular-nums">
+                              共 {activity.total} 条
+                            </span>
+                          )}
+                        {!isSearchableProfileTab(effectiveTab) && (
+                          <span className="text-[11px] text-ink-muted">
+                            筛选仅作用于发帖与媒体
+                          </span>
+                        )}
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="profile-search-reset-btn"
+                        onClick={handleResetProfileSearch}
+                        className="h-8 gap-1 rounded-xl px-2.5 text-xs"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        重置筛选
+                      </Button>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          </div>
+              </div>
+            );
+          })()}
 
           <Tabs.List className="inline-flex flex-wrap gap-1.5 rounded-2xl border border-line-subtle bg-surface p-1.5 shadow-sm">
             {[
@@ -4285,11 +4456,7 @@ function ProfileViewInner({
                   userId={profile.id}
                   initialTags={profile.featuredTags}
                   onChanged={(nextTags) => {
-                    setProfile((prev) =>
-                      prev && prev.id === profile.id
-                        ? { ...prev, featuredTags: nextTags }
-                        : prev,
-                    );
+                    applyFeaturedTagsUpdate(nextTags, profile.id);
                   }}
                   onToast={onToast}
                 />

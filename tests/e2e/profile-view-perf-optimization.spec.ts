@@ -237,8 +237,7 @@ test.describe
           fullPage: false,
         });
 
-        // 6) Clicking AddToList button loads AddToListDialog on demand
-        await page.keyboard.press('Escape');
+        // 6) Clicking AddToList item inside SafetyActionMenu loads AddToListDialog on demand
         await page.getByTestId('profile-add-to-list-btn').click();
         await expect(page.getByRole('dialog')).toBeVisible({ timeout: 5000 });
         expect(

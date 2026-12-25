@@ -60,6 +60,7 @@ test.describe('Personal Data Export Center E2E', () => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/profile', { waitUntil: 'networkidle' });
 
+    await page.getByTestId('profile-more-actions-btn').click();
     const exportBtn = page.getByTestId('profile-data-export-btn');
     await expect(exportBtn).toBeVisible();
     await exportBtn.click();
@@ -139,6 +140,7 @@ test.describe('Personal Data Export Center E2E', () => {
     await expect(exportDialog).toBeHidden();
 
     // 2. SafetyListsDialog quick CSV export shortcut
+    await page.getByTestId('profile-more-actions-btn').click();
     await page.getByTestId('profile-safety-lists-btn').click();
     const safetyDialog = page.getByTestId('safety-lists-dialog');
     await expect(safetyDialog).toBeVisible();

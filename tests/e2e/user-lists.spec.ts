@@ -84,10 +84,11 @@ test.describe('Private personal user lists & list timeline', () => {
       await page.setViewportSize({ width: 1280, height: 800 });
       await loginPageUser(page, makeEmail('viewer'), '列表体验者');
 
-      // 1. Navigate to creator's profile and click "加入列表"
+      // 1. Navigate to creator's profile and click "加入列表" from user action menu
       await page.goto(`/users/${encodeURIComponent(creator.id)}`, {
         waitUntil: 'networkidle',
       });
+      await page.getByTestId('profile-safety-menu').click();
       const addToListBtn = page.getByTestId('profile-add-to-list-btn');
       await expect(addToListBtn).toBeVisible();
       await addToListBtn.click();
@@ -116,6 +117,7 @@ test.describe('Private personal user lists & list timeline', () => {
 
       // Reload profile page and verify membership persists
       await page.reload({ waitUntil: 'networkidle' });
+      await page.getByTestId('profile-safety-menu').click();
       await page.getByTestId('profile-add-to-list-btn').click();
       await expect(
         page

@@ -21,6 +21,7 @@ export interface SafetyActionMenuProps {
   ariaLabel?: string;
   triggerTestId?: string;
   menuTestId?: string;
+  addToListTestId?: string;
   threadMuteTestId?: string;
   triggerClassName?: string;
   align?: 'left' | 'right';
@@ -51,6 +52,7 @@ export function SafetyActionMenu({
   ariaLabel = '更多操作',
   triggerTestId,
   menuTestId,
+  addToListTestId = 'safety-menu-add-to-list',
   threadMuteTestId,
   triggerClassName,
   align = 'right',
@@ -253,7 +255,7 @@ export function SafetyActionMenu({
             <button
               type="button"
               role="menuitem"
-              data-testid="safety-menu-add-to-list"
+              data-testid={addToListTestId}
               onClick={(e) => {
                 e.stopPropagation();
                 setOpen(false);

@@ -89,6 +89,7 @@ test.describe('Muted words & topics management UI and feed filtering', () => {
 
       // Open Profile -> SafetyListsDialog -> 屏蔽词 tab (via SPA nav)
       await page.locator('nav[aria-label="主导航"] a[href="/profile"]').click();
+      await page.locator('[data-testid="profile-more-actions-btn"]').click();
       await page.locator('[data-testid="profile-safety-lists-btn"]').click();
 
       const dialog = page.locator('[data-testid="safety-lists-dialog"]');
@@ -215,6 +216,7 @@ test.describe('Muted words & topics management UI and feed filtering', () => {
 
       // Delete both rules and confirm posts reappear
       await page.locator('nav[aria-label="主导航"] a[href="/profile"]').click();
+      await page.locator('[data-testid="profile-more-actions-btn"]').click();
       await page.locator('[data-testid="profile-safety-lists-btn"]').click();
       await expect(dialog).toBeVisible();
       await dialog.locator('[data-testid="safety-tab-words"]').click();

@@ -184,6 +184,7 @@ test.describe('Unified settings dialog drawer shell, dvh & semantic tokens', () 
     // (2) SafetyListsDialog via own ProfileView shortcut
     await accountDialog.getByRole('button', { name: '查看主页' }).click();
     await expect(accountDialog).toBeHidden();
+    await page.getByTestId('profile-more-actions-btn').click();
     await page.getByTestId('profile-safety-lists-btn').click();
     const safetyDialog = page.getByTestId('safety-lists-dialog');
     await assertMobileDrawerShell(
@@ -402,6 +403,7 @@ test.describe('Unified settings dialog drawer shell, dvh & semantic tokens', () 
       });
     });
 
+    await page.getByTestId('profile-more-actions-btn').click();
     await page.getByTestId('profile-data-export-btn').click();
     const exportDialog = page.getByTestId('data-export-dialog');
     await assertMobileDrawerShell(
@@ -488,6 +490,7 @@ test.describe('Unified settings dialog drawer shell, dvh & semantic tokens', () 
     // --- 3. Desktop 1280x800 Regression Check: Centered Modal ---
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/profile', { waitUntil: 'networkidle' });
+    await page.getByTestId('profile-more-actions-btn').click();
     await page.getByTestId('profile-safety-lists-btn').click();
     await expect(safetyDialog).toBeVisible();
     const desktopSafetyBox = requireBox(
