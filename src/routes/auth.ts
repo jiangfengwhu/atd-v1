@@ -1,5 +1,6 @@
 import { type Context, Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { normalizeCommentSort } from '../../shared/comments';
 import {
   normalizeLanguageCode,
   parsePreferredLanguagesJson,
@@ -79,6 +80,7 @@ const AUTH_USER_SELECT_COLUMNS = `u.id, u.email, u.nickname, u.avatar_seed, u.cr
   COALESCE(u.following_hide_quotes, 0) AS following_hide_quotes,
   COALESCE(u.preferred_languages_json, '[]') AS preferred_languages_json,
   u.default_post_language,
+  COALESCE(u.default_comment_sort, 'oldest') AS default_comment_sort,
   COALESCE(up.avatar_url, '') AS avatar_url,
   COALESCE(up.bio, '') AS bio,
   COALESCE(up.banner_url, '') AS banner_url,
@@ -112,6 +114,7 @@ interface UserRow {
   following_hide_quotes?: number | null;
   preferred_languages_json?: string | null;
   default_post_language?: string | null;
+  default_comment_sort?: string | null;
   status?: string | null;
   created_at: string;
 }
@@ -165,6 +168,7 @@ function mapUserRow(row: UserRow): AuthUser {
       row.preferred_languages_json,
     ),
     defaultPostLanguage: normalizeLanguageCode(row.default_post_language),
+    defaultCommentSort: normalizeCommentSort(row.default_comment_sort),
     createdAt: row.created_at,
   };
 }
@@ -192,6 +196,7 @@ function serializeAuthUser(
     followingHideQuotes: Boolean(merged.followingHideQuotes),
     preferredLanguages: merged.preferredLanguages ?? [],
     defaultPostLanguage: merged.defaultPostLanguage ?? null,
+    defaultCommentSort: normalizeCommentSort(merged.defaultCommentSort),
     createdAt: merged.createdAt,
   };
 }
@@ -1141,6 +1146,7 @@ authRoutes.post('/verify-code', async (c) => {
       following_hide_quotes: 0,
       preferred_languages_json: '[]',
       default_post_language: null,
+      default_comment_sort: 'oldest',
       status: 'active',
       created_at: nowIso,
     };

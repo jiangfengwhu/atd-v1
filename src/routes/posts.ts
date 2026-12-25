@@ -5,6 +5,13 @@ import type {
 } from '@cloudflare/workers-types';
 import { type Context, Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
+import {
+  type CommentSortMode,
+  DEFAULT_COMMENT_SORT,
+  isValidCommentSort,
+  MAX_HIDDEN_REPLIES_PER_POST,
+  normalizeCommentSort,
+} from '../../shared/comments';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
 import {
   normalizeLanguageCode,
@@ -171,6 +178,9 @@ interface CommentRow {
   post_id: string;
   content: string;
   created_at: string;
+  hidden_by_author?: number | null;
+  hidden_at?: string | null;
+  is_followed?: number | null;
   author_id: string;
   author_nickname: string;
   author_avatar_seed: string;
@@ -185,6 +195,8 @@ interface CommentReplyRow {
   post_id: string;
   content: string;
   created_at: string;
+  hidden_by_author?: number | null;
+  hidden_at?: string | null;
   author_id: string;
   author_nickname: string;
   author_avatar_seed: string;
@@ -204,6 +216,8 @@ export const MAX_REPLIES_PER_COMMENT = 100;
 
 export interface CommentPaginationMeta {
   totalTopLevel: number;
+  hiddenTopLevelCount: number;
+  sort: CommentSortMode;
   hasMore: boolean;
   nextCursor: string | null;
 }
@@ -211,10 +225,26 @@ export interface CommentPaginationMeta {
 interface DecodedCommentCursor {
   createdAt: string;
   id: string;
+  sort?: CommentSortMode;
+  isFollowed?: 0 | 1;
 }
 
-export function encodeCommentCursor(createdAt: string, id: string): string {
-  const bytes = new TextEncoder().encode(JSON.stringify({ createdAt, id }));
+export function encodeCommentCursor(
+  createdAt: string,
+  id: string,
+  options?: {
+    sort?: CommentSortMode;
+    isFollowed?: 0 | 1;
+  },
+): string {
+  const payload: DecodedCommentCursor = { createdAt, id };
+  if (options?.sort && options.sort !== 'oldest') {
+    payload.sort = options.sort;
+  }
+  if (options?.sort === 'following_first') {
+    payload.isFollowed = options.isFollowed === 1 ? 1 : 0;
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
   let binary = '';
   for (const byte of bytes) {
     binary += String.fromCharCode(byte);
@@ -246,13 +276,40 @@ export function decodeCommentCursor(raw: string): DecodedCommentCursor | null {
     ) {
       return null;
     }
-    const createdAt = (parsed as { createdAt: string }).createdAt.trim();
-    const id = (parsed as { id: string }).id.trim();
+    const rawObj = parsed as {
+      createdAt: string;
+      id: string;
+      sort?: unknown;
+      isFollowed?: unknown;
+    };
+    const createdAt = rawObj.createdAt.trim();
+    const id = rawObj.id.trim();
     if (!createdAt || !id) return null;
-    return { createdAt, id };
+    const result: DecodedCommentCursor = { createdAt, id };
+    if (rawObj.sort !== undefined) {
+      if (!isValidCommentSort(rawObj.sort)) return null;
+      result.sort = rawObj.sort;
+    }
+    if (rawObj.isFollowed !== undefined) {
+      if (rawObj.isFollowed !== 0 && rawObj.isFollowed !== 1) return null;
+      result.isFollowed = rawObj.isFollowed;
+    }
+    return result;
   } catch {
     return null;
   }
+}
+
+function parseHiddenOnlyQuery(
+  raw: string | undefined,
+): { ok: true; hiddenOnly: boolean } | { ok: false } {
+  if (raw === undefined || raw === '' || raw === '0' || raw === 'false') {
+    return { ok: true, hiddenOnly: false };
+  }
+  if (raw === '1' || raw === 'true') {
+    return { ok: true, hiddenOnly: true };
+  }
+  return { ok: false };
 }
 
 function buildRepliesStatementsForCommentIds(
@@ -285,11 +342,14 @@ function buildRepliesStatementsForCommentIds(
       db
         .prepare(
           `SELECT id, comment_id, post_id, content, created_at,
+                  hidden_by_author, hidden_at,
                   author_id, author_nickname, author_avatar_seed, author_avatar_url,
                   author_is_official, author_official_badge,
                   reply_to_user_id, reply_to_nickname
            FROM (
              SELECT r.id, r.comment_id, r.post_id, r.content, r.created_at,
+                    COALESCE(r.hidden_by_author, 0) AS hidden_by_author,
+                    r.hidden_at,
                     u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
                     COALESCE(up.avatar_url, '') AS author_avatar_url,
                     CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -437,6 +497,8 @@ function assembleHydratedComments(
         officialBadge?: string;
       };
       replyToUser: { id: string; nickname: string } | null;
+      hiddenByAuthor: boolean;
+      hiddenAt: string | null;
       createdAt: string;
     }>
   >();
@@ -464,6 +526,8 @@ function assembleHydratedComments(
         r.reply_to_user_id && r.reply_to_nickname
           ? { id: r.reply_to_user_id, nickname: r.reply_to_nickname }
           : null,
+      hiddenByAuthor: Boolean(r.hidden_by_author),
+      hiddenAt: r.hidden_at ?? null,
       createdAt: r.created_at,
     });
     repliesByComment.set(r.comment_id, list);
@@ -487,6 +551,8 @@ function assembleHydratedComments(
       },
       ticketEvent: ticketEventsMap.get(cm.id) ?? null,
       replies: repliesByComment.get(cm.id) ?? [],
+      hiddenByAuthor: Boolean(cm.hidden_by_author),
+      hiddenAt: cm.hidden_at ?? null,
       createdAt: cm.created_at,
     };
   });
@@ -529,6 +595,13 @@ interface TopLevelCommentQueryOptions {
   limit: number;
   cursor?: DecodedCommentCursor | null;
   offset?: number;
+  sort?: CommentSortMode;
+  hiddenOnly?: boolean;
+}
+
+interface TopLevelCommentTotalRow {
+  visible_total?: number | null;
+  hidden_total?: number | null;
 }
 
 function buildTopLevelCommentStatements({
@@ -541,6 +614,8 @@ function buildTopLevelCommentStatements({
   limit,
   cursor,
   offset,
+  sort = DEFAULT_COMMENT_SORT,
+  hiddenOnly = false,
 }: TopLevelCommentQueryOptions): {
   commentsStmt: D1PreparedStatement;
   totalCommentsStmt: D1PreparedStatement;
@@ -563,14 +638,54 @@ function buildTopLevelCommentStatements({
     : '';
   const commentSafetyParams = commentSafety ? commentSafety.params : [];
 
-  const cursorSql = cursor
-    ? '\n           AND (c.created_at, c.id) > (?, ?)'
+  const useFollowJoin = sort === 'following_first' && Boolean(viewerId);
+  const followSelectSql = useFollowJoin
+    ? ', CASE WHEN uf.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_followed'
+    : sort === 'following_first'
+      ? ', 0 AS is_followed'
+      : '';
+  const followJoinSql = useFollowJoin
+    ? '\n       LEFT JOIN user_follows uf ON uf.follower_id = ? AND uf.following_id = c.author_id'
     : '';
-  const paginationSql = offset !== undefined ? 'LIMIT ? OFFSET ?' : 'LIMIT ?';
-  const commentsParams: unknown[] = [postId, ...commentSafetyParams];
+
+  let cursorSql = '';
+  const cursorParams: unknown[] = [];
   if (cursor) {
-    commentsParams.push(cursor.createdAt, cursor.id);
+    if (sort === 'newest') {
+      cursorSql = '\n           AND (c.created_at, c.id) < (?, ?)';
+      cursorParams.push(cursor.createdAt, cursor.id);
+    } else if (sort === 'following_first') {
+      const isFollowedExpr = useFollowJoin
+        ? 'CASE WHEN uf.following_id IS NOT NULL THEN 1 ELSE 0 END'
+        : '0';
+      const cursorFollowed = cursor.isFollowed === 1 ? 1 : 0;
+      cursorSql = `\n           AND (${isFollowedExpr} < ? OR (${isFollowedExpr} = ? AND (c.created_at, c.id) < (?, ?)))`;
+      cursorParams.push(
+        cursorFollowed,
+        cursorFollowed,
+        cursor.createdAt,
+        cursor.id,
+      );
+    } else {
+      cursorSql = '\n           AND (c.created_at, c.id) > (?, ?)';
+      cursorParams.push(cursor.createdAt, cursor.id);
+    }
   }
+
+  const orderBySql =
+    sort === 'newest'
+      ? 'ORDER BY c.created_at DESC, c.id DESC'
+      : sort === 'following_first'
+        ? 'ORDER BY is_followed DESC, c.created_at DESC, c.id DESC'
+        : 'ORDER BY c.created_at ASC, c.id ASC';
+
+  const paginationSql = offset !== undefined ? 'LIMIT ? OFFSET ?' : 'LIMIT ?';
+  const commentsParams: unknown[] = [];
+  if (useFollowJoin && viewerId) {
+    commentsParams.push(viewerId);
+  }
+  commentsParams.push(postId, hiddenOnly ? 1 : 0, ...commentSafetyParams);
+  commentsParams.push(...cursorParams);
   commentsParams.push(limit + 1);
   if (offset !== undefined) {
     commentsParams.push(offset);
@@ -579,23 +694,29 @@ function buildTopLevelCommentStatements({
   const commentsStmt = db
     .prepare(
       `SELECT c.id, c.post_id, c.content, c.created_at,
+              COALESCE(c.hidden_by_author, 0) AS hidden_by_author,
+              c.hidden_at,
               u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-              COALESCE(oa.badge_label, '') AS author_official_badge
+              COALESCE(oa.badge_label, '') AS author_official_badge${followSelectSql}
        FROM comments c
        JOIN users u ON u.id = c.author_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       WHERE c.post_id = ?${commentSafetySql}${cursorSql}
-       ORDER BY c.created_at ASC, c.id ASC
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id${followJoinSql}
+       WHERE c.post_id = ? AND c.hidden_by_author = ?${commentSafetySql}${cursorSql}
+       ${orderBySql}
        ${paginationSql}`,
     )
     .bind(...commentsParams);
 
   const totalCommentsStmt = db
     .prepare(
-      `SELECT COUNT(*) AS total FROM comments c WHERE c.post_id = ?${commentSafetySql}`,
+      `SELECT
+         COALESCE(SUM(CASE WHEN c.hidden_by_author = 0 THEN 1 ELSE 0 END), 0) AS visible_total,
+         COALESCE(SUM(CASE WHEN c.hidden_by_author = 1 THEN 1 ELSE 0 END), 0) AS hidden_total
+       FROM comments c
+       WHERE c.post_id = ?${commentSafetySql}`,
     )
     .bind(postId, ...commentSafetyParams);
 
@@ -604,25 +725,38 @@ function buildTopLevelCommentStatements({
 
 function sliceCommentPage(
   commentRows: CommentRow[],
-  totalRow: { total?: number } | null | undefined,
+  totalRow: TopLevelCommentTotalRow | null | undefined,
   limit: number,
+  options?: {
+    sort?: CommentSortMode;
+    hiddenOnly?: boolean;
+  },
 ): {
   pageComments: CommentRow[];
   commentPagination: CommentPaginationMeta;
 } {
+  const sort = options?.sort ?? DEFAULT_COMMENT_SORT;
+  const hiddenOnly = Boolean(options?.hiddenOnly);
   const hasMore = commentRows.length > limit;
   const pageComments = hasMore ? commentRows.slice(0, limit) : commentRows;
   const lastComment = pageComments[pageComments.length - 1];
   const nextCursor =
     hasMore && lastComment
-      ? encodeCommentCursor(lastComment.created_at, lastComment.id)
+      ? encodeCommentCursor(lastComment.created_at, lastComment.id, {
+          sort,
+          isFollowed: lastComment.is_followed ? 1 : 0,
+        })
       : null;
-  const totalTopLevel = Number(totalRow?.total ?? 0);
+  const visibleTotal = Number(totalRow?.visible_total ?? 0);
+  const hiddenTotal = Number(totalRow?.hidden_total ?? 0);
+  const totalTopLevel = hiddenOnly ? hiddenTotal : visibleTotal;
 
   return {
     pageComments,
     commentPagination: {
       totalTopLevel,
+      hiddenTopLevelCount: hiddenTotal,
+      sort,
       hasMore,
       nextCursor,
     } satisfies CommentPaginationMeta,
@@ -635,6 +769,8 @@ async function finalizePostCommentPage({
   commentRows,
   totalRow,
   limit,
+  sort = DEFAULT_COMMENT_SORT,
+  hiddenOnly = false,
   viewerId,
   viewerHasActiveMutedWords = false,
   moderationListGate,
@@ -643,8 +779,10 @@ async function finalizePostCommentPage({
   db: D1Database;
   postId: string;
   commentRows: CommentRow[];
-  totalRow?: { total?: number } | null;
+  totalRow?: TopLevelCommentTotalRow | null;
   limit: number;
+  sort?: CommentSortMode;
+  hiddenOnly?: boolean;
   viewerId?: string | null;
   viewerHasActiveMutedWords?: boolean;
   moderationListGate?: ModerationListSafetyGate;
@@ -654,6 +792,7 @@ async function finalizePostCommentPage({
     commentRows,
     totalRow,
     limit,
+    { sort, hiddenOnly },
   );
   const comments = await hydrateCommentPage(
     db,
@@ -2466,6 +2605,8 @@ postRoutes.get('/:id/comments', async (c) => {
   const postId = c.req.param('id');
   const limitRaw = c.req.query('limit');
   const cursorRaw = c.req.query('cursor');
+  const sortRaw = c.req.query('sort');
+  const hiddenOnlyRaw = c.req.query('hiddenOnly');
   const limit =
     limitRaw !== undefined ? Number(limitRaw) : DEFAULT_COMMENTS_PAGE_LIMIT;
 
@@ -2477,6 +2618,16 @@ postRoutes.get('/:id/comments', async (c) => {
   ) {
     return c.json({ error: '评论分页参数无效' }, 400);
   }
+
+  if (sortRaw !== undefined && sortRaw !== '' && !isValidCommentSort(sortRaw)) {
+    return c.json({ error: '评论排序参数无效' }, 400);
+  }
+
+  const parsedHiddenOnly = parseHiddenOnlyQuery(hiddenOnlyRaw);
+  if (!parsedHiddenOnly.ok) {
+    return c.json({ error: '隐藏筛选参数无效' }, 400);
+  }
+  const hiddenOnly = parsedHiddenOnly.hiddenOnly;
 
   let decodedCursor: DecodedCommentCursor | null = null;
   if (cursorRaw !== undefined && cursorRaw !== '') {
@@ -2492,6 +2643,27 @@ postRoutes.get('/:id/comments', async (c) => {
     hasActiveMutedWords: viewerHasActiveMutedWords,
     moderationListGate,
   } = await getSessionUserForFeed(c, nowIso);
+
+  const effectiveSort: CommentSortMode =
+    sortRaw !== undefined && sortRaw !== ''
+      ? sortRaw
+      : user
+        ? normalizeCommentSort(user.defaultCommentSort)
+        : DEFAULT_COMMENT_SORT;
+
+  if (decodedCursor) {
+    const cursorSort = decodedCursor.sort ?? 'oldest';
+    if (cursorSort !== effectiveSort) {
+      return c.json({ error: '评论分页游标无效' }, 400);
+    }
+    if (
+      effectiveSort === 'following_first' &&
+      decodedCursor.isFollowed === undefined
+    ) {
+      return c.json({ error: '评论分页游标无效' }, 400);
+    }
+  }
+
   const postExistsStmt = c.env.DB.prepare(
     'SELECT id, author_id, visibility FROM posts WHERE id = ? LIMIT 1',
   ).bind(postId);
@@ -2504,6 +2676,8 @@ postRoutes.get('/:id/comments', async (c) => {
     nowIso,
     limit,
     cursor: decodedCursor,
+    sort: effectiveSort,
+    hiddenOnly,
   });
 
   const [postExistsRes, commentRowsRes, totalRes] = await c.env.DB.batch([
@@ -2542,8 +2716,10 @@ postRoutes.get('/:id/comments', async (c) => {
     db: c.env.DB,
     postId,
     commentRows: (commentRowsRes.results ?? []) as CommentRow[],
-    totalRow: totalRes.results?.[0] as { total?: number } | undefined,
+    totalRow: totalRes.results?.[0] as TopLevelCommentTotalRow | undefined,
     limit,
+    sort: effectiveSort,
+    hiddenOnly,
     viewerId: user?.id,
     viewerHasActiveMutedWords,
     moderationListGate,
@@ -2557,6 +2733,8 @@ postRoutes.get('/:id', async (c) => {
   const postId = c.req.param('id');
   const commentLimitRaw = c.req.query('commentLimit');
   const commentOffsetRaw = c.req.query('commentOffset');
+  const sortRaw = c.req.query('sort');
+  const hiddenOnlyRaw = c.req.query('hiddenOnly');
   const commentLimit =
     commentLimitRaw !== undefined
       ? Number(commentLimitRaw)
@@ -2576,12 +2754,29 @@ postRoutes.get('/:id', async (c) => {
     return c.json({ error: '评论分页参数无效' }, 400);
   }
 
+  if (sortRaw !== undefined && sortRaw !== '' && !isValidCommentSort(sortRaw)) {
+    return c.json({ error: '评论排序参数无效' }, 400);
+  }
+
+  const parsedHiddenOnly = parseHiddenOnlyQuery(hiddenOnlyRaw);
+  if (!parsedHiddenOnly.ok) {
+    return c.json({ error: '隐藏筛选参数无效' }, 400);
+  }
+  const hiddenOnly = parsedHiddenOnly.hiddenOnly;
+
   const nowIso = new Date().toISOString();
   const {
     user,
     hasActiveMutedWords: viewerHasActiveMutedWords,
     moderationListGate,
   } = await getSessionUserForFeed(c, nowIso);
+
+  const effectiveSort: CommentSortMode =
+    sortRaw !== undefined && sortRaw !== ''
+      ? sortRaw
+      : user
+        ? normalizeCommentSort(user.defaultCommentSort)
+        : DEFAULT_COMMENT_SORT;
 
   const postQuery = buildPostSelectQuery({
     includeViewerState: Boolean(user),
@@ -2610,6 +2805,8 @@ postRoutes.get('/:id', async (c) => {
     nowIso,
     limit: commentLimit,
     offset: commentOffset,
+    sort: effectiveSort,
+    hiddenOnly,
   });
 
   const [mentionsStmt] = buildMentionsStatementsForPostIds(c.env.DB, [postId]);
@@ -2690,8 +2887,9 @@ postRoutes.get('/:id', async (c) => {
 
   const { pageComments, commentPagination } = sliceCommentPage(
     (commentRows.results ?? []) as CommentRow[],
-    totalRes.results?.[0] as { total?: number } | undefined,
+    totalRes.results?.[0] as TopLevelCommentTotalRow | undefined,
     commentLimit,
+    { sort: effectiveSort, hiddenOnly },
   );
 
   const ticketsMap = mapFeedbackTicketRows(
@@ -5360,12 +5558,307 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
           avatarUrl: user.avatarUrl,
         },
         replyToUser,
+        hiddenByAuthor: false,
+        hiddenAt: null,
         createdAt: nowIso,
       },
     },
     201,
   );
 });
+
+async function countHiddenItemsForPost(
+  db: D1Database,
+  postId: string,
+): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM comments WHERE post_id = ? AND hidden_by_author = 1) +
+         (SELECT COUNT(*) FROM comment_replies WHERE post_id = ? AND hidden_by_author = 1) AS total_hidden`,
+    )
+    .bind(postId, postId)
+    .first<{ total_hidden?: number | null }>();
+  return Number(row?.total_hidden ?? 0);
+}
+
+postRoutes.post('/:id/comments/:commentId/hide', async (c) => {
+  const [user, isAdmin] = await Promise.all([
+    getSessionUser(c),
+    isConfiguredAdminSession(c),
+  ]);
+
+  if (!user && !isAdmin) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const postId = c.req.param('id');
+  const commentId = c.req.param('commentId');
+
+  const [post, comment, ticketEvent] = await Promise.all([
+    c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
+      .bind(postId)
+      .first<{ id: string; author_id: string }>(),
+    c.env.DB.prepare(
+      `SELECT id, post_id, author_id, COALESCE(hidden_by_author, 0) AS hidden_by_author, hidden_at
+       FROM comments
+       WHERE id = ? AND post_id = ?
+       LIMIT 1`,
+    )
+      .bind(commentId, postId)
+      .first<{
+        id: string;
+        post_id: string;
+        author_id: string;
+        hidden_by_author: number;
+        hidden_at: string | null;
+      }>(),
+    c.env.DB.prepare(
+      'SELECT id FROM comment_ticket_events WHERE comment_id = ? LIMIT 1',
+    )
+      .bind(commentId)
+      .first<{ id: string }>(),
+  ]);
+
+  if (!post || !comment) {
+    return c.json({ error: '帖子或评论不存在' }, 404);
+  }
+
+  const canHide = isAdmin || Boolean(user && user.id === post.author_id);
+  if (!canHide) {
+    return c.json({ error: '仅帖子作者或管理员可隐藏评论' }, 403);
+  }
+
+  if (ticketEvent && !isAdmin) {
+    return c.json(
+      { error: '该评论关联了官方工单状态记录，仅管理员可隐藏' },
+      403,
+    );
+  }
+
+  if (comment.hidden_by_author) {
+    return c.json({
+      ok: true,
+      commentId,
+      hiddenByAuthor: true,
+      hiddenAt: comment.hidden_at,
+    });
+  }
+
+  const hiddenCount = await countHiddenItemsForPost(c.env.DB, postId);
+  if (hiddenCount >= MAX_HIDDEN_REPLIES_PER_POST) {
+    return c.json(
+      {
+        error: `单篇帖子最多可隐藏 ${MAX_HIDDEN_REPLIES_PER_POST} 条评论或回复`,
+      },
+      400,
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `UPDATE comments
+     SET hidden_by_author = 1, hidden_at = ?
+     WHERE id = ? AND post_id = ?`,
+  )
+    .bind(nowIso, commentId, postId)
+    .run();
+
+  return c.json({
+    ok: true,
+    commentId,
+    hiddenByAuthor: true,
+    hiddenAt: nowIso,
+  });
+});
+
+postRoutes.delete('/:id/comments/:commentId/hide', async (c) => {
+  const [user, isAdmin] = await Promise.all([
+    getSessionUser(c),
+    isConfiguredAdminSession(c),
+  ]);
+
+  if (!user && !isAdmin) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const postId = c.req.param('id');
+  const commentId = c.req.param('commentId');
+
+  const [post, comment] = await Promise.all([
+    c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
+      .bind(postId)
+      .first<{ id: string; author_id: string }>(),
+    c.env.DB.prepare(
+      'SELECT id, post_id FROM comments WHERE id = ? AND post_id = ? LIMIT 1',
+    )
+      .bind(commentId, postId)
+      .first<{ id: string; post_id: string }>(),
+  ]);
+
+  if (!post || !comment) {
+    return c.json({ error: '帖子或评论不存在' }, 404);
+  }
+
+  const canUnhide = isAdmin || Boolean(user && user.id === post.author_id);
+  if (!canUnhide) {
+    return c.json({ error: '仅帖子作者或管理员可取消隐藏评论' }, 403);
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE comments
+     SET hidden_by_author = 0, hidden_at = NULL
+     WHERE id = ? AND post_id = ?`,
+  )
+    .bind(commentId, postId)
+    .run();
+
+  return c.json({
+    ok: true,
+    commentId,
+    hiddenByAuthor: false,
+    hiddenAt: null,
+  });
+});
+
+postRoutes.post('/:id/comments/:commentId/replies/:replyId/hide', async (c) => {
+  const [user, isAdmin] = await Promise.all([
+    getSessionUser(c),
+    isConfiguredAdminSession(c),
+  ]);
+
+  if (!user && !isAdmin) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const postId = c.req.param('id');
+  const commentId = c.req.param('commentId');
+  const replyId = c.req.param('replyId');
+
+  const [post, reply] = await Promise.all([
+    c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
+      .bind(postId)
+      .first<{ id: string; author_id: string }>(),
+    c.env.DB.prepare(
+      `SELECT id, comment_id, post_id, author_id, COALESCE(hidden_by_author, 0) AS hidden_by_author, hidden_at
+       FROM comment_replies
+       WHERE id = ? AND comment_id = ? AND post_id = ?
+       LIMIT 1`,
+    )
+      .bind(replyId, commentId, postId)
+      .first<{
+        id: string;
+        comment_id: string;
+        post_id: string;
+        author_id: string;
+        hidden_by_author: number;
+        hidden_at: string | null;
+      }>(),
+  ]);
+
+  if (!post || !reply) {
+    return c.json({ error: '帖子或回复不存在' }, 404);
+  }
+
+  const canHide = isAdmin || Boolean(user && user.id === post.author_id);
+  if (!canHide) {
+    return c.json({ error: '仅帖子作者或管理员可隐藏回复' }, 403);
+  }
+
+  if (reply.hidden_by_author) {
+    return c.json({
+      ok: true,
+      commentId,
+      replyId,
+      hiddenByAuthor: true,
+      hiddenAt: reply.hidden_at,
+    });
+  }
+
+  const hiddenCount = await countHiddenItemsForPost(c.env.DB, postId);
+  if (hiddenCount >= MAX_HIDDEN_REPLIES_PER_POST) {
+    return c.json(
+      {
+        error: `单篇帖子最多可隐藏 ${MAX_HIDDEN_REPLIES_PER_POST} 条评论或回复`,
+      },
+      400,
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `UPDATE comment_replies
+     SET hidden_by_author = 1, hidden_at = ?
+     WHERE id = ? AND comment_id = ? AND post_id = ?`,
+  )
+    .bind(nowIso, replyId, commentId, postId)
+    .run();
+
+  return c.json({
+    ok: true,
+    commentId,
+    replyId,
+    hiddenByAuthor: true,
+    hiddenAt: nowIso,
+  });
+});
+
+postRoutes.delete(
+  '/:id/comments/:commentId/replies/:replyId/hide',
+  async (c) => {
+    const [user, isAdmin] = await Promise.all([
+      getSessionUser(c),
+      isConfiguredAdminSession(c),
+    ]);
+
+    if (!user && !isAdmin) {
+      return c.json({ error: '请先登录' }, 401);
+    }
+
+    const postId = c.req.param('id');
+    const commentId = c.req.param('commentId');
+    const replyId = c.req.param('replyId');
+
+    const [post, reply] = await Promise.all([
+      c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
+        .bind(postId)
+        .first<{ id: string; author_id: string }>(),
+      c.env.DB.prepare(
+        `SELECT id, comment_id, post_id
+         FROM comment_replies
+         WHERE id = ? AND comment_id = ? AND post_id = ?
+         LIMIT 1`,
+      )
+        .bind(replyId, commentId, postId)
+        .first<{ id: string; comment_id: string; post_id: string }>(),
+    ]);
+
+    if (!post || !reply) {
+      return c.json({ error: '帖子或回复不存在' }, 404);
+    }
+
+    const canUnhide = isAdmin || Boolean(user && user.id === post.author_id);
+    if (!canUnhide) {
+      return c.json({ error: '仅帖子作者或管理员可取消隐藏回复' }, 403);
+    }
+
+    await c.env.DB.prepare(
+      `UPDATE comment_replies
+       SET hidden_by_author = 0, hidden_at = NULL
+       WHERE id = ? AND comment_id = ? AND post_id = ?`,
+    )
+      .bind(replyId, commentId, postId)
+      .run();
+
+    return c.json({
+      ok: true,
+      commentId,
+      replyId,
+      hiddenByAuthor: false,
+      hiddenAt: null,
+    });
+  },
+);
 
 postRoutes.delete('/:id/comments/:commentId', async (c) => {
   const [user, isAdmin] = await Promise.all([
