@@ -7,6 +7,7 @@ import { getSessionUser } from './auth';
 
 export const MAX_STARTER_PACKS_PER_USER = 20;
 export const MAX_MEMBERS_PER_STARTER_PACK = 50;
+const MAX_PREVIEW_MEMBERS_PER_PACK = 5;
 export const MIN_STARTER_PACK_TITLE_LENGTH = 1;
 export const MAX_STARTER_PACK_TITLE_LENGTH = 50;
 export const MAX_STARTER_PACK_DESCRIPTION_LENGTH = 200;
@@ -384,7 +385,7 @@ starterPackRoutes.get('/', async (c) => {
             COALESCE(oa.badge_label, '') AS creator_official_badge,
             (SELECT COUNT(*)
              FROM starter_pack_members spm
-             JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+             CROSS JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
              WHERE spm.pack_id = sp.id) AS members_count
      FROM starter_packs sp
      JOIN users u ON u.id = sp.owner_id AND u.status = 'active'
@@ -413,36 +414,73 @@ starterPackRoutes.get('/', async (c) => {
     const placeholders = packIds.map(() => '?').join(', ');
     const previewRes = viewerId
       ? await c.env.DB.prepare(
-          `SELECT spm.pack_id, u.id, u.nickname, u.avatar_seed,
+          `WITH ranked_members AS (
+             SELECT spm.pack_id,
+                    u.id,
+                    u.nickname,
+                    u.avatar_seed,
+                    ROW_NUMBER() OVER (
+                      PARTITION BY spm.pack_id
+                      ORDER BY spm.added_at ASC, u.id ASC
+                    ) AS rn
+             FROM starter_pack_members spm
+             CROSS JOIN users u
+               ON u.id = spm.member_user_id AND u.status = 'active'
+             WHERE spm.pack_id IN (${placeholders})
+               AND NOT EXISTS (
+                 SELECT 1
+                 FROM user_blocks ub
+                 WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
+               )
+               AND NOT EXISTS (
+                 SELECT 1
+                 FROM user_blocks ub
+                 WHERE ub.blocked_id = ? AND ub.blocker_id = u.id
+               )
+           )
+           SELECT ranked.pack_id,
+                  ranked.id,
+                  ranked.nickname,
+                  ranked.avatar_seed,
                   COALESCE(up.avatar_url, '') AS avatar_url
-           FROM starter_pack_members spm
-           JOIN users u ON u.id = spm.member_user_id AND u.status = 'active'
-           LEFT JOIN user_profiles up ON up.user_id = u.id
-           WHERE spm.pack_id IN (${placeholders})
-             AND NOT EXISTS (
-               SELECT 1 FROM user_blocks ub
-               WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
-                  OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-             )
-           ORDER BY spm.added_at ASC, u.id ASC`,
+           FROM ranked_members ranked
+           LEFT JOIN user_profiles up ON up.user_id = ranked.id
+           WHERE ranked.rn <= ${MAX_PREVIEW_MEMBERS_PER_PACK}
+           ORDER BY ranked.pack_id ASC, ranked.rn ASC`,
         )
           .bind(...packIds, viewerId, viewerId)
           .all<StarterPackPreviewMemberRow>()
       : await c.env.DB.prepare(
-          `SELECT spm.pack_id, u.id, u.nickname, u.avatar_seed,
+          `WITH ranked_members AS (
+             SELECT spm.pack_id,
+                    u.id,
+                    u.nickname,
+                    u.avatar_seed,
+                    ROW_NUMBER() OVER (
+                      PARTITION BY spm.pack_id
+                      ORDER BY spm.added_at ASC, u.id ASC
+                    ) AS rn
+             FROM starter_pack_members spm
+             CROSS JOIN users u
+               ON u.id = spm.member_user_id AND u.status = 'active'
+             WHERE spm.pack_id IN (${placeholders})
+           )
+           SELECT ranked.pack_id,
+                  ranked.id,
+                  ranked.nickname,
+                  ranked.avatar_seed,
                   COALESCE(up.avatar_url, '') AS avatar_url
-           FROM starter_pack_members spm
-           JOIN users u ON u.id = spm.member_user_id AND u.status = 'active'
-           LEFT JOIN user_profiles up ON up.user_id = u.id
-           WHERE spm.pack_id IN (${placeholders})
-           ORDER BY spm.added_at ASC, u.id ASC`,
+           FROM ranked_members ranked
+           LEFT JOIN user_profiles up ON up.user_id = ranked.id
+           WHERE ranked.rn <= ${MAX_PREVIEW_MEMBERS_PER_PACK}
+           ORDER BY ranked.pack_id ASC, ranked.rn ASC`,
         )
           .bind(...packIds)
           .all<StarterPackPreviewMemberRow>();
 
     for (const member of previewRes.results ?? []) {
       const list = previewMap.get(member.pack_id) ?? [];
-      if (list.length < 5) {
+      if (list.length < MAX_PREVIEW_MEMBERS_PER_PACK) {
         list.push({
           id: member.id,
           nickname: member.nickname,
