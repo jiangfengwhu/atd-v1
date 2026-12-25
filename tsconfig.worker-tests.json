@@ -19,6 +19,7 @@
   "include": ["tests/*.ts"],
   "exclude": [
     "tests/api-resilience.test.ts",
+    "tests/client-pagination-seo.test.ts",
     "tests/dm-fetch-dedupe.test.ts",
     "tests/dm-pagination-delete-recall.test.ts",
     "tests/dm-permissions-and-scroll.test.ts",

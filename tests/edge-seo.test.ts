@@ -711,10 +711,23 @@ describe('edge-seo helpers', () => {
     ]);
     assert.equal(doc.status, 200);
     assert.equal(doc.title, '第 999 页 - dev社区');
-    assert.equal(doc.canonicalUrl, 'https://dev.example.com/?page=999');
+    assert.equal(doc.canonicalUrl, 'https://dev.example.com/');
     assert.equal(doc.prevUrl, undefined);
     assert.equal(doc.nextUrl, undefined);
     assert.equal(doc.robots, 'noindex, follow');
+    const headTags = buildHeadTagsHtml(doc);
+    assert.equal(
+      headTags.includes(
+        '<link rel="canonical" href="https://dev.example.com/" />',
+      ),
+      true,
+    );
+    assert.equal(
+      headTags.includes(
+        '<meta property="og:url" content="https://dev.example.com/" />',
+      ),
+      true,
+    );
     assert.equal(doc.fallbackHtml.includes('<ul'), false);
     assert.equal(doc.fallbackHtml.includes('当前页码超出范围'), true);
     assert.equal(doc.fallbackHtml.includes('<nav aria-label="分页导航"'), true);
@@ -1183,9 +1196,17 @@ describe('edge-seo helpers', () => {
     assert.equal(doc.prevUrl, undefined);
     assert.equal(doc.nextUrl, undefined);
     assert.equal(doc.title, `#${tag} - 第 99 页 - dev社区`);
-    assert.equal(
-      doc.canonicalUrl,
-      `https://dev.example.com/topics/${tag}?page=99`,
+    assert.equal(doc.canonicalUrl, `https://dev.example.com/topics/${tag}`);
+    const topicHeadTags = buildHeadTagsHtml(doc);
+    assert.ok(
+      topicHeadTags.includes(
+        `<link rel="canonical" href="https://dev.example.com/topics/${tag}" />`,
+      ),
+    );
+    assert.ok(
+      topicHeadTags.includes(
+        `<meta property="og:url" content="https://dev.example.com/topics/${tag}" />`,
+      ),
     );
     assert.equal(doc.fallbackHtml.includes('<ul class="space-y-4">'), false);
     assert.ok(doc.fallbackHtml.includes('当前页码超出范围'));
@@ -5167,7 +5188,11 @@ describe('Indexable public page max-image-preview:large and crawler fallback ima
         '<a href="/users/official_trends" rel="prev">上一页</a>',
       ),
     );
-    assert.ok(page2Doc.fallbackHtml.includes('<span>第 2 / 3 页</span>'));
+    assert.ok(
+      page2Doc.fallbackHtml.includes(
+        '<a href="/users/official_trends">1</a><span aria-current="page">2</span><a href="/users/official_trends?page=3">3</a>',
+      ),
+    );
     assert.ok(
       page2Doc.fallbackHtml.includes(
         '<a href="/users/official_trends?page=3" rel="next">下一页</a>',
@@ -7717,6 +7742,209 @@ describe('Profile rel="me" head tags, official entity types, featured tags SSR l
     assert.equal(
       filteredPage2Key?.url,
       'https://dev.example.com/users/official_trends?page=2&__filtered=1&__seo_visitor=crawler',
+    );
+  });
+});
+
+describe('windowed pagination navigation in edge SEO', () => {
+  it('renders bounded windowed numeric pagination for multi-page home, topic, user, and topics index', async () => {
+    // 1. Home page 11 of 21
+    const homeMock = createMockHomeDb({
+      siteName: 'dev社区',
+      totalPosts: HOME_SEO_PAGE_SIZE * 21,
+      posts: [
+        {
+          id: 'p-home-11',
+          author_id: 'u-1',
+          content: '第 11 页首页动态内容',
+          tags_json: '["AI"]',
+          likes_count: 5,
+          comments_count: 1,
+          created_at: '2026-05-01T00:00:00.000Z',
+          author_nickname: '作者A',
+        },
+      ],
+    });
+    const homeDoc = await buildHomeSeoDocument(
+      homeMock.db,
+      'https://dev.example.com',
+      new URLSearchParams('page=11'),
+    );
+    assert.ok(homeDoc.fallbackHtml.includes('<nav aria-label="分页导航"'));
+    assert.ok(
+      homeDoc.fallbackHtml.includes(
+        '<a href="/?page=10" rel="prev">上一页</a>',
+      ),
+    );
+    assert.ok(
+      homeDoc.fallbackHtml.includes(
+        '<a href="/">1</a><span aria-hidden="true">…</span><a href="/?page=9">9</a><a href="/?page=10">10</a><span aria-current="page">11</span><a href="/?page=12">12</a><a href="/?page=13">13</a><span aria-hidden="true">…</span><a href="/?page=21">21</a>',
+      ),
+    );
+    assert.ok(
+      homeDoc.fallbackHtml.includes(
+        '<a href="/?page=12" rel="next">下一页</a>',
+      ),
+    );
+
+    // 2. Topic page 8 of 15
+    const topicMock = createTopicMockD1({
+      siteName: 'dev社区',
+      totalPosts: FEED_PAGE_SIZE * 15,
+      posts: [
+        {
+          id: 'p-topic-8',
+          author_id: 'u-1',
+          content: '话题第 8 页动态',
+          tags_json: '["AI"]',
+          likes_count: 3,
+          comments_count: 0,
+          created_at: '2026-05-01T00:00:00.000Z',
+          author_nickname: '作者A',
+        },
+      ],
+    });
+    const topicDoc = await buildTopicSeoDocument(
+      topicMock.db,
+      'https://dev.example.com',
+      'AI',
+      new URLSearchParams('page=8'),
+    );
+    assert.ok(
+      topicDoc.fallbackHtml.includes(
+        '<a href="/topics/AI?page=7" rel="prev">上一页</a>',
+      ),
+    );
+    assert.ok(
+      topicDoc.fallbackHtml.includes(
+        '<a href="/topics/AI">1</a><span aria-hidden="true">…</span><a href="/topics/AI?page=6">6</a><a href="/topics/AI?page=7">7</a><span aria-current="page">8</span><a href="/topics/AI?page=9">9</a><a href="/topics/AI?page=10">10</a><span aria-hidden="true">…</span><a href="/topics/AI?page=15">15</a>',
+      ),
+    );
+    assert.ok(
+      topicDoc.fallbackHtml.includes(
+        '<a href="/topics/AI?page=9" rel="next">下一页</a>',
+      ),
+    );
+
+    // 3. User profile page 11 of 41
+    const userMockDb = {
+      prepare(sql: string) {
+        const stmt = {
+          sql,
+          bind() {
+            return stmt;
+          },
+        };
+        return stmt;
+      },
+      async batch() {
+        return [
+          { results: [{ site_name: 'dev社区' }] },
+          {
+            results: [
+              {
+                id: 'official_trends',
+                nickname: '热点观察',
+                created_at: '2026-01-01T00:00:00.000Z',
+                is_private: 0,
+                avatar_url: '',
+                bio: '官方账号',
+                banner_url: '',
+                links_json: '[]',
+                is_official: 1,
+                official_badge: '官方',
+              },
+            ],
+          },
+          { results: [{ cnt: USER_SEO_PAGE_SIZE * 41 }] },
+          { results: [{ cnt: 100 }] },
+          { results: [{ cnt: 10 }] },
+          {
+            results: [
+              {
+                id: 'p-user-11',
+                content: '用户第 11 页动态',
+                tags_json: '[]',
+                likes_count: 2,
+                comments_count: 0,
+                created_at: '2026-05-01T00:00:00.000Z',
+              },
+            ],
+          },
+          { results: [] },
+        ];
+      },
+    } as unknown as D1Database;
+    const userDoc = await buildUserSeoDocument(
+      userMockDb,
+      'https://dev.example.com',
+      'official_trends',
+      new URLSearchParams('page=11'),
+      { visitorMode: 'crawler' },
+    );
+    assert.ok(
+      userDoc.fallbackHtml.includes(
+        '<a href="/users/official_trends?page=10" rel="prev">上一页</a>',
+      ),
+    );
+    assert.ok(
+      userDoc.fallbackHtml.includes(
+        '<a href="/users/official_trends">1</a><span aria-hidden="true">…</span><a href="/users/official_trends?page=9">9</a><a href="/users/official_trends?page=10">10</a><span aria-current="page">11</span><a href="/users/official_trends?page=12">12</a><a href="/users/official_trends?page=13">13</a><span aria-hidden="true">…</span><a href="/users/official_trends?page=41">41</a>',
+      ),
+    );
+    assert.ok(
+      userDoc.fallbackHtml.includes(
+        '<a href="/users/official_trends?page=12" rel="next">下一页</a>',
+      ),
+    );
+
+    // 4. Topics index page 6 of 11
+    const topicsIndexDb = {
+      prepare(sql: string) {
+        const stmt = {
+          sql,
+          bind() {
+            return stmt;
+          },
+        };
+        return stmt;
+      },
+      async batch() {
+        return [
+          { results: [{ site_name: 'dev社区' }] },
+          { results: [{ cnt: TOPICS_INDEX_SEO_PAGE_SIZE * 11 }] },
+          {
+            results: [
+              {
+                tag: 'AI',
+                posts_count: 10,
+                heat_score: 50,
+                updated_at: '2026-05-01T00:00:00.000Z',
+              },
+            ],
+          },
+        ];
+      },
+    } as unknown as D1Database;
+    const topicsIndexDoc = await buildTopicsIndexSeoDocument(
+      topicsIndexDb,
+      'https://dev.example.com',
+      new URLSearchParams('page=6'),
+    );
+    assert.ok(
+      topicsIndexDoc.fallbackHtml.includes(
+        '<a href="/topics?page=5" rel="prev">上一页</a>',
+      ),
+    );
+    assert.ok(
+      topicsIndexDoc.fallbackHtml.includes(
+        '<a href="/topics">1</a><span aria-hidden="true">…</span><a href="/topics?page=4">4</a><a href="/topics?page=5">5</a><span aria-current="page">6</span><a href="/topics?page=7">7</a><a href="/topics?page=8">8</a><span aria-hidden="true">…</span><a href="/topics?page=11">11</a>',
+      ),
+    );
+    assert.ok(
+      topicsIndexDoc.fallbackHtml.includes(
+        '<a href="/topics?page=7" rel="next">下一页</a>',
+      ),
     );
   });
 });
