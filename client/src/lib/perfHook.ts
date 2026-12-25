@@ -1,4 +1,8 @@
 export interface AtdPerfHook {
+  onCommunityPageRender?: () => void;
+  onDiscoverSidebarRender?: () => void;
+  onDiscoverCardsRender?: () => void;
+  onProfileViewRender?: (userId: string, hidden: boolean) => void;
   onPostCardRender?: (postId: string) => void;
   onPostDetailRender?: (postId: string) => void;
   onHashtagTextRender?: (content: string) => void;
