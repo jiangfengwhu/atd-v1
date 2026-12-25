@@ -49,6 +49,7 @@ import {
 import { pushUserEvent } from '../lib/realtime';
 import {
   buildAuthorVisibilityFilter,
+  buildBidirectionalBlockFilter,
   buildCommentMutedWordsFilter,
   buildPostMutedWordsFilter,
   getActiveMutedWords,
@@ -1783,11 +1784,8 @@ userRoutes.get('/me/post-subscriptions', async (c) => {
     return c.json({ error: '分页参数无效' }, 400);
   }
 
-  const blockGuardClause = `NOT EXISTS (
-    SELECT 1 FROM user_blocks ub
-    WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
-       OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-  )`;
+  const blockFilter = buildBidirectionalBlockFilter('u.id', sessionUser.id);
+  const blockGuardClause = blockFilter.clauses.join('\n         AND ');
 
   const [countRes, listRes] = await c.env.DB.batch([
     c.env.DB.prepare(
@@ -1798,7 +1796,7 @@ userRoutes.get('/me/post-subscriptions', async (c) => {
          AND uf.notify_on_post = 1
          AND u.status = 'active'
          AND ${blockGuardClause}`,
-    ).bind(sessionUser.id, sessionUser.id, sessionUser.id),
+    ).bind(sessionUser.id, ...blockFilter.params),
     c.env.DB.prepare(
       `SELECT u.id, u.nickname, u.avatar_seed,
               COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
@@ -1817,7 +1815,7 @@ userRoutes.get('/me/post-subscriptions', async (c) => {
          AND ${blockGuardClause}
        ORDER BY uf.created_at DESC, u.id ASC
        LIMIT ? OFFSET ?`,
-    ).bind(sessionUser.id, sessionUser.id, sessionUser.id, limit, offset),
+    ).bind(sessionUser.id, ...blockFilter.params, limit, offset),
   ]);
 
   const total = Number(

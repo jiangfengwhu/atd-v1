@@ -10,6 +10,7 @@ import {
   type UnreadByTypeRow,
 } from './notifications';
 import { pushUserEvent } from './realtime';
+import { buildNotificationRecipientSafetyFilter } from './safety';
 
 export type PostSubscriptionPolicy = 'everyone' | 'followers' | 'none';
 
@@ -193,6 +194,12 @@ export async function fanOutNewPostNotifications(
   }
 
   const seenRecipients = new Set<string>();
+  const recipientSafety = buildNotificationRecipientSafetyFilter(
+    'uf.follower_id',
+    authorId,
+    nowIso,
+  );
+  const recipientSafetySql = recipientSafety.clauses.join('\n         AND ');
   let lastFollowerId = '';
   let notifiedCount = 0;
   let batchesProcessed = 0;
@@ -203,7 +210,19 @@ export async function fanOutNewPostNotifications(
     const queryLimit = Math.min(batchSize, remaining) + 1;
 
     const subscriberRes = await env.DB.prepare(
-      `SELECT uf.follower_id
+      `SELECT uf.follower_id,
+              EXISTS (
+                SELECT 1
+                FROM user_muted_words umw_flag
+                WHERE umw_flag.user_id = uf.follower_id
+                  AND umw_flag.mute_notifications = 1
+                  AND (umw_flag.expires_at IS NULL OR umw_flag.expires_at > ?)
+              ) AS has_muted_words,
+              EXISTS (
+                SELECT 1
+                FROM user_muted_threads umt_flag
+                WHERE umt_flag.user_id = uf.follower_id
+              ) AS has_muted_threads
        FROM user_follows uf
        JOIN users u ON u.id = uf.follower_id AND u.status = 'active'
        LEFT JOIN user_notification_preferences unp ON unp.user_id = uf.follower_id
@@ -212,18 +231,7 @@ export async function fanOutNewPostNotifications(
          AND uf.follower_id != ?
          AND uf.follower_id > ?
          AND COALESCE(unp.notify_new_post, 1) = 1
-         AND NOT EXISTS (
-           SELECT 1 FROM user_blocks ub
-           WHERE (ub.blocker_id = uf.follower_id AND ub.blocked_id = ?)
-              OR (ub.blocker_id = ? AND ub.blocked_id = uf.follower_id)
-         )
-         AND NOT EXISTS (
-           SELECT 1 FROM user_mutes um
-           WHERE um.muter_id = uf.follower_id
-             AND um.muted_id = ?
-             AND um.mute_notifications = 1
-             AND (um.expires_at IS NULL OR um.expires_at > ?)
-         )
+         AND ${recipientSafetySql}
          AND NOT EXISTS (
            SELECT 1 FROM notifications n_dup
            WHERE n_dup.recipient_id = uf.follower_id
@@ -252,13 +260,11 @@ export async function fanOutNewPostNotifications(
        LIMIT ?`,
     )
       .bind(
+        nowIso,
         authorId,
         authorId,
         lastFollowerId,
-        authorId,
-        authorId,
-        authorId,
-        nowIso,
+        ...recipientSafety.params,
         authorId,
         postId,
         nowIso,
@@ -266,7 +272,11 @@ export async function fanOutNewPostNotifications(
         postId,
         queryLimit,
       )
-      .all<{ follower_id: string }>();
+      .all<{
+        follower_id: string;
+        has_muted_words: number;
+        has_muted_threads: number;
+      }>();
 
     const rawRows = subscriberRes.results ?? [];
     if (rawRows.length === 0) {
@@ -278,14 +288,20 @@ export async function fanOutNewPostNotifications(
     const pageRows = hasMoreRows ? rawRows.slice(0, pageCapacity) : rawRows;
     lastFollowerId = pageRows[pageRows.length - 1].follower_id;
 
-    const batchEntries: Array<{ recipientId: string; notificationId: string }> =
-      [];
+    const batchEntries: Array<{
+      recipientId: string;
+      notificationId: string;
+      hasMutedWordRules: boolean;
+      hasMutedThreads: boolean;
+    }> = [];
     for (const row of pageRows) {
       if (!row.follower_id || seenRecipients.has(row.follower_id)) continue;
       seenRecipients.add(row.follower_id);
       batchEntries.push({
         recipientId: row.follower_id,
         notificationId: crypto.randomUUID(),
+        hasMutedWordRules: Boolean(row.has_muted_words),
+        hasMutedThreads: Boolean(row.has_muted_threads),
       });
     }
 
@@ -314,6 +330,8 @@ export async function fanOutNewPostNotifications(
           batchEntries.map((entry) =>
             buildNotificationsUnreadByTypeStatement(env.DB, entry.recipientId, {
               nowIso,
+              hasMutedWordRules: entry.hasMutedWordRules,
+              hasMutedThreads: entry.hasMutedThreads,
             }),
           ),
         );

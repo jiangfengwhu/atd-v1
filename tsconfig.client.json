@@ -32,6 +32,7 @@
     "tests/notification-preferences-queue.test.ts",
     "tests/post-actions-optimistic.test.ts",
     "tests/post-detail-orchestration.test.ts",
+    "tests/post-subscriptions-pagination.test.ts",
     "tests/post-sync-patch.test.ts",
     "tests/profile-media.test.ts",
     "tests/realtime-client.test.ts",
