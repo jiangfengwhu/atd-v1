@@ -9,17 +9,16 @@ import {
   Pin,
   PinOff,
   Plus,
-  Search,
   Trash2,
   UserMinus,
   UserPlus,
   Users,
-  X,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import { UserCandidateSearchPicker } from '@/components/UserCandidateSearchPicker';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -30,6 +29,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { useUserCandidateSearch } from '@/hooks/useUserCandidateSearch';
 import {
   ApiError,
   api,
@@ -119,15 +119,17 @@ export function UserListsManagerPanel({
   const [addingMemberId, setAddingMemberId] = React.useState<string | null>(
     null,
   );
-  const [memberSearchQuery, setMemberSearchQuery] = React.useState('');
-  const [memberSearchResults, setMemberSearchResults] = React.useState<
-    MentionCandidateItem[]
-  >([]);
-  const [searchingCandidates, setSearchingCandidates] = React.useState(false);
-  const [memberSearchError, setMemberSearchError] = React.useState<
-    string | null
-  >(null);
-  const searchSeqRef = React.useRef(0);
+  const {
+    query: memberSearchQuery,
+    setQuery: setMemberSearchQuery,
+    results: memberSearchResults,
+    searching: searchingCandidates,
+    error: memberSearchError,
+    reset: resetMemberSearch,
+  } = useUserCandidateSearch({
+    enabled: Boolean(active && selectedListId),
+    defaultErrorMessage: '搜索创作者失败',
+  });
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
   const [deletingList, setDeletingList] = React.useState(false);
   const [togglingPinId, setTogglingPinId] = React.useState<string | null>(null);
@@ -150,19 +152,6 @@ export function UserListsManagerPanel({
     () => new Set(members.map((item) => item.id)),
     [members],
   );
-
-  const filteredCandidates = React.useMemo(
-    () => memberSearchResults.filter((item) => !memberIdSet.has(item.id)),
-    [memberSearchResults, memberIdSet],
-  );
-
-  const resetMemberSearch = React.useCallback(() => {
-    searchSeqRef.current += 1;
-    setMemberSearchQuery('');
-    setMemberSearchResults([]);
-    setSearchingCandidates(false);
-    setMemberSearchError(null);
-  }, []);
 
   const onListsChangedRef = React.useRef(onListsChanged);
   onListsChangedRef.current = onListsChanged;
@@ -226,47 +215,6 @@ export function UserListsManagerPanel({
     loadLists,
     resetMemberSearch,
   ]);
-
-  React.useEffect(() => {
-    if (!active || !selectedListId) return;
-    const trimmed = memberSearchQuery.trim();
-    if (!trimmed) {
-      searchSeqRef.current += 1;
-      setMemberSearchResults([]);
-      setSearchingCandidates(false);
-      setMemberSearchError(null);
-      return;
-    }
-
-    const seq = ++searchSeqRef.current;
-    setSearchingCandidates(true);
-    setMemberSearchError(null);
-
-    const timer = window.setTimeout(() => {
-      void api
-        .searchMentionCandidates(trimmed, 8)
-        .then((res) => {
-          if (searchSeqRef.current !== seq) return;
-          setMemberSearchResults(res.users);
-        })
-        .catch((err) => {
-          if (searchSeqRef.current !== seq) return;
-          setMemberSearchError(
-            err instanceof ApiError ? err.message : '搜索创作者失败',
-          );
-          setMemberSearchResults([]);
-        })
-        .finally(() => {
-          if (searchSeqRef.current === seq) {
-            setSearchingCandidates(false);
-          }
-        });
-    }, 250);
-
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [active, selectedListId, memberSearchQuery]);
 
   const handleSelectList = (list: UserListItem) => {
     setSelectedListId(list.id);
@@ -811,108 +759,54 @@ export function UserListsManagerPanel({
                   </div>
 
                   {/* Inline creator search to add members */}
-                  <div className="space-y-1.5">
-                    <div className="relative">
-                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
-                      <Input
-                        value={memberSearchQuery}
-                        onChange={(e) => setMemberSearchQuery(e.target.value)}
-                        placeholder="搜索创作者昵称并一键加入列表..."
-                        aria-label="搜索创作者添加成员"
-                        data-testid="lists-manager-member-search-input"
-                        className="h-8 pl-8 pr-7 text-xs"
-                      />
-                      {memberSearchQuery && (
-                        <button
+                  <UserCandidateSearchPicker
+                    query={memberSearchQuery}
+                    onQueryChange={setMemberSearchQuery}
+                    results={memberSearchResults}
+                    searching={searchingCandidates}
+                    error={memberSearchError}
+                    placeholder="搜索创作者昵称并一键加入列表..."
+                    inputAriaLabel="搜索创作者添加成员"
+                    inputTestId="lists-manager-member-search-input"
+                    resultsTestId="lists-manager-member-search-results"
+                    getRowTestId={(candidate) =>
+                      `lists-manager-candidate-${candidate.id}`
+                    }
+                    loadingText="正在搜索创作者..."
+                    emptyText="未找到可添加的创作者"
+                    showBio
+                    showClearButton
+                    showLoadingSpinner
+                    onClear={resetMemberSearch}
+                    excludeIds={memberIdSet}
+                    resultsContainerClassName="max-h-40 space-y-1 overflow-y-auto rounded-xl border border-line-subtle bg-surface p-1.5"
+                    rowClassName="border-transparent bg-transparent px-2 py-1.5 transition hover:bg-surface-subtle"
+                    nicknameClassName="font-semibold"
+                    stateTextClassName="px-2 py-2 text-[11px]"
+                    renderAction={(candidate) => {
+                      const isAdding = addingMemberId === candidate.id;
+                      return (
+                        <Button
                           type="button"
-                          aria-label="清除搜索"
-                          onClick={resetMemberSearch}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-ink-muted hover:bg-surface-muted hover:text-ink-primary"
+                          variant="outline"
+                          size="sm"
+                          data-testid={`lists-manager-add-candidate-${candidate.id}`}
+                          disabled={
+                            Boolean(addingMemberId) || Boolean(removingMemberId)
+                          }
+                          onClick={() => handleAddMember(candidate)}
+                          className="h-7 shrink-0 px-2 text-[11px]"
                         >
-                          <X className="h-3 w-3" />
-                        </button>
-                      )}
-                    </div>
-
-                    {memberSearchQuery.trim() && (
-                      <div
-                        data-testid="lists-manager-member-search-results"
-                        className="max-h-40 space-y-1 overflow-y-auto rounded-xl border border-line-subtle bg-surface p-1.5"
-                      >
-                        {searchingCandidates ? (
-                          <div className="flex items-center justify-center gap-1.5 py-3 text-[11px] text-ink-muted">
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-                            <span>正在搜索创作者...</span>
-                          </div>
-                        ) : memberSearchError ? (
-                          <p className="px-2 py-2 text-center text-[11px] text-danger-fg">
-                            {memberSearchError}
-                          </p>
-                        ) : filteredCandidates.length === 0 ? (
-                          <p className="px-2 py-2 text-center text-[11px] text-ink-muted">
-                            未找到可添加的创作者
-                          </p>
-                        ) : (
-                          filteredCandidates.map((candidate) => {
-                            const isAdding = addingMemberId === candidate.id;
-                            return (
-                              <div
-                                key={candidate.id}
-                                data-testid={`lists-manager-candidate-${candidate.id}`}
-                                className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition hover:bg-surface-subtle"
-                              >
-                                <div className="flex min-w-0 flex-1 items-center gap-2">
-                                  <AvatarBadge
-                                    nickname={candidate.nickname}
-                                    seed={candidate.avatarSeed}
-                                    avatarUrl={candidate.avatarUrl}
-                                    size="sm"
-                                  />
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1">
-                                      <span className="truncate text-xs font-semibold text-ink-primary">
-                                        {candidate.nickname}
-                                      </span>
-                                      {candidate.isOfficial && (
-                                        <OfficialBadge
-                                          label={candidate.officialBadge}
-                                          size="sm"
-                                        />
-                                      )}
-                                    </div>
-                                    {candidate.bio && (
-                                      <p className="truncate text-[11px] text-ink-muted">
-                                        {candidate.bio}
-                                      </p>
-                                    )}
-                                  </div>
-                                </div>
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="sm"
-                                  data-testid={`lists-manager-add-candidate-${candidate.id}`}
-                                  disabled={
-                                    Boolean(addingMemberId) ||
-                                    Boolean(removingMemberId)
-                                  }
-                                  onClick={() => handleAddMember(candidate)}
-                                  className="h-7 shrink-0 px-2 text-[11px]"
-                                >
-                                  {isAdding ? (
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                  ) : (
-                                    <UserPlus className="h-3 w-3" />
-                                  )}
-                                  加入
-                                </Button>
-                              </div>
-                            );
-                          })
-                        )}
-                      </div>
-                    )}
-                  </div>
+                          {isAdding ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <UserPlus className="h-3 w-3" />
+                          )}
+                          加入
+                        </Button>
+                      );
+                    }}
+                  />
 
                   {loadingMembers ? (
                     <div className="flex items-center justify-center py-8">

@@ -1,11 +1,12 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { Loader2, Search, Sparkles, UserPlus, Users, X } from 'lucide-react';
+import { Loader2, Sparkles, UserPlus, Users, X } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { OfficialBadge } from '@/components/OfficialBadge';
+import { UserCandidateSearchPicker } from '@/components/UserCandidateSearchPicker';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useUserCandidateSearch } from '@/hooks/useUserCandidateSearch';
 import {
   ApiError,
   api,
@@ -54,12 +55,16 @@ export function StarterPackEditorDialog({
   >([]);
   const [loadingMembers, setLoadingMembers] = React.useState(false);
 
-  const [searchQuery, setSearchQuery] = React.useState('');
-  const [searchResults, setSearchResults] = React.useState<
-    MentionCandidateItem[]
-  >([]);
-  const [searching, setSearching] = React.useState(false);
-  const searchSeqRef = React.useRef(0);
+  const {
+    query: searchQuery,
+    setQuery: setSearchQuery,
+    results: searchResults,
+    searching,
+    error: searchError,
+    reset: resetMemberSearch,
+  } = useUserCandidateSearch({
+    enabled: open,
+  });
 
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -67,8 +72,7 @@ export function StarterPackEditorDialog({
   React.useEffect(() => {
     if (!open) return;
     setError(null);
-    setSearchQuery('');
-    setSearchResults([]);
+    resetMemberSearch();
     if (editingPack) {
       setTitle(editingPack.title);
       setDescription(editingPack.description ?? '');
@@ -117,38 +121,7 @@ export function StarterPackEditorDialog({
       setSelectedMembers([]);
       setLoadingMembers(false);
     }
-  }, [open, editingPack, initialMembers]);
-
-  React.useEffect(() => {
-    if (!open) return;
-    const trimmed = searchQuery.trim();
-    if (!trimmed) {
-      searchSeqRef.current += 1;
-      setSearchResults([]);
-      setSearching(false);
-      return;
-    }
-    const seq = ++searchSeqRef.current;
-    setSearching(true);
-    const timer = window.setTimeout(() => {
-      void api
-        .searchMentionCandidates(trimmed, 8)
-        .then((res) => {
-          if (searchSeqRef.current !== seq) return;
-          setSearchResults(res.users);
-        })
-        .catch(() => {
-          if (searchSeqRef.current !== seq) return;
-          setSearchResults([]);
-        })
-        .finally(() => {
-          if (searchSeqRef.current === seq) {
-            setSearching(false);
-          }
-        });
-    }, 200);
-    return () => window.clearTimeout(timer);
-  }, [open, searchQuery]);
+  }, [open, editingPack, initialMembers, resetMemberSearch]);
 
   const selectedIdSet = React.useMemo(
     () => new Set(selectedMembers.map((m) => m.id)),
@@ -326,85 +299,45 @@ export function StarterPackEditorDialog({
                   </span>
                 </div>
 
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
-                  <Input
-                    data-testid="starter-pack-member-search"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="搜索用户昵称添加成员..."
-                    className="pl-9"
-                  />
-                </div>
-
-                {searchQuery.trim() && (
-                  <div className="max-h-44 overflow-y-auto rounded-2xl border border-line-subtle bg-surface-subtle/60 p-1.5">
-                    {searching ? (
-                      <div className="flex items-center justify-center gap-2 py-4 text-xs text-ink-muted">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        <span>搜索中...</span>
-                      </div>
-                    ) : searchResults.length === 0 ? (
-                      <p className="py-4 text-center text-xs text-ink-muted">
-                        未找到匹配的用户
-                      </p>
-                    ) : (
-                      <div className="space-y-1">
-                        {searchResults.map((candidate) => {
-                          const alreadyAdded = selectedIdSet.has(candidate.id);
-                          return (
-                            <div
-                              key={candidate.id}
-                              className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 hover:bg-surface"
-                            >
-                              <div className="flex min-w-0 items-center gap-2.5">
-                                <AvatarBadge
-                                  seed={candidate.avatarSeed}
-                                  nickname={candidate.nickname}
-                                  avatarUrl={candidate.avatarUrl}
-                                  size="sm"
-                                />
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1">
-                                    <span className="truncate text-sm font-medium text-ink-primary">
-                                      {candidate.nickname}
-                                    </span>
-                                    {candidate.isOfficial && (
-                                      <OfficialBadge
-                                        label={candidate.officialBadge}
-                                        size="sm"
-                                      />
-                                    )}
-                                  </div>
-                                  {candidate.bio && (
-                                    <p className="truncate text-xs text-ink-muted">
-                                      {candidate.bio}
-                                    </p>
-                                  )}
-                                </div>
-                              </div>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant={alreadyAdded ? 'outline' : 'default'}
-                                disabled={
-                                  alreadyAdded ||
-                                  selectedMembers.length >= MAX_MEMBERS
-                                }
-                                onClick={() => handleAddCandidate(candidate)}
-                                data-testid={`starter-pack-add-member-${candidate.id}`}
-                                className="shrink-0"
-                              >
-                                <UserPlus className="mr-1 h-3.5 w-3.5" />
-                                {alreadyAdded ? '已添加' : '添加'}
-                              </Button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
+                <UserCandidateSearchPicker
+                  query={searchQuery}
+                  onQueryChange={setSearchQuery}
+                  results={searchResults}
+                  searching={searching}
+                  error={searchError}
+                  placeholder="搜索用户昵称添加成员..."
+                  loadingText="搜索中..."
+                  emptyText="未找到匹配的用户"
+                  showBio
+                  showLoadingSpinner
+                  inputTestId="starter-pack-member-search"
+                  searchIconClassName="left-3 h-4 w-4"
+                  inputClassName="h-10 pl-9 text-sm"
+                  resultsContainerClassName="max-h-44 overflow-y-auto rounded-2xl border border-line-subtle bg-surface-subtle/60 p-1.5"
+                  rowClassName="rounded-xl border-transparent bg-transparent px-2.5 py-2 hover:bg-surface"
+                  nicknameClassName="text-sm"
+                  bioClassName="text-xs"
+                  stateTextClassName="py-4"
+                  renderAction={(candidate) => {
+                    const alreadyAdded = selectedIdSet.has(candidate.id);
+                    return (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={alreadyAdded ? 'outline' : 'default'}
+                        disabled={
+                          alreadyAdded || selectedMembers.length >= MAX_MEMBERS
+                        }
+                        onClick={() => handleAddCandidate(candidate)}
+                        data-testid={`starter-pack-add-member-${candidate.id}`}
+                        className="shrink-0"
+                      >
+                        <UserPlus className="mr-1 h-3.5 w-3.5" />
+                        {alreadyAdded ? '已添加' : '添加'}
+                      </Button>
+                    );
+                  }}
+                />
 
                 {loadingMembers ? (
                   <div className="flex items-center justify-center gap-2 rounded-2xl border border-line-subtle py-6 text-xs text-ink-muted">
