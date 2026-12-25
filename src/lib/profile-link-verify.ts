@@ -6,9 +6,8 @@ import type {
 } from '../../shared/profile-links';
 import {
   decodeHtmlEntities,
-  isBlockedResolvedIp,
-  isBlockedSsrfHost,
-  isIpv4Literal,
+  fetchSafeExternalHtml,
+  isAllowedPublicHttpUrl,
   parseMetaTagAttributes,
 } from './external-fetch';
 
@@ -16,19 +15,8 @@ export const PROFILE_LINK_VERIFY_TIMEOUT_MS = 3_000;
 export const PROFILE_LINK_VERIFY_MAX_BYTES = 256 * 1024;
 export const MAX_PROFILE_LINK_VERIFY_REDIRECTS = 3;
 
-const DOH_ENDPOINT = 'https://cloudflare-dns.com/dns-query';
 const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
 const REL_ME_TAG_PATTERN = /<(?:a|link)\b[^>]*>/gi;
-
-interface DohAnswerRecord {
-  type?: number;
-  data?: string;
-}
-
-interface DohResponsePayload {
-  Status?: number;
-  Answer?: DohAnswerRecord[];
-}
 
 export interface VerifyProfileLinkOptions {
   profileUrl: string;
@@ -57,47 +45,13 @@ export interface VerifyProfileLinksBatchResult {
   summary: ProfileLinkVerificationSummary;
 }
 
-class VerifyFailureError extends Error {
-  constructor(readonly failureCode: ProfileLinkVerifyFailureCode) {
-    super(failureCode);
-    this.name = 'VerifyFailureError';
-  }
-}
-
-function normalizeHostname(rawHostname: string): string {
-  return rawHostname
-    .trim()
-    .toLowerCase()
-    .replace(/^\[|\]$/g, '')
-    .replace(/\.+$/, '');
-}
-
-function isStandardHttpPort(parsed: URL): boolean {
-  if (!parsed.port) return true;
-  if (parsed.protocol === 'http:') return parsed.port === '80';
-  if (parsed.protocol === 'https:') return parsed.port === '443';
-  return false;
-}
-
 /**
  * Validates that a verification target URL uses http/https, contains no embedded
  * credentials, targets a standard HTTP/HTTPS port (80/443), and has a public
  * non-blocked hostname.
  */
 export function isAllowedProfileVerifyUrl(parsed: URL): boolean {
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return false;
-  }
-  if (parsed.username || parsed.password) {
-    return false;
-  }
-  if (!isStandardHttpPort(parsed)) {
-    return false;
-  }
-  if (isBlockedSsrfHost(parsed.hostname, { blockAllIpv6: true })) {
-    return false;
-  }
-  return true;
+  return isAllowedPublicHttpUrl(parsed);
 }
 
 function stripTrailingSlashes(pathname: string): string {
@@ -165,142 +119,6 @@ export function htmlContainsRelMeBacklink(
   return false;
 }
 
-async function queryDohRecords(
-  hostname: string,
-  recordType: 'A' | 'AAAA',
-  signal: AbortSignal,
-): Promise<DohAnswerRecord[]> {
-  const dohUrl = new URL(DOH_ENDPOINT);
-  dohUrl.searchParams.set('name', hostname);
-  dohUrl.searchParams.set('type', recordType);
-
-  const res = await fetch(dohUrl.toString(), {
-    method: 'GET',
-    redirect: 'manual',
-    signal,
-    headers: {
-      Accept: 'application/dns-json',
-    },
-  });
-
-  if (!res.ok) {
-    await res.body?.cancel().catch(() => {});
-    throw new VerifyFailureError('dns_error');
-  }
-
-  let payload: DohResponsePayload;
-  try {
-    payload = (await res.json()) as DohResponsePayload;
-  } catch {
-    throw new VerifyFailureError('dns_error');
-  }
-  if (payload.Status !== 0) {
-    throw new VerifyFailureError('dns_error');
-  }
-
-  return Array.isArray(payload.Answer) ? payload.Answer : [];
-}
-
-async function assertPublicDnsHost(
-  rawHostname: string,
-  signal: AbortSignal,
-  verifiedHosts: Set<string>,
-): Promise<void> {
-  const hostname = normalizeHostname(rawHostname);
-  if (!hostname || isBlockedSsrfHost(hostname, { blockAllIpv6: true })) {
-    throw new VerifyFailureError('blocked_or_unsupported_url');
-  }
-
-  if (isIpv4Literal(hostname)) {
-    return;
-  }
-
-  if (verifiedHosts.has(hostname)) {
-    return;
-  }
-
-  const [aRecords, aaaaRecords] = await Promise.all([
-    queryDohRecords(hostname, 'A', signal),
-    queryDohRecords(hostname, 'AAAA', signal),
-  ]);
-
-  const allRecords = [...aRecords, ...aaaaRecords];
-  const resolvedIps: string[] = [];
-
-  for (const record of allRecords) {
-    if (typeof record.data !== 'string') continue;
-    if (record.type === 5) {
-      if (isBlockedSsrfHost(record.data, { blockAllIpv6: true })) {
-        throw new VerifyFailureError('blocked_or_unsupported_url');
-      }
-      continue;
-    }
-    if (record.type === 1 || record.type === 28) {
-      resolvedIps.push(record.data);
-    }
-  }
-
-  if (resolvedIps.length === 0) {
-    throw new VerifyFailureError('dns_error');
-  }
-
-  for (const ip of resolvedIps) {
-    if (isBlockedResolvedIp(ip)) {
-      throw new VerifyFailureError('blocked_or_unsupported_url');
-    }
-  }
-
-  verifiedHosts.add(hostname);
-}
-
-async function readHtmlWithLimit(
-  res: Response,
-  maxBytes: number,
-  signal: AbortSignal,
-  onReaderChange: (reader: { cancel: () => Promise<void> } | null) => void,
-): Promise<string> {
-  const reader = res.body?.getReader();
-  if (!reader) {
-    const text = await res.text();
-    if (signal.aborted) {
-      throw new Error('Profile link verification aborted');
-    }
-    return text.slice(0, maxBytes);
-  }
-
-  onReaderChange(reader);
-  try {
-    if (signal.aborted) {
-      throw new Error('Profile link verification aborted');
-    }
-    const decoder = new TextDecoder();
-    let html = '';
-    let totalBytes = 0;
-
-    while (totalBytes < maxBytes) {
-      const { done, value } = await reader.read();
-      if (signal.aborted) {
-        throw new Error('Profile link verification aborted');
-      }
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-
-      const remaining = maxBytes - totalBytes;
-      const chunk =
-        value.byteLength > remaining ? value.subarray(0, remaining) : value;
-      totalBytes += chunk.byteLength;
-      html += decoder.decode(chunk, { stream: true });
-      if (totalBytes >= maxBytes) break;
-    }
-
-    html += decoder.decode();
-    return html;
-  } finally {
-    onReaderChange(null);
-    void reader.cancel().catch(() => {});
-  }
-}
-
 /**
  * Verifies a single external profile link by fetching its HTML with SSRF
  * protection (host/IP checks, DoH public DNS checks, manual redirect checks up
@@ -320,182 +138,39 @@ export async function verifyProfileLinkRelMe(
     return { verified: false, failureCode: 'blocked_or_unsupported_url' };
   }
 
-  let initialParsed: URL;
-  try {
-    initialParsed = new URL(targetUrl);
-  } catch {
-    return { verified: false, failureCode: 'blocked_or_unsupported_url' };
+  const fetchResult = await fetchSafeExternalHtml(targetUrl, {
+    timeoutMs: options.timeoutMs ?? PROFILE_LINK_VERIFY_TIMEOUT_MS,
+    maxRedirects: MAX_PROFILE_LINK_VERIFY_REDIRECTS,
+    maxBytes: PROFILE_LINK_VERIFY_MAX_BYTES,
+    userAgent: 'DevCommunityRelMeVerifier/1.0',
+  });
+
+  if (!fetchResult.ok) {
+    const failureCode: ProfileLinkVerifyFailureCode =
+      fetchResult.reason === 'network_error' ? 'dns_error' : fetchResult.reason;
+    return {
+      verified: false,
+      failureCode,
+      ...(typeof fetchResult.httpStatus === 'number'
+        ? { httpStatus: fetchResult.httpStatus }
+        : {}),
+    };
   }
 
-  if (!isAllowedProfileVerifyUrl(initialParsed)) {
-    return { verified: false, failureCode: 'blocked_or_unsupported_url' };
+  if (
+    htmlContainsRelMeBacklink(
+      fetchResult.html,
+      fetchResult.finalUrl,
+      normalizedExpected,
+    )
+  ) {
+    return {
+      verified: true,
+      verifiedAt: (options.now ?? new Date()).toISOString(),
+    };
   }
 
-  const timeoutMs = options.timeoutMs ?? PROFILE_LINK_VERIFY_TIMEOUT_MS;
-  const controller = new AbortController();
-  const signal = controller.signal;
-  const readerState: {
-    activeReader: { cancel: () => Promise<void> } | null;
-    responseBody: Response['body'];
-  } = {
-    activeReader: null,
-    responseBody: null,
-  };
-
-  const onAbort = () => {
-    if (readerState.activeReader) {
-      void readerState.activeReader.cancel().catch(() => {});
-    } else if (readerState.responseBody && !readerState.responseBody.locked) {
-      void readerState.responseBody.cancel().catch(() => {});
-    }
-  };
-  signal.addEventListener('abort', onAbort, { once: true });
-  const timeoutId = setTimeout(() => {
-    controller.abort(new Error('Profile link verification timed out'));
-  }, timeoutMs);
-
-  try {
-    let currentParsed = initialParsed;
-    let currentUrl = initialParsed.toString();
-    const visitedUrls = new Set<string>([currentUrl]);
-    const verifiedHosts = new Set<string>();
-
-    let res: Response | null = null;
-    for (let hop = 0; hop <= MAX_PROFILE_LINK_VERIFY_REDIRECTS; hop++) {
-      if (!isAllowedProfileVerifyUrl(currentParsed)) {
-        return { verified: false, failureCode: 'blocked_or_unsupported_url' };
-      }
-
-      await assertPublicDnsHost(currentParsed.hostname, signal, verifiedHosts);
-
-      const hopRes = await fetch(currentUrl, {
-        method: 'GET',
-        redirect: 'manual',
-        signal,
-        headers: {
-          'User-Agent': 'DevCommunityRelMeVerifier/1.0',
-          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
-        },
-      });
-      readerState.responseBody = hopRes.body;
-
-      if (hopRes.url) {
-        const resUrlParsed = new URL(hopRes.url);
-        if (!isAllowedProfileVerifyUrl(resUrlParsed)) {
-          await hopRes.body?.cancel().catch(() => {});
-          return {
-            verified: false,
-            failureCode: 'blocked_or_unsupported_url',
-          };
-        }
-      }
-
-      if (hopRes.status >= 300 && hopRes.status < 400) {
-        await hopRes.body?.cancel().catch(() => {});
-        readerState.responseBody = null;
-
-        if (hop >= MAX_PROFILE_LINK_VERIFY_REDIRECTS) {
-          return { verified: false, failureCode: 'redirect_error' };
-        }
-
-        const location = hopRes.headers.get('location')?.trim();
-        if (!location) {
-          return { verified: false, failureCode: 'redirect_error' };
-        }
-
-        let nextParsed: URL;
-        try {
-          nextParsed = new URL(location, currentUrl);
-        } catch {
-          return { verified: false, failureCode: 'redirect_error' };
-        }
-
-        if (!isAllowedProfileVerifyUrl(nextParsed)) {
-          return {
-            verified: false,
-            failureCode: 'blocked_or_unsupported_url',
-          };
-        }
-
-        const nextUrl = nextParsed.toString();
-        if (visitedUrls.has(nextUrl)) {
-          return { verified: false, failureCode: 'redirect_error' };
-        }
-
-        visitedUrls.add(nextUrl);
-        currentParsed = nextParsed;
-        currentUrl = nextUrl;
-        continue;
-      }
-
-      res = hopRes;
-      break;
-    }
-
-    if (!res) {
-      return { verified: false, failureCode: 'redirect_error' };
-    }
-
-    const finalUrlStr = res.url || currentUrl;
-    const finalParsed = new URL(finalUrlStr);
-    if (!isAllowedProfileVerifyUrl(finalParsed)) {
-      await res.body?.cancel().catch(() => {});
-      return { verified: false, failureCode: 'blocked_or_unsupported_url' };
-    }
-
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      return {
-        verified: false,
-        failureCode: 'http_error',
-        httpStatus: res.status,
-      };
-    }
-
-    const contentType = (res.headers.get('content-type') || '').toLowerCase();
-    if (
-      !contentType.includes('text/html') &&
-      !contentType.includes('application/xhtml+xml') &&
-      !contentType.includes('xhtml')
-    ) {
-      await res.body?.cancel().catch(() => {});
-      return { verified: false, failureCode: 'non_html' };
-    }
-
-    const html = await readHtmlWithLimit(
-      res,
-      PROFILE_LINK_VERIFY_MAX_BYTES,
-      signal,
-      (reader) => {
-        readerState.activeReader = reader;
-      },
-    );
-
-    if (htmlContainsRelMeBacklink(html, finalUrlStr, normalizedExpected)) {
-      return {
-        verified: true,
-        verifiedAt: (options.now ?? new Date()).toISOString(),
-      };
-    }
-
-    return { verified: false, failureCode: 'missing_rel_me' };
-  } catch (err) {
-    if (signal.aborted) {
-      return { verified: false, failureCode: 'timeout' };
-    }
-    if (err instanceof VerifyFailureError) {
-      return { verified: false, failureCode: err.failureCode };
-    }
-    return { verified: false, failureCode: 'dns_error' };
-  } finally {
-    clearTimeout(timeoutId);
-    signal.removeEventListener('abort', onAbort);
-    if (readerState.activeReader) {
-      void readerState.activeReader.cancel().catch(() => {});
-    } else if (readerState.responseBody && !readerState.responseBody.locked) {
-      void readerState.responseBody.cancel().catch(() => {});
-    }
-  }
+  return { verified: false, failureCode: 'missing_rel_me' };
 }
 
 /**

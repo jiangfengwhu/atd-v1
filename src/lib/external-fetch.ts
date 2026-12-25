@@ -31,6 +31,101 @@ const META_TAG_PATTERN = /<meta\b[^>]*>/gi;
 const META_ATTR_PATTERN =
   /\b([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
 
+const DOH_ENDPOINT = 'https://cloudflare-dns.com/dns-query';
+const DEFAULT_MAX_EXTERNAL_REDIRECTS = 3;
+const DEFAULT_EXTERNAL_HTML_ACCEPT =
+  'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1';
+const DEFAULT_ALLOWED_HTML_CONTENT_TYPES = [
+  'text/html',
+  'application/xhtml+xml',
+  'xhtml',
+];
+
+export interface DohAnswerRecord {
+  type?: number;
+  data?: string;
+}
+
+interface DohResponsePayload {
+  Status?: number;
+  Answer?: DohAnswerRecord[];
+}
+
+export class BlockedExternalHostError extends Error {
+  constructor(message = 'Blocked external hostname') {
+    super(message);
+    this.name = 'BlockedExternalHostError';
+  }
+}
+
+export class DnsResolutionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DnsResolutionError';
+  }
+}
+
+export type FetchSafeExternalHtmlFailureReason =
+  | 'blocked_or_unsupported_url'
+  | 'dns_error'
+  | 'timeout'
+  | 'redirect_error'
+  | 'http_error'
+  | 'non_html'
+  | 'network_error';
+
+export interface FetchSafeExternalHtmlOptions {
+  timeoutMs: number;
+  maxRedirects?: number;
+  maxBytes: number;
+  userAgent: string;
+  accept?: string;
+  allowedContentTypes?: string[];
+  stopWhen?: (html: string) => boolean;
+}
+
+export type FetchSafeExternalHtmlResult =
+  | {
+      ok: true;
+      html: string;
+      finalUrl: string;
+      finalParsed: URL;
+      verifiedHosts: Set<string>;
+    }
+  | {
+      ok: false;
+      reason: FetchSafeExternalHtmlFailureReason;
+      httpStatus?: number;
+    };
+
+/** Normalizes a hostname by trimming, lowercasing, and stripping brackets/trailing dots. */
+export function normalizeHostname(rawHostname: string): string {
+  return rawHostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+}
+
+/** Returns true if the URL uses an implicit or explicit standard HTTP/HTTPS port (80/443). */
+export function isStandardHttpPort(parsed: URL): boolean {
+  if (!parsed.port) return true;
+  if (parsed.protocol === 'http:') return parsed.port === '80';
+  if (parsed.protocol === 'https:') return parsed.port === '443';
+  return false;
+}
+
+/**
+ * Validates that a URL uses http/https, has no credentials, targets port 80/443,
+ * and has a public non-blocked hostname (blocking private/reserved IPv4 & all IPv6).
+ */
+export function isAllowedPublicHttpUrl(parsed: URL): boolean {
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  if (parsed.username || parsed.password) return false;
+  if (!isStandardHttpPort(parsed)) return false;
+  return !isBlockedSsrfHost(parsed.hostname, { blockAllIpv6: true });
+}
+
 function isPrivateOrReservedIpv4(
   octets: [number, number, number, number],
 ): boolean {
@@ -86,12 +181,7 @@ function isBlockedNonPublicIpv6(host: string): boolean {
  * is a dotted-quad IPv4 literal.
  */
 export function isIpv4Literal(rawHostname: string): boolean {
-  const host = rawHostname
-    .trim()
-    .toLowerCase()
-    .replace(/^\[|\]$/g, '')
-    .replace(/\.+$/, '');
-  return parseIpv4Literal(host) !== null;
+  return parseIpv4Literal(normalizeHostname(rawHostname)) !== null;
 }
 
 /**
@@ -101,11 +191,7 @@ export function isIpv4Literal(rawHostname: string): boolean {
  * addresses. Malformed or non-IP values fail closed (`true`).
  */
 export function isBlockedResolvedIp(rawIp: string): boolean {
-  const ip = rawIp
-    .trim()
-    .toLowerCase()
-    .replace(/^\[|\]$/g, '')
-    .replace(/\.+$/, '');
+  const ip = normalizeHostname(rawIp);
   if (!ip) return true;
 
   const ipv4 = parseIpv4Literal(ip);
@@ -240,5 +326,315 @@ export function* iterateMetaTags(
 ): Generator<Record<string, string>> {
   for (const match of html.matchAll(META_TAG_PATTERN)) {
     yield parseMetaTagAttributes(match[0]);
+  }
+}
+
+/**
+ * Queries DNS-over-HTTPS (`A` or `AAAA` records) from Cloudflare DoH.
+ * Wraps JSON parsing in try/catch and throws `DnsResolutionError` on non-OK
+ * HTTP responses, malformed JSON, or non-zero DNS `Status`.
+ */
+export async function queryDohRecords(
+  hostname: string,
+  recordType: 'A' | 'AAAA',
+  signal: AbortSignal,
+): Promise<DohAnswerRecord[]> {
+  const dohUrl = new URL(DOH_ENDPOINT);
+  dohUrl.searchParams.set('name', hostname);
+  dohUrl.searchParams.set('type', recordType);
+
+  const res = await fetch(dohUrl.toString(), {
+    method: 'GET',
+    redirect: 'manual',
+    signal,
+    headers: {
+      Accept: 'application/dns-json',
+    },
+  });
+
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    throw new DnsResolutionError(
+      `DoH ${recordType} query failed: ${res.status}`,
+    );
+  }
+
+  let payload: DohResponsePayload;
+  try {
+    payload = (await res.json()) as DohResponsePayload;
+  } catch {
+    throw new DnsResolutionError(`Invalid DoH ${recordType} JSON response`);
+  }
+
+  if (payload.Status !== 0) {
+    throw new DnsResolutionError(
+      `DoH ${recordType} returned DNS status ${String(payload.Status)}`,
+    );
+  }
+
+  return Array.isArray(payload.Answer) ? payload.Answer : [];
+}
+
+/**
+ * Resolves `A` and `AAAA` records via trusted DoH for non-IP hostnames and
+ * rejects the target with `BlockedExternalHostError` if any CNAME target or
+ * resolved IP address is private, loopback, link-local, ULA, or reserved.
+ * Fails closed with `DnsResolutionError` when DNS resolution fails or returns
+ * no A/AAAA records.
+ */
+export async function assertPublicDnsHost(
+  rawHostname: string,
+  signal: AbortSignal,
+  verifiedHosts?: Set<string>,
+): Promise<void> {
+  const hostname = normalizeHostname(rawHostname);
+  if (!hostname || isBlockedSsrfHost(hostname, { blockAllIpv6: true })) {
+    throw new BlockedExternalHostError();
+  }
+
+  // IPv4 literals are already validated by isBlockedSsrfHost above
+  if (isIpv4Literal(hostname)) {
+    return;
+  }
+
+  if (verifiedHosts?.has(hostname)) {
+    return;
+  }
+
+  const [aRecords, aaaaRecords] = await Promise.all([
+    queryDohRecords(hostname, 'A', signal),
+    queryDohRecords(hostname, 'AAAA', signal),
+  ]);
+
+  const allRecords = [...aRecords, ...aaaaRecords];
+  const resolvedIps: string[] = [];
+
+  for (const record of allRecords) {
+    if (typeof record.data !== 'string') continue;
+    if (record.type === 5) {
+      if (isBlockedSsrfHost(record.data, { blockAllIpv6: true })) {
+        throw new BlockedExternalHostError();
+      }
+      continue;
+    }
+    if (record.type === 1 || record.type === 28) {
+      resolvedIps.push(record.data);
+    }
+  }
+
+  if (resolvedIps.length === 0) {
+    throw new DnsResolutionError('No A or AAAA records returned by DoH');
+  }
+
+  for (const ip of resolvedIps) {
+    if (isBlockedResolvedIp(ip)) {
+      throw new BlockedExternalHostError();
+    }
+  }
+
+  verifiedHosts?.add(hostname);
+}
+
+async function readHtmlWithLimit(
+  res: Response,
+  maxBytes: number,
+  signal: AbortSignal,
+  onReaderChange: (reader: { cancel: () => Promise<void> } | null) => void,
+  stopWhen?: (html: string) => boolean,
+): Promise<string> {
+  const reader = res.body?.getReader();
+  if (!reader) {
+    const text = await res.text();
+    if (signal.aborted) {
+      throw new Error('External HTML fetch aborted');
+    }
+    return text.slice(0, maxBytes);
+  }
+
+  onReaderChange(reader);
+  try {
+    if (signal.aborted) {
+      throw new Error('External HTML fetch aborted');
+    }
+    const decoder = new TextDecoder();
+    let html = '';
+    let totalBytes = 0;
+
+    while (totalBytes < maxBytes) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) {
+        throw new Error('External HTML fetch aborted');
+      }
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      const remaining = maxBytes - totalBytes;
+      const chunk =
+        value.byteLength > remaining ? value.subarray(0, remaining) : value;
+      totalBytes += chunk.byteLength;
+      html += decoder.decode(chunk, { stream: true });
+      if (stopWhen?.(html)) break;
+      if (totalBytes >= maxBytes) break;
+    }
+
+    html += decoder.decode();
+    return html;
+  } finally {
+    onReaderChange(null);
+    void reader.cancel().catch(() => {});
+  }
+}
+
+function parseUrlOrNull(raw: string | URL, base?: string): URL | null {
+  if (raw instanceof URL) return raw;
+  try {
+    return base ? new URL(raw, base) : new URL(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetches an external HTML document with SSRF/DoH protection, manual redirect
+ * tracking (default max 3 hops), timeout stream cancellation, and exact byte-capped
+ * UTF-8 streaming decode.
+ */
+export async function fetchSafeExternalHtml(
+  initialUrl: string | URL,
+  options: FetchSafeExternalHtmlOptions,
+): Promise<FetchSafeExternalHtmlResult> {
+  const initialParsed = parseUrlOrNull(initialUrl);
+  if (!initialParsed || !isAllowedPublicHttpUrl(initialParsed)) {
+    return { ok: false, reason: 'blocked_or_unsupported_url' };
+  }
+
+  const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_EXTERNAL_REDIRECTS;
+  const accept = options.accept ?? DEFAULT_EXTERNAL_HTML_ACCEPT;
+  const allowedContentTypes =
+    options.allowedContentTypes ?? DEFAULT_ALLOWED_HTML_CONTENT_TYPES;
+
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const readerState: {
+    activeReader: { cancel: () => Promise<void> } | null;
+    responseBody: Response['body'];
+  } = { activeReader: null, responseBody: null };
+
+  const cancelActiveStream = () => {
+    if (readerState.activeReader) {
+      void readerState.activeReader.cancel().catch(() => {});
+    } else if (readerState.responseBody && !readerState.responseBody.locked) {
+      void readerState.responseBody.cancel().catch(() => {});
+    }
+  };
+  signal.addEventListener('abort', cancelActiveStream, { once: true });
+  const timeoutId = setTimeout(() => {
+    controller.abort(new Error('External HTML fetch timed out'));
+  }, options.timeoutMs);
+
+  try {
+    let currentParsed = initialParsed;
+    let currentUrl = initialParsed.toString();
+    const visitedUrls = new Set<string>([currentUrl]);
+    const verifiedHosts = new Set<string>();
+
+    let res: Response | null = null;
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+      if (!isAllowedPublicHttpUrl(currentParsed)) {
+        return { ok: false, reason: 'blocked_or_unsupported_url' };
+      }
+
+      await assertPublicDnsHost(currentParsed.hostname, signal, verifiedHosts);
+
+      const hopRes = await fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal,
+        headers: { 'User-Agent': options.userAgent, Accept: accept },
+      });
+      readerState.responseBody = hopRes.body;
+
+      // Defense-in-depth: validate response URL if populated by runtime/mock
+      if (hopRes.url) {
+        const resUrlParsed = parseUrlOrNull(hopRes.url);
+        if (!resUrlParsed || !isAllowedPublicHttpUrl(resUrlParsed)) {
+          await hopRes.body?.cancel().catch(() => {});
+          return { ok: false, reason: 'blocked_or_unsupported_url' };
+        }
+      }
+
+      if (hopRes.status >= 300 && hopRes.status < 400) {
+        await hopRes.body?.cancel().catch(() => {});
+        readerState.responseBody = null;
+
+        if (hop >= maxRedirects) return { ok: false, reason: 'redirect_error' };
+        const location = hopRes.headers.get('location')?.trim();
+        if (!location) return { ok: false, reason: 'redirect_error' };
+
+        const nextParsed = parseUrlOrNull(location, currentUrl);
+        if (!nextParsed) return { ok: false, reason: 'redirect_error' };
+        if (!isAllowedPublicHttpUrl(nextParsed)) {
+          return { ok: false, reason: 'blocked_or_unsupported_url' };
+        }
+
+        const nextUrl = nextParsed.toString();
+        if (visitedUrls.has(nextUrl)) {
+          return { ok: false, reason: 'redirect_error' };
+        }
+
+        visitedUrls.add(nextUrl);
+        currentParsed = nextParsed;
+        currentUrl = nextUrl;
+        continue;
+      }
+
+      res = hopRes;
+      break;
+    }
+
+    if (!res) return { ok: false, reason: 'redirect_error' };
+
+    const finalUrl = res.url || currentUrl;
+    const finalParsed = parseUrlOrNull(finalUrl);
+    if (!finalParsed || !isAllowedPublicHttpUrl(finalParsed)) {
+      await res.body?.cancel().catch(() => {});
+      return { ok: false, reason: 'blocked_or_unsupported_url' };
+    }
+
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return { ok: false, reason: 'http_error', httpStatus: res.status };
+    }
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!allowedContentTypes.some((ct) => contentType.includes(ct))) {
+      await res.body?.cancel().catch(() => {});
+      return { ok: false, reason: 'non_html' };
+    }
+
+    const html = await readHtmlWithLimit(
+      res,
+      options.maxBytes,
+      signal,
+      (reader) => {
+        readerState.activeReader = reader;
+      },
+      options.stopWhen,
+    );
+
+    return { ok: true, html, finalUrl, finalParsed, verifiedHosts };
+  } catch (err) {
+    if (signal.aborted) return { ok: false, reason: 'timeout' };
+    if (err instanceof BlockedExternalHostError) {
+      return { ok: false, reason: 'blocked_or_unsupported_url' };
+    }
+    if (err instanceof DnsResolutionError) {
+      return { ok: false, reason: 'dns_error' };
+    }
+    return { ok: false, reason: 'network_error' };
+  } finally {
+    clearTimeout(timeoutId);
+    signal.removeEventListener('abort', cancelActiveStream);
+    cancelActiveStream();
   }
 }

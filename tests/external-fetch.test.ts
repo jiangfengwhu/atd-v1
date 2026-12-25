@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { afterEach, describe, it } from 'node:test';
 import {
+  assertPublicDnsHost,
+  BlockedExternalHostError,
+  DnsResolutionError,
   decodeHtmlEntities,
+  fetchSafeExternalHtml,
+  isAllowedPublicHttpUrl,
   isBlockedResolvedIp,
   isBlockedSsrfHost,
   isIpv4Literal,
+  isStandardHttpPort,
   iterateMetaTags,
+  normalizeHostname,
   parseMetaTagAttributes,
+  queryDohRecords,
 } from '../src/lib/external-fetch';
 import {
   extractCoverImageFromHtml,
@@ -321,5 +329,410 @@ describe('src/lib/external-fetch meta tag attribute parsing', () => {
     assert.equal(tags[1]?.content, 'Second');
     assert.equal(tags[2]?.name, 'author');
     assert.equal(tags[2]?.content, 'Alice');
+  });
+});
+
+const originalFetch = globalThis.fetch;
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+});
+
+function getRequestUrl(input: Parameters<typeof fetch>[0]): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.toString();
+  return input.url;
+}
+
+function createDohJsonResponse(
+  answers: Array<{ type: number; data: string }>,
+  status = 0,
+): Response {
+  return new Response(JSON.stringify({ Status: status, Answer: answers }), {
+    status: 200,
+    headers: { 'content-type': 'application/dns-json' },
+  });
+}
+
+function installMockFetch(
+  handler: (url: string, init?: RequestInit) => Promise<Response> | Response,
+  dohOverrides?: Record<
+    string,
+    {
+      A?: Array<{ type: number; data: string }>;
+      AAAA?: Array<{ type: number; data: string }>;
+      status?: number;
+      httpStatus?: number;
+      rawBody?: string;
+    }
+  >,
+): void {
+  globalThis.fetch = (async (
+    input: Parameters<typeof fetch>[0],
+    init?: RequestInit,
+  ) => {
+    const urlStr = getRequestUrl(input);
+    const parsed = new URL(urlStr);
+
+    if (
+      parsed.hostname === 'cloudflare-dns.com' &&
+      parsed.pathname === '/dns-query'
+    ) {
+      const name = (parsed.searchParams.get('name') || '').toLowerCase();
+      const type = parsed.searchParams.get('type') === 'AAAA' ? 'AAAA' : 'A';
+      const override = dohOverrides?.[name];
+
+      if (override?.httpStatus && override.httpStatus !== 200) {
+        return new Response('DoH error', { status: override.httpStatus });
+      }
+      if (override?.rawBody !== undefined) {
+        return new Response(override.rawBody, {
+          status: 200,
+          headers: { 'content-type': 'application/dns-json' },
+        });
+      }
+      if (override) {
+        const records =
+          type === 'A' ? (override.A ?? []) : (override.AAAA ?? []);
+        return createDohJsonResponse(records, override.status ?? 0);
+      }
+      return type === 'A'
+        ? createDohJsonResponse([{ type: 1, data: '93.184.216.34' }])
+        : createDohJsonResponse([]);
+    }
+
+    return handler(urlStr, init);
+  }) as typeof fetch;
+}
+
+describe('src/lib/external-fetch public HTTP URL validation helpers', () => {
+  it('normalizes hostnames and validates standard HTTP/HTTPS ports and public URLs', () => {
+    assert.equal(normalizeHostname('  Example.COM.. '), 'example.com');
+    assert.equal(normalizeHostname('[::1]'), '::1');
+
+    assert.equal(isStandardHttpPort(new URL('http://example.com/a')), true);
+    assert.equal(isStandardHttpPort(new URL('http://example.com:80/a')), true);
+    assert.equal(
+      isStandardHttpPort(new URL('https://example.com:443/a')),
+      true,
+    );
+    assert.equal(
+      isStandardHttpPort(new URL('http://example.com:443/a')),
+      false,
+    );
+    assert.equal(
+      isStandardHttpPort(new URL('https://example.com:80/a')),
+      false,
+    );
+    assert.equal(
+      isStandardHttpPort(new URL('https://example.com:8443/a')),
+      false,
+    );
+
+    assert.equal(
+      isAllowedPublicHttpUrl(new URL('https://example.com/article')),
+      true,
+    );
+    assert.equal(
+      isAllowedPublicHttpUrl(new URL('http://93.184.216.34:80/page')),
+      true,
+    );
+
+    const blockedUrls = [
+      'ftp://example.com/file',
+      'https://user:pass@example.com/secret',
+      'https://example.com:8080/port',
+      'http://localhost./local',
+      'http://127.0.0.1/loopback',
+      'http://100.64.0.1/cgnat',
+      'https://[2606:4700:4700::1111]/ipv6',
+    ];
+    for (const url of blockedUrls) {
+      assert.equal(
+        isAllowedPublicHttpUrl(new URL(url)),
+        false,
+        `Expected isAllowedPublicHttpUrl to reject: ${url}`,
+      );
+    }
+  });
+});
+
+describe('src/lib/external-fetch DoH validation', () => {
+  it('throws DnsResolutionError on malformed DoH JSON, non-zero DNS Status, and HTTP errors', async () => {
+    installMockFetch(() => new Response('unused'), {
+      'malformed.example.com': { rawBody: '{not valid json' },
+      'nxdomain.example.com': { status: 3, A: [] },
+      'doh-503.example.com': { httpStatus: 503 },
+      'empty.example.com': { A: [], AAAA: [] },
+    });
+
+    const signal = AbortSignal.timeout(1000);
+
+    await assert.rejects(
+      () => queryDohRecords('malformed.example.com', 'A', signal),
+      DnsResolutionError,
+    );
+    await assert.rejects(
+      () => queryDohRecords('nxdomain.example.com', 'A', signal),
+      DnsResolutionError,
+    );
+    await assert.rejects(
+      () => queryDohRecords('doh-503.example.com', 'A', signal),
+      DnsResolutionError,
+    );
+    await assert.rejects(
+      () => assertPublicDnsHost('empty.example.com', signal, new Set()),
+      DnsResolutionError,
+    );
+  });
+
+  it('throws BlockedExternalHostError on blocked CNAME targets or private resolved IPs and caches verified hosts', async () => {
+    let dohCalls = 0;
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      dohCalls += 1;
+      const parsed = new URL(getRequestUrl(input));
+      const name = (parsed.searchParams.get('name') || '').toLowerCase();
+      const type = parsed.searchParams.get('type') === 'AAAA' ? 'AAAA' : 'A';
+      if (name === 'cname-blocked.example.com') {
+        return type === 'A'
+          ? createDohJsonResponse([
+              { type: 5, data: 'metadata.google.internal' },
+              { type: 1, data: '93.184.216.34' },
+            ])
+          : createDohJsonResponse([]);
+      }
+      if (name === 'private-ip.example.com') {
+        return type === 'A'
+          ? createDohJsonResponse([{ type: 1, data: '192.168.1.10' }])
+          : createDohJsonResponse([]);
+      }
+      return type === 'A'
+        ? createDohJsonResponse([{ type: 1, data: '93.184.216.34' }])
+        : createDohJsonResponse([]);
+    }) as typeof fetch;
+
+    const signal = AbortSignal.timeout(1000);
+    const verifiedHosts = new Set<string>();
+
+    await assert.rejects(
+      () =>
+        assertPublicDnsHost('cname-blocked.example.com', signal, verifiedHosts),
+      BlockedExternalHostError,
+    );
+    await assert.rejects(
+      () =>
+        assertPublicDnsHost('private-ip.example.com', signal, verifiedHosts),
+      BlockedExternalHostError,
+    );
+
+    const callsBeforePublic = dohCalls;
+    await assertPublicDnsHost('public.example.com', signal, verifiedHosts);
+    assert.equal(verifiedHosts.has('public.example.com'), true);
+    assert.equal(dohCalls, callsBeforePublic + 2);
+
+    // Second check uses verifiedHosts cache without issuing new DoH queries
+    await assertPublicDnsHost('public.example.com', signal, verifiedHosts);
+    assert.equal(dohCalls, callsBeforePublic + 2);
+  });
+});
+
+describe('src/lib/external-fetch fetchSafeExternalHtml pipeline', () => {
+  it('follows up to 3 redirects and rejects >3 hops or redirect loops with redirect_error', async () => {
+    installMockFetch((url) => {
+      if (url === 'https://r0.example.com/') {
+        return new Response(null, {
+          status: 301,
+          headers: { location: 'https://r1.example.com/' },
+        });
+      }
+      if (url === 'https://r1.example.com/') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://r2.example.com/' },
+        });
+      }
+      if (url === 'https://r2.example.com/') {
+        return new Response(null, {
+          status: 307,
+          headers: { location: 'https://r3.example.com/final' },
+        });
+      }
+      if (url === 'https://r3.example.com/final') {
+        return new Response('<html><title>OK after 3</title></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (url === 'https://loop.example.com/a') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: '/b' },
+        });
+      }
+      if (url === 'https://loop.example.com/b') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: '/a' },
+        });
+      }
+      if (url.startsWith('https://deep.example.com/')) {
+        const step = Number(url.split('/').pop() || '0');
+        return new Response(null, {
+          status: 302,
+          headers: { location: `/${step + 1}` },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    const okRes = await fetchSafeExternalHtml('https://r0.example.com/', {
+      timeoutMs: 1000,
+      maxBytes: 4096,
+      userAgent: 'TestBot/1.0',
+    });
+    assert.equal(okRes.ok, true);
+    if (okRes.ok) {
+      assert.equal(okRes.finalUrl, 'https://r3.example.com/final');
+      assert.equal(okRes.html, '<html><title>OK after 3</title></html>');
+      assert.equal(okRes.verifiedHosts.has('r3.example.com'), true);
+    }
+
+    const loopRes = await fetchSafeExternalHtml('https://loop.example.com/a', {
+      timeoutMs: 1000,
+      maxBytes: 4096,
+      userAgent: 'TestBot/1.0',
+    });
+    assert.deepEqual(loopRes, { ok: false, reason: 'redirect_error' });
+
+    const tooManyRes = await fetchSafeExternalHtml(
+      'https://deep.example.com/0',
+      {
+        timeoutMs: 1000,
+        maxBytes: 4096,
+        userAgent: 'TestBot/1.0',
+      },
+    );
+    assert.deepEqual(tooManyRes, { ok: false, reason: 'redirect_error' });
+  });
+
+  it('cancels stalled streams on timeout and returns timeout reason', async () => {
+    let streamCancelled = false;
+    installMockFetch(() => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('<html>partial'));
+        },
+        cancel() {
+          streamCancelled = true;
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    });
+
+    const res = await fetchSafeExternalHtml('https://stalled.example.com/', {
+      timeoutMs: 80,
+      maxBytes: 4096,
+      userAgent: 'TestBot/1.0',
+    });
+    assert.deepEqual(res, { ok: false, reason: 'timeout' });
+    assert.equal(streamCancelled, true);
+  });
+
+  it('enforces exact subarray byte truncation, flushes split multi-byte UTF-8 across chunks, and supports stopWhen', async () => {
+    // '你' is 3 bytes in UTF-8: [0xe4, 0xbd, 0xa0]
+    const fullBytes = new TextEncoder().encode(
+      '<head>你好世界</head><body>tail</body>',
+    );
+    // Split right in the middle of '你' (after first byte of '你')
+    const chunk1 = fullBytes.subarray(0, 7);
+    const chunk2 = fullBytes.subarray(7);
+
+    installMockFetch((url) => {
+      if (url === 'https://utf8.example.com/') {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(chunk1);
+            controller.enqueue(chunk2);
+            controller.close();
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (url === 'https://truncate.example.com/') {
+        // Send a single 20-byte ASCII chunk while maxBytes is 10
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              new TextEncoder().encode('0123456789ABCDEFGHIJ'),
+            );
+            controller.close();
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (url === 'https://trailing-flush.example.com/') {
+        // Ends with an incomplete 2-byte prefix of a 3-byte UTF-8 char (0xe4, 0xbd)
+        // which should be flushed as U+FFFD by trailing decoder.decode()
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([0x61, 0xe4, 0xbd]));
+            controller.close();
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    const utf8Res = await fetchSafeExternalHtml('https://utf8.example.com/', {
+      timeoutMs: 1000,
+      maxBytes: 4096,
+      userAgent: 'TestBot/1.0',
+      stopWhen: (html) => html.includes('</head>'),
+    });
+    assert.equal(utf8Res.ok, true);
+    if (utf8Res.ok) {
+      assert.equal(utf8Res.html.includes('你好世界'), true);
+      assert.equal(utf8Res.html.includes('</head>'), true);
+    }
+
+    const truncRes = await fetchSafeExternalHtml(
+      'https://truncate.example.com/',
+      {
+        timeoutMs: 1000,
+        maxBytes: 10,
+        userAgent: 'TestBot/1.0',
+      },
+    );
+    assert.equal(truncRes.ok, true);
+    if (truncRes.ok) {
+      assert.equal(truncRes.html, '0123456789');
+      assert.equal(truncRes.html.length, 10);
+    }
+
+    const flushRes = await fetchSafeExternalHtml(
+      'https://trailing-flush.example.com/',
+      {
+        timeoutMs: 1000,
+        maxBytes: 10,
+        userAgent: 'TestBot/1.0',
+      },
+    );
+    assert.equal(flushRes.ok, true);
+    if (flushRes.ok) {
+      assert.equal(flushRes.html, 'a\uFFFD');
+    }
   });
 });
