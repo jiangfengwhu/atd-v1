@@ -382,6 +382,9 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                         setUser(updated);
                         showToast('个人资料已保存', 'success');
                       }}
+                      onLinksVerified={(updated) => {
+                        setUser(updated);
+                      }}
                     />
                   )}
 

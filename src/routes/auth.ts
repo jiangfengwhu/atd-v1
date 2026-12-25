@@ -1286,15 +1286,19 @@ authRoutes.patch('/profile', async (c) => {
   }
 
   let nextLinks = user.links;
+  let linkVerification:
+    | Awaited<ReturnType<typeof verifyProfileLinksRelMe>>
+    | undefined;
   if (hasLinks) {
     const sanitizedLinks = sanitizeProfileLinks(body.links);
     if (!sanitizedLinks.ok) {
       return c.json({ error: sanitizedLinks.error }, 400);
     }
-    nextLinks = await verifyProfileLinksRelMe(sanitizedLinks.links, {
+    linkVerification = await verifyProfileLinksRelMe(sanitizedLinks.links, {
       profileUrl: buildUserProfileUrl(c, user.id),
       existingLinks: user.links,
     });
+    nextLinks = linkVerification.links;
   }
 
   const nowIso = new Date().toISOString();
@@ -1352,6 +1356,12 @@ authRoutes.patch('/profile', async (c) => {
       defaultPostLanguage: user.defaultPostLanguage ?? null,
       createdAt: user.createdAt,
     },
+    ...(linkVerification
+      ? {
+          verificationResults: linkVerification.verificationResults,
+          summary: linkVerification.summary,
+        }
+      : {}),
   });
 });
 
@@ -1387,6 +1397,7 @@ authRoutes.post('/profile/links/verify', async (c) => {
         defaultPostLanguage: user.defaultPostLanguage ?? null,
         createdAt: user.createdAt,
       },
+      verificationResults: [],
       summary: {
         total: 0,
         verified: 0,
@@ -1427,10 +1438,11 @@ authRoutes.post('/profile/links/verify', async (c) => {
   }
   profileLinkVerifyCooldowns.set(user.id, nowMs);
 
-  const verifiedLinks = await verifyProfileLinksRelMe(user.links, {
+  const verifiedBatch = await verifyProfileLinksRelMe(user.links, {
     profileUrl: buildUserProfileUrl(c, user.id),
     forceReverify: true,
   });
+  const verifiedLinks = verifiedBatch.links;
 
   const nowIso = new Date().toISOString();
   await c.env.DB.prepare(
@@ -1449,10 +1461,6 @@ authRoutes.post('/profile/links/verify', async (c) => {
       nowIso,
     )
     .run();
-
-  const verifiedCount = verifiedLinks.filter((l) =>
-    Boolean(l.verifiedAt),
-  ).length;
 
   return c.json({
     ok: true,
@@ -1476,11 +1484,8 @@ authRoutes.post('/profile/links/verify', async (c) => {
       defaultPostLanguage: user.defaultPostLanguage ?? null,
       createdAt: user.createdAt,
     },
-    summary: {
-      total: verifiedLinks.length,
-      verified: verifiedCount,
-      unverified: verifiedLinks.length - verifiedCount,
-    },
+    verificationResults: verifiedBatch.verificationResults,
+    summary: verifiedBatch.summary,
   });
 });
 

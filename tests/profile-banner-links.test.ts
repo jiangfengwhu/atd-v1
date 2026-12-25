@@ -469,10 +469,33 @@ describe('Profile banner & structured links API (PATCH /api/auth/profile, /api/a
         user: {
           links: Array<{ label: string; url: string; verifiedAt?: string }>;
         };
+        verificationResults: Array<{
+          url: string;
+          verified: boolean;
+          checked: boolean;
+          failureCode?: string;
+          httpStatus?: number;
+        }>;
+        summary: { total: number; verified: number; unverified: number };
       };
       assert.equal(saveData.user.links.length, 2);
       assert.ok(saveData.user.links[0].verifiedAt);
       assert.equal(saveData.user.links[1].verifiedAt, undefined);
+      assert.equal('failureCode' in saveData.user.links[1], false);
+      assert.deepEqual(saveData.summary, {
+        total: 2,
+        verified: 1,
+        unverified: 1,
+      });
+      assert.equal(saveData.verificationResults.length, 2);
+      assert.equal(saveData.verificationResults[0].verified, true);
+      assert.equal(saveData.verificationResults[0].checked, true);
+      assert.equal(saveData.verificationResults[1].verified, false);
+      assert.equal(saveData.verificationResults[1].checked, true);
+      assert.equal(
+        saveData.verificationResults[1].failureCode,
+        'missing_rel_me',
+      );
       const initialGithubVerifiedAt = saveData.user.links[0].verifiedAt;
       assert.equal(githubFetchCalls, 1);
 
@@ -492,12 +515,19 @@ describe('Profile banner & structured links API (PATCH /api/auth/profile, /api/a
         user: {
           links: Array<{ label: string; url: string; verifiedAt?: string }>;
         };
+        verificationResults: Array<{
+          url: string;
+          verified: boolean;
+          checked: boolean;
+        }>;
       };
       assert.equal(renameData.user.links[0].label, 'My GitHub');
       assert.equal(
         renameData.user.links[0].verifiedAt,
         initialGithubVerifiedAt,
       );
+      assert.equal(renameData.verificationResults[0].checked, false);
+      assert.equal(renameData.verificationResults[1].checked, false);
       assert.equal(githubFetchCalls, 1);
 
       // 3. Unauthenticated & official account checks on POST /profile/links/verify
@@ -524,6 +554,11 @@ describe('Profile banner & structured links API (PATCH /api/auth/profile, /api/a
         user: {
           links: Array<{ label: string; url: string; verifiedAt?: string }>;
         };
+        verificationResults: Array<{
+          url: string;
+          verified: boolean;
+          checked: boolean;
+        }>;
         summary: { total: number; verified: number; unverified: number };
       };
       assert.deepEqual(verifyData.summary, {
@@ -531,6 +566,11 @@ describe('Profile banner & structured links API (PATCH /api/auth/profile, /api/a
         verified: 2,
         unverified: 0,
       });
+      assert.equal(verifyData.verificationResults.length, 2);
+      assert.equal(verifyData.verificationResults[0].verified, true);
+      assert.equal(verifyData.verificationResults[0].checked, true);
+      assert.equal(verifyData.verificationResults[1].verified, true);
+      assert.equal(verifyData.verificationResults[1].checked, true);
       assert.ok(verifyData.user.links[0].verifiedAt);
       assert.ok(verifyData.user.links[1].verifiedAt);
 

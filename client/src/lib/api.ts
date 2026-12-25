@@ -3,9 +3,20 @@ import type {
   FeaturedTagSuggestionItem,
 } from '@shared/featured-tags';
 import type { PostLanguageCode } from '@shared/languages';
-import type { ProfileLink } from '@shared/profile-links';
+import type {
+  ProfileLink,
+  ProfileLinkVerificationResult,
+  ProfileLinkVerificationSummary,
+  ProfileLinkVerifyFailureCode,
+} from '@shared/profile-links';
 
-export type { FeaturedTagItem, FeaturedTagSuggestionItem };
+export type {
+  FeaturedTagItem,
+  FeaturedTagSuggestionItem,
+  ProfileLinkVerificationResult,
+  ProfileLinkVerificationSummary,
+  ProfileLinkVerifyFailureCode,
+};
 
 export type DmPolicy = 'everyone' | 'following' | 'none';
 export type ReplyPolicy = 'everyone' | 'following' | 'mentioned' | 'none';
@@ -1412,7 +1423,12 @@ export const api = {
           links?: ProfileLink[];
         },
   ) =>
-    requestJson<{ ok: true; user: UserProfile }>('/api/auth/profile', {
+    requestJson<{
+      ok: true;
+      user: UserProfile;
+      verificationResults?: ProfileLinkVerificationResult[];
+      summary?: ProfileLinkVerificationSummary;
+    }>('/api/auth/profile', {
       method: 'PATCH',
       body: JSON.stringify(
         typeof payload === 'string' ? { nickname: payload } : payload,
@@ -1423,11 +1439,8 @@ export const api = {
     requestJson<{
       ok: true;
       user: UserProfile;
-      summary: {
-        total: number;
-        verified: number;
-        unverified: number;
-      };
+      verificationResults: ProfileLinkVerificationResult[];
+      summary: ProfileLinkVerificationSummary;
     }>('/api/auth/profile/links/verify', {
       method: 'POST',
     }),

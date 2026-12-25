@@ -4,6 +4,30 @@ export interface ProfileLink {
   verifiedAt?: string;
 }
 
+export type ProfileLinkVerifyFailureCode =
+  | 'blocked_or_unsupported_url'
+  | 'dns_error'
+  | 'timeout'
+  | 'redirect_error'
+  | 'http_error'
+  | 'non_html'
+  | 'missing_rel_me';
+
+export interface ProfileLinkVerificationResult {
+  url: string;
+  verified: boolean;
+  verifiedAt?: string;
+  checked: boolean;
+  failureCode?: ProfileLinkVerifyFailureCode;
+  httpStatus?: number;
+}
+
+export interface ProfileLinkVerificationSummary {
+  total: number;
+  verified: number;
+  unverified: number;
+}
+
 export const MAX_PROFILE_LINKS = 4;
 export const MAX_PROFILE_LINK_LABEL_LENGTH = 30;
 export const MAX_PROFILE_LINK_URL_LENGTH = 300;
