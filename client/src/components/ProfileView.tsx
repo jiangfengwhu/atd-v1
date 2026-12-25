@@ -1213,6 +1213,13 @@ export function ProfileView({
         const res = await api.updateFollowPreferences(targetId, {
           hideReposts: nextHideReposts,
         });
+        emitSafetySync({
+          userId: targetId,
+          action: res.hideReposts
+            ? 'follow_hide_reposts'
+            : 'follow_show_reposts',
+          nickname: targetNickname,
+        });
         if (!isMountedRef.current) return;
         setProfile((prev) =>
           prev && prev.id === targetId

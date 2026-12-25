@@ -18,6 +18,7 @@ import {
   type HiddenRepostAccountItem,
   type UserProfile,
 } from '@/lib/api';
+import { emitSafetySync } from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
 
 type FeedPreferenceKey =
@@ -215,6 +216,11 @@ export function FollowingFeedPreferencesPanel({
     setAccountsError(null);
     try {
       await api.updateFollowPreferences(account.id, { hideReposts: false });
+      emitSafetySync({
+        userId: account.id,
+        action: 'follow_show_reposts',
+        nickname: account.nickname,
+      });
       setAccounts((prev) => prev.filter((item) => item.id !== account.id));
       setAccountsTotal((prev) => Math.max(0, prev - 1));
       onToast?.(`已恢复显示 ${account.nickname} 的转发`, 'success');

@@ -781,6 +781,7 @@ interface DedupedFeedQueryPlanOptions {
   fetchLimit: number;
   offset: number;
   includeTopicsBranch?: boolean;
+  excludeReplies?: boolean;
   buildUnboundedCte: () => {
     cteSql: string;
     cteBindings: (string | number)[];
@@ -816,6 +817,7 @@ function buildDedupedFeedQueryPlan(
     fetchLimit,
     offset,
     includeTopicsBranch = false,
+    excludeReplies = true,
     buildUnboundedCte,
     buildBoundedCte,
   } = options;
@@ -849,7 +851,7 @@ function buildDedupedFeedQueryPlan(
 
   if (canBoundBranches) {
     const commonPostBranchClauses = [
-      'p.parent_post_id IS NULL',
+      ...(excludeReplies ? ['p.parent_post_id IS NULL'] : []),
       ...viewerSafety.clauses,
       ...(viewerMutedWords ? viewerMutedWords.clauses : []),
       ...(viewerLanguageFilter ? viewerLanguageFilter.clauses : []),
@@ -1194,7 +1196,15 @@ postRoutes.get('/', async (c) => {
     }
 
     const tag = parsedSearch.explicitTag;
-    const conditions: string[] = ['p.parent_post_id IS NULL'];
+    const includeRepliesInFollowingFeed =
+      !listId &&
+      !tag &&
+      sort === 'following' &&
+      Boolean(user) &&
+      !user?.followingHideReplies;
+    const conditions: string[] = includeRepliesInFollowingFeed
+      ? []
+      : ['p.parent_post_id IS NULL'];
     const filterParams: (string | number)[] = [];
     const isUnfilteredHomeTimeline =
       !listId &&
@@ -1417,6 +1427,7 @@ postRoutes.get('/', async (c) => {
         fetchLimit,
         offset,
         includeTopicsBranch: true,
+        excludeReplies: followingHideReplies,
         buildUnboundedCte: () => {
           const postsBranchClauses = ['uf.follower_id = ?'];
           if (followingHideReplies) {
@@ -1537,6 +1548,16 @@ postRoutes.get('/', async (c) => {
             );
           }
 
+          const topicsBranchClauses = [
+            'uft.user_id = ?',
+            "p.visibility = 'public'",
+            ...(followingBranchClauses.includes('p.parent_post_id IS NULL')
+              ? []
+              : ['p.parent_post_id IS NULL']),
+            "u_t.status = 'active'",
+            ...followingBranchClauses,
+          ];
+
           branches.push(
             `SELECT post_id, event_at, repost_user_id, is_repost, branch_type, matched_topic_tag
       FROM (
@@ -1545,7 +1566,7 @@ postRoutes.get('/', async (c) => {
         CROSS JOIN post_tags pt ON pt.tag = uft.tag
         CROSS JOIN posts p ON p.id = pt.post_id
         CROSS JOIN users u_t ON u_t.id = p.author_id
-        WHERE uft.user_id = ? AND p.visibility = 'public' AND u_t.status = 'active' AND ${branchClauseSql}
+        WHERE ${topicsBranchClauses.join(' AND ')}
         ORDER BY pt.post_created_at DESC, pt.post_id DESC
         LIMIT ?
       )`,

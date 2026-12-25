@@ -175,4 +175,149 @@ test.describe
         await viewerCtx.close();
       }
     });
+
+    test('我的关注顶部展示生效过滤状态条、直达设置页，并在他人主页隐藏转发后即时同步关注流', async ({
+      browser,
+    }) => {
+      const captureScreenshots = process.env.CAPTURE_SCREENSHOTS === '1';
+      const uniqueSuffix = Date.now().toString(36);
+      const authorOrigText = `作者原创动态-${uniqueSuffix}`;
+      const outsiderPostText = `外部作者被转发动态-${uniqueSuffix}`;
+
+      // 1. Outsider publishes a post
+      const outsiderCtx = await browser.newContext({
+        viewport: { width: 1280, height: 820 },
+        userAgent: DESKTOP_CHROME_UA,
+      });
+      await loginViaApi(
+        outsiderCtx.request,
+        makeEmail('ffp-outsider'),
+        `外部作者${uniqueSuffix}`,
+      );
+      const outsiderPostRes = await outsiderCtx.request.post('/api/posts', {
+        data: { content: outsiderPostText },
+      });
+      expect(outsiderPostRes.status()).toBe(201);
+      const outsiderPostJson = await outsiderPostRes.json();
+      const outsiderPostId = outsiderPostJson.post.id as string;
+      await outsiderCtx.close();
+
+      // 2. Author publishes an original post and reposts Outsider's post
+      const authorCtx = await browser.newContext({
+        viewport: { width: 1280, height: 820 },
+        userAgent: DESKTOP_CHROME_UA,
+      });
+      const authorNickname = `关注同步作者${uniqueSuffix}`;
+      const author = await loginViaApi(
+        authorCtx.request,
+        makeEmail('ffp-sync-author'),
+        authorNickname,
+      );
+      const authorOrigRes = await authorCtx.request.post('/api/posts', {
+        data: { content: authorOrigText },
+      });
+      expect(authorOrigRes.status()).toBe(201);
+      const repostRes = await authorCtx.request.post(
+        `/api/posts/${encodeURIComponent(outsiderPostId)}/repost`,
+      );
+      expect(repostRes.status()).toBe(200);
+      await authorCtx.close();
+
+      // 3. Viewer follows Author and opens "我的关注"
+      const viewerCtx = await browser.newContext({
+        viewport: { width: 1280, height: 820 },
+        userAgent: DESKTOP_CHROME_UA,
+      });
+      const page = await viewerCtx.newPage();
+
+      try {
+        await loginViaApi(
+          viewerCtx.request,
+          makeEmail('ffp-sync-viewer'),
+          '同步验证测试员',
+        );
+        const followRes = await viewerCtx.request.post(
+          `/api/users/${encodeURIComponent(author.id)}/follow`,
+        );
+        expect(followRes.status()).toBe(200);
+
+        await page.goto('/?sort=following', { waitUntil: 'domcontentloaded' });
+        await expect(page.getByText(authorOrigText)).toBeVisible({
+          timeout: 15_000,
+        });
+        await expect(page.getByText(outsiderPostText)).toBeVisible({
+          timeout: 15_000,
+        });
+
+        // No global filters enabled -> status bar should not occupy first-screen space
+        await expect(
+          page.getByTestId('following-feed-filter-status-bar'),
+        ).toHaveCount(0);
+
+        // Navigate via SPA to Author's profile (keeping feed mounted)
+        await page
+          .locator(`a[href="/users/${encodeURIComponent(author.id)}"]`)
+          .first()
+          .click();
+        await expect(page.getByTestId('profile-safety-menu')).toBeVisible({
+          timeout: 15_000,
+        });
+
+        // Toggle "隐藏此人转发"
+        await page.getByTestId('profile-safety-menu').click();
+        await page.getByTestId('safety-menu-hide-reposts').click();
+        await expect(page.getByTestId('profile-safety-menu')).toBeVisible();
+
+        // Return to mounted Home following feed via browser back
+        await page.goBack({ waitUntil: 'domcontentloaded' });
+        await expect(page.getByText(authorOrigText)).toBeVisible({
+          timeout: 15_000,
+        });
+        // Repost card should be immediately removed without manual reload
+        await expect(page.getByText(outsiderPostText)).toHaveCount(0);
+
+        // Enable global filters and verify status bar + /settings/feed navigation
+        const prefRes = await viewerCtx.request.put(
+          '/api/users/me/feed-preferences',
+          {
+            data: {
+              followingHideReposts: true,
+              followingHideReplies: true,
+              followingHideQuotes: false,
+            },
+          },
+        );
+        expect(prefRes.status()).toBe(200);
+
+        await page.goto('/?sort=following', { waitUntil: 'domcontentloaded' });
+        await expect(
+          page.getByTestId('following-feed-filter-status-bar'),
+        ).toBeVisible({ timeout: 15_000 });
+        await expect(
+          page.getByTestId('following-filter-badge-reposts'),
+        ).toContainText('已隐藏转发');
+        await expect(
+          page.getByTestId('following-filter-badge-replies'),
+        ).toContainText('已隐藏回复');
+        await expect(
+          page.getByTestId('following-filter-badge-quotes'),
+        ).toHaveCount(0);
+
+        if (captureScreenshots) {
+          await page.screenshot({
+            path: '/tmp/following-filter-status-bar.png',
+            fullPage: false,
+          });
+        }
+
+        // Click "偏好设置" link and verify navigation to /settings/feed
+        await page.getByTestId('following-filter-settings-link').click();
+        await expect(page).toHaveURL(/\/settings\/feed/);
+        await expect(
+          page.getByTestId('following-feed-preferences-panel'),
+        ).toBeVisible({ timeout: 15_000 });
+      } finally {
+        await viewerCtx.close();
+      }
+    });
   });
