@@ -3236,6 +3236,327 @@ postRoutes.patch('/:id', async (c) => {
   });
 });
 
+const DEFAULT_INTERACTIONS_PAGE_LIMIT = 20;
+const MAX_INTERACTIONS_PAGE_LIMIT = 50;
+
+interface PostInteractionUserRow {
+  id: string;
+  nickname: string;
+  avatar_seed: string;
+  avatar_url: string;
+  bio: string;
+  is_official: number;
+  official_badge: string;
+  is_private: number;
+  interacted_at: string;
+  is_following: number;
+  follows_you: number;
+  has_requested_follow: number;
+}
+
+interface QuoteInteractionPostRow extends PostRow {
+  is_detached?: number | null;
+}
+
+function parseInteractionPagination(
+  c: Context<AppEnv>,
+): { ok: true; limit: number; offset: number } | { ok: false; error: string } {
+  const limitRaw = c.req.query('limit');
+  const offsetRaw = c.req.query('offset');
+  const limit =
+    limitRaw !== undefined ? Number(limitRaw) : DEFAULT_INTERACTIONS_PAGE_LIMIT;
+  const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
+
+  if (
+    limitRaw === '' ||
+    offsetRaw === '' ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > MAX_INTERACTIONS_PAGE_LIMIT ||
+    !Number.isInteger(offset) ||
+    offset < 0
+  ) {
+    return { ok: false, error: '分页参数无效' };
+  }
+
+  return { ok: true, limit, offset };
+}
+
+async function resolvePostInteractionAccess(
+  c: Context<AppEnv>,
+  postId: string,
+  viewerId: string | null,
+): Promise<
+  | { ok: true; post: { id: string; author_id: string; visibility: string } }
+  | { ok: false; status: 404; error: string }
+> {
+  const post = await c.env.DB.prepare(
+    "SELECT id, author_id, COALESCE(visibility, 'public') AS visibility FROM posts WHERE id = ? LIMIT 1",
+  )
+    .bind(postId)
+    .first<{ id: string; author_id: string; visibility: string }>();
+
+  if (!post) {
+    return { ok: false, status: 404, error: '帖子不存在' };
+  }
+
+  if (viewerId && viewerId !== post.author_id) {
+    const blocked = await hasBlockBetween(c.env.DB, viewerId, post.author_id);
+    if (blocked) {
+      c.header('Vary', 'Cookie');
+      c.header('Cache-Control', 'private, no-store');
+      return { ok: false, status: 404, error: '帖子不存在' };
+    }
+  }
+
+  const visibility = normalizePostVisibility(post.visibility);
+  if (visibility === 'followers') {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: post.author_id,
+      visibility,
+      viewerId,
+    });
+    if (!canView) {
+      c.header('Vary', 'Cookie');
+      c.header('Cache-Control', 'private, no-store');
+      return { ok: false, status: 404, error: '帖子不存在' };
+    }
+  }
+
+  if (viewerId || visibility !== 'public') {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
+  }
+
+  return { ok: true, post };
+}
+
+async function handlePostInteractionUsersList(
+  c: Context<AppEnv>,
+  postId: string,
+  tableName: 'post_likes' | 'post_reposts',
+) {
+  const pagination = parseInteractionPagination(c);
+  if (!pagination.ok) {
+    return c.json({ error: pagination.error }, 400);
+  }
+
+  const user = await getSessionUser(c);
+  const viewerId = user?.id ?? null;
+
+  const access = await resolvePostInteractionAccess(c, postId, viewerId);
+  if (!access.ok) {
+    return c.json({ error: access.error }, access.status);
+  }
+
+  const nowIso = new Date().toISOString();
+  const whereClauses: string[] = ['pi.post_id = ?'];
+  const whereParams: string[] = [postId];
+
+  if (viewerId) {
+    const safety = buildAuthorVisibilityFilter('pi.user_id', viewerId, nowIso);
+    whereClauses.push(...safety.clauses);
+    whereParams.push(...safety.params);
+  }
+
+  const whereSql = whereClauses.join(' AND ');
+  const countStmt = c.env.DB.prepare(
+    `SELECT COUNT(*) AS total
+     FROM ${tableName} pi
+     JOIN users u ON u.id = pi.user_id
+     WHERE ${whereSql}`,
+  ).bind(...whereParams);
+
+  const listStmt = viewerId
+    ? c.env.DB.prepare(
+        `SELECT u.id, u.nickname, u.avatar_seed,
+                COALESCE(up.avatar_url, '') AS avatar_url,
+                COALESCE(up.bio, '') AS bio,
+                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+                COALESCE(oa.badge_label, '') AS official_badge,
+                COALESCE(u.is_private, 0) AS is_private,
+                pi.created_at AS interacted_at,
+                CASE WHEN EXISTS (
+                  SELECT 1 FROM user_follows uf WHERE uf.follower_id = ? AND uf.following_id = u.id
+                ) THEN 1 ELSE 0 END AS is_following,
+                CASE WHEN EXISTS (
+                  SELECT 1 FROM user_follows uf WHERE uf.follower_id = u.id AND uf.following_id = ?
+                ) THEN 1 ELSE 0 END AS follows_you,
+                CASE WHEN EXISTS (
+                  SELECT 1 FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = u.id
+                ) THEN 1 ELSE 0 END AS has_requested_follow
+         FROM ${tableName} pi
+         JOIN users u ON u.id = pi.user_id
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         LEFT JOIN official_accounts oa ON oa.user_id = u.id
+         WHERE ${whereSql}
+         ORDER BY pi.created_at DESC, u.id ASC
+         LIMIT ? OFFSET ?`,
+      ).bind(
+        viewerId,
+        viewerId,
+        viewerId,
+        ...whereParams,
+        pagination.limit,
+        pagination.offset,
+      )
+    : c.env.DB.prepare(
+        `SELECT u.id, u.nickname, u.avatar_seed,
+                COALESCE(up.avatar_url, '') AS avatar_url,
+                COALESCE(up.bio, '') AS bio,
+                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+                COALESCE(oa.badge_label, '') AS official_badge,
+                COALESCE(u.is_private, 0) AS is_private,
+                pi.created_at AS interacted_at,
+                0 AS is_following,
+                0 AS follows_you,
+                0 AS has_requested_follow
+         FROM ${tableName} pi
+         JOIN users u ON u.id = pi.user_id
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         LEFT JOIN official_accounts oa ON oa.user_id = u.id
+         WHERE ${whereSql}
+         ORDER BY pi.created_at DESC, u.id ASC
+         LIMIT ? OFFSET ?`,
+      ).bind(...whereParams, pagination.limit, pagination.offset);
+
+  const [countRes, listRes] = await c.env.DB.batch([countStmt, listStmt]);
+  const total = Number(
+    (countRes?.results?.[0] as { total?: number } | undefined)?.total ?? 0,
+  );
+  const rows = (listRes?.results ?? []) as PostInteractionUserRow[];
+  const items = rows.map((row) => {
+    const isOfficial = Boolean(row.is_official);
+    return {
+      id: row.id,
+      nickname: row.nickname,
+      avatarSeed: row.avatar_seed,
+      avatarUrl: row.avatar_url ?? '',
+      bio: row.bio ?? '',
+      isOfficial,
+      ...(isOfficial ? { officialBadge: row.official_badge || '官方' } : {}),
+      isPrivate: Boolean(row.is_private),
+      isFollowing: Boolean(row.is_following),
+      followsYou: Boolean(row.follows_you),
+      hasRequestedFollow: Boolean(row.has_requested_follow),
+      interactedAt: row.interacted_at,
+    };
+  });
+
+  return c.json({
+    items,
+    total,
+    hasMore: pagination.offset + items.length < total,
+  });
+}
+
+postRoutes.get('/:id/likes', async (c) =>
+  handlePostInteractionUsersList(c, c.req.param('id'), 'post_likes'),
+);
+
+postRoutes.get('/:id/reposts', async (c) =>
+  handlePostInteractionUsersList(c, c.req.param('id'), 'post_reposts'),
+);
+
+postRoutes.get('/:id/quotes', async (c) => {
+  const pagination = parseInteractionPagination(c);
+  if (!pagination.ok) {
+    return c.json({ error: pagination.error }, 400);
+  }
+
+  const postId = c.req.param('id');
+  const user = await getSessionUser(c);
+  const viewerId = user?.id ?? null;
+
+  const access = await resolvePostInteractionAccess(c, postId, viewerId);
+  if (!access.ok) {
+    return c.json({ error: access.error }, access.status);
+  }
+
+  const isOriginalAuthor = Boolean(
+    viewerId && viewerId === access.post.author_id,
+  );
+  const nowIso = new Date().toISOString();
+
+  const whereClauses: string[] = ['p.quoted_post_id = ?'];
+  const whereParams: string[] = [postId];
+
+  if (!isOriginalAuthor) {
+    whereClauses.push('dq.quoting_post_id IS NULL');
+  }
+
+  if (viewerId) {
+    whereClauses.push(
+      `(COALESCE(p.visibility, 'public') != 'followers'
+        OR p.author_id = ?
+        OR EXISTS (SELECT 1 FROM user_follows uf WHERE uf.follower_id = ? AND uf.following_id = p.author_id)
+        OR EXISTS (SELECT 1 FROM post_mentions pm_vis WHERE pm_vis.post_id = p.id AND pm_vis.mentioned_user_id = ?))`,
+    );
+    whereParams.push(viewerId, viewerId, viewerId);
+
+    const safety = buildAuthorVisibilityFilter('p.author_id', viewerId, nowIso);
+    whereClauses.push(...safety.clauses);
+    whereParams.push(...safety.params);
+  } else {
+    whereClauses.push("COALESCE(p.visibility, 'public') != 'followers'");
+  }
+
+  const whereSql = whereClauses.join(' AND ');
+  const countStmt = c.env.DB.prepare(
+    `SELECT COUNT(*) AS total
+     FROM posts p
+     JOIN users u ON u.id = p.author_id
+     LEFT JOIN detached_quotes dq
+       ON dq.quoted_post_id = p.quoted_post_id AND dq.quoting_post_id = p.id
+     WHERE ${whereSql}`,
+  ).bind(...whereParams);
+
+  const listQuery = buildPostSelectQuery({
+    includeViewerState: Boolean(viewerId),
+    extraSelectSql:
+      'CASE WHEN dq.quoting_post_id IS NOT NULL THEN 1 ELSE 0 END AS is_detached',
+    extraJoinSql:
+      'LEFT JOIN detached_quotes dq ON dq.quoted_post_id = p.quoted_post_id AND dq.quoting_post_id = p.id',
+    whereClause: whereSql,
+    orderByClause: 'p.created_at DESC, p.id DESC',
+    limitClause: 'LIMIT ? OFFSET ?',
+  });
+
+  const listStmt = viewerId
+    ? c.env.DB.prepare(listQuery).bind(
+        viewerId,
+        viewerId,
+        viewerId,
+        viewerId,
+        ...whereParams,
+        pagination.limit,
+        pagination.offset,
+      )
+    : c.env.DB.prepare(listQuery).bind(
+        ...whereParams,
+        pagination.limit,
+        pagination.offset,
+      );
+
+  const [countRes, listRes] = await c.env.DB.batch([countStmt, listStmt]);
+  const total = Number(
+    (countRes?.results?.[0] as { total?: number } | undefined)?.total ?? 0,
+  );
+  const rows = (listRes?.results ?? []) as QuoteInteractionPostRow[];
+  const hydrated = await hydratePosts(c.env.DB, rows, viewerId);
+  const items = hydrated.map((item, idx) => ({
+    ...item,
+    isDetached: Boolean(rows[idx]?.is_detached),
+  }));
+
+  return c.json({
+    items,
+    total,
+    hasMore: pagination.offset + items.length < total,
+  });
+});
+
 postRoutes.post('/:id/quotes/:quotingPostId/detach', async (c) => {
   const user = await getSessionUser(c);
   if (!user) {

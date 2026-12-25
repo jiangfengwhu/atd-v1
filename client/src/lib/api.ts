@@ -631,6 +631,33 @@ export interface FollowUserItem {
   followedAt: string;
 }
 
+export type PostInteractionTab = 'likes' | 'reposts' | 'quotes';
+
+export interface PostInteractionUserItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  isPrivate?: boolean;
+  isFollowing: boolean;
+  followsYou?: boolean;
+  hasRequestedFollow?: boolean;
+  interactedAt: string;
+}
+
+export interface PostQuoteInteractionItem extends PostItem {
+  isDetached: boolean;
+}
+
+export interface PaginatedInteractionResponse<T> {
+  items: T[];
+  total: number;
+  hasMore: boolean;
+}
+
 export interface CommentActivityItem {
   id: string;
   postId: string;
@@ -1791,6 +1818,51 @@ export const api = {
         body: JSON.stringify(payload),
       },
     ),
+
+  getPostLikes: (id: string, options?: { limit?: number; offset?: number }) => {
+    const params = new URLSearchParams();
+    if (options?.limit !== undefined)
+      params.set('limit', String(options.limit));
+    if (options?.offset !== undefined) {
+      params.set('offset', String(options.offset));
+    }
+    const qs = params.toString();
+    return requestJson<PaginatedInteractionResponse<PostInteractionUserItem>>(
+      `/api/posts/${encodeURIComponent(id)}/likes${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  getPostReposts: (
+    id: string,
+    options?: { limit?: number; offset?: number },
+  ) => {
+    const params = new URLSearchParams();
+    if (options?.limit !== undefined)
+      params.set('limit', String(options.limit));
+    if (options?.offset !== undefined) {
+      params.set('offset', String(options.offset));
+    }
+    const qs = params.toString();
+    return requestJson<PaginatedInteractionResponse<PostInteractionUserItem>>(
+      `/api/posts/${encodeURIComponent(id)}/reposts${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  getPostQuotes: (
+    id: string,
+    options?: { limit?: number; offset?: number },
+  ) => {
+    const params = new URLSearchParams();
+    if (options?.limit !== undefined)
+      params.set('limit', String(options.limit));
+    if (options?.offset !== undefined) {
+      params.set('offset', String(options.offset));
+    }
+    const qs = params.toString();
+    return requestJson<PaginatedInteractionResponse<PostQuoteInteractionItem>>(
+      `/api/posts/${encodeURIComponent(id)}/quotes${qs ? `?${qs}` : ''}`,
+    );
+  },
 
   detachQuote: (quotedPostId: string, quotingPostId: string) =>
     requestJson<{
