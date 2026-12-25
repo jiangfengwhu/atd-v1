@@ -170,7 +170,7 @@ test.describe('Cross-view PostSyncPatch: poll, pin exclusivity & content warning
     });
   });
 
-  test('AC-2: pin toggle syncs bidirectionally between PostDetailView, ProfileView, and Feed with exclusivity', async ({
+  test('AC-2: multi-pin toggle and reorder sync bidirectionally between PostDetailView, ProfileView, and Feed', async ({
     page,
   }) => {
     await loginUserViaApi(
@@ -186,11 +186,13 @@ test.describe('Cross-view PostSyncPatch: poll, pin exclusivity & content warning
       data: { content: oldMarker },
     });
     expect(resOld.status()).toBe(201);
+    const oldPostId = (await resOld.json()).post.id as string;
 
     const resNew = await page.request.post('/api/posts', {
       data: { content: newMarker },
     });
     expect(resNew.status()).toBe(201);
+    const newPostId = (await resNew.json()).post.id as string;
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/');
@@ -234,7 +236,7 @@ test.describe('Cross-view PostSyncPatch: poll, pin exclusivity & content warning
       feedNewCard.locator('[data-testid="pinned-post-badge"]'),
     ).toHaveCount(0);
 
-    // Open newMarker PostDetailView from Feed and pin it (switches pin from oldMarker to newMarker)
+    // Open newMarker PostDetailView from Feed and pin it (coexists with oldMarker as 2nd pinned post)
     await feedNewCard.click();
     const pinDetailBtn = page.locator('[data-testid="pin-post-button"]');
     await expect(pinDetailBtn).toBeVisible();
@@ -242,34 +244,37 @@ test.describe('Cross-view PostSyncPatch: poll, pin exclusivity & content warning
     await pinDetailBtn.click();
     await expect(pinDetailBtn).toContainText('取消置顶');
 
-    // Switch back to cached ProfileView -> newMarker must be FIRST with pinned badge, oldMarker cleared
+    // Switch back to cached ProfileView -> both oldMarker (#1) and newMarker (#2) are pinned
     await profileLink.click();
-    await expect(profileArticles.first()).toContainText(newMarker);
+    await expect(profileArticles.nth(0)).toContainText(oldMarker);
+    await expect(profileArticles.nth(1)).toContainText(newMarker);
     await expect(
-      profileArticles.first().locator('[data-testid="pinned-post-badge"]'),
+      profileArticles.nth(0).locator('[data-testid="pinned-post-badge"]'),
     ).toBeVisible();
     await expect(
-      profileArticles
-        .filter({ hasText: oldMarker })
-        .first()
-        .locator('[data-testid="pinned-post-badge"]'),
-    ).toHaveCount(0);
+      profileArticles.nth(1).locator('[data-testid="pinned-post-badge"]'),
+    ).toBeVisible();
+
+    // Reorder: move newMarker up to slot 0
+    await page.locator(`[data-testid="pin-move-up-${newPostId}"]`).click();
+    await expect(profileArticles.nth(0)).toContainText(newMarker);
+    await expect(profileArticles.nth(1)).toContainText(oldMarker);
 
     await page.screenshot({
       path: '/tmp/post-sync-pin-profile-verified.png',
       fullPage: false,
     });
 
-    // Switch to cached Feed -> newMarker has pinned badge, oldMarker cleared
+    // Switch to cached Feed -> both newMarker and oldMarker show pinned badges
     await feedLink.click();
     await expect(
       feedNewCard.locator('[data-testid="pinned-post-badge"]'),
     ).toBeVisible();
     await expect(
       feedOldCard.locator('[data-testid="pinned-post-badge"]'),
-    ).toHaveCount(0);
+    ).toBeVisible();
 
-    // Now unpin newMarker directly from ProfileView -> verify Feed & PostDetailView sync
+    // Now unpin newMarker directly from ProfileView -> newMarker cleared, oldMarker remains pinned
     await profileLink.click();
     const profileNewCard = profileArticles
       .filter({ hasText: newMarker })
@@ -279,11 +284,21 @@ test.describe('Cross-view PostSyncPatch: poll, pin exclusivity & content warning
     await expect(
       profileNewCard.locator('[data-testid="pinned-post-badge"]'),
     ).toHaveCount(0);
+    await expect(profileArticles.first()).toContainText(oldMarker);
+    await expect(
+      profileArticles.first().locator('[data-testid="pinned-post-badge"]'),
+    ).toBeVisible();
+    await expect(
+      page.locator(`[data-testid="pin-move-up-${oldPostId}"]`),
+    ).toHaveCount(0);
 
     await feedLink.click();
     await expect(
       feedNewCard.locator('[data-testid="pinned-post-badge"]'),
     ).toHaveCount(0);
+    await expect(
+      feedOldCard.locator('[data-testid="pinned-post-badge"]'),
+    ).toBeVisible();
 
     await feedNewCard.click();
     await expect(page.locator('[data-testid="pin-post-button"]')).toContainText(

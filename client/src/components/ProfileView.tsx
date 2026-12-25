@@ -105,6 +105,7 @@ import {
   buildPostCardAuthorAndSafetyProps,
   type PostCardAuthorAndSafetyCallbacks,
 } from '@/lib/postCardActions';
+import { resolvePinnedPostIds } from '@/lib/postSync';
 import { resolveProfileMediaTile } from '@/lib/profile-media';
 import {
   buildProfileActivityLoadKey,
@@ -500,6 +501,9 @@ interface ProfilePostListTabProps extends PostCardAuthorAndSafetyCallbacks {
   onOpenAuthor: (userId: string) => void;
   onSelectTag?: (tag: string, e: React.MouseEvent) => void;
   pagination: ActivityPaginationState;
+  pinnedPostIds?: string[];
+  reorderingPinned?: boolean;
+  onMovePinnedPost?: (postId: string, direction: 'up' | 'down') => void;
 }
 
 const ProfilePostListTab = React.memo(function ProfilePostListTab({
@@ -532,6 +536,9 @@ const ProfilePostListTab = React.memo(function ProfilePostListTab({
   onOpenAuthor,
   onSelectTag,
   pagination,
+  pinnedPostIds,
+  reorderingPinned = false,
+  onMovePinnedPost,
 }: ProfilePostListTabProps) {
   const authorAndSafetyProps = React.useMemo(
     () =>
@@ -571,28 +578,42 @@ const ProfilePostListTab = React.memo(function ProfilePostListTab({
         </div>
       ) : (
         <div className="space-y-4">
-          {posts.map((post) => (
-            <PostCard
-              key={post.id}
-              post={post}
-              currentUserId={currentUserId}
-              onOpen={onOpen}
-              onToggleLike={onToggleLike}
-              onToggleBookmark={onToggleBookmark}
-              onToggleRepost={onToggleRepost}
-              onQuotePost={onQuotePost}
-              onDetachQuote={onDetachQuote}
-              onRestoreQuote={onRestoreQuote}
-              onShareViaDm={onShareViaDm}
-              onPostShared={onPostShared}
-              onPollUpdated={onPollUpdated}
-              onRequireAuth={onRequireAuth}
-              onToast={onToast}
-              onOpenAuthor={onOpenAuthor}
-              onSelectTag={onSelectTag}
-              {...authorAndSafetyProps}
-            />
-          ))}
+          {posts.map((post) => {
+            const pinnedPosition =
+              post.isPinned && pinnedPostIds
+                ? pinnedPostIds.indexOf(post.id)
+                : -1;
+            return (
+              <PostCard
+                key={post.id}
+                post={post}
+                currentUserId={currentUserId}
+                onOpen={onOpen}
+                onToggleLike={onToggleLike}
+                onToggleBookmark={onToggleBookmark}
+                onToggleRepost={onToggleRepost}
+                onQuotePost={onQuotePost}
+                onDetachQuote={onDetachQuote}
+                onRestoreQuote={onRestoreQuote}
+                onShareViaDm={onShareViaDm}
+                onPostShared={onPostShared}
+                onPollUpdated={onPollUpdated}
+                onRequireAuth={onRequireAuth}
+                onToast={onToast}
+                onOpenAuthor={onOpenAuthor}
+                onSelectTag={onSelectTag}
+                pinnedPosition={
+                  pinnedPosition >= 0 ? pinnedPosition : undefined
+                }
+                pinnedCount={pinnedPostIds?.length}
+                reorderingPinned={reorderingPinned}
+                onMovePinnedPost={
+                  pinnedPosition >= 0 ? onMovePinnedPost : undefined
+                }
+                {...authorAndSafetyProps}
+              />
+            );
+          })}
           <ActivityLoadMoreFooter pagination={pagination} />
         </div>
       )}
@@ -885,7 +906,12 @@ interface ProfileViewProps extends PostCardAuthorAndSafetyCallbacks {
     bookmarksCount: number,
   ) => void;
   onPollUpdated?: (postId: string, poll: PollSummary) => void;
-  onPinChanged?: (postId: string, pinned: boolean, authorId: string) => void;
+  onPinChanged?: (
+    postId: string,
+    pinned: boolean,
+    authorId: string,
+    pinnedPostIds?: string[],
+  ) => void;
   onCurrentUserUpdated: (user: UserProfile) => void;
   onUserListsChanged?: () => void;
   onOpenStarterPack?: (packId: string) => void;
@@ -2595,13 +2621,25 @@ function ProfileViewInner({
         ? (activity.items as PostItem[]).find((item) => item.id === postId)
         : undefined;
       if (pinContext) {
-        setProfile((prev) =>
-          prev &&
-          prev.id === pinContext.authorId &&
-          prev.pinnedPostId !== pinContext.pinnedPostId
-            ? { ...prev, pinnedPostId: pinContext.pinnedPostId }
-            : prev,
-        );
+        const nextPinnedIds = resolvePinnedPostIds(pinContext);
+        const nextPrimaryId = nextPinnedIds[0] ?? null;
+        setProfile((prev) => {
+          if (!prev || prev.id !== pinContext.authorId) return prev;
+          const prevPinnedIds =
+            prev.pinnedPostIds ??
+            (prev.pinnedPostId ? [prev.pinnedPostId] : []);
+          const sameIds =
+            prevPinnedIds.length === nextPinnedIds.length &&
+            prevPinnedIds.every((id, idx) => id === nextPinnedIds[idx]);
+          if (sameIds && prev.pinnedPostId === nextPrimaryId) {
+            return prev;
+          }
+          return {
+            ...prev,
+            pinnedPostId: nextPrimaryId,
+            pinnedPostIds: nextPinnedIds,
+          };
+        });
       }
       if (isPostTab) {
         if (
@@ -2637,43 +2675,150 @@ function ProfileViewInner({
   });
 
   const pinningPostRef = React.useRef(false);
+  const reorderingPinnedRef = React.useRef(false);
+  const [reorderingPinned, setReorderingPinned] = React.useState(false);
 
   const handleTogglePinPost = React.useCallback(
     async (targetPost: PostItem) => {
       if (!profile?.isSelf || pinningPostRef.current) return;
       const nextPinned = !targetPost.isPinned;
+      const currentPinnedIds =
+        profile.pinnedPostIds ??
+        (profile.pinnedPostId ? [profile.pinnedPostId] : []);
+      if (nextPinned && currentPinnedIds.length >= 5) {
+        onToast?.('最多只能置顶 5 条动态', 'error');
+        return;
+      }
       pinningPostRef.current = true;
       try {
-        if (nextPinned) {
-          await api.pinMyPost(targetPost.id);
-        } else {
-          await api.unpinMyPost();
-        }
+        const res = nextPinned
+          ? await api.pinMyPost(targetPost.id)
+          : await api.unpinMyPost(targetPost.id);
         setProfile((prev) =>
           prev?.isSelf
-            ? { ...prev, pinnedPostId: nextPinned ? targetPost.id : null }
+            ? {
+                ...prev,
+                pinnedPostId: res.pinnedPostId,
+                pinnedPostIds: res.pinnedPostIds,
+              }
             : prev,
         );
         if (loadedTab === 'posts') {
-          activity.setItems((prev) => {
-            const updated = (prev as PostItem[]).map((item) => ({
-              ...item,
-              isPinned: nextPinned ? item.id === targetPost.id : false,
-            }));
-            return sortProfilePostsWithPinned(updated);
-          });
+          const pinContext = {
+            authorId: targetPost.author.id,
+            pinnedPostIds: res.pinnedPostIds,
+            pinnedPostId: res.pinnedPostId,
+          };
+          activity.setItems((prev) =>
+            sortProfilePostsWithPinned(
+              applyPostSyncToList(
+                prev as PostItem[],
+                targetPost.id,
+                { isPinned: nextPinned },
+                pinContext,
+              ),
+            ),
+          );
         }
-        onPinChanged?.(targetPost.id, nextPinned, targetPost.author.id);
+        onPinChanged?.(
+          targetPost.id,
+          nextPinned,
+          targetPost.author.id,
+          res.pinnedPostIds,
+        );
         onToast?.(nextPinned ? '已置顶到个人主页' : '已取消置顶');
       } catch (err) {
         onToast?.(
           err instanceof ApiError ? err.message : '置顶操作失败，请稍后重试',
+          'error',
         );
       } finally {
         pinningPostRef.current = false;
       }
     },
-    [activity.setItems, loadedTab, onPinChanged, onToast, profile?.isSelf],
+    [
+      activity.setItems,
+      loadedTab,
+      onPinChanged,
+      onToast,
+      profile?.isSelf,
+      profile?.pinnedPostId,
+      profile?.pinnedPostIds,
+    ],
+  );
+
+  const handleMovePinnedPost = React.useCallback(
+    async (postId: string, direction: 'up' | 'down') => {
+      if (!profile?.isSelf || reorderingPinnedRef.current) return;
+      const currentPinnedIds =
+        profile.pinnedPostIds && profile.pinnedPostIds.length > 0
+          ? profile.pinnedPostIds
+          : (activity.items as PostItem[])
+              .filter((item) => item.isPinned)
+              .map((item) => item.id);
+      const idx = currentPinnedIds.indexOf(postId);
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (idx < 0 || targetIdx < 0 || targetIdx >= currentPinnedIds.length) {
+        return;
+      }
+      const nextOrder = [...currentPinnedIds];
+      const [moved] = nextOrder.splice(idx, 1);
+      nextOrder.splice(targetIdx, 0, moved);
+
+      reorderingPinnedRef.current = true;
+      setReorderingPinned(true);
+      try {
+        const res = await api.reorderMyPinnedPosts(nextOrder);
+        setProfile((prev) =>
+          prev?.isSelf
+            ? {
+                ...prev,
+                pinnedPostId: res.pinnedPostId,
+                pinnedPostIds: res.pinnedPostIds,
+              }
+            : prev,
+        );
+        if (loadedTab === 'posts') {
+          const pinContext = {
+            authorId: profile.id,
+            pinnedPostIds: res.pinnedPostIds,
+            pinnedPostId: res.pinnedPostId,
+          };
+          activity.setItems((prev) =>
+            sortProfilePostsWithPinned(
+              applyPostSyncToList(
+                prev as PostItem[],
+                postId,
+                { isPinned: true },
+                pinContext,
+              ),
+            ),
+          );
+        }
+        onPinChanged?.(postId, true, profile.id, res.pinnedPostIds);
+        onToast?.('已更新置顶顺序');
+      } catch (err) {
+        onToast?.(
+          err instanceof ApiError
+            ? err.message
+            : '更新置顶顺序失败，请稍后重试',
+          'error',
+        );
+      } finally {
+        reorderingPinnedRef.current = false;
+        setReorderingPinned(false);
+      }
+    },
+    [
+      activity.items,
+      activity.setItems,
+      loadedTab,
+      onPinChanged,
+      onToast,
+      profile?.id,
+      profile?.isSelf,
+      profile?.pinnedPostIds,
+    ],
   );
 
   const handlePollUpdatedLocal = React.useCallback(
@@ -4008,6 +4153,18 @@ function ProfileViewInner({
                   pagination={activityPagination}
                   {...sharedPostCardProps}
                   onTogglePin={profile.isSelf ? handleTogglePinPost : undefined}
+                  pinnedPostIds={
+                    profile.isSelf && !isFilteringActive
+                      ? (profile.pinnedPostIds ??
+                        (profile.pinnedPostId ? [profile.pinnedPostId] : []))
+                      : undefined
+                  }
+                  reorderingPinned={reorderingPinned}
+                  onMovePinnedPost={
+                    profile.isSelf && !isFilteringActive
+                      ? handleMovePinnedPost
+                      : undefined
+                  }
                 />
               )}
 

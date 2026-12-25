@@ -154,6 +154,7 @@ export interface PostRow {
   has_feedback_ticket?: number;
   has_poll?: number;
   is_pinned?: number | null;
+  pin_order?: number | null;
   reposted_by_id?: string | null;
   reposted_by_nickname?: string | null;
   reposted_by_avatar_seed?: string | null;
@@ -187,6 +188,7 @@ export interface SerializedPost {
   repostedByMe: boolean;
   isThreadMuted: boolean;
   isPinned: boolean;
+  pinOrder?: number | null;
   quotedPost: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
   matchedTopicTag?: string;
@@ -240,6 +242,7 @@ export interface LeanSerializedPost {
   repostedByMe?: boolean;
   isThreadMuted?: boolean;
   isPinned?: boolean;
+  pinOrder?: number | null;
   quotedPost?: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
   matchedTopicTag?: string;
@@ -686,6 +689,10 @@ export function serializePost(
       : Boolean(row.reposted_by_me);
   const isThreadMuted = Boolean(row.is_thread_muted);
   const isPinned = Boolean(row.is_pinned);
+  const pinOrder =
+    isPinned && row.pin_order !== undefined && row.pin_order !== null
+      ? Number(row.pin_order)
+      : null;
   const replyPolicy = normalizeReplyPolicy(row.reply_policy);
   const quotePolicy = normalizeQuotePolicy(row.quote_policy);
   const visibility = normalizePostVisibility(row.visibility);
@@ -763,6 +770,7 @@ export function serializePost(
       ...(repostedByMe ? { repostedByMe: true } : {}),
       ...(isThreadMuted ? { isThreadMuted: true } : {}),
       ...(isPinned ? { isPinned: true } : {}),
+      ...(isPinned && pinOrder !== null ? { pinOrder } : {}),
       ...(quotedPost ? { quotedPost } : {}),
       ...(repostedBy ? { repostedBy } : {}),
       ...(row.matched_topic_tag
@@ -824,6 +832,7 @@ export function serializePost(
     repostedByMe,
     isThreadMuted,
     isPinned,
+    ...(isPinned && pinOrder !== null ? { pinOrder } : {}),
     quotedPost,
     ...(repostedBy ? { repostedBy } : {}),
     ...(row.matched_topic_tag
