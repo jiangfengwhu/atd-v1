@@ -20,6 +20,10 @@ import {
   type MutedWordTarget,
   normalizeMutedWordKeyword,
 } from './safety';
+import {
+  computeWindowStartIso,
+  evaluateSlidingWindowRateLimit,
+} from './sliding-window-rate-limit';
 
 export const MAX_IMPORT_CSV_BYTES = 1024 * 1024; // 1 MiB
 export const MAX_IMPORT_CSV_ROWS = 2000;
@@ -136,7 +140,7 @@ export async function checkCsvImportRateLimit(
   maxPerWindow: number,
   nowMs = Date.now(),
 ): Promise<ImportRateLimitCheck> {
-  const windowStartIso = new Date(nowMs - windowSeconds * 1000).toISOString();
+  const windowStartIso = computeWindowStartIso(nowMs, windowSeconds);
   const rows = await db
     .prepare(
       `SELECT created_at
@@ -150,26 +154,13 @@ export async function checkCsvImportRateLimit(
     .bind(userId, category, windowStartIso)
     .all<{ created_at: string }>();
 
-  const recent = rows.results ?? [];
-  if (recent.length < maxPerWindow) {
-    return {
-      allowed: true,
-      retryAfterSeconds: 0,
-      nextAvailableAt: null,
-    };
-  }
-
-  const oldestMs = Date.parse(recent[0].created_at);
-  const nextMs = Number.isFinite(oldestMs)
-    ? oldestMs + windowSeconds * 1000
-    : nowMs + windowSeconds * 1000;
-  const retryAfterSeconds = Math.max(1, Math.ceil((nextMs - nowMs) / 1000));
-
-  return {
-    allowed: false,
-    retryAfterSeconds,
-    nextAvailableAt: new Date(nextMs).toISOString(),
-  };
+  const recent = (rows.results ?? []).map((row) => row.created_at);
+  return evaluateSlidingWindowRateLimit(
+    recent,
+    windowSeconds,
+    maxPerWindow,
+    nowMs,
+  );
 }
 
 export async function recordImportLog(
@@ -479,21 +470,115 @@ const USER_ID_ALIASES = [
   'account_address',
 ] as const;
 
-async function planFollowsImport(
-  db: D1Database,
-  userId: string,
-  csvText: string,
-  mode: CsvImportMode,
-): Promise<FollowsPlan> {
-  const parsed = parseAndValidateCsvInput(csvText);
+const EXPIRES_AT_ALIASES = ['expires_at', 'expire_at'] as const;
+
+interface MuteOptionFields {
+  muteNotifications: boolean;
+  expiresAt: string | null;
+}
+
+function parseMuteOptionFields(params: {
+  row: ParsedCsvRow;
+  normalizedHeaders: readonly string[];
+  muteNotificationsAliases: readonly string[];
+  expiresAtAliases?: readonly string[];
+  defaultMuteNotifications: boolean;
+  nowMs: number;
+  identifier: string;
+  expiredReason: string;
+}):
+  | { ok: true; value: MuteOptionFields }
+  | { ok: false; issue: CsvImportIssue } {
+  const muteNotifIdx = findColumnIndex(
+    params.normalizedHeaders,
+    params.muteNotificationsAliases,
+  );
+  const expiresAtIdx = findColumnIndex(
+    params.normalizedHeaders,
+    params.expiresAtAliases ?? EXPIRES_AT_ALIASES,
+  );
+
+  const notifParsed = parseOptionalBoolean(
+    readCell(params.row, muteNotifIdx),
+    params.defaultMuteNotifications,
+  );
+  if (!notifParsed.ok) {
+    return {
+      ok: false,
+      issue: {
+        lineNumber: params.row.lineNumber,
+        kind: 'failed',
+        identifier: params.identifier,
+        reason: 'mute_notifications 必须为 true 或 false',
+      },
+    };
+  }
+
+  const expiresParsed = parseOptionalFutureIso(
+    readCell(params.row, expiresAtIdx),
+    params.nowMs,
+  );
+  if (!expiresParsed.ok) {
+    return {
+      ok: false,
+      issue: {
+        lineNumber: params.row.lineNumber,
+        kind: 'failed',
+        identifier: params.identifier,
+        reason: 'expires_at 时间格式无效',
+      },
+    };
+  }
+  if (expiresParsed.status === 'expired') {
+    return {
+      ok: false,
+      issue: {
+        lineNumber: params.row.lineNumber,
+        kind: 'skipped',
+        identifier: params.identifier,
+        reason: params.expiredReason,
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      muteNotifications: notifParsed.value,
+      expiresAt: expiresParsed.value,
+    },
+  };
+}
+
+function collectUserIdImportCandidates<
+  TExtra extends object = Record<never, never>,
+>(params: {
+  csvText: string;
+  userId: string;
+  missingHeaderMessage: string;
+  selfActionReason: string;
+  parseRowExtra?: (context: {
+    row: ParsedCsvRow;
+    normalizedHeaders: readonly string[];
+    targetId: string;
+    issues: CsvImportIssue[];
+  }) => TExtra | null;
+}): {
+  headers: string[];
+  totalRows: number;
+  issues: CsvImportIssue[];
+  candidates: Array<{ lineNumber: number; targetId: string } & TExtra>;
+} {
+  const parsed = parseAndValidateCsvInput(params.csvText);
   const userIdIdx = findColumnIndex(parsed.normalizedHeaders, USER_ID_ALIASES);
   if (userIdIdx === -1) {
-    throw new CsvImportValidationError('关注名单 CSV 缺少必需表头列：user_id');
+    throw new CsvImportValidationError(params.missingHeaderMessage);
   }
 
   const issues: CsvImportIssue[] = [];
   const seen = new Set<string>();
-  const candidates: Array<{ lineNumber: number; targetId: string }> = [];
+  const candidates: Array<{ lineNumber: number; targetId: string } & TExtra> =
+    [];
 
   for (const row of parsed.rows) {
     const targetId = readCell(row, userIdIdx).trim();
@@ -517,18 +602,101 @@ async function planFollowsImport(
     }
     seen.add(targetId);
 
-    if (targetId === userId) {
+    if (targetId === params.userId) {
       issues.push({
         lineNumber: row.lineNumber,
         kind: 'failed',
         identifier: targetId,
-        reason: '不能关注自己',
+        reason: params.selfActionReason,
       });
       continue;
     }
 
-    candidates.push({ lineNumber: row.lineNumber, targetId });
+    if (params.parseRowExtra) {
+      const extra = params.parseRowExtra({
+        row,
+        normalizedHeaders: parsed.normalizedHeaders,
+        targetId,
+        issues,
+      });
+      if (!extra) {
+        continue;
+      }
+      candidates.push({ lineNumber: row.lineNumber, targetId, ...extra });
+    } else {
+      candidates.push({
+        lineNumber: row.lineNumber,
+        targetId,
+      } as { lineNumber: number; targetId: string } & TExtra);
+    }
   }
+
+  return {
+    headers: parsed.headers,
+    totalRows: parsed.rows.length,
+    issues,
+    candidates,
+  };
+}
+
+function computeOverwriteRemovals(
+  mode: CsvImportMode,
+  existingKeys: Iterable<string>,
+  desiredKeys: ReadonlySet<string>,
+): string[] {
+  if (mode !== 'overwrite') {
+    return [];
+  }
+  const toRemove: string[] = [];
+  for (const existingKey of existingKeys) {
+    if (!desiredKeys.has(existingKey)) {
+      toRemove.push(existingKey);
+    }
+  }
+  return toRemove;
+}
+
+function buildCsvImportSummary(params: {
+  totalRows: number;
+  toAdd: number;
+  toUpdate?: number;
+  toRequest?: number;
+  toRemove: number;
+  issues: readonly CsvImportIssue[];
+}): CsvImportSummary {
+  let toSkip = 0;
+  let toFail = 0;
+  for (const issue of params.issues) {
+    if (issue.kind === 'skipped') {
+      toSkip += 1;
+    } else {
+      toFail += 1;
+    }
+  }
+  return {
+    totalRows: params.totalRows,
+    toAdd: params.toAdd,
+    toUpdate: params.toUpdate ?? 0,
+    toRequest: params.toRequest ?? 0,
+    toSkip,
+    toFail,
+    toRemove: params.toRemove,
+  };
+}
+
+async function planFollowsImport(
+  db: D1Database,
+  userId: string,
+  csvText: string,
+  mode: CsvImportMode,
+): Promise<FollowsPlan> {
+  const { headers, totalRows, issues, candidates } =
+    collectUserIdImportCandidates({
+      csvText,
+      userId,
+      missingHeaderMessage: '关注名单 CSV 缺少必需表头列：user_id',
+      selfActionReason: '不能关注自己',
+    });
 
   const candidateIds = candidates.map((c) => c.targetId);
   const [userMap, blockedSet, existingFollowsRes, existingRequestsRes] =
@@ -603,30 +771,22 @@ async function planFollowsImport(
     publicToAdd.push(item.targetId);
   }
 
-  const toRemove: string[] = [];
-  if (mode === 'overwrite') {
-    for (const existingId of existingFollows) {
-      if (!desiredFollowSet.has(existingId)) {
-        toRemove.push(existingId);
-      }
-    }
-  }
-
-  const toSkip = issues.filter((i) => i.kind === 'skipped').length;
-  const toFail = issues.filter((i) => i.kind === 'failed').length;
+  const toRemove = computeOverwriteRemovals(
+    mode,
+    existingFollows,
+    desiredFollowSet,
+  );
 
   return {
     kind: 'follows',
-    headers: parsed.headers,
-    summary: {
-      totalRows: parsed.rows.length,
+    headers,
+    summary: buildCsvImportSummary({
+      totalRows,
       toAdd: publicToAdd.length,
-      toUpdate: 0,
       toRequest: privateToRequest.length,
-      toSkip,
-      toFail,
       toRemove: toRemove.length,
-    },
+      issues,
+    }),
     issues,
     publicToAdd,
     privateToRequest,
@@ -640,50 +800,13 @@ async function planBlocksImport(
   csvText: string,
   mode: CsvImportMode,
 ): Promise<BlocksPlan> {
-  const parsed = parseAndValidateCsvInput(csvText);
-  const userIdIdx = findColumnIndex(parsed.normalizedHeaders, USER_ID_ALIASES);
-  if (userIdIdx === -1) {
-    throw new CsvImportValidationError('拉黑名单 CSV 缺少必需表头列：user_id');
-  }
-
-  const issues: CsvImportIssue[] = [];
-  const seen = new Set<string>();
-  const candidates: Array<{ lineNumber: number; targetId: string }> = [];
-
-  for (const row of parsed.rows) {
-    const targetId = readCell(row, userIdIdx).trim();
-    if (!targetId) {
-      issues.push({
-        lineNumber: row.lineNumber,
-        kind: 'failed',
-        identifier: '(空)',
-        reason: '缺少 user_id 字段',
-      });
-      continue;
-    }
-    if (seen.has(targetId)) {
-      issues.push({
-        lineNumber: row.lineNumber,
-        kind: 'skipped',
-        identifier: targetId,
-        reason: 'CSV 中存在重复记录',
-      });
-      continue;
-    }
-    seen.add(targetId);
-
-    if (targetId === userId) {
-      issues.push({
-        lineNumber: row.lineNumber,
-        kind: 'failed',
-        identifier: targetId,
-        reason: '不能拉黑自己',
-      });
-      continue;
-    }
-
-    candidates.push({ lineNumber: row.lineNumber, targetId });
-  }
+  const { headers, totalRows, issues, candidates } =
+    collectUserIdImportCandidates({
+      csvText,
+      userId,
+      missingHeaderMessage: '拉黑名单 CSV 缺少必需表头列：user_id',
+      selfActionReason: '不能拉黑自己',
+    });
 
   const candidateIds = candidates.map((c) => c.targetId);
   const [userMap, officialSet, existingBlocksRes] = await Promise.all([
@@ -734,30 +857,21 @@ async function planBlocksImport(
     toAdd.push(item.targetId);
   }
 
-  const toRemove: string[] = [];
-  if (mode === 'overwrite') {
-    for (const existingId of existingBlocks) {
-      if (!desiredBlocks.has(existingId)) {
-        toRemove.push(existingId);
-      }
-    }
-  }
-
-  const toSkip = issues.filter((i) => i.kind === 'skipped').length;
-  const toFail = issues.filter((i) => i.kind === 'failed').length;
+  const toRemove = computeOverwriteRemovals(
+    mode,
+    existingBlocks,
+    desiredBlocks,
+  );
 
   return {
     kind: 'blocks',
-    headers: parsed.headers,
-    summary: {
-      totalRows: parsed.rows.length,
+    headers,
+    summary: buildCsvImportSummary({
+      totalRows,
       toAdd: toAdd.length,
-      toUpdate: 0,
-      toRequest: 0,
-      toSkip,
-      toFail,
       toRemove: toRemove.length,
-    },
+      issues,
+    }),
     issues,
     toAdd,
     toRemove,
@@ -771,102 +885,37 @@ async function planMutesImport(
   mode: CsvImportMode,
   nowMs: number,
 ): Promise<MutesPlan> {
-  const parsed = parseAndValidateCsvInput(csvText);
-  const userIdIdx = findColumnIndex(parsed.normalizedHeaders, USER_ID_ALIASES);
-  if (userIdIdx === -1) {
-    throw new CsvImportValidationError('屏蔽名单 CSV 缺少必需表头列：user_id');
-  }
-  const muteNotifIdx = findColumnIndex(parsed.normalizedHeaders, [
-    'mute_notifications',
-    'hide_notifications',
-  ]);
-  const expiresAtIdx = findColumnIndex(parsed.normalizedHeaders, [
-    'expires_at',
-    'expire_at',
-  ]);
-
-  const issues: CsvImportIssue[] = [];
-  const seen = new Set<string>();
-  const candidates: Array<{
-    lineNumber: number;
-    targetId: string;
-    muteNotifications: boolean;
-    expiresAt: string | null;
-  }> = [];
-
-  for (const row of parsed.rows) {
-    const targetId = readCell(row, userIdIdx).trim();
-    if (!targetId) {
-      issues.push({
-        lineNumber: row.lineNumber,
-        kind: 'failed',
-        identifier: '(空)',
-        reason: '缺少 user_id 字段',
-      });
-      continue;
-    }
-    if (seen.has(targetId)) {
-      issues.push({
-        lineNumber: row.lineNumber,
-        kind: 'skipped',
-        identifier: targetId,
-        reason: 'CSV 中存在重复记录',
-      });
-      continue;
-    }
-    seen.add(targetId);
-
-    if (targetId === userId) {
-      issues.push({
-        lineNumber: row.lineNumber,
-        kind: 'failed',
-        identifier: targetId,
-        reason: '不能屏蔽自己',
-      });
-      continue;
-    }
-
-    const notifParsed = parseOptionalBoolean(readCell(row, muteNotifIdx), true);
-    if (!notifParsed.ok) {
-      issues.push({
-        lineNumber: row.lineNumber,
-        kind: 'failed',
-        identifier: targetId,
-        reason: 'mute_notifications 必须为 true 或 false',
-      });
-      continue;
-    }
-
-    const expiresParsed = parseOptionalFutureIso(
-      readCell(row, expiresAtIdx),
-      nowMs,
-    );
-    if (!expiresParsed.ok) {
-      issues.push({
-        lineNumber: row.lineNumber,
-        kind: 'failed',
-        identifier: targetId,
-        reason: 'expires_at 时间格式无效',
-      });
-      continue;
-    }
-    if (expiresParsed.status === 'expired') {
-      issues.push({
-        lineNumber: row.lineNumber,
-        kind: 'skipped',
-        identifier: targetId,
-        reason: '屏蔽规则已过期，已跳过',
-      });
-      continue;
-    }
-
-    candidates.push({
-      lineNumber: row.lineNumber,
-      targetId,
-      muteNotifications: notifParsed.value,
-      expiresAt: expiresParsed.value,
+  const { headers, totalRows, issues, candidates } =
+    collectUserIdImportCandidates({
+      csvText,
+      userId,
+      missingHeaderMessage: '屏蔽名单 CSV 缺少必需表头列：user_id',
+      selfActionReason: '不能屏蔽自己',
+      parseRowExtra: ({
+        row,
+        normalizedHeaders,
+        targetId,
+        issues: rowIssues,
+      }) => {
+        const optionFields = parseMuteOptionFields({
+          row,
+          normalizedHeaders,
+          muteNotificationsAliases: [
+            'mute_notifications',
+            'hide_notifications',
+          ],
+          defaultMuteNotifications: true,
+          nowMs,
+          identifier: targetId,
+          expiredReason: '屏蔽规则已过期，已跳过',
+        });
+        if (!optionFields.ok) {
+          rowIssues.push(optionFields.issue);
+          return null;
+        }
+        return optionFields.value;
+      },
     });
-  }
 
   const candidateIds = candidates.map((c) => c.targetId);
   const nowIso = new Date(nowMs).toISOString();
@@ -946,30 +995,22 @@ async function planMutesImport(
     }
   }
 
-  const toRemove: string[] = [];
-  if (mode === 'overwrite') {
-    for (const existingId of existingMutes.keys()) {
-      if (!desiredMutes.has(existingId)) {
-        toRemove.push(existingId);
-      }
-    }
-  }
-
-  const toSkip = issues.filter((i) => i.kind === 'skipped').length;
-  const toFail = issues.filter((i) => i.kind === 'failed').length;
+  const toRemove = computeOverwriteRemovals(
+    mode,
+    existingMutes.keys(),
+    desiredMutes,
+  );
 
   return {
     kind: 'mutes',
-    headers: parsed.headers,
-    summary: {
-      totalRows: parsed.rows.length,
+    headers,
+    summary: buildCsvImportSummary({
+      totalRows,
       toAdd: toAddCount,
       toUpdate: toUpdateCount,
-      toRequest: 0,
-      toSkip,
-      toFail,
       toRemove: toRemove.length,
-    },
+      issues,
+    }),
     issues,
     toUpsert,
     toRemove,
@@ -998,14 +1039,6 @@ async function planMutedWordsImport(
   const actorScopeIdx = findColumnIndex(parsed.normalizedHeaders, [
     'actor_scope',
     'actorscope',
-  ]);
-  const muteNotifIdx = findColumnIndex(parsed.normalizedHeaders, [
-    'mute_notifications',
-    'mutenotifications',
-  ]);
-  const expiresAtIdx = findColumnIndex(parsed.normalizedHeaders, [
-    'expires_at',
-    'expire_at',
   ]);
 
   const nowIso = new Date(nowMs).toISOString();
@@ -1110,40 +1143,17 @@ async function planMutedWordsImport(
       actorScope = rawScope;
     }
 
-    const notifParsed = parseOptionalBoolean(
-      readCell(row, muteNotifIdx),
-      false,
-    );
-    if (!notifParsed.ok) {
-      issues.push({
-        lineNumber: row.lineNumber,
-        kind: 'failed',
-        identifier: keyword,
-        reason: 'mute_notifications 必须为 true 或 false',
-      });
-      continue;
-    }
-
-    const expiresParsed = parseOptionalFutureIso(
-      readCell(row, expiresAtIdx),
+    const optionFields = parseMuteOptionFields({
+      row,
+      normalizedHeaders: parsed.normalizedHeaders,
+      muteNotificationsAliases: ['mute_notifications', 'mutenotifications'],
+      defaultMuteNotifications: false,
       nowMs,
-    );
-    if (!expiresParsed.ok) {
-      issues.push({
-        lineNumber: row.lineNumber,
-        kind: 'failed',
-        identifier: keyword,
-        reason: 'expires_at 时间格式无效',
-      });
-      continue;
-    }
-    if (expiresParsed.status === 'expired') {
-      issues.push({
-        lineNumber: row.lineNumber,
-        kind: 'skipped',
-        identifier: keyword,
-        reason: '屏蔽词规则已过期，已跳过',
-      });
+      identifier: keyword,
+      expiredReason: '屏蔽词规则已过期，已跳过',
+    });
+    if (!optionFields.ok) {
+      issues.push(optionFields.issue);
       continue;
     }
 
@@ -1152,8 +1162,8 @@ async function planMutedWordsImport(
       keyword,
       target,
       actorScope,
-      muteNotifications: notifParsed.value,
-      expiresAt: expiresParsed.value,
+      muteNotifications: optionFields.value.muteNotifications,
+      expiresAt: optionFields.value.expiresAt,
     });
   }
 
@@ -1218,30 +1228,22 @@ async function planMutedWordsImport(
     }
   }
 
-  const toRemoveKeywords: string[] = [];
-  if (mode === 'overwrite') {
-    for (const existingKeyword of existingActive.keys()) {
-      if (!desiredKeywords.has(existingKeyword)) {
-        toRemoveKeywords.push(existingKeyword);
-      }
-    }
-  }
-
-  const toSkip = issues.filter((i) => i.kind === 'skipped').length;
-  const toFail = issues.filter((i) => i.kind === 'failed').length;
+  const toRemoveKeywords = computeOverwriteRemovals(
+    mode,
+    existingActive.keys(),
+    desiredKeywords,
+  );
 
   return {
     kind: 'muted_words',
     headers: parsed.headers,
-    summary: {
+    summary: buildCsvImportSummary({
       totalRows: parsed.rows.length,
       toAdd: toAddCount,
       toUpdate: toUpdateCount,
-      toRequest: 0,
-      toSkip,
-      toFail,
       toRemove: toRemoveKeywords.length,
-    },
+      issues,
+    }),
     issues,
     toUpsert,
     toRemoveKeywords,

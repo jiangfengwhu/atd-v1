@@ -1,6 +1,10 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { serializeCsv } from './csv';
 import { type DmPolicy, normalizeDmPolicy } from './dm-privacy';
+import {
+  computeWindowStartIso,
+  evaluateSlidingWindowRateLimit,
+} from './sliding-window-rate-limit';
 
 export const EXPORT_SCHEMA_VERSION = '1.0';
 export const EXPORT_BATCH_SIZE = 200;
@@ -427,7 +431,7 @@ export async function checkCsvRateLimit(
   maxPerWindow: number,
   nowMs = Date.now(),
 ): Promise<ExportRateLimitCheck> {
-  const windowStartIso = new Date(nowMs - windowSeconds * 1000).toISOString();
+  const windowStartIso = computeWindowStartIso(nowMs, windowSeconds);
   const logType = csvCategoryToLogType(category);
 
   const recent = await db
@@ -443,26 +447,18 @@ export async function checkCsvRateLimit(
     .bind(userId, logType, windowStartIso)
     .all<{ created_at: string }>();
 
-  const rows = recent.results ?? [];
-  if (rows.length < maxPerWindow) {
-    return {
-      allowed: true,
-      retryAfterSeconds: 0,
-      nextAvailableAt: null,
-      lastExportAt: rows.length > 0 ? rows[rows.length - 1].created_at : null,
-    };
-  }
-
-  const oldestMs = Date.parse(rows[0].created_at);
-  const nextMs = Number.isFinite(oldestMs)
-    ? oldestMs + windowSeconds * 1000
-    : nowMs + windowSeconds * 1000;
+  const timestamps = (recent.results ?? []).map((row) => row.created_at);
+  const evaluation = evaluateSlidingWindowRateLimit(
+    timestamps,
+    windowSeconds,
+    maxPerWindow,
+    nowMs,
+  );
 
   return {
-    allowed: false,
-    retryAfterSeconds: Math.max(1, Math.ceil((nextMs - nowMs) / 1000)),
-    nextAvailableAt: new Date(nextMs).toISOString(),
-    lastExportAt: rows[rows.length - 1].created_at,
+    ...evaluation,
+    lastExportAt:
+      timestamps.length > 0 ? timestamps[timestamps.length - 1] : null,
   };
 }
 
