@@ -40,6 +40,10 @@ interface QuotedPostCardProps {
     quotedPostId: string,
     quotingPostId: string,
   ) => Promise<void> | void;
+  onRestoreQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
   className?: string;
 }
 
@@ -51,11 +55,13 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
   quotingPostAuthorId,
   currentUserId,
   onDetachQuote,
+  onRestoreQuote,
   className,
 }: QuotedPostCardProps) {
   const [imgError, setImgError] = React.useState(false);
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [detaching, setDetaching] = React.useState(false);
+  const [restoring, setRestoring] = React.useState(false);
   const confirmContainerRef = React.useRef<HTMLDivElement | null>(null);
 
   const mediaImages = React.useMemo(
@@ -98,27 +104,80 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
 
   if (quotedPost.unavailable || !quotedPost.author) {
     const isDetached = Boolean(quotedPost.detached);
+    const canRestore = Boolean(
+      interactive &&
+        isDetached &&
+        quotedPost.canRestore &&
+        quotingPostId &&
+        onRestoreQuote,
+    );
+
+    const handleRestoreClick = async (e: React.MouseEvent) => {
+      e.stopPropagation();
+      e.preventDefault();
+      if (!onRestoreQuote || !quotingPostId || restoring) return;
+      setRestoring(true);
+      try {
+        await onRestoreQuote(quotedPost.id, quotingPostId);
+      } finally {
+        setRestoring(false);
+      }
+    };
+
+    if (!canRestore) {
+      return (
+        <div
+          data-testid="quoted-post-unavailable"
+          data-detached={isDetached ? 'true' : undefined}
+          className={cn(
+            'flex items-center gap-2 rounded-xl border border-line-subtle bg-surface-muted/70 px-3.5 py-3 text-xs text-ink-muted',
+            className,
+          )}
+        >
+          {isDetached ? (
+            <Link2Off
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 text-ink-muted"
+            />
+          ) : (
+            <AlertCircle
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 text-ink-muted"
+            />
+          )}
+          <span>{isDetached ? '作者已解除引用' : '原动态已删除或不可见'}</span>
+        </div>
+      );
+    }
+
     return (
+      // biome-ignore lint/a11y/noStaticElementInteractions: Container stops click/key propagation to parent PostCard while housing inline restore button
       <div
         data-testid="quoted-post-unavailable"
-        data-detached={isDetached ? 'true' : undefined}
+        data-detached="true"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
         className={cn(
-          'flex items-center gap-2 rounded-xl border border-line-subtle bg-surface-muted/70 px-3.5 py-3 text-xs text-ink-muted',
+          'relative z-[1] flex items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-muted/70 px-3.5 py-3 text-xs text-ink-muted',
           className,
         )}
       >
-        {isDetached ? (
+        <div className="flex min-w-0 items-center gap-2">
           <Link2Off
             aria-hidden="true"
             className="h-4 w-4 shrink-0 text-ink-muted"
           />
-        ) : (
-          <AlertCircle
-            aria-hidden="true"
-            className="h-4 w-4 shrink-0 text-ink-muted"
-          />
-        )}
-        <span>{isDetached ? '作者已解除引用' : '原动态已删除或不可见'}</span>
+          <span className="truncate">作者已解除引用</span>
+        </div>
+        <button
+          type="button"
+          data-testid="restore-quote-trigger"
+          disabled={restoring}
+          onClick={handleRestoreClick}
+          className="shrink-0 rounded-lg border border-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-subtle hover:text-accent-text disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {restoring ? '恢复中...' : '恢复引用'}
+        </button>
       </div>
     );
   }

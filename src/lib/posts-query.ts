@@ -64,6 +64,7 @@ export interface QuotedPostSummary {
   id: string;
   unavailable: boolean;
   detached?: boolean;
+  canRestore?: boolean;
   content: string;
   imageUrl: string;
   images: PostImageItem[];
@@ -584,13 +585,18 @@ export function serializeQuotedPost(
 
 export function buildUnavailableQuotedPost(
   postId: string,
-  options?: { detached?: boolean; mode?: PostSerializationMode },
+  options?: {
+    detached?: boolean;
+    canRestore?: boolean;
+    mode?: PostSerializationMode;
+  },
 ): QuotedPostSummary {
   if (options?.mode === 'list') {
     return {
       id: postId,
       unavailable: true,
       ...(options?.detached ? { detached: true } : {}),
+      ...(options?.detached && options?.canRestore ? { canRestore: true } : {}),
       content: '',
       imageUrl: '',
       images: [],
@@ -604,6 +610,7 @@ export function buildUnavailableQuotedPost(
     id: postId,
     unavailable: true,
     ...(options?.detached ? { detached: true } : {}),
+    ...(options?.detached && options?.canRestore ? { canRestore: true } : {}),
     content: '',
     imageUrl: '',
     images: [],
@@ -1070,6 +1077,7 @@ export async function fetchPostEnrichments(
   mentionsMap: Map<string, ResolvedMention[]>;
   ticketsMap: Map<string, FeedbackTicketSummary>;
   quotedPostsMap: Map<string, QuotedPostSummary>;
+  quotedPostAuthorsMap: Map<string, string>;
   detachedQuoteKeys: Set<string>;
   quotePermissionsMap: Map<
     string,
@@ -1107,6 +1115,7 @@ export async function fetchPostEnrichments(
       mentionsMap: new Map(),
       ticketsMap: new Map(),
       quotedPostsMap: new Map(),
+      quotedPostAuthorsMap: new Map(),
       detachedQuoteKeys: new Set(),
       quotePermissionsMap: new Map(),
       pollsMap: new Map(),
@@ -1167,6 +1176,7 @@ export async function fetchPostEnrichments(
       mentionsMap: new Map(),
       ticketsMap: new Map(),
       quotedPostsMap: new Map(),
+      quotedPostAuthorsMap: new Map(),
       detachedQuoteKeys: new Set(),
       quotePermissionsMap: buildQuotePermissionsMap(new Set(), new Set()),
       pollsMap: new Map(),
@@ -1253,7 +1263,9 @@ export async function fetchPostEnrichments(
       : new Set<string>();
 
   const quotedPostsMap = new Map<string, QuotedPostSummary>();
+  const quotedPostAuthorsMap = new Map<string, string>();
   for (const qRow of rawQuotedRows) {
+    quotedPostAuthorsMap.set(qRow.id, qRow.author_id);
     if (
       normalizePostVisibility(qRow.visibility) === 'followers' &&
       !visibleFollowerQuotedIds.has(qRow.id)
@@ -1290,6 +1302,7 @@ export async function fetchPostEnrichments(
     mentionsMap: mapMentionRows(mentionRows),
     ticketsMap: mapFeedbackTicketRows(ticketRows),
     quotedPostsMap,
+    quotedPostAuthorsMap,
     detachedQuoteKeys,
     quotePermissionsMap: buildQuotePermissionsMap(
       blockedAuthorIds,
@@ -1367,6 +1380,7 @@ export async function hydratePosts(
     mentionsMap,
     ticketsMap,
     quotedPostsMap,
+    quotedPostAuthorsMap,
     detachedQuoteKeys,
     quotePermissionsMap,
     pollsMap,
@@ -1388,6 +1402,7 @@ export async function hydratePosts(
         mentionsMap: new Map<string, ResolvedMention[]>(),
         ticketsMap: new Map<string, FeedbackTicketSummary>(),
         quotedPostsMap: new Map<string, QuotedPostSummary>(),
+        quotedPostAuthorsMap: new Map<string, string>(),
         detachedQuoteKeys: new Set<string>(),
         quotePermissionsMap: new Map(
           rows.map((row) => {
@@ -1411,6 +1426,10 @@ export async function hydratePosts(
       ? detachedQuoteKeys.has(makeDetachedQuoteKey(row.quoted_post_id, row.id))
         ? buildUnavailableQuotedPost(row.quoted_post_id, {
             detached: true,
+            canRestore: Boolean(
+              viewerId &&
+                quotedPostAuthorsMap.get(row.quoted_post_id) === viewerId,
+            ),
             mode: options?.mode,
           })
         : (quotedPostsMap.get(row.quoted_post_id) ??

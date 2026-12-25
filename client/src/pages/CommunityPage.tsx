@@ -2622,6 +2622,42 @@ export function CommunityPage() {
     [setPosts, emitPostSync, showToast],
   );
 
+  const restoringQuotesRef = React.useRef<Set<string>>(new Set());
+
+  const handleRestoreQuote = React.useCallback(
+    async (quotedPostId: string, quotingPostId: string) => {
+      if (!user) {
+        handleRequireAuth();
+        return;
+      }
+      const key = `${quotedPostId}:${quotingPostId}`;
+      if (restoringQuotesRef.current.has(key)) {
+        return;
+      }
+      restoringQuotesRef.current.add(key);
+      try {
+        const res = await api.restoreQuote(quotedPostId, quotingPostId);
+        if (res.quotedPost) {
+          setPosts((prev) =>
+            patchPostInList(prev, quotingPostId, {
+              quotedPost: res.quotedPost,
+            }),
+          );
+          emitPostSync(quotingPostId, { quotedPost: res.quotedPost });
+        }
+        showToast('已恢复引用', 'success');
+      } catch (err) {
+        showToast(
+          err instanceof ApiError ? err.message : '恢复引用失败，请稍后重试',
+          'error',
+        );
+      } finally {
+        restoringQuotesRef.current.delete(key);
+      }
+    },
+    [user, handleRequireAuth, setPosts, emitPostSync, showToast],
+  );
+
   const handleDetachQuote = React.useCallback(
     async (quotedPostId: string, quotingPostId: string) => {
       if (!user) {
@@ -2634,6 +2670,7 @@ export function CommunityPage() {
           id: quotedPostId,
           unavailable: true,
           detached: true,
+          canRestore: true,
           content: '',
           imageUrl: '',
           images: [],
@@ -2646,7 +2683,13 @@ export function CommunityPage() {
           patchPostInList(prev, quotingPostId, { quotedPost: detachedSummary }),
         );
         emitPostSync(quotingPostId, { quotedPost: detachedSummary });
-        showToast('已解除引用');
+        showToast('已解除引用', {
+          duration: 5000,
+          action: {
+            label: '撤销',
+            onClick: () => handleRestoreQuote(quotedPostId, quotingPostId),
+          },
+        });
       } catch (err) {
         showToast(
           err instanceof ApiError ? err.message : '解除引用失败，请稍后重试',
@@ -2654,7 +2697,22 @@ export function CommunityPage() {
         );
       }
     },
-    [user, handleRequireAuth, setPosts, emitPostSync, showToast],
+    [
+      user,
+      handleRequireAuth,
+      setPosts,
+      emitPostSync,
+      showToast,
+      handleRestoreQuote,
+    ],
+  );
+
+  const handleQuoteDetachedChange = React.useCallback(
+    (quotingPostId: string, quotedPost: QuotedPostSummary) => {
+      setPosts((prev) => patchPostInList(prev, quotingPostId, { quotedPost }));
+      emitPostSync(quotingPostId, { quotedPost });
+    },
+    [setPosts, emitPostSync],
   );
 
   const applyAccountTransition = (
@@ -4213,6 +4271,7 @@ export function CommunityPage() {
                         onToggleRepost={handleToggleRepost}
                         onQuotePost={handleRequestQuotePost}
                         onDetachQuote={handleDetachQuote}
+                        onRestoreQuote={handleRestoreQuote}
                         onShareViaDm={handleRequestShareViaDm}
                         onPostShared={handlePostSharedCount}
                         onRequireAuth={handleRequireAuth}
@@ -4275,6 +4334,8 @@ export function CommunityPage() {
                       }}
                       onQuotePost={handleRequestQuotePost}
                       onDetachQuote={handleDetachQuote}
+                      onRestoreQuote={handleRestoreQuote}
+                      onQuoteDetachedChange={handleQuoteDetachedChange}
                       onShareViaDm={handleRequestShareViaDm}
                       onPostShared={handlePostSharedCount}
                       onToast={showToast}
@@ -4342,6 +4403,7 @@ export function CommunityPage() {
                           onStartMessage={handleProfileStartMessage}
                           onQuotePost={handleRequestQuotePost}
                           onDetachQuote={handleDetachQuote}
+                          onRestoreQuote={handleRestoreQuote}
                           onShareViaDm={handleRequestShareViaDm}
                           onPostShared={handlePostSharedCount}
                           onToast={showToast}

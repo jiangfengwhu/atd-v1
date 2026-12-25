@@ -66,6 +66,10 @@ interface BookmarksViewProps extends PostCardAuthorAndSafetyCallbacks {
     quotedPostId: string,
     quotingPostId: string,
   ) => Promise<void> | void;
+  onRestoreQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
   onShareViaDm: (post: PostItem) => void;
   onPostShared: (
     postId: string,
@@ -97,6 +101,7 @@ export const BookmarksView = React.memo(function BookmarksView({
   onSelectTag,
   onQuotePost,
   onDetachQuote,
+  onRestoreQuote,
   onShareViaDm,
   onPostShared,
   onToast,
@@ -793,6 +798,7 @@ export const BookmarksView = React.memo(function BookmarksView({
                 onToggleRepost={handleToggleRepost}
                 onQuotePost={onQuotePost}
                 onDetachQuote={onDetachQuote}
+                onRestoreQuote={onRestoreQuote}
                 onShareViaDm={onShareViaDm}
                 onPostShared={handlePostShared}
                 onPollUpdated={handlePollUpdated}

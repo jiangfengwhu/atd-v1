@@ -2,9 +2,15 @@ import * as React from 'react';
 
 export type ToastVariant = 'info' | 'success' | 'warning' | 'error';
 
+export interface ToastAction {
+  label: string;
+  onClick: () => Promise<void> | void;
+}
+
 export interface ToastOptions {
   variant?: ToastVariant;
   duration?: number;
+  action?: ToastAction;
 }
 
 export type ShowToastFn = (
@@ -17,6 +23,7 @@ export interface ActiveToast {
   message: string;
   variant: ToastVariant;
   duration: number;
+  action?: ToastAction;
 }
 
 export interface ToastContextValue {
@@ -89,13 +96,17 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       const normalized: ToastOptions =
         typeof options === 'string' ? { variant: options } : (options ?? {});
       const variant: ToastVariant = normalized.variant ?? 'info';
-      const duration = normalized.duration ?? DEFAULT_DURATIONS[variant];
+      const defaultDuration = normalized.action
+        ? Math.max(DEFAULT_DURATIONS[variant], 5000)
+        : DEFAULT_DURATIONS[variant];
+      const duration = normalized.duration ?? defaultDuration;
       seqRef.current += 1;
       setToast({
         id: seqRef.current,
         message,
         variant,
         duration,
+        action: normalized.action,
       });
       scheduleDismiss(duration);
     },

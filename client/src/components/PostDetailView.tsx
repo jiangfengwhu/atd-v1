@@ -58,7 +58,10 @@ import {
   getPostSummaryTitle,
   RelatedPostsList,
 } from '@/components/post-detail/RelatedPostsList';
-import { QuotedPostCard } from '@/components/QuotedPostCard';
+import {
+  QuotedPostCard,
+  toQuotedPostSummary,
+} from '@/components/QuotedPostCard';
 import type { ReportTarget } from '@/components/ReportDialog';
 import type { RepostMenuProps } from '@/components/RepostMenu';
 import type { SafetyActionMenuProps } from '@/components/SafetyActionMenu';
@@ -88,6 +91,7 @@ import {
   type PollSummary,
   type PostInteractionTab,
   type PostItem,
+  type QuotedPostSummary,
   type ShareChannel,
   type TrendingTopicItem,
   type UserProfile,
@@ -461,6 +465,14 @@ interface PostDetailViewProps {
     quotedPostId: string,
     quotingPostId: string,
   ) => Promise<void> | void;
+  onRestoreQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
+  onQuoteDetachedChange?: (
+    quotingPostId: string,
+    quotedPost: QuotedPostSummary,
+  ) => void;
   onShareViaDm?: (post: PostItem) => void;
   onPostShared?: (
     postId: string,
@@ -498,6 +510,8 @@ export function PostDetailView({
   onPostDeleted,
   onQuotePost,
   onDetachQuote,
+  onRestoreQuote,
+  onQuoteDetachedChange,
   onShareViaDm,
   onPostShared,
   onToast,
@@ -1998,6 +2012,7 @@ export function PostDetailView({
                                 quotingPostAuthorId={item.author.id}
                                 currentUserId={currentUser?.id ?? null}
                                 onDetachQuote={onDetachQuote}
+                                onRestoreQuote={onRestoreQuote}
                               />
                             )}
                           </>
@@ -2639,6 +2654,7 @@ export function PostDetailView({
                                     quotingPostAuthorId={post.author.id}
                                     currentUserId={currentUser?.id ?? null}
                                     onDetachQuote={onDetachQuote}
+                                    onRestoreQuote={onRestoreQuote}
                                   />
                                 )}
 
@@ -3627,8 +3643,28 @@ export function PostDetailView({
                 : undefined
             }
             onOpenPost={handleOpenPost}
-            onQuoteDetachedChange={() => {
+            onQuoteDetachedChange={(
+              quotingPostId,
+              detached,
+              restoredQuotedPost,
+            ) => {
               if (post) {
+                const nextQuotedPost: QuotedPostSummary = detached
+                  ? {
+                      id: post.id,
+                      unavailable: true,
+                      detached: true,
+                      canRestore: true,
+                      content: '',
+                      imageUrl: '',
+                      images: [],
+                      tags: [],
+                      author: null,
+                      createdAt: null,
+                      editedAt: null,
+                    }
+                  : (restoredQuotedPost ?? toQuotedPostSummary(post));
+                onQuoteDetachedChange?.(quotingPostId, nextQuotedPost);
                 onPostUpdated(post, { kind: 'engagement' });
               }
             }}

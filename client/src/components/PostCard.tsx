@@ -241,6 +241,10 @@ interface PostCardProps extends PostCardAuthorAndSafetyCallbacks {
     quotedPostId: string,
     quotingPostId: string,
   ) => Promise<void> | void;
+  onRestoreQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
   onShareViaDm?: (post: PostItem) => void;
   onPostShared?: (
     postId: string,
@@ -267,6 +271,7 @@ export const PostCard = React.memo(function PostCard({
   onToggleRepost,
   onQuotePost,
   onDetachQuote,
+  onRestoreQuote,
   onShareViaDm,
   onPostShared,
   onToast,
@@ -724,6 +729,7 @@ export const PostCard = React.memo(function PostCard({
                   quotingPostAuthorId={post.author.id}
                   currentUserId={currentUserId}
                   onDetachQuote={onDetachQuote}
+                  onRestoreQuote={onRestoreQuote}
                 />
               )}
             </>

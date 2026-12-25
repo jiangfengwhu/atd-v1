@@ -484,6 +484,10 @@ interface ProfilePostListTabProps extends PostCardAuthorAndSafetyCallbacks {
     quotedPostId: string,
     quotingPostId: string,
   ) => Promise<void> | void;
+  onRestoreQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
   onShareViaDm: (post: PostItem) => void;
   onPostShared: (
     postId: string,
@@ -519,6 +523,7 @@ const ProfilePostListTab = React.memo(function ProfilePostListTab({
   onViewHistory,
   onQuotePost,
   onDetachQuote,
+  onRestoreQuote,
   onShareViaDm,
   onPostShared,
   onPollUpdated,
@@ -577,6 +582,7 @@ const ProfilePostListTab = React.memo(function ProfilePostListTab({
               onToggleRepost={onToggleRepost}
               onQuotePost={onQuotePost}
               onDetachQuote={onDetachQuote}
+              onRestoreQuote={onRestoreQuote}
               onShareViaDm={onShareViaDm}
               onPostShared={onPostShared}
               onPollUpdated={onPollUpdated}
@@ -858,6 +864,10 @@ interface ProfileViewProps extends PostCardAuthorAndSafetyCallbacks {
   onStartMessage: (peerId: string) => void;
   onQuotePost?: (post: PostItem) => void;
   onDetachQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
+  onRestoreQuote?: (
     quotedPostId: string,
     quotingPostId: string,
   ) => Promise<void> | void;
@@ -1336,6 +1346,7 @@ function ProfileViewInner({
   onStartMessage,
   onQuotePost,
   onDetachQuote,
+  onRestoreQuote,
   onShareViaDm,
   onPostShared,
   onToast,
@@ -2737,6 +2748,7 @@ function ProfileViewInner({
       onToggleRepost: handleTogglePostRepost,
       onQuotePost,
       onDetachQuote,
+      onRestoreQuote,
       onShareViaDm,
       onPostShared: handlePostSharedLocal,
       onPollUpdated: handlePollUpdatedLocal,
@@ -2763,6 +2775,7 @@ function ProfileViewInner({
       handleTogglePostRepost,
       onQuotePost,
       onDetachQuote,
+      onRestoreQuote,
       onShareViaDm,
       handlePostSharedLocal,
       handlePollUpdatedLocal,

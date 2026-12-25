@@ -54,6 +54,14 @@ export function ToastViewport({
   onResume,
 }: ToastViewportProps) {
   const toastElRef = React.useRef<HTMLDivElement | null>(null);
+  const [actionPending, setActionPending] = React.useState(false);
+  const latestToastIdRef = React.useRef<number | null>(toast?.id ?? null);
+  latestToastIdRef.current = toast?.id ?? null;
+
+  React.useEffect(() => {
+    void toast?.id;
+    setActionPending(false);
+  }, [toast?.id]);
 
   React.useEffect(() => {
     const el = toastElRef.current;
@@ -73,6 +81,24 @@ export function ToastViewport({
   if (!toast) return null;
 
   const isError = toast.variant === 'error';
+  const toastAction = toast.action;
+
+  const handleActionClick = async () => {
+    if (!toastAction || actionPending) return;
+    const currentId = toast.id;
+    setActionPending(true);
+    onPause();
+    try {
+      await toastAction.onClick();
+      if (latestToastIdRef.current === currentId) {
+        onDismiss();
+      }
+    } finally {
+      if (latestToastIdRef.current === currentId) {
+        setActionPending(false);
+      }
+    }
+  };
 
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-toast-safe z-[60] flex justify-center px-4 md:bottom-6">
@@ -90,6 +116,17 @@ export function ToastViewport({
         <span className="min-w-0 break-words leading-snug">
           {toast.message}
         </span>
+        {toastAction && (
+          <button
+            type="button"
+            disabled={actionPending}
+            onClick={handleActionClick}
+            data-testid="app-toast-action"
+            className="ml-0.5 shrink-0 rounded-full border border-current/25 bg-black/5 px-2.5 py-0.5 text-xs font-semibold transition hover:bg-black/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white/10 dark:hover:bg-white/20"
+          >
+            {toastAction.label}
+          </button>
+        )}
         <button
           type="button"
           onClick={onDismiss}

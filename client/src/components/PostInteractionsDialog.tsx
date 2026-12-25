@@ -38,6 +38,7 @@ import {
   type PostInteractionUserItem,
   type PostItem,
   type PostQuoteInteractionItem,
+  type QuotedPostSummary,
   type UserProfile,
 } from '@/lib/api';
 import { cn, formatRelativeTime } from '@/lib/utils';
@@ -53,7 +54,11 @@ export interface PostInteractionsDialogProps {
   onRequireAuth: () => void;
   onOpenAuthor?: (userId: string) => void;
   onOpenPost?: (postId: string) => void;
-  onQuoteDetachedChange?: (quotingPostId: string, detached: boolean) => void;
+  onQuoteDetachedChange?: (
+    quotingPostId: string,
+    detached: boolean,
+    restoredQuotedPost?: QuotedPostSummary,
+  ) => void;
   onToast?: ShowToastFn;
 }
 
@@ -266,17 +271,19 @@ export function PostInteractionsDialog({
       });
 
       try {
+        let restoredQuotedPost: QuotedPostSummary | undefined;
         if (nextDetached) {
           await api.detachQuote(postId, quote.id);
         } else {
-          await api.restoreQuote(postId, quote.id);
+          const res = await api.restoreQuote(postId, quote.id);
+          restoredQuotedPost = res.quotedPost;
         }
         quotesList.setItems((prev) =>
           prev.map((item) =>
             item.id === quote.id ? { ...item, isDetached: nextDetached } : item,
           ),
         );
-        onQuoteDetachedChange?.(quote.id, nextDetached);
+        onQuoteDetachedChange?.(quote.id, nextDetached, restoredQuotedPost);
         onToast?.(nextDetached ? '已解除引用' : '已恢复引用');
       } catch (err) {
         onToast?.(

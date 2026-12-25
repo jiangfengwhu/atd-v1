@@ -44,6 +44,7 @@
     "tests/post-sync-patch.test.ts",
     "tests/profile-link-diagnostics.test.ts",
     "tests/profile-media.test.ts",
+    "tests/quote-inline-restore-ui.test.ts",
     "tests/realtime-client.test.ts",
     "tests/reply-policy-labels.test.ts",
     "tests/safety-sync.test.ts",
