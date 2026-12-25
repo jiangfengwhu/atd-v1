@@ -146,11 +146,37 @@ export function withNoIndexHeader(res: Response): Response {
   });
 }
 
+const PUBLIC_UPLOAD_ASSET_PREFIX = '/api/uploads/';
+
+export function isPublicUploadAssetPath(pathname: string): boolean {
+  if (!pathname.startsWith(PUBLIC_UPLOAD_ASSET_PREFIX)) {
+    return false;
+  }
+  const assetId = pathname.slice(PUBLIC_UPLOAD_ASSET_PREFIX.length);
+  return (
+    assetId.length > 0 &&
+    !assetId.includes('/') &&
+    assetId !== '.' &&
+    assetId !== '..'
+  );
+}
+
 export const noIndexApiMiddleware: MiddlewareHandler<AppEnv> = async (
   c,
   next,
 ) => {
   await next();
+  const method = c.req.method.toUpperCase();
+  const status = c.res.status;
+  const isIndexableUploadStatus =
+    (status >= 200 && status < 300) || status === 304;
+  if (
+    (method === 'GET' || method === 'HEAD') &&
+    isPublicUploadAssetPath(c.req.path) &&
+    isIndexableUploadStatus
+  ) {
+    return;
+  }
   c.res = withNoIndexHeader(c.res);
 };
 
@@ -981,6 +1007,7 @@ seoRoutes.get('/robots.txt', (c) => {
     'User-agent: *',
     'Allow: /',
     'Disallow: /admin',
+    'Allow: /api/uploads/',
     'Disallow: /api/',
     'Disallow: /bookmarks',
     'Disallow: /notifications',

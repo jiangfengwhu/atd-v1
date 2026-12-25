@@ -6,6 +6,7 @@ import type {
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { MAX_IMAGE_BYTES } from '../src/lib/validation';
+import { noIndexApiMiddleware } from '../src/routes/seo';
 import {
   buildUploadCacheKey,
   toResponseBody,
@@ -14,6 +15,7 @@ import {
 import type { AppEnv } from '../src/types';
 
 const app = new Hono<AppEnv>();
+app.use('/api/*', noIndexApiMiddleware);
 app.route('/api/uploads', uploadRoutes);
 
 interface MediaAssetRow {
@@ -138,6 +140,7 @@ describe('GET /api/uploads/:id edge cache and zero-copy buffer behavior', () => 
       );
 
       assert.equal(missRes.status, 200);
+      assert.equal(missRes.headers.get('x-robots-tag'), null);
       assert.equal(getQueryCount(), 1, 'Cache miss should query D1 once');
       assert.equal(missRes.headers.get('content-type'), 'image/png');
       assert.equal(missRes.headers.get('x-content-type-options'), 'nosniff');
@@ -166,6 +169,7 @@ describe('GET /api/uploads/:id edge cache and zero-copy buffer behavior', () => 
       );
 
       assert.equal(hitRes.status, 200);
+      assert.equal(hitRes.headers.get('x-robots-tag'), null);
       assert.equal(getQueryCount(), 1, 'Cache hit must not query D1');
       assert.equal(
         exec2.pending.length,
@@ -218,6 +222,10 @@ describe('GET /api/uploads/:id edge cache and zero-copy buffer behavior', () => 
         exec404.ctx as never,
       );
       assert.equal(notFoundRes.status, 404);
+      assert.equal(
+        notFoundRes.headers.get('x-robots-tag'),
+        'noindex, nofollow',
+      );
       await Promise.all(exec404.pending);
       assert.equal(putCount, 0, '404 response must never be cached');
       assert.equal(exec404.pending.length, 0);
@@ -229,6 +237,7 @@ describe('GET /api/uploads/:id edge cache and zero-copy buffer behavior', () => 
         exec500.ctx as never,
       );
       assert.equal(corruptRes.status, 500);
+      assert.equal(corruptRes.headers.get('x-robots-tag'), 'noindex, nofollow');
       await Promise.all(exec500.pending);
       assert.equal(putCount, 0, '500 response must never be cached');
       assert.equal(exec500.pending.length, 0);
@@ -421,5 +430,44 @@ describe('GET /api/uploads/:id edge cache and zero-copy buffer behavior', () => 
     );
     assert.equal(key.method, 'GET');
     assert.equal(key.url, 'https://example.com/api/uploads/abc%20123');
+  });
+
+  it('omits X-Robots-Tag on HEAD 200 responses and keeps it on POST /api/uploads', async () => {
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03, 0x04,
+    ]);
+    const { db } = createMockD1({
+      'head-asset': { mime_type: 'image/png', data: pngBytes },
+    });
+
+    await withMockCaches(undefined, async () => {
+      const headRes = await app.fetch(
+        new Request('https://cdn.example.com/api/uploads/head-asset', {
+          method: 'HEAD',
+        }),
+        { DB: db } as never,
+      );
+      assert.equal(headRes.status, 200);
+      assert.equal(headRes.headers.get('x-robots-tag'), null);
+      assert.equal(headRes.headers.get('content-type'), 'image/png');
+      assert.equal(headRes.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(
+        headRes.headers.get('cache-control'),
+        'public, max-age=31536000, immutable',
+      );
+      assert.equal(
+        headRes.headers.get('content-security-policy'),
+        "default-src 'none'; sandbox",
+      );
+
+      const postRes = await app.fetch(
+        new Request('https://cdn.example.com/api/uploads', {
+          method: 'POST',
+        }),
+        { DB: db } as never,
+      );
+      assert.equal(postRes.status, 401);
+      assert.equal(postRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    });
   });
 });
