@@ -42,7 +42,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import type { AccountSecurityTab } from '@/components/AccountSecurityDialog';
-import { AuthGateCard } from '@/components/AuthGateCard';
+import type { AuthGateCardProps } from '@/components/AuthGateCard';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import type { DiscoverCardsProps } from '@/components/DiscoverSidebar';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
@@ -118,6 +118,7 @@ import {
   buildFeedHref,
   buildModerationListHref,
   buildPostHref,
+  buildStarterPackHref,
   buildTopicRssHref,
   buildTopicsIndexHref,
   buildUserHref,
@@ -126,6 +127,7 @@ import {
   handleClientNavigation,
   parseRouteLocation,
   resolveCanonicalPath,
+  resolveCommunityPageTitle,
 } from '@/lib/routes';
 import {
   applyThreadMuteStateToPosts,
@@ -333,6 +335,23 @@ const ModerationListDetailView = React.lazy(() =>
     default: m.ModerationListDetailView,
   })),
 );
+const LazyAuthGateCard = React.lazy(() =>
+  import('@/components/AuthGateCard').then((m) => ({
+    default: m.AuthGateCard,
+  })),
+);
+function AuthGateCard(props: AuthGateCardProps) {
+  return (
+    <React.Suspense fallback={<ViewFallback />}>
+      <LazyAuthGateCard {...props} />
+    </React.Suspense>
+  );
+}
+const StarterPackDetailView = React.lazy(() =>
+  import('@/components/StarterPackDetailView').then((m) => ({
+    default: m.StarterPackDetailView,
+  })),
+);
 
 export function CommunityPage() {
   const initialRoute = React.useMemo(
@@ -383,6 +402,9 @@ export function CommunityPage() {
   const [viewingModerationListId, setViewingModerationListId] = React.useState<
     string | null
   >(initialRoute.moderationListId);
+  const [viewingStarterPackId, setViewingStarterPackId] = React.useState<
+    string | null
+  >(initialRoute.starterPackId);
   const [messagePeerId, setMessagePeerId] = React.useState<string | null>(null);
   const [hasActiveMessagePeer, setHasActiveMessagePeer] = React.useState(false);
   const [messagesUnread, setMessagesUnread] = React.useState(0);
@@ -727,6 +749,7 @@ export function CommunityPage() {
       setActiveNav(parsed.view);
       setViewingUserId(parsed.profileUserId);
       setViewingModerationListId(parsed.moderationListId);
+      setViewingStarterPackId(parsed.starterPackId);
       setDetailPostId(parsed.detailPostId);
       setDetailCommentId(parsed.detailCommentId);
       if (parsed.view === 'feed' && !parsed.detailPostId) {
@@ -1200,42 +1223,15 @@ export function CommunityPage() {
       ) {
         nextTitle = `${user.nickname}的主页 - ${siteName}`;
       }
-    } else if (activeNav === 'topics') {
-      nextTitle =
-        topicsPage > 1
-          ? `热门话题目录 - 第 ${topicsPage} 页 - ${siteName}`
-          : `热门话题目录 - ${siteName}`;
-    } else if (activeNav === 'bookmarks') {
-      nextTitle = `我的收藏 - ${siteName}`;
-    } else if (activeNav === 'notifications') {
-      nextTitle = `消息通知 - ${siteName}`;
-    } else if (activeNav === 'messages') {
-      nextTitle = `站内私信 - ${siteName}`;
-    } else if (activeNav === 'moderation_list') {
-      nextTitle = `公开治理名单 - ${siteName}`;
-    } else if (activeNav === 'feed') {
-      if (activeTag) {
-        if (sort === 'hot') {
-          nextTitle =
-            page > 1
-              ? `#${activeTag} - 最热动态 - 第 ${page} 页 - ${siteName}`
-              : `#${activeTag} - 最热动态 - ${siteName}`;
-        } else {
-          nextTitle =
-            page > 1
-              ? `#${activeTag} - 第 ${page} 页 - ${siteName}`
-              : `#${activeTag} - ${siteName}`;
-        }
-      } else if (sort === 'hot') {
-        nextTitle =
-          page > 1
-            ? `最热动态 - 第 ${page} 页 - ${siteName}`
-            : `最热动态 - ${siteName}`;
-      } else if (page > 1) {
-        nextTitle = `第 ${page} 页 - ${siteName}`;
-      } else {
-        nextTitle = siteName;
-      }
+    } else {
+      nextTitle = resolveCommunityPageTitle({
+        activeNav,
+        siteName,
+        activeTag,
+        sort,
+        page,
+        topicsPage,
+      });
     }
 
     if (nextTitle && document.title !== nextTitle) {
@@ -1246,6 +1242,7 @@ export function CommunityPage() {
       activeNav,
       detailPostId,
       viewingUserId,
+      starterPackId: viewingStarterPackId,
       currentUserId: user?.id,
       activeTag,
       listId: activeListId,
@@ -1332,6 +1329,7 @@ export function CommunityPage() {
     detailPostMeta,
     viewingProfileMeta,
     viewingUserId,
+    viewingStarterPackId,
     user,
   ]);
 
@@ -1736,34 +1734,32 @@ export function CommunityPage() {
     );
   };
 
-  const goModerationList = (listId: string) => {
+  const navigateTopView = (nav: ActiveNav, url: string) => {
     setDetailPostId(null);
-    setActiveNav('moderation_list');
+    setActiveNav(nav);
     setViewingUserId(null);
-    setViewingModerationListId(listId);
     setAccountMenuOpen(false);
     setDiscoverDrawerOpen(false);
-    syncUrl(buildModerationListHref(listId));
-    if (mainRef.current) {
-      mainRef.current.scrollTo({ top: 0 });
-    }
+    syncUrl(url);
+    mainRef.current?.scrollTo({ top: 0 });
     window.scrollTo({ top: 0 });
+  };
+
+  const goModerationList = (listId: string) => {
+    setViewingModerationListId(listId);
+    navigateTopView('moderation_list', buildModerationListHref(listId));
+  };
+
+  const goStarterPack = (packId: string) => {
+    setViewingStarterPackId(packId);
+    navigateTopView('starter_pack', buildStarterPackHref(packId));
   };
 
   const goTopicsIndex = (targetPage = 1) => {
     const safePage =
       Number.isInteger(targetPage) && targetPage >= 1 ? targetPage : 1;
-    setDetailPostId(null);
-    setActiveNav('topics');
-    setViewingUserId(null);
     setTopicsPage(safePage);
-    setAccountMenuOpen(false);
-    setDiscoverDrawerOpen(false);
-    syncUrl(buildTopicsIndexHref(safePage));
-    if (mainRef.current) {
-      mainRef.current.scrollTo({ top: 0 });
-    }
-    window.scrollTo({ top: 0 });
+    navigateTopView('topics', buildTopicsIndexHref(safePage));
   };
 
   const goBookmarks = () => {
@@ -1774,55 +1770,46 @@ export function CommunityPage() {
     syncUrl('/bookmarks');
   };
 
-  const goNotifications = () => {
+  const runOrRequireAuth = (action: () => void) => {
     setAccountMenuOpen(false);
     if (!user) {
-      requireAuthThen(() => {
-        setDetailPostId(null);
-        setActiveNav('notifications');
-        syncUrl('/notifications');
-      });
+      requireAuthThen(action);
       return;
     }
-    setDetailPostId(null);
-    setActiveNav('notifications');
-    syncUrl('/notifications');
+    action();
+  };
+
+  const goNotifications = () => {
+    runOrRequireAuth(() => {
+      setDetailPostId(null);
+      setActiveNav('notifications');
+      syncUrl('/notifications');
+    });
   };
 
   const goMessages = (peerId?: string) => {
-    setAccountMenuOpen(false);
-    if (!user) {
-      requireAuthThen(() => {
-        setDetailPostId(null);
-        setActiveNav('messages');
-        setMessagePeerId(peerId ?? null);
-        syncUrl('/messages');
-      });
-      return;
-    }
-    setDetailPostId(null);
-    setActiveNav('messages');
-    setMessagePeerId(peerId ?? null);
-    syncUrl('/messages');
+    runOrRequireAuth(() => {
+      setDetailPostId(null);
+      setActiveNav('messages');
+      setMessagePeerId(peerId ?? null);
+      syncUrl('/messages');
+    });
   };
 
   const goMyProfile = () => {
     setAccountMenuOpen(false);
+    const enter = (uid: string) => {
+      setDetailPostId(null);
+      setActiveNav('profile');
+      setViewingUserId(uid);
+      setProfilePage(1);
+      syncUrl('/profile');
+    };
     if (!user) {
-      requireAuthThen(() => {
-        setDetailPostId(null);
-        setActiveNav('profile');
-        setViewingUserId('me');
-        setProfilePage(1);
-        syncUrl('/profile');
-      });
+      requireAuthThen(() => enter('me'));
       return;
     }
-    setDetailPostId(null);
-    setActiveNav('profile');
-    setViewingUserId(user.id);
-    setProfilePage(1);
-    syncUrl('/profile');
+    enter(user.id);
   };
 
   const goUserProfile = React.useCallback(
@@ -4713,6 +4700,25 @@ export function CommunityPage() {
                   </div>
                 )}
 
+                {activeNav === 'starter_pack' && viewingStarterPackId && (
+                  <div className="pt-5">
+                    <React.Suspense fallback={<ViewFallback />}>
+                      <StarterPackDetailView
+                        packId={viewingStarterPackId}
+                        user={user}
+                        onGoBack={handleGoFeed}
+                        onOpenUserProfile={goUserProfile}
+                        onRequireAuth={requireAuthThen}
+                        onToast={showToast}
+                        onFollowStateChanged={() => {
+                          setProfileRefreshKey((k) => k + 1);
+                          setDiscoverRefreshKey((k) => k + 1);
+                        }}
+                      />
+                    </React.Suspense>
+                  </div>
+                )}
+
                 {activeNav === 'notifications' && (
                   <div className="pt-5">
                     {user ? (
@@ -4798,6 +4804,7 @@ export function CommunityPage() {
                           onOpenDataExport={() => setDataExportOpen(true)}
                           onOpenPost={openPostDetail}
                           onOpenUserProfile={goUserProfile}
+                          onOpenStarterPack={goStarterPack}
                           onSelectTag={handleSelectTagFromAnyView}
                           onStartMessage={(peerId) => goMessages(peerId)}
                           onQuotePost={handleRequestQuotePost}

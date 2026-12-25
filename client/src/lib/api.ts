@@ -430,6 +430,7 @@ export interface PublicUserProfile {
   commentsCount: number;
   repliesCount: number;
   bookmarksCount?: number;
+  starterPacksCount?: number;
   isFollowing: boolean;
   hideReposts?: boolean;
   isPrivate?: boolean;
@@ -984,6 +985,59 @@ export class ApiError extends Error {
     this.status = status;
     this.kind = kind ?? (status === 401 ? 'unauthorized' : 'server');
   }
+}
+
+export interface UserStarterPackCreator {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+}
+
+export interface UserStarterPackPreviewMember {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+}
+
+export interface UserStarterPackMember {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  followersCount: number;
+  isPrivate: boolean;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  addedAt: string;
+  isSelf: boolean;
+  isFollowing: boolean;
+  hasRequestedFollow: boolean;
+  followsYou: boolean;
+}
+
+export interface UserStarterPackItem {
+  id: string;
+  ownerId: string;
+  title: string;
+  description: string;
+  membersCount: number;
+  createdAt: string;
+  updatedAt: string;
+  isOwner: boolean;
+  creator: UserStarterPackCreator;
+  previewMembers?: UserStarterPackPreviewMember[];
+}
+
+export interface StarterPackFollowAllResponse extends BatchFollowResponse {
+  packId: string;
+  alreadyFollowingCount: number;
+  skippedCount: number;
 }
 
 export interface RequestJsonInit extends RequestInit {
@@ -1677,6 +1731,86 @@ export const api = {
       `/api/discover/starter-packs${qs ? `?${qs}` : ''}`,
     );
   },
+
+  // User Starter Packs (independent public shareable packs)
+  listUserStarterPacks: (userId?: string) => {
+    const qs = userId ? `?userId=${encodeURIComponent(userId)}` : '';
+    return requestJson<{
+      packs: UserStarterPackItem[];
+      total: number;
+      maxPacksPerUser: number;
+    }>(`/api/starter-packs${qs}`, { skipUnauthorizedEvent: true });
+  },
+
+  getUserStarterPack: (packId: string) =>
+    requestJson<{
+      pack: UserStarterPackItem;
+      members: UserStarterPackMember[];
+    }>(`/api/starter-packs/${encodeURIComponent(packId)}`, {
+      skipUnauthorizedEvent: true,
+    }),
+
+  createUserStarterPack: (data: {
+    title: string;
+    description?: string;
+    memberUserIds?: string[];
+  }) =>
+    requestJson<{
+      pack: UserStarterPackItem;
+      members: UserStarterPackMember[];
+    }>('/api/starter-packs', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  updateUserStarterPack: (
+    packId: string,
+    data: {
+      title?: string;
+      description?: string;
+      memberUserIds?: string[];
+    },
+  ) =>
+    requestJson<{
+      pack: UserStarterPackItem;
+      members: UserStarterPackMember[];
+    }>(`/api/starter-packs/${encodeURIComponent(packId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
+
+  deleteUserStarterPack: (packId: string) =>
+    requestJson<{ ok: true; id: string }>(
+      `/api/starter-packs/${encodeURIComponent(packId)}`,
+      { method: 'DELETE' },
+    ),
+
+  addStarterPackMember: (packId: string, userId: string) =>
+    requestJson<{
+      ok: true;
+      added: boolean;
+      member: UserStarterPackMember | null;
+      membersCount: number;
+    }>(`/api/starter-packs/${encodeURIComponent(packId)}/members`, {
+      method: 'POST',
+      body: JSON.stringify({ userId }),
+    }),
+
+  removeStarterPackMember: (packId: string, userId: string) =>
+    requestJson<{
+      ok: true;
+      removed: boolean;
+      membersCount: number;
+    }>(
+      `/api/starter-packs/${encodeURIComponent(packId)}/members/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' },
+    ),
+
+  followAllStarterPack: (packId: string) =>
+    requestJson<StarterPackFollowAllResponse>(
+      `/api/starter-packs/${encodeURIComponent(packId)}/follow-all`,
+      { method: 'POST' },
+    ),
 
   // Posts
   listPosts: (params: {

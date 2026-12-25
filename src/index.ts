@@ -33,6 +33,7 @@ import {
   withNoIndexHeader,
 } from './routes/seo';
 import { captureServerErrorToAutoDev, signalsRoutes } from './routes/signals';
+import { starterPackRoutes } from './routes/starter-packs';
 import { topicRoutes } from './routes/topics';
 import { uploadRoutes } from './routes/uploads';
 import { userRoutes } from './routes/users';
@@ -115,6 +116,7 @@ app.route('/api/reports', reportRoutes);
 app.route('/api/safety', safetyRoutes);
 app.route('/api/discover', discoverRoutes);
 app.route('/api/saved-searches', savedSearchRoutes);
+app.route('/api/starter-packs', starterPackRoutes);
 app.route('/api/topics', topicRoutes);
 app.route('/api/link-preview', linkPreviewRoutes);
 app.route('/api', signalsRoutes);

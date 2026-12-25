@@ -8,7 +8,8 @@ export type ActiveNav =
   | 'notifications'
   | 'messages'
   | 'profile'
-  | 'moderation_list';
+  | 'moderation_list'
+  | 'starter_pack';
 
 export type FeedSort = 'latest' | 'hot' | 'following';
 
@@ -18,6 +19,7 @@ export interface RouteState {
   detailPostId: string | null;
   detailCommentId: string | null;
   moderationListId: string | null;
+  starterPackId: string | null;
   activeTag: string;
   listId: string;
   query: string;
@@ -67,6 +69,7 @@ function createRouteState(overrides?: Partial<RouteState>): RouteState {
     detailPostId: null,
     detailCommentId: null,
     moderationListId: null,
+    starterPackId: null,
     activeTag: '',
     listId: '',
     ...EMPTY_SEARCH_FILTERS,
@@ -130,6 +133,17 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       return createRouteState({
         view: 'moderation_list',
         moderationListId: decoded,
+      });
+    }
+  }
+  if (pathname.startsWith('/starter-packs/')) {
+    const rawSegment =
+      pathname.slice('/starter-packs/'.length).split('/')[0] ?? '';
+    const decoded = safeDecodeURIComponent(rawSegment)?.trim();
+    if (decoded) {
+      return createRouteState({
+        view: 'starter_pack',
+        starterPackId: decoded,
       });
     }
   }
@@ -328,10 +342,15 @@ export function buildModerationListHref(listId: string): string {
   return `/moderation-lists/${encodeURIComponent(listId)}`;
 }
 
+export function buildStarterPackHref(packId: string): string {
+  return `/starter-packs/${encodeURIComponent(packId)}`;
+}
+
 export interface CanonicalPathOptions {
   activeNav: ActiveNav;
   detailPostId: string | null;
   viewingUserId: string | null;
+  starterPackId?: string | null;
   currentUserId?: string;
   activeTag?: string;
   listId?: string;
@@ -372,6 +391,11 @@ export function resolveCanonicalPath(
     return buildUserHref(profileId, options.page);
   }
 
+  if (options.activeNav === 'starter_pack') {
+    const packId = options.starterPackId?.trim();
+    return packId ? buildStarterPackHref(packId) : null;
+  }
+
   if (options.activeNav === 'topics') {
     return buildTopicsIndexHref(options.page);
   }
@@ -397,6 +421,49 @@ export function resolveCanonicalPath(
     sort: 'latest',
     page: options.page,
   });
+}
+
+export function resolveCommunityPageTitle(options: {
+  activeNav: ActiveNav;
+  siteName: string;
+  activeTag: string;
+  sort: FeedSort;
+  page: number;
+  topicsPage: number;
+}): string | null {
+  const { activeNav, siteName, activeTag, sort, page, topicsPage } = options;
+  if (activeNav === 'topics') {
+    return topicsPage > 1
+      ? `热门话题目录 - 第 ${topicsPage} 页 - ${siteName}`
+      : `热门话题目录 - ${siteName}`;
+  }
+  if (activeNav === 'bookmarks') return `我的收藏 - ${siteName}`;
+  if (activeNav === 'notifications') return `消息通知 - ${siteName}`;
+  if (activeNav === 'messages') return `站内私信 - ${siteName}`;
+  if (activeNav === 'moderation_list') return `公开治理名单 - ${siteName}`;
+  if (activeNav === 'starter_pack') return `关注包 - ${siteName}`;
+  if (activeNav === 'feed') {
+    if (activeTag) {
+      if (sort === 'hot') {
+        return page > 1
+          ? `#${activeTag} - 最热动态 - 第 ${page} 页 - ${siteName}`
+          : `#${activeTag} - 最热动态 - ${siteName}`;
+      }
+      return page > 1
+        ? `#${activeTag} - 第 ${page} 页 - ${siteName}`
+        : `#${activeTag} - ${siteName}`;
+    }
+    if (sort === 'hot') {
+      return page > 1
+        ? `最热动态 - 第 ${page} 页 - ${siteName}`
+        : `最热动态 - ${siteName}`;
+    }
+    if (page > 1) {
+      return `第 ${page} 页 - ${siteName}`;
+    }
+    return siteName;
+  }
+  return null;
 }
 
 export type AdminTab = 'reports' | 'tickets' | 'posts' | 'trends' | 'settings';

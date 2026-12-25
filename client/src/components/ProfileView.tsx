@@ -24,6 +24,7 @@ import {
   MessageSquare,
   RefreshCw,
   Shield,
+  Sparkles,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
@@ -110,8 +111,22 @@ const ImageLightboxDialog = React.lazy(() =>
   })),
 );
 
+const ProfileStarterPacksTab = React.lazy(() =>
+  import('@/components/ProfileStarterPacksTab').then((m) => ({
+    default: m.ProfileStarterPacksTab,
+  })),
+);
+
 type ActivityTab =
-  'posts' | 'media' | 'likes' | 'bookmarks' | 'comments' | 'replies';
+  | 'posts'
+  | 'media'
+  | 'likes'
+  | 'bookmarks'
+  | 'comments'
+  | 'replies'
+  | 'starter-packs';
+
+type ApiActivityTab = Exclude<ActivityTab, 'starter-packs'>;
 
 interface ActivityPaginationState {
   loadedCount: number;
@@ -524,6 +539,7 @@ interface ProfileViewProps extends PostCardAuthorAndSafetyCallbacks {
   onPinChanged?: (postId: string, pinned: boolean, authorId: string) => void;
   onCurrentUserUpdated: (user: UserProfile) => void;
   onUserListsChanged?: () => void;
+  onOpenStarterPack?: (packId: string) => void;
   onProfileLoaded?: (
     profile: PublicUserProfile | null,
     error: string | null,
@@ -566,6 +582,7 @@ export function ProfileView({
   onViewHistory,
   onCurrentUserUpdated,
   onUserListsChanged,
+  onOpenStarterPack,
   onProfileLoaded,
 }: ProfileViewProps) {
   const [profile, setProfile] = React.useState<PublicUserProfile | null>(null);
@@ -696,6 +713,9 @@ export function ProfileView({
     getId: (item) => item.id,
     defaultErrorMessage: '加载动态记录失败',
     fetchPage: async (offset, limit) => {
+      if (effectiveTab === 'starter-packs') {
+        return { items: [], total: 0 };
+      }
       const res = await api.getUserActivity(
         userId,
         effectiveTab,
@@ -720,7 +740,11 @@ export function ProfileView({
     }
 
     if (isMutedWordSafetyAction(event.action)) {
-      if (hidden || isProfileBlockedRef.current) {
+      if (
+        hidden ||
+        isProfileBlockedRef.current ||
+        effectiveTab === 'starter-packs'
+      ) {
         lastLoadedActivityKeyRef.current = null;
         return;
       }
@@ -860,7 +884,7 @@ export function ProfileView({
   }, [userId, refreshKey]);
 
   const loadActivity = React.useCallback(
-    async (tab: ActivityTab) => {
+    async (tab: ApiActivityTab) => {
       await activity.loadInitial(async (offset, limit, isCurrent) => {
         try {
           const res = await api.getUserActivity(userId, tab, limit, offset);
@@ -900,6 +924,9 @@ export function ProfileView({
         lastLoadedActivityKeyRef.current = null;
         activity.reset();
       }
+      return;
+    }
+    if (effectiveTab === 'starter-packs') {
       return;
     }
     const nextKey = `${userId}:${effectiveTab}:${refreshKey}`;
@@ -2581,12 +2608,19 @@ export function ProfileView({
                 count: profile.repliesCount,
                 icon: CornerDownRight,
               },
+              {
+                value: 'starter-packs' as const,
+                label: '关注包',
+                count: profile.starterPacksCount ?? 0,
+                icon: Sparkles,
+              },
             ].map((tab) => {
               const Icon = tab.icon;
               return (
                 <Tabs.Trigger
                   key={tab.value}
                   value={tab.value}
+                  data-testid={`profile-tab-${tab.value}`}
                   className={cn(
                     'inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition',
                     'data-[state=active]:bg-accent data-[state=active]:text-accent-foreground data-[state=active]:shadow-sm',
@@ -2601,7 +2635,36 @@ export function ProfileView({
             })}
           </Tabs.List>
 
-          {activity.loading || loadedTab !== effectiveTab ? (
+          {effectiveTab === 'starter-packs' ? (
+            <React.Suspense
+              fallback={
+                <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
+                  <Loader2 className="h-6 w-6 animate-spin text-accent" />
+                </div>
+              }
+            >
+              <ProfileStarterPacksTab
+                profileUserId={profile.id}
+                isSelf={profile.isSelf}
+                refreshKey={refreshKey}
+                onOpenStarterPack={(packId) => {
+                  if (onOpenStarterPack) {
+                    onOpenStarterPack(packId);
+                  } else {
+                    window.location.assign(
+                      `/starter-packs/${encodeURIComponent(packId)}`,
+                    );
+                  }
+                }}
+                onCountChanged={(count) => {
+                  setProfile((prev) =>
+                    prev ? { ...prev, starterPacksCount: count } : prev,
+                  );
+                }}
+                onToast={onToast}
+              />
+            </React.Suspense>
+          ) : activity.loading || loadedTab !== effectiveTab ? (
             <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
               <Loader2 className="h-6 w-6 animate-spin text-accent" />
             </div>
