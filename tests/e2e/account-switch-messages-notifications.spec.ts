@@ -121,15 +121,12 @@ test.describe
         await draftInput.fill(draftText);
         await expect(draftInput).toHaveValue(draftText);
 
-        // 护栏验证：普通个人资料编辑不会重建 MessagesView，草稿应保留
-        await openAccountMenu(page, userA.nickname);
-        await page.getByRole('menuitem', { name: '编辑资料' }).click();
-        const profileDialog = page.getByRole('dialog');
-        await expect(profileDialog).toBeVisible({ timeout: 10000 });
-        const bioInput = profileDialog.locator('textarea');
-        await bioInput.fill('更新后的简介，不应清空私信草稿');
-        await profileDialog.getByRole('button', { name: '保存资料' }).click();
-        await expect(profileDialog).toBeHidden({ timeout: 10000 });
+        // 护栏验证：私信页内修改隐私设置不会重建 MessagesView，草稿应保留
+        await page.getByRole('button', { name: '隐私设置' }).click();
+        const privacyPopover = page.getByTestId('dm-privacy-popover');
+        await expect(privacyPopover).toBeVisible({ timeout: 10000 });
+        await page.getByRole('button', { name: '隐私设置' }).click();
+        await expect(privacyPopover).toBeHidden({ timeout: 10000 });
         await expect(draftInput).toHaveValue(draftText);
 
         // 切换至账号乙：旧草稿、旧聊天记录和旧会话列表应全部清空并加载账号乙会话

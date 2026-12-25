@@ -1,3 +1,4 @@
+import type { PostLanguageCode } from '@shared/languages';
 import {
   Loader2,
   MessageSquareOff,
@@ -7,7 +8,9 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import * as React from 'react';
+import { AccessibilityPreferencesCard } from '@/components/AccessibilityPreferencesCard';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { LanguagePreferencesCard } from '@/components/LanguagePreferencesCard';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
@@ -116,6 +119,11 @@ export interface FollowingFeedPreferencesPanelProps {
   active: boolean;
   user: UserProfile;
   onPreferencesUpdated: (next: FeedPreferenceState) => void;
+  onLanguagePreferencesUpdated?: (prefs: {
+    preferredLanguages: PostLanguageCode[];
+    defaultPostLanguage: PostLanguageCode | null;
+  }) => void;
+  onAccessibilityUpdated?: (requireAltText: boolean) => void;
   onOpenUser: (userId: string) => void;
   onToast?: ShowToastFn;
 }
@@ -124,6 +132,8 @@ export function FollowingFeedPreferencesPanel({
   active,
   user,
   onPreferencesUpdated,
+  onLanguagePreferencesUpdated,
+  onAccessibilityUpdated,
   onOpenUser,
   onToast,
 }: FollowingFeedPreferencesPanelProps) {
@@ -391,6 +401,22 @@ export function FollowingFeedPreferencesPanel({
             })}
           </ul>
         )}
+      </section>
+
+      <section className="space-y-3">
+        <LanguagePreferencesCard
+          user={user}
+          onLanguagePreferencesUpdated={onLanguagePreferencesUpdated}
+          onNotify={(msg, tone = 'info') => onToast?.(msg, tone)}
+        />
+      </section>
+
+      <section className="space-y-3">
+        <AccessibilityPreferencesCard
+          user={user}
+          onAccessibilityUpdated={onAccessibilityUpdated}
+          onNotify={(msg, tone = 'info') => onToast?.(msg, tone)}
+        />
       </section>
     </div>
   );

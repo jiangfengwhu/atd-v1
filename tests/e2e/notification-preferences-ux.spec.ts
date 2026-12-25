@@ -34,16 +34,16 @@ test.describe
       await page.setViewportSize({ width: 1280, height: 860 });
       await loginPageUser(page, makeEmail('notif-desktop'), '通知桌面测试');
 
-      // 打开桌面端账号菜单
+      // 打开桌面端账号菜单 -> 设置中心 -> 通知偏好
       await page.locator('button[aria-label^="个人资料"]').click();
-      const desktopNotifBtn = page.getByTestId(
-        'desktop-account-notification-settings-btn',
+      const desktopSettingsBtn = page.getByTestId(
+        'desktop-account-settings-center-btn',
       );
-      await expect(desktopNotifBtn).toBeVisible();
-
-      // 点击直达通知设置弹窗（无需先跳转到通知中心）
-      await desktopNotifBtn.click();
-      const dialog = page.getByTestId('notification-preferences-dialog');
+      await expect(desktopSettingsBtn).toBeVisible();
+      await desktopSettingsBtn.click();
+      await expect(page.getByTestId('settings-page')).toBeVisible();
+      await page.getByTestId('settings-nav-notifications').click();
+      const dialog = page.getByTestId('settings-section-notifications');
       await expect(dialog).toBeVisible();
 
       // 默认四类来源维度均为“正常接收”
@@ -244,16 +244,18 @@ test.describe
       const mobileAccountDialog = page.getByTestId('mobile-account-dialog');
       await expect(mobileAccountDialog).toBeVisible();
 
-      const mobileNotifBtn = page.getByTestId(
-        'mobile-account-notification-settings-btn',
+      const mobileSettingsBtn = page.getByTestId(
+        'mobile-account-settings-center-btn',
       );
-      await expect(mobileNotifBtn).toBeVisible();
+      await expect(mobileSettingsBtn).toBeVisible();
       await page.screenshot({
         path: '/tmp/mobile-account-notification-entry.png',
       });
 
-      await mobileNotifBtn.click();
-      const dialog = page.getByTestId('notification-preferences-dialog');
+      await mobileSettingsBtn.click();
+      await expect(page.getByTestId('settings-mobile-nav')).toBeVisible();
+      await page.getByTestId('settings-mobile-nav-notifications').click();
+      const dialog = page.getByTestId('settings-section-notifications');
       await expect(dialog).toBeVisible();
       await expect(
         dialog.getByTestId('pref-policy-group-forNotFollowing'),

@@ -142,34 +142,37 @@ test.describe('Per-post and per-thread notification muting E2E', () => {
       // Capture PostDetailView screenshot with muted banner
       await page.screenshot({ path: '/tmp/thread-mute-post-detail.png' });
 
-      // Open global Privacy & Safety Lists dialog -> 4th tab "已静音对话"
+      // Open Settings Center -> 隐私与屏蔽 -> "已静音对话" tab
       await page.locator('button[aria-label^="个人资料"]').click();
-      await page.getByTestId('desktop-account-safety-lists-btn').click();
-      const safetyDialog = page.getByTestId('safety-lists-dialog');
-      await expect(safetyDialog).toBeVisible();
+      await page.getByTestId('desktop-account-settings-center-btn').click();
+      await expect(page.getByTestId('settings-page')).toBeVisible();
+      await page.getByTestId('settings-nav-privacy').click();
+      const safetySection = page.getByTestId('settings-section-privacy');
+      await expect(safetySection).toBeVisible();
 
       const threadsTab = page.getByTestId('safety-tab-threads');
       await expect(threadsTab).toBeVisible();
       await threadsTab.click();
 
       // Verify muted thread root post summary & thread badge are displayed
-      await expect(safetyDialog).toContainText(rootContent);
-      await expect(safetyDialog).toContainText('串联 · 共 2 条');
-      const unmuteThreadBtn = safetyDialog
+      await expect(safetySection).toContainText(rootContent);
+      await expect(safetySection).toContainText('串联 · 共 2 条');
+      const unmuteThreadBtn = safetySection
         .getByTestId('unmute-thread-btn')
         .first();
       await expect(unmuteThreadBtn).toBeVisible();
 
-      // Capture SafetyListsDialog screenshot on the "已静音对话" tab
+      // Capture screenshot on the "已静音对话" tab
       await page.screenshot({ path: '/tmp/thread-mute-safety-dialog.png' });
 
-      // Unmute from SafetyListsDialog -> item removed & PostDetailView banner syncs away
+      // Unmute from /settings/privacy -> item removed & return to PostDetailView
       await unmuteThreadBtn.click();
-      await expect(safetyDialog).toContainText('当前没有静音任何对话');
+      await expect(safetySection).toContainText('当前没有静音任何对话');
 
-      // Close dialog and verify PostDetailView banner disappeared via safetySync
-      await page.keyboard.press('Escape');
-      await expect(safetyDialog).toBeHidden();
+      // Navigate back to PostDetailView and verify muted banner disappeared
+      await page.goBack();
+      await page.goBack();
+      await expect(page).toHaveURL(/\/posts\//);
       await expect(detailBanner).toBeHidden();
     } finally {
       await ctxB.dispose();

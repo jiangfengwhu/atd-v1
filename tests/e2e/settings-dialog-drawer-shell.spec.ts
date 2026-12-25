@@ -181,8 +181,10 @@ test.describe('Unified settings dialog drawer shell, dvh & semantic tokens', () 
       document.documentElement.style.removeProperty('--safe-area-bottom');
     });
 
-    // (2) SafetyListsDialog via MobileAccountDialog
-    await accountDialog.getByTestId('mobile-account-safety-lists-btn').click();
+    // (2) SafetyListsDialog via own ProfileView shortcut
+    await accountDialog.getByRole('button', { name: '查看主页' }).click();
+    await expect(accountDialog).toBeHidden();
+    await page.getByTestId('profile-safety-lists-btn').click();
     const safetyDialog = page.getByTestId('safety-lists-dialog');
     await assertMobileDrawerShell(
       safetyDialog,
@@ -243,9 +245,13 @@ test.describe('Unified settings dialog drawer shell, dvh & semantic tokens', () 
     await page.keyboard.press('Escape');
     await expect(safetyDialog).toBeHidden();
 
-    // (3) AccountSecurityDialog + keyboard compression test
-    await accountTrigger.click();
-    await accountDialog.getByTestId('mobile-account-security-btn').click();
+    // (3) AccountSecurityDialog via ProfileDialog email shortcut + keyboard compression test
+    await page.getByRole('button', { name: '编辑资料' }).click();
+    const editProfileForSec = page.getByTestId('profile-dialog');
+    await expect(editProfileForSec).toBeVisible();
+    await editProfileForSec
+      .getByTestId('profile-dialog-account-security-btn')
+      .click();
     const securityDialog = page.getByTestId('account-security-dialog');
     await assertMobileDrawerShell(
       securityDialog,
@@ -275,11 +281,9 @@ test.describe('Unified settings dialog drawer shell, dvh & semantic tokens', () 
     const shortViewport = { width: 375, height: 667 };
     await page.setViewportSize(shortViewport);
 
-    // (4) NotificationPreferencesDialog
-    await accountTrigger.click();
-    await accountDialog
-      .getByTestId('mobile-account-notification-settings-btn')
-      .click();
+    // (4) NotificationPreferencesDialog via NotificationsView header button
+    await page.goto('/notifications', { waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: '通知设置' }).click();
     const notifDialog = page.getByTestId('notification-preferences-dialog');
     await assertMobileDrawerShell(
       notifDialog,
@@ -292,9 +296,9 @@ test.describe('Unified settings dialog drawer shell, dvh & semantic tokens', () 
     await page.keyboard.press('Escape');
     await expect(notifDialog).toBeHidden();
 
-    // (5) ProfileDialog
-    await accountTrigger.click();
-    await accountDialog.getByRole('button', { name: '编辑资料' }).click();
+    // (5) ProfileDialog via own ProfileView
+    await page.goto('/profile', { waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: '编辑资料' }).click();
     const profileDialog = page.getByTestId('profile-dialog');
     await assertMobileDrawerShell(
       profileDialog,
@@ -398,8 +402,7 @@ test.describe('Unified settings dialog drawer shell, dvh & semantic tokens', () 
       });
     });
 
-    await accountTrigger.click();
-    await accountDialog.getByTestId('mobile-account-data-export-btn').click();
+    await page.getByTestId('profile-data-export-btn').click();
     const exportDialog = page.getByTestId('data-export-dialog');
     await assertMobileDrawerShell(
       exportDialog,

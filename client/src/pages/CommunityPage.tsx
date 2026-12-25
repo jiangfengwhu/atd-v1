@@ -13,7 +13,6 @@ import {
   ChevronUp,
   Clock,
   Compass,
-  Download,
   Flame,
   Hash,
   Image as ImageIcon,
@@ -28,8 +27,6 @@ import {
   RefreshCw,
   Search,
   Settings,
-  Shield,
-  ShieldCheck,
   SlidersHorizontal,
   Terminal,
   User as UserIcon,
@@ -254,11 +251,6 @@ const MuteOptionsDialog = React.lazy(() =>
 const ReportDialog = React.lazy(() =>
   import('@/components/ReportDialog').then((m) => ({
     default: m.ReportDialog,
-  })),
-);
-const NotificationPreferencesDialog = React.lazy(() =>
-  import('@/components/NotificationPreferencesDialog').then((m) => ({
-    default: m.NotificationPreferencesDialog,
   })),
 );
 const NotificationsView = React.lazy(() =>
@@ -537,8 +529,6 @@ export function CommunityPage() {
   } | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = React.useState(false);
-  const [notificationSettingsOpen, setNotificationSettingsOpen] =
-    React.useState(false);
   const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
   const [safetyListsTab, setSafetyListsTab] =
     React.useState<SafetyListsTab>('blocks');
@@ -2269,7 +2259,7 @@ export function CommunityPage() {
     });
   }, [navigateToFeedWithReset]);
   const handleOpenLanguageSettings = React.useCallback(() => {
-    navigateToPath('/settings/privacy');
+    navigateToPath('/settings/feed');
   }, []);
   const activeStructuredFilterCount = [
     authorFilter,
@@ -3307,12 +3297,6 @@ export function CommunityPage() {
                         'add-account': UserPlus,
                         'view-profile': UserIcon,
                         'settings-center': SlidersHorizontal,
-                        'edit-profile': Settings,
-                        'user-lists': List,
-                        notifications: Bell,
-                        'privacy-safety': Shield,
-                        'account-security': ShieldCheck,
-                        'data-export': Download,
                       };
                       const handlerMap: Record<
                         AccountMenuActionId,
@@ -3327,33 +3311,6 @@ export function CommunityPage() {
                         'settings-center': () => {
                           setAccountMenuOpen(false);
                           navigateToPath('/settings/profile');
-                        },
-                        'edit-profile': () => {
-                          setAccountMenuOpen(false);
-                          setProfileOpen(true);
-                        },
-                        'user-lists': () => {
-                          setAccountMenuOpen(false);
-                          setListsManagerInitialId(activeListId || null);
-                          setListsManagerOpen(true);
-                        },
-                        notifications: () => {
-                          setAccountMenuOpen(false);
-                          setNotificationSettingsOpen(true);
-                        },
-                        'privacy-safety': () => {
-                          setAccountMenuOpen(false);
-                          setSafetyListsTab('blocks');
-                          setSafetyListsOpen(true);
-                        },
-                        'account-security': () => {
-                          setAccountMenuOpen(false);
-                          setAccountSecurityTab('sessions');
-                          setAccountSecurityOpen(true);
-                        },
-                        'data-export': () => {
-                          setAccountMenuOpen(false);
-                          setDataExportOpen(true);
                         },
                       };
                       const Icon = iconMap[item.id];
@@ -5161,44 +5118,7 @@ export function CommunityPage() {
               }}
               onViewProfile={goMyProfile}
               onOpenSettingsCenter={() => navigateToPath('/settings/profile')}
-              onEditProfile={() => setProfileOpen(true)}
-              onOpenUserLists={() => {
-                setListsManagerInitialId(activeListId || null);
-                setListsManagerOpen(true);
-              }}
-              onOpenNotificationSettings={() =>
-                setNotificationSettingsOpen(true)
-              }
-              onOpenSafetyLists={() => {
-                setSafetyListsTab('blocks');
-                setSafetyListsOpen(true);
-              }}
-              onOpenAccountSecurity={() => {
-                setAccountSecurityTab('sessions');
-                setAccountSecurityOpen(true);
-              }}
-              onOpenDataExport={() => setDataExportOpen(true)}
               onLogout={handleLogout}
-            />
-          </React.Suspense>
-        </ErrorBoundary>
-      )}
-
-      {user && notificationSettingsOpen && (
-        <ErrorBoundary
-          variant="dialog"
-          resetKeys={[notificationSettingsOpen, user.id]}
-          onClose={() => setNotificationSettingsOpen(false)}
-        >
-          <React.Suspense fallback={<DialogLoadingFallback />}>
-            <NotificationPreferencesDialog
-              open={notificationSettingsOpen}
-              onOpenChange={setNotificationSettingsOpen}
-              onOpenUser={(targetUserId) => {
-                setNotificationSettingsOpen(false);
-                goUserProfile(targetUserId);
-              }}
-              onToast={showToast}
             />
           </React.Suspense>
         </ErrorBoundary>
@@ -5231,23 +5151,6 @@ export function CommunityPage() {
                 setUser((prev) =>
                   prev ? { ...prev, postSubscriptionPolicy: nextPolicy } : prev,
                 );
-              }}
-              onAccessibilityUpdated={(nextRequireAltText) => {
-                setUser((prev) =>
-                  prev ? { ...prev, requireAltText: nextRequireAltText } : prev,
-                );
-              }}
-              onLanguagePreferencesUpdated={(prefs) => {
-                setUser((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        preferredLanguages: prefs.preferredLanguages,
-                        defaultPostLanguage: prefs.defaultPostLanguage,
-                      }
-                    : prev,
-                );
-                setAuthRevision((r) => r + 1);
               }}
               onChanged={(msg, tone = 'info') => {
                 showToast(msg, tone);
@@ -5310,11 +5213,6 @@ export function CommunityPage() {
               onOpenDataExport={() => {
                 setAccountSecurityOpen(false);
                 setDataExportOpen(true);
-              }}
-              onAccessibilityUpdated={(nextRequireAltText) => {
-                setUser((prev) =>
-                  prev ? { ...prev, requireAltText: nextRequireAltText } : prev,
-                );
               }}
               onNotify={(msg, tone = 'info') => showToast(msg, tone)}
             />

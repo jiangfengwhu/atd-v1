@@ -42,10 +42,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
   {
     id: 'feed',
     path: '/settings/feed',
-    label: '关注流偏好',
-    shortLabel: '关注流',
+    label: '内容与发帖偏好',
+    shortLabel: '内容偏好',
     description:
-      '管理关注时间线中的转发、回复与引用帖展示规则，以及已隐藏转发的账号列表。',
+      '管理关注时间线过滤与已隐藏转发账号，以及内容阅读语言、默认发帖语言与图片 Alt 文本偏好。',
   },
   {
     id: 'notifications',

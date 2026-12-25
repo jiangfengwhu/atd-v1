@@ -1,13 +1,5 @@
 export type AccountMenuActionId =
-  | 'add-account'
-  | 'view-profile'
-  | 'settings-center'
-  | 'edit-profile'
-  | 'user-lists'
-  | 'notifications'
-  | 'privacy-safety'
-  | 'account-security'
-  | 'data-export';
+  'add-account' | 'view-profile' | 'settings-center';
 
 export interface AccountMenuItemConfig {
   id: AccountMenuActionId;
@@ -32,35 +24,6 @@ export const SHARED_ACCOUNT_MENU_ITEMS: readonly AccountMenuItemConfig[] = [
     id: 'settings-center',
     label: '设置中心',
     testIdSuffix: 'settings-center-btn',
-  },
-  {
-    id: 'edit-profile',
-    label: '编辑资料',
-  },
-  {
-    id: 'user-lists',
-    label: '管理自定义列表',
-    testIdSuffix: 'user-lists-btn',
-  },
-  {
-    id: 'notifications',
-    label: '通知设置',
-    testIdSuffix: 'notification-settings-btn',
-  },
-  {
-    id: 'privacy-safety',
-    label: '隐私与屏蔽',
-    testIdSuffix: 'safety-lists-btn',
-  },
-  {
-    id: 'account-security',
-    label: '账号与安全',
-    testIdSuffix: 'security-btn',
-  },
-  {
-    id: 'data-export',
-    label: '数据导出与备份',
-    testIdSuffix: 'data-export-btn',
   },
 ] as const;
 

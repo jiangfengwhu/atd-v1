@@ -132,8 +132,8 @@ test.describe('Post language tagging, structured filter, and preferred reading l
         .filter({ hasText: `日本語アップデート #${topicTag} ${runTag}` }),
     ).toBeVisible();
 
-    // 5. Configure preferred reading language (en) and default post language (ja) in /settings/privacy
-    await page.goto('/settings/privacy');
+    // 5. Configure preferred reading language (en) and default post language (ja) in /settings/feed
+    await page.goto('/settings/feed');
     const langCard = page.getByTestId('language-preferences-card');
     await expect(langCard).toBeVisible();
 

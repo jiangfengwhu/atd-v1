@@ -18,7 +18,6 @@ import {
   Trash2,
 } from 'lucide-react';
 import * as React from 'react';
-import { AccessibilityPreferencesCard } from '@/components/AccessibilityPreferencesCard';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
@@ -94,7 +93,6 @@ export interface AccountSecurityPanelProps {
     reason: 'deactivated' | 'deleted',
   ) => void;
   onOpenDataExport?: () => void;
-  onAccessibilityUpdated?: (requireAltText: boolean) => void;
   onNotify?: (message: string, tone?: 'info' | 'success' | 'error') => void;
   onSessionRevokeLoadingChange?: (loading: boolean) => void;
   onClose?: () => void;
@@ -114,7 +112,6 @@ export interface AccountSecurityDialogProps {
     reason: 'deactivated' | 'deleted',
   ) => void;
   onOpenDataExport?: () => void;
-  onAccessibilityUpdated?: (requireAltText: boolean) => void;
   onNotify?: (message: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -125,7 +122,6 @@ export function AccountSecurityPanel({
   onEmailUpdated,
   onAccountClosed,
   onOpenDataExport,
-  onAccessibilityUpdated,
   onNotify,
   onSessionRevokeLoadingChange,
   onClose,
@@ -1162,14 +1158,6 @@ export function AccountSecurityPanel({
         </Tabs.Content>
       </Tabs.Root>
 
-      <div className="mt-4">
-        <AccessibilityPreferencesCard
-          user={user}
-          onAccessibilityUpdated={onAccessibilityUpdated}
-          onNotify={onNotify}
-        />
-      </div>
-
       <ConfirmDialog
         open={sessionRevokeConfirm !== null}
         onOpenChange={(nextOpen) => {
@@ -1210,7 +1198,6 @@ export function AccountSecurityDialog({
   onEmailUpdated,
   onAccountClosed,
   onOpenDataExport,
-  onAccessibilityUpdated,
   onNotify,
 }: AccountSecurityDialogProps) {
   const [sessionRevokeLoading, setSessionRevokeLoading] = React.useState(false);
@@ -1247,7 +1234,6 @@ export function AccountSecurityDialog({
             onEmailUpdated={onEmailUpdated}
             onAccountClosed={onAccountClosed}
             onOpenDataExport={onOpenDataExport}
-            onAccessibilityUpdated={onAccessibilityUpdated}
             onNotify={onNotify}
             onSessionRevokeLoadingChange={setSessionRevokeLoading}
             onClose={() => onOpenChange(false)}

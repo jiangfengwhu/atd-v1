@@ -425,13 +425,6 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                         }
                       }}
                       onOpenDataExport={() => handleSelectSection('export')}
-                      onAccessibilityUpdated={(nextRequireAltText) => {
-                        setUser((prev) =>
-                          prev
-                            ? { ...prev, requireAltText: nextRequireAltText }
-                            : prev,
-                        );
-                      }}
                       onNotify={(msg, tone = 'info') => showToast(msg, tone)}
                     />
                   )}
@@ -467,24 +460,6 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                             : prev,
                         );
                       }}
-                      onAccessibilityUpdated={(nextRequireAltText) => {
-                        setUser((prev) =>
-                          prev
-                            ? { ...prev, requireAltText: nextRequireAltText }
-                            : prev,
-                        );
-                      }}
-                      onLanguagePreferencesUpdated={(prefs) => {
-                        setUser((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                preferredLanguages: prefs.preferredLanguages,
-                                defaultPostLanguage: prefs.defaultPostLanguage,
-                              }
-                            : prev,
-                        );
-                      }}
                       onChanged={(msg, tone = 'info') => showToast(msg, tone)}
                     />
                   )}
@@ -502,6 +477,24 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                                 followingHideReplies: next.followingHideReplies,
                                 followingHideQuotes: next.followingHideQuotes,
                               }
+                            : prev,
+                        );
+                      }}
+                      onLanguagePreferencesUpdated={(prefs) => {
+                        setUser((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                preferredLanguages: prefs.preferredLanguages,
+                                defaultPostLanguage: prefs.defaultPostLanguage,
+                              }
+                            : prev,
+                        );
+                      }}
+                      onAccessibilityUpdated={(nextRequireAltText) => {
+                        setUser((prev) =>
+                          prev
+                            ? { ...prev, requireAltText: nextRequireAltText }
                             : prev,
                         );
                       }}

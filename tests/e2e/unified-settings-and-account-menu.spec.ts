@@ -80,20 +80,42 @@ test.describe
         const desktopMenu = page.getByTestId('desktop-account-menu');
         await expect(desktopMenu).toBeVisible({ timeout: 5_000 });
 
-        // 桌面端菜单与移动端对齐：包含设置中心、隐私与屏蔽、账号与安全、数据导出与备份，不再出现旧称「隐私与安全」
+        // 桌面端账号菜单精简为单一设置中心入口，不再展示 6 个旧设置弹窗入口
+        await expect(
+          desktopMenu.getByRole('menuitem', { name: '添加其他账号' }),
+        ).toBeVisible();
+        await expect(
+          desktopMenu.getByRole('menuitem', { name: '查看主页' }),
+        ).toBeVisible();
         await expect(
           page.getByTestId('desktop-account-settings-center-btn'),
         ).toContainText('设置中心');
         await expect(
           page.getByTestId('desktop-account-safety-lists-btn'),
-        ).toContainText('隐私与屏蔽');
+        ).toHaveCount(0);
         await expect(
           page.getByTestId('desktop-account-security-btn'),
-        ).toContainText('账号与安全');
+        ).toHaveCount(0);
         await expect(
           page.getByTestId('desktop-account-data-export-btn'),
-        ).toContainText('数据导出与备份');
+        ).toHaveCount(0);
+        await expect(
+          page.getByTestId('desktop-account-user-lists-btn'),
+        ).toHaveCount(0);
+        await expect(
+          page.getByTestId('desktop-account-notification-settings-btn'),
+        ).toHaveCount(0);
+        await expect(
+          desktopMenu.getByRole('menuitem', { name: '编辑资料' }),
+        ).toHaveCount(0);
         await expect(desktopMenu).not.toContainText('隐私与安全');
+
+        if (captureScreenshots) {
+          await page.screenshot({
+            path: '/tmp/desktop-account-menu-simplified.png',
+            fullPage: false,
+          });
+        }
 
         // 点击「设置中心」进入 /settings/profile
         await page.getByTestId('desktop-account-settings-center-btn').click();
@@ -115,7 +137,7 @@ test.describe
           });
         }
 
-        // 1) 账号与安全 (/settings/security)：仅含活跃设备/绑定邮箱/停用与注销，不含私密账号开关
+        // 1) 账号与安全 (/settings/security)：仅含活跃设备/绑定邮箱/停用与注销，不含私密账号开关与无障碍卡片
         await page.getByTestId('settings-nav-security').click();
         await expect(page).toHaveURL(/\/settings\/security$/);
         await expect(
@@ -127,8 +149,19 @@ test.describe
         await expect(page.getByTestId('security-tab-email')).toBeVisible();
         await expect(page.getByTestId('security-tab-lifecycle')).toBeVisible();
         await expect(page.getByTestId('private-account-switch')).toHaveCount(0);
+        await expect(
+          page.getByTestId('accessibility-preferences-card'),
+        ).toHaveCount(0);
+        await page.getByTestId('security-tab-email').click();
+        await expect(
+          page.getByTestId('accessibility-preferences-card'),
+        ).toHaveCount(0);
+        await page.getByTestId('security-tab-lifecycle').click();
+        await expect(
+          page.getByTestId('accessibility-preferences-card'),
+        ).toHaveCount(0);
 
-        // 2) 隐私与屏蔽 (/settings/privacy)：默认展示私密与审批，并包含拉黑/屏蔽/屏蔽词/静音会话
+        // 2) 隐私与屏蔽 (/settings/privacy)：默认展示私密与审批，不再渲染无障碍与语言偏好卡片
         await page.getByTestId('settings-nav-privacy').click();
         await expect(page).toHaveURL(/\/settings\/privacy$/);
         await expect(
@@ -141,6 +174,12 @@ test.describe
         await expect(page.getByTestId('safety-tab-mutes')).toBeVisible();
         await expect(page.getByTestId('safety-tab-words')).toBeVisible();
         await expect(page.getByTestId('safety-tab-threads')).toBeVisible();
+        await expect(
+          page.getByTestId('accessibility-preferences-card'),
+        ).toHaveCount(0);
+        await expect(page.getByTestId('language-preferences-card')).toHaveCount(
+          0,
+        );
 
         const privateSwitch = page.getByTestId('private-account-switch');
         await expect(privateSwitch).toBeVisible({ timeout: 10_000 });
@@ -164,7 +203,32 @@ test.describe
           });
         }
 
-        // 3) 遍历其余 4 个子路由：notifications / export / lists / scheduled
+        // 3) 内容与发帖偏好 (/settings/feed)：整合关注流过滤、已隐藏转发账号、语言偏好与无障碍偏好
+        const feedNav = page.getByTestId('settings-nav-feed');
+        await expect(feedNav).toContainText('内容与发帖偏好');
+        await feedNav.click();
+        await expect(page).toHaveURL(/\/settings\/feed$/);
+        await expect(page.getByTestId('settings-section-feed')).toBeVisible({
+          timeout: 10_000,
+        });
+        await expect(
+          page.getByTestId('following-feed-preferences-panel'),
+        ).toBeVisible({ timeout: 10_000 });
+        await expect(
+          page.getByTestId('language-preferences-card'),
+        ).toBeVisible();
+        await expect(
+          page.getByTestId('accessibility-preferences-card'),
+        ).toBeVisible();
+
+        if (captureScreenshots) {
+          await page.screenshot({
+            path: '/tmp/settings-center-feed-content-prefs.png',
+            fullPage: true,
+          });
+        }
+
+        // 4) 遍历其余 4 个子路由：notifications / export / lists / scheduled
         for (const section of [
           'notifications',
           'export',
@@ -208,18 +272,42 @@ test.describe
         await expect(mobileTrigger).toBeVisible({ timeout: 10_000 });
         await mobileTrigger.click();
 
+        const mobileDialog = page.getByTestId('mobile-account-dialog');
+        await expect(mobileDialog).toBeVisible({ timeout: 5_000 });
+        await expect(
+          mobileDialog.getByRole('button', { name: '添加其他账号' }),
+        ).toBeVisible();
+        await expect(
+          mobileDialog.getByRole('button', { name: '查看主页' }),
+        ).toBeVisible();
         await expect(
           page.getByTestId('mobile-account-settings-center-btn'),
         ).toContainText('设置中心');
         await expect(
           page.getByTestId('mobile-account-safety-lists-btn'),
-        ).toContainText('隐私与屏蔽');
+        ).toHaveCount(0);
         await expect(
           page.getByTestId('mobile-account-security-btn'),
-        ).toContainText('账号与安全');
+        ).toHaveCount(0);
         await expect(
           page.getByTestId('mobile-account-data-export-btn'),
-        ).toContainText('数据导出与备份');
+        ).toHaveCount(0);
+        await expect(
+          page.getByTestId('mobile-account-user-lists-btn'),
+        ).toHaveCount(0);
+        await expect(
+          page.getByTestId('mobile-account-notification-settings-btn'),
+        ).toHaveCount(0);
+        await expect(
+          mobileDialog.getByRole('button', { name: '编辑资料' }),
+        ).toHaveCount(0);
+
+        if (captureScreenshots) {
+          await page.screenshot({
+            path: '/tmp/mobile-account-menu-simplified.png',
+            fullPage: false,
+          });
+        }
 
         await page.getByTestId('mobile-account-settings-center-btn').click();
         await expect(page).toHaveURL(/\/settings\/profile$/);

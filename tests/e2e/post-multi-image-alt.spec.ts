@@ -412,8 +412,8 @@ test.describe
       });
       expect(histCreateRes.status()).toBe(201);
 
-      // 1. Navigate to /settings/security, verify default off, toggle ON, and persist across reload
-      await page.goto('/settings/security');
+      // 1. Navigate to /settings/feed, verify default off, toggle ON, and persist across reload
+      await page.goto('/settings/feed');
       const altSwitch = page.getByTestId('require-alt-text-switch');
       await expect(altSwitch).toBeVisible({ timeout: 10000 });
       await expect(altSwitch).toHaveAttribute('aria-checked', 'false');
@@ -433,17 +433,22 @@ test.describe
         fullPage: false,
       });
 
-      // Reload & verify persistence on both /settings/security and /settings/privacy
+      // Reload & verify persistence on /settings/feed, and absence on /settings/security and /settings/privacy
       await page.reload();
       await expect(page.getByTestId('require-alt-text-switch')).toHaveAttribute(
         'aria-checked',
         'true',
       );
+      await page.goto('/settings/security');
+      await expect(page.getByTestId('security-tab-sessions')).toBeVisible({
+        timeout: 10000,
+      });
+      await expect(page.getByTestId('require-alt-text-switch')).toHaveCount(0);
       await page.goto('/settings/privacy');
-      await expect(page.getByTestId('require-alt-text-switch')).toHaveAttribute(
-        'aria-checked',
-        'true',
-      );
+      await expect(page.getByTestId('safety-tab-privacy')).toBeVisible({
+        timeout: 10000,
+      });
+      await expect(page.getByTestId('require-alt-text-switch')).toHaveCount(0);
 
       // 2. Multi-image interception in PostComposer (missing Alt on 2nd image + whitespace rejection)
       await page.goto('/');

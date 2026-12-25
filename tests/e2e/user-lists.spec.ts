@@ -431,17 +431,19 @@ test.describe('Private personal user lists & list timeline', () => {
         page.getByTestId(`post-more-menu-${ownPost.id}`),
       ).toHaveCount(0);
 
-      // 1. Desktop account menu -> "管理自定义列表" -> create list -> inline search & add creator
+      // 1. Desktop account menu -> "设置中心" -> "自定义列表" -> create list -> inline search & add creator
       await page
         .getByRole('button', { name: `个人资料 ${viewer.nickname}` })
         .click();
-      const desktopListsBtn = page.getByTestId(
-        'desktop-account-user-lists-btn',
+      const desktopSettingsBtn = page.getByTestId(
+        'desktop-account-settings-center-btn',
       );
-      await expect(desktopListsBtn).toBeVisible();
-      await desktopListsBtn.click();
+      await expect(desktopSettingsBtn).toBeVisible();
+      await desktopSettingsBtn.click();
+      await expect(page.getByTestId('settings-page')).toBeVisible();
+      await page.getByTestId('settings-nav-lists').click();
 
-      const managerDialog = page.getByTestId('user-lists-manager-dialog');
+      const managerDialog = page.getByTestId('settings-section-lists');
       await expect(managerDialog).toBeVisible();
       await page.getByTestId('lists-manager-new-btn').click();
       await page.getByTestId('lists-manager-create-name').fill('就地搜人列表');
@@ -468,8 +470,8 @@ test.describe('Private personal user lists & list timeline', () => {
       await expect(managerDialog).toContainText('1 位成员');
       await expect(addCandidateBtn).toHaveCount(0);
 
-      await page.keyboard.press('Escape');
-      await expect(managerDialog).toHaveCount(0);
+      await page.getByTestId('settings-back-home-btn').click();
+      await expect(page).toHaveURL(/\/$/);
 
       // 2. PostCard more-menu -> "加入列表" -> quick-create partial failure recovery
       const moreMenuBtn = page.getByTestId(`post-more-menu-${creatorPost.id}`);
@@ -520,18 +522,22 @@ test.describe('Private personal user lists & list timeline', () => {
       await page.unroute('**/api/lists/*/members');
       await page.keyboard.press('Escape');
 
-      // 3. Mobile account drawer -> "管理自定义列表"
+      // 3. Mobile account drawer -> "设置中心" -> "自定义列表"
       await page.setViewportSize({ width: 390, height: 844 });
       await page.getByTestId('mobile-account-trigger').click();
       const mobileDialog = page.getByTestId('mobile-account-dialog');
       await expect(mobileDialog).toBeVisible();
-      const mobileListsBtn = page.getByTestId('mobile-account-user-lists-btn');
-      await expect(mobileListsBtn).toBeVisible();
+      const mobileSettingsBtn = page.getByTestId(
+        'mobile-account-settings-center-btn',
+      );
+      await expect(mobileSettingsBtn).toBeVisible();
       await page.screenshot({
         path: '/tmp/mobile-account-lists-entry.png',
       });
-      await mobileListsBtn.click();
-      await expect(page.getByTestId('user-lists-manager-dialog')).toBeVisible();
+      await mobileSettingsBtn.click();
+      await expect(page.getByTestId('settings-mobile-nav')).toBeVisible();
+      await page.getByTestId('settings-mobile-nav-lists').click();
+      await expect(page.getByTestId('settings-section-lists')).toBeVisible();
     } finally {
       await creatorCtx.dispose();
     }

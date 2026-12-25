@@ -30,15 +30,23 @@ async function loginViaApi(
 }
 
 async function openAccountSecurityFromMenu(page: Page, nickname: string) {
-  const trigger = page.getByRole('button', {
-    name: `个人资料 ${nickname}`,
-  });
-  await expect(trigger).toBeVisible({ timeout: 10_000 });
-  await trigger.click();
-  const securityBtn = page.getByTestId('desktop-account-security-btn');
-  await expect(securityBtn).toBeVisible({ timeout: 5_000 });
-  await securityBtn.click();
-  await expect(page.getByTestId('account-security-dialog')).toBeVisible({
+  if (new URL(page.url()).pathname.startsWith('/settings/')) {
+    await page.getByTestId('settings-nav-security').click();
+  } else {
+    const trigger = page.getByRole('button', {
+      name: `个人资料 ${nickname}`,
+    });
+    await expect(trigger).toBeVisible({ timeout: 10_000 });
+    await trigger.click();
+    const settingsBtn = page.getByTestId('desktop-account-settings-center-btn');
+    await expect(settingsBtn).toBeVisible({ timeout: 5_000 });
+    await settingsBtn.click();
+    await expect(page.getByTestId('settings-page')).toBeVisible({
+      timeout: 10_000,
+    });
+    await page.getByTestId('settings-nav-security').click();
+  }
+  await expect(page.getByTestId('settings-section-security')).toBeVisible({
     timeout: 10_000,
   });
 }
@@ -206,10 +214,11 @@ test.describe
         ).toBeEnabled();
         await page1.getByTestId('confirm-delete-account-btn').click();
 
-        // Dialog closes and active user automatically switches to Vault Account B!
-        await expect(page1.getByTestId('account-security-dialog')).toBeHidden({
+        // Active user automatically switches to Vault Account B; navigate home to verify
+        await expect(page1.getByTestId('settings-page')).toContainText(nickB, {
           timeout: 10_000,
         });
+        await page1.getByTestId('settings-back-home-btn').click();
         await expect(
           page1.getByRole('button', { name: `个人资料 ${nickB}` }),
         ).toBeVisible({ timeout: 10_000 });
@@ -221,7 +230,7 @@ test.describe
         const page2 = await ctx2.newPage();
         await page2.goto('/', { waitUntil: 'domcontentloaded' });
 
-        // Open MobileAccountDialog -> click 账号与安全
+        // Open MobileAccountDialog -> click 设置中心 -> navigate to 安全
         const mobileAvatarBtn = page2.getByRole('button', {
           name: new RegExp(`账号菜单|${nickDeact}`),
         });
@@ -230,8 +239,14 @@ test.describe
         await expect(page2.getByTestId('mobile-account-dialog')).toBeVisible({
           timeout: 10_000,
         });
-        await page2.getByTestId('mobile-account-security-btn').click();
-        await expect(page2.getByTestId('account-security-dialog')).toBeVisible({
+        await page2.getByTestId('mobile-account-settings-center-btn').click();
+        await expect(page2.getByTestId('settings-mobile-nav')).toBeVisible({
+          timeout: 10_000,
+        });
+        await page2.getByTestId('settings-mobile-nav-security').click();
+        await expect(
+          page2.getByTestId('settings-section-security'),
+        ).toBeVisible({
           timeout: 10_000,
         });
 
@@ -239,9 +254,7 @@ test.describe
         await page2.getByTestId('security-tab-lifecycle').click();
         await page2.getByTestId('start-deactivate-btn').click();
         await page2.getByTestId('confirm-deactivate-btn').click();
-        await expect(page2.getByTestId('account-security-dialog')).toBeHidden({
-          timeout: 10_000,
-        });
+        await expect(page2).toHaveURL(/\/$/, { timeout: 10_000 });
 
         // Verify ctx2 is now unauthenticated
         const meAfterDeact = await ctx2.request.get('/api/auth/me');
@@ -480,16 +493,14 @@ test.describe
           });
         }
 
-        // Click data export bridge -> closes security dialog & opens DataExportDialog
+        // Click data export bridge -> switches to /settings/export
         await exportBtn.click();
-        await expect(page.getByTestId('account-security-dialog')).toBeHidden();
-        await expect(page.getByTestId('data-export-dialog')).toBeVisible({
+        await expect(page).toHaveURL(/\/settings\/export$/);
+        await expect(page.getByTestId('settings-section-export')).toBeVisible({
           timeout: 10_000,
         });
-        await page.keyboard.press('Escape');
-        await expect(page.getByTestId('data-export-dialog')).toBeHidden();
 
-        // 4. Reopen security dialog -> all sensitive fields must be reset
+        // 4. Reopen security section -> all sensitive fields must be reset
         await openAccountSecurityFromMenu(page, nickA);
         await page.getByTestId('security-tab-email').click();
         await expect(page.getByTestId('current-email-code-input')).toHaveValue(
@@ -508,12 +519,10 @@ test.describe
         ).not.toBeChecked();
 
         // Switch to Account B and verify no leaked inputs or cooldowns
-        await page.keyboard.press('Escape');
-        await expect(page.getByTestId('account-security-dialog')).toBeHidden();
         await ctx.request.post('/api/auth/switch', {
           data: { userId: userB.id },
         });
-        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.goto('/', { waitUntil: 'domcontentloaded' });
         await openAccountSecurityFromMenu(page, nickB);
         await page.getByTestId('security-tab-email').click();
         await expect(page.getByTestId('current-bound-email')).toHaveText(
