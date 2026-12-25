@@ -20,6 +20,7 @@ import {
   formatRfc2822Date,
   inferImageMimeType,
   isNoIndexPath,
+  isPublicUploadAssetPath,
   MIN_INDEXABLE_TOPIC_POSTS,
   noIndexApiMiddleware,
   normalizeIsoDate,
@@ -37,6 +38,7 @@ import {
   selectPostCoverImage,
   seoRoutes,
 } from '../src/routes/seo';
+import { uploadRoutes } from '../src/routes/uploads';
 import type { AppEnv } from '../src/types';
 
 const app = new Hono<AppEnv>();
@@ -384,6 +386,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     const body = await res.text();
     assert.match(body, /^User-agent: \*/m);
     assert.match(body, /^Allow: \/$/m);
+    assert.match(body, /^Allow: \/api\/uploads\/$/m);
     assert.match(body, /^Disallow: \/admin$/m);
     assert.match(body, /^Disallow: \/api\/$/m);
     assert.match(body, /^Disallow: \/bookmarks$/m);
@@ -1000,6 +1003,192 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     assert.equal(fetchedUrls.length, 1);
   });
 
+  it('exempts 2xx/304 GET and HEAD /api/uploads/:id responses from X-Robots-Tag while keeping noindex on errors, POST, and other APIs', async () => {
+    assert.equal(isPublicUploadAssetPath('/api/uploads/abc123'), true);
+    assert.equal(
+      isPublicUploadAssetPath('/api/uploads/7e5a82901ded44fb9740f65d3a9936bb'),
+      true,
+    );
+    assert.equal(isPublicUploadAssetPath('/api/uploads'), false);
+    assert.equal(isPublicUploadAssetPath('/api/uploads/'), false);
+    assert.equal(isPublicUploadAssetPath('/api/uploads/abc123/extra'), false);
+    assert.equal(isPublicUploadAssetPath('/api/uploads/abc123/'), false);
+    assert.equal(isPublicUploadAssetPath('/api/uploads/.'), false);
+    assert.equal(isPublicUploadAssetPath('/api/uploads/..'), false);
+    assert.equal(isPublicUploadAssetPath('/api/uploads-other/abc123'), false);
+    assert.equal(isPublicUploadAssetPath('/api/posts/123'), false);
+    assert.equal(isPublicUploadAssetPath('/api/health'), false);
+
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    ]);
+    const mediaRows: Record<
+      string,
+      { mime_type: string; data: unknown } | undefined
+    > = {
+      'public-img-1': { mime_type: 'image/png', data: pngBytes },
+      'corrupt-img-1': { mime_type: 'image/png', data: null },
+    };
+
+    const mockMediaDb = {
+      prepare(sql: string) {
+        const makeStmt = (params: unknown[]) => ({
+          bind(...values: unknown[]) {
+            return makeStmt(values);
+          },
+          async first<T = unknown>(): Promise<T | null> {
+            if (sql.includes('FROM media_assets')) {
+              const id = String(params[0] ?? '');
+              return (mediaRows[id] as T | undefined) ?? null;
+            }
+            return null;
+          },
+        });
+        return makeStmt([]) as unknown as D1PreparedStatement;
+      },
+    } as unknown as D1Database;
+
+    const apiApp = new Hono<AppEnv>();
+    apiApp.use('/api/*', noIndexApiMiddleware);
+    apiApp.get('/api/uploads/not-modified-asset', () => {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          'Cache-Control': 'public, max-age=31536000, immutable',
+        },
+      });
+    });
+    apiApp.route('/api/uploads', uploadRoutes);
+    apiApp.get('/api/posts', (c) => c.json({ items: [] }));
+    apiApp.get('/api/health', (c) => c.json({ ok: true }));
+    apiApp.all('/api/*', (c) => c.json({ error: 'Not Found' }, 404));
+
+    // GET /api/uploads/:id (200) -> exempt from X-Robots-Tag and preserves security/cache headers
+    const getImgRes = await apiApp.fetch(
+      new Request('https://community.example.com/api/uploads/public-img-1'),
+      { DB: mockMediaDb } as never,
+    );
+    assert.equal(getImgRes.status, 200);
+    assert.equal(getImgRes.headers.get('x-robots-tag'), null);
+    assert.equal(getImgRes.headers.get('content-type'), 'image/png');
+    assert.equal(
+      getImgRes.headers.get('cache-control'),
+      'public, max-age=31536000, immutable',
+    );
+    assert.equal(getImgRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(
+      getImgRes.headers.get('content-security-policy'),
+      "default-src 'none'; sandbox",
+    );
+
+    // HEAD /api/uploads/:id (200) -> exempt from X-Robots-Tag and preserves headers
+    const headImgRes = await apiApp.fetch(
+      new Request('https://community.example.com/api/uploads/public-img-1', {
+        method: 'HEAD',
+      }),
+      { DB: mockMediaDb } as never,
+    );
+    assert.equal(headImgRes.status, 200);
+    assert.equal(headImgRes.headers.get('x-robots-tag'), null);
+    assert.equal(headImgRes.headers.get('content-type'), 'image/png');
+    assert.equal(
+      headImgRes.headers.get('cache-control'),
+      'public, max-age=31536000, immutable',
+    );
+    assert.equal(headImgRes.headers.get('x-content-type-options'), 'nosniff');
+
+    // GET /api/uploads/:id (304) -> exempt from X-Robots-Tag
+    const notModifiedRes = await apiApp.fetch(
+      new Request(
+        'https://community.example.com/api/uploads/not-modified-asset',
+      ),
+      { DB: mockMediaDb } as never,
+    );
+    assert.equal(notModifiedRes.status, 304);
+    assert.equal(notModifiedRes.headers.get('x-robots-tag'), null);
+
+    // GET /api/uploads/missing-id (404) -> retains X-Robots-Tag
+    const missingGetRes = await apiApp.fetch(
+      new Request('https://community.example.com/api/uploads/missing-id'),
+      { DB: mockMediaDb } as never,
+    );
+    assert.equal(missingGetRes.status, 404);
+    assert.equal(
+      missingGetRes.headers.get('x-robots-tag'),
+      'noindex, nofollow',
+    );
+
+    // HEAD /api/uploads/missing-id (404) -> retains X-Robots-Tag
+    const missingHeadRes = await apiApp.fetch(
+      new Request('https://community.example.com/api/uploads/missing-id', {
+        method: 'HEAD',
+      }),
+      { DB: mockMediaDb } as never,
+    );
+    assert.equal(missingHeadRes.status, 404);
+    assert.equal(
+      missingHeadRes.headers.get('x-robots-tag'),
+      'noindex, nofollow',
+    );
+
+    // GET /api/uploads/corrupt-img-1 (500) -> retains X-Robots-Tag
+    const corruptRes = await apiApp.fetch(
+      new Request('https://community.example.com/api/uploads/corrupt-img-1'),
+      { DB: mockMediaDb } as never,
+    );
+    assert.equal(corruptRes.status, 500);
+    assert.equal(corruptRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+    // POST /api/uploads -> retains X-Robots-Tag
+    const postUploadRes = await apiApp.fetch(
+      new Request('https://community.example.com/api/uploads', {
+        method: 'POST',
+      }),
+      { DB: mockMediaDb } as never,
+    );
+    assert.equal(postUploadRes.status, 401);
+    assert.equal(
+      postUploadRes.headers.get('x-robots-tag'),
+      'noindex, nofollow',
+    );
+
+    // GET /api/uploads and GET /api/uploads/ (root paths) -> retain X-Robots-Tag
+    const rootUploadRes = await apiApp.fetch(
+      new Request('https://community.example.com/api/uploads'),
+      { DB: mockMediaDb } as never,
+    );
+    assert.equal(rootUploadRes.status, 404);
+    assert.equal(
+      rootUploadRes.headers.get('x-robots-tag'),
+      'noindex, nofollow',
+    );
+
+    const trailingSlashUploadRes = await apiApp.fetch(
+      new Request('https://community.example.com/api/uploads/'),
+      { DB: mockMediaDb } as never,
+    );
+    assert.equal(trailingSlashUploadRes.status, 404);
+    assert.equal(
+      trailingSlashUploadRes.headers.get('x-robots-tag'),
+      'noindex, nofollow',
+    );
+
+    // Other /api/* routes -> retain X-Robots-Tag
+    const postsApiRes = await apiApp.fetch(
+      new Request('https://community.example.com/api/posts'),
+      { DB: mockMediaDb } as never,
+    );
+    assert.equal(postsApiRes.status, 200);
+    assert.equal(postsApiRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+    const healthApiRes = await apiApp.fetch(
+      new Request('https://community.example.com/api/health'),
+      { DB: mockMediaDb } as never,
+    );
+    assert.equal(healthApiRes.status, 200);
+    assert.equal(healthApiRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+  });
+
   it('keeps private routes aligned across robots.txt, wrangler.toml run_worker_first, classifySeoRoute, and isNoIndexPath', async () => {
     const robotsRes = await app.fetch(
       new Request('https://community.example.com/robots.txt'),
@@ -1024,6 +1213,10 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       (m) => m[1],
     );
 
+    assert.ok(
+      robotsBody.includes('Allow: /api/uploads/'),
+      '/robots.txt missing Allow: /api/uploads/',
+    );
     const expectedDisallowPrefixes = [
       '/admin',
       '/api/',
