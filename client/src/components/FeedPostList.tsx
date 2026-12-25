@@ -3,6 +3,7 @@ import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { PostCard } from '@/components/PostCard';
 import type { ShowToastFn } from '@/components/ui/toast';
 import type { PollSummary, PostItem, ShareChannel } from '@/lib/api';
+import type { RequireAuthHandler } from '@/lib/authPrompt';
 import {
   buildPostCardAuthorAndSafetyProps,
   type PostCardAuthorAndSafetyCallbacks,
@@ -44,7 +45,7 @@ export interface FeedPostListProps extends PostCardAuthorAndSafetyCallbacks {
     sharesCount: number,
     channel: ShareChannel,
   ) => void;
-  onRequireAuth: () => void;
+  onRequireAuth: RequireAuthHandler;
   onPollUpdated: (postId: string, poll: PollSummary) => void;
   onToast: ShowToastFn;
   onOpenAuthor: (userId: string) => void;

@@ -92,6 +92,10 @@ import {
   type UserProfile,
 } from '@/lib/api';
 import {
+  AUTH_PROMPT_CONTEXTS,
+  type RequireAuthHandler,
+} from '@/lib/authPrompt';
+import {
   executeUnblockAndRefreshProfile,
   getProfileDmActionState,
 } from '@/lib/dm-state';
@@ -497,7 +501,7 @@ interface ProfilePostListTabProps extends PostCardAuthorAndSafetyCallbacks {
     channel: ShareChannel,
   ) => void;
   onPollUpdated?: (postId: string, poll: PollSummary) => void;
-  onRequireAuth: () => void;
+  onRequireAuth: RequireAuthHandler;
   onToast?: ShowToastFn;
   onOpenAuthor: (userId: string) => void;
   onSelectTag?: (tag: string, e: React.MouseEvent) => void;
@@ -880,7 +884,7 @@ interface ProfileViewProps extends PostCardAuthorAndSafetyCallbacks {
   refreshKey?: number;
   shareSync?: ShareSyncState | null;
   postSync?: PostSyncState | null;
-  onRequireAuth: () => void;
+  onRequireAuth: RequireAuthHandler;
   onOpenEditProfile: () => void;
   onOpenSafetyLists?: (
     tab?: 'privacy' | 'blocks' | 'mutes' | 'words' | 'threads',
@@ -3253,7 +3257,10 @@ function ProfileViewInner({
                       !profile.isBlockedByMe && !profile.hasBlockedMe
                         ? () => {
                             if (!currentUser) {
-                              onRequireAuth();
+                              onRequireAuth(
+                                () => setAddToListOpen(true),
+                                AUTH_PROMPT_CONTEXTS.safetyAction,
+                              );
                               return;
                             }
                             setAddToListOpen(true);
@@ -3294,42 +3301,58 @@ function ProfileViewInner({
                         : undefined
                     }
                     onMute={() => {
+                      const openMute = () =>
+                        setMuteTarget({
+                          userId: profile.id,
+                          nickname: profile.nickname,
+                        });
                       if (!currentUser) {
-                        onRequireAuth();
+                        onRequireAuth(
+                          openMute,
+                          AUTH_PROMPT_CONTEXTS.safetyAction,
+                        );
                         return;
                       }
-                      setMuteTarget({
-                        userId: profile.id,
-                        nickname: profile.nickname,
-                      });
+                      openMute();
                     }}
                     onUnmute={() => {
                       void handleUnmuteProfile();
                     }}
                     onBlock={() => {
+                      const openBlock = () => {
+                        setSafetyError(null);
+                        setConfirmBlockOpen(true);
+                      };
                       if (!currentUser) {
-                        onRequireAuth();
+                        onRequireAuth(
+                          openBlock,
+                          AUTH_PROMPT_CONTEXTS.safetyAction,
+                        );
                         return;
                       }
-                      setSafetyError(null);
-                      setConfirmBlockOpen(true);
+                      openBlock();
                     }}
                     onUnblock={() => {
                       void handleUnblockProfile();
                     }}
                     onReport={() => {
+                      const openReport = () =>
+                        setReportTarget({
+                          targetType: 'user',
+                          targetId: profile.id,
+                          targetAuthorId: profile.id,
+                          targetAuthorNickname: profile.nickname,
+                          targetAuthorIsOfficial: profile.isOfficial,
+                          previewText: profile.bio || profile.nickname,
+                        });
                       if (!currentUser) {
-                        onRequireAuth();
+                        onRequireAuth(
+                          openReport,
+                          AUTH_PROMPT_CONTEXTS.safetyAction,
+                        );
                         return;
                       }
-                      setReportTarget({
-                        targetType: 'user',
-                        targetId: profile.id,
-                        targetAuthorId: profile.id,
-                        targetAuthorNickname: profile.nickname,
-                        targetAuthorIsOfficial: profile.isOfficial,
-                        previewText: profile.bio || profile.nickname,
-                      });
+                      openReport();
                     }}
                   />
                 </>

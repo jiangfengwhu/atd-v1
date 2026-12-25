@@ -65,9 +65,9 @@ export function MobileDiscoverDrawer({
                   }
                 : undefined
             }
-            onRequireAuth={() => {
+            onRequireAuth={(action, context) => {
               onOpenChange(false);
-              onRequireAuth();
+              onRequireAuth(action, context);
             }}
           />
           <SiteRssFooter className="mt-4 border-t border-line-subtle pt-3" />

@@ -46,6 +46,7 @@ import type {
   PostMentionItem,
   ShareChannel,
 } from '@/lib/api';
+import type { RequireAuthHandler } from '@/lib/authPrompt';
 import { getPerfHook } from '@/lib/perfHook';
 import type { PostCardAuthorAndSafetyCallbacks } from '@/lib/postCardActions';
 import { parsePostContent } from '@/lib/postTextParser';
@@ -256,7 +257,7 @@ interface PostCardProps extends PostCardAuthorAndSafetyCallbacks {
   onToast?: ShowToastFn;
   onOpenAuthor?: (userId: string) => void;
   onSelectTag?: (tag: string, e: React.MouseEvent) => void;
-  onRequireAuth?: () => void;
+  onRequireAuth?: RequireAuthHandler;
   onPollUpdated?: (postId: string, poll: PollSummary) => void;
   pinnedPosition?: number;
   pinnedCount?: number;

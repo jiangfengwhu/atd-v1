@@ -28,6 +28,7 @@ import {
   type ModerationListMemberItem,
   type UserProfile,
 } from '@/lib/api';
+import type { RequireAuthHandler } from '@/lib/authPrompt';
 import { buildModerationListHref } from '@/lib/routes';
 import { emitSafetySync } from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
@@ -39,7 +40,7 @@ export interface ModerationListDetailViewProps {
   user: UserProfile | null;
   onGoBack: () => void;
   onOpenUserProfile: (userId: string) => void;
-  onRequireAuth: (pendingAction?: () => void) => void;
+  onRequireAuth: RequireAuthHandler;
   onReportTarget?: (target: ReportTarget) => void;
   onToast?: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }

@@ -1,6 +1,10 @@
 import { BarChart3, Check, CheckCircle2, Clock, Loader2 } from 'lucide-react';
 import * as React from 'react';
 import { ApiError, api, type PollSummary } from '@/lib/api';
+import {
+  AUTH_PROMPT_CONTEXTS,
+  type RequireAuthHandler,
+} from '@/lib/authPrompt';
 import { getPerfHook } from '@/lib/perfHook';
 import {
   formatPollRemaining,
@@ -13,10 +17,37 @@ interface PostPollCardProps {
   postId: string;
   poll: PollSummary;
   isAuthenticated: boolean;
-  onRequireAuth?: () => void;
+  onRequireAuth?: RequireAuthHandler;
   onPollUpdated?: (postId: string, poll: PollSummary) => void;
   onToast?: (message: string) => void;
   className?: string;
+}
+
+export function selectPollOptionId(
+  prev: readonly string[],
+  optionId: string,
+): string[] {
+  return prev.includes(optionId) ? [...prev] : [...prev, optionId];
+}
+
+export function requestPollAuthContinuation(options: {
+  mode: 'single-vote' | 'multi-select' | 'multi-submit';
+  onRequireAuth?: RequireAuthHandler;
+  onToast?: (message: string) => void;
+  onContinue: () => void;
+}): void {
+  const { mode, onRequireAuth, onToast, onContinue } = options;
+  if (!onRequireAuth) {
+    onToast?.('请先登录后再参与投票');
+    return;
+  }
+  const context =
+    mode === 'multi-select'
+      ? AUTH_PROMPT_CONTEXTS.pollSelectMultiple
+      : mode === 'multi-submit'
+        ? AUTH_PROMPT_CONTEXTS.pollSubmitMultiple
+        : AUTH_PROMPT_CONTEXTS.pollVoteSingle;
+  onRequireAuth(onContinue, context);
 }
 
 export const PostPollCard = React.memo(function PostPollCard({
@@ -49,6 +80,14 @@ export const PostPollCard = React.memo(function PostPollCard({
 
   const isExpired = isPollExpired(poll.expiresAt, poll.expired, nowMs);
   const showResults = poll.voted || isExpired;
+  const submittingRef = React.useRef(submitting);
+  submittingRef.current = submitting;
+  const showResultsRef = React.useRef(showResults);
+  showResultsRef.current = showResults;
+  const onPollUpdatedRef = React.useRef(onPollUpdated);
+  onPollUpdatedRef.current = onPollUpdated;
+  const onToastRef = React.useRef(onToast);
+  onToastRef.current = onToast;
 
   React.useEffect(() => {
     return schedulePollRefresh({
@@ -81,20 +120,19 @@ export const PostPollCard = React.memo(function PostPollCard({
     ? Math.max(poll.votersCount, poll.votesCount)
     : poll.votesCount;
 
-  const submitVote = React.useCallback(
+  const executeVote = React.useCallback(
     async (optionIds: string[]) => {
-      if (submitting || showResults || optionIds.length === 0) return;
-      if (!isAuthenticated) {
-        if (onRequireAuth) {
-          onRequireAuth();
-        } else {
-          onToast?.('请先登录后再参与投票');
-        }
+      if (
+        submittingRef.current ||
+        showResultsRef.current ||
+        optionIds.length === 0
+      ) {
         return;
       }
 
       setError(null);
       setSubmitting(true);
+      submittingRef.current = true;
       if (optionIds.length === 1) {
         setPendingOptionId(optionIds[0]);
       }
@@ -103,23 +141,45 @@ export const PostPollCard = React.memo(function PostPollCard({
         const res = await api.votePostPoll(postId, optionIds);
         setPoll(res.poll);
         setSelectedIds([]);
-        onPollUpdated?.(postId, res.poll);
+        onPollUpdatedRef.current?.(postId, res.poll);
       } catch (err) {
         const msg =
           err instanceof ApiError ? err.message : '投票失败，请稍后重试';
         setError(msg);
-        onToast?.(msg);
+        onToastRef.current?.(msg);
       } finally {
+        submittingRef.current = false;
         setSubmitting(false);
         setPendingOptionId(null);
       }
     },
+    [postId],
+  );
+
+  const submitVote = React.useCallback(
+    async (optionIds: string[]) => {
+      if (submitting || showResults || optionIds.length === 0) return;
+      if (!isAuthenticated) {
+        const snapshotOptionIds = [...optionIds];
+        requestPollAuthContinuation({
+          mode: poll.multiple ? 'multi-submit' : 'single-vote',
+          onRequireAuth,
+          onToast,
+          onContinue: () => {
+            void executeVote(snapshotOptionIds);
+          },
+        });
+        return;
+      }
+
+      await executeVote(optionIds);
+    },
     [
+      executeVote,
       isAuthenticated,
-      onPollUpdated,
       onRequireAuth,
       onToast,
-      postId,
+      poll.multiple,
       showResults,
       submitting,
     ],
@@ -128,11 +188,15 @@ export const PostPollCard = React.memo(function PostPollCard({
   const handleToggleMultiOption = (optionId: string) => {
     if (submitting || showResults) return;
     if (!isAuthenticated) {
-      if (onRequireAuth) {
-        onRequireAuth();
-      } else {
-        onToast?.('请先登录后再参与投票');
-      }
+      requestPollAuthContinuation({
+        mode: 'multi-select',
+        onRequireAuth,
+        onToast,
+        onContinue: () => {
+          setError(null);
+          setSelectedIds((prev) => selectPollOptionId(prev, optionId));
+        },
+      });
       return;
     }
     setError(null);

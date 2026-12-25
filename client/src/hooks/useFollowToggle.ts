@@ -1,6 +1,10 @@
 import * as React from 'react';
 import type { ShowToastFn } from '@/components/ui/toast';
 import { ApiError, api, type UserProfile } from '@/lib/api';
+import {
+  AUTH_PROMPT_CONTEXTS,
+  type RequireAuthHandler,
+} from '@/lib/authPrompt';
 import { invalidateUserHoverCardCache } from '@/lib/userHoverCardCache';
 
 export interface FollowToggleResult {
@@ -109,7 +113,7 @@ export function getFollowRequestToastMessage(
 
 export interface UseFollowToggleOptions {
   currentUser: UserProfile | null;
-  onRequireAuth?: () => void;
+  onRequireAuth?: RequireAuthHandler;
   onToast?: ShowToastFn;
 }
 
@@ -132,11 +136,12 @@ export interface UseFollowToggleReturn {
 export interface ExecuteFollowToggleDeps {
   toggleFollowApi?: (targetId: string) => Promise<FollowToggleResult>;
   invalidateHoverCardCache?: (userId?: string) => void;
+  getLatestOptions?: () => UseFollowToggleOptions;
 }
 
-export async function executeFollowToggle(
+async function runFollowToggleRequest(
   params: ToggleFollowParams,
-  options: UseFollowToggleOptions,
+  getOptions: () => UseFollowToggleOptions,
   inFlight: Set<string>,
   onPendingChange?: (targetId: string, pending: boolean) => void,
   deps: ExecuteFollowToggleDeps = {},
@@ -150,15 +155,10 @@ export async function executeFollowToggle(
     onSuccess,
     onRollback,
   } = params;
-  const { currentUser, onRequireAuth, onToast } = options;
   const toggleFollowApi = deps.toggleFollowApi ?? api.toggleFollow;
   const invalidateHoverCardCache =
     deps.invalidateHoverCardCache ?? invalidateUserHoverCardCache;
 
-  if (!currentUser) {
-    onRequireAuth?.();
-    return;
-  }
   if (inFlight.has(targetId)) {
     return;
   }
@@ -182,7 +182,7 @@ export async function executeFollowToggle(
         res,
       );
       if (toastMessage) {
-        onToast?.(toastMessage);
+        getOptions().onToast?.(toastMessage);
       }
     }
   } catch (err) {
@@ -190,7 +190,7 @@ export async function executeFollowToggle(
     if (err instanceof ApiError && err.kind === 'unauthorized') {
       return;
     }
-    onToast?.(
+    getOptions().onToast?.(
       err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
       'error',
     );
@@ -198,6 +198,38 @@ export async function executeFollowToggle(
     inFlight.delete(targetId);
     onPendingChange?.(targetId, false);
   }
+}
+
+export async function executeFollowToggle(
+  params: ToggleFollowParams,
+  options: UseFollowToggleOptions,
+  inFlight: Set<string>,
+  onPendingChange?: (targetId: string, pending: boolean) => void,
+  deps: ExecuteFollowToggleDeps = {},
+): Promise<void> {
+  const getOptions = deps.getLatestOptions ?? (() => options);
+  const { currentUser, onRequireAuth } = getOptions();
+
+  if (!currentUser) {
+    onRequireAuth?.(() => {
+      void runFollowToggleRequest(
+        params,
+        getOptions,
+        inFlight,
+        onPendingChange,
+        deps,
+      );
+    }, AUTH_PROMPT_CONTEXTS.follow);
+    return;
+  }
+
+  await runFollowToggleRequest(
+    params,
+    getOptions,
+    inFlight,
+    onPendingChange,
+    deps,
+  );
 }
 
 export function useFollowToggle(
@@ -233,6 +265,9 @@ export function useFollowToggle(
           next.delete(targetId);
           return next;
         });
+      },
+      {
+        getLatestOptions: () => optionsRef.current,
       },
     );
   }, []);

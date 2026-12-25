@@ -14,6 +14,7 @@ import type {
   TrendingTopicItem,
   UserProfile,
 } from '@/lib/api';
+import type { RequireAuthHandler } from '@/lib/authPrompt';
 import { shouldRefreshDiscoverForPostUpdate } from '@/lib/postDetailOrchestration';
 import type { ActiveNav } from '@/lib/routes';
 import { cn } from '@/lib/utils';
@@ -106,8 +107,7 @@ export interface CommunitySecondaryViewsProps {
       focusReply?: boolean;
     },
   ) => void;
-  onRequireAuth: (action?: () => void) => void;
-  onHandleRequireAuth: () => void;
+  onRequireAuth: RequireAuthHandler;
   onSyncUpdatedPost: (
     updated: PostItem,
     options?: {
@@ -197,7 +197,6 @@ export function CommunitySecondaryViews({
   onGoFeed,
   onOpenPost,
   onRequireAuth,
-  onHandleRequireAuth,
   onSyncUpdatedPost,
   onPostDeleted,
   onQuotePost,
@@ -254,7 +253,7 @@ export function CommunitySecondaryViews({
             onBack={onClosePostDetail}
             onGoFeed={onGoFeed}
             onOpenPost={onOpenPost}
-            onRequireAuth={onHandleRequireAuth}
+            onRequireAuth={onRequireAuth}
             onPostUpdated={(updated, meta) => {
               onSyncUpdatedPost(updated, {
                 includeEngagement: true,
@@ -297,7 +296,7 @@ export function CommunitySecondaryViews({
                 refreshKey={bookmarksRefreshKey}
                 shareSync={shareSync}
                 postSync={postSync}
-                onRequireAuth={onHandleRequireAuth}
+                onRequireAuth={onRequireAuth}
                 onOpenPost={onOpenPost}
                 onOpenAuthor={onOpenUserProfile}
                 onSelectTag={onSelectTagFromAnyView}

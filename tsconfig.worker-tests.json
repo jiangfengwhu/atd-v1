@@ -19,6 +19,7 @@
   "include": ["tests/*.ts"],
   "exclude": [
     "tests/api-resilience.test.ts",
+    "tests/auth-prompt-and-continuation.test.ts",
     "tests/client-pagination-seo.test.ts",
     "tests/csv-import-feedback.test.ts",
     "tests/dm-fetch-dedupe.test.ts",

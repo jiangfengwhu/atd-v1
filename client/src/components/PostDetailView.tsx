@@ -104,6 +104,10 @@ import {
   type TrendingTopicItem,
   type UserProfile,
 } from '@/lib/api';
+import {
+  AUTH_PROMPT_CONTEXTS,
+  type RequireAuthHandler,
+} from '@/lib/authPrompt';
 import { getPerfHook } from '@/lib/perfHook';
 import {
   loadRelatedPostsParallel,
@@ -460,7 +464,7 @@ interface PostDetailViewProps {
   onBack: () => void;
   onGoFeed: () => void;
   onOpenPost: (postId: string) => void;
-  onRequireAuth: () => void;
+  onRequireAuth: RequireAuthHandler;
   onPostUpdated: (post: PostItem, meta?: PostDetailUpdateMeta) => void;
   onPostDeleted: (postId: string) => void;
   onQuotePost?: (post: PostItem) => void;
@@ -1523,7 +1527,7 @@ export function PostDetailView({
         return false;
       }
       if (!currentUser && !canAdminUpdate) {
-        onRequireAuth();
+        onRequireAuth(undefined, AUTH_PROMPT_CONTEXTS.comment);
         return false;
       }
       const text = rawText.trim();
@@ -1584,7 +1588,7 @@ export function PostDetailView({
   const handleChangeCommentSort = async (nextSort: CommentSortMode) => {
     if (!post || nextSort === commentSort) return;
     if (nextSort === 'following_first' && !currentUser) {
-      onRequireAuth();
+      onRequireAuth(undefined, AUTH_PROMPT_CONTEXTS.commentSortFollowing);
       return;
     }
 
@@ -1897,7 +1901,9 @@ export function PostDetailView({
       return;
     }
     if (!currentUser) {
-      onRequireAuth();
+      onRequireAuth(() => {
+        setReplyTarget({ commentId, replyToNickname, replyToUserId });
+      }, AUTH_PROMPT_CONTEXTS.reply);
       return;
     }
     setReplyTarget({ commentId, replyToNickname, replyToUserId });
@@ -1911,7 +1917,7 @@ export function PostDetailView({
     async (rawText: string): Promise<boolean> => {
       if (!post || !replyTarget || submittingReply) return false;
       if (!currentUser) {
-        onRequireAuth();
+        onRequireAuth(undefined, AUTH_PROMPT_CONTEXTS.reply);
         return false;
       }
       const text = rawText.trim();
@@ -2742,45 +2748,62 @@ export function PostDetailView({
                               void handleToggleThreadMute();
                             }}
                             onMute={() => {
+                              const openMute = () =>
+                                setMuteTarget({
+                                  userId: post.author.id,
+                                  nickname: post.author.nickname,
+                                });
                               if (!currentUser) {
-                                onRequireAuth();
+                                onRequireAuth(
+                                  openMute,
+                                  AUTH_PROMPT_CONTEXTS.safetyAction,
+                                );
                                 return;
                               }
-                              setMuteTarget({
-                                userId: post.author.id,
-                                nickname: post.author.nickname,
-                              });
+                              openMute();
                             }}
                             onUnmute={() => {
                               void handleUnmuteAuthor();
                             }}
                             onBlock={() => {
+                              const openBlock = () => {
+                                setBlockError(null);
+                                setBlockTarget({
+                                  userId: post.author.id,
+                                  nickname: post.author.nickname,
+                                });
+                              };
                               if (!currentUser) {
-                                onRequireAuth();
+                                onRequireAuth(
+                                  openBlock,
+                                  AUTH_PROMPT_CONTEXTS.safetyAction,
+                                );
                                 return;
                               }
-                              setBlockError(null);
-                              setBlockTarget({
-                                userId: post.author.id,
-                                nickname: post.author.nickname,
-                              });
+                              openBlock();
                             }}
                             onUnblock={() => {
                               void handleUnblockAuthor();
                             }}
                             onReport={() => {
+                              const openReport = () =>
+                                setReportTarget({
+                                  targetType: 'post',
+                                  targetId: post.id,
+                                  targetAuthorId: post.author.id,
+                                  targetAuthorNickname: post.author.nickname,
+                                  targetAuthorIsOfficial:
+                                    post.author.isOfficial,
+                                  previewText: post.content,
+                                });
                               if (!currentUser) {
-                                onRequireAuth();
+                                onRequireAuth(
+                                  openReport,
+                                  AUTH_PROMPT_CONTEXTS.safetyAction,
+                                );
                                 return;
                               }
-                              setReportTarget({
-                                targetType: 'post',
-                                targetId: post.id,
-                                targetAuthorId: post.author.id,
-                                targetAuthorNickname: post.author.nickname,
-                                targetAuthorIsOfficial: post.author.isOfficial,
-                                previewText: post.content,
-                              });
+                              openReport();
                             }}
                           />
                         )}
@@ -3506,19 +3529,25 @@ export function PostDetailView({
                                   type="button"
                                   data-testid={`report-comment-btn-${cm.id}`}
                                   onClick={() => {
+                                    const openReport = () =>
+                                      setReportTarget({
+                                        targetType: 'comment',
+                                        targetId: cm.id,
+                                        targetAuthorId: cm.author.id,
+                                        targetAuthorNickname:
+                                          cm.author.nickname,
+                                        targetAuthorIsOfficial:
+                                          cm.author.isOfficial,
+                                        previewText: cm.content,
+                                      });
                                     if (!currentUser) {
-                                      onRequireAuth();
+                                      onRequireAuth(
+                                        openReport,
+                                        AUTH_PROMPT_CONTEXTS.safetyAction,
+                                      );
                                       return;
                                     }
-                                    setReportTarget({
-                                      targetType: 'comment',
-                                      targetId: cm.id,
-                                      targetAuthorId: cm.author.id,
-                                      targetAuthorNickname: cm.author.nickname,
-                                      targetAuthorIsOfficial:
-                                        cm.author.isOfficial,
-                                      previewText: cm.content,
-                                    });
+                                    openReport();
                                   }}
                                   className="inline-flex items-center gap-0.5 text-xs font-medium text-ink-muted transition-colors hover:text-danger-fg"
                                   aria-label="举报评论"
@@ -3679,20 +3708,25 @@ export function PostDetailView({
                                           <button
                                             type="button"
                                             onClick={() => {
+                                              const openReport = () =>
+                                                setReportTarget({
+                                                  targetType: 'comment',
+                                                  targetId: rp.id,
+                                                  targetAuthorId: rp.author.id,
+                                                  targetAuthorNickname:
+                                                    rp.author.nickname,
+                                                  targetAuthorIsOfficial:
+                                                    rp.author.isOfficial,
+                                                  previewText: rp.content,
+                                                });
                                               if (!currentUser) {
-                                                onRequireAuth();
+                                                onRequireAuth(
+                                                  openReport,
+                                                  AUTH_PROMPT_CONTEXTS.safetyAction,
+                                                );
                                                 return;
                                               }
-                                              setReportTarget({
-                                                targetType: 'comment',
-                                                targetId: rp.id,
-                                                targetAuthorId: rp.author.id,
-                                                targetAuthorNickname:
-                                                  rp.author.nickname,
-                                                targetAuthorIsOfficial:
-                                                  rp.author.isOfficial,
-                                                previewText: rp.content,
-                                              });
+                                              openReport();
                                             }}
                                             className="text-[11px] font-medium text-ink-muted hover:text-danger-fg"
                                           >

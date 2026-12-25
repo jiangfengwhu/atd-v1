@@ -11,6 +11,10 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { ApiError, api, type UserProfile } from '@/lib/api';
+import {
+  type AuthPromptContext,
+  resolveAuthDialogCopy,
+} from '@/lib/authPrompt';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const OTP_COOLDOWN_MS = 60 * 1000;
@@ -26,9 +30,11 @@ function isValidEmail(email: string): boolean {
   );
 }
 
-interface AuthDialogProps {
+export interface AuthDialogProps {
   open: boolean;
   mode?: 'login' | 'add';
+  promptContext?: AuthPromptContext | null;
+  contextHint?: AuthPromptContext | null;
   onOpenChange: (open: boolean) => void;
   onSuccess: (
     user: UserProfile,
@@ -43,9 +49,12 @@ interface AuthDialogProps {
 export function AuthDialog({
   open,
   mode = 'login',
+  promptContext,
+  contextHint,
   onOpenChange,
   onSuccess,
 }: AuthDialogProps) {
+  const headerCopy = resolveAuthDialogCopy(mode, promptContext ?? contextHint);
   const [email, setEmail] = React.useState('');
   const [code, setCode] = React.useState('');
   const [nickname, setNickname] = React.useState('');
@@ -233,13 +242,13 @@ export function AuthDialog({
           <div className="mb-2 inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-accent text-accent-foreground shadow-sm">
             <Sparkles className="h-5 w-5" />
           </div>
-          <DialogTitle className="text-xl">
-            {mode === 'add' ? '添加其他账号' : '邮箱验证码登录'}
-          </DialogTitle>
-          <DialogDescription>
-            {mode === 'add'
-              ? '验证另一个邮箱账号，即可在同一浏览器中随时一键切换身份。'
-              : '无需记住密码，输入邮箱获取 6 位一次性验证码即可加入社区。'}
+          <DialogTitle className="text-xl">{headerCopy.title}</DialogTitle>
+          <DialogDescription
+            data-testid={
+              headerCopy.hasContext ? 'auth-dialog-context-hint' : undefined
+            }
+          >
+            {headerCopy.description}
           </DialogDescription>
         </DialogHeader>
 
