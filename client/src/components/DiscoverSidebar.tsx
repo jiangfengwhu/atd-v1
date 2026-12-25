@@ -6,22 +6,17 @@ import {
   Loader2,
   RefreshCw,
   Rss,
-  Search,
   Sparkles,
   UserCheck,
   UserPlus,
   Users,
-  X,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import {
-  FeedFilterTrigger,
-  type StructuredFilterValues,
-} from '@/components/FeedFilterTrigger';
+import type { StructuredFilterValues } from '@/components/FeedFilterTrigger';
+import { FeedSearchBox } from '@/components/FeedSearchBox';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import type { ShowToastFn } from '@/components/ui/toast';
 import { useFollowToggle } from '@/hooks/useFollowToggle';
 import {
@@ -33,6 +28,7 @@ import {
   type TrendingTopicItem,
   type UserProfile,
 } from '@/lib/api';
+import { getPerfHook } from '@/lib/perfHook';
 import {
   buildFeedHref,
   buildTopicHref,
@@ -40,23 +36,9 @@ import {
   type FeedSort,
   handleClientNavigation,
 } from '@/lib/routes';
-import {
-  filterSearchSuggestions,
-  type RecentSearchItem,
-} from '@/lib/searchHistoryStorage';
+import type { SearchDraftStore } from '@/lib/searchDraftStore';
+import type { RecentSearchItem } from '@/lib/searchHistoryStorage';
 import { cn } from '@/lib/utils';
-
-const FeedFilterPanel = React.lazy(() =>
-  import('@/components/FeedFilterPanel').then((m) => ({
-    default: m.FeedFilterPanel,
-  })),
-);
-
-const SearchSuggestionsDropdown = React.lazy(() =>
-  import('@/components/SearchSuggestionsDropdown').then((m) => ({
-    default: m.SearchSuggestionsDropdown,
-  })),
-);
 
 export interface DiscoverCardsProps {
   hidden?: boolean;
@@ -96,7 +78,7 @@ export interface DiscoverCardsProps {
   onToast?: ShowToastFn;
 }
 
-export function DiscoverCards({
+function DiscoverCardsInner({
   hidden = false,
   currentUser,
   activeTag,
@@ -126,6 +108,7 @@ export function DiscoverCards({
   onFollowChanged,
   onToast,
 }: DiscoverCardsProps) {
+  getPerfHook()?.onDiscoverCardsRender?.();
   const isTopicsControlled = sharedTopics !== undefined;
   const isUsersControlled = sharedUsers !== undefined;
   const [localTopics, setLocalTopics] = React.useState<TrendingTopicItem[]>([]);
@@ -780,9 +763,11 @@ export function DiscoverCards({
   );
 }
 
-interface DiscoverSidebarProps extends DiscoverCardsProps {
+export const DiscoverCards = React.memo(DiscoverCardsInner);
+
+export interface DiscoverSidebarProps extends DiscoverCardsProps {
   hidden?: boolean;
-  searchInput: string;
+  searchDraftStore: SearchDraftStore;
   searchInputRef?: React.Ref<HTMLInputElement>;
   activeQuery: string;
   authorFilter: string;
@@ -804,16 +789,16 @@ interface DiscoverSidebarProps extends DiscoverCardsProps {
   isCurrentSearchSaved?: boolean;
   saveCurrentSearchPending?: boolean;
   onToggleSaveCurrentSearch?: () => void;
-  onSearchInputChange: (value: string) => void;
-  onSearchSubmit: (e: React.FormEvent) => void;
+  onSearchSubmit: (query: string) => void;
   onClearSearch: () => void;
+  onClearActiveQueryOnEmpty: () => void;
   onApplyStructuredFilters: (values: StructuredFilterValues) => void;
   onOpenShortcutsHelp?: () => void;
 }
 
-export function DiscoverSidebar({
+function DiscoverSidebarInner({
   hidden = false,
-  searchInput,
+  searchDraftStore,
   searchInputRef,
   activeQuery,
   authorFilter,
@@ -835,113 +820,14 @@ export function DiscoverSidebar({
   isCurrentSearchSaved = false,
   saveCurrentSearchPending = false,
   onToggleSaveCurrentSearch,
-  onSearchInputChange,
   onSearchSubmit,
   onClearSearch,
+  onClearActiveQueryOnEmpty,
   onApplyStructuredFilters,
   onOpenShortcutsHelp,
   ...cardProps
 }: DiscoverSidebarProps) {
-  const [filterOpen, setFilterOpen] = React.useState(false);
-  const [suggestionsOpen, setSuggestionsOpen] = React.useState(false);
-  const [activeSuggestionIndex, setActiveSuggestionIndex] = React.useState(-1);
-  const searchContainerRef = React.useRef<HTMLDivElement | null>(null);
-
-  const activeStructuredFilterCount = [
-    authorFilter,
-    sinceFilter,
-    untilFilter,
-    langFilter,
-  ].filter(Boolean).length;
-
-  const filteredSuggestions = React.useMemo(
-    () => filterSearchSuggestions(savedSearches, recentSearches, searchInput),
-    [savedSearches, recentSearches, searchInput],
-  );
-
-  React.useEffect(() => {
-    if (!suggestionsOpen) return;
-    const handleOutsidePointerDown = (event: MouseEvent) => {
-      if (
-        searchContainerRef.current &&
-        !searchContainerRef.current.contains(event.target as Node)
-      ) {
-        setSuggestionsOpen(false);
-        setActiveSuggestionIndex(-1);
-      }
-    };
-    document.addEventListener('mousedown', handleOutsidePointerDown);
-    return () => {
-      document.removeEventListener('mousedown', handleOutsidePointerDown);
-    };
-  }, [suggestionsOpen]);
-
-  const handleDesktopSearchSubmit = (e: React.FormEvent) => {
-    setSuggestionsOpen(false);
-    setActiveSuggestionIndex(-1);
-    onSearchSubmit(e);
-  };
-
-  const handleDesktopSearchKeyDown = (
-    e: React.KeyboardEvent<HTMLInputElement>,
-  ) => {
-    if (e.key === 'Escape') {
-      if (suggestionsOpen) {
-        e.preventDefault();
-        setSuggestionsOpen(false);
-        setActiveSuggestionIndex(-1);
-      }
-      return;
-    }
-
-    const total = filteredSuggestions.totalSelectable;
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      if (!suggestionsOpen) {
-        setSuggestionsOpen(true);
-        setActiveSuggestionIndex(total > 0 ? 0 : -1);
-      } else if (total > 0) {
-        setActiveSuggestionIndex((prev) => (prev + 1) % total);
-      }
-      return;
-    }
-
-    if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (!suggestionsOpen) {
-        setSuggestionsOpen(true);
-        setActiveSuggestionIndex(total > 0 ? total - 1 : -1);
-      } else if (total > 0) {
-        setActiveSuggestionIndex((prev) => (prev <= 0 ? total - 1 : prev - 1));
-      }
-      return;
-    }
-
-    if (
-      e.key === 'Enter' &&
-      suggestionsOpen &&
-      activeSuggestionIndex >= 0 &&
-      activeSuggestionIndex < total
-    ) {
-      e.preventDefault();
-      if (activeSuggestionIndex < filteredSuggestions.saved.length) {
-        const picked = filteredSuggestions.saved[activeSuggestionIndex];
-        if (picked) {
-          onSelectSavedSearch?.(picked);
-        }
-      } else {
-        const picked =
-          filteredSuggestions.recent[
-            activeSuggestionIndex - filteredSuggestions.saved.length
-          ];
-        if (picked) {
-          onSelectRecentSearch?.(picked);
-        }
-      }
-      setSuggestionsOpen(false);
-      setActiveSuggestionIndex(-1);
-    }
-  };
+  getPerfHook()?.onDiscoverSidebarRender?.();
 
   return (
     <aside
@@ -953,104 +839,36 @@ export function DiscoverSidebar({
       )}
     >
       {/* Top Search Box & Collapsible Structured Filter */}
-      <div className="space-y-2.5">
-        <div
-          ref={searchContainerRef}
-          className="relative flex items-center gap-2"
-        >
-          <form
-            onSubmit={handleDesktopSearchSubmit}
-            className="relative min-w-0 flex-1"
-          >
-            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
-            <Input
-              ref={searchInputRef}
-              value={searchInput}
-              onFocus={() => {
-                setSuggestionsOpen(true);
-                setActiveSuggestionIndex(-1);
-              }}
-              onClick={() => setSuggestionsOpen(true)}
-              onKeyDown={handleDesktopSearchKeyDown}
-              onChange={(e) => {
-                onSearchInputChange(e.target.value);
-                setSuggestionsOpen(true);
-                setActiveSuggestionIndex(-1);
-              }}
-              placeholder="搜索关键词、#话题、from:作者、lang:en..."
-              aria-label="搜索动态"
-              aria-expanded={suggestionsOpen}
-              aria-haspopup="listbox"
-              className="h-10 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card focus:border-accent"
-            />
-            {(searchInput || activeQuery) && (
-              <button
-                type="button"
-                onClick={onClearSearch}
-                aria-label="清除搜索"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-ink-muted hover:bg-surface-muted hover:text-ink-primary"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </form>
-          <FeedFilterTrigger
-            variant="desktop"
-            open={filterOpen}
-            activeCount={activeStructuredFilterCount}
-            onToggle={() => setFilterOpen((prev) => !prev)}
-          />
-          {suggestionsOpen && (
-            <React.Suspense fallback={null}>
-              <SearchSuggestionsDropdown
-                open={suggestionsOpen}
-                searchInput={searchInput}
-                savedSearches={savedSearches}
-                savedSearchesLoading={savedSearchesLoading}
-                savedSearchesError={savedSearchesError}
-                onRetrySavedSearches={onRetrySavedSearches}
-                recentSearches={recentSearches}
-                activeIndex={activeSuggestionIndex}
-                onActiveIndexChange={setActiveSuggestionIndex}
-                onSelectSavedSearch={(item) => {
-                  onSelectSavedSearch?.(item);
-                  setSuggestionsOpen(false);
-                }}
-                onDeleteSavedSearch={(item) => onDeleteSavedSearch?.(item)}
-                deletingSavedSearchId={deletingSavedSearchId}
-                onSelectRecentSearch={(item) => {
-                  onSelectRecentSearch?.(item);
-                  setSuggestionsOpen(false);
-                }}
-                onRemoveRecentSearch={(key) => onRemoveRecentSearch?.(key)}
-                onClearRecentSearches={() => onClearRecentSearches?.()}
-                canSaveCurrentSearch={canSaveCurrentSearch}
-                isCurrentSearchSaved={isCurrentSearchSaved}
-                saveCurrentSearchPending={saveCurrentSearchPending}
-                onToggleSaveCurrentSearch={onToggleSaveCurrentSearch}
-                isAuthenticated={Boolean(cardProps.currentUser)}
-                testId="desktop-search-suggestions"
-              />
-            </React.Suspense>
-          )}
-        </div>
-
-        {filterOpen && (
-          <React.Suspense fallback={null}>
-            <FeedFilterPanel
-              variant="desktop"
-              open={filterOpen}
-              isAuthenticated={Boolean(cardProps.currentUser)}
-              authorFilter={authorFilter}
-              sinceFilter={sinceFilter}
-              untilFilter={untilFilter}
-              langFilter={langFilter}
-              onApply={onApplyStructuredFilters}
-              onClose={() => setFilterOpen(false)}
-            />
-          </React.Suspense>
-        )}
-      </div>
+      <FeedSearchBox
+        variant="desktop"
+        draftStore={searchDraftStore}
+        inputRef={searchInputRef}
+        activeQuery={activeQuery}
+        authorFilter={authorFilter}
+        sinceFilter={sinceFilter}
+        untilFilter={untilFilter}
+        langFilter={langFilter}
+        isAuthenticated={Boolean(cardProps.currentUser)}
+        savedSearches={savedSearches}
+        savedSearchesLoading={savedSearchesLoading}
+        savedSearchesError={savedSearchesError}
+        onRetrySavedSearches={onRetrySavedSearches}
+        recentSearches={recentSearches}
+        onSelectSavedSearch={onSelectSavedSearch}
+        onDeleteSavedSearch={onDeleteSavedSearch}
+        deletingSavedSearchId={deletingSavedSearchId}
+        onSelectRecentSearch={onSelectRecentSearch}
+        onRemoveRecentSearch={onRemoveRecentSearch}
+        onClearRecentSearches={onClearRecentSearches}
+        canSaveCurrentSearch={canSaveCurrentSearch}
+        isCurrentSearchSaved={isCurrentSearchSaved}
+        saveCurrentSearchPending={saveCurrentSearchPending}
+        onToggleSaveCurrentSearch={onToggleSaveCurrentSearch}
+        onSearchSubmit={onSearchSubmit}
+        onClearSearch={onClearSearch}
+        onClearActiveQueryOnEmpty={onClearActiveQueryOnEmpty}
+        onApplyStructuredFilters={onApplyStructuredFilters}
+      />
 
       <DiscoverCards {...cardProps} hidden={hidden} />
 
@@ -1077,7 +895,9 @@ export function DiscoverSidebar({
   );
 }
 
-export function SiteRssFooter({ className }: { className?: string }) {
+export const DiscoverSidebar = React.memo(DiscoverSidebarInner);
+
+function SiteRssFooterInner({ className }: { className?: string }) {
   return (
     <div
       className={cn(
@@ -1099,3 +919,5 @@ export function SiteRssFooter({ className }: { className?: string }) {
     </div>
   );
 }
+
+export const SiteRssFooter = React.memo(SiteRssFooterInner);

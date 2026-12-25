@@ -94,6 +94,7 @@ import {
   type FeaturedTagsUpdatedEventDetail,
 } from '@/lib/featuredTagsEvents';
 import { getKnownFollowersSummaryParts } from '@/lib/known-followers';
+import { getPerfHook } from '@/lib/perfHook';
 import {
   buildPostCardAuthorAndSafetyProps,
   type PostCardAuthorAndSafetyCallbacks,
@@ -1111,6 +1112,7 @@ function ProfileViewInner({
   onOpenModerationList,
   onProfileLoaded,
 }: ProfileViewProps) {
+  getPerfHook()?.onProfileViewRender?.(userId, hidden);
   const [profile, setProfile] = React.useState<PublicUserProfile | null>(null);
   const [loadingProfile, setLoadingProfile] = React.useState(true);
   const [profileError, setProfileError] = React.useState<string | null>(null);

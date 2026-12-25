@@ -1,0 +1,327 @@
+import { Search, X } from 'lucide-react';
+import * as React from 'react';
+import {
+  FeedFilterTrigger,
+  type StructuredFilterValues,
+} from '@/components/FeedFilterTrigger';
+import { Input } from '@/components/ui/input';
+import type { SavedSearchItem } from '@/lib/api';
+import type { SearchDraftStore } from '@/lib/searchDraftStore';
+import {
+  filterSearchSuggestions,
+  type RecentSearchItem,
+} from '@/lib/searchHistoryStorage';
+
+const FeedFilterPanel = React.lazy(() =>
+  import('@/components/FeedFilterPanel').then((m) => ({
+    default: m.FeedFilterPanel,
+  })),
+);
+
+const SearchSuggestionsDropdown = React.lazy(() =>
+  import('@/components/SearchSuggestionsDropdown').then((m) => ({
+    default: m.SearchSuggestionsDropdown,
+  })),
+);
+
+export interface FeedSearchBoxProps {
+  variant: 'desktop' | 'mobile';
+  draftStore: SearchDraftStore;
+  inputRef?: React.Ref<HTMLInputElement>;
+  activeQuery: string;
+  authorFilter: string;
+  sinceFilter: string;
+  untilFilter: string;
+  langFilter: string;
+  isAuthenticated: boolean;
+  savedSearches?: SavedSearchItem[];
+  savedSearchesLoading?: boolean;
+  savedSearchesError?: string | null;
+  onRetrySavedSearches?: () => void;
+  recentSearches?: RecentSearchItem[];
+  onSelectSavedSearch?: (item: SavedSearchItem) => void;
+  onDeleteSavedSearch?: (item: SavedSearchItem) => void;
+  deletingSavedSearchId?: string | null;
+  onSelectRecentSearch?: (item: RecentSearchItem) => void;
+  onRemoveRecentSearch?: (normalizedKey: string) => void;
+  onClearRecentSearches?: () => void;
+  canSaveCurrentSearch?: boolean;
+  isCurrentSearchSaved?: boolean;
+  saveCurrentSearchPending?: boolean;
+  onToggleSaveCurrentSearch?: () => void;
+  onSearchSubmit: (query: string) => void;
+  onClearSearch: () => void;
+  onClearActiveQueryOnEmpty: () => void;
+  onApplyStructuredFilters: (values: StructuredFilterValues) => void;
+  className?: string;
+}
+
+function FeedSearchBoxInner({
+  variant,
+  draftStore,
+  inputRef,
+  activeQuery,
+  authorFilter,
+  sinceFilter,
+  untilFilter,
+  langFilter,
+  isAuthenticated,
+  savedSearches = [],
+  savedSearchesLoading = false,
+  savedSearchesError = null,
+  onRetrySavedSearches,
+  recentSearches = [],
+  onSelectSavedSearch,
+  onDeleteSavedSearch,
+  deletingSavedSearchId = null,
+  onSelectRecentSearch,
+  onRemoveRecentSearch,
+  onClearRecentSearches,
+  canSaveCurrentSearch = false,
+  isCurrentSearchSaved = false,
+  saveCurrentSearchPending = false,
+  onToggleSaveCurrentSearch,
+  onSearchSubmit,
+  onClearSearch,
+  onClearActiveQueryOnEmpty,
+  onApplyStructuredFilters,
+  className,
+}: FeedSearchBoxProps) {
+  const searchInput = React.useSyncExternalStore(
+    draftStore.subscribe,
+    draftStore.getSnapshot,
+    draftStore.getSnapshot,
+  );
+  const [filterOpen, setFilterOpen] = React.useState(false);
+  const [suggestionsOpen, setSuggestionsOpen] = React.useState(false);
+  const [activeSuggestionIndex, setActiveSuggestionIndex] = React.useState(-1);
+  const searchContainerRef = React.useRef<HTMLDivElement | null>(null);
+
+  const activeStructuredFilterCount = [
+    authorFilter,
+    sinceFilter,
+    untilFilter,
+    langFilter,
+  ].filter(Boolean).length;
+
+  const filteredSuggestions = React.useMemo(
+    () => filterSearchSuggestions(savedSearches, recentSearches, searchInput),
+    [savedSearches, recentSearches, searchInput],
+  );
+
+  React.useEffect(() => {
+    if (!suggestionsOpen) return;
+    const handleOutsidePointerDown = (event: MouseEvent) => {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(event.target as Node)
+      ) {
+        setSuggestionsOpen(false);
+        setActiveSuggestionIndex(-1);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsidePointerDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsidePointerDown);
+    };
+  }, [suggestionsOpen]);
+
+  const handleFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setSuggestionsOpen(false);
+    setActiveSuggestionIndex(-1);
+    onSearchSubmit(searchInput.trim());
+  };
+
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const nextVal = e.target.value;
+    draftStore.setDraft(nextVal);
+    setSuggestionsOpen(true);
+    setActiveSuggestionIndex(-1);
+    if (!nextVal.trim() && activeQuery) {
+      onClearActiveQueryOnEmpty();
+    }
+  };
+
+  const handleClearClick = () => {
+    draftStore.setDraft('');
+    setSuggestionsOpen(false);
+    setActiveSuggestionIndex(-1);
+    onClearSearch();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      if (suggestionsOpen) {
+        e.preventDefault();
+        setSuggestionsOpen(false);
+        setActiveSuggestionIndex(-1);
+      }
+      return;
+    }
+
+    const total = filteredSuggestions.totalSelectable;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!suggestionsOpen) {
+        setSuggestionsOpen(true);
+        setActiveSuggestionIndex(total > 0 ? 0 : -1);
+      } else if (total > 0) {
+        setActiveSuggestionIndex((prev) => (prev + 1) % total);
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!suggestionsOpen) {
+        setSuggestionsOpen(true);
+        setActiveSuggestionIndex(total > 0 ? total - 1 : -1);
+      } else if (total > 0) {
+        setActiveSuggestionIndex((prev) => (prev <= 0 ? total - 1 : prev - 1));
+      }
+      return;
+    }
+
+    if (
+      e.key === 'Enter' &&
+      suggestionsOpen &&
+      activeSuggestionIndex >= 0 &&
+      activeSuggestionIndex < total
+    ) {
+      e.preventDefault();
+      if (activeSuggestionIndex < filteredSuggestions.saved.length) {
+        const picked = filteredSuggestions.saved[activeSuggestionIndex];
+        if (picked) {
+          onSelectSavedSearch?.(picked);
+        }
+      } else {
+        const picked =
+          filteredSuggestions.recent[
+            activeSuggestionIndex - filteredSuggestions.saved.length
+          ];
+        if (picked) {
+          onSelectRecentSearch?.(picked);
+        }
+      }
+      setSuggestionsOpen(false);
+      setActiveSuggestionIndex(-1);
+    }
+  };
+
+  const isDesktop = variant === 'desktop';
+
+  return (
+    <div className={className ?? 'space-y-2.5'}>
+      <div
+        ref={searchContainerRef}
+        className="relative flex items-center gap-2"
+      >
+        <form onSubmit={handleFormSubmit} className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
+          <Input
+            ref={inputRef}
+            value={searchInput}
+            onFocus={() => {
+              setSuggestionsOpen(true);
+              setActiveSuggestionIndex(-1);
+            }}
+            onClick={() => setSuggestionsOpen(true)}
+            onKeyDown={handleKeyDown}
+            onChange={handleInputChange}
+            placeholder={
+              isDesktop
+                ? '搜索关键词、#话题、from:作者、lang:en...'
+                : '搜索关键词、#话题、from:作者...'
+            }
+            aria-label="搜索动态"
+            aria-expanded={suggestionsOpen}
+            aria-haspopup="listbox"
+            className={
+              isDesktop
+                ? 'h-10 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card focus:border-accent'
+                : 'h-9 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card'
+            }
+          />
+          {(searchInput || activeQuery) && (
+            <button
+              type="button"
+              onClick={handleClearClick}
+              aria-label="清除搜索"
+              className={
+                isDesktop
+                  ? 'absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-ink-muted hover:bg-surface-muted hover:text-ink-primary'
+                  : 'absolute right-3 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary'
+              }
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </form>
+        <FeedFilterTrigger
+          variant={variant}
+          open={filterOpen}
+          activeCount={activeStructuredFilterCount}
+          onToggle={() => setFilterOpen((prev) => !prev)}
+        />
+        {suggestionsOpen && (
+          <React.Suspense fallback={null}>
+            <SearchSuggestionsDropdown
+              open={suggestionsOpen}
+              searchInput={searchInput}
+              savedSearches={savedSearches}
+              savedSearchesLoading={savedSearchesLoading}
+              savedSearchesError={savedSearchesError}
+              onRetrySavedSearches={onRetrySavedSearches}
+              recentSearches={recentSearches}
+              activeIndex={activeSuggestionIndex}
+              onActiveIndexChange={setActiveSuggestionIndex}
+              onSelectSavedSearch={(item) => {
+                onSelectSavedSearch?.(item);
+                setSuggestionsOpen(false);
+                setActiveSuggestionIndex(-1);
+              }}
+              onDeleteSavedSearch={(item) => onDeleteSavedSearch?.(item)}
+              deletingSavedSearchId={deletingSavedSearchId}
+              onSelectRecentSearch={(item) => {
+                onSelectRecentSearch?.(item);
+                setSuggestionsOpen(false);
+                setActiveSuggestionIndex(-1);
+              }}
+              onRemoveRecentSearch={(key) => onRemoveRecentSearch?.(key)}
+              onClearRecentSearches={() => onClearRecentSearches?.()}
+              canSaveCurrentSearch={canSaveCurrentSearch}
+              isCurrentSearchSaved={isCurrentSearchSaved}
+              saveCurrentSearchPending={saveCurrentSearchPending}
+              onToggleSaveCurrentSearch={onToggleSaveCurrentSearch}
+              isAuthenticated={isAuthenticated}
+              testId={
+                isDesktop
+                  ? 'desktop-search-suggestions'
+                  : 'mobile-search-suggestions'
+              }
+            />
+          </React.Suspense>
+        )}
+      </div>
+
+      {filterOpen && (
+        <React.Suspense fallback={null}>
+          <FeedFilterPanel
+            variant={variant}
+            open={filterOpen}
+            isAuthenticated={isAuthenticated}
+            authorFilter={authorFilter}
+            sinceFilter={sinceFilter}
+            untilFilter={untilFilter}
+            langFilter={langFilter}
+            onApply={onApplyStructuredFilters}
+            onClose={() => setFilterOpen(false)}
+          />
+        </React.Suspense>
+      )}
+    </div>
+  );
+}
+
+export const FeedSearchBox = React.memo(FeedSearchBoxInner);
