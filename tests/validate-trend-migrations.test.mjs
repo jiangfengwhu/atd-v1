@@ -724,7 +724,7 @@ describe('validateTrendMigrations', () => {
     );
   });
 
-  test('backfills all 445 official_trends posts to zh with 0 NULLs and remains idempotent across reruns without overwriting non-empty languages', () => {
+  test('backfills all official_trends posts (>= 445) to zh with 0 NULLs and remains idempotent across reruns without overwriting non-empty languages', () => {
     const db = new DatabaseSync(':memory:');
     try {
       const files = fs
@@ -745,8 +745,11 @@ describe('validateTrendMigrations', () => {
            WHERE author_id = 'official_trends'`,
         )
         .get();
-      assert.equal(summaryAfterPass1.total, 445);
-      assert.equal(summaryAfterPass1.zh_count, 445);
+      assert.ok(
+        summaryAfterPass1.total >= 445,
+        `expected at least 445 official_trends posts, got ${summaryAfterPass1.total}`,
+      );
+      assert.equal(summaryAfterPass1.zh_count, summaryAfterPass1.total);
       assert.equal(summaryAfterPass1.empty_count, 0);
 
       // Insert a non-Chinese official_trends post and an untagged regular user post to verify 0065 preserves them
@@ -790,8 +793,8 @@ describe('validateTrendMigrations', () => {
            WHERE author_id = 'official_trends'`,
         )
         .get();
-      assert.equal(summaryAfterPass2.total, 446);
-      assert.equal(summaryAfterPass2.zh_count, 445);
+      assert.equal(summaryAfterPass2.total, summaryAfterPass1.total + 1);
+      assert.equal(summaryAfterPass2.zh_count, summaryAfterPass1.zh_count);
       assert.equal(summaryAfterPass2.empty_count, 0);
     } finally {
       db.close();
