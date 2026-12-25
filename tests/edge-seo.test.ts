@@ -3297,15 +3297,54 @@ describe('visitor-mode metadata parity for browser vs crawler', () => {
     assert.ok(crawlerDoc.fallbackHtml.includes('<ul aria-label="外部链接">'));
     assert.ok(
       crawlerDoc.fallbackHtml.includes(
-        'href="https://github.com/creator" target="_blank" rel="noopener noreferrer nofollow">GitHub &lt;主页&gt;</a>',
+        'href="https://github.com/creator" target="_blank" rel="me noopener noreferrer">GitHub &lt;主页&gt;</a>',
       ),
     );
     assert.ok(
       crawlerDoc.fallbackHtml.includes(
-        'href="https://blog.example.com/posts?a=1&amp;b=2" target="_blank" rel="noopener noreferrer nofollow">个人博客</a>',
+        'href="https://blog.example.com/posts?a=1&amp;b=2" target="_blank" rel="me noopener noreferrer">个人博客</a>',
       ),
     );
     assert.equal(crawlerDoc.fallbackHtml.includes('javascript:'), false);
+    assert.equal(
+      crawlerDoc.fallbackHtml.includes('data-verified-link="true"'),
+      false,
+    );
+
+    // Verified profile link renders verified indicator alongside rel="me noopener noreferrer"
+    const verifiedMock = createUserMockD1({
+      siteName: '极客社区',
+      user: {
+        id: 'creator-1',
+        nickname: '独立开发者',
+        bio: '全栈工程师与开源作者',
+        avatar_url: '/api/uploads/avatar-creator',
+        banner_url: '/api/uploads/banner-creator',
+        links_json: JSON.stringify([
+          {
+            label: 'GitHub',
+            url: 'https://github.com/creator',
+            verifiedAt: '2026-06-10T08:30:00.000Z',
+          },
+        ]),
+        created_at: '2026-03-01T00:00:00.000Z',
+      },
+      postsCount: 8,
+      followersCount: 42,
+      followingCount: 10,
+      recentPosts: [],
+    });
+    const verifiedDoc = await buildUserSeoDocument(
+      verifiedMock.db,
+      'https://dev.example.com',
+      'creator-1',
+      { visitorMode: 'crawler' },
+    );
+    assert.ok(
+      verifiedDoc.fallbackHtml.includes(
+        'href="https://github.com/creator" target="_blank" rel="me noopener noreferrer">GitHub</a> <span data-verified-link="true" title="已验证外链（2026-06-10T08:30:00.000Z）">已验证</span>',
+      ),
+    );
 
     // Browser mode should also emit banner ogImage and summary_large_image
     const browserMock = createUserMockD1({

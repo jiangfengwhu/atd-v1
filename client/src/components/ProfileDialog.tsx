@@ -8,10 +8,14 @@ import {
   ArrowDown,
   ArrowUp,
   Camera,
+  Check,
+  CheckCircle2,
+  Copy,
   ImagePlus,
   Link2,
   Loader2,
   Plus,
+  RefreshCw,
   ShieldCheck,
   Trash2,
   UserCheck,
@@ -42,6 +46,20 @@ interface EditableLinkRow {
   key: string;
   label: string;
   url: string;
+  savedUrl?: string;
+  verifiedAt?: string;
+}
+
+function formatVerifiedAtShort(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 function createLinkRowKey(): string {
@@ -87,6 +105,8 @@ export function ProfileSettingsPanel({
       key: createLinkRowKey(),
       label: item.label,
       url: item.url,
+      savedUrl: item.url,
+      verifiedAt: item.verifiedAt,
     })),
   );
   const [cropSrc, setCropSrc] = React.useState<string | null>(null);
@@ -95,6 +115,9 @@ export function ProfileSettingsPanel({
   const [uploadingAvatar, setUploadingAvatar] = React.useState(false);
   const [uploadingBanner, setUploadingBanner] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
+  const [verifyingLinks, setVerifyingLinks] = React.useState(false);
+  const [verifyNotice, setVerifyNotice] = React.useState<string | null>(null);
+  const [copiedRelMe, setCopiedRelMe] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
@@ -109,9 +132,15 @@ export function ProfileSettingsPanel({
           key: createLinkRowKey(),
           label: item.label,
           url: item.url,
+          savedUrl: item.url,
+          verifiedAt: item.verifiedAt,
         })),
       );
       setError(null);
+    }
+    if (!active) {
+      setVerifyNotice(null);
+      setCopiedRelMe(false);
     }
   }, [active, user]);
 
@@ -247,7 +276,61 @@ export function ProfileSettingsPanel({
     }
   };
 
-  const busy = saving || uploadingAvatar || uploadingBanner;
+  const handleVerifyLinks = async () => {
+    if (verifyingLinks || saving || (user?.links?.length ?? 0) === 0) return;
+    setVerifyingLinks(true);
+    setError(null);
+    setVerifyNotice(null);
+    try {
+      const res = await api.verifyProfileLinks();
+      onUpdated(res.user);
+      setLinks(
+        (res.user.links ?? []).map((item) => ({
+          key: createLinkRowKey(),
+          label: item.label,
+          url: item.url,
+          savedUrl: item.url,
+          verifiedAt: item.verifiedAt,
+        })),
+      );
+      setVerifyNotice(
+        res.summary.verified > 0
+          ? `已完成验证：${res.summary.verified}/${res.summary.total} 条外链已通过 rel="me" 归属校验`
+          : `已完成验证：暂未检测到指向本主页的 rel="me" 回链（0/${res.summary.total}）`,
+      );
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : '外链验证失败，请稍后重试',
+      );
+    } finally {
+      setVerifyingLinks(false);
+    }
+  };
+
+  const profileOrigin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : '';
+  const relMeProfileUrl = user?.id
+    ? `${profileOrigin}/users/${encodeURIComponent(user.id)}`
+    : '';
+  const relMeSnippet = relMeProfileUrl
+    ? `<a rel="me" href="${relMeProfileUrl}">${user?.nickname || '我的主页'}</a>`
+    : '';
+
+  const handleCopyRelMeSnippet = async () => {
+    if (!relMeSnippet) return;
+    try {
+      await navigator.clipboard.writeText(relMeSnippet);
+      setCopiedRelMe(true);
+      window.setTimeout(() => setCopiedRelMe(false), 2000);
+    } catch {
+      setError('复制失败，请手动选中代码复制');
+    }
+  };
+
+  const hasSavedLinks = (user?.links?.length ?? 0) > 0;
+  const busy = saving || uploadingAvatar || uploadingBanner || verifyingLinks;
 
   return (
     <>
@@ -386,7 +469,7 @@ export function ProfileSettingsPanel({
 
         {/* Structured External Links */}
         <div className="space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <Link2 className="h-3.5 w-3.5 text-ink-muted" />
               <span className="text-xs font-semibold text-ink-secondary">
@@ -396,19 +479,50 @@ export function ProfileSettingsPanel({
                 {links.length}/{MAX_PROFILE_LINKS}
               </span>
             </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="profile-dialog-add-link"
-              onClick={handleAddLink}
-              disabled={links.length >= MAX_PROFILE_LINKS}
-              className="h-7 gap-1 px-2.5 text-xs"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              添加链接
-            </Button>
+            <div className="flex items-center gap-1.5">
+              {hasSavedLinks && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="profile-dialog-verify-links"
+                  onClick={() => {
+                    void handleVerifyLinks();
+                  }}
+                  disabled={busy}
+                  className="h-7 gap-1 px-2.5 text-xs"
+                >
+                  {verifyingLinks ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  {verifyingLinks ? '验证中...' : '重新验证'}
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="profile-dialog-add-link"
+                onClick={handleAddLink}
+                disabled={links.length >= MAX_PROFILE_LINKS || busy}
+                className="h-7 gap-1 px-2.5 text-xs"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                添加链接
+              </Button>
+            </div>
           </div>
+
+          {verifyNotice && (
+            <p
+              data-testid="profile-dialog-verify-notice"
+              className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300"
+            >
+              {verifyNotice}
+            </p>
+          )}
 
           {links.length === 0 ? (
             <p className="rounded-xl border border-dashed border-line-subtle bg-surface-subtle px-3 py-2.5 text-xs text-ink-muted">
@@ -417,69 +531,142 @@ export function ProfileSettingsPanel({
             </p>
           ) : (
             <div className="space-y-2" data-testid="profile-dialog-links">
-              {links.map((row, index) => (
-                <div
-                  key={row.key}
-                  className="rounded-xl border border-line-subtle bg-surface-subtle p-2.5 space-y-2"
-                >
-                  <div className="flex items-center gap-2">
+              {links.map((row, index) => {
+                const urlUnchanged =
+                  Boolean(row.savedUrl) &&
+                  row.url.trim().toLowerCase() === row.savedUrl?.toLowerCase();
+                const isVerified = urlUnchanged && Boolean(row.verifiedAt);
+                return (
+                  <div
+                    key={row.key}
+                    className="rounded-xl border border-line-subtle bg-surface-subtle p-2.5 space-y-2"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Input
+                        value={row.label}
+                        onChange={(e) =>
+                          handleUpdateLink(row.key, 'label', e.target.value)
+                        }
+                        maxLength={MAX_PROFILE_LINK_LABEL_LENGTH}
+                        placeholder="名称（如 GitHub、个人博客）"
+                        aria-label={`外部链接 ${index + 1} 名称`}
+                        className="h-8 flex-1 text-xs"
+                      />
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          aria-label={`上移链接 ${index + 1}`}
+                          disabled={index === 0}
+                          onClick={() => handleMoveLink(index, -1)}
+                          className="h-7 w-7 text-ink-muted hover:text-ink-primary"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          aria-label={`下移链接 ${index + 1}`}
+                          disabled={index === links.length - 1}
+                          onClick={() => handleMoveLink(index, 1)}
+                          className="h-7 w-7 text-ink-muted hover:text-ink-primary"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          aria-label={`删除链接 ${index + 1}`}
+                          onClick={() => handleRemoveLink(row.key)}
+                          className="h-7 w-7 text-ink-muted hover:text-danger-fg"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </div>
                     <Input
-                      value={row.label}
+                      value={row.url}
                       onChange={(e) =>
-                        handleUpdateLink(row.key, 'label', e.target.value)
+                        handleUpdateLink(row.key, 'url', e.target.value)
                       }
-                      maxLength={MAX_PROFILE_LINK_LABEL_LENGTH}
-                      placeholder="名称（如 GitHub、个人博客）"
-                      aria-label={`外部链接 ${index + 1} 名称`}
-                      className="h-8 flex-1 text-xs"
+                      maxLength={MAX_PROFILE_LINK_URL_LENGTH}
+                      placeholder="https://example.com"
+                      aria-label={`外部链接 ${index + 1} 地址`}
+                      className="h-8 text-xs"
                     />
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="ghost"
-                        aria-label={`上移链接 ${index + 1}`}
-                        disabled={index === 0}
-                        onClick={() => handleMoveLink(index, -1)}
-                        className="h-7 w-7 text-ink-muted hover:text-ink-primary"
-                      >
-                        <ArrowUp className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="ghost"
-                        aria-label={`下移链接 ${index + 1}`}
-                        disabled={index === links.length - 1}
-                        onClick={() => handleMoveLink(index, 1)}
-                        className="h-7 w-7 text-ink-muted hover:text-ink-primary"
-                      >
-                        <ArrowDown className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="ghost"
-                        aria-label={`删除链接 ${index + 1}`}
-                        onClick={() => handleRemoveLink(row.key)}
-                        className="h-7 w-7 text-ink-muted hover:text-danger-fg"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
+                    <div className="flex items-center justify-between text-[11px]">
+                      {isVerified && row.verifiedAt ? (
+                        <span
+                          data-testid={`profile-dialog-link-status-${index}`}
+                          title={`验证于 ${formatVerifiedAtShort(row.verifiedAt)}`}
+                          className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-300"
+                        >
+                          <CheckCircle2 className="h-3 w-3 shrink-0" />
+                          已验证
+                        </span>
+                      ) : urlUnchanged ? (
+                        <span
+                          data-testid={`profile-dialog-link-status-${index}`}
+                          className="inline-flex items-center rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-muted"
+                        >
+                          未验证
+                        </span>
+                      ) : (
+                        <span
+                          data-testid={`profile-dialog-link-status-${index}`}
+                          className="inline-flex items-center rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-muted"
+                        >
+                          保存后自动校验
+                        </span>
+                      )}
                     </div>
                   </div>
-                  <Input
-                    value={row.url}
-                    onChange={(e) =>
-                      handleUpdateLink(row.key, 'url', e.target.value)
-                    }
-                    maxLength={MAX_PROFILE_LINK_URL_LENGTH}
-                    placeholder="https://example.com"
-                    aria-label={`外部链接 ${index + 1} 地址`}
-                    className="h-8 text-xs"
-                  />
-                </div>
-              ))}
+                );
+              })}
+            </div>
+          )}
+
+          {relMeSnippet && (
+            <div
+              data-testid="profile-dialog-rel-me-guide"
+              className="rounded-xl border border-line-subtle bg-surface-subtle p-2.5 space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-ink-secondary">
+                  外链归属验证（rel=&quot;me&quot;）
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  data-testid="profile-dialog-copy-rel-me"
+                  onClick={() => {
+                    void handleCopyRelMeSnippet();
+                  }}
+                  className="h-6 gap-1 px-2 text-[11px] text-ink-secondary hover:text-ink-primary"
+                >
+                  {copiedRelMe ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                      已复制
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      复制代码
+                    </>
+                  )}
+                </Button>
+              </div>
+              <p className="text-[11px] leading-relaxed text-ink-muted">
+                在目标网页中加入以下回链代码，保存资料或点击「重新验证」即可点亮绿色已验证徽章：
+              </p>
+              <code className="block overflow-x-auto rounded-lg border border-line-subtle bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink-primary select-all">
+                {relMeSnippet}
+              </code>
             </div>
           )}
         </div>

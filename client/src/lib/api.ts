@@ -1308,6 +1308,19 @@ export const api = {
       ),
     }),
 
+  verifyProfileLinks: () =>
+    requestJson<{
+      ok: true;
+      user: UserProfile;
+      summary: {
+        total: number;
+        verified: number;
+        unverified: number;
+      };
+    }>('/api/auth/profile/links/verify', {
+      method: 'POST',
+    }),
+
   // Account Security Center
   listSessions: () =>
     requestJson<{ sessions: ActiveSessionItem[] }>('/api/auth/sessions'),

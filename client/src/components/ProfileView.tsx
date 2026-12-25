@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Bookmark,
   Camera,
+  CheckCircle2,
   ChevronRight,
   Clock,
   CornerDownRight,
@@ -2053,19 +2054,60 @@ export function ProfileView({
               data-testid="profile-links-list"
               className="mt-3 flex flex-wrap items-center gap-2"
             >
-              {profile.links.map((link) => (
-                <a
-                  key={link.url}
-                  href={link.url}
-                  target="_blank"
-                  rel="noopener noreferrer nofollow"
-                  title={`${link.label} (${link.url})`}
-                  className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-line-subtle bg-surface-subtle px-3 py-1 text-xs font-medium text-ink-secondary transition hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent-text"
-                >
-                  <ExternalLink className="h-3 w-3 shrink-0 opacity-75" />
-                  <span className="max-w-[200px] truncate">{link.label}</span>
-                </a>
-              ))}
+              {profile.links.map((link) => {
+                const isVerified = Boolean(link.verifiedAt);
+                const verifiedTimeLabel = link.verifiedAt
+                  ? (() => {
+                      const d = new Date(link.verifiedAt);
+                      return Number.isNaN(d.getTime())
+                        ? link.verifiedAt
+                        : d.toLocaleString('zh-CN', {
+                            year: 'numeric',
+                            month: '2-digit',
+                            day: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          });
+                    })()
+                  : '';
+                return (
+                  <a
+                    key={link.url}
+                    href={link.url}
+                    target="_blank"
+                    rel="me noopener noreferrer"
+                    data-verified={isVerified ? 'true' : 'false'}
+                    aria-label={
+                      isVerified
+                        ? `${link.label}（已验证外链，验证时间 ${verifiedTimeLabel}）`
+                        : `${link.label}（外部链接）`
+                    }
+                    title={
+                      isVerified
+                        ? `已验证外链 · 验证于 ${verifiedTimeLabel} (${link.url})`
+                        : `${link.label} (${link.url})`
+                    }
+                    className={
+                      isVerified
+                        ? 'inline-flex max-w-full items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-700 transition hover:border-emerald-500/60 hover:bg-emerald-500/15 dark:border-emerald-400/35 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:border-emerald-400/55'
+                        : 'inline-flex max-w-full items-center gap-1.5 rounded-full border border-line-subtle bg-surface-subtle px-3 py-1 text-xs font-medium text-ink-secondary transition hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent-text'
+                    }
+                  >
+                    {isVerified ? (
+                      <CheckCircle2
+                        className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <ExternalLink
+                        className="h-3 w-3 shrink-0 opacity-75"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="max-w-[200px] truncate">{link.label}</span>
+                  </a>
+                );
+              })}
             </div>
           )}
 

@@ -14,7 +14,10 @@ import {
 } from '../shared/profile-links';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
-import { authRoutes } from '../src/routes/auth';
+import {
+  authRoutes,
+  resetProfileLinkVerifyCooldownForTests,
+} from '../src/routes/auth';
 import { userRoutes } from '../src/routes/users';
 import type { AppEnv } from '../src/types';
 
@@ -108,16 +111,45 @@ describe('shared/profile-links validation and parsing', () => {
       parseProfileLinksJson(
         JSON.stringify([
           { label: 'Evil', url: 'javascript:alert(1)' },
-          { label: 'GitHub', url: 'https://github.com/alice' },
+          {
+            label: 'GitHub',
+            url: 'https://github.com/alice',
+            verifiedAt: '2026-06-01T10:00:00.000Z',
+          },
           { label: 'Dup', url: 'https://github.com/alice' },
-          { label: 'Blog', url: 'https://blog.example.com' },
+          {
+            label: 'Blog',
+            url: 'https://blog.example.com',
+            verifiedAt: 'not-a-timestamp',
+          },
         ]),
       ),
       [
-        { label: 'GitHub', url: 'https://github.com/alice' },
+        {
+          label: 'GitHub',
+          url: 'https://github.com/alice',
+          verifiedAt: '2026-06-01T10:00:00.000Z',
+        },
         { label: 'Blog', url: 'https://blog.example.com/' },
       ],
     );
+  });
+
+  it('always strips client-supplied verifiedAt in sanitizeProfileLinks to prevent spoofing', () => {
+    const res = sanitizeProfileLinks([
+      {
+        label: 'Forged',
+        url: 'https://forged.example.com',
+        verifiedAt: '2026-06-01T10:00:00.000Z',
+      },
+    ]);
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.deepEqual(res.links, [
+        { label: 'Forged', url: 'https://forged.example.com/' },
+      ]);
+      assert.equal('verifiedAt' in res.links[0], false);
+    }
   });
 });
 
@@ -362,5 +394,167 @@ describe('Profile banner & structured links API (PATCH /api/auth/profile, /api/a
       },
     });
     assert.equal(res.status, 403);
+  });
+
+  it('verifies rel="me" links on PATCH /profile, ignores forged verifiedAt, preserves verifiedAt on label rename, and supports POST /profile/links/verify with cooldown', async () => {
+    const originalFetch = globalThis.fetch;
+    resetProfileLinkVerifyCooldownForTests();
+
+    const expectedProfileUrl = `http://localhost/users/${aliceId}`;
+    let blogHasBacklink = false;
+    let githubFetchCalls = 0;
+
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      const urlStr =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const parsed = new URL(urlStr);
+
+      if (
+        parsed.hostname === 'cloudflare-dns.com' &&
+        parsed.pathname === '/dns-query'
+      ) {
+        const type = parsed.searchParams.get('type') === 'AAAA' ? 'AAAA' : 'A';
+        return new Response(
+          JSON.stringify({
+            Status: 0,
+            Answer: type === 'A' ? [{ type: 1, data: '93.184.216.34' }] : [],
+          }),
+          { status: 200, headers: { 'content-type': 'application/dns-json' } },
+        );
+      }
+
+      if (urlStr === 'https://github.example.com/alice') {
+        githubFetchCalls += 1;
+        return new Response(
+          `<html><body><a rel="me" href="${expectedProfileUrl}">Alice</a></body></html>`,
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+
+      if (urlStr === 'https://blog.example.com/') {
+        return new Response(
+          blogHasBacklink
+            ? `<html><head><link rel="me" href="${expectedProfileUrl}/"></head></html>`
+            : '<html><body>No backlink yet</body></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+
+      return new Response('Not found', { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      // 1. Save links with forged verifiedAt on unverified blog; github verifies, blog does not
+      const saveRes = await req('/api/auth/profile', {
+        method: 'PATCH',
+        token: aliceToken,
+        body: {
+          links: [
+            { label: 'GitHub', url: 'https://github.example.com/alice' },
+            {
+              label: 'Blog',
+              url: 'https://blog.example.com/',
+              verifiedAt: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+        },
+      });
+      assert.equal(saveRes.status, 200);
+      const saveData = (await saveRes.json()) as {
+        ok: boolean;
+        user: {
+          links: Array<{ label: string; url: string; verifiedAt?: string }>;
+        };
+      };
+      assert.equal(saveData.user.links.length, 2);
+      assert.ok(saveData.user.links[0].verifiedAt);
+      assert.equal(saveData.user.links[1].verifiedAt, undefined);
+      const initialGithubVerifiedAt = saveData.user.links[0].verifiedAt;
+      assert.equal(githubFetchCalls, 1);
+
+      // 2. Rename label without changing URL -> preserves existing verifiedAt without re-fetching
+      const renameRes = await req('/api/auth/profile', {
+        method: 'PATCH',
+        token: aliceToken,
+        body: {
+          links: [
+            { label: 'My GitHub', url: 'https://github.example.com/alice' },
+            { label: 'My Blog', url: 'https://blog.example.com/' },
+          ],
+        },
+      });
+      assert.equal(renameRes.status, 200);
+      const renameData = (await renameRes.json()) as {
+        user: {
+          links: Array<{ label: string; url: string; verifiedAt?: string }>;
+        };
+      };
+      assert.equal(renameData.user.links[0].label, 'My GitHub');
+      assert.equal(
+        renameData.user.links[0].verifiedAt,
+        initialGithubVerifiedAt,
+      );
+      assert.equal(githubFetchCalls, 1);
+
+      // 3. Unauthenticated & official account checks on POST /profile/links/verify
+      const unauthVerify = await req('/api/auth/profile/links/verify', {
+        method: 'POST',
+      });
+      assert.equal(unauthVerify.status, 401);
+
+      const officialVerify = await req('/api/auth/profile/links/verify', {
+        method: 'POST',
+        token: officialToken,
+      });
+      assert.equal(officialVerify.status, 403);
+
+      // 4. Add backlink to blog and trigger POST /profile/links/verify
+      blogHasBacklink = true;
+      const verifyRes = await req('/api/auth/profile/links/verify', {
+        method: 'POST',
+        token: aliceToken,
+      });
+      assert.equal(verifyRes.status, 200);
+      const verifyData = (await verifyRes.json()) as {
+        ok: boolean;
+        user: {
+          links: Array<{ label: string; url: string; verifiedAt?: string }>;
+        };
+        summary: { total: number; verified: number; unverified: number };
+      };
+      assert.deepEqual(verifyData.summary, {
+        total: 2,
+        verified: 2,
+        unverified: 0,
+      });
+      assert.ok(verifyData.user.links[0].verifiedAt);
+      assert.ok(verifyData.user.links[1].verifiedAt);
+
+      // Public profile endpoint reflects persisted verifiedAt
+      const publicRes = await req(`/api/users/${aliceId}`);
+      assert.equal(publicRes.status, 200);
+      const publicData = (await publicRes.json()) as {
+        user: {
+          links: Array<{ label: string; url: string; verifiedAt?: string }>;
+        };
+      };
+      assert.ok(publicData.user.links[0].verifiedAt);
+      assert.ok(publicData.user.links[1].verifiedAt);
+
+      // 5. Immediate repeat POST /profile/links/verify hits 30s cooldown (429)
+      const throttledRes = await req('/api/auth/profile/links/verify', {
+        method: 'POST',
+        token: aliceToken,
+      });
+      assert.equal(throttledRes.status, 429);
+      assert.ok(Number(throttledRes.headers.get('Retry-After')) >= 1);
+    } finally {
+      globalThis.fetch = originalFetch;
+      resetProfileLinkVerifyCooldownForTests();
+    }
   });
 });
