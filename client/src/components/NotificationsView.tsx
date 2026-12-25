@@ -1887,6 +1887,10 @@ export function NotificationsView({
       <NotificationPreferencesDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
+        onOpenUser={(targetUserId) => {
+          setSettingsOpen(false);
+          onOpenUserProfile(targetUserId);
+        }}
         onToast={onToast}
       />
     </div>

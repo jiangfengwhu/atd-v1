@@ -11,7 +11,9 @@ import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
+  getNotificationsUnreadByType,
   type NotificationPreferences,
+  sumUnreadByType,
   type UnreadByType,
 } from '../src/lib/notifications';
 import { dispatchPostPublishSideEffects } from '../src/lib/post-publish';
@@ -739,5 +741,642 @@ describe('Post subscriptions, privacy policy, and async new_post fan-out', () =>
       preferences: NotificationPreferences;
     };
     assert.equal(prefUpdateJson.preferences.newPost, false);
+  });
+
+  it('excludes moderation-list block/mute relationships in fanOutNewPostNotifications while exempting official accounts from block-mode lists', async () => {
+    const mlPrefix = `${prefix}_ml`;
+    const mlAuthorId = `${mlPrefix}_author`;
+    const mlOfficialAuthorId = `${mlPrefix}_official`;
+    const mlCuratorId = `${mlPrefix}_curator`;
+    const mlBlockSubId = `${mlPrefix}_rec_block`;
+    const mlMuteSubId = `${mlPrefix}_rec_mute`;
+    const mlAuthorBlocksSubId = `${mlPrefix}_auth_blocks`;
+    const mlCleanSubId = `${mlPrefix}_clean`;
+    const extraUsers = [
+      mlAuthorId,
+      mlOfficialAuthorId,
+      mlCuratorId,
+      mlBlockSubId,
+      mlMuteSubId,
+      mlAuthorBlocksSubId,
+      mlCleanSubId,
+    ];
+    const listAuthorId = `${mlPrefix}_list_author`;
+    const listRecipId = `${mlPrefix}_list_recip`;
+    const listOfficialId = `${mlPrefix}_list_official`;
+    const postAuthorId = `${mlPrefix}_post_author`;
+    const postOfficialId = `${mlPrefix}_post_official`;
+
+    try {
+      for (const uid of extraUsers) {
+        const nick = `ML_${uid.slice(-10)}`;
+        await db
+          .prepare(
+            `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, status, is_private, post_subscription_policy, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 'active', 0, 'followers', ?, ?)`,
+          )
+          .bind(
+            uid,
+            `${uid}@example.com`,
+            nick,
+            nick.toLowerCase(),
+            'seed',
+            now,
+            now,
+          )
+          .run();
+      }
+
+      // Register mlOfficialAuthorId in official_accounts
+      await db
+        .prepare(
+          `INSERT INTO official_accounts (user_id, handle, badge_label, created_at)
+           VALUES (?, ?, '官方', ?)`,
+        )
+        .bind(mlOfficialAuthorId, `handle_${mlOfficialAuthorId}`, now)
+        .run();
+
+      // All 4 subscribers follow and subscribe to mlAuthorId
+      for (const sid of [
+        mlBlockSubId,
+        mlMuteSubId,
+        mlAuthorBlocksSubId,
+        mlCleanSubId,
+      ]) {
+        await db
+          .prepare(
+            `INSERT INTO user_follows (follower_id, following_id, created_at, notify_on_post)
+             VALUES (?, ?, ?, 1)`,
+          )
+          .bind(sid, mlAuthorId, now)
+          .run();
+      }
+      // mlBlockSubId and mlMuteSubId also subscribe to mlOfficialAuthorId
+      for (const sid of [mlBlockSubId, mlMuteSubId]) {
+        await db
+          .prepare(
+            `INSERT INTO user_follows (follower_id, following_id, created_at, notify_on_post)
+             VALUES (?, ?, ?, 1)`,
+          )
+          .bind(sid, mlOfficialAuthorId, now)
+          .run();
+      }
+
+      // Create moderation lists
+      for (const lid of [listAuthorId, listRecipId, listOfficialId]) {
+        await db
+          .prepare(
+            `INSERT INTO moderation_lists (id, owner_id, name, description, created_at, updated_at)
+             VALUES (?, ?, ?, '', ?, ?)`,
+          )
+          .bind(lid, mlCuratorId, `List ${lid}`, now, now)
+          .run();
+      }
+      await db
+        .prepare(
+          `INSERT INTO moderation_list_members (list_id, member_user_id, added_at)
+           VALUES (?, ?, ?), (?, ?, ?), (?, ?, ?)`,
+        )
+        .bind(
+          listAuthorId,
+          mlAuthorId,
+          now,
+          listRecipId,
+          mlAuthorBlocksSubId,
+          now,
+          listOfficialId,
+          mlOfficialAuthorId,
+          now,
+        )
+        .run();
+
+      // Subscriptions:
+      // 1) mlBlockSubId subscribes to listAuthorId (block) and listOfficialId (block)
+      // 2) mlMuteSubId subscribes to listAuthorId (mute) and listOfficialId (mute)
+      // 3) mlAuthorId subscribes to listRecipId (block) -> author blocks mlAuthorBlocksSubId
+      await db
+        .prepare(
+          `INSERT INTO moderation_list_subscriptions (subscriber_id, list_id, action_mode, created_at, updated_at)
+           VALUES (?, ?, 'block', ?, ?),
+                  (?, ?, 'mute', ?, ?),
+                  (?, ?, 'block', ?, ?),
+                  (?, ?, 'block', ?, ?),
+                  (?, ?, 'mute', ?, ?)`,
+        )
+        .bind(
+          mlBlockSubId,
+          listAuthorId,
+          now,
+          now,
+          mlMuteSubId,
+          listAuthorId,
+          now,
+          now,
+          mlAuthorId,
+          listRecipId,
+          now,
+          now,
+          mlBlockSubId,
+          listOfficialId,
+          now,
+          now,
+          mlMuteSubId,
+          listOfficialId,
+          now,
+          now,
+        )
+        .run();
+
+      await db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, visibility, created_at, updated_at)
+           VALUES (?, ?, 'Hello from author', '', 'public', ?, ?),
+                  (?, ?, 'Official announcement', '', 'public', ?, ?)`,
+        )
+        .bind(
+          postAuthorId,
+          mlAuthorId,
+          now,
+          now,
+          postOfficialId,
+          mlOfficialAuthorId,
+          now,
+          now,
+        )
+        .run();
+
+      const realtime = createMockRealtimeTracker();
+      const authorFanOut = await fanOutNewPostNotifications(
+        { DB: db, USER_REALTIME: realtime.namespace },
+        {
+          authorId: mlAuthorId,
+          postId: postAuthorId,
+          content: 'Hello from author',
+          nowIso: now,
+        },
+      );
+
+      // Only mlCleanSubId should receive the notification & realtime push
+      assert.equal(authorFanOut.notifiedCount, 1);
+      assert.equal(realtime.pushedEvents.length, 1);
+      assert.equal(realtime.pushedEvents[0]?.userId, mlCleanSubId);
+
+      // Official account post: mlBlockSubId IS notified (block-mode exempts official accounts),
+      // while mlMuteSubId is still suppressed (mute-mode applies)
+      realtime.clear();
+      const officialFanOut = await fanOutNewPostNotifications(
+        { DB: db, USER_REALTIME: realtime.namespace },
+        {
+          authorId: mlOfficialAuthorId,
+          postId: postOfficialId,
+          content: 'Official announcement',
+          nowIso: now,
+        },
+      );
+      assert.equal(officialFanOut.notifiedCount, 1);
+      assert.equal(realtime.pushedEvents.length, 1);
+      assert.equal(realtime.pushedEvents[0]?.userId, mlBlockSubId);
+
+      // Verify when ONLY blocked/muted subscribers exist, notifiedCount = 0 and no realtime push
+      await db
+        .prepare(
+          'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+        )
+        .bind(mlCleanSubId, mlAuthorId)
+        .run();
+      const postAuthor2Id = `${mlPrefix}_post_author_2`;
+      await db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, visibility, created_at, updated_at)
+           VALUES (?, ?, 'No eligible subscribers', '', 'public', ?, ?)`,
+        )
+        .bind(postAuthor2Id, mlAuthorId, now, now)
+        .run();
+      realtime.clear();
+      const zeroFanOut = await fanOutNewPostNotifications(
+        { DB: db, USER_REALTIME: realtime.namespace },
+        {
+          authorId: mlAuthorId,
+          postId: postAuthor2Id,
+          content: 'No eligible subscribers',
+          nowIso: now,
+        },
+      );
+      assert.equal(zeroFanOut.notifiedCount, 0);
+      assert.equal(realtime.pushedEvents.length, 0);
+    } finally {
+      const ph = extraUsers.map(() => '?').join(', ');
+      await db
+        .prepare(
+          `DELETE FROM notifications WHERE recipient_id IN (${ph}) OR actor_id IN (${ph})`,
+        )
+        .bind(...extraUsers, ...extraUsers)
+        .run();
+      await db
+        .prepare(
+          `DELETE FROM moderation_list_subscriptions WHERE subscriber_id IN (${ph})`,
+        )
+        .bind(...extraUsers)
+        .run();
+      await db
+        .prepare(
+          'DELETE FROM moderation_list_members WHERE list_id IN (?, ?, ?)',
+        )
+        .bind(listAuthorId, listRecipId, listOfficialId)
+        .run();
+      await db
+        .prepare('DELETE FROM moderation_lists WHERE id IN (?, ?, ?)')
+        .bind(listAuthorId, listRecipId, listOfficialId)
+        .run();
+      await db
+        .prepare(
+          `DELETE FROM user_follows WHERE follower_id IN (${ph}) OR following_id IN (${ph})`,
+        )
+        .bind(...extraUsers, ...extraUsers)
+        .run();
+      await db
+        .prepare(`DELETE FROM posts WHERE author_id IN (${ph})`)
+        .bind(...extraUsers)
+        .run();
+      await db
+        .prepare('DELETE FROM official_accounts WHERE user_id = ?')
+        .bind(mlOfficialAuthorId)
+        .run();
+      await db
+        .prepare(`DELETE FROM users WHERE id IN (${ph})`)
+        .bind(...extraUsers)
+        .run();
+    }
+  });
+
+  it('computes accurate realtime unreadCount and unreadByType when recipient has muted words or muted threads', async () => {
+    const uPrefix = `${prefix}_unread`;
+    const uAuthorId = `${uPrefix}_author`;
+    const uOtherId = `${uPrefix}_other`;
+    const uRecipientId = `${uPrefix}_recip`;
+    const extraUsers = [uAuthorId, uOtherId, uRecipientId];
+
+    const mutedWordPostId = `${uPrefix}_post_mw`;
+    const mutedThreadPostId = `${uPrefix}_post_mt`;
+    const visibleLikePostId = `${uPrefix}_post_vis`;
+    const newPostId = `${uPrefix}_post_new`;
+
+    try {
+      for (const uid of extraUsers) {
+        const nick = `UR_${uid.slice(-10)}`;
+        await db
+          .prepare(
+            `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, status, is_private, post_subscription_policy, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 'active', 0, 'followers', ?, ?)`,
+          )
+          .bind(
+            uid,
+            `${uid}@example.com`,
+            nick,
+            nick.toLowerCase(),
+            'seed',
+            now,
+            now,
+          )
+          .run();
+      }
+
+      await db
+        .prepare(
+          `INSERT INTO user_follows (follower_id, following_id, created_at, notify_on_post)
+           VALUES (?, ?, ?, 1)`,
+        )
+        .bind(uRecipientId, uAuthorId, now)
+        .run();
+
+      // Recipient mutes keyword "crypto" in notifications and mutes thread mutedThreadPostId
+      await db
+        .prepare(
+          `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at)
+           VALUES (?, ?, 'crypto', 'content', 'all', 1, NULL, ?)`,
+        )
+        .bind(`mw_${uPrefix}`, uRecipientId, now)
+        .run();
+
+      await db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, visibility, created_at, updated_at)
+           VALUES (?, ?, 'Hot crypto tips', '', 'public', ?, ?),
+                  (?, ?, 'Noisy thread root', '', 'public', ?, ?),
+                  (?, ?, 'Normal post', '', 'public', ?, ?),
+                  (?, ?, 'Fresh update from author', '', 'public', ?, ?)`,
+        )
+        .bind(
+          mutedWordPostId,
+          uOtherId,
+          now,
+          now,
+          mutedThreadPostId,
+          uOtherId,
+          now,
+          now,
+          visibleLikePostId,
+          uRecipientId,
+          now,
+          now,
+          newPostId,
+          uAuthorId,
+          now,
+          now,
+        )
+        .run();
+
+      await db
+        .prepare(
+          `INSERT INTO user_muted_threads (user_id, root_post_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(uRecipientId, mutedThreadPostId, now)
+        .run();
+
+      // Pre-existing unread notifications for uRecipientId:
+      // 1) comment on mutedWordPostId (contains 'crypto' -> must be excluded)
+      // 2) comment on mutedThreadPostId (muted thread -> must be excluded)
+      // 3) like on visibleLikePostId (visible -> must be counted)
+      await db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at, filtered_reason)
+           VALUES (?, ?, ?, 'comment', ?, NULL, 'crypto spam', 0, ?, NULL),
+                  (?, ?, ?, 'comment', ?, NULL, 'reply in muted thread', 0, ?, NULL),
+                  (?, ?, ?, 'like', ?, NULL, 'Normal post', 0, ?, NULL)`,
+        )
+        .bind(
+          `${uPrefix}_n_mw`,
+          uRecipientId,
+          uOtherId,
+          mutedWordPostId,
+          now,
+          `${uPrefix}_n_mt`,
+          uRecipientId,
+          uOtherId,
+          mutedThreadPostId,
+          now,
+          `${uPrefix}_n_vis`,
+          uRecipientId,
+          uOtherId,
+          visibleLikePostId,
+          now,
+        )
+        .run();
+
+      const realtime = createMockRealtimeTracker();
+      const fanOutRes = await fanOutNewPostNotifications(
+        { DB: db, USER_REALTIME: realtime.namespace },
+        {
+          authorId: uAuthorId,
+          postId: newPostId,
+          content: 'Fresh update from author',
+          nowIso: now,
+        },
+      );
+      assert.equal(fanOutRes.notifiedCount, 1);
+      assert.equal(realtime.pushedEvents.length, 1);
+
+      const pushedPayload = realtime.pushedEvents[0]?.payload as {
+        type: string;
+        unreadCount: number;
+        unreadByType: UnreadByType;
+      };
+      const expectedUnreadByType = await getNotificationsUnreadByType(
+        db,
+        uRecipientId,
+        { nowIso: now },
+      );
+      const expectedUnreadCount = sumUnreadByType(expectedUnreadByType);
+
+      // Should only count the 1 visible like + 1 new_post = 2 (NOT 4)
+      assert.equal(expectedUnreadCount, 2);
+      assert.equal(pushedPayload.unreadCount, expectedUnreadCount);
+      assert.deepEqual(pushedPayload.unreadByType, expectedUnreadByType);
+      assert.equal(pushedPayload.unreadByType.comment, 0);
+      assert.equal(pushedPayload.unreadByType.like, 1);
+      assert.equal(pushedPayload.unreadByType.new_post, 1);
+    } finally {
+      const ph = extraUsers.map(() => '?').join(', ');
+      await db
+        .prepare(
+          `DELETE FROM notifications WHERE recipient_id IN (${ph}) OR actor_id IN (${ph})`,
+        )
+        .bind(...extraUsers, ...extraUsers)
+        .run();
+      await db
+        .prepare(`DELETE FROM user_muted_threads WHERE user_id IN (${ph})`)
+        .bind(...extraUsers)
+        .run();
+      await db
+        .prepare(`DELETE FROM user_muted_words WHERE user_id IN (${ph})`)
+        .bind(...extraUsers)
+        .run();
+      await db
+        .prepare(
+          `DELETE FROM user_follows WHERE follower_id IN (${ph}) OR following_id IN (${ph})`,
+        )
+        .bind(...extraUsers, ...extraUsers)
+        .run();
+      await db
+        .prepare(`DELETE FROM posts WHERE author_id IN (${ph})`)
+        .bind(...extraUsers)
+        .run();
+      await db
+        .prepare(`DELETE FROM users WHERE id IN (${ph})`)
+        .bind(...extraUsers)
+        .run();
+    }
+  });
+
+  it('excludes bidirectional moderation-list block creators from GET /api/users/me/post-subscriptions while exempting official accounts', async () => {
+    const lPrefix = `${prefix}_listapi`;
+    const viewerId = `${lPrefix}_viewer`;
+    const viewerToken = `${lPrefix}_viewer_tok`;
+    const curatorId = `${lPrefix}_curator`;
+    const blockedByViewerAuthor = `${lPrefix}_blk_by_v`;
+    const blockedViewerAuthor = `${lPrefix}_blk_v`;
+    const mutedByViewerAuthor = `${lPrefix}_mute_by_v`;
+    const officialAuthor = `${lPrefix}_official`;
+    const visibleAuthor = `${lPrefix}_visible`;
+    const extraUsers = [
+      viewerId,
+      curatorId,
+      blockedByViewerAuthor,
+      blockedViewerAuthor,
+      mutedByViewerAuthor,
+      officialAuthor,
+      visibleAuthor,
+    ];
+    const listBlkAuthors = `${lPrefix}_l_blk_a`;
+    const listBlkViewer = `${lPrefix}_l_blk_v`;
+    const listMuteAuthors = `${lPrefix}_l_mute_a`;
+
+    try {
+      for (const uid of extraUsers) {
+        const nick = `LA_${uid.slice(-10)}`;
+        await db
+          .prepare(
+            `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, status, is_private, post_subscription_policy, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 'active', 0, 'followers', ?, ?)`,
+          )
+          .bind(
+            uid,
+            `${uid}@example.com`,
+            nick,
+            nick.toLowerCase(),
+            'seed',
+            now,
+            now,
+          )
+          .run();
+      }
+      const tokenHash = await sha256Hex(viewerToken);
+      await db
+        .prepare(
+          `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .bind(`sess_${viewerId}`, viewerId, tokenHash, futureExp, now)
+        .run();
+
+      await db
+        .prepare(
+          `INSERT INTO official_accounts (user_id, handle, badge_label, created_at)
+           VALUES (?, ?, '官方', ?)`,
+        )
+        .bind(officialAuthor, `handle_${officialAuthor}`, now)
+        .run();
+
+      // Viewer subscribes to all 5 authors
+      for (const aid of [
+        blockedByViewerAuthor,
+        blockedViewerAuthor,
+        mutedByViewerAuthor,
+        officialAuthor,
+        visibleAuthor,
+      ]) {
+        await db
+          .prepare(
+            `INSERT INTO user_follows (follower_id, following_id, created_at, notify_on_post)
+             VALUES (?, ?, ?, 1)`,
+          )
+          .bind(viewerId, aid, now)
+          .run();
+      }
+
+      for (const lid of [listBlkAuthors, listBlkViewer, listMuteAuthors]) {
+        await db
+          .prepare(
+            `INSERT INTO moderation_lists (id, owner_id, name, description, created_at, updated_at)
+             VALUES (?, ?, ?, '', ?, ?)`,
+          )
+          .bind(lid, curatorId, `List ${lid}`, now, now)
+          .run();
+      }
+
+      await db
+        .prepare(
+          `INSERT INTO moderation_list_members (list_id, member_user_id, added_at)
+           VALUES (?, ?, ?), (?, ?, ?), (?, ?, ?), (?, ?, ?)`,
+        )
+        .bind(
+          listBlkAuthors,
+          blockedByViewerAuthor,
+          now,
+          listBlkAuthors,
+          officialAuthor,
+          now,
+          listBlkViewer,
+          viewerId,
+          now,
+          listMuteAuthors,
+          mutedByViewerAuthor,
+          now,
+        )
+        .run();
+
+      await db
+        .prepare(
+          `INSERT INTO moderation_list_subscriptions (subscriber_id, list_id, action_mode, created_at, updated_at)
+           VALUES (?, ?, 'block', ?, ?),
+                  (?, ?, 'block', ?, ?),
+                  (?, ?, 'mute', ?, ?)`,
+        )
+        .bind(
+          viewerId,
+          listBlkAuthors,
+          now,
+          now,
+          blockedViewerAuthor,
+          listBlkViewer,
+          now,
+          now,
+          viewerId,
+          listMuteAuthors,
+          now,
+          now,
+        )
+        .run();
+
+      const res = await req(
+        '/api/users/me/post-subscriptions?limit=50&offset=0',
+        {
+          token: viewerToken,
+        },
+      );
+      assert.equal(res.status, 200);
+      const json = (await res.json()) as {
+        accounts: Array<{ id: string }>;
+        total: number;
+      };
+      const returnedIds = new Set(json.accounts.map((a) => a.id));
+
+      // blockedByViewerAuthor and blockedViewerAuthor must be excluded;
+      // visibleAuthor, mutedByViewerAuthor, and officialAuthor remain visible
+      assert.equal(json.total, 3);
+      assert.equal(json.accounts.length, 3);
+      assert.ok(!returnedIds.has(blockedByViewerAuthor));
+      assert.ok(!returnedIds.has(blockedViewerAuthor));
+      assert.ok(returnedIds.has(visibleAuthor));
+      assert.ok(returnedIds.has(mutedByViewerAuthor));
+      assert.ok(returnedIds.has(officialAuthor));
+    } finally {
+      const ph = extraUsers.map(() => '?').join(', ');
+      await db
+        .prepare(
+          `DELETE FROM moderation_list_subscriptions WHERE subscriber_id IN (${ph})`,
+        )
+        .bind(...extraUsers)
+        .run();
+      await db
+        .prepare(
+          'DELETE FROM moderation_list_members WHERE list_id IN (?, ?, ?)',
+        )
+        .bind(listBlkAuthors, listBlkViewer, listMuteAuthors)
+        .run();
+      await db
+        .prepare('DELETE FROM moderation_lists WHERE id IN (?, ?, ?)')
+        .bind(listBlkAuthors, listBlkViewer, listMuteAuthors)
+        .run();
+      await db
+        .prepare(
+          `DELETE FROM user_follows WHERE follower_id IN (${ph}) OR following_id IN (${ph})`,
+        )
+        .bind(...extraUsers, ...extraUsers)
+        .run();
+      await db
+        .prepare('DELETE FROM official_accounts WHERE user_id = ?')
+        .bind(officialAuthor)
+        .run();
+      await db
+        .prepare(`DELETE FROM sessions WHERE user_id IN (${ph})`)
+        .bind(...extraUsers)
+        .run();
+      await db
+        .prepare(`DELETE FROM users WHERE id IN (${ph})`)
+        .bind(...extraUsers)
+        .run();
+    }
   });
 });

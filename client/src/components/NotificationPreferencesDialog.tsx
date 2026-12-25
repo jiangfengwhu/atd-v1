@@ -42,6 +42,11 @@ import {
   type PolicyNotificationPreferenceKey,
   type SavingPreferenceKeys,
 } from '@/lib/notificationPreferencesQueue';
+import {
+  mergeSubscribedAccountsPage,
+  POST_SUBSCRIPTIONS_PAGE_SIZE,
+  removeSubscribedAccount,
+} from '@/lib/postSubscriptionsPagination';
 import { cn } from '@/lib/utils';
 
 const DEFAULT_PREFERENCES: NotificationPreferences = {
@@ -234,15 +239,25 @@ export function NotificationPreferencesPanel({
   >([]);
   const [subscribedTotal, setSubscribedTotal] = React.useState(0);
   const [loadingSubscriptions, setLoadingSubscriptions] = React.useState(false);
+  const [loadingMoreSubscriptions, setLoadingMoreSubscriptions] =
+    React.useState(false);
   const [subscriptionsError, setSubscriptionsError] = React.useState<
     string | null
   >(null);
+  const [loadMoreSubscriptionsError, setLoadMoreSubscriptionsError] =
+    React.useState<string | null>(null);
+  const [subscriptionsExhausted, setSubscriptionsExhausted] =
+    React.useState(false);
   const [unsubscribingUserId, setUnsubscribingUserId] = React.useState<
     string | null
   >(null);
 
   const isMountedRef = React.useRef(true);
   const loadRequestIdRef = React.useRef(0);
+  const subscriptionsRequestIdRef = React.useRef(0);
+  const subscribedAccountsRef = React.useRef<PostSubscribedAccountItem[]>([]);
+  const loadingSubscriptionsRef = React.useRef(false);
+  const loadingMoreSubscriptionsRef = React.useRef(false);
   const onToastRef = React.useRef(onToast);
   onToastRef.current = onToast;
 
@@ -306,34 +321,119 @@ export function NotificationPreferencesPanel({
     }
   }, []);
 
-  const loadSubscribedAccounts = React.useCallback(async () => {
-    setLoadingSubscriptions(true);
-    setSubscriptionsError(null);
-    try {
-      const res = await api.listPostSubscriptions(50, 0);
-      if (!isMountedRef.current) return;
-      setSubscribedAccounts(res.accounts);
-      setSubscribedTotal(res.total);
-    } catch (err) {
-      if (!isMountedRef.current) return;
-      setSubscriptionsError(
-        err instanceof ApiError
-          ? err.message
-          : '加载已订阅账号列表失败，请稍后重试',
-      );
-    } finally {
-      if (isMountedRef.current) {
-        setLoadingSubscriptions(false);
+  const loadSubscribedAccounts = React.useCallback(
+    async (mode: 'reset' | 'more' = 'reset') => {
+      if (mode === 'more') {
+        if (
+          loadingSubscriptionsRef.current ||
+          loadingMoreSubscriptionsRef.current
+        ) {
+          return;
+        }
+        const requestId = ++subscriptionsRequestIdRef.current;
+        const offset = subscribedAccountsRef.current.length;
+        loadingMoreSubscriptionsRef.current = true;
+        setLoadingMoreSubscriptions(true);
+        setLoadMoreSubscriptionsError(null);
+        try {
+          const res = await api.listPostSubscriptions(
+            POST_SUBSCRIPTIONS_PAGE_SIZE,
+            offset,
+          );
+          if (
+            !isMountedRef.current ||
+            requestId !== subscriptionsRequestIdRef.current
+          ) {
+            return;
+          }
+          const merged = mergeSubscribedAccountsPage(
+            subscribedAccountsRef.current,
+            res.accounts,
+            res.total,
+          );
+          subscribedAccountsRef.current = merged.accounts;
+          setSubscribedAccounts(merged.accounts);
+          setSubscribedTotal(merged.total);
+          setSubscriptionsExhausted(merged.exhausted);
+        } catch (err) {
+          if (
+            !isMountedRef.current ||
+            requestId !== subscriptionsRequestIdRef.current
+          ) {
+            return;
+          }
+          setLoadMoreSubscriptionsError(
+            err instanceof ApiError
+              ? err.message
+              : '加载更多已订阅账号失败，请稍后重试',
+          );
+        } finally {
+          if (requestId === subscriptionsRequestIdRef.current) {
+            loadingMoreSubscriptionsRef.current = false;
+            if (isMountedRef.current) {
+              setLoadingMoreSubscriptions(false);
+            }
+          }
+        }
+        return;
       }
-    }
-  }, []);
+
+      const requestId = ++subscriptionsRequestIdRef.current;
+      loadingSubscriptionsRef.current = true;
+      loadingMoreSubscriptionsRef.current = false;
+      setLoadingSubscriptions(true);
+      setLoadingMoreSubscriptions(false);
+      setSubscriptionsError(null);
+      setLoadMoreSubscriptionsError(null);
+      try {
+        const res = await api.listPostSubscriptions(
+          POST_SUBSCRIPTIONS_PAGE_SIZE,
+          0,
+        );
+        if (
+          !isMountedRef.current ||
+          requestId !== subscriptionsRequestIdRef.current
+        ) {
+          return;
+        }
+        const merged = mergeSubscribedAccountsPage([], res.accounts, res.total);
+        subscribedAccountsRef.current = merged.accounts;
+        setSubscribedAccounts(merged.accounts);
+        setSubscribedTotal(merged.total);
+        setSubscriptionsExhausted(merged.exhausted);
+      } catch (err) {
+        if (
+          !isMountedRef.current ||
+          requestId !== subscriptionsRequestIdRef.current
+        ) {
+          return;
+        }
+        setSubscriptionsError(
+          err instanceof ApiError
+            ? err.message
+            : '加载已订阅账号列表失败，请稍后重试',
+        );
+      } finally {
+        if (requestId === subscriptionsRequestIdRef.current) {
+          loadingSubscriptionsRef.current = false;
+          if (isMountedRef.current) {
+            setLoadingSubscriptions(false);
+          }
+        }
+      }
+    },
+    [],
+  );
 
   React.useEffect(() => {
     if (active) {
       void loadPreferences();
-      void loadSubscribedAccounts();
+      void loadSubscribedAccounts('reset');
     } else {
       loadRequestIdRef.current += 1;
+      subscriptionsRequestIdRef.current += 1;
+      loadingSubscriptionsRef.current = false;
+      loadingMoreSubscriptionsRef.current = false;
       setSaveError(null);
     }
   }, [active, loadPreferences, loadSubscribedAccounts]);
@@ -346,10 +446,17 @@ export function NotificationPreferencesPanel({
     try {
       await api.updatePostSubscription(account.id, false);
       if (!isMountedRef.current) return;
-      setSubscribedAccounts((prev) =>
-        prev.filter((item) => item.id !== account.id),
+      const next = removeSubscribedAccount(
+        subscribedAccountsRef.current,
+        subscribedTotal,
+        account.id,
       );
-      setSubscribedTotal((prev) => Math.max(0, prev - 1));
+      subscribedAccountsRef.current = next.accounts;
+      setSubscribedAccounts(next.accounts);
+      setSubscribedTotal(next.total);
+      if (next.accounts.length >= next.total) {
+        setSubscriptionsExhausted(true);
+      }
       onToastRef.current?.(`已取消订阅 ${account.nickname} 的发帖提醒`, 'info');
     } catch (err) {
       if (!isMountedRef.current) return;
@@ -380,6 +487,13 @@ export function NotificationPreferencesPanel({
   };
 
   const hasSavingKeys = Object.values(savingKeys).some(Boolean);
+  const displaySubscribedTotal = Math.max(
+    subscribedTotal,
+    subscribedAccounts.length,
+  );
+  const hasMoreSubscriptions =
+    !subscriptionsExhausted &&
+    subscribedAccounts.length < displaySubscribedTotal;
 
   return (
     <>
@@ -548,14 +662,17 @@ export function NotificationPreferencesPanel({
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between px-1">
-              <p className="text-xs font-semibold text-ink-muted">
-                已开启发帖订阅的账号（{subscribedTotal}）
+              <p
+                data-testid="post-subscriptions-heading"
+                className="text-xs font-semibold text-ink-muted"
+              >
+                已开启发帖订阅的账号（{displaySubscribedTotal}）
               </p>
               <button
                 type="button"
                 data-testid="post-subscriptions-refresh-btn"
-                disabled={loadingSubscriptions}
-                onClick={() => void loadSubscribedAccounts()}
+                disabled={loadingSubscriptions || loadingMoreSubscriptions}
+                onClick={() => void loadSubscribedAccounts('reset')}
                 className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary disabled:opacity-50"
               >
                 <RefreshCw
@@ -573,10 +690,23 @@ export function NotificationPreferencesPanel({
                   <Loader2 className="h-4 w-4 animate-spin text-accent-text" />
                 </div>
               ) : subscriptionsError ? (
-                <div className="p-3">
+                <div className="space-y-2.5 p-3">
                   <Banner variant="danger">{subscriptionsError}</Banner>
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="post-subscriptions-retry-btn"
+                      onClick={() => void loadSubscribedAccounts('reset')}
+                      className="h-8 rounded-full px-3 text-xs"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      重新加载
+                    </Button>
+                  </div>
                 </div>
-              ) : subscribedAccounts.length === 0 ? (
+              ) : subscribedAccounts.length === 0 && !hasMoreSubscriptions ? (
                 <div
                   data-testid="post-subscriptions-empty"
                   className="px-4 py-5 text-center text-xs text-ink-muted"
@@ -584,71 +714,173 @@ export function NotificationPreferencesPanel({
                   暂未开启任何账号的发帖提醒，可在已关注账号的个人主页点击铃铛订阅。
                 </div>
               ) : (
-                <ul
-                  data-testid="post-subscriptions-list"
-                  className="divide-y divide-line-subtle"
-                >
-                  {subscribedAccounts.map((account) => {
-                    const isUnsubscribing = unsubscribingUserId === account.id;
-                    return (
-                      <li
-                        key={account.id}
-                        data-testid={`post-subscription-item-${account.id}`}
-                        className="flex items-center justify-between gap-3 px-3.5 py-2.5"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => onOpenUser?.(account.id)}
-                          disabled={!onOpenUser}
-                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left disabled:cursor-default"
-                        >
-                          <AvatarBadge
-                            nickname={account.nickname}
-                            seed={account.avatarSeed}
-                            avatarUrl={account.avatarUrl}
-                            size="sm"
-                          />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate text-sm font-medium text-ink-primary">
-                                {account.nickname}
-                              </span>
-                              {account.isOfficial && (
-                                <OfficialBadge label={account.officialBadge} />
+                <>
+                  {subscribedAccounts.length > 0 && (
+                    <ul
+                      data-testid="post-subscriptions-list"
+                      className="divide-y divide-line-subtle"
+                    >
+                      {subscribedAccounts.map((account) => {
+                        const isUnsubscribing =
+                          unsubscribingUserId === account.id;
+                        return (
+                          <li
+                            key={account.id}
+                            data-testid={`post-subscription-item-${account.id}`}
+                            className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                          >
+                            <button
+                              type="button"
+                              data-testid={`post-subscription-open-user-${account.id}`}
+                              onClick={() => onOpenUser?.(account.id)}
+                              disabled={!onOpenUser}
+                              className="flex min-w-0 flex-1 items-center gap-2.5 text-left disabled:cursor-default"
+                            >
+                              <AvatarBadge
+                                nickname={account.nickname}
+                                seed={account.avatarSeed}
+                                avatarUrl={account.avatarUrl}
+                                size="sm"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="truncate text-sm font-medium text-ink-primary">
+                                    {account.nickname}
+                                  </span>
+                                  {account.isOfficial && (
+                                    <OfficialBadge
+                                      label={account.officialBadge}
+                                    />
+                                  )}
+                                  {account.isSubscriptionDisabled && (
+                                    <span className="shrink-0 rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-medium text-ink-muted">
+                                      作者已关闭订阅
+                                    </span>
+                                  )}
+                                </div>
+                                {account.bio && (
+                                  <p className="truncate text-xs text-ink-muted">
+                                    {account.bio}
+                                  </p>
+                                )}
+                              </div>
+                            </button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              data-testid={`post-subscription-unsubscribe-${account.id}`}
+                              disabled={Boolean(unsubscribingUserId)}
+                              onClick={() =>
+                                void handleUnsubscribeAccount(account)
+                              }
+                              className="h-8 shrink-0 rounded-full px-3 text-xs"
+                            >
+                              {isUnsubscribing ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <BellOff className="h-3.5 w-3.5" />
                               )}
-                              {account.isSubscriptionDisabled && (
-                                <span className="shrink-0 rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-medium text-ink-muted">
-                                  作者已关闭订阅
-                                </span>
+                              取消订阅
+                            </Button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+
+                  {(hasMoreSubscriptions ||
+                    loadMoreSubscriptionsError ||
+                    subscribedAccounts.length >
+                      POST_SUBSCRIPTIONS_PAGE_SIZE) && (
+                    <div className="border-t border-line-subtle px-3.5 py-2.5">
+                      {loadMoreSubscriptionsError ? (
+                        <div className="space-y-2">
+                          <Banner
+                            variant="danger"
+                            data-testid="post-subscriptions-load-more-error"
+                            className="rounded-xl px-3 py-2 text-xs"
+                          >
+                            {loadMoreSubscriptionsError}
+                          </Banner>
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              data-testid="post-subscriptions-progress"
+                              className="text-[11px] tabular-nums text-ink-muted"
+                            >
+                              已加载 {subscribedAccounts.length} /{' '}
+                              {displaySubscribedTotal}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              data-testid="post-subscriptions-load-more-retry-btn"
+                              disabled={
+                                loadingMoreSubscriptions ||
+                                Boolean(unsubscribingUserId)
+                              }
+                              onClick={() =>
+                                void loadSubscribedAccounts('more')
+                              }
+                              className="h-8 rounded-full px-3 text-xs"
+                            >
+                              {loadingMoreSubscriptions ? (
+                                <>
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  加载中...
+                                </>
+                              ) : (
+                                <>
+                                  <RefreshCw className="h-3.5 w-3.5" />
+                                  重试加载
+                                </>
                               )}
-                            </div>
-                            {account.bio && (
-                              <p className="truncate text-xs text-ink-muted">
-                                {account.bio}
-                              </p>
-                            )}
+                            </Button>
                           </div>
-                        </button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          data-testid={`post-subscription-unsubscribe-${account.id}`}
-                          disabled={Boolean(unsubscribingUserId)}
-                          onClick={() => void handleUnsubscribeAccount(account)}
-                          className="h-8 shrink-0 rounded-full px-3 text-xs"
+                        </div>
+                      ) : hasMoreSubscriptions ? (
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            data-testid="post-subscriptions-progress"
+                            className="text-[11px] tabular-nums text-ink-muted"
+                          >
+                            已加载 {subscribedAccounts.length} /{' '}
+                            {displaySubscribedTotal}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            data-testid="post-subscriptions-load-more-btn"
+                            disabled={
+                              loadingMoreSubscriptions ||
+                              Boolean(unsubscribingUserId)
+                            }
+                            onClick={() => void loadSubscribedAccounts('more')}
+                            className="h-8 rounded-full px-3.5 text-xs"
+                          >
+                            {loadingMoreSubscriptions ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                加载中...
+                              </>
+                            ) : (
+                              '加载更多'
+                            )}
+                          </Button>
+                        </div>
+                      ) : (
+                        <p
+                          data-testid="post-subscriptions-all-loaded"
+                          className="text-center text-[11px] tabular-nums text-ink-muted"
                         >
-                          {isUnsubscribing ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <BellOff className="h-3.5 w-3.5" />
-                          )}
-                          取消订阅
-                        </Button>
-                      </li>
-                    );
-                  })}
-                </ul>
+                          已显示全部 {subscribedAccounts.length} 个已订阅账号
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>

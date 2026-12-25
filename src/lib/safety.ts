@@ -686,6 +686,64 @@ export function buildAuthorVisibilityFilter(
 }
 
 /**
+ * Builds index-backed NOT EXISTS clauses to exclude users in a bidirectional block
+ * relationship with viewerId (both personal user_blocks and active 'block'-mode
+ * moderation list subscriptions).
+ * Always exempts viewerId themselves; block-mode moderation lists never apply to official accounts.
+ */
+export function buildBidirectionalBlockFilter(
+  targetUserColumn: string,
+  viewerId: string,
+): { clauses: string[]; params: string[] } {
+  const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
+  return {
+    clauses: [
+      `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = ${targetUserColumn})`,
+      `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${targetUserColumn} AND ub.blocked_id = ?)`,
+      `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ? AND mls.action_mode = 'block' AND mlm.member_user_id = ${targetUserColumn} AND ${targetUserColumn} != ? AND ${notOfficialMember})`,
+      `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${targetUserColumn} AND mls.action_mode = 'block' AND mlm.member_user_id = ? AND ${targetUserColumn} != ? AND ${notOfficialMember})`,
+    ],
+    params: [viewerId, viewerId, viewerId, viewerId, viewerId, viewerId],
+  };
+}
+
+/**
+ * Builds index-backed NOT EXISTS clauses to exclude recipients who must not receive
+ * notifications from actorId due to bidirectional block, active mute with
+ * mute_notifications = 1, or active moderation list subscriptions (recipient mute/block
+ * or actor block).
+ * Mirrors buildNotificationSuppressionStatement and buildNotificationVisibilityFilter
+ * for fan-out queries where the actor is a bound parameter and the recipient is a column.
+ * Always exempts actorId themselves; block-mode moderation lists never apply to official accounts.
+ */
+export function buildNotificationRecipientSafetyFilter(
+  recipientColumn: string,
+  actorId: string,
+  nowIso: string = new Date().toISOString(),
+): { clauses: string[]; params: string[] } {
+  const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
+  return {
+    clauses: [
+      `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${recipientColumn} AND ub.blocked_id = ?)`,
+      `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = ${recipientColumn})`,
+      `NOT EXISTS (SELECT 1 FROM user_mutes um WHERE um.muter_id = ${recipientColumn} AND um.muted_id = ? AND um.mute_notifications = 1 AND (um.expires_at IS NULL OR um.expires_at > ?))`,
+      `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${recipientColumn} AND mlm.member_user_id = ? AND ${recipientColumn} != ? AND (mls.action_mode = 'mute' OR (mls.action_mode = 'block' AND ${notOfficialMember})))`,
+      `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ? AND mls.action_mode = 'block' AND mlm.member_user_id = ${recipientColumn} AND ${recipientColumn} != ? AND ${notOfficialMember})`,
+    ],
+    params: [
+      actorId,
+      actorId,
+      actorId,
+      nowIso,
+      actorId,
+      actorId,
+      actorId,
+      actorId,
+    ],
+  };
+}
+
+/**
  * Builds index-backed NOT EXISTS clauses to exclude notifications from
  * bidirectionally blocked actors, actors muted with mute_notifications = 1,
  * or actors in active moderation list subscriptions.
