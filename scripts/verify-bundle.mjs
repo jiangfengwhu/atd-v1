@@ -26,6 +26,19 @@ const LAZY_COMMUNITY_CHUNK_PREFIXES = [
   'UserHoverCard-',
 ];
 
+const LAZY_POST_DETAIL_CHUNK_PREFIXES = [
+  'ConfirmDialog-',
+  'MuteOptionsDialog-',
+  'PostEditHistoryDialog-',
+  'PostEditorForm-',
+  'PostInteractionsDialog-',
+  'PostPollCard-',
+  'ReportDialog-',
+  'RepostMenu-',
+  'SafetyActionMenu-',
+  'SharePostMenu-',
+];
+
 const FORBIDDEN_IN_ENTRY = [
   'react-easy-crop',
   'reactEasyCrop',
@@ -81,6 +94,7 @@ const REQUIRED_CHUNK_PREFIXES = [
   'NetworkStatusBannerView-',
   'adminApi-',
   ...LAZY_COMMUNITY_CHUNK_PREFIXES,
+  ...LAZY_POST_DETAIL_CHUNK_PREFIXES,
 ];
 
 function formatKb(bytes) {
@@ -223,6 +237,46 @@ while (staticQueue.length > 0) {
   }
 }
 
+// Verify static import graph starting from PostDetailView never statically imports its 10 lazy-loaded dialogs/menus or vendor-radix
+const postDetailFile = assetFiles.find((f) => f.startsWith('PostDetailView-'));
+const postDetailStats = getChunkStats(path.join(assetsDir, postDetailFile));
+const visitedPostDetailChunks = new Set();
+const postDetailQueue = [postDetailFile];
+while (postDetailQueue.length > 0) {
+  const current = postDetailQueue.shift();
+  if (!current || visitedPostDetailChunks.has(current)) continue;
+  visitedPostDetailChunks.add(current);
+  const currentPath = path.join(assetsDir, current);
+  if (!fs.existsSync(currentPath)) continue;
+  const currentStats = getChunkStats(currentPath);
+  for (const match of currentStats.content.matchAll(staticImportRe)) {
+    const importedFile = match[1];
+    if (importedFile.startsWith('vendor-radix-')) {
+      fail(
+        `PostDetailView static graph chunk ${current} statically imports ${importedFile}. Radix UI dialogs must be lazy-loaded on demand.`,
+      );
+    }
+    const matchedLazyPrefix = LAZY_POST_DETAIL_CHUNK_PREFIXES.find((prefix) =>
+      importedFile.startsWith(prefix),
+    );
+    if (matchedLazyPrefix) {
+      fail(
+        `PostDetailView static graph chunk ${current} statically imports ${importedFile}. ${matchedLazyPrefix.slice(0, -1)} must be lazy-loaded on demand.`,
+      );
+    }
+    if (!visitedPostDetailChunks.has(importedFile)) {
+      postDetailQueue.push(importedFile);
+    }
+  }
+}
+
+const postInteractionsFile = assetFiles.find((f) =>
+  f.startsWith('PostInteractionsDialog-'),
+);
+const postInteractionsStats = getChunkStats(
+  path.join(assetsDir, postInteractionsFile),
+);
+
 const vendorReactFile = assetFiles.find((f) => f.startsWith('vendor-react-'));
 const vendorReactStats = getChunkStats(path.join(assetsDir, vendorReactFile));
 if (
@@ -255,6 +309,12 @@ console.log(
 );
 console.log(
   `  CommunityPage (${communityFile}): ${formatKb(communityStats.rawBytes)} raw | ${formatKb(communityStats.gzipBytes)} gzip (budget <= ${formatKb(COMMUNITY_PAGE_MAX_RAW_BYTES)} raw / ${formatKb(COMMUNITY_PAGE_MAX_GZIP_BYTES)} gzip)`,
+);
+console.log(
+  `  PostDetailView (${postDetailFile}): ${formatKb(postDetailStats.rawBytes)} raw | ${formatKb(postDetailStats.gzipBytes)} gzip`,
+);
+console.log(
+  `  PostInteractionsDialog (${postInteractionsFile}): ${formatKb(postInteractionsStats.rawBytes)} raw | ${formatKb(postInteractionsStats.gzipBytes)} gzip`,
 );
 console.log(
   `  AdminPage (${adminFile}): ${formatKb(adminStats.rawBytes)} raw | ${formatKb(adminStats.gzipBytes)} gzip`,

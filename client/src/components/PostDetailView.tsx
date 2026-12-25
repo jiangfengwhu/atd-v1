@@ -23,10 +23,13 @@ import {
   Loader2,
   Lock,
   MessageCircle,
+  MoreHorizontal,
   Pencil,
   Pin,
   PinOff,
   RefreshCw,
+  Repeat2,
+  Share2,
   Trash2,
   UserCheck,
   Users,
@@ -34,23 +37,15 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ContentWarningBanner } from '@/components/ContentWarningBanner';
 import { HashtagText } from '@/components/HashtagText';
 import { LinkPreview } from '@/components/LinkPreview';
-import {
-  MuteOptionsDialog,
-  type MuteTarget,
-} from '@/components/MuteOptionsDialog';
+import type { MuteTarget } from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
-import { PostEditHistoryDialog } from '@/components/PostEditHistoryDialog';
-import { PostEditorForm } from '@/components/PostEditorForm';
 import {
   normalizePostImages,
   PostImagesGrid,
 } from '@/components/PostImagesGrid';
-import { PostInteractionsDialog } from '@/components/PostInteractionsDialog';
-import { PostPollCard } from '@/components/PostPollCard';
 import { CommentComposer } from '@/components/post-detail/CommentComposer';
 import { InlineReplyComposer } from '@/components/post-detail/InlineReplyComposer';
 import {
@@ -58,10 +53,10 @@ import {
   RelatedPostsList,
 } from '@/components/post-detail/RelatedPostsList';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
-import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
-import { RepostMenu } from '@/components/RepostMenu';
-import { SafetyActionMenu } from '@/components/SafetyActionMenu';
-import { SharePostMenu } from '@/components/SharePostMenu';
+import type { ReportTarget } from '@/components/ReportDialog';
+import type { RepostMenuProps } from '@/components/RepostMenu';
+import type { SafetyActionMenuProps } from '@/components/SafetyActionMenu';
+import type { SharePostMenuProps } from '@/components/SharePostMenu';
 import {
   TICKET_STATUS_META,
   TicketStatusBadge,
@@ -115,6 +110,213 @@ import { getPrimaryPreviewUrl } from '@/lib/urlParser';
 import { cn, formatRelativeTime, isPostEdited } from '@/lib/utils';
 
 const COMMENT_PAGE_SIZE = 30;
+
+const loadConfirmDialog = () => import('@/components/ConfirmDialog');
+const loadMuteOptionsDialog = () => import('@/components/MuteOptionsDialog');
+const loadPostEditHistoryDialog = () =>
+  import('@/components/PostEditHistoryDialog');
+const loadPostEditorForm = () => import('@/components/PostEditorForm');
+const loadPostInteractionsDialog = () =>
+  import('@/components/PostInteractionsDialog');
+const loadPostPollCard = () => import('@/components/PostPollCard');
+const loadReportDialog = () => import('@/components/ReportDialog');
+const loadRepostMenu = () => import('@/components/RepostMenu');
+const loadSafetyActionMenu = () => import('@/components/SafetyActionMenu');
+const loadSharePostMenu = () => import('@/components/SharePostMenu');
+
+const LazyConfirmDialog = React.lazy(() =>
+  loadConfirmDialog().then((m) => ({ default: m.ConfirmDialog })),
+);
+const LazyMuteOptionsDialog = React.lazy(() =>
+  loadMuteOptionsDialog().then((m) => ({ default: m.MuteOptionsDialog })),
+);
+const LazyPostEditHistoryDialog = React.lazy(() =>
+  loadPostEditHistoryDialog().then((m) => ({
+    default: m.PostEditHistoryDialog,
+  })),
+);
+const LazyPostEditorForm = React.lazy(() =>
+  loadPostEditorForm().then((m) => ({ default: m.PostEditorForm })),
+);
+const LazyPostInteractionsDialog = React.lazy(() =>
+  loadPostInteractionsDialog().then((m) => ({
+    default: m.PostInteractionsDialog,
+  })),
+);
+const LazyPostPollCard = React.lazy(() =>
+  loadPostPollCard().then((m) => ({ default: m.PostPollCard })),
+);
+const LazyReportDialog = React.lazy(() =>
+  loadReportDialog().then((m) => ({ default: m.ReportDialog })),
+);
+const LazyRepostMenu = React.lazy(() =>
+  loadRepostMenu().then((m) => ({ default: m.RepostMenu })),
+);
+const LazySafetyActionMenu = React.lazy(() =>
+  loadSafetyActionMenu().then((m) => ({ default: m.SafetyActionMenu })),
+);
+const LazySharePostMenu = React.lazy(() =>
+  loadSharePostMenu().then((m) => ({ default: m.SharePostMenu })),
+);
+
+function LazyDetailRepostMenu(props: RepostMenuProps) {
+  const [activated, setActivated] = React.useState(false);
+  const { post, triggerVariant = 'card' } = props;
+  const reposted = Boolean(post.repostedByMe);
+  const isFollowersOnly = post.visibility === 'followers';
+  const totalCount = (post.repostsCount ?? 0) + (post.quotesCount ?? 0);
+
+  const idleButton = (
+    <div className="relative inline-flex">
+      <button
+        type="button"
+        aria-label={
+          isFollowersOnly
+            ? '仅关注者动态（不可转发，仅限仅关注者引用）'
+            : reposted
+              ? '已转发，打开转发菜单'
+              : '转发'
+        }
+        aria-haspopup="menu"
+        aria-expanded={false}
+        title={
+          isFollowersOnly
+            ? '仅关注者动态不支持转发，且不可公开引用'
+            : (post.quoteDisabledReason ?? undefined)
+        }
+        data-testid={`repost-trigger-${post.id}`}
+        onPointerEnter={() => {
+          void loadRepostMenu();
+        }}
+        onFocus={() => {
+          void loadRepostMenu();
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          setActivated(true);
+        }}
+        className={cn(
+          triggerVariant === 'detail'
+            ? 'inline-flex h-8 items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary'
+            : 'relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
+          isFollowersOnly
+            ? 'text-ink-muted hover:bg-surface-subtle hover:text-ink-secondary'
+            : reposted
+              ? triggerVariant === 'detail'
+                ? 'border-success-border bg-success-bg font-semibold text-success-fg hover:bg-success-bg/80'
+                : 'bg-success-bg font-semibold text-success-fg'
+              : triggerVariant === 'detail'
+                ? ''
+                : 'hover:bg-success-bg hover:text-success-fg',
+        )}
+      >
+        <Repeat2
+          className={triggerVariant === 'detail' ? 'h-3.5 w-3.5' : 'h-4 w-4'}
+        />
+        <span className="tabular-nums">{totalCount}</span>
+      </button>
+    </div>
+  );
+
+  if (!activated) {
+    return idleButton;
+  }
+
+  return (
+    <React.Suspense fallback={idleButton}>
+      <LazyRepostMenu {...props} defaultOpen />
+    </React.Suspense>
+  );
+}
+
+function LazyDetailSharePostMenu(props: SharePostMenuProps) {
+  const [activated, setActivated] = React.useState(false);
+  const { post, triggerVariant = 'card' } = props;
+
+  const idleButton = (
+    <div className="relative inline-flex">
+      <button
+        type="button"
+        aria-label="分享"
+        aria-haspopup="menu"
+        aria-expanded={false}
+        onPointerEnter={() => {
+          void loadSharePostMenu();
+        }}
+        onFocus={() => {
+          void loadSharePostMenu();
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          setActivated(true);
+        }}
+        className={cn(
+          triggerVariant === 'detail'
+            ? 'inline-flex h-8 items-center gap-1 rounded-full border border-line-strong bg-surface px-2.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary'
+            : 'inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-info-bg hover:text-info-fg',
+        )}
+      >
+        <Share2
+          className={triggerVariant === 'detail' ? 'h-3.5 w-3.5' : 'h-4 w-4'}
+        />
+        <span className="tabular-nums">{post.sharesCount ?? 0}</span>
+      </button>
+    </div>
+  );
+
+  if (!activated) {
+    return idleButton;
+  }
+
+  return (
+    <React.Suspense fallback={idleButton}>
+      <LazySharePostMenu {...props} defaultOpen />
+    </React.Suspense>
+  );
+}
+
+function LazyDetailSafetyActionMenu(props: SafetyActionMenuProps) {
+  const [activated, setActivated] = React.useState(false);
+  const { ariaLabel = '更多操作', triggerTestId, triggerClassName } = props;
+
+  const idleButton = (
+    <div className="relative inline-flex">
+      <button
+        type="button"
+        data-testid={triggerTestId}
+        aria-label={ariaLabel}
+        aria-haspopup="menu"
+        aria-expanded={false}
+        onPointerEnter={() => {
+          void loadSafetyActionMenu();
+        }}
+        onFocus={() => {
+          void loadSafetyActionMenu();
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          setActivated(true);
+        }}
+        className={cn(
+          'relative z-[1] inline-flex items-center justify-center rounded-full p-1.5 text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary',
+          triggerClassName,
+        )}
+      >
+        <MoreHorizontal className="h-4 w-4" />
+      </button>
+    </div>
+  );
+
+  if (!activated) {
+    return idleButton;
+  }
+
+  return (
+    <React.Suspense fallback={idleButton}>
+      <LazySafetyActionMenu {...props} defaultOpen />
+    </React.Suspense>
+  );
+}
 
 const INITIAL_COMMENT_PAGINATION: CommentPagination = {
   totalTopLevel: 0,
@@ -1577,14 +1779,23 @@ export function PostDetailView({
                               />
                             </p>
                             {item.poll ? (
-                              <PostPollCard
-                                postId={item.id}
-                                poll={item.poll}
-                                isAuthenticated={Boolean(currentUser)}
-                                onRequireAuth={onRequireAuth}
-                                onPollUpdated={handleThreadSiblingPollUpdated}
-                                onToast={onToast}
-                              />
+                              <React.Suspense
+                                fallback={
+                                  <div
+                                    aria-hidden="true"
+                                    className="h-32 animate-pulse rounded-2xl border border-line-subtle bg-surface-subtle"
+                                  />
+                                }
+                              >
+                                <LazyPostPollCard
+                                  postId={item.id}
+                                  poll={item.poll}
+                                  isAuthenticated={Boolean(currentUser)}
+                                  onRequireAuth={onRequireAuth}
+                                  onPollUpdated={handleThreadSiblingPollUpdated}
+                                  onToast={onToast}
+                                />
+                              </React.Suspense>
                             ) : itemImages.length > 0 ? (
                               <PostImagesGrid
                                 images={itemImages}
@@ -1646,7 +1857,7 @@ export function PostDetailView({
                               {item.likesCount}
                             </span>
                           </button>
-                          <RepostMenu
+                          <LazyDetailRepostMenu
                             post={item}
                             placement="down"
                             align="left"
@@ -1677,7 +1888,7 @@ export function PostDetailView({
                               {item.bookmarksCount ?? 0}
                             </span>
                           </button>
-                          <SharePostMenu
+                          <LazyDetailSharePostMenu
                             post={item}
                             placement="down"
                             align="left"
@@ -1960,7 +2171,7 @@ export function PostDetailView({
                             </Button>
                           </div>
                         ) : (
-                          <SafetyActionMenu
+                          <LazyDetailSafetyActionMenu
                             ariaLabel="更多动态操作"
                             triggerTestId="post-detail-more-menu"
                             isMuted={authorMuted}
@@ -2057,32 +2268,41 @@ export function PostDetailView({
                         )}
 
                         {isEditingPost ? (
-                          <PostEditorForm
-                            post={post}
-                            currentUser={currentUser}
-                            onBusyChange={setEditingBusy}
-                            onCancel={() => setIsEditingPost(false)}
-                            onSaved={(updated) => {
-                              setPost(updated);
-                              onPostUpdated(updated, { kind: 'content' });
-                              setIsEditingPost(false);
-                              onToast?.('动态已更新');
-                            }}
-                            formTestId="inline-post-edit-form"
-                            contentTestId="edit-post-content-input"
-                            submitTestId="save-post-edit-btn"
-                            className="rounded-xl border border-line-strong bg-surface-subtle p-4 sm:p-5"
-                            headerSlot={
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="text-sm font-semibold text-ink-primary">
-                                  编辑帖子内容
-                                </span>
-                                <span className="text-xs text-ink-muted">
-                                  支持多图管理、Alt 描述、#话题与 @提及
-                                </span>
-                              </div>
+                          <React.Suspense
+                            fallback={
+                              <div
+                                aria-hidden="true"
+                                className="h-44 animate-pulse rounded-xl border border-line-strong bg-surface-subtle p-4 sm:p-5"
+                              />
                             }
-                          />
+                          >
+                            <LazyPostEditorForm
+                              post={post}
+                              currentUser={currentUser}
+                              onBusyChange={setEditingBusy}
+                              onCancel={() => setIsEditingPost(false)}
+                              onSaved={(updated) => {
+                                setPost(updated);
+                                onPostUpdated(updated, { kind: 'content' });
+                                setIsEditingPost(false);
+                                onToast?.('动态已更新');
+                              }}
+                              formTestId="inline-post-edit-form"
+                              contentTestId="edit-post-content-input"
+                              submitTestId="save-post-edit-btn"
+                              className="rounded-xl border border-line-strong bg-surface-subtle p-4 sm:p-5"
+                              headerSlot={
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-sm font-semibold text-ink-primary">
+                                    编辑帖子内容
+                                  </span>
+                                  <span className="text-xs text-ink-muted">
+                                    支持多图管理、Alt 描述、#话题与 @提及
+                                  </span>
+                                </div>
+                              }
+                            />
+                          </React.Suspense>
                         ) : authorBlocked || authorMuted ? (
                           <>
                             <h1 className="sr-only">{headingTitle}</h1>
@@ -2188,14 +2408,23 @@ export function PostDetailView({
                                 )}
 
                                 {post.poll ? (
-                                  <PostPollCard
-                                    postId={post.id}
-                                    poll={post.poll}
-                                    isAuthenticated={Boolean(currentUser)}
-                                    onRequireAuth={onRequireAuth}
-                                    onPollUpdated={handlePollUpdated}
-                                    onToast={onToast}
-                                  />
+                                  <React.Suspense
+                                    fallback={
+                                      <div
+                                        aria-hidden="true"
+                                        className="h-32 animate-pulse rounded-2xl border border-line-subtle bg-surface-subtle"
+                                      />
+                                    }
+                                  >
+                                    <LazyPostPollCard
+                                      postId={post.id}
+                                      poll={post.poll}
+                                      isAuthenticated={Boolean(currentUser)}
+                                      onRequireAuth={onRequireAuth}
+                                      onPollUpdated={handlePollUpdated}
+                                      onToast={onToast}
+                                    />
+                                  </React.Suspense>
                                 ) : postImages.length > 0 &&
                                   !shouldFallbackToLinkPreview ? (
                                   <PostImagesGrid
@@ -2333,7 +2562,7 @@ export function PostDetailView({
                               {post.likesCount}
                             </span>
                           </Button>
-                          <RepostMenu
+                          <LazyDetailRepostMenu
                             post={post}
                             placement="down"
                             align="left"
@@ -2365,7 +2594,7 @@ export function PostDetailView({
                               {post.bookmarksCount ?? 0}
                             </span>
                           </Button>
-                          <SharePostMenu
+                          <LazyDetailSharePostMenu
                             post={post}
                             placement="down"
                             align="left"
@@ -2986,152 +3215,186 @@ export function PostDetailView({
         </div>
       )}
 
-      <ConfirmDialog
-        open={confirmDeleteOpen}
-        onOpenChange={(open) => {
-          if (!deleting) {
-            setConfirmDeleteOpen(open);
-            if (!open) setDeleteError(null);
-          }
-        }}
-        title="确认删除这条动态？"
-        description="删除后将永久移除该动态及其全部评论与互动记录，此操作无法撤销。"
-        confirmLabel="确认删除"
-        cancelLabel="取消"
-        variant="destructive"
-        loading={deleting}
-        error={deleteError}
-        onConfirm={handleDelete}
-        testId="delete-post-confirm-dialog"
-      />
+      {confirmDeleteOpen && (
+        <React.Suspense fallback={null}>
+          <LazyConfirmDialog
+            open={confirmDeleteOpen}
+            onOpenChange={(open) => {
+              if (!deleting) {
+                setConfirmDeleteOpen(open);
+                if (!open) setDeleteError(null);
+              }
+            }}
+            title="确认删除这条动态？"
+            description="删除后将永久移除该动态及其全部评论与互动记录，此操作无法撤销。"
+            confirmLabel="确认删除"
+            cancelLabel="取消"
+            variant="destructive"
+            loading={deleting}
+            error={deleteError}
+            onConfirm={handleDelete}
+            testId="delete-post-confirm-dialog"
+          />
+        </React.Suspense>
+      )}
 
-      <ConfirmDialog
-        open={Boolean(blockTarget)}
-        onOpenChange={(open) => {
-          if (!open) {
-            setBlockTarget(null);
-            setBlockError(null);
-          }
-        }}
-        title={`确认拉黑 ${blockTarget?.nickname || '该用户'}？`}
-        description="拉黑后将解除双方关注关系，阻断私信、评论与通知，并在动态流中隐藏对方内容。"
-        confirmLabel="确认拉黑"
-        loading={blocking}
-        error={blockError}
-        testId="block-user-confirm-dialog"
-        onConfirm={async () => {
-          if (!blockTarget || blocking) return;
-          setBlocking(true);
-          setBlockError(null);
-          try {
-            await api.blockUser(blockTarget.userId);
-            const blockedId = blockTarget.userId;
-            const nickname = blockTarget.nickname;
-            emitSafetySync({
-              userId: blockedId,
-              action: 'block',
-              nickname,
-            });
-            setBlockTarget(null);
-            onToast?.(`已拉黑 ${nickname}`);
-          } catch (err) {
-            setBlockError(err instanceof ApiError ? err.message : '拉黑失败');
-          } finally {
-            setBlocking(false);
-          }
-        }}
-      />
+      {Boolean(blockTarget) && (
+        <React.Suspense fallback={null}>
+          <LazyConfirmDialog
+            open={Boolean(blockTarget)}
+            onOpenChange={(open) => {
+              if (!open) {
+                setBlockTarget(null);
+                setBlockError(null);
+              }
+            }}
+            title={`确认拉黑 ${blockTarget?.nickname || '该用户'}？`}
+            description="拉黑后将解除双方关注关系，阻断私信、评论与通知，并在动态流中隐藏对方内容。"
+            confirmLabel="确认拉黑"
+            loading={blocking}
+            error={blockError}
+            testId="block-user-confirm-dialog"
+            onConfirm={async () => {
+              if (!blockTarget || blocking) return;
+              setBlocking(true);
+              setBlockError(null);
+              try {
+                await api.blockUser(blockTarget.userId);
+                const blockedId = blockTarget.userId;
+                const nickname = blockTarget.nickname;
+                emitSafetySync({
+                  userId: blockedId,
+                  action: 'block',
+                  nickname,
+                });
+                setBlockTarget(null);
+                onToast?.(`已拉黑 ${nickname}`);
+              } catch (err) {
+                setBlockError(
+                  err instanceof ApiError ? err.message : '拉黑失败',
+                );
+              } finally {
+                setBlocking(false);
+              }
+            }}
+          />
+        </React.Suspense>
+      )}
 
-      <MuteOptionsDialog
-        open={Boolean(muteTarget)}
-        target={muteTarget}
-        onOpenChange={(open) => {
-          if (!open) setMuteTarget(null);
-        }}
-        onMuted={({ nickname }) => {
-          onToast?.(`已屏蔽 ${nickname}`);
-        }}
-      />
+      {Boolean(muteTarget) && (
+        <React.Suspense fallback={null}>
+          <LazyMuteOptionsDialog
+            open={Boolean(muteTarget)}
+            target={muteTarget}
+            onOpenChange={(open) => {
+              if (!open) setMuteTarget(null);
+            }}
+            onMuted={({ nickname }) => {
+              onToast?.(`已屏蔽 ${nickname}`);
+            }}
+          />
+        </React.Suspense>
+      )}
 
-      <ReportDialog
-        open={Boolean(reportTarget)}
-        target={reportTarget}
-        onOpenChange={(open) => {
-          if (!open) setReportTarget(null);
-        }}
-        onSubmitted={(msg) => onToast?.(msg)}
-        onQuickMuted={(_mutedId, nickname) => {
-          onToast?.(`已屏蔽 ${nickname || '该用户'}`);
-        }}
-        onQuickBlocked={(_blockedId, nickname) => {
-          onToast?.(`已拉黑 ${nickname || '该用户'}`);
-        }}
-      />
+      {Boolean(reportTarget) && (
+        <React.Suspense fallback={null}>
+          <LazyReportDialog
+            open={Boolean(reportTarget)}
+            target={reportTarget}
+            onOpenChange={(open) => {
+              if (!open) setReportTarget(null);
+            }}
+            onSubmitted={(msg) => onToast?.(msg)}
+            onQuickMuted={(_mutedId, nickname) => {
+              onToast?.(`已屏蔽 ${nickname || '该用户'}`);
+            }}
+            onQuickBlocked={(_blockedId, nickname) => {
+              onToast?.(`已拉黑 ${nickname || '该用户'}`);
+            }}
+          />
+        </React.Suspense>
+      )}
 
-      <ConfirmDialog
-        open={Boolean(deleteCommentTarget)}
-        onOpenChange={(open) => {
-          if (!deletingComment && !open) {
-            setDeleteCommentTarget(null);
-            setDeleteCommentError(null);
-          }
-        }}
-        title="确认删除这条评论？"
-        description={
-          deleteCommentTarget && deleteCommentTarget.repliesCount > 0
-            ? `确定删除该评论吗？该评论包含 ${deleteCommentTarget.repliesCount} 条回复，删除后将一并移除。`
-            : '确定删除该评论吗？删除后将无法恢复。'
-        }
-        confirmLabel="确认删除"
-        cancelLabel="取消"
-        variant="destructive"
-        loading={deletingComment}
-        error={deleteCommentError}
-        onConfirm={handleConfirmDeleteComment}
-        testId="delete-comment-confirm-dialog"
-      />
+      {Boolean(deleteCommentTarget) && (
+        <React.Suspense fallback={null}>
+          <LazyConfirmDialog
+            open={Boolean(deleteCommentTarget)}
+            onOpenChange={(open) => {
+              if (!deletingComment && !open) {
+                setDeleteCommentTarget(null);
+                setDeleteCommentError(null);
+              }
+            }}
+            title="确认删除这条评论？"
+            description={
+              deleteCommentTarget && deleteCommentTarget.repliesCount > 0
+                ? `确定删除该评论吗？该评论包含 ${deleteCommentTarget.repliesCount} 条回复，删除后将一并移除。`
+                : '确定删除该评论吗？删除后将无法恢复。'
+            }
+            confirmLabel="确认删除"
+            cancelLabel="取消"
+            variant="destructive"
+            loading={deletingComment}
+            error={deleteCommentError}
+            onConfirm={handleConfirmDeleteComment}
+            testId="delete-comment-confirm-dialog"
+          />
+        </React.Suspense>
+      )}
 
-      <ConfirmDialog
-        open={Boolean(deleteReplyTarget)}
-        onOpenChange={(open) => {
-          if (!deletingReply && !open) {
-            setDeleteReplyTarget(null);
-            setDeleteReplyError(null);
-          }
-        }}
-        title="确认删除这条回复？"
-        description="确定删除该条回复吗？删除后将无法恢复。"
-        confirmLabel="确认删除"
-        cancelLabel="取消"
-        variant="destructive"
-        loading={deletingReply}
-        error={deleteReplyError}
-        onConfirm={handleConfirmDeleteReply}
-        testId="delete-reply-confirm-dialog"
-      />
+      {Boolean(deleteReplyTarget) && (
+        <React.Suspense fallback={null}>
+          <LazyConfirmDialog
+            open={Boolean(deleteReplyTarget)}
+            onOpenChange={(open) => {
+              if (!deletingReply && !open) {
+                setDeleteReplyTarget(null);
+                setDeleteReplyError(null);
+              }
+            }}
+            title="确认删除这条回复？"
+            description="确定删除该条回复吗？删除后将无法恢复。"
+            confirmLabel="确认删除"
+            cancelLabel="取消"
+            variant="destructive"
+            loading={deletingReply}
+            error={deleteReplyError}
+            onConfirm={handleConfirmDeleteReply}
+            testId="delete-reply-confirm-dialog"
+          />
+        </React.Suspense>
+      )}
 
-      <PostEditHistoryDialog
-        open={historyDialogOpen}
-        postId={post?.id ?? null}
-        onOpenChange={setHistoryDialogOpen}
-      />
+      {historyDialogOpen && (
+        <React.Suspense fallback={null}>
+          <LazyPostEditHistoryDialog
+            open={historyDialogOpen}
+            postId={post?.id ?? null}
+            onOpenChange={setHistoryDialogOpen}
+          />
+        </React.Suspense>
+      )}
 
-      <PostInteractionsDialog
-        open={interactionsDialogOpen}
-        onOpenChange={setInteractionsDialogOpen}
-        post={post}
-        initialTab={interactionsDialogTab}
-        currentUser={currentUser}
-        onRequireAuth={onRequireAuth}
-        onOpenAuthor={onOpenAuthor}
-        onOpenPost={onOpenPost}
-        onQuoteDetachedChange={() => {
-          if (post) {
-            onPostUpdated(post, { kind: 'engagement' });
-          }
-        }}
-        onToast={onToast}
-      />
+      {interactionsDialogOpen && (
+        <React.Suspense fallback={null}>
+          <LazyPostInteractionsDialog
+            open={interactionsDialogOpen}
+            onOpenChange={setInteractionsDialogOpen}
+            post={post}
+            initialTab={interactionsDialogTab}
+            currentUser={currentUser}
+            onRequireAuth={onRequireAuth}
+            onOpenAuthor={onOpenAuthor}
+            onOpenPost={onOpenPost}
+            onQuoteDetachedChange={() => {
+              if (post) {
+                onPostUpdated(post, { kind: 'engagement' });
+              }
+            }}
+            onToast={onToast}
+          />
+        </React.Suspense>
+      )}
     </div>
   );
 }
