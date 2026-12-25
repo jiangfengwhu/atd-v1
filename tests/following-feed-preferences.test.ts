@@ -490,7 +490,7 @@ describe('Following feed preferences & per-account hide reposts', () => {
       return data;
     };
 
-    // 1. Default: includes AuthorA & AuthorB originals, quote, and both reposts (postOutsider1, postOutsider2)
+    // 1. Default (followingHideReplies=false): includes AuthorA & AuthorB originals, quote, reply, and both reposts (postOutsider1, postOutsider2)
     for (const mode of ['', 'since=2026-12-26']) {
       const data = await fetchFollowingIds(mode);
       const ids = new Set(data.posts.map((p) => p.id));
@@ -499,7 +499,10 @@ describe('Following feed preferences & per-account hide reposts', () => {
       assert.ok(ids.has(postBOrig1));
       assert.ok(ids.has(postOutsider1), `expected AuthorA repost (${mode})`);
       assert.ok(ids.has(postOutsider2), `expected AuthorB repost (${mode})`);
-      assert.ok(!ids.has(postAReply));
+      assert.ok(
+        ids.has(postAReply),
+        `expected AuthorA reply when followingHideReplies=false (${mode})`,
+      );
     }
 
     // 2. Per-account hideReposts on AuthorA: hides postOutsider1, keeps postAOrig1 and postOutsider2
@@ -537,6 +540,10 @@ describe('Following feed preferences & per-account hide reposts', () => {
       const ids = new Set(data.posts.map((p) => p.id));
       assert.ok(ids.has(postAOrig1));
       assert.ok(ids.has(postAQuote));
+      assert.ok(
+        ids.has(postAReply),
+        `reply still visible when followingHideReplies=false (${mode})`,
+      );
       assert.ok(!ids.has(postOutsider1), `global hide reposts (${mode})`);
       assert.ok(!ids.has(postOutsider2), `global hide reposts (${mode})`);
     }
@@ -627,6 +634,57 @@ describe('Following feed preferences & per-account hide reposts', () => {
     assert.ok(
       listIds.has(postOutsider1),
       'custom list feed should still include reposts',
+    );
+    assert.ok(
+      !listIds.has(postAReply),
+      'custom list feed should still exclude replies',
+    );
+
+    // 7. Reset followingHideReplies=false and verify latest/hot/list feeds still exclude replies
+    await req('/api/users/me/feed-preferences', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        followingHideReposts: false,
+        followingHideReplies: false,
+        followingHideQuotes: false,
+      }),
+    });
+
+    const latestAfterResetRes = await req(
+      '/api/posts?sort=latest&limit=30&since=2026-12-26',
+    );
+    assert.equal(latestAfterResetRes.status, 200);
+    const latestAfterResetJson = (await latestAfterResetRes.json()) as {
+      posts: Array<{ id: string }>;
+    };
+    assert.ok(
+      !latestAfterResetJson.posts.some((p) => p.id === postAReply),
+      'latest feed should never leak replies when followingHideReplies=false',
+    );
+
+    const hotAfterResetRes = await req(
+      '/api/posts?sort=hot&limit=30&since=2026-12-26',
+    );
+    assert.equal(hotAfterResetRes.status, 200);
+    const hotAfterResetJson = (await hotAfterResetRes.json()) as {
+      posts: Array<{ id: string }>;
+    };
+    assert.ok(
+      !hotAfterResetJson.posts.some((p) => p.id === postAReply),
+      'hot feed should never leak replies when followingHideReplies=false',
+    );
+
+    const listAfterResetRes = await req(
+      `/api/posts?listId=${encodeURIComponent(listId)}&limit=20`,
+    );
+    assert.equal(listAfterResetRes.status, 200);
+    const listAfterResetJson = (await listAfterResetRes.json()) as {
+      posts: Array<{ id: string }>;
+    };
+    assert.ok(
+      !listAfterResetJson.posts.some((p) => p.id === postAReply),
+      'custom list feed should never leak replies when followingHideReplies=false',
     );
   });
 });

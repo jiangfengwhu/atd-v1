@@ -7,7 +7,9 @@ import {
 import {
   applyThreadMuteStateToPosts,
   emitSafetySync,
+  filterPostsExcludingRepostsByUser,
   filterPostsExcludingSafetyUser,
+  isFollowRepostPreferenceAction,
   isModerationListSafetyAction,
   isMutedWordSafetyAction,
   isThreadMuteSafetyAction,
@@ -251,5 +253,54 @@ test('safetySync: dispatches moderation_list events and routes parse /moderation
   assert.equal(
     buildModerationListHref('list-abc-123'),
     '/moderation-lists/list-abc-123',
+  );
+});
+
+test('safetySync: dispatches follow repost preference events and filters only target user reposts', () => {
+  assert.equal(isFollowRepostPreferenceAction('follow_hide_reposts'), true);
+  assert.equal(isFollowRepostPreferenceAction('follow_show_reposts'), true);
+  assert.equal(isFollowRepostPreferenceAction('mute'), false);
+  assert.equal(isFollowRepostPreferenceAction('block'), false);
+
+  const received: SafetySyncEvent[] = [];
+  const unsub = subscribeSafetySync((e) => received.push(e));
+  try {
+    emitSafetySync({
+      userId: 'author-1',
+      action: 'follow_hide_reposts',
+      nickname: 'Author 1',
+    });
+    emitSafetySync({
+      userId: 'author-1',
+      action: 'follow_show_reposts',
+      nickname: 'Author 1',
+    });
+    assert.deepEqual(
+      received.map((e) => e.action),
+      ['follow_hide_reposts', 'follow_show_reposts'],
+    );
+    assert.equal(received[0].userId, 'author-1');
+  } finally {
+    unsub();
+  }
+
+  const posts: Array<SafetyFilterablePost & { id: string }> = [
+    { id: 'authored-by-target', author: { id: 'author-1' }, repostedBy: null },
+    {
+      id: 'reposted-by-target',
+      author: { id: 'outsider-1' },
+      repostedBy: { userId: 'author-1' },
+    },
+    {
+      id: 'reposted-by-other',
+      author: { id: 'outsider-2' },
+      repostedBy: { userId: 'author-2' },
+    },
+  ];
+
+  const filtered = filterPostsExcludingRepostsByUser(posts, 'author-1');
+  assert.deepEqual(
+    filtered.map((p) => p.id),
+    ['authored-by-target', 'reposted-by-other'],
   );
 });

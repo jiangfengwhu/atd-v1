@@ -13,7 +13,9 @@ export type SafetyAction =
   | 'thread_unmute'
   | 'moderation_list_subscribe'
   | 'moderation_list_update'
-  | 'moderation_list_unsubscribe';
+  | 'moderation_list_unsubscribe'
+  | 'follow_hide_reposts'
+  | 'follow_show_reposts';
 
 export interface SafetySyncEvent {
   userId: string;
@@ -50,6 +52,10 @@ export function isModerationListSafetyAction(action: SafetyAction): boolean {
     action === 'moderation_list_update' ||
     action === 'moderation_list_unsubscribe'
   );
+}
+
+export function isFollowRepostPreferenceAction(action: SafetyAction): boolean {
+  return action === 'follow_hide_reposts' || action === 'follow_show_reposts';
 }
 
 export function applyThreadMuteStateToPosts<
@@ -136,4 +142,10 @@ export function filterPostsExcludingSafetyUser<T extends SafetyFilterablePost>(
   return posts.filter(
     (post) => !shouldHidePostForSafetyUser(post, targetUserId),
   );
+}
+
+export function filterPostsExcludingRepostsByUser<
+  T extends Pick<SafetyFilterablePost, 'repostedBy'>,
+>(posts: T[], targetUserId: string): T[] {
+  return posts.filter((post) => post.repostedBy?.userId !== targetUserId);
 }
