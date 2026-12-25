@@ -569,6 +569,9 @@ export function AdminPage() {
     string | null
   >(null);
   const [reportErr, setReportErr] = React.useState<string | null>(null);
+  const [reportActionErrors, setReportActionErrors] = React.useState<
+    Record<string, { message: string; status: ReportStatus }>
+  >({});
 
   // Feedback tickets
   const [tickets, setTickets] = React.useState<AdminFeedbackTicketItem[]>([]);
@@ -604,6 +607,9 @@ export function AdminPage() {
   const [syncingTrends, setSyncingTrends] = React.useState(false);
   const [confirmTemplatePublishOpen, setConfirmTemplatePublishOpen] =
     React.useState(false);
+  const [templatePublishError, setTemplatePublishError] = React.useState<
+    string | null
+  >(null);
   const [trendsErr, setTrendsErr] = React.useState<string | null>(null);
 
   const loadPosts = React.useCallback(
@@ -638,6 +644,7 @@ export function AdminPage() {
       setSettings(cfg);
       setResendFromEmail(cfg.resendFromEmail);
       setSiteName(cfg.siteName);
+      setSettingsErr(null);
     } catch (err) {
       setSettingsLoadErr(
         err instanceof ApiError
@@ -915,7 +922,10 @@ export function AdminPage() {
       setTicketsLoadErr(null);
       setTrendsLoadErr(null);
       setReportErr(null);
+      setReportActionErrors({});
       setClearKeyConfirmOpen(false);
+      setConfirmTemplatePublishOpen(false);
+      setTemplatePublishError(null);
       setDeleteTarget(null);
       setDeleteReportTarget(null);
       setLightboxState(null);
@@ -974,6 +984,10 @@ export function AdminPage() {
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setSettingsErr(null);
+    if (!settings || settingsLoadErr) {
+      setSettingsErr('当前站点配置尚未加载完成，请先重新加载配置后再保存');
+      return;
+    }
     setSavingSettings(true);
     try {
       const payload: {
@@ -1077,6 +1091,56 @@ export function AdminPage() {
     }
   };
 
+  const syncDeletedContentState = React.useCallback(
+    async (targetType: ReportTargetType, targetId: string) => {
+      if (targetType === 'post') {
+        const remainingInPage = posts.filter((p) => p.id !== targetId);
+        const wasInCurrentPage = remainingInPage.length !== posts.length;
+        const nextTotal =
+          !postsQuery || wasInCurrentPage
+            ? Math.max(0, postsTotal - 1)
+            : postsTotal;
+        setSettings((prev) =>
+          prev
+            ? {
+                ...prev,
+                stats: {
+                  ...prev.stats,
+                  postsCount: Math.max(0, prev.stats.postsCount - 1),
+                },
+              }
+            : prev,
+        );
+        if (remainingInPage.length === 0 && postsOffset > 0) {
+          await loadPosts(
+            Math.max(0, postsOffset - ADMIN_POSTS_PAGE_SIZE),
+            postsQuery,
+          );
+        } else {
+          setPosts(remainingInPage);
+          setPostsTotal(nextTotal);
+          setPostsHasMore(postsOffset + remainingInPage.length < nextTotal);
+        }
+        return;
+      }
+
+      if (targetType === 'comment') {
+        setSettings((prev) =>
+          prev
+            ? {
+                ...prev,
+                stats: {
+                  ...prev.stats,
+                  commentsCount: Math.max(0, prev.stats.commentsCount - 1),
+                },
+              }
+            : prev,
+        );
+      }
+    },
+    [loadPosts, posts, postsOffset, postsQuery, postsTotal],
+  );
+
   const handleConfirmDeletePost = async () => {
     if (!deleteTarget || deletingId) return;
     const id = deleteTarget.id;
@@ -1084,30 +1148,8 @@ export function AdminPage() {
     setDeleteError(null);
     try {
       await adminApi.adminDeletePost(id);
-      const remainingInPage = posts.filter((p) => p.id !== id);
-      const nextTotal = Math.max(0, postsTotal - 1);
-      setSettings((prev) =>
-        prev
-          ? {
-              ...prev,
-              stats: {
-                ...prev.stats,
-                postsCount: Math.max(0, prev.stats.postsCount - 1),
-              },
-            }
-          : prev,
-      );
       setDeleteTarget(null);
-      if (remainingInPage.length === 0 && postsOffset > 0) {
-        await loadPosts(
-          Math.max(0, postsOffset - ADMIN_POSTS_PAGE_SIZE),
-          postsQuery,
-        );
-      } else {
-        setPosts(remainingInPage);
-        setPostsTotal(nextTotal);
-        setPostsHasMore(postsOffset + remainingInPage.length < nextTotal);
-      }
+      await syncDeletedContentState('post', id);
       showToast('帖子已下架删除', 'success');
     } catch (err) {
       setDeleteError(
@@ -1148,8 +1190,20 @@ export function AdminPage() {
     setDeleteError(null);
     setDeleteReportTarget(null);
     setDeleteReportError(null);
+    setReportActionErrors({});
+    setConfirmTemplatePublishOpen(false);
+    setTemplatePublishError(null);
     setTrendsStatus(null);
   };
+
+  const clearReportActionError = React.useCallback((reportId: string) => {
+    setReportActionErrors((prev) => {
+      if (!(reportId in prev)) return prev;
+      const next = { ...prev };
+      delete next[reportId];
+      return next;
+    });
+  }, []);
 
   const handleReportAction = async (
     report: AdminReportItem,
@@ -1157,7 +1211,7 @@ export function AdminPage() {
     deleteTarget = false,
   ) => {
     setHandlingReportId(report.id);
-    setReportErr(null);
+    clearReportActionError(report.id);
     try {
       const note = (
         reportNoteDrafts[report.id] ??
@@ -1175,8 +1229,8 @@ export function AdminPage() {
           : `举报已更新为「${res.report.statusLabel}」`,
         'success',
       );
-      if (res.deletedTarget && report.targetType === 'post') {
-        setPosts((prev) => prev.filter((p) => p.id !== report.targetId));
+      if (res.deletedTarget) {
+        await syncDeletedContentState(report.targetType, report.targetId);
       }
       await reloadReports(reportStatusFilter, reportTypeFilter, reportsOffset);
     } catch (err) {
@@ -1184,7 +1238,10 @@ export function AdminPage() {
       if (deleteTarget) {
         setDeleteReportError(msg);
       } else {
-        setReportErr(msg);
+        setReportActionErrors((prev) => ({
+          ...prev,
+          [report.id]: { message: msg, status },
+        }));
       }
       throw err;
     } finally {
@@ -1251,7 +1308,11 @@ export function AdminPage() {
   );
 
   const handleManualTrendsSync = async (publishTemplates = false) => {
-    setTrendsErr(null);
+    if (publishTemplates) {
+      setTemplatePublishError(null);
+    } else {
+      setTrendsErr(null);
+    }
     setSyncingTrends(true);
     try {
       const res = await adminApi.adminTriggerTrendsSync({
@@ -1271,13 +1332,19 @@ export function AdminPage() {
           'success',
         );
       }
+      setTemplatePublishError(null);
       setConfirmTemplatePublishOpen(false);
       await refreshTrendsAfterSync({
         shouldRefreshPostsAndStats:
           publishTemplates && res.run.publishedCount > 0,
       });
     } catch (err) {
-      setTrendsErr(err instanceof ApiError ? err.message : '手动同步失败');
+      const msg = err instanceof ApiError ? err.message : '手动同步失败';
+      if (publishTemplates) {
+        setTemplatePublishError(msg);
+      } else {
+        setTrendsErr(msg);
+      }
       adminApi
         .adminGetTrendsStatus()
         .then((fresh) => setTrendsStatus(fresh))
@@ -1634,7 +1701,10 @@ export function AdminPage() {
                     <span className="truncate">图文帖子</span>
                     <FileText className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                   </div>
-                  <p className="mt-1 text-lg font-extrabold text-ink-primary sm:text-xl">
+                  <p
+                    data-testid="admin-stats-posts-count"
+                    className="mt-1 text-lg font-extrabold text-ink-primary sm:text-xl"
+                  >
                     {settings.stats.postsCount}
                   </p>
                 </div>
@@ -1643,7 +1713,10 @@ export function AdminPage() {
                     <span className="truncate">互动评论</span>
                     <MessageSquare className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                   </div>
-                  <p className="mt-1 text-lg font-extrabold text-ink-primary sm:text-xl">
+                  <p
+                    data-testid="admin-stats-comments-count"
+                    className="mt-1 text-lg font-extrabold text-ink-primary sm:text-xl"
+                  >
                     {settings.stats.commentsCount}
                   </p>
                 </div>
@@ -1672,7 +1745,8 @@ export function AdminPage() {
                   (key === 'reports' && Boolean(reportErr)) ||
                   (key === 'tickets' && Boolean(ticketsLoadErr)) ||
                   (key === 'posts' && Boolean(postsErr)) ||
-                  (key === 'trends' && Boolean(trendsLoadErr));
+                  (key === 'trends' && Boolean(trendsLoadErr)) ||
+                  (key === 'settings' && Boolean(settingsLoadErr));
 
                 return (
                   <button
@@ -1752,91 +1826,142 @@ export function AdminPage() {
                       )}
                     </div>
 
-                    <form onSubmit={handleSaveSettings} className="space-y-4">
-                      <div className="space-y-1.5">
-                        <label
-                          htmlFor="resend-api-key"
-                          className="text-xs font-semibold text-ink-secondary"
+                    {(() => {
+                      const isSettingsFormLocked =
+                        settings === null || Boolean(settingsLoadErr);
+                      return (
+                        <form
+                          onSubmit={handleSaveSettings}
+                          className="space-y-4"
                         >
-                          Resend API Key
-                        </label>
-                        <Input
-                          id="resend-api-key"
-                          type="password"
-                          value={resendApiKey}
-                          onChange={(e) => setResendApiKey(e.target.value)}
-                          placeholder="re_...（留空则保持当前配置）"
-                        />
-                        {settings?.hasResendApiKey && (
-                          <div className="flex items-center justify-between text-[11px] text-ink-muted">
-                            <span>
-                              当前脱敏密钥：{settings.resendApiKeyMasked}
-                            </span>
-                            <button
-                              type="button"
-                              data-testid="admin-clear-resend-key-btn"
-                              onClick={() => {
-                                setClearKeyError(null);
-                                setClearKeyConfirmOpen(true);
-                              }}
-                              className="text-danger-fg hover:underline"
+                          {isSettingsFormLocked && (
+                            <Banner
+                              variant="danger"
+                              data-testid="admin-settings-load-guard"
+                              className="flex-wrap items-center"
+                              action={
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={loadingSettings || loadingDashboard}
+                                  data-testid="admin-settings-reload-btn"
+                                  onClick={() => {
+                                    void reloadSettings();
+                                  }}
+                                  className="shrink-0 rounded-xl"
+                                >
+                                  {loadingSettings ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <RefreshCw className="h-3.5 w-3.5" />
+                                  )}
+                                  重新加载配置
+                                </Button>
+                              }
                             >
-                              清空密钥
-                            </button>
+                              <span>
+                                {settingsLoadErr ??
+                                  '尚未加载到当前站点配置，为防止空值覆盖线上参数，已禁止编辑与保存，请先重新加载配置。'}
+                              </span>
+                            </Banner>
+                          )}
+
+                          <div className="space-y-1.5">
+                            <label
+                              htmlFor="resend-api-key"
+                              className="text-xs font-semibold text-ink-secondary"
+                            >
+                              Resend API Key
+                            </label>
+                            <Input
+                              id="resend-api-key"
+                              type="password"
+                              value={resendApiKey}
+                              disabled={isSettingsFormLocked || savingSettings}
+                              onChange={(e) => setResendApiKey(e.target.value)}
+                              placeholder="re_...（留空则保持当前配置）"
+                            />
+                            {settings?.hasResendApiKey && (
+                              <div className="flex items-center justify-between text-[11px] text-ink-muted">
+                                <span>
+                                  当前脱敏密钥：{settings.resendApiKeyMasked}
+                                </span>
+                                <button
+                                  type="button"
+                                  data-testid="admin-clear-resend-key-btn"
+                                  disabled={
+                                    isSettingsFormLocked || savingSettings
+                                  }
+                                  onClick={() => {
+                                    setClearKeyError(null);
+                                    setClearKeyConfirmOpen(true);
+                                  }}
+                                  className="text-danger-fg hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  清空密钥
+                                </button>
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
 
-                      <div className="space-y-1.5">
-                        <label
-                          htmlFor="resend-from-email"
-                          className="text-xs font-semibold text-ink-secondary"
-                        >
-                          发件人邮箱（From Email）
-                        </label>
-                        <Input
-                          id="resend-from-email"
-                          value={resendFromEmail}
-                          onChange={(e) => setResendFromEmail(e.target.value)}
-                          placeholder="onboarding@resend.dev"
-                        />
-                      </div>
+                          <div className="space-y-1.5">
+                            <label
+                              htmlFor="resend-from-email"
+                              className="text-xs font-semibold text-ink-secondary"
+                            >
+                              发件人邮箱（From Email）
+                            </label>
+                            <Input
+                              id="resend-from-email"
+                              value={resendFromEmail}
+                              disabled={isSettingsFormLocked || savingSettings}
+                              onChange={(e) =>
+                                setResendFromEmail(e.target.value)
+                              }
+                              placeholder="onboarding@resend.dev"
+                            />
+                          </div>
 
-                      <div className="space-y-1.5">
-                        <label
-                          htmlFor="site-name"
-                          className="text-xs font-semibold text-ink-secondary"
-                        >
-                          社区名称
-                        </label>
-                        <Input
-                          id="site-name"
-                          value={siteName}
-                          onChange={(e) => setSiteName(e.target.value)}
-                          placeholder="dev社区"
-                        />
-                      </div>
+                          <div className="space-y-1.5">
+                            <label
+                              htmlFor="site-name"
+                              className="text-xs font-semibold text-ink-secondary"
+                            >
+                              社区名称
+                            </label>
+                            <Input
+                              id="site-name"
+                              value={siteName}
+                              disabled={isSettingsFormLocked || savingSettings}
+                              onChange={(e) => setSiteName(e.target.value)}
+                              placeholder="dev社区"
+                            />
+                          </div>
 
-                      {settingsErr && (
-                        <Banner
-                          variant="danger"
-                          onDismiss={() => setSettingsErr(null)}
-                        >
-                          {settingsErr}
-                        </Banner>
-                      )}
+                          {settingsErr && (
+                            <Banner
+                              variant="danger"
+                              onDismiss={() => setSettingsErr(null)}
+                            >
+                              {settingsErr}
+                            </Banner>
+                          )}
 
-                      <Button
-                        type="submit"
-                        disabled={savingSettings}
-                        className="w-full rounded-xl"
-                      >
-                        {savingSettings && (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        )}
-                        保存配置
-                      </Button>
-                    </form>
+                          <Button
+                            type="submit"
+                            data-testid="admin-save-settings-btn"
+                            disabled={savingSettings || isSettingsFormLocked}
+                            className="w-full rounded-xl"
+                          >
+                            {savingSettings && (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            )}
+                            保存配置
+                          </Button>
+                        </form>
+                      );
+                    })()}
                   </section>
 
                   {/* Change Admin Password */}
@@ -1884,7 +2009,10 @@ export function AdminPage() {
                         variant="outline"
                         disabled={syncingTrends}
                         data-testid="trends-manual-publish-templates-btn"
-                        onClick={() => setConfirmTemplatePublishOpen(true)}
+                        onClick={() => {
+                          setTemplatePublishError(null);
+                          setConfirmTemplatePublishOpen(true);
+                        }}
                         className="rounded-xl text-xs"
                       >
                         手动模板发帖
@@ -2376,6 +2504,7 @@ export function AdminPage() {
                             onClick={() => {
                               setReportStatusFilter(item.key);
                               setReportsOffset(0);
+                              setReportActionErrors({});
                               void reloadReports(item.key, reportTypeFilter, 0);
                             }}
                             className={cn(
@@ -2399,6 +2528,7 @@ export function AdminPage() {
                             onClick={() => {
                               setReportTypeFilter(item.key);
                               setReportsOffset(0);
+                              setReportActionErrors({});
                               void reloadReports(
                                 reportStatusFilter,
                                 item.key,
@@ -2466,6 +2596,7 @@ export function AdminPage() {
                     <div className="space-y-4">
                       {reports.map((report) => {
                         const isHandling = handlingReportId === report.id;
+                        const actionError = reportActionErrors[report.id];
                         const noteValue =
                           reportNoteDrafts[report.id] ??
                           report.resolutionNote ??
@@ -2830,6 +2961,43 @@ export function AdminPage() {
                                   )}
                               </div>
                             </div>
+
+                            {actionError && (
+                              <Banner
+                                variant="danger"
+                                data-testid={`admin-report-action-error-${report.id}`}
+                                onDismiss={() =>
+                                  clearReportActionError(report.id)
+                                }
+                                className="mt-3 flex-wrap items-center"
+                                action={
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={isHandling}
+                                    data-testid={`admin-report-action-retry-btn-${report.id}`}
+                                    onClick={() => {
+                                      void handleReportAction(
+                                        report,
+                                        actionError.status,
+                                        false,
+                                      ).catch(() => {});
+                                    }}
+                                    className="shrink-0 rounded-xl"
+                                  >
+                                    {isHandling ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <RefreshCw className="h-3.5 w-3.5" />
+                                    )}
+                                    重试
+                                  </Button>
+                                }
+                              >
+                                <span>{actionError.message}</span>
+                              </Banner>
+                            )}
                           </div>
                         );
                       })}
@@ -2844,6 +3012,7 @@ export function AdminPage() {
                     disableNext={reportsOffset + reports.length >= reportsTotal}
                     testIdPrefix="admin-reports"
                     onPrev={() => {
+                      setReportActionErrors({});
                       void reloadReports(
                         reportStatusFilter,
                         reportTypeFilter,
@@ -2851,6 +3020,7 @@ export function AdminPage() {
                       );
                     }}
                     onNext={() => {
+                      setReportActionErrors({});
                       void reloadReports(
                         reportStatusFilter,
                         reportTypeFilter,
@@ -3339,6 +3509,9 @@ export function AdminPage() {
         onOpenChange={(open) => {
           if (!syncingTrends) {
             setConfirmTemplatePublishOpen(open);
+            if (!open) {
+              setTemplatePublishError(null);
+            }
           }
         }}
         title="确认启用手动模板发帖？"
@@ -3347,6 +3520,7 @@ export function AdminPage() {
         cancelLabel="取消"
         variant="destructive"
         loading={syncingTrends}
+        error={templatePublishError}
         onConfirm={() => {
           void handleManualTrendsSync(true);
         }}
