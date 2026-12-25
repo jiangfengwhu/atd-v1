@@ -828,14 +828,29 @@ describe('edge-seo helpers', () => {
       'https://dev.example.com',
       new URLSearchParams('q=%20%20'),
     );
-    assert.equal(normalDoc.ogImage, null);
-    assert.equal(normalDoc.twitterCard, 'summary');
+    assert.equal(
+      normalDoc.ogImage,
+      `https://dev.example.com${DEFAULT_OG_IMAGE_PATH}`,
+    );
+    assert.equal(normalDoc.twitterCard, 'summary_large_image');
     assert.equal(normalDoc.robots, undefined);
     const normalHead = buildHeadTagsHtml(normalDoc);
-    assert.equal(normalHead.includes('og:image'), false);
-    assert.equal(normalHead.includes('twitter:image'), false);
     assert.equal(
-      normalHead.includes('<meta name="twitter:card" content="summary" />'),
+      normalHead.includes(
+        `<meta property="og:image" content="https://dev.example.com${DEFAULT_OG_IMAGE_PATH}" />`,
+      ),
+      true,
+    );
+    assert.equal(
+      normalHead.includes(
+        `<meta name="twitter:image" content="https://dev.example.com${DEFAULT_OG_IMAGE_PATH}" />`,
+      ),
+      true,
+    );
+    assert.equal(
+      normalHead.includes(
+        '<meta name="twitter:card" content="summary_large_image" />',
+      ),
       true,
     );
 
@@ -906,7 +921,11 @@ describe('edge-seo helpers', () => {
     );
     assert.equal(doc.ogType, 'website');
     assert.equal(doc.ogSiteName, '极客社区');
-    assert.equal(doc.twitterCard, 'summary');
+    assert.equal(
+      doc.ogImage,
+      `https://community.example.com${DEFAULT_OG_IMAGE_PATH}`,
+    );
+    assert.equal(doc.twitterCard, 'summary_large_image');
     assert.ok(doc.cacheControl.includes('stale-while-revalidate'));
     assert.ok(doc.description.includes(`#${tag}`));
     assert.ok(doc.description.includes('18'));
@@ -1236,13 +1255,26 @@ describe('edge-seo helpers', () => {
     );
 
     assert.equal(mock.fallbackImageCalls(), 0);
-    assert.equal(doc.ogImage, null);
-    assert.equal(doc.twitterCard, 'summary');
+    assert.equal(
+      doc.ogImage,
+      `https://dev.example.com${DEFAULT_OG_IMAGE_PATH}`,
+    );
+    assert.equal(doc.twitterCard, 'summary_large_image');
     const headHtml = buildHeadTagsHtml(doc);
-    assert.equal(headHtml.includes('og:image'), false);
-    assert.equal(headHtml.includes('twitter:image'), false);
     assert.ok(
-      headHtml.includes('<meta name="twitter:card" content="summary" />'),
+      headHtml.includes(
+        `<meta property="og:image" content="https://dev.example.com${DEFAULT_OG_IMAGE_PATH}" />`,
+      ),
+    );
+    assert.ok(
+      headHtml.includes(
+        `<meta name="twitter:image" content="https://dev.example.com${DEFAULT_OG_IMAGE_PATH}" />`,
+      ),
+    );
+    assert.ok(
+      headHtml.includes(
+        '<meta name="twitter:card" content="summary_large_image" />',
+      ),
     );
   });
 
@@ -3105,7 +3137,11 @@ describe('visitor-mode metadata parity for browser vs crawler', () => {
     );
     assert.equal(page999Doc.robots, 'noindex, follow');
     assert.equal(page999Doc.nextUrl, undefined);
-    assert.equal(page999Doc.ogImage, null);
+    assert.equal(
+      page999Doc.ogImage,
+      `https://dev.example.com${DEFAULT_OG_IMAGE_PATH}`,
+    );
+    assert.equal(page999Doc.twitterCard, 'summary_large_image');
     assert.equal(page999Doc.fallbackHtml, '');
   });
 
@@ -5830,7 +5866,11 @@ describe('Edge SSR internal linking fixes and /topics directory hub', () => {
       assert.ok(!mixedTopicDoc.fallbackHtml.includes('仅直链可见的动态内容'));
       assert.ok(!mixedTopicDoc.fallbackHtml.includes('仅关注者可见的动态内容'));
       assert.ok(!mixedTopicDoc.fallbackHtml.includes('停用作者发布的动态内容'));
-      assert.equal(mixedTopicDoc.ogImage, null);
+      assert.equal(
+        mixedTopicDoc.ogImage,
+        `https://dev.example.com${DEFAULT_OG_IMAGE_PATH}`,
+      );
+      assert.equal(mixedTopicDoc.twitterCard, 'summary_large_image');
 
       const hiddenTopicDoc = await buildTopicSeoDocument(
         db,

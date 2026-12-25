@@ -37,6 +37,7 @@ export interface PostImagesGridProps {
   fallbackAlt: string;
   variant: 'card' | 'detail';
   isSensitive?: boolean;
+  isPriorityLcp?: boolean;
   onAllImagesError?: () => void;
 }
 
@@ -45,6 +46,7 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
   fallbackAlt,
   variant,
   isSensitive = false,
+  isPriorityLcp = false,
   onAllImagesError,
 }: PostImagesGridProps) {
   getPerfHook()?.onPostImagesGridRender?.();
@@ -284,10 +286,20 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
                 }}
                 src={effectiveSrc}
                 alt={altAttr}
-                loading={variant === 'detail' && index === 0 ? 'eager' : 'lazy'}
+                loading={
+                  (variant === 'detail' || isPriorityLcp) &&
+                  index === 0 &&
+                  !isBlurred
+                    ? 'eager'
+                    : 'lazy'
+                }
                 decoding="async"
                 fetchPriority={
-                  variant === 'detail' && index === 0 ? 'high' : undefined
+                  (variant === 'detail' || isPriorityLcp) &&
+                  index === 0 &&
+                  !isBlurred
+                    ? 'high'
+                    : undefined
                 }
                 referrerPolicy="no-referrer"
                 onLoad={() => handleImageLoad(index)}

@@ -28,6 +28,7 @@
     "tests/following-feed-preferences-ui.test.ts",
     "tests/inline-post-composer-facade.test.ts",
     "tests/media-upload-queue.test.ts",
+    "tests/mobile-lcp-and-route-static-import.test.ts",
     "tests/notification-preferences-queue.test.ts",
     "tests/post-actions-optimistic.test.ts",
     "tests/post-detail-orchestration.test.ts",

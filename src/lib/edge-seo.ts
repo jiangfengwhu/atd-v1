@@ -950,8 +950,11 @@ export async function buildHomeSeoDocument(
 
   const description = `${siteName} - 面向开发者的技术交流、实践心得与动态分享社区。`;
 
+  const normalizedOrigin = normalizeOrigin(origin);
   let fallbackHtml = '';
-  const homeOgImage = findFirstPublicOgImage(posts, origin);
+  const homeOgImage =
+    findFirstPublicOgImage(posts, origin) ??
+    `${normalizedOrigin}${DEFAULT_OG_IMAGE_PATH}`;
 
   if (includeFallbackHtml) {
     const sectionAriaLabel = sort === 'hot' ? '最热公开帖子' : '最新公开帖子';
@@ -968,8 +971,6 @@ export async function buildHomeSeoDocument(
       '</main>',
     ].join('');
   }
-
-  const normalizedOrigin = normalizeOrigin(origin);
 
   return {
     status: 200,
@@ -2514,7 +2515,9 @@ export async function buildTopicSeoDocument(
     ? `浏览 ${siteName} #${normalizedTag} 话题下的 ${totalPosts} 条公开动态，${sort === 'hot' ? '热门内容' : '最新内容'}：${firstExcerpt}`
     : `浏览 ${siteName} #${normalizedTag} 话题下的 ${totalPosts} 条公开技术讨论与实践分享。`;
 
-  const normalizedOrigin = origin.replace(/\/+$/, '');
+  const normalizedOrigin = normalizeOrigin(origin);
+  const resolvedOgImage =
+    ogImage ?? `${normalizedOrigin}${DEFAULT_OG_IMAGE_PATH}`;
   const topicBaseUrl = buildTopicSeoUrl(
     normalizedOrigin,
     normalizedTag,
@@ -2629,8 +2632,8 @@ export async function buildTopicSeoDocument(
         : undefined,
     ogType: 'website',
     ogSiteName: siteName,
-    ogImage,
-    twitterCard: ogImage ? 'summary_large_image' : 'summary',
+    ogImage: resolvedOgImage,
+    twitterCard: resolvedOgImage ? 'summary_large_image' : 'summary',
     jsonLd,
     extraJsonLd: [breadcrumbJsonLd],
     fallbackHtml,

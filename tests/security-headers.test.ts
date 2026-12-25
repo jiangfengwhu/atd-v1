@@ -248,6 +248,10 @@ describe('Static _headers and externalized theme-init.js configuration', () => {
     );
     assert.match(
       headersFile,
+      /^\/og-default\.png\r?\n\s+Cache-Control:\s*public,\s*max-age=604800,\s*stale-while-revalidate=86400\s*$/m,
+    );
+    assert.match(
+      headersFile,
       /^\/theme-init\.js\r?\n\s+Cache-Control:\s*public,\s*max-age=3600,\s*stale-while-revalidate=86400\s*$/m,
     );
   });
