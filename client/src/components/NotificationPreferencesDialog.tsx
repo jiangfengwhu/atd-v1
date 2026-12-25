@@ -1,10 +1,13 @@
+import { DEFAULT_PUSH_ALERTS } from '@shared/web-push';
 import {
   AtSign,
   Bell,
   BellOff,
+  BellRing,
   Clock,
   Heart,
   Loader2,
+  Mail,
   MessageCircle,
   Quote,
   RefreshCw,
@@ -35,6 +38,9 @@ import {
   type NotificationFilterAction,
   type NotificationPreferences,
   type PostSubscribedAccountItem,
+  type PushAlertKey,
+  type PushAlerts,
+  type PushSubscriptionItem,
 } from '@/lib/api';
 import {
   type BooleanNotificationPreferenceKey,
@@ -48,6 +54,14 @@ import {
   removeSubscribedAccount,
 } from '@/lib/postSubscriptionsPagination';
 import { cn } from '@/lib/utils';
+import {
+  type BrowserPushPermission,
+  getBrowserNotificationPermission,
+  getExistingPushSubscription,
+  isWebPushBrowserSupported,
+  subscribeBrowserPush,
+  unsubscribeBrowserPushAndSync,
+} from '@/lib/webPush';
 
 const DEFAULT_PREFERENCES: NotificationPreferences = {
   like: true,
@@ -155,6 +169,62 @@ const PREFERENCE_TYPE_ITEMS: Array<{
   },
 ];
 
+const WEB_PUSH_ALERT_ITEMS: Array<{
+  key: PushAlertKey;
+  label: string;
+  description: string;
+  icon: typeof Mail;
+}> = [
+  {
+    key: 'dm',
+    label: '私信消息',
+    description: '离线收到新私信或动态私信分享时弹窗提醒',
+    icon: Mail,
+  },
+  {
+    key: 'mention',
+    label: '@提及',
+    description: '离线有人在动态或评论中 @提及你时提醒',
+    icon: AtSign,
+  },
+  {
+    key: 'comment',
+    label: '评论与回复',
+    description: '离线有人评论你的动态或回复你时提醒',
+    icon: MessageCircle,
+  },
+  {
+    key: 'new_post',
+    label: '关注账号新帖',
+    description: '离线时已订阅的关注账号发布新动态时提醒',
+    icon: Bell,
+  },
+  {
+    key: 'follow',
+    label: '关注与关注申请',
+    description: '离线收到新关注或私密账号关注申请时提醒',
+    icon: UserPlus,
+  },
+  {
+    key: 'quote',
+    label: '引用',
+    description: '离线有人引用你的动态时提醒',
+    icon: Quote,
+  },
+  {
+    key: 'repost',
+    label: '转发',
+    description: '离线有人转发你的动态时提醒',
+    icon: Repeat2,
+  },
+  {
+    key: 'like',
+    label: '点赞',
+    description: '离线有人点赞你的动态时提醒',
+    icon: Heart,
+  },
+];
+
 function PreferenceSwitch({
   checked,
   disabled,
@@ -251,9 +321,34 @@ export function NotificationPreferencesPanel({
   const [unsubscribingUserId, setUnsubscribingUserId] = React.useState<
     string | null
   >(null);
+  const [browserPushSupported, setBrowserPushSupported] = React.useState(() =>
+    isWebPushBrowserSupported(),
+  );
+  const [browserPushPermission, setBrowserPushPermission] =
+    React.useState<BrowserPushPermission>(() =>
+      getBrowserNotificationPermission(),
+    );
+  const [pushServerSupported, setPushServerSupported] = React.useState(false);
+  const [pushVapidPublicKey, setPushVapidPublicKey] = React.useState<
+    string | null
+  >(null);
+  const [pushSubscription, setPushSubscription] =
+    React.useState<PushSubscriptionItem | null>(null);
+  const [pushAlerts, setPushAlerts] = React.useState<PushAlerts>({
+    ...DEFAULT_PUSH_ALERTS,
+  });
+  const [loadingPushStatus, setLoadingPushStatus] = React.useState(false);
+  const [pushStatusError, setPushStatusError] = React.useState<string | null>(
+    null,
+  );
+  const [togglingPush, setTogglingPush] = React.useState(false);
+  const [savingPushAlertKeys, setSavingPushAlertKeys] = React.useState<
+    Partial<Record<PushAlertKey, boolean>>
+  >({});
 
   const isMountedRef = React.useRef(true);
   const loadRequestIdRef = React.useRef(0);
+  const pushRequestIdRef = React.useRef(0);
   const subscriptionsRequestIdRef = React.useRef(0);
   const subscribedAccountsRef = React.useRef<PostSubscribedAccountItem[]>([]);
   const loadingSubscriptionsRef = React.useRef(false);
@@ -425,18 +520,157 @@ export function NotificationPreferencesPanel({
     [],
   );
 
+  const loadPushStatus = React.useCallback(async () => {
+    const requestId = ++pushRequestIdRef.current;
+    const supported = isWebPushBrowserSupported();
+    setBrowserPushSupported(supported);
+    setBrowserPushPermission(getBrowserNotificationPermission());
+    setLoadingPushStatus(true);
+    setPushStatusError(null);
+    try {
+      const existingBrowserSub = supported
+        ? await getExistingPushSubscription().catch(() => null)
+        : null;
+      const res = await api.getPushSubscription(
+        existingBrowserSub?.endpoint ?? undefined,
+      );
+      if (!isMountedRef.current || requestId !== pushRequestIdRef.current) {
+        return;
+      }
+      setPushServerSupported(res.supported);
+      setPushVapidPublicKey(res.vapidPublicKey);
+      setPushSubscription(res.subscription);
+      setPushAlerts(
+        res.subscription?.alerts
+          ? { ...res.subscription.alerts }
+          : { ...res.defaultAlerts },
+      );
+    } catch (err) {
+      if (!isMountedRef.current || requestId !== pushRequestIdRef.current) {
+        return;
+      }
+      setPushStatusError(
+        err instanceof ApiError
+          ? err.message
+          : '加载浏览器离线推送状态失败，请稍后重试',
+      );
+    } finally {
+      if (isMountedRef.current && requestId === pushRequestIdRef.current) {
+        setLoadingPushStatus(false);
+      }
+    }
+  }, []);
+
   React.useEffect(() => {
     if (active) {
       void loadPreferences();
+      void loadPushStatus();
       void loadSubscribedAccounts('reset');
     } else {
       loadRequestIdRef.current += 1;
+      pushRequestIdRef.current += 1;
       subscriptionsRequestIdRef.current += 1;
       loadingSubscriptionsRef.current = false;
       loadingMoreSubscriptionsRef.current = false;
       setSaveError(null);
+      setPushStatusError(null);
     }
-  }, [active, loadPreferences, loadSubscribedAccounts]);
+  }, [active, loadPreferences, loadPushStatus, loadSubscribedAccounts]);
+
+  const handleToggleBrowserPush = async () => {
+    if (
+      togglingPush ||
+      loadingPushStatus ||
+      !browserPushSupported ||
+      !pushServerSupported
+    ) {
+      return;
+    }
+    setPushStatusError(null);
+    setTogglingPush(true);
+    try {
+      if (pushSubscription) {
+        await unsubscribeBrowserPushAndSync((endpoint) =>
+          api.deletePushSubscription(endpoint),
+        );
+        // Ensure server record is removed even if browser already dropped the subscription
+        await api
+          .deletePushSubscription(pushSubscription.endpoint)
+          .catch(() => undefined);
+        if (!isMountedRef.current) return;
+        setPushSubscription(null);
+        setBrowserPushPermission(getBrowserNotificationPermission());
+        onToastRef.current?.('已关闭当前设备的浏览器离线推送', 'info');
+      } else {
+        if (!pushVapidPublicKey) {
+          throw new Error('服务端尚未配置浏览器推送密钥');
+        }
+        const browserSub = await subscribeBrowserPush(pushVapidPublicKey);
+        const res = await api.savePushSubscription({
+          endpoint: browserSub.endpoint,
+          keys: browserSub.keys,
+          alerts: pushAlerts,
+        });
+        if (!isMountedRef.current) return;
+        setPushSubscription(res.subscription);
+        setPushAlerts({ ...res.subscription.alerts });
+        setBrowserPushPermission(getBrowserNotificationPermission());
+        onToastRef.current?.('已开启浏览器离线推送', 'success');
+      }
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setBrowserPushPermission(getBrowserNotificationPermission());
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : '更新浏览器离线推送失败，请稍后重试';
+      setPushStatusError(message);
+      onToastRef.current?.(message, 'error');
+    } finally {
+      if (isMountedRef.current) {
+        setTogglingPush(false);
+      }
+    }
+  };
+
+  const handleTogglePushAlert = async (key: PushAlertKey) => {
+    if (!pushSubscription || savingPushAlertKeys[key] || togglingPush) {
+      return;
+    }
+    const previousAlerts = pushAlerts;
+    const nextValue = !previousAlerts[key];
+    setPushStatusError(null);
+    setPushAlerts((prev) => ({ ...prev, [key]: nextValue }));
+    setSavingPushAlertKeys((prev) => ({ ...prev, [key]: true }));
+    try {
+      const res = await api.updatePushSubscriptionAlerts({
+        endpoint: pushSubscription.endpoint,
+        alerts: { [key]: nextValue },
+      });
+      if (!isMountedRef.current) return;
+      setPushSubscription(res.subscription);
+      setPushAlerts({ ...res.subscription.alerts });
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setPushAlerts(previousAlerts);
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : '保存离线推送告警开关失败，请稍后重试';
+      setPushStatusError(message);
+      onToastRef.current?.(message, 'error');
+    } finally {
+      if (isMountedRef.current) {
+        setSavingPushAlertKeys((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      }
+    }
+  };
 
   const handleUnsubscribeAccount = async (
     account: PostSubscribedAccountItem,
@@ -530,6 +764,153 @@ export function NotificationPreferencesPanel({
               {saveError}
             </Banner>
           )}
+
+          <div className="space-y-1.5" data-testid="web-push-settings-section">
+            <div className="flex items-center justify-between px-1">
+              <p className="text-xs font-semibold text-ink-muted">
+                浏览器离线推送
+              </p>
+              <span className="text-[11px] text-ink-muted">
+                关闭标签页后仍可接收提醒
+              </span>
+            </div>
+            <div className="rounded-2xl border border-line-subtle bg-surface">
+              {loadingPushStatus ? (
+                <div className="flex items-center justify-center py-6">
+                  <Loader2 className="h-4 w-4 animate-spin text-accent-text" />
+                </div>
+              ) : (
+                <div className="divide-y divide-line-subtle">
+                  <div className="space-y-2.5 px-3.5 py-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface-muted text-ink-secondary">
+                          <BellRing className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-ink-primary">
+                            开启此设备的浏览器离线推送
+                          </p>
+                          <p className="text-xs text-ink-muted">
+                            {!pushServerSupported
+                              ? '服务端暂未配置浏览器推送服务'
+                              : !browserPushSupported
+                                ? '当前浏览器不支持 Web Push 离线推送'
+                                : browserPushPermission === 'denied'
+                                  ? '浏览器已禁止此站点的通知权限'
+                                  : pushSubscription
+                                    ? '已开启，将按下方分类型开关发送离线加密提醒'
+                                    : '授权后可在关闭网页时接收私信、@提及与新帖提醒'}
+                          </p>
+                        </div>
+                      </div>
+                      <PreferenceSwitch
+                        checked={Boolean(pushSubscription)}
+                        disabled={
+                          togglingPush ||
+                          !browserPushSupported ||
+                          !pushServerSupported ||
+                          (!pushSubscription &&
+                            browserPushPermission === 'denied')
+                        }
+                        saving={togglingPush}
+                        label="浏览器离线推送总开关"
+                        testId="web-push-master-switch"
+                        onToggle={() => void handleToggleBrowserPush()}
+                      />
+                    </div>
+
+                    {pushStatusError && (
+                      <Banner
+                        variant="danger"
+                        data-testid="web-push-error-banner"
+                        onDismiss={() => setPushStatusError(null)}
+                        className="rounded-xl px-3 py-2 text-xs"
+                      >
+                        {pushStatusError}
+                      </Banner>
+                    )}
+
+                    {!pushServerSupported && (
+                      <div
+                        data-testid="web-push-server-unavailable"
+                        className="rounded-xl bg-surface-subtle px-3 py-2 text-xs leading-relaxed text-ink-muted"
+                      >
+                        当前环境尚未启用服务端 Web Push
+                        配置，站内实时通知与私信功能不受影响。
+                      </div>
+                    )}
+
+                    {pushServerSupported && !browserPushSupported && (
+                      <div
+                        data-testid="web-push-browser-unsupported"
+                        className="rounded-xl bg-surface-subtle px-3 py-2 text-xs leading-relaxed text-ink-muted"
+                      >
+                        当前浏览器不支持 Service Worker 或 Push API，请使用新版
+                        Chrome、Edge、Firefox 或已添加到主屏幕的 Safari。
+                      </div>
+                    )}
+
+                    {pushServerSupported &&
+                      browserPushSupported &&
+                      browserPushPermission === 'denied' && (
+                        <div
+                          data-testid="web-push-permission-denied"
+                          className="rounded-xl border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs leading-relaxed text-ink-secondary"
+                        >
+                          通知权限已被浏览器拦截。请点击地址栏左侧的站点信息图标，将“通知”权限修改为“允许”，然后重新开启开关。
+                        </div>
+                      )}
+                  </div>
+
+                  {pushSubscription && (
+                    <div
+                      data-testid="web-push-alerts-list"
+                      className="divide-y divide-line-subtle"
+                    >
+                      {WEB_PUSH_ALERT_ITEMS.map((item) => {
+                        const Icon = item.icon;
+                        const isSavingAlert = Boolean(
+                          savingPushAlertKeys[item.key],
+                        );
+                        return (
+                          <div
+                            key={item.key}
+                            data-testid={`web-push-alert-row-${item.key}`}
+                            className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-muted text-ink-secondary">
+                                <Icon className="h-3.5 w-3.5" />
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-sm font-medium text-ink-primary">
+                                  {item.label}
+                                </p>
+                                <p className="truncate text-xs text-ink-muted">
+                                  {item.description}
+                                </p>
+                              </div>
+                            </div>
+                            <PreferenceSwitch
+                              checked={pushAlerts[item.key]}
+                              disabled={isSavingAlert || togglingPush}
+                              saving={isSavingAlert}
+                              label={`离线推送：${item.label}`}
+                              testId={`web-push-alert-switch-${item.key}`}
+                              onToggle={() =>
+                                void handleTogglePushAlert(item.key)
+                              }
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between px-1">

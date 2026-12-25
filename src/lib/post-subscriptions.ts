@@ -17,6 +17,13 @@ import {
   type ModerationListGateRow,
   mapModerationListGateRow,
 } from './safety';
+import {
+  buildNotificationWebPushPayload,
+  createWebPushFanoutBudget,
+  deliverOfflineWebPushBatch,
+  isWebPushConfigured,
+  type WebPushFanoutBudget,
+} from './web-push';
 
 export type PostSubscriptionPolicy = 'everyone' | 'followers' | 'none';
 
@@ -86,6 +93,8 @@ export interface FanOutNewPostNotificationsParams {
   batchSize?: number;
   maxRecipients?: number;
   realtimeBudget?: RealtimePushBudget;
+  webPushBudget?: WebPushFanoutBudget;
+  webPushFetchImpl?: typeof fetch;
 }
 
 export interface FanOutNewPostNotificationsResult {
@@ -96,6 +105,10 @@ export interface FanOutNewPostNotificationsResult {
   realtimeSkippedOfflineCount: number;
   realtimeSkippedBudgetCount: number;
   realtimeFailedCount: number;
+  webPushSentCount?: number;
+  webPushExpiredCount?: number;
+  webPushFailedCount?: number;
+  webPushSkippedBudgetCount?: number;
 }
 
 interface FanOutAuthorAndPostRow extends ModerationListGateRow {
@@ -125,7 +138,16 @@ interface FanOutAuthorAndPostRow extends ModerationListGateRow {
  *   skipping offline subscribers and eliminating per-recipient unread aggregation SQL from the hot loop.
  */
 export async function fanOutNewPostNotifications(
-  env: Pick<Bindings, 'DB' | 'USER_REALTIME' | 'REALTIME_PUSH_BUDGET_SINGLE'>,
+  env: Pick<
+    Bindings,
+    | 'DB'
+    | 'USER_REALTIME'
+    | 'REALTIME_PUSH_BUDGET_SINGLE'
+    | 'VAPID_PUBLIC_KEY'
+    | 'VAPID_PRIVATE_KEY'
+    | 'VAPID_SUBJECT'
+    | 'WEB_PUSH_FANOUT_BUDGET'
+  >,
   params: FanOutNewPostNotificationsParams,
 ): Promise<FanOutNewPostNotificationsResult> {
   const { authorId, postId, content } = params;
@@ -239,6 +261,36 @@ export async function fanOutNewPostNotifications(
   let realtimeSkippedOfflineCount = 0;
   let realtimeSkippedBudgetCount = 0;
   let realtimeFailedCount = 0;
+  let webPushSentCount = 0;
+  let webPushExpiredCount = 0;
+  let webPushFailedCount = 0;
+  let webPushSkippedBudgetCount = 0;
+
+  const webPushEnabled = isWebPushConfigured(env);
+  const webPushBudget = webPushEnabled
+    ? (params.webPushBudget ?? createWebPushFanoutBudget(env))
+    : null;
+  const newPostWebPushPayload = webPushEnabled
+    ? buildNotificationWebPushPayload({
+        id: postId,
+        type: 'new_post',
+        postId,
+        commentId: null,
+        contentPreview,
+        actor: {
+          id: authorId,
+          nickname: authorAndPostRow.nickname,
+          avatarUrl: authorAndPostRow.avatar_url,
+        },
+        post: {
+          content: authorAndPostRow.post_content ?? content.slice(0, 240),
+          contentWarning:
+            authorAndPostRow.post_content_warning ??
+            params.contentWarning ??
+            '',
+        },
+      })
+    : null;
 
   while (notifiedCount < maxRecipients) {
     const remaining = maxRecipients - notifiedCount;
@@ -361,11 +413,18 @@ export async function fanOutNewPostNotifications(
             const onlineEntries = batchEntries.filter((entry) =>
               onlineUserIds.has(entry.recipientId),
             );
-            const offlineCount = batchEntries.length - onlineEntries.length;
+            const offlineEntries = batchEntries.filter(
+              (entry) => !onlineUserIds.has(entry.recipientId),
+            );
+            const offlineCount = offlineEntries.length;
             if (offlineCount > 0) {
               realtimeBudget.recordSkippedOffline(offlineCount);
               realtimeSkippedOfflineCount += offlineCount;
             }
+
+            const offlineWebPushRecipientIds = offlineEntries.map(
+              (entry) => entry.recipientId,
+            );
 
             if (onlineEntries.length > 0) {
               const entriesToPush: typeof onlineEntries = [];
@@ -431,14 +490,39 @@ export async function fanOutNewPostNotifications(
                   }),
                 );
 
-                for (const res of pushResults) {
+                for (let idx = 0; idx < pushResults.length; idx += 1) {
+                  const res = pushResults[idx];
                   if (res.status === 'fulfilled' && res.value.ok) {
                     realtimePushedCount += 1;
+                    if (res.value.delivered === 0) {
+                      offlineWebPushRecipientIds.push(
+                        entriesToPush[idx].recipientId,
+                      );
+                    }
                   } else {
                     realtimeFailedCount += 1;
                   }
                 }
               }
+            }
+
+            if (
+              offlineWebPushRecipientIds.length > 0 &&
+              webPushBudget &&
+              newPostWebPushPayload
+            ) {
+              const wpRes = await deliverOfflineWebPushBatch(env, {
+                userIds: offlineWebPushRecipientIds,
+                alertKey: 'new_post',
+                payload: newPostWebPushPayload,
+                budget: webPushBudget,
+                fetchImpl: params.webPushFetchImpl,
+                nowMs,
+              });
+              webPushSentCount += wpRes.sent;
+              webPushExpiredCount += wpRes.expired;
+              webPushFailedCount += wpRes.failed;
+              webPushSkippedBudgetCount += wpRes.skippedBudget;
             }
           }
         }
@@ -470,6 +554,22 @@ export async function fanOutNewPostNotifications(
     );
   }
 
+  if (webPushSkippedBudgetCount > 0 || webPushFailedCount > 0) {
+    console.warn(
+      JSON.stringify({
+        event: 'post_subscription_fanout_web_push_degraded',
+        postId,
+        authorId,
+        notifiedCount,
+        webPushSentCount,
+        webPushExpiredCount,
+        webPushFailedCount,
+        webPushSkippedBudgetCount,
+        webPushBudget: webPushBudget?.getStats() ?? null,
+      }),
+    );
+  }
+
   return {
     notifiedCount,
     batchesProcessed,
@@ -478,5 +578,9 @@ export async function fanOutNewPostNotifications(
     realtimeSkippedOfflineCount,
     realtimeSkippedBudgetCount,
     realtimeFailedCount,
+    webPushSentCount,
+    webPushExpiredCount,
+    webPushFailedCount,
+    webPushSkippedBudgetCount,
   };
 }

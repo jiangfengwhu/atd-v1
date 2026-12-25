@@ -122,7 +122,11 @@ import {
   type QuotePolicy,
   resolveQuotePermissionResults,
 } from '../lib/quote-policy';
-import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
+import {
+  pushUserEvent,
+  pushUserEventWithResult,
+  type SharedPostSummary,
+} from '../lib/realtime';
 import {
   buildReplyPermissionStatements,
   checkReplyPermission,
@@ -148,6 +152,11 @@ import {
   sanitizePostImages,
   sanitizeTags,
 } from '../lib/validation';
+import {
+  buildDmWebPushPayload,
+  deliverOfflineWebPushForUser,
+  isWebPushConfigured,
+} from '../lib/web-push';
 import type { AppEnv } from '../types';
 import { isConfiguredAdminSession } from './admin';
 import {
@@ -2577,7 +2586,7 @@ postRoutes.get('/:id', async (c) => {
   const postQuery = buildPostSelectQuery({
     includeViewerState: Boolean(user),
     extraSelectSql:
-      'CASE WHEN up.pinned_post_id = p.id THEN 1 ELSE 0 END AS is_pinned',
+      'CASE WHEN EXISTS (SELECT 1 FROM user_pinned_posts upp WHERE upp.user_id = p.author_id AND upp.post_id = p.id) THEN 1 ELSE 0 END AS is_pinned',
     whereClause: 'WHERE p.id = ?',
     limitClause: 'LIMIT 1',
   });
@@ -2763,7 +2772,7 @@ postRoutes.get('/:id', async (c) => {
     const threadQuery = buildPostSelectQuery({
       includeViewerState: Boolean(user),
       extraSelectSql:
-        'CASE WHEN up.pinned_post_id = p.id THEN 1 ELSE 0 END AS is_pinned',
+        'CASE WHEN EXISTS (SELECT 1 FROM user_pinned_posts upp WHERE upp.user_id = p.author_id AND upp.post_id = p.id) THEN 1 ELSE 0 END AS is_pinned',
       whereClause: 'WHERE p.thread_root_id = ?',
       orderByClause: 'ORDER BY p.thread_position ASC, p.created_at ASC',
     });
@@ -4865,9 +4874,9 @@ postRoutes.post('/:id/share-dm', async (c) => {
         ),
       ]);
 
-      await Promise.all(
+      const pushResults = await Promise.all(
         createdMessages.flatMap((msg, idx) => [
-          pushUserEvent(c.env, msg.receiverId, {
+          pushUserEventWithResult(c.env, msg.receiverId, {
             type: 'dm:new',
             message: msg,
             sender: senderPayload,
@@ -4883,6 +4892,30 @@ postRoutes.post('/:id/share-dm', async (c) => {
           }),
         ]),
       );
+
+      if (isWebPushConfigured(c.env)) {
+        await Promise.allSettled(
+          createdMessages.map((msg, idx) => {
+            const receiverPushRes = pushResults[idx * 2];
+            if (
+              receiverPushRes &&
+              typeof receiverPushRes === 'object' &&
+              receiverPushRes.ok &&
+              receiverPushRes.delivered === 0
+            ) {
+              return deliverOfflineWebPushForUser(c.env, {
+                userId: msg.receiverId,
+                alertKey: 'dm',
+                payload: buildDmWebPushPayload({
+                  sender: senderPayload,
+                  message: msg,
+                }),
+              });
+            }
+            return Promise.resolve();
+          }),
+        );
+      }
     },
     'share-dm-realtime-fanout',
   );

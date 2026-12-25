@@ -113,6 +113,7 @@ export interface CommunitySecondaryViewsProps {
     options?: {
       includeEngagement?: boolean;
       pinChanged?: boolean;
+      pinnedPostIds?: string[];
       refreshDiscover?: boolean;
     },
   ) => void;
@@ -258,6 +259,7 @@ export function CommunitySecondaryViews({
               onSyncUpdatedPost(updated, {
                 includeEngagement: true,
                 pinChanged: meta?.pinChanged,
+                pinnedPostIds: meta?.pinnedPostIds,
                 refreshDiscover: shouldRefreshDiscoverForPostUpdate(meta),
               });
             }}

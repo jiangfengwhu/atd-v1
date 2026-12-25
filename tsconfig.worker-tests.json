@@ -54,6 +54,7 @@
     "tests/starter-pack-detail-state.test.ts",
     "tests/use-thread-mute-toggle.test.ts",
     "tests/user-candidate-search.test.ts",
-    "tests/user-hover-card-client.test.ts"
+    "tests/user-hover-card-client.test.ts",
+    "tests/web-push-client.test.ts"
   ]
 }

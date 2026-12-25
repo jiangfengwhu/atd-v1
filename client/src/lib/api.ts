@@ -10,6 +10,12 @@ import type {
   ProfileLinkVerificationSummary,
   ProfileLinkVerifyFailureCode,
 } from '@shared/profile-links';
+import type {
+  PushAlertKey,
+  PushAlerts,
+  PushSubscriptionItem,
+  PushSubscriptionStatusResponse,
+} from '@shared/web-push';
 
 export type {
   CloudPostDraftDto,
@@ -18,6 +24,10 @@ export type {
   ProfileLinkVerificationResult,
   ProfileLinkVerificationSummary,
   ProfileLinkVerifyFailureCode,
+  PushAlertKey,
+  PushAlerts,
+  PushSubscriptionItem,
+  PushSubscriptionStatusResponse,
 };
 
 export type DmPolicy = 'everyone' | 'following' | 'none';
@@ -220,6 +230,7 @@ export interface PostItem {
   repostedByMe?: boolean;
   isThreadMuted?: boolean;
   isPinned?: boolean;
+  pinOrder?: number | null;
   quotedPost?: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
   matchedTopicTag?: string;
@@ -458,6 +469,7 @@ export interface PublicUserProfile {
   bannerUrl?: string;
   links?: ProfileLink[];
   pinnedPostId?: string | null;
+  pinnedPostIds?: string[];
   email?: string;
   isOfficial?: boolean;
   officialBadge?: string;
@@ -2645,6 +2657,47 @@ export const api = {
       },
     ),
 
+  getPushSubscription: (endpoint?: string) => {
+    const qs = endpoint ? `?endpoint=${encodeURIComponent(endpoint)}` : '';
+    return requestJson<PushSubscriptionStatusResponse>(
+      `/api/notifications/push-subscription${qs}`,
+    );
+  },
+
+  savePushSubscription: (payload: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    alerts?: Partial<PushAlerts>;
+  }) =>
+    requestJson<{ ok: true; subscription: PushSubscriptionItem }>(
+      '/api/notifications/push-subscription',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  updatePushSubscriptionAlerts: (payload: {
+    endpoint: string;
+    alerts: Partial<PushAlerts>;
+  }) =>
+    requestJson<{ ok: true; subscription: PushSubscriptionItem }>(
+      '/api/notifications/push-subscription',
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deletePushSubscription: (endpoint: string) =>
+    requestJson<{ ok: true; deleted: boolean }>(
+      '/api/notifications/push-subscription',
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ endpoint }),
+      },
+    ),
+
   // Safety: Block, Mute, Report
   blockUser: (userId: string) =>
     requestJson<{
@@ -2739,17 +2792,32 @@ export const api = {
   },
 
   pinMyPost: (postId: string) =>
-    requestJson<{ ok: true; pinnedPostId: string }>(
-      '/api/users/me/pinned-post',
-      {
-        method: 'PUT',
-        body: JSON.stringify({ postId }),
-      },
-    ),
+    requestJson<{
+      ok: true;
+      pinnedPostIds: string[];
+      pinnedPostId: string | null;
+    }>('/api/users/me/pinned-posts', {
+      method: 'POST',
+      body: JSON.stringify({ postId }),
+    }),
 
-  unpinMyPost: () =>
-    requestJson<{ ok: true; pinnedPostId: null }>('/api/users/me/pinned-post', {
+  unpinMyPost: (postId: string) =>
+    requestJson<{
+      ok: true;
+      pinnedPostIds: string[];
+      pinnedPostId: string | null;
+    }>(`/api/users/me/pinned-posts/${encodeURIComponent(postId)}`, {
       method: 'DELETE',
+    }),
+
+  reorderMyPinnedPosts: (postIds: string[]) =>
+    requestJson<{
+      ok: true;
+      pinnedPostIds: string[];
+      pinnedPostId: string | null;
+    }>('/api/users/me/pinned-posts/order', {
+      method: 'PUT',
+      body: JSON.stringify({ postIds }),
     }),
 
   submitReport: (payload: {

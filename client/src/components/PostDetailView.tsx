@@ -102,6 +102,7 @@ import {
   loadRelatedPostsParallel,
   type PostDetailUpdateMeta,
 } from '@/lib/postDetailOrchestration';
+import { resolvePinnedPostIds } from '@/lib/postSync';
 import { getPostVisibilityOption } from '@/lib/postVisibility';
 import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
@@ -1287,9 +1288,19 @@ export function PostDetailView({
           return { ...prev, ...patch };
         }
         if (pinContext && prev.author.id === pinContext.authorId) {
-          const shouldBePinned = pinContext.pinnedPostId === prev.id;
-          if (Boolean(prev.isPinned) !== shouldBePinned) {
-            return { ...prev, isPinned: shouldBePinned };
+          const pinnedIds = resolvePinnedPostIds(pinContext);
+          const nextOrderIdx = pinnedIds.indexOf(prev.id);
+          const shouldBePinned = nextOrderIdx >= 0;
+          const nextPinOrder = shouldBePinned ? nextOrderIdx : null;
+          if (
+            Boolean(prev.isPinned) !== shouldBePinned ||
+            (prev.pinOrder ?? null) !== nextPinOrder
+          ) {
+            return {
+              ...prev,
+              isPinned: shouldBePinned,
+              pinOrder: nextPinOrder,
+            };
           }
         }
         return prev;
@@ -2273,19 +2284,22 @@ export function PostDetailView({
                                 const nextPinned = !post.isPinned;
                                 setTogglingPin(true);
                                 try {
-                                  if (nextPinned) {
-                                    await api.pinMyPost(post.id);
-                                  } else {
-                                    await api.unpinMyPost();
-                                  }
+                                  const res = nextPinned
+                                    ? await api.pinMyPost(post.id)
+                                    : await api.unpinMyPost(post.id);
+                                  const nextOrderIdx =
+                                    res.pinnedPostIds.indexOf(post.id);
                                   const updatedPost: PostItem = {
                                     ...post,
                                     isPinned: nextPinned,
+                                    pinOrder:
+                                      nextOrderIdx >= 0 ? nextOrderIdx : null,
                                   };
                                   setPost(updatedPost);
                                   onPostUpdated(updatedPost, {
                                     kind: 'engagement',
                                     pinChanged: true,
+                                    pinnedPostIds: res.pinnedPostIds,
                                   });
                                   onToast?.(
                                     nextPinned
@@ -2297,6 +2311,7 @@ export function PostDetailView({
                                     err instanceof ApiError
                                       ? err.message
                                       : '置顶操作失败，请稍后重试',
+                                    'error',
                                   );
                                 } finally {
                                   setTogglingPin(false);

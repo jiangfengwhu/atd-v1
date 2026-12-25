@@ -605,6 +605,13 @@ export function buildDeleteUserAccountStatements(
       .bind(nowIso, userId),
     db
       .prepare(
+        `DELETE FROM user_pinned_posts
+         WHERE user_id = ?
+            OR post_id IN (SELECT id FROM posts WHERE author_id = ?)`,
+      )
+      .bind(userId, userId),
+    db
+      .prepare(
         `UPDATE user_profiles
          SET pinned_post_id = NULL, updated_at = ?
          WHERE pinned_post_id IN (SELECT id FROM posts WHERE author_id = ?)`,

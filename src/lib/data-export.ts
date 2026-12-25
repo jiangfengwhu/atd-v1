@@ -104,6 +104,7 @@ export interface PersonalDataArchive {
       avatarUrl: string;
       bio: string;
       pinnedPostId: string | null;
+      pinnedPostIds: string[];
       isOfficial: boolean;
       officialBadge: string;
       createdAt: string;
@@ -1492,11 +1493,12 @@ export async function buildFullUserArchive(
     options?.maxConcurrency ?? EXPORT_MAX_CONCURRENCY,
   );
 
-  // Round-trip 1: fetch account profile and notification preferences in a single D1 batch.
-  const [profileBatchRes, notifPrefBatchRes] = await db.batch([
-    db
-      .prepare(
-        `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at, u.updated_at,
+  // Round-trip 1: fetch account profile, pinned posts, and notification preferences in a single D1 batch.
+  const [profileBatchRes, notifPrefBatchRes, pinnedPostsBatchRes] =
+    await db.batch([
+      db
+        .prepare(
+          `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at, u.updated_at,
                 COALESCE(up.avatar_url, '') AS avatar_url,
                 COALESCE(up.bio, '') AS bio,
                 COALESCE(up.dm_policy, 'everyone') AS dm_policy,
@@ -1508,18 +1510,32 @@ export async function buildFullUserArchive(
          LEFT JOIN official_accounts oa ON oa.user_id = u.id
          WHERE u.id = ?
          LIMIT 1`,
-      )
-      .bind(userId),
-    db
-      .prepare(
-        `SELECT allow_like, allow_comment, allow_mention, allow_repost,
+        )
+        .bind(userId),
+      db
+        .prepare(
+          `SELECT allow_like, allow_comment, allow_mention, allow_repost,
                 allow_quote, allow_follow, only_from_following, updated_at
          FROM user_notification_preferences
          WHERE user_id = ?
          LIMIT 1`,
-      )
-      .bind(userId),
-  ]);
+        )
+        .bind(userId),
+      db
+        .prepare(
+          `SELECT upp.post_id
+         FROM user_pinned_posts upp
+         JOIN posts p ON p.id = upp.post_id AND p.author_id = upp.user_id
+         WHERE upp.user_id = ?
+         ORDER BY upp.pin_order ASC, upp.pinned_at DESC`,
+        )
+        .bind(userId),
+    ]);
+
+  const pinnedPostRows = (pinnedPostsBatchRes?.results ?? []) as Array<{
+    post_id: string;
+  }>;
+  const exportedPinnedPostIds = pinnedPostRows.map((row) => row.post_id);
 
   const profileRow = (profileBatchRes?.results?.[0] ?? null) as {
     id: string;
@@ -1782,7 +1798,14 @@ export async function buildFullUserArchive(
         avatarSeed: profileRow.avatar_seed,
         avatarUrl: profileRow.avatar_url ?? '',
         bio: profileRow.bio ?? '',
-        pinnedPostId: profileRow.pinned_post_id ?? null,
+        pinnedPostId:
+          exportedPinnedPostIds[0] ?? profileRow.pinned_post_id ?? null,
+        pinnedPostIds:
+          exportedPinnedPostIds.length > 0
+            ? exportedPinnedPostIds
+            : profileRow.pinned_post_id
+              ? [profileRow.pinned_post_id]
+              : [],
         isOfficial: profileRow.is_official !== 0,
         officialBadge: profileRow.official_badge ?? '',
         createdAt: profileRow.created_at,

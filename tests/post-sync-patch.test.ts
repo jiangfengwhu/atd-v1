@@ -253,3 +253,101 @@ test('sortProfilePostsWithPinned: places pinned post first and restores chronolo
     ['p-3', 'p-2', 'p-1'],
   );
 });
+
+test('applyPostSyncToList and sortProfilePostsWithPinned: support multiple pinned posts and custom pinOrder', () => {
+  const oldest = makePost({
+    id: 'p-1',
+    createdAt: '2026-12-23T01:00:00.000Z',
+    isPinned: false,
+  });
+  const middle = makePost({
+    id: 'p-2',
+    createdAt: '2026-12-23T02:00:00.000Z',
+    isPinned: false,
+  });
+  const newest = makePost({
+    id: 'p-3',
+    createdAt: '2026-12-23T03:00:00.000Z',
+    isPinned: false,
+  });
+  const otherAuthor = makePost({
+    id: 'bob-1',
+    createdAt: '2026-12-23T04:00:00.000Z',
+    isPinned: true,
+    pinOrder: 0,
+    author: {
+      id: 'author-bob',
+      nickname: 'Bob',
+      avatarSeed: 'seed-bob',
+      avatarUrl: '',
+      isOfficial: false,
+    },
+  });
+
+  const list = [newest, middle, oldest, otherAuthor];
+
+  // Pin p-1 then p-2 (order: [p-1, p-2])
+  const withTwoPinned = applyPostSyncToList(
+    list,
+    'p-2',
+    { isPinned: true },
+    {
+      authorId: 'author-alice',
+      pinnedPostIds: ['p-1', 'p-2'],
+      pinnedPostId: 'p-1',
+    },
+  );
+  assert.equal(withTwoPinned[0].isPinned, false);
+  assert.equal(withTwoPinned[1].isPinned, true);
+  assert.equal(withTwoPinned[1].pinOrder, 1);
+  assert.equal(withTwoPinned[2].isPinned, true);
+  assert.equal(withTwoPinned[2].pinOrder, 0);
+  // Other author untouched
+  assert.equal(withTwoPinned[3], otherAuthor);
+
+  const sortedProfile = sortProfilePostsWithPinned(withTwoPinned.slice(0, 3));
+  assert.deepEqual(
+    sortedProfile.map((p) => p.id),
+    ['p-1', 'p-2', 'p-3'],
+  );
+
+  // Reorder to [p-2, p-1]
+  const reordered = applyPostSyncToList(
+    sortedProfile,
+    'p-2',
+    { isPinned: true },
+    {
+      authorId: 'author-alice',
+      pinnedPostIds: ['p-2', 'p-1'],
+      pinnedPostId: 'p-2',
+    },
+  );
+  const sortedReordered = sortProfilePostsWithPinned(reordered);
+  assert.deepEqual(
+    sortedReordered.map((p) => p.id),
+    ['p-2', 'p-1', 'p-3'],
+  );
+  assert.equal(sortedReordered[0].pinOrder, 0);
+  assert.equal(sortedReordered[1].pinOrder, 1);
+
+  // Unpin p-2 only -> p-1 stays pinned at pinOrder 0
+  const afterUnpinOne = applyPostSyncToList(
+    sortedReordered,
+    'p-2',
+    { isPinned: false },
+    {
+      authorId: 'author-alice',
+      pinnedPostIds: ['p-1'],
+      pinnedPostId: 'p-1',
+    },
+  );
+  const sortedAfterUnpinOne = sortProfilePostsWithPinned(afterUnpinOne);
+  assert.deepEqual(
+    sortedAfterUnpinOne.map((p) => p.id),
+    ['p-1', 'p-3', 'p-2'],
+  );
+  assert.equal(sortedAfterUnpinOne[0].isPinned, true);
+  assert.equal(sortedAfterUnpinOne[0].pinOrder, 0);
+  assert.equal(sortedAfterUnpinOne[2].isPinned, false);
+  assert.equal(sortedAfterUnpinOne[2].pinOrder, null);
+});

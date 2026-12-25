@@ -2394,11 +2394,21 @@ export function CommunityPage() {
   );
 
   const handleProfilePinChanged = React.useCallback(
-    (postId: string, pinned: boolean, authorId: string) => {
+    (
+      postId: string,
+      pinned: boolean,
+      authorId: string,
+      pinnedPostIds?: string[],
+    ) => {
       const patch: PostSyncPatch = { isPinned: pinned };
       const pinContext: PostSyncPinContext = {
         authorId,
-        pinnedPostId: pinned ? postId : null,
+        pinnedPostIds,
+        pinnedPostId: pinnedPostIds
+          ? (pinnedPostIds[0] ?? null)
+          : pinned
+            ? postId
+            : null,
       };
       setPosts((prev) => applyPostSyncToList(prev, postId, patch, pinContext));
       emitPostSync(postId, patch, pinContext);
@@ -2420,15 +2430,14 @@ export function CommunityPage() {
       const nextPinned = !targetPost.isPinned;
       pinningPostRef.current = true;
       try {
-        if (nextPinned) {
-          await api.pinMyPost(targetPost.id);
-        } else {
-          await api.unpinMyPost();
-        }
+        const res = nextPinned
+          ? await api.pinMyPost(targetPost.id)
+          : await api.unpinMyPost(targetPost.id);
         handleProfilePinChanged(
           targetPost.id,
           nextPinned,
           targetPost.author.id,
+          res.pinnedPostIds,
         );
         showToast(nextPinned ? '已置顶到个人主页' : '已取消置顶');
       } catch (err) {
@@ -2594,6 +2603,7 @@ export function CommunityPage() {
       options?: {
         includeEngagement?: boolean;
         pinChanged?: boolean;
+        pinnedPostIds?: string[];
         refreshDiscover?: boolean;
         toastMessage?: string;
       },
@@ -2601,7 +2611,12 @@ export function CommunityPage() {
       const pinContext: PostSyncPinContext | undefined = options?.pinChanged
         ? {
             authorId: updated.author.id,
-            pinnedPostId: updated.isPinned ? updated.id : null,
+            pinnedPostIds: options.pinnedPostIds,
+            pinnedPostId: options.pinnedPostIds
+              ? (options.pinnedPostIds[0] ?? null)
+              : updated.isPinned
+                ? updated.id
+                : null,
           }
         : undefined;
       setPosts((prev) => {
@@ -2852,6 +2867,18 @@ export function CommunityPage() {
     setMobileAccountOpen(false);
     const previousUserId = user?.id;
     realtimeClient.disconnect();
+    // Unsubscribe current browser push endpoint before invalidating session
+    // when logging out the active account (or all accounts) to avoid cross-account leakage.
+    if (!options?.userId || options.userId === previousUserId || options.all) {
+      try {
+        const { cleanupPushSubscriptionOnLogout } = await import(
+          '@/lib/webPush'
+        );
+        await cleanupPushSubscriptionOnLogout();
+      } catch {
+        // Best-effort cleanup; never block logout
+      }
+    }
     try {
       const res = await api.logout(options);
       applyAccountTransition(res.activeUser, res.accounts, previousUserId);
