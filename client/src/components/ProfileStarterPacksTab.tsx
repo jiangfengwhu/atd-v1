@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import type { ShowToastFn } from '@/components/ui/toast';
@@ -84,7 +85,10 @@ export function ProfileStarterPacksTab({
   const [editorOpen, setEditorOpen] = React.useState(false);
   const [editingPack, setEditingPack] =
     React.useState<UserStarterPackItem | null>(null);
+  const [deleteTarget, setDeleteTarget] =
+    React.useState<UserStarterPackItem | null>(null);
   const [deletingId, setDeletingId] = React.useState<string | null>(null);
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
 
   const onCountChangedRef = React.useRef(onCountChanged);
@@ -136,29 +140,31 @@ export function ProfileStarterPacksTab({
     onToast?.(editingPack ? '关注包已更新' : '关注包已创建', 'success');
   };
 
-  const handleDelete = async (pack: UserStarterPackItem) => {
+  const handleOpenDeleteDialog = (pack: UserStarterPackItem) => {
     if (deletingId) return;
-    if (
-      !window.confirm(
-        `确定要删除关注包「${pack.title}」吗？删除后分享链接将失效。`,
-      )
-    ) {
-      return;
-    }
-    setDeletingId(pack.id);
+    setDeleteError(null);
+    setDeleteTarget(pack);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deletingId) return;
+    const target = deleteTarget;
+    setDeletingId(target.id);
+    setDeleteError(null);
     try {
-      await api.deleteUserStarterPack(pack.id);
+      await api.deleteUserStarterPack(target.id);
       setPacks((prev) => {
-        const next = prev.filter((p) => p.id !== pack.id);
+        const next = prev.filter((p) => p.id !== target.id);
         onCountChanged?.(next.length);
         return next;
       });
+      setDeleteTarget(null);
       onToast?.('关注包已删除', 'success');
     } catch (err) {
-      onToast?.(
-        err instanceof ApiError ? err.message : '删除关注包失败，请重试',
-        'error',
-      );
+      const msg =
+        err instanceof ApiError ? err.message : '删除关注包失败，请重试';
+      setDeleteError(msg);
+      onToast?.(msg, 'error');
     } finally {
       setDeletingId(null);
     }
@@ -380,7 +386,7 @@ export function ProfileStarterPacksTab({
                         size="sm"
                         variant="ghost"
                         disabled={isDeleting}
-                        onClick={() => void handleDelete(pack)}
+                        onClick={() => handleOpenDeleteDialog(pack)}
                         data-testid={`profile-starter-pack-delete-${pack.id}`}
                         className="ml-auto text-ink-muted hover:text-danger-fg"
                       >
@@ -410,6 +416,25 @@ export function ProfileStarterPacksTab({
           />
         </React.Suspense>
       )}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && deletingId !== null) return;
+          if (!nextOpen) {
+            setDeleteTarget(null);
+            setDeleteError(null);
+          }
+        }}
+        title={`删除关注包「${deleteTarget?.title ?? ''}」？`}
+        description="删除后分享链接将失效，且无法恢复。"
+        confirmLabel="确认删除"
+        variant="destructive"
+        loading={deletingId !== null}
+        error={deleteError}
+        onConfirm={handleConfirmDelete}
+        testId="profile-starter-pack-delete-confirm-dialog"
+      />
     </Tabs.Content>
   );
 }

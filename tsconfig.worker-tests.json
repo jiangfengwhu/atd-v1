@@ -36,6 +36,7 @@
     "tests/safety-sync.test.ts",
     "tests/search-history-storage.test.ts",
     "tests/shared-parsing.test.ts",
+    "tests/starter-pack-detail-state.test.ts",
     "tests/use-thread-mute-toggle.test.ts",
     "tests/user-hover-card-client.test.ts"
   ]
