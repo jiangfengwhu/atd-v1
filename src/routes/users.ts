@@ -64,7 +64,10 @@ import {
   normalizeMutedWordKeyword,
   serializeMutedWordRow,
 } from '../lib/safety';
-import { parsePostSearchQuery } from '../lib/search-query';
+import {
+  type ParsedPostSearchQuery,
+  parsePostSearchQuery,
+} from '../lib/search-query';
 import { escapeSqlLike, parseProfileLinksJson } from '../lib/validation';
 import type { AppEnv } from '../types';
 import {
@@ -484,7 +487,40 @@ function sortOfficialCandidates(
   });
 }
 
-interface FollowUserRow {
+interface UserPaginationQueryOptions {
+  defaultLimit: number;
+  maxLimit: number;
+  rejectEmptyString: boolean;
+  errorMessage: string;
+}
+
+type UserPaginationQueryResult =
+  { ok: true; limit: number; offset: number } | { ok: false; error: string };
+
+function parseUserPaginationQuery(
+  limitRaw: string | undefined,
+  offsetRaw: string | undefined,
+  options: UserPaginationQueryOptions,
+): UserPaginationQueryResult {
+  const limit =
+    limitRaw !== undefined ? Number(limitRaw) : options.defaultLimit;
+  const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
+
+  if (
+    (options.rejectEmptyString && (limitRaw === '' || offsetRaw === '')) ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > options.maxLimit ||
+    !Number.isInteger(offset) ||
+    offset < 0
+  ) {
+    return { ok: false, error: options.errorMessage };
+  }
+
+  return { ok: true, limit, offset };
+}
+
+interface BasicAccountSummaryRow {
   id: string;
   nickname: string;
   avatar_seed: string;
@@ -492,16 +528,10 @@ interface FollowUserRow {
   bio: string;
   is_official: number;
   official_badge: string;
-  is_private: number;
-  is_following: number;
-  follows_you: number;
-  has_requested_follow: number;
-  followed_at: string;
 }
 
-function serializeFollowUserRow(row: FollowUserRow) {
+function serializeBasicAccountSummary(row: BasicAccountSummaryRow) {
   const isOfficial = Boolean(row.is_official);
-  const isFollowing = Boolean(row.is_following);
   return {
     id: row.id,
     nickname: row.nickname,
@@ -510,12 +540,172 @@ function serializeFollowUserRow(row: FollowUserRow) {
     bio: row.bio ?? '',
     isOfficial,
     ...(isOfficial ? { officialBadge: row.official_badge || '官方' } : {}),
+  };
+}
+
+interface FollowUserRow extends BasicAccountSummaryRow {
+  is_private: number;
+  is_following: number;
+  follows_you: number;
+  has_requested_follow: number;
+  followed_at: string;
+}
+
+function serializeFollowUserRow(row: FollowUserRow) {
+  const isFollowing = Boolean(row.is_following);
+  return {
+    ...serializeBasicAccountSummary(row),
     isPrivate: Boolean(row.is_private),
     isFollowing,
     followsYou: Boolean(row.follows_you),
     hasRequestedFollow: !isFollowing && Boolean(row.has_requested_follow),
     followedAt: row.followed_at,
   };
+}
+
+interface RunFollowListBatchQueryOptions {
+  db: D1Database;
+  targetId: string;
+  viewerId: string;
+  requireActiveTarget: boolean;
+  countStmt: D1PreparedStatement;
+  listStmt: D1PreparedStatement;
+}
+
+type FollowListBatchQueryResult =
+  | { kind: 'not_found' }
+  | { kind: 'blocked' }
+  | {
+      kind: 'ok';
+      users: ReturnType<typeof serializeFollowUserRow>[];
+      total: number;
+    };
+
+async function runFollowListBatchQuery(
+  options: RunFollowListBatchQueryOptions,
+): Promise<FollowListBatchQueryResult> {
+  const { db, targetId, viewerId, requireActiveTarget, countStmt, listStmt } =
+    options;
+  const targetUserSql = requireActiveTarget
+    ? "SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1"
+    : 'SELECT id FROM users WHERE id = ? LIMIT 1';
+
+  const [targetUserRes, blockRes, countRes, listRes] = await db.batch([
+    db.prepare(targetUserSql).bind(targetId),
+    db
+      .prepare(
+        `SELECT 1 AS ok FROM user_blocks
+         WHERE ? != ''
+           AND (
+             (blocker_id = ? AND blocked_id = ?)
+             OR (blocker_id = ? AND blocked_id = ?)
+           )
+         LIMIT 1`,
+      )
+      .bind(viewerId, viewerId, targetId, targetId, viewerId),
+    countStmt,
+    listStmt,
+  ]);
+
+  const targetUser =
+    (targetUserRes.results?.[0] as { id: string } | undefined) ?? null;
+  if (!targetUser) {
+    return { kind: 'not_found' };
+  }
+
+  const isBlocked = Boolean(
+    (blockRes.results?.[0] as { ok: number } | undefined)?.ok,
+  );
+  if (isBlocked) {
+    return { kind: 'blocked' };
+  }
+
+  const countRow =
+    (countRes.results?.[0] as { total: number } | undefined) ?? null;
+  const rows = (listRes.results ?? []) as FollowUserRow[];
+
+  return {
+    kind: 'ok',
+    users: rows.map(serializeFollowUserRow),
+    total: Number(countRow?.total ?? 0),
+  };
+}
+
+type PostMutedWordsFilter = ReturnType<typeof buildPostMutedWordsFilter>;
+
+type ProfileActivitySearchParseResult =
+  | {
+      ok: true;
+      parsedSearch: ParsedPostSearchQuery;
+      hasFilters: boolean;
+      mutedWords: PostMutedWordsFilter | null;
+    }
+  | { ok: false; error: string };
+
+function parseProfileActivitySearch(options: {
+  qRaw: string | undefined;
+  tagRaw: string | undefined;
+  viewerHasActiveMutedWords: boolean;
+  viewerId: string | null;
+  nowIso: string;
+}): ProfileActivitySearchParseResult {
+  const qRaw = (options.qRaw || '').trim();
+  const tagRaw = (options.tagRaw || '').trim();
+  const parsedSearch = parsePostSearchQuery({ q: qRaw, tag: tagRaw });
+  if (!parsedSearch.ok) {
+    return { ok: false, error: parsedSearch.error };
+  }
+
+  // Scope strictly to the target profile user: ignore any cross-author `from:`
+  // or `in:bookmarks` operators that would attempt to widen or alter author scope.
+  const profileParsedSearch: ParsedPostSearchQuery = {
+    ...parsedSearch,
+    authors: [],
+    requireCurrentUser: false,
+    inBookmarks: false,
+  };
+  const hasFilters = Boolean(
+    profileParsedSearch.explicitTag ||
+      profileParsedSearch.keywords.length > 0 ||
+      profileParsedSearch.inlineTags.length > 0 ||
+      profileParsedSearch.sinceIso !== null ||
+      profileParsedSearch.untilIso !== null ||
+      profileParsedSearch.languages.length > 0,
+  );
+  const mutedWords =
+    options.viewerHasActiveMutedWords && options.viewerId
+      ? buildPostMutedWordsFilter('p', options.viewerId, options.nowIso)
+      : null;
+
+  return {
+    ok: true,
+    parsedSearch: profileParsedSearch,
+    hasFilters,
+    mutedWords,
+  };
+}
+
+function appendProfileActivitySearchFilters(
+  conditions: string[],
+  filterParams: (string | number)[],
+  search: {
+    parsedSearch: ParsedPostSearchQuery;
+    hasFilters: boolean;
+    mutedWords: PostMutedWordsFilter | null;
+  },
+): void {
+  if (search.hasFilters) {
+    appendPostSearchConditions(conditions, filterParams, {
+      parsedSearch: search.parsedSearch,
+      resolvedAuthorIds: null,
+      currentUserId: null,
+      explicitTagMode: 'exists',
+    });
+  }
+  if (search.mutedWords) {
+    conditions.push(...search.mutedWords.clauses);
+    filterParams.push(...search.mutedWords.params);
+  }
 }
 
 interface UserHoverCardRow {
@@ -1764,22 +1954,20 @@ userRoutes.get('/me/hidden-repost-accounts', async (c) => {
     return c.json({ error: '请先登录' }, 401);
   }
 
-  const limitRaw = c.req.query('limit');
-  const offsetRaw = c.req.query('offset');
-  const limit = limitRaw !== undefined ? Number(limitRaw) : 50;
-  const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
-
-  if (
-    limitRaw === '' ||
-    offsetRaw === '' ||
-    !Number.isInteger(limit) ||
-    limit < 1 ||
-    limit > 100 ||
-    !Number.isInteger(offset) ||
-    offset < 0
-  ) {
-    return c.json({ error: '分页参数无效' }, 400);
+  const pagination = parseUserPaginationQuery(
+    c.req.query('limit'),
+    c.req.query('offset'),
+    {
+      defaultLimit: 50,
+      maxLimit: 100,
+      rejectEmptyString: true,
+      errorMessage: '分页参数无效',
+    },
+  );
+  if (!pagination.ok) {
+    return c.json({ error: pagination.error }, 400);
   }
+  const { limit, offset } = pagination;
 
   const [countRes, listRes] = await c.env.DB.batch([
     c.env.DB.prepare(
@@ -1808,25 +1996,12 @@ userRoutes.get('/me/hidden-repost-accounts', async (c) => {
   const total = Number(
     (countRes.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0,
   );
-  const rows = (listRes.results ?? []) as Array<{
-    id: string;
-    nickname: string;
-    avatar_seed: string;
-    avatar_url: string;
-    bio: string;
-    is_official: number;
-    official_badge: string;
-    followed_at: string;
-  }>;
+  const rows = (listRes.results ?? []) as Array<
+    BasicAccountSummaryRow & { followed_at: string }
+  >;
 
   const accounts = rows.map((row) => ({
-    id: row.id,
-    nickname: row.nickname,
-    avatarSeed: row.avatar_seed,
-    avatarUrl: row.avatar_url ?? '',
-    bio: row.bio ?? '',
-    isOfficial: Boolean(row.is_official),
-    ...(row.is_official ? { officialBadge: row.official_badge || '官方' } : {}),
+    ...serializeBasicAccountSummary(row),
     followedAt: row.followed_at,
   }));
 
@@ -1841,22 +2016,20 @@ userRoutes.get('/me/post-subscriptions', async (c) => {
     return c.json({ error: '请先登录' }, 401);
   }
 
-  const limitRaw = c.req.query('limit');
-  const offsetRaw = c.req.query('offset');
-  const limit = limitRaw !== undefined ? Number(limitRaw) : 50;
-  const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
-
-  if (
-    limitRaw === '' ||
-    offsetRaw === '' ||
-    !Number.isInteger(limit) ||
-    limit < 1 ||
-    limit > 100 ||
-    !Number.isInteger(offset) ||
-    offset < 0
-  ) {
-    return c.json({ error: '分页参数无效' }, 400);
+  const pagination = parseUserPaginationQuery(
+    c.req.query('limit'),
+    c.req.query('offset'),
+    {
+      defaultLimit: 50,
+      maxLimit: 100,
+      rejectEmptyString: true,
+      errorMessage: '分页参数无效',
+    },
+  );
+  if (!pagination.ok) {
+    return c.json({ error: pagination.error }, 400);
   }
+  const { limit, offset } = pagination;
 
   const blockFilter = buildBidirectionalBlockFilter('u.id', sessionUser.id);
   const blockGuardClause = blockFilter.clauses.join('\n         AND ');
@@ -1895,32 +2068,19 @@ userRoutes.get('/me/post-subscriptions', async (c) => {
   const total = Number(
     (countRes.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0,
   );
-  const rows = (listRes.results ?? []) as Array<{
-    id: string;
-    nickname: string;
-    avatar_seed: string;
-    post_subscription_policy: string | null;
-    avatar_url: string;
-    bio: string;
-    is_official: number;
-    official_badge: string;
-    followed_at: string;
-  }>;
+  const rows = (listRes.results ?? []) as Array<
+    BasicAccountSummaryRow & {
+      post_subscription_policy: string | null;
+      followed_at: string;
+    }
+  >;
 
   const accounts = rows.map((row) => {
     const policy = normalizePostSubscriptionPolicy(
       row.post_subscription_policy,
     );
     return {
-      id: row.id,
-      nickname: row.nickname,
-      avatarSeed: row.avatar_seed,
-      avatarUrl: row.avatar_url ?? '',
-      bio: row.bio ?? '',
-      isOfficial: Boolean(row.is_official),
-      ...(row.is_official
-        ? { officialBadge: row.official_badge || '官方' }
-        : {}),
+      ...serializeBasicAccountSummary(row),
       followedAt: row.followed_at,
       postSubscriptionPolicy: policy,
       isSubscriptionDisabled: policy === 'none',
@@ -1938,22 +2098,20 @@ userRoutes.get('/me/follow-requests', async (c) => {
     return c.json({ error: '请先登录' }, 401);
   }
 
-  const limitRaw = c.req.query('limit');
-  const offsetRaw = c.req.query('offset');
-  const limit = limitRaw !== undefined ? Number(limitRaw) : 30;
-  const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
-
-  if (
-    limitRaw === '' ||
-    offsetRaw === '' ||
-    !Number.isInteger(limit) ||
-    limit < 1 ||
-    limit > 50 ||
-    !Number.isInteger(offset) ||
-    offset < 0
-  ) {
-    return c.json({ error: '分页参数无效' }, 400);
+  const pagination = parseUserPaginationQuery(
+    c.req.query('limit'),
+    c.req.query('offset'),
+    {
+      defaultLimit: 30,
+      maxLimit: 50,
+      rejectEmptyString: true,
+      errorMessage: '分页参数无效',
+    },
+  );
+  if (!pagination.ok) {
+    return c.json({ error: pagination.error }, 400);
   }
+  const { limit, offset } = pagination;
 
   const [countRes, rowsRes] = await c.env.DB.batch([
     buildPendingFollowRequestsCountStatement(c.env.DB, sessionUser.id, 'total'),
@@ -1974,32 +2132,21 @@ userRoutes.get('/me/follow-requests', async (c) => {
   ]);
 
   const totalRow = countRes.results?.[0] as { total: number } | undefined;
-  const rows = (rowsRes.results ?? []) as Array<{
-    requester_id: string;
-    created_at: string;
-    nickname: string;
-    avatar_seed: string;
-    avatar_url: string;
-    bio: string;
-    is_official: number;
-    official_badge: string;
-  }>;
+  const rows = (rowsRes.results ?? []) as Array<
+    Omit<BasicAccountSummaryRow, 'id'> & {
+      requester_id: string;
+      created_at: string;
+    }
+  >;
 
   return c.json({
     requests: rows.map((row) => ({
       requesterId: row.requester_id,
       createdAt: row.created_at,
-      user: {
+      user: serializeBasicAccountSummary({
+        ...row,
         id: row.requester_id,
-        nickname: row.nickname,
-        avatarSeed: row.avatar_seed,
-        avatarUrl: row.avatar_url ?? '',
-        bio: row.bio ?? '',
-        isOfficial: Boolean(row.is_official),
-        ...(row.is_official
-          ? { officialBadge: row.official_badge || '官方' }
-          : {}),
-      },
+      }),
     })),
     total: Number(totalRow?.total ?? 0),
   });
@@ -3603,41 +3750,36 @@ userRoutes.get('/:id/follows', async (c) => {
   const targetId = rawId === 'me' && sessionUser ? sessionUser.id : rawId;
 
   const type = c.req.query('type');
-  const limitRaw = c.req.query('limit');
-  const offsetRaw = c.req.query('offset');
-  const limit = limitRaw !== undefined ? Number(limitRaw) : 30;
-  const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
-
-  if (
-    (type !== 'following' && type !== 'followers') ||
-    !Number.isInteger(limit) ||
-    limit < 1 ||
-    limit > 50 ||
-    !Number.isInteger(offset) ||
-    offset < 0
-  ) {
+  if (type !== 'following' && type !== 'followers') {
     return c.json({ error: '查询参数无效' }, 400);
   }
+
+  const pagination = parseUserPaginationQuery(
+    c.req.query('limit'),
+    c.req.query('offset'),
+    {
+      defaultLimit: 30,
+      maxLimit: 50,
+      rejectEmptyString: false,
+      errorMessage: '查询参数无效',
+    },
+  );
+  if (!pagination.ok) {
+    return c.json({ error: pagination.error }, 400);
+  }
+  const { limit, offset } = pagination;
 
   const joinField = type === 'following' ? 'uf.following_id' : 'uf.follower_id';
   const whereField =
     type === 'following' ? 'uf.follower_id' : 'uf.following_id';
   const viewerId = sessionUser?.id ?? '';
 
-  const [targetUserRes, blockRes, countRes, listRes] = await c.env.DB.batch([
-    c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1').bind(
-      targetId,
-    ),
-    c.env.DB.prepare(
-      `SELECT 1 AS ok FROM user_blocks
-       WHERE ? != ''
-         AND (
-           (blocker_id = ? AND blocked_id = ?)
-           OR (blocker_id = ? AND blocked_id = ?)
-         )
-       LIMIT 1`,
-    ).bind(viewerId, viewerId, targetId, targetId, viewerId),
-    c.env.DB.prepare(
+  const batchResult = await runFollowListBatchQuery({
+    db: c.env.DB,
+    targetId,
+    viewerId,
+    requireActiveTarget: false,
+    countStmt: c.env.DB.prepare(
       `SELECT COUNT(*) AS total
        FROM user_follows uf
        JOIN users u ON u.id = ${joinField}
@@ -3648,7 +3790,7 @@ userRoutes.get('/:id/follows', async (c) => {
               OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
          ))`,
     ).bind(targetId, viewerId, viewerId, viewerId),
-    c.env.DB.prepare(
+    listStmt: c.env.DB.prepare(
       `SELECT u.id, u.nickname, u.avatar_seed,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
@@ -3691,32 +3833,23 @@ userRoutes.get('/:id/follows', async (c) => {
       limit,
       offset,
     ),
-  ]);
+  });
 
-  const targetUser =
-    (targetUserRes.results?.[0] as { id: string } | undefined) ?? null;
-  if (!targetUser) {
+  if (batchResult.kind === 'not_found') {
     return c.json({ error: '用户不存在' }, 404);
   }
 
   c.header('Vary', 'Cookie');
   c.header('Cache-Control', 'private, no-store');
 
-  const isBlocked = Boolean(
-    (blockRes.results?.[0] as { ok: number } | undefined)?.ok,
-  );
-  if (isBlocked) {
+  if (batchResult.kind === 'blocked') {
     return c.json({ type, users: [], total: 0 });
   }
 
-  const countRow =
-    (countRes.results?.[0] as { total: number } | undefined) ?? null;
-  const rows = (listRes.results ?? []) as FollowUserRow[];
-
   return c.json({
     type,
-    users: rows.map(serializeFollowUserRow),
-    total: Number(countRow?.total ?? 0),
+    users: batchResult.users,
+    total: batchResult.total,
   });
 });
 
@@ -3729,20 +3862,20 @@ userRoutes.get('/:id/known-followers', async (c) => {
   const rawId = c.req.param('id');
   const targetId = rawId === 'me' ? sessionUser.id : rawId;
 
-  const limitRaw = c.req.query('limit');
-  const offsetRaw = c.req.query('offset');
-  const limit = limitRaw !== undefined ? Number(limitRaw) : 30;
-  const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
-
-  if (
-    !Number.isInteger(limit) ||
-    limit < 1 ||
-    limit > 50 ||
-    !Number.isInteger(offset) ||
-    offset < 0
-  ) {
-    return c.json({ error: '查询参数无效' }, 400);
+  const pagination = parseUserPaginationQuery(
+    c.req.query('limit'),
+    c.req.query('offset'),
+    {
+      defaultLimit: 30,
+      maxLimit: 50,
+      rejectEmptyString: false,
+      errorMessage: '查询参数无效',
+    },
+  );
+  if (!pagination.ok) {
+    return c.json({ error: pagination.error }, 400);
   }
+  const { limit, offset } = pagination;
 
   const viewerId = sessionUser.id;
   if (targetId === viewerId) {
@@ -3751,49 +3884,35 @@ userRoutes.get('/:id/known-followers', async (c) => {
     return c.json({ users: [], total: 0 });
   }
 
-  const [targetUserRes, blockRes, countRes, listRes] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      "SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1",
-    ).bind(targetId),
-    c.env.DB.prepare(
-      `SELECT 1 AS ok FROM user_blocks
-       WHERE (blocker_id = ? AND blocked_id = ?)
-          OR (blocker_id = ? AND blocked_id = ?)
-       LIMIT 1`,
-    ).bind(viewerId, targetId, targetId, viewerId),
-    buildKnownFollowersCountStatement(c.env.DB, viewerId, targetId),
-    buildKnownFollowersListStatement(
+  const batchResult = await runFollowListBatchQuery({
+    db: c.env.DB,
+    targetId,
+    viewerId,
+    requireActiveTarget: true,
+    countStmt: buildKnownFollowersCountStatement(c.env.DB, viewerId, targetId),
+    listStmt: buildKnownFollowersListStatement(
       c.env.DB,
       viewerId,
       targetId,
       limit,
       offset,
     ),
-  ]);
+  });
 
-  const targetUser =
-    (targetUserRes.results?.[0] as { id: string } | undefined) ?? null;
-  if (!targetUser) {
+  if (batchResult.kind === 'not_found') {
     return c.json({ error: '用户不存在' }, 404);
   }
 
   c.header('Vary', 'Cookie');
   c.header('Cache-Control', 'private, no-store');
 
-  const isBlocked = Boolean(
-    (blockRes.results?.[0] as { ok: number } | undefined)?.ok,
-  );
-  if (isBlocked) {
+  if (batchResult.kind === 'blocked') {
     return c.json({ users: [], total: 0 });
   }
 
-  const countRow =
-    (countRes.results?.[0] as { total: number } | undefined) ?? null;
-  const rows = (listRes.results ?? []) as FollowUserRow[];
-
   return c.json({
-    users: rows.map(serializeFollowUserRow),
-    total: Number(countRow?.total ?? 0),
+    users: batchResult.users,
+    total: batchResult.total,
   });
 });
 
@@ -4074,50 +4193,28 @@ userRoutes.get('/:id/activity', async (c) => {
   }
 
   if (tab === 'posts') {
-    const qRaw = (c.req.query('q') || '').trim();
-    const tagRaw = (c.req.query('tag') || '').trim();
-    const parsedSearch = parsePostSearchQuery({ q: qRaw, tag: tagRaw });
-    if (!parsedSearch.ok) {
-      return c.json({ error: parsedSearch.error }, 400);
+    const profileSearch = parseProfileActivitySearch({
+      qRaw: c.req.query('q'),
+      tagRaw: c.req.query('tag'),
+      viewerHasActiveMutedWords,
+      viewerId: sessionUser?.id ?? null,
+      nowIso,
+    });
+    if (!profileSearch.ok) {
+      return c.json({ error: profileSearch.error }, 400);
     }
 
-    // Scope strictly to the target profile user: ignore any cross-author `from:`
-    // or `in:bookmarks` operators that would attempt to widen or alter author scope.
-    const profileParsedSearch = {
-      ...parsedSearch,
-      authors: [] as string[],
-      requireCurrentUser: false,
-      inBookmarks: false,
-    };
-    const hasProfileSearchFilters = Boolean(
-      profileParsedSearch.explicitTag ||
-        profileParsedSearch.keywords.length > 0 ||
-        profileParsedSearch.inlineTags.length > 0 ||
-        profileParsedSearch.sinceIso !== null ||
-        profileParsedSearch.untilIso !== null ||
-        profileParsedSearch.languages.length > 0,
-    );
-
-    const mutedWords =
-      viewerHasActiveMutedWords && sessionUser
-        ? buildPostMutedWordsFilter('p', sessionUser.id, nowIso)
-        : null;
+    const { hasFilters: hasProfileSearchFilters, mutedWords } = profileSearch;
 
     if (hasProfileSearchFilters) {
       const conditions: string[] = ['p.author_id = ?', visFilter.clause];
       const filterParams: (string | number)[] = [targetId, ...visFilter.params];
 
-      appendPostSearchConditions(conditions, filterParams, {
-        parsedSearch: profileParsedSearch,
-        resolvedAuthorIds: null,
-        currentUserId: null,
-        explicitTagMode: 'exists',
-      });
-
-      if (mutedWords) {
-        conditions.push(...mutedWords.clauses);
-        filterParams.push(...mutedWords.params);
-      }
+      appendProfileActivitySearchFilters(
+        conditions,
+        filterParams,
+        profileSearch,
+      );
 
       const whereClause = `WHERE ${conditions.join(' AND ')}`;
       const listSql = buildPostSelectQuery({
@@ -4248,32 +4345,17 @@ ${buildPostSelectQuery({
   }
 
   if (tab === 'media') {
-    const qRaw = (c.req.query('q') || '').trim();
-    const tagRaw = (c.req.query('tag') || '').trim();
-    const parsedSearch = parsePostSearchQuery({ q: qRaw, tag: tagRaw });
-    if (!parsedSearch.ok) {
-      return c.json({ error: parsedSearch.error }, 400);
+    const profileSearch = parseProfileActivitySearch({
+      qRaw: c.req.query('q'),
+      tagRaw: c.req.query('tag'),
+      viewerHasActiveMutedWords,
+      viewerId: sessionUser?.id ?? null,
+      nowIso,
+    });
+    if (!profileSearch.ok) {
+      return c.json({ error: profileSearch.error }, 400);
     }
 
-    const profileParsedSearch = {
-      ...parsedSearch,
-      authors: [] as string[],
-      requireCurrentUser: false,
-      inBookmarks: false,
-    };
-    const hasProfileSearchFilters = Boolean(
-      profileParsedSearch.explicitTag ||
-        profileParsedSearch.keywords.length > 0 ||
-        profileParsedSearch.inlineTags.length > 0 ||
-        profileParsedSearch.sinceIso !== null ||
-        profileParsedSearch.untilIso !== null ||
-        profileParsedSearch.languages.length > 0,
-    );
-
-    const mutedWords =
-      viewerHasActiveMutedWords && sessionUser
-        ? buildPostMutedWordsFilter('p', sessionUser.id, nowIso)
-        : null;
     const mediaWhereConditions = [
       'p.author_id = ?',
       POST_HAS_MEDIA_CONDITION,
@@ -4283,18 +4365,11 @@ ${buildPostSelectQuery({
       targetId,
       ...visFilter.params,
     ];
-    if (hasProfileSearchFilters) {
-      appendPostSearchConditions(mediaWhereConditions, mediaFilterParams, {
-        parsedSearch: profileParsedSearch,
-        resolvedAuthorIds: null,
-        currentUserId: null,
-        explicitTagMode: 'exists',
-      });
-    }
-    if (mutedWords) {
-      mediaWhereConditions.push(...mutedWords.clauses);
-      mediaFilterParams.push(...mutedWords.params);
-    }
+    appendProfileActivitySearchFilters(
+      mediaWhereConditions,
+      mediaFilterParams,
+      profileSearch,
+    );
     const mediaWhereClause = `WHERE ${mediaWhereConditions.join(' AND ')}`;
 
     const mediaListSql = buildPostSelectQuery({
