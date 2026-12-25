@@ -31,6 +31,7 @@
     "tests/draft-storage.test.ts",
     "tests/follow-toggle-helpers.test.ts",
     "tests/following-feed-preferences-ui.test.ts",
+    "tests/lazy-boundaries.test.ts",
     "tests/media-upload-queue.test.ts",
     "tests/mobile-lcp-and-route-static-import.test.ts",
     "tests/notification-preferences-queue.test.ts",

@@ -38,6 +38,12 @@ import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ProtectedSummaryText } from '@/components/ContentProtectionPrimitives';
 import { FollowActionButton } from '@/components/FollowActionButton';
+import {
+  getLazyMenuErrorMessage,
+  LazyDialogBoundary,
+  LazyMenuBoundary,
+  LazySectionBoundary,
+} from '@/components/LazyBoundaries';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import type { MuteTarget } from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
@@ -178,9 +184,16 @@ const LazySafetyActionMenu = React.lazy(() =>
   })),
 );
 
-function LazyProfileSafetyActionMenu(props: SafetyActionMenuProps) {
+function LazyProfileSafetyActionMenu(
+  props: SafetyActionMenuProps & { onToast?: ShowToastFn },
+) {
   const [activated, setActivated] = React.useState(false);
-  const { ariaLabel = '更多操作', triggerTestId, triggerClassName } = props;
+  const { onToast, ...menuProps } = props;
+  const { ariaLabel = '更多操作', triggerTestId, triggerClassName } = menuProps;
+  const buttonClassName = cn(
+    'relative z-[1] inline-flex items-center justify-center rounded-full p-1.5 text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary',
+    triggerClassName,
+  );
 
   const idleButton = (
     <div className="relative inline-flex">
@@ -191,21 +204,36 @@ function LazyProfileSafetyActionMenu(props: SafetyActionMenuProps) {
         aria-haspopup="menu"
         aria-expanded={false}
         onPointerEnter={() => {
-          void loadSafetyActionMenu();
+          void loadSafetyActionMenu().catch(() => {});
         }}
         onFocus={() => {
-          void loadSafetyActionMenu();
+          void loadSafetyActionMenu().catch(() => {});
         }}
         onClick={(e) => {
           e.stopPropagation();
           setActivated(true);
         }}
-        className={cn(
-          'relative z-[1] inline-flex items-center justify-center rounded-full p-1.5 text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary',
-          triggerClassName,
-        )}
+        className={buttonClassName}
       >
         <MoreHorizontal className="h-4 w-4" />
+      </button>
+    </div>
+  );
+
+  const loadingButton = (
+    <div className="relative inline-flex">
+      <button
+        type="button"
+        disabled
+        aria-busy="true"
+        data-testid={triggerTestId}
+        aria-label={ariaLabel}
+        aria-haspopup="menu"
+        aria-expanded={false}
+        onClick={(e) => e.stopPropagation()}
+        className={cn(buttonClassName, 'cursor-wait opacity-80')}
+      >
+        <Loader2 className="h-4 w-4 animate-spin" />
       </button>
     </div>
   );
@@ -215,9 +243,17 @@ function LazyProfileSafetyActionMenu(props: SafetyActionMenuProps) {
   }
 
   return (
-    <React.Suspense fallback={idleButton}>
-      <LazySafetyActionMenu {...props} defaultOpen />
-    </React.Suspense>
+    <LazyMenuBoundary
+      fallback={idleButton}
+      onError={(_error, chunkError) => {
+        setActivated(false);
+        onToast?.(getLazyMenuErrorMessage(chunkError), 'error');
+      }}
+    >
+      <React.Suspense fallback={loadingButton}>
+        <LazySafetyActionMenu {...menuProps} defaultOpen />
+      </React.Suspense>
+    </LazyMenuBoundary>
   );
 }
 
@@ -620,7 +656,10 @@ const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
       )}
 
       {lightboxTarget && (
-        <React.Suspense fallback={null}>
+        <LazyDialogBoundary
+          resetKeys={[lightboxTarget.fallbackAlt, lightboxTarget.images.length]}
+          onClose={() => setLightboxTarget(null)}
+        >
           <ImageLightboxDialog
             open={Boolean(lightboxTarget)}
             onOpenChange={(open) => {
@@ -631,7 +670,7 @@ const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
             fallbackAlt={lightboxTarget.fallbackAlt}
             returnFocusRef={returnFocusRef}
           />
-        </React.Suspense>
+        </LazyDialogBoundary>
       )}
     </Tabs.Content>
   );
@@ -984,7 +1023,14 @@ const ProfilePrivateNoteEditor = React.memo(function ProfilePrivateNoteEditor({
       </div>
 
       {confirmClearNoteOpen && (
-        <React.Suspense fallback={null}>
+        <LazyDialogBoundary
+          resetKeys={[confirmClearNoteOpen]}
+          onClose={() => {
+            if (!noteSaving) {
+              setConfirmClearNoteOpen(false);
+            }
+          }}
+        >
           <LazyConfirmDialog
             open={confirmClearNoteOpen}
             onOpenChange={(open) => {
@@ -1005,7 +1051,7 @@ const ProfilePrivateNoteEditor = React.memo(function ProfilePrivateNoteEditor({
               }
             }}
           />
-        </React.Suspense>
+        </LazyDialogBoundary>
       )}
     </>
   );
@@ -2785,6 +2831,7 @@ function ProfileViewInner({
                     ariaLabel="用户安全操作"
                     triggerTestId="profile-safety-menu"
                     triggerClassName="h-9 w-9 border border-line-strong bg-surface"
+                    onToast={onToast}
                     isMuted={
                       profile.isDirectlyMutedByMe ??
                       (Boolean(profile.isMutedByMe) &&
@@ -3600,7 +3647,10 @@ function ProfileViewInner({
           </Tabs.List>
 
           {effectiveTab === 'starter-packs' ? (
-            <React.Suspense
+            <LazySectionBoundary
+              resetKeys={[profile.id, effectiveTab, refreshKey]}
+              title="新手包列表加载失败"
+              description="新手包标签页加载异常，你可以重试或切换其他标签继续浏览。"
               fallback={
                 <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
                   <Loader2 className="h-6 w-6 animate-spin text-accent" />
@@ -3627,7 +3677,7 @@ function ProfileViewInner({
                 }}
                 onToast={onToast}
               />
-            </React.Suspense>
+            </LazySectionBoundary>
           ) : activity.loading || loadedTab !== effectiveTab ? (
             <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
               <Loader2 className="h-6 w-6 animate-spin text-accent" />
@@ -4012,7 +4062,13 @@ function ProfileViewInner({
       </Dialog>
 
       {Boolean(cropSrc) && (
-        <React.Suspense fallback={null}>
+        <LazyDialogBoundary
+          resetKeys={[cropSrc, cropMode]}
+          onClose={() => {
+            if (cropSrc) URL.revokeObjectURL(cropSrc);
+            setCropSrc(null);
+          }}
+        >
           <ImageCropDialog
             open={Boolean(cropSrc)}
             imageSrc={cropSrc}
@@ -4024,14 +4080,23 @@ function ProfileViewInner({
             }}
             onConfirm={handleImageCropped}
           />
-        </React.Suspense>
+        </LazyDialogBoundary>
       )}
 
       {confirmBlockOpen && (
-        <React.Suspense fallback={null}>
+        <LazyDialogBoundary
+          resetKeys={[confirmBlockOpen, profile.id]}
+          onClose={() => {
+            if (!safetyBusy) {
+              setConfirmBlockOpen(false);
+              setSafetyError(null);
+            }
+          }}
+        >
           <LazyConfirmDialog
             open={confirmBlockOpen}
             onOpenChange={(open) => {
+              if (!open && safetyBusy) return;
               setConfirmBlockOpen(open);
               if (!open) setSafetyError(null);
             }}
@@ -4081,11 +4146,14 @@ function ProfileViewInner({
               }
             }}
           />
-        </React.Suspense>
+        </LazyDialogBoundary>
       )}
 
       {Boolean(muteTarget) && (
-        <React.Suspense fallback={null}>
+        <LazyDialogBoundary
+          resetKeys={[muteTarget?.userId]}
+          onClose={() => setMuteTarget(null)}
+        >
           <LazyMuteOptionsDialog
             open={Boolean(muteTarget)}
             target={muteTarget}
@@ -4107,11 +4175,14 @@ function ProfileViewInner({
               onToast?.(`已屏蔽 ${nickname}`);
             }}
           />
-        </React.Suspense>
+        </LazyDialogBoundary>
       )}
 
       {Boolean(reportTarget) && (
-        <React.Suspense fallback={null}>
+        <LazyDialogBoundary
+          resetKeys={[reportTarget?.targetType, reportTarget?.targetId]}
+          onClose={() => setReportTarget(null)}
+        >
           <LazyReportDialog
             open={Boolean(reportTarget)}
             target={reportTarget}
@@ -4150,7 +4221,7 @@ function ProfileViewInner({
               );
             }}
           />
-        </React.Suspense>
+        </LazyDialogBoundary>
       )}
 
       {profile.isSelf && featuredTagsDialogOpen && (
@@ -4169,7 +4240,10 @@ function ProfileViewInner({
               </DialogDescription>
             </DialogHeader>
             <div className="mt-3">
-              <React.Suspense
+              <LazySectionBoundary
+                resetKeys={[profile.id, featuredTagsDialogOpen]}
+                title="精选话题管理加载失败"
+                description="精选话题管理模块暂时无法加载，你可以重试或刷新页面。"
                 fallback={
                   <div className="flex h-32 items-center justify-center">
                     <Loader2 className="h-5 w-5 animate-spin text-accent" />
@@ -4189,14 +4263,17 @@ function ProfileViewInner({
                   }}
                   onToast={onToast}
                 />
-              </React.Suspense>
+              </LazySectionBoundary>
             </div>
           </DialogContent>
         </Dialog>
       )}
 
       {!profile.isSelf && addToListOpen && (
-        <React.Suspense fallback={null}>
+        <LazyDialogBoundary
+          resetKeys={[addToListOpen, profile.id]}
+          onClose={() => setAddToListOpen(false)}
+        >
           <LazyAddToListDialog
             open={addToListOpen}
             onOpenChange={setAddToListOpen}
@@ -4204,7 +4281,7 @@ function ProfileViewInner({
             onToast={onToast}
             onListsChanged={onUserListsChanged}
           />
-        </React.Suspense>
+        </LazyDialogBoundary>
       )}
     </div>
   );
