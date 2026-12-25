@@ -48,7 +48,8 @@ test.describe('Sync ToastProvider & Cold-Start Waterfall Elimination', () => {
       f.startsWith('CommunityPage-'),
     );
     expect(indexIdx).toBeGreaterThanOrEqual(0);
-    expect(communityIdx).toBeGreaterThan(indexIdx);
+    // CommunityPage is statically imported in App.tsx so / avoids a serial route-chunk waterfall
+    expect(communityIdx).toBe(-1);
 
     // Neither a legacy toast-* chunk nor lazy toast-viewport-* should block or load on cold start
     const toastChunksOnColdStart = communityAssets.filter((f) =>

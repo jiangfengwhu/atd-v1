@@ -141,12 +141,13 @@ export const FeedPostList = React.memo(function FeedPostList({
 
   return (
     <div className="space-y-2.5">
-      {posts.map((post) => (
+      {posts.map((post, index) => (
         <PostCard
           key={post.id}
           post={post}
           currentUserId={currentUserId}
           isKeyboardFocused={focusedPostId === post.id}
+          isPriorityLcp={index === 0}
           onOpen={onOpen}
           onToggleLike={onToggleLike}
           onToggleBookmark={onToggleBookmark}

@@ -225,6 +225,7 @@ interface PostCardProps extends PostCardAuthorAndSafetyCallbacks {
   post: PostItem;
   currentUserId?: string | null;
   isKeyboardFocused?: boolean;
+  isPriorityLcp?: boolean;
   onOpen: (postId: string) => void;
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark?: (postId: string, e: React.MouseEvent) => void;
@@ -257,6 +258,7 @@ export const PostCard = React.memo(function PostCard({
   post,
   currentUserId,
   isKeyboardFocused = false,
+  isPriorityLcp = false,
   onOpen,
   onToggleLike,
   onToggleBookmark,
@@ -702,6 +704,7 @@ export const PostCard = React.memo(function PostCard({
                   fallbackAlt={post.content.slice(0, 40) || '动态配图'}
                   variant="card"
                   isSensitive={Boolean(post.isSensitive)}
+                  isPriorityLcp={isPriorityLcp}
                   onAllImagesError={handleAllImagesError}
                 />
               ) : primaryPreviewUrl ? (

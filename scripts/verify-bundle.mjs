@@ -9,10 +9,8 @@ const distClientDir = path.join(rootDir, 'dist', 'client');
 const assetsDir = path.join(distClientDir, 'assets');
 const indexHtmlPath = path.join(distClientDir, 'index.html');
 
-const ENTRY_MAX_RAW_BYTES = 15 * 1024;
-const ENTRY_MAX_GZIP_BYTES = 6 * 1024;
-const COMMUNITY_PAGE_MAX_RAW_BYTES = 190 * 1024;
-const COMMUNITY_PAGE_MAX_GZIP_BYTES = 52 * 1024;
+const ENTRY_MAX_RAW_BYTES = 270 * 1024;
+const ENTRY_MAX_GZIP_BYTES = 78 * 1024;
 
 const LAZY_COMMUNITY_CHUNK_PREFIXES = [
   'DiscoverSidebar-',
@@ -62,27 +60,15 @@ const FORBIDDEN_IN_ENTRY = [
   '/api/admin/reports',
   '/api/admin/feedback-tickets',
   '/api/admin/trends/',
-];
-
-const FORBIDDEN_IN_ENTRY_ONLY = [
-  'conflictingClassGroups',
-  'lucide-',
-  'WifiOff',
-  'RefreshCw',
-  'RotateCcw',
-  'TriangleAlert',
-  'class-variance-authority',
-  'tailwind-merge',
   'app-toast',
-  'CircleAlert',
-  'CircleCheck',
+  'WifiOff',
 ];
 
 const REQUIRED_CHUNK_PREFIXES = [
   'vendor-react-',
   'vendor-radix-',
   'AdminPage-',
-  'CommunityPage-',
+  'SettingsPage-',
   'toast-viewport-',
   'ImageCropDialog-',
   'ImageLightboxDialog-',
@@ -161,7 +147,7 @@ if (entryStats.gzipBytes > ENTRY_MAX_GZIP_BYTES) {
   );
 }
 
-for (const token of [...FORBIDDEN_IN_ENTRY, ...FORBIDDEN_IN_ENTRY_ONLY]) {
+for (const token of FORBIDDEN_IN_ENTRY) {
   if (entryStats.content.includes(token)) {
     fail(
       `Entry chunk ${entryFileName} must not contain "${token}". Code splitting regression detected.`,
@@ -176,30 +162,10 @@ if (missingPrefixes.length > 0) {
   fail(`Missing expected split chunks: ${missingPrefixes.join(', ')}`);
 }
 
-const communityFile = assetFiles.find((f) => f.startsWith('CommunityPage-'));
-const communityStats = getChunkStats(path.join(assetsDir, communityFile));
-if (communityStats.rawBytes > COMMUNITY_PAGE_MAX_RAW_BYTES) {
-  fail(
-    `CommunityPage chunk ${communityFile} raw size ${formatKb(communityStats.rawBytes)} exceeds budget ${formatKb(COMMUNITY_PAGE_MAX_RAW_BYTES)}.`,
-  );
-}
-if (communityStats.gzipBytes > COMMUNITY_PAGE_MAX_GZIP_BYTES) {
-  fail(
-    `CommunityPage chunk ${communityFile} gzip size ${formatKb(communityStats.gzipBytes)} exceeds budget ${formatKb(COMMUNITY_PAGE_MAX_GZIP_BYTES)}.`,
-  );
-}
-for (const token of FORBIDDEN_IN_ENTRY) {
-  if (communityStats.content.includes(token)) {
-    fail(
-      `CommunityPage chunk ${communityFile} must not contain "${token}". Code splitting regression detected.`,
-    );
-  }
-}
-
-// Verify static import graph starting from entry and CommunityPage never statically imports vendor-radix or adminApi
+// Verify static import graph starting from entry (which includes CommunityPage) never statically imports vendor-radix, adminApi, AdminPage, SettingsPage, or lazy Community chunks
 const staticImportRe = /import\s*[^"']*from\s*["']\.\/([^"']+)["']/g;
 const visitedStaticChunks = new Set();
-const staticQueue = [entryFileName, communityFile];
+const staticQueue = [entryFileName];
 while (staticQueue.length > 0) {
   const current = staticQueue.shift();
   if (!current || visitedStaticChunks.has(current)) continue;
@@ -221,9 +187,13 @@ while (staticQueue.length > 0) {
         `Initial load chunk ${current} statically imports ${importedFile}. Radix UI must be lazy-loaded on demand.`,
       );
     }
-    if (importedFile.startsWith('adminApi-')) {
+    if (
+      importedFile.startsWith('adminApi-') ||
+      importedFile.startsWith('AdminPage-') ||
+      importedFile.startsWith('SettingsPage-')
+    ) {
       fail(
-        `Initial load chunk ${current} statically imports ${importedFile}. Admin API must not be loaded on CommunityPage.`,
+        `Initial load chunk ${current} statically imports ${importedFile}. Admin/Settings routes and Admin API must remain lazy-loaded.`,
       );
     }
     if (
@@ -333,6 +303,9 @@ const vendorRadixStats = getChunkStats(path.join(assetsDir, vendorRadixFile));
 const adminFile = assetFiles.find((f) => f.startsWith('AdminPage-'));
 const adminStats = getChunkStats(path.join(assetsDir, adminFile));
 
+const settingsFile = assetFiles.find((f) => f.startsWith('SettingsPage-'));
+const settingsStats = getChunkStats(path.join(assetsDir, settingsFile));
+
 const cropFile = assetFiles.find((f) => f.startsWith('ImageCropDialog-'));
 const cropStats = getChunkStats(path.join(assetsDir, cropFile));
 
@@ -347,9 +320,6 @@ console.log(
   `  vendor-radix (${vendorRadixFile}): ${formatKb(vendorRadixStats.rawBytes)} raw | ${formatKb(vendorRadixStats.gzipBytes)} gzip`,
 );
 console.log(
-  `  CommunityPage (${communityFile}): ${formatKb(communityStats.rawBytes)} raw | ${formatKb(communityStats.gzipBytes)} gzip (budget <= ${formatKb(COMMUNITY_PAGE_MAX_RAW_BYTES)} raw / ${formatKb(COMMUNITY_PAGE_MAX_GZIP_BYTES)} gzip)`,
-);
-console.log(
   `  PostDetailView (${postDetailFile}): ${formatKb(postDetailStats.rawBytes)} raw | ${formatKb(postDetailStats.gzipBytes)} gzip`,
 );
 console.log(
@@ -360,6 +330,9 @@ console.log(
 );
 console.log(
   `  AdminPage (${adminFile}): ${formatKb(adminStats.rawBytes)} raw | ${formatKb(adminStats.gzipBytes)} gzip`,
+);
+console.log(
+  `  SettingsPage (${settingsFile}): ${formatKb(settingsStats.rawBytes)} raw | ${formatKb(settingsStats.gzipBytes)} gzip`,
 );
 console.log(
   `  ImageCropDialog (${cropFile}): ${formatKb(cropStats.rawBytes)} raw | ${formatKb(cropStats.gzipBytes)} gzip`,

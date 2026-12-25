@@ -3,12 +3,10 @@ import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { NetworkStatusBanner } from '@/components/NetworkStatusBanner';
 import { ToastProvider } from '@/components/ui/toast-context';
 import { APP_NAVIGATE_EVENT } from '@/lib/navigation';
+import { CommunityPage } from '@/pages/CommunityPage';
 
 const AdminPage = React.lazy(() =>
   import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })),
-);
-const CommunityPage = React.lazy(() =>
-  import('@/pages/CommunityPage').then((m) => ({ default: m.CommunityPage })),
 );
 const SettingsPage = React.lazy(() =>
   import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
