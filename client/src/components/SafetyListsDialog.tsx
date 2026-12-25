@@ -1,5 +1,4 @@
 import * as Tabs from '@radix-ui/react-tabs';
-import type { PostLanguageCode } from '@shared/languages';
 import {
   Ban,
   BellOff,
@@ -117,11 +116,6 @@ export interface SafetyListsPanelProps {
   onOpenDataExport?: () => void;
   onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
   onPostSubscriptionPolicyUpdated?: (policy: PostSubscriptionPolicy) => void;
-  onAccessibilityUpdated?: (requireAltText: boolean) => void;
-  onLanguagePreferencesUpdated?: (prefs: {
-    preferredLanguages: PostLanguageCode[];
-    defaultPostLanguage: PostLanguageCode | null;
-  }) => void;
   onChanged?: (message: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -136,11 +130,6 @@ export interface SafetyListsDialogProps {
   onOpenDataExport?: () => void;
   onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
   onPostSubscriptionPolicyUpdated?: (policy: PostSubscriptionPolicy) => void;
-  onAccessibilityUpdated?: (requireAltText: boolean) => void;
-  onLanguagePreferencesUpdated?: (prefs: {
-    preferredLanguages: PostLanguageCode[];
-    defaultPostLanguage: PostLanguageCode | null;
-  }) => void;
   onChanged?: (message: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -155,8 +144,6 @@ export function SafetyListsPanel({
   onOpenDataExport,
   onPrivacyUpdated,
   onPostSubscriptionPolicyUpdated,
-  onAccessibilityUpdated,
-  onLanguagePreferencesUpdated,
   onChanged,
 }: SafetyListsPanelProps) {
   const [tab, setTab] = React.useState<SafetyListsTab>(initialTab);
@@ -1119,8 +1106,6 @@ export function SafetyListsPanel({
               user={user}
               onPrivacyUpdated={onPrivacyUpdated}
               onPostSubscriptionPolicyUpdated={onPostSubscriptionPolicyUpdated}
-              onAccessibilityUpdated={onAccessibilityUpdated}
-              onLanguagePreferencesUpdated={onLanguagePreferencesUpdated}
               onFollowRequestsCountChange={setFollowRequestsTotal}
               onOpenUserProfile={(targetUserId) => {
                 onRequestClose?.();
@@ -1186,8 +1171,6 @@ export function SafetyListsDialog({
   onOpenDataExport,
   onPrivacyUpdated,
   onPostSubscriptionPolicyUpdated,
-  onAccessibilityUpdated,
-  onLanguagePreferencesUpdated,
   onChanged,
 }: SafetyListsDialogProps) {
   return (
@@ -1220,8 +1203,6 @@ export function SafetyListsDialog({
             onOpenDataExport={onOpenDataExport}
             onPrivacyUpdated={onPrivacyUpdated}
             onPostSubscriptionPolicyUpdated={onPostSubscriptionPolicyUpdated}
-            onAccessibilityUpdated={onAccessibilityUpdated}
-            onLanguagePreferencesUpdated={onLanguagePreferencesUpdated}
             onChanged={onChanged}
           />
         </SettingsDialogBody>

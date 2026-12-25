@@ -1,12 +1,6 @@
 import {
-  Bell,
   Check,
-  Download,
-  List,
   LogOut,
-  Settings,
-  Shield,
-  ShieldCheck,
   SlidersHorizontal,
   User as UserIcon,
   UserPlus,
@@ -32,12 +26,6 @@ const ACCOUNT_MENU_ICONS: Record<AccountMenuActionId, typeof UserPlus> = {
   'add-account': UserPlus,
   'view-profile': UserIcon,
   'settings-center': SlidersHorizontal,
-  'edit-profile': Settings,
-  'user-lists': List,
-  notifications: Bell,
-  'privacy-safety': Shield,
-  'account-security': ShieldCheck,
-  'data-export': Download,
 };
 
 interface MobileAccountDialogProps {
@@ -50,12 +38,6 @@ interface MobileAccountDialogProps {
   onAddAccount: () => void;
   onViewProfile: () => void;
   onOpenSettingsCenter?: () => void;
-  onEditProfile: () => void;
-  onOpenUserLists?: () => void;
-  onOpenNotificationSettings: () => void;
-  onOpenSafetyLists: () => void;
-  onOpenAccountSecurity?: () => void;
-  onOpenDataExport: () => void;
   onLogout: (options?: { userId?: string; all?: boolean }) => void;
 }
 
@@ -69,12 +51,6 @@ export function MobileAccountDialog({
   onAddAccount,
   onViewProfile,
   onOpenSettingsCenter,
-  onEditProfile,
-  onOpenUserLists,
-  onOpenNotificationSettings,
-  onOpenSafetyLists,
-  onOpenAccountSecurity,
-  onOpenDataExport,
   onLogout,
 }: MobileAccountDialogProps) {
   if (!user) return null;
@@ -83,12 +59,6 @@ export function MobileAccountDialog({
     'add-account': onAddAccount,
     'view-profile': onViewProfile,
     'settings-center': onOpenSettingsCenter,
-    'edit-profile': onEditProfile,
-    'user-lists': onOpenUserLists,
-    notifications: onOpenNotificationSettings,
-    'privacy-safety': onOpenSafetyLists,
-    'account-security': onOpenAccountSecurity,
-    'data-export': onOpenDataExport,
   };
 
   return (

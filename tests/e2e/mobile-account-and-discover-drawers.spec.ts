@@ -80,8 +80,11 @@ test.describe('Mobile account dialog & discover drawer', () => {
       dialog.getByRole('button', { name: '查看主页' }),
     ).toBeVisible();
     await expect(
-      dialog.getByRole('button', { name: '编辑资料' }),
+      dialog.getByRole('button', { name: '设置中心' }),
     ).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '编辑资料' })).toHaveCount(
+      0,
+    );
     await expect(
       dialog.getByRole('button', { name: '退出当前账号' }),
     ).toBeVisible();

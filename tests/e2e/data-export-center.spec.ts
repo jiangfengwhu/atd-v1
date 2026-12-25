@@ -178,15 +178,18 @@ test.describe('Personal Data Export Center E2E', () => {
     const mobileDialog = page.getByTestId('mobile-account-dialog');
     await expect(mobileDialog).toBeVisible();
     await expect(
-      page.getByTestId('mobile-account-data-export-btn'),
+      page.getByTestId('mobile-account-settings-center-btn'),
     ).toBeVisible();
 
     await page.screenshot({
       path: '/tmp/mobile-account-export-entry.png',
     });
 
-    await page.getByTestId('mobile-account-data-export-btn').click();
-    await expect(exportDialog).toBeVisible();
+    await page.getByTestId('mobile-account-settings-center-btn').click();
+    await expect(page.getByTestId('settings-mobile-nav')).toBeVisible();
+    await page.getByTestId('settings-mobile-nav-export').click();
+    await expect(page.getByTestId('settings-section-export')).toBeVisible();
+    await expect(page.getByTestId('export-full-json-btn')).toBeVisible();
 
     await page.screenshot({
       path: '/tmp/data-export-dialog-mobile.png',

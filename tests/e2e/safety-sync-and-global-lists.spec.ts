@@ -177,26 +177,28 @@ test.describe('Cross-view safety sync & global privacy lists', () => {
       await page.goto(`/users/${userB.id}`, { waitUntil: 'networkidle' });
       await expect(page.getByText('你已拉黑该用户')).toBeVisible();
 
-      // Open desktop account menu -> Privacy & Safety (global entry)
+      // Open desktop account menu -> Settings Center -> Privacy & Safety -> Blocks tab
       await page.locator('button[aria-label^="个人资料"]').click();
       await expect(
-        page.getByTestId('desktop-account-safety-lists-btn'),
+        page.getByTestId('desktop-account-settings-center-btn'),
       ).toBeVisible();
       await page.screenshot({ path: '/tmp/desktop-account-safety-menu.png' });
 
-      await page.getByTestId('desktop-account-safety-lists-btn').click();
-      const safetyDialog = page.getByTestId('safety-lists-dialog');
-      await expect(safetyDialog).toBeVisible();
-      await expect(safetyDialog).toContainText(userB.nickname);
+      await page.getByTestId('desktop-account-settings-center-btn').click();
+      await expect(page.getByTestId('settings-page')).toBeVisible();
+      await page.getByTestId('settings-nav-privacy').click();
+      const safetySection = page.getByTestId('settings-section-privacy');
+      await expect(safetySection).toBeVisible();
+      await safetySection.getByTestId('safety-tab-blocks').click();
+      await expect(safetySection).toContainText(userB.nickname);
       await page.screenshot({ path: '/tmp/global-safety-lists-dialog.png' });
 
-      // Unblock from global SafetyListsDialog
-      await safetyDialog.getByRole('button', { name: '解除拉黑' }).click();
-      await expect(safetyDialog).not.toContainText(userB.nickname);
-      await page.keyboard.press('Escape');
-      await expect(safetyDialog).toBeHidden();
+      // Unblock from /settings/privacy
+      await safetySection.getByRole('button', { name: '解除拉黑' }).click();
+      await expect(safetySection).not.toContainText(userB.nickname);
 
-      // Mounted ProfileView updates immediately without reload
+      // Return to User B's profile and verify blocked state is cleared
+      await page.goto(`/users/${userB.id}`, { waitUntil: 'networkidle' });
       await expect(page.getByText('你已拉黑该用户')).toHaveCount(0);
 
       // Navigating to Feed (latest) re-fetches and restores User B's post
@@ -264,24 +266,28 @@ test.describe('Cross-view safety sync & global privacy lists', () => {
 
       await expect(page.getByTestId('dm-blocked-by-me-banner')).toBeVisible();
 
-      // Open global SafetyListsDialog from desktop account menu while staying on MessagesView
+      // Open Settings Center -> Privacy & Safety -> Blocks tab to unblock User B
       await page.locator('button[aria-label^="个人资料"]').click();
-      await page.getByTestId('desktop-account-safety-lists-btn').click();
-      const safetyDialog = page.getByTestId('safety-lists-dialog');
-      await expect(safetyDialog).toBeVisible();
-      await expect(safetyDialog).toContainText(userB.nickname);
-      await safetyDialog.getByRole('button', { name: '解除拉黑' }).click();
-      await expect(safetyDialog).not.toContainText(userB.nickname);
-      await page.keyboard.press('Escape');
+      await page.getByTestId('desktop-account-settings-center-btn').click();
+      await expect(page.getByTestId('settings-page')).toBeVisible();
+      await page.getByTestId('settings-nav-privacy').click();
+      const safetySection = page.getByTestId('settings-section-privacy');
+      await expect(safetySection).toBeVisible();
+      await safetySection.getByTestId('safety-tab-blocks').click();
+      await expect(safetySection).toContainText(userB.nickname);
+      await safetySection.getByRole('button', { name: '解除拉黑' }).click();
+      await expect(safetySection).not.toContainText(userB.nickname);
 
-      // Mounted MessagesView immediately clears blocked banner
+      // Return to MessagesView and verify blocked banner is cleared
+      await page.goto('/messages', { waitUntil: 'networkidle' });
+      await page.getByText(userB.nickname).first().click();
       await expect(page.getByTestId('dm-blocked-by-me-banner')).toHaveCount(0);
     } finally {
       await ctxB.dispose();
     }
   });
 
-  test('MobileAccountDialog exposes Privacy & Safety entry and opens SafetyListsDialog within two taps', async ({
+  test('MobileAccountDialog exposes Settings Center entry and navigates to /settings/privacy', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -292,13 +298,15 @@ test.describe('Cross-view safety sync & global privacy lists', () => {
     const mobileDialog = page.getByTestId('mobile-account-dialog');
     await expect(mobileDialog).toBeVisible();
 
-    const safetyBtn = page.getByTestId('mobile-account-safety-lists-btn');
-    await expect(safetyBtn).toBeVisible();
+    const settingsBtn = page.getByTestId('mobile-account-settings-center-btn');
+    await expect(settingsBtn).toBeVisible();
     await page.screenshot({ path: '/tmp/mobile-account-safety-entry.png' });
 
-    // Tap 2: open SafetyListsDialog
-    await safetyBtn.click();
-    await expect(page.getByTestId('safety-lists-dialog')).toBeVisible();
+    // Tap 2: open Settings Center and switch to Privacy section
+    await settingsBtn.click();
+    await expect(page.getByTestId('settings-mobile-nav')).toBeVisible();
+    await page.getByTestId('settings-mobile-nav-privacy').click();
+    await expect(page.getByTestId('settings-section-privacy')).toBeVisible();
   });
 
   test('Feed ReportDialog quick-mute removes both original posts and repost cards', async ({
