@@ -22,6 +22,7 @@ import {
 import {
   type DmReactionItem,
   pushUserEvent,
+  pushUserEventWithResult,
   type SharedPostSummary,
 } from '../lib/realtime';
 import { getBlockStateBetween } from '../lib/safety';
@@ -30,6 +31,11 @@ import {
   isValidUploadPath,
   sanitizeDmImages,
 } from '../lib/validation';
+import {
+  buildDmWebPushPayload,
+  deliverOfflineWebPushForUser,
+  isWebPushConfigured,
+} from '../lib/web-push';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
 
@@ -1016,8 +1022,8 @@ messageRoutes.post('/with/:peerId', async (c) => {
         getMessagesUnreadCount(c.env.DB, user.id),
       ]);
 
-      await Promise.all([
-        pushUserEvent(c.env, peerId, {
+      const [receiverPushRes] = await Promise.all([
+        pushUserEventWithResult(c.env, peerId, {
           type: 'dm:new',
           message: messagePayload,
           sender: senderPayload,
@@ -1032,6 +1038,21 @@ messageRoutes.post('/with/:peerId', async (c) => {
           totalUnread: senderUnread,
         }),
       ]);
+
+      if (
+        receiverPushRes.ok &&
+        receiverPushRes.delivered === 0 &&
+        isWebPushConfigured(c.env)
+      ) {
+        await deliverOfflineWebPushForUser(c.env, {
+          userId: peerId,
+          alertKey: 'dm',
+          payload: buildDmWebPushPayload({
+            sender: senderPayload,
+            message: messagePayload,
+          }),
+        });
+      }
     },
     'dm-send-realtime-push',
   );

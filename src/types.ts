@@ -27,6 +27,10 @@ export interface Bindings {
   IMPORT_CSV_MAX_PER_WINDOW?: string;
   REALTIME_PUSH_BUDGET_SINGLE?: string | number;
   REALTIME_PUSH_BUDGET_SCHEDULED?: string | number;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
+  WEB_PUSH_FANOUT_BUDGET?: string | number;
 }
 
 export interface AuthUser {

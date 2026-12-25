@@ -2,6 +2,7 @@ import type {
   D1Database,
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
+import { notificationTypeToPushAlertKey } from '../../shared/web-push';
 import type { Bindings } from '../types';
 import { projectProtectedContent } from './content-protection';
 import {
@@ -26,6 +27,12 @@ import {
   mapModerationListGateRow,
   shouldSuppressNotificationByMutedWords,
 } from './safety';
+import {
+  buildNotificationWebPushPayload,
+  createWebPushFanoutBudget,
+  deliverOfflineWebPushForUser,
+  isWebPushConfigured,
+} from './web-push';
 
 export type NotificationType =
   | 'comment'
@@ -987,7 +994,15 @@ export function buildSerializedNotificationStatement(
  * Create or deduplicate an unread notification and push it via WebSocket.
  */
 export async function createOrUpdateNotification(
-  env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
+  env: Pick<
+    Bindings,
+    | 'DB'
+    | 'USER_REALTIME'
+    | 'VAPID_PUBLIC_KEY'
+    | 'VAPID_PRIVATE_KEY'
+    | 'VAPID_SUBJECT'
+    | 'WEB_PUSH_FANOUT_BUDGET'
+  >,
   params: {
     recipientId: string;
     actorId: string;
@@ -996,6 +1011,7 @@ export async function createOrUpdateNotification(
     commentId?: string | null;
     contentPreview?: string;
     realtimeBudget?: RealtimePushBudget;
+    webPushFetchImpl?: typeof fetch;
   },
 ): Promise<void> {
   const { recipientId, actorId, type } = params;
@@ -1208,7 +1224,7 @@ export async function createOrUpdateNotification(
   );
 
   if (notification) {
-    await pushUserEvent(
+    const pushRes = await pushUserEventWithResult(
       env,
       recipientId,
       {
@@ -1222,6 +1238,15 @@ export async function createOrUpdateNotification(
         source: `notification:${type}`,
       },
     );
+
+    if (pushRes.ok && pushRes.delivered === 0 && isWebPushConfigured(env)) {
+      await deliverOfflineWebPushForUser(env, {
+        userId: recipientId,
+        alertKey: notificationTypeToPushAlertKey(type),
+        payload: buildNotificationWebPushPayload(notification),
+        fetchImpl: params.webPushFetchImpl,
+      });
+    }
   }
 }
 
@@ -1315,7 +1340,15 @@ async function runWithConcurrencyLimit<T>(
  * - Batched unread-by-type aggregation and bounded-concurrency `pushUserEvent` delivery
  */
 export async function createOrUpdateNotificationsBatch(
-  env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
+  env: Pick<
+    Bindings,
+    | 'DB'
+    | 'USER_REALTIME'
+    | 'VAPID_PUBLIC_KEY'
+    | 'VAPID_PRIVATE_KEY'
+    | 'VAPID_SUBJECT'
+    | 'WEB_PUSH_FANOUT_BUDGET'
+  >,
   params: CreateOrUpdateNotificationsBatchParams,
 ): Promise<CreateOrUpdateNotificationsBatchResult> {
   const { actorId, type } = params;
@@ -1790,6 +1823,10 @@ export async function createOrUpdateNotificationsBatch(
       ),
     );
 
+    const webPushBudget = isWebPushConfigured(env)
+      ? createWebPushFanoutBudget(env)
+      : null;
+
     await runWithConcurrencyLimit(
       pushTargets,
       pushConcurrency,
@@ -1840,6 +1877,14 @@ export async function createOrUpdateNotificationsBatch(
         );
         if (pushRes.ok) {
           result.pushedCount += 1;
+          if (pushRes.delivered === 0 && webPushBudget) {
+            await deliverOfflineWebPushForUser(env, {
+              userId: plan.recipientId,
+              alertKey: notificationTypeToPushAlertKey(type),
+              payload: buildNotificationWebPushPayload(notification),
+              budget: webPushBudget,
+            });
+          }
         }
       },
     );

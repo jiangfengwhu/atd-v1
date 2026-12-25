@@ -10,6 +10,12 @@ import type {
   ProfileLinkVerificationSummary,
   ProfileLinkVerifyFailureCode,
 } from '@shared/profile-links';
+import type {
+  PushAlertKey,
+  PushAlerts,
+  PushSubscriptionItem,
+  PushSubscriptionStatusResponse,
+} from '@shared/web-push';
 
 export type {
   CloudPostDraftDto,
@@ -18,6 +24,10 @@ export type {
   ProfileLinkVerificationResult,
   ProfileLinkVerificationSummary,
   ProfileLinkVerifyFailureCode,
+  PushAlertKey,
+  PushAlerts,
+  PushSubscriptionItem,
+  PushSubscriptionStatusResponse,
 };
 
 export type DmPolicy = 'everyone' | 'following' | 'none';
@@ -2625,6 +2635,47 @@ export const api = {
       {
         method: 'PUT',
         body: JSON.stringify(payload),
+      },
+    ),
+
+  getPushSubscription: (endpoint?: string) => {
+    const qs = endpoint ? `?endpoint=${encodeURIComponent(endpoint)}` : '';
+    return requestJson<PushSubscriptionStatusResponse>(
+      `/api/notifications/push-subscription${qs}`,
+    );
+  },
+
+  savePushSubscription: (payload: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    alerts?: Partial<PushAlerts>;
+  }) =>
+    requestJson<{ ok: true; subscription: PushSubscriptionItem }>(
+      '/api/notifications/push-subscription',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  updatePushSubscriptionAlerts: (payload: {
+    endpoint: string;
+    alerts: Partial<PushAlerts>;
+  }) =>
+    requestJson<{ ok: true; subscription: PushSubscriptionItem }>(
+      '/api/notifications/push-subscription',
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deletePushSubscription: (endpoint: string) =>
+    requestJson<{ ok: true; deleted: boolean }>(
+      '/api/notifications/push-subscription',
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ endpoint }),
       },
     ),
 

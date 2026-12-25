@@ -1,4 +1,9 @@
 import { Hono } from 'hono';
+import {
+  DEFAULT_PUSH_ALERTS,
+  normalizePushAlerts,
+  validatePushAlertsPatch,
+} from '../../shared/web-push';
 import { runInBackground } from '../lib/background';
 import {
   buildNotificationsFilteredCountStatement,
@@ -31,6 +36,13 @@ import {
   buildNotificationThreadMuteFilter,
   buildNotificationVisibilityFilter,
 } from '../lib/safety';
+import {
+  getVapidConfig,
+  type PushSubscriptionRow,
+  serializePushSubscriptionRow,
+  validatePushEndpoint,
+  validatePushKeys,
+} from '../lib/web-push';
 import type { AppEnv } from '../types';
 import { getSessionUser, getSessionUserForNotifications } from './auth';
 import { buildMessagesUnreadCountStatement } from './messages';
@@ -1052,4 +1064,266 @@ notificationRoutes.put('/preferences', async (c) => {
     nextPreferences,
   );
   return c.json({ ok: true, preferences });
+});
+
+notificationRoutes.get('/push-subscription', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const vapid = getVapidConfig(c.env);
+  if (!vapid) {
+    return c.json({
+      supported: false,
+      vapidPublicKey: null,
+      subscription: null,
+      subscriptionCount: 0,
+      defaultAlerts: DEFAULT_PUSH_ALERTS,
+    });
+  }
+
+  const endpointParam = c.req.query('endpoint')?.trim() ?? '';
+  const [countRow, currentRow] = await Promise.all([
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE user_id = ?',
+    )
+      .bind(user.id)
+      .first<{ cnt?: number }>(),
+    endpointParam
+      ? c.env.DB.prepare(
+          `SELECT id, endpoint, alerts_json, created_at, updated_at
+             FROM push_subscriptions
+            WHERE user_id = ? AND endpoint = ?
+            LIMIT 1`,
+        )
+          .bind(user.id, endpointParam)
+          .first<
+            Pick<
+              PushSubscriptionRow,
+              'id' | 'endpoint' | 'alerts_json' | 'created_at' | 'updated_at'
+            >
+          >()
+      : Promise.resolve(null),
+  ]);
+
+  return c.json({
+    supported: true,
+    vapidPublicKey: vapid.publicKey,
+    subscription: currentRow ? serializePushSubscriptionRow(currentRow) : null,
+    subscriptionCount: Number(countRow?.cnt ?? 0),
+    defaultAlerts: DEFAULT_PUSH_ALERTS,
+  });
+});
+
+notificationRoutes.post('/push-subscription', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const vapid = getVapidConfig(c.env);
+  if (!vapid) {
+    return c.json({ error: '服务端尚未启用浏览器离线推送服务' }, 503);
+  }
+
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ error: '推送订阅参数无效' }, 400);
+  }
+
+  const endpointCheck = validatePushEndpoint(body.endpoint);
+  if (!endpointCheck.ok) {
+    return c.json({ error: endpointCheck.error }, 400);
+  }
+
+  const keysObj =
+    body.keys && typeof body.keys === 'object' && !Array.isArray(body.keys)
+      ? (body.keys as Record<string, unknown>)
+      : null;
+  const keysCheck = validatePushKeys(
+    keysObj?.p256dh ?? body.p256dh,
+    keysObj?.auth ?? body.auth,
+  );
+  if (!keysCheck.ok) {
+    return c.json({ error: keysCheck.error }, 400);
+  }
+
+  let alerts = { ...DEFAULT_PUSH_ALERTS };
+  if (body.alerts !== undefined) {
+    const patchCheck = validatePushAlertsPatch(body.alerts);
+    if (!patchCheck.ok) {
+      return c.json({ error: patchCheck.error }, 400);
+    }
+    alerts = normalizePushAlerts(patchCheck.patch, DEFAULT_PUSH_ALERTS);
+  }
+
+  const nowIso = new Date().toISOString();
+  const userAgent = (c.req.header('user-agent') ?? '').slice(0, 256);
+
+  // Prevent cross-account subscription leakage on shared browsers
+  await c.env.DB.prepare(
+    'DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id != ?',
+  )
+    .bind(endpointCheck.normalized, user.id)
+    .run();
+
+  const existing = await c.env.DB.prepare(
+    `SELECT id, alerts_json, created_at
+       FROM push_subscriptions
+      WHERE user_id = ? AND endpoint = ?
+      LIMIT 1`,
+  )
+    .bind(user.id, endpointCheck.normalized)
+    .first<{ id: string; alerts_json: string; created_at: string }>();
+
+  const finalAlerts =
+    existing && body.alerts === undefined
+      ? normalizePushAlerts(
+          (() => {
+            try {
+              return JSON.parse(existing.alerts_json);
+            } catch {
+              return DEFAULT_PUSH_ALERTS;
+            }
+          })(),
+          DEFAULT_PUSH_ALERTS,
+        )
+      : alerts;
+
+  const id = existing?.id ?? crypto.randomUUID();
+  const createdAt = existing?.created_at ?? nowIso;
+
+  await c.env.DB.prepare(
+    `INSERT INTO push_subscriptions (
+       id, user_id, endpoint, p256dh, auth, alerts_json, user_agent, created_at, updated_at
+     )
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, endpoint) DO UPDATE SET
+       p256dh = excluded.p256dh,
+       auth = excluded.auth,
+       alerts_json = excluded.alerts_json,
+       user_agent = excluded.user_agent,
+       last_error_at = NULL,
+       last_error_status = NULL,
+       updated_at = excluded.updated_at`,
+  )
+    .bind(
+      id,
+      user.id,
+      endpointCheck.normalized,
+      keysCheck.p256dh,
+      keysCheck.auth,
+      JSON.stringify(finalAlerts),
+      userAgent,
+      createdAt,
+      nowIso,
+    )
+    .run();
+
+  return c.json(
+    {
+      ok: true,
+      subscription: {
+        id,
+        endpoint: endpointCheck.normalized,
+        alerts: finalAlerts,
+        createdAt,
+        updatedAt: nowIso,
+      },
+    },
+    existing ? 200 : 201,
+  );
+});
+
+notificationRoutes.put('/push-subscription', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ error: '推送订阅更新参数无效' }, 400);
+  }
+
+  const endpointCheck = validatePushEndpoint(body.endpoint);
+  if (!endpointCheck.ok) {
+    return c.json({ error: endpointCheck.error }, 400);
+  }
+
+  const patchCheck = validatePushAlertsPatch(body.alerts);
+  if (!patchCheck.ok) {
+    return c.json({ error: patchCheck.error }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    `SELECT id, endpoint, alerts_json, created_at, updated_at
+       FROM push_subscriptions
+      WHERE user_id = ? AND endpoint = ?
+      LIMIT 1`,
+  )
+    .bind(user.id, endpointCheck.normalized)
+    .first<
+      Pick<
+        PushSubscriptionRow,
+        'id' | 'endpoint' | 'alerts_json' | 'created_at' | 'updated_at'
+      >
+    >();
+
+  if (!existing) {
+    return c.json({ error: '当前设备的推送订阅不存在，请重新开启' }, 404);
+  }
+
+  const currentAlerts = serializePushSubscriptionRow(existing).alerts;
+  const nextAlerts = normalizePushAlerts(patchCheck.patch, currentAlerts);
+  const nowIso = new Date().toISOString();
+
+  await c.env.DB.prepare(
+    `UPDATE push_subscriptions
+        SET alerts_json = ?, updated_at = ?
+      WHERE id = ? AND user_id = ?`,
+  )
+    .bind(JSON.stringify(nextAlerts), nowIso, existing.id, user.id)
+    .run();
+
+  return c.json({
+    ok: true,
+    subscription: {
+      id: existing.id,
+      endpoint: existing.endpoint,
+      alerts: nextAlerts,
+      createdAt: existing.created_at,
+      updatedAt: nowIso,
+    },
+  });
+});
+
+notificationRoutes.delete('/push-subscription', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  const rawEndpoint =
+    (body && typeof body === 'object' && !Array.isArray(body)
+      ? body.endpoint
+      : undefined) ?? c.req.query('endpoint');
+
+  const endpointCheck = validatePushEndpoint(rawEndpoint);
+  if (!endpointCheck.ok) {
+    return c.json({ error: endpointCheck.error }, 400);
+  }
+
+  const deleteRes = await c.env.DB.prepare(
+    'DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?',
+  )
+    .bind(user.id, endpointCheck.normalized)
+    .run();
+
+  return c.json({
+    ok: true,
+    deleted: Number(deleteRes.meta.changes ?? 0) > 0,
+  });
 });
