@@ -278,4 +278,269 @@ test.describe
       await viewerCtx.close();
       await privateCtx.close();
     });
+
+    test('3. 关注与粉丝弹窗支持防抖关键词搜索、关系筛选标签、空态重置与关闭自动重置，未登录隐藏关系筛选', async ({
+      browser,
+    }) => {
+      const rand = Math.random().toString(36).slice(2, 6);
+
+      const viewerCtx = await browser.newContext({
+        viewport: { width: 1280, height: 900 },
+      });
+      const page = await viewerCtx.newPage();
+      const viewer = await loginUser(
+        page.request,
+        makeEmail('filter-viewer'),
+        `筛选查看者${rand}`,
+      );
+
+      const mutualCtx = await browser.newContext();
+      const mutualUser = await loginUser(
+        mutualCtx.request,
+        makeEmail('filter-mutual'),
+        `互关设计师${rand}`,
+      );
+      expect(
+        (
+          await mutualCtx.request.patch('/api/auth/profile', {
+            data: { bio: `专注前端与Rust_${rand}` },
+          })
+        ).status(),
+      ).toBe(200);
+
+      const followingOnlyCtx = await browser.newContext();
+      const followingOnlyUser = await loginUser(
+        followingOnlyCtx.request,
+        makeEmail('filter-out'),
+        `单向关注${rand}`,
+      );
+      expect(
+        (
+          await followingOnlyCtx.request.patch('/api/auth/profile', {
+            data: { bio: `摄影爱好者${rand}` },
+          })
+        ).status(),
+      ).toBe(200);
+
+      const followerOnlyCtx = await browser.newContext();
+      const followerOnlyUser = await loginUser(
+        followerOnlyCtx.request,
+        makeEmail('filter-in'),
+        `单向粉丝${rand}`,
+      );
+      expect(
+        (
+          await followerOnlyCtx.request.patch('/api/auth/profile', {
+            data: { bio: `后端工程师${rand}` },
+          })
+        ).status(),
+      ).toBe(200);
+
+      // Establish follow relationships:
+      // viewer <-> mutualUser
+      // viewer -> followingOnlyUser
+      // followerOnlyUser -> viewer
+      expect(
+        (
+          await page.request.post(
+            `/api/users/${encodeURIComponent(mutualUser.user.id)}/follow`,
+          )
+        ).status(),
+      ).toBe(200);
+      expect(
+        (
+          await mutualCtx.request.post(
+            `/api/users/${encodeURIComponent(viewer.user.id)}/follow`,
+          )
+        ).status(),
+      ).toBe(200);
+      expect(
+        (
+          await page.request.post(
+            `/api/users/${encodeURIComponent(followingOnlyUser.user.id)}/follow`,
+          )
+        ).status(),
+      ).toBe(200);
+      expect(
+        (
+          await followerOnlyCtx.request.post(
+            `/api/users/${encodeURIComponent(viewer.user.id)}/follow`,
+          )
+        ).status(),
+      ).toBe(200);
+
+      await page.goto(`/users/${encodeURIComponent(viewer.user.id)}`);
+      const followingBtn = page
+        .locator('main button')
+        .filter({ hasText: /^\d+\s*关注$/ })
+        .first();
+      await expect(followingBtn).toBeVisible({ timeout: 10000 });
+      await followingBtn.click();
+
+      const modal = page.getByRole('dialog');
+      await expect(modal).toBeVisible({ timeout: 5000 });
+      await expect(modal.getByText(mutualUser.user.nickname)).toBeVisible({
+        timeout: 5000,
+      });
+      await expect(
+        modal.getByText(followingOnlyUser.user.nickname),
+      ).toBeVisible({ timeout: 5000 });
+
+      const searchInput = modal.getByTestId('follows-modal-search-input');
+      await expect(searchInput).toBeVisible();
+      await expect(
+        modal.getByTestId('follows-modal-relation-tabs'),
+      ).toBeVisible();
+
+      // Switch to 互相关注 tab
+      await modal.getByTestId('follows-modal-relation-mutual').click();
+      await expect(modal.getByText(mutualUser.user.nickname)).toBeVisible({
+        timeout: 5000,
+      });
+      await expect(
+        modal.getByText(followingOnlyUser.user.nickname),
+      ).toHaveCount(0);
+
+      await page.screenshot({
+        path: '/tmp/follows-modal-filter-mutual.png',
+      });
+
+      // Switch to 未回关 tab
+      await modal
+        .getByTestId('follows-modal-relation-not_following_back')
+        .click();
+      await expect(
+        modal.getByText(followingOnlyUser.user.nickname),
+      ).toBeVisible({ timeout: 5000 });
+      await expect(modal.getByText(mutualUser.user.nickname)).toHaveCount(0);
+
+      // Switch back to 全部
+      await modal.getByTestId('follows-modal-relation-all').click();
+      await expect(modal.getByText(mutualUser.user.nickname)).toBeVisible({
+        timeout: 5000,
+      });
+      await expect(
+        modal.getByText(followingOnlyUser.user.nickname),
+      ).toBeVisible({ timeout: 5000 });
+
+      // Debounced keyword search matching bio with underscore wildcard
+      await searchInput.fill(`rust_${rand}`);
+      await expect(modal.getByText(mutualUser.user.nickname)).toBeVisible({
+        timeout: 5000,
+      });
+      await expect(
+        modal.getByText(followingOnlyUser.user.nickname),
+      ).toHaveCount(0);
+
+      await page.screenshot({
+        path: '/tmp/follows-modal-search-bio.png',
+      });
+
+      // Clear search via clear button
+      await modal.getByTestId('follows-modal-search-clear-btn').click();
+      await expect(searchInput).toHaveValue('');
+      await expect(
+        modal.getByText(followingOnlyUser.user.nickname),
+      ).toBeVisible({ timeout: 5000 });
+
+      // Empty filtered state + one-click reset button
+      await searchInput.fill(`无匹配关键词${rand}`);
+      await expect(
+        modal.getByTestId('follows-modal-empty-filtered'),
+      ).toBeVisible({ timeout: 5000 });
+      await expect(modal.getByText('没有匹配的账号')).toBeVisible();
+      await modal.getByTestId('follows-modal-filter-reset-btn').click();
+      await expect(searchInput).toHaveValue('');
+      await expect(modal.getByText(mutualUser.user.nickname)).toBeVisible({
+        timeout: 5000,
+      });
+      await expect(
+        modal.getByText(followingOnlyUser.user.nickname),
+      ).toBeVisible({ timeout: 5000 });
+
+      // Closing modal resets search and relation filter
+      await searchInput.fill(`互关设计师${rand}`);
+      await modal.getByTestId('follows-modal-relation-mutual').click();
+      await expect(
+        modal.getByText(followingOnlyUser.user.nickname),
+      ).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      await expect(modal).toBeHidden({ timeout: 5000 });
+
+      await followingBtn.click();
+      await expect(modal).toBeVisible({ timeout: 5000 });
+      await expect(searchInput).toHaveValue('');
+      await expect(
+        modal.getByTestId('follows-modal-relation-all'),
+      ).toHaveAttribute('aria-selected', 'true');
+      await expect(modal.getByText(mutualUser.user.nickname)).toBeVisible({
+        timeout: 5000,
+      });
+      await expect(
+        modal.getByText(followingOnlyUser.user.nickname),
+      ).toBeVisible({ timeout: 5000 });
+
+      await page.keyboard.press('Escape');
+      await expect(modal).toBeHidden({ timeout: 5000 });
+
+      // Followers modal relation filtering
+      const followersBtn = page
+        .locator('main button')
+        .filter({ hasText: /^\d+\s*粉丝$/ })
+        .first();
+      await followersBtn.click();
+      await expect(modal).toBeVisible({ timeout: 5000 });
+      await expect(modal.getByText(mutualUser.user.nickname)).toBeVisible({
+        timeout: 5000,
+      });
+      await expect(modal.getByText(followerOnlyUser.user.nickname)).toBeVisible(
+        { timeout: 5000 },
+      );
+
+      await modal
+        .getByTestId('follows-modal-relation-not_following_back')
+        .click();
+      await expect(modal.getByText(followerOnlyUser.user.nickname)).toBeVisible(
+        { timeout: 5000 },
+      );
+      await expect(modal.getByText(mutualUser.user.nickname)).toHaveCount(0);
+
+      // Unauthenticated visitor sees search input but NOT relation tabs
+      const anonCtx = await browser.newContext({
+        viewport: { width: 1280, height: 900 },
+      });
+      const anonPage = await anonCtx.newPage();
+      await anonPage.goto(`/users/${encodeURIComponent(viewer.user.id)}`);
+      const anonFollowingBtn = anonPage
+        .locator('main button')
+        .filter({ hasText: /^\d+\s*关注$/ })
+        .first();
+      await expect(anonFollowingBtn).toBeVisible({ timeout: 10000 });
+      await anonFollowingBtn.click();
+
+      const anonModal = anonPage.getByRole('dialog');
+      await expect(anonModal).toBeVisible({ timeout: 5000 });
+      await expect(
+        anonModal.getByTestId('follows-modal-search-input'),
+      ).toBeVisible();
+      await expect(
+        anonModal.getByTestId('follows-modal-relation-tabs'),
+      ).toHaveCount(0);
+
+      await anonModal
+        .getByTestId('follows-modal-search-input')
+        .fill(mutualUser.user.nickname);
+      await expect(anonModal.getByText(mutualUser.user.nickname)).toBeVisible({
+        timeout: 5000,
+      });
+      await expect(
+        anonModal.getByText(followingOnlyUser.user.nickname),
+      ).toHaveCount(0);
+
+      await anonCtx.close();
+      await viewerCtx.close();
+      await mutualCtx.close();
+      await followingOnlyCtx.close();
+      await followerOnlyCtx.close();
+    });
   });

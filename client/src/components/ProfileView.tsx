@@ -1409,6 +1409,12 @@ function ProfileViewInner({
   const [followsModalType, setFollowsModalType] = React.useState<
     'following' | 'followers' | 'known-followers' | null
   >(null);
+  const [followsSearchInput, setFollowsSearchInput] = React.useState('');
+  const [followsDebouncedQuery, setFollowsDebouncedQuery] = React.useState('');
+  const [followsRelationFilter, setFollowsRelationFilter] = React.useState<
+    'all' | 'mutual' | 'not_following_back'
+  >('all');
+  const followsListScrollRef = React.useRef<HTMLDivElement | null>(null);
 
   const [cropSrc, setCropSrc] = React.useState<string | null>(null);
   const [cropMode, setCropMode] = React.useState<'avatar' | 'banner'>('avatar');
@@ -1574,13 +1580,72 @@ function ProfileViewInner({
       const res =
         followsModalType === 'known-followers'
           ? await api.getKnownFollowers(profile.id, limit, offset)
-          : await api.getFollows(profile.id, followsModalType, limit, offset);
+          : await api.getFollows(profile.id, followsModalType, limit, offset, {
+              q: followsDebouncedQuery || undefined,
+              relation: currentUser ? followsRelationFilter : 'all',
+            });
       return {
         items: res.users,
         total: res.total,
       };
     },
   });
+
+  const isFollowsSearchableModal =
+    followsModalType === 'following' || followsModalType === 'followers';
+  const effectiveFollowsRelation = currentUser ? followsRelationFilter : 'all';
+  const hasActiveFollowsFilter =
+    isFollowsSearchableModal &&
+    (followsDebouncedQuery.length > 0 || effectiveFollowsRelation !== 'all');
+
+  React.useEffect(() => {
+    if (!isFollowsSearchableModal) return;
+    const trimmed = followsSearchInput.trim();
+    if (trimmed === followsDebouncedQuery) return;
+    const timer = window.setTimeout(() => {
+      setFollowsDebouncedQuery(trimmed);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [isFollowsSearchableModal, followsSearchInput, followsDebouncedQuery]);
+
+  React.useEffect(() => {
+    if (!currentUser && followsRelationFilter !== 'all') {
+      setFollowsRelationFilter('all');
+    }
+  }, [currentUser, followsRelationFilter]);
+
+  const profileIdForFollows = profile?.id ?? null;
+  React.useEffect(() => {
+    if (!profileIdForFollows || !followsModalType) return;
+    if (followsListScrollRef.current) {
+      followsListScrollRef.current.scrollTop = 0;
+    }
+    void follows.loadInitial(async (offset, limit) => {
+      const res =
+        followsModalType === 'known-followers'
+          ? await api.getKnownFollowers(profileIdForFollows, limit, offset)
+          : await api.getFollows(
+              profileIdForFollows,
+              followsModalType,
+              limit,
+              offset,
+              {
+                q: followsDebouncedQuery || undefined,
+                relation: effectiveFollowsRelation,
+              },
+            );
+      return {
+        items: res.users,
+        total: res.total,
+      };
+    });
+  }, [
+    profileIdForFollows,
+    followsModalType,
+    followsDebouncedQuery,
+    effectiveFollowsRelation,
+    follows.loadInitial,
+  ]);
 
   React.useEffect(() => {
     return () => {
@@ -2220,21 +2285,24 @@ function ProfileViewInner({
     });
   };
 
-  const handleOpenFollows = async (
+  const resetFollowsModalFilters = React.useCallback(() => {
+    setFollowsSearchInput('');
+    setFollowsDebouncedQuery('');
+    setFollowsRelationFilter('all');
+  }, []);
+
+  const closeFollowsModal = React.useCallback(() => {
+    setFollowsModalType(null);
+    resetFollowsModalFilters();
+    follows.reset();
+  }, [follows.reset, resetFollowsModalFilters]);
+
+  const handleOpenFollows = (
     type: 'following' | 'followers' | 'known-followers',
   ) => {
     if (!profile) return;
+    resetFollowsModalFilters();
     setFollowsModalType(type);
-    await follows.loadInitial(async (offset, limit) => {
-      const res =
-        type === 'known-followers'
-          ? await api.getKnownFollowers(profile.id, limit, offset)
-          : await api.getFollows(profile.id, type, limit, offset);
-      return {
-        items: res.users,
-        total: res.total,
-      };
-    });
   };
 
   const handleAvatarFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -4096,8 +4164,7 @@ function ProfileViewInner({
         open={Boolean(followsModalType)}
         onOpenChange={(v) => {
           if (!v) {
-            setFollowsModalType(null);
-            follows.reset();
+            closeFollowsModal();
           }
         }}
       >
@@ -4117,6 +4184,75 @@ function ProfileViewInner({
             </DialogDescription>
           </DialogHeader>
 
+          {isFollowsSearchableModal && (
+            <div className="mt-3 space-y-2.5">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
+                <input
+                  type="text"
+                  value={followsSearchInput}
+                  onChange={(e) => setFollowsSearchInput(e.target.value)}
+                  placeholder="搜索昵称或简介..."
+                  maxLength={64}
+                  data-testid="follows-modal-search-input"
+                  aria-label="搜索昵称或简介"
+                  className="h-9 w-full rounded-xl border border-line-subtle bg-surface-subtle pl-8 pr-8 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+                />
+                {followsSearchInput.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="follows-modal-search-clear-btn"
+                    aria-label="清空搜索词"
+                    onClick={() => {
+                      setFollowsSearchInput('');
+                      setFollowsDebouncedQuery('');
+                    }}
+                    className="absolute right-2 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-ink-muted transition hover:bg-surface-muted hover:text-ink-primary"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {currentUser && (
+                <div
+                  role="tablist"
+                  aria-label="关系筛选"
+                  data-testid="follows-modal-relation-tabs"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {(
+                    [
+                      { value: 'all', label: '全部' },
+                      { value: 'mutual', label: '互相关注' },
+                      { value: 'not_following_back', label: '未回关' },
+                    ] as const
+                  ).map((tab) => {
+                    const active = followsRelationFilter === tab.value;
+                    return (
+                      <button
+                        key={tab.value}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        data-testid={`follows-modal-relation-${tab.value}`}
+                        onClick={() => setFollowsRelationFilter(tab.value)}
+                        className={cn(
+                          'inline-flex items-center rounded-full px-3 py-1 text-xs font-medium transition',
+                          active
+                            ? 'bg-accent text-accent-foreground shadow-sm'
+                            : 'bg-surface-subtle text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
+                        )}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {follows.loading ? (
             <div className="flex h-40 items-center justify-center">
               <Loader2 className="h-5 w-5 animate-spin text-accent" />
@@ -4130,7 +4266,7 @@ function ProfileViewInner({
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => handleOpenFollows(followsModalType)}
+                  onClick={() => void follows.loadInitial()}
                   className="mt-3 h-8 text-xs"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
@@ -4139,15 +4275,38 @@ function ProfileViewInner({
               )}
             </div>
           ) : follows.items.length === 0 ? (
-            <p className="py-10 text-center text-sm text-ink-muted">
-              {followsModalType === 'following'
-                ? '还没有关注任何人'
-                : followsModalType === 'followers'
-                  ? '还没有粉丝'
-                  : '暂无共同关注'}
-            </p>
+            hasActiveFollowsFilter ? (
+              <div
+                data-testid="follows-modal-empty-filtered"
+                className="flex flex-col items-center justify-center gap-3 py-10 text-center"
+              >
+                <p className="text-sm text-ink-muted">没有匹配的账号</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="follows-modal-filter-reset-btn"
+                  onClick={resetFollowsModalFilters}
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  重置筛选
+                </Button>
+              </div>
+            ) : (
+              <p className="py-10 text-center text-sm text-ink-muted">
+                {followsModalType === 'following'
+                  ? '还没有关注任何人'
+                  : followsModalType === 'followers'
+                    ? '还没有粉丝'
+                    : '暂无共同关注'}
+              </p>
+            )
           ) : (
-            <div className="mt-3 max-h-80 overflow-y-auto pr-1">
+            <div
+              ref={followsListScrollRef}
+              className="mt-3 max-h-80 overflow-y-auto pr-1"
+            >
               <ul className="space-y-2.5">
                 {follows.items.map((u) => {
                   const isSelfItem = currentUser?.id === u.id;
@@ -4160,8 +4319,7 @@ function ProfileViewInner({
                       // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: User row supports keyboard activation alongside nested follow button
                       role="button"
                       onClick={() => {
-                        setFollowsModalType(null);
-                        follows.reset();
+                        closeFollowsModal();
                         onOpenUserProfile(u.id);
                       }}
                       onKeyDown={(e) => {
@@ -4170,8 +4328,7 @@ function ProfileViewInner({
                           (e.key === 'Enter' || e.key === ' ')
                         ) {
                           e.preventDefault();
-                          setFollowsModalType(null);
-                          follows.reset();
+                          closeFollowsModal();
                           onOpenUserProfile(u.id);
                         }
                       }}

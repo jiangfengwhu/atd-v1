@@ -454,3 +454,370 @@ describe('User followsYou, isMutualFollow, and known-followers APIs', () => {
     assert.deepEqual(page3.users, []);
   });
 });
+
+describe('GET /api/users/:id/follows keyword search and relation filter', () => {
+  let disposeProxy: (() => Promise<void>) | undefined;
+  let db: D1Database;
+
+  const prefix = `follows_filter_${Date.now()}`;
+  const viewerId = `${prefix}_viewer`;
+  const mutualAlphaId = `${prefix}_mutual_alpha`;
+  const mutualBetaId = `${prefix}_mutual_beta`;
+  const oneWayOutId = `${prefix}_oneway_out`;
+  const oneWayInId = `${prefix}_oneway_in`;
+  const blockedMutualId = `${prefix}_blocked_mutual`;
+  const otherHubId = `${prefix}_other_hub`;
+
+  const viewerToken = `${prefix}_viewer_tok`;
+  const nowIso = '2026-06-02T00:00:00.000Z';
+  const futureExp = '2099-01-01T00:00:00.000Z';
+
+  const allUserIds = [
+    viewerId,
+    mutualAlphaId,
+    mutualBetaId,
+    oneWayOutId,
+    oneWayInId,
+    blockedMutualId,
+    otherHubId,
+  ];
+
+  async function req(
+    pathname: string,
+    options: { method?: string; token?: string } = {},
+  ): Promise<Response> {
+    const headers: Record<string, string> = {};
+    if (options.token) {
+      headers.Cookie = `${USER_SESSION_COOKIE}=${options.token}`;
+    }
+    return app.fetch(
+      new Request(`http://localhost${pathname}`, {
+        method: options.method ?? 'GET',
+        headers,
+      }),
+      { DB: db },
+    );
+  }
+
+  before(async () => {
+    const proxy = await getPlatformProxy<{ DB: D1Database }>({
+      configPath: path.resolve(process.cwd(), 'wrangler.toml'),
+    });
+    db = proxy.env.DB;
+    disposeProxy = proxy.dispose;
+
+    const usersToInsert = [
+      { id: viewerId, nick: 'FilterViewer', bio: 'Viewer bio' },
+      { id: mutualAlphaId, nick: 'AlphaMutual', bio: 'TypeScript 开发者' },
+      {
+        id: mutualBetaId,
+        nick: 'BetaFriend',
+        bio: 'Rust & 100% 开源_爱好者\\测试',
+      },
+      { id: oneWayOutId, nick: 'GammaOnlyOut', bio: '前端工程师 AlphaTag' },
+      { id: oneWayInId, nick: 'DeltaFollower', bio: '设计师 AlphaBio' },
+      { id: blockedMutualId, nick: 'AlphaBlocked', bio: 'AlphaBio TypeScript' },
+      { id: otherHubId, nick: 'SideHub', bio: '公共枢纽' },
+    ];
+
+    for (const u of usersToInsert) {
+      await db
+        .prepare(
+          `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`,
+        )
+        .bind(
+          u.id,
+          `${u.id}@example.com`,
+          u.nick,
+          u.nick.toLowerCase(),
+          `seed_${u.id}`,
+          nowIso,
+          nowIso,
+        )
+        .run();
+
+      await db
+        .prepare(
+          `INSERT INTO user_profiles (user_id, bio, updated_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(u.id, u.bio, nowIso)
+        .run();
+    }
+
+    const tokenHash = await sha256Hex(viewerToken);
+    await db
+      .prepare(
+        `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .bind(crypto.randomUUID(), viewerId, tokenHash, futureExp, nowIso)
+      .run();
+
+    const follows: Array<[string, string, string]> = [
+      // Viewer's following (created_at DESC: blockedMutual, oneWayOut, mutualBeta, mutualAlpha)
+      [viewerId, mutualAlphaId, '2026-06-02T00:01:00.000Z'],
+      [viewerId, mutualBetaId, '2026-06-02T00:02:00.000Z'],
+      [viewerId, oneWayOutId, '2026-06-02T00:03:00.000Z'],
+      [viewerId, blockedMutualId, '2026-06-02T00:04:00.000Z'],
+      // Viewer's followers (created_at DESC: blockedMutual, oneWayIn, mutualBeta, mutualAlpha)
+      [mutualAlphaId, viewerId, '2026-06-02T01:01:00.000Z'],
+      [mutualBetaId, viewerId, '2026-06-02T01:02:00.000Z'],
+      [oneWayInId, viewerId, '2026-06-02T01:03:00.000Z'],
+      [blockedMutualId, viewerId, '2026-06-02T01:04:00.000Z'],
+      // OtherHub's following: viewerId, mutualAlphaId, oneWayOutId
+      [otherHubId, viewerId, '2026-06-02T02:01:00.000Z'],
+      [otherHubId, mutualAlphaId, '2026-06-02T02:02:00.000Z'],
+      [otherHubId, oneWayOutId, '2026-06-02T02:03:00.000Z'],
+      // OtherHub's followers: viewerId, mutualAlphaId, oneWayInId
+      [viewerId, otherHubId, '2026-06-02T03:01:00.000Z'],
+      [mutualAlphaId, otherHubId, '2026-06-02T03:02:00.000Z'],
+      [oneWayInId, otherHubId, '2026-06-02T03:03:00.000Z'],
+    ];
+
+    for (const [follower, following, createdAt] of follows) {
+      await db
+        .prepare(
+          `INSERT INTO user_follows (follower_id, following_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(follower, following, createdAt)
+        .run();
+    }
+
+    // Viewer blocks blockedMutualId
+    await db
+      .prepare(
+        `INSERT INTO user_blocks (blocker_id, blocked_id, created_at)
+         VALUES (?, ?, ?)`,
+      )
+      .bind(viewerId, blockedMutualId, nowIso)
+      .run();
+  });
+
+  after(async () => {
+    try {
+      const placeholders = allUserIds.map(() => '?').join(', ');
+      await db.batch([
+        db
+          .prepare(
+            `DELETE FROM user_follows WHERE follower_id IN (${placeholders}) OR following_id IN (${placeholders})`,
+          )
+          .bind(...allUserIds, ...allUserIds),
+        db
+          .prepare(
+            `DELETE FROM user_blocks WHERE blocker_id IN (${placeholders}) OR blocked_id IN (${placeholders})`,
+          )
+          .bind(...allUserIds, ...allUserIds),
+        db
+          .prepare(
+            `DELETE FROM user_profiles WHERE user_id IN (${placeholders})`,
+          )
+          .bind(...allUserIds),
+        db
+          .prepare(`DELETE FROM sessions WHERE user_id IN (${placeholders})`)
+          .bind(...allUserIds),
+        db
+          .prepare(`DELETE FROM users WHERE id IN (${placeholders})`)
+          .bind(...allUserIds),
+      ]);
+    } finally {
+      await disposeProxy?.();
+    }
+  });
+
+  it('rejects invalid relation with 400 and unauthenticated non-all relation with 401', async () => {
+    const badRelRes = await req(
+      `/api/users/${viewerId}/follows?type=following&relation=invalid`,
+      { token: viewerToken },
+    );
+    assert.equal(badRelRes.status, 400);
+
+    const anonMutualRes = await req(
+      `/api/users/${viewerId}/follows?type=following&relation=mutual`,
+    );
+    assert.equal(anonMutualRes.status, 401);
+
+    const anonNotBackRes = await req(
+      `/api/users/${viewerId}/follows?type=followers&relation=not_following_back`,
+    );
+    assert.equal(anonNotBackRes.status, 401);
+
+    // Unauthenticated with relation=all and keyword search is allowed
+    const anonAllRes = await req(
+      `/api/users/${viewerId}/follows?type=following&relation=all&q=TYPESCRIPT`,
+    );
+    assert.equal(anonAllRes.status, 200);
+    const anonAllData = (await anonAllRes.json()) as FollowsResponse;
+    assert.ok(anonAllData.users.some((u) => u.id === mutualAlphaId));
+  });
+
+  it('matches q case-insensitively across nickname and bio, escapes SQL LIKE wildcards, and treats whitespace-only q as unfiltered', async () => {
+    // Nickname match (case-insensitive) + block filtering still excludes blockedMutualId
+    const nickRes = await req(
+      `/api/users/${viewerId}/follows?type=following&q=ALPHA`,
+      { token: viewerToken },
+    );
+    assert.equal(nickRes.status, 200);
+    const nickData = (await nickRes.json()) as FollowsResponse;
+    assert.equal(nickData.total, 2);
+    assert.deepEqual(
+      nickData.users.map((u) => u.id),
+      [oneWayOutId, mutualAlphaId],
+    );
+
+    // Bio match (case-insensitive)
+    const bioRes = await req(
+      `/api/users/${viewerId}/follows?type=followers&q=alphabio`,
+      { token: viewerToken },
+    );
+    assert.equal(bioRes.status, 200);
+    const bioData = (await bioRes.json()) as FollowsResponse;
+    assert.equal(bioData.total, 1);
+    assert.deepEqual(
+      bioData.users.map((u) => u.id),
+      [oneWayInId],
+    );
+
+    // SQL LIKE wildcard escaping: %, _, \
+    for (const rawQuery of ['100%', '开源_爱好', '\\测试']) {
+      const escapedRes = await req(
+        `/api/users/${viewerId}/follows?type=following&q=${encodeURIComponent(rawQuery)}`,
+        { token: viewerToken },
+      );
+      assert.equal(escapedRes.status, 200);
+      const escapedData = (await escapedRes.json()) as FollowsResponse;
+      assert.equal(escapedData.total, 1, `Expected 1 match for q=${rawQuery}`);
+      assert.deepEqual(
+        escapedData.users.map((u) => u.id),
+        [mutualBetaId],
+      );
+    }
+
+    // Pure whitespace q behaves like unfiltered (excludes blockedMutualId)
+    const wsRes = await req(
+      `/api/users/${viewerId}/follows?type=following&q=${encodeURIComponent('   ')}`,
+      { token: viewerToken },
+    );
+    assert.equal(wsRes.status, 200);
+    const wsData = (await wsRes.json()) as FollowsResponse;
+    assert.equal(wsData.total, 4);
+    assert.deepEqual(
+      wsData.users.map((u) => u.id),
+      [otherHubId, oneWayOutId, mutualBetaId, mutualAlphaId],
+    );
+  });
+
+  it('filters by relation=mutual and relation=not_following_back accurately across following and followers lists and excludes self', async () => {
+    // Viewer's following + mutual
+    const followingMutualRes = await req(
+      `/api/users/${viewerId}/follows?type=following&relation=mutual`,
+      { token: viewerToken },
+    );
+    assert.equal(followingMutualRes.status, 200);
+    const followingMutual =
+      (await followingMutualRes.json()) as FollowsResponse;
+    assert.equal(followingMutual.total, 3);
+    assert.deepEqual(
+      followingMutual.users.map((u) => u.id),
+      [otherHubId, mutualBetaId, mutualAlphaId],
+    );
+
+    // Viewer's followers + mutual
+    const followersMutualRes = await req(
+      `/api/users/${viewerId}/follows?type=followers&relation=mutual`,
+      { token: viewerToken },
+    );
+    assert.equal(followersMutualRes.status, 200);
+    const followersMutual =
+      (await followersMutualRes.json()) as FollowsResponse;
+    assert.equal(followersMutual.total, 3);
+    assert.deepEqual(
+      followersMutual.users.map((u) => u.id),
+      [otherHubId, mutualBetaId, mutualAlphaId],
+    );
+
+    // Viewer's following + not_following_back -> only oneWayOutId
+    const followingNotBackRes = await req(
+      `/api/users/${viewerId}/follows?type=following&relation=not_following_back`,
+      { token: viewerToken },
+    );
+    assert.equal(followingNotBackRes.status, 200);
+    const followingNotBack =
+      (await followingNotBackRes.json()) as FollowsResponse;
+    assert.equal(followingNotBack.total, 1);
+    assert.deepEqual(
+      followingNotBack.users.map((u) => u.id),
+      [oneWayOutId],
+    );
+
+    // Viewer's followers + not_following_back -> only oneWayInId
+    const followersNotBackRes = await req(
+      `/api/users/${viewerId}/follows?type=followers&relation=not_following_back`,
+      { token: viewerToken },
+    );
+    assert.equal(followersNotBackRes.status, 200);
+    const followersNotBack =
+      (await followersNotBackRes.json()) as FollowsResponse;
+    assert.equal(followersNotBack.total, 1);
+    assert.deepEqual(
+      followersNotBack.users.map((u) => u.id),
+      [oneWayInId],
+    );
+
+    // OtherHub's following + not_following_back -> excludes viewerId (self) and mutualAlphaId (follows viewer)
+    const hubFollowingNotBackRes = await req(
+      `/api/users/${otherHubId}/follows?type=following&relation=not_following_back`,
+      { token: viewerToken },
+    );
+    assert.equal(hubFollowingNotBackRes.status, 200);
+    const hubFollowingNotBack =
+      (await hubFollowingNotBackRes.json()) as FollowsResponse;
+    assert.equal(hubFollowingNotBack.total, 1);
+    assert.deepEqual(
+      hubFollowingNotBack.users.map((u) => u.id),
+      [oneWayOutId],
+    );
+
+    // OtherHub's followers + not_following_back -> excludes viewerId (self) and mutualAlphaId (viewer follows)
+    const hubFollowersNotBackRes = await req(
+      `/api/users/${otherHubId}/follows?type=followers&relation=not_following_back`,
+      { token: viewerToken },
+    );
+    assert.equal(hubFollowersNotBackRes.status, 200);
+    const hubFollowersNotBack =
+      (await hubFollowersNotBackRes.json()) as FollowsResponse;
+    assert.equal(hubFollowersNotBack.total, 1);
+    assert.deepEqual(
+      hubFollowersNotBack.users.map((u) => u.id),
+      [oneWayInId],
+    );
+  });
+
+  it('keeps total consistent with paginated results when combining q and relation', async () => {
+    const page1Res = await req(
+      `/api/users/${viewerId}/follows?type=following&relation=mutual&q=t&limit=1&offset=0`,
+      { token: viewerToken },
+    );
+    assert.equal(page1Res.status, 200);
+    const page1 = (await page1Res.json()) as FollowsResponse;
+    assert.equal(page1.total, 2);
+    assert.deepEqual(
+      page1.users.map((u) => u.id),
+      [mutualBetaId],
+    );
+
+    const page2Res = await req(
+      `/api/users/${viewerId}/follows?type=following&relation=mutual&q=t&limit=1&offset=1`,
+      { token: viewerToken },
+    );
+    assert.equal(page2Res.status, 200);
+    const page2 = (await page2Res.json()) as FollowsResponse;
+    assert.equal(page2.total, 2);
+    assert.deepEqual(
+      page2.users.map((u) => u.id),
+      [mutualAlphaId],
+    );
+  });
+});
