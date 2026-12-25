@@ -5,7 +5,6 @@ import {
   Copy,
   Flag,
   Loader2,
-  Search,
   ShieldAlert,
   UserMinus,
   UserPlus,
@@ -16,9 +15,10 @@ import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import type { ReportTarget } from '@/components/ReportDialog';
+import { UserCandidateSearchPicker } from '@/components/UserCandidateSearchPicker';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { useUserCandidateSearch } from '@/hooks/useUserCandidateSearch';
 import {
   ApiError,
   api,
@@ -65,13 +65,17 @@ export function ModerationListDetailView({
   const [copied, setCopied] = React.useState(false);
 
   // Owner quick add member state
-  const [searchQuery, setSearchQuery] = React.useState('');
-  const [searchResults, setSearchResults] = React.useState<
-    MentionCandidateItem[]
-  >([]);
-  const [searching, setSearching] = React.useState(false);
   const [memberBusyId, setMemberBusyId] = React.useState<string | null>(null);
-  const searchSeqRef = React.useRef(0);
+  const {
+    query: searchQuery,
+    setQuery: setSearchQuery,
+    results: searchResults,
+    searching,
+    error: searchError,
+    reset: resetSearch,
+  } = useUserCandidateSearch({
+    enabled: Boolean(list?.isOwner),
+  });
 
   const loadDetail = React.useCallback(async () => {
     setLoading(true);
@@ -111,35 +115,9 @@ export function ModerationListDetailView({
   }, [loadDetail, viewerId]);
 
   React.useEffect(() => {
-    if (!list?.isOwner) return;
-    const trimmed = searchQuery.trim();
-    if (!trimmed) {
-      searchSeqRef.current += 1;
-      setSearchResults([]);
-      setSearching(false);
-      return;
-    }
-    const seq = ++searchSeqRef.current;
-    setSearching(true);
-    const timer = window.setTimeout(() => {
-      void api
-        .searchMentionCandidates(trimmed, 8)
-        .then((res) => {
-          if (searchSeqRef.current !== seq) return;
-          setSearchResults(res.users);
-        })
-        .catch(() => {
-          if (searchSeqRef.current !== seq) return;
-          setSearchResults([]);
-        })
-        .finally(() => {
-          if (searchSeqRef.current === seq) {
-            setSearching(false);
-          }
-        });
-    }, 220);
-    return () => window.clearTimeout(timer);
-  }, [list?.isOwner, searchQuery]);
+    void listId;
+    resetSearch();
+  }, [listId, resetSearch]);
 
   const handleLoadMoreMembers = async () => {
     if (loadingMore || !hasMore) return;
@@ -578,67 +556,39 @@ export function ModerationListDetailView({
               <div className="text-xs font-bold text-ink-primary">
                 添加成员到治理名单
               </div>
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-ink-muted" />
-                <Input
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="输入昵称搜索并添加账号（不会通知对方）"
-                  data-testid="moderation-detail-member-search"
-                  className="h-8 pl-8 text-xs"
-                />
-              </div>
-              {searchQuery.trim() && (
-                <div className="space-y-1">
-                  {searching ? (
-                    <p className="py-2 text-center text-xs text-ink-muted">
-                      正在搜索...
-                    </p>
-                  ) : searchResults.length === 0 ? (
-                    <p className="py-2 text-center text-xs text-ink-muted">
-                      未找到匹配账号
-                    </p>
-                  ) : (
-                    <ul className="space-y-1.5">
-                      {searchResults.map((candidate) => {
-                        const alreadyIn = memberIds.has(candidate.id);
-                        return (
-                          <li
-                            key={candidate.id}
-                            className="flex items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2"
-                          >
-                            <div className="flex min-w-0 items-center gap-2">
-                              <AvatarBadge
-                                nickname={candidate.nickname}
-                                seed={candidate.avatarSeed}
-                                avatarUrl={candidate.avatarUrl}
-                                size="sm"
-                              />
-                              <span className="truncate text-xs font-medium text-ink-primary">
-                                {candidate.nickname}
-                              </span>
-                            </div>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              disabled={
-                                alreadyIn ||
-                                memberBusyId === `add:${candidate.id}`
-                              }
-                              onClick={() => void handleAddMember(candidate)}
-                              className="h-7 px-2.5 text-xs"
-                            >
-                              <UserPlus className="h-3 w-3" />
-                              {alreadyIn ? '已在名单' : '添加'}
-                            </Button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                </div>
-              )}
+              <UserCandidateSearchPicker
+                query={searchQuery}
+                onQueryChange={setSearchQuery}
+                results={searchResults}
+                searching={searching}
+                error={searchError}
+                placeholder="输入昵称搜索并添加账号（不会通知对方）"
+                loadingText="正在搜索..."
+                emptyText="未找到匹配账号"
+                inputTestId="moderation-detail-member-search"
+                searchIconClassName="left-3"
+                inputClassName="h-8 pl-8 text-xs"
+                listClassName="space-y-1.5"
+                rowClassName="rounded-xl px-3 py-2"
+                renderAction={(candidate) => {
+                  const alreadyIn = memberIds.has(candidate.id);
+                  return (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={
+                        alreadyIn || memberBusyId === `add:${candidate.id}`
+                      }
+                      onClick={() => void handleAddMember(candidate)}
+                      className="h-7 shrink-0 px-2.5 text-xs"
+                    >
+                      <UserPlus className="h-3 w-3" />
+                      {alreadyIn ? '已在名单' : '添加'}
+                    </Button>
+                  );
+                }}
+              />
             </section>
           )}
 

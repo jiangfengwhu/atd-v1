@@ -6,7 +6,6 @@ import {
   Loader2,
   Pencil,
   Plus,
-  Search,
   ShieldAlert,
   Trash2,
   UserMinus,
@@ -18,9 +17,11 @@ import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import { UserCandidateSearchPicker } from '@/components/UserCandidateSearchPicker';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
+import { useUserCandidateSearch } from '@/hooks/useUserCandidateSearch';
 import {
   ApiError,
   api,
@@ -90,17 +91,60 @@ export function ModerationListsTabPanel({
   const [membersHasMore, setMembersHasMore] = React.useState(false);
   const [membersLoading, setMembersLoading] = React.useState(false);
   const [membersLoadingMore, setMembersLoadingMore] = React.useState(false);
-  const [searchQuery, setSearchQuery] = React.useState('');
-  const [searchResults, setSearchResults] = React.useState<
-    MentionCandidateItem[]
-  >([]);
   const [checkedSearchMemberIds, setCheckedSearchMemberIds] = React.useState<
     Set<string>
   >(() => new Set());
-  const [searching, setSearching] = React.useState(false);
   const [memberBusyId, setMemberBusyId] = React.useState<string | null>(null);
-  const searchSeqRef = React.useRef(0);
   const membersSeqRef = React.useRef(0);
+  const checkedIdsByResultsRef = React.useRef(
+    new WeakMap<MentionCandidateItem[], Set<string>>(),
+  );
+
+  const fetchModerationCandidates = React.useCallback(
+    async (query: string, limit: number) => {
+      const activeListId = managingListId;
+      const res = await api.searchMentionCandidates(query, limit);
+      if (!activeListId || res.users.length === 0) {
+        return res;
+      }
+      try {
+        const checkRes = await api.checkModerationListMembers(
+          activeListId,
+          res.users.map((u) => u.id),
+        );
+        checkedIdsByResultsRef.current.set(
+          res.users,
+          new Set(checkRes.memberIds),
+        );
+      } catch {
+        checkedIdsByResultsRef.current.set(res.users, new Set());
+      }
+      return res;
+    },
+    [managingListId],
+  );
+
+  const handleSearchResultsChange = React.useCallback(
+    (users: MentionCandidateItem[]) => {
+      setCheckedSearchMemberIds(
+        checkedIdsByResultsRef.current.get(users) ?? new Set(),
+      );
+    },
+    [],
+  );
+
+  const {
+    query: searchQuery,
+    setQuery: setSearchQuery,
+    results: searchResults,
+    searching,
+    error: searchError,
+    reset: resetMemberSearch,
+  } = useUserCandidateSearch({
+    enabled: Boolean(active && managingListId),
+    fetcher: fetchModerationCandidates,
+    onResultsChange: handleSearchResultsChange,
+  });
 
   const loadMyLists = React.useCallback(async () => {
     setLoading(true);
@@ -127,11 +171,9 @@ export function ModerationListsTabPanel({
       setManagingListId(null);
       setDeleteTarget(null);
       setDeleteError(null);
-      setSearchQuery('');
-      setSearchResults([]);
-      setCheckedSearchMemberIds(new Set());
+      resetMemberSearch();
     }
-  }, [active, loadMyLists]);
+  }, [active, loadMyLists, resetMemberSearch]);
 
   const loadMembers = React.useCallback(
     async (listId: string, options?: { append?: boolean; offset?: number }) => {
@@ -177,64 +219,12 @@ export function ModerationListsTabPanel({
       setMembersHasMore(false);
       setMembersLoading(false);
       setMembersLoadingMore(false);
-      setSearchQuery('');
-      setSearchResults([]);
-      setCheckedSearchMemberIds(new Set());
+      resetMemberSearch();
       return;
     }
-    setSearchQuery('');
-    setSearchResults([]);
-    setCheckedSearchMemberIds(new Set());
+    resetMemberSearch();
     void loadMembers(managingListId, { append: false, offset: 0 });
-  }, [managingListId, loadMembers]);
-
-  React.useEffect(() => {
-    if (!managingListId) return;
-    const trimmed = searchQuery.trim();
-    if (!trimmed) {
-      searchSeqRef.current += 1;
-      setSearchResults([]);
-      setCheckedSearchMemberIds(new Set());
-      setSearching(false);
-      return;
-    }
-    const seq = ++searchSeqRef.current;
-    const activeListId = managingListId;
-    setSearching(true);
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        try {
-          const res = await api.searchMentionCandidates(trimmed, 8);
-          if (searchSeqRef.current !== seq) return;
-          setSearchResults(res.users);
-          if (res.users.length === 0) {
-            setCheckedSearchMemberIds(new Set());
-            return;
-          }
-          try {
-            const checkRes = await api.checkModerationListMembers(
-              activeListId,
-              res.users.map((u) => u.id),
-            );
-            if (searchSeqRef.current !== seq) return;
-            setCheckedSearchMemberIds(new Set(checkRes.memberIds));
-          } catch {
-            if (searchSeqRef.current !== seq) return;
-            setCheckedSearchMemberIds(new Set());
-          }
-        } catch {
-          if (searchSeqRef.current !== seq) return;
-          setSearchResults([]);
-          setCheckedSearchMemberIds(new Set());
-        } finally {
-          if (searchSeqRef.current === seq) {
-            setSearching(false);
-          }
-        }
-      })();
-    }, 220);
-    return () => window.clearTimeout(timer);
-  }, [managingListId, searchQuery]);
+  }, [managingListId, loadMembers, resetMemberSearch]);
 
   const openCreateForm = () => {
     setEditingListId(null);
@@ -863,78 +853,41 @@ export function ModerationListsTabPanel({
                       data-testid={`moderation-members-manager-${item.id}`}
                       className="space-y-2.5 rounded-lg border border-line-subtle bg-surface p-2.5"
                     >
-                      <div className="relative">
-                        <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-ink-muted" />
-                        <Input
-                          value={searchQuery}
-                          onChange={(e) => setSearchQuery(e.target.value)}
-                          placeholder="搜索昵称添加账号到名单（不会通知对方）"
-                          data-testid="moderation-member-search-input"
-                          className="h-7 pl-8 text-xs"
-                        />
-                      </div>
-
-                      {searchQuery.trim() && (
-                        <div className="space-y-1">
-                          {searching ? (
-                            <p className="py-2 text-center text-[11px] text-ink-muted">
-                              正在搜索用户...
-                            </p>
-                          ) : searchResults.length === 0 ? (
-                            <p className="py-2 text-center text-[11px] text-ink-muted">
-                              未找到匹配用户
-                            </p>
-                          ) : (
-                            <ul className="space-y-1">
-                              {searchResults.map((candidate) => {
-                                const alreadyIn =
-                                  memberIds.has(candidate.id) ||
-                                  checkedSearchMemberIds.has(candidate.id);
-                                return (
-                                  <li
-                                    key={candidate.id}
-                                    className="flex items-center justify-between gap-2 rounded-lg border border-line-subtle bg-surface-subtle px-2.5 py-1.5"
-                                  >
-                                    <div className="flex min-w-0 items-center gap-2">
-                                      <AvatarBadge
-                                        nickname={candidate.nickname}
-                                        seed={candidate.avatarSeed}
-                                        avatarUrl={candidate.avatarUrl}
-                                        size="sm"
-                                      />
-                                      <span className="truncate text-xs font-medium text-ink-primary">
-                                        {candidate.nickname}
-                                      </span>
-                                      {candidate.isOfficial && (
-                                        <OfficialBadge
-                                          label={candidate.officialBadge}
-                                        />
-                                      )}
-                                    </div>
-                                    <Button
-                                      type="button"
-                                      variant="outline"
-                                      size="sm"
-                                      disabled={
-                                        alreadyIn ||
-                                        memberBusyId === `add:${candidate.id}`
-                                      }
-                                      data-testid={`moderation-member-add-${candidate.id}`}
-                                      onClick={() =>
-                                        void handleAddMember(candidate)
-                                      }
-                                      className="h-6 px-2 text-[11px]"
-                                    >
-                                      <UserPlus className="h-3 w-3" />
-                                      {alreadyIn ? '已在名单' : '添加'}
-                                    </Button>
-                                  </li>
-                                );
-                              })}
-                            </ul>
-                          )}
-                        </div>
-                      )}
+                      <UserCandidateSearchPicker
+                        query={searchQuery}
+                        onQueryChange={setSearchQuery}
+                        results={searchResults}
+                        searching={searching}
+                        error={searchError}
+                        placeholder="搜索昵称添加账号到名单（不会通知对方）"
+                        loadingText="正在搜索用户..."
+                        emptyText="未找到匹配用户"
+                        inputTestId="moderation-member-search-input"
+                        inputClassName="h-7 pl-8 text-xs"
+                        stateTextClassName="text-[11px]"
+                        renderAction={(candidate) => {
+                          const alreadyIn =
+                            memberIds.has(candidate.id) ||
+                            checkedSearchMemberIds.has(candidate.id);
+                          return (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={
+                                alreadyIn ||
+                                memberBusyId === `add:${candidate.id}`
+                              }
+                              data-testid={`moderation-member-add-${candidate.id}`}
+                              onClick={() => void handleAddMember(candidate)}
+                              className="h-6 shrink-0 px-2 text-[11px]"
+                            >
+                              <UserPlus className="h-3 w-3" />
+                              {alreadyIn ? '已在名单' : '添加'}
+                            </Button>
+                          );
+                        }}
+                      />
 
                       <div className="space-y-1.5">
                         <div className="text-[11px] font-semibold text-ink-secondary">
