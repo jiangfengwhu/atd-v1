@@ -79,6 +79,7 @@ const FILTER_TABS: Array<{ value: FilterType; label: string }> = [
   { value: 'repost', label: '转发' },
   { value: 'quote', label: '引用' },
   { value: 'follow', label: '关注' },
+  { value: 'new_post', label: '新帖订阅' },
   { value: 'follow_request', label: '关注申请' },
   { value: 'filtered', label: '已过滤' },
 ];
@@ -123,6 +124,11 @@ const EMPTY_STATE_BY_FILTER: Record<
     title: '暂无关注通知',
     description: '当有朋友关注你时，这里会第一时间收到提醒',
   },
+  new_post: {
+    title: '暂无新帖订阅提醒',
+    description:
+      '在已关注账号的主页点击铃铛开启订阅后，TA 发布新动态时会在这里第一时间提醒你',
+  },
   follow_request: {
     title: '暂无待审批关注申请',
     description: '开启私密账号后，新的关注申请会出现在这里等待你的批准或拒绝',
@@ -142,6 +148,7 @@ const EMPTY_UNREAD_BY_TYPE: UnreadByType = {
   mention: 0,
   repost: 0,
   quote: 0,
+  new_post: 0,
 };
 
 function getTypeMeta(
@@ -193,6 +200,12 @@ function getTypeMeta(
       return {
         label: '申请关注你',
         icon: UserCheck,
+        variant: 'info',
+      };
+    case 'new_post':
+      return {
+        label: '发布了新动态',
+        icon: Bell,
         variant: 'info',
       };
   }
@@ -1540,6 +1553,25 @@ export function NotificationsView({
                               {item.post?.imageUrl
                                 ? '引用了你的动态（含图片）'
                                 : '引用了你的动态'}
+                            </p>
+                          ))}
+
+                        {item.type === 'new_post' &&
+                          (item.post?.contentWarning?.trim() ||
+                          item.contentPreview ||
+                          item.post?.contentPreview ? (
+                            <ProtectedSummaryText
+                              variant="box"
+                              text={
+                                item.contentPreview || item.post?.contentPreview
+                              }
+                              contentWarning={item.post?.contentWarning}
+                            />
+                          ) : (
+                            <p className="truncate text-xs text-ink-muted">
+                              {item.post?.imageUrl
+                                ? '发布了新动态（含图片）'
+                                : '发布了新动态'}
                             </p>
                           ))}
 

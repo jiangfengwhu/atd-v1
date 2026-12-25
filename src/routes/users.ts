@@ -32,6 +32,12 @@ import {
   appendPostSearchConditions,
   resolvePostSearchAuthors,
 } from '../lib/post-search-filter';
+import {
+  evaluatePostSubscriptionPermission,
+  isValidPostSubscriptionPolicy,
+  normalizePostSubscriptionPolicy,
+  type PostSubscriptionPolicy,
+} from '../lib/post-subscriptions';
 import { normalizePostVisibility } from '../lib/post-visibility';
 import {
   type BuildPostSelectQueryOptions,
@@ -330,6 +336,7 @@ interface UserProfileRow {
   pinned_post_id: string | null;
   pinned_post_visibility?: string | null;
   is_private: number;
+  post_subscription_policy?: string | null;
   is_official: number;
   official_badge: string;
   official_handle: string;
@@ -526,6 +533,7 @@ interface UserHoverCardRow {
 interface ViewerRelationRow {
   is_following: number;
   hide_reposts?: number;
+  notify_on_post?: number;
   has_requested_follow: number;
   follows_you: number;
   is_blocked_by_me: number;
@@ -664,6 +672,7 @@ function buildViewerRelationStatement(
         `SELECT
            CASE WHEN uf_rel.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
            COALESCE(uf_rel.hide_reposts, 0) AS hide_reposts,
+           COALESCE(uf_rel.notify_on_post, 0) AS notify_on_post,
            EXISTS(SELECT 1 FROM follow_requests WHERE requester_id = ? AND target_id = ?) AS has_requested_follow,
            EXISTS(SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?) AS follows_you,
            EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS is_blocked_by_me,
@@ -706,6 +715,7 @@ function buildViewerRelationStatement(
       `SELECT
          CASE WHEN uf_rel.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
          COALESCE(uf_rel.hide_reposts, 0) AS hide_reposts,
+         COALESCE(uf_rel.notify_on_post, 0) AS notify_on_post,
          EXISTS(SELECT 1 FROM follow_requests WHERE requester_id = ? AND target_id = ?) AS has_requested_follow,
          EXISTS(SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?) AS follows_you,
          EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS is_blocked_by_me,
@@ -1365,10 +1375,29 @@ userRoutes.put('/me/privacy', async (c) => {
   }
 
   const body = await c.req
-    .json<{ isPrivate?: unknown; pendingAction?: unknown }>()
+    .json<{
+      isPrivate?: unknown;
+      pendingAction?: unknown;
+      postSubscriptionPolicy?: unknown;
+    }>()
     .catch(() => null);
-  if (!body || typeof body.isPrivate !== 'boolean') {
+  if (!body || typeof body !== 'object') {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  const hasIsPrivate = body.isPrivate !== undefined;
+  const hasPostSubscriptionPolicy = body.postSubscriptionPolicy !== undefined;
+  if (!hasIsPrivate && !hasPostSubscriptionPolicy) {
+    return c.json({ error: '请提供要更新的隐私设置参数' }, 400);
+  }
+  if (hasIsPrivate && typeof body.isPrivate !== 'boolean') {
     return c.json({ error: 'isPrivate 参数需为布尔值' }, 400);
+  }
+  if (
+    hasPostSubscriptionPolicy &&
+    !isValidPostSubscriptionPolicy(body.postSubscriptionPolicy)
+  ) {
+    return c.json({ error: 'postSubscriptionPolicy 参数无效' }, 400);
   }
 
   const pendingAction =
@@ -1377,16 +1406,29 @@ userRoutes.put('/me/privacy', async (c) => {
     return c.json({ error: 'pendingAction 参数无效' }, 400);
   }
 
+  const nextIsPrivate = hasIsPrivate
+    ? (body.isPrivate as boolean)
+    : Boolean(sessionUser.isPrivate);
+  const nextPostSubscriptionPolicy: PostSubscriptionPolicy =
+    hasPostSubscriptionPolicy
+      ? (body.postSubscriptionPolicy as PostSubscriptionPolicy)
+      : normalizePostSubscriptionPolicy(sessionUser.postSubscriptionPolicy);
+
   const nowIso = new Date().toISOString();
   await c.env.DB.prepare(
-    'UPDATE users SET is_private = ?, updated_at = ? WHERE id = ?',
+    'UPDATE users SET is_private = ?, post_subscription_policy = ?, updated_at = ? WHERE id = ?',
   )
-    .bind(body.isPrivate ? 1 : 0, nowIso, sessionUser.id)
+    .bind(
+      nextIsPrivate ? 1 : 0,
+      nextPostSubscriptionPolicy,
+      nowIso,
+      sessionUser.id,
+    )
     .run();
 
   const newlyApprovedRequesterIds: string[] = [];
 
-  if (!body.isPrivate && pendingAction === 'approve_all') {
+  if (hasIsPrivate && !nextIsPrivate && pendingAction === 'approve_all') {
     const pendingRes = await c.env.DB.prepare(
       `SELECT fr.requester_id
        ${ACTIVE_FOLLOW_REQUESTS_FROM_CLAUSE}
@@ -1477,7 +1519,8 @@ userRoutes.put('/me/privacy', async (c) => {
 
   return c.json({
     ok: true,
-    isPrivate: body.isPrivate,
+    isPrivate: nextIsPrivate,
+    postSubscriptionPolicy: nextPostSubscriptionPolicy,
     approvedCount: newlyApprovedRequesterIds.length,
     pendingFollowRequestsCount: Number(pendingRow?.cnt ?? 0),
     followersCount: Number(followersRow?.cnt ?? 0),
@@ -1711,6 +1754,106 @@ userRoutes.get('/me/hidden-repost-accounts', async (c) => {
     ...(row.is_official ? { officialBadge: row.official_badge || '官方' } : {}),
     followedAt: row.followed_at,
   }));
+
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({ accounts, total });
+});
+
+userRoutes.get('/me/post-subscriptions', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const limitRaw = c.req.query('limit');
+  const offsetRaw = c.req.query('offset');
+  const limit = limitRaw !== undefined ? Number(limitRaw) : 50;
+  const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
+
+  if (
+    limitRaw === '' ||
+    offsetRaw === '' ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 100 ||
+    !Number.isInteger(offset) ||
+    offset < 0
+  ) {
+    return c.json({ error: '分页参数无效' }, 400);
+  }
+
+  const blockGuardClause = `NOT EXISTS (
+    SELECT 1 FROM user_blocks ub
+    WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
+       OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+  )`;
+
+  const [countRes, listRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM user_follows uf
+       JOIN users u ON u.id = uf.following_id
+       WHERE uf.follower_id = ?
+         AND uf.notify_on_post = 1
+         AND u.status = 'active'
+         AND ${blockGuardClause}`,
+    ).bind(sessionUser.id, sessionUser.id, sessionUser.id),
+    c.env.DB.prepare(
+      `SELECT u.id, u.nickname, u.avatar_seed,
+              COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
+              COALESCE(up.avatar_url, '') AS avatar_url,
+              COALESCE(up.bio, '') AS bio,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+              COALESCE(oa.badge_label, '') AS official_badge,
+              uf.created_at AS followed_at
+       FROM user_follows uf
+       JOIN users u ON u.id = uf.following_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE uf.follower_id = ?
+         AND uf.notify_on_post = 1
+         AND u.status = 'active'
+         AND ${blockGuardClause}
+       ORDER BY uf.created_at DESC, u.id ASC
+       LIMIT ? OFFSET ?`,
+    ).bind(sessionUser.id, sessionUser.id, sessionUser.id, limit, offset),
+  ]);
+
+  const total = Number(
+    (countRes.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0,
+  );
+  const rows = (listRes.results ?? []) as Array<{
+    id: string;
+    nickname: string;
+    avatar_seed: string;
+    post_subscription_policy: string | null;
+    avatar_url: string;
+    bio: string;
+    is_official: number;
+    official_badge: string;
+    followed_at: string;
+  }>;
+
+  const accounts = rows.map((row) => {
+    const policy = normalizePostSubscriptionPolicy(
+      row.post_subscription_policy,
+    );
+    return {
+      id: row.id,
+      nickname: row.nickname,
+      avatarSeed: row.avatar_seed,
+      avatarUrl: row.avatar_url ?? '',
+      bio: row.bio ?? '',
+      isOfficial: Boolean(row.is_official),
+      ...(row.is_official
+        ? { officialBadge: row.official_badge || '官方' }
+        : {}),
+      followedAt: row.followed_at,
+      postSubscriptionPolicy: policy,
+      isSubscriptionDisabled: policy === 'none',
+    };
+  });
 
   c.header('Vary', 'Cookie');
   c.header('Cache-Control', 'private, no-store');
@@ -2445,6 +2588,7 @@ userRoutes.get('/:id', async (c) => {
               pp.id AS pinned_post_id,
               pp.visibility AS pinned_post_visibility,
               COALESCE(u.is_private, 0) AS is_private,
+              COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge,
               COALESCE(oa.handle, '') AS official_handle
@@ -2606,11 +2750,24 @@ WHERE ${profileVisFilter.clause}`,
 
   const isOfficial = Boolean(row.is_official);
   const dmPolicy = normalizeDmPolicy(row.dm_policy);
+  const postSubscriptionPolicy = normalizePostSubscriptionPolicy(
+    row.post_subscription_policy,
+  );
   const isBlockedByMe = Boolean(relationRow?.is_blocked_by_me);
   const hasBlockedMe = Boolean(relationRow?.has_blocked_me);
   const hasBlock = isBlockedByMe || hasBlockedMe;
   const isFollowing = Boolean(relationRow?.is_following);
   const hideReposts = isFollowing && Boolean(relationRow?.hide_reposts);
+  const notifyOnPost =
+    isFollowing && !hasBlock && Boolean(relationRow?.notify_on_post);
+  const postSubscriptionPermission = !isSelf
+    ? evaluatePostSubscriptionPermission({
+        policy: postSubscriptionPolicy,
+        isPrivate: Boolean(row.is_private),
+        isFollowing,
+        isBlocked: hasBlock,
+      })
+    : null;
   const followsYou = !isSelf && !hasBlock && Boolean(relationRow?.follows_you);
   const isMutualFollow = !isSelf && !hasBlock && isFollowing && followsYou;
   const hasRequestedFollow = Boolean(relationRow?.has_requested_follow);
@@ -2664,7 +2821,14 @@ WHERE ${profileVisFilter.clause}`,
     featuredTags: hasBlock ? [] : featuredTagRows.map(serializeFeaturedTagRow),
     isFollowing,
     hideReposts,
+    notifyOnPost,
     isPrivate: Boolean(row.is_private),
+    ...(postSubscriptionPermission
+      ? {
+          canSubscribeToPosts: postSubscriptionPermission.canSubscribe,
+          postSubscriptionDisabledReason: postSubscriptionPermission.reason,
+        }
+      : {}),
     ...(!isSelf
       ? {
           hasRequestedFollow,
@@ -2702,6 +2866,7 @@ WHERE ${profileVisFilter.clause}`,
     userPayload.email = row.email;
     userPayload.bookmarksCount = Number(bookmarksRow?.cnt ?? 0);
     userPayload.dmPolicy = dmPolicy;
+    userPayload.postSubscriptionPolicy = postSubscriptionPolicy;
     userPayload.pendingFollowRequestsCount = Number(
       pendingFollowRequestsRow?.cnt ?? 0,
     );
@@ -2744,6 +2909,104 @@ userRoutes.put('/:id/follow-preferences', async (c) => {
     ok: true,
     targetId,
     hideReposts: body.hideReposts,
+  });
+});
+
+userRoutes.put('/:id/post-subscription', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const targetId = c.req.param('id');
+  if (targetId === sessionUser.id) {
+    return c.json({ error: '不能订阅自己的发帖提醒' }, 400);
+  }
+
+  const body = await c.req.json<{ enabled?: unknown }>().catch(() => null);
+  if (!body || typeof body.enabled !== 'boolean') {
+    return c.json({ error: 'enabled 参数需为布尔值' }, 400);
+  }
+
+  const [targetRes, followRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT id, COALESCE(is_private, 0) AS is_private,
+              COALESCE(post_subscription_policy, 'followers') AS post_subscription_policy
+       FROM users
+       WHERE id = ? AND status = 'active'
+       LIMIT 1`,
+    ).bind(targetId),
+    c.env.DB.prepare(
+      'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
+    ).bind(sessionUser.id, targetId),
+  ]);
+
+  const targetUser =
+    (targetRes.results?.[0] as
+      | {
+          id: string;
+          is_private: number;
+          post_subscription_policy: string | null;
+        }
+      | undefined) ?? null;
+  if (!targetUser) {
+    return c.json({ error: '用户不存在' }, 404);
+  }
+
+  const isBlocked = await hasBlockBetween(c.env.DB, sessionUser.id, targetId);
+  if (isBlocked) {
+    return c.json(
+      { error: '由于隐私或安全限制，无法开启该账号的发帖提醒' },
+      403,
+    );
+  }
+
+  const isFollowing = Boolean(followRes.results?.[0]);
+  if (!isFollowing) {
+    return c.json(
+      {
+        error: targetUser.is_private
+          ? '需先发送关注申请并经对方批准后才能开启发帖提醒'
+          : '请先关注该用户后再管理发帖订阅',
+      },
+      404,
+    );
+  }
+
+  if (body.enabled) {
+    const policy = normalizePostSubscriptionPolicy(
+      targetUser.post_subscription_policy,
+    );
+    const permission = evaluatePostSubscriptionPermission({
+      policy,
+      isPrivate: Boolean(targetUser.is_private),
+      isFollowing: true,
+      isBlocked: false,
+    });
+    if (!permission.canSubscribe) {
+      return c.json(
+        { error: permission.reason ?? '作者已关闭发帖订阅提醒' },
+        403,
+      );
+    }
+  }
+
+  const updateRes = await c.env.DB.prepare(
+    `UPDATE user_follows
+     SET notify_on_post = ?
+     WHERE follower_id = ? AND following_id = ?`,
+  )
+    .bind(body.enabled ? 1 : 0, sessionUser.id, targetId)
+    .run();
+
+  if (!updateRes.meta.changes || updateRes.meta.changes === 0) {
+    return c.json({ error: '请先关注该用户后再管理发帖订阅' }, 404);
+  }
+
+  return c.json({
+    ok: true,
+    targetId,
+    notifyOnPost: body.enabled,
   });
 });
 
@@ -2961,6 +3224,7 @@ userRoutes.post('/:id/follow', async (c) => {
   return c.json({
     ok: true,
     following,
+    notifyOnPost: false,
     requested,
     followRequestStatus: requested ? 'pending' : 'none',
     followersCount: Number(followersRow?.cnt ?? 0),

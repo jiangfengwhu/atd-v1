@@ -5192,6 +5192,10 @@ export function CommunityPage() {
             <NotificationPreferencesDialog
               open={notificationSettingsOpen}
               onOpenChange={setNotificationSettingsOpen}
+              onOpenUser={(targetUserId) => {
+                setNotificationSettingsOpen(false);
+                goUserProfile(targetUserId);
+              }}
               onToast={showToast}
             />
           </React.Suspense>
@@ -5220,6 +5224,11 @@ export function CommunityPage() {
                 );
                 setProfileRefreshKey((k) => k + 1);
                 void loadUnreadSummary(user);
+              }}
+              onPostSubscriptionPolicyUpdated={(nextPolicy) => {
+                setUser((prev) =>
+                  prev ? { ...prev, postSubscriptionPolicy: nextPolicy } : prev,
+                );
               }}
               onAccessibilityUpdated={(nextRequireAltText) => {
                 setUser((prev) =>

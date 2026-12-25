@@ -2,6 +2,9 @@ import * as Tabs from '@radix-ui/react-tabs';
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Bell,
+  BellOff,
+  BellRing,
   Bookmark,
   Camera,
   CheckCircle2,
@@ -680,6 +683,7 @@ export function ProfileView({
   const [muteTarget, setMuteTarget] = React.useState<MuteTarget | null>(null);
   const [confirmBlockOpen, setConfirmBlockOpen] = React.useState(false);
   const [safetyBusy, setSafetyBusy] = React.useState(false);
+  const [postSubscriptionBusy, setPostSubscriptionBusy] = React.useState(false);
   const [safetyError, setSafetyError] = React.useState<string | null>(null);
   const [noteEditing, setNoteEditing] = React.useState(false);
   const [noteDraft, setNoteDraft] = React.useState('');
@@ -1202,6 +1206,58 @@ export function ProfileView({
     [currentUser, onToast, profile, safetyBusy],
   );
 
+  const handleTogglePostSubscription = React.useCallback(async () => {
+    if (!profile || !currentUser || postSubscriptionBusy) return;
+    if (!profile.isFollowing) return;
+    const targetId = profile.id;
+    const targetNickname = profile.nickname;
+    const prevNotifyOnPost = Boolean(profile.notifyOnPost);
+    const nextNotifyOnPost = !prevNotifyOnPost;
+
+    if (nextNotifyOnPost && profile.canSubscribeToPosts === false) {
+      onToast?.(
+        profile.postSubscriptionDisabledReason ?? '作者已关闭发帖订阅提醒',
+      );
+      return;
+    }
+
+    setPostSubscriptionBusy(true);
+    setProfile((prev) =>
+      prev && prev.id === targetId
+        ? { ...prev, notifyOnPost: nextNotifyOnPost }
+        : prev,
+    );
+    try {
+      const res = await api.updatePostSubscription(targetId, nextNotifyOnPost);
+      if (!isMountedRef.current) return;
+      setProfile((prev) =>
+        prev && prev.id === targetId
+          ? { ...prev, notifyOnPost: res.notifyOnPost }
+          : prev,
+      );
+      onToast?.(
+        res.notifyOnPost
+          ? `已开启 ${targetNickname} 的发帖提醒`
+          : `已关闭 ${targetNickname} 的发帖提醒`,
+      );
+    } catch (err) {
+      if (isMountedRef.current) {
+        setProfile((prev) =>
+          prev && prev.id === targetId
+            ? { ...prev, notifyOnPost: prevNotifyOnPost }
+            : prev,
+        );
+      }
+      onToast?.(
+        err instanceof ApiError ? err.message : '更新发帖订阅失败，请稍后重试',
+      );
+    } finally {
+      if (isMountedRef.current) {
+        setPostSubscriptionBusy(false);
+      }
+    }
+  }, [currentUser, onToast, postSubscriptionBusy, profile]);
+
   const handleToggleFollow = async () => {
     if (!profile) return;
     const targetId = profile.id;
@@ -1257,6 +1313,13 @@ export function ProfileView({
                 ...prev,
                 isFollowing: res.following,
                 hideReposts: res.following ? prev.hideReposts : false,
+                notifyOnPost: res.following
+                  ? Boolean(prev.notifyOnPost)
+                  : false,
+                canSubscribeToPosts: res.following
+                  ? prev.postSubscriptionDisabledReason !==
+                    '作者已关闭发帖订阅提醒'
+                  : false,
                 hasRequestedFollow: resRequested,
                 followRequestStatus: resRequested ? 'pending' : 'none',
                 isMutualFollow: Boolean(
@@ -2086,6 +2149,64 @@ export function ProfileView({
                       </Button>
                     );
                   })()}
+                  {profile.isFollowing &&
+                    !profile.isBlockedByMe &&
+                    !profile.hasBlockedMe &&
+                    (() => {
+                      const isSubscribed = Boolean(profile.notifyOnPost);
+                      const isDisabledByPolicy =
+                        !isSubscribed && profile.canSubscribeToPosts === false;
+                      const disabledReason =
+                        profile.postSubscriptionDisabledReason ??
+                        '作者已关闭发帖订阅提醒';
+                      return (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          data-testid="profile-post-subscription-btn"
+                          aria-pressed={isSubscribed}
+                          aria-label={
+                            isDisabledByPolicy
+                              ? disabledReason
+                              : isSubscribed
+                                ? '关闭发帖提醒'
+                                : '开启发帖提醒'
+                          }
+                          title={
+                            isDisabledByPolicy
+                              ? disabledReason
+                              : isSubscribed
+                                ? '已开启发帖提醒，点击关闭'
+                                : '开启发帖提醒（TA 发新帖时通知你）'
+                          }
+                          disabled={postSubscriptionBusy || isDisabledByPolicy}
+                          onClick={() => void handleTogglePostSubscription()}
+                          className={cn(
+                            'h-9 px-3',
+                            isSubscribed &&
+                              'border-accent/40 bg-accent-soft text-accent-text hover:bg-accent-soft/80',
+                          )}
+                        >
+                          {postSubscriptionBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : isDisabledByPolicy ? (
+                            <BellOff className="h-3.5 w-3.5" />
+                          ) : isSubscribed ? (
+                            <BellRing className="h-3.5 w-3.5" />
+                          ) : (
+                            <Bell className="h-3.5 w-3.5" />
+                          )}
+                          <span className="hidden sm:inline">
+                            {isDisabledByPolicy
+                              ? '订阅已关闭'
+                              : isSubscribed
+                                ? '已订阅'
+                                : '发帖提醒'}
+                          </span>
+                        </Button>
+                      );
+                    })()}
                   {(() => {
                     const dmActionState = getProfileDmActionState(profile);
                     return (

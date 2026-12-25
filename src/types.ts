@@ -6,6 +6,7 @@ import type {
 import type { PostLanguageCode } from '../shared/languages';
 import type { ProfileLink } from '../shared/profile-links';
 import type { DmPolicy } from './lib/dm-privacy';
+import type { PostSubscriptionPolicy } from './lib/post-subscriptions';
 
 export interface Bindings {
   DB: D1Database;
@@ -37,6 +38,7 @@ export interface AuthUser {
   links: ProfileLink[];
   dmPolicy?: DmPolicy;
   isPrivate?: boolean;
+  postSubscriptionPolicy?: PostSubscriptionPolicy;
   requireAltText?: boolean;
   followingHideReposts?: boolean;
   followingHideReplies?: boolean;

@@ -50,6 +50,7 @@ import {
   type MutedWordActorScope,
   type MutedWordItem,
   type MutedWordTarget,
+  type PostSubscriptionPolicy,
   type UserProfile,
 } from '@/lib/api';
 import {
@@ -115,6 +116,7 @@ export interface SafetyListsPanelProps {
   onOpenModerationList?: (listId: string) => void;
   onOpenDataExport?: () => void;
   onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
+  onPostSubscriptionPolicyUpdated?: (policy: PostSubscriptionPolicy) => void;
   onAccessibilityUpdated?: (requireAltText: boolean) => void;
   onLanguagePreferencesUpdated?: (prefs: {
     preferredLanguages: PostLanguageCode[];
@@ -133,6 +135,7 @@ export interface SafetyListsDialogProps {
   onOpenModerationList?: (listId: string) => void;
   onOpenDataExport?: () => void;
   onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
+  onPostSubscriptionPolicyUpdated?: (policy: PostSubscriptionPolicy) => void;
   onAccessibilityUpdated?: (requireAltText: boolean) => void;
   onLanguagePreferencesUpdated?: (prefs: {
     preferredLanguages: PostLanguageCode[];
@@ -151,6 +154,7 @@ export function SafetyListsPanel({
   onOpenModerationList,
   onOpenDataExport,
   onPrivacyUpdated,
+  onPostSubscriptionPolicyUpdated,
   onAccessibilityUpdated,
   onLanguagePreferencesUpdated,
   onChanged,
@@ -1114,6 +1118,7 @@ export function SafetyListsPanel({
               active={active}
               user={user}
               onPrivacyUpdated={onPrivacyUpdated}
+              onPostSubscriptionPolicyUpdated={onPostSubscriptionPolicyUpdated}
               onAccessibilityUpdated={onAccessibilityUpdated}
               onLanguagePreferencesUpdated={onLanguagePreferencesUpdated}
               onFollowRequestsCountChange={setFollowRequestsTotal}
@@ -1180,6 +1185,7 @@ export function SafetyListsDialog({
   onOpenModerationList,
   onOpenDataExport,
   onPrivacyUpdated,
+  onPostSubscriptionPolicyUpdated,
   onAccessibilityUpdated,
   onLanguagePreferencesUpdated,
   onChanged,
@@ -1213,6 +1219,7 @@ export function SafetyListsDialog({
             onOpenModerationList={onOpenModerationList}
             onOpenDataExport={onOpenDataExport}
             onPrivacyUpdated={onPrivacyUpdated}
+            onPostSubscriptionPolicyUpdated={onPostSubscriptionPolicyUpdated}
             onAccessibilityUpdated={onAccessibilityUpdated}
             onLanguagePreferencesUpdated={onLanguagePreferencesUpdated}
             onChanged={onChanged}

@@ -38,6 +38,7 @@ function makeMuteResponse(
       quote: 0,
       mention: 0,
       follow_request: 0,
+      new_post: 0,
     },
     ...overrides,
   };

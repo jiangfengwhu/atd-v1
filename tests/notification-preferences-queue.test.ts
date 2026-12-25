@@ -14,6 +14,7 @@ const BASE_PREFS: NotificationPreferences = {
   repost: true,
   quote: true,
   follow: true,
+  newPost: true,
   onlyFromFollowing: false,
   forNotFollowing: 'accept',
   forNotFollowers: 'accept',

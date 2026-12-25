@@ -24,6 +24,7 @@ export interface UserProfile {
   dmPolicy?: DmPolicy;
   isPrivate?: boolean;
   requireAltText?: boolean;
+  postSubscriptionPolicy?: PostSubscriptionPolicy;
   followingHideReposts?: boolean;
   followingHideReplies?: boolean;
   followingHideQuotes?: boolean;
@@ -32,6 +33,21 @@ export interface UserProfile {
   isOfficial?: boolean;
   officialBadge?: string;
   createdAt?: string;
+}
+
+export type PostSubscriptionPolicy = 'everyone' | 'followers' | 'none';
+
+export interface PostSubscribedAccountItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  followedAt: string;
+  postSubscriptionPolicy: PostSubscriptionPolicy;
+  isSubscriptionDisabled: boolean;
 }
 
 export type SessionClientType = 'desktop' | 'mobile' | 'tablet' | 'web';
@@ -440,6 +456,10 @@ export interface PublicUserProfile {
   featuredTags?: FeaturedTagItem[];
   isFollowing: boolean;
   hideReposts?: boolean;
+  notifyOnPost?: boolean;
+  canSubscribeToPosts?: boolean;
+  postSubscriptionDisabledReason?: string | null;
+  postSubscriptionPolicy?: PostSubscriptionPolicy;
   isPrivate?: boolean;
   hasRequestedFollow?: boolean;
   followRequestStatus?: 'none' | 'pending';
@@ -784,7 +804,8 @@ export type NotificationType =
   | 'follow_request'
   | 'mention'
   | 'repost'
-  | 'quote';
+  | 'quote'
+  | 'new_post';
 
 export interface UnreadByType {
   comment: number;
@@ -794,6 +815,7 @@ export interface UnreadByType {
   mention: number;
   repost: number;
   quote: number;
+  new_post: number;
 }
 
 export type NotificationFilterAction = 'accept' | 'filter' | 'drop';
@@ -808,6 +830,7 @@ export interface NotificationPreferences {
   repost: boolean;
   quote: boolean;
   follow: boolean;
+  newPost: boolean;
   onlyFromFollowing: boolean;
   forNotFollowing: NotificationFilterAction;
   forNotFollowers: NotificationFilterAction;
@@ -1561,12 +1584,14 @@ export const api = {
     }),
 
   updateAccountPrivacy: (payload: {
-    isPrivate: boolean;
+    isPrivate?: boolean;
     pendingAction?: 'keep' | 'approve_all';
+    postSubscriptionPolicy?: PostSubscriptionPolicy;
   }) =>
     requestJson<{
       ok: true;
       isPrivate: boolean;
+      postSubscriptionPolicy: PostSubscriptionPolicy;
       approvedCount: number;
       pendingFollowRequestsCount: number;
       followersCount: number;
@@ -1617,6 +1642,22 @@ export const api = {
       accounts: HiddenRepostAccountItem[];
       total: number;
     }>(`/api/users/me/hidden-repost-accounts?limit=${limit}&offset=${offset}`),
+
+  listPostSubscriptions: (limit = 50, offset = 0) =>
+    requestJson<{
+      accounts: PostSubscribedAccountItem[];
+      total: number;
+    }>(`/api/users/me/post-subscriptions?limit=${limit}&offset=${offset}`),
+
+  updatePostSubscription: (userId: string, enabled: boolean) =>
+    requestJson<{
+      ok: true;
+      targetId: string;
+      notifyOnPost: boolean;
+    }>(`/api/users/${encodeURIComponent(userId)}/post-subscription`, {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    }),
 
   updateFollowPreferences: (
     userId: string,

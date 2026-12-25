@@ -5,7 +5,8 @@ export type NotificationGroupType =
   | 'follow_request'
   | 'mention'
   | 'repost'
-  | 'quote';
+  | 'quote'
+  | 'new_post';
 
 export interface NotificationActorLike {
   id: string;

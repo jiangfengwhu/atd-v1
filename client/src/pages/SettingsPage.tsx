@@ -457,6 +457,13 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                           prev ? { ...prev, isPrivate: nextPrivate } : prev,
                         );
                       }}
+                      onPostSubscriptionPolicyUpdated={(nextPolicy) => {
+                        setUser((prev) =>
+                          prev
+                            ? { ...prev, postSubscriptionPolicy: nextPolicy }
+                            : prev,
+                        );
+                      }}
                       onAccessibilityUpdated={(nextRequireAltText) => {
                         setUser((prev) =>
                           prev
@@ -505,7 +512,15 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                   )}
 
                   {activeSection === 'notifications' && (
-                    <NotificationPreferencesPanel active onToast={showToast} />
+                    <NotificationPreferencesPanel
+                      active
+                      onOpenUser={(targetUserId) =>
+                        navigateToPath(
+                          `/users/${encodeURIComponent(targetUserId)}`,
+                        )
+                      }
+                      onToast={showToast}
+                    />
                   )}
 
                   {activeSection === 'export' && (

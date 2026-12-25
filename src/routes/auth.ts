@@ -33,6 +33,7 @@ import {
   isOfficialUserId,
   isReservedOfficialNickname,
 } from '../lib/official';
+import { normalizePostSubscriptionPolicy } from '../lib/post-subscriptions';
 import { verifyProfileLinksRelMe } from '../lib/profile-link-verify';
 import {
   isValidEmail,
@@ -66,6 +67,7 @@ interface UserRow {
   links_json?: string | null;
   dm_policy?: string | null;
   is_private?: number | null;
+  post_subscription_policy?: string | null;
   require_alt_text?: number | null;
   following_hide_reposts?: number | null;
   following_hide_replies?: number | null;
@@ -114,6 +116,9 @@ function mapUserRow(row: UserRow): AuthUser {
     links: parseProfileLinksJson(row.links_json),
     dmPolicy: normalizeDmPolicy(row.dm_policy),
     isPrivate: Boolean(row.is_private),
+    postSubscriptionPolicy: normalizePostSubscriptionPolicy(
+      row.post_subscription_policy,
+    ),
     requireAltText: Boolean(row.require_alt_text),
     followingHideReposts: Boolean(row.following_hide_reposts),
     followingHideReplies: Boolean(row.following_hide_replies),
@@ -182,6 +187,7 @@ async function resolveVaultAccounts(c: Context<AppEnv>): Promise<{
   const rows = await c.env.DB.prepare(
     `SELECT s.token_hash, u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(u.is_private, 0) AS is_private,
+              COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
               COALESCE(u.require_alt_text, 0) AS require_alt_text,
               COALESCE(u.following_hide_reposts, 0) AS following_hide_reposts,
               COALESCE(u.following_hide_replies, 0) AS following_hide_replies,
@@ -330,6 +336,7 @@ export async function getSessionUser(
     `SELECT s.id AS session_id, s.last_active_at,
             u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
             COALESCE(u.is_private, 0) AS is_private,
+            COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
             COALESCE(u.require_alt_text, 0) AS require_alt_text,
             COALESCE(u.following_hide_reposts, 0) AS following_hide_reposts,
             COALESCE(u.following_hide_replies, 0) AS following_hide_replies,
@@ -381,6 +388,7 @@ export async function getSessionUserForFeed(
     `SELECT s.id AS session_id, s.last_active_at,
             u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
             COALESCE(u.is_private, 0) AS is_private,
+            COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
             COALESCE(u.require_alt_text, 0) AS require_alt_text,
             COALESCE(u.following_hide_reposts, 0) AS following_hide_reposts,
             COALESCE(u.following_hide_replies, 0) AS following_hide_replies,
@@ -495,6 +503,7 @@ export async function getSessionUserForNotifications(
   const row = await c.env.DB.prepare(
     `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(u.is_private, 0) AS is_private,
+              COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
               COALESCE(u.require_alt_text, 0) AS require_alt_text,
               COALESCE(u.following_hide_reposts, 0) AS following_hide_reposts,
               COALESCE(u.following_hide_replies, 0) AS following_hide_replies,
@@ -897,6 +906,7 @@ authRoutes.post('/verify-code', async (c) => {
   let user = await c.env.DB.prepare(
     `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.status, u.created_at,
             COALESCE(u.is_private, 0) AS is_private,
+            COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
             COALESCE(u.require_alt_text, 0) AS require_alt_text,
             COALESCE(u.following_hide_reposts, 0) AS following_hide_reposts,
             COALESCE(u.following_hide_replies, 0) AS following_hide_replies,
@@ -952,6 +962,7 @@ authRoutes.post('/verify-code', async (c) => {
       links_json: '[]',
       dm_policy: 'everyone',
       is_private: 0,
+      post_subscription_policy: 'followers',
       require_alt_text: 0,
       following_hide_reposts: 0,
       following_hide_replies: 0,
@@ -1049,6 +1060,7 @@ authRoutes.get('/me', async (c) => {
       links: user.links,
       dmPolicy: user.dmPolicy ?? 'everyone',
       isPrivate: Boolean(user.isPrivate),
+      postSubscriptionPolicy: user.postSubscriptionPolicy ?? 'followers',
       requireAltText: Boolean(user.requireAltText),
       followingHideReposts: Boolean(user.followingHideReposts),
       followingHideReplies: Boolean(user.followingHideReplies),
@@ -1331,6 +1343,7 @@ authRoutes.patch('/profile', async (c) => {
       links: nextLinks,
       dmPolicy: user.dmPolicy ?? 'everyone',
       isPrivate: Boolean(user.isPrivate),
+      postSubscriptionPolicy: user.postSubscriptionPolicy ?? 'followers',
       requireAltText: Boolean(user.requireAltText),
       followingHideReposts: Boolean(user.followingHideReposts),
       followingHideReplies: Boolean(user.followingHideReplies),
@@ -1365,6 +1378,7 @@ authRoutes.post('/profile/links/verify', async (c) => {
         links: [],
         dmPolicy: user.dmPolicy ?? 'everyone',
         isPrivate: Boolean(user.isPrivate),
+        postSubscriptionPolicy: user.postSubscriptionPolicy ?? 'followers',
         requireAltText: Boolean(user.requireAltText),
         followingHideReposts: Boolean(user.followingHideReposts),
         followingHideReplies: Boolean(user.followingHideReplies),
@@ -1453,6 +1467,7 @@ authRoutes.post('/profile/links/verify', async (c) => {
       links: verifiedLinks,
       dmPolicy: user.dmPolicy ?? 'everyone',
       isPrivate: Boolean(user.isPrivate),
+      postSubscriptionPolicy: user.postSubscriptionPolicy ?? 'followers',
       requireAltText: Boolean(user.requireAltText),
       followingHideReposts: Boolean(user.followingHideReposts),
       followingHideReplies: Boolean(user.followingHideReplies),
@@ -1772,6 +1787,7 @@ authRoutes.post('/email/confirm', async (c) => {
       bio: user.bio,
       dmPolicy: user.dmPolicy ?? 'everyone',
       isPrivate: Boolean(user.isPrivate),
+      postSubscriptionPolicy: user.postSubscriptionPolicy ?? 'followers',
       requireAltText: Boolean(user.requireAltText),
       followingHideReposts: Boolean(user.followingHideReposts),
       followingHideReplies: Boolean(user.followingHideReplies),

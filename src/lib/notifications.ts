@@ -24,7 +24,8 @@ export type NotificationType =
   | 'follow_request'
   | 'mention'
   | 'repost'
-  | 'quote';
+  | 'quote'
+  | 'new_post';
 
 export type NotificationFilterAction = 'accept' | 'filter' | 'drop';
 
@@ -58,6 +59,7 @@ export interface NotificationPreferences {
   repost: boolean;
   quote: boolean;
   follow: boolean;
+  newPost: boolean;
   onlyFromFollowing: boolean;
   forNotFollowing: NotificationFilterAction;
   forNotFollowers: NotificationFilterAction;
@@ -72,6 +74,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   repost: true,
   quote: true,
   follow: true,
+  newPost: true,
   onlyFromFollowing: false,
   forNotFollowing: 'accept',
   forNotFollowers: 'accept',
@@ -86,6 +89,7 @@ interface NotificationPreferencesRow {
   allow_repost: number;
   allow_quote: number;
   allow_follow: number;
+  notify_new_post?: number | null;
   only_from_following: number;
   for_not_following?: string | null;
   for_not_followers?: string | null;
@@ -118,6 +122,10 @@ function rowToNotificationPreferences(
     repost: Boolean(row.allow_repost),
     quote: Boolean(row.allow_quote),
     follow: Boolean(row.allow_follow),
+    newPost:
+      row.notify_new_post === undefined || row.notify_new_post === null
+        ? true
+        : Boolean(row.notify_new_post),
     onlyFromFollowing: forNotFollowing === 'drop',
     forNotFollowing,
     forNotFollowers: normalizeNotificationFilterAction(
@@ -165,6 +173,11 @@ export function evaluateNotificationPolicy(
   // and must not be suppressed or filtered by source-dimension rules.
   if (type === 'follow_request') {
     return { action: 'accept', reason: null };
+  }
+  if (type === 'new_post') {
+    return prefs.newPost
+      ? { action: 'accept', reason: null }
+      : { action: 'drop', reason: null };
   }
   if (!prefs[type]) {
     return { action: 'drop', reason: null };
@@ -240,6 +253,7 @@ export async function getNotificationPreferences(
   const row = await db
     .prepare(
       `SELECT allow_like, allow_comment, allow_mention, allow_repost, allow_quote, allow_follow,
+              COALESCE(notify_new_post, 1) AS notify_new_post,
               only_from_following, for_not_following, for_not_followers, for_new_accounts, for_no_avatar
        FROM user_notification_preferences
        WHERE user_id = ?
@@ -284,6 +298,7 @@ export async function upsertNotificationPreferences(
          allow_repost,
          allow_quote,
          allow_follow,
+         notify_new_post,
          only_from_following,
          for_not_following,
          for_not_followers,
@@ -291,7 +306,7 @@ export async function upsertNotificationPreferences(
          for_no_avatar,
          updated_at
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id) DO UPDATE SET
          allow_like = excluded.allow_like,
          allow_comment = excluded.allow_comment,
@@ -299,6 +314,7 @@ export async function upsertNotificationPreferences(
          allow_repost = excluded.allow_repost,
          allow_quote = excluded.allow_quote,
          allow_follow = excluded.allow_follow,
+         notify_new_post = excluded.notify_new_post,
          only_from_following = excluded.only_from_following,
          for_not_following = excluded.for_not_following,
          for_not_followers = excluded.for_not_followers,
@@ -314,6 +330,7 @@ export async function upsertNotificationPreferences(
       prefs.repost ? 1 : 0,
       prefs.quote ? 1 : 0,
       prefs.follow ? 1 : 0,
+      prefs.newPost ? 1 : 0,
       onlyFromFollowing ? 1 : 0,
       forNotFollowing,
       forNotFollowers,
@@ -330,6 +347,7 @@ export async function upsertNotificationPreferences(
     repost: prefs.repost,
     quote: prefs.quote,
     follow: prefs.follow,
+    newPost: prefs.newPost,
     onlyFromFollowing,
     forNotFollowing,
     forNotFollowers,
@@ -346,6 +364,7 @@ export interface UnreadByType {
   mention: number;
   repost: number;
   quote: number;
+  new_post: number;
 }
 
 /**
@@ -535,6 +554,7 @@ export function serializeNotification(row: NotificationRow) {
     row.type === 'like' ||
     row.type === 'repost' ||
     row.type === 'quote' ||
+    row.type === 'new_post' ||
     (row.type === 'mention' && !row.comment_id);
   const contentPreview =
     projection?.hasContentWarning && isPostDerivedPreview
@@ -714,6 +734,7 @@ export function mapUnreadByTypeRows(
     mention: 0,
     repost: 0,
     quote: 0,
+    new_post: 0,
   };
   for (const row of rows ?? []) {
     if (
@@ -723,7 +744,8 @@ export function mapUnreadByTypeRows(
       row.type === 'follow_request' ||
       row.type === 'mention' ||
       row.type === 'repost' ||
-      row.type === 'quote'
+      row.type === 'quote' ||
+      row.type === 'new_post'
     ) {
       summary[row.type] = Number(row.cnt ?? 0);
     }
@@ -895,7 +917,8 @@ export function sumUnreadByType(unreadByType: UnreadByType): number {
     unreadByType.follow_request +
     unreadByType.mention +
     unreadByType.repost +
-    unreadByType.quote
+    unreadByType.quote +
+    unreadByType.new_post
   );
 }
 
@@ -969,6 +992,7 @@ export async function createOrUpdateNotification(
     buildNotificationSuppressionStatement(env.DB, recipientId, actorId, nowIso),
     env.DB.prepare(
       `SELECT allow_like, allow_comment, allow_mention, allow_repost, allow_quote, allow_follow,
+              COALESCE(notify_new_post, 1) AS notify_new_post,
               only_from_following, for_not_following, for_not_followers, for_new_accounts, for_no_avatar
          FROM user_notification_preferences
          WHERE user_id = ?

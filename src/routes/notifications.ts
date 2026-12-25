@@ -44,6 +44,7 @@ const VALID_TYPES = new Set([
   'mention',
   'repost',
   'quote',
+  'new_post',
 ]);
 
 const VALID_QUERY_TYPES = new Set([...VALID_TYPES, 'filtered']);
@@ -959,6 +960,18 @@ notificationRoutes.put('/preferences', async (c) => {
     forNoAvatar = 'accept';
   }
 
+  if (body.newPost !== undefined && typeof body.newPost !== 'boolean') {
+    return c.json({ error: '通知偏好参数无效' }, 400);
+  }
+
+  let newPost: boolean;
+  if (typeof body.newPost === 'boolean') {
+    newPost = body.newPost;
+  } else {
+    const existingPrefs = await getNotificationPreferences(c.env.DB, user.id);
+    newPost = existingPrefs.newPost;
+  }
+
   const nextPreferences: NotificationPreferences = {
     like: body.like,
     comment: body.comment,
@@ -966,6 +979,7 @@ notificationRoutes.put('/preferences', async (c) => {
     repost: body.repost,
     quote: body.quote,
     follow: body.follow,
+    newPost,
     onlyFromFollowing: forNotFollowing === 'drop',
     forNotFollowing,
     forNotFollowers,
