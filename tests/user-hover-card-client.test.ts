@@ -163,4 +163,65 @@ describe('UserHoverCard client API, cache, and concurrency deduplication', () =>
     assert.equal(calls, 2);
     assert.deepEqual(res, recovered);
   });
+
+  it('api.updateUserPrivateNote sends PUT /api/users/:id/note and invalidating hover card cache refreshes privateNote', async () => {
+    const requests: Array<{ url: string; method: string; body: string }> = [];
+    let currentPrivateNote = '旧备注';
+
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? init.body : '';
+      requests.push({ url, method, body });
+
+      if (method === 'PUT' && url === '/api/users/u%2Fnote/note') {
+        const parsed = JSON.parse(body) as { note: string };
+        currentPrivateNote = parsed.note.trim();
+        return new Response(
+          JSON.stringify({ ok: true, privateNote: currentPrivateNote }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          user: makeCard({ id: 'u/note', privateNote: currentPrivateNote }),
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      );
+    }) as typeof fetch;
+
+    const initialCard = await loadUserHoverCard('u/note');
+    assert.equal(initialCard.privateNote, '旧备注');
+
+    const updateRes = await api.updateUserPrivateNote(
+      'u/note',
+      '  新私密备注  ',
+    );
+    assert.equal(updateRes.ok, true);
+    assert.equal(updateRes.privateNote, '新私密备注');
+    assert.deepEqual(requests[1], {
+      url: '/api/users/u%2Fnote/note',
+      method: 'PUT',
+      body: JSON.stringify({ note: '  新私密备注  ' }),
+    });
+
+    // Without invalidation, cached value is still returned; after invalidation, fresh note is loaded
+    assert.equal(getCachedUserHoverCard('u/note')?.privateNote, '旧备注');
+    invalidateUserHoverCardCache('u/note');
+    assert.equal(getCachedUserHoverCard('u/note'), undefined);
+
+    const refreshedCard = await loadUserHoverCard('u/note');
+    assert.equal(refreshedCard.privateNote, '新私密备注');
+    assert.equal(getCachedUserHoverCard('u/note')?.privateNote, '新私密备注');
+  });
 });

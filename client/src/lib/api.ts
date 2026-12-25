@@ -404,6 +404,7 @@ export interface UserHoverCardProfile {
   knownFollowers?: KnownFollowerPreview[];
   isBlockedByMe?: boolean;
   hasBlockedMe?: boolean;
+  privateNote?: string;
   isSelf: boolean;
 }
 
@@ -447,6 +448,7 @@ export interface PublicUserProfile {
   canMessage?: boolean;
   dmBlockedReason?: string | null;
   dmPolicy?: DmPolicy;
+  privateNote?: string;
   isSelf: boolean;
 }
 
@@ -1427,6 +1429,15 @@ export const api = {
   getUserHoverCard: (userId: string) =>
     requestJson<{ user: UserHoverCardProfile }>(
       `/api/users/${encodeURIComponent(userId)}/card`,
+    ),
+
+  updateUserPrivateNote: (userId: string, note: string) =>
+    requestJson<{ ok: true; privateNote: string }>(
+      `/api/users/${encodeURIComponent(userId)}/note`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ note }),
+      },
     ),
 
   toggleFollow: (userId: string) =>

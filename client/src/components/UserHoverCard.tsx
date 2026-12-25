@@ -569,6 +569,24 @@ export function UserHoverCard({
               {displayBio || '这个人很低调，还没有填写个人简介 ✨'}
             </p>
 
+            {profile && !profile.isSelf && profile.privateNote?.trim() && (
+              <div
+                data-testid="hover-card-private-note"
+                className="mt-2 flex items-start gap-1.5 rounded-lg border border-line-subtle bg-surface-subtle/80 px-2.5 py-1.5 text-[11px] text-ink-secondary"
+              >
+                <Lock
+                  className="mt-0.5 h-3 w-3 shrink-0 text-ink-muted"
+                  aria-hidden="true"
+                />
+                <span className="line-clamp-2 min-w-0 break-words leading-relaxed">
+                  <span className="mr-1 font-medium text-ink-muted">
+                    仅自己可见 ·
+                  </span>
+                  {profile.privateNote.trim()}
+                </span>
+              </div>
+            )}
+
             <div className="mt-3 flex items-center gap-4 border-t border-line-subtle pt-2.5 text-xs">
               {loading && !profile ? (
                 <span className="inline-flex items-center gap-1.5 text-[11px] text-ink-muted">

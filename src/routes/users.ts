@@ -526,7 +526,10 @@ interface ViewerRelationRow {
   is_muted_by_me?: number;
   mute_notifications?: number | null;
   mute_expires_at?: string | null;
+  private_note?: string | null;
 }
+
+const MAX_USER_PRIVATE_NOTE_LENGTH = 500;
 
 interface KnownFollowerPreviewRow {
   id: string;
@@ -660,7 +663,8 @@ function buildViewerRelationStatement(
            EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS has_blocked_me,
            CASE WHEN um.muted_id IS NOT NULL THEN 1 ELSE 0 END AS is_muted_by_me,
            um.mute_notifications AS mute_notifications,
-           um.expires_at AS mute_expires_at
+           um.expires_at AS mute_expires_at,
+           (SELECT note FROM user_private_notes WHERE author_id = ? AND target_user_id = ? LIMIT 1) AS private_note
          FROM (SELECT 1) AS _rel
          LEFT JOIN user_follows uf_rel
            ON uf_rel.follower_id = ?
@@ -684,6 +688,8 @@ function buildViewerRelationStatement(
         targetId,
         viewerId,
         targetId,
+        viewerId,
+        targetId,
         nowIso,
       );
   }
@@ -696,7 +702,8 @@ function buildViewerRelationStatement(
          EXISTS(SELECT 1 FROM follow_requests WHERE requester_id = ? AND target_id = ?) AS has_requested_follow,
          EXISTS(SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?) AS follows_you,
          EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS is_blocked_by_me,
-         EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS has_blocked_me
+         EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS has_blocked_me,
+         (SELECT note FROM user_private_notes WHERE author_id = ? AND target_user_id = ? LIMIT 1) AS private_note
        FROM (SELECT 1) AS _rel
        LEFT JOIN user_follows uf_rel
          ON uf_rel.follower_id = ?
@@ -712,6 +719,8 @@ function buildViewerRelationStatement(
       targetId,
       targetId,
       viewerId,
+      viewerId,
+      targetId,
       viewerId,
       targetId,
     );
@@ -2252,6 +2261,11 @@ userRoutes.get('/:id/card', async (c) => {
     knownFollowers,
     isBlockedByMe,
     hasBlockedMe,
+    ...(checkFollowRel
+      ? {
+          privateNote: relationRow?.private_note ?? '',
+        }
+      : {}),
     isSelf,
   };
 
@@ -2511,6 +2525,11 @@ WHERE ${profileVisFilter.clause}`,
           dmBlockedReason: dmPermission.reason,
         }
       : {}),
+    ...(checkFollowRel
+      ? {
+          privateNote: relationRow?.private_note ?? '',
+        }
+      : {}),
     isSelf,
   };
 
@@ -2561,6 +2580,68 @@ userRoutes.put('/:id/follow-preferences', async (c) => {
     targetId,
     hideReposts: body.hideReposts,
   });
+});
+
+userRoutes.put('/:id/note', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录后再管理私密备注' }, 401);
+  }
+
+  const rawId = c.req.param('id');
+  if (rawId === 'me' || rawId === sessionUser.id) {
+    return c.json({ error: '不能为自己设置私密备注' }, 400);
+  }
+
+  const targetUser = await c.env.DB.prepare(
+    `SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1`,
+  )
+    .bind(rawId)
+    .first<{ id: string }>();
+  if (!targetUser) {
+    return c.json({ error: '用户不存在' }, 404);
+  }
+
+  let body: { note?: unknown } | null = null;
+  try {
+    body = await c.req.json<{ note?: unknown }>();
+  } catch {
+    return c.json({ error: '请求格式无效' }, 400);
+  }
+
+  if (!body || typeof body.note !== 'string') {
+    return c.json({ error: '备注内容必须为字符串' }, 400);
+  }
+
+  const normalizedNote = body.note.trim();
+  const charCount = Array.from(normalizedNote).length;
+  if (charCount > MAX_USER_PRIVATE_NOTE_LENGTH) {
+    return c.json(
+      { error: `私密备注最多 ${MAX_USER_PRIVATE_NOTE_LENGTH} 字` },
+      400,
+    );
+  }
+
+  if (normalizedNote.length === 0) {
+    await c.env.DB.prepare(
+      'DELETE FROM user_private_notes WHERE author_id = ? AND target_user_id = ?',
+    )
+      .bind(sessionUser.id, targetUser.id)
+      .run();
+  } else {
+    const nowIso = new Date().toISOString();
+    await c.env.DB.prepare(
+      `INSERT INTO user_private_notes (author_id, target_user_id, note, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(author_id, target_user_id)
+       DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at`,
+    )
+      .bind(sessionUser.id, targetUser.id, normalizedNote, nowIso)
+      .run();
+  }
+
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({ ok: true, privateNote: normalizedNote });
 });
 
 userRoutes.post('/:id/follow', async (c) => {

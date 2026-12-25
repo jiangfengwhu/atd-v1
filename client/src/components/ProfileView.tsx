@@ -530,6 +530,8 @@ interface ProfileViewProps extends PostCardAuthorAndSafetyCallbacks {
   ) => void;
 }
 
+const MAX_PRIVATE_NOTE_LENGTH = 500;
+
 export function ProfileView({
   hidden = false,
   userId,
@@ -634,6 +636,57 @@ export function ProfileView({
   const [confirmBlockOpen, setConfirmBlockOpen] = React.useState(false);
   const [safetyBusy, setSafetyBusy] = React.useState(false);
   const [safetyError, setSafetyError] = React.useState<string | null>(null);
+  const [noteEditing, setNoteEditing] = React.useState(false);
+  const [noteDraft, setNoteDraft] = React.useState('');
+  const [noteSaving, setNoteSaving] = React.useState(false);
+  const [noteError, setNoteError] = React.useState<string | null>(null);
+
+  const profileId = profile?.id ?? null;
+  const profilePrivateNote = profile?.privateNote ?? '';
+  React.useEffect(() => {
+    void profileId;
+    setNoteEditing(false);
+    setNoteDraft(profilePrivateNote);
+    setNoteError(null);
+  }, [profileId, profilePrivateNote]);
+
+  const handleSavePrivateNote = React.useCallback(
+    async (nextRawNote: string) => {
+      if (!profile || profile.isSelf || !currentUser || noteSaving) return;
+      const normalized = nextRawNote.trim();
+      if (Array.from(normalized).length > MAX_PRIVATE_NOTE_LENGTH) {
+        setNoteError(`私密备注最多 ${MAX_PRIVATE_NOTE_LENGTH} 字`);
+        return;
+      }
+      setNoteSaving(true);
+      setNoteError(null);
+      try {
+        const res = await api.updateUserPrivateNote(profile.id, normalized);
+        setProfile((prev) =>
+          prev && prev.id === profile.id
+            ? { ...prev, privateNote: res.privateNote }
+            : prev,
+        );
+        invalidateUserHoverCardCache(profile.id);
+        setNoteDraft(res.privateNote);
+        setNoteEditing(false);
+        onToast?.(
+          res.privateNote ? '私密备注已保存' : '私密备注已清空',
+          'success',
+        );
+      } catch (err) {
+        const msg =
+          err instanceof ApiError
+            ? err.message
+            : '保存私密备注失败，请稍后重试';
+        setNoteError(msg);
+        onToast?.(msg, 'error');
+      } finally {
+        setNoteSaving(false);
+      }
+    },
+    [currentUser, noteSaving, onToast, profile],
+  );
 
   const activity = usePaginatedList<
     PostItem | CommentActivityItem | ReplyActivityItem
@@ -2181,6 +2234,176 @@ export function ProfileView({
               })}
             </div>
           )}
+
+          {currentUser &&
+            !profile.isSelf &&
+            (() => {
+              const savedNote = profile.privateNote ?? '';
+              const trimmedCount = Array.from(noteDraft.trim()).length;
+              const isOverLimit = trimmedCount > MAX_PRIVATE_NOTE_LENGTH;
+              return (
+                <div
+                  data-testid="profile-private-note-section"
+                  className="mt-3.5 rounded-xl border border-line-subtle bg-surface-subtle/60 px-3.5 py-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-ink-secondary">
+                      <Lock
+                        className="h-3.5 w-3.5 shrink-0 text-ink-muted"
+                        aria-hidden="true"
+                      />
+                      <span>私密备注</span>
+                      <span className="rounded-full bg-surface px-1.5 py-0.5 text-[10px] font-normal text-ink-muted">
+                        仅自己可见
+                      </span>
+                    </div>
+                    {!noteEditing && savedNote ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="profile-private-note-edit-btn"
+                          disabled={noteSaving}
+                          onClick={() => {
+                            setNoteDraft(savedNote);
+                            setNoteError(null);
+                            setNoteEditing(true);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-ink-secondary transition hover:bg-surface hover:text-accent-text disabled:opacity-50"
+                        >
+                          <Edit3 className="h-3 w-3" />
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="profile-private-note-clear-btn"
+                          disabled={noteSaving}
+                          onClick={() => {
+                            void handleSavePrivateNote('');
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-ink-muted transition hover:bg-surface hover:text-danger-text disabled:opacity-50"
+                        >
+                          {noteSaving && (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          )}
+                          清空
+                        </button>
+                      </div>
+                    ) : !noteEditing ? (
+                      <button
+                        type="button"
+                        data-testid="profile-private-note-add-btn"
+                        onClick={() => {
+                          setNoteDraft('');
+                          setNoteError(null);
+                          setNoteEditing(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-accent-text transition hover:bg-accent-soft/70"
+                      >
+                        <Edit3 className="h-3 w-3" />
+                        添加备注
+                      </button>
+                    ) : null}
+                  </div>
+
+                  {!noteEditing ? (
+                    savedNote ? (
+                      <p
+                        data-testid="profile-private-note-text"
+                        className="mt-1.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-ink-primary"
+                      >
+                        {savedNote}
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-xs text-ink-muted">
+                        记录关于 TA
+                        的备忘（例如认识来源或关注原因），仅你本人可见。
+                      </p>
+                    )
+                  ) : (
+                    <div className="mt-2 space-y-2">
+                      <textarea
+                        data-testid="profile-private-note-input"
+                        value={noteDraft}
+                        onChange={(e) => {
+                          setNoteDraft(e.target.value);
+                          if (noteError) setNoteError(null);
+                        }}
+                        rows={3}
+                        placeholder="输入仅自己可见的私密备注（最多 500 字）..."
+                        disabled={noteSaving}
+                        className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-xs leading-relaxed text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:opacity-60"
+                      />
+                      {noteError && (
+                        <p
+                          data-testid="profile-private-note-error"
+                          className="text-xs text-danger-text"
+                        >
+                          {noteError}
+                        </p>
+                      )}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span
+                          data-testid="profile-private-note-counter"
+                          className={cn(
+                            'text-[11px] tabular-nums',
+                            isOverLimit
+                              ? 'font-semibold text-danger-text'
+                              : 'text-ink-muted',
+                          )}
+                        >
+                          {trimmedCount}/{MAX_PRIVATE_NOTE_LENGTH}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {savedNote && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={noteSaving}
+                              onClick={() => {
+                                void handleSavePrivateNote('');
+                              }}
+                              className="h-7 px-2.5 text-xs text-ink-muted hover:text-danger-text"
+                            >
+                              清空
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={noteSaving}
+                            onClick={() => {
+                              setNoteDraft(savedNote);
+                              setNoteError(null);
+                              setNoteEditing(false);
+                            }}
+                            className="h-7 px-2.5 text-xs"
+                          >
+                            取消
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            data-testid="profile-private-note-save-btn"
+                            disabled={noteSaving || isOverLimit}
+                            onClick={() => {
+                              void handleSavePrivateNote(noteDraft);
+                            }}
+                            className="h-7 gap-1 px-3 text-xs"
+                          >
+                            {noteSaving && (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            )}
+                            保存
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
           <div className="mt-5 flex flex-wrap items-center gap-6 border-t border-line-subtle pt-4 text-sm">
             <div className="flex items-baseline gap-1.5">
