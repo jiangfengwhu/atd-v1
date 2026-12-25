@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   Clock,
@@ -6,6 +7,7 @@ import {
   Edit3,
   Loader2,
   Lock,
+  RefreshCw,
   Sparkles,
   Trash2,
   UserCheck,
@@ -15,6 +17,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
@@ -32,6 +35,13 @@ import {
   buildUserHref,
   handleClientNavigation,
 } from '@/lib/routes';
+import {
+  classifyStarterPackLoadError,
+  computeStarterPackFollowState,
+  DEFAULT_LOAD_ERROR_MESSAGE,
+  type StarterPackLoadStatus,
+  shouldSkipViewerReload,
+} from '@/lib/starterPackDetailState';
 
 const StarterPackEditorDialog = React.lazy(() =>
   import('@/components/StarterPackEditorDialog').then((m) => ({
@@ -107,9 +117,10 @@ export function StarterPackDetailView({
   onToast,
   onFollowStateChanged,
 }: StarterPackDetailViewProps) {
-  const [loading, setLoading] = React.useState(true);
-  const [notFound, setNotFound] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
+  const [loadStatus, setLoadStatus] =
+    React.useState<StarterPackLoadStatus>('loading');
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [actionError, setActionError] = React.useState<string | null>(null);
   const [pack, setPack] = React.useState<UserStarterPackItem | null>(null);
   const [members, setMembers] = React.useState<UserStarterPackMember[]>([]);
 
@@ -120,41 +131,98 @@ export function StarterPackDetailView({
   const [memberBusyId, setMemberBusyId] = React.useState<string | null>(null);
   const [copied, setCopied] = React.useState(false);
   const [editOpen, setEditOpen] = React.useState(false);
+  const [deleteDialogOpen, setDeleteDialogOpen] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
 
-  const loadDetail = React.useCallback(async () => {
-    setLoading(true);
-    setNotFound(false);
-    setError(null);
-    try {
-      const res = await api.getUserStarterPack(packId);
-      setPack(res.pack);
-      setMembers(res.members);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        setNotFound(true);
-        setPack(null);
-        setMembers([]);
-      } else {
-        setError(
-          err instanceof ApiError ? err.message : '加载关注包详情失败，请重试',
-        );
+  const loadSeqRef = React.useRef(0);
+  const pendingPostAuthRef = React.useRef(false);
+  const prevPackIdRef = React.useRef<string | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      loadSeqRef.current += 1;
+    };
+  }, []);
+
+  const loadDetail = React.useCallback(
+    async ({ silent = false }: { silent?: boolean } = {}) => {
+      const seq = ++loadSeqRef.current;
+      if (!silent) {
+        setLoadStatus('loading');
+        setLoadError(null);
       }
-    } finally {
-      setLoading(false);
-    }
-  }, [packId]);
+      try {
+        const res = await api.getUserStarterPack(packId);
+        if (seq !== loadSeqRef.current) return;
+        setPack(res.pack);
+        setMembers(res.members);
+        setLoadError(null);
+        setLoadStatus('ready');
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        const classified = classifyStarterPackLoadError(err);
+        if (classified.status === 'not_found') {
+          setPack(null);
+          setMembers([]);
+          setLoadError(null);
+          setLoadStatus('not_found');
+        } else if (!silent) {
+          setLoadError(classified.errorMessage);
+          setLoadStatus('error');
+        }
+      }
+    },
+    [packId],
+  );
+
+  const runPostAuthAction = React.useCallback(
+    async (action: () => Promise<void>) => {
+      pendingPostAuthRef.current = true;
+      const actionSeq = ++loadSeqRef.current;
+      try {
+        await action();
+        if (loadSeqRef.current === actionSeq) {
+          await loadDetail({ silent: true });
+        }
+      } finally {
+        pendingPostAuthRef.current = false;
+      }
+    },
+    [loadDetail],
+  );
 
   const viewerId = user?.id ?? null;
 
   React.useEffect(() => {
+    const isSamePack = prevPackIdRef.current === packId;
+    prevPackIdRef.current = packId;
+    if (!isSamePack) {
+      setActionError(null);
+      setFollowAllNotice(null);
+      setDeleteDialogOpen(false);
+      setDeleteError(null);
+    }
+    if (
+      shouldSkipViewerReload({
+        isSamePack,
+        hasPendingPostAuth: pendingPostAuthRef.current,
+      })
+    ) {
+      return;
+    }
     void viewerId;
     void loadDetail();
-  }, [loadDetail, viewerId]);
+  }, [loadDetail, packId, viewerId]);
+
+  const { isAllFollowed } = React.useMemo(
+    () => computeStarterPackFollowState(user, members),
+    [user, members],
+  );
 
   const executeFollowAll = React.useCallback(async () => {
     setFollowAllBusy(true);
-    setError(null);
+    setActionError(null);
     setFollowAllNotice(null);
     try {
       const res = await api.followAllStarterPack(packId);
@@ -186,7 +254,7 @@ export function StarterPackDetailView({
     } catch (err) {
       const msg =
         err instanceof ApiError ? err.message : '一键关注失败，请稍后重试';
-      setError(msg);
+      setActionError(msg);
       onToast?.(msg, 'error');
     } finally {
       setFollowAllBusy(false);
@@ -194,10 +262,10 @@ export function StarterPackDetailView({
   }, [packId, onToast, onFollowStateChanged]);
 
   const handleFollowAllClick = () => {
-    if (!pack || followAllBusy) return;
+    if (!pack || followAllBusy || members.length === 0 || isAllFollowed) return;
     if (!user) {
       onRequireAuth(() => {
-        void executeFollowAll();
+        void runPostAuthAction(executeFollowAll);
       });
       return;
     }
@@ -207,7 +275,7 @@ export function StarterPackDetailView({
   const executeToggleMemberFollow = React.useCallback(
     async (member: UserStarterPackMember) => {
       setMemberBusyId(member.id);
-      setError(null);
+      setActionError(null);
       try {
         const res = await api.toggleFollow(member.id);
         const nowFollowing = Boolean(res.following);
@@ -252,7 +320,7 @@ export function StarterPackDetailView({
     if (memberBusyId) return;
     if (!user) {
       onRequireAuth(() => {
-        void executeToggleMemberFollow(member);
+        void runPostAuthAction(() => executeToggleMemberFollow(member));
       });
       return;
     }
@@ -292,38 +360,30 @@ export function StarterPackDetailView({
     }
   };
 
-  const handleDeletePack = async () => {
+  const handleOpenDeleteDialog = () => {
     if (!pack?.isOwner || deleting) return;
-    if (
-      !window.confirm(
-        `确定要删除关注包「${pack.title}」吗？删除后分享链接将失效。`,
-      )
-    ) {
-      return;
-    }
+    setDeleteError(null);
+    setDeleteDialogOpen(true);
+  };
+
+  const handleConfirmDeletePack = async () => {
+    if (!pack?.isOwner || deleting) return;
     setDeleting(true);
+    setDeleteError(null);
     try {
       await api.deleteUserStarterPack(pack.id);
+      setDeleteDialogOpen(false);
       onToast?.('关注包已删除', 'success');
       onGoBack();
     } catch (err) {
-      onToast?.(
-        err instanceof ApiError ? err.message : '删除关注包失败',
-        'error',
-      );
+      const msg = err instanceof ApiError ? err.message : '删除关注包失败';
+      setDeleteError(msg);
+      onToast?.(msg, 'error');
       setDeleting(false);
     }
   };
 
-  const eligibleUnfollowedCount = React.useMemo(
-    () =>
-      members.filter(
-        (m) => !m.isSelf && !m.isFollowing && !m.hasRequestedFollow,
-      ).length,
-    [members],
-  );
-
-  if (loading) {
+  if (loadStatus === 'loading') {
     return (
       <div
         data-testid="starter-pack-loading"
@@ -334,7 +394,7 @@ export function StarterPackDetailView({
     );
   }
 
-  if (notFound || !pack) {
+  if (loadStatus === 'not_found') {
     return (
       <section
         data-testid="starter-pack-not-found"
@@ -352,6 +412,38 @@ export function StarterPackDetailView({
         <Button onClick={onGoBack} className="mt-5">
           返回首页
         </Button>
+      </section>
+    );
+  }
+
+  if (loadStatus === 'error' || !pack) {
+    return (
+      <section
+        data-testid="starter-pack-load-error"
+        className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-line-strong bg-surface px-6 py-16 text-center shadow-sm"
+      >
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-danger-bg text-danger-fg">
+          <AlertTriangle className="h-6 w-6" aria-hidden="true" />
+        </div>
+        <h1 className="mt-4 text-lg font-bold text-ink-primary">
+          加载关注包失败
+        </h1>
+        <p className="mt-2 max-w-md text-sm text-ink-secondary">
+          {loadError ?? DEFAULT_LOAD_ERROR_MESSAGE}
+        </p>
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+          <Button
+            type="button"
+            onClick={() => void loadDetail()}
+            data-testid="starter-pack-retry-btn"
+          >
+            <RefreshCw className="mr-1.5 h-4 w-4" />
+            重试
+          </Button>
+          <Button type="button" variant="outline" onClick={onGoBack}>
+            返回首页
+          </Button>
+        </div>
       </section>
     );
   }
@@ -385,7 +477,7 @@ export function StarterPackDetailView({
               size="sm"
               variant="outline"
               disabled={deleting}
-              onClick={handleDeletePack}
+              onClick={handleOpenDeleteDialog}
               data-testid="starter-pack-delete-btn"
               className="text-danger-fg hover:border-danger-fg/40 hover:bg-danger-soft/40"
             >
@@ -463,18 +555,18 @@ export function StarterPackDetailView({
           <Button
             type="button"
             onClick={handleFollowAllClick}
-            disabled={followAllBusy || members.length === 0}
+            disabled={followAllBusy || members.length === 0 || isAllFollowed}
             data-testid="starter-pack-follow-all-btn"
             className="min-w-[8.5rem]"
           >
             {followAllBusy ? (
               <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+            ) : isAllFollowed ? (
+              <UserCheck className="mr-1.5 h-4 w-4" />
             ) : (
               <UserPlus className="mr-1.5 h-4 w-4" />
             )}
-            {user && eligibleUnfollowedCount === 0 && members.length > 0
-              ? '已全部关注'
-              : '全部关注'}
+            {isAllFollowed ? '已全部关注' : '全部关注'}
           </Button>
 
           <Button
@@ -506,9 +598,9 @@ export function StarterPackDetailView({
           </div>
         )}
 
-        {error && (
+        {actionError && (
           <div className="mt-4">
-            <Banner variant="danger">{error}</Banner>
+            <Banner variant="danger">{actionError}</Banner>
           </div>
         )}
       </section>
@@ -655,6 +747,23 @@ export function StarterPackDetailView({
           />
         </React.Suspense>
       )}
+
+      <ConfirmDialog
+        open={deleteDialogOpen}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && deleting) return;
+          setDeleteDialogOpen(nextOpen);
+          if (!nextOpen) setDeleteError(null);
+        }}
+        title={`删除关注包「${pack.title}」？`}
+        description="删除后分享链接将失效，且无法恢复。"
+        confirmLabel="确认删除"
+        variant="destructive"
+        loading={deleting}
+        error={deleteError}
+        onConfirm={handleConfirmDeletePack}
+        testId="starter-pack-delete-confirm-dialog"
+      />
     </div>
   );
 }

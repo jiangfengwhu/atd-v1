@@ -212,11 +212,70 @@ test.describe('Independent User Starter Packs & Shareable Landing Page', () => {
         await expect(summaryBanner).toContainText(
           '已发送 1 份私密账号关注申请',
         );
+
+        // Button transitions to disabled "已全部关注" and does not send duplicate follow-all requests
+        const followAllBtn = guestPage.getByTestId(
+          'starter-pack-follow-all-btn',
+        );
+        await expect(followAllBtn).toContainText('已全部关注');
+        await expect(followAllBtn).toBeDisabled();
+
+        // Capture screenshot of completed follow-all state
+        await guestPage.screenshot({
+          path: '/tmp/starter-packs-all-followed.png',
+          fullPage: false,
+        });
+
+        // Verify 500 error renders retryable error card (not 404) and recovers on retry
+        let shouldFail500 = true;
+        await guestPage.route(
+          `**/api/starter-packs/${encodeURIComponent(packId)}`,
+          async (route) => {
+            if (shouldFail500 && route.request().method() === 'GET') {
+              await route.fulfill({
+                status: 500,
+                contentType: 'application/json',
+                body: JSON.stringify({ error: '服务端暂时异常，请稍后重试' }),
+              });
+              return;
+            }
+            await route.continue();
+          },
+        );
+        await guestPage.reload({ waitUntil: 'networkidle' });
+        const errorCard = guestPage.getByTestId('starter-pack-load-error');
+        await expect(errorCard).toBeVisible();
+        await expect(errorCard).toContainText('服务端暂时异常，请稍后重试');
+        await expect(
+          guestPage.getByTestId('starter-pack-not-found'),
+        ).toHaveCount(0);
+
+        await guestPage.screenshot({
+          path: '/tmp/starter-packs-load-error.png',
+          fullPage: false,
+        });
+
+        shouldFail500 = false;
+        await guestPage.getByTestId('starter-pack-retry-btn').click();
+        await expect(
+          guestPage.getByTestId('starter-pack-detail-view'),
+        ).toBeVisible();
+        await expect(
+          guestPage.getByRole('heading', { name: packTitle }),
+        ).toBeVisible();
+
+        // Verify 404 renders starter-pack-not-found
+        await guestPage.goto('/starter-packs/does-not-exist-pack-999', {
+          waitUntil: 'networkidle',
+        });
+        await expect(
+          guestPage.getByTestId('starter-pack-not-found'),
+        ).toBeVisible();
       } finally {
         await guestBrowserCtx.close();
       }
 
-      // 4. Creator edits and deletes the starter pack from ProfileView
+      // 4. Creator edits and deletes the starter pack via ConfirmDialog from ProfileView
       await page.getByTestId(`profile-starter-pack-edit-${packId}`).click();
       const updatedTitle = `全栈精选关注包_已更新_${suffix}`;
       await page.getByTestId('starter-pack-title-input').fill(updatedTitle);
@@ -225,8 +284,29 @@ test.describe('Independent User Starter Packs & Shareable Landing Page', () => {
         page.getByRole('link', { name: new RegExp(updatedTitle) }),
       ).toBeVisible();
 
-      page.once('dialog', (dialog) => dialog.accept());
+      // Open ConfirmDialog, cancel first to verify no deletion happens
       await page.getByTestId(`profile-starter-pack-delete-${packId}`).click();
+      const profileDeleteDialog = page.getByTestId(
+        'profile-starter-pack-delete-confirm-dialog',
+      );
+      await expect(profileDeleteDialog).toBeVisible();
+      await expect(profileDeleteDialog).toContainText('删除后分享链接将失效');
+      await page.screenshot({
+        path: '/tmp/starter-packs-delete-confirm-dialog.png',
+        fullPage: false,
+      });
+      await profileDeleteDialog.getByRole('button', { name: '取消' }).click();
+      await expect(profileDeleteDialog).toHaveCount(0);
+      await expect(
+        page.getByTestId(`starter-pack-card-${packId}`),
+      ).toBeVisible();
+
+      // Confirm delete via ConfirmDialog
+      await page.getByTestId(`profile-starter-pack-delete-${packId}`).click();
+      await expect(profileDeleteDialog).toBeVisible();
+      await profileDeleteDialog
+        .getByRole('button', { name: '确认删除' })
+        .click();
       await expect(page.getByTestId(`starter-pack-card-${packId}`)).toHaveCount(
         0,
       );
