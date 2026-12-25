@@ -3147,7 +3147,11 @@ function ProfileViewInner({
                     key={link.url}
                     href={link.url}
                     target="_blank"
-                    rel="me noopener noreferrer"
+                    rel={
+                      isVerified
+                        ? 'me noopener noreferrer'
+                        : 'me nofollow ugc noopener noreferrer'
+                    }
                     data-verified={isVerified ? 'true' : 'false'}
                     aria-label={
                       isVerified
