@@ -1,15 +1,16 @@
 import type { Bindings } from '../types';
 import { projectProtectedContent } from './content-protection';
 import {
-  buildNotificationsUnreadByTypeStatement,
-  mapUnreadByTypeRows,
   NOTIFICATION_POST_CONTENT_PREVIEW_SQL,
   type NotificationRow,
   serializeNotification,
-  sumUnreadByType,
-  type UnreadByTypeRow,
 } from './notifications';
-import { pushUserEvent } from './realtime';
+import {
+  createSinglePublishRealtimeBudget,
+  pushUserEventWithResult,
+  type RealtimePushBudget,
+  resolveOnlineUserIds,
+} from './realtime';
 import { buildNotificationRecipientSafetyFilter } from './safety';
 
 export type PostSubscriptionPolicy = 'everyone' | 'followers' | 'none';
@@ -76,33 +77,36 @@ export interface FanOutNewPostNotificationsParams {
   content: string;
   contentWarning?: string;
   nowIso?: string;
+  nowMs?: number;
   batchSize?: number;
   maxRecipients?: number;
+  realtimeBudget?: RealtimePushBudget;
 }
 
 export interface FanOutNewPostNotificationsResult {
   notifiedCount: number;
   batchesProcessed: number;
   truncated: boolean;
+  realtimePushedCount: number;
+  realtimeSkippedOfflineCount: number;
+  realtimeSkippedBudgetCount: number;
+  realtimeFailedCount: number;
 }
 
-interface FanOutAuthorRow {
+interface FanOutAuthorAndPostRow {
   status: string;
   post_subscription_policy: string | null;
   nickname: string;
   avatar_seed: string;
   avatar_url: string;
   bio: string;
-}
-
-interface FanOutPostMetaRow {
-  id: string;
+  joined_post_id: string | null;
   post_content: string | null;
   post_image_url: string | null;
-  post_content_warning: string;
-  post_is_sensitive: number;
+  post_content_warning: string | null;
+  post_is_sensitive: number | null;
   post_thread_root_id: string | null;
-  post_thread_count: number;
+  post_thread_count: number | null;
 }
 
 /**
@@ -111,18 +115,31 @@ interface FanOutPostMetaRow {
  * - Filters by `user_follows.notify_on_post = 1`, active user status, global `notify_new_post = 1`,
  *   no mutual blocks, no active notification mutes, no matching notification muted words, and
  *   deduplication against existing `(recipient_id, actor_id, 'new_post', post_id)` rows.
- * - Caps per-batch D1 writes and total recipients per publish to prevent write amplification.
+ * - Persists `notifications` rows for all eligible subscribers regardless of online status or push budget.
+ * - Gates Durable Object real-time pushes by online presence and shared subrequest budget,
+ *   skipping offline subscribers and eliminating per-recipient unread aggregation SQL from the hot loop.
  */
 export async function fanOutNewPostNotifications(
-  env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
+  env: Pick<Bindings, 'DB' | 'USER_REALTIME' | 'REALTIME_PUSH_BUDGET_SINGLE'>,
   params: FanOutNewPostNotificationsParams,
 ): Promise<FanOutNewPostNotificationsResult> {
   const { authorId, postId, content } = params;
   if (!authorId || !postId) {
-    return { notifiedCount: 0, batchesProcessed: 0, truncated: false };
+    return {
+      notifiedCount: 0,
+      batchesProcessed: 0,
+      truncated: false,
+      realtimePushedCount: 0,
+      realtimeSkippedOfflineCount: 0,
+      realtimeSkippedBudgetCount: 0,
+      realtimeFailedCount: 0,
+    };
   }
 
   const nowIso = params.nowIso ?? new Date().toISOString();
+  const parsedNowMs = Date.parse(nowIso);
+  const nowMs =
+    params.nowMs ?? (Number.isFinite(parsedNowMs) ? parsedNowMs : Date.now());
   const batchSize = Math.max(
     1,
     Math.min(
@@ -135,30 +152,57 @@ export async function fanOutNewPostNotifications(
     Math.floor(params.maxRecipients ?? POST_SUBSCRIPTION_FANOUT_MAX_RECIPIENTS),
   );
 
-  const authorRow = await env.DB.prepare(
+  // Merge author metadata and post metadata into a single D1 round-trip
+  const authorAndPostRow = await env.DB.prepare(
     `SELECT u.status,
             COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
             u.nickname,
             u.avatar_seed,
             COALESCE(up.avatar_url, '') AS avatar_url,
-            COALESCE(up.bio, '') AS bio
+            COALESCE(up.bio, '') AS bio,
+            p.id AS joined_post_id,
+            ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL},
+            p.image_url AS post_image_url,
+            COALESCE(p.content_warning, '') AS post_content_warning,
+            COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
+            p.thread_root_id AS post_thread_root_id,
+            CASE WHEN p.thread_root_id IS NOT NULL
+              THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = p.thread_root_id)
+              ELSE 1 END AS post_thread_count
      FROM users u
      LEFT JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN posts p ON p.id = ?
      WHERE u.id = ?
      LIMIT 1`,
   )
-    .bind(authorId)
-    .first<FanOutAuthorRow>();
+    .bind(postId, authorId)
+    .first<FanOutAuthorAndPostRow>();
 
-  if (authorRow?.status !== 'active') {
-    return { notifiedCount: 0, batchesProcessed: 0, truncated: false };
+  if (authorAndPostRow?.status !== 'active') {
+    return {
+      notifiedCount: 0,
+      batchesProcessed: 0,
+      truncated: false,
+      realtimePushedCount: 0,
+      realtimeSkippedOfflineCount: 0,
+      realtimeSkippedBudgetCount: 0,
+      realtimeFailedCount: 0,
+    };
   }
 
   const policy = normalizePostSubscriptionPolicy(
-    authorRow.post_subscription_policy,
+    authorAndPostRow.post_subscription_policy,
   );
   if (policy === 'none') {
-    return { notifiedCount: 0, batchesProcessed: 0, truncated: false };
+    return {
+      notifiedCount: 0,
+      batchesProcessed: 0,
+      truncated: false,
+      realtimePushedCount: 0,
+      realtimeSkippedOfflineCount: 0,
+      realtimeSkippedBudgetCount: 0,
+      realtimeFailedCount: 0,
+    };
   }
 
   const contentPreview = projectProtectedContent({
@@ -167,25 +211,10 @@ export async function fanOutNewPostNotifications(
     maxLength: 160,
   }).summaryText.slice(0, 160);
 
-  let postMeta: FanOutPostMetaRow | null = null;
-  if (env.USER_REALTIME) {
-    postMeta = await env.DB.prepare(
-      `SELECT p.id,
-              ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL},
-              p.image_url AS post_image_url,
-              COALESCE(p.content_warning, '') AS post_content_warning,
-              COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
-              p.thread_root_id AS post_thread_root_id,
-              CASE WHEN p.thread_root_id IS NOT NULL
-                THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = p.thread_root_id)
-                ELSE 1 END AS post_thread_count
-       FROM posts p
-       WHERE p.id = ?
-       LIMIT 1`,
-    )
-      .bind(postId)
-      .first<FanOutPostMetaRow>();
-  }
+  const realtimeBudget = env.USER_REALTIME
+    ? (params.realtimeBudget ??
+      createSinglePublishRealtimeBudget(env, 'post-subscription-fanout'))
+    : undefined;
 
   const seenRecipients = new Set<string>();
   const recipientSafety = buildNotificationRecipientSafetyFilter(
@@ -198,25 +227,17 @@ export async function fanOutNewPostNotifications(
   let notifiedCount = 0;
   let batchesProcessed = 0;
   let truncated = false;
+  let realtimePushedCount = 0;
+  let realtimeSkippedOfflineCount = 0;
+  let realtimeSkippedBudgetCount = 0;
+  let realtimeFailedCount = 0;
 
   while (notifiedCount < maxRecipients) {
     const remaining = maxRecipients - notifiedCount;
     const queryLimit = Math.min(batchSize, remaining) + 1;
 
     const subscriberRes = await env.DB.prepare(
-      `SELECT uf.follower_id,
-              EXISTS (
-                SELECT 1
-                FROM user_muted_words umw_flag
-                WHERE umw_flag.user_id = uf.follower_id
-                  AND umw_flag.mute_notifications = 1
-                  AND (umw_flag.expires_at IS NULL OR umw_flag.expires_at > ?)
-              ) AS has_muted_words,
-              EXISTS (
-                SELECT 1
-                FROM user_muted_threads umt_flag
-                WHERE umt_flag.user_id = uf.follower_id
-              ) AS has_muted_threads
+      `SELECT uf.follower_id
        FROM user_follows uf
        JOIN users u ON u.id = uf.follower_id AND u.status = 'active'
        LEFT JOIN user_notification_preferences unp ON unp.user_id = uf.follower_id
@@ -254,7 +275,6 @@ export async function fanOutNewPostNotifications(
        LIMIT ?`,
     )
       .bind(
-        nowIso,
         authorId,
         authorId,
         lastFollowerId,
@@ -266,11 +286,7 @@ export async function fanOutNewPostNotifications(
         postId,
         queryLimit,
       )
-      .all<{
-        follower_id: string;
-        has_muted_words: number;
-        has_muted_threads: number;
-      }>();
+      .all<{ follower_id: string }>();
 
     const rawRows = subscriberRes.results ?? [];
     if (rawRows.length === 0) {
@@ -285,8 +301,6 @@ export async function fanOutNewPostNotifications(
     const batchEntries: Array<{
       recipientId: string;
       notificationId: string;
-      hasMutedWordRules: boolean;
-      hasMutedThreads: boolean;
     }> = [];
     for (const row of pageRows) {
       if (!row.follower_id || seenRecipients.has(row.follower_id)) continue;
@@ -294,8 +308,6 @@ export async function fanOutNewPostNotifications(
       batchEntries.push({
         recipientId: row.follower_id,
         notificationId: crypto.randomUUID(),
-        hasMutedWordRules: Boolean(row.has_muted_words),
-        hasMutedThreads: Boolean(row.has_muted_threads),
       });
     }
 
@@ -319,56 +331,109 @@ export async function fanOutNewPostNotifications(
       notifiedCount += batchEntries.length;
       batchesProcessed += 1;
 
-      if (env.USER_REALTIME) {
-        const unreadResults = await env.DB.batch(
-          batchEntries.map((entry) =>
-            buildNotificationsUnreadByTypeStatement(env.DB, entry.recipientId, {
-              nowIso,
-              hasMutedWordRules: entry.hasMutedWordRules,
-              hasMutedThreads: entry.hasMutedThreads,
-            }),
-          ),
-        );
+      if (env.USER_REALTIME && realtimeBudget) {
+        if (realtimeBudget.remaining() <= 0) {
+          realtimeBudget.recordSkippedBudget(batchEntries.length);
+          realtimeSkippedBudgetCount += batchEntries.length;
+        } else {
+          const { onlineUserIds, budgetExhausted } = await resolveOnlineUserIds(
+            env,
+            batchEntries.map((entry) => entry.recipientId),
+            {
+              budget: realtimeBudget,
+              nowMs,
+              source: 'post-subscription-fanout',
+            },
+          );
 
-        await Promise.allSettled(
-          batchEntries.map((entry, idx) => {
-            const unreadByType = mapUnreadByTypeRows(
-              unreadResults[idx]?.results as UnreadByTypeRow[] | undefined,
+          if (budgetExhausted) {
+            realtimeBudget.recordSkippedBudget(batchEntries.length);
+            realtimeSkippedBudgetCount += batchEntries.length;
+          } else {
+            const onlineEntries = batchEntries.filter((entry) =>
+              onlineUserIds.has(entry.recipientId),
             );
-            const syntheticRow: NotificationRow = {
-              id: entry.notificationId,
-              recipient_id: entry.recipientId,
-              actor_id: authorId,
-              type: 'new_post',
-              post_id: postId,
-              comment_id: null,
-              content_preview: contentPreview,
-              is_read: 0,
-              created_at: nowIso,
-              filtered_reason: null,
-              actor_nickname: authorRow.nickname,
-              actor_avatar_seed: authorRow.avatar_seed,
-              actor_avatar_url: authorRow.avatar_url,
-              actor_bio: authorRow.bio,
-              joined_post_id: postMeta?.id ?? postId,
-              post_content: postMeta?.post_content ?? content.slice(0, 240),
-              post_image_url: postMeta?.post_image_url ?? null,
-              post_content_warning:
-                postMeta?.post_content_warning ?? params.contentWarning ?? '',
-              post_is_sensitive: postMeta?.post_is_sensitive ?? 0,
-              post_thread_root_id: postMeta?.post_thread_root_id ?? null,
-              post_thread_count: postMeta?.post_thread_count ?? 1,
-              is_thread_muted: 0,
-            };
-            const notification = serializeNotification(syntheticRow);
-            return pushUserEvent(env, entry.recipientId, {
-              type: 'notification:new',
-              notification,
-              unreadCount: sumUnreadByType(unreadByType),
-              unreadByType,
-            });
-          }),
-        );
+            const offlineCount = batchEntries.length - onlineEntries.length;
+            if (offlineCount > 0) {
+              realtimeBudget.recordSkippedOffline(offlineCount);
+              realtimeSkippedOfflineCount += offlineCount;
+            }
+
+            if (onlineEntries.length > 0) {
+              const entriesToPush: typeof onlineEntries = [];
+              for (const entry of onlineEntries) {
+                if (realtimeBudget.tryConsume(1)) {
+                  entriesToPush.push(entry);
+                } else {
+                  realtimeBudget.recordSkippedBudget(1);
+                  realtimeSkippedBudgetCount += 1;
+                }
+              }
+
+              if (entriesToPush.length > 0) {
+                const pushResults = await Promise.allSettled(
+                  entriesToPush.map((entry) => {
+                    const syntheticRow: NotificationRow = {
+                      id: entry.notificationId,
+                      recipient_id: entry.recipientId,
+                      actor_id: authorId,
+                      type: 'new_post',
+                      post_id: postId,
+                      comment_id: null,
+                      content_preview: contentPreview,
+                      is_read: 0,
+                      created_at: nowIso,
+                      filtered_reason: null,
+                      actor_nickname: authorAndPostRow.nickname,
+                      actor_avatar_seed: authorAndPostRow.avatar_seed,
+                      actor_avatar_url: authorAndPostRow.avatar_url,
+                      actor_bio: authorAndPostRow.bio,
+                      joined_post_id: authorAndPostRow.joined_post_id ?? postId,
+                      post_content:
+                        authorAndPostRow.post_content ?? content.slice(0, 240),
+                      post_image_url: authorAndPostRow.post_image_url ?? null,
+                      post_content_warning:
+                        authorAndPostRow.post_content_warning ??
+                        params.contentWarning ??
+                        '',
+                      post_is_sensitive:
+                        authorAndPostRow.post_is_sensitive ?? 0,
+                      post_thread_root_id:
+                        authorAndPostRow.post_thread_root_id ?? null,
+                      post_thread_count:
+                        authorAndPostRow.post_thread_count ?? 1,
+                      is_thread_muted: 0,
+                    };
+                    const notification = serializeNotification(syntheticRow);
+                    return pushUserEventWithResult(
+                      env,
+                      entry.recipientId,
+                      {
+                        type: 'notification:new',
+                        notification,
+                        unreadDelta: 1,
+                        syncUnread: true,
+                      },
+                      {
+                        budget: realtimeBudget,
+                        budgetAlreadyConsumed: true,
+                        source: 'post-subscription-fanout',
+                      },
+                    );
+                  }),
+                );
+
+                for (const res of pushResults) {
+                  if (res.status === 'fulfilled' && res.value.ok) {
+                    realtimePushedCount += 1;
+                  } else {
+                    realtimeFailedCount += 1;
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     }
 
@@ -381,5 +446,29 @@ export async function fanOutNewPostNotifications(
     }
   }
 
-  return { notifiedCount, batchesProcessed, truncated };
+  if (realtimeSkippedBudgetCount > 0 || realtimeFailedCount > 0) {
+    console.warn(
+      JSON.stringify({
+        event: 'post_subscription_fanout_realtime_degraded',
+        postId,
+        authorId,
+        notifiedCount,
+        realtimePushedCount,
+        realtimeSkippedOfflineCount,
+        realtimeSkippedBudgetCount,
+        realtimeFailedCount,
+        budget: realtimeBudget?.getStats() ?? null,
+      }),
+    );
+  }
+
+  return {
+    notifiedCount,
+    batchesProcessed,
+    truncated,
+    realtimePushedCount,
+    realtimeSkippedOfflineCount,
+    realtimeSkippedBudgetCount,
+    realtimeFailedCount,
+  };
 }

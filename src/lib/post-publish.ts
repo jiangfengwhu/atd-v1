@@ -42,6 +42,10 @@ import {
   normalizeQuotePolicy,
   type QuotePolicy,
 } from './quote-policy';
+import {
+  createSinglePublishRealtimeBudget,
+  type RealtimePushBudget,
+} from './realtime';
 import { isValidReplyPolicy, type ReplyPolicy } from './reply-policy';
 import {
   mergePostTags,
@@ -596,6 +600,8 @@ export interface DispatchPostPublishSideEffectsOptions {
   executionCtx?: PublishWaitUntilContext;
   awaitWithoutExecutionCtx?: boolean;
   notificationLabel?: string;
+  realtimeBudget?: RealtimePushBudget;
+  nowIso?: string;
 }
 
 export function filterPostMentionRecipients(
@@ -619,6 +625,8 @@ export async function dispatchPostPublishSideEffects(
     executionCtx,
     awaitWithoutExecutionCtx = false,
     notificationLabel = 'post-create-notifications',
+    realtimeBudget: providedRealtimeBudget,
+    nowIso,
   } = options;
 
   const preparedNotifications = notifications
@@ -647,6 +655,9 @@ export async function dispatchPostPublishSideEffects(
   const leadPostForSubscribers = notifications[0] ?? null;
 
   if (preparedNotifications.length > 0 || leadPostForSubscribers !== null) {
+    const realtimeBudget =
+      providedRealtimeBudget ??
+      createSinglePublishRealtimeBudget(env, notificationLabel);
     const runNotifications = async () => {
       const tasks: Array<Promise<unknown>> = [];
       for (const item of preparedNotifications) {
@@ -664,6 +675,7 @@ export async function dispatchPostPublishSideEffects(
               postId: item.postId,
               commentId: null,
               contentPreview,
+              realtimeBudget,
             }),
           );
         }
@@ -676,6 +688,7 @@ export async function dispatchPostPublishSideEffects(
               postId: item.postId,
               commentId: null,
               contentPreview,
+              realtimeBudget,
             }),
           );
         }
@@ -687,10 +700,25 @@ export async function dispatchPostPublishSideEffects(
             postId: leadPostForSubscribers.postId,
             content: leadPostForSubscribers.content,
             contentWarning: leadPostForSubscribers.contentWarning,
+            nowIso,
+            realtimeBudget,
           }),
         );
       }
       await Promise.all(tasks);
+      if (!providedRealtimeBudget) {
+        const stats = realtimeBudget.getStats();
+        if (stats.skippedBudgetExhausted > 0 || stats.pushFailed > 0) {
+          console.warn(
+            JSON.stringify({
+              event: 'post_publish_realtime_budget_degraded',
+              notificationLabel,
+              authorId,
+              ...stats,
+            }),
+          );
+        }
+      }
     };
 
     if (backgroundContext) {

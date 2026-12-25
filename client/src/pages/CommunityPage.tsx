@@ -107,6 +107,11 @@ import {
 } from '@/lib/postDetailOrchestration';
 import { realtimeClient } from '@/lib/realtime';
 import {
+  createDebouncedTask,
+  resolveIncomingNotificationUnreadCount,
+  shouldSyncNotificationUnread,
+} from '@/lib/realtime-unread-sync';
+import {
   type ActiveNav,
   buildFeedBrowserUrl,
   buildFeedHref,
@@ -1367,11 +1372,19 @@ export function CommunityPage() {
     }
     realtimeClient.disconnect();
     realtimeClient.connect();
+    const debouncedUnreadSync = createDebouncedTask(() => {
+      void loadUnreadSummary(userRef.current);
+    });
     const unsubscribe = realtimeClient.subscribe((event) => {
-      if (
-        event.type === 'notification:new' ||
-        event.type === 'notification:read'
-      ) {
+      if (event.type === 'notification:new') {
+        setNotificationsUnread((prev) =>
+          resolveIncomingNotificationUnreadCount(prev, event),
+        );
+        if (shouldSyncNotificationUnread(event)) {
+          debouncedUnreadSync.schedule();
+        }
+      } else if (event.type === 'notification:read') {
+        debouncedUnreadSync.cancel();
         setNotificationsUnread(event.unreadCount);
       } else if (
         event.type === 'dm:new' ||
@@ -1380,10 +1393,12 @@ export function CommunityPage() {
       ) {
         setMessagesUnread(event.totalUnread);
       } else if (event.type === 'connected' && event.reconnected) {
+        debouncedUnreadSync.cancel();
         void loadUnreadSummary(userRef.current);
       }
     });
     return () => {
+      debouncedUnreadSync.cancel();
       unsubscribe();
       realtimeClient.disconnect();
     };

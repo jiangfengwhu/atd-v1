@@ -19,8 +19,10 @@ export type RealtimeEvent =
   | {
       type: 'notification:new';
       notification: NotificationItem;
-      unreadCount: number;
+      unreadCount?: number;
       unreadByType?: UnreadByType;
+      unreadDelta?: number;
+      syncUnread?: boolean;
     }
   | {
       type: 'notification:read';

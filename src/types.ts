@@ -25,6 +25,8 @@ export interface Bindings {
   EXPORT_MAX_RECORDS_PER_CATEGORY?: string;
   IMPORT_CSV_WINDOW_SECONDS?: string;
   IMPORT_CSV_MAX_PER_WINDOW?: string;
+  REALTIME_PUSH_BUDGET_SINGLE?: string | number;
+  REALTIME_PUSH_BUDGET_SCHEDULED?: string | number;
 }
 
 export interface AuthUser {

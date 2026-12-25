@@ -55,6 +55,11 @@ import {
 } from '@/lib/notificationGrouping';
 import { realtimeClient } from '@/lib/realtime';
 import {
+  createDebouncedTask,
+  resolveIncomingNotificationUnreadCount,
+  shouldSyncNotificationUnread,
+} from '@/lib/realtime-unread-sync';
+import {
   emitSafetySync,
   isModerationListSafetyAction,
   isMutedWordSafetyAction,
@@ -462,23 +467,36 @@ export function NotificationsView({
   }, [loadNotifications]);
 
   React.useEffect(() => {
-    return realtimeClient.subscribe((event) => {
+    const debouncedRefresh = createDebouncedTask(() => {
+      void refreshNotificationsSilently(filter);
+    });
+    const unsubscribe = realtimeClient.subscribe((event) => {
       if (event.type === 'connected') {
         if (event.reconnected) {
+          debouncedRefresh.cancel();
           void refreshNotificationsSilently(filter);
         }
       } else if (event.type === 'notification:new') {
-        setUnreadCount(event.unreadCount);
+        if (typeof event.unreadCount === 'number') {
+          setUnreadCount(event.unreadCount);
+          onUnreadUpdated(event.unreadCount);
+        } else {
+          setUnreadCount((prev) =>
+            resolveIncomingNotificationUnreadCount(prev, event),
+          );
+        }
         if (event.unreadByType) {
           setUnreadByType(event.unreadByType);
         } else {
           const notifType = event.notification.type;
           setUnreadByType((prev) => ({
             ...prev,
-            [notifType]: prev[notifType] + 1,
+            [notifType]: (prev[notifType] ?? 0) + 1,
           }));
         }
-        onUnreadUpdated(event.unreadCount);
+        if (shouldSyncNotificationUnread(event)) {
+          debouncedRefresh.schedule();
+        }
         if (filter === 'all' || filter === event.notification.type) {
           let didMergeIntoExisting = false;
           let targetGroupKey = '';
@@ -515,6 +533,7 @@ export function NotificationsView({
           }
         }
       } else if (event.type === 'notification:read') {
+        debouncedRefresh.cancel();
         setUnreadCount(event.unreadCount);
         if (event.unreadByType) {
           setUnreadByType(event.unreadByType);
@@ -545,6 +564,10 @@ export function NotificationsView({
         }
       }
     });
+    return () => {
+      debouncedRefresh.cancel();
+      unsubscribe();
+    };
   }, [
     filter,
     onUnreadUpdated,
