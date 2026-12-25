@@ -789,6 +789,13 @@ export function CommunityPage() {
     [userLists],
   );
 
+  const activeExclusiveListsCount = React.useMemo(
+    () =>
+      userLists.filter((item) => item.isExclusive && item.membersCount > 0)
+        .length,
+    [userLists],
+  );
+
   const [pinningListId, setPinningListId] = React.useState<string | null>(null);
   const pinnedTabRefs = React.useRef<Record<string, HTMLButtonElement | null>>(
     {},
@@ -3958,13 +3965,25 @@ export function CommunityPage() {
                       user &&
                       (user.followingHideReposts ||
                         user.followingHideReplies ||
-                        user.followingHideQuotes) && (
+                        user.followingHideQuotes ||
+                        activeExclusiveListsCount > 0) && (
                         <React.Suspense fallback={null}>
                           <FollowingFeedFilterStatusBar
                             preferences={user}
+                            exclusiveListsCount={activeExclusiveListsCount}
                             onOpenSettings={() =>
                               navigateToPath('/settings/feed')
                             }
+                            onOpenListsManager={() => {
+                              const firstExclusive = userLists.find(
+                                (item) =>
+                                  item.isExclusive && item.membersCount > 0,
+                              );
+                              setListsManagerInitialId(
+                                firstExclusive?.id ?? null,
+                              );
+                              setListsManagerOpen(true);
+                            }}
                           />
                         </React.Suspense>
                       )}
@@ -4699,7 +4718,7 @@ export function CommunityPage() {
               setUserLists(nextLists);
               if (deletedListId && activeListIdRef.current === deletedListId) {
                 clearActiveList();
-              } else if (activeListIdRef.current) {
+              } else if (activeListIdRef.current || sort === 'following') {
                 feedLoadedKeyRef.current = null;
                 void loadPosts();
               }
@@ -4708,7 +4727,7 @@ export function CommunityPage() {
             onCloseAddToListTarget={() => setAddToListTarget(null)}
             onAddToListChanged={() => {
               void loadUserLists();
-              if (activeListIdRef.current) {
+              if (activeListIdRef.current || sort === 'following') {
                 feedLoadedKeyRef.current = null;
                 void loadPosts();
               }

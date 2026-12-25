@@ -1114,4 +1114,689 @@ describe('private user lists & list timeline integration', () => {
       }
     }
   });
+
+  it('validates and persists isExclusive and repliesPolicy across list CRUD endpoints', async () => {
+    const createdIds: string[] = [];
+    try {
+      // 1. Default values when omitted
+      const defaultRes = await app.request(
+        '/api/lists',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: ownerCookie,
+          },
+          body: JSON.stringify({ name: '默认列表' }),
+        },
+        { DB: db },
+      );
+      assert.equal(defaultRes.status, 201);
+      const defaultData = (await defaultRes.json()) as {
+        list: { id: string; isExclusive: boolean; repliesPolicy: string };
+      };
+      createdIds.push(defaultData.list.id);
+      assert.equal(defaultData.list.isExclusive, false);
+      assert.equal(defaultData.list.repliesPolicy, 'list');
+
+      // 2. Explicit valid values on POST
+      const explicitRes = await app.request(
+        '/api/lists',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: ownerCookie,
+          },
+          body: JSON.stringify({
+            name: '独占资讯',
+            isExclusive: true,
+            repliesPolicy: 'none',
+          }),
+        },
+        { DB: db },
+      );
+      assert.equal(explicitRes.status, 201);
+      const explicitData = (await explicitRes.json()) as {
+        list: { id: string; isExclusive: boolean; repliesPolicy: string };
+      };
+      createdIds.push(explicitData.list.id);
+      assert.equal(explicitData.list.isExclusive, true);
+      assert.equal(explicitData.list.repliesPolicy, 'none');
+
+      // 3. Invalid types / enum values on POST return 400
+      for (const badBody of [
+        { name: '非法独占1', isExclusive: 'true' },
+        { name: '非法独占2', isExclusive: 1 },
+        { name: '非法独占3', isExclusive: null },
+        { name: '非法策略1', repliesPolicy: 'all' },
+        { name: '非法策略2', repliesPolicy: 123 },
+        { name: '非法策略3', repliesPolicy: null },
+      ]) {
+        const res = await app.request(
+          '/api/lists',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Cookie: ownerCookie,
+            },
+            body: JSON.stringify(badBody),
+          },
+          { DB: db },
+        );
+        assert.equal(res.status, 400);
+      }
+
+      // 4. PATCH valid & invalid updates
+      for (const badPatch of [
+        { isExclusive: 'yes' },
+        { repliesPolicy: 'invalid' },
+        { repliesPolicy: null },
+      ]) {
+        const res = await app.request(
+          `/api/lists/${explicitData.list.id}`,
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Cookie: ownerCookie,
+            },
+            body: JSON.stringify(badPatch),
+          },
+          { DB: db },
+        );
+        assert.equal(res.status, 400);
+      }
+
+      const patchRes = await app.request(
+        `/api/lists/${explicitData.list.id}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: ownerCookie,
+          },
+          body: JSON.stringify({
+            isExclusive: false,
+            repliesPolicy: 'followed',
+            isPinned: true,
+          }),
+        },
+        { DB: db },
+      );
+      assert.equal(patchRes.status, 200);
+      const patchData = (await patchRes.json()) as {
+        list: {
+          isExclusive: boolean;
+          repliesPolicy: string;
+          isPinned: boolean;
+        };
+      };
+      assert.equal(patchData.list.isExclusive, false);
+      assert.equal(patchData.list.repliesPolicy, 'followed');
+      assert.equal(patchData.list.isPinned, true);
+
+      // 5. GET /api/lists and GET /api/lists/memberships/:userId serialize both fields
+      const listRes = await app.request(
+        '/api/lists',
+        { headers: { Cookie: ownerCookie } },
+        { DB: db },
+      );
+      assert.equal(listRes.status, 200);
+      const listData = (await listRes.json()) as {
+        lists: Array<{
+          id: string;
+          isExclusive: boolean;
+          repliesPolicy: string;
+        }>;
+      };
+      const foundExplicit = listData.lists.find(
+        (l) => l.id === explicitData.list.id,
+      );
+      assert.ok(foundExplicit);
+      assert.equal(foundExplicit.isExclusive, false);
+      assert.equal(foundExplicit.repliesPolicy, 'followed');
+
+      const membershipsRes = await app.request(
+        `/api/lists/memberships/${memberAId}`,
+        { headers: { Cookie: ownerCookie } },
+        { DB: db },
+      );
+      assert.equal(membershipsRes.status, 200);
+      const membershipsData = (await membershipsRes.json()) as {
+        lists: Array<{
+          id: string;
+          isExclusive: boolean;
+          repliesPolicy: string;
+        }>;
+      };
+      const foundMembership = membershipsData.lists.find(
+        (l) => l.id === explicitData.list.id,
+      );
+      assert.ok(foundMembership);
+      assert.equal(foundMembership.repliesPolicy, 'followed');
+
+      // 6. PUT /api/lists/pinned-order also preserves isExclusive & repliesPolicy
+      const reorderRes = await app.request(
+        '/api/lists/pinned-order',
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: ownerCookie,
+          },
+          body: JSON.stringify({ listIds: [explicitData.list.id] }),
+        },
+        { DB: db },
+      );
+      assert.equal(reorderRes.status, 200);
+      const reorderData = (await reorderRes.json()) as {
+        lists: Array<{
+          id: string;
+          isExclusive: boolean;
+          repliesPolicy: string;
+        }>;
+      };
+      const foundReordered = reorderData.lists.find(
+        (l) => l.id === explicitData.list.id,
+      );
+      assert.ok(foundReordered);
+      assert.equal(foundReordered.isExclusive, false);
+      assert.equal(foundReordered.repliesPolicy, 'followed');
+    } finally {
+      for (const id of createdIds) {
+        await app.request(
+          `/api/lists/${id}`,
+          { method: 'DELETE', headers: { Cookie: ownerCookie } },
+          { DB: db },
+        );
+      }
+    }
+  });
+
+  it('excludes exclusive list members (posts and reposts) from owner following feed in bounded and unbounded CTEs, with multi-list union and restoration', async () => {
+    const exclusiveTag = `ex_${runId}`;
+    const postOrigId = `p_ex_orig_${runId}`;
+    const postOtherOrigId = `p_ex_other_${runId}`;
+    const createdListIds: string[] = [];
+    const now = new Date().toISOString();
+
+    try {
+      // Seed posts and a repost by memberAId (who ownerId already follows)
+      await seedPost(db, {
+        id: postOrigId,
+        authorId: memberAId,
+        content: `ExclusiveMember original ${exclusiveTag}`,
+        tags: [exclusiveTag],
+        createdAt: '2026-12-22T10:00:00.000Z',
+      });
+      await seedPost(db, {
+        id: postOtherOrigId,
+        authorId: outsiderId,
+        content: `Outsider reposted by MemberA ${exclusiveTag}`,
+        tags: [exclusiveTag],
+        createdAt: '2026-12-22T09:00:00.000Z',
+      });
+      await db.batch([
+        db
+          .prepare(
+            'INSERT OR REPLACE INTO post_reposts (user_id, post_id, created_at) VALUES (?, ?, ?)',
+          )
+          .bind(memberAId, postOtherOrigId, '2026-12-22T11:00:00.000Z'),
+        // otherId also follows memberAId to verify owner isolation
+        db
+          .prepare(
+            'INSERT OR REPLACE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
+          )
+          .bind(otherId, memberAId, now),
+      ]);
+
+      // Baseline: memberAId's post & repost appear in owner's following feed (bounded & unbounded)
+      const fetchFollowingIds = async (cookie: string, query = '') => {
+        const res = await app.request(
+          `/api/posts?sort=following&limit=50${query}`,
+          { headers: { Cookie: cookie } },
+          { DB: db },
+        );
+        assert.equal(res.status, 200);
+        const data = (await res.json()) as {
+          posts: Array<{ id: string }>;
+        };
+        return new Set(data.posts.map((p) => p.id));
+      };
+
+      const baseBounded = await fetchFollowingIds(ownerCookie);
+      assert.equal(baseBounded.has(postOrigId), true);
+      assert.equal(baseBounded.has(postOtherOrigId), true);
+
+      const baseUnbounded = await fetchFollowingIds(
+        ownerCookie,
+        `&q=${encodeURIComponent(exclusiveTag)}`,
+      );
+      assert.equal(baseUnbounded.has(postOrigId), true);
+      assert.equal(baseUnbounded.has(postOtherOrigId), true);
+
+      // Create a normal list + an exclusive list; add memberAId to BOTH (multi-list union)
+      const normalListRes = await app.request(
+        '/api/lists',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ name: '普通列表', isExclusive: false }),
+        },
+        { DB: db },
+      );
+      const normalListId = (
+        (await normalListRes.json()) as { list: { id: string } }
+      ).list.id;
+      createdListIds.push(normalListId);
+
+      const exclusiveListRes = await app.request(
+        '/api/lists',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ name: '独占列表', isExclusive: true }),
+        },
+        { DB: db },
+      );
+      const exclusiveListId = (
+        (await exclusiveListRes.json()) as { list: { id: string } }
+      ).list.id;
+      createdListIds.push(exclusiveListId);
+
+      for (const lid of [normalListId, exclusiveListId]) {
+        const addRes = await app.request(
+          `/api/lists/${lid}/members`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Cookie: ownerCookie,
+            },
+            body: JSON.stringify({ userId: memberAId }),
+          },
+          { DB: db },
+        );
+        assert.equal(addRes.status, 200);
+      }
+
+      // Now memberAId's posts & reposts are hidden from owner's following feed (bounded & unbounded)
+      const hiddenBounded = await fetchFollowingIds(ownerCookie);
+      assert.equal(hiddenBounded.has(postOrigId), false);
+      assert.equal(hiddenBounded.has(postOtherOrigId), false);
+
+      const hiddenUnbounded = await fetchFollowingIds(
+        ownerCookie,
+        `&q=${encodeURIComponent(exclusiveTag)}`,
+      );
+      assert.equal(hiddenUnbounded.has(postOrigId), false);
+      assert.equal(hiddenUnbounded.has(postOtherOrigId), false);
+
+      // Still visible in list timeline, public latest feed, and otherId's following feed
+      const listTimelineRes = await app.request(
+        `/api/posts?listId=${encodeURIComponent(exclusiveListId)}&limit=50`,
+        { headers: { Cookie: ownerCookie } },
+        { DB: db },
+      );
+      assert.equal(listTimelineRes.status, 200);
+      const listTimelineIds = new Set(
+        (
+          (await listTimelineRes.json()) as { posts: Array<{ id: string }> }
+        ).posts.map((p) => p.id),
+      );
+      assert.equal(listTimelineIds.has(postOrigId), true);
+      assert.equal(listTimelineIds.has(postOtherOrigId), true);
+
+      const latestRes = await app.request(
+        `/api/posts?sort=latest&q=${encodeURIComponent(exclusiveTag)}`,
+        { headers: { Cookie: ownerCookie } },
+        { DB: db },
+      );
+      assert.equal(latestRes.status, 200);
+      const latestIds = new Set(
+        (
+          (await latestRes.json()) as { posts: Array<{ id: string }> }
+        ).posts.map((p) => p.id),
+      );
+      assert.equal(latestIds.has(postOrigId), true);
+
+      const otherFollowingIds = await fetchFollowingIds(otherCookie);
+      assert.equal(otherFollowingIds.has(postOrigId), true);
+      assert.equal(otherFollowingIds.has(postOtherOrigId), true);
+
+      // Disabling isExclusive restores visibility in owner's following feed
+      const disableRes = await app.request(
+        `/api/lists/${exclusiveListId}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ isExclusive: false }),
+        },
+        { DB: db },
+      );
+      assert.equal(disableRes.status, 200);
+      const restoredAfterToggle = await fetchFollowingIds(ownerCookie);
+      assert.equal(restoredAfterToggle.has(postOrigId), true);
+      assert.equal(restoredAfterToggle.has(postOtherOrigId), true);
+
+      // Re-enable exclusive, then remove member -> restores visibility
+      await app.request(
+        `/api/lists/${exclusiveListId}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ isExclusive: true }),
+        },
+        { DB: db },
+      );
+      assert.equal(
+        (await fetchFollowingIds(ownerCookie)).has(postOrigId),
+        false,
+      );
+
+      await app.request(
+        `/api/lists/${exclusiveListId}/members/${memberAId}`,
+        { method: 'DELETE', headers: { Cookie: ownerCookie } },
+        { DB: db },
+      );
+      const restoredAfterRemove = await fetchFollowingIds(ownerCookie);
+      assert.equal(restoredAfterRemove.has(postOrigId), true);
+      assert.equal(restoredAfterRemove.has(postOtherOrigId), true);
+
+      // Verify EXPLAIN QUERY PLAN uses idx_user_lists_owner_exclusive
+      const planExclusive = await db
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT 1
+           FROM user_lists ul_ex
+           JOIN user_list_members ulm_ex ON ulm_ex.list_id = ul_ex.id
+           WHERE ul_ex.owner_id = ?
+             AND ul_ex.is_exclusive = 1
+             AND ulm_ex.member_user_id = ?`,
+        )
+        .bind(ownerId, memberAId)
+        .all<{ detail: string }>();
+      const planExclusiveText = (planExclusive.results ?? [])
+        .map((r) => r.detail)
+        .join('\n');
+      assert.match(planExclusiveText, /idx_user_lists_owner_exclusive/);
+    } finally {
+      for (const id of createdListIds) {
+        await app.request(
+          `/api/lists/${id}`,
+          { method: 'DELETE', headers: { Cookie: ownerCookie } },
+          { DB: db },
+        );
+      }
+      await db.batch([
+        db
+          .prepare(
+            'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+          )
+          .bind(otherId, memberAId),
+        db
+          .prepare('DELETE FROM post_reposts WHERE user_id = ? AND post_id = ?')
+          .bind(memberAId, postOtherOrigId),
+        db
+          .prepare('DELETE FROM post_tags WHERE post_id IN (?, ?)')
+          .bind(postOrigId, postOtherOrigId),
+        db
+          .prepare('DELETE FROM posts WHERE id IN (?, ?)')
+          .bind(postOrigId, postOtherOrigId),
+      ]);
+    }
+  });
+
+  it('filters list timeline replies according to replies_policy (none, list, followed) in bounded and unbounded CTEs without extra D1 round trips', async () => {
+    const policyTag = `rp_${runId}`;
+    const followedOutsiderId = `ulist_f_out_${runId}`;
+    const parentInListId = `p_rp_parent_list_${runId}`;
+    const parentFollowedId = `p_rp_parent_followed_${runId}`;
+    const parentUnfollowedId = `p_rp_parent_unfollowed_${runId}`;
+    const replyToListMemberId = `p_rp_reply_list_${runId}`;
+    const replyToFollowedId = `p_rp_reply_followed_${runId}`;
+    const replyToUnfollowedId = `p_rp_reply_unfollowed_${runId}`;
+    const topLevelMemberPostId = `p_rp_top_${runId}`;
+    let listId = '';
+
+    try {
+      await seedUserWithSession(
+        db,
+        followedOutsiderId,
+        `FollowedOutsider_${runId}`,
+      );
+      const now = new Date().toISOString();
+      // owner follows followedOutsiderId (NOT in list), does NOT follow memberBId (IN list) or outsiderId
+      await db
+        .prepare(
+          'INSERT OR REPLACE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(ownerId, followedOutsiderId, now)
+        .run();
+
+      // Seed parent posts
+      await seedPost(db, {
+        id: parentInListId,
+        authorId: memberBId,
+        content: `Parent by list member B ${policyTag}`,
+        tags: [policyTag],
+        createdAt: '2026-12-23T08:00:00.000Z',
+      });
+      await seedPost(db, {
+        id: parentFollowedId,
+        authorId: followedOutsiderId,
+        content: `Parent by followed outsider ${policyTag}`,
+        tags: [policyTag],
+        createdAt: '2026-12-23T08:01:00.000Z',
+      });
+      await seedPost(db, {
+        id: parentUnfollowedId,
+        authorId: outsiderId,
+        content: `Parent by unfollowed outsider ${policyTag}`,
+        tags: [policyTag],
+        createdAt: '2026-12-23T08:02:00.000Z',
+      });
+
+      // Top-level post by memberAId
+      await seedPost(db, {
+        id: topLevelMemberPostId,
+        authorId: memberAId,
+        content: `Top-level by member A ${policyTag}`,
+        tags: [policyTag],
+        createdAt: '2026-12-23T09:00:00.000Z',
+      });
+
+      // Seed 3 reply posts authored by memberAId
+      const seedReply = async (
+        id: string,
+        parentId: string,
+        content: string,
+        createdAt: string,
+      ) => {
+        await db.batch([
+          db
+            .prepare(
+              `INSERT INTO posts (id, author_id, content, image_url, tags_json, parent_post_id, thread_root_id, created_at, updated_at)
+               VALUES (?, ?, ?, '', ?, ?, ?, ?, ?)`,
+            )
+            .bind(
+              id,
+              memberAId,
+              content,
+              JSON.stringify([policyTag]),
+              parentId,
+              parentId,
+              createdAt,
+              createdAt,
+            ),
+          db
+            .prepare(
+              'INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)',
+            )
+            .bind(id, policyTag, createdAt),
+        ]);
+      };
+
+      await seedReply(
+        replyToListMemberId,
+        parentInListId,
+        `Reply to list member B ${policyTag}`,
+        '2026-12-23T10:00:00.000Z',
+      );
+      await seedReply(
+        replyToFollowedId,
+        parentFollowedId,
+        `Reply to followed outsider ${policyTag}`,
+        '2026-12-23T10:01:00.000Z',
+      );
+      await seedReply(
+        replyToUnfollowedId,
+        parentUnfollowedId,
+        `Reply to unfollowed outsider ${policyTag}`,
+        '2026-12-23T10:02:00.000Z',
+      );
+
+      // Create list with memberAId and memberBId
+      const createRes = await app.request(
+        '/api/lists',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({
+            name: '回复策略测试列表',
+            repliesPolicy: 'none',
+          }),
+        },
+        { DB: db },
+      );
+      assert.equal(createRes.status, 201);
+      listId = ((await createRes.json()) as { list: { id: string } }).list.id;
+
+      for (const uid of [memberAId, memberBId]) {
+        await app.request(
+          `/api/lists/${listId}/members`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Cookie: ownerCookie,
+            },
+            body: JSON.stringify({ userId: uid }),
+          },
+          { DB: db },
+        );
+      }
+
+      const fetchListPostIds = async (query = '') => {
+        const res = await app.request(
+          `/api/posts?listId=${encodeURIComponent(listId)}&limit=50${query}`,
+          { headers: { Cookie: ownerCookie } },
+          { DB: db },
+        );
+        assert.equal(res.status, 200);
+        const data = (await res.json()) as { posts: Array<{ id: string }> };
+        return new Set(data.posts.map((p) => p.id));
+      };
+
+      // Mode 1: replies_policy = 'none'
+      for (const extraQuery of ['', `&q=${encodeURIComponent(policyTag)}`]) {
+        const ids = await fetchListPostIds(extraQuery);
+        assert.equal(ids.has(topLevelMemberPostId), true);
+        assert.equal(ids.has(replyToListMemberId), false);
+        assert.equal(ids.has(replyToFollowedId), false);
+        assert.equal(ids.has(replyToUnfollowedId), false);
+      }
+
+      // Mode 2: replies_policy = 'list'
+      await app.request(
+        `/api/lists/${listId}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ repliesPolicy: 'list' }),
+        },
+        { DB: db },
+      );
+      for (const extraQuery of ['', `&q=${encodeURIComponent(policyTag)}`]) {
+        const ids = await fetchListPostIds(extraQuery);
+        assert.equal(ids.has(topLevelMemberPostId), true);
+        assert.equal(ids.has(replyToListMemberId), true);
+        assert.equal(ids.has(replyToFollowedId), false);
+        assert.equal(ids.has(replyToUnfollowedId), false);
+      }
+
+      // Mode 3: replies_policy = 'followed'
+      await app.request(
+        `/api/lists/${listId}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ repliesPolicy: 'followed' }),
+        },
+        { DB: db },
+      );
+      for (const extraQuery of ['', `&q=${encodeURIComponent(policyTag)}`]) {
+        const ids = await fetchListPostIds(extraQuery);
+        assert.equal(ids.has(topLevelMemberPostId), true);
+        assert.equal(ids.has(replyToListMemberId), false);
+        assert.equal(ids.has(replyToFollowedId), true);
+        assert.equal(ids.has(replyToUnfollowedId), false);
+      }
+
+      // Verify zero extra D1 round trips: user_lists query runs inside the initial session batch
+      const trace: ListQueryTrace = {
+        roundTrips: 0,
+        batchCalls: 0,
+        queries: [],
+      };
+      const tracedRes = await app.request(
+        `/api/posts?listId=${encodeURIComponent(listId)}&limit=10`,
+        { headers: { Cookie: ownerCookie } },
+        { DB: createTracingD1(db, trace) },
+      );
+      assert.equal(tracedRes.status, 200);
+      const listSelectQueries = trace.queries.filter((q) =>
+        q.sql.includes('FROM user_lists WHERE id = ?'),
+      );
+      assert.equal(listSelectQueries.length, 1);
+      assert.match(listSelectQueries[0].sql, /replies_policy/);
+    } finally {
+      if (listId) {
+        await app.request(
+          `/api/lists/${listId}`,
+          { method: 'DELETE', headers: { Cookie: ownerCookie } },
+          { DB: db },
+        );
+      }
+      const cleanupPostIds = [
+        parentInListId,
+        parentFollowedId,
+        parentUnfollowedId,
+        replyToListMemberId,
+        replyToFollowedId,
+        replyToUnfollowedId,
+        topLevelMemberPostId,
+      ];
+      const ph = cleanupPostIds.map(() => '?').join(',');
+      await db.batch([
+        db
+          .prepare(`DELETE FROM post_tags WHERE post_id IN (${ph})`)
+          .bind(...cleanupPostIds),
+        db
+          .prepare(`DELETE FROM posts WHERE id IN (${ph})`)
+          .bind(...cleanupPostIds),
+        db
+          .prepare(
+            'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+          )
+          .bind(ownerId, followedOutsiderId),
+        db
+          .prepare('DELETE FROM sessions WHERE user_id = ?')
+          .bind(followedOutsiderId),
+        db.prepare('DELETE FROM users WHERE id = ?').bind(followedOutsiderId),
+      ]);
+    }
+  });
 });

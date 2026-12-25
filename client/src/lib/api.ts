@@ -570,6 +570,8 @@ export interface HiddenRepostAccountItem {
   followedAt: string;
 }
 
+export type UserListRepliesPolicy = 'followed' | 'list' | 'none';
+
 export interface UserListItem {
   id: string;
   ownerId: string;
@@ -577,6 +579,8 @@ export interface UserListItem {
   description: string;
   isPinned: boolean;
   pinOrder: number;
+  isExclusive: boolean;
+  repliesPolicy: UserListRepliesPolicy;
   membersCount: number;
   createdAt: string;
   updatedAt: string;
@@ -3050,7 +3054,12 @@ export const api = {
       lists: Array<UserListItem & { isMember: boolean }>;
     }>(`/api/lists/memberships/${encodeURIComponent(userId)}`),
 
-  createUserList: (payload: { name: string; description?: string }) =>
+  createUserList: (payload: {
+    name: string;
+    description?: string;
+    isExclusive?: boolean;
+    repliesPolicy?: UserListRepliesPolicy;
+  }) =>
     requestJson<{ ok: true; list: UserListItem }>('/api/lists', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -3063,6 +3072,8 @@ export const api = {
       description?: string;
       isPinned?: boolean;
       pinOrder?: number;
+      isExclusive?: boolean;
+      repliesPolicy?: UserListRepliesPolicy;
     },
   ) =>
     requestJson<{ ok: true; list: UserListItem }>(

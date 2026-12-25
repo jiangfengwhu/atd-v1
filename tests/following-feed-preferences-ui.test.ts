@@ -89,5 +89,26 @@ describe('Following feed active filter badges', () => {
       allBadges.map((b) => b.label),
       ['已隐藏转发', '已隐藏回复', '已隐藏引用'],
     );
+
+    const withExclusive = getActiveFollowingFeedFilters({
+      followingHideReposts: false,
+      followingHideReplies: false,
+      followingHideQuotes: false,
+      exclusiveListsCount: 2,
+    });
+    assert.deepEqual(
+      withExclusive.map((b) => ({
+        key: b.key,
+        label: b.label,
+        testId: b.testId,
+      })),
+      [
+        {
+          key: 'exclusiveLists',
+          label: '独占列表隐藏中',
+          testId: 'following-filter-badge-exclusive-lists',
+        },
+      ],
+    );
   });
 });

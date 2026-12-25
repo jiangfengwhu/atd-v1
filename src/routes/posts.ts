@@ -1374,15 +1374,26 @@ postRoutes.get('/', async (c) => {
     }
 
     const tag = parsedSearch.explicitTag;
+    const listRepliesPolicy: 'followed' | 'list' | 'none' | null =
+      listId && user && listRow
+        ? listRow.replies_policy === 'followed' ||
+          listRow.replies_policy === 'none' ||
+          listRow.replies_policy === 'list'
+          ? listRow.replies_policy
+          : 'list'
+        : null;
+    const includeRepliesInListFeed =
+      listRepliesPolicy !== null && listRepliesPolicy !== 'none';
     const includeRepliesInFollowingFeed =
       !listId &&
       !tag &&
       sort === 'following' &&
       Boolean(user) &&
       !user?.followingHideReplies;
-    const conditions: string[] = includeRepliesInFollowingFeed
-      ? []
-      : ['p.parent_post_id IS NULL'];
+    const conditions: string[] =
+      includeRepliesInFollowingFeed || includeRepliesInListFeed
+        ? []
+        : ['p.parent_post_id IS NULL'];
     const filterParams: (string | number)[] = [];
     const isUnfilteredHomeTimeline =
       !listId &&
@@ -1461,6 +1472,46 @@ postRoutes.get('/', async (c) => {
     let listBindings: (string | number)[];
 
     if (listId && user) {
+      const effectiveRepliesPolicy = listRepliesPolicy ?? 'list';
+      const listRepliesFilterClause =
+        effectiveRepliesPolicy === 'none'
+          ? 'p.parent_post_id IS NULL'
+          : effectiveRepliesPolicy === 'list'
+            ? `(
+        p.parent_post_id IS NULL
+        OR EXISTS (
+          SELECT 1
+          FROM posts p_parent
+          JOIN user_list_members ulm_parent
+            ON ulm_parent.member_user_id = p_parent.author_id
+           AND ulm_parent.list_id = ?
+          WHERE p_parent.id = p.parent_post_id
+        )
+      )`
+            : `(
+        p.parent_post_id IS NULL
+        OR EXISTS (
+          SELECT 1
+          FROM posts p_parent
+          WHERE p_parent.id = p.parent_post_id
+            AND (
+              p_parent.author_id = ?
+              OR EXISTS (
+                SELECT 1
+                FROM user_follows uf_parent
+                WHERE uf_parent.follower_id = ?
+                  AND uf_parent.following_id = p_parent.author_id
+              )
+            )
+        )
+      )`;
+      const listRepliesFilterParams: (string | number)[] =
+        effectiveRepliesPolicy === 'none'
+          ? []
+          : effectiveRepliesPolicy === 'list'
+            ? [listId]
+            : [user.id, user.id];
+
       const reposterSafety = buildAuthorVisibilityFilter(
         'pr.user_id',
         user.id,
@@ -1480,6 +1531,7 @@ postRoutes.get('/', async (c) => {
         useWindowCount,
         fetchLimit,
         offset,
+        excludeReplies: effectiveRepliesPolicy === 'none',
         buildUnboundedCte: () => ({
           cteSql: `WITH list_events AS (
       SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
@@ -1497,19 +1549,20 @@ postRoutes.get('/', async (c) => {
             )
           )
         )
-      )
+      ) AND ${listRepliesFilterClause}
       UNION ALL
       SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost, 1 AS branch_type, NULL AS matched_topic_tag
       FROM post_reposts pr
       JOIN user_list_members ulm ON ulm.member_user_id = pr.user_id AND ulm.list_id = ?
       JOIN posts p ON p.id = pr.post_id
-      WHERE p.visibility IN ('public', 'unlisted') AND ${reposterSafety.clauses.join(' AND ')}
+      WHERE p.parent_post_id IS NULL AND p.visibility IN ('public', 'unlisted') AND ${reposterSafety.clauses.join(' AND ')}
     ),
     ${buildDedupedEventsCteSuffix('list_events')}`,
           cteBindings: [
             listId,
             user.id,
             user.id,
+            ...listRepliesFilterParams,
             listId,
             ...reposterSafety.params,
           ],
@@ -1535,14 +1588,23 @@ postRoutes.get('/', async (c) => {
         )`;
           const postBranchClauses = [
             listPostVisibilityClause,
+            ...(effectiveRepliesPolicy === 'none'
+              ? []
+              : [listRepliesFilterClause]),
             ...commonPostBranchClauses,
           ];
           const postBranchParams = [
             user.id,
             user.id,
+            ...(effectiveRepliesPolicy === 'none'
+              ? []
+              : listRepliesFilterParams),
             ...commonPostBranchParams,
           ];
           const repostBranchClauses = [
+            ...(commonPostBranchClauses.includes('p.parent_post_id IS NULL')
+              ? []
+              : ['p.parent_post_id IS NULL']),
             "p.visibility IN ('public', 'unlisted')",
             ...reposterSafety.clauses,
             ...commonPostBranchClauses,
@@ -1596,6 +1658,15 @@ postRoutes.get('/', async (c) => {
       const followingHideReposts = Boolean(user.followingHideReposts);
       const followingHideReplies = Boolean(user.followingHideReplies);
       const followingHideQuotes = Boolean(user.followingHideQuotes);
+      const exclusiveListExclusionClause = `NOT EXISTS (
+        SELECT 1
+        FROM user_lists ul_ex
+        JOIN user_list_members ulm_ex
+          ON ulm_ex.list_id = ul_ex.id
+        WHERE ul_ex.owner_id = ?
+          AND ul_ex.is_exclusive = 1
+          AND ulm_ex.member_user_id = uf.following_id
+      )`;
 
       const feedPlan = buildDedupedFeedQueryPlan({
         userId: user.id,
@@ -1613,7 +1684,10 @@ postRoutes.get('/', async (c) => {
         includeTopicsBranch: true,
         excludeReplies: followingHideReplies,
         buildUnboundedCte: () => {
-          const postsBranchClauses = ['uf.follower_id = ?'];
+          const postsBranchClauses = [
+            'uf.follower_id = ?',
+            exclusiveListExclusionClause,
+          ];
           if (followingHideReplies) {
             postsBranchClauses.push('p.parent_post_id IS NULL');
           }
@@ -1627,13 +1701,14 @@ postRoutes.get('/', async (c) => {
       JOIN posts p ON p.author_id = uf.following_id
       WHERE ${postsBranchClauses.join(' AND ')}`,
           ];
-          const cteBindings: (string | number)[] = [user.id];
+          const cteBindings: (string | number)[] = [user.id, user.id];
 
           if (!followingHideReposts) {
             const repostsBranchClauses = [
               'uf.follower_id = ?',
               'uf.hide_reposts = 0',
               "p.visibility IN ('public', 'unlisted')",
+              exclusiveListExclusionClause,
             ];
             if (followingHideReplies) {
               repostsBranchClauses.push('p.parent_post_id IS NULL');
@@ -1648,7 +1723,7 @@ postRoutes.get('/', async (c) => {
       JOIN posts p ON p.id = pr.post_id
       WHERE ${repostsBranchClauses.join(' AND ')}`,
             );
-            cteBindings.push(user.id);
+            cteBindings.push(user.id, user.id);
           }
 
           const topicsBranchClauses = [
@@ -1701,12 +1776,13 @@ postRoutes.get('/', async (c) => {
         SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
         FROM user_follows uf
         CROSS JOIN posts p ON p.author_id = uf.following_id
-        WHERE uf.follower_id = ? AND ${branchClauseSql}
+        WHERE uf.follower_id = ? AND ${exclusiveListExclusionClause} AND ${branchClauseSql}
         ORDER BY p.created_at DESC, p.id DESC
         LIMIT ?
       )`,
           ];
           const cteBindings: (string | number)[] = [
+            user.id,
             user.id,
             ...commonPostBranchParams,
             postsBranchLimit,
@@ -1720,12 +1796,13 @@ postRoutes.get('/', async (c) => {
         FROM user_follows uf
         JOIN post_reposts pr ON pr.user_id = uf.following_id
         JOIN posts p ON p.id = pr.post_id
-        WHERE uf.follower_id = ? AND uf.hide_reposts = 0 AND p.visibility IN ('public', 'unlisted') AND ${branchClauseSql}
+        WHERE uf.follower_id = ? AND uf.hide_reposts = 0 AND p.visibility IN ('public', 'unlisted') AND ${exclusiveListExclusionClause} AND ${branchClauseSql}
         ORDER BY pr.created_at DESC, pr.post_id DESC
         LIMIT ?
       )`,
             );
             cteBindings.push(
+              user.id,
               user.id,
               ...commonPostBranchParams,
               repostsBranchLimit,
