@@ -25,6 +25,7 @@ import {
   Lock,
   MessageCircle,
   MessageSquare,
+  MoreHorizontal,
   RefreshCw,
   RotateCcw,
   Search,
@@ -34,26 +35,15 @@ import {
   X,
 } from 'lucide-react';
 import * as React from 'react';
-import { AddToListDialog } from '@/components/AddToListDialog';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ProtectedSummaryText } from '@/components/ContentProtectionPrimitives';
-import {
-  FEATURED_TAGS_UPDATED_EVENT,
-  FeaturedTagsManager,
-  type FeaturedTagsUpdatedEventDetail,
-} from '@/components/FeaturedTagsManager';
 import { FollowActionButton } from '@/components/FollowActionButton';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
-import {
-  MuteOptionsDialog,
-  type MuteTarget,
-} from '@/components/MuteOptionsDialog';
+import type { MuteTarget } from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostCard } from '@/components/PostCard';
-import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
-import { SafetyActionMenu } from '@/components/SafetyActionMenu';
-import { invalidateUserHoverCardCache } from '@/components/UserHoverCard';
+import type { ReportTarget } from '@/components/ReportDialog';
+import type { SafetyActionMenuProps } from '@/components/SafetyActionMenu';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -99,6 +89,10 @@ import {
   executeUnblockAndRefreshProfile,
   getProfileDmActionState,
 } from '@/lib/dm-state';
+import {
+  FEATURED_TAGS_UPDATED_EVENT,
+  type FeaturedTagsUpdatedEventDetail,
+} from '@/lib/featuredTagsEvents';
 import { getKnownFollowersSummaryParts } from '@/lib/known-followers';
 import {
   buildPostCardAuthorAndSafetyProps,
@@ -121,6 +115,7 @@ import {
   isThreadMuteSafetyAction,
   useSafetySync,
 } from '@/lib/safetySync';
+import { invalidateUserHoverCardCache } from '@/lib/userHoverCardCache';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 const ImageCropDialog = React.lazy(() =>
@@ -140,6 +135,86 @@ const ProfileStarterPacksTab = React.lazy(() =>
     default: m.ProfileStarterPacksTab,
   })),
 );
+
+const LazyAddToListDialog = React.lazy(() =>
+  import('@/components/AddToListDialog').then((m) => ({
+    default: m.AddToListDialog,
+  })),
+);
+
+const LazyConfirmDialog = React.lazy(() =>
+  import('@/components/ConfirmDialog').then((m) => ({
+    default: m.ConfirmDialog,
+  })),
+);
+
+const LazyFeaturedTagsManager = React.lazy(() =>
+  import('@/components/FeaturedTagsManager').then((m) => ({
+    default: m.FeaturedTagsManager,
+  })),
+);
+
+const LazyMuteOptionsDialog = React.lazy(() =>
+  import('@/components/MuteOptionsDialog').then((m) => ({
+    default: m.MuteOptionsDialog,
+  })),
+);
+
+const LazyReportDialog = React.lazy(() =>
+  import('@/components/ReportDialog').then((m) => ({
+    default: m.ReportDialog,
+  })),
+);
+
+const loadSafetyActionMenu = () => import('@/components/SafetyActionMenu');
+const LazySafetyActionMenu = React.lazy(() =>
+  loadSafetyActionMenu().then((m) => ({
+    default: m.SafetyActionMenu,
+  })),
+);
+
+function LazyProfileSafetyActionMenu(props: SafetyActionMenuProps) {
+  const [activated, setActivated] = React.useState(false);
+  const { ariaLabel = '更多操作', triggerTestId, triggerClassName } = props;
+
+  const idleButton = (
+    <div className="relative inline-flex">
+      <button
+        type="button"
+        data-testid={triggerTestId}
+        aria-label={ariaLabel}
+        aria-haspopup="menu"
+        aria-expanded={false}
+        onPointerEnter={() => {
+          void loadSafetyActionMenu();
+        }}
+        onFocus={() => {
+          void loadSafetyActionMenu();
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          setActivated(true);
+        }}
+        className={cn(
+          'relative z-[1] inline-flex items-center justify-center rounded-full p-1.5 text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary',
+          triggerClassName,
+        )}
+      >
+        <MoreHorizontal className="h-4 w-4" />
+      </button>
+    </div>
+  );
+
+  if (!activated) {
+    return idleButton;
+  }
+
+  return (
+    <React.Suspense fallback={idleButton}>
+      <LazySafetyActionMenu {...props} defaultOpen />
+    </React.Suspense>
+  );
+}
 
 type ActivityTab =
   | 'posts'
@@ -211,7 +286,7 @@ interface ProfilePostListTabProps extends PostCardAuthorAndSafetyCallbacks {
   pagination: ActivityPaginationState;
 }
 
-function ProfilePostListTab({
+const ProfilePostListTab = React.memo(function ProfilePostListTab({
   value,
   emptyText,
   emptyAction,
@@ -241,17 +316,31 @@ function ProfilePostListTab({
   onSelectTag,
   pagination,
 }: ProfilePostListTabProps) {
-  const authorAndSafetyProps = buildPostCardAuthorAndSafetyProps({
-    onAddAuthorToList,
-    onToggleMuteThread,
-    onMuteAuthor,
-    onBlockAuthor,
-    onReportPost,
-    onEditPost,
-    onDeletePost,
-    onTogglePin,
-    onViewHistory,
-  });
+  const authorAndSafetyProps = React.useMemo(
+    () =>
+      buildPostCardAuthorAndSafetyProps({
+        onAddAuthorToList,
+        onToggleMuteThread,
+        onMuteAuthor,
+        onBlockAuthor,
+        onReportPost,
+        onEditPost,
+        onDeletePost,
+        onTogglePin,
+        onViewHistory,
+      }),
+    [
+      onAddAuthorToList,
+      onToggleMuteThread,
+      onMuteAuthor,
+      onBlockAuthor,
+      onReportPost,
+      onEditPost,
+      onDeletePost,
+      onTogglePin,
+      onViewHistory,
+    ],
+  );
 
   return (
     <Tabs.Content value={value}>
@@ -291,7 +380,7 @@ function ProfilePostListTab({
       )}
     </Tabs.Content>
   );
-}
+});
 
 interface ProfileMediaGridTabProps {
   userId: string;
@@ -302,7 +391,7 @@ interface ProfileMediaGridTabProps {
   pagination: ActivityPaginationState;
 }
 
-function ProfileMediaGridTab({
+const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
   userId,
   posts,
   emptyText = '还没有发布过含图动态',
@@ -500,7 +589,7 @@ function ProfileMediaGridTab({
       )}
     </Tabs.Content>
   );
-}
+});
 
 interface KeyboardActivatableActivityItemProps {
   onActivate: () => void;
@@ -584,7 +673,407 @@ interface ProfileViewProps extends PostCardAuthorAndSafetyCallbacks {
 
 const MAX_PRIVATE_NOTE_LENGTH = 500;
 
-export function ProfileView({
+interface ProfilePrivateNoteEditorProps {
+  profileId: string;
+  userId: string;
+  savedNote: string;
+  onSavedNote: (profileId: string, nextNote: string) => void;
+  onToast?: ShowToastFn;
+}
+
+const ProfilePrivateNoteEditor = React.memo(function ProfilePrivateNoteEditor({
+  profileId,
+  userId,
+  savedNote,
+  onSavedNote,
+  onToast,
+}: ProfilePrivateNoteEditorProps) {
+  const [noteEditing, setNoteEditing] = React.useState(false);
+  const [noteDraft, setNoteDraft] = React.useState(savedNote);
+  const [noteSaving, setNoteSaving] = React.useState(false);
+  const [noteError, setNoteError] = React.useState<string | null>(null);
+  const [confirmClearNoteOpen, setConfirmClearNoteOpen] = React.useState(false);
+
+  const isMountedRef = React.useRef(true);
+  const activeProfileIdRef = React.useRef(profileId);
+  activeProfileIdRef.current = profileId;
+  const activeUserIdRef = React.useRef(userId);
+  activeUserIdRef.current = userId;
+
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    void profileId;
+    void userId;
+    setNoteEditing(false);
+    setNoteDraft(savedNote);
+    setNoteError(null);
+    setNoteSaving(false);
+    setConfirmClearNoteOpen(false);
+  }, [profileId, savedNote, userId]);
+
+  const handleSavePrivateNote = React.useCallback(
+    async (nextRawNote: string): Promise<boolean> => {
+      if (noteSaving) {
+        return false;
+      }
+      const normalized = nextRawNote.trim();
+      if (Array.from(normalized).length > MAX_PRIVATE_NOTE_LENGTH) {
+        setNoteError(`私密备注最多 ${MAX_PRIVATE_NOTE_LENGTH} 字`);
+        return false;
+      }
+      const targetProfileId = profileId;
+      const targetUserId = userId;
+      const isStillActiveProfile = () =>
+        isMountedRef.current &&
+        activeProfileIdRef.current === targetProfileId &&
+        activeUserIdRef.current === targetUserId;
+
+      setNoteSaving(true);
+      setNoteError(null);
+      try {
+        const res = await api.updateUserPrivateNote(
+          targetProfileId,
+          normalized,
+        );
+        invalidateUserHoverCardCache(targetProfileId);
+        if (!isStillActiveProfile()) {
+          return false;
+        }
+        onSavedNote(targetProfileId, res.privateNote);
+        setNoteDraft(res.privateNote);
+        setNoteEditing(false);
+        onToast?.(
+          res.privateNote ? '私密备注已保存' : '私密备注已清空',
+          'success',
+        );
+        return true;
+      } catch (err) {
+        if (!isStillActiveProfile()) {
+          return false;
+        }
+        const msg =
+          err instanceof ApiError
+            ? err.message
+            : '保存私密备注失败，请稍后重试';
+        setNoteError(msg);
+        onToast?.(msg, 'error');
+        return false;
+      } finally {
+        if (isStillActiveProfile()) {
+          setNoteSaving(false);
+        }
+      }
+    },
+    [noteSaving, onSavedNote, onToast, profileId, userId],
+  );
+
+  const trimmedCount = Array.from(noteDraft.trim()).length;
+  const isOverLimit = trimmedCount > MAX_PRIVATE_NOTE_LENGTH;
+
+  return (
+    <>
+      <div
+        data-testid="profile-private-note-section"
+        className="mt-3.5 rounded-xl border border-line-subtle bg-surface-subtle/60 px-3.5 py-2.5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-ink-secondary">
+            <Lock
+              className="h-3.5 w-3.5 shrink-0 text-ink-muted"
+              aria-hidden="true"
+            />
+            <span>私密备注</span>
+            <span className="rounded-full bg-surface px-1.5 py-0.5 text-[10px] font-normal text-ink-muted">
+              仅自己可见
+            </span>
+          </div>
+          {!noteEditing && savedNote ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="profile-private-note-edit-btn"
+                disabled={noteSaving}
+                onClick={() => {
+                  setNoteDraft(savedNote);
+                  setNoteError(null);
+                  setNoteEditing(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-ink-secondary transition hover:bg-surface hover:text-accent-text disabled:opacity-50"
+              >
+                <Edit3 className="h-3 w-3" />
+                编辑
+              </button>
+              <button
+                type="button"
+                data-testid="profile-private-note-clear-btn"
+                disabled={noteSaving}
+                onClick={() => {
+                  setNoteError(null);
+                  setConfirmClearNoteOpen(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-ink-muted transition hover:bg-surface hover:text-danger-fg disabled:opacity-50"
+              >
+                {noteSaving && <Loader2 className="h-3 w-3 animate-spin" />}
+                清空
+              </button>
+            </div>
+          ) : !noteEditing ? (
+            <button
+              type="button"
+              data-testid="profile-private-note-add-btn"
+              onClick={() => {
+                setNoteDraft('');
+                setNoteError(null);
+                setNoteEditing(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-accent-text transition hover:bg-accent-soft/70"
+            >
+              <Edit3 className="h-3 w-3" />
+              添加备注
+            </button>
+          ) : null}
+        </div>
+
+        {!noteEditing ? (
+          savedNote ? (
+            <p
+              data-testid="profile-private-note-text"
+              className="mt-1.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-ink-primary"
+            >
+              {savedNote}
+            </p>
+          ) : (
+            <p className="mt-1 text-xs text-ink-muted">
+              记录关于 TA 的备忘（例如认识来源或关注原因），仅你本人可见。
+            </p>
+          )
+        ) : (
+          <div className="mt-2 space-y-2">
+            <textarea
+              data-testid="profile-private-note-input"
+              value={noteDraft}
+              onChange={(e) => {
+                setNoteDraft(e.target.value);
+                if (noteError) setNoteError(null);
+              }}
+              rows={3}
+              placeholder="输入仅自己可见的私密备注（最多 500 字）..."
+              disabled={noteSaving}
+              className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-xs leading-relaxed text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:opacity-60"
+            />
+            {noteError && (
+              <p
+                data-testid="profile-private-note-error"
+                className="text-xs text-danger-fg"
+              >
+                {noteError}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span
+                data-testid="profile-private-note-counter"
+                className={cn(
+                  'text-[11px] tabular-nums',
+                  isOverLimit
+                    ? 'font-semibold text-danger-fg'
+                    : 'text-ink-muted',
+                )}
+              >
+                {trimmedCount}/{MAX_PRIVATE_NOTE_LENGTH}
+              </span>
+              <div className="flex items-center gap-1.5">
+                {savedNote && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid="profile-private-note-edit-clear-btn"
+                    disabled={noteSaving}
+                    onClick={() => {
+                      setNoteError(null);
+                      setConfirmClearNoteOpen(true);
+                    }}
+                    className="h-7 px-2.5 text-xs text-ink-muted hover:text-danger-fg"
+                  >
+                    清空
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={noteSaving}
+                  onClick={() => {
+                    setNoteDraft(savedNote);
+                    setNoteError(null);
+                    setNoteEditing(false);
+                  }}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  取消
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="profile-private-note-save-btn"
+                  disabled={noteSaving || isOverLimit}
+                  onClick={() => {
+                    void handleSavePrivateNote(noteDraft);
+                  }}
+                  className="h-7 gap-1 px-3 text-xs"
+                >
+                  {noteSaving && <Loader2 className="h-3 w-3 animate-spin" />}
+                  保存
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {confirmClearNoteOpen && (
+        <React.Suspense fallback={null}>
+          <LazyConfirmDialog
+            open={confirmClearNoteOpen}
+            onOpenChange={(open) => {
+              if (!open && noteSaving) return;
+              setConfirmClearNoteOpen(open);
+            }}
+            title="确认清空私密备注？"
+            description="清空后将永久删除你为该用户记录的私密备注，且无法恢复。"
+            confirmLabel="确认清空"
+            variant="destructive"
+            loading={noteSaving}
+            error={noteError}
+            testId="profile-private-note-clear-confirm-dialog"
+            onConfirm={async () => {
+              const cleared = await handleSavePrivateNote('');
+              if (cleared) {
+                setConfirmClearNoteOpen(false);
+              }
+            }}
+          />
+        </React.Suspense>
+      )}
+    </>
+  );
+});
+
+interface ProfileSearchInputProps {
+  userId: string;
+  resetNonce: number;
+  profileNickname: string;
+  effectiveTab: ActivityTab;
+  onEnsureSearchableTab: () => void;
+  onDebouncedQueryChange: (query: string) => void;
+}
+
+const ProfileSearchInput = React.memo(function ProfileSearchInput({
+  userId,
+  resetNonce,
+  profileNickname,
+  effectiveTab,
+  onEnsureSearchableTab,
+  onDebouncedQueryChange,
+}: ProfileSearchInputProps) {
+  const [searchInput, setSearchInput] = React.useState('');
+  const timerRef = React.useRef<number | null>(null);
+
+  const clearPendingTimer = React.useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void userId;
+    void resetNonce;
+    clearPendingTimer();
+    setSearchInput('');
+  }, [clearPendingTimer, resetNonce, userId]);
+
+  React.useEffect(() => {
+    return () => {
+      clearPendingTimer();
+    };
+  }, [clearPendingTimer]);
+
+  const scheduleDebouncedQuery = React.useCallback(
+    (nextVal: string) => {
+      clearPendingTimer();
+      const trimmed = nextVal.trim();
+      if (!trimmed) {
+        onDebouncedQueryChange('');
+        return;
+      }
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        onDebouncedQueryChange(trimmed);
+      }, 300);
+    },
+    [clearPendingTimer, onDebouncedQueryChange],
+  );
+
+  return (
+    <div className="relative flex-1">
+      <Search
+        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+        aria-hidden="true"
+      />
+      <input
+        type="text"
+        data-testid="profile-search-input"
+        value={searchInput}
+        onChange={(e) => {
+          const nextVal = e.target.value;
+          setSearchInput(nextVal);
+          scheduleDebouncedQuery(nextVal);
+          if (nextVal.trim() && !isSearchableProfileTab(effectiveTab)) {
+            onEnsureSearchableTab();
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            clearPendingTimer();
+            const trimmed = searchInput.trim();
+            onDebouncedQueryChange(trimmed);
+            if (trimmed && !isSearchableProfileTab(effectiveTab)) {
+              onEnsureSearchableTab();
+            }
+          }
+        }}
+        placeholder={`在 ${profileNickname} 的发帖与媒体中搜索关键词或 #话题...`}
+        aria-label={`在 ${profileNickname} 的主页内搜索`}
+        className="h-9 w-full rounded-xl border border-line-subtle bg-surface-subtle pl-9 pr-8 text-xs text-ink-primary placeholder:text-ink-muted transition focus:border-accent focus:bg-surface focus:outline-none focus:ring-2 focus:ring-accent/20"
+      />
+      {searchInput && (
+        <button
+          type="button"
+          data-testid="profile-search-clear-input-btn"
+          aria-label="清空搜索词"
+          onClick={() => {
+            clearPendingTimer();
+            setSearchInput('');
+            onDebouncedQueryChange('');
+          }}
+          className="absolute right-2 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-ink-muted transition hover:bg-surface-muted hover:text-ink-primary"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
+  );
+});
+
+function ProfileViewInner({
   hidden = false,
   userId,
   currentUser,
@@ -628,6 +1117,9 @@ export function ProfileView({
   const [loadedProfileKey, setLoadedProfileKey] = React.useState<string | null>(
     null,
   );
+  const [failedProfileKey, setFailedProfileKey] = React.useState<string | null>(
+    null,
+  );
   const profileRequestSeqRef = React.useRef(0);
 
   const [activeTab, setActiveTab] = React.useState<ActivityTab>('posts');
@@ -638,8 +1130,11 @@ export function ProfileView({
   const lastLoadedProfileKeyRef = React.useRef<string | null>(null);
   const lastLoadedActivityKeyRef = React.useRef<string | null>(null);
   const expectedProfileKey = `${userId}:${refreshKey}`;
+  const isCurrentProfileLoaded = loadedProfileKey === expectedProfileKey;
+  const isCurrentProfileFailed = failedProfileKey === expectedProfileKey;
   const isProfileBlocked = Boolean(
-    profile &&
+    isCurrentProfileLoaded &&
+      profile &&
       !profile.isSelf &&
       (profile.isBlockedByMe || profile.hasBlockedMe),
   );
@@ -691,37 +1186,16 @@ export function ProfileView({
   const [safetyBusy, setSafetyBusy] = React.useState(false);
   const [postSubscriptionBusy, setPostSubscriptionBusy] = React.useState(false);
   const [safetyError, setSafetyError] = React.useState<string | null>(null);
-  const [noteEditing, setNoteEditing] = React.useState(false);
-  const [noteDraft, setNoteDraft] = React.useState('');
-  const [noteSaving, setNoteSaving] = React.useState(false);
-  const [noteError, setNoteError] = React.useState<string | null>(null);
-  const [confirmClearNoteOpen, setConfirmClearNoteOpen] = React.useState(false);
   const isMountedRef = React.useRef(true);
   const activeUserIdRef = React.useRef(userId);
   activeUserIdRef.current = userId;
-  const activeProfileIdRef = React.useRef<string | null>(profile?.id ?? null);
-  activeProfileIdRef.current = profile?.id ?? null;
-  const [searchInput, setSearchInput] = React.useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = React.useState('');
+  const [searchResetNonce, setSearchResetNonce] = React.useState(0);
   const [selectedFeaturedTag, setSelectedFeaturedTag] = React.useState<
     string | null
   >(null);
   const [featuredTagsDialogOpen, setFeaturedTagsDialogOpen] =
     React.useState(false);
-
-  React.useEffect(() => {
-    const trimmed = searchInput.trim();
-    if (!trimmed) {
-      setDebouncedSearchQuery('');
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setDebouncedSearchQuery(trimmed);
-    }, 300);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [searchInput]);
 
   React.useEffect(() => {
     const handleFeaturedTagsUpdated = (event: Event) => {
@@ -765,9 +1239,13 @@ export function ProfileView({
   });
 
   const handleResetProfileSearch = React.useCallback(() => {
-    setSearchInput('');
+    setSearchResetNonce((prev) => prev + 1);
     setDebouncedSearchQuery('');
     setSelectedFeaturedTag(null);
+  }, []);
+
+  const handleEnsureSearchableTab = React.useCallback(() => {
+    setActiveTab('posts');
   }, []);
 
   const handleToggleFeaturedTag = React.useCallback(
@@ -781,75 +1259,15 @@ export function ProfileView({
     [effectiveTab, selectedFeaturedTag],
   );
 
-  const profileId = profile?.id ?? null;
-  const profilePrivateNote = profile?.privateNote ?? '';
-  React.useEffect(() => {
-    void profileId;
-    setNoteEditing(false);
-    setNoteDraft(profilePrivateNote);
-    setNoteError(null);
-    setNoteSaving(false);
-    setConfirmClearNoteOpen(false);
-  }, [profileId, profilePrivateNote]);
-
-  const handleSavePrivateNote = React.useCallback(
-    async (nextRawNote: string): Promise<boolean> => {
-      if (!profile || profile.isSelf || !currentUser || noteSaving) {
-        return false;
-      }
-      const normalized = nextRawNote.trim();
-      if (Array.from(normalized).length > MAX_PRIVATE_NOTE_LENGTH) {
-        setNoteError(`私密备注最多 ${MAX_PRIVATE_NOTE_LENGTH} 字`);
-        return false;
-      }
-      const targetProfileId = profile.id;
-      const targetUserId = userId;
-      const isStillActiveProfile = () =>
-        isMountedRef.current &&
-        activeProfileIdRef.current === targetProfileId &&
-        activeUserIdRef.current === targetUserId;
-
-      setNoteSaving(true);
-      setNoteError(null);
-      try {
-        const res = await api.updateUserPrivateNote(
-          targetProfileId,
-          normalized,
-        );
-        invalidateUserHoverCardCache(targetProfileId);
-        if (!isStillActiveProfile()) {
-          return false;
-        }
-        setProfile((prev) =>
-          prev && prev.id === targetProfileId
-            ? { ...prev, privateNote: res.privateNote }
-            : prev,
-        );
-        setNoteDraft(res.privateNote);
-        setNoteEditing(false);
-        onToast?.(
-          res.privateNote ? '私密备注已保存' : '私密备注已清空',
-          'success',
-        );
-        return true;
-      } catch (err) {
-        if (!isStillActiveProfile()) {
-          return false;
-        }
-        const msg =
-          err instanceof ApiError
-            ? err.message
-            : '保存私密备注失败，请稍后重试';
-        setNoteError(msg);
-        onToast?.(msg, 'error');
-        return false;
-      } finally {
-        if (isStillActiveProfile()) {
-          setNoteSaving(false);
-        }
-      }
+  const handleSavedPrivateNote = React.useCallback(
+    (targetProfileId: string, nextNote: string) => {
+      setProfile((prev) =>
+        prev && prev.id === targetProfileId
+          ? { ...prev, privateNote: nextNote }
+          : prev,
+      );
     },
-    [currentUser, noteSaving, onToast, profile, userId],
+    [],
   );
 
   const activity = usePaginatedList<
@@ -1021,10 +1439,18 @@ export function ProfileView({
     const targetKey = `${userId}:${refreshKey}`;
     setLoadingProfile(true);
     setProfileError(null);
+    setFailedProfileKey(null);
     try {
       const res = await api.getUserProfile(userId);
       if (!isMountedRef.current || profileRequestSeqRef.current !== seq) {
         return;
+      }
+      const isBlockedRelation = Boolean(
+        !res.user.isSelf && (res.user.isBlockedByMe || res.user.hasBlockedMe),
+      );
+      if (isBlockedRelation) {
+        lastLoadedActivityKeyRef.current = null;
+        activity.reset();
       }
       setProfile(res.user);
       setLoadedProfileKey(targetKey);
@@ -1035,6 +1461,10 @@ export function ProfileView({
       }
       const message =
         err instanceof ApiError ? err.message : '加载个人主页失败';
+      lastLoadedActivityKeyRef.current = null;
+      activity.reset();
+      setProfile(null);
+      setFailedProfileKey(targetKey);
       setProfileError(message);
       onProfileLoadedRef.current?.(null, message);
     } finally {
@@ -1042,7 +1472,7 @@ export function ProfileView({
         setLoadingProfile(false);
       }
     }
-  }, [userId, refreshKey]);
+  }, [activity.reset, userId, refreshKey]);
 
   const loadActivity = React.useCallback(
     async (
@@ -1081,12 +1511,9 @@ export function ProfileView({
     if (prevUserIdRef.current !== userId) {
       prevUserIdRef.current = userId;
       setActiveTab('posts');
-      setSearchInput('');
       setDebouncedSearchQuery('');
       setSelectedFeaturedTag(null);
       setFeaturedTagsDialogOpen(false);
-      setNoteSaving(false);
-      setConfirmClearNoteOpen(false);
     }
   }, [userId]);
 
@@ -1099,7 +1526,7 @@ export function ProfileView({
 
   React.useEffect(() => {
     if (hidden) return;
-    if (loadedProfileKey !== expectedProfileKey) return;
+    if (isCurrentProfileFailed) return;
     if (isProfileBlocked) {
       if (lastLoadedActivityKeyRef.current !== null) {
         lastLoadedActivityKeyRef.current = null;
@@ -1130,8 +1557,7 @@ export function ProfileView({
     refreshKey,
     debouncedSearchQuery,
     selectedFeaturedTag,
-    loadedProfileKey,
-    expectedProfileKey,
+    isCurrentProfileFailed,
     isProfileBlocked,
     loadActivity,
     activity.reset,
@@ -1904,6 +2330,79 @@ export function ProfileView({
     },
   );
 
+  const activityPagination = React.useMemo<ActivityPaginationState>(
+    () => ({
+      loadedCount: activity.items.length,
+      total: activity.total,
+      hasMore: activity.hasMore,
+      loadingMore: activity.loadingMore,
+      error: activity.loadMoreError,
+      onLoadMore: activity.loadMore,
+    }),
+    [
+      activity.items.length,
+      activity.total,
+      activity.hasMore,
+      activity.loadingMore,
+      activity.loadMoreError,
+      activity.loadMore,
+    ],
+  );
+
+  const currentUserId = currentUser?.id ?? null;
+  const sharedPostCardProps = React.useMemo(
+    () => ({
+      currentUserId,
+      onOpen: onOpenPost,
+      onToggleLike: handleTogglePostLike,
+      onToggleBookmark: handleTogglePostBookmark,
+      onToggleRepost: handleTogglePostRepost,
+      onQuotePost,
+      onDetachQuote,
+      onShareViaDm,
+      onPostShared: handlePostSharedLocal,
+      onPollUpdated: handlePollUpdatedLocal,
+      onRequireAuth,
+      onToast,
+      onOpenAuthor: onOpenUserProfile,
+      onSelectTag,
+      ...buildPostCardAuthorAndSafetyProps({
+        onAddAuthorToList,
+        onToggleMuteThread: handleToggleMuteThreadLocal,
+        onMuteAuthor,
+        onBlockAuthor,
+        onReportPost,
+        onEditPost,
+        onDeletePost,
+        onViewHistory,
+      }),
+    }),
+    [
+      currentUserId,
+      onOpenPost,
+      handleTogglePostLike,
+      handleTogglePostBookmark,
+      handleTogglePostRepost,
+      onQuotePost,
+      onDetachQuote,
+      onShareViaDm,
+      handlePostSharedLocal,
+      handlePollUpdatedLocal,
+      onRequireAuth,
+      onToast,
+      onOpenUserProfile,
+      onSelectTag,
+      onAddAuthorToList,
+      handleToggleMuteThreadLocal,
+      onMuteAuthor,
+      onBlockAuthor,
+      onReportPost,
+      onEditPost,
+      onDeletePost,
+      onViewHistory,
+    ],
+  );
+
   if (loadingProfile) {
     return (
       <div className="space-y-6">
@@ -1941,42 +2440,6 @@ export function ProfileView({
       </Banner>
     );
   }
-
-  const activityPagination: ActivityPaginationState = {
-    loadedCount: activity.items.length,
-    total: activity.total,
-    hasMore: activity.hasMore,
-    loadingMore: activity.loadingMore,
-    error: activity.loadMoreError,
-    onLoadMore: activity.loadMore,
-  };
-
-  const sharedPostCardProps = {
-    currentUserId: currentUser?.id ?? null,
-    onOpen: onOpenPost,
-    onToggleLike: handleTogglePostLike,
-    onToggleBookmark: handleTogglePostBookmark,
-    onToggleRepost: handleTogglePostRepost,
-    onQuotePost,
-    onDetachQuote,
-    onShareViaDm,
-    onPostShared: handlePostSharedLocal,
-    onPollUpdated: handlePollUpdatedLocal,
-    onRequireAuth,
-    onToast,
-    onOpenAuthor: onOpenUserProfile,
-    onSelectTag,
-    ...buildPostCardAuthorAndSafetyProps({
-      onAddAuthorToList,
-      onToggleMuteThread: handleToggleMuteThreadLocal,
-      onMuteAuthor,
-      onBlockAuthor,
-      onReportPost,
-      onEditPost,
-      onDeletePost,
-      onViewHistory,
-    }),
-  };
 
   return (
     <div className="space-y-6">
@@ -2255,7 +2718,7 @@ export function ProfileView({
                     <ListPlus className="h-3.5 w-3.5" />
                     加入列表
                   </Button>
-                  <SafetyActionMenu
+                  <LazyProfileSafetyActionMenu
                     ariaLabel="用户安全操作"
                     triggerTestId="profile-safety-menu"
                     triggerClassName="h-9 w-9 border border-line-strong bg-surface"
@@ -2718,178 +3181,15 @@ export function ProfileView({
             </div>
           )}
 
-          {currentUser &&
-            !profile.isSelf &&
-            (() => {
-              const savedNote = profile.privateNote ?? '';
-              const trimmedCount = Array.from(noteDraft.trim()).length;
-              const isOverLimit = trimmedCount > MAX_PRIVATE_NOTE_LENGTH;
-              return (
-                <div
-                  data-testid="profile-private-note-section"
-                  className="mt-3.5 rounded-xl border border-line-subtle bg-surface-subtle/60 px-3.5 py-2.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-ink-secondary">
-                      <Lock
-                        className="h-3.5 w-3.5 shrink-0 text-ink-muted"
-                        aria-hidden="true"
-                      />
-                      <span>私密备注</span>
-                      <span className="rounded-full bg-surface px-1.5 py-0.5 text-[10px] font-normal text-ink-muted">
-                        仅自己可见
-                      </span>
-                    </div>
-                    {!noteEditing && savedNote ? (
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          data-testid="profile-private-note-edit-btn"
-                          disabled={noteSaving}
-                          onClick={() => {
-                            setNoteDraft(savedNote);
-                            setNoteError(null);
-                            setNoteEditing(true);
-                          }}
-                          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-ink-secondary transition hover:bg-surface hover:text-accent-text disabled:opacity-50"
-                        >
-                          <Edit3 className="h-3 w-3" />
-                          编辑
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="profile-private-note-clear-btn"
-                          disabled={noteSaving}
-                          onClick={() => {
-                            setNoteError(null);
-                            setConfirmClearNoteOpen(true);
-                          }}
-                          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-ink-muted transition hover:bg-surface hover:text-danger-fg disabled:opacity-50"
-                        >
-                          {noteSaving && (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          )}
-                          清空
-                        </button>
-                      </div>
-                    ) : !noteEditing ? (
-                      <button
-                        type="button"
-                        data-testid="profile-private-note-add-btn"
-                        onClick={() => {
-                          setNoteDraft('');
-                          setNoteError(null);
-                          setNoteEditing(true);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-accent-text transition hover:bg-accent-soft/70"
-                      >
-                        <Edit3 className="h-3 w-3" />
-                        添加备注
-                      </button>
-                    ) : null}
-                  </div>
-
-                  {!noteEditing ? (
-                    savedNote ? (
-                      <p
-                        data-testid="profile-private-note-text"
-                        className="mt-1.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-ink-primary"
-                      >
-                        {savedNote}
-                      </p>
-                    ) : (
-                      <p className="mt-1 text-xs text-ink-muted">
-                        记录关于 TA
-                        的备忘（例如认识来源或关注原因），仅你本人可见。
-                      </p>
-                    )
-                  ) : (
-                    <div className="mt-2 space-y-2">
-                      <textarea
-                        data-testid="profile-private-note-input"
-                        value={noteDraft}
-                        onChange={(e) => {
-                          setNoteDraft(e.target.value);
-                          if (noteError) setNoteError(null);
-                        }}
-                        rows={3}
-                        placeholder="输入仅自己可见的私密备注（最多 500 字）..."
-                        disabled={noteSaving}
-                        className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-xs leading-relaxed text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:opacity-60"
-                      />
-                      {noteError && (
-                        <p
-                          data-testid="profile-private-note-error"
-                          className="text-xs text-danger-fg"
-                        >
-                          {noteError}
-                        </p>
-                      )}
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span
-                          data-testid="profile-private-note-counter"
-                          className={cn(
-                            'text-[11px] tabular-nums',
-                            isOverLimit
-                              ? 'font-semibold text-danger-fg'
-                              : 'text-ink-muted',
-                          )}
-                        >
-                          {trimmedCount}/{MAX_PRIVATE_NOTE_LENGTH}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          {savedNote && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              data-testid="profile-private-note-edit-clear-btn"
-                              disabled={noteSaving}
-                              onClick={() => {
-                                setNoteError(null);
-                                setConfirmClearNoteOpen(true);
-                              }}
-                              className="h-7 px-2.5 text-xs text-ink-muted hover:text-danger-fg"
-                            >
-                              清空
-                            </Button>
-                          )}
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={noteSaving}
-                            onClick={() => {
-                              setNoteDraft(savedNote);
-                              setNoteError(null);
-                              setNoteEditing(false);
-                            }}
-                            className="h-7 px-2.5 text-xs"
-                          >
-                            取消
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            data-testid="profile-private-note-save-btn"
-                            disabled={noteSaving || isOverLimit}
-                            onClick={() => {
-                              void handleSavePrivateNote(noteDraft);
-                            }}
-                            className="h-7 gap-1 px-3 text-xs"
-                          >
-                            {noteSaving && (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            )}
-                            保存
-                          </Button>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
+          {currentUser && !profile.isSelf && (
+            <ProfilePrivateNoteEditor
+              profileId={profile.id}
+              userId={userId}
+              savedNote={profile.privateNote ?? ''}
+              onSavedNote={handleSavedPrivateNote}
+              onToast={onToast}
+            />
+          )}
 
           <div className="mt-5 flex flex-wrap items-center gap-6 border-t border-line-subtle pt-4 text-sm">
             <div className="flex items-baseline gap-1.5">
@@ -3110,54 +3410,14 @@ export function ProfileView({
               data-testid="profile-search-bar"
               className="flex flex-col gap-2 rounded-2xl border border-line-subtle bg-surface p-3 shadow-sm sm:flex-row sm:items-center"
             >
-              <div className="relative flex-1">
-                <Search
-                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
-                  aria-hidden="true"
-                />
-                <input
-                  type="text"
-                  data-testid="profile-search-input"
-                  value={searchInput}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    setSearchInput(nextVal);
-                    if (
-                      nextVal.trim() &&
-                      !isSearchableProfileTab(effectiveTab)
-                    ) {
-                      setActiveTab('posts');
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      const trimmed = searchInput.trim();
-                      setDebouncedSearchQuery(trimmed);
-                      if (trimmed && !isSearchableProfileTab(effectiveTab)) {
-                        setActiveTab('posts');
-                      }
-                    }
-                  }}
-                  placeholder={`在 ${profile.nickname} 的发帖与媒体中搜索关键词或 #话题...`}
-                  aria-label={`在 ${profile.nickname} 的主页内搜索`}
-                  className="h-9 w-full rounded-xl border border-line-subtle bg-surface-subtle pl-9 pr-8 text-xs text-ink-primary placeholder:text-ink-muted transition focus:border-accent focus:bg-surface focus:outline-none focus:ring-2 focus:ring-accent/20"
-                />
-                {searchInput && (
-                  <button
-                    type="button"
-                    data-testid="profile-search-clear-input-btn"
-                    aria-label="清空搜索词"
-                    onClick={() => {
-                      setSearchInput('');
-                      setDebouncedSearchQuery('');
-                    }}
-                    className="absolute right-2 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-ink-muted transition hover:bg-surface-muted hover:text-ink-primary"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
+              <ProfileSearchInput
+                userId={userId}
+                resetNonce={searchResetNonce}
+                profileNickname={profile.nickname}
+                effectiveTab={effectiveTab}
+                onEnsureSearchableTab={handleEnsureSearchableTab}
+                onDebouncedQueryChange={setDebouncedSearchQuery}
+              />
 
               {isFilteringActive && (
                 <div
@@ -3322,70 +3582,76 @@ export function ProfileView({
             </Banner>
           ) : (
             <>
-              <ProfilePostListTab
-                value="posts"
-                emptyText={
-                  isFilteringActive
-                    ? '没有找到符合当前筛选条件的动态'
-                    : '还没有发布过图文动态'
-                }
-                emptyAction={
-                  isFilteringActive ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      data-testid="profile-search-empty-reset-btn"
-                      onClick={handleResetProfileSearch}
-                      className="gap-1.5"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      重置筛选
-                    </Button>
-                  ) : undefined
-                }
-                posts={activity.items as PostItem[]}
-                pagination={activityPagination}
-                {...sharedPostCardProps}
-                onTogglePin={profile.isSelf ? handleTogglePinPost : undefined}
-              />
+              {effectiveTab === 'posts' && (
+                <ProfilePostListTab
+                  value="posts"
+                  emptyText={
+                    isFilteringActive
+                      ? '没有找到符合当前筛选条件的动态'
+                      : '还没有发布过图文动态'
+                  }
+                  emptyAction={
+                    isFilteringActive ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="profile-search-empty-reset-btn"
+                        onClick={handleResetProfileSearch}
+                        className="gap-1.5"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        重置筛选
+                      </Button>
+                    ) : undefined
+                  }
+                  posts={activity.items as PostItem[]}
+                  pagination={activityPagination}
+                  {...sharedPostCardProps}
+                  onTogglePin={profile.isSelf ? handleTogglePinPost : undefined}
+                />
+              )}
 
-              <ProfileMediaGridTab
-                userId={profile.id}
-                posts={activity.items as PostItem[]}
-                emptyText={
-                  isFilteringActive
-                    ? '没有找到符合当前筛选条件的含图动态'
-                    : '还没有发布过含图动态'
-                }
-                emptyAction={
-                  isFilteringActive ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      data-testid="profile-media-search-empty-reset-btn"
-                      onClick={handleResetProfileSearch}
-                      className="gap-1.5"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      重置筛选
-                    </Button>
-                  ) : undefined
-                }
-                onOpenPost={onOpenPost}
-                pagination={activityPagination}
-              />
+              {effectiveTab === 'media' && (
+                <ProfileMediaGridTab
+                  userId={profile.id}
+                  posts={activity.items as PostItem[]}
+                  emptyText={
+                    isFilteringActive
+                      ? '没有找到符合当前筛选条件的含图动态'
+                      : '还没有发布过含图动态'
+                  }
+                  emptyAction={
+                    isFilteringActive ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="profile-media-search-empty-reset-btn"
+                        onClick={handleResetProfileSearch}
+                        className="gap-1.5"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        重置筛选
+                      </Button>
+                    ) : undefined
+                  }
+                  onOpenPost={onOpenPost}
+                  pagination={activityPagination}
+                />
+              )}
 
-              <ProfilePostListTab
-                value="likes"
-                emptyText="还没有点赞过图文"
-                posts={activity.items as PostItem[]}
-                pagination={activityPagination}
-                {...sharedPostCardProps}
-              />
+              {effectiveTab === 'likes' && (
+                <ProfilePostListTab
+                  value="likes"
+                  emptyText="还没有点赞过图文"
+                  posts={activity.items as PostItem[]}
+                  pagination={activityPagination}
+                  {...sharedPostCardProps}
+                />
+              )}
 
-              {profile.isSelf && (
+              {effectiveTab === 'bookmarks' && profile.isSelf && (
                 <ProfilePostListTab
                   value="bookmarks"
                   emptyText="还没有收藏过动态，去动态列表点击收藏吧"
@@ -3395,107 +3661,113 @@ export function ProfileView({
                 />
               )}
 
-              <Tabs.Content value="comments">
-                {activity.items.length === 0 ? (
-                  <div className="rounded-3xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
-                    还没有发表过评论
-                  </div>
-                ) : (
-                  <div>
-                    <ul className="space-y-3">
-                      {(activity.items as CommentActivityItem[]).map((item) => (
-                        <KeyboardActivatableActivityItem
-                          key={item.id}
-                          onActivate={() => onOpenPost(item.postId)}
-                        >
-                          <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
-                            <ProtectedSummaryText
-                              prefix="评论了动态："
-                              text={item.postContentPreview}
-                              contentWarning={item.postContentWarning}
-                              className="min-w-0 font-medium text-ink-secondary truncate"
-                            />
-                            <span className="shrink-0">
-                              {formatRelativeTime(item.createdAt)}
-                            </span>
-                          </div>
-                          <p className="mt-2 text-sm text-ink-primary whitespace-pre-wrap">
-                            {item.content}
-                          </p>
-                        </KeyboardActivatableActivityItem>
-                      ))}
-                    </ul>
-                    <ActivityLoadMoreFooter pagination={activityPagination} />
-                  </div>
-                )}
-              </Tabs.Content>
+              {effectiveTab === 'comments' && (
+                <Tabs.Content value="comments">
+                  {activity.items.length === 0 ? (
+                    <div className="rounded-3xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
+                      还没有发表过评论
+                    </div>
+                  ) : (
+                    <div>
+                      <ul className="space-y-3">
+                        {(activity.items as CommentActivityItem[]).map(
+                          (item) => (
+                            <KeyboardActivatableActivityItem
+                              key={item.id}
+                              onActivate={() => onOpenPost(item.postId)}
+                            >
+                              <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
+                                <ProtectedSummaryText
+                                  prefix="评论了动态："
+                                  text={item.postContentPreview}
+                                  contentWarning={item.postContentWarning}
+                                  className="min-w-0 font-medium text-ink-secondary truncate"
+                                />
+                                <span className="shrink-0">
+                                  {formatRelativeTime(item.createdAt)}
+                                </span>
+                              </div>
+                              <p className="mt-2 text-sm text-ink-primary whitespace-pre-wrap">
+                                {item.content}
+                              </p>
+                            </KeyboardActivatableActivityItem>
+                          ),
+                        )}
+                      </ul>
+                      <ActivityLoadMoreFooter pagination={activityPagination} />
+                    </div>
+                  )}
+                </Tabs.Content>
+              )}
 
-              <Tabs.Content value="replies">
-                {activity.items.length === 0 ? (
-                  <div className="rounded-2xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
-                    还没有回复记录
-                  </div>
-                ) : (
-                  <div>
-                    <ul className="space-y-2.5">
-                      {(activity.items as ReplyActivityItem[]).map((item) => (
-                        <KeyboardActivatableActivityItem
-                          key={item.id}
-                          onActivate={() => onOpenPost(item.postId)}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span
-                                className={cn(
-                                  'inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold',
-                                  item.direction === 'sent'
-                                    ? 'border-info-border bg-info-bg text-info-fg'
-                                    : 'border-success-border bg-success-bg text-success-fg',
-                                )}
-                              >
-                                {item.direction === 'sent' ? (
-                                  <ArrowUpRight className="h-3 w-3" />
-                                ) : (
-                                  <ArrowDownLeft className="h-3 w-3" />
-                                )}
-                                {item.direction === 'sent'
-                                  ? '发出回复'
-                                  : '收到回复'}
-                              </span>
-                              <span className="truncate text-xs font-medium text-ink-secondary">
-                                {item.author.nickname}
-                                {item.replyToUser
-                                  ? ` 回复 @${item.replyToUser.nickname}`
-                                  : ''}
+              {effectiveTab === 'replies' && (
+                <Tabs.Content value="replies">
+                  {activity.items.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
+                      还没有回复记录
+                    </div>
+                  ) : (
+                    <div>
+                      <ul className="space-y-2.5">
+                        {(activity.items as ReplyActivityItem[]).map((item) => (
+                          <KeyboardActivatableActivityItem
+                            key={item.id}
+                            onActivate={() => onOpenPost(item.postId)}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={cn(
+                                    'inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold',
+                                    item.direction === 'sent'
+                                      ? 'border-info-border bg-info-bg text-info-fg'
+                                      : 'border-success-border bg-success-bg text-success-fg',
+                                  )}
+                                >
+                                  {item.direction === 'sent' ? (
+                                    <ArrowUpRight className="h-3 w-3" />
+                                  ) : (
+                                    <ArrowDownLeft className="h-3 w-3" />
+                                  )}
+                                  {item.direction === 'sent'
+                                    ? '发出回复'
+                                    : '收到回复'}
+                                </span>
+                                <span className="truncate text-xs font-medium text-ink-secondary">
+                                  {item.author.nickname}
+                                  {item.replyToUser
+                                    ? ` 回复 @${item.replyToUser.nickname}`
+                                    : ''}
+                                </span>
+                              </div>
+                              <span className="shrink-0 text-xs text-ink-muted">
+                                {formatRelativeTime(item.createdAt)}
                               </span>
                             </div>
-                            <span className="shrink-0 text-xs text-ink-muted">
-                              {formatRelativeTime(item.createdAt)}
-                            </span>
-                          </div>
 
-                          <p className="mt-2 text-sm text-ink-primary whitespace-pre-wrap">
-                            {item.content}
-                          </p>
+                            <p className="mt-2 text-sm text-ink-primary whitespace-pre-wrap">
+                              {item.content}
+                            </p>
 
-                          <div className="mt-2.5 rounded-xl bg-surface-subtle px-3 py-2 text-xs text-ink-secondary">
-                            <span className="line-clamp-1">
-                              原评论：{item.parentCommentContent}
-                            </span>
-                            <ProtectedSummaryText
-                              prefix="来源动态："
-                              text={item.postContentPreview}
-                              contentWarning={item.postContentWarning}
-                              className="mt-0.5 block font-medium text-ink-primary truncate"
-                            />
-                          </div>
-                        </KeyboardActivatableActivityItem>
-                      ))}
-                    </ul>
-                    <ActivityLoadMoreFooter pagination={activityPagination} />
-                  </div>
-                )}
-              </Tabs.Content>
+                            <div className="mt-2.5 rounded-xl bg-surface-subtle px-3 py-2 text-xs text-ink-secondary">
+                              <span className="line-clamp-1">
+                                原评论：{item.parentCommentContent}
+                              </span>
+                              <ProtectedSummaryText
+                                prefix="来源动态："
+                                text={item.postContentPreview}
+                                contentWarning={item.postContentWarning}
+                                className="mt-0.5 block font-medium text-ink-primary truncate"
+                              />
+                            </div>
+                          </KeyboardActivatableActivityItem>
+                        ))}
+                      </ul>
+                      <ActivityLoadMoreFooter pagination={activityPagination} />
+                    </div>
+                  )}
+                </Tabs.Content>
+              )}
             </>
           )}
         </Tabs.Root>
@@ -3688,140 +3960,133 @@ export function ProfileView({
         </React.Suspense>
       )}
 
-      <ConfirmDialog
-        open={confirmClearNoteOpen}
-        onOpenChange={(open) => {
-          if (!open && noteSaving) return;
-          setConfirmClearNoteOpen(open);
-        }}
-        title="确认清空私密备注？"
-        description="清空后将永久删除你为该用户记录的私密备注，且无法恢复。"
-        confirmLabel="确认清空"
-        variant="destructive"
-        loading={noteSaving}
-        error={noteError}
-        testId="profile-private-note-clear-confirm-dialog"
-        onConfirm={async () => {
-          const cleared = await handleSavePrivateNote('');
-          if (cleared) {
-            setConfirmClearNoteOpen(false);
-          }
-        }}
-      />
+      {confirmBlockOpen && (
+        <React.Suspense fallback={null}>
+          <LazyConfirmDialog
+            open={confirmBlockOpen}
+            onOpenChange={(open) => {
+              setConfirmBlockOpen(open);
+              if (!open) setSafetyError(null);
+            }}
+            title={`确认拉黑 ${profile.nickname}？`}
+            description="拉黑后将自动解除双方关注关系，阻断后续私信、评论与通知，并在动态流和私信列表中隐藏对方内容。"
+            confirmLabel="确认拉黑"
+            loading={safetyBusy}
+            error={safetyError}
+            testId="profile-block-confirm-dialog"
+            onConfirm={async () => {
+              if (safetyBusy) return;
+              setSafetyBusy(true);
+              setSafetyError(null);
+              try {
+                const res = await api.blockUser(profile.id);
+                invalidateUserHoverCardCache(profile.id);
+                setProfile((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        isBlockedByMe: true,
+                        isDirectlyBlockedByMe: true,
+                        isFollowing: false,
+                        postsCount: 0,
+                        mediaCount: 0,
+                        likesCount: 0,
+                        commentsCount: 0,
+                        repliesCount: 0,
+                        followersCount: res.followersCount,
+                        followingCount: res.followingCount,
+                      }
+                    : prev,
+                );
+                emitSafetySync({
+                  userId: profile.id,
+                  action: 'block',
+                  nickname: profile.nickname,
+                });
+                setConfirmBlockOpen(false);
+                onToast?.(`已拉黑 ${profile.nickname}`);
+              } catch (err) {
+                setSafetyError(
+                  err instanceof ApiError ? err.message : '拉黑失败',
+                );
+              } finally {
+                setSafetyBusy(false);
+              }
+            }}
+          />
+        </React.Suspense>
+      )}
 
-      <ConfirmDialog
-        open={confirmBlockOpen}
-        onOpenChange={(open) => {
-          setConfirmBlockOpen(open);
-          if (!open) setSafetyError(null);
-        }}
-        title={`确认拉黑 ${profile.nickname}？`}
-        description="拉黑后将自动解除双方关注关系，阻断后续私信、评论与通知，并在动态流和私信列表中隐藏对方内容。"
-        confirmLabel="确认拉黑"
-        loading={safetyBusy}
-        error={safetyError}
-        testId="profile-block-confirm-dialog"
-        onConfirm={async () => {
-          if (safetyBusy) return;
-          setSafetyBusy(true);
-          setSafetyError(null);
-          try {
-            const res = await api.blockUser(profile.id);
-            invalidateUserHoverCardCache(profile.id);
-            setProfile((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    isBlockedByMe: true,
-                    isDirectlyBlockedByMe: true,
-                    isFollowing: false,
-                    postsCount: 0,
-                    mediaCount: 0,
-                    likesCount: 0,
-                    commentsCount: 0,
-                    repliesCount: 0,
-                    followersCount: res.followersCount,
-                    followingCount: res.followingCount,
-                  }
-                : prev,
-            );
-            emitSafetySync({
-              userId: profile.id,
-              action: 'block',
-              nickname: profile.nickname,
-            });
-            setConfirmBlockOpen(false);
-            onToast?.(`已拉黑 ${profile.nickname}`);
-          } catch (err) {
-            setSafetyError(err instanceof ApiError ? err.message : '拉黑失败');
-          } finally {
-            setSafetyBusy(false);
-          }
-        }}
-      />
+      {Boolean(muteTarget) && (
+        <React.Suspense fallback={null}>
+          <LazyMuteOptionsDialog
+            open={Boolean(muteTarget)}
+            target={muteTarget}
+            onOpenChange={(open) => {
+              if (!open) setMuteTarget(null);
+            }}
+            onMuted={({ muteNotifications, expiresAt, nickname }) => {
+              setProfile((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      isMutedByMe: true,
+                      isDirectlyMutedByMe: true,
+                      muteNotifications,
+                      muteExpiresAt: expiresAt,
+                    }
+                  : prev,
+              );
+              onToast?.(`已屏蔽 ${nickname}`);
+            }}
+          />
+        </React.Suspense>
+      )}
 
-      <MuteOptionsDialog
-        open={Boolean(muteTarget)}
-        target={muteTarget}
-        onOpenChange={(open) => {
-          if (!open) setMuteTarget(null);
-        }}
-        onMuted={({ muteNotifications, expiresAt, nickname }) => {
-          setProfile((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  isMutedByMe: true,
-                  isDirectlyMutedByMe: true,
-                  muteNotifications,
-                  muteExpiresAt: expiresAt,
-                }
-              : prev,
-          );
-          onToast?.(`已屏蔽 ${nickname}`);
-        }}
-      />
+      {Boolean(reportTarget) && (
+        <React.Suspense fallback={null}>
+          <LazyReportDialog
+            open={Boolean(reportTarget)}
+            target={reportTarget}
+            onOpenChange={(open) => {
+              if (!open) setReportTarget(null);
+            }}
+            onSubmitted={(msg) => onToast?.(msg)}
+            onQuickMuted={() => {
+              setProfile((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      isMutedByMe: true,
+                      isDirectlyMutedByMe: true,
+                      muteNotifications: true,
+                    }
+                  : prev,
+              );
+            }}
+            onQuickBlocked={() => {
+              setProfile((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      isBlockedByMe: true,
+                      isDirectlyBlockedByMe: true,
+                      isFollowing: false,
+                      postsCount: 0,
+                      mediaCount: 0,
+                      likesCount: 0,
+                      commentsCount: 0,
+                      repliesCount: 0,
+                      featuredTags: [],
+                    }
+                  : prev,
+              );
+            }}
+          />
+        </React.Suspense>
+      )}
 
-      <ReportDialog
-        open={Boolean(reportTarget)}
-        target={reportTarget}
-        onOpenChange={(open) => {
-          if (!open) setReportTarget(null);
-        }}
-        onSubmitted={(msg) => onToast?.(msg)}
-        onQuickMuted={() => {
-          setProfile((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  isMutedByMe: true,
-                  isDirectlyMutedByMe: true,
-                  muteNotifications: true,
-                }
-              : prev,
-          );
-        }}
-        onQuickBlocked={() => {
-          setProfile((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  isBlockedByMe: true,
-                  isDirectlyBlockedByMe: true,
-                  isFollowing: false,
-                  postsCount: 0,
-                  mediaCount: 0,
-                  likesCount: 0,
-                  commentsCount: 0,
-                  repliesCount: 0,
-                  featuredTags: [],
-                }
-              : prev,
-          );
-        }}
-      />
-
-      {profile.isSelf && (
+      {profile.isSelf && featuredTagsDialogOpen && (
         <Dialog
           open={featuredTagsDialogOpen}
           onOpenChange={setFeaturedTagsDialogOpen}
@@ -3837,33 +4102,75 @@ export function ProfileView({
               </DialogDescription>
             </DialogHeader>
             <div className="mt-3">
-              <FeaturedTagsManager
-                active={featuredTagsDialogOpen}
-                userId={profile.id}
-                initialTags={profile.featuredTags}
-                onChanged={(nextTags) => {
-                  setProfile((prev) =>
-                    prev && prev.id === profile.id
-                      ? { ...prev, featuredTags: nextTags }
-                      : prev,
-                  );
-                }}
-                onToast={onToast}
-              />
+              <React.Suspense
+                fallback={
+                  <div className="flex h-32 items-center justify-center">
+                    <Loader2 className="h-5 w-5 animate-spin text-accent" />
+                  </div>
+                }
+              >
+                <LazyFeaturedTagsManager
+                  active={featuredTagsDialogOpen}
+                  userId={profile.id}
+                  initialTags={profile.featuredTags}
+                  onChanged={(nextTags) => {
+                    setProfile((prev) =>
+                      prev && prev.id === profile.id
+                        ? { ...prev, featuredTags: nextTags }
+                        : prev,
+                    );
+                  }}
+                  onToast={onToast}
+                />
+              </React.Suspense>
             </div>
           </DialogContent>
         </Dialog>
       )}
 
-      {!profile.isSelf && (
-        <AddToListDialog
-          open={addToListOpen}
-          onOpenChange={setAddToListOpen}
-          targetUser={{ id: profile.id, nickname: profile.nickname }}
-          onToast={onToast}
-          onListsChanged={onUserListsChanged}
-        />
+      {!profile.isSelf && addToListOpen && (
+        <React.Suspense fallback={null}>
+          <LazyAddToListDialog
+            open={addToListOpen}
+            onOpenChange={setAddToListOpen}
+            targetUser={{ id: profile.id, nickname: profile.nickname }}
+            onToast={onToast}
+            onListsChanged={onUserListsChanged}
+          />
+        </React.Suspense>
       )}
     </div>
   );
 }
+
+function areProfileViewPropsEqual(
+  prev: ProfileViewProps,
+  next: ProfileViewProps,
+): boolean {
+  if (
+    prev.hidden &&
+    next.hidden &&
+    prev.userId === next.userId &&
+    prev.refreshKey === next.refreshKey &&
+    prev.postSync === next.postSync &&
+    prev.shareSync === next.shareSync
+  ) {
+    return true;
+  }
+  const prevKeys = Object.keys(prev) as Array<keyof ProfileViewProps>;
+  const nextKeys = Object.keys(next) as Array<keyof ProfileViewProps>;
+  if (prevKeys.length !== nextKeys.length) {
+    return false;
+  }
+  for (const key of prevKeys) {
+    if (!Object.is(prev[key], next[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export const ProfileView = React.memo(
+  ProfileViewInner,
+  areProfileViewPropsEqual,
+);

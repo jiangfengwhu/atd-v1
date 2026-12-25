@@ -20,28 +20,17 @@ import {
   type FeaturedTagItem,
   type FeaturedTagSuggestionItem,
 } from '@/lib/api';
+import {
+  emitFeaturedTagsUpdated,
+  FEATURED_TAGS_UPDATED_EVENT,
+  type FeaturedTagsUpdatedEventDetail,
+} from '@/lib/featuredTagsEvents';
 
-export const FEATURED_TAGS_UPDATED_EVENT = 'atd:featured-tags-updated';
-
-export interface FeaturedTagsUpdatedEventDetail {
-  userId?: string;
-  featuredTags: FeaturedTagItem[];
-}
-
-export function emitFeaturedTagsUpdated(
-  featuredTags: FeaturedTagItem[],
-  userId?: string,
-): void {
-  if (typeof window === 'undefined') return;
-  window.dispatchEvent(
-    new CustomEvent<FeaturedTagsUpdatedEventDetail>(
-      FEATURED_TAGS_UPDATED_EVENT,
-      {
-        detail: { userId, featuredTags },
-      },
-    ),
-  );
-}
+export {
+  emitFeaturedTagsUpdated,
+  FEATURED_TAGS_UPDATED_EVENT,
+  type FeaturedTagsUpdatedEventDetail,
+};
 
 export interface FeaturedTagsManagerProps {
   active: boolean;
