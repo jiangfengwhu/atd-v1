@@ -463,6 +463,7 @@ describe('GET /api/users/:id/card and merged profile relation/known-followers qu
       'dmPolicy',
       'isMutedByMe',
       'email',
+      'privateNote',
     ]) {
       assert.equal(
         forbidden in anonData.user,
@@ -481,6 +482,7 @@ describe('GET /api/users/:id/card and merged profile relation/known-followers qu
     assert.equal(selfData.user.isMutualFollow, false);
     assert.equal(selfData.user.knownFollowersCount, 0);
     assert.deepEqual(selfData.user.knownFollowers, []);
+    assert.equal('privateNote' in selfData.user, false);
   });
 
   it('matches full profile counts/relations/knownFollowers for mutual follow and private pending follow request', async () => {
@@ -504,6 +506,8 @@ describe('GET /api/users/:id/card and merged profile relation/known-followers qu
     assert.equal(card.knownFollowersCount, 4);
     assert.equal(card.knownFollowersCount, profile.knownFollowersCount);
     assert.deepEqual(card.knownFollowers, profile.knownFollowers);
+    assert.equal(card.privateNote, '');
+    assert.equal(profile.privateNote, '');
     assert.deepEqual(
       card.knownFollowers.map((u) => u.id),
       [kf4OfficialId, kf3Id, kf2Id],
