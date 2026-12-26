@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type { D1Database } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
@@ -25,6 +27,7 @@ import {
   parseOEmbedTheme,
   parsePositiveDimensionParam,
   renderEmbedPostHtml,
+  resolveEmbedPostTitle,
 } from '../src/routes/oembed';
 import { postRoutes } from '../src/routes/posts';
 import { isNoIndexPath, noIndexApiMiddleware } from '../src/routes/seo';
@@ -244,6 +247,16 @@ describe('oEmbed & Embed pure helpers', () => {
     assert.match(sensitiveOnlyHtml, /<details class="embed-spoiler">/);
     assert.match(sensitiveOnlyHtml, /内容提示：敏感内容/);
     assert.match(sensitiveOnlyHtml, /embed-media-item--sensitive/);
+    assert.match(cwHtml, /<title>内容提示：剧透警告 - dev社区<\/title>/);
+    assert.equal(/<title>[^<]*剧透正文内容[^<]*<\/title>/.test(cwHtml), false);
+    assert.match(
+      sensitiveOnlyHtml,
+      /<title>内容提示：敏感内容 - dev社区<\/title>/,
+    );
+    assert.equal(
+      /<title>[^<]*剧透正文内容[^<]*<\/title>/.test(sensitiveOnlyHtml),
+      false,
+    );
 
     // Normal post (no content_warning, is_sensitive = 0) has no spoiler or blur mask
     const normalHtml = renderEmbedPostHtml({
@@ -260,6 +273,98 @@ describe('oEmbed & Embed pure helpers', () => {
       false,
     );
     assert.equal(normalHtml.includes('embed-media-reveal-0'), false);
+    assert.match(normalHtml, /<title>剧透正文内容 - dev社区<\/title>/);
+  });
+
+  it('adds referrerpolicy="no-referrer" to embed images and author avatars and masks sensitive titles', () => {
+    const html = renderEmbedPostHtml({
+      origin: 'https://community.example.com',
+      siteName: 'dev社区',
+      theme: 'light',
+      post: {
+        id: 'ref-post-1',
+        author_id: 'author-1',
+        content: '带头像和外链图片的公开动态',
+        image_url: 'https://cdn.example.com/cover.jpg',
+        images_json: JSON.stringify([
+          { url: 'https://cdn.example.com/cover.jpg', alt: '封面' },
+        ]),
+        content_warning: null,
+        is_sensitive: 0,
+        language: 'zh',
+        likes_count: 1,
+        comments_count: 0,
+        reposts_count: 0,
+        shares_count: 0,
+        created_at: '2026-01-01 12:00:00',
+        edited_at: null,
+        author_nickname: '图片作者',
+        author_avatar_url: 'https://cdn.example.com/avatar.png',
+        author_is_official: 0,
+        author_official_badge: '',
+        quoted_id: null,
+        quoted_content: null,
+        quoted_created_at: null,
+        quoted_author_id: null,
+        quoted_author_nickname: null,
+        quoted_author_is_official: null,
+      },
+    });
+
+    const imgTags = html.match(/<img\b[^>]*>/gi) ?? [];
+    assert.equal(
+      imgTags.length,
+      2,
+      'Expected avatar and post image <img> tags',
+    );
+    for (const tag of imgTags) {
+      assert.match(tag, /referrerpolicy="no-referrer"/);
+    }
+
+    assert.equal(
+      resolveEmbedPostTitle({
+        author_nickname: '作者',
+        content_warning: '剧透预警',
+        is_sensitive: 0,
+        content: '原文首句不应泄露',
+      }),
+      '内容提示：剧透预警',
+    );
+    assert.equal(
+      resolveEmbedPostTitle({
+        author_nickname: '作者',
+        content_warning: '  ',
+        is_sensitive: 1,
+        content_prefix: '敏感首句不应泄露',
+      }),
+      '内容提示：敏感内容',
+    );
+    assert.equal(
+      resolveEmbedPostTitle({
+        author_nickname: '作者',
+        content_warning: null,
+        is_sensitive: 0,
+        content_prefix: '普通动态首句',
+      }),
+      '普通动态首句',
+    );
+  });
+
+  it('includes /embed and /embed/* in wrangler.toml run_worker_first', () => {
+    const wranglerToml = readFileSync(
+      path.resolve(process.cwd(), 'wrangler.toml'),
+      'utf8',
+    );
+    const runWorkerFirstMatch = /run_worker_first\s*=\s*\[([\s\S]*?)\]/.exec(
+      wranglerToml,
+    );
+    assert.ok(
+      runWorkerFirstMatch,
+      'Expected run_worker_first array in wrangler.toml',
+    );
+    const listBody = runWorkerFirstMatch[1];
+    assert.match(listBody, /"\/embed"/);
+    assert.match(listBody, /"\/embed\/\*"/);
   });
 
   it('omits overflow:hidden in buildEmbedIframeHtml and listens for details toggle in resize script', () => {
@@ -338,6 +443,8 @@ describe('oEmbed, standalone embed page & edge SEO integration (D1)', () => {
   const longMultiImgPostId = `p_long_multi_${suffix}`;
   const longQuotedSourceId = `p_long_qsrc_${suffix}`;
   const quotingLongSourceId = `p_quoting_long_${suffix}`;
+  const warningPostId = `p_warning_${suffix}`;
+  const sensitivePostId = `p_sensitive_${suffix}`;
 
   before(async () => {
     const proxy = await getPlatformProxy<AppEnv['Bindings']>();
@@ -552,6 +659,31 @@ describe('oEmbed, standalone embed page & edge SEO integration (D1)', () => {
           nowIso,
           nowIso,
         ),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, content_warning, is_sensitive, created_at, updated_at)
+           VALUES (?, ?, ?, '', '[]', 'public', ?, 0, ?, ?)`,
+        )
+        .bind(
+          warningPostId,
+          activeUserId,
+          '绝密剧透首句内容。后面还有更多正文细节。',
+          '剧透警告',
+          nowIso,
+          nowIso,
+        ),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, content_warning, is_sensitive, created_at, updated_at)
+           VALUES (?, ?, ?, '', '[]', 'public', '', 1, ?, ?)`,
+        )
+        .bind(
+          sensitivePostId,
+          activeUserId,
+          '高度敏感首句正文。这里包含敏感描述。',
+          nowIso,
+          nowIso,
+        ),
     ]);
   });
 
@@ -573,6 +705,8 @@ describe('oEmbed, standalone embed page & edge SEO integration (D1)', () => {
           longMultiImgPostId,
           longQuotedSourceId,
           quotingLongSourceId,
+          warningPostId,
+          sensitivePostId,
         ];
         await db.batch([
           db
@@ -609,6 +743,8 @@ describe('oEmbed, standalone embed page & edge SEO integration (D1)', () => {
     assert.equal(res.headers.get('X-Frame-Options'), 'DENY');
     assert.equal(res.headers.get('Content-Security-Policy'), API_DEFAULT_CSP);
     assert.equal(res.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+    assert.equal(res.headers.get('Access-Control-Allow-Origin'), '*');
+    assert.equal(res.headers.get('Access-Control-Allow-Credentials'), null);
     assert.match(res.headers.get('Cache-Control') ?? '', /public/);
 
     const data = (await res.json()) as Record<string, unknown>;
@@ -663,6 +799,164 @@ describe('oEmbed, standalone embed page & edge SEO integration (D1)', () => {
       { DB: db } as AppEnv['Bindings'],
     );
     assert.equal(badWidthRes.status, 400);
+
+    for (const errRes of [xmlRes, crossOriginRes, badThemeRes, badWidthRes]) {
+      assert.equal(errRes.headers.get('Access-Control-Allow-Origin'), '*');
+      assert.equal(
+        errRes.headers.get('Access-Control-Allow-Credentials'),
+        null,
+      );
+    }
+  });
+
+  it('supports CORS preflight OPTIONS and cross-origin GET on /api/oembed without widening other /api/* routes', async () => {
+    const externalOrigin = 'https://third-party-blog.example.org';
+    const preflightRes = await app.fetch(
+      new Request(`${origin}/api/oembed`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: externalOrigin,
+          'Access-Control-Request-Method': 'GET',
+          'Access-Control-Request-Headers': 'Accept, Content-Type',
+        },
+      }),
+      { DB: db } as AppEnv['Bindings'],
+    );
+    assert.equal(preflightRes.status, 204);
+    assert.equal(preflightRes.headers.get('Access-Control-Allow-Origin'), '*');
+    assert.equal(
+      preflightRes.headers.get('Access-Control-Allow-Credentials'),
+      null,
+    );
+    assert.equal(
+      preflightRes.headers.get('Access-Control-Allow-Methods'),
+      'GET, OPTIONS',
+    );
+    assert.equal(
+      preflightRes.headers.get('Access-Control-Allow-Headers'),
+      'Accept, Content-Type',
+    );
+    assert.equal(preflightRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+
+    const getRes = await app.fetch(
+      new Request(
+        `${origin}/api/oembed?url=${encodeURIComponent(`${origin}/posts/${publicPostId}`)}`,
+        {
+          headers: { Origin: externalOrigin },
+        },
+      ),
+      { DB: db } as AppEnv['Bindings'],
+    );
+    assert.equal(getRes.status, 200);
+    assert.equal(getRes.headers.get('Access-Control-Allow-Origin'), '*');
+    assert.equal(getRes.headers.get('Access-Control-Allow-Credentials'), null);
+
+    const notFoundRes = await app.fetch(
+      new Request(
+        `${origin}/api/oembed?url=${encodeURIComponent(`${origin}/posts/${unlistedPostId}`)}`,
+        {
+          headers: { Origin: externalOrigin },
+        },
+      ),
+      { DB: db } as AppEnv['Bindings'],
+    );
+    assert.equal(notFoundRes.status, 404);
+    assert.equal(notFoundRes.headers.get('Access-Control-Allow-Origin'), '*');
+    assert.equal(
+      notFoundRes.headers.get('Access-Control-Allow-Credentials'),
+      null,
+    );
+
+    // Other /api/* routes must NOT inherit wildcard CORS
+    const otherApiRes = await app.fetch(
+      new Request(`${origin}/api/posts/${publicPostId}/share`, {
+        method: 'POST',
+        headers: {
+          Origin: externalOrigin,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ channel: 'embed' }),
+      }),
+      { DB: db } as AppEnv['Bindings'],
+    );
+    assert.equal(otherApiRes.headers.get('Access-Control-Allow-Origin'), null);
+  });
+
+  it('supports trailing slash on /embed/posts/:id/ with iframe-friendly CSP and noindex headers', async () => {
+    const res = await app.fetch(
+      new Request(`${origin}/embed/posts/${publicPostId}/?theme=dark`),
+      { DB: db } as AppEnv['Bindings'],
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('X-Frame-Options'), null);
+    assert.equal(res.headers.get('Content-Security-Policy'), EMBED_HTML_CSP);
+    assert.match(
+      res.headers.get('Content-Security-Policy') ?? '',
+      /frame-ancestors \*/,
+    );
+    assert.equal(res.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+
+    const html = await res.text();
+    assert.match(html, /data-theme="dark"/);
+    assert.match(html, /referrerpolicy="no-referrer"/);
+
+    const notFoundRes = await app.fetch(
+      new Request(`${origin}/embed/posts/${unlistedPostId}/`),
+      { DB: db } as AppEnv['Bindings'],
+    );
+    assert.equal(notFoundRes.status, 404);
+    assert.equal(notFoundRes.headers.get('X-Frame-Options'), null);
+    assert.equal(
+      notFoundRes.headers.get('Content-Security-Policy'),
+      EMBED_HTML_CSP,
+    );
+    assert.equal(notFoundRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+  });
+
+  it('masks oEmbed title and embed page <title> for content_warning and is_sensitive posts', async () => {
+    const warnOembedRes = await app.fetch(
+      new Request(
+        `${origin}/api/oembed?url=${encodeURIComponent(`${origin}/posts/${warningPostId}`)}`,
+      ),
+      { DB: db } as AppEnv['Bindings'],
+    );
+    assert.equal(warnOembedRes.status, 200);
+    const warnOembedData = (await warnOembedRes.json()) as { title: string };
+    assert.equal(warnOembedData.title, '内容提示：剧透警告');
+    assert.equal(warnOembedData.title.includes('绝密剧透首句内容'), false);
+
+    const warnEmbedRes = await app.fetch(
+      new Request(`${origin}/embed/posts/${warningPostId}`),
+      { DB: db } as AppEnv['Bindings'],
+    );
+    assert.equal(warnEmbedRes.status, 200);
+    const warnEmbedHtml = await warnEmbedRes.text();
+    const warnTitleMatch = /<title>([\s\S]*?)<\/title>/.exec(warnEmbedHtml);
+    assert.ok(warnTitleMatch);
+    assert.match(warnTitleMatch[1], /^内容提示：剧透警告 - /);
+    assert.equal(warnTitleMatch[1].includes('绝密剧透首句内容'), false);
+
+    const sensOembedRes = await app.fetch(
+      new Request(
+        `${origin}/api/oembed?url=${encodeURIComponent(`${origin}/posts/${sensitivePostId}`)}`,
+      ),
+      { DB: db } as AppEnv['Bindings'],
+    );
+    assert.equal(sensOembedRes.status, 200);
+    const sensOembedData = (await sensOembedRes.json()) as { title: string };
+    assert.equal(sensOembedData.title, '内容提示：敏感内容');
+    assert.equal(sensOembedData.title.includes('高度敏感首句正文'), false);
+
+    const sensEmbedRes = await app.fetch(
+      new Request(`${origin}/embed/posts/${sensitivePostId}`),
+      { DB: db } as AppEnv['Bindings'],
+    );
+    assert.equal(sensEmbedRes.status, 200);
+    const sensEmbedHtml = await sensEmbedRes.text();
+    const sensTitleMatch = /<title>([\s\S]*?)<\/title>/.exec(sensEmbedHtml);
+    assert.ok(sensTitleMatch);
+    assert.match(sensTitleMatch[1], /^内容提示：敏感内容 - /);
+    assert.equal(sensTitleMatch[1].includes('高度敏感首句正文'), false);
   });
 
   it('returns 404 on both /api/oembed and /embed/posts/:id for unlisted, followers, banned-author, and missing posts', async () => {
@@ -818,6 +1112,8 @@ describe('oEmbed, standalone embed page & edge SEO integration (D1)', () => {
       quotingPublicId,
       quotingFollowersId,
       quotingDetachedId,
+      warningPostId,
+      sensitivePostId,
     ];
 
     for (const id of parityIds) {
@@ -1067,6 +1363,25 @@ describe('oEmbed, standalone embed page & edge SEO integration (D1)', () => {
       );
       assert.equal(embedHit.headers.get('x-robots-tag'), 'noindex, nofollow');
       assert.equal(await embedHit.text(), embedMissHtml);
+
+      const embedTrailingSlashHit = await app.fetch(
+        new Request(
+          `${origin}/embed/posts/${publicPostId}/?theme=light&ref=trailing`,
+        ),
+        { DB: countingDb } as AppEnv['Bindings'],
+      );
+      assert.equal(embedTrailingSlashHit.status, 200);
+      assert.equal(
+        batchCalls,
+        2,
+        '/embed/posts/:id/ trailing-slash cache hit must not query D1',
+      );
+      assert.equal(embedTrailingSlashHit.headers.get('X-Frame-Options'), null);
+      assert.equal(
+        embedTrailingSlashHit.headers.get('Content-Security-Policy'),
+        EMBED_HTML_CSP,
+      );
+      assert.equal(await embedTrailingSlashHit.text(), embedMissHtml);
 
       // 3. 400 / 404 / 501 responses must NEVER be cached
       const execErr = makeExecCtx();

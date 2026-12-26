@@ -394,8 +394,13 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     assert.match(body, /^User-agent: \*/m);
     assert.match(body, /^Allow: \/$/m);
     assert.match(body, /^Allow: \/api\/uploads\/$/m);
+    assert.match(body, /^Allow: \/api\/oembed$/m);
     assert.match(body, /^Disallow: \/admin$/m);
     assert.match(body, /^Disallow: \/api\/$/m);
+    assert.ok(
+      body.indexOf('Allow: /api/oembed') < body.indexOf('Disallow: /api/'),
+      'Allow: /api/oembed must appear before Disallow: /api/',
+    );
     assert.match(body, /^Disallow: \/bookmarks$/m);
     assert.match(body, /^Disallow: \/notifications$/m);
     assert.match(body, /^Disallow: \/messages$/m);

@@ -1,5 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import { getSeoLanguageMetadata } from '../../shared/languages';
 import { extractPostHeadline } from '../../shared/post-headline';
 import {
@@ -32,6 +32,10 @@ export const EMBED_PUBLIC_CACHE_CONTROL =
 export const EMBED_NOT_FOUND_CACHE_CONTROL = 'no-store';
 export const EMBED_RESIZE_SCRIPT_CACHE_CONTROL =
   'public, max-age=86400, stale-while-revalidate=86400';
+export const OEMBED_CORS_ALLOW_ORIGIN = '*';
+export const OEMBED_CORS_ALLOW_METHODS = 'GET, OPTIONS';
+export const OEMBED_CORS_ALLOW_HEADERS = 'Accept, Content-Type';
+export const OEMBED_CORS_MAX_AGE = '86400';
 
 const DEFAULT_SITE_NAME = 'dev社区';
 const MAX_POST_ID_LENGTH = 128;
@@ -79,6 +83,8 @@ export interface OEmbedPostMetaRow {
   content_length: number;
   image_url: string | null;
   images_json: string | null;
+  content_warning: string | null;
+  is_sensitive: number | null;
   author_nickname: string;
   has_quoted_post: number;
 }
@@ -263,6 +269,34 @@ export function buildEmbedIframeHtml(options: {
   return `<iframe src="${safeSrc}" width="${options.width}" height="${options.height}" frameborder="0" style="border:0;max-width:100%;border-radius:16px;" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" title="${safeTitle}"></iframe>`;
 }
 
+export function resolveEmbedPostTitle(post: {
+  author_nickname: string;
+  content_warning?: string | null;
+  is_sensitive?: number | null;
+  content?: string | null;
+  content_prefix?: string | null;
+}): string {
+  const warningText = post.content_warning?.trim() || '';
+  if (warningText) {
+    const truncatedWarning =
+      warningText.length > 80
+        ? `${warningText.slice(0, 80).trimEnd()}...`
+        : warningText;
+    return `内容提示：${truncatedWarning}`;
+  }
+  if (post.is_sensitive) {
+    return '内容提示：敏感内容';
+  }
+  const contentForHeadline =
+    'content_prefix' in post && post.content_prefix !== undefined
+      ? (post.content_prefix ?? '')
+      : (post.content ?? '');
+  return (
+    extractPostHeadline(contentForHeadline, 80) ||
+    `${post.author_nickname} 的动态`
+  );
+}
+
 export function buildOEmbedPayload(options: {
   origin: string;
   siteName: string;
@@ -287,13 +321,7 @@ export function buildOEmbedPayload(options: {
     ),
   );
 
-  const contentForHeadline =
-    'content_prefix' in post
-      ? (post.content_prefix ?? '')
-      : (post.content ?? '');
-  const title =
-    extractPostHeadline(contentForHeadline, 80) ||
-    `${post.author_nickname} 的动态`;
+  const title = resolveEmbedPostTitle(post);
   const embedUrl = `${origin}/embed/posts/${encodeURIComponent(post.id)}${theme === 'auto' ? '' : `?theme=${encodeURIComponent(theme)}`}`;
   const authorUrl = `${origin}/users/${encodeURIComponent(post.author_id)}`;
 
@@ -364,6 +392,8 @@ export async function fetchPublicOEmbedMeta(
                 LENGTH(TRIM(COALESCE(p.content, ''))) AS content_length,
                 p.image_url,
                 p.images_json,
+                p.content_warning,
+                p.is_sensitive,
                 u.nickname AS author_nickname,
                 CASE
                   WHEN p.quoted_post_id IS NOT NULL
@@ -513,7 +543,7 @@ function renderEmbedImagesHtml(
   const items = limited
     .map((img, index) => {
       const alt = img.alt?.trim() || '动态配图';
-      const imgHtml = `<img src="${escapeHtml(img.url)}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async" />`;
+      const imgHtml = `<img src="${escapeHtml(img.url)}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`;
       if (!isSensitive) {
         return `<figure class="embed-media-item">${imgHtml}</figure>`;
       }
@@ -680,16 +710,14 @@ export function renderEmbedPostHtml(options: {
   const postUrl = `${origin}/posts/${encodeURIComponent(post.id)}`;
   const authorUrl = `${origin}/users/${encodeURIComponent(post.author_id)}`;
   const homeUrl = `${origin}/`;
-  const title =
-    extractPostHeadline(post.content ?? '', 80) ||
-    `${post.author_nickname} 的动态`;
+  const title = resolveEmbedPostTitle(post);
   const langMeta = getSeoLanguageMetadata(post.language);
   const htmlLang = langMeta?.bcp47 ?? 'zh-CN';
 
   const avatarUrl = resolvePublicImageUrl(post.author_avatar_url, origin);
   const initialChar = (post.author_nickname.trim()[0] || '?').toUpperCase();
   const avatarHtml = avatarUrl
-    ? `<img class="embed-avatar" src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(post.author_nickname)}" loading="lazy" decoding="async" />`
+    ? `<img class="embed-avatar" src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(post.author_nickname)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
     : `<span class="embed-avatar-fallback" aria-hidden="true">${escapeHtml(initialChar)}</span>`;
 
   const officialBadgeText = post.author_is_official
@@ -799,7 +827,48 @@ export function renderEmbedNotFoundHtml(options: {
 </html>`;
 }
 
+function withOEmbedCorsHeaders(res: Response): Response {
+  const headers = new Headers(res.headers);
+  headers.set('Access-Control-Allow-Origin', OEMBED_CORS_ALLOW_ORIGIN);
+  headers.delete('Access-Control-Allow-Credentials');
+  const body =
+    res.status === 204 || res.status === 205 || res.status === 304
+      ? null
+      : res.body;
+  return new Response(body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
+}
+
 export const oembedRoutes = new Hono<AppEnv>();
+
+oembedRoutes.use('*', async (c, next) => {
+  await next();
+  c.res = withOEmbedCorsHeaders(c.res);
+});
+
+oembedRoutes.options('/', (c) => {
+  const requestedHeaders = c.req
+    .header('Access-Control-Request-Headers')
+    ?.trim();
+  const allowHeaders =
+    requestedHeaders &&
+    requestedHeaders.length <= 256 &&
+    /^[a-zA-Z0-9-]+(?:\s*,\s*[a-zA-Z0-9-]+)*$/.test(requestedHeaders)
+      ? requestedHeaders
+      : OEMBED_CORS_ALLOW_HEADERS;
+
+  return c.body(null, 204, {
+    'Access-Control-Allow-Origin': OEMBED_CORS_ALLOW_ORIGIN,
+    'Access-Control-Allow-Methods': OEMBED_CORS_ALLOW_METHODS,
+    'Access-Control-Allow-Headers': allowHeaders,
+    'Access-Control-Max-Age': OEMBED_CORS_MAX_AGE,
+    'Cache-Control': 'public, max-age=86400',
+    Vary: 'Access-Control-Request-Headers',
+  });
+});
 
 oembedRoutes.get('/', async (c) => {
   const rawFormat = c.req.query('format');
@@ -884,6 +953,7 @@ oembedRoutes.get('/', async (c) => {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': EMBED_PUBLIC_CACHE_CONTROL,
         'X-Robots-Tag': NOINDEX_HEADER_VALUE,
+        'Access-Control-Allow-Origin': OEMBED_CORS_ALLOW_ORIGIN,
       });
     },
   );
@@ -903,7 +973,7 @@ embedRoutes.get('/resize.js', (c) => {
   });
 });
 
-embedRoutes.get('/posts/:id', async (c) => {
+async function handleEmbedPostRequest(c: Context<AppEnv>): Promise<Response> {
   const theme = normalizeEmbedPageTheme(c.req.query('theme'));
   const postId = normalizeEmbedPostId(c.req.param('id'));
   if (!postId) {
@@ -939,4 +1009,7 @@ embedRoutes.get('/posts/:id', async (c) => {
       });
     },
   );
-});
+}
+
+embedRoutes.get('/posts/:id', handleEmbedPostRequest);
+embedRoutes.get('/posts/:id/', handleEmbedPostRequest);
