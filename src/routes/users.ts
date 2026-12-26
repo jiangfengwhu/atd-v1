@@ -16,6 +16,10 @@ import {
   normalizeMediaDisplayMode,
 } from '../../shared/display-preferences';
 import {
+  type EndorsedAccountItem,
+  MAX_ENDORSED_ACCOUNTS,
+} from '../../shared/endorsed-accounts';
+import {
   type FeaturedTagItem,
   type FeaturedTagSuggestionItem,
   MAX_FEATURED_TAGS,
@@ -3412,7 +3416,7 @@ userRoutes.delete('/me/followers/:followerId', async (c) => {
     return c.json({ error: '不能移除自己' }, 400);
   }
 
-  const [, delRes, followersCountRes] = await c.env.DB.batch([
+  const [, delRes, , followersCountRes] = await c.env.DB.batch([
     c.env.DB.prepare(
       `UPDATE users
        SET followers_count = MAX(
@@ -3425,6 +3429,9 @@ userRoutes.delete('/me/followers/:followerId', async (c) => {
     ).bind(followerId, sessionUser.id, sessionUser.id),
     c.env.DB.prepare(
       'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+    ).bind(followerId, sessionUser.id),
+    c.env.DB.prepare(
+      'DELETE FROM user_endorsed_accounts WHERE user_id = ? AND target_user_id = ?',
     ).bind(followerId, sessionUser.id),
     c.env.DB.prepare(
       'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
@@ -3829,6 +3836,412 @@ userRoutes.delete('/me/featured-tags/:tag', async (c) => {
   return c.json({ ok: true, featuredTags });
 });
 
+interface EndorsedAccountRow {
+  id: string;
+  nickname: string;
+  avatar_seed: string;
+  avatar_url: string;
+  bio: string;
+  is_official: number;
+  official_badge: string;
+  official_handle: string;
+  is_private: number;
+  is_following: number;
+  has_requested_follow: number;
+  position: number;
+  created_at: string;
+}
+
+function serializeEndorsedAccountRow(
+  row: EndorsedAccountRow,
+  includeViewerRelation: boolean,
+): EndorsedAccountItem {
+  const isOfficial = Boolean(row.is_official);
+  const isFollowing = includeViewerRelation ? Boolean(row.is_following) : false;
+  const hasRequestedFollow =
+    includeViewerRelation && !isFollowing
+      ? Boolean(row.has_requested_follow)
+      : false;
+  return {
+    id: row.id,
+    nickname: row.nickname,
+    avatarSeed: row.avatar_seed,
+    avatarUrl: row.avatar_url ?? '',
+    bio: row.bio ?? '',
+    isOfficial,
+    ...(isOfficial
+      ? {
+          officialBadge: row.official_badge || '官方',
+          ...(row.official_handle ? { handle: row.official_handle } : {}),
+        }
+      : {}),
+    isPrivate: Boolean(row.is_private),
+    ...(includeViewerRelation
+      ? {
+          isFollowing,
+          hasRequestedFollow,
+          followRequestStatus: hasRequestedFollow ? 'pending' : 'none',
+        }
+      : {}),
+    position: Number(row.position ?? 0),
+    createdAt: row.created_at,
+  };
+}
+
+export function buildUserEndorsedAccountsStatement(
+  db: D1Database,
+  targetId: string,
+  viewerId: string | null,
+): D1PreparedStatement {
+  const params: Array<string | number> = [];
+  let viewerRelSelect =
+    '0 AS is_following,\n              0 AS has_requested_follow';
+  if (viewerId) {
+    viewerRelSelect = `EXISTS(
+                SELECT 1
+                FROM user_follows uf_v
+                WHERE uf_v.follower_id = ?
+                  AND uf_v.following_id = u.id
+              ) AS is_following,
+              EXISTS(
+                SELECT 1
+                FROM follow_requests fr_v
+                WHERE fr_v.requester_id = ?
+                  AND fr_v.target_id = u.id
+              ) AS has_requested_follow`;
+    params.push(viewerId, viewerId);
+  }
+
+  const whereClauses: string[] = ['uea.user_id = ?', "u.status = 'active'"];
+  params.push(targetId);
+
+  if (viewerId) {
+    const blockFilter = buildBidirectionalBlockFilter('u.id', viewerId);
+    whereClauses.push(...blockFilter.clauses);
+    params.push(...blockFilter.params);
+  }
+
+  params.push(MAX_ENDORSED_ACCOUNTS);
+
+  const sql = `SELECT u.id,
+              u.nickname,
+              u.avatar_seed,
+              COALESCE(up.avatar_url, '') AS avatar_url,
+              COALESCE(up.bio, '') AS bio,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+              COALESCE(oa.badge_label, '') AS official_badge,
+              COALESCE(oa.handle, '') AS official_handle,
+              COALESCE(u.is_private, 0) AS is_private,
+              ${viewerRelSelect},
+              uea.position,
+              uea.created_at
+       FROM user_endorsed_accounts uea
+       JOIN users u ON u.id = uea.target_user_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE ${whereClauses.join('\n         AND ')}
+       ORDER BY uea.position ASC, uea.created_at ASC, uea.target_user_id ASC
+       LIMIT ?`;
+
+  return db.prepare(sql).bind(...params);
+}
+
+async function listUserEndorsedAccounts(
+  db: D1Database,
+  targetId: string,
+  viewerId: string | null,
+): Promise<EndorsedAccountItem[]> {
+  const res = await buildUserEndorsedAccountsStatement(
+    db,
+    targetId,
+    viewerId,
+  ).all<EndorsedAccountRow>();
+  const includeViewerRelation = Boolean(viewerId);
+  return (res.results ?? []).map((row) =>
+    serializeEndorsedAccountRow(row, includeViewerRelation),
+  );
+}
+
+userRoutes.get('/me/endorsements', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const endorsedAccounts = await listUserEndorsedAccounts(
+    c.env.DB,
+    sessionUser.id,
+    sessionUser.id,
+  );
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({
+    endorsedAccounts,
+    endorsedAccountsCount: endorsedAccounts.length,
+    maxLimit: MAX_ENDORSED_ACCOUNTS,
+  });
+});
+
+userRoutes.put('/me/endorsements/order', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req
+    .json<{ targetUserIds?: unknown }>()
+    .catch(() => ({}) as { targetUserIds?: unknown });
+  if (!Array.isArray(body.targetUserIds)) {
+    return c.json({ error: '排序参数无效' }, 400);
+  }
+
+  const existingRes = await c.env.DB.prepare(
+    `SELECT target_user_id
+     FROM user_endorsed_accounts
+     WHERE user_id = ?
+     ORDER BY position ASC, created_at ASC, target_user_id ASC`,
+  )
+    .bind(sessionUser.id)
+    .all<{ target_user_id: string }>();
+  const existingIds = (existingRes.results ?? []).map((r) => r.target_user_id);
+  const existingSet = new Set(existingIds);
+
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of body.targetUserIds) {
+    if (typeof raw !== 'string') continue;
+    const id = raw.trim();
+    if (existingSet.has(id) && !seen.has(id)) {
+      seen.add(id);
+      ordered.push(id);
+    }
+  }
+  for (const id of existingIds) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      ordered.push(id);
+    }
+  }
+
+  if (ordered.length > 0) {
+    const updateStmts = ordered.map((targetUserId, idx) =>
+      c.env.DB.prepare(
+        `UPDATE user_endorsed_accounts
+         SET position = ?
+         WHERE user_id = ? AND target_user_id = ?`,
+      ).bind(idx, sessionUser.id, targetUserId),
+    );
+    await c.env.DB.batch(updateStmts);
+  }
+
+  const endorsedAccounts = await listUserEndorsedAccounts(
+    c.env.DB,
+    sessionUser.id,
+    sessionUser.id,
+  );
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({
+    ok: true,
+    endorsedAccounts,
+    endorsedAccountsCount: endorsedAccounts.length,
+  });
+});
+
+userRoutes.get('/:id/endorsements', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  const rawId = c.req.param('id');
+  if (rawId === 'me' && !sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+  const targetId = rawId === 'me' && sessionUser ? sessionUser.id : rawId;
+  const isSelf = Boolean(sessionUser && sessionUser.id === targetId);
+
+  const targetUser = await c.env.DB.prepare(
+    `SELECT id, COALESCE(is_private, 0) AS is_private
+     FROM users
+     WHERE id = ? AND status = 'active'
+     LIMIT 1`,
+  )
+    .bind(targetId)
+    .first<{ id: string; is_private: number }>();
+
+  if (!targetUser) {
+    return c.json({ error: '用户不存在' }, 404);
+  }
+
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
+
+  if (!isSelf && sessionUser) {
+    const [blocked, followRow] = await Promise.all([
+      hasBlockBetween(c.env.DB, sessionUser.id, targetId),
+      targetUser.is_private
+        ? c.env.DB.prepare(
+            'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
+          )
+            .bind(sessionUser.id, targetId)
+            .first<{ ok: number }>()
+        : Promise.resolve({ ok: 1 }),
+    ]);
+
+    if (blocked || (Boolean(targetUser.is_private) && !followRow?.ok)) {
+      return c.json({
+        endorsedAccounts: [],
+        endorsedAccountsCount: 0,
+        maxLimit: MAX_ENDORSED_ACCOUNTS,
+      });
+    }
+  } else if (!isSelf && targetUser.is_private) {
+    return c.json({
+      endorsedAccounts: [],
+      endorsedAccountsCount: 0,
+      maxLimit: MAX_ENDORSED_ACCOUNTS,
+    });
+  }
+
+  const endorsedAccounts = await listUserEndorsedAccounts(
+    c.env.DB,
+    targetId,
+    sessionUser?.id ?? null,
+  );
+  return c.json({
+    endorsedAccounts,
+    endorsedAccountsCount: endorsedAccounts.length,
+    maxLimit: MAX_ENDORSED_ACCOUNTS,
+  });
+});
+
+userRoutes.post('/:id/endorse', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录后再推荐账号' }, 401);
+  }
+
+  const targetId = c.req.param('id');
+  if (targetId === 'me' || targetId === sessionUser.id) {
+    return c.json({ error: '不能推荐自己的账号' }, 400);
+  }
+
+  const [targetUserRes, followRes, existingRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1`,
+    ).bind(targetId),
+    c.env.DB.prepare(
+      'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
+    ).bind(sessionUser.id, targetId),
+    c.env.DB.prepare(
+      `SELECT target_user_id, position
+       FROM user_endorsed_accounts
+       WHERE user_id = ?
+       ORDER BY position ASC, created_at ASC, target_user_id ASC`,
+    ).bind(sessionUser.id),
+  ]);
+
+  if (!targetUserRes.results?.[0]) {
+    return c.json({ error: '目标用户不存在' }, 404);
+  }
+
+  if (await hasBlockBetween(c.env.DB, sessionUser.id, targetId)) {
+    return c.json({ error: '由于隐私或安全限制，无法推荐该账号' }, 403);
+  }
+
+  if (!followRes.results?.[0]) {
+    return c.json({ error: '请先关注该账号后再推荐到主页' }, 400);
+  }
+
+  const existingRows = (existingRes.results ?? []) as Array<{
+    target_user_id: string;
+    position: number;
+  }>;
+  if (existingRows.some((row) => row.target_user_id === targetId)) {
+    return c.json({ error: '该账号已在你的推荐列表中' }, 409);
+  }
+  if (existingRows.length >= MAX_ENDORSED_ACCOUNTS) {
+    return c.json(
+      { error: `最多只能推荐 ${MAX_ENDORSED_ACCOUNTS} 个账号` },
+      400,
+    );
+  }
+
+  const nextPosition =
+    existingRows.reduce((maxPos, row) => Math.max(maxPos, row.position), -1) +
+    1;
+  const nowIso = new Date().toISOString();
+
+  try {
+    await c.env.DB.prepare(
+      `INSERT INTO user_endorsed_accounts (user_id, target_user_id, position, created_at)
+       VALUES (?, ?, ?, ?)`,
+    )
+      .bind(sessionUser.id, targetId, nextPosition, nowIso)
+      .run();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('UNIQUE') || msg.includes('PRIMARY KEY')) {
+      return c.json({ error: '该账号已在你的推荐列表中' }, 409);
+    }
+    throw err;
+  }
+
+  const endorsedAccounts = await listUserEndorsedAccounts(
+    c.env.DB,
+    sessionUser.id,
+    sessionUser.id,
+  );
+  const created = endorsedAccounts.find((item) => item.id === targetId) ?? null;
+
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
+  return c.json(
+    {
+      ok: true,
+      isEndorsedByMe: true,
+      endorsedAccount: created,
+      endorsedAccounts,
+      endorsedAccountsCount: endorsedAccounts.length,
+    },
+    201,
+  );
+});
+
+userRoutes.delete('/:id/endorse', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const targetId = c.req.param('id');
+  if (!targetId || targetId === 'me' || targetId === sessionUser.id) {
+    return c.json({ error: '无效的推荐目标' }, 400);
+  }
+
+  const delRes = await c.env.DB.prepare(
+    `DELETE FROM user_endorsed_accounts
+     WHERE user_id = ? AND target_user_id = ?`,
+  )
+    .bind(sessionUser.id, targetId)
+    .run();
+
+  if (!delRes.meta.changes || delRes.meta.changes === 0) {
+    return c.json({ error: '该账号不在你的推荐列表中' }, 404);
+  }
+
+  const endorsedAccounts = await listUserEndorsedAccounts(
+    c.env.DB,
+    sessionUser.id,
+    sessionUser.id,
+  );
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({
+    ok: true,
+    isEndorsedByMe: false,
+    endorsedAccounts,
+    endorsedAccountsCount: endorsedAccounts.length,
+  });
+});
+
 userRoutes.get('/:id/card', async (c) => {
   const sessionUser = await getSessionUser(c);
   const rawId = c.req.param('id');
@@ -4075,6 +4488,15 @@ WHERE ${profileVisFilter.clause}`,
     ),
   );
 
+  const endorsedAccountsIdx = statements.length;
+  statements.push(
+    buildUserEndorsedAccountsStatement(
+      c.env.DB,
+      targetId,
+      sessionUser?.id ?? null,
+    ),
+  );
+
   const pinnedPostsIdx = statements.length;
   statements.push(
     c.env.DB.prepare(
@@ -4106,6 +4528,7 @@ WHERE ${profileVisFilter.clause}`,
 
   let relationIdx = -1;
   let knownFollowersIdx = -1;
+  let isEndorsedByMeIdx = -1;
   if (checkFollowRel && sessionUser) {
     const nowIso = new Date().toISOString();
     relationIdx = statements.length;
@@ -4118,6 +4541,12 @@ WHERE ${profileVisFilter.clause}`,
     knownFollowersIdx = statements.length;
     statements.push(
       buildKnownFollowersPreviewStatement(c.env.DB, sessionUser.id, targetId),
+    );
+    isEndorsedByMeIdx = statements.length;
+    statements.push(
+      c.env.DB.prepare(
+        'SELECT 1 AS ok FROM user_endorsed_accounts WHERE user_id = ? AND target_user_id = ? LIMIT 1',
+      ).bind(sessionUser.id, targetId),
     );
   }
 
@@ -4154,6 +4583,8 @@ WHERE ${profileVisFilter.clause}`,
     | undefined;
   const featuredTagRows = (batchResults[featuredTagsIdx]?.results ??
     []) as FeaturedTagRow[];
+  const endorsedAccountRows = (batchResults[endorsedAccountsIdx]?.results ??
+    []) as EndorsedAccountRow[];
   const pinnedPostRows = (batchResults[pinnedPostsIdx]?.results ??
     []) as Array<{
     post_id: string;
@@ -4182,6 +4613,12 @@ WHERE ${profileVisFilter.clause}`,
       ? ((batchResults[knownFollowersIdx]?.results ??
           []) as KnownFollowerPreviewRow[])
       : [];
+  const isEndorsedByMeRow =
+    isEndorsedByMeIdx >= 0
+      ? (batchResults[isEndorsedByMeIdx]?.results?.[0] as
+          | { ok: number }
+          | undefined)
+      : undefined;
 
   const isOfficial = Boolean(row.is_official);
   const dmPolicy = normalizeDmPolicy(row.dm_policy);
@@ -4279,6 +4716,16 @@ WHERE ${profileVisFilter.clause}`,
         .map((item) => item.post_id);
   const visiblePinnedPostId = visiblePinnedPostIds[0] ?? null;
 
+  const canSeeEndorsedAccounts =
+    !hasBlock && (!row.is_private || isSelf || isFollowing);
+  const visibleEndorsedAccounts = canSeeEndorsedAccounts
+    ? endorsedAccountRows.map((item) =>
+        serializeEndorsedAccountRow(item, Boolean(sessionUser)),
+      )
+    : [];
+  const isEndorsedByMe =
+    !isSelf && !hasBlock && isFollowing && Boolean(isEndorsedByMeRow?.ok);
+
   const userPayload: Record<string, unknown> = {
     id: row.id,
     nickname: row.nickname,
@@ -4307,7 +4754,10 @@ WHERE ${profileVisFilter.clause}`,
     starterPacksCount: hasBlock ? 0 : Number(starterPacksRow?.cnt ?? 0),
     publicListsCount: hasBlock ? 0 : Number(publicListsRow?.cnt ?? 0),
     featuredTags: hasBlock ? [] : featuredTagRows.map(serializeFeaturedTagRow),
+    endorsedAccounts: visibleEndorsedAccounts,
+    endorsedAccountsCount: visibleEndorsedAccounts.length,
     isFollowing,
+    isEndorsedByMe,
     hideReposts,
     notifyOnPost,
     isPrivate: Boolean(row.is_private),
@@ -4614,11 +5064,14 @@ userRoutes.post('/:id/follow', async (c) => {
     | 'cancel_request'
     | null = null;
   if (delRes.meta.changes && delRes.meta.changes > 0) {
-    await c.env.DB.prepare(
-      'UPDATE users SET followers_count = MAX(0, followers_count - 1) WHERE id = ?',
-    )
-      .bind(targetId)
-      .run();
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        'UPDATE users SET followers_count = MAX(0, followers_count - 1) WHERE id = ?',
+      ).bind(targetId),
+      c.env.DB.prepare(
+        'DELETE FROM user_endorsed_accounts WHERE user_id = ? AND target_user_id = ?',
+      ).bind(sessionUser.id, targetId),
+    ]);
     backgroundAction = 'unfollow';
     following = false;
   } else if (targetUser.is_private) {
@@ -4825,6 +5278,11 @@ userRoutes.post('/:id/block', async (c) => {
       `DELETE FROM follow_requests
        WHERE (requester_id = ? AND target_id = ?)
           OR (requester_id = ? AND target_id = ?)`,
+    ).bind(sessionUser.id, targetId, targetId, sessionUser.id),
+    c.env.DB.prepare(
+      `DELETE FROM user_endorsed_accounts
+       WHERE (user_id = ? AND target_user_id = ?)
+          OR (user_id = ? AND target_user_id = ?)`,
     ).bind(sessionUser.id, targetId, targetId, sessionUser.id),
   ]);
 

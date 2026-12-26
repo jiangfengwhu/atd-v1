@@ -21,7 +21,9 @@ import {
   Repeat2,
   RotateCcw,
   Rss,
+  Sparkles,
   Trash2,
+  UserCheck,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -34,6 +36,7 @@ export interface SafetyActionMenuProps {
   triggerTestId?: string;
   menuTestId?: string;
   addToListTestId?: string;
+  endorseTestId?: string;
   shareProfileTestId?: string;
   copyRssTestId?: string;
   openRssTestId?: string;
@@ -45,6 +48,7 @@ export interface SafetyActionMenuProps {
   defaultOpen?: boolean;
   isMuted?: boolean;
   isBlocked?: boolean;
+  isEndorsed?: boolean;
   isThreadMuted?: boolean;
   isHiddenPost?: boolean;
   isPinned?: boolean;
@@ -58,6 +62,8 @@ export interface SafetyActionMenuProps {
   hidePostLabel?: string;
   unhidePostLabel?: string;
   onAddToList?: () => void;
+  onEndorse?: () => void;
+  onUnendorse?: () => void;
   onShareProfile?: () => void;
   onCopyRss?: () => void;
   onHideReposts?: () => void;
@@ -83,6 +89,7 @@ export function SafetyActionMenu({
   triggerTestId,
   menuTestId,
   addToListTestId = 'safety-menu-add-to-list',
+  endorseTestId,
   shareProfileTestId = 'safety-menu-share-profile',
   copyRssTestId = 'safety-menu-copy-rss',
   openRssTestId = 'safety-menu-open-rss',
@@ -94,6 +101,7 @@ export function SafetyActionMenu({
   defaultOpen = false,
   isMuted = false,
   isBlocked = false,
+  isEndorsed = false,
   isThreadMuted = false,
   isHiddenPost = false,
   isPinned = false,
@@ -107,6 +115,8 @@ export function SafetyActionMenu({
   hidePostLabel = '隐藏此动态',
   unhidePostLabel = '取消隐藏此动态',
   onAddToList,
+  onEndorse,
+  onUnendorse,
   onShareProfile,
   onCopyRss,
   onHideReposts,
@@ -152,6 +162,9 @@ export function SafetyActionMenu({
   });
   const pinQuotaFullMessage = formatPinnedQuotaFullMessage(maxPinnedPosts);
 
+  const hasEndorseAction = isEndorsed
+    ? Boolean(onUnendorse)
+    : Boolean(onEndorse);
   const hasHideRepostsAction = hideReposts
     ? Boolean(onShowReposts)
     : Boolean(onHideReposts);
@@ -167,6 +180,7 @@ export function SafetyActionMenu({
   const hasAnyAction =
     Boolean(onShareProfile) ||
     Boolean(onAddToList) ||
+    hasEndorseAction ||
     Boolean(onCopyRss) ||
     hasHideRepostsAction ||
     hasThreadMuteAction ||
@@ -420,6 +434,44 @@ export function SafetyActionMenu({
             >
               <ListPlus className="h-3.5 w-3.5 shrink-0 text-accent-text" />
               <span>加入列表</span>
+            </button>
+          )}
+
+          {hasEndorseAction && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid={
+                endorseTestId ??
+                (isEndorsed ? 'safety-menu-unendorse' : 'safety-menu-endorse')
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                if (isEndorsed) {
+                  onUnendorse?.();
+                } else {
+                  onEndorse?.();
+                }
+              }}
+              className={cn(
+                'flex w-full items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2 text-left text-xs font-semibold transition',
+                isEndorsed
+                  ? 'text-accent-text hover:bg-accent-soft/70'
+                  : 'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
+              )}
+            >
+              {isEndorsed ? (
+                <>
+                  <UserCheck className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                  <span>取消主页推荐</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                  <span>推荐到我的主页</span>
+                </>
+              )}
             </button>
           )}
 

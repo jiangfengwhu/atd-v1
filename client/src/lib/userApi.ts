@@ -6,6 +6,7 @@ import type {
   BookmarkActivityFilters,
   CommentActivityItem,
   CommentSortMode,
+  EndorsedAccountItem,
   FeaturedTagItem,
   FeaturedTagSuggestionItem,
   FollowRequestItem,
@@ -124,6 +125,51 @@ export const reorderFeaturedTags = (tags: string[]) =>
   }>('/api/users/me/featured-tags/order', {
     method: 'PUT',
     body: JSON.stringify({ tags }),
+  });
+
+export const getMyEndorsements = () =>
+  requestJson<{
+    endorsedAccounts: EndorsedAccountItem[];
+    endorsedAccountsCount: number;
+    maxLimit: number;
+  }>('/api/users/me/endorsements');
+
+export const getUserEndorsements = (userId: string) =>
+  requestJson<{
+    endorsedAccounts: EndorsedAccountItem[];
+    endorsedAccountsCount: number;
+    maxLimit: number;
+  }>(`/api/users/${encodeURIComponent(userId)}/endorsements`);
+
+export const endorseUser = (userId: string) =>
+  requestJson<{
+    ok: true;
+    isEndorsedByMe: true;
+    endorsedAccount: EndorsedAccountItem | null;
+    endorsedAccounts: EndorsedAccountItem[];
+    endorsedAccountsCount: number;
+  }>(`/api/users/${encodeURIComponent(userId)}/endorse`, {
+    method: 'POST',
+  });
+
+export const unendorseUser = (userId: string) =>
+  requestJson<{
+    ok: true;
+    isEndorsedByMe: false;
+    endorsedAccounts: EndorsedAccountItem[];
+    endorsedAccountsCount: number;
+  }>(`/api/users/${encodeURIComponent(userId)}/endorse`, {
+    method: 'DELETE',
+  });
+
+export const reorderEndorsedAccounts = (targetUserIds: string[]) =>
+  requestJson<{
+    ok: true;
+    endorsedAccounts: EndorsedAccountItem[];
+    endorsedAccountsCount: number;
+  }>('/api/users/me/endorsements/order', {
+    method: 'PUT',
+    body: JSON.stringify({ targetUserIds }),
   });
 
 export const toggleFollow = (userId: string) =>

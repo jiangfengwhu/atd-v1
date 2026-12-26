@@ -2,6 +2,7 @@ import type { ReduceMotionPreference } from '@shared/accessibility-preferences';
 import type { CommentSortMode } from '@shared/comments';
 import type { MediaDisplayMode } from '@shared/display-preferences';
 import type { DmConversationBox, DmRequestStatus } from '@shared/dm';
+import type { EndorsedAccountItem } from '@shared/endorsed-accounts';
 import type {
   FeaturedTagItem,
   FeaturedTagSuggestionItem,
@@ -32,6 +33,7 @@ export type {
   CommentSortMode,
   DmConversationBox,
   DmRequestStatus,
+  EndorsedAccountItem,
   FeaturedTagItem,
   FeaturedTagSuggestionItem,
   MediaDisplayMode,
@@ -606,7 +608,10 @@ export interface PublicUserProfile {
   starterPacksCount?: number;
   publicListsCount?: number;
   featuredTags?: FeaturedTagItem[];
+  endorsedAccounts?: EndorsedAccountItem[];
+  endorsedAccountsCount?: number;
   isFollowing: boolean;
+  isEndorsedByMe?: boolean;
   hideReposts?: boolean;
   notifyOnPost?: boolean;
   canSubscribeToPosts?: boolean;

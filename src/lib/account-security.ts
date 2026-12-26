@@ -317,6 +317,11 @@ export function buildDeleteUserAccountStatements(
         'DELETE FROM follow_requests WHERE requester_id = ? OR target_id = ?',
       )
       .bind(userId, userId),
+    db
+      .prepare(
+        'DELETE FROM user_endorsed_accounts WHERE user_id = ? OR target_user_id = ?',
+      )
+      .bind(userId, userId),
 
     // 3. Clean up safety, preferences, lists, and notifications
     db

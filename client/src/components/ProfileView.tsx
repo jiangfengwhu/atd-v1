@@ -93,6 +93,7 @@ import {
   ApiError,
   api,
   type CommentActivityItem,
+  type EndorsedAccountItem,
   type FollowUserItem,
   type ModerationListSourceRef,
   type PollSummary,
@@ -117,6 +118,11 @@ import {
   executeUnblockAndRefreshProfile,
   getProfileDmActionState,
 } from '@/lib/dm-state';
+import {
+  ENDORSED_ACCOUNTS_UPDATED_EVENT,
+  type EndorsedAccountsUpdatedEventDetail,
+  emitEndorsedAccountsUpdated,
+} from '@/lib/endorsedAccountsEvents';
 import {
   FEATURED_TAGS_UPDATED_EVENT,
   type FeaturedTagsUpdatedEventDetail,
@@ -196,6 +202,12 @@ const LazyFeaturedTagsManager = React.lazy(() =>
   })),
 );
 
+const LazyEndorsedAccountsManager = React.lazy(() =>
+  import('@/components/EndorsedAccountsManager').then((m) => ({
+    default: m.EndorsedAccountsManager,
+  })),
+);
+
 const LazyMuteOptionsDialog = React.lazy(() =>
   import('@/components/MuteOptionsDialog').then((m) => ({
     default: m.MuteOptionsDialog,
@@ -218,6 +230,7 @@ interface ProfileSelfActionsMenuProps {
   includeFollowRequests: boolean;
   onShareProfile?: () => void;
   onOpenFeaturedTags: () => void;
+  onOpenEndorsedAccounts: () => void;
   onOpenFollowRequests?: () => void;
   onOpenSafetyLists?: () => void;
   onOpenDataExport?: () => void;
@@ -229,6 +242,7 @@ const ProfileSelfActionsMenu = React.memo(function ProfileSelfActionsMenu({
   includeFollowRequests,
   onShareProfile,
   onOpenFeaturedTags,
+  onOpenEndorsedAccounts,
   onOpenFollowRequests,
   onOpenSafetyLists,
   onOpenDataExport,
@@ -311,6 +325,21 @@ const ProfileSelfActionsMenu = React.memo(function ProfileSelfActionsMenu({
           >
             <Hash className="h-3.5 w-3.5 shrink-0 text-accent-text" />
             <span>管理精选话题</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="profile-more-endorsed-accounts-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen(false);
+              onOpenEndorsedAccounts();
+            }}
+            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+            <span>管理推荐账号</span>
           </button>
 
           {includeFollowRequests && (
@@ -1746,6 +1775,9 @@ function applyBlockedProfileState(
     commentsCount: 0,
     repliesCount: 0,
     featuredTags: [],
+    endorsedAccounts: [],
+    endorsedAccountsCount: 0,
+    isEndorsedByMe: false,
     ...(counts
       ? {
           followersCount: counts.followersCount,
@@ -1901,6 +1933,8 @@ function ProfileViewInner({
   >(null);
   const [featuredTagsDialogOpen, setFeaturedTagsDialogOpen] =
     React.useState(false);
+  const [endorsedAccountsDialogOpen, setEndorsedAccountsDialogOpen] =
+    React.useState(false);
 
   const profileRef = React.useRef<PublicUserProfile | null>(null);
   profileRef.current = profile;
@@ -1946,6 +1980,43 @@ function ProfileViewInner({
       );
     };
   }, [applyFeaturedTagsUpdate]);
+
+  const applyEndorsedAccountsUpdate = React.useCallback(
+    (nextAccounts: EndorsedAccountItem[], targetUserId?: string) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile?.isSelf) return;
+      if (targetUserId && targetUserId !== currentProfile.id) return;
+      setProfile((prev) => {
+        if (!prev?.isSelf) return prev;
+        if (targetUserId && targetUserId !== prev.id) return prev;
+        return {
+          ...prev,
+          endorsedAccounts: nextAccounts,
+          endorsedAccountsCount: nextAccounts.length,
+        };
+      });
+    },
+    [],
+  );
+
+  React.useEffect(() => {
+    const handleEndorsedAccountsUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<EndorsedAccountsUpdatedEventDetail>)
+        .detail;
+      if (!detail || !Array.isArray(detail.endorsedAccounts)) return;
+      applyEndorsedAccountsUpdate(detail.endorsedAccounts, detail.userId);
+    };
+    window.addEventListener(
+      ENDORSED_ACCOUNTS_UPDATED_EVENT,
+      handleEndorsedAccountsUpdated,
+    );
+    return () => {
+      window.removeEventListener(
+        ENDORSED_ACCOUNTS_UPDATED_EVENT,
+        handleEndorsedAccountsUpdated,
+      );
+    };
+  }, [applyEndorsedAccountsUpdate]);
 
   const activeSearchFilters = React.useMemo(
     () => ({
@@ -2329,6 +2400,7 @@ function ProfileViewInner({
       setDebouncedSearchQuery('');
       setSelectedFeaturedTag(null);
       setFeaturedTagsDialogOpen(false);
+      setEndorsedAccountsDialogOpen(false);
     }
   }, [userId]);
 
@@ -2514,6 +2586,154 @@ function ProfileViewInner({
     [currentUser, onToast, profile, safetyBusy],
   );
 
+  const handleToggleEndorse = React.useCallback(
+    async (nextEndorsed: boolean) => {
+      if (!profile || !currentUser || safetyBusy) return;
+      const targetId = profile.id;
+      const targetNickname = profile.nickname;
+      const prevEndorsed = Boolean(profile.isEndorsedByMe);
+      setSafetyBusy(true);
+      setProfile((prev) =>
+        prev && prev.id === targetId
+          ? { ...prev, isEndorsedByMe: nextEndorsed }
+          : prev,
+      );
+      try {
+        const res = nextEndorsed
+          ? await api.endorseUser(targetId)
+          : await api.unendorseUser(targetId);
+        emitEndorsedAccountsUpdated(res.endorsedAccounts, currentUser.id);
+        if (!isMountedRef.current) return;
+        setProfile((prev) =>
+          prev && prev.id === targetId
+            ? { ...prev, isEndorsedByMe: res.isEndorsedByMe }
+            : prev,
+        );
+        onToast?.(
+          res.isEndorsedByMe
+            ? `已将 ${targetNickname} 推荐到你的个人主页`
+            : `已取消在主页推荐 ${targetNickname}`,
+          'success',
+        );
+      } catch (err) {
+        if (isMountedRef.current) {
+          setProfile((prev) =>
+            prev && prev.id === targetId
+              ? { ...prev, isEndorsedByMe: prevEndorsed }
+              : prev,
+          );
+        }
+        onToast?.(
+          err instanceof ApiError
+            ? err.message
+            : nextEndorsed
+              ? '推荐账号失败，请稍后重试'
+              : '取消主页推荐失败，请稍后重试',
+          'error',
+        );
+      } finally {
+        if (isMountedRef.current) {
+          setSafetyBusy(false);
+        }
+      }
+    },
+    [currentUser, onToast, profile, safetyBusy],
+  );
+
+  const handleToggleEndorsedCardFollow = React.useCallback(
+    async (item: EndorsedAccountItem) => {
+      if (!currentUser) {
+        onRequireAuth(() => {
+          void handleToggleEndorsedCardFollow(item);
+        }, AUTH_PROMPT_CONTEXTS.follow);
+        return;
+      }
+      const prevFollowing = Boolean(item.isFollowing);
+      const prevRequested = Boolean(
+        !prevFollowing &&
+          (item.hasRequestedFollow || item.followRequestStatus === 'pending'),
+      );
+      const { nextFollowing, nextRequested } = computeOptimisticFollowState({
+        isFollowing: prevFollowing,
+        hasRequestedFollow: prevRequested,
+        isPrivate: Boolean(item.isPrivate),
+      });
+
+      await toggleFollow({
+        targetId: item.id,
+        prevFollowing,
+        prevRequested,
+        onOptimistic: () => {
+          setProfile((prev) => {
+            if (!prev?.endorsedAccounts) return prev;
+            return {
+              ...prev,
+              endorsedAccounts: prev.endorsedAccounts.map((entry) =>
+                entry.id === item.id
+                  ? {
+                      ...entry,
+                      isFollowing: nextFollowing,
+                      hasRequestedFollow: nextRequested,
+                      followRequestStatus: nextRequested ? 'pending' : 'none',
+                    }
+                  : entry,
+              ),
+            };
+          });
+        },
+        onSuccess: (res) => {
+          const resolved = resolveFollowToggleResponse(res);
+          setProfile((prev) => {
+            if (!prev?.endorsedAccounts) return prev;
+            if (prev.isSelf && !resolved.following) {
+              const remaining = prev.endorsedAccounts.filter(
+                (entry) => entry.id !== item.id,
+              );
+              emitEndorsedAccountsUpdated(remaining, prev.id);
+              return {
+                ...prev,
+                endorsedAccounts: remaining,
+                endorsedAccountsCount: remaining.length,
+              };
+            }
+            return {
+              ...prev,
+              endorsedAccounts: prev.endorsedAccounts.map((entry) =>
+                entry.id === item.id
+                  ? {
+                      ...entry,
+                      isFollowing: resolved.following,
+                      hasRequestedFollow: resolved.requested,
+                      followRequestStatus: resolved.followRequestStatus,
+                    }
+                  : entry,
+              ),
+            };
+          });
+        },
+        onRollback: () => {
+          setProfile((prev) => {
+            if (!prev?.endorsedAccounts) return prev;
+            return {
+              ...prev,
+              endorsedAccounts: prev.endorsedAccounts.map((entry) =>
+                entry.id === item.id
+                  ? {
+                      ...entry,
+                      isFollowing: prevFollowing,
+                      hasRequestedFollow: prevRequested,
+                      followRequestStatus: prevRequested ? 'pending' : 'none',
+                    }
+                  : entry,
+              ),
+            };
+          });
+        },
+      });
+    },
+    [currentUser, onRequireAuth, toggleFollow],
+  );
+
   const handleTogglePostSubscription = React.useCallback(async () => {
     if (!profile || !currentUser || postSubscriptionBusy) return;
     if (!profile.isFollowing) return;
@@ -2613,6 +2833,9 @@ function ProfileViewInner({
             ? {
                 ...prev,
                 isFollowing: resolved.following,
+                isEndorsedByMe: resolved.following
+                  ? prev.isEndorsedByMe
+                  : false,
                 hideReposts: resolved.following ? prev.hideReposts : false,
                 notifyOnPost: resolved.following
                   ? Boolean(prev.notifyOnPost)
@@ -3736,6 +3959,9 @@ function ProfileViewInner({
                         onOpenFeaturedTags={() =>
                           setFeaturedTagsDialogOpen(true)
                         }
+                        onOpenEndorsedAccounts={() =>
+                          setEndorsedAccountsDialogOpen(true)
+                        }
                         onOpenFollowRequests={() =>
                           onOpenSafetyLists?.('privacy')
                         }
@@ -3922,6 +4148,32 @@ function ProfileViewInner({
                       profile.isDirectlyBlockedByMe ??
                       (Boolean(profile.isBlockedByMe) &&
                         (profile.blockedByModerationLists?.length ?? 0) === 0)
+                    }
+                    isEndorsed={Boolean(profile.isEndorsedByMe)}
+                    endorseTestId={
+                      profile.isEndorsedByMe
+                        ? 'profile-unendorse-btn'
+                        : 'profile-endorse-btn'
+                    }
+                    onEndorse={
+                      currentUser &&
+                      profile.isFollowing &&
+                      !profile.isBlockedByMe &&
+                      !profile.hasBlockedMe
+                        ? () => {
+                            void handleToggleEndorse(true);
+                          }
+                        : undefined
+                    }
+                    onUnendorse={
+                      currentUser &&
+                      profile.isFollowing &&
+                      !profile.isBlockedByMe &&
+                      !profile.hasBlockedMe
+                        ? () => {
+                            void handleToggleEndorse(false);
+                          }
+                        : undefined
                     }
                     hideReposts={Boolean(profile.hideReposts)}
                     hideBlock={Boolean(profile.isOfficial)}
@@ -4384,6 +4636,137 @@ function ProfileViewInner({
           onValueChange={(v) => setActiveTab(v as ActivityTab)}
           className="space-y-4"
         >
+          {/* Endorsed Accounts Section (Compact horizontal cards near Featured Tags) */}
+          {(() => {
+            const endorsedAccounts = profile.endorsedAccounts ?? [];
+            if (endorsedAccounts.length === 0) {
+              if (!profile.isSelf) return null;
+              return (
+                <div
+                  data-testid="profile-endorsed-accounts-empty-guide"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-dashed border-line-strong bg-surface/80 px-3.5 py-2.5 text-xs text-ink-muted shadow-sm"
+                >
+                  <div className="flex items-center gap-2">
+                    <Sparkles
+                      className="h-3.5 w-3.5 shrink-0 text-accent-text"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      在已关注创作者主页的更多菜单中点击「推荐到我的主页」，即可在此展示你认可的账号。
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="profile-endorsed-accounts-manage-btn"
+                    onClick={() => setEndorsedAccountsDialogOpen(true)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-accent-text transition hover:bg-accent-soft/70"
+                  >
+                    <SlidersHorizontal className="h-3 w-3" />
+                    管理推荐账号
+                  </button>
+                </div>
+              );
+            }
+
+            return (
+              <section
+                data-testid="profile-endorsed-accounts-section"
+                aria-label="精选推荐账号"
+                className="rounded-2xl border border-line-subtle bg-surface p-3 shadow-sm"
+              >
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Sparkles
+                      className="h-3.5 w-3.5 text-accent-text"
+                      aria-hidden="true"
+                    />
+                    <span className="text-xs font-semibold text-ink-secondary">
+                      精选推荐账号
+                    </span>
+                    <span className="rounded-full bg-surface-subtle px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-ink-muted">
+                      {endorsedAccounts.length}
+                    </span>
+                  </div>
+                  {profile.isSelf && (
+                    <button
+                      type="button"
+                      data-testid="profile-endorsed-accounts-manage-btn"
+                      onClick={() => setEndorsedAccountsDialogOpen(true)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-accent-text transition hover:bg-accent-soft/70"
+                    >
+                      <SlidersHorizontal className="h-3 w-3" />
+                      管理
+                    </button>
+                  )}
+                </div>
+
+                <div
+                  data-testid="profile-endorsed-accounts-list"
+                  className="flex gap-2.5 overflow-x-auto pb-1"
+                >
+                  {endorsedAccounts.map((item) => {
+                    const isMe = currentUser?.id === item.id;
+                    return (
+                      <div
+                        key={item.id}
+                        data-testid={`profile-endorsed-account-card-${item.id}`}
+                        className="flex w-56 shrink-0 flex-col justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/60 p-2.5 transition hover:border-accent/40 hover:bg-surface-subtle"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onOpenUserProfile(item.id)}
+                          className="flex min-w-0 items-start gap-2 text-left"
+                        >
+                          <AvatarBadge
+                            nickname={item.nickname}
+                            seed={item.avatarSeed}
+                            avatarUrl={item.avatarUrl}
+                            size="sm"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1">
+                              <span className="truncate text-xs font-semibold text-ink-primary">
+                                {item.nickname}
+                              </span>
+                              {item.isOfficial && (
+                                <OfficialBadge label={item.officialBadge} />
+                              )}
+                            </div>
+                            <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-ink-muted">
+                              {item.bio || '这个人很懒，还没有填写简介'}
+                            </p>
+                          </div>
+                        </button>
+
+                        {!isMe && (
+                          <div className="flex justify-end">
+                            <FollowActionButton
+                              isFollowing={Boolean(item.isFollowing)}
+                              isRequested={Boolean(
+                                !item.isFollowing &&
+                                  (item.hasRequestedFollow ||
+                                    item.followRequestStatus === 'pending'),
+                              )}
+                              isPrivate={Boolean(item.isPrivate)}
+                              pending={isFollowPending(item.id)}
+                              dataTestId={`profile-endorsed-follow-btn-${item.id}`}
+                              size="sm"
+                              className="h-7 px-2.5 text-[11px]"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleToggleEndorsedCardFollow(item);
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })()}
+
           {/* Compact Featured Tags & In-Page Search Toolbar */}
           {(() => {
             const hasFeaturedTags = Boolean(
@@ -5404,6 +5787,51 @@ function ProfileViewInner({
                   initialTags={profile.featuredTags}
                   onChanged={(nextTags) => {
                     applyFeaturedTagsUpdate(nextTags, profile.id);
+                  }}
+                  onToast={onToast}
+                />
+              </LazySectionBoundary>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {profile.isSelf && endorsedAccountsDialogOpen && (
+        <Dialog
+          open={endorsedAccountsDialogOpen}
+          onOpenChange={setEndorsedAccountsDialogOpen}
+        >
+          <DialogContent
+            data-testid="profile-endorsed-accounts-dialog"
+            className="max-h-[85vh] overflow-y-auto sm:max-w-lg"
+          >
+            <DialogHeader>
+              <DialogTitle>管理个人主页推荐账号</DialogTitle>
+              <DialogDescription>
+                调整展示在你个人主页顶部的精选推荐账号顺序，或一键移除不再推荐的账号。
+              </DialogDescription>
+            </DialogHeader>
+            <div className="mt-3">
+              <LazySectionBoundary
+                resetKeys={[profile.id, endorsedAccountsDialogOpen]}
+                title="推荐账号管理加载失败"
+                description="推荐账号管理模块暂时无法加载，你可以重试或刷新页面。"
+                fallback={
+                  <div className="flex h-32 items-center justify-center">
+                    <Loader2 className="h-5 w-5 animate-spin text-accent" />
+                  </div>
+                }
+              >
+                <LazyEndorsedAccountsManager
+                  active={endorsedAccountsDialogOpen}
+                  userId={profile.id}
+                  initialAccounts={profile.endorsedAccounts}
+                  onChanged={(nextAccounts) => {
+                    applyEndorsedAccountsUpdate(nextAccounts, profile.id);
+                  }}
+                  onSelectUser={(targetId) => {
+                    setEndorsedAccountsDialogOpen(false);
+                    onOpenUserProfile(targetId);
                   }}
                   onToast={onToast}
                 />
