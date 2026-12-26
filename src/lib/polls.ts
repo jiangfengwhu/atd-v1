@@ -249,13 +249,6 @@ export function buildDeletePostsPollsStatements(
   ];
 }
 
-export function buildDeletePostPollStatements(
-  db: D1Database,
-  postId: string,
-): D1PreparedStatement[] {
-  return buildDeletePostsPollsStatements(db, [postId]);
-}
-
 export function buildPollsStatementsForPostIds(
   db: D1Database,
   postIds: string[],
