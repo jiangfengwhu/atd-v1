@@ -226,8 +226,17 @@ test.describe('Muted words & topics management UI and feed filtering', () => {
       );
       await expect(deleteButtons).toHaveCount(2);
       await deleteButtons.first().click();
+      const confirmDialog = page.locator(
+        '[data-testid="safety-confirm-dialog"]',
+      );
+      await expect(confirmDialog).toBeVisible();
+      await confirmDialog.getByRole('button', { name: '确认删除' }).click();
+      await expect(confirmDialog).toBeHidden();
       await expect(deleteButtons).toHaveCount(1);
       await deleteButtons.first().click();
+      await expect(confirmDialog).toBeVisible();
+      await confirmDialog.getByRole('button', { name: '确认删除' }).click();
+      await expect(confirmDialog).toBeHidden();
       await expect(deleteButtons).toHaveCount(0);
 
       await page.keyboard.press('Escape');
@@ -517,5 +526,163 @@ test.describe('Muted words & topics management UI and feed filtering', () => {
     } finally {
       await ctxAuthor.dispose();
     }
+  });
+
+  test('SafetyListsDialog supports atomic PATCH keyword rename, load-failure retry across all 4 tabs, and ConfirmDialog protection', async ({
+    page,
+  }) => {
+    const unique = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    const typoWord = `typo_${unique}`;
+    const fixedWord = `fixed_${unique}`;
+
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await loginPageUser(page, makeEmail('safety-ux'), 'SafetyUxUser');
+
+    // Open Profile -> SafetyListsDialog -> 屏蔽词 tab
+    await page.locator('nav[aria-label="主导航"] a[href="/profile"]').click();
+    await page.locator('[data-testid="profile-more-actions-btn"]').click();
+    await page.locator('[data-testid="profile-safety-lists-btn"]').click();
+
+    const dialog = page.locator('[data-testid="safety-lists-dialog"]');
+    await expect(dialog).toBeVisible();
+    await dialog.locator('[data-testid="safety-tab-words"]').click();
+
+    // 1. Create initial rule with typo
+    const input = dialog.locator('[data-testid="muted-word-input"]');
+    const submitBtn = dialog.locator('[data-testid="muted-word-submit-btn"]');
+    await input.fill(typoWord);
+    await submitBtn.click();
+    const list = dialog.locator('[data-testid="muted-words-list"]');
+    await expect(list).toContainText(typoWord);
+
+    // 2. Edit rule and change keyword spelling -> button stays 「更新规则」 and calls PATCH
+    const typoItem = dialog
+      .locator('[data-testid="muted-word-item"]')
+      .filter({ hasText: typoWord });
+    await typoItem.locator('[data-testid="muted-word-edit-btn"]').click();
+    await expect(submitBtn).toContainText('更新规则');
+
+    await input.fill(fixedWord);
+    await expect(submitBtn).toContainText('更新规则');
+    await expect(
+      dialog.locator('[data-testid="muted-word-overwrite-hint"]'),
+    ).toContainText('正在编辑规则');
+
+    const patchPromise = page.waitForRequest(
+      (req) =>
+        req.method() === 'PATCH' &&
+        req.url().includes('/api/users/me/muted-words/'),
+    );
+    await submitBtn.click();
+    await patchPromise;
+
+    await expect(list).toContainText(fixedWord);
+    await expect(list).not.toContainText(typoWord);
+    await expect(dialog.locator('[data-testid="muted-word-item"]')).toHaveCount(
+      1,
+    );
+
+    // 3. Delete confirmation: Cancel makes no DELETE request; Confirm deletes the rule
+    let deleteRequests = 0;
+    const onDeleteReq = (req: import('@playwright/test').Request) => {
+      if (
+        req.method() === 'DELETE' &&
+        req.url().includes('/api/users/me/muted-words/')
+      ) {
+        deleteRequests += 1;
+      }
+    };
+    page.on('request', onDeleteReq);
+
+    await dialog.locator('[data-testid="muted-word-delete-btn"]').click();
+    const confirmDialog = page.locator('[data-testid="safety-confirm-dialog"]');
+    await expect(confirmDialog).toBeVisible();
+    await expect(confirmDialog).toContainText(fixedWord);
+    await page.screenshot({ path: '/tmp/safety-lists-confirm-dialog.png' });
+
+    await confirmDialog.getByRole('button', { name: '取消' }).click();
+    await expect(confirmDialog).toBeHidden();
+    expect(deleteRequests).toBe(0);
+    await expect(list).toContainText(fixedWord);
+
+    await dialog.locator('[data-testid="muted-word-delete-btn"]').click();
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog.getByRole('button', { name: '确认删除' }).click();
+    await expect(confirmDialog).toBeHidden();
+    expect(deleteRequests).toBe(1);
+    await expect(dialog.locator('[data-testid="muted-word-item"]')).toHaveCount(
+      0,
+    );
+    page.off('request', onDeleteReq);
+
+    // Close dialog before simulating load failure
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+
+    // 4. Simulate 500 error on safety lists API -> top banner + all 4 tabs show error recovery & retry, NEVER empty-list text
+    const failRoute = (route: import('@playwright/test').Route) =>
+      route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: '服务暂时不可用，请稍后重试' }),
+      });
+    await page.route('**/api/users/me/blocks', failRoute);
+    await page.route('**/api/users/me/mutes', failRoute);
+    await page.route('**/api/users/me/muted-words', failRoute);
+    await page.route('**/api/safety/muted-threads*', failRoute);
+
+    await page.locator('[data-testid="profile-more-actions-btn"]').click();
+    await page.locator('[data-testid="profile-safety-lists-btn"]').click();
+    await expect(dialog).toBeVisible();
+
+    await expect(
+      dialog.locator('[data-testid="safety-lists-error-banner"]'),
+    ).toBeVisible();
+    await expect(
+      dialog.locator('[data-testid="safety-lists-banner-retry-btn"]'),
+    ).toBeVisible();
+
+    // Blocks tab shows error state, not empty message
+    await dialog.locator('[data-testid="safety-tab-blocks"]').click();
+    await expect(
+      dialog.locator('[data-testid="safety-list-error-blocks"]'),
+    ).toBeVisible();
+    await expect(dialog).not.toContainText('当前没有拉黑任何用户');
+    await page.screenshot({ path: '/tmp/safety-lists-load-error.png' });
+
+    // Mutes tab
+    await dialog.locator('[data-testid="safety-tab-mutes"]').click();
+    await expect(
+      dialog.locator('[data-testid="safety-list-error-mutes"]'),
+    ).toBeVisible();
+    await expect(dialog).not.toContainText('当前没有屏蔽任何用户');
+
+    // Words tab
+    await dialog.locator('[data-testid="safety-tab-words"]').click();
+    await expect(
+      dialog.locator('[data-testid="safety-list-error-words"]'),
+    ).toBeVisible();
+    await expect(dialog).not.toContainText('当前没有设置屏蔽词或话题规则');
+
+    // Threads tab
+    await dialog.locator('[data-testid="safety-tab-threads"]').click();
+    await expect(
+      dialog.locator('[data-testid="safety-list-error-threads"]'),
+    ).toBeVisible();
+    await expect(dialog).not.toContainText('当前没有静音任何对话');
+
+    // Unroute and click 「重新加载」 to verify recovery
+    await page.unroute('**/api/users/me/blocks', failRoute);
+    await page.unroute('**/api/users/me/mutes', failRoute);
+    await page.unroute('**/api/users/me/muted-words', failRoute);
+    await page.unroute('**/api/safety/muted-threads*', failRoute);
+
+    await dialog
+      .locator('[data-testid="safety-list-retry-btn-threads"]')
+      .click();
+    await expect(
+      dialog.locator('[data-testid="safety-lists-error-banner"]'),
+    ).toBeHidden();
+    await expect(dialog).toContainText('当前没有静音任何对话');
   });
 });

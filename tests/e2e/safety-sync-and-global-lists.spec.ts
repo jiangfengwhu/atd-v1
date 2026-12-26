@@ -193,8 +193,14 @@ test.describe('Cross-view safety sync & global privacy lists', () => {
       await expect(safetySection).toContainText(userB.nickname);
       await page.screenshot({ path: '/tmp/global-safety-lists-dialog.png' });
 
-      // Unblock from /settings/privacy
+      // Unblock from /settings/privacy (with ConfirmDialog)
       await safetySection.getByRole('button', { name: '解除拉黑' }).click();
+      const unblockConfirm = page.getByTestId('safety-confirm-dialog');
+      await expect(unblockConfirm).toBeVisible();
+      await unblockConfirm
+        .getByRole('button', { name: '确认解除拉黑' })
+        .click();
+      await expect(unblockConfirm).toBeHidden();
       await expect(safetySection).not.toContainText(userB.nickname);
 
       // Return to User B's profile and verify blocked state is cleared
@@ -276,6 +282,12 @@ test.describe('Cross-view safety sync & global privacy lists', () => {
       await safetySection.getByTestId('safety-tab-blocks').click();
       await expect(safetySection).toContainText(userB.nickname);
       await safetySection.getByRole('button', { name: '解除拉黑' }).click();
+      const unblockConfirm = page.getByTestId('safety-confirm-dialog');
+      await expect(unblockConfirm).toBeVisible();
+      await unblockConfirm
+        .getByRole('button', { name: '确认解除拉黑' })
+        .click();
+      await expect(unblockConfirm).toBeHidden();
       await expect(safetySection).not.toContainText(userB.nickname);
 
       // Return to MessagesView and verify blocked banner is cleared

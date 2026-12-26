@@ -1387,86 +1387,95 @@ userRoutes.get('/me/muted-words', async (c) => {
   });
 });
 
-userRoutes.post('/me/muted-words', async (c) => {
-  const sessionUser = await getSessionUser(c);
-  if (!sessionUser) {
-    return c.json({ error: '请先登录后再管理屏蔽词' }, 401);
-  }
+type ParsedMutedWordPayload =
+  | {
+      ok: true;
+      data: {
+        keyword: string;
+        target: MutedWordTarget;
+        actorScope: MutedWordActorScope;
+        action: MutedWordAction;
+        contexts: MutedWordContext[];
+        contextsJson: string;
+        muteNotifications: boolean;
+        expiresAt: string | null;
+      };
+    }
+  | { ok: false; error: string };
 
-  const body = await c.req
-    .json<{
-      keyword?: unknown;
-      target?: unknown;
-      actorScope?: unknown;
-      action?: unknown;
-      contexts?: unknown;
-      muteNotifications?: unknown;
-      durationHours?: unknown;
-    }>()
-    .catch(() => null);
-
+function parseMutedWordPayload(body: unknown): ParsedMutedWordPayload {
   if (!body || typeof body !== 'object') {
-    return c.json({ error: '请求格式错误' }, 400);
+    return { ok: false, error: '请求格式错误' };
   }
 
-  if (typeof body.keyword !== 'string') {
-    return c.json({ error: '请输入要屏蔽的关键词或话题' }, 400);
+  const record = body as {
+    keyword?: unknown;
+    target?: unknown;
+    actorScope?: unknown;
+    action?: unknown;
+    contexts?: unknown;
+    muteNotifications?: unknown;
+    durationHours?: unknown;
+  };
+
+  if (typeof record.keyword !== 'string') {
+    return { ok: false, error: '请输入要屏蔽的关键词或话题' };
   }
 
-  const keyword = normalizeMutedWordKeyword(body.keyword);
+  const keyword = normalizeMutedWordKeyword(record.keyword);
   if (!keyword) {
-    return c.json({ error: '请输入要屏蔽的关键词或话题' }, 400);
+    return { ok: false, error: '请输入要屏蔽的关键词或话题' };
   }
   if (keyword.length > MAX_MUTED_WORD_LENGTH) {
-    return c.json(
-      { error: `屏蔽词长度不能超过 ${MAX_MUTED_WORD_LENGTH} 个字符` },
-      400,
-    );
+    return {
+      ok: false,
+      error: `屏蔽词长度不能超过 ${MAX_MUTED_WORD_LENGTH} 个字符`,
+    };
   }
 
   let target: MutedWordTarget = 'both';
-  if (body.target !== undefined) {
+  if (record.target !== undefined) {
     if (
-      typeof body.target !== 'string' ||
-      !isValidMutedWordTarget(body.target)
+      typeof record.target !== 'string' ||
+      !isValidMutedWordTarget(record.target)
     ) {
-      return c.json({ error: '屏蔽生效范围参数无效' }, 400);
+      return { ok: false, error: '屏蔽生效范围参数无效' };
     }
-    target = body.target;
+    target = record.target;
   }
 
   let actorScope: MutedWordActorScope = 'all';
-  if (body.actorScope !== undefined) {
+  if (record.actorScope !== undefined) {
     if (
-      typeof body.actorScope !== 'string' ||
-      !isValidMutedWordActorScope(body.actorScope)
+      typeof record.actorScope !== 'string' ||
+      !isValidMutedWordActorScope(record.actorScope)
     ) {
-      return c.json({ error: '用户范围参数无效' }, 400);
+      return { ok: false, error: '用户范围参数无效' };
     }
-    actorScope = body.actorScope;
+    actorScope = record.actorScope;
   }
 
   let action: MutedWordAction = DEFAULT_MUTED_WORD_ACTION;
-  if (body.action !== undefined) {
+  if (record.action !== undefined) {
     if (
-      typeof body.action !== 'string' ||
-      !isValidMutedWordAction(body.action)
+      typeof record.action !== 'string' ||
+      !isValidMutedWordAction(record.action)
     ) {
-      return c.json({ error: '处理方式参数无效' }, 400);
+      return { ok: false, error: '处理方式参数无效' };
     }
-    action = body.action;
+    action = record.action;
   }
 
   let hasExplicitContexts = false;
   let contexts: MutedWordContext[] = [...DEFAULT_MUTED_WORD_CONTEXTS];
-  if (body.contexts !== undefined) {
-    if (!Array.isArray(body.contexts) || body.contexts.length === 0) {
-      return c.json({ error: '请至少选择一个生效场景' }, 400);
+  if (record.contexts !== undefined) {
+    if (!Array.isArray(record.contexts) || record.contexts.length === 0) {
+      return { ok: false, error: '请至少选择一个生效场景' };
     }
     const validContexts: MutedWordContext[] = [];
-    for (const item of body.contexts) {
+    for (const item of record.contexts) {
       if (typeof item !== 'string' || !isValidMutedWordContext(item)) {
-        return c.json({ error: '生效场景参数无效' }, 400);
+        return { ok: false, error: '生效场景参数无效' };
       }
       validContexts.push(item);
     }
@@ -1475,31 +1484,71 @@ userRoutes.post('/me/muted-words', async (c) => {
   }
 
   let muteNotifications = false;
-  if (body.muteNotifications !== undefined) {
-    if (typeof body.muteNotifications !== 'boolean') {
-      return c.json({ error: '通知静音参数无效' }, 400);
+  if (record.muteNotifications !== undefined) {
+    if (typeof record.muteNotifications !== 'boolean') {
+      return { ok: false, error: '通知静音参数无效' };
     }
-    muteNotifications = body.muteNotifications;
+    muteNotifications = record.muteNotifications;
   }
 
   if (hasExplicitContexts) {
     muteNotifications = contexts.includes('notifications');
-  } else if (body.muteNotifications === true) {
+  } else if (record.muteNotifications === true) {
     contexts = [...DEFAULT_MUTED_WORD_CONTEXTS];
-  } else if (body.muteNotifications === false) {
+  } else if (record.muteNotifications === false) {
     contexts = ['home', 'discover', 'profile'];
   }
 
   const contextsJson = serializeMutedWordContexts(contexts);
 
   let expiresAt: string | null = null;
-  if (body.durationHours !== undefined && body.durationHours !== null) {
-    const hours = Number(body.durationHours);
+  if (record.durationHours !== undefined && record.durationHours !== null) {
+    const hours = Number(record.durationHours);
     if (!Number.isFinite(hours) || hours <= 0 || hours > 8760) {
-      return c.json({ error: '屏蔽有效期需为 1 到 8760 小时之间的数值' }, 400);
+      return {
+        ok: false,
+        error: '屏蔽有效期需为 1 到 8760 小时之间的数值',
+      };
     }
     expiresAt = new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
   }
+
+  return {
+    ok: true,
+    data: {
+      keyword,
+      target,
+      actorScope,
+      action,
+      contexts,
+      contextsJson,
+      muteNotifications,
+      expiresAt,
+    },
+  };
+}
+
+userRoutes.post('/me/muted-words', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录后再管理屏蔽词' }, 401);
+  }
+
+  const body = await c.req.json<unknown>().catch(() => null);
+  const parsed = parseMutedWordPayload(body);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, 400);
+  }
+
+  const {
+    keyword,
+    target,
+    actorScope,
+    action,
+    contextsJson,
+    muteNotifications,
+    expiresAt,
+  } = parsed.data;
 
   const nowIso = new Date().toISOString();
 
@@ -1575,6 +1624,156 @@ userRoutes.post('/me/muted-words', async (c) => {
   return c.json({
     ok: true,
     updated: isUpdatingActive,
+    rule: serializeMutedWordRow(savedRow),
+  });
+});
+
+userRoutes.patch('/me/muted-words/:id', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录后再管理屏蔽词' }, 401);
+  }
+
+  const ruleId = c.req.param('id')?.trim();
+  if (!ruleId) {
+    return c.json({ error: '无效的规则 ID' }, 400);
+  }
+
+  const body = await c.req.json<unknown>().catch(() => null);
+  const parsed = parseMutedWordPayload(body);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, 400);
+  }
+
+  const {
+    keyword,
+    target,
+    actorScope,
+    action,
+    contextsJson,
+    muteNotifications,
+    expiresAt,
+  } = parsed.data;
+
+  const nowIso = new Date().toISOString();
+
+  const [existingRule, conflictRow] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT id, expires_at FROM user_muted_words
+       WHERE id = ? AND user_id = ?
+       LIMIT 1`,
+    )
+      .bind(ruleId, sessionUser.id)
+      .first<{ id: string; expires_at: string | null }>(),
+    c.env.DB.prepare(
+      `SELECT id, expires_at FROM user_muted_words
+       WHERE user_id = ? AND keyword = ? AND id != ?
+       LIMIT 1`,
+    )
+      .bind(sessionUser.id, keyword, ruleId)
+      .first<{ id: string; expires_at: string | null }>(),
+  ]);
+
+  if (!existingRule) {
+    return c.json({ error: '屏蔽词规则不存在或已被删除' }, 404);
+  }
+
+  const isExistingExpired =
+    existingRule.expires_at !== null && existingRule.expires_at <= nowIso;
+  if (isExistingExpired) {
+    const activeCountRow = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM user_muted_words
+       WHERE user_id = ?
+         AND (expires_at IS NULL OR expires_at > ?)`,
+    )
+      .bind(sessionUser.id, nowIso)
+      .first<{ cnt: number }>();
+    const activeCount = Number(activeCountRow?.cnt ?? 0);
+    if (activeCount >= MAX_MUTED_WORDS_PER_USER) {
+      return c.json(
+        {
+          error: `最多只能同时生效 ${MAX_MUTED_WORDS_PER_USER} 条屏蔽词规则，请先删除部分规则`,
+        },
+        400,
+      );
+    }
+  }
+
+  if (conflictRow) {
+    const isConflictActive =
+      conflictRow.expires_at === null || conflictRow.expires_at > nowIso;
+    if (isConflictActive) {
+      return c.json(
+        {
+          error: '已存在相同关键词的屏蔽词规则，请先删除或直接编辑原有规则',
+        },
+        409,
+      );
+    }
+  }
+
+  const updateStmt = c.env.DB.prepare(
+    `UPDATE user_muted_words
+     SET keyword = ?,
+         target = ?,
+         actor_scope = ?,
+         action = ?,
+         contexts = ?,
+         mute_notifications = ?,
+         expires_at = ?
+     WHERE id = ? AND user_id = ?`,
+  ).bind(
+    keyword,
+    target,
+    actorScope,
+    action,
+    contextsJson,
+    muteNotifications ? 1 : 0,
+    expiresAt,
+    ruleId,
+    sessionUser.id,
+  );
+
+  try {
+    if (conflictRow) {
+      await c.env.DB.batch([
+        c.env.DB.prepare(
+          'DELETE FROM user_muted_words WHERE id = ? AND user_id = ?',
+        ).bind(conflictRow.id, sessionUser.id),
+        updateStmt,
+      ]);
+    } else {
+      await updateStmt.run();
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.includes('UNIQUE')) {
+      return c.json(
+        {
+          error: '已存在相同关键词的屏蔽词规则，请先删除或直接编辑原有规则',
+        },
+        409,
+      );
+    }
+    throw err;
+  }
+
+  const savedRow = await c.env.DB.prepare(
+    `SELECT id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
+     FROM user_muted_words
+     WHERE id = ? AND user_id = ?
+     LIMIT 1`,
+  )
+    .bind(ruleId, sessionUser.id)
+    .first<MutedWordRow>();
+
+  if (!savedRow) {
+    return c.json({ error: '更新屏蔽词失败，请稍后重试' }, 500);
+  }
+
+  return c.json({
+    ok: true,
+    updated: true,
     rule: serializeMutedWordRow(savedRow),
   });
 });

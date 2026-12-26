@@ -62,6 +62,7 @@
     "tests/quote-inline-restore-ui.test.ts",
     "tests/realtime-client.test.ts",
     "tests/reply-policy-labels.test.ts",
+    "tests/safety-lists-dialog.test.ts",
     "tests/safety-sync.test.ts",
     "tests/search-history-storage.test.ts",
     "tests/share-post-menu.test.ts",
