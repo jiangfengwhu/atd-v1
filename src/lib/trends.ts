@@ -3,6 +3,10 @@ import type {
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
 import {
+  CANONICAL_PILLAR_TOPICS,
+  resolveCanonicalTopicTag,
+} from '../../shared/topic-taxonomy';
+import {
   decodeHtmlEntities,
   fetchSafeExternalHtml,
   isBlockedSsrfHost,
@@ -172,100 +176,111 @@ export interface RunTrendsSyncResult {
   publishedPostIds: string[];
 }
 
+const DEFAULT_TREND_CATEGORY_TAG = '行业观察';
+const CANONICAL_PILLAR_TOPIC_LOWER_MAP = new Map<string, string>(
+  CANONICAL_PILLAR_TOPICS.map((topic) => [topic.toLowerCase(), topic]),
+);
+
+function resolveCanonicalPillarTopic(rawTag: string): string | null {
+  const resolved = resolveCanonicalTopicTag(rawTag);
+  if (!resolved) return null;
+  return CANONICAL_PILLAR_TOPIC_LOWER_MAP.get(resolved.toLowerCase()) ?? null;
+}
+
 const ASCII_WORD_KEYWORDS: ReadonlyArray<{
   keyword: string;
   weight: number;
   category: string;
 }> = [
-  { keyword: 'ai', weight: 28, category: 'AI工程' },
-  { keyword: 'llm', weight: 32, category: 'AI工程' },
-  { keyword: 'gpt', weight: 30, category: 'AI工程' },
-  { keyword: 'openai', weight: 35, category: 'AI工程' },
-  { keyword: 'chatgpt', weight: 32, category: 'AI工程' },
-  { keyword: 'claude', weight: 35, category: 'AI工程' },
-  { keyword: 'anthropic', weight: 35, category: 'AI工程' },
-  { keyword: 'gemini', weight: 30, category: 'AI工程' },
-  { keyword: 'deepseek', weight: 35, category: 'AI工程' },
-  { keyword: 'llama', weight: 28, category: 'AI工程' },
-  { keyword: 'mistral', weight: 30, category: 'AI工程' },
-  { keyword: 'copilot', weight: 30, category: 'AI工程' },
-  { keyword: 'cursor', weight: 28, category: 'AI工程' },
-  { keyword: 'agent', weight: 18, category: 'AI工程' },
-  { keyword: 'nvidia', weight: 32, category: '芯片硬件' },
-  { keyword: 'gpu', weight: 30, category: '芯片硬件' },
-  { keyword: 'cpu', weight: 24, category: '芯片硬件' },
-  { keyword: 'amd', weight: 28, category: '芯片硬件' },
-  { keyword: 'intel', weight: 26, category: '芯片硬件' },
-  { keyword: 'tsmc', weight: 28, category: '芯片硬件' },
-  { keyword: 'semiconductor', weight: 28, category: '芯片硬件' },
-  { keyword: 'chip', weight: 20, category: '芯片硬件' },
+  { keyword: 'ai', weight: 28, category: '人工智能' },
+  { keyword: 'llm', weight: 32, category: '人工智能' },
+  { keyword: 'gpt', weight: 30, category: '人工智能' },
+  { keyword: 'openai', weight: 35, category: '人工智能' },
+  { keyword: 'chatgpt', weight: 32, category: '人工智能' },
+  { keyword: 'claude', weight: 35, category: '人工智能' },
+  { keyword: 'anthropic', weight: 35, category: '人工智能' },
+  { keyword: 'gemini', weight: 30, category: '人工智能' },
+  { keyword: 'deepseek', weight: 35, category: '人工智能' },
+  { keyword: 'llama', weight: 28, category: '人工智能' },
+  { keyword: 'mistral', weight: 30, category: '人工智能' },
+  { keyword: 'copilot', weight: 30, category: '人工智能' },
+  { keyword: 'cursor', weight: 28, category: '人工智能' },
+  { keyword: 'agent', weight: 18, category: '人工智能' },
+  { keyword: 'nvidia', weight: 32, category: '半导体' },
+  { keyword: 'gpu', weight: 30, category: '半导体' },
+  { keyword: 'cpu', weight: 24, category: '半导体' },
+  { keyword: 'amd', weight: 28, category: '半导体' },
+  { keyword: 'intel', weight: 26, category: '半导体' },
+  { keyword: 'tsmc', weight: 28, category: '半导体' },
+  { keyword: 'semiconductor', weight: 28, category: '半导体' },
+  { keyword: 'chip', weight: 20, category: '半导体' },
   { keyword: 'cloudflare', weight: 36, category: '云计算' },
-  { keyword: 'vercel', weight: 34, category: '前端架构' },
+  { keyword: 'vercel', weight: 34, category: '软件工程' },
   { keyword: 'supabase', weight: 34, category: '云计算' },
   { keyword: 'aws', weight: 30, category: '云计算' },
   { keyword: 'azure', weight: 28, category: '云计算' },
   { keyword: 'gcp', weight: 28, category: '云计算' },
   { keyword: 'cloud', weight: 20, category: '云计算' },
-  { keyword: 'docker', weight: 32, category: '云原生' },
-  { keyword: 'kubernetes', weight: 34, category: '云原生' },
-  { keyword: 'k8s', weight: 34, category: '云原生' },
-  { keyword: 'linux', weight: 30, category: '开源工具' },
-  { keyword: 'github', weight: 34, category: '开源工具' },
-  { keyword: 'gitlab', weight: 30, category: '开源工具' },
-  { keyword: 'git', weight: 24, category: '开源工具' },
-  { keyword: 'opensource', weight: 32, category: '开源工具' },
-  { keyword: 'rust', weight: 30, category: '编程语言' },
-  { keyword: 'golang', weight: 32, category: '编程语言' },
-  { keyword: 'typescript', weight: 34, category: '前端架构' },
-  { keyword: 'javascript', weight: 30, category: '前端架构' },
-  { keyword: 'python', weight: 30, category: '编程语言' },
-  { keyword: 'react', weight: 32, category: '前端架构' },
-  { keyword: 'nextjs', weight: 34, category: '前端架构' },
-  { keyword: 'vue', weight: 28, category: '前端架构' },
-  { keyword: 'svelte', weight: 30, category: '前端架构' },
-  { keyword: 'vite', weight: 30, category: '前端架构' },
-  { keyword: 'tailwind', weight: 30, category: '前端架构' },
-  { keyword: 'nodejs', weight: 30, category: '后端架构' },
-  { keyword: 'deno', weight: 30, category: '后端架构' },
-  { keyword: 'bun', weight: 26, category: '后端架构' },
-  { keyword: 'sqlite', weight: 32, category: '数据库' },
-  { keyword: 'postgres', weight: 32, category: '数据库' },
-  { keyword: 'postgresql', weight: 34, category: '数据库' },
-  { keyword: 'redis', weight: 30, category: '数据库' },
-  { keyword: 'database', weight: 24, category: '数据库' },
-  { keyword: 'graphql', weight: 28, category: '后端架构' },
-  { keyword: 'wasm', weight: 32, category: '前端架构' },
-  { keyword: 'webassembly', weight: 32, category: '前端架构' },
-  { keyword: 'api', weight: 24, category: '后端架构' },
-  { keyword: 'sdk', weight: 26, category: '开发效率' },
-  { keyword: 'cli', weight: 24, category: '开发效率' },
-  { keyword: 'ide', weight: 24, category: '开发效率' },
-  { keyword: 'vscode', weight: 32, category: '开发效率' },
-  { keyword: 'apple', weight: 22, category: '技术趋势' },
-  { keyword: 'wwdc', weight: 30, category: '技术趋势' },
-  { keyword: 'ios', weight: 24, category: '技术趋势' },
-  { keyword: 'macos', weight: 26, category: '技术趋势' },
-  { keyword: 'android', weight: 24, category: '技术趋势' },
-  { keyword: 'google', weight: 22, category: '技术趋势' },
-  { keyword: 'microsoft', weight: 24, category: '技术趋势' },
-  { keyword: 'meta', weight: 20, category: '技术趋势' },
-  { keyword: 'robotics', weight: 26, category: '技术趋势' },
-  { keyword: 'quantum', weight: 26, category: '技术趋势' },
+  { keyword: 'docker', weight: 32, category: '云计算' },
+  { keyword: 'kubernetes', weight: 34, category: '云计算' },
+  { keyword: 'k8s', weight: 34, category: '云计算' },
+  { keyword: 'linux', weight: 30, category: '开源生态' },
+  { keyword: 'github', weight: 34, category: '开源生态' },
+  { keyword: 'gitlab', weight: 30, category: '开源生态' },
+  { keyword: 'git', weight: 24, category: '开源生态' },
+  { keyword: 'opensource', weight: 32, category: '开源生态' },
+  { keyword: 'rust', weight: 30, category: '软件工程' },
+  { keyword: 'golang', weight: 32, category: '软件工程' },
+  { keyword: 'typescript', weight: 34, category: '软件工程' },
+  { keyword: 'javascript', weight: 30, category: '软件工程' },
+  { keyword: 'python', weight: 30, category: '软件工程' },
+  { keyword: 'react', weight: 32, category: '软件工程' },
+  { keyword: 'nextjs', weight: 34, category: '软件工程' },
+  { keyword: 'vue', weight: 28, category: '软件工程' },
+  { keyword: 'svelte', weight: 30, category: '软件工程' },
+  { keyword: 'vite', weight: 30, category: '软件工程' },
+  { keyword: 'tailwind', weight: 30, category: '软件工程' },
+  { keyword: 'nodejs', weight: 30, category: '软件工程' },
+  { keyword: 'deno', weight: 30, category: '软件工程' },
+  { keyword: 'bun', weight: 26, category: '软件工程' },
+  { keyword: 'sqlite', weight: 32, category: '基础设施' },
+  { keyword: 'postgres', weight: 32, category: '基础设施' },
+  { keyword: 'postgresql', weight: 34, category: '基础设施' },
+  { keyword: 'redis', weight: 30, category: '基础设施' },
+  { keyword: 'database', weight: 24, category: '基础设施' },
+  { keyword: 'graphql', weight: 28, category: '软件工程' },
+  { keyword: 'wasm', weight: 32, category: '软件工程' },
+  { keyword: 'webassembly', weight: 32, category: '软件工程' },
+  { keyword: 'api', weight: 24, category: '软件工程' },
+  { keyword: 'sdk', weight: 26, category: '软件工程' },
+  { keyword: 'cli', weight: 24, category: '软件工程' },
+  { keyword: 'ide', weight: 24, category: '软件工程' },
+  { keyword: 'vscode', weight: 32, category: '软件工程' },
+  { keyword: 'apple', weight: 22, category: '行业观察' },
+  { keyword: 'wwdc', weight: 30, category: '行业观察' },
+  { keyword: 'ios', weight: 24, category: '行业观察' },
+  { keyword: 'macos', weight: 26, category: '行业观察' },
+  { keyword: 'android', weight: 24, category: '行业观察' },
+  { keyword: 'google', weight: 22, category: '行业观察' },
+  { keyword: 'microsoft', weight: 24, category: '行业观察' },
+  { keyword: 'meta', weight: 20, category: '行业观察' },
+  { keyword: 'robotics', weight: 26, category: '行业观察' },
+  { keyword: 'quantum', weight: 26, category: '行业观察' },
   { keyword: 'cybersecurity', weight: 32, category: '网络安全' },
   { keyword: 'vulnerability', weight: 30, category: '网络安全' },
   { keyword: 'cve', weight: 30, category: '网络安全' },
   { keyword: 'ransomware', weight: 28, category: '网络安全' },
   { keyword: 'breach', weight: 22, category: '网络安全' },
-  { keyword: 'saas', weight: 24, category: '技术趋势' },
-  { keyword: 'startup', weight: 20, category: '技术趋势' },
-  { keyword: 'developer', weight: 28, category: '开发效率' },
-  { keyword: 'programming', weight: 28, category: '编程语言' },
-  { keyword: 'framework', weight: 24, category: '前端架构' },
-  { keyword: 'browser', weight: 22, category: '前端架构' },
-  { keyword: 'chrome', weight: 22, category: '前端架构' },
-  { keyword: 'firefox', weight: 24, category: '前端架构' },
-  { keyword: 'software', weight: 22, category: '技术趋势' },
-  { keyword: 'tech', weight: 18, category: '技术趋势' },
+  { keyword: 'saas', weight: 24, category: '行业观察' },
+  { keyword: 'startup', weight: 20, category: '行业观察' },
+  { keyword: 'developer', weight: 28, category: '软件工程' },
+  { keyword: 'programming', weight: 28, category: '软件工程' },
+  { keyword: 'framework', weight: 24, category: '软件工程' },
+  { keyword: 'browser', weight: 22, category: '软件工程' },
+  { keyword: 'chrome', weight: 22, category: '软件工程' },
+  { keyword: 'firefox', weight: 24, category: '软件工程' },
+  { keyword: 'software', weight: 22, category: '行业观察' },
+  { keyword: 'tech', weight: 18, category: '行业观察' },
 ];
 
 const PHRASE_KEYWORDS: ReadonlyArray<{
@@ -273,25 +288,25 @@ const PHRASE_KEYWORDS: ReadonlyArray<{
   weight: number;
   category: string;
 }> = [
-  { keyword: 'open source', weight: 32, category: '开源工具' },
-  { keyword: 'next.js', weight: 34, category: '前端架构' },
-  { keyword: 'node.js', weight: 32, category: '后端架构' },
+  { keyword: 'open source', weight: 32, category: '开源生态' },
+  { keyword: 'next.js', weight: 34, category: '软件工程' },
+  { keyword: 'node.js', weight: 32, category: '软件工程' },
   { keyword: 'zero-day', weight: 32, category: '网络安全' },
-  { keyword: 'machine learning', weight: 32, category: 'AI工程' },
-  { keyword: 'artificial intelligence', weight: 32, category: 'AI工程' },
-  { keyword: '人工智能', weight: 32, category: 'AI工程' },
-  { keyword: '大模型', weight: 32, category: 'AI工程' },
-  { keyword: '开源', weight: 30, category: '开源工具' },
-  { keyword: '芯片', weight: 28, category: '芯片硬件' },
-  { keyword: '半导体', weight: 28, category: '芯片硬件' },
+  { keyword: 'machine learning', weight: 32, category: '人工智能' },
+  { keyword: 'artificial intelligence', weight: 32, category: '人工智能' },
+  { keyword: '人工智能', weight: 32, category: '人工智能' },
+  { keyword: '大模型', weight: 32, category: '人工智能' },
+  { keyword: '开源', weight: 30, category: '开源生态' },
+  { keyword: '芯片', weight: 28, category: '半导体' },
+  { keyword: '半导体', weight: 28, category: '半导体' },
   { keyword: '云计算', weight: 30, category: '云计算' },
-  { keyword: '前端', weight: 28, category: '前端架构' },
-  { keyword: '后端', weight: 28, category: '后端架构' },
-  { keyword: '架构', weight: 24, category: '系统设计' },
-  { keyword: '程序员', weight: 28, category: '开发效率' },
-  { keyword: '开发者', weight: 28, category: '开发效率' },
-  { keyword: '编程语言', weight: 28, category: '编程语言' },
-  { keyword: '数据库', weight: 28, category: '数据库' },
+  { keyword: '前端', weight: 28, category: '软件工程' },
+  { keyword: '后端', weight: 28, category: '软件工程' },
+  { keyword: '架构', weight: 24, category: '软件工程' },
+  { keyword: '程序员', weight: 28, category: '软件工程' },
+  { keyword: '开发者', weight: 28, category: '软件工程' },
+  { keyword: '编程语言', weight: 28, category: '软件工程' },
+  { keyword: '数据库', weight: 28, category: '基础设施' },
   { keyword: '网络安全', weight: 30, category: '网络安全' },
 ];
 
@@ -535,13 +550,70 @@ export function parseApproxTrafficNumber(raw: string): number {
 
 export const MAX_TREND_IMAGE_URL_LENGTH = 1024;
 export const MAX_TREND_NEWS_URL_LENGTH = 500;
+export const MAX_TREND_HEADLINE_LENGTH = 80;
+export const MIN_TREND_COVER_WIDTH = 1200;
 const MAX_TREND_POST_CONTENT_LENGTH = 4900;
+const TREND_HEADLINE_PREFIX = '【热点观察】';
+const TREND_COVER_WIDTH_QUERY_KEYS = new Set(['w', 'width', 'resize']);
+const LOW_QUALITY_TREND_HOST_RE =
+  /(?:^|[.-])(encrypted-tbn\d*|thumb|thumbnail|thumbs|logo|favicon)(?:$|[.-])/i;
+const LOW_QUALITY_TREND_PATH_RE =
+  /(?:^|[/._-])(thumb|thumbnail|thumbs|logo|favicon|encrypted-tbn\d*)(?:$|[/._-])/i;
+
+function extractExplicitCoverWidth(parsed: URL): number | null {
+  let minWidth: number | null = null;
+  for (const [key, rawValue] of parsed.searchParams.entries()) {
+    const lowerKey = key.toLowerCase();
+    if (!TREND_COVER_WIDTH_QUERY_KEYS.has(lowerKey)) continue;
+    const trimmedValue = rawValue.trim();
+    if (!trimmedValue) continue;
+
+    const match =
+      lowerKey === 'resize'
+        ? /^(\d+)(?:\s*[,x×]\s*\d*)?$/i.exec(trimmedValue)
+        : /^(\d+)(?:px)?$/i.exec(trimmedValue);
+    if (!match) continue;
+
+    const width = Number.parseInt(match[1], 10);
+    if (Number.isFinite(width) && width > 0) {
+      if (minWidth === null || width < minWidth) {
+        minWidth = width;
+      }
+    }
+  }
+  return minWidth;
+}
 
 /**
- * Check whether an image URL is a low-resolution Google Trends encrypted-tbn thumbnail.
+ * Check whether an image URL is low-quality or invalid:
+ * rejects malformed URLs, non-https: URLs, low-quality host/path tokens
+ * (encrypted-tbn*, thumb, thumbnail, thumbs, logo, favicon),
+ * and narrow explicit width query params (w/width/resize < 1200).
  */
 export function isLowResTrendThumbnailUrl(url: string): boolean {
-  return url.trim().toLowerCase().includes('encrypted-tbn');
+  if (typeof url !== 'string') return true;
+  const trimmed = url.trim();
+  if (!trimmed.startsWith('https://')) return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return true;
+  }
+  if (parsed.protocol !== 'https:' || !parsed.hostname) {
+    return true;
+  }
+  if (
+    LOW_QUALITY_TREND_HOST_RE.test(parsed.hostname) ||
+    LOW_QUALITY_TREND_PATH_RE.test(parsed.pathname)
+  ) {
+    return true;
+  }
+  const explicitWidth = extractExplicitCoverWidth(parsed);
+  if (explicitWidth !== null && explicitWidth < MIN_TREND_COVER_WIDTH) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -967,7 +1039,7 @@ export function buildTrendTag(title: string): string {
     .trim()
     .replace(/[^\u4e00-\u9fa5a-zA-Z0-9_-]+/g, '')
     .slice(0, 20);
-  return compact || '技术趋势';
+  return compact || DEFAULT_TREND_CATEGORY_TAG;
 }
 
 function hasAsciiWord(text: string, word: string): boolean {
@@ -1070,7 +1142,7 @@ export function scoreTrendItem(
     score += 5;
   }
 
-  let bestCategory = '技术趋势';
+  let bestCategory = DEFAULT_TREND_CATEGORY_TAG;
   let bestCategoryScore = 0;
   for (const [cat, catScore] of categoryScores.entries()) {
     if (catScore > bestCategoryScore) {
@@ -1078,6 +1150,8 @@ export function scoreTrendItem(
       bestCategoryScore = catScore;
     }
   }
+  bestCategory =
+    resolveCanonicalPillarTopic(bestCategory) ?? DEFAULT_TREND_CATEGORY_TAG;
 
   const normalizedSlug = normalizeTrendSlug(item.title);
   if (!normalizedSlug) return null;
@@ -1147,6 +1221,15 @@ export function buildTrendImagesJson(
   return JSON.stringify(images);
 }
 
+function formatTrendHeadline(rawTitle: string): string {
+  const normalizedTitle = rawTitle.replace(/\s+/g, ' ').trim();
+  const fullHeadline = `${TREND_HEADLINE_PREFIX}${normalizedTitle}`;
+  if (fullHeadline.length <= MAX_TREND_HEADLINE_LENGTH) {
+    return fullHeadline;
+  }
+  return fullHeadline.slice(0, MAX_TREND_HEADLINE_LENGTH).trimEnd();
+}
+
 export function buildTrendPostDraft(
   item: ScoredTrendItem,
   geo: TrendGeo,
@@ -1154,47 +1237,69 @@ export function buildTrendPostDraft(
 ): { content: string; imageUrl: string; imagesJson: string; tags: string[] } {
   const geoLabel = GEO_LABELS[geo] ?? geo;
   const trafficText = item.approxTraffic || '热度飙升';
-  const rawTags = ['热点观察', item.normalizedTag, item.categoryTag];
-  const imageUrl =
+  const rawImageUrl =
     imageUrlOverride !== undefined
       ? sanitizeHttpsUrl(imageUrlOverride, MAX_TREND_IMAGE_URL_LENGTH)
       : resolveTrendImageUrl(item);
+  const imageUrl =
+    imageUrlOverride === undefined &&
+    rawImageUrl &&
+    isLowResTrendThumbnailUrl(rawImageUrl)
+      ? ''
+      : rawImageUrl;
 
+  const headline = formatTrendHeadline(item.title);
+  const safeTrendLink = sanitizeHttpsUrl(
+    item.link ?? '',
+    MAX_TREND_NEWS_URL_LENGTH,
+  );
   const lines: string[] = [
-    `【热点观察】${item.title}`,
+    headline,
     '',
-    `近期「${item.title}」在 ${geoLabel} 地区搜索热度上升（近似搜索量：${trafficText}），引发开发者与科技社区关注。`,
+    `深度观察：近期「${item.title}」在 ${geoLabel} 地区搜索热度上升（近似搜索量：${trafficText}），引发开发者与科技社区关注。`,
+    '',
+    `讨论引导：你怎么看「${item.title}」背后的技术演进或行业影响？欢迎在评论区分享你的实践与观点。`,
+    '',
+    '参考出处：',
   ];
 
   const topNews = item.newsItems.slice(0, 3);
-  if (topNews.length > 0) {
-    lines.push('', '参考资讯要点：');
-    for (const news of topNews) {
-      const sourceSuffix = news.source ? `（${news.source}）` : '';
-      const safeUrl = sanitizeHttpsUrl(
-        news.url ?? '',
-        MAX_TREND_NEWS_URL_LENGTH,
-      );
-      lines.push(
-        safeUrl
-          ? `- ${news.title}${sourceSuffix} ${safeUrl}`
-          : `- ${news.title}${sourceSuffix}`,
-      );
-    }
+  for (const news of topNews) {
+    const sourceSuffix = news.source ? `（${news.source}）` : '';
+    const safeUrl = sanitizeHttpsUrl(news.url ?? '', MAX_TREND_NEWS_URL_LENGTH);
+    lines.push(
+      safeUrl
+        ? `- ${news.title}${sourceSuffix} ${safeUrl}`
+        : `- ${news.title}${sourceSuffix}`,
+    );
   }
-
   lines.push(
-    '',
-    `你怎么看「${item.title}」背后的技术演进或行业影响？欢迎在评论区分享你的实践与观点。`,
-    '',
-    `数据来源：Google Trends 实时趋势（${geo}） · 官方热点观察自动同步`,
+    safeTrendLink
+      ? `- Google Trends 实时趋势（${geo}） ${safeTrendLink}`
+      : `- Google Trends 实时趋势（${geo}）`,
   );
 
   const prelimContent = lines.join('\n').trim();
-  const controlledTags = mergePostTags('', rawTags);
-  const contentTags = mergePostTags(prelimContent, []);
-  const mergedTags = mergePostTags('', [...controlledTags, ...contentTags]);
-  const hashtagLine = mergedTags.map((t) => `#${t}`).join(' ');
+  const canonicalTags: string[] = [];
+  const pushCanonicalTag = (rawTag: string) => {
+    const canonical = resolveCanonicalPillarTopic(rawTag);
+    if (canonical && !canonicalTags.includes(canonical)) {
+      canonicalTags.push(canonical);
+    }
+  };
+  pushCanonicalTag(item.categoryTag);
+  for (const keyword of item.matchedKeywords ?? []) {
+    pushCanonicalTag(keyword);
+  }
+  for (const contentTag of mergePostTags(prelimContent, [])) {
+    pushCanonicalTag(contentTag);
+  }
+  if (canonicalTags.length === 0) {
+    canonicalTags.push(DEFAULT_TREND_CATEGORY_TAG);
+  }
+
+  const finalTags = mergePostTags('', canonicalTags);
+  const hashtagLine = finalTags.map((t) => `#${t}`).join(' ');
   const hashtagSuffix = hashtagLine ? `\n${hashtagLine}` : '';
   const maxBodyLength = Math.max(
     0,
@@ -1207,10 +1312,6 @@ export function buildTrendPostDraft(
   const finalContent = `${trimmedBody}${hashtagSuffix}`
     .slice(0, MAX_TREND_POST_CONTENT_LENGTH)
     .trim();
-  const finalTags = mergePostTags('', [
-    ...controlledTags,
-    ...mergePostTags(finalContent, mergedTags),
-  ]);
 
   return {
     content: finalContent,

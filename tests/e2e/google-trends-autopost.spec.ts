@@ -32,9 +32,15 @@ test.describe
       }
       expect(
         tags.some((t) =>
-          ['AI工程', 'Cloudflare', '前端架构', '开源工具', '热点观察'].includes(
-            t,
-          ),
+          [
+            '人工智能',
+            '云计算',
+            '软件工程',
+            '开源生态',
+            '网络安全',
+            '半导体',
+            '行业观察',
+          ].includes(t),
         ),
       ).toBe(true);
     });
