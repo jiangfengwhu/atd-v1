@@ -1,3 +1,4 @@
+import type { PostLanguageCode } from '@shared/languages';
 import * as React from 'react';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { PostCard } from '@/components/PostCard';
@@ -13,6 +14,7 @@ import {
 export interface FeedPostListProps extends PostCardAuthorAndSafetyCallbacks {
   posts: PostItem[];
   currentUserId: string | null;
+  preferredLanguages?: readonly PostLanguageCode[];
   currentUserPinnedCount?: number;
   focusedPostId?: string | null;
   hidden?: boolean;
@@ -68,6 +70,7 @@ function areFeedPostListPropsEqual(
     prev.hidden === next.hidden &&
     prev.posts === next.posts &&
     prev.currentUserId === next.currentUserId &&
+    prev.preferredLanguages === next.preferredLanguages &&
     prev.currentUserPinnedCount === next.currentUserPinnedCount &&
     prev.focusedPostId === next.focusedPostId &&
     prev.total === next.total &&
@@ -122,6 +125,7 @@ export function findFirstPriorityLcpPostIndex(
 export const FeedPostList = React.memo(function FeedPostList({
   posts,
   currentUserId,
+  preferredLanguages,
   currentUserPinnedCount,
   focusedPostId = null,
   total,
@@ -182,6 +186,7 @@ export const FeedPostList = React.memo(function FeedPostList({
           key={post.id}
           post={post}
           currentUserId={currentUserId}
+          preferredLanguages={preferredLanguages}
           currentUserPinnedCount={currentUserPinnedCount}
           isKeyboardFocused={focusedPostId === post.id}
           isPriorityLcp={index === firstImagePostIndex}

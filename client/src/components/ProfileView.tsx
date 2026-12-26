@@ -1,4 +1,5 @@
 import * as Tabs from '@radix-ui/react-tabs';
+import type { PostLanguageCode } from '@shared/languages';
 import {
   formatPinnedQuotaFullMessage,
   formatPinReorderAnnouncement,
@@ -505,6 +506,7 @@ interface ProfilePostListTabProps extends PostCardAuthorAndSafetyCallbacks {
   emptyAction?: React.ReactNode;
   posts: PostItem[];
   currentUserId: string | null;
+  preferredLanguages?: readonly PostLanguageCode[];
   onOpen: (postId: string) => void;
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark: (postId: string, e: React.MouseEvent) => void;
@@ -549,6 +551,7 @@ const ProfilePostListTab = React.memo(function ProfilePostListTab({
   emptyAction,
   posts,
   currentUserId,
+  preferredLanguages,
   onOpen,
   onToggleLike,
   onToggleBookmark,
@@ -676,6 +679,7 @@ const ProfilePostListTab = React.memo(function ProfilePostListTab({
         key={post.id}
         post={post}
         currentUserId={currentUserId}
+        preferredLanguages={preferredLanguages}
         currentUserPinnedCount={currentUserPinnedCount}
         onOpen={onOpen}
         onToggleLike={onToggleLike}
@@ -3275,9 +3279,11 @@ function ProfileViewInner({
   );
 
   const currentUserId = currentUser?.id ?? null;
+  const preferredLanguages = currentUser?.preferredLanguages;
   const sharedPostCardProps = React.useMemo(
     () => ({
       currentUserId,
+      preferredLanguages,
       onOpen: onOpenPost,
       onToggleLike: handleTogglePostLike,
       onToggleBookmark: handleTogglePostBookmark,
@@ -3307,6 +3313,7 @@ function ProfileViewInner({
     }),
     [
       currentUserId,
+      preferredLanguages,
       onOpenPost,
       handleTogglePostLike,
       handleTogglePostBookmark,

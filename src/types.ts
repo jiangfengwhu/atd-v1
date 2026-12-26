@@ -12,10 +12,22 @@ import type { PostVisibility } from './lib/post-visibility';
 import type { QuotePolicy } from './lib/quote-policy';
 import type { ReplyPolicy } from './lib/reply-policy';
 
+export interface WorkersAiBinding {
+  run(model: string, inputs: Record<string, unknown>): Promise<unknown>;
+}
+
 export interface Bindings {
   DB: D1Database;
   USER_REALTIME?: DurableObjectNamespace;
   ASSETS?: Fetcher;
+  AI?: WorkersAiBinding;
+  TRANSLATION_PROVIDER?: string;
+  TRANSLATION_API_URL?: string;
+  TRANSLATION_API_KEY?: string;
+  TRANSLATION_WORKERS_AI_MODEL?: string;
+  TRANSLATION_TIMEOUT_MS?: string | number;
+  TRANSLATION_RATE_LIMIT_WINDOW_SECONDS?: string | number;
+  TRANSLATION_RATE_LIMIT_MAX_PER_WINDOW?: string | number;
   RESEND_API_KEY?: string;
   RESEND_FROM_EMAIL?: string;
   ADMIN_INITIAL_PASSWORD?: string;

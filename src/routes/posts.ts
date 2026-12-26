@@ -111,6 +111,11 @@ import {
   TOPIC_HEAT_WEIGHTS,
 } from '../lib/post-tags';
 import {
+  buildTranslationRateLimitActorKey,
+  resolveTargetLanguage,
+  translatePostRecord,
+} from '../lib/post-translation';
+import {
   canViewPostVisibility,
   checkPostViewAccess,
   normalizePostVisibility,
@@ -6721,4 +6726,113 @@ postRoutes.delete('/:id/mute-thread', async (c) => {
     unreadCount,
     unreadByType,
   });
+});
+
+postRoutes.post('/:id/translate', async (c) => {
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
+
+  const postId = c.req.param('id');
+  const user = await getSessionUser(c);
+  const viewerId = user?.id ?? null;
+
+  let body: { targetLang?: unknown } = {};
+  const rawBody = await c.req.text();
+  if (rawBody.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(rawBody) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        body = parsed as { targetLang?: unknown };
+      } else {
+        return c.json({ error: '请求体格式无效' }, 400);
+      }
+    } catch {
+      return c.json({ error: '请求体必须为有效的 JSON' }, 400);
+    }
+  }
+
+  const resolvedTarget = resolveTargetLanguage({
+    requestedTargetLang: body.targetLang,
+    userPreferredLanguages: user?.preferredLanguages ?? null,
+    acceptLanguageHeader: c.req.header('accept-language'),
+  });
+  if (!resolvedTarget.ok) {
+    return c.json({ error: resolvedTarget.error }, 400);
+  }
+
+  const post = await c.env.DB.prepare(
+    `SELECT id, author_id, content, language, COALESCE(visibility, 'public') AS visibility
+     FROM posts
+     WHERE id = ?
+     LIMIT 1`,
+  )
+    .bind(postId)
+    .first<{
+      id: string;
+      author_id: string;
+      content: string;
+      language: string | null;
+      visibility: string;
+    }>();
+
+  if (!post) {
+    return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (viewerId && viewerId !== post.author_id) {
+    const blocked = await hasBlockBetween(c.env.DB, viewerId, post.author_id);
+    if (blocked) {
+      return c.json({ error: '帖子不存在' }, 404);
+    }
+  }
+
+  const visibility = normalizePostVisibility(post.visibility);
+  if (visibility === 'followers') {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId: post.id,
+      postAuthorId: post.author_id,
+      visibility,
+      viewerId,
+    });
+    if (!canView) {
+      return c.json({ error: '帖子不存在' }, 404);
+    }
+  }
+
+  if (!post.content || !post.content.trim()) {
+    return c.json({ error: '该动态暂无可翻译的文本内容' }, 400);
+  }
+
+  const cfConnectingIp = c.req.header('cf-connecting-ip')?.trim();
+  const forwardedFor = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
+  const actorKey = await buildTranslationRateLimitActorKey({
+    viewerId,
+    clientIp: cfConnectingIp || forwardedFor || null,
+  });
+
+  const result = await translatePostRecord({
+    env: c.env,
+    postId: post.id,
+    content: post.content,
+    sourceLang: normalizeLanguageCode(post.language),
+    targetLang: resolvedTarget.targetLang,
+    actorKey,
+  });
+
+  if (!result.ok) {
+    if (result.status === 429) {
+      c.header('Retry-After', String(result.retryAfterSeconds));
+      return c.json(
+        {
+          error: result.error,
+          retryAfterSeconds: result.retryAfterSeconds,
+          nextAvailableAt: result.nextAvailableAt,
+        },
+        429,
+      );
+    }
+    return c.json({ error: result.error, code: result.code }, 503);
+  }
+
+  return c.json(result.data, 200);
 });

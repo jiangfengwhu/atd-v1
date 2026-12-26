@@ -18,6 +18,7 @@ import type {
   PostInteractionUserItem,
   PostItem,
   PostQuoteInteractionItem,
+  PostTranslationResponse,
   PostVisibility,
   QuotedPostSummary,
   QuotePolicy,
@@ -825,5 +826,18 @@ export const deleteSavedSearch = (id: string) =>
     `/api/saved-searches/${encodeURIComponent(id)}`,
     {
       method: 'DELETE',
+    },
+  );
+
+export const translatePost = (
+  postId: string,
+  payload?: { targetLang?: PostLanguageCode },
+) =>
+  requestJson<PostTranslationResponse>(
+    `/api/posts/${encodeURIComponent(postId)}/translate`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+      skipUnauthorizedEvent: true,
     },
   );

@@ -33,6 +33,7 @@ import {
   Heart,
   History,
   Home,
+  Languages,
   Layers,
   Loader2,
   Lock,
@@ -122,6 +123,7 @@ import {
   type PostDetailUpdateMeta,
 } from '@/lib/postDetailOrchestration';
 import { resolvePinnedPostIds } from '@/lib/postSync';
+import { usePostTranslation } from '@/lib/postTranslation';
 import { getPostVisibilityOption } from '@/lib/postVisibility';
 import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
@@ -907,6 +909,12 @@ export function PostDetailView({
 }: PostDetailViewProps) {
   getPerfHook()?.onPostDetailRender?.(postId);
   const [post, setPost] = React.useState<PostItem | null>(null);
+  const postTranslation = usePostTranslation({
+    postId: post?.id ?? postId,
+    content: post?.content ?? '',
+    language: post?.language ?? null,
+    preferredLanguages: currentUser?.preferredLanguages,
+  });
   const [threadPosts, setThreadPosts] = React.useState<PostItem[]>([]);
   const [expandedSiblingCwIds, setExpandedSiblingCwIds] = React.useState<
     Set<string>
@@ -3616,16 +3624,54 @@ export function PostDetailView({
                                   (!hasContentWarning || cwExpanded) && (
                                     <>
                                       {post.content.trim().length > 0 && (
-                                        <p className="whitespace-pre-wrap text-[15px] sm:text-base leading-relaxed text-ink-primary break-words">
-                                          <HashtagText
-                                            content={post.content}
-                                            mentions={post.mentions}
-                                            onSelectTag={handleSelectTag}
-                                            onSelectMention={
-                                              handleSelectMention
+                                        <>
+                                          <p
+                                            lang={
+                                              postTranslation.translatedLangAttr
                                             }
-                                          />
-                                        </p>
+                                            data-testid={
+                                              postTranslation.isShowingTranslation
+                                                ? 'detail-translated-content'
+                                                : undefined
+                                            }
+                                            className="whitespace-pre-wrap text-[15px] sm:text-base leading-relaxed text-ink-primary break-words"
+                                          >
+                                            <HashtagText
+                                              content={
+                                                postTranslation.isShowingTranslation &&
+                                                postTranslation.translation
+                                                  ? postTranslation.translation
+                                                      .translatedContent
+                                                  : post.content
+                                              }
+                                              mentions={post.mentions}
+                                              onSelectTag={handleSelectTag}
+                                              onSelectMention={
+                                                handleSelectMention
+                                              }
+                                            />
+                                          </p>
+                                          {postTranslation.isShowingTranslation &&
+                                            postTranslation.attributionText && (
+                                              <p
+                                                data-testid="detail-translation-meta"
+                                                className="text-xs text-ink-muted"
+                                              >
+                                                {
+                                                  postTranslation.attributionText
+                                                }
+                                              </p>
+                                            )}
+                                          {postTranslation.errorMessage && (
+                                            <p
+                                              role="status"
+                                              data-testid="detail-translation-error"
+                                              className="text-xs text-danger-fg"
+                                            >
+                                              {postTranslation.errorMessage}
+                                            </p>
+                                          )}
+                                        </>
                                       )}
 
                                       {post.poll ? (
@@ -3957,6 +4003,36 @@ export function PostDetailView({
                     <span>{formatLanguageShortLabel(post.language)}</span>
                   </span>
                 )}
+                {post.language &&
+                  !authorBlocked &&
+                  !authorMuted &&
+                  postTranslation.canTranslate && (
+                    <button
+                      type="button"
+                      data-testid="detail-translate-btn"
+                      disabled={postTranslation.isLoading}
+                      aria-pressed={postTranslation.isShowingTranslation}
+                      aria-busy={postTranslation.isLoading}
+                      aria-label={postTranslation.buttonAriaLabel}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void postTranslation.toggleTranslation(e);
+                      }}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60',
+                        postTranslation.isShowingTranslation
+                          ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
+                          : 'bg-surface-muted text-accent-text hover:bg-accent-soft/70',
+                      )}
+                    >
+                      {postTranslation.isLoading ? (
+                        <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                      ) : (
+                        <Languages className="h-3 w-3 shrink-0" />
+                      )}
+                      <span>{postTranslation.buttonLabel}</span>
+                    </button>
+                  )}
                 {post.visibility && post.visibility !== 'public' && (
                   <span
                     data-testid="detail-visibility-badge"

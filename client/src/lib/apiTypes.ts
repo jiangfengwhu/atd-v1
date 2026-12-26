@@ -194,6 +194,17 @@ export interface PostMentionItem {
   officialBadge?: string;
 }
 
+export interface PostTranslationResponse {
+  postId: string;
+  sourceLang: PostLanguageCode | null;
+  targetLang: PostLanguageCode;
+  translatedContent: string;
+  provider: string;
+  providerLabel: string;
+  cached: boolean;
+  updatedAt: string;
+}
+
 export type FeedbackTicketStatus =
   'pending' | 'confirmed' | 'in_progress' | 'launched' | 'closed';
 

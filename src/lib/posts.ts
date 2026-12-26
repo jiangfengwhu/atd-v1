@@ -83,6 +83,11 @@ export function buildDeletePostsCascadeStatements(
       )
       .bind(...uniqueIds),
     db
+      .prepare(
+        `DELETE FROM post_translations WHERE post_id IN (${placeholders})`,
+      )
+      .bind(...uniqueIds),
+    db
       .prepare(`DELETE FROM post_mentions WHERE post_id IN (${placeholders})`)
       .bind(...uniqueIds),
     db
