@@ -9,6 +9,7 @@ import type {
   MutedWordItem,
   MutedWordTarget,
   MuteThreadResponse,
+  MyReportsListResponse,
   ReportReasonCategory,
   ReportStatus,
   ReportTargetType,
@@ -145,3 +146,18 @@ export const submitReport = (payload: {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+
+export const listMyReports = (params?: {
+  status?: 'all' | ReportStatus;
+  limit?: number;
+  offset?: number;
+}) => {
+  const query = new URLSearchParams();
+  if (params?.status) query.set('status', params.status);
+  if (params?.limit !== undefined) query.set('limit', String(params.limit));
+  if (params?.offset !== undefined) query.set('offset', String(params.offset));
+  const qs = query.toString();
+  return requestJson<MyReportsListResponse>(
+    `/api/reports/mine${qs ? `?${qs}` : ''}`,
+  );
+};

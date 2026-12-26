@@ -5,6 +5,7 @@ import type { AuthGateCardProps } from '@/components/AuthGateCard';
 import type { CuratedListMetaUpdate } from '@/components/CuratedListDetailView';
 import type { ReportTarget } from '@/components/ReportDialog';
 import { ViewFallback } from '@/components/ResilienceFallbacks';
+import type { SafetyListsTab } from '@/components/SafetyListsDialog';
 import type { StarterPackMetaUpdate } from '@/components/StarterPackDetailView';
 import type { ShowToastFn } from '@/components/ui/toast';
 import type { PostSyncState, ShareSyncState } from '@/hooks/usePostActions';
@@ -196,6 +197,7 @@ export interface CommunitySecondaryViewsProps {
   onMessagesUnreadUpdated: (count: number) => void;
   onActiveMessagePeerChange: (active: boolean) => void;
   onGoMessages: () => void;
+  onOpenSafetyLists?: (tab?: SafetyListsTab) => void;
 }
 
 export function CommunitySecondaryViews({
@@ -270,6 +272,7 @@ export function CommunitySecondaryViews({
   onMessagesUnreadUpdated,
   onActiveMessagePeerChange,
   onGoMessages,
+  onOpenSafetyLists,
 }: CommunitySecondaryViewsProps) {
   return (
     <>
@@ -314,6 +317,7 @@ export function CommunitySecondaryViews({
             onManageBookmarkCollections={onManageBookmarkCollections}
             onToast={onToast}
             onOpenAuthor={onOpenUserProfile}
+            onOpenSafetyLists={onOpenSafetyLists}
             onSelectTag={onSelectTagFromAnyView}
             onPostLoaded={(loadedPost, loadErr, loadMeta) => {
               onDetailPostMetaChange({
@@ -471,6 +475,7 @@ export function CommunitySecondaryViews({
                 onUnreadUpdated={onNotificationsUnreadUpdated}
                 onOpenPost={onOpenPost}
                 onOpenUserProfile={onOpenUserProfile}
+                onOpenSafetyLists={onOpenSafetyLists}
                 onToast={onToast}
               />
             </React.Suspense>
@@ -502,6 +507,7 @@ export function CommunitySecondaryViews({
                 initialPeerId={messagePeerId}
                 onOpenPost={onOpenPost}
                 onOpenUserProfile={onOpenUserProfile}
+                onOpenSafetyLists={onOpenSafetyLists}
                 onUnreadUpdated={onMessagesUnreadUpdated}
                 onActivePeerChange={onActiveMessagePeerChange}
               />

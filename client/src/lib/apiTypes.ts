@@ -1029,7 +1029,8 @@ export type NotificationType =
   | 'quote'
   | 'new_post'
   | 'poll'
-  | 'post_edit';
+  | 'post_edit'
+  | 'report_resolved';
 
 export interface UnreadByType {
   comment: number;
@@ -1042,6 +1043,7 @@ export interface UnreadByType {
   new_post: number;
   poll: number;
   post_edit: number;
+  report_resolved: number;
 }
 
 export type NotificationFilterAction = 'accept' | 'filter' | 'drop';
@@ -1130,6 +1132,42 @@ export interface MutedThreadsListResponse {
   threads: MutedThreadItem[];
   total: number;
   hasMore: boolean;
+}
+
+export interface MyReportSnapshotSummary {
+  targetType: ReportTargetType;
+  authorNickname: string;
+  previewText: string;
+}
+
+export interface MyReportItem {
+  id: string;
+  targetType: ReportTargetType;
+  targetId: string;
+  reasonCategory: ReportReasonCategory;
+  reasonLabel: string;
+  details: string;
+  status: ReportStatus;
+  statusLabel: string;
+  resolutionNote: string;
+  handledAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  snapshotSummary: MyReportSnapshotSummary;
+}
+
+export interface MyReportCounts {
+  all: number;
+  pending: number;
+  resolved: number;
+  dismissed: number;
+}
+
+export interface MyReportsListResponse {
+  reports: MyReportItem[];
+  total: number;
+  hasMore: boolean;
+  counts: MyReportCounts;
 }
 
 export interface UserStarterPackCreator {

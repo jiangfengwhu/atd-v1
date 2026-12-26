@@ -4,6 +4,7 @@ import {
   BellOff,
   Check,
   Download,
+  Flag,
   Hash,
   Layers,
   Loader2,
@@ -67,7 +68,11 @@ import {
   type MutedWordContext,
   type MutedWordItem,
   type MutedWordTarget,
+  type MyReportCounts,
+  type MyReportItem,
   type PostSubscriptionPolicy,
+  type ReportStatus,
+  type ReportTargetType,
   type UserProfile,
 } from '@/lib/api';
 import {
@@ -328,7 +333,306 @@ function SafetyListErrorState({
 }
 
 export type SafetyListsTab =
-  'privacy' | 'blocks' | 'mutes' | 'words' | 'threads' | 'moderation_lists';
+  | 'privacy'
+  | 'blocks'
+  | 'mutes'
+  | 'words'
+  | 'threads'
+  | 'moderation_lists'
+  | 'reports';
+
+const MY_REPORTS_PAGE_SIZE = 20;
+
+const MY_REPORT_TARGET_LABELS: Record<ReportTargetType, string> = {
+  post: '动态',
+  comment: '评论',
+  user: '用户',
+  message: '私信',
+  moderation_list: '治理名单',
+};
+
+type MyReportFilterStatus = 'all' | ReportStatus;
+
+const MY_REPORT_FILTER_OPTIONS: Array<{
+  value: MyReportFilterStatus;
+  label: string;
+}> = [
+  { value: 'all', label: '全部' },
+  { value: 'pending', label: '待处理' },
+  { value: 'resolved', label: '已处理' },
+  { value: 'dismissed', label: '已驳回' },
+];
+
+const MY_REPORT_STATUS_BADGE_CLASS: Record<ReportStatus, string> = {
+  pending: 'border border-warning-border/40 bg-warning-bg/75 text-warning-fg',
+  resolved: 'border border-success-border/40 bg-success-bg/75 text-success-fg',
+  dismissed: 'border border-line-subtle bg-surface-muted text-ink-secondary',
+};
+
+const EMPTY_MY_REPORT_COUNTS: MyReportCounts = {
+  all: 0,
+  pending: 0,
+  resolved: 0,
+  dismissed: 0,
+};
+
+function MyReportsTabSection({
+  active,
+  onTotalUpdated,
+}: {
+  active: boolean;
+  onTotalUpdated?: (total: number) => void;
+}) {
+  const [statusFilter, setStatusFilter] =
+    React.useState<MyReportFilterStatus>('all');
+  const [reports, setReports] = React.useState<MyReportItem[]>([]);
+  const [counts, setCounts] = React.useState<MyReportCounts>(
+    EMPTY_MY_REPORT_COUNTS,
+  );
+  const [hasMore, setHasMore] = React.useState(false);
+  const [loading, setLoading] = React.useState(false);
+  const [loadingMore, setLoadingMore] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const requestSeqRef = React.useRef(0);
+
+  const loadReports = React.useCallback(
+    async (
+      nextStatus: MyReportFilterStatus,
+      options?: { append?: boolean; offset?: number },
+    ) => {
+      const seq = ++requestSeqRef.current;
+      const append = options?.append === true;
+      const offset = options?.offset ?? 0;
+      if (append) {
+        setLoadingMore(true);
+      } else {
+        setLoading(true);
+      }
+      setError(null);
+      try {
+        const res = await api.listMyReports({
+          status: nextStatus,
+          limit: MY_REPORTS_PAGE_SIZE,
+          offset,
+        });
+        if (seq !== requestSeqRef.current) return;
+        setReports((prev) =>
+          append ? [...prev, ...res.reports] : res.reports,
+        );
+        setCounts(res.counts);
+        setHasMore(res.hasMore);
+        onTotalUpdated?.(res.counts.all);
+      } catch (err) {
+        if (seq !== requestSeqRef.current) return;
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : '加载举报记录失败，请稍后重试',
+        );
+      } finally {
+        if (seq === requestSeqRef.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
+      }
+    },
+    [onTotalUpdated],
+  );
+
+  React.useEffect(() => {
+    if (!active) return;
+    void loadReports(statusFilter, { append: false, offset: 0 });
+  }, [active, statusFilter, loadReports]);
+
+  return (
+    <div className="space-y-3" data-testid="safety-reports-panel">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {MY_REPORT_FILTER_OPTIONS.map((opt) => {
+          const selected = statusFilter === opt.value;
+          const count = counts[opt.value];
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              data-testid={`safety-reports-filter-${opt.value}`}
+              onClick={() => setStatusFilter(opt.value)}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition',
+                selected
+                  ? 'border-accent bg-accent-soft text-accent-text'
+                  : 'border-line-subtle bg-surface-card text-ink-secondary hover:bg-surface-hover',
+              )}
+            >
+              <span>{opt.label}</span>
+              <span className="text-[11px] opacity-80">({count})</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {loading ? (
+        <div className="flex items-center justify-center py-10">
+          <Loader2 className="h-5 w-5 animate-spin text-accent" />
+        </div>
+      ) : error && reports.length === 0 ? (
+        <div
+          data-testid="safety-reports-error-state"
+          className="rounded-xl border border-danger-border bg-danger-soft/40 p-5 text-center"
+        >
+          <p className="text-xs text-danger-text">{error}</p>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="safety-reports-retry-btn"
+            onClick={() =>
+              void loadReports(statusFilter, { append: false, offset: 0 })
+            }
+            className="mt-3 h-7 gap-1 px-3 text-xs"
+          >
+            <RotateCcw className="h-3 w-3" />
+            重新加载
+          </Button>
+        </div>
+      ) : reports.length === 0 ? (
+        <div
+          data-testid="safety-reports-empty-state"
+          className="rounded-xl border border-dashed border-line-default bg-surface-subtle/60 px-4 py-8 text-center"
+        >
+          <Flag className="mx-auto mb-2 h-6 w-6 text-ink-muted" />
+          <p className="text-sm font-medium text-ink-primary">
+            {statusFilter === 'all' ? '暂无举报记录' : '当前筛选下暂无举报记录'}
+          </p>
+          <p className="mt-1 text-xs text-ink-muted">
+            你在社区中提交的动态、评论、用户、私信或治理名单举报，处理进度与结案说明都会在这里展示。
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {error && (
+            <Banner
+              variant="danger"
+              action={
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    void loadReports(statusFilter, {
+                      append: true,
+                      offset: reports.length,
+                    })
+                  }
+                  className="h-7 gap-1 px-2.5 text-xs"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  重试
+                </Button>
+              }
+            >
+              {error}
+            </Banner>
+          )}
+          {reports.map((report) => {
+            const targetLabel =
+              MY_REPORT_TARGET_LABELS[report.targetType] ?? '内容';
+            return (
+              <div
+                key={report.id}
+                data-testid={`safety-report-item-${report.id}`}
+                className="rounded-xl border border-line-subtle bg-surface-card p-3 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center rounded-md bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
+                      {targetLabel}
+                    </span>
+                    <span className="text-xs font-semibold text-ink-primary">
+                      {report.reasonLabel}
+                    </span>
+                  </div>
+                  <span
+                    className={cn(
+                      'inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold',
+                      MY_REPORT_STATUS_BADGE_CLASS[report.status],
+                    )}
+                  >
+                    {report.statusLabel}
+                  </span>
+                </div>
+
+                {(report.snapshotSummary.authorNickname ||
+                  report.snapshotSummary.previewText) && (
+                  <div className="rounded-lg bg-surface-subtle px-2.5 py-2 text-xs text-ink-secondary space-y-0.5">
+                    {report.snapshotSummary.authorNickname && (
+                      <p className="font-medium text-ink-primary">
+                        对象：{report.snapshotSummary.authorNickname}
+                      </p>
+                    )}
+                    {report.snapshotSummary.previewText && (
+                      <p className="line-clamp-2">
+                        {report.snapshotSummary.previewText}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {report.details && (
+                  <p className="text-xs text-ink-secondary">
+                    <span className="font-medium text-ink-muted">
+                      补充说明：
+                    </span>
+                    {report.details}
+                  </p>
+                )}
+
+                {report.resolutionNote && (
+                  <div className="rounded-lg border border-line-subtle bg-accent-soft/30 px-2.5 py-1.5 text-xs text-ink-primary">
+                    <span className="font-semibold text-accent-text">
+                      结案说明：
+                    </span>
+                    {report.resolutionNote}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
+                  <span>提交于 {formatRelativeTime(report.createdAt)}</span>
+                  {report.handledAt && (
+                    <span>处理于 {formatRelativeTime(report.handledAt)}</span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+
+          {hasMore && (
+            <div className="flex justify-center pt-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="safety-reports-load-more-btn"
+                disabled={loadingMore}
+                onClick={() =>
+                  void loadReports(statusFilter, {
+                    append: true,
+                    offset: reports.length,
+                  })
+                }
+                className="h-8 gap-1.5 px-4 text-xs"
+              >
+                {loadingMore && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                加载更多
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 interface SafetyListsSharedProps {
   user?: UserProfile | null;
@@ -370,6 +674,7 @@ export function SafetyListsPanel({
   const [moderationListsCount, setModerationListsCount] = React.useState<
     number | null
   >(null);
+  const [reportsCount, setReportsCount] = React.useState<number | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [exportingCsv, setExportingCsv] = React.useState(false);
   const [importTarget, setImportTarget] = React.useState<{
@@ -772,7 +1077,8 @@ export function SafetyListsPanel({
       exportingCsv ||
       tab === 'threads' ||
       tab === 'privacy' ||
-      tab === 'moderation_lists'
+      tab === 'moderation_lists' ||
+      tab === 'reports'
     )
       return;
     const categoryMap: Record<
@@ -811,71 +1117,74 @@ export function SafetyListsPanel({
 
   return (
     <div className="space-y-4">
-      {tab !== 'threads' && tab !== 'privacy' && tab !== 'moderation_lists' && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2">
-          <span className="text-[11px] text-ink-secondary">
-            支持 UTF-8 CSV 批量导入与导出，方便备份或跨账号迁移
-          </span>
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              data-testid="safety-import-csv-btn"
-              disabled={exportingCsv || loading}
-              onClick={() => {
-                const categoryMap: Record<
-                  'blocks' | 'mutes' | 'words',
-                  { category: ExportCsvCategory; title: string }
-                > = {
-                  blocks: { category: 'blocks', title: '拉黑名单' },
-                  mutes: { category: 'mutes', title: '屏蔽名单' },
-                  words: { category: 'muted_words', title: '屏蔽词规则' },
-                };
-                setImportTarget(categoryMap[tab]);
-              }}
-              className="h-7 px-2.5 text-xs"
-            >
-              <Upload className="h-3 w-3" />
-              导入当前 CSV
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              data-testid="safety-export-csv-btn"
-              disabled={exportingCsv || loading}
-              onClick={() => void handleExportActiveTabCsv()}
-              className="h-7 px-2.5 text-xs"
-            >
-              {exportingCsv ? (
-                <>
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                  导出中
-                </>
-              ) : (
-                <>
-                  <Download className="h-3 w-3" />
-                  导出当前 CSV
-                </>
-              )}
-            </Button>
-            {onOpenDataExport && (
-              <button
+      {tab !== 'threads' &&
+        tab !== 'privacy' &&
+        tab !== 'moderation_lists' &&
+        tab !== 'reports' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2">
+            <span className="text-[11px] text-ink-secondary">
+              支持 UTF-8 CSV 批量导入与导出，方便备份或跨账号迁移
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
                 type="button"
-                data-testid="safety-open-export-center-btn"
+                variant="outline"
+                size="sm"
+                data-testid="safety-import-csv-btn"
+                disabled={exportingCsv || loading}
                 onClick={() => {
-                  onRequestClose?.();
-                  onOpenDataExport();
+                  const categoryMap: Record<
+                    'blocks' | 'mutes' | 'words',
+                    { category: ExportCsvCategory; title: string }
+                  > = {
+                    blocks: { category: 'blocks', title: '拉黑名单' },
+                    mutes: { category: 'mutes', title: '屏蔽名单' },
+                    words: { category: 'muted_words', title: '屏蔽词规则' },
+                  };
+                  setImportTarget(categoryMap[tab]);
                 }}
-                className="text-xs font-semibold text-accent-text transition hover:underline"
+                className="h-7 px-2.5 text-xs"
               >
-                导出中心
-              </button>
-            )}
+                <Upload className="h-3 w-3" />
+                导入当前 CSV
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="safety-export-csv-btn"
+                disabled={exportingCsv || loading}
+                onClick={() => void handleExportActiveTabCsv()}
+                className="h-7 px-2.5 text-xs"
+              >
+                {exportingCsv ? (
+                  <>
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    导出中
+                  </>
+                ) : (
+                  <>
+                    <Download className="h-3 w-3" />
+                    导出当前 CSV
+                  </>
+                )}
+              </Button>
+              {onOpenDataExport && (
+                <button
+                  type="button"
+                  data-testid="safety-open-export-center-btn"
+                  onClick={() => {
+                    onRequestClose?.();
+                    onOpenDataExport();
+                  }}
+                  className="text-xs font-semibold text-accent-text transition hover:underline"
+                >
+                  导出中心
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
       <Tabs.Root
         value={tab}
@@ -944,6 +1253,15 @@ export function SafetyListsPanel({
             <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
             治理名单
             {moderationListsCount !== null ? ` (${moderationListsCount})` : ''}
+          </Tabs.Trigger>
+          <Tabs.Trigger
+            value="reports"
+            data-testid="safety-tab-reports"
+            className={SAFETY_TAB_TRIGGER_BASE_CLASS}
+          >
+            <Flag className="h-3.5 w-3.5 shrink-0" />
+            举报记录
+            {reportsCount !== null ? ` (${reportsCount})` : ''}
           </Tabs.Trigger>
         </Tabs.List>
 
@@ -1503,6 +1821,13 @@ export function SafetyListsPanel({
             </LazySectionBoundary>
           )}
         </Tabs.Content>
+
+        <Tabs.Content value="reports" className="space-y-4">
+          <MyReportsTabSection
+            active={active && tab === 'reports'}
+            onTotalUpdated={setReportsCount}
+          />
+        </Tabs.Content>
       </Tabs.Root>
 
       {pendingRemoval !== null && (
@@ -1569,7 +1894,7 @@ export function SafetyListsDialog({
           <DialogHeader className="min-w-0 flex-1 space-y-1">
             <DialogTitle>隐私与屏蔽</DialogTitle>
             <DialogDescription>
-              管理私密账号与关注审批，以及已拉黑用户、已屏蔽用户、屏蔽词规则、静音对话与治理名单。
+              管理私密账号与关注审批，以及已拉黑用户、已屏蔽用户、屏蔽词规则、静音对话、治理名单与举报记录。
             </DialogDescription>
           </DialogHeader>
         </div>

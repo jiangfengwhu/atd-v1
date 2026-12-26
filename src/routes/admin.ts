@@ -18,7 +18,11 @@ import {
   replyAndTransitionFeedbackTicket,
   serializeFeedbackTicket,
 } from '../lib/feedback-tickets';
-import { getOfficialFeedbackAuthor } from '../lib/official';
+import { createOrUpdateNotification } from '../lib/notifications';
+import {
+  getOfficialFeedbackAuthor,
+  OFFICIAL_FEEDBACK_USER_ID,
+} from '../lib/official';
 import {
   deleteCommentCascade,
   deleteCommentReplyCascade,
@@ -1102,10 +1106,36 @@ protectedAdmin.get('/reports', async (c) => {
   });
 });
 
+const REPORT_TARGET_TYPE_LABELS: Record<ReportTargetType, string> = {
+  post: '动态',
+  comment: '评论',
+  user: '用户',
+  message: '私信',
+  moderation_list: '治理名单',
+};
+
+function buildReportResolvedNotificationPreview(params: {
+  targetType: ReportTargetType;
+  reasonCategory: ReportReasonCategory;
+  status: 'resolved' | 'dismissed';
+  resolutionNote: string;
+}): string {
+  const targetLabel = REPORT_TARGET_TYPE_LABELS[params.targetType] ?? '内容';
+  const reasonLabel =
+    REPORT_REASON_LABELS[params.reasonCategory] ?? REPORT_REASON_LABELS.other;
+  const statusLabel = REPORT_STATUS_LABELS[params.status];
+  const base = `你举报的${targetLabel}（${reasonLabel}）${statusLabel}`;
+  const note = params.resolutionNote.trim();
+  if (!note) {
+    return base.slice(0, 160);
+  }
+  return `${base}：${note}`.slice(0, 160);
+}
+
 protectedAdmin.patch('/reports/:id', async (c) => {
   const reportId = c.req.param('id');
   const existing = await c.env.DB.prepare(
-    `SELECT id, target_type, target_id, status, resolution_note
+    `SELECT id, reporter_id, target_type, target_id, reason_category, status, resolution_note
      FROM content_reports
      WHERE id = ?
      LIMIT 1`,
@@ -1113,8 +1143,10 @@ protectedAdmin.patch('/reports/:id', async (c) => {
     .bind(reportId)
     .first<{
       id: string;
+      reporter_id: string;
       target_type: ReportTargetType;
       target_id: string;
+      reason_category: ReportReasonCategory;
       status: ReportStatus;
       resolution_note: string;
     }>();
@@ -1186,6 +1218,32 @@ protectedAdmin.patch('/reports/:id', async (c) => {
   )
     .bind(nextStatus, resolutionNote, handledAt, nowIso, reportId)
     .run();
+
+  if (
+    existing.reporter_id &&
+    nextStatus !== existing.status &&
+    (nextStatus === 'resolved' || nextStatus === 'dismissed')
+  ) {
+    const contentPreview = buildReportResolvedNotificationPreview({
+      targetType: existing.target_type,
+      reasonCategory: existing.reason_category,
+      status: nextStatus,
+      resolutionNote,
+    });
+    try {
+      await createOrUpdateNotification(c.env, {
+        recipientId: existing.reporter_id,
+        actorId: OFFICIAL_FEEDBACK_USER_ID,
+        type: 'report_resolved',
+        contentPreview,
+      });
+    } catch (err) {
+      console.error(
+        `[admin/reports] Failed to dispatch report_resolved notification for report ${reportId}:`,
+        err,
+      );
+    }
+  }
 
   return c.json({
     ok: true,

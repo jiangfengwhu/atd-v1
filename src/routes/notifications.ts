@@ -62,6 +62,7 @@ const VALID_TYPES = new Set([
   'new_post',
   'poll',
   'post_edit',
+  'report_resolved',
 ]);
 
 const VALID_QUERY_TYPES = new Set([...VALID_TYPES, 'filtered']);

@@ -19,6 +19,7 @@ import {
   Repeat2,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   UserCheck,
   UserPlus,
@@ -34,6 +35,7 @@ import {
 } from '@/components/ContentProtectionPrimitives';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { NotificationPreferencesDialog } from '@/components/NotificationPreferencesDialog';
+import type { SafetyListsTab } from '@/components/SafetyListsDialog';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
@@ -82,6 +84,7 @@ interface NotificationsViewProps {
     options?: { commentId?: string | null; openHistory?: boolean },
   ) => void;
   onOpenUserProfile: (userId: string) => void;
+  onOpenSafetyLists?: (tab?: SafetyListsTab) => void;
   onToast?: ShowToastFn;
 }
 
@@ -96,6 +99,7 @@ const FILTER_TABS: Array<{ value: FilterType; label: string }> = [
   { value: 'new_post', label: '新帖订阅' },
   { value: 'poll', label: '投票结果' },
   { value: 'post_edit', label: '动态编辑' },
+  { value: 'report_resolved', label: '举报结果' },
   { value: 'follow_request', label: '关注申请' },
   { value: 'filtered', label: '已过滤' },
 ];
@@ -154,6 +158,11 @@ const EMPTY_STATE_BY_FILTER: Record<
     description:
       '你转发或收藏的动态被原作者编辑后，更新提醒会第一时间出现在这里',
   },
+  report_resolved: {
+    title: '暂无举报处理结果',
+    description:
+      '你提交的内容或账号举报经管理员审核结案后，处理结果提醒会第一时间出现在这里',
+  },
   follow_request: {
     title: '暂无待审批关注申请',
     description: '开启私密账号后，新的关注申请会出现在这里等待你的批准或拒绝',
@@ -176,6 +185,7 @@ const EMPTY_UNREAD_BY_TYPE: UnreadByType = {
   new_post: 0,
   poll: 0,
   post_edit: 0,
+  report_resolved: 0,
 };
 
 function getTypeMeta(
@@ -246,6 +256,12 @@ function getTypeMeta(
       return {
         label: '编辑了你转发或收藏的动态',
         icon: Pencil,
+        variant: 'info',
+      };
+    case 'report_resolved':
+      return {
+        label: '举报处理结果已更新',
+        icon: ShieldCheck,
         variant: 'info',
       };
   }
@@ -394,6 +410,13 @@ function NotificationPreview({
           {item.actor.bio?.trim() || '请求关注你，批准后可查看你的仅关注者动态'}
         </p>
       );
+    case 'report_resolved':
+      return (
+        <p className="line-clamp-2 rounded-xl border border-line-subtle bg-surface-muted/60 px-3 py-1.5 text-xs text-ink-secondary">
+          {item.contentPreview ||
+            '你的举报已有新的处理结果，点击前往安全中心查看详情'}
+        </p>
+      );
   }
 }
 
@@ -402,6 +425,7 @@ export function NotificationsView({
   onUnreadUpdated,
   onOpenPost,
   onOpenUserProfile,
+  onOpenSafetyLists,
   onToast,
 }: NotificationsViewProps) {
   const [filter, setFilter] = React.useState<FilterType>('all');
@@ -1168,7 +1192,10 @@ export function NotificationsView({
     const isFilteredItem =
       filter === 'filtered' || Boolean(item.filteredReason);
     const isDeletedPost =
-      item.type !== 'follow' && item.type !== 'follow_request' && !item.post;
+      item.type !== 'follow' &&
+      item.type !== 'follow_request' &&
+      item.type !== 'report_resolved' &&
+      !item.post;
     if (isDeletedPost) {
       if (isFilteredItem) {
         onToast?.('原动态已被删除，无法跳转查看');
@@ -1191,6 +1218,11 @@ export function NotificationsView({
 
     if (item.type === 'follow' && isGroupedNotificationCard(item)) {
       toggleExpandGroup(item);
+      return;
+    }
+
+    if (item.type === 'report_resolved') {
+      onOpenSafetyLists?.('reports');
       return;
     }
 
@@ -1455,6 +1487,7 @@ export function NotificationsView({
               const isDeletedPost =
                 item.type !== 'follow' &&
                 item.type !== 'follow_request' &&
+                item.type !== 'report_resolved' &&
                 !item.post;
               const isFollowRequest = item.type === 'follow_request';
               const isFilteredItem =

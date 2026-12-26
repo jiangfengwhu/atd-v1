@@ -171,6 +171,7 @@ export interface CommunityDialogsHostProps {
   safetyListsOpen: boolean;
   safetyListsTab: SafetyListsTab;
   onSafetyListsOpenChange: (open: boolean) => void;
+  onOpenSafetyLists?: (tab?: SafetyListsTab) => void;
 
   accountSecurityOpen: boolean;
   accountSecurityTab: AccountSecurityTab;
@@ -304,6 +305,7 @@ export function CommunityDialogsHost({
   safetyListsOpen,
   safetyListsTab,
   onSafetyListsOpenChange,
+  onOpenSafetyLists,
   accountSecurityOpen,
   accountSecurityTab,
   onAccountSecurityOpenChange,
@@ -812,6 +814,11 @@ export function CommunityDialogsHost({
               onQuickBlocked={(_authorId, nickname) => {
                 onToast(`已拉黑 ${nickname || '该用户'}`);
               }}
+              onViewReports={
+                onOpenSafetyLists
+                  ? () => onOpenSafetyLists('reports')
+                  : undefined
+              }
             />
           </React.Suspense>
         </ErrorBoundary>

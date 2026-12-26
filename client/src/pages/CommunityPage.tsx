@@ -3395,7 +3395,7 @@ export function CommunityPage() {
   }, []);
 
   const handleOpenSafetyLists = React.useCallback(
-    (tab: 'privacy' | 'blocks' | 'mutes' | 'words' | 'threads' = 'blocks') => {
+    (tab: SafetyListsTab = 'blocks') => {
       setSafetyListsTab(tab);
       setSafetyListsOpen(true);
     },
@@ -5054,6 +5054,7 @@ export function CommunityPage() {
                       onPostShared={handlePostSharedCount}
                       onToast={showToast}
                       onOpenUserProfile={goUserProfile}
+                      onOpenSafetyLists={handleOpenSafetyLists}
                       onSelectTagFromAnyView={handleSelectTagFromAnyView}
                       onDetailPostMetaChange={(meta) =>
                         setDetailPostMeta({
@@ -5348,6 +5349,7 @@ export function CommunityPage() {
             safetyListsOpen={safetyListsOpen}
             safetyListsTab={safetyListsTab}
             onSafetyListsOpenChange={setSafetyListsOpen}
+            onOpenSafetyLists={handleOpenSafetyLists}
             accountSecurityOpen={accountSecurityOpen}
             accountSecurityTab={accountSecurityTab}
             onAccountSecurityOpenChange={setAccountSecurityOpen}

@@ -8,7 +8,8 @@ export type NotificationGroupType =
   | 'quote'
   | 'new_post'
   | 'poll'
-  | 'post_edit';
+  | 'post_edit'
+  | 'report_resolved';
 
 export interface NotificationActorLike {
   id: string;
