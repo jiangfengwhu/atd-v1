@@ -4793,10 +4793,42 @@ postRoutes.post('/:id/bookmark', async (c) => {
     return c.json({ error: '帖子不存在' }, 404);
   }
 
+  const rawBody = await c.req
+    .json<{ restoreCollectionIds?: unknown }>()
+    .catch(() => null);
+  const hasRestoreCollectionIds = Array.isArray(rawBody?.restoreCollectionIds);
+  const requestedRestoreCollectionIds = hasRestoreCollectionIds
+    ? Array.from(
+        new Set(
+          (rawBody.restoreCollectionIds as unknown[])
+            .filter((item): item is string => typeof item === 'string')
+            .map((item) => item.trim())
+            .filter((item) => item.length > 0),
+        ),
+      ).slice(0, 50)
+    : [];
+
   const alreadyBookmarked = Boolean(post.already_bookmarked);
   const nowIso = new Date().toISOString();
   let bookmarkDelta = 0;
-  if (alreadyBookmarked) {
+  let nextBookmarked = !alreadyBookmarked;
+  let removedCollectionIds: string[] | undefined;
+  let restoredCollectionIds: string[] | undefined;
+
+  if (alreadyBookmarked && !hasRestoreCollectionIds) {
+    nextBookmarked = false;
+    const removedColRows = await c.env.DB.prepare(
+      `SELECT collection_id
+       FROM bookmark_collection_items
+       WHERE user_id = ? AND post_id = ?
+       ORDER BY added_at ASC, collection_id ASC`,
+    )
+      .bind(user.id, postId)
+      .all<{ collection_id: string }>();
+    removedCollectionIds = (removedColRows.results ?? []).map(
+      (row) => row.collection_id,
+    );
+
     const [delRes] = await c.env.DB.batch([
       c.env.DB.prepare(
         'DELETE FROM post_bookmarks WHERE post_id = ? AND user_id = ?',
@@ -4809,13 +4841,52 @@ postRoutes.post('/:id/bookmark', async (c) => {
       bookmarkDelta = -1;
     }
   } else {
-    const insRes = await c.env.DB.prepare(
-      'INSERT OR IGNORE INTO post_bookmarks (post_id, user_id, created_at) VALUES (?, ?, ?)',
-    )
-      .bind(postId, user.id, nowIso)
-      .run();
+    nextBookmarked = true;
+    let validCollectionIds: string[] = [];
+    if (requestedRestoreCollectionIds.length > 0) {
+      const placeholders = requestedRestoreCollectionIds
+        .map(() => '?')
+        .join(',');
+      const ownedCols = await c.env.DB.prepare(
+        `SELECT id
+         FROM bookmark_collections
+         WHERE owner_id = ? AND id IN (${placeholders})`,
+      )
+        .bind(user.id, ...requestedRestoreCollectionIds)
+        .all<{ id: string }>();
+      const ownedSet = new Set((ownedCols.results ?? []).map((row) => row.id));
+      validCollectionIds = requestedRestoreCollectionIds.filter((id) =>
+        ownedSet.has(id),
+      );
+    }
+
+    const statements = [
+      c.env.DB.prepare(
+        'INSERT OR IGNORE INTO post_bookmarks (post_id, user_id, created_at) VALUES (?, ?, ?)',
+      ).bind(postId, user.id, nowIso),
+      ...validCollectionIds.map((collectionId) =>
+        c.env.DB.prepare(
+          `INSERT OR IGNORE INTO bookmark_collection_items (collection_id, post_id, user_id, added_at)
+           VALUES (?, ?, ?, ?)`,
+        ).bind(collectionId, postId, user.id, nowIso),
+      ),
+      ...(validCollectionIds.length > 0
+        ? [
+            c.env.DB.prepare(
+              `UPDATE bookmark_collections
+               SET updated_at = ?
+               WHERE owner_id = ? AND id IN (${validCollectionIds.map(() => '?').join(',')})`,
+            ).bind(nowIso, user.id, ...validCollectionIds),
+          ]
+        : []),
+    ];
+
+    const [insRes] = await c.env.DB.batch(statements);
     if (insRes.meta.changes && insRes.meta.changes > 0) {
       bookmarkDelta = 1;
+    }
+    if (hasRestoreCollectionIds) {
+      restoredCollectionIds = validCollectionIds;
     }
   }
 
@@ -4851,8 +4922,10 @@ postRoutes.post('/:id/bookmark', async (c) => {
 
   return c.json({
     ok: true,
-    bookmarked: !alreadyBookmarked,
+    bookmarked: nextBookmarked,
     bookmarksCount,
+    ...(removedCollectionIds !== undefined ? { removedCollectionIds } : {}),
+    ...(restoredCollectionIds !== undefined ? { restoredCollectionIds } : {}),
   });
 });
 

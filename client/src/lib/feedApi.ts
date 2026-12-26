@@ -435,10 +435,31 @@ export const recordPostView = (id: string) =>
     { method: 'POST' },
   );
 
-export const toggleBookmark = (id: string) =>
-  requestJson<{ ok: true; bookmarked: boolean; bookmarksCount: number }>(
+export interface ToggleBookmarkOptions {
+  restoreCollectionIds?: string[];
+}
+
+export interface ToggleBookmarkResponse {
+  ok: true;
+  bookmarked: boolean;
+  bookmarksCount: number;
+  removedCollectionIds?: string[];
+  restoredCollectionIds?: string[];
+}
+
+export const toggleBookmark = (id: string, options?: ToggleBookmarkOptions) =>
+  requestJson<ToggleBookmarkResponse>(
     `/api/posts/${encodeURIComponent(id)}/bookmark`,
-    { method: 'POST' },
+    {
+      method: 'POST',
+      ...(options?.restoreCollectionIds !== undefined
+        ? {
+            body: JSON.stringify({
+              restoreCollectionIds: options.restoreCollectionIds,
+            }),
+          }
+        : {}),
+    },
   );
 
 export const repostPost = (id: string) =>

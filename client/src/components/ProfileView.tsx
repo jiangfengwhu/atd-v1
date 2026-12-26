@@ -103,6 +103,11 @@ import {
   type RequireAuthHandler,
 } from '@/lib/authPrompt';
 import {
+  createUndoUnbookmarkHandler,
+  formatRestoreBookmarkToastMessage,
+  formatUnbookmarkToastMessage,
+} from '@/lib/bookmarkUndo';
+import {
   executeUnblockAndRefreshProfile,
   getProfileDmActionState,
 } from '@/lib/dm-state';
@@ -2718,6 +2723,10 @@ function ProfileViewInner({
     }
   };
 
+  const undoBookmarkInFlightRef = React.useRef<Set<string>>(new Set());
+  const loadedTabRef = React.useRef(loadedTab);
+  loadedTabRef.current = loadedTab;
+
   const {
     handleToggleLike: handleTogglePostLike,
     handleToggleBookmark: handleTogglePostBookmark,
@@ -2756,8 +2765,80 @@ function ProfileViewInner({
     },
     onBookmarkToggled: (postId, res) => {
       if (loadedTab === 'bookmarks' && !res.bookmarked && profile?.isSelf) {
+        const postItems = activity.items as PostItem[];
+        const removedIndex = postItems.findIndex((item) => item.id === postId);
+        const removedPost = removedIndex >= 0 ? postItems[removedIndex] : null;
+        const removedCollectionIds = res.removedCollectionIds ?? [];
+
         activity.removeItem(postId, true);
-      } else if (isPostTab) {
+        reconcileSelfProfileCounter('bookmark', postId, res.bookmarked);
+        onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
+
+        if (onToast) {
+          const handleUndo = createUndoUnbookmarkHandler({
+            postId,
+            removedCollectionIds,
+            inFlightIds: undoBookmarkInFlightRef.current,
+            restoreBookmark: api.toggleBookmark,
+            onRestored: (restored, restoredIds) => {
+              if (isMountedRef.current) {
+                if (
+                  loadedTabRef.current === 'bookmarks' &&
+                  profileRef.current?.isSelf
+                ) {
+                  if (removedPost) {
+                    activity.insertItemAt(
+                      {
+                        ...removedPost,
+                        bookmarkedByMe: true,
+                        bookmarksCount: restored.bookmarksCount,
+                      },
+                      removedIndex,
+                      true,
+                    );
+                  }
+                } else if (
+                  loadedTabRef.current === 'posts' ||
+                  loadedTabRef.current === 'media' ||
+                  loadedTabRef.current === 'likes'
+                ) {
+                  setPostItems((prev) =>
+                    patchPostInList(prev, postId, {
+                      bookmarkedByMe: true,
+                      bookmarksCount: restored.bookmarksCount,
+                    }),
+                  );
+                }
+                if (profileRef.current?.isSelf) {
+                  reconcileSelfProfileCounter('bookmark', postId, true);
+                }
+              }
+              onBookmarkChanged?.(
+                postId,
+                restored.bookmarked,
+                restored.bookmarksCount,
+              );
+              onToast(
+                formatRestoreBookmarkToastMessage(restoredIds),
+                'success',
+              );
+            },
+            onError: (message) => {
+              onToast(message, 'error');
+            },
+          });
+
+          onToast(formatUnbookmarkToastMessage(removedCollectionIds), {
+            duration: 5000,
+            action: {
+              label: '撤销',
+              onClick: handleUndo,
+            },
+          });
+        }
+        return;
+      }
+      if (isPostTab) {
         setPostItems((prev) =>
           patchPostInList(prev, postId, {
             bookmarkedByMe: res.bookmarked,
