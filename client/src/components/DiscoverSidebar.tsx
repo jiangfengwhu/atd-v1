@@ -7,7 +7,6 @@ import {
   RefreshCw,
   Rss,
   Sparkles,
-  UserCheck,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -15,10 +14,15 @@ import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import type { StructuredFilterValues } from '@/components/FeedFilterTrigger';
 import { FeedSearchBox } from '@/components/FeedSearchBox';
+import { FollowActionButton } from '@/components/FollowActionButton';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { Button } from '@/components/ui/button';
 import type { ShowToastFn } from '@/components/ui/toast';
-import { useFollowToggle } from '@/hooks/useFollowToggle';
+import {
+  computeOptimisticFollowState,
+  resolveFollowToggleResponse,
+  useFollowToggle,
+} from '@/hooks/useFollowToggle';
 import {
   ApiError,
   api,
@@ -213,16 +217,27 @@ function DiscoverCardsInner({
     const target = users.find((u) => u.id === targetId);
     if (!target) return;
 
-    const prevFollowing = target.isFollowing;
+    const {
+      prevFollowing,
+      prevRequested,
+      nextFollowing,
+      nextRequested,
+      optimisticDelta,
+    } = computeOptimisticFollowState({
+      isFollowing: target.isFollowing,
+      hasRequestedFollow: target.hasRequestedFollow,
+      isPrivate: target.isPrivate,
+    });
     const prevFollowersCount = target.followersCount;
-    const nextFollowing = !prevFollowing;
     const nextFollowersCount = Math.max(
       0,
-      prevFollowersCount + (nextFollowing ? 1 : -1),
+      prevFollowersCount + optimisticDelta,
     );
 
     await toggleFollow({
       targetId,
+      prevFollowing,
+      prevRequested,
       onOptimistic: () => {
         updateUsers((prev) =>
           prev.map((u) =>
@@ -230,6 +245,7 @@ function DiscoverCardsInner({
               ? {
                   ...u,
                   isFollowing: nextFollowing,
+                  hasRequestedFollow: nextRequested,
                   followersCount: nextFollowersCount,
                 }
               : u,
@@ -237,18 +253,20 @@ function DiscoverCardsInner({
         );
       },
       onSuccess: (res) => {
+        const resolved = resolveFollowToggleResponse(res);
         updateUsers((prev) =>
           prev.map((u) =>
             u.id === targetId
               ? {
                   ...u,
-                  isFollowing: res.following,
+                  isFollowing: resolved.following,
+                  hasRequestedFollow: resolved.requested,
                   followersCount: res.followersCount,
                 }
               : u,
           ),
         );
-        onFollowChanged?.(targetId, res.following);
+        onFollowChanged?.(targetId, resolved.following);
       },
       onRollback: () => {
         updateUsers((prev) =>
@@ -257,6 +275,7 @@ function DiscoverCardsInner({
               ? {
                   ...u,
                   isFollowing: prevFollowing,
+                  hasRequestedFollow: prevRequested,
                   followersCount: prevFollowersCount,
                 }
               : u,
@@ -267,7 +286,7 @@ function DiscoverCardsInner({
   };
 
   const unfollowedUsers = React.useMemo(
-    () => users.filter((u) => !u.isFollowing),
+    () => users.filter((u) => !u.isFollowing && !u.hasRequestedFollow),
     [users],
   );
 
@@ -296,16 +315,25 @@ function DiscoverCardsInner({
         );
 
       updateUsers((prev) =>
-        prev.map((u) =>
-          confirmedFollowingSet.has(u.id)
-            ? {
-                ...u,
-                isFollowing: true,
-                followersCount:
-                  u.followersCount + (followedSet.has(u.id) ? 1 : 0),
-              }
-            : u,
-        ),
+        prev.map((u) => {
+          if (confirmedFollowingSet.has(u.id)) {
+            return {
+              ...u,
+              isFollowing: true,
+              hasRequestedFollow: false,
+              followersCount:
+                u.followersCount + (followedSet.has(u.id) ? 1 : 0),
+            };
+          }
+          if (requestedSet.has(u.id)) {
+            return {
+              ...u,
+              isFollowing: false,
+              hasRequestedFollow: true,
+            };
+          }
+          return u;
+        }),
       );
 
       if (res.followedCount > 0 || requestedCount > 0) {
@@ -451,6 +479,7 @@ function DiscoverCardsInner({
                     <button
                       type="button"
                       data-testid="followed-topic-unfollow-btn"
+                      aria-busy={pending}
                       disabled={pending}
                       onClick={() =>
                         onToggleTopicFollow(item.tag, {
@@ -459,12 +488,18 @@ function DiscoverCardsInner({
                           forceFollowing: false,
                         })
                       }
-                      className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-danger-fg disabled:opacity-50"
+                      className="relative inline-flex shrink-0 items-center justify-center rounded-lg px-2 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-danger-fg disabled:opacity-50"
                     >
-                      {pending ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        '取消关注'
+                      <span className={cn(pending && 'opacity-0')}>
+                        取消关注
+                      </span>
+                      {pending && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                        >
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        </span>
                       )}
                     </button>
                   </div>
@@ -593,6 +628,7 @@ function DiscoverCardsInner({
                       type="button"
                       data-testid="trending-topic-follow-btn"
                       aria-pressed={topicFollowed}
+                      aria-busy={topicPending}
                       disabled={topicPending}
                       onClick={() =>
                         onToggleTopicFollow(topic.tag, {
@@ -601,18 +637,22 @@ function DiscoverCardsInner({
                         })
                       }
                       className={cn(
-                        'h-7 shrink-0 rounded-full px-3 text-[11px] font-semibold transition-colors disabled:opacity-50',
+                        'relative inline-flex h-7 shrink-0 items-center justify-center rounded-full px-3 text-[11px] font-semibold transition-colors disabled:opacity-50',
                         topicFollowed
                           ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
                           : 'border border-line-subtle bg-surface text-ink-primary hover:border-accent/50 hover:text-accent-text',
                       )}
                     >
-                      {topicPending ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : topicFollowed ? (
-                        '已关注'
-                      ) : (
-                        '关注'
+                      <span className={cn(topicPending && 'opacity-0')}>
+                        {topicFollowed ? '已关注' : '关注'}
+                      </span>
+                      {topicPending && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                        >
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        </span>
                       )}
                     </button>
                   ) : (
@@ -742,28 +782,18 @@ function DiscoverCardsInner({
                     </div>
                   </a>
 
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={u.isFollowing ? 'outline' : 'default'}
-                    disabled={pending || batchFollowing}
-                    onClick={() => handleToggleFollow(u.id)}
-                    className="h-7 shrink-0 rounded-full px-3 text-[11px] font-semibold"
-                  >
-                    {pending ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : u.isFollowing ? (
-                      <>
-                        <UserCheck className="h-3 w-3" />
-                        已关注
-                      </>
-                    ) : (
-                      <>
-                        <UserPlus className="h-3 w-3" />
-                        关注
-                      </>
+                  <FollowActionButton
+                    isFollowing={u.isFollowing}
+                    isRequested={Boolean(
+                      !u.isFollowing && u.hasRequestedFollow,
                     )}
-                  </Button>
+                    isPrivate={Boolean(u.isPrivate)}
+                    followsYou={Boolean(u.followsYou)}
+                    pending={pending}
+                    disabled={batchFollowing}
+                    onClick={() => void handleToggleFollow(u.id)}
+                    className="h-7 shrink-0 rounded-full px-3 text-[11px] font-semibold"
+                  />
                 </li>
               );
             })}

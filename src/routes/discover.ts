@@ -76,8 +76,11 @@ interface RecommendedUserRow {
   bio: string;
   is_official: number;
   official_badge: string;
+  is_private?: number;
   followers_count: number;
   posts_count: number;
+  has_requested_follow?: number;
+  follows_you?: number;
 }
 
 interface StarterPackUserRow extends RecommendedUserRow {
@@ -92,9 +95,12 @@ interface MappedRecommendedUser {
   bio: string;
   isOfficial: boolean;
   officialBadge?: string;
+  isPrivate: boolean;
   followersCount: number;
   postsCount: number;
   isFollowing: boolean;
+  hasRequestedFollow: boolean;
+  followsYou: boolean;
 }
 
 interface MappedStarterPackUser extends MappedRecommendedUser {
@@ -122,9 +128,12 @@ function mapRecommendedUser(
     bio: u.bio ?? '',
     isOfficial,
     ...(isOfficial ? { officialBadge: u.official_badge || '官方' } : {}),
+    isPrivate: Boolean(u.is_private),
     followersCount: Number(u.followers_count ?? 0),
     postsCount: Number(u.posts_count ?? 0),
     isFollowing: false,
+    hasRequestedFollow: Boolean(u.has_requested_follow),
+    followsYou: Boolean(u.follows_you),
   };
 
   if (options?.includeTopicPostsCount) {
@@ -144,8 +153,12 @@ const RECOMMENDED_USER_SELECT_COLUMNS = `u.id,
        COALESCE(up.bio, '') AS bio,
        CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
        COALESCE(oa.badge_label, '') AS official_badge,
+       COALESCE(u.is_private, 0) AS is_private,
        u.followers_count,
        u.posts_count`;
+
+const RECOMMENDED_USER_AUTH_RELATION_SELECT_COLUMNS = `CASE WHEN fr.requester_id IS NOT NULL THEN 1 ELSE 0 END AS has_requested_follow,
+       CASE WHEN uf_rev.follower_id IS NOT NULL THEN 1 ELSE 0 END AS follows_you`;
 
 const RECOMMENDED_USER_PROFILE_JOINS = `LEFT JOIN user_profiles up ON up.user_id = u.id
      LEFT JOIN official_accounts oa ON oa.user_id = u.id`;
@@ -157,6 +170,11 @@ const RECOMMENDED_USER_AUTH_BLOCK_JOINS = `LEFT JOIN user_blocks ub_out
        ON ub_out.blocker_id = ? AND ub_out.blocked_id = u.id
      LEFT JOIN user_blocks ub_in
        ON ub_in.blocker_id = u.id AND ub_in.blocked_id = ?`;
+
+const RECOMMENDED_USER_AUTH_RELATION_JOINS = `LEFT JOIN follow_requests fr
+       ON fr.requester_id = ? AND fr.target_id = u.id
+     LEFT JOIN user_follows uf_rev
+       ON uf_rev.follower_id = u.id AND uf_rev.following_id = ?`;
 
 const RECOMMENDED_USER_AUTH_WHERE_CLAUSES = [
   'u.id != ?',
@@ -183,11 +201,18 @@ function buildRecommendedUsersQuery(
 ): string {
   const selectParts = [
     RECOMMENDED_USER_SELECT_COLUMNS,
+    ...(options.authenticated
+      ? [RECOMMENDED_USER_AUTH_RELATION_SELECT_COLUMNS]
+      : []),
     ...(options.extraSelect ?? []),
   ];
   const joins = [
     ...(options.authenticated
-      ? [RECOMMENDED_USER_AUTH_FOLLOW_JOIN, RECOMMENDED_USER_AUTH_BLOCK_JOINS]
+      ? [
+          RECOMMENDED_USER_AUTH_FOLLOW_JOIN,
+          RECOMMENDED_USER_AUTH_BLOCK_JOINS,
+          RECOMMENDED_USER_AUTH_RELATION_JOINS,
+        ]
       : []),
     RECOMMENDED_USER_PROFILE_JOINS,
   ];
@@ -628,7 +653,7 @@ discoverRoutes.get('/recommended-users', async (c) => {
 
   const rows = viewerId
     ? await c.env.DB.prepare(DISCOVER_RECOMMENDED_USERS_QUERIES.authenticated)
-        .bind(viewerId, viewerId, viewerId, viewerId, limit)
+        .bind(viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, limit)
         .all<RecommendedUserRow>()
     : await c.env.DB.prepare(DISCOVER_RECOMMENDED_USERS_QUERIES.guest)
         .bind(limit)
@@ -705,7 +730,15 @@ discoverRoutes.get('/starter-packs', async (c) => {
       viewerId
         ? c.env.DB.prepare(
             DISCOVER_STARTER_PACK_QUERIES.fallbackUsersAuth,
-          ).bind(viewerId, viewerId, viewerId, viewerId, fallbackPoolLimit)
+          ).bind(
+            viewerId,
+            viewerId,
+            viewerId,
+            viewerId,
+            viewerId,
+            viewerId,
+            fallbackPoolLimit,
+          )
         : c.env.DB.prepare(DISCOVER_RECOMMENDED_USERS_QUERIES.guest).bind(
             fallbackPoolLimit,
           ),
@@ -735,6 +768,8 @@ discoverRoutes.get('/starter-packs', async (c) => {
               ).bind(
                 topic.tag,
                 STARTER_PACK_TOPIC_POST_WINDOW,
+                viewerId,
+                viewerId,
                 viewerId,
                 viewerId,
                 viewerId,

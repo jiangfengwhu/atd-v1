@@ -383,9 +383,12 @@ export interface RecommendedUserItem {
   bio: string;
   isOfficial?: boolean;
   officialBadge?: string;
+  isPrivate?: boolean;
   followersCount: number;
   postsCount: number;
   isFollowing: boolean;
+  hasRequestedFollow?: boolean;
+  followsYou?: boolean;
 }
 
 export interface StarterPackCreatorItem extends RecommendedUserItem {

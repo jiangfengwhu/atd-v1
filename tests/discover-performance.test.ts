@@ -268,6 +268,11 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
           .bind(userId, userId),
         db
           .prepare(
+            'DELETE FROM follow_requests WHERE requester_id = ? OR target_id = ?',
+          )
+          .bind(userId, userId),
+        db
+          .prepare(
             'DELETE FROM user_blocks WHERE blocker_id = ? OR blocked_id = ?',
           )
           .bind(userId, userId),
@@ -330,6 +335,8 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
         'viewer_1',
         'viewer_1',
         'viewer_1',
+        'viewer_1',
+        'viewer_1',
         6,
       ],
     );
@@ -349,15 +356,23 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
     );
     assert.doesNotMatch(
       topicAuthText,
-      /SCAN ub(?:_out|_in)?\b/i,
-      `Unexpected table scan on user_blocks:\n${topicAuthText}`,
+      /SCAN (?:ub(?:_out|_in)?|fr|uf_rev)\b/i,
+      `Unexpected table scan on user_blocks/follow_requests/uf_rev:\n${topicAuthText}`,
     );
 
     // 4. starter-packs auth fallback query uses idx_users_discover_rank AND two index point lookups for user_blocks
     const fallbackAuthPlan = await getQueryPlan(
       db,
       DISCOVER_STARTER_PACK_QUERIES.fallbackUsersAuth,
-      ['viewer_1', 'viewer_1', 'viewer_1', 'viewer_1', 16],
+      [
+        'viewer_1',
+        'viewer_1',
+        'viewer_1',
+        'viewer_1',
+        'viewer_1',
+        'viewer_1',
+        16,
+      ],
     );
     const fallbackAuthText = fallbackAuthPlan.join('\n');
     assert.match(
@@ -375,8 +390,8 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
     );
     assert.doesNotMatch(
       fallbackAuthText,
-      /SCAN ub(?:_out|_in)?\b/i,
-      `Unexpected table scan on user_blocks:\n${fallbackAuthText}`,
+      /SCAN (?:ub(?:_out|_in)?|fr|uf_rev)\b/i,
+      `Unexpected table scan on user_blocks/follow_requests/uf_rev:\n${fallbackAuthText}`,
     );
   });
 
@@ -967,6 +982,8 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
         viewerId,
         viewerId,
         viewerId,
+        viewerId,
+        viewerId,
         6,
       )
       .all();
@@ -1366,5 +1383,131 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
       dirAuthBBody.topics.find((t) => t.tag === tagB)?.isFollowing,
       true,
     );
+  });
+
+  it('GET /api/discover/recommended-users exposes isPrivate, hasRequestedFollow, and followsYou for authenticated users while preserving guest public cache isolation', async () => {
+    invalidatePublicApiCache();
+
+    const viewerEmail = `${RUN_PREFIX}_rec_viewer@example.com`;
+    const privateEmail = `${RUN_PREFIX}_rec_private@example.com`;
+    const mutualEmail = `${RUN_PREFIX}_rec_mutual@example.com`;
+    createdEmails.push(viewerEmail, privateEmail, mutualEmail);
+
+    const [viewer, privateUser, mutualUser] = await Promise.all([
+      registerUser(env, viewerEmail, `${RUN_PREFIX}_RecViewer`),
+      registerUser(env, privateEmail, `${RUN_PREFIX}_RecPrivate`),
+      registerUser(env, mutualEmail, `${RUN_PREFIX}_RecMutual`),
+    ]);
+    createdUserIds.push(viewer.id, privateUser.id, mutualUser.id);
+
+    const now = new Date().toISOString();
+    await db.batch([
+      // Boost followers_count so both test creators rank at the top of limit=10
+      db
+        .prepare(
+          'UPDATE users SET is_private = 1, followers_count = 999999, posts_count = 100 WHERE id = ?',
+        )
+        .bind(privateUser.id),
+      db
+        .prepare(
+          'UPDATE users SET is_private = 0, followers_count = 999998, posts_count = 100 WHERE id = ?',
+        )
+        .bind(mutualUser.id),
+      // Viewer has a pending follow request to privateUser
+      db
+        .prepare(
+          'INSERT INTO follow_requests (requester_id, target_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(viewer.id, privateUser.id, now),
+      // Both privateUser and mutualUser follow viewer
+      db
+        .prepare(
+          'INSERT INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(privateUser.id, viewer.id, now),
+      db
+        .prepare(
+          'INSERT INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(mutualUser.id, viewer.id, now),
+    ]);
+
+    // 1. Authenticated viewer sees accurate isPrivate, hasRequestedFollow, and followsYou
+    const authRes = await app.request(
+      'http://localhost/api/discover/recommended-users?limit=10',
+      { headers: { cookie: viewer.cookie } },
+      env,
+    );
+    assert.equal(authRes.status, 200);
+    assert.equal(authRes.headers.get('cache-control'), 'private, no-store');
+    assert.equal(authRes.headers.get('vary'), 'Cookie');
+
+    const authBody = (await authRes.json()) as {
+      users: Array<{
+        id: string;
+        isPrivate: boolean;
+        isFollowing: boolean;
+        hasRequestedFollow: boolean;
+        followsYou: boolean;
+      }>;
+    };
+    const authPrivate = authBody.users.find((u) => u.id === privateUser.id);
+    const authMutual = authBody.users.find((u) => u.id === mutualUser.id);
+    assert.ok(authPrivate, 'Expected privateUser in authenticated response');
+    assert.ok(authMutual, 'Expected mutualUser in authenticated response');
+    assert.equal(authPrivate.isPrivate, true);
+    assert.equal(authPrivate.isFollowing, false);
+    assert.equal(authPrivate.hasRequestedFollow, true);
+    assert.equal(authPrivate.followsYou, true);
+
+    assert.equal(authMutual.isPrivate, false);
+    assert.equal(authMutual.isFollowing, false);
+    assert.equal(authMutual.hasRequestedFollow, false);
+    assert.equal(authMutual.followsYou, true);
+
+    // 2. Guest request uses public cache and strictly defaults viewer relations to false
+    const guestMissStats = createStats();
+    const guestRes1 = await app.request(
+      'http://localhost/api/discover/recommended-users?limit=10',
+      {},
+      createEnv(createInstrumentedD1(db, guestMissStats)),
+    );
+    assert.equal(guestRes1.status, 200);
+    assert.equal(
+      guestRes1.headers.get('cache-control'),
+      'public, s-maxage=30, stale-while-revalidate=60',
+    );
+    assert.equal(guestRes1.headers.get('vary'), 'Cookie');
+    assert.equal(guestMissStats.roundTrips, 1);
+
+    const guestBody1 = (await guestRes1.json()) as {
+      users: Array<{
+        id: string;
+        isPrivate: boolean;
+        isFollowing: boolean;
+        hasRequestedFollow: boolean;
+        followsYou: boolean;
+      }>;
+    };
+    const guestPrivate = guestBody1.users.find((u) => u.id === privateUser.id);
+    const guestMutual = guestBody1.users.find((u) => u.id === mutualUser.id);
+    assert.ok(guestPrivate, 'Expected privateUser in guest response');
+    assert.ok(guestMutual, 'Expected mutualUser in guest response');
+    assert.equal(guestPrivate.isPrivate, true);
+    assert.equal(guestPrivate.hasRequestedFollow, false);
+    assert.equal(guestPrivate.followsYou, false);
+    assert.equal(guestMutual.isPrivate, false);
+    assert.equal(guestMutual.hasRequestedFollow, false);
+    assert.equal(guestMutual.followsYou, false);
+
+    // 3. Second guest request hits public cache with 0 D1 round-trips
+    const guestHitStats = createStats();
+    const guestRes2 = await app.request(
+      'http://localhost/api/discover/recommended-users?limit=10',
+      {},
+      createEnv(createInstrumentedD1(db, guestHitStats)),
+    );
+    assert.equal(guestRes2.status, 200);
+    assert.equal(guestHitStats.roundTrips, 0);
   });
 });
