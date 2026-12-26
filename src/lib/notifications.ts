@@ -3510,13 +3510,6 @@ export async function clearUnreadFollowRequestNotification(
   });
 }
 
-export async function getUnreadNotificationRecipientsForPost(
-  db: D1Database,
-  postId: string,
-): Promise<string[]> {
-  return getUnreadNotificationRecipientsForPosts(db, [postId]);
-}
-
 const UNREAD_RECIPIENTS_POST_CHUNK_SIZE = 50;
 
 export async function getUnreadNotificationRecipientsForPosts(

@@ -3473,7 +3473,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
   it('maintains topic_stats strictly for public posts across post-tags write helpers and idempotent migration 0059', async () => {
     const {
       buildInsertPostTagsStatements,
-      buildDeletePostTagsStatements,
+      buildDeletePostsTagsStatements,
       buildSyncPostTagsStatements,
       buildTopicHeatDeltaStatement,
     } = await import('../src/lib/post-tags');
@@ -3592,7 +3592,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
 
       // 4. Deleting followers post must NOT decrement tagPublic in topic_stats
       await rawDb.batch([
-        ...buildDeletePostTagsStatements(rawDb, folPostId, ts),
+        ...buildDeletePostsTagsStatements(rawDb, [folPostId], ts),
         rawDb.prepare('DELETE FROM posts WHERE id = ?').bind(folPostId),
       ]);
       const pubStatAfterFolDelete = await rawDb
@@ -3682,8 +3682,8 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       }
     } finally {
       await rawDb.batch([
-        ...buildDeletePostTagsStatements(rawDb, pubPostId, ts),
-        ...buildDeletePostTagsStatements(rawDb, unlPostId, ts),
+        ...buildDeletePostsTagsStatements(rawDb, [pubPostId], ts),
+        ...buildDeletePostsTagsStatements(rawDb, [unlPostId], ts),
         rawDb
           .prepare('DELETE FROM posts WHERE id IN (?, ?, ?)')
           .bind(pubPostId, folPostId, unlPostId),

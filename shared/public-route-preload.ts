@@ -7,10 +7,6 @@ const PUBLIC_ROUTE_MODULEPRELOAD_HREF_PATTERN =
   /^\/assets\/[A-Za-z0-9._-]+\.js$/;
 const COMMUNITY_ENTRY_HREF_PREFIX = '/assets/CommunityPage-';
 
-export interface PublicRoutePreloadManifest {
-  community: string[];
-}
-
 export interface PublicRouteModulePreloadCandidate {
   href: string;
   bytes: number;

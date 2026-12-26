@@ -166,20 +166,6 @@ export function buildDeletePostsTagsStatements(
   ];
 }
 
-/**
- * Returns statements that atomically subtract a deleted public post's count and heat_score
- * contribution from topic_stats, prune zero-post rows, and remove post_tags rows.
- * Non-public posts only remove their post_tags rows without mutating topic_stats.
- * Must be placed BEFORE deleting from posts / post_metrics in the same D1 batch.
- */
-export function buildDeletePostTagsStatements(
-  db: D1Database,
-  postId: string,
-  updatedAt: string,
-): D1PreparedStatement[] {
-  return buildDeletePostsTagsStatements(db, [postId], updatedAt);
-}
-
 const POST_HEAT_SUBQUERY_SQL = `(
   SELECT
     ${TOPIC_BASE_HEAT}
