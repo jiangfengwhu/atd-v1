@@ -85,6 +85,7 @@ import type {
   AccountSummary,
   PollSummary,
   PostItem,
+  PostVisibility,
   PublicUserProfile,
   QuotedPostSummary,
   RecommendedUserItem,
@@ -139,6 +140,7 @@ import {
   buildStarterPacksIndexHref,
   buildTopicRssHref,
   buildTopicsIndexHref,
+  buildUserRssHref,
   type FeedBrowserUrlOptions,
   type FeedSort,
   getBrowserUrlForView,
@@ -167,6 +169,11 @@ import {
   removeRecentSearch,
   subscribeRecentSearches,
 } from '@/lib/searchHistoryStorage';
+import {
+  buildPostOembedHref,
+  syncSeoHead,
+  USER_SEO_PAGE_SIZE,
+} from '@/lib/seo-head';
 import { setUserHoverCardViewer } from '@/lib/userHoverCardCache';
 import { cn } from '@/lib/utils';
 
@@ -454,11 +461,15 @@ export function CommunityPage() {
     postId: string;
     title: string | null;
     notFound: boolean;
+    visibility?: PostVisibility;
   } | null>(null);
   const [viewingProfileMeta, setViewingProfileMeta] = React.useState<{
     userId: string;
     nickname: string | null;
     notFound: boolean;
+    isPrivate?: boolean;
+    links?: PublicUserProfile['links'];
+    postsCount?: number;
   } | null>(null);
   const [viewingStarterPackMeta, setViewingStarterPackMeta] = React.useState<{
     packId: string;
@@ -466,6 +477,17 @@ export function CommunityPage() {
     creatorNickname?: string;
     notFound?: boolean;
   } | null>(null);
+  const [topicsPaginationMeta, setTopicsPaginationMeta] = React.useState<{
+    page: number;
+    totalPages: number;
+    isOutOfRange: boolean;
+  } | null>(null);
+  const [starterPacksPaginationMeta, setStarterPacksPaginationMeta] =
+    React.useState<{
+      page: number;
+      totalPages: number;
+      isOutOfRange: boolean;
+    } | null>(null);
   const [returnRoute, setReturnRoute] = React.useState<{
     view: Exclude<ActiveNav, 'post'>;
     profileUserId: string | null;
@@ -1038,6 +1060,7 @@ export function CommunityPage() {
     total,
     baseOffset,
     hasMore,
+    hasLoaded,
     loading,
     loadingMore,
     error,
@@ -1223,6 +1246,15 @@ export function CommunityPage() {
       viewingProfileMeta?.userId === targetProfileId
         ? viewingProfileMeta
         : null;
+    const matchedTopicsPagination =
+      activeNav === 'topics' && topicsPaginationMeta?.page === topicsPage
+        ? topicsPaginationMeta
+        : null;
+    const matchedStarterPacksPagination =
+      activeNav === 'starter_packs' &&
+      starterPacksPaginationMeta?.page === starterPacksPage
+        ? starterPacksPaginationMeta
+        : null;
 
     const nextTitle = resolveCommunityPageTitle({
       activeNav,
@@ -1232,6 +1264,7 @@ export function CommunityPage() {
       page,
       topicsPage,
       starterPacksPage,
+      profilePage,
       detailPostMeta: matchedPostMeta,
       fallbackPostTitle: cachedPost
         ? `${extractPostHeadline(cachedPost.content, 60)} - ${cachedPost.author.nickname}`
@@ -1249,10 +1282,87 @@ export function CommunityPage() {
       document.title = nextTitle;
     }
 
+    const origin = window.location.origin;
+    const hasNonIndexableFeedFilter = Boolean(
+      activeListId.trim() ||
+        activeQuery.trim() ||
+        authorFilter.trim() ||
+        sinceFilter.trim() ||
+        untilFilter.trim() ||
+        langFilter.trim() ||
+        sort === 'following' ||
+        sort === 'hot',
+    );
+    const isFeedPaginationReady =
+      activeNav === 'feed' &&
+      hasLoaded &&
+      !loading &&
+      !error &&
+      feedLoadedKeyRef.current === currentFeedKey;
+    const feedTotalPages = isFeedPaginationReady
+      ? Math.max(1, Math.ceil(total / FEED_PAGE_SIZE))
+      : undefined;
+    const profileTotalPages =
+      activeNav === 'profile' &&
+      matchedProfileMeta &&
+      typeof matchedProfileMeta.postsCount === 'number'
+        ? Math.max(
+            1,
+            Math.ceil(matchedProfileMeta.postsCount / USER_SEO_PAGE_SIZE),
+          )
+        : undefined;
+    const isSelfProfileView = Boolean(
+      activeNav === 'profile' &&
+        (!viewingUserId ||
+          viewingUserId === 'me' ||
+          (user?.id && viewingUserId === user.id)),
+    );
+    const isCanonicalPending =
+      (activeNav === 'feed' &&
+        !detailPostId &&
+        page > 1 &&
+        !hasNonIndexableFeedFilter &&
+        !isFeedPaginationReady) ||
+      (activeNav === 'topics' && topicsPage > 1 && !matchedTopicsPagination) ||
+      (activeNav === 'starter_packs' &&
+        starterPacksPage > 1 &&
+        !matchedStarterPacksPagination) ||
+      (activeNav === 'post' &&
+        Boolean(detailPostId) &&
+        !matchedPostMeta &&
+        !cachedPost) ||
+      (activeNav === 'profile' &&
+        !isSelfProfileView &&
+        Boolean(viewingUserId) &&
+        !matchedProfileMeta) ||
+      (activeNav === 'starter_pack' &&
+        Boolean(viewingStarterPackId) &&
+        !matchedStarterPackMeta);
+
+    const totalPagesForCanonical =
+      activeNav === 'topics'
+        ? matchedTopicsPagination?.totalPages
+        : activeNav === 'starter_packs'
+          ? matchedStarterPacksPagination?.totalPages
+          : activeNav === 'profile'
+            ? profileTotalPages
+            : activeNav === 'feed'
+              ? feedTotalPages
+              : undefined;
+    const isOutOfRangeForCanonical =
+      activeNav === 'topics'
+        ? matchedTopicsPagination?.isOutOfRange
+        : activeNav === 'starter_packs'
+          ? matchedStarterPacksPagination?.isOutOfRange
+          : undefined;
+
     const canonicalPath = resolveCanonicalPath({
       activeNav,
       detailPostId,
+      detailPostNotFound: Boolean(matchedPostMeta?.notFound),
       viewingUserId,
+      profileNotFound: Boolean(matchedProfileMeta?.notFound),
+      profileIsPrivate: Boolean(matchedProfileMeta?.isPrivate),
       starterPackId: viewingStarterPackId,
       starterPackNotFound: Boolean(matchedStarterPackMeta?.notFound),
       currentUserId: user?.id,
@@ -1272,59 +1382,67 @@ export function CommunityPage() {
             : activeNav === 'profile'
               ? profilePage
               : page,
+      totalPages: totalPagesForCanonical,
+      isOutOfRange: isOutOfRangeForCanonical,
     });
-    let canonicalLink = document.querySelector<HTMLLinkElement>(
-      'link[rel="canonical"]',
-    );
-    if (canonicalPath === null) {
-      canonicalLink?.remove();
-    } else {
-      const canonicalHref = `${window.location.origin}${canonicalPath}`;
-      if (!canonicalLink) {
-        canonicalLink = document.createElement('link');
-        canonicalLink.rel = 'canonical';
-        document.head.appendChild(canonicalLink);
-      }
-      if (canonicalLink.href !== canonicalHref) {
-        canonicalLink.href = canonicalHref;
-      }
-    }
-
-    const existingTopicRssLinks = Array.from(
-      document.querySelectorAll<HTMLLinkElement>(
-        'link[rel="alternate"][type="application/rss+xml"]',
-      ),
-    ).filter(
-      (el) =>
-        el.dataset.rssFeed === 'topic' ||
-        /\/topics\/[^/]+\/rss\.xml$/i.test(el.getAttribute('href') ?? ''),
-    );
+    const canonicalHref = isCanonicalPending
+      ? undefined
+      : canonicalPath === null
+        ? null
+        : `${origin}${canonicalPath}`;
 
     const trimmedTag = activeTag.trim();
-    const shouldShowTopicRss =
-      activeNav === 'feed' && !detailPostId && Boolean(trimmedTag);
+    const topicRss =
+      activeNav === 'feed' && !detailPostId && trimmedTag
+        ? {
+            href: `${origin}${buildTopicRssHref(trimmedTag)}`,
+            title: `#${trimmedTag} - ${siteName} RSS`,
+          }
+        : null;
 
-    if (shouldShowTopicRss) {
-      const topicRssHref = `${window.location.origin}${buildTopicRssHref(trimmedTag)}`;
-      const topicRssTitle = `#${trimmedTag} - ${siteName} RSS`;
-      const primaryLink =
-        existingTopicRssLinks[0] ?? document.createElement('link');
-      primaryLink.rel = 'alternate';
-      primaryLink.type = 'application/rss+xml';
-      primaryLink.dataset.rssFeed = 'topic';
-      primaryLink.title = topicRssTitle;
-      primaryLink.href = topicRssHref;
-      if (!primaryLink.parentNode) {
-        document.head.appendChild(primaryLink);
-      }
-      for (const extra of existingTopicRssLinks.slice(1)) {
-        extra.remove();
-      }
-    } else {
-      for (const stale of existingTopicRssLinks) {
-        stale.remove();
+    let userRss: { href: string; title: string } | null | undefined = null;
+    let relMeUrls: string[] | null | undefined = null;
+    if (activeNav === 'profile' && viewingUserId && viewingUserId !== 'me') {
+      if (!matchedProfileMeta) {
+        userRss = undefined;
+        relMeUrls = undefined;
+      } else if (
+        !matchedProfileMeta.notFound &&
+        !matchedProfileMeta.isPrivate &&
+        matchedProfileMeta.nickname
+      ) {
+        userRss = {
+          href: `${origin}${buildUserRssHref(matchedProfileMeta.userId)}`,
+          title: `${matchedProfileMeta.nickname}的动态 - ${siteName} RSS`,
+        };
+        relMeUrls = (matchedProfileMeta.links ?? []).map((link) => link.url);
       }
     }
+
+    let oembed: { href: string; title: string } | null | undefined = null;
+    if (activeNav === 'post' && detailPostId) {
+      if (!matchedPostMeta && !cachedPost) {
+        oembed = undefined;
+      } else if (!matchedPostMeta?.notFound) {
+        const postVisibility =
+          matchedPostMeta?.visibility ?? cachedPost?.visibility ?? 'public';
+        if (postVisibility === 'public') {
+          const postCanonicalUrl = `${origin}${buildPostHref(detailPostId)}`;
+          oembed = {
+            href: buildPostOembedHref(origin, postCanonicalUrl),
+            title: nextTitle ?? document.title,
+          };
+        }
+      }
+    }
+
+    syncSeoHead({
+      canonicalHref,
+      topicRss,
+      userRss,
+      oembed,
+      relMeUrls,
+    });
   }, [
     siteName,
     activeNav,
@@ -1344,9 +1462,16 @@ export function CommunityPage() {
     detailPostMeta,
     viewingProfileMeta,
     viewingStarterPackMeta,
+    topicsPaginationMeta,
+    starterPacksPaginationMeta,
     viewingUserId,
     viewingStarterPackId,
     user,
+    total,
+    hasLoaded,
+    loading,
+    error,
+    currentFeedKey,
   ]);
 
   React.useEffect(() => {
@@ -3061,6 +3186,9 @@ export function CommunityPage() {
         userId: resolvedProfileId,
         nickname: loadedProfile?.nickname ?? null,
         notFound: Boolean(!loadedProfile && loadErr),
+        isPrivate: Boolean(loadedProfile?.isPrivate),
+        links: loadedProfile?.links,
+        postsCount: loadedProfile?.postsCount,
       });
     },
     [resolvedProfileId, syncMyPinnedPostIds],
@@ -4549,6 +4677,7 @@ export function CommunityPage() {
                           postId: meta.postId,
                           title: meta.title,
                           notFound: Boolean(meta.notFound),
+                          visibility: meta.visibility,
                         })
                       }
                       onBookmarkChanged={handlePostBookmarkChanged}
@@ -4567,7 +4696,11 @@ export function CommunityPage() {
                       onTogglePin={handleTogglePin}
                       onViewHistory={handleViewHistory}
                       onChangeTopicsPage={goTopicsIndex}
+                      onTopicsPaginationMetaChange={setTopicsPaginationMeta}
                       onChangeStarterPacksPage={goStarterPacksIndex}
+                      onStarterPacksPaginationMetaChange={
+                        setStarterPacksPaginationMeta
+                      }
                       onOpenStarterPack={goStarterPack}
                       onStarterPackMetaChange={setViewingStarterPackMeta}
                       onStarterPackFollowStateChanged={() => {

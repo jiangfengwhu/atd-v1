@@ -31,6 +31,11 @@ export interface StarterPacksDirectoryViewProps {
   onOpenStarterPack: (packId: string) => void;
   onOpenUserProfile: (userId: string) => void;
   onGoFeed: () => void;
+  onPaginationMetaChange?: (meta: {
+    page: number;
+    totalPages: number;
+    isOutOfRange: boolean;
+  }) => void;
 }
 
 export function StarterPacksDirectoryView({
@@ -39,6 +44,7 @@ export function StarterPacksDirectoryView({
   onOpenStarterPack,
   onOpenUserProfile,
   onGoFeed,
+  onPaginationMetaChange,
 }: StarterPacksDirectoryViewProps) {
   const [packs, setPacks] = React.useState<UserStarterPackItem[]>([]);
   const [pagination, setPagination] = React.useState<
@@ -54,6 +60,8 @@ export function StarterPacksDirectoryView({
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const requestIdRef = React.useRef(0);
+  const onPaginationMetaChangeRef = React.useRef(onPaginationMetaChange);
+  onPaginationMetaChangeRef.current = onPaginationMetaChange;
 
   const loadDirectory = React.useCallback(async (targetPage: number) => {
     const reqId = ++requestIdRef.current;
@@ -64,6 +72,11 @@ export function StarterPacksDirectoryView({
       if (reqId !== requestIdRef.current) return;
       setPacks(res.packs);
       setPagination(res.pagination);
+      onPaginationMetaChangeRef.current?.({
+        page: targetPage,
+        totalPages: res.pagination.totalPages,
+        isOutOfRange: targetPage > 1 && targetPage > res.pagination.totalPages,
+      });
     } catch (err) {
       if (reqId !== requestIdRef.current) return;
       setError(

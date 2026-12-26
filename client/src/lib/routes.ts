@@ -405,7 +405,10 @@ export function buildStarterPackHref(packId: string): string {
 export interface CanonicalPathOptions {
   activeNav: ActiveNav;
   detailPostId: string | null;
+  detailPostNotFound?: boolean;
   viewingUserId: string | null;
+  profileNotFound?: boolean;
+  profileIsPrivate?: boolean;
   starterPackId?: string | null;
   starterPackNotFound?: boolean;
   currentUserId?: string;
@@ -418,12 +421,37 @@ export interface CanonicalPathOptions {
   lang?: string;
   sort?: FeedSort;
   page?: number;
+  totalPages?: number;
+  isOutOfRange?: boolean;
+}
+
+function isOutOfRangePage(
+  page: number | undefined,
+  isOutOfRange?: boolean,
+  totalPages?: number,
+): boolean {
+  if (isOutOfRange) return true;
+  if (
+    typeof page !== 'number' ||
+    !Number.isInteger(page) ||
+    page <= 1 ||
+    typeof totalPages !== 'number' ||
+    !Number.isFinite(totalPages) ||
+    totalPages < 0
+  ) {
+    return false;
+  }
+  const effectiveTotalPages = Math.max(1, Math.floor(totalPages));
+  return page > effectiveTotalPages;
 }
 
 export function resolveCanonicalPath(
   options: CanonicalPathOptions,
 ): string | null {
   if (options.detailPostId) {
+    if (options.detailPostNotFound) {
+      return null;
+    }
     return buildPostHref(options.detailPostId);
   }
 
@@ -436,7 +464,17 @@ export function resolveCanonicalPath(
     return null;
   }
 
+  const outOfRange = isOutOfRangePage(
+    options.page,
+    options.isOutOfRange,
+    options.totalPages,
+  );
+  const canonicalPage = outOfRange ? 1 : options.page;
+
   if (options.activeNav === 'profile') {
+    if (options.profileNotFound || options.profileIsPrivate) {
+      return null;
+    }
     const profileId = options.viewingUserId;
     if (
       !profileId ||
@@ -445,11 +483,11 @@ export function resolveCanonicalPath(
     ) {
       return null;
     }
-    return buildUserHref(profileId, options.page);
+    return buildUserHref(profileId, canonicalPage);
   }
 
   if (options.activeNav === 'starter_packs') {
-    return buildStarterPacksIndexHref(options.page);
+    return buildStarterPacksIndexHref(canonicalPage);
   }
 
   if (options.activeNav === 'starter_pack') {
@@ -461,7 +499,7 @@ export function resolveCanonicalPath(
   }
 
   if (options.activeNav === 'topics') {
-    return buildTopicsIndexHref(options.page);
+    return buildTopicsIndexHref(canonicalPage);
   }
 
   const trimmedTag = options.activeTag?.trim() ?? '';
@@ -483,7 +521,7 @@ export function resolveCanonicalPath(
   return buildFeedHref({
     tag: trimmedTag,
     sort: 'latest',
-    page: options.page,
+    page: canonicalPage,
   });
 }
 
@@ -495,6 +533,7 @@ export function resolveCommunityPageTitle(options: {
   page: number;
   topicsPage: number;
   starterPacksPage?: number;
+  profilePage?: number;
   detailPostMeta?: {
     title: string | null;
     notFound: boolean;
@@ -503,6 +542,7 @@ export function resolveCommunityPageTitle(options: {
   viewingProfileMeta?: {
     nickname: string | null;
     notFound: boolean;
+    isPrivate?: boolean;
   } | null;
   fallbackProfileNickname?: string | null;
   starterPackMeta?: {
@@ -519,6 +559,7 @@ export function resolveCommunityPageTitle(options: {
     page,
     topicsPage,
     starterPacksPage = 1,
+    profilePage = 1,
     detailPostMeta,
     fallbackPostTitle,
     viewingProfileMeta,
@@ -531,13 +572,22 @@ export function resolveCommunityPageTitle(options: {
     return fallbackPostTitle ? `${fallbackPostTitle} | ${siteName}` : null;
   }
   if (activeNav === 'profile') {
+    const showProfilePageSuffix =
+      Number.isInteger(profilePage) &&
+      profilePage > 1 &&
+      !viewingProfileMeta?.isPrivate;
     if (viewingProfileMeta?.nickname) {
-      return `${viewingProfileMeta.nickname}的主页 - ${siteName}`;
+      return showProfilePageSuffix
+        ? `${viewingProfileMeta.nickname}的主页 - 第 ${profilePage} 页 - ${siteName}`
+        : `${viewingProfileMeta.nickname}的主页 - ${siteName}`;
     }
     if (viewingProfileMeta?.notFound) return `用户不存在 - ${siteName}`;
-    return fallbackProfileNickname
-      ? `${fallbackProfileNickname}的主页 - ${siteName}`
-      : null;
+    if (fallbackProfileNickname) {
+      return showProfilePageSuffix
+        ? `${fallbackProfileNickname}的主页 - 第 ${profilePage} 页 - ${siteName}`
+        : `${fallbackProfileNickname}的主页 - ${siteName}`;
+    }
+    return null;
   }
   if (activeNav === 'topics') {
     return topicsPage > 1

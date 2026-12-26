@@ -10,6 +10,7 @@ import type { PostSyncState, ShareSyncState } from '@/hooks/usePostActions';
 import type {
   PollSummary,
   PostItem,
+  PostVisibility,
   QuotedPostSummary,
   TrendingTopicItem,
   UserProfile,
@@ -144,6 +145,7 @@ export interface CommunitySecondaryViewsProps {
     postId: string;
     title: string | null;
     notFound?: boolean;
+    visibility?: PostVisibility;
   }) => void;
   onBookmarkChanged: (
     postId: string,
@@ -163,7 +165,17 @@ export interface CommunitySecondaryViewsProps {
   onTogglePin: (post: PostItem) => void;
   onViewHistory: (post: PostItem) => void;
   onChangeTopicsPage: (page: number) => void;
+  onTopicsPaginationMetaChange?: (meta: {
+    page: number;
+    totalPages: number;
+    isOutOfRange: boolean;
+  }) => void;
   onChangeStarterPacksPage: (page: number) => void;
+  onStarterPacksPaginationMetaChange?: (meta: {
+    page: number;
+    totalPages: number;
+    isOutOfRange: boolean;
+  }) => void;
   onOpenStarterPack: (packId: string) => void;
   onStarterPackMetaChange: (meta: StarterPackMetaUpdate) => void;
   onStarterPackFollowStateChanged: () => void;
@@ -230,7 +242,9 @@ export function CommunitySecondaryViews({
   onTogglePin,
   onViewHistory,
   onChangeTopicsPage,
+  onTopicsPaginationMetaChange,
   onChangeStarterPacksPage,
+  onStarterPacksPaginationMetaChange,
   onOpenStarterPack,
   onStarterPackMetaChange,
   onStarterPackFollowStateChanged,
@@ -290,6 +304,7 @@ export function CommunitySecondaryViews({
                   ? `${extractPostHeadline(loadedPost.content, 60)} - ${loadedPost.author.nickname}`
                   : null,
                 notFound: Boolean(!loadedPost && loadErr && loadMeta?.notFound),
+                visibility: loadedPost?.visibility,
               });
             }}
           />
@@ -350,6 +365,7 @@ export function CommunitySecondaryViews({
             <TopicsHubView
               page={topicsPage}
               onChangePage={onChangeTopicsPage}
+              onPaginationMetaChange={onTopicsPaginationMetaChange}
               onSelectTag={onSelectTagFromAnyView}
               onGoFeed={onGoFeed}
             />
@@ -379,6 +395,7 @@ export function CommunitySecondaryViews({
             <StarterPacksDirectoryView
               page={starterPacksPage}
               onChangePage={onChangeStarterPacksPage}
+              onPaginationMetaChange={onStarterPacksPaginationMetaChange}
               onOpenStarterPack={onOpenStarterPack}
               onOpenUserProfile={onOpenUserProfile}
               onGoFeed={onGoFeed}
