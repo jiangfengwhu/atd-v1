@@ -1,7 +1,6 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import { Hono } from 'hono';
 import { extractPostHeadline } from '../../shared/post-headline';
-import { runInBackground } from '../lib/background';
 import {
   classifySeoRoute,
   MIN_INDEXABLE_TOPIC_POSTS,
@@ -10,10 +9,19 @@ import {
   resolvePublicPostImages,
 } from '../lib/edge-seo';
 import { parsePostImages } from '../lib/posts-query';
+import {
+  buildNormalizedEdgeCacheKey,
+  matchesIfNoneMatch,
+  withPublicEdgeCache,
+} from '../lib/public-edge-cache';
 import { MAX_HASHTAG_LENGTH } from '../lib/validation';
 import type { AppEnv } from '../types';
 
-export { MIN_INDEXABLE_TOPIC_POSTS, resolveMinIndexableTopicPosts };
+export {
+  MIN_INDEXABLE_TOPIC_POSTS,
+  matchesIfNoneMatch,
+  resolveMinIndexableTopicPosts,
+};
 
 export const SITEMAP_PAGE_SIZE = 2000;
 export const NOINDEX_HEADER_VALUE = 'noindex, nofollow';
@@ -373,39 +381,6 @@ export async function computeWeakRssEtag(xml: string): Promise<string> {
   return `W/"${hex.slice(0, 32)}"`;
 }
 
-function stripWeakEtagPrefix(tag: string): string {
-  const trimmed = tag.trim();
-  return trimmed.startsWith('W/') || trimmed.startsWith('w/')
-    ? trimmed.slice(2).trim()
-    : trimmed;
-}
-
-export function matchesIfNoneMatch(
-  ifNoneMatch: string | undefined | null,
-  etag: string,
-): boolean {
-  if (!ifNoneMatch) {
-    return false;
-  }
-  const target = stripWeakEtagPrefix(etag);
-  if (!target) {
-    return false;
-  }
-  for (const part of ifNoneMatch.split(',')) {
-    const candidate = part.trim();
-    if (!candidate) {
-      continue;
-    }
-    if (candidate === '*') {
-      return true;
-    }
-    if (stripWeakEtagPrefix(candidate) === target) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function parseRssPostTags(raw: string | null | undefined): string[] {
   if (!raw) return [];
   try {
@@ -689,60 +664,24 @@ function sitemapNotFoundResponse(c: Context<AppEnv>): Response {
   });
 }
 
-function getDefaultEdgeCache(): Cache | null {
-  if (typeof caches === 'undefined') {
-    return null;
-  }
-  const defaultCache = caches?.default;
-  if (
-    defaultCache &&
-    typeof defaultCache.match === 'function' &&
-    typeof defaultCache.put === 'function'
-  ) {
-    return defaultCache;
-  }
-  return null;
-}
-
 export function buildSitemapCacheKey(c: Context<AppEnv>): Request {
   const origin = resolveSiteOrigin(c);
   const pathname = new URL(c.req.url).pathname;
-  return new Request(`${origin}${pathname}`, { method: 'GET' });
+  return buildNormalizedEdgeCacheKey({ origin, pathname });
 }
 
 async function withSitemapEdgeCache(
   c: Context<AppEnv>,
   handler: () => Promise<Response>,
 ): Promise<Response> {
-  if (c.req.method !== 'GET') {
-    return await handler();
-  }
-
-  const cache = getDefaultEdgeCache();
-  if (!cache) {
-    return await handler();
-  }
-
-  const cacheKey = buildSitemapCacheKey(c);
-  try {
-    const cached = await cache.match(cacheKey);
-    if (cached) {
-      return cached;
-    }
-  } catch (err) {
-    console.error('Sitemap edge cache match failed:', err);
-  }
-
-  const response = await handler();
-  if (response.status === 200) {
-    const responseToCache = response.clone();
-    runInBackground(
-      c,
-      () => cache.put(cacheKey, responseToCache),
-      'sitemap-cache-put',
-    );
-  }
-  return response;
+  return await withPublicEdgeCache(
+    c,
+    {
+      cacheKey: buildSitemapCacheKey(c),
+      label: 'sitemap-cache-put',
+    },
+    handler,
+  );
 }
 
 interface SitemapShardOptions<TRow> {
@@ -1449,30 +1388,39 @@ seoRoutes.get('/:shard{sitemap-.+\\.xml}', async (c) => {
 seoRoutes.get('/rss.xml', async (c) => {
   const origin = resolveSiteOrigin(c);
   const selfUrl = `${origin}/rss.xml`;
-
-  return await handleRssFeed(c, {
+  const cacheKey = buildNormalizedEdgeCacheKey({
     origin,
-    buildPostsStatement: (db) =>
-      db
-        .prepare(
-          `SELECT p.id, p.content, p.image_url, p.images_json, p.tags_json,
-                  p.created_at, p.updated_at,
-                  u.nickname AS author_nickname
-           FROM posts p
-           JOIN users u ON u.id = p.author_id
-           WHERE p.visibility = 'public' AND u.status = 'active'
-           ORDER BY p.created_at DESC, p.id DESC
-           LIMIT ?`,
-        )
-        .bind(RSS_FEED_LIMIT),
-    buildChannelMeta: (siteName) => ({
-      title: `${siteName} - 最新动态`,
-      link: `${origin}/`,
-      selfUrl,
-      description: `${siteName} 全站最新公开技术动态与热点图文订阅源。`,
-    }),
-    errorMessage: 'Failed to generate /rss.xml:',
+    pathname: '/rss.xml',
   });
+
+  return await withPublicEdgeCache(
+    c,
+    { cacheKey, label: 'rss-cache-put' },
+    () =>
+      handleRssFeed(c, {
+        origin,
+        buildPostsStatement: (db) =>
+          db
+            .prepare(
+              `SELECT p.id, p.content, p.image_url, p.images_json, p.tags_json,
+                      p.created_at, p.updated_at,
+                      u.nickname AS author_nickname
+               FROM posts p
+               JOIN users u ON u.id = p.author_id
+               WHERE p.visibility = 'public' AND u.status = 'active'
+               ORDER BY p.created_at DESC, p.id DESC
+               LIMIT ?`,
+            )
+            .bind(RSS_FEED_LIMIT),
+        buildChannelMeta: (siteName) => ({
+          title: `${siteName} - 最新动态`,
+          link: `${origin}/`,
+          selfUrl,
+          description: `${siteName} 全站最新公开技术动态与热点图文订阅源。`,
+        }),
+        errorMessage: 'Failed to generate /rss.xml:',
+      }),
+  );
 });
 
 seoRoutes.get('/topics/:tag/rss.xml', async (c) => {
@@ -1488,32 +1436,41 @@ seoRoutes.get('/topics/:tag/rss.xml', async (c) => {
   const encodedTag = encodeURIComponent(tag);
   const topicUrl = `${origin}/topics/${encodedTag}`;
   const selfUrl = `${origin}/topics/${encodedTag}/rss.xml`;
-
-  return await handleRssFeed(c, {
+  const cacheKey = buildNormalizedEdgeCacheKey({
     origin,
-    emptyCacheControl: RSS_EMPTY_TOPIC_CACHE_CONTROL,
-    buildPostsStatement: (db) =>
-      db
-        .prepare(
-          `SELECT p.id, p.content, p.image_url, p.images_json, p.tags_json,
-                  p.created_at, p.updated_at,
-                  u.nickname AS author_nickname
-           FROM post_tags pt
-           JOIN posts p ON p.id = pt.post_id
-           JOIN users u ON u.id = p.author_id
-           WHERE pt.tag = ? AND p.visibility = 'public' AND u.status = 'active'
-           ORDER BY pt.post_created_at DESC, p.id DESC
-           LIMIT ?`,
-        )
-        .bind(tag, RSS_FEED_LIMIT),
-    buildChannelMeta: (siteName) => ({
-      title: `#${tag} - ${siteName}`,
-      link: topicUrl,
-      selfUrl,
-      description: `${siteName} #${tag} 话题最新公开动态与热点图文订阅源。`,
-    }),
-    errorMessage: `Failed to generate topic RSS feed for "${tag}":`,
+    pathname: `/topics/${encodedTag}/rss.xml`,
   });
+
+  return await withPublicEdgeCache(
+    c,
+    { cacheKey, label: 'topic-rss-cache-put' },
+    () =>
+      handleRssFeed(c, {
+        origin,
+        emptyCacheControl: RSS_EMPTY_TOPIC_CACHE_CONTROL,
+        buildPostsStatement: (db) =>
+          db
+            .prepare(
+              `SELECT p.id, p.content, p.image_url, p.images_json, p.tags_json,
+                      p.created_at, p.updated_at,
+                      u.nickname AS author_nickname
+               FROM post_tags pt
+               JOIN posts p ON p.id = pt.post_id
+               JOIN users u ON u.id = p.author_id
+               WHERE pt.tag = ? AND p.visibility = 'public' AND u.status = 'active'
+               ORDER BY pt.post_created_at DESC, p.id DESC
+               LIMIT ?`,
+            )
+            .bind(tag, RSS_FEED_LIMIT),
+        buildChannelMeta: (siteName) => ({
+          title: `#${tag} - ${siteName}`,
+          link: topicUrl,
+          selfUrl,
+          description: `${siteName} #${tag} 话题最新公开动态与热点图文订阅源。`,
+        }),
+        errorMessage: `Failed to generate topic RSS feed for "${tag}":`,
+      }),
+  );
 });
 
 seoRoutes.get('/users/:id/rss.xml', async (c) => {
@@ -1529,88 +1486,109 @@ seoRoutes.get('/users/:id/rss.xml', async (c) => {
   const encodedId = encodeURIComponent(userId);
   const profileUrl = `${origin}/users/${encodedId}`;
   const selfUrl = `${origin}/users/${encodedId}/rss.xml`;
+  const cacheKey = buildNormalizedEdgeCacheKey({
+    origin,
+    pathname: `/users/${encodedId}/rss.xml`,
+  });
 
-  try {
-    const [siteResult, userResult, postsResult] = await c.env.DB.batch([
-      c.env.DB.prepare(
-        'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
-      ),
-      c.env.DB.prepare(
-        `SELECT u.id, u.nickname, COALESCE(up.bio, '') AS bio
-         FROM users u
-         LEFT JOIN user_profiles up ON up.user_id = u.id
-         WHERE u.id = ? AND u.status = 'active' AND u.is_private = 0
-         LIMIT 1`,
-      ).bind(userId),
-      c.env.DB.prepare(
-        `SELECT p.id, p.content, p.image_url, p.images_json, p.tags_json,
-                p.created_at, p.updated_at,
-                u.nickname AS author_nickname
-         FROM posts p
-         JOIN users u ON u.id = p.author_id
-         WHERE p.author_id = ?
-           AND p.visibility = 'public'
-           AND u.status = 'active'
-           AND u.is_private = 0
-         ORDER BY p.created_at DESC, p.id DESC
-         LIMIT ?`,
-      ).bind(userId, RSS_FEED_LIMIT),
-    ]);
+  return await withPublicEdgeCache(
+    c,
+    {
+      cacheKey,
+      label: 'user-rss-cache-put',
+      conditionalEtag: true,
+    },
+    async () => {
+      try {
+        const [siteResult, userResult, postsResult] = await c.env.DB.batch([
+          c.env.DB.prepare(
+            'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
+          ),
+          c.env.DB.prepare(
+            `SELECT u.id, u.nickname, COALESCE(up.bio, '') AS bio
+             FROM users u
+             LEFT JOIN user_profiles up ON up.user_id = u.id
+             WHERE u.id = ? AND u.status = 'active' AND u.is_private = 0
+             LIMIT 1`,
+          ).bind(userId),
+          c.env.DB.prepare(
+            `SELECT p.id, p.content, p.image_url, p.images_json, p.tags_json,
+                    p.created_at, p.updated_at,
+                    u.nickname AS author_nickname
+             FROM posts p
+             JOIN users u ON u.id = p.author_id
+             WHERE p.author_id = ?
+               AND p.visibility = 'public'
+               AND u.status = 'active'
+               AND u.is_private = 0
+             ORDER BY p.created_at DESC, p.id DESC
+             LIMIT ?`,
+          ).bind(userId, RSS_FEED_LIMIT),
+        ]);
 
-    const userRow = userResult?.results?.[0] as RssUserProfileRow | undefined;
-    if (!userRow) {
-      return sitemapNotFoundResponse(c);
-    }
+        const userRow = userResult?.results?.[0] as
+          | RssUserProfileRow
+          | undefined;
+        if (!userRow) {
+          return sitemapNotFoundResponse(c);
+        }
 
-    const siteName =
-      (
-        siteResult?.results?.[0] as RssSiteNameRow | undefined
-      )?.site_name?.trim() || DEFAULT_RSS_SITE_NAME;
-    const nickname = userRow.nickname?.trim() || userRow.id;
-    const bio = stripInvalidXmlChars(userRow.bio ?? '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    const description = bio
-      ? bio.length > 300
-        ? `${bio.slice(0, 297).trimEnd()}...`
-        : bio
-      : `${nickname}在${siteName}的公开动态订阅源。`;
+        const siteName =
+          (
+            siteResult?.results?.[0] as RssSiteNameRow | undefined
+          )?.site_name?.trim() || DEFAULT_RSS_SITE_NAME;
+        const nickname = userRow.nickname?.trim() || userRow.id;
+        const bio = stripInvalidXmlChars(userRow.bio ?? '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const description = bio
+          ? bio.length > 300
+            ? `${bio.slice(0, 297).trimEnd()}...`
+            : bio
+          : `${nickname}在${siteName}的公开动态订阅源。`;
 
-    const rows = (postsResult?.results ?? []) as RssPostRow[];
-    const items = mapPostRowsToRssItems(rows, origin);
+        const rows = (postsResult?.results ?? []) as RssPostRow[];
+        const items = mapPostRowsToRssItems(rows, origin);
 
-    const xml = buildRssFeedXml({
-      title: `${nickname}的动态 - ${siteName}`,
-      link: profileUrl,
-      selfUrl,
-      description,
-      items,
-    });
+        const xml = buildRssFeedXml({
+          title: `${nickname}的动态 - ${siteName}`,
+          link: profileUrl,
+          selfUrl,
+          description,
+          items,
+        });
 
-    const cacheControl =
-      rows.length === 0 ? RSS_EMPTY_TOPIC_CACHE_CONTROL : RSS_CACHE_CONTROL;
-    const etag = await computeWeakRssEtag(xml);
+        const cacheControl =
+          rows.length === 0 ? RSS_EMPTY_TOPIC_CACHE_CONTROL : RSS_CACHE_CONTROL;
+        const etag = await computeWeakRssEtag(xml);
 
-    if (matchesIfNoneMatch(c.req.header('if-none-match'), etag)) {
-      return new Response(null, {
-        status: 304,
-        headers: {
-          ETag: etag,
-          'Cache-Control': cacheControl,
-        },
-      });
-    }
+        if (matchesIfNoneMatch(c.req.header('if-none-match'), etag)) {
+          return new Response(null, {
+            status: 304,
+            headers: {
+              ETag: etag,
+              'Cache-Control': cacheControl,
+            },
+          });
+        }
 
-    return rssXmlResponse(c, xml, 200, cacheControl, { ETag: etag });
-  } catch (err) {
-    console.error(`Failed to generate user RSS feed for "${userId}":`, err);
-    const fallbackXml = buildRssFeedXml({
-      title: `${DEFAULT_RSS_SITE_NAME} - 用户动态`,
-      link: profileUrl,
-      selfUrl,
-      description: `${DEFAULT_RSS_SITE_NAME} 用户公开动态订阅源。`,
-      items: [],
-    });
-    return rssXmlResponse(c, fallbackXml, 503, SITEMAP_NO_STORE_CACHE_CONTROL);
-  }
+        return rssXmlResponse(c, xml, 200, cacheControl, { ETag: etag });
+      } catch (err) {
+        console.error(`Failed to generate user RSS feed for "${userId}":`, err);
+        const fallbackXml = buildRssFeedXml({
+          title: `${DEFAULT_RSS_SITE_NAME} - 用户动态`,
+          link: profileUrl,
+          selfUrl,
+          description: `${DEFAULT_RSS_SITE_NAME} 用户公开动态订阅源。`,
+          items: [],
+        });
+        return rssXmlResponse(
+          c,
+          fallbackXml,
+          503,
+          SITEMAP_NO_STORE_CACHE_CONTROL,
+        );
+      }
+    },
+  );
 });

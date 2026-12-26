@@ -11,8 +11,14 @@ import {
 } from '../src/lib/security-headers';
 import {
   buildEmbedIframeHtml,
+  buildEmbedPostCacheKey,
+  buildOEmbedCacheKey,
+  buildOEmbedPayload,
+  EMBED_PUBLIC_CACHE_CONTROL,
   EMBED_RESIZE_SCRIPT,
   embedRoutes,
+  fetchPublicEmbedPost,
+  fetchPublicOEmbedMeta,
   normalizeEmbedPostId,
   oembedRoutes,
   parseOEmbedPostUrl,
@@ -271,6 +277,42 @@ describe('oEmbed & Embed pure helpers', () => {
       /addEventListener\('toggle',\s*reportHeight\)/,
     );
   });
+
+  it('normalizes whitelisted query params for /api/oembed and /embed/posts/:id cache keys', () => {
+    const oembedKey1 = buildOEmbedCacheKey({
+      origin: 'https://community.example.com/',
+      postId: 'post-123',
+      theme: 'dark',
+      maxWidth: 420,
+      maxHeight: null,
+    });
+    assert.equal(
+      oembedKey1.url,
+      'https://community.example.com/api/oembed?maxwidth=420&postId=post-123&theme=dark',
+    );
+
+    const oembedKey2 = buildOEmbedCacheKey({
+      origin: 'https://community.example.com',
+      postId: 'post-123',
+      theme: 'auto',
+      maxWidth: 420,
+      maxHeight: 350,
+    });
+    assert.equal(
+      oembedKey2.url,
+      'https://community.example.com/api/oembed?maxheight=350&maxwidth=420&postId=post-123&theme=auto',
+    );
+
+    const embedKey = buildEmbedPostCacheKey({
+      origin: 'https://community.example.com/',
+      postId: 'post-123',
+      theme: 'light',
+    });
+    assert.equal(
+      embedKey.url,
+      'https://community.example.com/embed/posts/post-123?theme=light',
+    );
+  });
 });
 
 describe('oEmbed, standalone embed page & edge SEO integration (D1)', () => {
@@ -292,6 +334,10 @@ describe('oEmbed, standalone embed page & edge SEO integration (D1)', () => {
   const quotingPublicId = `p_quoting_pub_${suffix}`;
   const quotingFollowersId = `p_quoting_fol_${suffix}`;
   const quotingDetachedId = `p_quoting_det_${suffix}`;
+  const quotingBannedId = `p_quoting_banned_${suffix}`;
+  const longMultiImgPostId = `p_long_multi_${suffix}`;
+  const longQuotedSourceId = `p_long_qsrc_${suffix}`;
+  const quotingLongSourceId = `p_quoting_long_${suffix}`;
 
   before(async () => {
     const proxy = await getPlatformProxy<AppEnv['Bindings']>();
@@ -450,6 +496,62 @@ describe('oEmbed, standalone embed page & edge SEO integration (D1)', () => {
            VALUES (?, ?, ?, ?)`,
         )
         .bind(detachedQuotedId, quotingDetachedId, activeUserId, nowIso),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, quoted_post_id, created_at, updated_at)
+           VALUES (?, ?, ?, '', '[]', 'public', ?, ?, ?)`,
+        )
+        .bind(
+          quotingBannedId,
+          activeUserId,
+          '引用封禁作者公开帖',
+          bannedAuthorPostId,
+          nowIso,
+          nowIso,
+        ),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, visibility, quoted_post_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, '["测试"]', 'public', ?, ?, ?)`,
+        )
+        .bind(
+          longMultiImgPostId,
+          activeUserId,
+          `这是一条用于验证轻量投影一致性的超长公开动态标题。${'性能与缓存优化细节说明。'.repeat(30)}`,
+          'https://cdn.example.com/multi-1.jpg',
+          JSON.stringify([
+            { url: 'https://cdn.example.com/multi-1.jpg', alt: '图一' },
+            { url: 'https://cdn.example.com/multi-2.jpg', alt: '图二' },
+          ]),
+          quotedPublicId,
+          nowIso,
+          nowIso,
+        ),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, created_at, updated_at)
+           VALUES (?, ?, ?, '', '[]', 'public', ?, ?)`,
+        )
+        .bind(
+          longQuotedSourceId,
+          activeUserId,
+          '超长被引用正文内容'.repeat(40),
+          nowIso,
+          nowIso,
+        ),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, quoted_post_id, created_at, updated_at)
+           VALUES (?, ?, ?, '', '[]', 'public', ?, ?, ?)`,
+        )
+        .bind(
+          quotingLongSourceId,
+          activeUserId,
+          '引用超长正文动态',
+          longQuotedSourceId,
+          nowIso,
+          nowIso,
+        ),
     ]);
   });
 
@@ -467,6 +569,10 @@ describe('oEmbed, standalone embed page & edge SEO integration (D1)', () => {
           quotingPublicId,
           quotingFollowersId,
           quotingDetachedId,
+          quotingBannedId,
+          longMultiImgPostId,
+          longQuotedSourceId,
+          quotingLongSourceId,
         ];
         await db.batch([
           db
@@ -703,5 +809,309 @@ describe('oEmbed, standalone embed page & edge SEO integration (D1)', () => {
     assert.equal(body.ok, true);
     assert.equal(body.channel, 'embed');
     assert.ok(body.sharesCount >= 1);
+  });
+
+  it('produces identical OEmbedResponsePayload from fetchPublicOEmbedMeta and fetchPublicEmbedPost across edge cases', async () => {
+    const parityIds = [
+      publicPostId,
+      longMultiImgPostId,
+      quotingPublicId,
+      quotingFollowersId,
+      quotingDetachedId,
+    ];
+
+    for (const id of parityIds) {
+      const [metaRecord, fullRecord] = await Promise.all([
+        fetchPublicOEmbedMeta(db, id),
+        fetchPublicEmbedPost(db, id),
+      ]);
+      assert.ok(metaRecord, `Expected meta record for ${id}`);
+      assert.ok(fullRecord, `Expected full record for ${id}`);
+
+      const metaPayload = buildOEmbedPayload({
+        origin,
+        siteName: metaRecord.siteName,
+        post: metaRecord.post,
+        theme: 'dark',
+        maxWidth: 500,
+        maxHeight: null,
+      });
+      const fullPayload = buildOEmbedPayload({
+        origin,
+        siteName: fullRecord.siteName,
+        post: fullRecord.post,
+        theme: 'dark',
+        maxWidth: 500,
+        maxHeight: null,
+      });
+
+      assert.deepEqual(
+        metaPayload,
+        fullPayload,
+        `OEmbed payload mismatch for post ${id}`,
+      );
+    }
+
+    // Verify prefix truncation & quote existence flags directly
+    const longMeta = await fetchPublicOEmbedMeta(db, longMultiImgPostId);
+    assert.ok(longMeta);
+    assert.equal(longMeta.post.content_prefix.length, 200);
+    assert.ok(longMeta.post.content_length > 200);
+    assert.equal(longMeta.post.has_quoted_post, 1);
+
+    const detachedMeta = await fetchPublicOEmbedMeta(db, quotingDetachedId);
+    assert.ok(detachedMeta);
+    assert.equal(detachedMeta.post.has_quoted_post, 0);
+
+    const followersQuoteMeta = await fetchPublicOEmbedMeta(
+      db,
+      quotingFollowersId,
+    );
+    assert.ok(followersQuoteMeta);
+    assert.equal(followersQuoteMeta.post.has_quoted_post, 0);
+
+    const bannedQuoteMeta = await fetchPublicOEmbedMeta(db, quotingBannedId);
+    assert.ok(bannedQuoteMeta);
+    assert.equal(bannedQuoteMeta.post.has_quoted_post, 0);
+
+    // Verify fetchPublicEmbedPost truncates quoted_content to 240 chars while renderEmbedPostHtml keeps 220-char excerpt
+    const longQuoteEmbed = await fetchPublicEmbedPost(db, quotingLongSourceId);
+    assert.ok(longQuoteEmbed);
+    assert.equal(longQuoteEmbed.post.quoted_content?.length, 240);
+    const renderedHtml = renderEmbedPostHtml({
+      origin,
+      siteName: longQuoteEmbed.siteName,
+      post: longQuoteEmbed.post,
+      theme: 'auto',
+    });
+    assert.match(renderedHtml, /<p class="embed-quote-text">[^<]+\.\.\.<\/p>/);
+
+    // Verify EXPLAIN QUERY PLAN for lightweight oEmbed query avoids user_profiles, official_accounts, post_metrics
+    const planResult = await db
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT p.id,
+                p.author_id,
+                SUBSTR(COALESCE(p.content, ''), 1, 200) AS content_prefix,
+                LENGTH(TRIM(COALESCE(p.content, ''))) AS content_length,
+                p.image_url,
+                p.images_json,
+                u.nickname AS author_nickname,
+                CASE
+                  WHEN p.quoted_post_id IS NOT NULL
+                    AND EXISTS (
+                      SELECT 1
+                      FROM posts qp
+                      JOIN users qu ON qu.id = qp.author_id
+                      WHERE qp.id = p.quoted_post_id
+                        AND qp.visibility = 'public'
+                        AND qu.status = 'active'
+                        AND NOT EXISTS (
+                          SELECT 1
+                          FROM detached_quotes dq
+                          WHERE dq.quoted_post_id = qp.id
+                            AND dq.quoting_post_id = p.id
+                        )
+                    )
+                  THEN 1
+                  ELSE 0
+                END AS has_quoted_post
+         FROM posts p
+         JOIN users u ON u.id = p.author_id
+         WHERE p.id = ?
+           AND p.visibility = 'public'
+           AND u.status = 'active'
+         LIMIT 1`,
+      )
+      .bind(publicPostId)
+      .all<{ detail?: string }>();
+    const planText = (planResult.results ?? [])
+      .map((row) => row.detail ?? '')
+      .join('\n');
+    assert.equal(planText.includes('user_profiles'), false);
+    assert.equal(planText.includes('official_accounts'), false);
+    assert.equal(planText.includes('post_metrics'), false);
+  });
+
+  it('caches 200 /api/oembed and /embed/posts/:id responses via caches.default with normalized keys and skips 400/404/501', async () => {
+    const store = new Map<string, Response>();
+    let putCount = 0;
+    const putKeys: string[] = [];
+
+    const toCacheKey = (request: RequestInfo | URL): string =>
+      typeof request === 'string'
+        ? request
+        : request instanceof URL
+          ? request.toString()
+          : request.url;
+
+    const mockCache: Cache = {
+      async match(request: RequestInfo | URL): Promise<Response | undefined> {
+        const found = store.get(toCacheKey(request));
+        return found ? found.clone() : undefined;
+      },
+      async put(request: RequestInfo | URL, response: Response): Promise<void> {
+        putCount += 1;
+        const key = toCacheKey(request);
+        putKeys.push(key);
+        store.set(key, response.clone());
+      },
+      async delete(request: RequestInfo | URL): Promise<boolean> {
+        return store.delete(toCacheKey(request));
+      },
+    };
+
+    const makeExecCtx = () => {
+      const pending: Promise<unknown>[] = [];
+      return {
+        pending,
+        ctx: {
+          waitUntil(promise: Promise<unknown>) {
+            pending.push(promise);
+          },
+          passThroughOnException() {},
+        },
+      };
+    };
+
+    let batchCalls = 0;
+    const countingDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === 'batch') {
+          return (...args: Parameters<D1Database['batch']>) => {
+            batchCalls += 1;
+            return target.batch(...args);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const globalRef = globalThis as unknown as {
+      caches?: { default?: Cache };
+    };
+    const originalCaches = globalRef.caches;
+    globalRef.caches = { default: mockCache };
+
+    try {
+      // 1. /api/oembed miss -> normalized cache key -> hit with zero D1 calls
+      const postUrlWithNoise = `${origin}/posts/${publicPostId}/?utm_source=card`;
+      const execOembed1 = makeExecCtx();
+      const oembedMiss = await app.fetch(
+        new Request(
+          `${origin}/api/oembed?url=${encodeURIComponent(postUrlWithNoise)}&theme=DARK&maxwidth=420&format=json&cb=1`,
+        ),
+        { DB: countingDb } as AppEnv['Bindings'],
+        execOembed1.ctx as never,
+      );
+      assert.equal(oembedMiss.status, 200);
+      assert.equal(batchCalls, 1);
+      await Promise.all(execOembed1.pending);
+      assert.equal(putCount, 1);
+      assert.equal(
+        putKeys[0],
+        `${origin}/api/oembed?maxwidth=420&postId=${encodeURIComponent(publicPostId)}&theme=dark`,
+      );
+      const oembedMissJson = await oembedMiss.json();
+
+      const oembedHit = await app.fetch(
+        new Request(
+          `${origin}/api/oembed?url=${encodeURIComponent(`${origin}/posts/${publicPostId}`)}&theme=dark&maxwidth=420&utm_medium=social`,
+        ),
+        { DB: countingDb } as AppEnv['Bindings'],
+      );
+      assert.equal(oembedHit.status, 200);
+      assert.equal(batchCalls, 1, '/api/oembed cache hit must not query D1');
+      assert.equal(
+        oembedHit.headers.get('cache-control'),
+        EMBED_PUBLIC_CACHE_CONTROL,
+      );
+      assert.equal(oembedHit.headers.get('x-robots-tag'), 'noindex, nofollow');
+      assert.deepEqual(await oembedHit.json(), oembedMissJson);
+
+      // 2. /embed/posts/:id miss -> normalized cache key -> hit with zero D1 calls
+      const execEmbed1 = makeExecCtx();
+      const embedMiss = await app.fetch(
+        new Request(
+          `${origin}/embed/posts/${publicPostId}?theme=LIGHT&utm_source=blog`,
+        ),
+        { DB: countingDb } as AppEnv['Bindings'],
+        execEmbed1.ctx as never,
+      );
+      assert.equal(embedMiss.status, 200);
+      assert.equal(batchCalls, 2);
+      await Promise.all(execEmbed1.pending);
+      assert.equal(putCount, 2);
+      assert.equal(
+        putKeys[1],
+        `${origin}/embed/posts/${encodeURIComponent(publicPostId)}?theme=light`,
+      );
+      const embedMissHtml = await embedMiss.text();
+
+      const embedHit = await app.fetch(
+        new Request(
+          `${origin}/embed/posts/${publicPostId}?theme=light&ref=share`,
+        ),
+        { DB: countingDb } as AppEnv['Bindings'],
+      );
+      assert.equal(embedHit.status, 200);
+      assert.equal(
+        batchCalls,
+        2,
+        '/embed/posts/:id cache hit must not query D1',
+      );
+      assert.equal(
+        embedHit.headers.get('cache-control'),
+        EMBED_PUBLIC_CACHE_CONTROL,
+      );
+      assert.equal(embedHit.headers.get('x-robots-tag'), 'noindex, nofollow');
+      assert.equal(await embedHit.text(), embedMissHtml);
+
+      // 3. 400 / 404 / 501 responses must NEVER be cached
+      const execErr = makeExecCtx();
+      const res501 = await app.fetch(
+        new Request(
+          `${origin}/api/oembed?url=${encodeURIComponent(`${origin}/posts/${publicPostId}`)}&format=xml`,
+        ),
+        { DB: countingDb } as AppEnv['Bindings'],
+        execErr.ctx as never,
+      );
+      assert.equal(res501.status, 501);
+
+      const res400 = await app.fetch(
+        new Request(
+          `${origin}/api/oembed?url=${encodeURIComponent(`${origin}/posts/${publicPostId}`)}&theme=neon`,
+        ),
+        { DB: countingDb } as AppEnv['Bindings'],
+        execErr.ctx as never,
+      );
+      assert.equal(res400.status, 400);
+
+      const res404Oembed = await app.fetch(
+        new Request(
+          `${origin}/api/oembed?url=${encodeURIComponent(`${origin}/posts/${unlistedPostId}`)}`,
+        ),
+        { DB: countingDb } as AppEnv['Bindings'],
+        execErr.ctx as never,
+      );
+      assert.equal(res404Oembed.status, 404);
+
+      const res404Embed = await app.fetch(
+        new Request(`${origin}/embed/posts/${unlistedPostId}`),
+        { DB: countingDb } as AppEnv['Bindings'],
+        execErr.ctx as never,
+      );
+      assert.equal(res404Embed.status, 404);
+
+      await Promise.all(execErr.pending);
+      assert.equal(putCount, 2, '400/404/501 responses must never be cached');
+    } finally {
+      if (originalCaches === undefined) {
+        delete globalRef.caches;
+      } else {
+        globalRef.caches = originalCaches;
+      }
+    }
   });
 });
