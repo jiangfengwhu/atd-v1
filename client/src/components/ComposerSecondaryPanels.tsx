@@ -1,0 +1,378 @@
+import {
+  AlertTriangle,
+  AtSign,
+  CalendarClock,
+  EyeOff,
+  Lock,
+  Quote,
+  Trash2,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import { Input } from '@/components/ui/input';
+import type { PostVisibility, QuotePolicy, ReplyPolicy } from '@/lib/apiTypes';
+import { getPostVisibilityOption } from '@/lib/postVisibility';
+import { getQuotePolicyOption } from '@/lib/quotePolicy';
+import { getReplyPolicyOption } from '@/lib/replyPolicy';
+import { formatScheduledLocalTime } from '@/lib/scheduledPosts';
+import { cn } from '@/lib/utils';
+
+export interface ComposerThreadItemSummary {
+  id: string;
+  content: string;
+  pollEnabled: boolean;
+  cwEnabled: boolean;
+  contentWarning: string;
+}
+
+export function ComposerCollapsedThreadCard({
+  item,
+  index,
+  totalCount,
+  imageCount,
+  hasNext,
+  submitting,
+  onFocus,
+  onRemove,
+}: {
+  item: ComposerThreadItemSummary;
+  index: number;
+  totalCount: number;
+  imageCount: number;
+  hasNext: boolean;
+  submitting: boolean;
+  onFocus: (index: number) => void;
+  onRemove: (index: number) => void;
+}) {
+  return (
+    <div data-testid={`composer-thread-item-${index}`} className="flex gap-2.5">
+      <div className="flex flex-col items-center pt-1">
+        <button
+          type="button"
+          onClick={() => onFocus(index)}
+          aria-label={`切换到第 ${index + 1} 条串联`}
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-line-strong bg-surface-subtle text-[11px] font-bold text-ink-secondary transition hover:border-accent hover:text-accent-text"
+        >
+          {index + 1}
+        </button>
+        {hasNext && <div className="mt-1 w-0.5 flex-1 bg-line-strong" />}
+      </div>
+      <div className="min-w-0 flex-1 pb-2.5">
+        <div className="group flex items-start justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/70 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-surface">
+          <button
+            type="button"
+            onClick={() => onFocus(index)}
+            className="min-w-0 flex-1 cursor-pointer space-y-1 text-left focus:outline-none"
+          >
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+              <span className="font-semibold text-ink-secondary">
+                串联 {index + 1}/{totalCount}
+              </span>
+              {imageCount > 0 && (
+                <span className="rounded-full bg-surface-muted px-1.5 py-0.5 text-[10px]">
+                  {imageCount} 张图
+                </span>
+              )}
+              {item.pollEnabled && (
+                <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] text-accent-text">
+                  含投票
+                </span>
+              )}
+              {item.cwEnabled && item.contentWarning.trim() && (
+                <span className="rounded-full bg-warning-bg px-1.5 py-0.5 text-[10px] text-warning-fg">
+                  CW
+                </span>
+              )}
+              <span className="tabular-nums">{item.content.length}/5000</span>
+            </div>
+            <p
+              className={cn(
+                'line-clamp-2 whitespace-pre-wrap break-words text-xs leading-relaxed',
+                item.content.trim()
+                  ? 'text-ink-primary'
+                  : 'italic text-ink-muted',
+              )}
+            >
+              {item.content.trim() || '（待填写正文，点击编辑此条串联）'}
+            </p>
+          </button>
+          <button
+            type="button"
+            data-testid={`composer-remove-thread-post-${index}`}
+            aria-label={`删除第 ${index + 1} 条串联`}
+            disabled={submitting}
+            onClick={() => onRemove(index)}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg disabled:pointer-events-none disabled:opacity-50"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ComposerActiveThreadHeader({
+  activeIndex,
+  totalCount,
+  submitting,
+  onRemove,
+}: {
+  activeIndex: number;
+  totalCount: number;
+  submitting: boolean;
+  onRemove: (index: number) => void;
+}) {
+  return (
+    <div
+      data-testid={`composer-thread-item-${activeIndex}`}
+      className="flex items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent-soft/40 px-3 py-1.5 text-xs"
+    >
+      <div className="flex items-center gap-2">
+        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-accent text-[11px] font-bold text-accent-foreground">
+          {activeIndex + 1}
+        </span>
+        <span className="font-semibold text-accent-text">
+          正在编辑第 {activeIndex + 1} / {totalCount} 条串联
+          {activeIndex === 0 ? '（首帖）' : ''}
+        </span>
+      </div>
+      <button
+        type="button"
+        data-testid={`composer-remove-thread-post-${activeIndex}`}
+        aria-label={`删除第 ${activeIndex + 1} 条串联`}
+        disabled={submitting}
+        onClick={() => onRemove(activeIndex)}
+        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg disabled:pointer-events-none disabled:opacity-50"
+      >
+        <Trash2 className="h-3 w-3" />
+        <span>移除此条</span>
+      </button>
+    </div>
+  );
+}
+
+export function ComposerSuspendedScheduleNotice({
+  scheduledAtLocal,
+  submitting,
+  onRestore,
+  onDismiss,
+}: {
+  scheduledAtLocal: string;
+  submitting: boolean;
+  onRestore: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      data-testid="composer-thread-schedule-notice"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-fg"
+    >
+      <div className="flex min-w-0 items-center gap-1.5">
+        <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+        <span className="leading-relaxed">
+          串联动态暂不支持定时发布，已自动取消定时（原预约：
+          {formatScheduledLocalTime(scheduledAtLocal)}）
+        </span>
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          data-testid="composer-restore-schedule-button"
+          disabled={submitting}
+          onClick={onRestore}
+          className="rounded-full border border-current/30 bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-warning-fg transition hover:bg-warning-bg disabled:opacity-50"
+        >
+          切回单条并恢复定时
+        </button>
+        <button
+          type="button"
+          aria-label="关闭定时取消提示"
+          onClick={onDismiss}
+          className="inline-flex h-5 w-5 items-center justify-center rounded-full text-warning-fg/80 transition hover:bg-warning-fg/10 hover:text-warning-fg"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function ComposerContentWarningPanel({
+  inputId,
+  contentWarning,
+  submitting,
+  onChange,
+}: {
+  inputId: string;
+  contentWarning: string;
+  submitting: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div
+      data-testid="composer-cw-panel"
+      className="space-y-1 rounded-xl border border-warning-border bg-warning-bg px-3 py-2"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <label
+          htmlFor={inputId}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-warning-fg"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <span>内容警告（默认折叠正文）</span>
+        </label>
+        <span
+          data-testid="composer-cw-counter"
+          className="text-[11px] text-ink-muted tabular-nums"
+        >
+          {contentWarning.length}/100
+        </span>
+      </div>
+      <Input
+        id={inputId}
+        data-testid="composer-cw-input"
+        type="text"
+        maxLength={100}
+        value={contentWarning}
+        onChange={(e) => onChange(e.target.value.slice(0, 100))}
+        disabled={submitting}
+        placeholder="输入内容警告提示（如：电影剧透、长报错截图等，最多 100 字）..."
+        className="h-8 border-warning-border/70 bg-surface text-xs"
+      />
+    </div>
+  );
+}
+
+export function ComposerActiveSettingsSummary({
+  effectiveVisibility,
+  isNonDefaultVisibility,
+  isQuotingFollowersOnly,
+  replyPolicy,
+  isNonDefaultReply,
+  quotePolicy,
+  isNonDefaultQuote,
+  isScheduleActive,
+  editingScheduledId,
+  scheduledAtLocal,
+  onOpenSettings,
+  onDisableSchedule,
+}: {
+  effectiveVisibility: PostVisibility;
+  isNonDefaultVisibility: boolean;
+  isQuotingFollowersOnly: boolean;
+  replyPolicy: ReplyPolicy;
+  isNonDefaultReply: boolean;
+  quotePolicy: QuotePolicy;
+  isNonDefaultQuote: boolean;
+  isScheduleActive: boolean;
+  editingScheduledId: string | null;
+  scheduledAtLocal: string;
+  onOpenSettings: () => void;
+  onDisableSchedule: () => void;
+}) {
+  return (
+    <div
+      data-testid="composer-active-settings-summary"
+      className="flex flex-wrap items-center gap-1.5"
+    >
+      {isNonDefaultVisibility && (
+        <button
+          type="button"
+          data-testid="composer-summary-visibility"
+          onClick={onOpenSettings}
+          className={cn(
+            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition hover:opacity-90',
+            effectiveVisibility === 'followers'
+              ? 'border-accent/40 bg-accent-soft/60 text-accent-text'
+              : 'border-line-strong bg-surface-subtle text-ink-secondary',
+          )}
+        >
+          {effectiveVisibility === 'unlisted' ? (
+            <EyeOff className="h-3 w-3 shrink-0" />
+          ) : (
+            <Users className="h-3 w-3 shrink-0" />
+          )}
+          <span>{getPostVisibilityOption(effectiveVisibility).badgeLabel}</span>
+          {isQuotingFollowersOnly && (
+            <Lock className="h-2.5 w-2.5 shrink-0 opacity-80" />
+          )}
+        </button>
+      )}
+
+      {isNonDefaultReply && (
+        <button
+          type="button"
+          data-testid="composer-summary-reply-policy"
+          onClick={onOpenSettings}
+          className={cn(
+            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition hover:opacity-90',
+            replyPolicy === 'none'
+              ? 'border-warning-border bg-warning-bg/70 text-warning-fg'
+              : 'border-accent/40 bg-accent-soft/60 text-accent-text',
+          )}
+        >
+          {replyPolicy === 'following' ? (
+            <UserCheck className="h-3 w-3 shrink-0" />
+          ) : replyPolicy === 'mentioned' ? (
+            <AtSign className="h-3 w-3 shrink-0" />
+          ) : (
+            <Lock className="h-3 w-3 shrink-0" />
+          )}
+          <span>{getReplyPolicyOption(replyPolicy).badgeLabel}</span>
+        </button>
+      )}
+
+      {isNonDefaultQuote && (
+        <button
+          type="button"
+          data-testid="composer-summary-quote-policy"
+          onClick={onOpenSettings}
+          className={cn(
+            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition hover:opacity-90',
+            quotePolicy === 'nobody'
+              ? 'border-warning-border bg-warning-bg/70 text-warning-fg'
+              : 'border-accent/40 bg-accent-soft/60 text-accent-text',
+          )}
+        >
+          {quotePolicy === 'followers' ? (
+            <Quote className="h-3 w-3 shrink-0" />
+          ) : (
+            <Lock className="h-3 w-3 shrink-0" />
+          )}
+          <span>{getQuotePolicyOption(quotePolicy).badgeLabel}</span>
+        </button>
+      )}
+
+      {isScheduleActive && (
+        <span
+          data-testid="composer-summary-schedule"
+          className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent-soft/60 pl-2 pr-1 py-0.5 text-[11px] font-medium text-accent-text"
+        >
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="inline-flex items-center gap-1 hover:underline"
+          >
+            <CalendarClock className="h-3 w-3 shrink-0" />
+            <span>
+              {editingScheduledId ? '编辑预约：' : '定时：'}
+              {formatScheduledLocalTime(scheduledAtLocal)}
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-label="取消定时发布"
+            onClick={onDisableSchedule}
+            className="inline-flex h-4 w-4 items-center justify-center rounded-full text-accent-text/80 transition hover:bg-accent/15 hover:text-accent-text"
+          >
+            <X className="h-2.5 w-2.5" />
+          </button>
+        </span>
+      )}
+    </div>
+  );
+}
