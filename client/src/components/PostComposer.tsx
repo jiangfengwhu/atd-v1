@@ -46,19 +46,13 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import {
-  HashtagPopover,
-  useHashtagPopoverPlacement,
-} from '@/components/HashtagPopover';
+import { HashtagPopover } from '@/components/HashtagPopover';
 import {
   getLazyMenuErrorMessage,
   LazyMenuBoundary,
 } from '@/components/LazyBoundaries';
 import { LazyEmojiPickerPopover } from '@/components/LazyEmojiPickerPopover';
-import {
-  MentionPopover,
-  useMentionPopoverPlacement,
-} from '@/components/MentionPopover';
+import { MentionPopover } from '@/components/MentionPopover';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostImageAltEditor } from '@/components/PostImageAltEditor';
 import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
@@ -73,9 +67,8 @@ import {
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
-import { useHashtagAutocomplete } from '@/hooks/useHashtagAutocomplete';
+import { useDualAutocompleteTriggers } from '@/hooks/useDualAutocompleteTriggers';
 import { useThreadMediaUploadQueues } from '@/hooks/useMediaUploadQueue';
-import { useMentionAutocomplete } from '@/hooks/useMentionAutocomplete';
 import { useRequireAltTextPreference } from '@/lib/accessibilityPreferences';
 import {
   ApiError,
@@ -2089,137 +2082,31 @@ export function PostComposer({
     }
   }, [submitting, uploadingImages, hasFailedImages]);
 
+  const textareaId = compact ? 'inline-post-content' : 'dialog-post-content';
+
   const {
-    mentionTrigger,
-    mentionCandidates,
-    mentionLoading,
-    activeMentionIndex,
-    setActiveMentionIndex,
-    syncMentionTrigger,
-    closeMentionPopover,
+    syncTriggers: syncComposerAutocompleteTriggers,
+    comboboxAriaProps,
+    handleKeyDown: handleComposerKeyDown,
+    handleKeyUp: handleComposerKeyUp,
+    handleClick: handleComposerClick,
+    handleBlur: handleComposerAutocompleteBlur,
+    handleCompositionStart: handleComposerCompositionStart,
+    handleCompositionEnd: handleComposerCompositionEnd,
     resetMentionState,
-    insertMention,
-    handleKeyDown: handleMentionKeyDown,
-    handleKeyUp: handleMentionKeyUp,
-    handleClick: handleMentionClick,
-    handleBlur: handleMentionBlur,
-  } = useMentionAutocomplete({
+    resetHashtagState,
+    mentionPopoverProps,
+    hashtagPopoverProps,
+  } = useDualAutocompleteTriggers({
     value: content,
     onChange: setContent,
     textareaRef,
     maxLength: 5000,
+    hashtagDisabled: submitting,
+    idPrefix: textareaId,
     onMentionInserted: handleMentionInserted,
     onSubmitShortcut: handleSubmitShortcut,
   });
-
-  const {
-    hashtagTrigger,
-    hashtagCandidates,
-    hashtagLoading,
-    activeHashtagIndex,
-    setActiveHashtagIndex,
-    syncHashtagTrigger,
-    closeHashtagPopover,
-    resetHashtagState,
-    insertHashtag,
-    handleKeyDown: handleHashtagKeyDown,
-    handleKeyUp: handleHashtagKeyUp,
-    handleClick: handleHashtagClick,
-    handleBlur: handleHashtagBlur,
-    handleCompositionStart: handleHashtagCompositionStart,
-    handleCompositionEnd: handleHashtagCompositionEnd,
-  } = useHashtagAutocomplete({
-    value: content,
-    onChange: setContent,
-    textareaRef,
-    maxLength: 5000,
-    disabled: submitting,
-  });
-
-  const syncComposerAutocompleteTriggers = React.useCallback(
-    (nextValue: string, caretPos: number | null) => {
-      syncMentionTrigger(nextValue, caretPos);
-      const nextHashtag = syncHashtagTrigger(nextValue, caretPos);
-      if (nextHashtag) {
-        closeMentionPopover();
-      }
-    },
-    [syncMentionTrigger, syncHashtagTrigger, closeMentionPopover],
-  );
-
-  React.useEffect(() => {
-    if (mentionTrigger !== null && hashtagTrigger !== null) {
-      closeHashtagPopover();
-    }
-  }, [mentionTrigger, hashtagTrigger, closeHashtagPopover]);
-
-  const textareaId = compact ? 'inline-post-content' : 'dialog-post-content';
-  const isMentionPopoverOpen = mentionTrigger !== null;
-  const isHashtagPopoverOpen = !isMentionPopoverOpen && hashtagTrigger !== null;
-  const isAutocompletePopoverOpen =
-    isMentionPopoverOpen || isHashtagPopoverOpen;
-
-  const {
-    popoverRef: mentionPopoverRef,
-    placement: mentionPopoverPlacement,
-    listboxId: mentionListboxId,
-    getOptionId: getMentionOptionId,
-    activeDescendantId: mentionActiveDescendantId,
-  } = useMentionPopoverPlacement({
-    anchorRef: textareaRef,
-    isOpen: isMentionPopoverOpen,
-    candidates: mentionCandidates,
-    activeIndex: activeMentionIndex,
-    idPrefix: textareaId,
-  });
-
-  const {
-    popoverRef: hashtagPopoverRef,
-    placement: hashtagPopoverPlacement,
-    listboxId: hashtagListboxId,
-    getOptionId: getHashtagOptionId,
-    activeDescendantId: hashtagActiveDescendantId,
-  } = useHashtagPopoverPlacement({
-    anchorRef: textareaRef,
-    isOpen: isHashtagPopoverOpen,
-    candidates: hashtagCandidates,
-    activeIndex: activeHashtagIndex,
-    idPrefix: textareaId,
-  });
-
-  const handleComposerKeyDown = React.useCallback(
-    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (isHashtagPopoverOpen && handleHashtagKeyDown(e)) {
-        return;
-      }
-      handleMentionKeyDown(e);
-    },
-    [isHashtagPopoverOpen, handleHashtagKeyDown, handleMentionKeyDown],
-  );
-
-  const handleComposerKeyUp = React.useCallback(
-    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      handleMentionKeyUp(e);
-      handleHashtagKeyUp(e);
-    },
-    [handleMentionKeyUp, handleHashtagKeyUp],
-  );
-
-  const handleComposerClick = React.useCallback(
-    (e: React.MouseEvent<HTMLTextAreaElement>) => {
-      handleMentionClick(e);
-      handleHashtagClick(e);
-    },
-    [handleMentionClick, handleHashtagClick],
-  );
-
-  const handleComposerCompositionEnd = React.useCallback(
-    (e: React.CompositionEvent<HTMLTextAreaElement>) => {
-      handleHashtagCompositionEnd(e);
-      syncMentionTrigger(e.currentTarget.value, e.currentTarget.selectionStart);
-    },
-    [handleHashtagCompositionEnd, syncMentionTrigger],
-  );
 
   const syncBackdropScroll = React.useCallback(() => {
     if (backdropRef.current && textareaRef.current) {
@@ -4263,23 +4150,7 @@ export function PostComposer({
               <Textarea
                 ref={textareaRef}
                 id={textareaId}
-                role="combobox"
-                aria-expanded={isAutocompletePopoverOpen}
-                aria-controls={
-                  isMentionPopoverOpen
-                    ? mentionListboxId
-                    : isHashtagPopoverOpen
-                      ? hashtagListboxId
-                      : undefined
-                }
-                aria-autocomplete="list"
-                aria-activedescendant={
-                  isMentionPopoverOpen
-                    ? mentionActiveDescendantId
-                    : isHashtagPopoverOpen
-                      ? hashtagActiveDescendantId
-                      : undefined
-                }
+                {...comboboxAriaProps}
                 aria-label="动态正文"
                 value={content}
                 onScroll={syncBackdropScroll}
@@ -4304,12 +4175,11 @@ export function PostComposer({
                 }}
                 onKeyUp={handleComposerKeyUp}
                 onBlur={() => {
-                  handleMentionBlur();
-                  handleHashtagBlur();
+                  handleComposerAutocompleteBlur();
                   flushPendingDraftSave();
                 }}
                 onKeyDown={handleComposerKeyDown}
-                onCompositionStart={handleHashtagCompositionStart}
+                onCompositionStart={handleComposerCompositionStart}
                 onCompositionEnd={handleComposerCompositionEnd}
                 maxLength={5000}
                 autoFocus={autoFocus}
@@ -4325,31 +4195,13 @@ export function PostComposer({
               />
 
               <MentionPopover
-                open={isMentionPopoverOpen}
-                popoverRef={mentionPopoverRef}
-                listboxId={mentionListboxId}
-                placement={mentionPopoverPlacement}
-                candidates={mentionCandidates}
-                loading={mentionLoading}
-                activeIndex={activeMentionIndex}
-                getOptionId={getMentionOptionId}
-                onActiveIndexChange={setActiveMentionIndex}
-                onSelect={insertMention}
+                {...mentionPopoverProps}
                 className="right-0 max-w-none"
                 emptyText="未找到匹配用户，可直接发布保留文本"
               />
 
               <HashtagPopover
-                open={isHashtagPopoverOpen}
-                popoverRef={hashtagPopoverRef}
-                listboxId={hashtagListboxId}
-                placement={hashtagPopoverPlacement}
-                candidates={hashtagCandidates}
-                loading={hashtagLoading}
-                activeIndex={activeHashtagIndex}
-                getOptionId={getHashtagOptionId}
-                onActiveIndexChange={setActiveHashtagIndex}
-                onSelect={insertHashtag}
+                {...hashtagPopoverProps}
                 className="right-0 max-w-none"
               />
             </div>
