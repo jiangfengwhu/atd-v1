@@ -12,6 +12,10 @@ import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { classifySeoRoute } from '../src/lib/edge-seo';
 import {
+  buildNormalizedEdgeCacheKey,
+  isPublicCacheableResponse,
+} from '../src/lib/public-edge-cache';
+import {
   buildRssFeedXml,
   buildRssItemDescription,
   buildSitemapIndexXml,
@@ -3702,6 +3706,393 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
             deactMemberId,
           ),
       ]);
+    }
+  });
+});
+
+describe('Public RSS edge cache & 304 fast path', () => {
+  it('normalizes whitelisted query params and enforces public cacheability rules', () => {
+    const key1 = buildNormalizedEdgeCacheKey({
+      origin: 'https://edge.example.com/',
+      pathname: '/api/oembed',
+      queryParams: {
+        theme: 'dark',
+        postId: 'p-1',
+        maxwidth: 480,
+        maxheight: null,
+        ignored: '',
+      },
+    });
+    assert.equal(
+      key1.url,
+      'https://edge.example.com/api/oembed?maxwidth=480&postId=p-1&theme=dark',
+    );
+    assert.equal(key1.method, 'GET');
+
+    const key2 = buildNormalizedEdgeCacheKey({
+      origin: 'https://edge.example.com',
+      pathname: '/rss.xml',
+    });
+    assert.equal(key2.url, 'https://edge.example.com/rss.xml');
+
+    assert.equal(
+      isPublicCacheableResponse(
+        new Response('ok', {
+          status: 200,
+          headers: { 'Cache-Control': RSS_CACHE_CONTROL },
+        }),
+      ),
+      true,
+    );
+    assert.equal(
+      isPublicCacheableResponse(
+        new Response('empty', {
+          status: 200,
+          headers: { 'Cache-Control': RSS_EMPTY_TOPIC_CACHE_CONTROL },
+        }),
+      ),
+      false,
+    );
+    assert.equal(
+      isPublicCacheableResponse(
+        new Response('private', {
+          status: 200,
+          headers: { 'Cache-Control': 'private, max-age=60' },
+        }),
+      ),
+      false,
+    );
+    assert.equal(
+      isPublicCacheableResponse(
+        new Response('not found', {
+          status: 404,
+          headers: { 'Cache-Control': 'public, max-age=60' },
+        }),
+      ),
+      false,
+    );
+    assert.equal(
+      isPublicCacheableResponse(
+        new Response('degraded', {
+          status: 503,
+          headers: { 'Cache-Control': 'no-store' },
+        }),
+      ),
+      false,
+    );
+  });
+
+  it('caches /rss.xml, /topics/:tag/rss.xml, and /users/:id/rss.xml with 304 fast path skipping D1 and SHA-256', async () => {
+    const store = new Map<string, Response>();
+    let putCount = 0;
+    const putKeys: string[] = [];
+
+    const toCacheKey = (request: RequestInfo | URL): string =>
+      typeof request === 'string'
+        ? request
+        : request instanceof URL
+          ? request.toString()
+          : request.url;
+
+    const mockCache: Cache = {
+      async match(request: RequestInfo | URL): Promise<Response | undefined> {
+        const found = store.get(toCacheKey(request));
+        return found ? found.clone() : undefined;
+      },
+      async put(request: RequestInfo | URL, response: Response): Promise<void> {
+        putCount += 1;
+        const key = toCacheKey(request);
+        putKeys.push(key);
+        store.set(key, response.clone());
+      },
+      async delete(request: RequestInfo | URL): Promise<boolean> {
+        return store.delete(toCacheKey(request));
+      },
+    };
+
+    const makeExecCtx = () => {
+      const pending: Promise<unknown>[] = [];
+      return {
+        pending,
+        ctx: {
+          waitUntil(promise: Promise<unknown>) {
+            pending.push(promise);
+          },
+          passThroughOnException() {},
+        },
+      };
+    };
+
+    let batchCalls = 0;
+    const rssDb = {
+      prepare(query: string) {
+        const makeStmt = (params: unknown[]) => ({
+          query,
+          params,
+          bind(...values: unknown[]) {
+            return makeStmt(values);
+          },
+        });
+        return makeStmt([]) as unknown as D1PreparedStatement;
+      },
+      async batch<T = unknown>(
+        statements: D1PreparedStatement[],
+      ): Promise<D1Result<T>[]> {
+        batchCalls += 1;
+        return statements.map((stmt) => {
+          const typed = stmt as unknown as {
+            query?: string;
+            params?: unknown[];
+          };
+          const sql = typed.query ?? '';
+          const params = typed.params ?? [];
+          if (sql.includes('FROM admin_config')) {
+            return {
+              results: [{ site_name: 'dev社区' }] as T[],
+              success: true,
+              meta: {} as D1Result['meta'],
+            };
+          }
+          if (sql.includes('FROM users u') && sql.includes('is_private = 0')) {
+            const userId = String(params[0] ?? '');
+            if (userId === 'rss-user-1') {
+              return {
+                results: [
+                  {
+                    id: 'rss-user-1',
+                    nickname: 'RSS缓存作者',
+                    bio: '公开测试简介',
+                  },
+                ] as T[],
+                success: true,
+                meta: {} as D1Result['meta'],
+              };
+            }
+            return {
+              results: [] as T[],
+              success: true,
+              meta: {} as D1Result['meta'],
+            };
+          }
+          if (sql.includes('FROM post_tags pt')) {
+            const tag = String(params[0] ?? '');
+            if (tag === 'EmptyTopic') {
+              return {
+                results: [] as T[],
+                success: true,
+                meta: {} as D1Result['meta'],
+              };
+            }
+            return {
+              results: [
+                {
+                  id: 'topic-rss-post-1',
+                  content: '话题边缘缓存测试正文',
+                  image_url: '',
+                  images_json: null,
+                  tags_json: JSON.stringify([tag]),
+                  created_at: '2026-06-15 10:00:00',
+                  updated_at: '2026-06-15 10:00:00',
+                  author_nickname: 'RSS缓存作者',
+                },
+              ] as T[],
+              success: true,
+              meta: {} as D1Result['meta'],
+            };
+          }
+          return {
+            results: [
+              {
+                id: 'rss-post-1',
+                content: '全站与用户 RSS 边缘缓存测试正文',
+                image_url: '',
+                images_json: null,
+                tags_json: '["EdgeCache"]',
+                created_at: '2026-06-15 10:00:00',
+                updated_at: '2026-06-15 10:00:00',
+                author_nickname: 'RSS缓存作者',
+              },
+            ] as T[],
+            success: true,
+            meta: {} as D1Result['meta'],
+          };
+        });
+      },
+    } as unknown as D1Database;
+
+    const globalRef = globalThis as unknown as {
+      caches?: { default?: Cache };
+    };
+    const originalCaches = globalRef.caches;
+    globalRef.caches = { default: mockCache };
+
+    let digestCalls = 0;
+    const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+    crypto.subtle.digest = (async (
+      ...args: Parameters<typeof crypto.subtle.digest>
+    ) => {
+      digestCalls += 1;
+      return await originalDigest(...args);
+    }) as typeof crypto.subtle.digest;
+
+    try {
+      // 1. /rss.xml miss -> put -> hit with arbitrary query params
+      const execRss1 = makeExecCtx();
+      const rssMiss = await app.fetch(
+        new Request('https://edge.example.com/rss.xml?utm_source=reader&t=1'),
+        { DB: rssDb } as never,
+        execRss1.ctx as never,
+      );
+      assert.equal(rssMiss.status, 200);
+      assert.equal(batchCalls, 1);
+      await Promise.all(execRss1.pending);
+      assert.equal(putCount, 1);
+      assert.equal(putKeys[0], 'https://edge.example.com/rss.xml');
+      const rssBody = await rssMiss.text();
+
+      const rssHit = await app.fetch(
+        new Request('https://edge.example.com/rss.xml?ref=other&v=2'),
+        { DB: rssDb } as never,
+      );
+      assert.equal(rssHit.status, 200);
+      assert.equal(batchCalls, 1, '/rss.xml cache hit must not query D1');
+      assert.equal(rssHit.headers.get('cache-control'), RSS_CACHE_CONTROL);
+      assert.equal(await rssHit.text(), rssBody);
+
+      // 2. /topics/:tag/rss.xml normalizes #prefix & query params to canonical key
+      const execTopic1 = makeExecCtx();
+      const topicMiss = await app.fetch(
+        new Request(
+          'https://edge.example.com/topics/%23EdgeCache/rss.xml?utm_campaign=a',
+        ),
+        { DB: rssDb } as never,
+        execTopic1.ctx as never,
+      );
+      assert.equal(topicMiss.status, 200);
+      assert.equal(batchCalls, 2);
+      await Promise.all(execTopic1.pending);
+      assert.equal(putCount, 2);
+      assert.equal(
+        putKeys[1],
+        'https://edge.example.com/topics/EdgeCache/rss.xml',
+      );
+      const topicBody = await topicMiss.text();
+
+      const topicHit = await app.fetch(
+        new Request(
+          'https://edge.example.com/topics/EdgeCache/rss.xml?foo=bar',
+        ),
+        { DB: rssDb } as never,
+      );
+      assert.equal(topicHit.status, 200);
+      assert.equal(
+        batchCalls,
+        2,
+        '/topics/:tag/rss.xml cache hit must not query D1',
+      );
+      assert.equal(await topicHit.text(), topicBody);
+
+      // 3. Empty topic RSS (Cache-Control: no-cache) must NOT be cached
+      const execEmpty = makeExecCtx();
+      const emptyTopicRes = await app.fetch(
+        new Request('https://edge.example.com/topics/EmptyTopic/rss.xml'),
+        { DB: rssDb } as never,
+        execEmpty.ctx as never,
+      );
+      assert.equal(emptyTopicRes.status, 200);
+      assert.equal(
+        emptyTopicRes.headers.get('cache-control'),
+        RSS_EMPTY_TOPIC_CACHE_CONTROL,
+      );
+      await Promise.all(execEmpty.pending);
+      assert.equal(putCount, 2, 'no-cache empty topic RSS must not be cached');
+
+      // 4. /users/:id/rss.xml miss -> put -> 200 hit & 304 fast path (0 D1, 0 SHA-256)
+      const execUser1 = makeExecCtx();
+      const userMiss = await app.fetch(
+        new Request(
+          'https://edge.example.com/users/rss-user-1/rss.xml?utm_source=feed',
+        ),
+        { DB: rssDb } as never,
+        execUser1.ctx as never,
+      );
+      assert.equal(userMiss.status, 200);
+      const etag = userMiss.headers.get('etag');
+      assert.ok(etag);
+      assert.ok(etag.startsWith('W/"'));
+      assert.equal(batchCalls, 4);
+      assert.equal(digestCalls, 1);
+      await Promise.all(execUser1.pending);
+      assert.equal(putCount, 3);
+      assert.equal(
+        putKeys[2],
+        'https://edge.example.com/users/rss-user-1/rss.xml',
+      );
+      const userBody = await userMiss.text();
+
+      // 4a. Unconditional cache hit -> 200 with zero D1 and zero SHA-256
+      const userHit = await app.fetch(
+        new Request('https://edge.example.com/users/rss-user-1/rss.xml?t=2'),
+        { DB: rssDb } as never,
+      );
+      assert.equal(userHit.status, 200);
+      assert.equal(batchCalls, 4, 'User RSS cache hit must not query D1');
+      assert.equal(
+        digestCalls,
+        1,
+        'User RSS cache hit must not recompute SHA-256 ETag',
+      );
+      assert.equal(userHit.headers.get('etag'), etag);
+      assert.equal(userHit.headers.get('cache-control'), RSS_CACHE_CONTROL);
+      assert.equal(await userHit.text(), userBody);
+
+      // 4b. Conditional cache hit with matching If-None-Match -> 304 fast path
+      const user304 = await app.fetch(
+        new Request('https://edge.example.com/users/rss-user-1/rss.xml?t=3', {
+          headers: { 'If-None-Match': etag },
+        }),
+        { DB: rssDb } as never,
+      );
+      assert.equal(user304.status, 304);
+      assert.equal(await user304.text(), '');
+      assert.equal(user304.headers.get('etag'), etag);
+      assert.equal(user304.headers.get('cache-control'), RSS_CACHE_CONTROL);
+      assert.equal(batchCalls, 4, '304 fast path must not query D1');
+      assert.equal(
+        digestCalls,
+        1,
+        '304 fast path must not recompute SHA-256 ETag',
+      );
+
+      // 4c. Conditional cache hit with non-matching If-None-Match -> 200 from cache
+      const userMismatch = await app.fetch(
+        new Request('https://edge.example.com/users/rss-user-1/rss.xml', {
+          headers: { 'If-None-Match': 'W/"stale-etag"' },
+        }),
+        { DB: rssDb } as never,
+      );
+      assert.equal(userMismatch.status, 200);
+      assert.equal(batchCalls, 4);
+      assert.equal(digestCalls, 1);
+      assert.equal(await userMismatch.text(), userBody);
+
+      // 5. 404 private/missing user RSS must NOT be cached
+      const exec404 = makeExecCtx();
+      const missingUserRes = await app.fetch(
+        new Request('https://edge.example.com/users/nonexistent/rss.xml'),
+        { DB: rssDb } as never,
+        exec404.ctx as never,
+      );
+      assert.equal(missingUserRes.status, 404);
+      await Promise.all(exec404.pending);
+      assert.equal(putCount, 3, '404 user RSS must never be cached');
+    } finally {
+      crypto.subtle.digest = originalDigest;
+      if (originalCaches === undefined) {
+        delete globalRef.caches;
+      } else {
+        globalRef.caches = originalCaches;
+      }
     }
   });
 });

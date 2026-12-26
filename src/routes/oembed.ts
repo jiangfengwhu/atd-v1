@@ -8,8 +8,16 @@ import {
   resolvePublicImageUrl,
   resolvePublicPostImages,
 } from '../lib/edge-seo';
+import {
+  buildNormalizedEdgeCacheKey,
+  withPublicEdgeCache,
+} from '../lib/public-edge-cache';
 import type { AppEnv } from '../types';
-import { resolveSiteOrigin, withNoIndexHeader } from './seo';
+import {
+  NOINDEX_HEADER_VALUE,
+  resolveSiteOrigin,
+  withNoIndexHeader,
+} from './seo';
 
 export type EmbedTheme = 'auto' | 'light' | 'dark';
 
@@ -64,6 +72,29 @@ export interface EmbedPostRecord {
   siteName: string;
   post: EmbedPostRow;
 }
+
+export interface OEmbedPostMetaRow {
+  id: string;
+  author_id: string;
+  content_prefix: string;
+  content_length: number;
+  image_url: string | null;
+  images_json: string | null;
+  author_nickname: string;
+  has_quoted_post: number;
+}
+
+export interface OEmbedPostMetaRecord {
+  siteName: string;
+  post: OEmbedPostMetaRow;
+}
+
+export type EmbedHeightInput =
+  | Pick<EmbedPostRow, 'content' | 'image_url' | 'images_json' | 'quoted_id'>
+  | Pick<
+      OEmbedPostMetaRow,
+      'content_length' | 'image_url' | 'images_json' | 'has_quoted_post'
+    >;
 
 export interface OEmbedResponsePayload {
   type: 'rich';
@@ -193,14 +224,14 @@ export function parsePositiveDimensionParam(
 }
 
 export function estimateEmbedHeight(
-  post: Pick<
-    EmbedPostRow,
-    'content' | 'image_url' | 'images_json' | 'quoted_id'
-  >,
+  post: EmbedHeightInput,
   origin: string,
 ): number {
   let height = 220;
-  const contentLen = (post.content ?? '').trim().length;
+  const contentLen =
+    'content_length' in post
+      ? Math.max(0, Number(post.content_length ?? 0))
+      : (post.content ?? '').trim().length;
   if (contentLen > 120) {
     height += Math.min(220, Math.ceil((contentLen - 120) / 3));
   }
@@ -212,7 +243,11 @@ export function estimateEmbedHeight(
   if (images.length > 0) {
     height += images.length === 1 ? 260 : 220;
   }
-  if (post.quoted_id) {
+  const hasQuotedPost =
+    'has_quoted_post' in post
+      ? Boolean(post.has_quoted_post)
+      : Boolean(post.quoted_id);
+  if (hasQuotedPost) {
     height += 120;
   }
   return Math.max(OEMBED_MIN_HEIGHT, Math.min(OEMBED_MAX_HEIGHT, height));
@@ -232,7 +267,7 @@ export function buildEmbedIframeHtml(options: {
 export function buildOEmbedPayload(options: {
   origin: string;
   siteName: string;
-  post: EmbedPostRow;
+  post: EmbedPostRow | OEmbedPostMetaRow;
   theme: EmbedTheme;
   maxWidth: number | null;
   maxHeight: number | null;
@@ -253,8 +288,12 @@ export function buildOEmbedPayload(options: {
     ),
   );
 
+  const contentForHeadline =
+    'content_prefix' in post
+      ? (post.content_prefix ?? '')
+      : (post.content ?? '');
   const title =
-    extractPostHeadline(post.content ?? '', 80) ||
+    extractPostHeadline(contentForHeadline, 80) ||
     `${post.author_nickname} 的动态`;
   const embedUrl = `${origin}/embed/posts/${encodeURIComponent(post.id)}${theme === 'auto' ? '' : `?theme=${encodeURIComponent(theme)}`}`;
   const authorUrl = `${origin}/users/${encodeURIComponent(post.author_id)}`;
@@ -279,6 +318,94 @@ export function buildOEmbedPayload(options: {
   };
 }
 
+export function buildOEmbedCacheKey(options: {
+  origin: string;
+  postId: string;
+  theme: EmbedTheme;
+  maxWidth: number | null;
+  maxHeight: number | null;
+}): Request {
+  return buildNormalizedEdgeCacheKey({
+    origin: options.origin,
+    pathname: '/api/oembed',
+    queryParams: {
+      postId: options.postId,
+      theme: options.theme,
+      maxwidth: options.maxWidth,
+      maxheight: options.maxHeight,
+    },
+  });
+}
+
+export function buildEmbedPostCacheKey(options: {
+  origin: string;
+  postId: string;
+  theme: EmbedTheme;
+}): Request {
+  return buildNormalizedEdgeCacheKey({
+    origin: options.origin,
+    pathname: `/embed/posts/${encodeURIComponent(options.postId)}`,
+    queryParams: {
+      theme: options.theme,
+    },
+  });
+}
+
+export async function fetchPublicOEmbedMeta(
+  db: D1Database,
+  postId: string,
+): Promise<OEmbedPostMetaRecord | null> {
+  const [siteResult, postResult] = await db.batch([
+    db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+    db
+      .prepare(
+        `SELECT p.id,
+                p.author_id,
+                SUBSTR(COALESCE(p.content, ''), 1, 200) AS content_prefix,
+                LENGTH(TRIM(COALESCE(p.content, ''))) AS content_length,
+                p.image_url,
+                p.images_json,
+                u.nickname AS author_nickname,
+                CASE
+                  WHEN p.quoted_post_id IS NOT NULL
+                    AND EXISTS (
+                      SELECT 1
+                      FROM posts qp
+                      JOIN users qu ON qu.id = qp.author_id
+                      WHERE qp.id = p.quoted_post_id
+                        AND qp.visibility = 'public'
+                        AND qu.status = 'active'
+                        AND NOT EXISTS (
+                          SELECT 1
+                          FROM detached_quotes dq
+                          WHERE dq.quoted_post_id = qp.id
+                            AND dq.quoting_post_id = p.id
+                        )
+                    )
+                  THEN 1
+                  ELSE 0
+                END AS has_quoted_post
+         FROM posts p
+         JOIN users u ON u.id = p.author_id
+         WHERE p.id = ?
+           AND p.visibility = 'public'
+           AND u.status = 'active'
+         LIMIT 1`,
+      )
+      .bind(postId),
+  ]);
+
+  const siteRow = (siteResult?.results?.[0] as SiteNameRow | undefined) ?? null;
+  const postRow =
+    (postResult?.results?.[0] as OEmbedPostMetaRow | undefined) ?? null;
+  if (!postRow) {
+    return null;
+  }
+
+  const siteName = siteRow?.site_name?.trim() || DEFAULT_SITE_NAME;
+  return { siteName, post: postRow };
+}
+
 export async function fetchPublicEmbedPost(
   db: D1Database,
   postId: string,
@@ -298,7 +425,7 @@ export async function fetchPublicEmbedPost(
                 CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
                 COALESCE(oa.badge_label, '') AS author_official_badge,
                 qp.id AS quoted_id,
-                qp.content AS quoted_content,
+                SUBSTR(qp.content, 1, 240) AS quoted_content,
                 qp.created_at AS quoted_created_at,
                 qp.author_id AS quoted_author_id,
                 qu.nickname AS quoted_author_nickname,
@@ -726,26 +853,41 @@ oembedRoutes.get('/', async (c) => {
     });
   }
 
-  const record = await fetchPublicEmbedPost(c.env.DB, parsedUrl.postId);
-  if (!record) {
-    return c.json({ error: '动态不存在或不可嵌入' }, 404, {
-      'Cache-Control': EMBED_NOT_FOUND_CACHE_CONTROL,
-    });
-  }
-
-  const payload = buildOEmbedPayload({
+  const cacheKey = buildOEmbedCacheKey({
     origin: parsedUrl.origin,
-    siteName: record.siteName,
-    post: record.post,
+    postId: parsedUrl.postId,
     theme: parsedTheme.theme,
     maxWidth: parsedMaxWidth.value,
     maxHeight: parsedMaxHeight.value,
   });
 
-  return c.json(payload, 200, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': EMBED_PUBLIC_CACHE_CONTROL,
-  });
+  return await withPublicEdgeCache(
+    c,
+    { cacheKey, label: 'oembed-cache-put' },
+    async () => {
+      const record = await fetchPublicOEmbedMeta(c.env.DB, parsedUrl.postId);
+      if (!record) {
+        return c.json({ error: '动态不存在或不可嵌入' }, 404, {
+          'Cache-Control': EMBED_NOT_FOUND_CACHE_CONTROL,
+        });
+      }
+
+      const payload = buildOEmbedPayload({
+        origin: parsedUrl.origin,
+        siteName: record.siteName,
+        post: record.post,
+        theme: parsedTheme.theme,
+        maxWidth: parsedMaxWidth.value,
+        maxHeight: parsedMaxHeight.value,
+      });
+
+      return c.json(payload, 200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': EMBED_PUBLIC_CACHE_CONTROL,
+        'X-Robots-Tag': NOINDEX_HEADER_VALUE,
+      });
+    },
+  );
 });
 
 export const embedRoutes = new Hono<AppEnv>();
@@ -771,22 +913,31 @@ embedRoutes.get('/posts/:id', async (c) => {
     });
   }
 
-  const record = await fetchPublicEmbedPost(c.env.DB, postId);
-  if (!record) {
-    return c.html(renderEmbedNotFoundHtml({ theme }), 404, {
-      'Cache-Control': EMBED_NOT_FOUND_CACHE_CONTROL,
-    });
-  }
-
   const origin = resolveSiteOrigin(c);
-  const html = renderEmbedPostHtml({
-    origin,
-    siteName: record.siteName,
-    post: record.post,
-    theme,
-  });
+  const cacheKey = buildEmbedPostCacheKey({ origin, postId, theme });
 
-  return c.html(html, 200, {
-    'Cache-Control': EMBED_PUBLIC_CACHE_CONTROL,
-  });
+  return await withPublicEdgeCache(
+    c,
+    { cacheKey, label: 'embed-post-cache-put' },
+    async () => {
+      const record = await fetchPublicEmbedPost(c.env.DB, postId);
+      if (!record) {
+        return c.html(renderEmbedNotFoundHtml({ theme }), 404, {
+          'Cache-Control': EMBED_NOT_FOUND_CACHE_CONTROL,
+        });
+      }
+
+      const html = renderEmbedPostHtml({
+        origin,
+        siteName: record.siteName,
+        post: record.post,
+        theme,
+      });
+
+      return c.html(html, 200, {
+        'Cache-Control': EMBED_PUBLIC_CACHE_CONTROL,
+        'X-Robots-Tag': NOINDEX_HEADER_VALUE,
+      });
+    },
+  );
 });
