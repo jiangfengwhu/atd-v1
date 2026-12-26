@@ -12,6 +12,12 @@ export interface AtdPerfHook {
   onRelatedPostsListRender?: () => void;
   onMessagesViewRender?: () => void;
   onMessageComposerRender?: () => void;
+  onDmSidebarSearchRender?: () => void;
+  onDmThreadSearchRender?: () => void;
+  onConversationListRender?: () => void;
+  onConversationItemRender?: (peerId: string) => void;
+  onMessageListRender?: () => void;
+  onMessageItemRender?: (messageId: string) => void;
 }
 
 declare global {

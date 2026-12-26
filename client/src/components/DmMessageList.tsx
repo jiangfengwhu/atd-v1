@@ -1,0 +1,489 @@
+import { DM_REACTION_EMOJIS, isWithinDmRecallWindow } from '@shared/dm';
+import {
+  AlertCircle,
+  CheckCheck,
+  ExternalLink,
+  Flag,
+  SmilePlus,
+  Trash2,
+  Undo2,
+} from 'lucide-react';
+import * as React from 'react';
+import { AvatarBadge } from '@/components/AvatarBadge';
+import {
+  ProtectedSummaryText,
+  ProtectedThumbnail,
+} from '@/components/ContentProtectionPrimitives';
+import { EMPTY_HIGHLIGHT_TERMS, HighlightedText } from '@/components/DmShared';
+import { OfficialBadge } from '@/components/OfficialBadge';
+import type { DirectMessageItem, DmRequestStatus } from '@/lib/api';
+import {
+  canReactToDmMessage,
+  doesMessageMatchHighlightTerms,
+} from '@/lib/dm-state';
+import { getPerfHook } from '@/lib/perfHook';
+import { cn, formatRelativeTime } from '@/lib/utils';
+
+export interface DmMessageItemProps {
+  message: DirectMessageItem;
+  isMine: boolean;
+  canReact: boolean;
+  canRecall: boolean;
+  canReport: boolean;
+  isPickerOpen: boolean;
+  isHighlighted: boolean;
+  isBusy: boolean;
+  highlightTerms: readonly string[];
+  reactionPickerRef: React.MutableRefObject<HTMLDivElement | null>;
+  onOpenPost: (postId: string) => void;
+  onOpenLightbox: (
+    images: Array<{ url: string; alt: string }>,
+    initialIndex: number,
+  ) => void;
+  onToggleReaction: (msg: DirectMessageItem, emoji: string) => void;
+  onToggleReactionPicker: (msgId: string) => void;
+  onRecallMessage: (msg: DirectMessageItem) => void;
+  onRequestDeleteMessage: (msg: DirectMessageItem) => void;
+  onReportMessage: (msg: DirectMessageItem) => void;
+}
+
+export const DmMessageItem = React.memo(function DmMessageItem({
+  message: msg,
+  isMine,
+  canReact,
+  canRecall,
+  canReport,
+  isPickerOpen,
+  isHighlighted,
+  isBusy,
+  highlightTerms,
+  reactionPickerRef,
+  onOpenPost,
+  onOpenLightbox,
+  onToggleReaction,
+  onToggleReactionPicker,
+  onRecallMessage,
+  onRequestDeleteMessage,
+  onReportMessage,
+}: DmMessageItemProps) {
+  getPerfHook()?.onMessageItemRender?.(msg.id);
+
+  const isRecalled = Boolean(msg.recalledAt);
+  const hasText = Boolean(
+    !isRecalled && msg.content && msg.content.trim().length > 0,
+  );
+  const msgImages = !isRecalled && Array.isArray(msg.images) ? msg.images : [];
+  const msgReactions =
+    !isRecalled && Array.isArray(msg.reactions) ? msg.reactions : [];
+
+  return (
+    <div
+      data-testid={`dm-message-${msg.id}`}
+      data-highlighted={isHighlighted ? 'true' : undefined}
+      className={cn(
+        'group/msg flex flex-col gap-1.5 rounded-2xl transition-all duration-300',
+        isMine ? 'items-end' : 'items-start',
+        isHighlighted && 'bg-accent-soft/70 p-2 -mx-2 ring-2 ring-accent/70',
+      )}
+    >
+      {isRecalled ? (
+        <div
+          data-testid={`dm-recalled-msg-${msg.id}`}
+          className="rounded-xl border border-dashed border-line-strong bg-surface-muted/70 px-3.5 py-2 text-xs italic text-ink-muted"
+        >
+          {isMine ? '你撤回了一条消息' : '对方撤回了一条消息'}
+        </div>
+      ) : (
+        <>
+          {hasText && (
+            <div
+              className={cn(
+                'max-w-[78%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap shadow-sm',
+                isMine
+                  ? 'bg-accent text-accent-foreground'
+                  : 'border border-line-subtle bg-surface-elevated text-ink-primary',
+              )}
+            >
+              {highlightTerms.length > 0 ? (
+                <HighlightedText
+                  text={msg.content}
+                  terms={highlightTerms}
+                  markClassName={
+                    isMine ? 'bg-surface/90 text-ink-primary' : undefined
+                  }
+                />
+              ) : (
+                msg.content
+              )}
+            </div>
+          )}
+
+          {msgImages.length > 0 && (
+            <div
+              data-testid={`dm-msg-images-${msg.id}`}
+              className={cn(
+                'grid gap-1.5 overflow-hidden',
+                msgImages.length === 1
+                  ? 'max-w-[260px] grid-cols-1'
+                  : 'max-w-[300px] grid-cols-2',
+              )}
+            >
+              {msgImages.map((imgUrl, idx) => (
+                <button
+                  key={`${msg.id}-${imgUrl}`}
+                  type="button"
+                  aria-label={`查看私信图片 ${idx + 1}`}
+                  data-testid={`dm-msg-image-${msg.id}-${idx}`}
+                  onClick={() =>
+                    onOpenLightbox(
+                      msgImages.map((url, i) => ({
+                        url,
+                        alt: `私信图片 ${i + 1}`,
+                      })),
+                      idx,
+                    )
+                  }
+                  className="overflow-hidden rounded-xl border border-line-subtle bg-surface-muted transition hover:opacity-95 focus:outline-none focus:ring-2 focus:ring-accent"
+                >
+                  <img
+                    src={imgUrl}
+                    alt={`私信图片 ${idx + 1}`}
+                    loading="lazy"
+                    className={cn(
+                      'block w-full object-cover',
+                      msgImages.length === 1 ? 'max-h-[260px]' : 'h-32',
+                    )}
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+
+          {msg.sharedPost &&
+            (msg.sharedPost.unavailable ? (
+              <div
+                data-testid={`dm-shared-post-unavailable-${msg.id}`}
+                aria-disabled="true"
+                className="flex max-w-[320px] select-none items-center gap-2 rounded-2xl border border-dashed border-line-strong bg-surface-muted/80 px-3.5 py-2.5 text-xs text-ink-secondary"
+              >
+                <AlertCircle className="h-4 w-4 shrink-0 text-ink-muted" />
+                <span>该动态已被删除或不可查看</span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-testid={`dm-shared-post-card-${msg.id}`}
+                onClick={() => {
+                  if (!msg.sharedPost || msg.sharedPost.unavailable) {
+                    return;
+                  }
+                  onOpenPost(msg.sharedPost.id);
+                }}
+                className="group w-full max-w-[300px] sm:max-w-[340px] rounded-2xl border border-line-subtle bg-surface-elevated p-3 text-left shadow-sm transition hover:border-accent/50 hover:shadow-md"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    {msg.sharedPost.author && (
+                      <AvatarBadge
+                        nickname={msg.sharedPost.author.nickname}
+                        seed={msg.sharedPost.author.avatarSeed}
+                        avatarUrl={msg.sharedPost.author.avatarUrl}
+                        size="sm"
+                      />
+                    )}
+                    <span className="truncate text-xs font-bold text-ink-primary">
+                      {msg.sharedPost.author?.nickname || '社区用户'}
+                    </span>
+                    {msg.sharedPost.author?.isOfficial && (
+                      <OfficialBadge
+                        label={msg.sharedPost.author.officialBadge}
+                      />
+                    )}
+                  </div>
+                  <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium text-accent-text opacity-80 group-hover:opacity-100">
+                    查看动态
+                    <ExternalLink className="h-3 w-3" />
+                  </span>
+                </div>
+                {(msg.sharedPost.contentWarning?.trim() ||
+                  msg.sharedPost.contentPreview) && (
+                  <div className="mt-2">
+                    <ProtectedSummaryText
+                      variant={
+                        msg.sharedPost.contentWarning?.trim() ? 'box' : 'inline'
+                      }
+                      text={msg.sharedPost.contentPreview}
+                      contentWarning={msg.sharedPost.contentWarning}
+                      className={
+                        msg.sharedPost.contentWarning?.trim()
+                          ? undefined
+                          : 'block line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-ink-secondary'
+                      }
+                    />
+                  </div>
+                )}
+                {msg.sharedPost.imageUrl && (
+                  <div className="mt-2">
+                    <ProtectedThumbnail
+                      src={msg.sharedPost.imageUrl}
+                      alt="分享动态配图"
+                      isSensitive={Boolean(msg.sharedPost.isSensitive)}
+                      hasContentWarning={Boolean(
+                        msg.sharedPost.contentWarning?.trim(),
+                      )}
+                      className="h-36 w-full"
+                    />
+                  </div>
+                )}
+              </button>
+            ))}
+
+          {msgReactions.length > 0 && (
+            <div
+              data-testid={`dm-reactions-${msg.id}`}
+              className="flex flex-wrap items-center gap-1 px-0.5"
+            >
+              {msgReactions.map((r) => (
+                <button
+                  key={r.emoji}
+                  type="button"
+                  disabled={!canReact}
+                  data-testid={`dm-reaction-pill-${msg.id}-${r.emoji}`}
+                  aria-pressed={r.reactedByMe}
+                  onClick={() => onToggleReaction(msg, r.emoji)}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition',
+                    r.reactedByMe
+                      ? 'border-accent bg-accent-soft text-accent-text font-semibold'
+                      : 'border-line-subtle bg-surface text-ink-secondary hover:border-line-strong',
+                    !canReact && 'cursor-default opacity-75',
+                  )}
+                >
+                  <span>{r.emoji}</span>
+                  <span className="text-[11px] tabular-nums">{r.count}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      <div className="relative flex flex-wrap items-center gap-2 px-1">
+        <span className="text-[10px] text-ink-muted">
+          {formatRelativeTime(msg.createdAt)}
+        </span>
+
+        {isMine && !isRecalled && (
+          <span
+            data-testid={`dm-read-status-${msg.id}`}
+            className={cn(
+              'inline-flex items-center gap-0.5 text-[10px]',
+              msg.isRead ? 'font-medium text-accent-text' : 'text-ink-muted',
+            )}
+          >
+            {msg.isRead ? (
+              <>
+                <CheckCheck className="h-3 w-3" />
+                <span>已读</span>
+              </>
+            ) : (
+              <span>未读</span>
+            )}
+          </span>
+        )}
+
+        {canReact && (
+          <div
+            ref={isPickerOpen ? reactionPickerRef : undefined}
+            className="relative"
+          >
+            <button
+              type="button"
+              data-testid={`dm-react-trigger-${msg.id}`}
+              aria-label="添加表情回应"
+              aria-expanded={isPickerOpen}
+              onClick={() => onToggleReactionPicker(msg.id)}
+              className="inline-flex items-center gap-0.5 text-[10px] font-medium text-ink-muted transition-colors hover:text-accent-text"
+            >
+              <SmilePlus className="h-3 w-3" />
+              <span>回应</span>
+            </button>
+
+            {isPickerOpen && (
+              <div
+                role="dialog"
+                aria-label="选择表情回应"
+                data-testid={`dm-react-picker-${msg.id}`}
+                className={cn(
+                  'absolute bottom-full z-30 mb-1.5 flex items-center gap-0.5 rounded-full border border-line-subtle bg-surface px-2 py-1 shadow-lg',
+                  isMine ? 'right-0' : 'left-0',
+                )}
+              >
+                {DM_REACTION_EMOJIS.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    data-testid={`dm-react-option-${msg.id}-${emoji}`}
+                    onClick={() => onToggleReaction(msg, emoji)}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-full text-base transition hover:scale-110 hover:bg-surface-muted"
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {canRecall && (
+          <button
+            type="button"
+            disabled={isBusy}
+            data-testid={`dm-recall-msg-${msg.id}`}
+            onClick={() => onRecallMessage(msg)}
+            className="inline-flex items-center gap-0.5 text-[10px] font-medium text-ink-muted transition-colors hover:text-ink-primary disabled:opacity-50"
+          >
+            <Undo2 className="h-2.5 w-2.5" />
+            <span>撤回</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          disabled={isBusy}
+          data-testid={`dm-delete-msg-${msg.id}`}
+          aria-label="仅自己删除"
+          title="仅自己删除"
+          onClick={() => onRequestDeleteMessage(msg)}
+          className="inline-flex items-center gap-0.5 text-[10px] font-medium text-ink-muted transition-colors hover:text-danger-fg disabled:opacity-50"
+        >
+          <Trash2 className="h-2.5 w-2.5" />
+          <span>删除</span>
+        </button>
+
+        {canReport && (
+          <button
+            type="button"
+            data-testid={`dm-report-msg-${msg.id}`}
+            onClick={() => onReportMessage(msg)}
+            className="inline-flex items-center gap-0.5 text-[10px] font-medium text-ink-muted transition-colors hover:text-danger-fg"
+            aria-label="举报该私信"
+          >
+            <Flag className="h-2.5 w-2.5" />
+            <span>举报</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
+
+export interface DmMessageListProps {
+  messages: readonly DirectMessageItem[];
+  currentUserId: string;
+  hasActivePeer: boolean;
+  canMessagePeer: boolean;
+  isBlockedByMe: boolean;
+  hasBlockedMe: boolean;
+  activeRequestStatus: DmRequestStatus;
+  recallClockNowMs: number;
+  openReactionPickerMsgId: string | null;
+  busyActionMsgId: string | null;
+  highlightedMessageId: string | null;
+  activeHighlightTerms: readonly string[];
+  reactionPickerRef: React.MutableRefObject<HTMLDivElement | null>;
+  onOpenPost: (postId: string) => void;
+  onOpenLightbox: (
+    images: Array<{ url: string; alt: string }>,
+    initialIndex: number,
+  ) => void;
+  onToggleReaction: (msg: DirectMessageItem, emoji: string) => void;
+  onToggleReactionPicker: (msgId: string) => void;
+  onRecallMessage: (msg: DirectMessageItem) => void;
+  onRequestDeleteMessage: (msg: DirectMessageItem) => void;
+  onReportMessage: (msg: DirectMessageItem) => void;
+}
+
+export const DmMessageList = React.memo(function DmMessageList({
+  messages,
+  currentUserId,
+  hasActivePeer,
+  canMessagePeer,
+  isBlockedByMe,
+  hasBlockedMe,
+  activeRequestStatus,
+  recallClockNowMs,
+  openReactionPickerMsgId,
+  busyActionMsgId,
+  highlightedMessageId,
+  activeHighlightTerms,
+  reactionPickerRef,
+  onOpenPost,
+  onOpenLightbox,
+  onToggleReaction,
+  onToggleReactionPicker,
+  onRecallMessage,
+  onRequestDeleteMessage,
+  onReportMessage,
+}: DmMessageListProps) {
+  getPerfHook()?.onMessageListRender?.();
+
+  if (messages.length === 0) {
+    return (
+      <p className="py-12 text-center text-xs text-ink-muted">
+        还没有消息记录，发送第一句问候吧 👋
+      </p>
+    );
+  }
+
+  return (
+    <>
+      {messages.map((msg) => {
+        const isMine = msg.senderId === currentUserId;
+        const isRecalled = Boolean(msg.recalledAt);
+        const canReact = canReactToDmMessage({
+          recalledAt: msg.recalledAt,
+          canMessagePeer,
+          isBlockedByMe,
+          hasBlockedMe,
+          requestStatus: activeRequestStatus,
+        });
+        const canRecall =
+          isMine &&
+          !isRecalled &&
+          isWithinDmRecallWindow(msg.createdAt, recallClockNowMs);
+        const canReport = !isMine && !isRecalled && hasActivePeer;
+        const itemHighlightTerms = doesMessageMatchHighlightTerms(
+          msg.content,
+          msg.recalledAt,
+          activeHighlightTerms,
+        )
+          ? activeHighlightTerms
+          : EMPTY_HIGHLIGHT_TERMS;
+
+        return (
+          <DmMessageItem
+            key={msg.id}
+            message={msg}
+            isMine={isMine}
+            canReact={canReact}
+            canRecall={canRecall}
+            canReport={canReport}
+            isPickerOpen={openReactionPickerMsgId === msg.id}
+            isHighlighted={highlightedMessageId === msg.id}
+            isBusy={busyActionMsgId === msg.id}
+            highlightTerms={itemHighlightTerms}
+            reactionPickerRef={reactionPickerRef}
+            onOpenPost={onOpenPost}
+            onOpenLightbox={onOpenLightbox}
+            onToggleReaction={onToggleReaction}
+            onToggleReactionPicker={onToggleReactionPicker}
+            onRecallMessage={onRecallMessage}
+            onRequestDeleteMessage={onRequestDeleteMessage}
+            onReportMessage={onReportMessage}
+          />
+        );
+      })}
+    </>
+  );
+});

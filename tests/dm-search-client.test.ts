@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { api } from '../client/src/lib/api';
 import {
+  areSearchTermsEqual,
   buildSearchSnippet,
+  doesMessageMatchHighlightTerms,
   mergeUniqueById,
   resolveDmJumpAction,
   resolveNextThreadSearchIndex,
@@ -274,6 +276,52 @@ describe('DM history search client helpers & API contract', () => {
         }),
         'list',
       );
+    });
+  });
+
+  describe('doesMessageMatchHighlightTerms', () => {
+    it('returns false for empty terms, empty content, or recalled messages', () => {
+      assert.equal(doesMessageMatchHighlightTerms('会议方案', null, []), false);
+      assert.equal(doesMessageMatchHighlightTerms('', null, ['会议']), false);
+      assert.equal(
+        doesMessageMatchHighlightTerms('会议方案', '2026-06-01T00:00:00.000Z', [
+          '会议',
+        ]),
+        false,
+      );
+      assert.equal(
+        doesMessageMatchHighlightTerms('会议方案', null, ['   ']),
+        false,
+      );
+    });
+
+    it('matches case-insensitively across multiple terms', () => {
+      assert.equal(
+        doesMessageMatchHighlightTerms('React 性能隔离方案', null, ['react']),
+        true,
+      );
+      assert.equal(
+        doesMessageMatchHighlightTerms('常规历史消息', null, ['火星', '方案']),
+        false,
+      );
+      assert.equal(
+        doesMessageMatchHighlightTerms('火星基地计划', null, [
+          '不存在',
+          '基地',
+        ]),
+        true,
+      );
+    });
+  });
+
+  describe('areSearchTermsEqual', () => {
+    it('compares term arrays by length and exact element order', () => {
+      const sameRef = ['a', 'b'];
+      assert.equal(areSearchTermsEqual(sameRef, sameRef), true);
+      assert.equal(areSearchTermsEqual([], []), true);
+      assert.equal(areSearchTermsEqual(['a', 'b'], ['a', 'b']), true);
+      assert.equal(areSearchTermsEqual(['a', 'b'], ['b', 'a']), false);
+      assert.equal(areSearchTermsEqual(['a'], ['a', 'b']), false);
     });
   });
 

@@ -832,3 +832,33 @@ export function resolveSidebarPanelMode(params: {
   if (params.conversationCount === 0) return 'empty';
   return 'list';
 }
+
+export function doesMessageMatchHighlightTerms(
+  content: string | null | undefined,
+  recalledAt: string | null | undefined,
+  terms: readonly string[],
+): boolean {
+  if (recalledAt || !content || terms.length === 0) {
+    return false;
+  }
+  const lower = content.toLowerCase();
+  for (const rawTerm of terms) {
+    const term = rawTerm.trim().toLowerCase();
+    if (term.length > 0 && lower.includes(term)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function areSearchTermsEqual(
+  a: readonly string[],
+  b: readonly string[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
