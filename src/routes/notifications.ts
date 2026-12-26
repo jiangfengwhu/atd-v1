@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import {
   DEFAULT_PUSH_ALERTS,
   normalizePushAlerts,
@@ -96,9 +96,20 @@ function parseGroupedParam(raw: string | undefined): boolean | null {
   return null;
 }
 
-export const notificationRoutes = new Hono<AppEnv>();
+type NotificationSessionAuth =
+  | ({ ok: true; nowIso: string } & Omit<
+      Awaited<ReturnType<typeof getSessionUserForNotifications>>,
+      'user'
+    > & {
+        user: NonNullable<
+          Awaited<ReturnType<typeof getSessionUserForNotifications>>['user']
+        >;
+      })
+  | { ok: false; response: Response };
 
-notificationRoutes.get('/', async (c) => {
+async function requireNotificationSession(
+  c: Context<AppEnv>,
+): Promise<NotificationSessionAuth> {
   const nowIso = new Date().toISOString();
   const {
     user,
@@ -107,8 +118,70 @@ notificationRoutes.get('/', async (c) => {
     moderationListGate,
   } = await getSessionUserForNotifications(c, nowIso);
   if (!user) {
-    return c.json({ error: '请先登录' }, 401);
+    return { ok: false, response: c.json({ error: '请先登录' }, 401) };
   }
+  return {
+    ok: true,
+    nowIso,
+    user,
+    hasNotificationMutedWords,
+    hasMutedThreads,
+    moderationListGate,
+  };
+}
+
+type NotificationReadPushExtra = {
+  ids?: string[];
+  groupKey?: string;
+  all?: boolean;
+  category?: NotificationType;
+};
+
+async function executeMarkReadAndRespond(
+  c: Context<AppEnv>,
+  params: {
+    userId: string;
+    updateStmt: D1PreparedStatement;
+    unreadStmt: D1PreparedStatement;
+    pushExtra: NotificationReadPushExtra;
+    backgroundTaskLabel: string;
+  },
+) {
+  const [, unreadRes] = await c.env.DB.batch([
+    params.updateStmt,
+    params.unreadStmt,
+  ]);
+  const unreadByType = mapUnreadByTypeRows(
+    unreadRes.results as UnreadByTypeRow[] | undefined,
+  );
+  const unreadCount = sumUnreadByType(unreadByType);
+  runInBackground(
+    c,
+    () =>
+      pushUserEvent(c.env, params.userId, {
+        type: 'notification:read',
+        unreadCount,
+        unreadByType,
+        ...params.pushExtra,
+      }),
+    params.backgroundTaskLabel,
+  );
+
+  return c.json({ ok: true, unreadCount, unreadByType });
+}
+
+export const notificationRoutes = new Hono<AppEnv>();
+
+notificationRoutes.get('/', async (c) => {
+  const session = await requireNotificationSession(c);
+  if (!session.ok) return session.response;
+  const {
+    nowIso,
+    user,
+    hasNotificationMutedWords,
+    hasMutedThreads,
+    moderationListGate,
+  } = session;
 
   const rawType = c.req.query('type');
   const type = rawType === undefined ? 'all' : rawType;
@@ -428,16 +501,15 @@ notificationRoutes.get('/', async (c) => {
 });
 
 notificationRoutes.get('/groups/:groupKey/actors', async (c) => {
-  const nowIso = new Date().toISOString();
+  const session = await requireNotificationSession(c);
+  if (!session.ok) return session.response;
   const {
+    nowIso,
     user,
     hasNotificationMutedWords,
     hasMutedThreads,
     moderationListGate,
-  } = await getSessionUserForNotifications(c, nowIso);
-  if (!user) {
-    return c.json({ error: '请先登录' }, 401);
-  }
+  } = session;
 
   const rawGroupKey = c.req.param('groupKey');
   const parsedGroup = parseNotificationGroupKey(rawGroupKey);
@@ -550,16 +622,15 @@ notificationRoutes.get('/groups/:groupKey/actors', async (c) => {
 });
 
 notificationRoutes.get('/unread-count', async (c) => {
-  const nowIso = new Date().toISOString();
+  const session = await requireNotificationSession(c);
+  if (!session.ok) return session.response;
   const {
+    nowIso,
     user,
     hasNotificationMutedWords,
     hasMutedThreads,
     moderationListGate,
-  } = await getSessionUserForNotifications(c, nowIso);
-  if (!user) {
-    return c.json({ error: '请先登录' }, 401);
-  }
+  } = session;
 
   const [unreadRes, messagesRes, filteredCountRes] = await c.env.DB.batch([
     buildNotificationsUnreadByTypeStatement(c.env.DB, user.id, {
@@ -596,16 +667,15 @@ notificationRoutes.get('/unread-count', async (c) => {
 });
 
 notificationRoutes.post('/read', async (c) => {
-  const nowIso = new Date().toISOString();
+  const session = await requireNotificationSession(c);
+  if (!session.ok) return session.response;
   const {
+    nowIso,
     user,
     hasNotificationMutedWords,
     hasMutedThreads,
     moderationListGate,
-  } = await getSessionUserForNotifications(c, nowIso);
-  if (!user) {
-    return c.json({ error: '请先登录' }, 401);
-  }
+  } = session;
 
   const body = await c.req
     .json<{
@@ -675,28 +745,18 @@ notificationRoutes.post('/read', async (c) => {
        WHERE recipient_id = ? AND is_read = 0 AND filtered_reason IS NULL AND ${groupWhere.clause}`,
     ).bind(user.id, ...groupWhere.params);
 
-    const [, unreadRes] = await c.env.DB.batch([updateStmt, unreadStmt]);
-    const unreadByType = mapUnreadByTypeRows(
-      unreadRes.results as UnreadByTypeRow[] | undefined,
-    );
-    const unreadCount = sumUnreadByType(unreadByType);
-    const groupKeyForPush = resolvedGroupKey;
-    runInBackground(
-      c,
-      () =>
-        pushUserEvent(c.env, user.id, {
-          type: 'notification:read',
-          unreadCount,
-          unreadByType,
-          groupKey: groupKeyForPush,
-          ...(parsedGroup.kind === 'single'
-            ? { ids: [parsedGroup.notificationId] }
-            : {}),
-        }),
-      'notifications-read-group-push',
-    );
-
-    return c.json({ ok: true, unreadCount, unreadByType });
+    return executeMarkReadAndRespond(c, {
+      userId: user.id,
+      updateStmt,
+      unreadStmt,
+      pushExtra: {
+        groupKey: resolvedGroupKey,
+        ...(parsedGroup.kind === 'single'
+          ? { ids: [parsedGroup.notificationId] }
+          : {}),
+      },
+      backgroundTaskLabel: 'notifications-read-group-push',
+    });
   }
 
   if (body.type !== undefined) {
@@ -713,27 +773,16 @@ notificationRoutes.post('/read', async (c) => {
             'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND type = ? AND is_read = 0 AND filtered_reason IS NULL',
           ).bind(user.id, body.type);
 
-    const [, unreadRes] = await c.env.DB.batch([updateStmt, unreadStmt]);
-    const unreadByType = mapUnreadByTypeRows(
-      unreadRes.results as UnreadByTypeRow[] | undefined,
-    );
-    const unreadCount = sumUnreadByType(unreadByType);
-    const readType = body.type;
-    runInBackground(
-      c,
-      () =>
-        pushUserEvent(c.env, user.id, {
-          type: 'notification:read',
-          unreadCount,
-          unreadByType,
-          ...(readType === 'all'
-            ? { all: true }
-            : { category: readType as NotificationType }),
-        }),
-      'notifications-read-by-type-push',
-    );
-
-    return c.json({ ok: true, unreadCount, unreadByType });
+    return executeMarkReadAndRespond(c, {
+      userId: user.id,
+      updateStmt,
+      unreadStmt,
+      pushExtra:
+        body.type === 'all'
+          ? { all: true }
+          : { category: body.type as NotificationType },
+      backgroundTaskLabel: 'notifications-read-by-type-push',
+    });
   }
 
   if (body.all === true) {
@@ -741,24 +790,13 @@ notificationRoutes.post('/read', async (c) => {
       'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND is_read = 0 AND filtered_reason IS NULL',
     ).bind(user.id);
 
-    const [, unreadRes] = await c.env.DB.batch([updateStmt, unreadStmt]);
-    const unreadByType = mapUnreadByTypeRows(
-      unreadRes.results as UnreadByTypeRow[] | undefined,
-    );
-    const unreadCount = sumUnreadByType(unreadByType);
-    runInBackground(
-      c,
-      () =>
-        pushUserEvent(c.env, user.id, {
-          type: 'notification:read',
-          unreadCount,
-          unreadByType,
-          all: true,
-        }),
-      'notifications-read-all-push',
-    );
-
-    return c.json({ ok: true, unreadCount, unreadByType });
+    return executeMarkReadAndRespond(c, {
+      userId: user.id,
+      updateStmt,
+      unreadStmt,
+      pushExtra: { all: true },
+      backgroundTaskLabel: 'notifications-read-all-push',
+    });
   }
 
   if (
@@ -788,37 +826,25 @@ notificationRoutes.post('/read', async (c) => {
      WHERE recipient_id = ? AND is_read = 0 AND filtered_reason IS NULL AND id IN (${placeholders})`,
   ).bind(user.id, ...uniqueIds);
 
-  const [, unreadRes] = await c.env.DB.batch([updateStmt, unreadStmt]);
-  const unreadByType = mapUnreadByTypeRows(
-    unreadRes.results as UnreadByTypeRow[] | undefined,
-  );
-  const unreadCount = sumUnreadByType(unreadByType);
-  runInBackground(
-    c,
-    () =>
-      pushUserEvent(c.env, user.id, {
-        type: 'notification:read',
-        unreadCount,
-        unreadByType,
-        ids: uniqueIds,
-      }),
-    'notifications-read-ids-push',
-  );
-
-  return c.json({ ok: true, unreadCount, unreadByType });
+  return executeMarkReadAndRespond(c, {
+    userId: user.id,
+    updateStmt,
+    unreadStmt,
+    pushExtra: { ids: uniqueIds },
+    backgroundTaskLabel: 'notifications-read-ids-push',
+  });
 });
 
 notificationRoutes.post('/:id/approve', async (c) => {
-  const nowIso = new Date().toISOString();
+  const session = await requireNotificationSession(c);
+  if (!session.ok) return session.response;
   const {
+    nowIso,
     user,
     hasNotificationMutedWords,
     hasMutedThreads,
     moderationListGate,
-  } = await getSessionUserForNotifications(c, nowIso);
-  if (!user) {
-    return c.json({ error: '请先登录' }, 401);
-  }
+  } = session;
 
   const notificationId = c.req.param('id')?.trim();
   if (!notificationId) {
@@ -897,16 +923,15 @@ notificationRoutes.post('/:id/approve', async (c) => {
 });
 
 notificationRoutes.delete('/filtered/:id', async (c) => {
-  const nowIso = new Date().toISOString();
+  const session = await requireNotificationSession(c);
+  if (!session.ok) return session.response;
   const {
+    nowIso,
     user,
     hasNotificationMutedWords,
     hasMutedThreads,
     moderationListGate,
-  } = await getSessionUserForNotifications(c, nowIso);
-  if (!user) {
-    return c.json({ error: '请先登录' }, 401);
-  }
+  } = session;
 
   const notificationId = c.req.param('id')?.trim();
   if (!notificationId) {
