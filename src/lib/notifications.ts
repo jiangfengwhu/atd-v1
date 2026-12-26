@@ -757,6 +757,764 @@ export function serializeGroupedNotification(row: GroupedNotificationRow) {
   };
 }
 
+export const GROUPED_NOTIFICATIONS_MIN_WINDOW_SIZE = 120;
+export const GROUPED_NOTIFICATIONS_MAX_WINDOW_SIZE = 400;
+export const GROUPED_NOTIFICATIONS_MAX_SCAN_WINDOWS = 8;
+
+export function computeGroupedNotificationsWindowSize(
+  targetGroupCount: number,
+  windowIndex: number,
+): number {
+  const safeTarget = Math.max(1, targetGroupCount);
+  if (windowIndex <= 0) {
+    return Math.min(
+      GROUPED_NOTIFICATIONS_MAX_WINDOW_SIZE,
+      Math.max(GROUPED_NOTIFICATIONS_MIN_WINDOW_SIZE, safeTarget * 4),
+    );
+  }
+  const expanded = Math.max(200, safeTarget * 4) * (windowIndex === 1 ? 1 : 2);
+  return Math.min(GROUPED_NOTIFICATIONS_MAX_WINDOW_SIZE, expanded);
+}
+
+export interface GroupedNotificationStage1Row {
+  id: string;
+  recipient_id: string;
+  actor_id: string;
+  type: NotificationType;
+  post_id: string | null;
+  comment_id: string | null;
+  content_preview: string;
+  is_read: number;
+  created_at: string;
+}
+
+export interface GroupedNotificationScanCursor {
+  createdAt: string;
+  id: string;
+}
+
+export interface GroupedNotificationBucket {
+  groupKey: string;
+  parsedKey: ParsedNotificationGroupKey;
+  representative: GroupedNotificationStage1Row;
+  groupIsRead: number;
+  notificationCount: number;
+  actorIds: Set<string>;
+  topActorIds: string[];
+  topNotificationIds: string[];
+  seenNotificationIds: Set<string>;
+}
+
+export interface GroupedNotificationStage1Accumulator {
+  groupsByKey: Map<string, GroupedNotificationBucket>;
+  orderedGroups: GroupedNotificationBucket[];
+}
+
+export function createGroupedNotificationAccumulator(): GroupedNotificationStage1Accumulator {
+  return {
+    groupsByKey: new Map<string, GroupedNotificationBucket>(),
+    orderedGroups: [],
+  };
+}
+
+export function accumulateGroupedNotificationRows(
+  acc: GroupedNotificationStage1Accumulator,
+  rows: readonly GroupedNotificationStage1Row[],
+): void {
+  for (const row of rows) {
+    const groupKey = buildNotificationGroupKey({
+      id: row.id,
+      type: row.type,
+      postId: row.post_id,
+      contentPreview: row.content_preview,
+      createdAt: row.created_at,
+    });
+    const existing = acc.groupsByKey.get(groupKey);
+    if (!existing) {
+      const parsedKey = parseNotificationGroupKey(groupKey) ?? {
+        kind: 'single' as const,
+        notificationId: row.id,
+      };
+      const bucket: GroupedNotificationBucket = {
+        groupKey,
+        parsedKey,
+        representative: row,
+        groupIsRead: Number(row.is_read) ? 1 : 0,
+        notificationCount: 1,
+        actorIds: new Set([row.actor_id]),
+        topActorIds: [row.actor_id],
+        topNotificationIds: [row.id],
+        seenNotificationIds: new Set([row.id]),
+      };
+      acc.groupsByKey.set(groupKey, bucket);
+      acc.orderedGroups.push(bucket);
+      continue;
+    }
+
+    if (existing.seenNotificationIds.has(row.id)) {
+      continue;
+    }
+    existing.seenNotificationIds.add(row.id);
+    existing.notificationCount += 1;
+    if (!Number(row.is_read)) {
+      existing.groupIsRead = 0;
+    }
+    if (!existing.actorIds.has(row.actor_id)) {
+      existing.actorIds.add(row.actor_id);
+      if (
+        existing.topActorIds.length < GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT
+      ) {
+        existing.topActorIds.push(row.actor_id);
+      }
+    }
+    if (existing.topNotificationIds.length < GROUPED_NOTIFICATION_IDS_LIMIT) {
+      existing.topNotificationIds.push(row.id);
+    }
+  }
+}
+
+export function buildGroupedNotificationsStage1WindowQuery(params: {
+  fromSql: string;
+  whereSql: string;
+  filterBindings: readonly (string | number)[];
+  windowLimit: number;
+  cursor?: GroupedNotificationScanCursor | null;
+}): { sql: string; params: (string | number)[] } {
+  const cursorSql = params.cursor ? ' AND (n.created_at, n.id) < (?, ?)' : '';
+  const sql = `SELECT n.id, n.recipient_id, n.actor_id, n.type, n.post_id, n.comment_id,
+              n.content_preview, n.is_read, n.created_at
+       ${params.fromSql}
+       WHERE ${params.whereSql}${cursorSql}
+       ORDER BY n.created_at DESC, n.id DESC
+       LIMIT ?`;
+  const bindings: (string | number)[] = params.cursor
+    ? [
+        ...params.filterBindings,
+        params.cursor.createdAt,
+        params.cursor.id,
+        params.windowLimit,
+      ]
+    : [...params.filterBindings, params.windowLimit];
+  return { sql, params: bindings };
+}
+
+export function needsStage2GroupBackfill(
+  bucket: GroupedNotificationBucket,
+  scanExhausted: boolean,
+  scanCursor: GroupedNotificationScanCursor | null,
+): boolean {
+  if (scanExhausted) return false;
+  if (bucket.parsedKey.kind === 'single') return false;
+  if (bucket.parsedKey.kind === 'follow_window') {
+    if (scanCursor && scanCursor.createdAt < bucket.parsedKey.windowStart) {
+      return false;
+    }
+    return true;
+  }
+  return true;
+}
+
+function chunkItems<T>(items: readonly T[], chunkSize: number): T[][] {
+  const size = Math.max(1, chunkSize);
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+interface HydratedUserRow {
+  id: string;
+  nickname: string;
+  avatar_seed: string;
+  avatar_url: string;
+  bio: string;
+}
+
+interface HydratedPostRow {
+  id: string;
+  post_content: string | null;
+  post_image_url: string | null;
+  post_content_warning: string | null;
+  post_is_sensitive: number | null;
+  post_thread_root_id: string | null;
+  post_thread_count: number | null;
+  is_thread_muted: number | null;
+}
+
+interface PostGroupSummaryRow {
+  post_id: string;
+  actor_count: number;
+  notification_count: number;
+  group_is_read: number;
+}
+
+interface FollowWindowSummaryRow {
+  actor_count: number;
+  notification_count: number;
+  group_is_read: number;
+}
+
+interface GroupBackfillItemRow {
+  id: string;
+  actor_id: string;
+}
+
+export async function hydrateGroupedNotificationPage(params: {
+  db: D1Database;
+  userId: string;
+  pageGroups: readonly GroupedNotificationBucket[];
+  scanExhausted: boolean;
+  scanCursor: GroupedNotificationScanCursor | null;
+  countFromSql: string;
+  safetyClausesSql: string;
+  safetyParams: readonly (string | number)[];
+  hasMutedThreads: boolean;
+}): Promise<ReturnType<typeof serializeGroupedNotification>[]> {
+  const {
+    db,
+    userId,
+    pageGroups,
+    scanExhausted,
+    scanCursor,
+    countFromSql,
+    safetyClausesSql,
+    safetyParams,
+    hasMutedThreads,
+  } = params;
+
+  if (pageGroups.length === 0) {
+    return [];
+  }
+
+  const incompletePostGroupsByType = new Map<
+    'like' | 'repost' | 'quote',
+    GroupedNotificationBucket[]
+  >();
+  const incompleteFollowWindowGroups: GroupedNotificationBucket[] = [];
+  const groupsNeedingRowBackfill: GroupedNotificationBucket[] = [];
+
+  const initialActorIds = new Set<string>();
+  const postIds = new Set<string>();
+  const followRequestActorIds = new Set<string>();
+
+  for (const bucket of pageGroups) {
+    for (const actorId of bucket.topActorIds) {
+      initialActorIds.add(actorId);
+    }
+    initialActorIds.add(bucket.representative.actor_id);
+    if (bucket.representative.post_id) {
+      postIds.add(bucket.representative.post_id);
+    }
+    if (bucket.representative.type === 'follow_request') {
+      followRequestActorIds.add(bucket.representative.actor_id);
+    }
+
+    if (needsStage2GroupBackfill(bucket, scanExhausted, scanCursor)) {
+      if (bucket.parsedKey.kind === 'post') {
+        const list =
+          incompletePostGroupsByType.get(bucket.parsedKey.type) ?? [];
+        list.push(bucket);
+        incompletePostGroupsByType.set(bucket.parsedKey.type, list);
+      } else if (bucket.parsedKey.kind === 'follow_window') {
+        incompleteFollowWindowGroups.push(bucket);
+      }
+      if (
+        scanCursor &&
+        (bucket.topActorIds.length < GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT ||
+          bucket.topNotificationIds.length < GROUPED_NOTIFICATION_IDS_LIMIT)
+      ) {
+        groupsNeedingRowBackfill.push(bucket);
+      }
+    }
+  }
+
+  type Stage2Tag =
+    | { kind: 'post_summary'; type: 'like' | 'repost' | 'quote' }
+    | { kind: 'follow_summary'; groupKey: string }
+    | { kind: 'row_backfill'; groupKey: string }
+    | { kind: 'users' }
+    | { kind: 'posts' }
+    | { kind: 'fr_pending' }
+    | { kind: 'fr_approved' };
+
+  const batchStmts: D1PreparedStatement[] = [];
+  const batchTags: Stage2Tag[] = [];
+
+  const maxPostInChunk = Math.max(1, 90 - (2 + safetyParams.length));
+  for (const [groupType, buckets] of incompletePostGroupsByType.entries()) {
+    const uniquePostIds = Array.from(
+      new Set(
+        buckets
+          .map((b) => (b.parsedKey.kind === 'post' ? b.parsedKey.postId : ''))
+          .filter(Boolean),
+      ),
+    );
+    for (const chunk of chunkItems(uniquePostIds, maxPostInChunk)) {
+      const ph = chunk.map(() => '?').join(', ');
+      batchStmts.push(
+        db
+          .prepare(
+            `SELECT
+               n.post_id,
+               COUNT(DISTINCT n.actor_id) AS actor_count,
+               COUNT(*) AS notification_count,
+               MIN(n.is_read) AS group_is_read
+             ${countFromSql}
+             WHERE n.recipient_id = ?
+               AND n.type = ?
+               AND n.post_id IN (${ph})
+               AND n.filtered_reason IS NULL
+               AND ${safetyClausesSql}
+             GROUP BY n.post_id`,
+          )
+          .bind(userId, groupType, ...chunk, ...safetyParams),
+      );
+      batchTags.push({ kind: 'post_summary', type: groupType });
+    }
+  }
+
+  for (const bucket of incompleteFollowWindowGroups) {
+    if (bucket.parsedKey.kind !== 'follow_window') continue;
+    batchStmts.push(
+      db
+        .prepare(
+          `SELECT
+             COUNT(DISTINCT n.actor_id) AS actor_count,
+             COUNT(*) AS notification_count,
+             MIN(n.is_read) AS group_is_read
+           ${countFromSql}
+           WHERE n.recipient_id = ?
+             AND n.type = 'follow'
+             AND n.filtered_reason IS NULL
+             AND n.content_preview != ?
+             AND n.created_at >= ?
+             AND n.created_at < ?
+             AND ${safetyClausesSql}`,
+        )
+        .bind(
+          userId,
+          FOLLOW_REQUEST_APPROVED_PREVIEW,
+          bucket.parsedKey.windowStart,
+          bucket.parsedKey.windowEnd,
+          ...safetyParams,
+        ),
+    );
+    batchTags.push({ kind: 'follow_summary', groupKey: bucket.groupKey });
+  }
+
+  if (scanCursor) {
+    for (const bucket of groupsNeedingRowBackfill) {
+      if (bucket.parsedKey.kind === 'post') {
+        batchStmts.push(
+          db
+            .prepare(
+              `SELECT n.id, n.actor_id
+               ${countFromSql}
+               WHERE n.recipient_id = ?
+                 AND n.type = ?
+                 AND n.post_id = ?
+                 AND n.filtered_reason IS NULL
+                 AND (n.created_at, n.id) < (?, ?)
+                 AND ${safetyClausesSql}
+               ORDER BY n.created_at DESC, n.id DESC
+               LIMIT ?`,
+            )
+            .bind(
+              userId,
+              bucket.parsedKey.type,
+              bucket.parsedKey.postId,
+              scanCursor.createdAt,
+              scanCursor.id,
+              ...safetyParams,
+              GROUPED_NOTIFICATION_IDS_LIMIT,
+            ),
+        );
+        batchTags.push({ kind: 'row_backfill', groupKey: bucket.groupKey });
+      } else if (bucket.parsedKey.kind === 'follow_window') {
+        batchStmts.push(
+          db
+            .prepare(
+              `SELECT n.id, n.actor_id
+               ${countFromSql}
+               WHERE n.recipient_id = ?
+                 AND n.type = 'follow'
+                 AND n.filtered_reason IS NULL
+                 AND n.content_preview != ?
+                 AND n.created_at >= ?
+                 AND n.created_at < ?
+                 AND (n.created_at, n.id) < (?, ?)
+                 AND ${safetyClausesSql}
+               ORDER BY n.created_at DESC, n.id DESC
+               LIMIT ?`,
+            )
+            .bind(
+              userId,
+              FOLLOW_REQUEST_APPROVED_PREVIEW,
+              bucket.parsedKey.windowStart,
+              bucket.parsedKey.windowEnd,
+              scanCursor.createdAt,
+              scanCursor.id,
+              ...safetyParams,
+              GROUPED_NOTIFICATION_IDS_LIMIT,
+            ),
+        );
+        batchTags.push({ kind: 'row_backfill', groupKey: bucket.groupKey });
+      }
+    }
+  }
+
+  for (const chunk of chunkItems(Array.from(initialActorIds), 80)) {
+    const ph = chunk.map(() => '?').join(', ');
+    batchStmts.push(
+      db
+        .prepare(
+          `SELECT u.id, u.nickname, u.avatar_seed,
+                  COALESCE(up.avatar_url, '') AS avatar_url,
+                  COALESCE(up.bio, '') AS bio
+           FROM users u
+           LEFT JOIN user_profiles up ON up.user_id = u.id
+           WHERE u.id IN (${ph})`,
+        )
+        .bind(...chunk),
+    );
+    batchTags.push({ kind: 'users' });
+  }
+
+  const isThreadMutedSql = hasMutedThreads
+    ? `CASE WHEN p.id IS NOT NULL AND EXISTS (
+              SELECT 1 FROM user_muted_threads umt_me
+              WHERE umt_me.user_id = ?
+                AND umt_me.root_post_id = COALESCE(p.thread_root_id, p.id)
+            ) THEN 1 ELSE 0 END AS is_thread_muted`
+    : '0 AS is_thread_muted';
+
+  for (const chunk of chunkItems(Array.from(postIds), 80)) {
+    const ph = chunk.map(() => '?').join(', ');
+    const bindings = hasMutedThreads ? [userId, ...chunk] : chunk;
+    batchStmts.push(
+      db
+        .prepare(
+          `SELECT p.id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL},
+                  p.image_url AS post_image_url,
+                  COALESCE(p.content_warning, '') AS post_content_warning,
+                  COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
+                  p.thread_root_id AS post_thread_root_id,
+                  CASE WHEN p.thread_root_id IS NOT NULL
+                    THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = p.thread_root_id)
+                    ELSE 1
+                  END AS post_thread_count,
+                  ${isThreadMutedSql}
+           FROM posts p
+           WHERE p.id IN (${ph})`,
+        )
+        .bind(...bindings),
+    );
+    batchTags.push({ kind: 'posts' });
+  }
+
+  if (followRequestActorIds.size > 0) {
+    for (const chunk of chunkItems(Array.from(followRequestActorIds), 80)) {
+      const ph = chunk.map(() => '?').join(', ');
+      batchStmts.push(
+        db
+          .prepare(
+            `SELECT requester_id AS actor_id
+             FROM follow_requests
+             WHERE target_id = ? AND requester_id IN (${ph})`,
+          )
+          .bind(userId, ...chunk),
+      );
+      batchTags.push({ kind: 'fr_pending' });
+
+      batchStmts.push(
+        db
+          .prepare(
+            `SELECT follower_id AS actor_id
+             FROM user_follows
+             WHERE following_id = ? AND follower_id IN (${ph})`,
+          )
+          .bind(userId, ...chunk),
+      );
+      batchTags.push({ kind: 'fr_approved' });
+    }
+  }
+
+  const batchResults = batchStmts.length > 0 ? await db.batch(batchStmts) : [];
+
+  const exactCountsByGroupKey = new Map<
+    string,
+    { actorCount: number; notificationCount: number; groupIsRead: number }
+  >();
+  const usersMap = new Map<string, HydratedUserRow>();
+  const postsMap = new Map<string, HydratedPostRow>();
+  const pendingFollowRequestActors = new Set<string>();
+  const approvedFollowRequestActors = new Set<string>();
+  const bucketsByKey = new Map<string, GroupedNotificationBucket>(
+    pageGroups.map((b) => [b.groupKey, b]),
+  );
+
+  for (let i = 0; i < batchTags.length; i++) {
+    const tag = batchTags[i];
+    const res = batchResults[i];
+    if (!tag || !res) continue;
+
+    if (tag.kind === 'post_summary') {
+      const rows = (res.results ?? []) as PostGroupSummaryRow[];
+      for (const r of rows) {
+        exactCountsByGroupKey.set(`${tag.type}:${r.post_id}`, {
+          actorCount: Number(r.actor_count ?? 1),
+          notificationCount: Number(r.notification_count ?? 1),
+          groupIsRead: Number(r.group_is_read ?? 1) ? 1 : 0,
+        });
+      }
+    } else if (tag.kind === 'follow_summary') {
+      const row = res.results?.[0] as FollowWindowSummaryRow | undefined;
+      if (row && Number(row.notification_count ?? 0) > 0) {
+        exactCountsByGroupKey.set(tag.groupKey, {
+          actorCount: Number(row.actor_count ?? 1),
+          notificationCount: Number(row.notification_count ?? 1),
+          groupIsRead: Number(row.group_is_read ?? 1) ? 1 : 0,
+        });
+      }
+    } else if (tag.kind === 'row_backfill') {
+      const bucket = bucketsByKey.get(tag.groupKey);
+      if (!bucket) continue;
+      const rows = (res.results ?? []) as GroupBackfillItemRow[];
+      for (const r of rows) {
+        if (bucket.seenNotificationIds.has(r.id)) continue;
+        bucket.seenNotificationIds.add(r.id);
+        if (bucket.topNotificationIds.length < GROUPED_NOTIFICATION_IDS_LIMIT) {
+          bucket.topNotificationIds.push(r.id);
+        }
+        if (!bucket.actorIds.has(r.actor_id)) {
+          bucket.actorIds.add(r.actor_id);
+          if (
+            bucket.topActorIds.length < GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT
+          ) {
+            bucket.topActorIds.push(r.actor_id);
+          }
+        }
+      }
+    } else if (tag.kind === 'users') {
+      for (const r of (res.results ?? []) as HydratedUserRow[]) {
+        usersMap.set(r.id, r);
+      }
+    } else if (tag.kind === 'posts') {
+      for (const r of (res.results ?? []) as HydratedPostRow[]) {
+        postsMap.set(r.id, r);
+      }
+    } else if (tag.kind === 'fr_pending') {
+      for (const r of (res.results ?? []) as Array<{ actor_id: string }>) {
+        pendingFollowRequestActors.add(r.actor_id);
+      }
+    } else if (tag.kind === 'fr_approved') {
+      for (const r of (res.results ?? []) as Array<{ actor_id: string }>) {
+        approvedFollowRequestActors.add(r.actor_id);
+      }
+    }
+  }
+
+  // Rare fallback: if a group had >= 20 repeated notifications from the same actor
+  // before another actor's notification, fetch top 5 distinct actors explicitly.
+  const distinctActorFallbackGroups: GroupedNotificationBucket[] = [];
+  for (const bucket of groupsNeedingRowBackfill) {
+    const exact = exactCountsByGroupKey.get(bucket.groupKey);
+    const targetActors = Math.min(
+      GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT,
+      exact?.actorCount ?? bucket.actorIds.size,
+    );
+    if (bucket.topActorIds.length < targetActors) {
+      distinctActorFallbackGroups.push(bucket);
+    }
+  }
+
+  if (distinctActorFallbackGroups.length > 0) {
+    const fallbackStmts: D1PreparedStatement[] = [];
+    for (const bucket of distinctActorFallbackGroups) {
+      if (bucket.parsedKey.kind === 'post') {
+        fallbackStmts.push(
+          db
+            .prepare(
+              `SELECT n.actor_id, MAX(n.created_at) AS latest_at, MAX(n.id) AS latest_id
+               ${countFromSql}
+               WHERE n.recipient_id = ?
+                 AND n.type = ?
+                 AND n.post_id = ?
+                 AND n.filtered_reason IS NULL
+                 AND ${safetyClausesSql}
+               GROUP BY n.actor_id
+               ORDER BY latest_at DESC, latest_id DESC
+               LIMIT ?`,
+            )
+            .bind(
+              userId,
+              bucket.parsedKey.type,
+              bucket.parsedKey.postId,
+              ...safetyParams,
+              GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT,
+            ),
+        );
+      } else if (bucket.parsedKey.kind === 'follow_window') {
+        fallbackStmts.push(
+          db
+            .prepare(
+              `SELECT n.actor_id, MAX(n.created_at) AS latest_at, MAX(n.id) AS latest_id
+               ${countFromSql}
+               WHERE n.recipient_id = ?
+                 AND n.type = 'follow'
+                 AND n.filtered_reason IS NULL
+                 AND n.content_preview != ?
+                 AND n.created_at >= ?
+                 AND n.created_at < ?
+                 AND ${safetyClausesSql}
+               GROUP BY n.actor_id
+               ORDER BY latest_at DESC, latest_id DESC
+               LIMIT ?`,
+            )
+            .bind(
+              userId,
+              FOLLOW_REQUEST_APPROVED_PREVIEW,
+              bucket.parsedKey.windowStart,
+              bucket.parsedKey.windowEnd,
+              ...safetyParams,
+              GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT,
+            ),
+        );
+      }
+    }
+    if (fallbackStmts.length > 0) {
+      const fallbackRes = await db.batch(fallbackStmts);
+      for (let i = 0; i < distinctActorFallbackGroups.length; i++) {
+        const bucket = distinctActorFallbackGroups[i];
+        const rows = (fallbackRes[i]?.results ?? []) as Array<{
+          actor_id: string;
+        }>;
+        if (!bucket || rows.length === 0) continue;
+        for (const r of rows) {
+          if (!bucket.actorIds.has(r.actor_id)) {
+            bucket.actorIds.add(r.actor_id);
+          }
+          if (
+            !bucket.topActorIds.includes(r.actor_id) &&
+            bucket.topActorIds.length < GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT
+          ) {
+            bucket.topActorIds.push(r.actor_id);
+          }
+        }
+      }
+    }
+  }
+
+  // Hydrate any newly discovered actors from Stage 2 backfill
+  const missingActorIds = new Set<string>();
+  for (const bucket of pageGroups) {
+    for (const actorId of bucket.topActorIds) {
+      if (!usersMap.has(actorId)) {
+        missingActorIds.add(actorId);
+      }
+    }
+  }
+  if (missingActorIds.size > 0) {
+    const extraUserStmts = chunkItems(Array.from(missingActorIds), 80).map(
+      (chunk) => {
+        const ph = chunk.map(() => '?').join(', ');
+        return db
+          .prepare(
+            `SELECT u.id, u.nickname, u.avatar_seed,
+                    COALESCE(up.avatar_url, '') AS avatar_url,
+                    COALESCE(up.bio, '') AS bio
+             FROM users u
+             LEFT JOIN user_profiles up ON up.user_id = u.id
+             WHERE u.id IN (${ph})`,
+          )
+          .bind(...chunk);
+      },
+    );
+    const extraUserResults = await db.batch(extraUserStmts);
+    for (const res of extraUserResults) {
+      for (const r of (res.results ?? []) as HydratedUserRow[]) {
+        usersMap.set(r.id, r);
+      }
+    }
+  }
+
+  const serialized: ReturnType<typeof serializeGroupedNotification>[] = [];
+  for (const bucket of pageGroups) {
+    const rep = bucket.representative;
+    const repUser = usersMap.get(rep.actor_id);
+    if (!repUser) continue;
+
+    const exact = exactCountsByGroupKey.get(bucket.groupKey);
+    const actorCount = exact?.actorCount ?? bucket.actorIds.size;
+    const notificationCount =
+      exact?.notificationCount ?? bucket.notificationCount;
+    const groupIsRead = exact?.groupIsRead ?? bucket.groupIsRead;
+
+    const actorsPayload = bucket.topActorIds
+      .map((actorId, idx) => {
+        const u = usersMap.get(actorId);
+        if (!u) return null;
+        return {
+          id: u.id,
+          nickname: u.nickname,
+          avatarSeed: u.avatar_seed,
+          avatarUrl: u.avatar_url ?? '',
+          bio: u.bio ?? '',
+          rn: idx + 1,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+
+    const notifIdsPayload = bucket.topNotificationIds.map((id, idx) => ({
+      id,
+      rn: idx + 1,
+    }));
+
+    const post = rep.post_id ? postsMap.get(rep.post_id) : undefined;
+    const isFollowRequest = rep.type === 'follow_request';
+
+    const row: GroupedNotificationRow = {
+      id: rep.id,
+      recipient_id: rep.recipient_id,
+      actor_id: rep.actor_id,
+      type: rep.type,
+      post_id: rep.post_id,
+      comment_id: rep.comment_id,
+      content_preview: rep.content_preview,
+      is_read: groupIsRead,
+      created_at: rep.created_at,
+      group_key: bucket.groupKey,
+      actor_count: actorCount,
+      notification_count: notificationCount,
+      actors_json: JSON.stringify(actorsPayload),
+      notification_ids_json: JSON.stringify(notifIdsPayload),
+      actor_nickname: repUser.nickname,
+      actor_avatar_seed: repUser.avatar_seed,
+      actor_avatar_url: repUser.avatar_url ?? '',
+      actor_bio: repUser.bio ?? '',
+      follow_request_pending:
+        isFollowRequest && pendingFollowRequestActors.has(rep.actor_id) ? 1 : 0,
+      follow_request_approved:
+        isFollowRequest && approvedFollowRequestActors.has(rep.actor_id)
+          ? 1
+          : 0,
+      joined_post_id: post?.id ?? null,
+      post_content: post?.post_content ?? null,
+      post_image_url: post?.post_image_url ?? null,
+      post_content_warning: post?.post_content_warning ?? '',
+      post_is_sensitive: post?.post_is_sensitive ?? 0,
+      post_thread_root_id: post?.post_thread_root_id ?? null,
+      post_thread_count: post?.post_thread_count ?? 1,
+      is_thread_muted: post?.is_thread_muted ?? 0,
+    };
+
+    serialized.push(serializeGroupedNotification(row));
+  }
+
+  return serialized;
+}
+
 export interface UnreadByTypeRow {
   type: NotificationType;
   cnt: number;

@@ -11,10 +11,16 @@ import { getPlatformProxy } from 'wrangler';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
 import {
+  buildGroupedNotificationsStage1WindowQuery,
   buildNotificationsFilteredCountQuery,
   buildNotificationsFilteredCountStatement,
+  GROUPED_NOTIFICATION_IDS_LIMIT,
+  GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT,
+  NOTIFICATION_GROUP_KEY_SQL,
+  NOTIFICATION_POST_CONTENT_PREVIEW_SQL,
   type UnreadByType,
 } from '../src/lib/notifications';
+import { buildNotificationVisibilityFilter } from '../src/lib/safety';
 import { notificationRoutes } from '../src/routes/notifications';
 import type { AppEnv } from '../src/types';
 
@@ -29,6 +35,8 @@ interface CapturedStatement {
 interface QueryTrace {
   batches: CapturedStatement[][];
   singles: CapturedStatement[];
+  totalRowsRead: number;
+  statementsExecuted: number;
 }
 
 function createTracingD1(rawDb: D1Database, trace: QueryTrace): D1Database {
@@ -49,9 +57,18 @@ function createTracingD1(rawDb: D1Database, trace: QueryTrace): D1Database {
           prop === 'run' ||
           prop === 'raw'
         ) {
-          return (...args: unknown[]) => {
+          return async (...args: unknown[]) => {
             trace.singles.push({ sql, params });
-            return (target[prop] as (...a: unknown[]) => unknown)(...args);
+            trace.statementsExecuted += 1;
+            const res = await (
+              target[prop] as (...a: unknown[]) => Promise<unknown>
+            )(...args);
+            const meta = (res as { meta?: { rows_read?: number } } | null)
+              ?.meta;
+            if (meta?.rows_read) {
+              trace.totalRowsRead += Number(meta.rows_read);
+            }
+            return res;
           };
         }
         if (prop === '__rawStmt') return target;
@@ -69,7 +86,7 @@ function createTracingD1(rawDb: D1Database, trace: QueryTrace): D1Database {
         return (sql: string) => wrapStmt(target.prepare(sql), sql, []);
       }
       if (prop === 'batch') {
-        return <T = unknown>(
+        return async <T = unknown>(
           statements: D1PreparedStatement[],
         ): Promise<D1Result<T>[]> => {
           const capturedBatch: CapturedStatement[] = [];
@@ -86,7 +103,14 @@ function createTracingD1(rawDb: D1Database, trace: QueryTrace): D1Database {
             return wrapped.__rawStmt ?? s;
           });
           trace.batches.push(capturedBatch);
-          return target.batch<T>(rawStatements);
+          trace.statementsExecuted += rawStatements.length;
+          const results = await target.batch<T>(rawStatements);
+          for (const res of results) {
+            if (res.meta?.rows_read) {
+              trace.totalRowsRead += Number(res.meta.rows_read);
+            }
+          }
+          return results;
         };
       }
       const val = Reflect.get(target, prop, receiver);
@@ -333,33 +357,69 @@ describe('Notifications materialized single-pass grouped query & filtered coveri
     );
   });
 
-  it('EXPLAIN QUERY PLAN confirms GET /api/notifications grouped batch executes 3 statements with 1 notifications scan', async () => {
-    const trace: QueryTrace = { batches: [], singles: [] };
-    const res = await req(
-      '/api/notifications?limit=20&offset=0',
-      viewerToken,
-      createTracingD1(db, trace),
-    );
-    assert.equal(res.status, 200);
-    assert.equal(trace.batches.length, 1);
-
-    const batch = trace.batches[0] ?? [];
-    assert.equal(
-      batch.length,
-      3,
-      `Expected 3 statements in grouped DB.batch (unreadStmt, filteredCountStmt, groupedRowsStmt), got ${batch.length}`,
-    );
-
-    // Ensure standalone groupedCountStmt is removed
-    for (const stmt of batch) {
-      assert.doesNotMatch(
-        stmt.sql,
-        /SELECT\s+COUNT\(DISTINCT\s+/i,
-        `Unexpected standalone groupedCountStmt found in batch:\n${stmt.sql}`,
+  it('EXPLAIN QUERY PLAN confirms Stage 1 main-inbox queries (type=all and type=like) hit new partial indexes with zero temp B-trees or automatic covering indexes', async () => {
+    // 0. Confirm migration 0098 created main-inbox partial indexes and preserved 0090 indexes
+    const indexRows = await db
+      .prepare(
+        `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'notifications'`,
+      )
+      .all<{ name: string }>();
+    const indexNames = new Set((indexRows.results ?? []).map((r) => r.name));
+    for (const required of [
+      'idx_notifications_recipient_main_created_id',
+      'idx_notifications_recipient_type_main_created_id',
+      'idx_notifications_recipient_created',
+      'idx_notifications_recipient_type_created',
+      'idx_notifications_recipient_unread',
+      'idx_notifications_post_id',
+      'idx_notifications_dedup',
+      'idx_notifications_recipient_type_post_created',
+      'idx_notifications_recipient_filtered_created',
+      'idx_notifications_recipient_unread_type_actor',
+      'idx_notifications_recipient_filtered_covering',
+    ]) {
+      assert.ok(
+        indexNames.has(required),
+        `Expected notifications index ${required} to exist`,
       );
     }
 
-    const filteredCountStmt = batch[1];
+    // 1. Live request trace for type=all
+    const allTrace: QueryTrace = {
+      batches: [],
+      singles: [],
+      totalRowsRead: 0,
+      statementsExecuted: 0,
+    };
+    const allRes = await req(
+      '/api/notifications?limit=20&offset=0',
+      viewerToken,
+      createTracingD1(db, allTrace),
+    );
+    assert.equal(allRes.status, 200);
+    assert.ok(allTrace.batches.length >= 1);
+
+    const firstBatch = allTrace.batches[0] ?? [];
+    assert.equal(
+      firstBatch.length,
+      3,
+      `Expected 3 statements in first grouped DB.batch (unreadStmt, filteredCountStmt, stage1WindowStmt), got ${firstBatch.length}`,
+    );
+
+    for (const stmt of firstBatch) {
+      assert.doesNotMatch(
+        stmt.sql,
+        /WITH\s+filtered\s+AS\s+MATERIALIZED/i,
+        `Legacy unbounded MATERIALIZED CTE must not be used:\n${stmt.sql}`,
+      );
+      assert.doesNotMatch(
+        stmt.sql,
+        /SELECT\s+COUNT\(DISTINCT\s+/i,
+        `Unexpected standalone groupedCountStmt found in first batch:\n${stmt.sql}`,
+      );
+    }
+
+    const filteredCountStmt = firstBatch[1];
     assert.ok(filteredCountStmt);
     const filteredPlan = (
       await getQueryPlan(db, filteredCountStmt.sql, filteredCountStmt.params)
@@ -370,33 +430,117 @@ describe('Notifications materialized single-pass grouped query & filtered coveri
       `Expected filteredCountStmt in batch to use covering partial index:\n${filteredPlan}`,
     );
 
-    const groupedRowsStmt = batch[2];
-    assert.ok(groupedRowsStmt);
-    assert.match(groupedRowsStmt.sql, /WITH\s+filtered\s+AS\s+MATERIALIZED/i);
-    const groupedPlan = await getQueryPlan(
-      db,
-      groupedRowsStmt.sql,
-      groupedRowsStmt.params,
-    );
-    const groupedPlanText = groupedPlan.join('\n');
+    const stage1AllStmt = firstBatch[2];
+    assert.ok(stage1AllStmt);
+    const stage1AllPlan = (
+      await getQueryPlan(db, stage1AllStmt.sql, stage1AllStmt.params)
+    ).join('\n');
     assert.match(
-      groupedPlanText,
-      /MATERIALIZE filtered/,
-      `Expected MATERIALIZE filtered in plan:\n${groupedPlanText}`,
+      stage1AllPlan,
+      /USING INDEX idx_notifications_recipient_main_created_id/,
+      `Expected Stage 1 type=all to hit idx_notifications_recipient_main_created_id:\n${stage1AllPlan}`,
     );
-    assert.match(
-      groupedPlanText,
-      /MATERIALIZE grouped_summary/,
-      `Expected MATERIALIZE grouped_summary in plan:\n${groupedPlanText}`,
+    assert.doesNotMatch(
+      stage1AllPlan,
+      /idx_notifications_recipient_unread/,
+      `Stage 1 type=all must not use idx_notifications_recipient_unread:\n${stage1AllPlan}`,
+    );
+    assert.doesNotMatch(
+      stage1AllPlan,
+      /USE TEMP B-TREE/i,
+      `Stage 1 type=all must not use temp B-tree:\n${stage1AllPlan}`,
+    );
+    assert.doesNotMatch(
+      stage1AllPlan,
+      /AUTOMATIC (?:PARTIAL )?COVERING INDEX/i,
+      `Stage 1 type=all must not build automatic covering index:\n${stage1AllPlan}`,
     );
 
-    const notifScans = groupedPlan.filter((line) =>
-      /\b(?:SEARCH|SCAN)\s+n\b/.test(line),
+    // 2. Live request trace for type=like
+    const likeTrace: QueryTrace = {
+      batches: [],
+      singles: [],
+      totalRowsRead: 0,
+      statementsExecuted: 0,
+    };
+    const likeRes = await req(
+      '/api/notifications?type=like&limit=20&offset=0',
+      viewerToken,
+      createTracingD1(db, likeTrace),
     );
-    assert.equal(
-      notifScans.length,
-      1,
-      `Expected exactly 1 scan of notifications in groupedRowsStmt, got ${notifScans.length}:\n${groupedPlanText}`,
+    assert.equal(likeRes.status, 200);
+    const stage1LikeStmt = likeTrace.batches[0]?.[2];
+    assert.ok(stage1LikeStmt);
+    const stage1LikePlan = (
+      await getQueryPlan(db, stage1LikeStmt.sql, stage1LikeStmt.params)
+    ).join('\n');
+    assert.match(
+      stage1LikePlan,
+      /USING INDEX idx_notifications_recipient_type_main_created_id/,
+      `Expected Stage 1 type=like to hit idx_notifications_recipient_type_main_created_id:\n${stage1LikePlan}`,
+    );
+    assert.doesNotMatch(
+      stage1LikePlan,
+      /idx_notifications_recipient_unread/,
+      `Stage 1 type=like must not use idx_notifications_recipient_unread:\n${stage1LikePlan}`,
+    );
+    assert.doesNotMatch(
+      stage1LikePlan,
+      /USE TEMP B-TREE/i,
+      `Stage 1 type=like must not use temp B-tree:\n${stage1LikePlan}`,
+    );
+    assert.doesNotMatch(
+      stage1LikePlan,
+      /AUTOMATIC (?:PARTIAL )?COVERING INDEX/i,
+      `Stage 1 type=like must not build automatic covering index:\n${stage1LikePlan}`,
+    );
+
+    // 3. Cursor-expanded Stage 1 queries for both type=all and type=like
+    const safety = buildNotificationVisibilityFilter(
+      'n.actor_id',
+      viewerId,
+      now,
+    );
+    const cursorAll = buildGroupedNotificationsStage1WindowQuery({
+      fromSql: 'FROM notifications n',
+      whereSql: `n.recipient_id = ? AND n.filtered_reason IS NULL AND ${safety.clauses.join(' AND ')}`,
+      filterBindings: [viewerId, ...safety.params],
+      windowLimit: 200,
+      cursor: { createdAt: '2026-08-01T12:00:00.000Z', id: `${prefix}_cur` },
+    });
+    const cursorAllPlan = (
+      await getQueryPlan(db, cursorAll.sql, cursorAll.params)
+    ).join('\n');
+    assert.match(
+      cursorAllPlan,
+      /USING INDEX idx_notifications_recipient_main_created_id/,
+      `Expected cursor Stage 1 type=all to hit idx_notifications_recipient_main_created_id:\n${cursorAllPlan}`,
+    );
+    assert.doesNotMatch(
+      cursorAllPlan,
+      /idx_notifications_recipient_unread|USE TEMP B-TREE|AUTOMATIC (?:PARTIAL )?COVERING INDEX/i,
+      `Cursor Stage 1 type=all must avoid unread index, temp B-tree, and automatic covering index:\n${cursorAllPlan}`,
+    );
+
+    const cursorLike = buildGroupedNotificationsStage1WindowQuery({
+      fromSql: 'FROM notifications n',
+      whereSql: `n.recipient_id = ? AND n.type = ? AND n.filtered_reason IS NULL AND ${safety.clauses.join(' AND ')}`,
+      filterBindings: [viewerId, 'like', ...safety.params],
+      windowLimit: 200,
+      cursor: { createdAt: '2026-08-01T12:00:00.000Z', id: `${prefix}_cur` },
+    });
+    const cursorLikePlan = (
+      await getQueryPlan(db, cursorLike.sql, cursorLike.params)
+    ).join('\n');
+    assert.match(
+      cursorLikePlan,
+      /USING INDEX idx_notifications_recipient_type_main_created_id/,
+      `Expected cursor Stage 1 type=like to hit idx_notifications_recipient_type_main_created_id:\n${cursorLikePlan}`,
+    );
+    assert.doesNotMatch(
+      cursorLikePlan,
+      /idx_notifications_recipient_unread|USE TEMP B-TREE|AUTOMATIC (?:PARTIAL )?COVERING INDEX/i,
+      `Cursor Stage 1 type=like must avoid unread index, temp B-tree, and automatic covering index:\n${cursorLikePlan}`,
     );
   });
 
@@ -661,7 +805,7 @@ describe('Notifications materialized single-pass grouped query & filtered coveri
     assert.equal(groupedData.filteredCount, 0);
 
     const oobRes = await req(
-      `/api/notifications?limit=20&offset=${groupedData.total + 10}`,
+      `/api/notifications?limit=20&offset=${totalHistory + 10}`,
       benchToken,
     );
     assert.equal(oobRes.status, 200);
@@ -670,7 +814,7 @@ describe('Notifications materialized single-pass grouped query & filtered coveri
       total: number;
     };
     assert.equal(oobData.notifications.length, 0);
-    assert.equal(oobData.total, groupedData.total);
+    assert.ok(oobData.total >= groupedData.total);
 
     // 3. Insert 20 filtered notifications and verify rows_read is bounded near 20 (not 2,020)
     const filteredBatch: D1PreparedStatement[] = [];
@@ -710,5 +854,540 @@ describe('Notifications materialized single-pass grouped query & filtered coveri
       nonEmptyRowsRead > 0 && nonEmptyRowsRead <= 60,
       `Expected rows_read bounded near 20 filtered rows (not 2,020), got ${nonEmptyRowsRead}`,
     );
+  });
+
+  it('benchmarks legacy MATERIALIZED grouped SQL vs two-stage bounded-window GET /api/notifications on 2,150+ notifications with hot post & safety filters', async () => {
+    const bench2UserId = `${prefix}_bench2`;
+    const bench2Token = `${prefix}_bench2_tok`;
+    const bench2Hash = await sha256Hex(bench2Token);
+    const hotPostId = `${prefix}_hot_post`;
+    const mutedWordPostId = `${prefix}_mw_post`;
+    const mutedKeyword = `secret_${prefix.slice(-5)}`;
+    const extraActors = Array.from(
+      { length: 15 },
+      (_, i) => `${prefix}_ba_${i}`,
+    );
+    const cleanupUsers = [bench2UserId, ...extraActors];
+    const cleanupPosts = [hotPostId, mutedWordPostId];
+
+    try {
+      await db.batch([
+        ...cleanupUsers.map((uid) =>
+          db
+            .prepare(
+              `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .bind(
+              uid,
+              `${uid}@example.com`,
+              uid,
+              uid.toLowerCase(),
+              `seed_${uid}`,
+              now,
+              now,
+            ),
+        ),
+        db
+          .prepare(
+            `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+          .bind(crypto.randomUUID(), bench2UserId, bench2Hash, futureIso, now),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, created_at, updated_at)
+             VALUES (?, ?, '热门基准测试帖子', '', '[]', ?, ?)`,
+          )
+          .bind(hotPostId, bench2UserId, now, now),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, created_at, updated_at)
+             VALUES (?, ?, ?, '', '[]', ?, ?)`,
+          )
+          .bind(
+            mutedWordPostId,
+            bench2UserId,
+            `包含静音词 ${mutedKeyword}`,
+            now,
+            now,
+          ),
+        db
+          .prepare(
+            'INSERT INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+          )
+          .bind(bench2UserId, blockedActorId, now),
+        db
+          .prepare(
+            'INSERT INTO user_mutes (muter_id, muted_id, mute_notifications, expires_at, created_at) VALUES (?, ?, 1, NULL, ?)',
+          )
+          .bind(bench2UserId, mutedActorId, now),
+        db
+          .prepare(
+            `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at)
+             VALUES (?, ?, ?, 'content', 'all', 1, NULL, ?)`,
+          )
+          .bind(`${prefix}_b2_mw`, bench2UserId, mutedKeyword, now),
+      ]);
+
+      // 1. Insert 2,000 older historical notifications (comments/mentions/follows/reposts)
+      const oldTypes = [
+        'comment',
+        'mention',
+        'repost',
+        'quote',
+        'follow',
+      ] as const;
+      for (let off = 0; off < 2000; off += 250) {
+        const batch: D1PreparedStatement[] = [];
+        const end = Math.min(off + 250, 2000);
+        for (let i = off; i < end; i++) {
+          const ts = new Date(Date.UTC(2026, 5, 1, 0, 0, i)).toISOString();
+          const t = oldTypes[i % oldTypes.length];
+          const pid = t === 'follow' ? null : i % 2 === 0 ? postAId : postBId;
+          batch.push(
+            db
+              .prepare(
+                `INSERT INTO notifications
+                 (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+                 VALUES (?, ?, ?, ?, ?, NULL, ?, 1, ?)`,
+              )
+              .bind(
+                `${prefix}_b2_old_${i}`,
+                bench2UserId,
+                extraActors[i % extraActors.length],
+                t,
+                pid,
+                `old ${i}`,
+                ts,
+              ),
+          );
+        }
+        await db.batch(batch);
+      }
+
+      // 2. Insert 110 recent likes on hotPostId (spanning across multiple actors, plus 2 blocked/muted likes)
+      //    and 35 recent standalone comments + 1 muted-word notification
+      const recentStmts: D1PreparedStatement[] = [];
+      for (let i = 0; i < 110; i++) {
+        const ts = new Date(Date.UTC(2026, 7, 1, 10, 0, i)).toISOString();
+        recentStmts.push(
+          db
+            .prepare(
+              `INSERT INTO notifications
+               (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+               VALUES (?, ?, ?, 'like', ?, NULL, '赞了热门帖子', ?, ?)`,
+            )
+            .bind(
+              `${prefix}_b2_hot_${String(i).padStart(3, '0')}`,
+              bench2UserId,
+              extraActors[i % extraActors.length],
+              hotPostId,
+              i === 0 ? 0 : 1, // oldest like is unread -> whole group must be unread!
+              ts,
+            ),
+        );
+      }
+      // Blocked & muted likes on hotPostId (newest timestamps, must be excluded)
+      recentStmts.push(
+        db
+          .prepare(
+            `INSERT INTO notifications
+             (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+             VALUES (?, ?, ?, 'like', ?, NULL, '被拉黑点赞', 0, '2026-08-01T11:59:59.000Z')`,
+          )
+          .bind(
+            `${prefix}_b2_hot_blk`,
+            bench2UserId,
+            blockedActorId,
+            hotPostId,
+          ),
+        db
+          .prepare(
+            `INSERT INTO notifications
+             (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+             VALUES (?, ?, ?, 'like', ?, NULL, '被静音点赞', 0, '2026-08-01T11:59:58.000Z')`,
+          )
+          .bind(`${prefix}_b2_hot_mute`, bench2UserId, mutedActorId, hotPostId),
+        db
+          .prepare(
+            `INSERT INTO notifications
+             (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+             VALUES (?, ?, ?, 'comment', ?, 'cmw', ?, 0, '2026-08-01T11:59:57.000Z')`,
+          )
+          .bind(
+            `${prefix}_b2_mw_notif`,
+            bench2UserId,
+            extraActors[0],
+            mutedWordPostId,
+            `触发静音词 ${mutedKeyword}`,
+          ),
+      );
+      for (let i = 0; i < 35; i++) {
+        const ts = new Date(Date.UTC(2026, 7, 1, 9, 0, i)).toISOString();
+        recentStmts.push(
+          db
+            .prepare(
+              `INSERT INTO notifications
+               (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+               VALUES (?, ?, ?, 'comment', ?, ?, '最近评论', 1, ?)`,
+            )
+            .bind(
+              `${prefix}_b2_c_${String(i).padStart(2, '0')}`,
+              bench2UserId,
+              extraActors[i % extraActors.length],
+              postAId,
+              `c_${i}`,
+              ts,
+            ),
+        );
+      }
+      await db.batch(recentStmts);
+
+      // 3. Measure BEFORE (legacy 8-CTE MATERIALIZED query)
+      const safety = buildNotificationVisibilityFilter(
+        'n.actor_id',
+        bench2UserId,
+        now,
+      );
+      const legacySql = `WITH filtered AS MATERIALIZED (
+         SELECT
+           n.id, n.recipient_id, n.actor_id, n.type, n.post_id, n.comment_id,
+           n.content_preview, n.is_read, n.created_at,
+           ${NOTIFICATION_GROUP_KEY_SQL} AS group_key
+         FROM notifications n
+         WHERE n.recipient_id = ? AND n.filtered_reason IS NULL AND ${safety.clauses.join(' AND ')}
+       ),
+       grouped_summary AS MATERIALIZED (
+         SELECT
+           group_key,
+           MAX(created_at) AS latest_created_at,
+           MIN(is_read) AS group_is_read,
+           COUNT(DISTINCT actor_id) AS actor_count,
+           COUNT(*) AS notification_count
+         FROM filtered
+         GROUP BY group_key
+       ),
+       total_groups AS (SELECT COUNT(*) AS total_groups FROM grouped_summary),
+       paged_groups AS (
+         SELECT group_key, latest_created_at, group_is_read, actor_count, notification_count
+         FROM grouped_summary
+         ORDER BY latest_created_at DESC, group_key DESC
+         LIMIT ? OFFSET ?
+       ),
+       ranked_notifs AS (
+         SELECT f.*, pg.latest_created_at, pg.group_is_read, pg.actor_count, pg.notification_count,
+           ROW_NUMBER() OVER (PARTITION BY f.group_key ORDER BY f.created_at DESC, f.id DESC) AS notif_rn,
+           ROW_NUMBER() OVER (PARTITION BY f.group_key, f.actor_id ORDER BY f.created_at DESC, f.id DESC) AS actor_dedup_rn
+         FROM filtered f JOIN paged_groups pg ON pg.group_key = f.group_key
+       ),
+       dedup_actors AS (
+         SELECT group_key, actor_id,
+           ROW_NUMBER() OVER (PARTITION BY group_key ORDER BY created_at DESC, id DESC) AS actor_rn
+         FROM ranked_notifs WHERE actor_dedup_rn = 1
+       ),
+       top_actors AS (
+         SELECT da.group_key,
+           json_group_array(json_object('id', da.actor_id, 'nickname', u.nickname, 'avatarSeed', u.avatar_seed, 'avatarUrl', COALESCE(up.avatar_url, ''), 'bio', COALESCE(up.bio, ''), 'rn', da.actor_rn)) AS actors_json
+         FROM dedup_actors da JOIN users u ON u.id = da.actor_id LEFT JOIN user_profiles up ON up.user_id = u.id
+         WHERE da.actor_rn <= ${GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT}
+         GROUP BY da.group_key
+       ),
+       top_notif_ids AS (
+         SELECT group_key, json_group_array(json_object('id', id, 'rn', notif_rn)) AS notification_ids_json
+         FROM ranked_notifs WHERE notif_rn <= ${GROUPED_NOTIFICATION_IDS_LIMIT}
+         GROUP BY group_key
+       ),
+       paged_rows AS (
+         SELECT rn.id, rn.group_key, rn.actor_count, rn.notification_count, rn.group_is_read AS is_read,
+           rn.latest_created_at AS created_at, ta.actors_json, tni.notification_ids_json,
+           p.id AS joined_post_id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL}
+         FROM ranked_notifs rn
+         JOIN top_actors ta ON ta.group_key = rn.group_key
+         JOIN top_notif_ids tni ON tni.group_key = rn.group_key
+         JOIN users u ON u.id = rn.actor_id
+         LEFT JOIN posts p ON p.id = rn.post_id
+         WHERE rn.notif_rn = 1
+       )
+       SELECT tg.total_groups, pr.*
+       FROM total_groups tg LEFT JOIN paged_rows pr ON 1 = 1
+       ORDER BY pr.created_at DESC, pr.id DESC`;
+      const legacyParams = [bench2UserId, ...safety.params, 30, 0];
+
+      const legacyPlan = await getQueryPlan(db, legacySql, legacyParams);
+      const legacyTempBTrees = legacyPlan.filter((l) =>
+        /USE TEMP B-TREE/i.test(l),
+      ).length;
+      assert.ok(
+        legacyTempBTrees > 0,
+        `Expected legacy MATERIALIZED query to trigger temp B-trees:\n${legacyPlan.join('\n')}`,
+      );
+
+      const legacyStart = performance.now();
+      const legacyRes = await db
+        .prepare(legacySql)
+        .bind(...legacyParams)
+        .all();
+      const legacyMs = performance.now() - legacyStart;
+      const legacyRowsRead = Number(legacyRes.meta?.rows_read ?? 0);
+
+      // 4. Measure AFTER (new two-stage GET /api/notifications?limit=30&offset=0)
+      const afterTrace: QueryTrace = {
+        batches: [],
+        singles: [],
+        totalRowsRead: 0,
+        statementsExecuted: 0,
+      };
+      const afterStart = performance.now();
+      const afterRes = await req(
+        '/api/notifications?limit=30&offset=0',
+        bench2Token,
+        createTracingD1(db, afterTrace),
+      );
+      const afterMs = performance.now() - afterStart;
+      assert.equal(afterRes.status, 200);
+
+      const afterData = (await afterRes.json()) as {
+        notifications: Array<{
+          id: string;
+          groupKey: string;
+          isRead: boolean;
+          actorCount: number;
+          notificationCount: number;
+          actors: Array<{ id: string }>;
+          notificationIds: string[];
+        }>;
+        total: number;
+      };
+
+      // Verify functional correctness on the dense hot post + safety filters
+      assert.equal(afterData.notifications.length, 30);
+      assert.ok(afterData.total >= 31);
+      const hotGroup = afterData.notifications[0];
+      assert.ok(hotGroup);
+      assert.equal(hotGroup.groupKey, `like:${hotPostId}`);
+      assert.equal(hotGroup.notificationCount, 110);
+      assert.equal(hotGroup.actorCount, 15);
+      assert.equal(
+        hotGroup.isRead,
+        false,
+        'Hot group must be unread because its oldest like is unread',
+      );
+      assert.equal(
+        hotGroup.actors.length,
+        GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT,
+      );
+      assert.equal(
+        hotGroup.notificationIds.length,
+        GROUPED_NOTIFICATION_IDS_LIMIT,
+      );
+      for (const a of hotGroup.actors) {
+        assert.notEqual(a.id, blockedActorId);
+        assert.notEqual(a.id, mutedActorId);
+      }
+      assert.ok(
+        !afterData.notifications.some((n) => n.id === `${prefix}_b2_mw_notif`),
+        'Muted-word notification must be excluded',
+      );
+
+      // Verify Stage 1 plan uses partial index with 0 temp B-trees
+      const stage1Stmt = afterTrace.batches[0]?.[2];
+      assert.ok(stage1Stmt);
+      const stage1Plan = await getQueryPlan(
+        db,
+        stage1Stmt.sql,
+        stage1Stmt.params,
+      );
+      assert.equal(
+        stage1Plan.filter((l) => /USE TEMP B-TREE/i.test(l)).length,
+        0,
+        `Stage 1 must have 0 temp B-trees:\n${stage1Plan.join('\n')}`,
+      );
+
+      // Verify significant reduction in D1 rows_read (O(W) vs O(N))
+      assert.ok(
+        afterTrace.totalRowsRead < legacyRowsRead * 0.5,
+        `Expected two-stage rows_read (${afterTrace.totalRowsRead}) to be < 50% of legacy rows_read (${legacyRowsRead}) [legacy=${legacyMs.toFixed(1)}ms, after=${afterMs.toFixed(1)}ms, stmts=${afterTrace.statementsExecuted}]`,
+      );
+
+      // 5. Verify deep-offset pagination across the dense group + recent comments
+      const page2Res = await req(
+        '/api/notifications?limit=10&offset=15',
+        bench2Token,
+      );
+      assert.equal(page2Res.status, 200);
+      const page2 = (await page2Res.json()) as {
+        notifications: Array<{ groupKey: string }>;
+        total: number;
+      };
+      assert.equal(page2.notifications.length, 10);
+      assert.ok(page2.total >= 26);
+      assert.equal(
+        page2.notifications[0]?.groupKey,
+        afterData.notifications[15]?.groupKey,
+        'Deep-offset page 2 must align seamlessly with page 1 ordering',
+      );
+    } finally {
+      const uPh = cleanupUsers.map(() => '?').join(', ');
+      const pPh = cleanupPosts.map(() => '?').join(', ');
+      await db.batch([
+        db
+          .prepare(
+            `DELETE FROM notifications WHERE recipient_id IN (${uPh}) OR actor_id IN (${uPh})`,
+          )
+          .bind(...cleanupUsers, ...cleanupUsers),
+        db
+          .prepare(`DELETE FROM user_muted_words WHERE user_id IN (${uPh})`)
+          .bind(...cleanupUsers),
+        db
+          .prepare(`DELETE FROM user_blocks WHERE blocker_id IN (${uPh})`)
+          .bind(...cleanupUsers),
+        db
+          .prepare(`DELETE FROM user_mutes WHERE muter_id IN (${uPh})`)
+          .bind(...cleanupUsers),
+        db
+          .prepare(`DELETE FROM sessions WHERE user_id IN (${uPh})`)
+          .bind(...cleanupUsers),
+        db
+          .prepare(`DELETE FROM posts WHERE id IN (${pPh})`)
+          .bind(...cleanupPosts),
+        db
+          .prepare(`DELETE FROM users WHERE id IN (${uPh})`)
+          .bind(...cleanupUsers),
+      ]);
+    }
+  });
+
+  it('expands Stage 1 window cleanly across a 150-like dense single group and preserves exact counts, read state, and ordering', async () => {
+    const denseUserId = `${prefix}_dense`;
+    const denseToken = `${prefix}_dense_tok`;
+    const denseHash = await sha256Hex(denseToken);
+    const densePostId = `${prefix}_dense_post`;
+
+    try {
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            denseUserId,
+            `${denseUserId}@example.com`,
+            denseUserId,
+            denseUserId.toLowerCase(),
+            `seed_${denseUserId}`,
+            now,
+            now,
+          ),
+        db
+          .prepare(
+            `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+          .bind(crypto.randomUUID(), denseUserId, denseHash, futureIso, now),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, created_at, updated_at)
+             VALUES (?, ?, '密集点赞测试动态', '', '[]', ?, ?)`,
+          )
+          .bind(densePostId, denseUserId, now, now),
+      ]);
+
+      // Seed 150 likes on densePostId (> MIN_WINDOW_SIZE=120) + 12 older standalone comments
+      const stmts: D1PreparedStatement[] = [];
+      const denseActors = [actor1Id, actor2Id, actor3Id];
+      for (let i = 0; i < 150; i++) {
+        const ts = new Date(Date.UTC(2026, 7, 1, 12, 0, i)).toISOString();
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO notifications
+               (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+               VALUES (?, ?, ?, 'like', ?, NULL, '密集点赞', ?, ?)`,
+            )
+            .bind(
+              `${prefix}_dl_${String(i).padStart(3, '0')}`,
+              denseUserId,
+              denseActors[i % denseActors.length],
+              densePostId,
+              i === 0 ? 0 : 1,
+              ts,
+            ),
+        );
+      }
+      for (let i = 0; i < 12; i++) {
+        const ts = new Date(Date.UTC(2026, 7, 1, 11, 0, i)).toISOString();
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO notifications
+               (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+               VALUES (?, ?, ?, 'comment', ?, ?, '后续评论', 1, ?)`,
+            )
+            .bind(
+              `${prefix}_dc_${String(i).padStart(2, '0')}`,
+              denseUserId,
+              denseActors[i % denseActors.length],
+              densePostId,
+              `dc_${i}`,
+              ts,
+            ),
+        );
+      }
+      await db.batch(stmts);
+
+      const trace: QueryTrace = {
+        batches: [],
+        singles: [],
+        totalRowsRead: 0,
+        statementsExecuted: 0,
+      };
+      const res = await req(
+        '/api/notifications?limit=10&offset=0',
+        denseToken,
+        createTracingD1(db, trace),
+      );
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as {
+        notifications: Array<{
+          groupKey: string;
+          isRead: boolean;
+          actorCount: number;
+          notificationCount: number;
+          actors: Array<{ id: string }>;
+          notificationIds: string[];
+        }>;
+        total: number;
+      };
+
+      // First window of 120 rows only sees 1 group; Stage 1 must expand to find all 13 groups
+      assert.ok(
+        trace.singles.length >= 1,
+        'Expected Stage 1 cursor window expansion when dense group fills first window',
+      );
+      assert.equal(data.total, 13);
+      assert.equal(data.notifications.length, 10);
+      assert.equal(data.notifications[0]?.groupKey, `like:${densePostId}`);
+      assert.equal(data.notifications[0]?.notificationCount, 150);
+      assert.equal(data.notifications[0]?.actorCount, 3);
+      assert.equal(data.notifications[0]?.isRead, false);
+      assert.equal(
+        data.notifications[0]?.notificationIds.length,
+        GROUPED_NOTIFICATION_IDS_LIMIT,
+      );
+      // Remaining 9 items on page 1 must be the 9 newest comments in descending order
+      assert.equal(data.notifications[1]?.groupKey, `single:${prefix}_dc_11`);
+      assert.equal(data.notifications[9]?.groupKey, `single:${prefix}_dc_03`);
+    } finally {
+      await db.batch([
+        db
+          .prepare('DELETE FROM notifications WHERE recipient_id = ?')
+          .bind(denseUserId),
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(denseUserId),
+        db.prepare('DELETE FROM posts WHERE id = ?').bind(densePostId),
+        db.prepare('DELETE FROM users WHERE id = ?').bind(denseUserId),
+      ]);
+    }
   });
 });
