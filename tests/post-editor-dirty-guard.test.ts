@@ -257,3 +257,42 @@ test('resolvePostEditorSyncAction resets on post.id switch or clean editable cha
     'warn-remote-edit',
   );
 });
+
+test('isPostEditorDirty detects image focus-only changes and treats centered focus as equal to undefined', () => {
+  const post = makePost({
+    images: [
+      {
+        url: '/api/uploads/img_aaa111',
+        alt: '第一张图',
+        focus: { x: -0.2, y: 0.6 },
+      },
+      { url: '/api/uploads/img_bbb222', alt: '第二张图' },
+    ],
+  });
+  const snapshot = createPostEditorSnapshot(post);
+  assert.deepEqual(snapshot.images[0].focus, { x: -0.2, y: 0.6 });
+  assert.equal(snapshot.images[1].focus, undefined);
+
+  const cleanDraft = makeDraftFromPost(post);
+  // Propagate focus in cleanDraft matching snapshot
+  cleanDraft.images[0].focus = { x: -0.2, y: 0.6 };
+  assert.equal(isPostEditorDirty(snapshot, cleanDraft), false);
+
+  // Changing only focus marks form dirty
+  const dirtyDraft = {
+    ...cleanDraft,
+    images: cleanDraft.images.map((img, idx) =>
+      idx === 0 ? { ...img, focus: { x: 0.5, y: 0.8 } } : img,
+    ),
+  };
+  assert.equal(isPostEditorDirty(snapshot, dirtyDraft), true);
+
+  // Explicit centered { x: 0, y: 0 } equals undefined on second image
+  const centeredDraft = {
+    ...cleanDraft,
+    images: cleanDraft.images.map((img, idx) =>
+      idx === 1 ? { ...img, focus: { x: 0, y: 0 } } : img,
+    ),
+  };
+  assert.equal(isPostEditorDirty(snapshot, centeredDraft), false);
+});

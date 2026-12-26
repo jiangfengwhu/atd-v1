@@ -1,4 +1,9 @@
 import {
+  isDefaultImageFocus,
+  normalizeImageFocus,
+  type PostImageFocus,
+} from '@shared/image-focus';
+import {
   ApiError,
   api,
   type UploadedImageResponse,
@@ -57,6 +62,7 @@ export interface MediaUploadItem {
   isObjectUrl: boolean;
   uploadedUrl?: string;
   alt: string;
+  focus?: PostImageFocus;
   status: MediaUploadStatus;
   progress: number;
   errorMessage: string | null;
@@ -67,6 +73,7 @@ export interface MediaUploadItem {
 export interface InitialMediaImage {
   url: string;
   alt: string;
+  focus?: PostImageFocus;
 }
 
 export interface EnqueueFilesResult {
@@ -98,19 +105,23 @@ export function createInitialMediaItems(
   images: InitialMediaImage[] = [],
   maxImages = MAX_POST_IMAGES,
 ): MediaUploadItem[] {
-  return images.slice(0, maxImages).map((img) => ({
-    id: makeMediaItemId(),
-    file: null,
-    previewUrl: img.url,
-    isObjectUrl: false,
-    uploadedUrl: img.url,
-    alt: img.alt,
-    status: 'uploaded',
-    progress: 100,
-    errorMessage: null,
-    autoCompressedSize: null,
-    oversizedGif: false,
-  }));
+  return images.slice(0, maxImages).map((img) => {
+    const focus = normalizeImageFocus(img.focus);
+    return {
+      id: makeMediaItemId(),
+      file: null,
+      previewUrl: img.url,
+      isObjectUrl: false,
+      uploadedUrl: img.url,
+      alt: img.alt,
+      ...(focus && !isDefaultImageFocus(focus) ? { focus } : {}),
+      status: 'uploaded',
+      progress: 100,
+      errorMessage: null,
+      autoCompressedSize: null,
+      oversizedGif: false,
+    };
+  });
 }
 
 export class MediaUploadQueueController {
@@ -558,6 +569,7 @@ export class MediaUploadQueueController {
       previewUrl: nextPreviewUrl,
       isObjectUrl: true,
       uploadedUrl: undefined,
+      focus: undefined,
       autoCompressedSize: null,
       oversizedGif: false,
       status: needsCompression ? 'compressing' : 'queued',
@@ -585,6 +597,13 @@ export class MediaUploadQueueController {
   updateItemAlt(id: string, nextAlt: string): void {
     const clamped = nextAlt.slice(0, MAX_IMAGE_ALT_LENGTH);
     this.updateItem(id, (item) => ({ ...item, alt: clamped }));
+  }
+
+  updateItemFocus(id: string, nextFocus: PostImageFocus | undefined): void {
+    const normalized = normalizeImageFocus(nextFocus);
+    const resolved =
+      normalized && !isDefaultImageFocus(normalized) ? normalized : undefined;
+    this.updateItem(id, (item) => ({ ...item, focus: resolved }));
   }
 
   abortAll(): void {

@@ -191,9 +191,15 @@ export interface RepostedByMeta {
   repostedAt: string;
 }
 
+export interface PostImageFocus {
+  x: number;
+  y: number;
+}
+
 export interface PostImageItem {
   url: string;
   alt: string;
+  focus?: PostImageFocus;
 }
 
 export interface PollOptionItem {
@@ -2184,7 +2190,7 @@ export const api = {
   createPost: (payload: {
     content: string;
     imageUrl?: string;
-    images?: Array<{ url: string; alt?: string }>;
+    images?: Array<{ url: string; alt?: string; focus?: PostImageFocus }>;
     tags?: string[];
     contentWarning?: string;
     isSensitive?: boolean;
@@ -2219,7 +2225,7 @@ export const api = {
     scheduledAt: string;
     content: string;
     imageUrl?: string;
-    images?: Array<{ url: string; alt?: string }>;
+    images?: Array<{ url: string; alt?: string; focus?: PostImageFocus }>;
     tags?: string[];
     contentWarning?: string;
     isSensitive?: boolean;
@@ -2244,7 +2250,7 @@ export const api = {
       scheduledAt?: string;
       content?: string;
       imageUrl?: string;
-      images?: Array<{ url: string; alt?: string }>;
+      images?: Array<{ url: string; alt?: string; focus?: PostImageFocus }>;
       tags?: string[];
       contentWarning?: string;
       isSensitive?: boolean;
@@ -2284,7 +2290,7 @@ export const api = {
     posts: Array<{
       content: string;
       imageUrl?: string;
-      images?: Array<{ url: string; alt?: string }>;
+      images?: Array<{ url: string; alt?: string; focus?: PostImageFocus }>;
       tags?: string[];
       contentWarning?: string;
       isSensitive?: boolean;

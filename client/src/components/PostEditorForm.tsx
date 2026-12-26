@@ -1,4 +1,9 @@
 import { extractHashtagsFromContent } from '@shared/hashtags';
+import {
+  isDefaultImageFocus,
+  normalizeImageFocus,
+  type PostImageFocus,
+} from '@shared/image-focus';
 import { type PostLanguageCode, SUPPORTED_LANGUAGES } from '@shared/languages';
 import {
   AlertTriangle,
@@ -47,6 +52,12 @@ import { cn } from '@/lib/utils';
 const UPLOAD_PATH_REGEX = /^\/api\/uploads\/[a-zA-Z0-9_-]{6,80}$/;
 const STATIC_AVATAR_PATH_REGEX =
   /^\/avatars\/[a-zA-Z0-9_-]{1,80}\.(?:svg|png|webp|jpg|jpeg)$/;
+
+const ImageFocalPointDialog = React.lazy(() =>
+  import('@/components/ImageFocalPointDialog').then((m) => ({
+    default: m.ImageFocalPointDialog,
+  })),
+);
 
 function isValidClientImageUrl(url: string): boolean {
   const trimmed = url.trim();
@@ -121,6 +132,7 @@ export function PostEditorForm({
   const { reset: resetMediaQueue } = mediaQueue;
   const [imageUrlInput, setImageUrlInput] = React.useState('');
   const [editingAltId, setEditingAltId] = React.useState<string | null>(null);
+  const [focusTargetId, setFocusTargetId] = React.useState<string | null>(null);
   const [extraTags, setExtraTags] = React.useState<string[]>(
     snapshot.extraTags,
   );
@@ -191,6 +203,7 @@ export function PostEditorForm({
       resetMediaQueue(nextSnapshot.images);
       setImageUrlInput('');
       setEditingAltId(null);
+      setFocusTargetId(null);
       setExtraTags(nextSnapshot.extraTags);
       setTagInput('');
       setImageNotice(null);
@@ -352,7 +365,20 @@ export function PostEditorForm({
   const removeImageById = (id: string) => {
     mediaQueue.removeItem(id);
     setEditingAltId((prev) => (prev === id ? null : prev));
+    setFocusTargetId((prev) => (prev === id ? null : prev));
     setImageNotice(null);
+  };
+
+  const focusTarget = React.useMemo(
+    () => images.find((img) => img.id === focusTargetId) ?? null,
+    [images, focusTargetId],
+  );
+
+  const updateImageFocus = (
+    id: string,
+    nextFocus: PostImageFocus | undefined,
+  ) => {
+    mediaQueue.updateItemFocus(id, nextFocus);
   };
 
   const moveImage = (id: string, delta: -1 | 1) => {
@@ -390,10 +416,14 @@ export function PostEditorForm({
           .filter(
             (item) => item.status === 'uploaded' && Boolean(item.uploadedUrl),
           )
-          .map((item) => ({
-            url: (item.uploadedUrl ?? '').trim(),
-            alt: item.alt.trim(),
-          }));
+          .map((item) => {
+            const focus = normalizeImageFocus(item.focus);
+            return {
+              url: (item.uploadedUrl ?? '').trim(),
+              alt: item.alt.trim(),
+              ...(focus && !isDefaultImageFocus(focus) ? { focus } : {}),
+            };
+          });
 
     if (hasPoll) {
       if (pendingUrl || images.length > 0) {
@@ -718,13 +748,14 @@ export function PostEditorForm({
             highlightMissingAlt={highlightMissingAlt}
             altErrorMessage={altValidationError}
             itemClassName="bg-surface-muted"
-            singleImageClassName="max-h-56 object-contain"
+            singleImageClassName="max-h-56 object-cover"
             getImageAlt={(item, idx) =>
               item.alt.trim() || `配图 ${idx + 1} 预览`
             }
             getRemoveAriaLabel={(idx) => `移除第 ${idx + 1} 张配图`}
             onRemove={removeImageById}
             onRetry={mediaQueue.retryItem}
+            onEditFocus={(id) => setFocusTargetId(id)}
             onToggleAlt={(id) =>
               setEditingAltId((prev) => (prev === id ? null : id))
             }
@@ -900,6 +931,21 @@ export function PostEditorForm({
                 : '保存修改'}
         </Button>
       </div>
+      {focusTarget && (
+        <React.Suspense fallback={null}>
+          <ImageFocalPointDialog
+            open={Boolean(focusTarget)}
+            imageSrc={focusTarget.previewUrl}
+            imageAlt={focusTarget.alt.trim() || '配图预览'}
+            initialFocus={focusTarget.focus}
+            onClose={() => setFocusTargetId(null)}
+            onConfirm={(nextFocus) => {
+              updateImageFocus(focusTarget.id, nextFocus);
+              setFocusTargetId(null);
+            }}
+          />
+        </React.Suspense>
+      )}
     </form>
   );
 }

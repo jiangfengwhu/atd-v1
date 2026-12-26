@@ -5,11 +5,21 @@ import {
   MAX_HASHTAGS_PER_POST,
 } from '../../shared/hashtags';
 import {
+  type PostImageFocus,
+  sanitizeImageFocus,
+} from '../../shared/image-focus';
+import {
   parseProfileLinksJson,
   sanitizeProfileLinks,
 } from '../../shared/profile-links';
 
-export { MAX_HASHTAG_LENGTH, parseProfileLinksJson, sanitizeProfileLinks };
+export {
+  MAX_HASHTAG_LENGTH,
+  type PostImageFocus,
+  parseProfileLinksJson,
+  sanitizeImageFocus,
+  sanitizeProfileLinks,
+};
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UPLOAD_PATH_REGEX = /^\/api\/uploads\/[a-zA-Z0-9_-]{6,80}$/;
@@ -66,6 +76,7 @@ export function sanitizeIsSensitive(raw: unknown): SanitizeIsSensitiveResult {
 export interface PostImageItem {
   url: string;
   alt: string;
+  focus?: PostImageFocus;
 }
 
 export type SanitizePostImagesResult =
@@ -165,7 +176,7 @@ export function sanitizePostImages(
       if (!item || typeof item !== 'object' || Array.isArray(item)) {
         return { ok: false, error: '配图项格式无效' };
       }
-      const record = item as { url?: unknown; alt?: unknown };
+      const record = item as { url?: unknown; alt?: unknown; focus?: unknown };
       if (typeof record.url !== 'string') {
         return {
           ok: false,
@@ -194,7 +205,16 @@ export function sanitizePostImages(
         }
       }
 
-      sanitized.push({ url, alt });
+      const focusResult = sanitizeImageFocus(record.focus);
+      if (!focusResult.ok) {
+        return { ok: false, error: focusResult.error };
+      }
+
+      sanitized.push(
+        focusResult.focus
+          ? { url, alt, focus: focusResult.focus }
+          : { url, alt },
+      );
     }
 
     if (sanitized.length > 0) {

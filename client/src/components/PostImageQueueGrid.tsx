@@ -1,9 +1,21 @@
-import { AlertCircle, ArrowLeft, ArrowRight, Check, X } from 'lucide-react';
+import {
+  hasCustomImageFocus,
+  imageFocusToObjectPosition,
+  type PostImageFocus,
+} from '@shared/image-focus';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Crosshair,
+  X,
+} from 'lucide-react';
 import type * as React from 'react';
 import { cn } from '@/lib/utils';
 
 export interface PostImageQueueGridProps<
-  T extends { id: string; alt: string },
+  T extends { id: string; alt: string; focus?: PostImageFocus },
 > {
   items: T[];
   getImageSrc: (item: T) => string;
@@ -26,10 +38,13 @@ export interface PostImageQueueGridProps<
   renderTopRightExtra?: (item: T, index: number) => React.ReactNode;
   onRemove: (id: string) => void;
   onToggleAlt: (id: string) => void;
+  onEditFocus?: (id: string) => void;
   onMove: (id: string, direction: -1 | 1) => void;
 }
 
-export function PostImageQueueGrid<T extends { id: string; alt: string }>({
+export function PostImageQueueGrid<
+  T extends { id: string; alt: string; focus?: PostImageFocus },
+>({
   items,
   getImageSrc,
   getImageAlt = (item) => item.alt.trim() || '配图预览',
@@ -51,6 +66,7 @@ export function PostImageQueueGrid<T extends { id: string; alt: string }>({
   renderTopRightExtra,
   onRemove,
   onToggleAlt,
+  onEditFocus,
   onMove,
 }: PostImageQueueGridProps<T>) {
   const isRemoveDisabled = removeDisabled ?? disabled;
@@ -64,6 +80,7 @@ export function PostImageQueueGrid<T extends { id: string; alt: string }>({
     >
       {items.map((item, idx) => {
         const hasAlt = item.alt.trim().length > 0;
+        const hasFocus = hasCustomImageFocus(item.focus);
         const isEditingThisAlt = editingAltId === item.id;
         const failed = isItemFailed?.(item) ?? false;
         const uploading = isItemUploading?.(item) ?? false;
@@ -92,6 +109,9 @@ export function PostImageQueueGrid<T extends { id: string; alt: string }>({
             <img
               src={getImageSrc(item)}
               alt={getImageAlt(item, idx)}
+              style={{
+                objectPosition: imageFocusToObjectPosition(item.focus),
+              }}
               className={cn(
                 'w-full',
                 items.length === 1 ? singleImageClassName : multiImageClassName,
@@ -116,32 +136,60 @@ export function PostImageQueueGrid<T extends { id: string; alt: string }>({
               </button>
             </div>
 
-            {/* Bottom Controls: ALT Button + Reorder Arrows */}
+            {/* Bottom Controls: ALT + Focus Buttons + Reorder Arrows */}
             {!uploading && !failed && (
               <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-1.5">
-                <button
-                  type="button"
-                  data-testid={`${testIdPrefix}-image-alt-btn-${idx}`}
-                  data-alt-missing={isMissingRequiredAlt ? 'true' : undefined}
-                  aria-label={`编辑第 ${idx + 1} 张图片的 Alt 描述`}
-                  aria-expanded={isEditingThisAlt}
-                  disabled={disabled}
-                  onClick={() => onToggleAlt(item.id)}
-                  className={cn(
-                    'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
-                    hasAlt
-                      ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
-                      : isMissingRequiredAlt
-                        ? 'bg-warning text-white shadow-sm hover:opacity-95'
-                        : 'bg-black/80 text-white hover:bg-black',
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid={`${testIdPrefix}-image-alt-btn-${idx}`}
+                    data-alt-missing={isMissingRequiredAlt ? 'true' : undefined}
+                    aria-label={`编辑第 ${idx + 1} 张图片的 Alt 描述`}
+                    aria-expanded={isEditingThisAlt}
+                    disabled={disabled}
+                    onClick={() => onToggleAlt(item.id)}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
+                      hasAlt
+                        ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
+                        : isMissingRequiredAlt
+                          ? 'bg-warning text-white shadow-sm hover:opacity-95'
+                          : 'bg-black/80 text-white hover:bg-black',
+                    )}
+                  >
+                    {isMissingRequiredAlt && (
+                      <AlertCircle className="h-3 w-3 shrink-0" />
+                    )}
+                    <span>{isMissingRequiredAlt ? '缺少 ALT' : 'ALT'}</span>
+                    {hasAlt && <Check className="h-3 w-3" />}
+                  </button>
+
+                  {onEditFocus && (
+                    <button
+                      type="button"
+                      data-testid={`${testIdPrefix}-image-focus-btn-${idx}`}
+                      data-has-focus={hasFocus ? 'true' : undefined}
+                      aria-label={`设置第 ${idx + 1} 张图片的缩略图焦点`}
+                      disabled={disabled}
+                      onClick={() => onEditFocus(item.id)}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
+                        hasFocus
+                          ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
+                          : 'bg-black/80 text-white hover:bg-black',
+                      )}
+                    >
+                      <Crosshair
+                        className="h-3 w-3 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>焦点</span>
+                      {hasFocus && (
+                        <Check className="h-3 w-3" aria-hidden="true" />
+                      )}
+                    </button>
                   )}
-                >
-                  {isMissingRequiredAlt && (
-                    <AlertCircle className="h-3 w-3 shrink-0" />
-                  )}
-                  <span>{isMissingRequiredAlt ? '缺少 ALT' : 'ALT'}</span>
-                  {hasAlt && <Check className="h-3 w-3" />}
-                </button>
+                </div>
 
                 {items.length > 1 && (
                   <div className="flex items-center gap-1">

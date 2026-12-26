@@ -1,4 +1,9 @@
 import { extractHashtagsFromContent } from '@shared/hashtags';
+import {
+  areImageFocusEqual,
+  isDefaultImageFocus,
+  normalizeImageFocus,
+} from '@shared/image-focus';
 import type { PostLanguageCode } from '@shared/languages';
 import type {
   PostImageItem,
@@ -32,7 +37,7 @@ export interface PostEditorDraftState {
   quotePolicy: QuotePolicy;
   language: PostLanguageCode | '';
   extraTags: string[];
-  images: Pick<MediaUploadItem, 'status' | 'uploadedUrl' | 'alt'>[];
+  images: Pick<MediaUploadItem, 'status' | 'uploadedUrl' | 'alt' | 'focus'>[];
   pendingImageUrl?: string;
   hasPoll?: boolean;
 }
@@ -47,10 +52,14 @@ export function normalizeEditorImages(post: {
     return post.images
       .filter((img) => Boolean(img?.url?.trim()))
       .slice(0, 4)
-      .map((img) => ({
-        url: img.url.trim(),
-        alt: (img.alt ?? '').trim(),
-      }));
+      .map((img) => {
+        const focus = normalizeImageFocus(img.focus);
+        return {
+          url: img.url.trim(),
+          alt: (img.alt ?? '').trim(),
+          ...(focus && !isDefaultImageFocus(focus) ? { focus } : {}),
+        };
+      });
   }
   const fallback = (post.imageUrl ?? '').trim();
   if (fallback) {
@@ -98,7 +107,11 @@ function areImagesEqual(
 ): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
-    if (a[i].url !== b[i].url || a[i].alt !== b[i].alt) {
+    if (
+      a[i].url !== b[i].url ||
+      a[i].alt !== b[i].alt ||
+      !areImageFocusEqual(a[i].focus, b[i].focus)
+    ) {
       return false;
     }
   }
@@ -142,10 +155,14 @@ export function isPostEditorDirty(
       }
     }
     const normalizedDraftImages: InitialMediaImage[] = draft.images.map(
-      (item) => ({
-        url: (item.uploadedUrl ?? '').trim(),
-        alt: item.alt.trim(),
-      }),
+      (item) => {
+        const focus = normalizeImageFocus(item.focus);
+        return {
+          url: (item.uploadedUrl ?? '').trim(),
+          alt: item.alt.trim(),
+          ...(focus && !isDefaultImageFocus(focus) ? { focus } : {}),
+        };
+      },
     );
     if (!areImagesEqual(normalizedDraftImages, snapshot.images)) {
       return true;

@@ -40,6 +40,7 @@ export interface PostImageQueueSectionProps {
   onCancel?: (id: string) => void;
   onRetry: (id: string) => void;
   onCrop?: (id: string) => void;
+  onEditFocus?: (id: string) => void;
   onToggleAlt: (id: string) => void;
   onChangeAlt: (id: string, nextAlt: string) => void;
   onDoneAlt: () => void;
@@ -67,6 +68,7 @@ export function PostImageQueueSection({
   onCancel,
   onRetry,
   onCrop,
+  onEditFocus,
   onToggleAlt,
   onChangeAlt,
   onDoneAlt,
@@ -128,6 +130,7 @@ export function PostImageQueueSection({
         renderTopRightExtra={renderTopRightExtra}
         onRemove={onRemove}
         onToggleAlt={onToggleAlt}
+        onEditFocus={onEditFocus}
         onMove={onMove}
       />
 

@@ -1,3 +1,4 @@
+import { imageFocusToObjectPosition } from '@shared/image-focus';
 import { AlertCircle, AlertTriangle, ImageOff, Link2Off } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
@@ -240,6 +241,9 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
                 loading="lazy"
                 referrerPolicy="no-referrer"
                 onError={() => setImgError(true)}
+                style={{
+                  objectPosition: imageFocusToObjectPosition(firstImage?.focus),
+                }}
                 className={cn(
                   'h-full w-full object-cover',
                   quotedPost.isSensitive && 'scale-110 blur-md',
