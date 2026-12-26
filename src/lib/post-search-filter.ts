@@ -225,6 +225,16 @@ export async function resolvePostSearchAuthors(
   );
 }
 
+export function canUsePostFts5Keyword(keyword: string): boolean {
+  return Array.from(keyword).length >= 3;
+}
+
+export function buildPostFts5MatchQuery(keywords: readonly string[]): string {
+  return keywords
+    .map((keyword) => `"${keyword.replaceAll('"', '""')}"`)
+    .join(' AND ');
+}
+
 export function appendPostSearchConditions(
   conditions: string[],
   filterParams: (string | number)[],
@@ -289,7 +299,24 @@ export function appendPostSearchConditions(
     }
   }
 
+  const ftsKeywords: string[] = [];
+  const likeKeywords: string[] = [];
   for (const keyword of parsedSearch.keywords) {
+    if (canUsePostFts5Keyword(keyword)) {
+      ftsKeywords.push(keyword);
+    } else {
+      likeKeywords.push(keyword);
+    }
+  }
+
+  if (ftsKeywords.length > 0) {
+    conditions.push(
+      'p.rowid IN (SELECT rowid FROM posts_fts WHERE posts_fts MATCH ?)',
+    );
+    filterParams.push(buildPostFts5MatchQuery(ftsKeywords));
+  }
+
+  for (const keyword of likeKeywords) {
     const pattern = `%${escapeSqlLike(keyword)}%`;
     conditions.push(
       "(p.content LIKE ? ESCAPE '\\' OR p.tags_json LIKE ? ESCAPE '\\')",
