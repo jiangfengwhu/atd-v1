@@ -318,6 +318,15 @@ export function StarterPackEditorDialog({
                   nicknameClassName="text-sm"
                   bioClassName="text-xs"
                   stateTextClassName="py-4"
+                  onSelectCandidate={(candidate) => {
+                    if (
+                      selectedIdSet.has(candidate.id) ||
+                      selectedMembers.length >= MAX_MEMBERS
+                    ) {
+                      return;
+                    }
+                    handleAddCandidate(candidate);
+                  }}
                   renderAction={(candidate) => {
                     const alreadyAdded = selectedIdSet.has(candidate.id);
                     return (

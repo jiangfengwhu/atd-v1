@@ -3,6 +3,7 @@ import * as React from 'react';
 import { EmojiPickerPopover } from '@/components/EmojiPickerPopover';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import { Button } from '@/components/ui/button';
+import { getSubmitShortcutLabel } from '@/lib/platform';
 
 export interface CommentComposerProps {
   submitting: boolean;
@@ -20,6 +21,7 @@ export const CommentComposer = React.memo(function CommentComposer({
   const [commentText, setCommentText] = React.useState('');
   const internalTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const commentTextareaRef = textareaRef ?? internalTextareaRef;
+  const submitShortcutLabel = React.useMemo(() => getSubmitShortcutLabel(), []);
 
   const submitDraft = React.useCallback(async () => {
     if (submitting) return;
@@ -103,7 +105,7 @@ export const CommentComposer = React.memo(function CommentComposer({
               testIdPrefix="comment-emoji"
             />
             <span className="hidden sm:inline text-[11px] text-ink-muted">
-              Cmd+Enter 发送
+              {submitShortcutLabel} 发送
             </span>
             {commentText.length > 0 && (
               <span className="text-[11px] tabular-nums text-ink-muted">

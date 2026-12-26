@@ -571,6 +571,15 @@ export function ModerationListDetailView({
                 inputClassName="h-8 pl-8 text-xs"
                 listClassName="space-y-1.5"
                 rowClassName="rounded-xl px-3 py-2"
+                onSelectCandidate={(candidate) => {
+                  if (
+                    memberIds.has(candidate.id) ||
+                    memberBusyId === `add:${candidate.id}`
+                  ) {
+                    return;
+                  }
+                  void handleAddMember(candidate);
+                }}
                 renderAction={(candidate) => {
                   const alreadyIn = memberIds.has(candidate.id);
                   return (

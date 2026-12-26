@@ -865,6 +865,16 @@ export function ModerationListsTabPanel({
                         inputTestId="moderation-member-search-input"
                         inputClassName="h-7 pl-8 text-xs"
                         stateTextClassName="text-[11px]"
+                        onSelectCandidate={(candidate) => {
+                          if (
+                            memberIds.has(candidate.id) ||
+                            checkedSearchMemberIds.has(candidate.id) ||
+                            memberBusyId === `add:${candidate.id}`
+                          ) {
+                            return;
+                          }
+                          void handleAddMember(candidate);
+                        }}
                         renderAction={(candidate) => {
                           const alreadyIn =
                             memberIds.has(candidate.id) ||

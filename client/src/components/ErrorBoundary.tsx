@@ -30,6 +30,9 @@ interface InlineFallbackProps {
   onReload: () => void;
 }
 
+const INLINE_FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 function InlineErrorBoundaryFallback({
   variant,
   chunkError,
@@ -43,6 +46,81 @@ function InlineErrorBoundaryFallback({
   const isDialog = variant === 'dialog';
   const heading = title ?? (chunkError ? '检测到页面资源更新' : '页面加载异常');
   const body = description ?? '请刷新页面恢复。';
+  const dialogRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    if (!isDialog) {
+      return;
+    }
+
+    const container = dialogRef.current;
+    if (!container) {
+      return;
+    }
+
+    const previousActive =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+
+    const getFocusableElements = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(INLINE_FOCUSABLE_SELECTOR),
+      ).filter(
+        (el) =>
+          !el.hasAttribute('disabled') && el.getAttribute('tabindex') !== '-1',
+      );
+
+    const initialTarget = getFocusableElements()[0] ?? container;
+    initialTarget.focus();
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        if (canClose) {
+          onClose();
+        }
+        return;
+      }
+
+      if (event.key !== 'Tab') {
+        return;
+      }
+
+      const focusable = getFocusableElements();
+      if (focusable.length === 0) {
+        event.preventDefault();
+        container.focus();
+        return;
+      }
+
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+
+      if (event.shiftKey) {
+        if (!active || active === first || !container.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !container.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown, true);
+      if (previousActive?.isConnected) {
+        previousActive.focus();
+      }
+    };
+  }, [canClose, isDialog, onClose]);
 
   const card = (
     <div className="w-full max-w-sm rounded-2xl border border-line-subtle bg-surface p-5 text-center text-ink-primary">
@@ -81,11 +159,14 @@ function InlineErrorBoundaryFallback({
   if (isDialog) {
     return (
       <div
+        ref={dialogRef}
         role="alertdialog"
         aria-modal="true"
         aria-label={heading}
+        data-state="open"
         data-testid="error-boundary-dialog"
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        tabIndex={-1}
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 outline-none"
       >
         {card}
       </div>

@@ -369,19 +369,18 @@ export const PostPollCard = React.memo(function PostPollCard({
           </div>
         </fieldset>
       ) : (
-        <div
-          role="radiogroup"
-          aria-label="单选投票选项"
-          className="space-y-2"
+        <fieldset
+          className="space-y-2 border-0 p-0"
           data-testid={`post-poll-options-${postId}`}
         >
+          <legend className="sr-only">单选投票选项</legend>
           {poll.options.map((opt) => {
             const isPending = submitting && pendingOptionId === opt.id;
             return (
               <button
                 key={opt.id}
                 type="button"
-                aria-pressed={false}
+                aria-busy={isPending}
                 disabled={submitting}
                 data-testid={`poll-option-${opt.position}`}
                 onClick={(e) => {
@@ -402,7 +401,7 @@ export const PostPollCard = React.memo(function PostPollCard({
               </button>
             );
           })}
-        </div>
+        </fieldset>
       )}
 
       {error && (
