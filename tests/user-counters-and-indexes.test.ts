@@ -175,12 +175,21 @@ describe('Materialized user counters & indexed discover/mention queries', () => 
     const discoverAuthPlan = await getQueryPlan(
       db,
       DISCOVER_RECOMMENDED_USERS_QUERIES.authenticated,
-      ['viewer_1', 'viewer_1', 'viewer_1', 'viewer_1', 5],
+      [
+        'viewer_1',
+        'viewer_1',
+        'viewer_1',
+        'viewer_1',
+        'viewer_1',
+        'viewer_1',
+        5,
+      ],
     );
     const discoverAuthText = discoverAuthPlan.join('\n');
     assert.match(discoverAuthText, /USING INDEX idx_users_discover_rank/);
     assert.doesNotMatch(discoverAuthText, /CORRELATED SCALAR SUBQUERY/i);
     assert.doesNotMatch(discoverAuthText, /USE TEMP B-TREE FOR ORDER BY/i);
+    assert.doesNotMatch(discoverAuthText, /SCAN (?:fr|uf_rev)\b/i);
 
     const mentionEmptyPlan = await getQueryPlan(
       db,

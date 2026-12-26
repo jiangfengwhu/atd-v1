@@ -2,7 +2,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   Check,
-  Clock,
   Copy,
   Edit3,
   Loader2,
@@ -18,10 +17,16 @@ import {
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { FollowActionButton } from '@/components/FollowActionButton';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import type { ShowToastFn } from '@/components/ui/toast';
+import {
+  computeOptimisticFollowState,
+  getFollowRequestToastMessage,
+  resolveFollowToggleResponse,
+} from '@/hooks/useFollowToggle';
 import {
   ApiError,
   api,
@@ -43,6 +48,7 @@ import {
   type StarterPackLoadStatus,
   shouldSkipViewerReload,
 } from '@/lib/starterPackDetailState';
+import { invalidateUserHoverCardCache } from '@/lib/userHoverCardCache';
 
 const StarterPackEditorDialog = React.lazy(() =>
   import('@/components/StarterPackEditorDialog').then((m) => ({
@@ -298,43 +304,86 @@ export function StarterPackDetailView({
 
   const executeToggleMemberFollow = React.useCallback(
     async (member: UserStarterPackMember) => {
+      const {
+        prevFollowing,
+        prevRequested,
+        nextFollowing,
+        nextRequested,
+        optimisticDelta,
+      } = computeOptimisticFollowState({
+        isFollowing: member.isFollowing,
+        hasRequestedFollow: member.hasRequestedFollow,
+        isPrivate: member.isPrivate,
+      });
+      const prevFollowersCount = member.followersCount;
+      const nextFollowersCount = Math.max(
+        0,
+        prevFollowersCount + optimisticDelta,
+      );
+
       setMemberBusyId(member.id);
       setActionError(null);
+      setMembers((prev) =>
+        prev.map((m) =>
+          m.id === member.id
+            ? {
+                ...m,
+                isFollowing: nextFollowing,
+                hasRequestedFollow: nextRequested,
+                followersCount: nextFollowersCount,
+              }
+            : m,
+        ),
+      );
       try {
         const res = await api.toggleFollow(member.id);
-        const nowFollowing = Boolean(res.following);
-        const nowRequested = Boolean(res.requested);
+        invalidateUserHoverCardCache(member.id);
+        const resolved = resolveFollowToggleResponse(res);
         setMembers((prev) =>
           prev.map((m) =>
             m.id === member.id
               ? {
                   ...m,
-                  isFollowing: nowFollowing,
-                  hasRequestedFollow: nowRequested,
+                  isFollowing: resolved.following,
+                  hasRequestedFollow: resolved.requested,
                   followersCount: res.followersCount,
                 }
               : m,
           ),
         );
-        if (nowFollowing) {
+        const requestToast = getFollowRequestToastMessage(
+          { prevFollowing, prevRequested },
+          res,
+        );
+        if (requestToast) {
+          onToast?.(requestToast, resolved.requested ? 'success' : 'info');
+        } else if (resolved.following) {
           onToast?.(`已关注 ${member.nickname}`, 'success');
-        } else if (nowRequested) {
-          onToast?.(`已向 ${member.nickname} 发送关注申请`, 'success');
         } else {
-          onToast?.(
-            member.hasRequestedFollow
-              ? '已取消关注申请'
-              : `已取消关注 ${member.nickname}`,
-            'info',
-          );
+          onToast?.(`已取消关注 ${member.nickname}`, 'info');
         }
         onFollowStateChanged?.();
       } catch (err) {
+        setMembers((prev) =>
+          prev.map((m) =>
+            m.id === member.id
+              ? {
+                  ...m,
+                  isFollowing: prevFollowing,
+                  hasRequestedFollow: prevRequested,
+                  followersCount: prevFollowersCount,
+                }
+              : m,
+          ),
+        );
+        if (err instanceof ApiError && err.kind === 'unauthorized') {
+          return;
+        }
         const msg =
           err instanceof ApiError ? err.message : '更新关注状态失败，请重试';
         onToast?.(msg, 'error');
       } finally {
-        setMemberBusyId(null);
+        setMemberBusyId((prev) => (prev === member.id ? null : prev));
       }
     },
     [onToast, onFollowStateChanged],
@@ -718,33 +767,19 @@ export function StarterPackDetailView({
 
                   <div className="flex shrink-0 items-center gap-1.5">
                     {!member.isSelf && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={
-                          member.isFollowing || member.hasRequestedFollow
-                            ? 'outline'
-                            : 'default'
-                        }
-                        disabled={busy}
-                        onClick={() => handleMemberFollowClick(member)}
-                        data-testid={`starter-pack-member-follow-${member.id}`}
-                      >
-                        {busy ? (
-                          <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                        ) : member.isFollowing ? (
-                          <UserCheck className="mr-1 h-3.5 w-3.5" />
-                        ) : member.hasRequestedFollow ? (
-                          <Clock className="mr-1 h-3.5 w-3.5" />
-                        ) : (
-                          <UserPlus className="mr-1 h-3.5 w-3.5" />
+                      <FollowActionButton
+                        isFollowing={member.isFollowing}
+                        isRequested={Boolean(
+                          !member.isFollowing && member.hasRequestedFollow,
                         )}
-                        {member.isFollowing
-                          ? '已关注'
-                          : member.hasRequestedFollow
-                            ? '已申请'
-                            : '关注'}
-                      </Button>
+                        isPrivate={Boolean(member.isPrivate)}
+                        followsYou={Boolean(member.followsYou)}
+                        pending={busy}
+                        disabled={Boolean(memberBusyId && !busy)}
+                        dataTestId={`starter-pack-member-follow-${member.id}`}
+                        iconClassName="h-3.5 w-3.5"
+                        onClick={() => handleMemberFollowClick(member)}
+                      />
                     )}
 
                     {pack.isOwner && (
