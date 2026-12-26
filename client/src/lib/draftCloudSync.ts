@@ -6,7 +6,9 @@ import {
   mergeCloudDraftsIntoLocalStore,
   type PostDraftInput,
   type PostDraftStoreV2,
+  readPendingCloudDeleteIds,
   readPostDraftList,
+  removePendingCloudDeleteId,
   type SavedPostDraft,
   savePostDraftToList,
 } from '@/lib/draftStorage';
@@ -15,6 +17,21 @@ export const CLOUD_DRAFT_SYNC_DEBOUNCE_MS = 1800;
 
 export type DraftCloudSyncStatus =
   'idle' | 'syncing' | 'synced' | 'local_only' | 'conflict';
+
+export type DraftSyncErrorCode =
+  | 'offline'
+  | 'payload_too_large'
+  | 'unauthorized'
+  | 'timeout'
+  | 'server_error'
+  | 'network_error';
+
+export interface DraftSyncError {
+  code: DraftSyncErrorCode;
+  status?: number;
+  message: string;
+  retryable: boolean;
+}
 
 export interface DraftConflictInfo {
   draftId: string;
@@ -31,6 +48,146 @@ export interface DraftsApiClient {
 
 function isBrowserOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+export function createOfflineDraftSyncError(): DraftSyncError {
+  return {
+    code: 'offline',
+    message: '当前离线，已暂存本地',
+    retryable: true,
+  };
+}
+
+export function classifyDraftSyncError(err: unknown): DraftSyncError {
+  if (isBrowserOffline()) {
+    return createOfflineDraftSyncError();
+  }
+
+  if (err instanceof ApiError) {
+    if (err.kind === 'offline') {
+      return createOfflineDraftSyncError();
+    }
+    if (err.status === 413) {
+      return {
+        code: 'payload_too_large',
+        status: 413,
+        message: '草稿超过 64 KiB 限制，请精简内容后再同步',
+        retryable: false,
+      };
+    }
+    if (
+      err.status === 401 ||
+      err.status === 403 ||
+      err.kind === 'unauthorized'
+    ) {
+      return {
+        code: 'unauthorized',
+        status: err.status,
+        message: '登录状态已失效，请重新登录后同步',
+        retryable: false,
+      };
+    }
+    if (err.kind === 'timeout' || err.status === 408 || err.status === 504) {
+      return {
+        code: 'timeout',
+        status: err.status,
+        message: '云端同步超时，请稍后重试',
+        retryable: true,
+      };
+    }
+    if (err.status >= 500) {
+      return {
+        code: 'server_error',
+        status: err.status,
+        message: '云端服务暂时不可用，请重试同步',
+        retryable: true,
+      };
+    }
+    if (err.kind === 'network') {
+      return {
+        code: 'network_error',
+        status: err.status,
+        message: '网络连接异常，请重试同步',
+        retryable: true,
+      };
+    }
+    return {
+      code: 'server_error',
+      status: err.status,
+      message: err.message || '云端同步失败，请重试同步',
+      retryable: true,
+    };
+  }
+
+  if (
+    err instanceof Error &&
+    (err.name === 'AbortError' || /timeout/i.test(err.message))
+  ) {
+    return {
+      code: 'timeout',
+      message: '云端同步超时，请稍后重试',
+      retryable: true,
+    };
+  }
+
+  return {
+    code: 'network_error',
+    message: '网络连接异常，请重试同步',
+    retryable: true,
+  };
+}
+
+export interface FlushPendingCloudDeletesResult {
+  deletedIds: string[];
+  failedIds: string[];
+  lastError: DraftSyncError | null;
+}
+
+/**
+ * Flush persisted pending cloud-delete IDs to the server.
+ * Clears each ID on 200 or 404, and retains IDs on network/5xx errors for future retries.
+ */
+export async function flushPendingCloudDeletes(
+  userId: string,
+  options: {
+    apiClient?: DraftsApiClient;
+  } = {},
+): Promise<FlushPendingCloudDeletesResult> {
+  const pendingIds = readPendingCloudDeleteIds(userId);
+  if (pendingIds.length === 0) {
+    return { deletedIds: [], failedIds: [], lastError: null };
+  }
+
+  if (isBrowserOffline()) {
+    return {
+      deletedIds: [],
+      failedIds: pendingIds,
+      lastError: createOfflineDraftSyncError(),
+    };
+  }
+
+  const client = options.apiClient ?? api;
+  const deletedIds: string[] = [];
+  const failedIds: string[] = [];
+  let lastError: DraftSyncError | null = null;
+
+  for (const id of pendingIds) {
+    try {
+      await client.deleteDraft(id);
+      removePendingCloudDeleteId(userId, id);
+      deletedIds.push(id);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        removePendingCloudDeleteId(userId, id);
+        deletedIds.push(id);
+      } else {
+        failedIds.push(id);
+        lastError = classifyDraftSyncError(err);
+      }
+    }
+  }
+
+  return { deletedIds, failedIds, lastError };
 }
 
 function extractDraftPayload(draft: SavedPostDraft): PostDraftInput {
@@ -71,6 +228,7 @@ export interface BootstrapCloudDraftsResult {
   migrated: boolean;
   store: PostDraftStoreV2;
   status: DraftCloudSyncStatus;
+  error?: DraftSyncError;
 }
 
 /**
@@ -92,6 +250,7 @@ export async function bootstrapCloudDrafts(
       migrated: false,
       store: localStore,
       status: 'local_only',
+      error: createOfflineDraftSyncError(),
     };
   }
 
@@ -99,6 +258,9 @@ export async function bootstrapCloudDrafts(
   const alreadyMigrated = hasMigratedPostDraftsToCloud(userId);
 
   try {
+    // Flush persisted offline deletes first so deleted drafts do not resurrect on bootstrap
+    await flushPendingCloudDeletes(userId, { apiClient: client });
+
     if (!alreadyMigrated && localStore.drafts.length > 0) {
       const migratedUpdatedAtById = new Map<string, number>();
       for (const d of localStore.drafts) {
@@ -140,12 +302,13 @@ export async function bootstrapCloudDrafts(
       store: merged,
       status: 'synced',
     };
-  } catch {
+  } catch (err) {
     return {
       ok: false,
       migrated: false,
       store: readPostDraftList(userId),
       status: 'local_only',
+      error: classifyDraftSyncError(err),
     };
   }
 }
@@ -169,6 +332,7 @@ export type PushLocalDraftResult =
   | {
       outcome: 'local_only';
       store: PostDraftStoreV2;
+      error: DraftSyncError;
     };
 
 /**
@@ -192,7 +356,11 @@ export async function pushLocalDraftToCloud(
   }
 
   if (isBrowserOffline()) {
-    return { outcome: 'local_only', store: currentStore };
+    return {
+      outcome: 'local_only',
+      store: currentStore,
+      error: createOfflineDraftSyncError(),
+    };
   }
 
   const client = options.apiClient ?? api;
@@ -253,6 +421,7 @@ export async function pushLocalDraftToCloud(
     return {
       outcome: 'local_only',
       store: readPostDraftList(userId),
+      error: classifyDraftSyncError(err),
     };
   }
 }
@@ -261,6 +430,8 @@ export interface FlushPendingDraftsResult {
   syncedCount: number;
   failedCount: number;
   conflict: DraftConflictInfo | null;
+  conflicts: DraftConflictInfo[];
+  lastError: DraftSyncError | null;
   store: PostDraftStoreV2;
 }
 
@@ -277,12 +448,17 @@ export async function flushPendingLocalDraftsToCloud(
 ): Promise<FlushPendingDraftsResult> {
   const initialStore = readPostDraftList(userId);
   if (isBrowserOffline()) {
+    const failedCount = initialStore.drafts.filter(
+      (d) =>
+        d.id !== options.excludeDraftId &&
+        (d.cloudSynced === false || d.revision === undefined),
+    ).length;
     return {
       syncedCount: 0,
-      failedCount: initialStore.drafts.filter(
-        (d) => d.cloudSynced === false || d.revision === undefined,
-      ).length,
+      failedCount,
       conflict: null,
+      conflicts: [],
+      lastError: failedCount > 0 ? createOfflineDraftSyncError() : null,
       store: initialStore,
     };
   }
@@ -297,7 +473,8 @@ export async function flushPendingLocalDraftsToCloud(
 
   let syncedCount = 0;
   let failedCount = 0;
-  let conflict: DraftConflictInfo | null = null;
+  const conflicts: DraftConflictInfo[] = [];
+  let lastError: DraftSyncError | null = null;
 
   for (const id of pendingIds) {
     const res = await pushLocalDraftToCloud(userId, id, {
@@ -307,16 +484,19 @@ export async function flushPendingLocalDraftsToCloud(
     if (res.outcome === 'synced') {
       syncedCount += 1;
     } else if (res.outcome === 'conflict') {
-      conflict = res.conflict;
+      conflicts.push(res.conflict);
     } else if (res.outcome === 'local_only') {
       failedCount += 1;
+      lastError = res.error;
     }
   }
 
   return {
     syncedCount,
     failedCount,
-    conflict,
+    conflict: conflicts[0] ?? null,
+    conflicts,
+    lastError,
     store: readPostDraftList(userId),
   };
 }
@@ -329,13 +509,14 @@ export function resolveDraftConflictWithCloud(
   serverDraft: CloudPostDraftDto,
   options: {
     sourceId?: string;
+    setActive?: boolean;
   } = {},
 ): {
   draft: SavedPostDraft | null;
   store: PostDraftStoreV2;
 } {
   const applied = applyCloudDraftSnapshotToLocalStore(userId, serverDraft, {
-    setActive: true,
+    setActive: options.setActive ?? true,
     sourceId: options.sourceId,
   });
   return {
@@ -346,30 +527,50 @@ export function resolveDraftConflictWithCloud(
 
 /**
  * Conflict resolution option 2: preserve the cloud draft in place and save
- * the current local edits as a brand new draft (synced to cloud immediately).
+ * the conflicted draft's local edits as a brand new draft (synced to cloud immediately).
+ * Reads the conflicted draft's stored local payload BEFORE overwriting its slot with `serverDraft`
+ * when `localPayload` is omitted, preventing accidental backup of a different active draft.
  */
 export async function resolveDraftConflictSaveAsNew(
   userId: string,
   serverDraft: CloudPostDraftDto,
-  localPayload: PostDraftInput,
+  localPayload?: PostDraftInput | null,
   options: {
     sourceId?: string;
     apiClient?: DraftsApiClient;
+    setNewDraftActive?: boolean;
   } = {},
 ): Promise<{
   newDraft: SavedPostDraft | null;
   pushResult: PushLocalDraftResult | null;
   store: PostDraftStoreV2;
 }> {
+  // 0. Capture the conflicted draft's local payload before overwriting its slot with serverDraft
+  const beforeStore = readPostDraftList(userId);
+  const existingLocalDraft =
+    beforeStore.drafts.find((item) => item.id === serverDraft.id) ?? null;
+  const resolvedLocalPayload: PostDraftInput | null =
+    localPayload ??
+    (existingLocalDraft ? extractDraftPayload(existingLocalDraft) : null);
+
   // 1. Restore server snapshot into the conflicted draft slot so cloud edits are preserved
-  applyCloudDraftSnapshotToLocalStore(userId, serverDraft, {
+  const restored = applyCloudDraftSnapshotToLocalStore(userId, serverDraft, {
     setActive: false,
     sourceId: options.sourceId,
   });
 
+  if (!resolvedLocalPayload) {
+    return {
+      newDraft: null,
+      pushResult: null,
+      store: restored.store,
+    };
+  }
+
   // 2. Save local content as a new draft locally
-  const savedNew = savePostDraftToList(userId, localPayload, {
+  const savedNew = savePostDraftToList(userId, resolvedLocalPayload, {
     createNew: true,
+    setActive: options.setNewDraftActive ?? true,
     sourceId: options.sourceId,
   });
 
