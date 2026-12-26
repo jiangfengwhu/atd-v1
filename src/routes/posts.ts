@@ -1287,6 +1287,7 @@ postRoutes.get('/', async (c) => {
       user,
       hasSessionCookie,
       hasActiveMutedWords: viewerHasActiveMutedWords,
+      hasExclusiveLists: viewerHasExclusiveLists,
       moderationListGate,
       listRow,
     } = hasAnySessionCookie
@@ -1295,6 +1296,7 @@ postRoutes.get('/', async (c) => {
           user: null,
           hasSessionCookie: false,
           hasActiveMutedWords: false,
+          hasExclusiveLists: false,
           moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
           listRow: null,
         };
@@ -1698,10 +1700,12 @@ postRoutes.get('/', async (c) => {
         includeTopicsBranch: true,
         excludeReplies: followingHideReplies,
         buildUnboundedCte: () => {
-          const postsBranchClauses = [
-            'uf.follower_id = ?',
-            exclusiveListExclusionClause,
-          ];
+          const postsBranchClauses = ['uf.follower_id = ?'];
+          const cteBindings: (string | number)[] = [user.id];
+          if (viewerHasExclusiveLists) {
+            postsBranchClauses.push(exclusiveListExclusionClause);
+            cteBindings.push(user.id);
+          }
           if (followingHideReplies) {
             postsBranchClauses.push('p.parent_post_id IS NULL');
           }
@@ -1715,15 +1719,18 @@ postRoutes.get('/', async (c) => {
       JOIN posts p ON p.author_id = uf.following_id
       WHERE ${postsBranchClauses.join(' AND ')}`,
           ];
-          const cteBindings: (string | number)[] = [user.id, user.id];
 
           if (!followingHideReposts) {
             const repostsBranchClauses = [
               'uf.follower_id = ?',
               'uf.hide_reposts = 0',
               "p.visibility IN ('public', 'unlisted')",
-              exclusiveListExclusionClause,
             ];
+            cteBindings.push(user.id);
+            if (viewerHasExclusiveLists) {
+              repostsBranchClauses.push(exclusiveListExclusionClause);
+              cteBindings.push(user.id);
+            }
             if (followingHideReplies) {
               repostsBranchClauses.push('p.parent_post_id IS NULL');
             }
@@ -1737,7 +1744,6 @@ postRoutes.get('/', async (c) => {
       JOIN posts p ON p.id = pr.post_id
       WHERE ${repostsBranchClauses.join(' AND ')}`,
             );
-            cteBindings.push(user.id, user.id);
           }
 
           const topicsBranchClauses = [
@@ -1782,27 +1788,39 @@ postRoutes.get('/', async (c) => {
               : []),
             ...(followingHideQuotes ? ['p.quoted_post_id IS NULL'] : []),
           ];
-          const branchClauseSql = followingBranchClauses.join(' AND ');
-
+          const postsWhereClauses = [
+            'uf.follower_id = ?',
+            ...(viewerHasExclusiveLists ? [exclusiveListExclusionClause] : []),
+            ...followingBranchClauses,
+          ];
           const branches: string[] = [
             `SELECT post_id, event_at, repost_user_id, is_repost, branch_type, matched_topic_tag
       FROM (
         SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
         FROM user_follows uf
         CROSS JOIN posts p ON p.author_id = uf.following_id
-        WHERE uf.follower_id = ? AND ${exclusiveListExclusionClause} AND ${branchClauseSql}
+        WHERE ${postsWhereClauses.join(' AND ')}
         ORDER BY p.created_at DESC, p.id DESC
         LIMIT ?
       )`,
           ];
           const cteBindings: (string | number)[] = [
             user.id,
-            user.id,
+            ...(viewerHasExclusiveLists ? [user.id] : []),
             ...commonPostBranchParams,
             postsBranchLimit,
           ];
 
           if (!followingHideReposts) {
+            const repostsWhereClauses = [
+              'uf.follower_id = ?',
+              'uf.hide_reposts = 0',
+              "p.visibility IN ('public', 'unlisted')",
+              ...(viewerHasExclusiveLists
+                ? [exclusiveListExclusionClause]
+                : []),
+              ...followingBranchClauses,
+            ];
             branches.push(
               `SELECT post_id, event_at, repost_user_id, is_repost, branch_type, matched_topic_tag
       FROM (
@@ -1810,14 +1828,14 @@ postRoutes.get('/', async (c) => {
         FROM user_follows uf
         JOIN post_reposts pr ON pr.user_id = uf.following_id
         JOIN posts p ON p.id = pr.post_id
-        WHERE uf.follower_id = ? AND uf.hide_reposts = 0 AND p.visibility IN ('public', 'unlisted') AND ${exclusiveListExclusionClause} AND ${branchClauseSql}
+        WHERE ${repostsWhereClauses.join(' AND ')}
         ORDER BY pr.created_at DESC, pr.post_id DESC
         LIMIT ?
       )`,
             );
             cteBindings.push(
               user.id,
-              user.id,
+              ...(viewerHasExclusiveLists ? [user.id] : []),
               ...commonPostBranchParams,
               repostsBranchLimit,
             );
