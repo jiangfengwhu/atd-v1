@@ -2480,7 +2480,12 @@ describe('buildPostSeoDocument', () => {
       'https://dev.example.com',
       'post-100',
     );
-    assert.equal(untaggedDoc.ogImageAlt, undefined);
+    assert.equal(
+      untaggedDoc.ogImage,
+      `https://dev.example.com${DEFAULT_OG_IMAGE_PATH}`,
+    );
+    assert.equal(untaggedDoc.ogImageAlt, '无标签帖子标题。正文内容 - dev社区');
+    assert.equal(untaggedDoc.twitterCard, 'summary_large_image');
     const untaggedBreadcrumb = untaggedDoc.extraJsonLd?.[0] as {
       '@type': string;
       itemListElement: Array<{ position: number; name: string; item: string }>;
@@ -2502,6 +2507,59 @@ describe('buildPostSeoDocument', () => {
     assert.equal(
       untaggedDoc.fallbackHtml.includes(
         '<nav aria-label="面包屑"><ol><li><a href="/">首页</a></li><li aria-current="page">无标签帖子标题。正文内容</li></ol></nav>',
+      ),
+      true,
+    );
+  });
+
+  it('falls back og:image and twitter:image to /og-default.png for coverless posts without adding SSR <img> or JSON-LD image', async () => {
+    const mock = createPostMockD1({
+      siteName: 'dev社区',
+      post: makeBasePostRow({
+        id: 'post-coverless-trend',
+        content: '无图热点帖标题\n\n正文内容说明。',
+        image_url: '',
+        images_json: '[]',
+      }),
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-coverless-trend',
+    );
+
+    assert.equal(
+      doc.ogImage,
+      `https://dev.example.com${DEFAULT_OG_IMAGE_PATH}`,
+    );
+    assert.equal(doc.ogImageAlt, '无图热点帖标题 - dev社区');
+    assert.equal(doc.twitterCard, 'summary_large_image');
+    assert.equal('image' in (doc.jsonLd ?? {}), false);
+    assert.equal(doc.fallbackHtml.includes('<img'), false);
+
+    const headHtml = buildHeadTagsHtml(doc);
+    assert.equal(
+      headHtml.includes(
+        `<meta property="og:image" content="https://dev.example.com${DEFAULT_OG_IMAGE_PATH}" />`,
+      ),
+      true,
+    );
+    assert.equal(
+      headHtml.includes(
+        `<meta name="twitter:image" content="https://dev.example.com${DEFAULT_OG_IMAGE_PATH}" />`,
+      ),
+      true,
+    );
+    assert.equal(
+      headHtml.includes(
+        '<meta property="og:image:alt" content="无图热点帖标题 - dev社区" />',
+      ),
+      true,
+    );
+    assert.equal(
+      headHtml.includes(
+        '<meta name="twitter:card" content="summary_large_image" />',
       ),
       true,
     );

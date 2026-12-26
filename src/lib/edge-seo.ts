@@ -1405,7 +1405,13 @@ export async function buildPostSeoDocument(
   );
   const primaryImage = postImages[0] ?? null;
   const postImageUrl = primaryImage?.url ?? null;
-  const postImageAlt = primaryImage ? primaryImage.alt || headline : undefined;
+  const fallbackOgImage = origin ? `${origin}${DEFAULT_OG_IMAGE_PATH}` : null;
+  const ogImage = postImageUrl ?? fallbackOgImage;
+  const ogImageAlt = primaryImage
+    ? primaryImage.alt || headline
+    : fallbackOgImage
+      ? `${headline} - ${siteName}`
+      : undefined;
   const editedAt = post.edited_at?.trim() || null;
   const updatedAt = post.updated_at?.trim() || null;
   const modifiedAt = editedAt || updatedAt || null;
@@ -1677,11 +1683,11 @@ export async function buildPostSeoDocument(
     ogLocale,
     htmlLang,
     contentLanguage: htmlLang,
-    ogImage: postImageUrl,
-    ogImageAlt: postImageAlt,
+    ogImage,
+    ogImageAlt,
     articlePublishedTime: post.created_at,
     articleModifiedTime: modifiedAt ?? undefined,
-    twitterCard: postImageUrl ? 'summary_large_image' : 'summary',
+    twitterCard: ogImage ? 'summary_large_image' : 'summary',
     jsonLd,
     extraJsonLd: [breadcrumbJsonLd],
     fallbackHtml,
