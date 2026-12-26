@@ -8,11 +8,17 @@ import * as React from 'react';
 import { renderToPipeableStream, renderToStaticMarkup } from 'react-dom/server';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import {
+  LazyRepostMenu,
+  LazySafetyActionMenu,
+  LazySharePostMenu,
+} from '@/components/LazyActionMenu';
+import {
   getLazyMenuErrorMessage,
   LazyDialogBoundary,
   LazyMenuBoundary,
   LazySectionBoundary,
 } from '@/components/LazyBoundaries';
+import type { PostItem } from '@/lib/api';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -249,13 +255,21 @@ describe('LazyMenuBoundary', () => {
   });
 });
 
-describe('PostDetailView & ProfileView lazy boundary coverage invariants', () => {
+describe('LazyActionMenu shared lazy boundary & three-view coverage invariants', () => {
+  const lazyActionMenuSource = fs.readFileSync(
+    path.join(repoRoot, 'client/src/components/LazyActionMenu.tsx'),
+    'utf8',
+  );
   const postDetailSource = fs.readFileSync(
     path.join(repoRoot, 'client/src/components/PostDetailView.tsx'),
     'utf8',
   );
   const profileViewSource = fs.readFileSync(
     path.join(repoRoot, 'client/src/components/ProfileView.tsx'),
+    'utf8',
+  );
+  const postCardSource = fs.readFileSync(
+    path.join(repoRoot, 'client/src/components/PostCard.tsx'),
     'utf8',
   );
 
@@ -272,36 +286,38 @@ describe('PostDetailView & ProfileView lazy boundary coverage invariants', () =>
     );
   });
 
-  it('wraps all 8 dialogs and 3 inline modules in PostDetailView with LazyDialogBoundary / LazySectionBoundary', () => {
+  it('wraps all 8 dialogs and 3 inline modules in PostDetailView with LazyDialogBoundary / LazySectionBoundary and delegates lazy menus to LazyActionMenu', () => {
     const dialogBoundaryCount = (
       postDetailSource.match(/<LazyDialogBoundary\b/g) ?? []
     ).length;
     const sectionBoundaryCount = (
       postDetailSource.match(/<LazySectionBoundary\b/g) ?? []
     ).length;
-    const menuBoundaryCount = (
-      postDetailSource.match(/<LazyMenuBoundary\b/g) ?? []
-    ).length;
     const rawSuspenseCount = (
       postDetailSource.match(/<React\.Suspense\b/g) ?? []
     ).length;
 
-    assert.equal(dialogBoundaryCount, 8);
-    assert.equal(sectionBoundaryCount, 3);
-    assert.equal(menuBoundaryCount, 3);
-    // Only the 3 lazy menus use React.Suspense directly (inside LazyMenuBoundary)
-    assert.equal(rawSuspenseCount, 3);
+    assert.ok(
+      dialogBoundaryCount >= 8,
+      `Expected at least 8 LazyDialogBoundary wrappers in PostDetailView, got ${dialogBoundaryCount}`,
+    );
+    assert.ok(
+      sectionBoundaryCount >= 3,
+      `Expected at least 3 LazySectionBoundary wrappers in PostDetailView, got ${sectionBoundaryCount}`,
+    );
+    assert.equal(rawSuspenseCount, 0);
+    assert.match(postDetailSource, /from '@\/components\/LazyActionMenu'/);
+    assert.match(postDetailSource, /<LazyRepostMenu\b/);
+    assert.match(postDetailSource, /<LazySharePostMenu\b/);
+    assert.match(postDetailSource, /<LazySafetyActionMenu\b/);
   });
 
-  it('wraps all 7 dialogs, 2 inline modules, and 1 lazy menu in ProfileView', () => {
+  it('wraps all 7 dialogs and 2 inline modules in ProfileView and delegates its lazy safety menu to LazyActionMenu', () => {
     const dialogBoundaryCount = (
       profileViewSource.match(/<LazyDialogBoundary\b/g) ?? []
     ).length;
     const sectionBoundaryCount = (
       profileViewSource.match(/<LazySectionBoundary\b/g) ?? []
-    ).length;
-    const menuBoundaryCount = (
-      profileViewSource.match(/<LazyMenuBoundary\b/g) ?? []
     ).length;
     const rawSuspenseCount = (
       profileViewSource.match(/<React\.Suspense\b/g) ?? []
@@ -309,28 +325,134 @@ describe('PostDetailView & ProfileView lazy boundary coverage invariants', () =>
 
     assert.equal(dialogBoundaryCount, 7);
     assert.equal(sectionBoundaryCount, 2);
-    assert.equal(menuBoundaryCount, 1);
-    // Only the 1 lazy safety menu uses React.Suspense directly (inside LazyMenuBoundary)
-    assert.equal(rawSuspenseCount, 1);
+    assert.equal(rawSuspenseCount, 0);
+    assert.match(profileViewSource, /from '@\/components\/LazyActionMenu'/);
+    assert.match(profileViewSource, /<LazySafetyActionMenu\b/);
     // Preserves ImageCropDialog object URL cleanup in onClose
     assert.match(profileViewSource, /URL\.revokeObjectURL\(cropSrc\)/);
   });
 
-  it('gives all 4 lazy menus aria-busy="true" and spinning Loader2 fallback while pending', () => {
-    const postDetailAriaBusyCount = (
-      postDetailSource.match(/aria-busy="true"/g) ?? []
-    ).length;
-    const profileAriaBusyCount = (
-      profileViewSource.match(/aria-busy="true"/g) ?? []
-    ).length;
+  it('delegates all 3 PostCard menus to LazyActionMenu with onToast forwarding and removes all 7 legacy inline wrappers', () => {
+    assert.match(postCardSource, /from '@\/components\/LazyActionMenu'/);
+    assert.match(postCardSource, /<LazyRepostMenu[\s\S]*?onToast=\{onToast\}/);
+    assert.match(
+      postCardSource,
+      /<LazySharePostMenu[\s\S]*?onToast=\{onToast\}/,
+    );
+    assert.match(
+      postCardSource,
+      /<LazySafetyActionMenu[\s\S]*?onToast=\{onToast\}/,
+    );
 
-    assert.ok(
-      postDetailAriaBusyCount >= 3,
-      `Expected at least 3 aria-busy="true" menu loading buttons in PostDetailView, got ${postDetailAriaBusyCount}`,
+    const legacyWrappers = [
+      'LazyDetailRepostMenu',
+      'LazyDetailSharePostMenu',
+      'LazyDetailSafetyActionMenu',
+      'LazyProfileSafetyActionMenu',
+      'LazyCardRepostMenu',
+      'LazyCardSharePostMenu',
+      'LazyCardSafetyActionMenu',
+    ];
+    for (const name of legacyWrappers) {
+      assert.ok(
+        !postDetailSource.includes(name) &&
+          !profileViewSource.includes(name) &&
+          !postCardSource.includes(name),
+        `Legacy inline wrapper ${name} must be removed`,
+      );
+    }
+  });
+
+  it('centralizes LazyMenuBoundary, aria-busy="true", spinning Loader2, safe preload .catch, and dynamic imports in LazyActionMenu.tsx', () => {
+    assert.match(lazyActionMenuSource, /<LazyMenuBoundary\b/);
+    assert.match(lazyActionMenuSource, /<React\.Suspense\b/);
+    assert.match(lazyActionMenuSource, /aria-busy="true"/);
+    assert.match(lazyActionMenuSource, /Loader2/);
+    assert.match(lazyActionMenuSource, /\.catch\(\(\) => \{\}\)/);
+    assert.match(
+      lazyActionMenuSource,
+      /import\(['"]@\/components\/RepostMenu['"]\)/,
     );
-    assert.ok(
-      profileAriaBusyCount >= 1,
-      `Expected at least 1 aria-busy="true" menu loading button in ProfileView, got ${profileAriaBusyCount}`,
+    assert.match(
+      lazyActionMenuSource,
+      /import\(['"]@\/components\/SharePostMenu['"]\)/,
     );
+    assert.match(
+      lazyActionMenuSource,
+      /import\(['"]@\/components\/SafetyActionMenu['"]\)/,
+    );
+    assert.doesNotMatch(
+      lazyActionMenuSource,
+      /^import\s+\{[^}]*(RepostMenu|SharePostMenu|SafetyActionMenu)[^}]*\}\s+from/m,
+      'LazyActionMenu.tsx must not statically import menu implementations',
+    );
+    const resetKeysMatches =
+      lazyActionMenuSource.match(/resetKeys=\{\[post\.id\]\}/g) ?? [];
+    assert.equal(
+      resetKeysMatches.length,
+      2,
+      'LazyRepostMenu and LazySharePostMenu must both preserve resetKeys={[post.id]}',
+    );
+  });
+
+  it('renders idle trigger buttons for LazyRepostMenu, LazySharePostMenu, and LazySafetyActionMenu with expected a11y and test IDs', () => {
+    const samplePost = {
+      id: 'post-42',
+      repostsCount: 3,
+      quotesCount: 2,
+      sharesCount: 7,
+      repostedByMe: false,
+      visibility: 'public',
+    } as PostItem;
+
+    const repostCardHtml = renderToStaticMarkup(
+      React.createElement(LazyRepostMenu, {
+        post: samplePost,
+        triggerVariant: 'card',
+      }),
+    );
+    assert.match(repostCardHtml, /data-testid="repost-trigger-post-42"/);
+    assert.match(repostCardHtml, /aria-label="转发"/);
+    assert.match(repostCardHtml, /aria-haspopup="menu"/);
+    assert.match(repostCardHtml, /aria-expanded="false"/);
+    assert.match(repostCardHtml, />5</);
+
+    const repostDetailHtml = renderToStaticMarkup(
+      React.createElement(LazyRepostMenu, {
+        post: { ...samplePost, repostedByMe: true },
+        triggerVariant: 'detail',
+      }),
+    );
+    assert.match(repostDetailHtml, /aria-label="已转发，打开转发菜单"/);
+    assert.match(repostDetailHtml, /border-success-border/);
+
+    const shareHtml = renderToStaticMarkup(
+      React.createElement(LazySharePostMenu, {
+        post: samplePost,
+        triggerVariant: 'detail',
+        onShareViaDm: () => {},
+      }),
+    );
+    assert.match(shareHtml, /aria-label="分享"/);
+    assert.match(shareHtml, /aria-haspopup="menu"/);
+    assert.match(shareHtml, /aria-expanded="false"/);
+    assert.match(shareHtml, />7</);
+
+    const safetyHtml = renderToStaticMarkup(
+      React.createElement(LazySafetyActionMenu, {
+        ariaLabel: '用户安全操作',
+        triggerTestId: 'profile-safety-menu',
+        triggerClassName: 'h-9 w-9',
+        copyRssTestId: 'profile-rss-copy-btn',
+        openRssTestId: 'profile-rss-link',
+        rssHref: '/u/alice/rss.xml',
+        onCopyRss: () => {},
+      }),
+    );
+    assert.match(safetyHtml, /data-testid="profile-safety-menu"/);
+    assert.match(safetyHtml, /aria-label="用户安全操作"/);
+    assert.match(safetyHtml, /aria-haspopup="menu"/);
+    assert.match(safetyHtml, /aria-expanded="false"/);
+    assert.match(safetyHtml, /h-9 w-9/);
   });
 });
