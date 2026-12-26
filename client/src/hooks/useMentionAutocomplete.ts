@@ -145,9 +145,13 @@ export function useMentionAutocomplete({
 
   const handleKeyDown = React.useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) {
+        return;
+      }
       if (mentionTrigger !== null) {
         if (e.key === 'Escape') {
           e.preventDefault();
+          e.stopPropagation();
           setMentionTrigger(null);
           return;
         }

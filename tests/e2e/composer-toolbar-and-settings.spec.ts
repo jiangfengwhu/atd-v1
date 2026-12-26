@@ -253,4 +253,272 @@ test.describe('PostComposer toolbar refactor, publish settings popover, and thre
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('PostComposer supports #hashtag keyboard autocomplete and mid-text Emoji insertion with focus restoration', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await loginUser(page.request, makeEmail('hashtag-emoji'), '话题表情创作者');
+
+    // Verify real discover topics endpoint responds 200 with limit=12
+    const realTopicsRes = await page.request.get(
+      '/api/discover/topics?limit=12',
+    );
+    expect(realTopicsRes.status()).toBe(200);
+
+    // Provide deterministic topics for autocomplete assertions independent of Worker edge cache TTL
+    await page.route('**/api/discover/topics*', async (route) => {
+      const url = route.request().url();
+      if (url.includes('/directory')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            topics: [
+              {
+                tag: '前端工程化',
+                postsCount: 42,
+                heatScore: 320,
+                isFollowing: true,
+              },
+              {
+                tag: '前端架构',
+                postsCount: 18,
+                heatScore: 140,
+                isFollowing: false,
+              },
+              {
+                tag: '开源社区',
+                postsCount: 35,
+                heatScore: 260,
+                isFollowing: false,
+              },
+            ],
+            pagination: {
+              page: 1,
+              limit: 50,
+              total: 3,
+              totalPages: 1,
+              hasPrev: false,
+              hasNext: false,
+            },
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          topics: [
+            {
+              tag: '前端工程化',
+              postsCount: 42,
+              heatScore: 320,
+              isFollowing: true,
+            },
+            {
+              tag: '开源社区',
+              postsCount: 35,
+              heatScore: 260,
+              isFollowing: false,
+            },
+          ],
+        }),
+      });
+    });
+
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await page.goto('/');
+    await openInlineComposer(page);
+
+    const form = page.getByTestId('post-composer-form').first();
+    await expect(form).toBeVisible();
+    const textarea = form.locator('textarea').first();
+
+    // 1. Typing # opens hashtag autocomplete popover
+    await textarea.click();
+    await textarea.pressSequentially('聊聊 #前端');
+    const hashtagPopover = form.getByTestId('hashtag-popover');
+    await expect(hashtagPopover).toBeVisible();
+    await expect(
+      hashtagPopover.getByTestId('hashtag-option-前端工程化'),
+    ).toBeVisible();
+
+    if (shouldCapture) {
+      await page.screenshot({
+        path: '/tmp/composer-hashtag-autocomplete.png',
+        fullPage: false,
+      });
+    }
+
+    // Keyboard Enter inserts #前端工程化 + trailing space and keeps focus
+    await page.keyboard.press('Enter');
+    await expect(hashtagPopover).toBeHidden();
+    await expect(textarea).toHaveValue('聊聊 #前端工程化 ');
+    await expect(textarea).toBeFocused();
+
+    // 2. Typing @ opens mention popover and keeps hashtag popover closed (mutual exclusion)
+    await textarea.pressSequentially('@');
+    await expect(form.getByTestId('mention-popover')).toBeVisible();
+    await expect(hashtagPopover).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(form.getByTestId('mention-popover')).toBeHidden();
+
+    // 3. Mid-text Emoji insertion preserves caret and focus
+    await textarea.fill('你好世界');
+    await textarea.evaluate((el: HTMLTextAreaElement) => {
+      el.focus();
+      el.setSelectionRange(2, 2);
+    });
+
+    await form.getByTestId('composer-emoji-button').click();
+    const emojiPopover = form.getByTestId('composer-emoji-popover');
+    await expect(emojiPopover).toBeVisible();
+
+    if (shouldCapture) {
+      await page.screenshot({
+        path: '/tmp/composer-emoji-picker.png',
+        fullPage: false,
+      });
+    }
+
+    await emojiPopover.getByTestId('composer-emoji-item-😀').click();
+    await expect(emojiPopover).toBeHidden();
+    await expect(textarea).toHaveValue('你好😀世界');
+    await expect(textarea).toBeFocused();
+
+    // Typing immediately after Emoji insertion continues right after the emoji
+    await page.keyboard.type('!');
+    await expect(textarea).toHaveValue('你好😀!世界');
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('CommentComposer and InlineReplyComposer support #hashtag autocomplete and Emoji picker insertion', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await loginUser(
+      page.request,
+      makeEmail('reply-hashtag-emoji'),
+      '回复体验官',
+    );
+
+    const createPostRes = await page.request.post('/api/posts', {
+      data: {
+        content: '测试评论区话题补全与表情插入 #社区共建',
+      },
+    });
+    expect(createPostRes.status()).toBe(201);
+    const createdPost = (await createPostRes.json()) as {
+      post: { id: string };
+    };
+
+    await page.route('**/api/discover/topics*', async (route) => {
+      const url = route.request().url();
+      if (url.includes('/directory')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            topics: [
+              {
+                tag: '社区共建',
+                postsCount: 28,
+                heatScore: 210,
+                isFollowing: true,
+              },
+            ],
+            pagination: {
+              page: 1,
+              limit: 50,
+              total: 1,
+              totalPages: 1,
+              hasPrev: false,
+              hasNext: false,
+            },
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          topics: [
+            {
+              tag: '社区共建',
+              postsCount: 28,
+              heatScore: 210,
+              isFollowing: true,
+            },
+          ],
+        }),
+      });
+    });
+
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await page.goto(`/posts/${createdPost.post.id}`);
+
+    const commentTextarea = page.getByTestId('comment-mention-textarea');
+    await expect(commentTextarea).toBeVisible();
+
+    // Hashtag autocomplete in CommentComposer
+    await commentTextarea.click();
+    await commentTextarea.pressSequentially('支持 #社区');
+    const commentHashtagPopover = page.getByTestId('hashtag-popover').first();
+    await expect(commentHashtagPopover).toBeVisible();
+    await expect(
+      commentHashtagPopover.getByTestId('hashtag-option-社区共建'),
+    ).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(commentHashtagPopover).toBeHidden();
+    await expect(commentTextarea).toHaveValue('支持 #社区共建 ');
+
+    // Mid-text Emoji insertion in CommentComposer
+    await commentTextarea.evaluate((el: HTMLTextAreaElement) => {
+      el.focus();
+      el.setSelectionRange(2, 2);
+    });
+    await page.getByTestId('comment-emoji-button').click();
+    const commentEmojiPopover = page.getByTestId('comment-emoji-popover');
+    await expect(commentEmojiPopover).toBeVisible();
+    await commentEmojiPopover.getByTestId('comment-emoji-item-👍').click();
+    await expect(commentEmojiPopover).toBeHidden();
+    await expect(commentTextarea).toHaveValue('支持👍 #社区共建 ');
+    await expect(commentTextarea).toBeFocused();
+
+    // Submit comment so we can test InlineReplyComposer
+    await page
+      .locator('form')
+      .filter({ has: commentTextarea })
+      .getByRole('button', { name: '发送' })
+      .click();
+    await expect(commentTextarea).toHaveValue('');
+
+    // Open InlineReplyComposer on the newly created comment
+    await page.getByRole('button', { name: /^回复/ }).first().click();
+    const replyTextarea = page.getByTestId('reply-mention-textarea');
+    await expect(replyTextarea).toBeVisible();
+
+    await replyTextarea.fill('收到啦');
+    await replyTextarea.evaluate((el: HTMLTextAreaElement) => {
+      el.focus();
+      el.setSelectionRange(2, 2);
+    });
+    await page.getByTestId('reply-emoji-button').click();
+    const replyEmojiPopover = page.getByTestId('reply-emoji-popover');
+    await expect(replyEmojiPopover).toBeVisible();
+    await replyEmojiPopover.getByTestId('reply-emoji-item-🎉').click();
+    await expect(replyEmojiPopover).toBeHidden();
+    await expect(replyTextarea).toHaveValue('收到🎉啦');
+    await expect(replyTextarea).toBeFocused();
+
+    expect(pageErrors).toEqual([]);
+  });
 });

@@ -1,5 +1,6 @@
 import { AtSign, Loader2, Send } from 'lucide-react';
 import * as React from 'react';
+import { EmojiPickerPopover } from '@/components/EmojiPickerPopover';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import { Button } from '@/components/ui/button';
 
@@ -92,6 +93,15 @@ export const CommentComposer = React.memo(function CommentComposer({
               <AtSign className="h-3.5 w-3.5" />
               <span>提及</span>
             </button>
+            <EmojiPickerPopover
+              value={commentText}
+              onChange={setCommentText}
+              textareaRef={commentTextareaRef}
+              maxLength={1000}
+              disabled={submitting}
+              variant="compact"
+              testIdPrefix="comment-emoji"
+            />
             <span className="hidden sm:inline text-[11px] text-ink-muted">
               Cmd+Enter 发送
             </span>
