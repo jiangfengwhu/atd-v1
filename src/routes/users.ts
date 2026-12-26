@@ -3366,6 +3366,60 @@ userRoutes.post('/me/follow-requests/:requesterId/reject', async (c) => {
   });
 });
 
+userRoutes.delete('/me/followers/:followerId', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const followerId = c.req.param('followerId');
+  if (!followerId || followerId === sessionUser.id) {
+    return c.json({ error: '不能移除自己' }, 400);
+  }
+
+  const [, delRes, followersCountRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE users
+       SET followers_count = MAX(
+         0,
+         followers_count - (
+           SELECT COUNT(*) FROM user_follows WHERE follower_id = ? AND following_id = ?
+         )
+       )
+       WHERE id = ?`,
+    ).bind(followerId, sessionUser.id, sessionUser.id),
+    c.env.DB.prepare(
+      'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+    ).bind(followerId, sessionUser.id),
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
+    ).bind(sessionUser.id),
+  ]);
+
+  const removed = Boolean(delRes.meta.changes && delRes.meta.changes > 0);
+  if (removed) {
+    runInBackground(
+      c,
+      () =>
+        clearUnreadFollowNotification(c.env, {
+          recipientId: sessionUser.id,
+          actorId: followerId,
+        }),
+      'user-remove-follower-notification',
+    );
+  }
+
+  const followersRow = followersCountRes.results?.[0] as
+    | { cnt: number }
+    | undefined;
+
+  return c.json({
+    ok: true,
+    removed,
+    followersCount: Number(followersRow?.cnt ?? 0),
+  });
+});
+
 interface FeaturedTagRow {
   tag: string;
   position: number;

@@ -335,6 +335,15 @@ export const rejectFollowRequest = (requesterId: string) =>
     },
   );
 
+export const removeFollower = (followerId: string) =>
+  requestJson<{
+    ok: true;
+    removed: boolean;
+    followersCount: number;
+  }>(`/api/users/me/followers/${encodeURIComponent(followerId)}`, {
+    method: 'DELETE',
+  });
+
 export const followUsersBatch = (userIds: string[]) =>
   requestJson<BatchFollowResponse>('/api/users/follow-batch', {
     method: 'POST',
