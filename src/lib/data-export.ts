@@ -696,50 +696,55 @@ interface RepostExportRow {
   reposted_at: string;
 }
 
-function createFollowsSpec(
+function createKeysetPagePreparer<TCursor extends Cursor2 | Cursor3>(
+  db: D1Database,
+  baseQuery: string,
+  baseParams: readonly unknown[],
+  cursorColumns: TCursor,
+): (limit: number, cursor: Readonly<TCursor> | null) => D1PreparedStatement {
+  const columnList = cursorColumns.join(', ');
+  const placeholders = cursorColumns.map(() => '?').join(', ');
+  const orderBy = cursorColumns.map((col) => `${col} DESC`).join(', ');
+  const firstPageSql = `${baseQuery}\nORDER BY ${orderBy}\nLIMIT ?`;
+  const nextPageSql = `${baseQuery}\n  AND (${columnList}) < (${placeholders})\nORDER BY ${orderBy}\nLIMIT ?`;
+
+  return (limit, cursor) => {
+    if (cursor) {
+      return db.prepare(nextPageSql).bind(...baseParams, ...cursor, limit);
+    }
+    return db.prepare(firstPageSql).bind(...baseParams, limit);
+  };
+}
+
+function createFollowRelationSpec(
   db: D1Database,
   userId: string,
+  direction: 'follows' | 'followers',
 ): KeysetQuerySpec<
   FollowExportRow,
   PersonalDataArchive['social']['follows'][number],
   Cursor2
 > {
+  const joinCol =
+    direction === 'follows' ? 'uf.following_id' : 'uf.follower_id';
+  const filterCol =
+    direction === 'follows' ? 'uf.follower_id' : 'uf.following_id';
+
   return {
-    preparePage: (limit, cursor) => {
-      if (cursor) {
-        return db
-          .prepare(
-            `SELECT u.id AS user_id,
-                    u.nickname,
-                    COALESCE(up.bio, '') AS bio,
-                    COALESCE(up.avatar_url, '') AS avatar_url,
-                    uf.created_at AS followed_at
-             FROM user_follows uf
-             JOIN users u ON u.id = uf.following_id
-             LEFT JOIN user_profiles up ON up.user_id = u.id
-             WHERE uf.follower_id = ?
-               AND (uf.created_at, uf.following_id) < (?, ?)
-             ORDER BY uf.created_at DESC, uf.following_id DESC
-             LIMIT ?`,
-          )
-          .bind(userId, cursor[0], cursor[1], limit);
-      }
-      return db
-        .prepare(
-          `SELECT u.id AS user_id,
-                  u.nickname,
-                  COALESCE(up.bio, '') AS bio,
-                  COALESCE(up.avatar_url, '') AS avatar_url,
-                  uf.created_at AS followed_at
-           FROM user_follows uf
-           JOIN users u ON u.id = uf.following_id
-           LEFT JOIN user_profiles up ON up.user_id = u.id
-           WHERE uf.follower_id = ?
-           ORDER BY uf.created_at DESC, uf.following_id DESC
-           LIMIT ?`,
-        )
-        .bind(userId, limit);
-    },
+    preparePage: createKeysetPagePreparer(
+      db,
+      `SELECT u.id AS user_id,
+              u.nickname,
+              COALESCE(up.bio, '') AS bio,
+              COALESCE(up.avatar_url, '') AS avatar_url,
+              uf.created_at AS followed_at
+       FROM user_follows uf
+       JOIN users u ON u.id = ${joinCol}
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       WHERE ${filterCol} = ?`,
+      [userId],
+      ['uf.created_at', joinCol],
+    ),
     getCursor: (r) => [r.followed_at, r.user_id],
     mapRow: (r) => ({
       userId: r.user_id,
@@ -751,6 +756,17 @@ function createFollowsSpec(
   };
 }
 
+function createFollowsSpec(
+  db: D1Database,
+  userId: string,
+): KeysetQuerySpec<
+  FollowExportRow,
+  PersonalDataArchive['social']['follows'][number],
+  Cursor2
+> {
+  return createFollowRelationSpec(db, userId, 'follows');
+}
+
 function createFollowersSpec(
   db: D1Database,
   userId: string,
@@ -759,51 +775,7 @@ function createFollowersSpec(
   PersonalDataArchive['social']['followers'][number],
   Cursor2
 > {
-  return {
-    preparePage: (limit, cursor) => {
-      if (cursor) {
-        return db
-          .prepare(
-            `SELECT u.id AS user_id,
-                    u.nickname,
-                    COALESCE(up.bio, '') AS bio,
-                    COALESCE(up.avatar_url, '') AS avatar_url,
-                    uf.created_at AS followed_at
-             FROM user_follows uf
-             JOIN users u ON u.id = uf.follower_id
-             LEFT JOIN user_profiles up ON up.user_id = u.id
-             WHERE uf.following_id = ?
-               AND (uf.created_at, uf.follower_id) < (?, ?)
-             ORDER BY uf.created_at DESC, uf.follower_id DESC
-             LIMIT ?`,
-          )
-          .bind(userId, cursor[0], cursor[1], limit);
-      }
-      return db
-        .prepare(
-          `SELECT u.id AS user_id,
-                  u.nickname,
-                  COALESCE(up.bio, '') AS bio,
-                  COALESCE(up.avatar_url, '') AS avatar_url,
-                  uf.created_at AS followed_at
-           FROM user_follows uf
-           JOIN users u ON u.id = uf.follower_id
-           LEFT JOIN user_profiles up ON up.user_id = u.id
-           WHERE uf.following_id = ?
-           ORDER BY uf.created_at DESC, uf.follower_id DESC
-           LIMIT ?`,
-        )
-        .bind(userId, limit);
-    },
-    getCursor: (r) => [r.followed_at, r.user_id],
-    mapRow: (r) => ({
-      userId: r.user_id,
-      nickname: r.nickname,
-      bio: r.bio ?? '',
-      avatarUrl: r.avatar_url ?? '',
-      followedAt: r.followed_at,
-    }),
-  };
+  return createFollowRelationSpec(db, userId, 'followers');
 }
 
 function createBlocksSpec(
@@ -815,35 +787,17 @@ function createBlocksSpec(
   Cursor2
 > {
   return {
-    preparePage: (limit, cursor) => {
-      if (cursor) {
-        return db
-          .prepare(
-            `SELECT u.id AS user_id,
-                    u.nickname,
-                    ub.created_at AS blocked_at
-             FROM user_blocks ub
-             JOIN users u ON u.id = ub.blocked_id
-             WHERE ub.blocker_id = ?
-               AND (ub.created_at, ub.blocked_id) < (?, ?)
-             ORDER BY ub.created_at DESC, ub.blocked_id DESC
-             LIMIT ?`,
-          )
-          .bind(userId, cursor[0], cursor[1], limit);
-      }
-      return db
-        .prepare(
-          `SELECT u.id AS user_id,
-                  u.nickname,
-                  ub.created_at AS blocked_at
-           FROM user_blocks ub
-           JOIN users u ON u.id = ub.blocked_id
-           WHERE ub.blocker_id = ?
-           ORDER BY ub.created_at DESC, ub.blocked_id DESC
-           LIMIT ?`,
-        )
-        .bind(userId, limit);
-    },
+    preparePage: createKeysetPagePreparer(
+      db,
+      `SELECT u.id AS user_id,
+              u.nickname,
+              ub.created_at AS blocked_at
+       FROM user_blocks ub
+       JOIN users u ON u.id = ub.blocked_id
+       WHERE ub.blocker_id = ?`,
+      [userId],
+      ['ub.created_at', 'ub.blocked_id'],
+    ),
     getCursor: (r) => [r.blocked_at, r.user_id],
     mapRow: (r) => ({
       userId: r.user_id,
@@ -863,41 +817,20 @@ function createMutesSpec(
   Cursor2
 > {
   return {
-    preparePage: (limit, cursor) => {
-      if (cursor) {
-        return db
-          .prepare(
-            `SELECT u.id AS user_id,
-                    u.nickname,
-                    um.mute_notifications,
-                    um.expires_at,
-                    um.created_at AS muted_at
-             FROM user_mutes um
-             JOIN users u ON u.id = um.muted_id
-             WHERE um.muter_id = ?
-               AND (um.expires_at IS NULL OR um.expires_at > ?)
-               AND (um.created_at, um.muted_id) < (?, ?)
-             ORDER BY um.created_at DESC, um.muted_id DESC
-             LIMIT ?`,
-          )
-          .bind(userId, nowIso, cursor[0], cursor[1], limit);
-      }
-      return db
-        .prepare(
-          `SELECT u.id AS user_id,
-                  u.nickname,
-                  um.mute_notifications,
-                  um.expires_at,
-                  um.created_at AS muted_at
-           FROM user_mutes um
-           JOIN users u ON u.id = um.muted_id
-           WHERE um.muter_id = ?
-             AND (um.expires_at IS NULL OR um.expires_at > ?)
-           ORDER BY um.created_at DESC, um.muted_id DESC
-           LIMIT ?`,
-        )
-        .bind(userId, nowIso, limit);
-    },
+    preparePage: createKeysetPagePreparer(
+      db,
+      `SELECT u.id AS user_id,
+              u.nickname,
+              um.mute_notifications,
+              um.expires_at,
+              um.created_at AS muted_at
+       FROM user_mutes um
+       JOIN users u ON u.id = um.muted_id
+       WHERE um.muter_id = ?
+         AND (um.expires_at IS NULL OR um.expires_at > ?)`,
+      [userId, nowIso],
+      ['um.created_at', 'um.muted_id'],
+    ),
     getCursor: (r) => [r.muted_at, r.user_id],
     mapRow: (r) => ({
       userId: r.user_id,
@@ -919,31 +852,15 @@ function createMutedWordsSpec(
   Cursor2
 > {
   return {
-    preparePage: (limit, cursor) => {
-      if (cursor) {
-        return db
-          .prepare(
-            `SELECT id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
-             FROM user_muted_words
-             WHERE user_id = ?
-               AND (expires_at IS NULL OR expires_at > ?)
-               AND (created_at, id) < (?, ?)
-             ORDER BY created_at DESC, id DESC
-             LIMIT ?`,
-          )
-          .bind(userId, nowIso, cursor[0], cursor[1], limit);
-      }
-      return db
-        .prepare(
-          `SELECT id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
-           FROM user_muted_words
-           WHERE user_id = ?
-             AND (expires_at IS NULL OR expires_at > ?)
-           ORDER BY created_at DESC, id DESC
-           LIMIT ?`,
-        )
-        .bind(userId, nowIso, limit);
-    },
+    preparePage: createKeysetPagePreparer(
+      db,
+      `SELECT id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
+       FROM user_muted_words
+       WHERE user_id = ?
+         AND (expires_at IS NULL OR expires_at > ?)`,
+      [userId, nowIso],
+      ['created_at', 'id'],
+    ),
     getCursor: (r) => [r.created_at, r.id],
     mapRow: (r) => ({
       id: r.id,
@@ -968,29 +885,14 @@ function createListsSpec(
   Cursor2
 > {
   return {
-    preparePage: (limit, cursor) => {
-      if (cursor) {
-        return db
-          .prepare(
-            `SELECT id, name, description, created_at, updated_at
-             FROM user_lists
-             WHERE owner_id = ?
-               AND (created_at, id) < (?, ?)
-             ORDER BY created_at DESC, id DESC
-             LIMIT ?`,
-          )
-          .bind(userId, cursor[0], cursor[1], limit);
-      }
-      return db
-        .prepare(
-          `SELECT id, name, description, created_at, updated_at
-           FROM user_lists
-           WHERE owner_id = ?
-           ORDER BY created_at DESC, id DESC
-           LIMIT ?`,
-        )
-        .bind(userId, limit);
-    },
+    preparePage: createKeysetPagePreparer(
+      db,
+      `SELECT id, name, description, created_at, updated_at
+       FROM user_lists
+       WHERE owner_id = ?`,
+      [userId],
+      ['created_at', 'id'],
+    ),
     getCursor: (r) => [r.created_at, r.id],
     mapRow: (r) => ({
       id: r.id,
@@ -1012,39 +914,19 @@ function createListMembersSpec(
   userId: string,
 ): KeysetQuerySpec<ListMemberExportRow, ListMemberExportRow, Cursor3> {
   return {
-    preparePage: (limit, cursor) => {
-      if (cursor) {
-        return db
-          .prepare(
-            `SELECT ulm.list_id,
-                    ulm.member_user_id,
-                    u.nickname AS member_nickname,
-                    ulm.added_at
-             FROM user_list_members ulm
-             JOIN user_lists ul ON ul.id = ulm.list_id
-             JOIN users u ON u.id = ulm.member_user_id
-             WHERE ul.owner_id = ?
-               AND (ulm.added_at, ulm.list_id, ulm.member_user_id) < (?, ?, ?)
-             ORDER BY ulm.added_at DESC, ulm.list_id DESC, ulm.member_user_id DESC
-             LIMIT ?`,
-          )
-          .bind(userId, cursor[0], cursor[1], cursor[2], limit);
-      }
-      return db
-        .prepare(
-          `SELECT ulm.list_id,
-                  ulm.member_user_id,
-                  u.nickname AS member_nickname,
-                  ulm.added_at
-           FROM user_list_members ulm
-           JOIN user_lists ul ON ul.id = ulm.list_id
-           JOIN users u ON u.id = ulm.member_user_id
-           WHERE ul.owner_id = ?
-           ORDER BY ulm.added_at DESC, ulm.list_id DESC, ulm.member_user_id DESC
-           LIMIT ?`,
-        )
-        .bind(userId, limit);
-    },
+    preparePage: createKeysetPagePreparer(
+      db,
+      `SELECT ulm.list_id,
+              ulm.member_user_id,
+              u.nickname AS member_nickname,
+              ulm.added_at
+       FROM user_list_members ulm
+       JOIN user_lists ul ON ul.id = ulm.list_id
+       JOIN users u ON u.id = ulm.member_user_id
+       WHERE ul.owner_id = ?`,
+      [userId],
+      ['ulm.added_at', 'ulm.list_id', 'ulm.member_user_id'],
+    ),
     getCursor: (r) => [r.added_at, r.list_id, r.member_user_id],
     mapRow: (r) => r,
   };
@@ -1059,33 +941,16 @@ function createPostsSpec(
   Cursor2
 > {
   return {
-    preparePage: (limit, cursor) => {
-      if (cursor) {
-        return db
-          .prepare(
-            `SELECT id, content, image_url, images_json, tags_json,
-                    content_warning, is_sensitive, reply_policy, quoted_post_id,
-                    likes_count, comments_count, created_at, updated_at, edited_at
-             FROM posts
-             WHERE author_id = ?
-               AND (created_at, id) < (?, ?)
-             ORDER BY created_at DESC, id DESC
-             LIMIT ?`,
-          )
-          .bind(userId, cursor[0], cursor[1], limit);
-      }
-      return db
-        .prepare(
-          `SELECT id, content, image_url, images_json, tags_json,
-                  content_warning, is_sensitive, reply_policy, quoted_post_id,
-                  likes_count, comments_count, created_at, updated_at, edited_at
-           FROM posts
-           WHERE author_id = ?
-           ORDER BY created_at DESC, id DESC
-           LIMIT ?`,
-        )
-        .bind(userId, limit);
-    },
+    preparePage: createKeysetPagePreparer(
+      db,
+      `SELECT id, content, image_url, images_json, tags_json,
+              content_warning, is_sensitive, reply_policy, quoted_post_id,
+              likes_count, comments_count, created_at, updated_at, edited_at
+       FROM posts
+       WHERE author_id = ?`,
+      [userId],
+      ['created_at', 'id'],
+    ),
     getCursor: (r) => [r.created_at, r.id],
     mapRow: (r) => ({
       id: r.id,
@@ -1115,31 +980,15 @@ function createEditHistorySpec(
   Cursor2
 > {
   return {
-    preparePage: (limit, cursor) => {
-      if (cursor) {
-        return db
-          .prepare(
-            `SELECT id, post_id, previous_content, previous_image_url,
-                    previous_images_json, previous_tags_json, edited_at
-             FROM post_edit_history
-             WHERE editor_id = ?
-               AND (edited_at, id) < (?, ?)
-             ORDER BY edited_at DESC, id DESC
-             LIMIT ?`,
-          )
-          .bind(userId, cursor[0], cursor[1], limit);
-      }
-      return db
-        .prepare(
-          `SELECT id, post_id, previous_content, previous_image_url,
-                  previous_images_json, previous_tags_json, edited_at
-           FROM post_edit_history
-           WHERE editor_id = ?
-           ORDER BY edited_at DESC, id DESC
-           LIMIT ?`,
-        )
-        .bind(userId, limit);
-    },
+    preparePage: createKeysetPagePreparer(
+      db,
+      `SELECT id, post_id, previous_content, previous_image_url,
+              previous_images_json, previous_tags_json, edited_at
+       FROM post_edit_history
+       WHERE editor_id = ?`,
+      [userId],
+      ['edited_at', 'id'],
+    ),
     getCursor: (r) => [r.edited_at, r.id],
     mapRow: (r) => ({
       id: r.id,
@@ -1162,29 +1011,14 @@ function createCommentsSpec(
   Cursor2
 > {
   return {
-    preparePage: (limit, cursor) => {
-      if (cursor) {
-        return db
-          .prepare(
-            `SELECT id, post_id, content, created_at
-             FROM comments
-             WHERE author_id = ?
-               AND (created_at, id) < (?, ?)
-             ORDER BY created_at DESC, id DESC
-             LIMIT ?`,
-          )
-          .bind(userId, cursor[0], cursor[1], limit);
-      }
-      return db
-        .prepare(
-          `SELECT id, post_id, content, created_at
-           FROM comments
-           WHERE author_id = ?
-           ORDER BY created_at DESC, id DESC
-           LIMIT ?`,
-        )
-        .bind(userId, limit);
-    },
+    preparePage: createKeysetPagePreparer(
+      db,
+      `SELECT id, post_id, content, created_at
+       FROM comments
+       WHERE author_id = ?`,
+      [userId],
+      ['created_at', 'id'],
+    ),
     getCursor: (r) => [r.created_at, r.id],
     mapRow: (r) => ({
       id: r.id,
@@ -1204,29 +1038,14 @@ function createCommentRepliesSpec(
   Cursor2
 > {
   return {
-    preparePage: (limit, cursor) => {
-      if (cursor) {
-        return db
-          .prepare(
-            `SELECT id, comment_id, post_id, reply_to_user_id, content, created_at
-             FROM comment_replies
-             WHERE author_id = ?
-               AND (created_at, id) < (?, ?)
-             ORDER BY created_at DESC, id DESC
-             LIMIT ?`,
-          )
-          .bind(userId, cursor[0], cursor[1], limit);
-      }
-      return db
-        .prepare(
-          `SELECT id, comment_id, post_id, reply_to_user_id, content, created_at
-           FROM comment_replies
-           WHERE author_id = ?
-           ORDER BY created_at DESC, id DESC
-           LIMIT ?`,
-        )
-        .bind(userId, limit);
-    },
+    preparePage: createKeysetPagePreparer(
+      db,
+      `SELECT id, comment_id, post_id, reply_to_user_id, content, created_at
+       FROM comment_replies
+       WHERE author_id = ?`,
+      [userId],
+      ['created_at', 'id'],
+    ),
     getCursor: (r) => [r.created_at, r.id],
     mapRow: (r) => ({
       id: r.id,
@@ -1248,41 +1067,20 @@ function createBookmarksSpec(
   Cursor2
 > {
   return {
-    preparePage: (limit, cursor) => {
-      if (cursor) {
-        return db
-          .prepare(
-            `SELECT pb.post_id,
-                    pb.created_at AS bookmarked_at,
-                    p.author_id AS post_author_id,
-                    u.nickname AS post_author_nickname,
-                    p.created_at AS post_created_at
-             FROM post_bookmarks pb
-             LEFT JOIN posts p ON p.id = pb.post_id
-             LEFT JOIN users u ON u.id = p.author_id
-             WHERE pb.user_id = ?
-               AND (pb.created_at, pb.post_id) < (?, ?)
-             ORDER BY pb.created_at DESC, pb.post_id DESC
-             LIMIT ?`,
-          )
-          .bind(userId, cursor[0], cursor[1], limit);
-      }
-      return db
-        .prepare(
-          `SELECT pb.post_id,
-                  pb.created_at AS bookmarked_at,
-                  p.author_id AS post_author_id,
-                  u.nickname AS post_author_nickname,
-                  p.created_at AS post_created_at
-           FROM post_bookmarks pb
-           LEFT JOIN posts p ON p.id = pb.post_id
-           LEFT JOIN users u ON u.id = p.author_id
-           WHERE pb.user_id = ?
-           ORDER BY pb.created_at DESC, pb.post_id DESC
-           LIMIT ?`,
-        )
-        .bind(userId, limit);
-    },
+    preparePage: createKeysetPagePreparer(
+      db,
+      `SELECT pb.post_id,
+              pb.created_at AS bookmarked_at,
+              p.author_id AS post_author_id,
+              u.nickname AS post_author_nickname,
+              p.created_at AS post_created_at
+       FROM post_bookmarks pb
+       LEFT JOIN posts p ON p.id = pb.post_id
+       LEFT JOIN users u ON u.id = p.author_id
+       WHERE pb.user_id = ?`,
+      [userId],
+      ['pb.created_at', 'pb.post_id'],
+    ),
     getCursor: (r) => [r.bookmarked_at, r.post_id],
     mapRow: (r) => ({
       postId: r.post_id,
@@ -1303,29 +1101,14 @@ function createLikesSpec(
   Cursor2
 > {
   return {
-    preparePage: (limit, cursor) => {
-      if (cursor) {
-        return db
-          .prepare(
-            `SELECT post_id, created_at AS liked_at
-             FROM post_likes
-             WHERE user_id = ?
-               AND (created_at, post_id) < (?, ?)
-             ORDER BY created_at DESC, post_id DESC
-             LIMIT ?`,
-          )
-          .bind(userId, cursor[0], cursor[1], limit);
-      }
-      return db
-        .prepare(
-          `SELECT post_id, created_at AS liked_at
-           FROM post_likes
-           WHERE user_id = ?
-           ORDER BY created_at DESC, post_id DESC
-           LIMIT ?`,
-        )
-        .bind(userId, limit);
-    },
+    preparePage: createKeysetPagePreparer(
+      db,
+      `SELECT post_id, created_at AS liked_at
+       FROM post_likes
+       WHERE user_id = ?`,
+      [userId],
+      ['created_at', 'post_id'],
+    ),
     getCursor: (r) => [r.liked_at, r.post_id],
     mapRow: (r) => ({
       postId: r.post_id,
@@ -1343,29 +1126,14 @@ function createRepostsSpec(
   Cursor2
 > {
   return {
-    preparePage: (limit, cursor) => {
-      if (cursor) {
-        return db
-          .prepare(
-            `SELECT post_id, created_at AS reposted_at
-             FROM post_reposts
-             WHERE user_id = ?
-               AND (created_at, post_id) < (?, ?)
-             ORDER BY created_at DESC, post_id DESC
-             LIMIT ?`,
-          )
-          .bind(userId, cursor[0], cursor[1], limit);
-      }
-      return db
-        .prepare(
-          `SELECT post_id, created_at AS reposted_at
-           FROM post_reposts
-           WHERE user_id = ?
-           ORDER BY created_at DESC, post_id DESC
-           LIMIT ?`,
-        )
-        .bind(userId, limit);
-    },
+    preparePage: createKeysetPagePreparer(
+      db,
+      `SELECT post_id, created_at AS reposted_at
+       FROM post_reposts
+       WHERE user_id = ?`,
+      [userId],
+      ['created_at', 'post_id'],
+    ),
     getCursor: (r) => [r.reposted_at, r.post_id],
     mapRow: (r) => ({
       postId: r.post_id,
@@ -1861,6 +1629,18 @@ export async function buildFullUserArchive(
   };
 }
 
+function buildSimpleCategoryCsv<T>(
+  res: BatchedQueryResult<T>,
+  headers: readonly string[],
+  mapRow: (item: T) => readonly string[],
+): { csv: string; recordCount: number; truncated: boolean } {
+  return {
+    csv: serializeCsv(headers, res.items.map(mapRow)),
+    recordCount: res.items.length,
+    truncated: res.truncated,
+  };
+}
+
 export async function buildCategoryCsv(
   db: D1Database,
   userId: string,
@@ -1874,57 +1654,41 @@ export async function buildCategoryCsv(
   switch (category) {
     case 'follows': {
       const res = await fetchFollowsBatched(db, userId, maxRecords);
-      const csv = serializeCsv(
+      return buildSimpleCategoryCsv(
+        res,
         ['user_id', 'nickname', 'bio', 'followed_at'],
-        res.items.map((item) => [
-          item.userId,
-          item.nickname,
-          item.bio,
-          item.followedAt,
-        ]),
+        (item) => [item.userId, item.nickname, item.bio, item.followedAt],
       );
-      return {
-        csv,
-        recordCount: res.items.length,
-        truncated: res.truncated,
-      };
     }
 
     case 'blocks': {
       const res = await fetchBlocksBatched(db, userId, maxRecords);
-      const csv = serializeCsv(
+      return buildSimpleCategoryCsv(
+        res,
         ['user_id', 'nickname', 'blocked_at'],
-        res.items.map((item) => [item.userId, item.nickname, item.blockedAt]),
+        (item) => [item.userId, item.nickname, item.blockedAt],
       );
-      return {
-        csv,
-        recordCount: res.items.length,
-        truncated: res.truncated,
-      };
     }
 
     case 'mutes': {
       const res = await fetchMutesBatched(db, userId, nowIso, maxRecords);
-      const csv = serializeCsv(
+      return buildSimpleCategoryCsv(
+        res,
         ['user_id', 'nickname', 'mute_notifications', 'expires_at', 'muted_at'],
-        res.items.map((item) => [
+        (item) => [
           item.userId,
           item.nickname,
           item.muteNotifications ? 'true' : 'false',
           item.expiresAt ?? '',
           item.mutedAt,
-        ]),
+        ],
       );
-      return {
-        csv,
-        recordCount: res.items.length,
-        truncated: res.truncated,
-      };
     }
 
     case 'muted_words': {
       const res = await fetchMutedWordsBatched(db, userId, nowIso, maxRecords);
-      const csv = serializeCsv(
+      return buildSimpleCategoryCsv(
+        res,
         [
           'keyword',
           'target',
@@ -1935,7 +1699,7 @@ export async function buildCategoryCsv(
           'action',
           'contexts',
         ],
-        res.items.map((item) => [
+        (item) => [
           item.keyword,
           item.target,
           item.actorScope,
@@ -1944,13 +1708,8 @@ export async function buildCategoryCsv(
           item.createdAt,
           item.action,
           item.contexts.join('|'),
-        ]),
+        ],
       );
-      return {
-        csv,
-        recordCount: res.items.length,
-        truncated: res.truncated,
-      };
     }
 
     case 'lists': {
