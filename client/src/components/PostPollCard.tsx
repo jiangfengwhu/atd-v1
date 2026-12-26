@@ -1,4 +1,12 @@
-import { BarChart3, Check, CheckCircle2, Clock, Loader2 } from 'lucide-react';
+import {
+  BarChart3,
+  Check,
+  CheckCircle2,
+  Clock,
+  EyeOff,
+  Loader2,
+  RefreshCw,
+} from 'lucide-react';
 import * as React from 'react';
 import { ApiError, api, type PollSummary } from '@/lib/api';
 import {
@@ -69,6 +77,8 @@ export const PostPollCard = React.memo(function PostPollCard({
     null,
   );
   const [error, setError] = React.useState<string | null>(null);
+  const [refreshingResults, setRefreshingResults] = React.useState(false);
+  const autoRefreshedPollIdRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
     if (prevInitialPollRef.current !== initialPoll) {
@@ -79,11 +89,20 @@ export const PostPollCard = React.memo(function PostPollCard({
   }, [initialPoll]);
 
   const isExpired = isPollExpired(poll.expiresAt, poll.expired, nowMs);
-  const showResults = poll.voted || isExpired;
+  const isLocked = poll.voted || isExpired;
+  const hasAllOptionCounts = React.useMemo(
+    () =>
+      poll.options.every(
+        (opt) =>
+          typeof opt.votesCount === 'number' && Number.isFinite(opt.votesCount),
+      ),
+    [poll.options],
+  );
+  const canShowTotals = (!poll.hideTotals || isExpired) && hasAllOptionCounts;
   const submittingRef = React.useRef(submitting);
   submittingRef.current = submitting;
-  const showResultsRef = React.useRef(showResults);
-  showResultsRef.current = showResults;
+  const isLockedRef = React.useRef(isLocked);
+  isLockedRef.current = isLocked;
   const onPollUpdatedRef = React.useRef(onPollUpdated);
   onPollUpdatedRef.current = onPollUpdated;
   const onToastRef = React.useRef(onToast);
@@ -98,6 +117,38 @@ export const PostPollCard = React.memo(function PostPollCard({
     });
   }, [poll.expiresAt, poll.expired, nowMs]);
 
+  const refreshExpiredPollResults = React.useCallback(
+    async (notifyOnError: boolean) => {
+      setRefreshingResults(true);
+      try {
+        const res = await api.getPost(postId, { commentLimit: 0 });
+        if (res.post?.poll) {
+          setPoll(res.post.poll);
+          setNowMs(Date.now());
+          onPollUpdatedRef.current?.(postId, res.post.poll);
+        }
+      } catch (err) {
+        if (notifyOnError) {
+          const msg =
+            err instanceof ApiError
+              ? err.message
+              : '获取最终票数失败，请稍后重试';
+          onToastRef.current?.(msg);
+        }
+      } finally {
+        setRefreshingResults(false);
+      }
+    },
+    [postId],
+  );
+
+  React.useEffect(() => {
+    if (!isExpired || hasAllOptionCounts) return;
+    if (autoRefreshedPollIdRef.current === poll.id) return;
+    autoRefreshedPollIdRef.current = poll.id;
+    void refreshExpiredPollResults(false);
+  }, [isExpired, hasAllOptionCounts, poll.id, refreshExpiredPollResults]);
+
   React.useEffect(() => {
     if (isExpired) {
       setSelectedIds((prev) => (prev.length > 0 ? [] : prev));
@@ -111,7 +162,13 @@ export const PostPollCard = React.memo(function PostPollCard({
   const maxVotes = React.useMemo(() => {
     let max = 0;
     for (const opt of poll.options) {
-      if (opt.votesCount > max) max = opt.votesCount;
+      if (
+        typeof opt.votesCount === 'number' &&
+        Number.isFinite(opt.votesCount) &&
+        opt.votesCount > max
+      ) {
+        max = opt.votesCount;
+      }
     }
     return max;
   }, [poll.options]);
@@ -124,7 +181,7 @@ export const PostPollCard = React.memo(function PostPollCard({
     async (optionIds: string[]) => {
       if (
         submittingRef.current ||
-        showResultsRef.current ||
+        isLockedRef.current ||
         optionIds.length === 0
       ) {
         return;
@@ -158,7 +215,7 @@ export const PostPollCard = React.memo(function PostPollCard({
 
   const submitVote = React.useCallback(
     async (optionIds: string[]) => {
-      if (submitting || showResults || optionIds.length === 0) return;
+      if (submitting || isLocked || optionIds.length === 0) return;
       if (!isAuthenticated) {
         const snapshotOptionIds = [...optionIds];
         requestPollAuthContinuation({
@@ -177,16 +234,16 @@ export const PostPollCard = React.memo(function PostPollCard({
     [
       executeVote,
       isAuthenticated,
+      isLocked,
       onRequireAuth,
       onToast,
       poll.multiple,
-      showResults,
       submitting,
     ],
   );
 
   const handleToggleMultiOption = (optionId: string) => {
-    if (submitting || showResults) return;
+    if (submitting || isLocked) return;
     if (!isAuthenticated) {
       requestPollAuthContinuation({
         mode: 'multi-select',
@@ -218,18 +275,24 @@ export const PostPollCard = React.memo(function PostPollCard({
         className,
       )}
     >
-      {showResults ? (
+      {isLocked ? (
         <section
           className="space-y-2"
-          aria-label="投票结果"
+          aria-label={canShowTotals ? '投票结果' : '已提交的投票'}
           data-testid={`post-poll-results-${postId}`}
         >
           {poll.options.map((opt) => {
-            const pct =
-              totalVotesForPercent > 0
-                ? Math.round((opt.votesCount / totalVotesForPercent) * 100)
+            const optionVotes =
+              typeof opt.votesCount === 'number' &&
+              Number.isFinite(opt.votesCount)
+                ? opt.votesCount
                 : 0;
-            const isLeader = maxVotes > 0 && opt.votesCount === maxVotes;
+            const pct =
+              canShowTotals && totalVotesForPercent > 0
+                ? Math.round((optionVotes / totalVotesForPercent) * 100)
+                : 0;
+            const isLeader =
+              canShowTotals && maxVotes > 0 && optionVotes === maxVotes;
             const isOwn = ownSet.has(opt.id);
 
             return (
@@ -243,18 +306,20 @@ export const PostPollCard = React.memo(function PostPollCard({
                     : 'border-line-subtle/80 bg-surface/80',
                 )}
               >
-                <div
-                  role="progressbar"
-                  aria-valuenow={pct}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-label={`${opt.label} ${pct}% (${opt.votesCount} 票)`}
-                  style={{ width: `${pct}%` }}
-                  className={cn(
-                    'pointer-events-none absolute inset-y-0 left-0 transition-all duration-300',
-                    isLeader ? 'bg-accent/20' : 'bg-surface-muted/90',
-                  )}
-                />
+                {canShowTotals && (
+                  <div
+                    role="progressbar"
+                    aria-valuenow={pct}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-label={`${opt.label} ${pct}% (${optionVotes} 票)`}
+                    style={{ width: `${pct}%` }}
+                    className={cn(
+                      'pointer-events-none absolute inset-y-0 left-0 transition-all duration-300',
+                      isLeader ? 'bg-accent/20' : 'bg-surface-muted/90',
+                    )}
+                  />
+                )}
                 <div className="relative flex items-start justify-between gap-2.5">
                   <div className="flex min-w-0 flex-1 items-start gap-1.5">
                     {isOwn && (
@@ -280,19 +345,21 @@ export const PostPollCard = React.memo(function PostPollCard({
                       )}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap pt-0.5 tabular-nums">
-                    <span className="text-[11px] leading-none text-ink-muted">
-                      {opt.votesCount} 票
-                    </span>
-                    <span
-                      className={cn(
-                        'min-w-[2.5rem] text-right font-semibold leading-none',
-                        isLeader ? 'text-accent-text' : 'text-ink-secondary',
-                      )}
-                    >
-                      {pct}%
-                    </span>
-                  </div>
+                  {canShowTotals && (
+                    <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap pt-0.5 tabular-nums">
+                      <span className="text-[11px] leading-none text-ink-muted">
+                        {optionVotes} 票
+                      </span>
+                      <span
+                        className={cn(
+                          'min-w-[2.5rem] text-right font-semibold leading-none',
+                          isLeader ? 'text-accent-text' : 'text-ink-secondary',
+                        )}
+                      >
+                        {pct}%
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -436,6 +503,41 @@ export const PostPollCard = React.memo(function PostPollCard({
           <Clock className="h-3 w-3" />
           {remainingText}
         </span>
+        {Boolean(poll.hideTotals) && !canShowTotals && !isExpired && (
+          <>
+            <span>·</span>
+            <span
+              data-testid={`poll-hide-totals-notice-${postId}`}
+              className="inline-flex items-center gap-1 font-medium text-ink-secondary"
+            >
+              <EyeOff className="h-3 w-3" aria-hidden="true" />
+              截止后公开票数
+            </span>
+          </>
+        )}
+        {isExpired && !hasAllOptionCounts && (
+          <>
+            <span>·</span>
+            <button
+              type="button"
+              disabled={refreshingResults}
+              data-testid={`poll-refresh-results-button-${postId}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                void refreshExpiredPollResults(true);
+              }}
+              className="inline-flex items-center gap-1 font-medium text-accent-text transition hover:underline disabled:opacity-60"
+            >
+              <RefreshCw
+                className={cn('h-3 w-3', refreshingResults && 'animate-spin')}
+                aria-hidden="true"
+              />
+              <span>
+                {refreshingResults ? '加载结果中...' : '查看最终结果'}
+              </span>
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

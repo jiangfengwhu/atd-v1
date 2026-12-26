@@ -288,12 +288,13 @@ export interface PollOptionItem {
   id: string;
   position: number;
   label: string;
-  votesCount: number;
+  votesCount: number | null;
 }
 
 export interface PollSummary {
   id: string;
   multiple: boolean;
+  hideTotals?: boolean;
   expiresAt: string;
   expired: boolean;
   votesCount: number;
@@ -306,6 +307,7 @@ export interface PollSummary {
 export interface CreatePollPayload {
   options: string[];
   multiple: boolean;
+  hideTotals?: boolean;
   durationSeconds: 3600 | 86400 | 259200 | 604800;
 }
 

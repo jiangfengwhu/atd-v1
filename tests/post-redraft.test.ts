@@ -148,6 +148,36 @@ test('buildRedraftPayloadFromPost 按 position 排序投票选项、保留多选
   assert.equal(payload.language, '');
 });
 
+test('buildRedraftPayloadFromPost 保留投票的 hideTotals 隐藏票数开关', () => {
+  const post = makePost({
+    createdAt: '2026-12-20T00:00:00.000Z',
+    poll: {
+      id: 'poll-hide-1',
+      multiple: false,
+      hideTotals: true,
+      expiresAt: '2026-12-21T00:00:00.000Z',
+      expired: false,
+      votesCount: 3,
+      votersCount: 3,
+      voted: true,
+      ownOptionIds: ['opt-0'],
+      options: [
+        { id: 'opt-0', position: 0, label: '方案甲', votesCount: null },
+        { id: 'opt-1', position: 1, label: '方案乙', votesCount: null },
+      ],
+    },
+  });
+
+  const payload = buildRedraftPayloadFromPost(post);
+
+  assert.deepEqual(payload.poll, {
+    options: ['方案甲', '方案乙'],
+    multiple: false,
+    hideTotals: true,
+    durationSeconds: 86400,
+  });
+});
+
 test('buildRedraftPayloadFromPost 保留 quotedPost 摘要信息', () => {
   const quoted = {
     id: 'quoted-99',

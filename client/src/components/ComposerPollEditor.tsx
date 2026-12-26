@@ -26,6 +26,7 @@ export interface ComposerPollOptionItem {
 export interface ComposerPollEditorProps {
   pollOptions: ComposerPollOptionItem[];
   pollMultiple: boolean;
+  pollHideTotals: boolean;
   pollDurationSeconds: CreatePollPayload['durationSeconds'];
   autoImageUrl: string;
   submitting: boolean;
@@ -35,12 +36,14 @@ export interface ComposerPollEditorProps {
   onRemoveOption: (optionId: string) => void;
   onAddOption: () => void;
   onToggleMultiple: () => void;
+  onToggleHideTotals: () => void;
   onChangeDuration: (duration: CreatePollPayload['durationSeconds']) => void;
 }
 
 export function ComposerPollEditor({
   pollOptions,
   pollMultiple,
+  pollHideTotals,
   pollDurationSeconds,
   autoImageUrl,
   submitting,
@@ -50,9 +53,11 @@ export function ComposerPollEditor({
   onRemoveOption,
   onAddOption,
   onToggleMultiple,
+  onToggleHideTotals,
   onChangeDuration,
 }: ComposerPollEditorProps) {
   const multipleSwitchId = React.useId();
+  const hideTotalsSwitchId = React.useId();
 
   return (
     <div
@@ -170,6 +175,28 @@ export function ComposerPollEditor({
               )}
             >
               {pollMultiple ? '多选模式' : '单选模式'}
+            </label>
+          </div>
+
+          <div className="inline-flex items-center gap-1.5">
+            <Switch
+              id={hideTotalsSwitchId}
+              size="sm"
+              checked={pollHideTotals}
+              disabled={submitting}
+              data-testid="composer-poll-hide-totals-toggle"
+              aria-label="截止前隐藏票数"
+              onCheckedChange={() => onToggleHideTotals()}
+            />
+            <label
+              htmlFor={hideTotalsSwitchId}
+              className={cn(
+                'cursor-pointer select-none text-[11px] font-medium transition',
+                pollHideTotals ? 'text-accent-text' : 'text-ink-secondary',
+                submitting && 'cursor-not-allowed opacity-50',
+              )}
+            >
+              截止前隐藏票数
             </label>
           </div>
         </div>

@@ -24,6 +24,7 @@ export interface ComposerSubmitPostItem {
   pollEnabled: boolean;
   pollOptions: ComposerPollOptionItem[];
   pollMultiple: boolean;
+  pollHideTotals?: boolean;
   pollDurationSeconds: CreatePollPayload['durationSeconds'];
   autoImageAlt: string;
   autoImageFocus?: PostImageFocus;
@@ -145,6 +146,7 @@ function validatePostItem(
     pollPayload = {
       options: trimmedOptions,
       multiple: postItem.pollMultiple,
+      ...(postItem.pollHideTotals ? { hideTotals: true } : {}),
       durationSeconds: postItem.pollDurationSeconds,
     };
   }

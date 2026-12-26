@@ -353,6 +353,7 @@ interface ComposerPostItem {
   pollEnabled: boolean;
   pollOptions: ComposerPollOptionItem[];
   pollMultiple: boolean;
+  pollHideTotals: boolean;
   pollDurationSeconds: CreatePollPayload['durationSeconds'];
   autoImageAlt: string;
   autoImageFocus?: PostImageFocus;
@@ -437,6 +438,7 @@ function createComposerPostItem(
       ? createPollOptionsFromDraft(draftConfig)
       : createInitialPollOptions(),
     pollMultiple: Boolean(draftConfig?.poll?.multiple),
+    pollHideTotals: Boolean(draftConfig?.poll?.hideTotals),
     pollDurationSeconds: draftConfig?.poll?.durationSeconds ?? 86400,
     autoImageAlt: '',
     autoImageFocus: undefined,
@@ -712,6 +714,7 @@ export function PostComposer({
   const pollEnabled = activePost.pollEnabled;
   const pollOptions = activePost.pollOptions;
   const pollMultiple = activePost.pollMultiple;
+  const pollHideTotals = activePost.pollHideTotals;
   const pollDurationSeconds = activePost.pollDurationSeconds;
   const autoImageAlt = activePost.autoImageAlt;
   const autoImageFocus = activePost.autoImageFocus;
@@ -788,26 +791,6 @@ export function PostComposer({
       updateActivePost((prev) => ({
         ...prev,
         pollOptions: typeof next === 'function' ? next(prev.pollOptions) : next,
-      }));
-    },
-    [updateActivePost],
-  );
-  const setPollMultiple = React.useCallback(
-    (next: React.SetStateAction<boolean>) => {
-      updateActivePost((prev) => ({
-        ...prev,
-        pollMultiple:
-          typeof next === 'function' ? next(prev.pollMultiple) : next,
-      }));
-    },
-    [updateActivePost],
-  );
-  const setPollDurationSeconds = React.useCallback(
-    (next: React.SetStateAction<CreatePollPayload['durationSeconds']>) => {
-      updateActivePost((prev) => ({
-        ...prev,
-        pollDurationSeconds:
-          typeof next === 'function' ? next(prev.pollDurationSeconds) : next,
       }));
     },
     [updateActivePost],
@@ -1227,33 +1210,29 @@ export function PostComposer({
   const buildDraftPayloadFromRef = React.useCallback((): PostDraftInput => {
     const s = draftStateRef.current;
     const primary = s.threadPosts[0] ?? createComposerPostItem();
+    const toDraftPoll = (p: ComposerPostItem) =>
+      p.pollEnabled
+        ? {
+            enabled: true,
+            options: p.pollOptions.map((o) => o.label),
+            multiple: p.pollMultiple,
+            ...(p.pollHideTotals ? { hideTotals: true } : {}),
+            durationSeconds: p.pollDurationSeconds,
+          }
+        : undefined;
     return {
       content: primary.content,
       dismissedImageUrls: primary.dismissedImageUrls,
       posts: s.threadPosts.map((p) => ({
         content: p.content,
         dismissedImageUrls: p.dismissedImageUrls,
-        poll: p.pollEnabled
-          ? {
-              enabled: true,
-              options: p.pollOptions.map((o) => o.label),
-              multiple: p.pollMultiple,
-              durationSeconds: p.pollDurationSeconds,
-            }
-          : undefined,
+        poll: toDraftPoll(p),
         cwEnabled: p.cwEnabled,
         contentWarning: p.cwEnabled ? p.contentWarning : '',
         isSensitive: p.isSensitive,
       })),
       activeIndex: s.activePostIndex,
-      poll: primary.pollEnabled
-        ? {
-            enabled: true,
-            options: primary.pollOptions.map((o) => o.label),
-            multiple: primary.pollMultiple,
-            durationSeconds: primary.pollDurationSeconds,
-          }
-        : undefined,
+      poll: toDraftPoll(primary),
       cwEnabled: primary.cwEnabled,
       contentWarning: primary.cwEnabled ? primary.contentWarning : '',
       isSensitive: primary.isSensitive,
@@ -1682,6 +1661,7 @@ export function PostComposer({
         pollEnabled: Boolean(item.poll),
         pollOptions: pollOpts,
         pollMultiple: Boolean(item.poll?.multiple),
+        pollHideTotals: Boolean(item.poll?.hideTotals),
         pollDurationSeconds: item.poll?.durationSeconds ?? 86400,
       };
       const restoredImages: InitialMediaImage[] =
@@ -1882,6 +1862,7 @@ export function PostComposer({
           pollEnabled: p.pollEnabled,
           pollOptions: p.pollOptions.map((o) => o.label),
           pollMultiple: p.pollMultiple,
+          pollHideTotals: p.pollHideTotals,
           pollDurationSeconds: p.pollDurationSeconds,
           cwEnabled: p.cwEnabled,
           contentWarning: p.cwEnabled ? p.contentWarning : '',
@@ -2199,6 +2180,7 @@ export function PostComposer({
                 pollEnabled: Boolean(itemConfig.poll?.enabled),
                 pollOptions: createPollOptionsFromDraft(itemConfig),
                 pollMultiple: Boolean(itemConfig.poll?.multiple),
+                pollHideTotals: Boolean(itemConfig.poll?.hideTotals),
                 pollDurationSeconds: itemConfig.poll?.durationSeconds ?? 86400,
                 cwEnabled: Boolean(itemConfig.cwEnabled),
                 contentWarning: itemConfig.contentWarning ?? '',
@@ -2214,6 +2196,7 @@ export function PostComposer({
                 pollEnabled: Boolean(draft.poll?.enabled),
                 pollOptions: createPollOptionsFromDraft(draft),
                 pollMultiple: Boolean(draft.poll?.multiple),
+                pollHideTotals: Boolean(draft.poll?.hideTotals),
                 pollDurationSeconds: draft.poll?.durationSeconds ?? 86400,
                 cwEnabled: Boolean(draft.cwEnabled),
                 contentWarning: draft.contentWarning ?? '',
@@ -3542,6 +3525,7 @@ export function PostComposer({
       pollEnabled: hasPoll,
       pollOptions: pollOpts,
       pollMultiple: Boolean(redraftPayload.poll?.multiple),
+      pollHideTotals: Boolean(redraftPayload.poll?.hideTotals),
       pollDurationSeconds: redraftPayload.poll?.durationSeconds ?? 86400,
     };
 
@@ -4209,14 +4193,19 @@ export function PostComposer({
                   <LazyComposerPollEditor
                     pollOptions={pollOptions}
                     pollMultiple={pollMultiple}
+                    pollHideTotals={pollHideTotals}
                     pollDurationSeconds={pollDurationSeconds}
                     autoImageUrl={autoImageUrl}
                     submitting={submitting}
                     onRemovePoll={() => {
-                      setPollEnabled(false);
-                      setPollOptions(createInitialPollOptions());
-                      setPollMultiple(false);
-                      setPollDurationSeconds(86400);
+                      updateActivePost((prev) => ({
+                        ...prev,
+                        pollEnabled: false,
+                        pollOptions: createInitialPollOptions(),
+                        pollMultiple: false,
+                        pollHideTotals: false,
+                        pollDurationSeconds: 86400,
+                      }));
                       setError(null);
                     }}
                     onRestoreAutoImage={() => {
@@ -4239,8 +4228,24 @@ export function PostComposer({
                     onAddOption={() =>
                       setPollOptions((prev) => [...prev, createPollOption('')])
                     }
-                    onToggleMultiple={() => setPollMultiple((prev) => !prev)}
-                    onChangeDuration={setPollDurationSeconds}
+                    onToggleMultiple={() =>
+                      updateActivePost((prev) => ({
+                        ...prev,
+                        pollMultiple: !prev.pollMultiple,
+                      }))
+                    }
+                    onToggleHideTotals={() =>
+                      updateActivePost((prev) => ({
+                        ...prev,
+                        pollHideTotals: !prev.pollHideTotals,
+                      }))
+                    }
+                    onChangeDuration={(duration) =>
+                      updateActivePost((prev) => ({
+                        ...prev,
+                        pollDurationSeconds: duration,
+                      }))
+                    }
                   />
                 </React.Suspense>
               </LazyMenuBoundary>

@@ -211,6 +211,18 @@ describe('D1 native post polls (create, hydrate, vote, concurrency, cascade dele
           },
         },
       },
+      {
+        name: 'non-boolean hideTotals',
+        body: {
+          content: 'Bad hideTotals',
+          poll: {
+            options: ['A', 'B'],
+            multiple: false,
+            hideTotals: 'yes',
+            durationSeconds: 3600,
+          },
+        },
+      },
     ];
 
     for (const tc of cases) {
@@ -496,6 +508,146 @@ describe('D1 native post polls (create, hydrate, vote, concurrency, cascade dele
     assert.equal(
       Number((votesCount.results?.[0] as { cnt: number })?.cnt ?? -1),
       0,
+    );
+  });
+
+  it('masks option votesCount as null while active when hideTotals is enabled and reveals real counts after expiration', async () => {
+    const createRes = await app.request(
+      '/api/posts',
+      {
+        method: 'POST',
+        headers: authedHeaders(authorToken),
+        body: JSON.stringify({
+          content: '盲投调研：截止前隐藏各选项票数',
+          poll: {
+            options: ['选项一', '选项二', '选项三'],
+            multiple: false,
+            hideTotals: true,
+            durationSeconds: 86400,
+          },
+        }),
+      },
+      makeEnv(),
+    );
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()) as {
+      ok: true;
+      post: { id: string; poll: PollSummary };
+    };
+    const postId = created.post.id;
+    const pollId = created.post.poll.id;
+    createdPostIds.push(postId);
+
+    assert.equal(created.post.poll.hideTotals, true);
+    assert.equal(created.post.poll.expired, false);
+    assert.deepEqual(
+      created.post.poll.options.map((o) => o.votesCount),
+      [null, null, null],
+    );
+
+    const [opt0, opt1] = created.post.poll.options;
+
+    // voter1 votes for opt0: response must keep option votesCount === null
+    const vote1Res = await app.request(
+      `/api/posts/${postId}/poll/vote`,
+      {
+        method: 'POST',
+        headers: authedHeaders(voter1Token),
+        body: JSON.stringify({ optionIds: [opt0.id] }),
+      },
+      makeEnv(),
+    );
+    assert.equal(vote1Res.status, 200);
+    const vote1Json = (await vote1Res.json()) as {
+      ok: true;
+      poll: PollSummary;
+    };
+    assert.equal(vote1Json.poll.hideTotals, true);
+    assert.equal(vote1Json.poll.voted, true);
+    assert.deepEqual(vote1Json.poll.ownOptionIds, [opt0.id]);
+    assert.equal(vote1Json.poll.votersCount, 1);
+    assert.equal(vote1Json.poll.votesCount, 1);
+    assert.deepEqual(
+      vote1Json.poll.options.map((o) => o.votesCount),
+      [null, null, null],
+    );
+
+    // voter2 votes for opt1
+    const vote2Res = await app.request(
+      `/api/posts/${postId}/poll/vote`,
+      {
+        method: 'POST',
+        headers: authedHeaders(voter2Token),
+        body: JSON.stringify({ optionIds: [opt1.id] }),
+      },
+      makeEnv(),
+    );
+    assert.equal(vote2Res.status, 200);
+    const vote2Json = (await vote2Res.json()) as {
+      ok: true;
+      poll: PollSummary;
+    };
+    assert.equal(vote2Json.poll.votersCount, 2);
+    assert.deepEqual(
+      vote2Json.poll.options.map((o) => o.votesCount),
+      [null, null, null],
+    );
+
+    // Detail & feed endpoints must still mask option votesCount before expiration
+    const detailActiveRes = await app.request(
+      `/api/posts/${postId}`,
+      { headers: { Cookie: `session_token=${voter1Token}` } },
+      makeEnv(),
+    );
+    assert.equal(detailActiveRes.status, 200);
+    const detailActive = (await detailActiveRes.json()) as {
+      post: { poll: PollSummary };
+    };
+    assert.equal(detailActive.post.poll.hideTotals, true);
+    assert.equal(detailActive.post.poll.expired, false);
+    assert.deepEqual(
+      detailActive.post.poll.options.map((o) => o.votesCount),
+      [null, null, null],
+    );
+
+    const feedActiveRes = await app.request(
+      '/api/posts?limit=10',
+      { headers: { Cookie: `session_token=${voter1Token}` } },
+      makeEnv(),
+    );
+    assert.equal(feedActiveRes.status, 200);
+    const feedActive = (await feedActiveRes.json()) as {
+      posts: Array<{ id: string; poll: PollSummary | null }>;
+    };
+    const foundActive = feedActive.posts.find((p) => p.id === postId);
+    assert.ok(foundActive?.poll);
+    assert.equal(foundActive.poll.hideTotals, true);
+    assert.deepEqual(
+      foundActive.poll.options.map((o) => o.votesCount),
+      [null, null, null],
+    );
+
+    // Expire the poll in DB -> server must reveal real option counts
+    const pastIso = new Date(Date.now() - 60_000).toISOString();
+    await db
+      .prepare('UPDATE post_polls SET expires_at = ? WHERE id = ?')
+      .bind(pastIso, pollId)
+      .run();
+
+    const detailExpiredRes = await app.request(
+      `/api/posts/${postId}`,
+      { headers: { Cookie: `session_token=${voter1Token}` } },
+      makeEnv(),
+    );
+    assert.equal(detailExpiredRes.status, 200);
+    const detailExpired = (await detailExpiredRes.json()) as {
+      post: { poll: PollSummary };
+    };
+    assert.equal(detailExpired.post.poll.hideTotals, true);
+    assert.equal(detailExpired.post.poll.expired, true);
+    assert.deepEqual(
+      detailExpired.post.poll.options.map((o) => o.votesCount),
+      [1, 1, 0],
     );
   });
 });

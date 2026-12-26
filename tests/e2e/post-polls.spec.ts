@@ -469,4 +469,135 @@ test.describe('D1 native post polls E2E', () => {
     await expect(page.getByTestId(`post-poll-results-${postId}`)).toBeVisible();
     await expect(pollCard).toContainText('已结束');
   });
+
+  test('hideTotals poll hides vote counts and percentages after voting until expiration and persists across reload', async ({
+    page,
+  }) => {
+    const captureScreens = process.env.CAPTURE_POLL_SCREENSHOTS === '1';
+    const stamp = Date.now();
+    const authorEmail = `poll-hide-totals-${stamp}@example.com`;
+
+    await loginViaApi(page, authorEmail, `HideTotals${stamp % 1000}`);
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await page.goto('/');
+
+    const skipOnboarding = page.getByRole('button', { name: /跳过|稍后/ });
+    if (await skipOnboarding.isVisible({ timeout: 2500 }).catch(() => false)) {
+      await skipOnboarding.click();
+    }
+
+    await openInlineComposer(page);
+    const composerForm = page.getByTestId('post-composer-form').first();
+    await expect(composerForm).toBeVisible();
+
+    await composerForm.getByTestId('composer-poll-toggle-button').click();
+    await expect(composerForm.getByTestId('composer-poll-panel')).toBeVisible();
+
+    const postText = `盲投测试 ${stamp}：截止前隐藏票数体验如何？`;
+    await composerForm.locator('textarea').fill(postText);
+    await composerForm.getByTestId('composer-poll-option-0').fill('非常赞');
+    await composerForm.getByTestId('composer-poll-option-1').fill('还可以');
+
+    const hideTotalsToggle = composerForm.getByTestId(
+      'composer-poll-hide-totals-toggle',
+    );
+    await expect(hideTotalsToggle).toHaveAttribute('aria-checked', 'false');
+    await hideTotalsToggle.click();
+    await expect(hideTotalsToggle).toHaveAttribute('aria-checked', 'true');
+
+    if (captureScreens) {
+      await composerForm.screenshot({
+        path: '/tmp/poll-composer-hide-totals.png',
+      });
+    }
+
+    const createPostPromise = page.waitForResponse(
+      (res) =>
+        res.url().endsWith('/api/posts') && res.request().method() === 'POST',
+    );
+    await composerForm.locator('button[type="submit"]').click();
+    const createPostRes = await createPostPromise;
+    expect(createPostRes.status()).toBe(201);
+    const createdJson = (await createPostRes.json()) as {
+      post: {
+        id: string;
+        poll: {
+          hideTotals?: boolean;
+          options: Array<{ votesCount: number | null }>;
+        };
+      };
+    };
+    const postId = createdJson.post.id;
+    expect(createdJson.post.poll.hideTotals).toBe(true);
+    expect(createdJson.post.poll.options.map((o) => o.votesCount)).toEqual([
+      null,
+      null,
+    ]);
+
+    const pollCard = page.getByTestId(`post-poll-card-${postId}`);
+    await expect(pollCard).toBeVisible();
+    await expect(
+      pollCard.getByTestId(`poll-hide-totals-notice-${postId}`),
+    ).toContainText('截止后公开票数');
+
+    // Vote directly in feed
+    const votePromise = page.waitForResponse(
+      (res) =>
+        res.url().includes(`/api/posts/${postId}/poll/vote`) &&
+        res.request().method() === 'POST',
+    );
+    await pollCard.getByTestId('poll-option-0').click();
+    const voteRes = await votePromise;
+    expect(voteRes.status()).toBe(200);
+    const voteJson = (await voteRes.json()) as {
+      poll: {
+        hideTotals?: boolean;
+        options: Array<{ votesCount: number | null }>;
+      };
+    };
+    expect(voteJson.poll.hideTotals).toBe(true);
+    expect(voteJson.poll.options.map((o) => o.votesCount)).toEqual([
+      null,
+      null,
+    ]);
+
+    // After voting: own badge and notice shown; progressbar, vote counts, and percentages hidden
+    const resultsContainer = page.getByTestId(`post-poll-results-${postId}`);
+    await expect(resultsContainer).toBeVisible();
+    await expect(
+      resultsContainer.getByTestId('poll-result-option-0'),
+    ).toContainText('已选');
+    await expect(resultsContainer.locator('[role="progressbar"]')).toHaveCount(
+      0,
+    );
+    await expect(resultsContainer).not.toContainText('%');
+    await expect(resultsContainer).not.toContainText('票');
+    await expect(
+      pollCard.getByTestId(`poll-hide-totals-notice-${postId}`),
+    ).toContainText('截止后公开票数');
+    await expect(pollCard).toContainText('1 人参与');
+
+    if (captureScreens) {
+      await pollCard.screenshot({
+        path: '/tmp/poll-feed-hide-totals-voted.png',
+      });
+    }
+
+    // Reload and verify hidden-totals voted state persists
+    await page.reload();
+    const pollCardAfterReload = page.getByTestId(`post-poll-card-${postId}`);
+    await expect(pollCardAfterReload).toBeVisible();
+    const resultsAfterReload = page.getByTestId(`post-poll-results-${postId}`);
+    await expect(resultsAfterReload).toBeVisible();
+    await expect(
+      resultsAfterReload.getByTestId('poll-result-option-0'),
+    ).toContainText('已选');
+    await expect(
+      resultsAfterReload.locator('[role="progressbar"]'),
+    ).toHaveCount(0);
+    await expect(resultsAfterReload).not.toContainText('%');
+    await expect(
+      pollCardAfterReload.getByTestId(`poll-hide-totals-notice-${postId}`),
+    ).toContainText('截止后公开票数');
+  });
 });
