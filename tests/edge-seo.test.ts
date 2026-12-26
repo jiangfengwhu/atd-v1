@@ -22,6 +22,8 @@ import {
   buildTopicSeoUrl,
   buildTopicsIndexSeoDocument,
   buildTopicsIndexSeoUrl,
+  buildUserRssFeedLink,
+  buildUserRssUrl,
   buildUserSeoDocument,
   buildUserSeoUrl,
   classifySeoRoute,
@@ -2901,6 +2903,89 @@ describe('RSS autodiscovery link tags in edge SEO documents', () => {
       ),
     );
     assert.ok(!missingHead.includes('/topics/'));
+  });
+
+  it('injects both site-wide and user personal RSS links on public user profiles, and only site-wide RSS on private profiles', async () => {
+    assert.equal(
+      buildUserRssUrl('https://community.example.com/', 'u-alice'),
+      'https://community.example.com/users/u-alice/rss.xml',
+    );
+    assert.deepEqual(
+      buildUserRssFeedLink(
+        'https://community.example.com',
+        '极客社区',
+        'u-alice',
+        'Alice',
+      ),
+      {
+        title: 'Alice的动态 - 极客社区 RSS',
+        href: 'https://community.example.com/users/u-alice/rss.xml',
+      },
+    );
+
+    const publicUserMock = createUserMockD1({
+      siteName: '极客社区',
+      user: {
+        id: 'u-alice',
+        nickname: 'Alice',
+        bio: 'Web 开发者',
+        avatar_url: '',
+        created_at: '2026-12-01T00:00:00Z',
+        is_private: 0,
+      },
+      postsCount: 2,
+      followersCount: 10,
+      followingCount: 5,
+      recentPosts: [],
+    });
+    const publicUserDoc = await buildUserSeoDocument(
+      publicUserMock.db,
+      'https://community.example.com',
+      'u-alice',
+    );
+    assert.equal(publicUserDoc.status, 200);
+    const publicHead = buildHeadTagsHtml(publicUserDoc);
+    assert.ok(
+      publicHead.includes(
+        '<link rel="alternate" type="application/rss+xml" title="极客社区 - 最新动态 RSS" href="https://community.example.com/rss.xml" />',
+      ),
+    );
+    assert.ok(
+      publicHead.includes(
+        '<link rel="alternate" type="application/rss+xml" title="Alice的动态 - 极客社区 RSS" href="https://community.example.com/users/u-alice/rss.xml" />',
+      ),
+    );
+    assert.ok(
+      publicUserDoc.fallbackHtml.includes(
+        'href="/users/u-alice/rss.xml" type="application/rss+xml"',
+      ),
+    );
+
+    const privateUserMock = createUserMockD1({
+      siteName: '极客社区',
+      user: {
+        id: 'u-secret',
+        nickname: 'SecretUser',
+        bio: '私密简介',
+        avatar_url: '',
+        created_at: '2026-12-01T00:00:00Z',
+        is_private: 1,
+      },
+    });
+    const privateUserDoc = await buildUserSeoDocument(
+      privateUserMock.db,
+      'https://community.example.com',
+      'u-secret',
+    );
+    assert.equal(privateUserDoc.status, 200);
+    const privateHead = buildHeadTagsHtml(privateUserDoc);
+    assert.ok(
+      privateHead.includes(
+        '<link rel="alternate" type="application/rss+xml" title="极客社区 - 最新动态 RSS" href="https://community.example.com/rss.xml" />',
+      ),
+    );
+    assert.ok(!privateHead.includes('/users/u-secret/rss.xml'));
+    assert.ok(!privateUserDoc.fallbackHtml.includes('/users/u-secret/rss.xml'));
   });
 
   it('deduplicates static RSS link in base HTML when applySeoRewriter runs', async () => {

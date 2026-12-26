@@ -7,8 +7,10 @@ import {
   BellRing,
   Bookmark,
   Camera,
+  Check,
   CheckCircle2,
   ChevronRight,
+  Copy,
   CornerDownRight,
   Download,
   Edit3,
@@ -27,6 +29,7 @@ import {
   MoreHorizontal,
   RefreshCw,
   RotateCcw,
+  Rss,
   Search,
   Shield,
   SlidersHorizontal,
@@ -122,6 +125,7 @@ import {
 import {
   buildModerationListHref,
   buildUserHref,
+  buildUserRssHref,
   handleClientNavigation,
 } from '@/lib/routes';
 import {
@@ -388,6 +392,111 @@ const ProfileSelfActionsMenu = React.memo(function ProfileSelfActionsMenu({
           </button>
         </div>
       )}
+    </div>
+  );
+});
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  if (typeof document !== 'undefined') {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', 'true');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    try {
+      const ok = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      return ok;
+    } catch {
+      document.body.removeChild(textarea);
+      return false;
+    }
+  }
+  return false;
+}
+
+const ProfileRssAction = React.memo(function ProfileRssAction({
+  userId,
+  nickname,
+  onToast,
+}: {
+  userId: string;
+  nickname: string;
+  onToast?: ShowToastFn;
+}) {
+  const [copied, setCopied] = React.useState(false);
+  const timerRef = React.useRef<number | null>(null);
+  const rssHref = buildUserRssHref(userId);
+
+  React.useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = React.useCallback(async () => {
+    const fullUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${rssHref}`
+        : rssHref;
+    const ok = await copyTextToClipboard(fullUrl);
+    if (ok) {
+      setCopied(true);
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        timerRef.current = null;
+      }, 2000);
+      onToast?.('已复制个人 RSS 订阅链接', 'success');
+    } else {
+      onToast?.('复制失败，请手动打开 RSS 链接后复制地址', 'error');
+    }
+  }, [onToast, rssHref]);
+
+  return (
+    <div
+      data-testid="profile-rss-control"
+      className="inline-flex h-9 shrink-0 items-center overflow-hidden rounded-xl border border-line-subtle bg-surface"
+    >
+      <a
+        href={rssHref}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-testid="profile-rss-link"
+        title={`订阅 ${nickname} 的 RSS`}
+        className="inline-flex h-full items-center gap-1.5 px-3 text-xs font-semibold text-ink-secondary transition-colors hover:bg-surface-subtle hover:text-accent-text"
+      >
+        <Rss className="h-3.5 w-3.5" />
+        <span>RSS 订阅</span>
+      </a>
+      <button
+        type="button"
+        data-testid="profile-rss-copy-btn"
+        aria-label={`复制 ${nickname} 的 RSS 订阅链接`}
+        title="复制 RSS 订阅链接"
+        onClick={() => void handleCopy()}
+        className="inline-flex h-full items-center justify-center border-l border-line-subtle px-2.5 text-ink-muted transition-colors hover:bg-surface-subtle hover:text-accent-text"
+      >
+        {copied ? (
+          <Check className="h-3.5 w-3.5 text-accent-text" />
+        ) : (
+          <Copy className="h-3.5 w-3.5" />
+        )}
+      </button>
     </div>
   );
 });
@@ -3124,6 +3233,13 @@ function ProfileViewInner({
                         onOpenSafetyLists={() => onOpenSafetyLists?.('blocks')}
                         onOpenDataExport={() => onOpenDataExport?.()}
                       />
+                      {!profile.isPrivate && (
+                        <ProfileRssAction
+                          userId={profile.id}
+                          nickname={profile.nickname}
+                          onToast={onToast}
+                        />
+                      )}
                     </>
                   );
                 })()
@@ -3247,6 +3363,15 @@ function ProfileViewInner({
                       </Button>
                     );
                   })()}
+                  {!profile.isPrivate &&
+                    !profile.isBlockedByMe &&
+                    !profile.hasBlockedMe && (
+                      <ProfileRssAction
+                        userId={profile.id}
+                        nickname={profile.nickname}
+                        onToast={onToast}
+                      />
+                    )}
                   <LazyProfileSafetyActionMenu
                     ariaLabel="用户安全操作"
                     triggerTestId="profile-safety-menu"
