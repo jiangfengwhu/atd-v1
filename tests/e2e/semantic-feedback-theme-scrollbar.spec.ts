@@ -280,7 +280,108 @@ test.describe('Semantic Toast/Banner, Three-State Theme Switcher & Subtle Scroll
     }
 
     await page.setViewportSize({ width: 1600, height: 900 });
-    await page.goto('/', { waitUntil: 'networkidle' });
+    await page.addInitScript(() => {
+      const nonPassiveWheelTargets = new Map<EventTarget, number>();
+      const origAdd = EventTarget.prototype.addEventListener;
+      const origRemove = EventTarget.prototype.removeEventListener;
+      const origGetComputedStyle = window.getComputedStyle.bind(window);
+
+      const trackedMap = new WeakMap<
+        EventTarget,
+        Map<
+          EventListenerOrEventListenerObject,
+          { capture: boolean; nonPassive: boolean }
+        >
+      >();
+
+      EventTarget.prototype.addEventListener = function (
+        type: string,
+        listener: EventListenerOrEventListenerObject | null,
+        options?: boolean | AddEventListenerOptions,
+      ) {
+        if (
+          type === 'wheel' &&
+          listener &&
+          typeof options === 'object' &&
+          options !== null &&
+          options.passive === false
+        ) {
+          let targetMap = trackedMap.get(this);
+          if (!targetMap) {
+            targetMap = new Map();
+            trackedMap.set(this, targetMap);
+          }
+          if (!targetMap.has(listener)) {
+            targetMap.set(listener, {
+              capture: Boolean(options.capture),
+              nonPassive: true,
+            });
+            nonPassiveWheelTargets.set(
+              this,
+              (nonPassiveWheelTargets.get(this) ?? 0) + 1,
+            );
+          }
+        }
+        return origAdd.call(this, type, listener, options);
+      };
+
+      EventTarget.prototype.removeEventListener = function (
+        type: string,
+        listener: EventListenerOrEventListenerObject | null,
+        options?: boolean | EventListenerOptions,
+      ) {
+        if (type === 'wheel' && listener) {
+          const targetMap = trackedMap.get(this);
+          if (targetMap?.has(listener)) {
+            targetMap.delete(listener);
+            const nextCount = (nonPassiveWheelTargets.get(this) ?? 1) - 1;
+            if (nextCount <= 0) {
+              nonPassiveWheelTargets.delete(this);
+            } else {
+              nonPassiveWheelTargets.set(this, nextCount);
+            }
+          }
+        }
+        return origRemove.call(this, type, listener, options);
+      };
+
+      const perfWindow = window as unknown as {
+        __wheelPerfMeasuring: boolean;
+        __wheelGetComputedStyleCalls: number;
+        __getNonPassiveWheelAudit: () => {
+          mainAndAncestorsCount: number;
+          totalActiveCount: number;
+        };
+      };
+
+      perfWindow.__wheelPerfMeasuring = false;
+      perfWindow.__wheelGetComputedStyleCalls = 0;
+
+      window.getComputedStyle = ((elt: Element, pseudoElt?: string | null) => {
+        if (perfWindow.__wheelPerfMeasuring) {
+          perfWindow.__wheelGetComputedStyleCalls += 1;
+        }
+        return origGetComputedStyle(elt, pseudoElt);
+      }) as typeof window.getComputedStyle;
+
+      perfWindow.__getNonPassiveWheelAudit = () => {
+        const main = document.querySelector('main');
+        let mainAndAncestorsCount = 0;
+        let cur: Node | null = main;
+        while (cur) {
+          mainAndAncestorsCount += nonPassiveWheelTargets.get(cur) ?? 0;
+          cur = cur.parentNode;
+        }
+        mainAndAncestorsCount += nonPassiveWheelTargets.get(window) ?? 0;
+        let totalActiveCount = 0;
+        for (const count of nonPassiveWheelTargets.values()) {
+          totalActiveCount += count;
+        }
+        return { mainAndAncestorsCount, totalActiveCount };
+      };
+    });
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
     await expect(page.locator('article').first()).toBeVisible({
       timeout: 10000,
     });
@@ -301,10 +402,62 @@ test.describe('Semantic Toast/Banner, Three-State Theme Switcher & Subtle Scroll
     const rightAside = page.locator('aside').nth(1);
     await expect(leftAside).toBeVisible();
     await expect(rightAside).toBeVisible();
+    const mainBox = await page.locator('main').boundingBox();
     const leftBoxBefore = await leftAside.boundingBox();
     const rightBoxBefore = await rightAside.boundingBox();
+    expect(mainBox).not.toBeNull();
     expect(leftBoxBefore).not.toBeNull();
     expect(rightBoxBefore).not.toBeNull();
+
+    // 0a. Audit non-passive wheel listeners: <main> and its ancestors must have 0,
+    // while non-<main> sibling regions (margins + sidebars) carry the scoped listeners.
+    const listenerAudit = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __getNonPassiveWheelAudit: () => {
+            mainAndAncestorsCount: number;
+            totalActiveCount: number;
+          };
+        }
+      ).__getNonPassiveWheelAudit(),
+    );
+    expect(listenerAudit.mainAndAncestorsCount).toBe(0);
+    expect(listenerAudit.totalActiveCount).toBeGreaterThanOrEqual(4);
+
+    // 0b. Continuous wheel scrolling inside <main> must trigger 0 getComputedStyle calls.
+    if (mainBox) {
+      await page.mouse.move(
+        mainBox.x + mainBox.width / 2,
+        mainBox.y + mainBox.height / 2,
+      );
+      await page.evaluate(() => {
+        const w = window as unknown as {
+          __wheelPerfMeasuring: boolean;
+          __wheelGetComputedStyleCalls: number;
+        };
+        w.__wheelGetComputedStyleCalls = 0;
+        w.__wheelPerfMeasuring = true;
+      });
+      await page.mouse.wheel(0, 120);
+      await page.mouse.wheel(0, 120);
+      await page.mouse.wheel(0, 120);
+      const mainWheelAudit = await page.evaluate(() => {
+        const w = window as unknown as {
+          __wheelPerfMeasuring: boolean;
+          __wheelGetComputedStyleCalls: number;
+        };
+        w.__wheelPerfMeasuring = false;
+        const main = document.querySelector('main');
+        const scrollTop = main?.scrollTop ?? 0;
+        if (main) main.scrollTop = 0;
+        return {
+          getComputedStyleCalls: w.__wheelGetComputedStyleCalls,
+          scrollTop,
+        };
+      });
+      expect(mainWheelAudit.scrollTop).toBeGreaterThan(100);
+      expect(mainWheelAudit.getComputedStyleCalls).toBe(0);
+    }
 
     // 1. Wheel over left outer margin (outside max-w-[1320px]) scrolls <main> down
     await page.mouse.move(20, 420);
@@ -335,6 +488,22 @@ test.describe('Semantic Toast/Banner, Three-State Theme Switcher & Subtle Scroll
       expect(afterLeftSidebarUp).toBeLessThan(afterRightMargin - 120);
     }
 
+    // 4. Wheel over right sidebar (at top boundary scrolling up, or scrolling down at bottom) forwards to <main>
+    if (rightBoxBefore) {
+      const beforeRightSidebar = await page.evaluate(
+        () => document.querySelector('main')?.scrollTop ?? 0,
+      );
+      await page.mouse.move(
+        rightBoxBefore.x + rightBoxBefore.width / 2,
+        rightBoxBefore.y + 180,
+      );
+      await page.mouse.wheel(0, -200);
+      const afterRightSidebarUp = await page.evaluate(
+        () => document.querySelector('main')?.scrollTop ?? 0,
+      );
+      expect(afterRightSidebarUp).toBeLessThan(beforeRightSidebar - 80);
+    }
+
     // Sidebars remain anchored at their top Y position (independent scroll shell preserved)
     const leftBoxAfter = await leftAside.boundingBox();
     const rightBoxAfter = await rightAside.boundingBox();
@@ -344,6 +513,10 @@ test.describe('Semantic Toast/Banner, Three-State Theme Switcher & Subtle Scroll
         2,
       );
     }
+
+    await page.screenshot({
+      path: '/tmp/community-desktop-wheel-layout.png',
+    });
 
     expect(pageErrors).toEqual([]);
   });

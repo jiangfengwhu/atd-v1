@@ -101,6 +101,7 @@ import {
   switchAccount,
 } from '@/lib/authApi';
 import type { AuthPromptContext } from '@/lib/authPrompt';
+import { forwardCommunityWheelEvent } from '@/lib/communityWheelForwarding';
 import {
   deleteSavedSearch,
   detachQuote,
@@ -346,6 +347,7 @@ export function CommunityPage() {
   const lastLoadedDiscoverTopicsKeyRef = React.useRef<number | null>(null);
   const lastLoadedDiscoverUsersKeyRef = React.useRef<number | null>(null);
   const discoverUsersRequestIdRef = React.useRef(0);
+  const isDesktopShellViewport = useMediaQuery('(min-width: 768px)');
   const isDesktopDiscoverViewport = useMediaQuery('(min-width: 1024px)');
   const [editingPost, setEditingPost] = React.useState<PostItem | null>(null);
   const [deletingPost, setDeletingPost] = React.useState<PostItem | null>(null);
@@ -497,7 +499,10 @@ export function CommunityPage() {
     profileUserId: string | null;
   }>({ view: 'feed', profileUserId: null });
   const feedLoadedKeyRef = React.useRef<string | null>(null);
-  const shellRef = React.useRef<HTMLDivElement | null>(null);
+  const leftMarginRef = React.useRef<HTMLDivElement | null>(null);
+  const rightMarginRef = React.useRef<HTMLDivElement | null>(null);
+  const leftAsideRef = React.useRef<HTMLElement | null>(null);
+  const rightSidebarRef = React.useRef<HTMLDivElement | null>(null);
   const mainRef = React.useRef<HTMLElement | null>(null);
   const scrollSnapshotRef = React.useRef<{
     view: Exclude<ActiveNav, 'post'>;
@@ -3244,85 +3249,38 @@ export function CommunityPage() {
     activeTag,
   ]);
 
+  const isWheelForwardingEnabled =
+    isDesktopShellViewport && activeNav !== 'messages';
+
   // On desktop three-column layout (md+), forward vertical wheel events from
   // outer margins, column gaps, and non-scrollable/at-boundary sidebars to the
-  // center <main> scroll container so users can scroll the feed from anywhere.
+  // center <main> scroll container without attaching any non-passive wheel
+  // listener to <main> or its ancestors.
   React.useEffect(() => {
-    const shell = shellRef.current;
-    if (!shell) return;
+    if (!isWheelForwardingEnabled) return;
+
+    const targets = [
+      leftMarginRef.current,
+      rightMarginRef.current,
+      leftAsideRef.current,
+      isDiscoverSidebarMounted ? rightSidebarRef.current : null,
+    ].filter((el): el is HTMLElement => el !== null);
+
+    if (targets.length === 0) return;
 
     const handleWheel = (event: WheelEvent) => {
-      if (event.defaultPrevented || event.ctrlKey || event.metaKey) return;
-      if (event.deltaY === 0) return;
-      if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
-
-      const main = mainRef.current;
-      if (!main) return;
-
-      const mainStyle = window.getComputedStyle(main);
-      if (mainStyle.overflowY !== 'auto' && mainStyle.overflowY !== 'scroll') {
-        return;
-      }
-      if (main.scrollHeight <= main.clientHeight + 1) return;
-
-      const target =
-        event.target instanceof Element
-          ? event.target
-          : event.target instanceof Node
-            ? event.target.parentElement
-            : null;
-      if (!target) return;
-
-      if (main.contains(target)) return;
-
-      if (
-        target.closest(
-          '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
-        )
-      ) {
-        return;
-      }
-
-      let deltaY = event.deltaY;
-      if (event.deltaMode === 1) {
-        deltaY *= 16;
-      } else if (event.deltaMode === 2) {
-        deltaY *= main.clientHeight;
-      }
-
-      let node: Element | null = target;
-      while (node && node !== shell) {
-        const style = window.getComputedStyle(node);
-        const isScrollableY =
-          (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
-          node.scrollHeight > node.clientHeight + 1;
-        if (isScrollableY) {
-          const canScrollDown =
-            deltaY > 0 &&
-            node.scrollTop + node.clientHeight < node.scrollHeight - 1;
-          const canScrollUp = deltaY < 0 && node.scrollTop > 1;
-          if (canScrollDown || canScrollUp) {
-            return;
-          }
-        }
-        node = node.parentElement;
-      }
-
-      const canMainScrollDown =
-        deltaY > 0 &&
-        main.scrollTop + main.clientHeight < main.scrollHeight - 1;
-      const canMainScrollUp = deltaY < 0 && main.scrollTop > 0;
-      if (!canMainScrollDown && !canMainScrollUp) return;
-
-      event.preventDefault();
-      main.scrollTop += deltaY;
+      forwardCommunityWheelEvent(event, mainRef.current);
     };
 
-    shell.addEventListener('wheel', handleWheel, { passive: false });
+    for (const target of targets) {
+      target.addEventListener('wheel', handleWheel, { passive: false });
+    }
     return () => {
-      shell.removeEventListener('wheel', handleWheel);
+      for (const target of targets) {
+        target.removeEventListener('wheel', handleWheel);
+      }
     };
-  }, []);
+  }, [isWheelForwardingEnabled, isDiscoverSidebarMounted]);
 
   React.useEffect(() => {
     if (activeNav !== 'messages' || !user) {
@@ -3534,16 +3492,32 @@ export function CommunityPage() {
   );
 
   return (
-    <div
-      ref={shellRef}
-      className="min-h-screen md:h-screen md:overflow-hidden bg-canvas text-ink-primary"
-    >
+    <div className="min-h-screen md:flex md:h-screen md:overflow-hidden bg-canvas text-ink-primary">
+      {/* Desktop Left Outer Margin Spacer */}
+      <div
+        ref={leftMarginRef}
+        aria-hidden="true"
+        className="hidden md:block flex-1 h-full"
+      />
+
       {/* Three-Column Independent Scroll Shell */}
-      <div className="mx-auto flex min-h-screen md:h-full w-full max-w-[1320px] flex-col md:flex-row md:gap-5 md:px-6 lg:gap-7 lg:px-8">
+      <div
+        className={cn(
+          'flex min-h-screen md:h-full w-full max-w-[1320px] md:shrink-0 flex-col md:flex-row',
+          !(isDiscoverSidebarMounted && activeNav === 'feed') &&
+            'md:pr-6 lg:pr-8',
+        )}
+      >
         {/* Desktop Left Sidebar — Zero /admin links */}
-        <aside className="hidden md:flex md:w-[232px] md:shrink-0 md:h-full md:flex-col md:justify-between py-5">
+        <aside
+          ref={leftAsideRef}
+          className="hidden md:flex md:w-[276px] lg:w-[292px] md:shrink-0 md:h-full md:flex-col md:justify-between md:pl-6 md:pr-5 lg:pl-8 lg:pr-7 py-5"
+        >
           {/* Scrollable Top Navigation Section */}
-          <div className="min-h-0 flex-1 overflow-y-auto space-y-5 pr-1">
+          <div
+            data-wheel-scroll-container="true"
+            className="min-h-0 flex-1 overflow-y-auto space-y-5 pr-1"
+          >
             {/* Brand + Theme Toggle */}
             <div className="flex items-center justify-between gap-2 px-2 py-1">
               <a
@@ -3882,12 +3856,7 @@ export function CommunityPage() {
             </div>
           </header>
 
-          <div
-            className={cn(
-              'flex flex-1 min-h-0 items-start md:h-full',
-              activeNav === 'feed' && 'lg:gap-6',
-            )}
-          >
+          <div className="flex flex-1 min-h-0 items-start md:h-full">
             {/* Independently Scrollable Center Content Column */}
             <main
               ref={mainRef}
@@ -4782,61 +4751,76 @@ export function CommunityPage() {
             </main>
 
             {isDiscoverSidebarMounted && (
-              <ErrorBoundary
-                variant="section"
-                resetKeys={[discoverRefreshKey, activeNav]}
+              <div
+                ref={rightSidebarRef}
+                className={cn(
+                  'hidden lg:h-full lg:shrink-0 lg:pl-6 lg:pr-8',
+                  activeNav === 'feed' && 'lg:block',
+                )}
               >
-                <React.Suspense
-                  fallback={
-                    <aside
-                      aria-hidden="true"
-                      className="hidden lg:block lg:w-[310px] lg:shrink-0"
-                    />
-                  }
+                <ErrorBoundary
+                  variant="section"
+                  resetKeys={[discoverRefreshKey, activeNav]}
                 >
-                  <DiscoverSidebar
-                    {...sharedDiscoverCardProps}
-                    hidden={activeNav !== 'feed'}
-                    searchDraftStore={searchDraftStore}
-                    searchInputRef={desktopSearchInputRef}
-                    activeQuery={activeQuery}
-                    authorFilter={authorFilter}
-                    sinceFilter={sinceFilter}
-                    untilFilter={untilFilter}
-                    langFilter={langFilter}
-                    savedSearches={savedSearches}
-                    savedSearchesLoading={savedSearchesLoading}
-                    savedSearchesError={savedSearchesError}
-                    onRetrySavedSearches={loadSavedSearches}
-                    recentSearches={recentSearches}
-                    onSelectSavedSearch={handleApplySearchSuggestion}
-                    onDeleteSavedSearch={handleDeleteSavedSearch}
-                    deletingSavedSearchId={deletingSavedSearchId}
-                    onSelectRecentSearch={handleApplySearchSuggestion}
-                    onRemoveRecentSearch={handleRemoveRecentSearch}
-                    onClearRecentSearches={handleClearRecentSearches}
-                    canSaveCurrentSearch={hasNonTagFilters}
-                    isCurrentSearchSaved={Boolean(matchedSavedSearch)}
-                    saveCurrentSearchPending={
-                      saveSearchPending ||
-                      Boolean(
-                        matchedSavedSearch &&
-                          deletingSavedSearchId === matchedSavedSearch.id,
-                      )
+                  <React.Suspense
+                    fallback={
+                      <aside
+                        aria-hidden="true"
+                        className="hidden lg:block lg:w-[310px] lg:shrink-0"
+                      />
                     }
-                    onToggleSaveCurrentSearch={handleToggleSaveCurrentSearch}
-                    onSearchSubmit={handleSearchSubmit}
-                    onClearSearch={handleClearSearch}
-                    onClearActiveQueryOnEmpty={handleClearActiveQueryOnEmpty}
-                    onApplyStructuredFilters={applyStructuredFilters}
-                    onOpenShortcutsHelp={handleOpenShortcutsHelp}
-                  />
-                </React.Suspense>
-              </ErrorBoundary>
+                  >
+                    <DiscoverSidebar
+                      {...sharedDiscoverCardProps}
+                      hidden={activeNav !== 'feed'}
+                      searchDraftStore={searchDraftStore}
+                      searchInputRef={desktopSearchInputRef}
+                      activeQuery={activeQuery}
+                      authorFilter={authorFilter}
+                      sinceFilter={sinceFilter}
+                      untilFilter={untilFilter}
+                      langFilter={langFilter}
+                      savedSearches={savedSearches}
+                      savedSearchesLoading={savedSearchesLoading}
+                      savedSearchesError={savedSearchesError}
+                      onRetrySavedSearches={loadSavedSearches}
+                      recentSearches={recentSearches}
+                      onSelectSavedSearch={handleApplySearchSuggestion}
+                      onDeleteSavedSearch={handleDeleteSavedSearch}
+                      deletingSavedSearchId={deletingSavedSearchId}
+                      onSelectRecentSearch={handleApplySearchSuggestion}
+                      onRemoveRecentSearch={handleRemoveRecentSearch}
+                      onClearRecentSearches={handleClearRecentSearches}
+                      canSaveCurrentSearch={hasNonTagFilters}
+                      isCurrentSearchSaved={Boolean(matchedSavedSearch)}
+                      saveCurrentSearchPending={
+                        saveSearchPending ||
+                        Boolean(
+                          matchedSavedSearch &&
+                            deletingSavedSearchId === matchedSavedSearch.id,
+                        )
+                      }
+                      onToggleSaveCurrentSearch={handleToggleSaveCurrentSearch}
+                      onSearchSubmit={handleSearchSubmit}
+                      onClearSearch={handleClearSearch}
+                      onClearActiveQueryOnEmpty={handleClearActiveQueryOnEmpty}
+                      onApplyStructuredFilters={applyStructuredFilters}
+                      onOpenShortcutsHelp={handleOpenShortcutsHelp}
+                    />
+                  </React.Suspense>
+                </ErrorBoundary>
+              </div>
             )}
           </div>
         </div>
       </div>
+
+      {/* Desktop Right Outer Margin Spacer */}
+      <div
+        ref={rightMarginRef}
+        aria-hidden="true"
+        className="hidden md:block flex-1 h-full"
+      />
 
       {/* Mobile Bottom Navigation */}
       {!isMobileImmersiveChat && (

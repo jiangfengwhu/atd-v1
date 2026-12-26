@@ -874,6 +874,7 @@ function DiscoverSidebarInner({
     <aside
       aria-label="发现导航"
       aria-hidden={hidden || undefined}
+      data-wheel-scroll-container="true"
       className={cn(
         'hidden lg:w-[310px] lg:shrink-0 lg:h-full lg:overflow-y-auto py-5 space-y-4',
         !hidden && 'lg:block',
