@@ -1,4 +1,8 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 
 export type DmPolicy = 'everyone' | 'following' | 'none';
 
@@ -70,16 +74,32 @@ export function evaluateDmPermission(params: {
   };
 }
 
+export interface DmPermissionPreflightResult {
+  permission: DmPermissionResult;
+  dmPolicy: DmPolicy;
+  recipientFollowsSender: boolean;
+  isBlocked: boolean;
+}
+
+export interface DmPermissionsBatchPreflightResult {
+  permissions: Map<string, DmPermissionResult>;
+  policyMap: Map<string, DmPolicy>;
+  followsSenderSet: Set<string>;
+  blockedSet: Set<string>;
+}
+
 /**
- * Checks whether senderId is permitted to send a DM (or share a post via DM)
- * to recipientId, taking into account bidirectional blocks and recipient's dm_policy.
+ * Builds the 3 D1 statements required to check DM permission from senderId to recipientId:
+ * [0] recipient user_profiles.dm_policy
+ * [1] recipient follows sender in user_follows
+ * [2] bidirectional block in user_blocks
  */
-export async function checkDmPermission(
+export function buildDmPermissionStatements(
   db: D1Database,
   senderId: string,
   recipientId: string,
-): Promise<DmPermissionResult> {
-  const [profileRes, followRes, blockRes] = await db.batch([
+): [D1PreparedStatement, D1PreparedStatement, D1PreparedStatement] {
+  return [
     db
       .prepare('SELECT dm_policy FROM user_profiles WHERE user_id = ? LIMIT 1')
       .bind(recipientId),
@@ -96,35 +116,68 @@ export async function checkDmPermission(
          LIMIT 1`,
       )
       .bind(senderId, recipientId, recipientId, senderId),
-  ]);
-
-  const profileRow = profileRes.results?.[0] as
-    | { dm_policy?: string | null }
-    | undefined;
-  const followRow = followRes.results?.[0] as { ok: number } | undefined;
-  const blockRow = blockRes.results?.[0] as { ok: number } | undefined;
-
-  return evaluateDmPermission({
-    dmPolicy: normalizeDmPolicy(profileRow?.dm_policy),
-    recipientFollowsSender: Boolean(followRow?.ok),
-    isBlocked: Boolean(blockRow?.ok),
-  });
+  ];
 }
 
 /**
- * Batch-checks DM permission from senderId to multiple recipientIds in a single D1 batch.
+ * Parses the 3 D1Result entries produced by `buildDmPermissionStatements`,
+ * returning both the evaluated permission and the underlying dmPolicy / follow / block state.
  */
-export async function checkDmPermissionsBatch(
+export function parseDmPermissionResults(
+  results: readonly D1Result[],
+): DmPermissionPreflightResult {
+  const profileRow = results[0]?.results?.[0] as
+    | { dm_policy?: string | null }
+    | undefined;
+  const followRow = results[1]?.results?.[0] as { ok: number } | undefined;
+  const blockRow = results[2]?.results?.[0] as { ok: number } | undefined;
+
+  const dmPolicy = normalizeDmPolicy(profileRow?.dm_policy);
+  const recipientFollowsSender = Boolean(followRow?.ok);
+  const isBlocked = Boolean(blockRow?.ok);
+
+  return {
+    permission: evaluateDmPermission({
+      dmPolicy,
+      recipientFollowsSender,
+      isBlocked,
+    }),
+    dmPolicy,
+    recipientFollowsSender,
+    isBlocked,
+  };
+}
+
+/**
+ * Checks whether senderId is permitted to send a DM (or share a post via DM)
+ * to recipientId, taking into account bidirectional blocks and recipient's dm_policy.
+ */
+export async function checkDmPermission(
   db: D1Database,
   senderId: string,
-  recipientIds: string[],
-): Promise<Map<string, DmPermissionResult>> {
-  const result = new Map<string, DmPermissionResult>();
-  if (recipientIds.length === 0) return result;
+  recipientId: string,
+): Promise<DmPermissionResult> {
+  const results = await db.batch(
+    buildDmPermissionStatements(db, senderId, recipientId),
+  );
+  return parseDmPermissionResults(results).permission;
+}
 
+/**
+ * Builds the 3 D1 statements required to batch-check DM permissions from senderId
+ * to multiple recipientIds:
+ * [0] recipients user_profiles.dm_policy
+ * [1] recipients following sender in user_follows
+ * [2] bidirectional blocks between sender and recipients in user_blocks
+ */
+export function buildDmPermissionsBatchStatements(
+  db: D1Database,
+  senderId: string,
+  recipientIds: readonly string[],
+): D1PreparedStatement[] {
+  if (recipientIds.length === 0) return [];
   const placeholders = recipientIds.map(() => '?').join(', ');
-
-  const [profilesRes, followsRes, blocksRes] = await db.batch([
+  return [
     db
       .prepare(
         `SELECT user_id, dm_policy FROM user_profiles WHERE user_id IN (${placeholders})`,
@@ -142,25 +195,41 @@ export async function checkDmPermissionsBatch(
             OR (blocked_id = ? AND blocker_id IN (${placeholders}))`,
       )
       .bind(senderId, ...recipientIds, senderId, ...recipientIds),
-  ]);
+  ];
+}
 
+/**
+ * Parses the 3 D1Result entries produced by `buildDmPermissionsBatchStatements`,
+ * returning evaluated permissions plus the reusable policyMap and followsSenderSet.
+ */
+export function parseDmPermissionsBatchResults(
+  senderId: string,
+  recipientIds: readonly string[],
+  results: readonly D1Result[],
+): DmPermissionsBatchPreflightResult {
+  const permissions = new Map<string, DmPermissionResult>();
   const policyMap = new Map<string, DmPolicy>();
-  for (const row of (profilesRes.results ?? []) as Array<{
+  const followsSenderSet = new Set<string>();
+  const blockedSet = new Set<string>();
+
+  if (recipientIds.length === 0) {
+    return { permissions, policyMap, followsSenderSet, blockedSet };
+  }
+
+  for (const row of (results[0]?.results ?? []) as Array<{
     user_id: string;
     dm_policy?: string | null;
   }>) {
     policyMap.set(row.user_id, normalizeDmPolicy(row.dm_policy));
   }
 
-  const followsSenderSet = new Set<string>();
-  for (const row of (followsRes.results ?? []) as Array<{
+  for (const row of (results[1]?.results ?? []) as Array<{
     follower_id: string;
   }>) {
     followsSenderSet.add(row.follower_id);
   }
 
-  const blockedSet = new Set<string>();
-  for (const row of (blocksRes.results ?? []) as Array<{
+  for (const row of (results[2]?.results ?? []) as Array<{
     blocker_id: string;
     blocked_id: string;
   }>) {
@@ -172,7 +241,7 @@ export async function checkDmPermissionsBatch(
   }
 
   for (const recipientId of recipientIds) {
-    result.set(
+    permissions.set(
       recipientId,
       evaluateDmPermission({
         dmPolicy: policyMap.get(recipientId) ?? 'everyone',
@@ -182,5 +251,21 @@ export async function checkDmPermissionsBatch(
     );
   }
 
-  return result;
+  return { permissions, policyMap, followsSenderSet, blockedSet };
+}
+
+/**
+ * Batch-checks DM permission from senderId to multiple recipientIds in a single D1 batch.
+ */
+export async function checkDmPermissionsBatch(
+  db: D1Database,
+  senderId: string,
+  recipientIds: string[],
+): Promise<Map<string, DmPermissionResult>> {
+  if (recipientIds.length === 0) return new Map<string, DmPermissionResult>();
+  const results = await db.batch(
+    buildDmPermissionsBatchStatements(db, senderId, recipientIds),
+  );
+  return parseDmPermissionsBatchResults(senderId, recipientIds, results)
+    .permissions;
 }

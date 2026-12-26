@@ -19,16 +19,21 @@ import {
 import { runInBackground } from '../lib/background';
 import { projectProtectedContent } from '../lib/content-protection';
 import {
+  buildDmConversationStatePreflightStatements,
   buildDmRequestCountStatement,
+  buildDmRequestCountsBatchStatement,
   getDmConversationState,
   getDmRequestCount,
-  syncDmConversationStatesOnSend,
+  parseUserCountResultMap,
+  prepareDmConversationStateWrites,
 } from '../lib/dm-conversation-state';
 import {
+  buildDmPermissionStatements,
   checkDmPermission,
   evaluateDmPermission,
   isValidDmPolicy,
   normalizeDmPolicy,
+  parseDmPermissionResults,
 } from '../lib/dm-privacy';
 import {
   canViewPostVisibility,
@@ -76,6 +81,39 @@ export function buildMessagesUnreadCountStatement(
          )`,
     )
     .bind(userId, userId, userId);
+}
+
+export function buildMessagesUnreadCountsBatchStatement(
+  db: D1Database,
+  userIds: readonly string[],
+): D1PreparedStatement {
+  const uniqueUserIds = Array.from(new Set(userIds.filter(Boolean)));
+  if (uniqueUserIds.length === 0) {
+    return db.prepare("SELECT '' AS user_id, 0 AS cnt WHERE 0");
+  }
+  const placeholders = uniqueUserIds.map(() => '?').join(', ');
+  return db
+    .prepare(
+      `SELECT direct_messages.receiver_id AS user_id, COUNT(*) AS cnt
+       FROM direct_messages
+       WHERE direct_messages.receiver_id IN (${placeholders})
+         AND direct_messages.is_read = 0
+         AND direct_messages.deleted_by_receiver = 0
+         AND direct_messages.recalled_at IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE ub.blocker_id = direct_messages.receiver_id
+             AND ub.blocked_id = direct_messages.sender_id
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM dm_conversation_states dcs
+           WHERE dcs.user_id = direct_messages.receiver_id
+             AND dcs.peer_id = direct_messages.sender_id
+             AND (dcs.request_status IN ('request', 'declined') OR dcs.muted_at IS NOT NULL)
+         )
+       GROUP BY direct_messages.receiver_id`,
+    )
+    .bind(...uniqueUserIds);
 }
 
 export async function getMessagesUnreadCount(
@@ -2085,21 +2123,32 @@ messageRoutes.post('/with/:peerId', async (c) => {
     return c.json({ error: '不能给自己发送私信' }, 400);
   }
 
-  const peer = await c.env.DB.prepare(
-    'SELECT id FROM users WHERE id = ? LIMIT 1',
-  )
-    .bind(peerId)
-    .first<{ id: string }>();
+  const statePreflight = buildDmConversationStatePreflightStatements(c.env.DB, {
+    senderId: user.id,
+    recipientIds: [peerId],
+    includeProfilesAndFollows: false,
+  });
+
+  const preflightResults = await c.env.DB.batch([
+    c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1').bind(peerId),
+    ...buildDmPermissionStatements(c.env.DB, user.id, peerId),
+    ...statePreflight.statements,
+  ]);
+
+  const peer = preflightResults[0]?.results?.[0] as { id: string } | undefined;
   if (!peer) {
     return c.json({ error: '接收用户不存在' }, 404);
   }
 
-  const permission = await checkDmPermission(c.env.DB, user.id, peerId);
-  if (!permission.canMessage) {
+  const permissionPreflight = parseDmPermissionResults(
+    preflightResults.slice(1, 4),
+  );
+  if (!permissionPreflight.permission.canMessage) {
     return c.json(
       {
         error:
-          permission.reason ?? '由于隐私或安全限制，暂时无法向该用户发送私信',
+          permissionPreflight.permission.reason ??
+          '由于隐私或安全限制，暂时无法向该用户发送私信',
       },
       403,
     );
@@ -2127,21 +2176,28 @@ messageRoutes.post('/with/:peerId', async (c) => {
   const msgId = crypto.randomUUID();
   const nowIso = new Date().toISOString();
 
-  const stateOutcome = await syncDmConversationStatesOnSend(c.env.DB, {
-    senderId: user.id,
-    recipientIds: [peerId],
-    nowIso,
-  });
+  const { writeStatements: stateWriteStatements, outcome: stateOutcome } =
+    prepareDmConversationStateWrites(c.env.DB, {
+      senderId: user.id,
+      uniqueRecipientIds: statePreflight.uniqueRecipientIds,
+      nowIso,
+      preflightResults: preflightResults.slice(4),
+      policyMap: new Map([[peerId, permissionPreflight.dmPolicy]]),
+      followsSenderSet: permissionPreflight.recipientFollowsSender
+        ? new Set([peerId])
+        : new Set(),
+    });
   const receiverState = stateOutcome.recipients.get(peerId) ?? {
     requestStatus: 'accepted' as DmRequestStatus,
     isMuted: false,
   };
 
-  await c.env.DB.prepare(
-    `INSERT INTO direct_messages (id, conversation_key, sender_id, receiver_id, content, images_json, is_read, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
-  )
-    .bind(
+  await c.env.DB.batch([
+    ...stateWriteStatements,
+    c.env.DB.prepare(
+      `INSERT INTO direct_messages (id, conversation_key, sender_id, receiver_id, content, images_json, is_read, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+    ).bind(
       msgId,
       convKey,
       user.id,
@@ -2149,8 +2205,8 @@ messageRoutes.post('/with/:peerId', async (c) => {
       content,
       JSON.stringify(images),
       nowIso,
-    )
-    .run();
+    ),
+  ]);
 
   const messagePayload = {
     id: msgId,
@@ -2177,17 +2233,17 @@ messageRoutes.post('/with/:peerId', async (c) => {
   runInBackground(
     c,
     async () => {
-      const [
-        receiverUnread,
-        senderUnread,
-        receiverRequestCount,
-        senderRequestCount,
-      ] = await Promise.all([
-        getMessagesUnreadCount(c.env.DB, peerId),
-        getMessagesUnreadCount(c.env.DB, user.id),
-        getDmRequestCount(c.env.DB, peerId),
-        getDmRequestCount(c.env.DB, user.id),
+      const countUserIds = [peerId, user.id];
+      const [unreadCountsRes, requestCountsRes] = await c.env.DB.batch([
+        buildMessagesUnreadCountsBatchStatement(c.env.DB, countUserIds),
+        buildDmRequestCountsBatchStatement(c.env.DB, countUserIds),
       ]);
+      const unreadMap = parseUserCountResultMap(unreadCountsRes);
+      const requestCountMap = parseUserCountResultMap(requestCountsRes);
+      const receiverUnread = unreadMap.get(peerId) ?? 0;
+      const senderUnread = unreadMap.get(user.id) ?? 0;
+      const receiverRequestCount = requestCountMap.get(peerId) ?? 0;
+      const senderRequestCount = requestCountMap.get(user.id) ?? 0;
 
       const shouldNotifyReceiver = receiverState.requestStatus !== 'declined';
       const [receiverPushRes] = await Promise.all([
