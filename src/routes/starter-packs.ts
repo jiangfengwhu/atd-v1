@@ -503,7 +503,7 @@ starterPackRoutes.get('/directory', async (c) => {
     c.env.DB.prepare(
       `SELECT COUNT(*) AS cnt
        FROM starter_packs sp
-       JOIN users u ON u.id = sp.owner_id
+       CROSS JOIN users u ON u.id = sp.owner_id
        WHERE u.status = 'active'
          AND u.is_private = 0
          ${blockFilterClause}
@@ -527,7 +527,7 @@ starterPackRoutes.get('/directory', async (c) => {
                CROSS JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
                WHERE spm.pack_id = sp.id) AS members_count
        FROM starter_packs sp
-       JOIN users u ON u.id = sp.owner_id
+       CROSS JOIN users u ON u.id = sp.owner_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
        WHERE u.status = 'active'

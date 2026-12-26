@@ -767,7 +767,7 @@ WHERE ts.posts_count > 0
   )`;
 
 const INDEXABLE_STARTER_PACKS_FROM_WHERE = `FROM starter_packs sp
-JOIN users u ON u.id = sp.owner_id
+CROSS JOIN users u ON u.id = sp.owner_id
 WHERE u.status = 'active'
   AND u.is_private = 0
   AND EXISTS (

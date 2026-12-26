@@ -2360,7 +2360,7 @@ export async function buildStarterPacksIndexSeoDocument(
     db.prepare(
       `SELECT COUNT(*) AS cnt
        FROM starter_packs sp
-       JOIN users u ON u.id = sp.owner_id
+       CROSS JOIN users u ON u.id = sp.owner_id
        WHERE u.status = 'active'
          AND u.is_private = 0
          AND EXISTS (
@@ -2380,7 +2380,7 @@ export async function buildStarterPacksIndexSeoDocument(
                  JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
                  WHERE spm.pack_id = sp.id) AS members_count
          FROM starter_packs sp
-         JOIN users u ON u.id = sp.owner_id
+         CROSS JOIN users u ON u.id = sp.owner_id
          WHERE u.status = 'active'
            AND u.is_private = 0
            AND EXISTS (
