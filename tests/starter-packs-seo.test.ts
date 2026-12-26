@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
 import type {
   D1Database,
   D1PreparedStatement,
@@ -7,6 +8,7 @@ import type {
   Fetcher,
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
+import { getPlatformProxy } from 'wrangler';
 import {
   buildEdgeSeoCacheKey,
   buildHeadTagsHtml,
@@ -17,6 +19,7 @@ import {
   classifySeoRoute,
   handleEdgeSeoRequest,
 } from '../src/lib/edge-seo';
+import { seoRoutes } from '../src/routes/seo';
 import type { AppEnv } from '../src/types';
 
 function createMockStarterPackDb(options: {
@@ -617,5 +620,314 @@ describe('Starter Packs Edge SEO (/starter-packs & /starter-packs/:id)', () => {
     assert.ok(homeDoc.fallbackHtml.includes('href="/topics"'));
     assert.ok(homeDoc.fallbackHtml.includes('href="/starter-packs"'));
     assert.ok(homeDoc.fallbackHtml.includes('href="/rss.xml"'));
+  });
+});
+
+describe('Starter Packs Edge SEO & Sitemap EXPLAIN QUERY PLAN regressions (local D1)', () => {
+  let proxy: Awaited<ReturnType<typeof getPlatformProxy>> | null = null;
+  let db: D1Database;
+  const runPrefix = `sp_seo_eqp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  function createBatchCapturingDb(rawDb: D1Database): {
+    db: D1Database;
+    queries: Array<{ sql: string; params: unknown[]; rowsRead: number }>;
+  } {
+    const queries: Array<{ sql: string; params: unknown[]; rowsRead: number }> =
+      [];
+
+    function wrapStmt(
+      stmt: D1PreparedStatement,
+      sql: string,
+      params: unknown[] = [],
+    ): D1PreparedStatement {
+      return new Proxy(stmt, {
+        get(target, prop, receiver) {
+          if (prop === '__rawStmt') return target;
+          if (prop === '__sql') return sql;
+          if (prop === '__params') return params;
+          if (prop === 'bind') {
+            return (...values: unknown[]) =>
+              wrapStmt(target.bind(...values), sql, values);
+          }
+          if (prop === 'all') {
+            return async <T = unknown>() => {
+              const res = await target.all<T>();
+              queries.push({
+                sql,
+                params,
+                rowsRead: Number(res.meta?.rows_read ?? 0),
+              });
+              return res;
+            };
+          }
+          if (prop === 'first') {
+            return async <T = unknown>(colName?: string) => {
+              const res =
+                colName !== undefined
+                  ? await target.first<T>(colName)
+                  : await target.first<T>();
+              queries.push({ sql, params, rowsRead: 0 });
+              return res;
+            };
+          }
+          const val = Reflect.get(target, prop, receiver);
+          return typeof val === 'function' ? val.bind(target) : val;
+        },
+      });
+    }
+
+    const wrapped = new Proxy(rawDb, {
+      get(target, prop, receiver) {
+        if (prop === 'prepare') {
+          return (sql: string) => wrapStmt(target.prepare(sql), sql, []);
+        }
+        if (prop === 'batch') {
+          return async <T = unknown>(
+            statements: D1PreparedStatement[],
+          ): Promise<D1Result<T>[]> => {
+            const meta = statements.map((s) => {
+              const ws = s as unknown as {
+                __rawStmt?: D1PreparedStatement;
+                __sql?: string;
+                __params?: unknown[];
+              };
+              return {
+                raw: ws.__rawStmt ?? s,
+                sql: ws.__sql ?? '',
+                params: ws.__params ?? [],
+              };
+            });
+            const results = await target.batch<T>(meta.map((m) => m.raw));
+            for (let i = 0; i < meta.length; i += 1) {
+              queries.push({
+                sql: meta[i].sql,
+                params: meta[i].params,
+                rowsRead: Number(results[i]?.meta?.rows_read ?? 0),
+              });
+            }
+            return results;
+          };
+        }
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+
+    return { db: wrapped, queries };
+  }
+
+  async function explainQueryPlan(
+    sql: string,
+    params: unknown[],
+  ): Promise<string> {
+    const res = await db
+      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .bind(...params)
+      .all<{ detail: string }>();
+    return (res.results ?? []).map((r) => String(r.detail)).join(' | ');
+  }
+
+  before(async () => {
+    proxy = await getPlatformProxy({
+      configPath: path.resolve(process.cwd(), 'wrangler.toml'),
+      persist: { path: path.resolve(process.cwd(), '.wrangler/state/v3') },
+    });
+    db = (proxy.env as { DB: D1Database }).DB;
+
+    const now = new Date(Date.now() + 9_000_000).toISOString();
+    const ownerId = `${runPrefix}_owner`;
+    const memberId = `${runPrefix}_member`;
+    const packId = `${runPrefix}_pack`;
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, is_private, status, followers_count, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 0, 'active', 0, ?, ?)`,
+        )
+        .bind(
+          ownerId,
+          `${ownerId}@example.com`,
+          'SEO测试作者',
+          'seo测试作者',
+          `seed-${ownerId}`,
+          now,
+          now,
+        ),
+      db
+        .prepare(
+          `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, is_private, status, followers_count, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 0, 'active', 0, ?, ?)`,
+        )
+        .bind(
+          memberId,
+          `${memberId}@example.com`,
+          'SEO测试成员',
+          'seo测试成员',
+          `seed-${memberId}`,
+          now,
+          now,
+        ),
+      db
+        .prepare(
+          `INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(packId, ownerId, 'SEO索引测试关注包', 'desc', now, now),
+      db
+        .prepare(
+          `INSERT INTO starter_pack_members (pack_id, member_user_id, added_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(packId, memberId, now),
+    ]);
+  });
+
+  after(async () => {
+    try {
+      if (db) {
+        await db.batch([
+          db
+            .prepare('DELETE FROM starter_pack_members WHERE pack_id LIKE ?')
+            .bind(`${runPrefix}_%`),
+          db
+            .prepare('DELETE FROM starter_packs WHERE id LIKE ?')
+            .bind(`${runPrefix}_%`),
+          db
+            .prepare('DELETE FROM users WHERE id LIKE ?')
+            .bind(`${runPrefix}_%`),
+        ]);
+      }
+    } finally {
+      if (proxy) {
+        await proxy.dispose();
+        proxy = null;
+      }
+    }
+  });
+
+  it('Edge SEO directory (/starter-packs) uses idx_starter_packs_updated_created_id with CROSS JOIN users and zero temp B-tree', async () => {
+    const capture = createBatchCapturingDb(db);
+    const doc = await buildStarterPacksIndexSeoDocument(
+      capture.db,
+      'https://community.example.com',
+      new URLSearchParams('page=1'),
+      { visitorMode: 'crawler' },
+    );
+
+    assert.equal(doc.status, 200);
+    assert.ok(doc.fallbackHtml.includes(`${runPrefix}_pack`));
+
+    const countQuery = capture.queries.find(
+      (q) =>
+        q.sql.includes('COUNT(*) AS cnt') &&
+        q.sql.includes('FROM starter_packs sp'),
+    );
+    const listQuery = capture.queries.find(
+      (q) =>
+        q.sql.includes('FROM starter_packs sp') &&
+        q.sql.includes(
+          'ORDER BY sp.updated_at DESC, sp.created_at DESC, sp.id DESC',
+        ),
+    );
+    assert.ok(countQuery, 'Expected Edge SEO count query to be captured');
+    assert.ok(listQuery, 'Expected Edge SEO list query to be captured');
+    assert.ok(
+      countQuery.sql.includes('CROSS JOIN users u ON u.id = sp.owner_id'),
+    );
+    assert.ok(
+      listQuery.sql.includes('CROSS JOIN users u ON u.id = sp.owner_id'),
+    );
+
+    const listPlan = await explainQueryPlan(listQuery.sql, listQuery.params);
+    assert.ok(
+      listPlan.includes(
+        'SCAN sp USING INDEX idx_starter_packs_updated_created_id',
+      ),
+      `Expected Edge SEO list EQP to scan idx_starter_packs_updated_created_id, got: ${listPlan}`,
+    );
+    assert.ok(
+      listPlan.includes('SEARCH u USING INDEX sqlite_autoindex_users_1 (id=?)'),
+      `Expected Edge SEO list EQP to search u by PK, got: ${listPlan}`,
+    );
+    assert.ok(
+      !listPlan.includes('idx_users_status'),
+      `Expected Edge SEO list EQP not to use idx_users_status, got: ${listPlan}`,
+    );
+    assert.ok(
+      !listPlan.includes('USE TEMP B-TREE FOR ORDER BY'),
+      `Expected Edge SEO list EQP not to use temp B-tree for ORDER BY, got: ${listPlan}`,
+    );
+
+    const countPlan = await explainQueryPlan(countQuery.sql, countQuery.params);
+    assert.ok(
+      countPlan.includes(
+        'SEARCH u USING INDEX sqlite_autoindex_users_1 (id=?)',
+      ),
+      `Expected Edge SEO count EQP to search u by PK, got: ${countPlan}`,
+    );
+    assert.ok(
+      !countPlan.includes('idx_users_status'),
+      `Expected Edge SEO count EQP not to use idx_users_status, got: ${countPlan}`,
+    );
+  });
+
+  it('Sitemap starter-packs shard (/sitemap-starter-packs-1.xml) uses idx_starter_packs_updated_created_id with CROSS JOIN users and zero temp B-tree', async () => {
+    const app = new Hono<AppEnv>();
+    app.route('/', seoRoutes);
+
+    const capture = createBatchCapturingDb(db);
+    const res = await app.fetch(
+      new Request('https://community.example.com/sitemap-starter-packs-1.xml'),
+      { DB: capture.db } as AppEnv['Bindings'],
+    );
+    assert.equal(res.status, 200);
+    const xml = await res.text();
+    assert.ok(
+      xml.includes(`/starter-packs/${runPrefix}_pack`),
+      'Expected sitemap shard XML to include seeded starter pack',
+    );
+
+    const shardQuery = capture.queries.find(
+      (q) =>
+        q.sql.includes('FROM starter_packs sp') &&
+        q.sql.includes(
+          'ORDER BY sp.updated_at DESC, sp.created_at DESC, sp.id DESC',
+        ),
+    );
+    assert.ok(shardQuery, 'Expected sitemap shard query to be captured');
+    assert.ok(
+      shardQuery.sql.includes('CROSS JOIN users u ON u.id = sp.owner_id'),
+    );
+
+    const shardPlan = await explainQueryPlan(shardQuery.sql, shardQuery.params);
+    assert.ok(
+      shardPlan.includes(
+        'SCAN sp USING INDEX idx_starter_packs_updated_created_id',
+      ),
+      `Expected sitemap shard EQP to scan idx_starter_packs_updated_created_id, got: ${shardPlan}`,
+    );
+    assert.ok(
+      shardPlan.includes(
+        'SEARCH u USING INDEX sqlite_autoindex_users_1 (id=?)',
+      ),
+      `Expected sitemap shard EQP to search u by PK, got: ${shardPlan}`,
+    );
+    assert.ok(
+      !shardPlan.includes('idx_users_status'),
+      `Expected sitemap shard EQP not to use idx_users_status, got: ${shardPlan}`,
+    );
+    assert.ok(
+      !shardPlan.includes('USE TEMP B-TREE FOR ORDER BY'),
+      `Expected sitemap shard EQP not to use temp B-tree for ORDER BY, got: ${shardPlan}`,
+    );
+
+    // Out-of-range sitemap shard should still return 404
+    const res404 = await app.fetch(
+      new Request(
+        'https://community.example.com/sitemap-starter-packs-9999.xml',
+      ),
+      { DB: db } as AppEnv['Bindings'],
+    );
+    assert.equal(res404.status, 404);
   });
 });

@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
@@ -18,6 +22,7 @@ interface CapturedQuery {
   sql: string;
   params: unknown[];
   rowCount: number;
+  rowsRead?: number;
 }
 
 function createQueryCapturingDb(db: D1Database): {
@@ -34,6 +39,9 @@ function createQueryCapturingDb(db: D1Database): {
           const wrapStmt = (rawStmt: ReturnType<D1Database['prepare']>) =>
             new Proxy(rawStmt, {
               get(stmtTarget, stmtProp, stmtReceiver) {
+                if (stmtProp === '__rawStmt') return stmtTarget;
+                if (stmtProp === '__sql') return sql;
+                if (stmtProp === '__params') return boundParams;
                 if (stmtProp === 'bind') {
                   return (...params: unknown[]) => {
                     boundParams = params;
@@ -47,6 +55,7 @@ function createQueryCapturingDb(db: D1Database): {
                       sql,
                       params: boundParams,
                       rowCount: (res.results ?? []).length,
+                      rowsRead: Number(res.meta?.rows_read ?? 0),
                     });
                     return res;
                   };
@@ -70,6 +79,35 @@ function createQueryCapturingDb(db: D1Database): {
               },
             });
           return wrapStmt(stmt);
+        };
+      }
+      if (prop === 'batch') {
+        return async <T = unknown>(
+          statements: D1PreparedStatement[],
+        ): Promise<D1Result<T>[]> => {
+          const metaList = statements.map((s) => {
+            const wrappedStmt = s as unknown as {
+              __rawStmt?: D1PreparedStatement;
+              __sql?: string;
+              __params?: unknown[];
+            };
+            return {
+              raw: wrappedStmt.__rawStmt ?? s,
+              sql: wrappedStmt.__sql ?? '',
+              params: wrappedStmt.__params ?? [],
+            };
+          });
+          const results = await target.batch<T>(metaList.map((m) => m.raw));
+          for (let i = 0; i < metaList.length; i += 1) {
+            const res = results[i];
+            queries.push({
+              sql: metaList[i].sql,
+              params: metaList[i].params,
+              rowCount: (res?.results ?? []).length,
+              rowsRead: Number(res?.meta?.rows_read ?? 0),
+            });
+          }
+          return results;
         };
       }
       const val = Reflect.get(target, prop, receiver);
@@ -1289,5 +1327,329 @@ describe('User Starter Packs API (/api/starter-packs)', () => {
     assert.ok(allIds.includes(validPackB));
     assert.ok(!allIds.includes(emptyPack));
     assert.ok(!allIds.includes(privOwnerPack));
+  });
+
+  it('EXPLAIN QUERY PLAN: GET /api/starter-packs/directory uses idx_starter_packs_updated_created_id with CROSS JOIN users and zero temp B-tree sort', async () => {
+    const idxRow = await db
+      .prepare(
+        `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_starter_packs_updated_created_id'`,
+      )
+      .first<{ name: string }>();
+    assert.equal(
+      idxRow?.name,
+      'idx_starter_packs_updated_created_id',
+      'Migration 0100 index idx_starter_packs_updated_created_id must exist',
+    );
+
+    const viewerId = uid('eqp_dir_viewer');
+    await seedUser(db, {
+      id: viewerId,
+      email: `${viewerId}@example.com`,
+      nickname: 'EQP目录观察者',
+    });
+    const viewerCookie = await createSessionCookie(db, viewerId);
+
+    // 1. Anonymous directory request
+    const anonCapture = createQueryCapturingDb(db);
+    const anonRes = await app.fetch(
+      new Request(
+        'https://community.example.com/api/starter-packs/directory?page=1&limit=12',
+      ),
+      { DB: anonCapture.db } as AppEnv['Bindings'],
+    );
+    assert.equal(anonRes.status, 200);
+
+    const anonCountQuery = anonCapture.queries.find(
+      (q) =>
+        q.sql.includes('COUNT(*) AS cnt') &&
+        q.sql.includes('FROM starter_packs sp'),
+    );
+    const anonListQuery = anonCapture.queries.find(
+      (q) =>
+        q.sql.includes('FROM starter_packs sp') &&
+        q.sql.includes(
+          'ORDER BY sp.updated_at DESC, sp.created_at DESC, sp.id DESC',
+        ),
+    );
+    assert.ok(anonCountQuery, 'Expected directory count query to be captured');
+    assert.ok(anonListQuery, 'Expected directory list query to be captured');
+    assert.ok(
+      anonListQuery.sql.includes('CROSS JOIN users u ON u.id = sp.owner_id'),
+      'Expected directory list query to use CROSS JOIN users u',
+    );
+    assert.ok(
+      anonCountQuery.sql.includes('CROSS JOIN users u ON u.id = sp.owner_id'),
+      'Expected directory count query to use CROSS JOIN users u',
+    );
+
+    const anonListPlan = await explainQueryPlan(
+      db,
+      anonListQuery.sql,
+      anonListQuery.params,
+    );
+    const anonListPlanText = anonListPlan.join(' | ');
+    assert.ok(
+      anonListPlanText.includes(
+        'SCAN sp USING INDEX idx_starter_packs_updated_created_id',
+      ),
+      `Expected directory list EQP to scan idx_starter_packs_updated_created_id, got: ${anonListPlanText}`,
+    );
+    assert.ok(
+      anonListPlanText.includes(
+        'SEARCH u USING INDEX sqlite_autoindex_users_1 (id=?)',
+      ),
+      `Expected directory list EQP to search u by PK, got: ${anonListPlanText}`,
+    );
+    assert.ok(
+      !anonListPlanText.includes('idx_users_status'),
+      `Expected directory list EQP not to use idx_users_status, got: ${anonListPlanText}`,
+    );
+    assert.ok(
+      !anonListPlanText.includes('USE TEMP B-TREE FOR ORDER BY'),
+      `Expected directory list EQP not to use temp B-tree for ORDER BY, got: ${anonListPlanText}`,
+    );
+
+    const anonCountPlan = await explainQueryPlan(
+      db,
+      anonCountQuery.sql,
+      anonCountQuery.params,
+    );
+    const anonCountPlanText = anonCountPlan.join(' | ');
+    assert.ok(
+      anonCountPlanText.includes(
+        'SEARCH u USING INDEX sqlite_autoindex_users_1 (id=?)',
+      ),
+      `Expected directory count EQP to search u by PK, got: ${anonCountPlanText}`,
+    );
+    assert.ok(
+      !anonCountPlanText.includes('idx_users_status'),
+      `Expected directory count EQP not to use idx_users_status, got: ${anonCountPlanText}`,
+    );
+
+    // 2. Authenticated directory request (with bidirectional user_blocks filters)
+    const authCapture = createQueryCapturingDb(db);
+    const authRes = await app.fetch(
+      new Request(
+        'https://community.example.com/api/starter-packs/directory?page=1&limit=12',
+        { headers: { Cookie: viewerCookie } },
+      ),
+      { DB: authCapture.db } as AppEnv['Bindings'],
+    );
+    assert.equal(authRes.status, 200);
+    assert.equal(authRes.headers.get('cache-control'), 'private, no-store');
+
+    const authListQuery = authCapture.queries.find(
+      (q) =>
+        q.sql.includes('FROM starter_packs sp') &&
+        q.sql.includes(
+          'ORDER BY sp.updated_at DESC, sp.created_at DESC, sp.id DESC',
+        ),
+    );
+    assert.ok(
+      authListQuery,
+      'Expected authenticated directory list query to be captured',
+    );
+    const authListPlan = await explainQueryPlan(
+      db,
+      authListQuery.sql,
+      authListQuery.params,
+    );
+    const authListPlanText = authListPlan.join(' | ');
+    assert.ok(
+      authListPlanText.includes(
+        'SCAN sp USING INDEX idx_starter_packs_updated_created_id',
+      ),
+      `Expected authenticated directory list EQP to scan idx_starter_packs_updated_created_id, got: ${authListPlanText}`,
+    );
+    assert.ok(
+      authListPlanText.includes(
+        'SEARCH u USING INDEX sqlite_autoindex_users_1 (id=?)',
+      ),
+      `Expected authenticated directory list EQP to search u by PK, got: ${authListPlanText}`,
+    );
+    assert.ok(
+      !authListPlanText.includes('idx_users_status'),
+      `Expected authenticated directory list EQP not to use idx_users_status, got: ${authListPlanText}`,
+    );
+    assert.ok(
+      !authListPlanText.includes('USE TEMP B-TREE FOR ORDER BY'),
+      `Expected authenticated directory list EQP not to use temp B-tree for ORDER BY, got: ${authListPlanText}`,
+    );
+  });
+
+  it('benchmark: bounds directory list rows_read and latency with 1,000+ active users and 50+ starter packs', async () => {
+    const benchPrefix = `${runPrefix}_bench`;
+    const activeUserCount = 1050;
+    const starterPackCount = 60;
+    const baseMs = Date.now() + 7_200_000;
+
+    try {
+      // Seed 1,050 active users in chunks
+      const userChunkSize = 150;
+      for (let start = 0; start < activeUserCount; start += userChunkSize) {
+        const stmts: D1PreparedStatement[] = [];
+        const end = Math.min(activeUserCount, start + userChunkSize);
+        for (let i = start; i < end; i += 1) {
+          const userId = `${benchPrefix}_u_${i}`;
+          const iso = new Date(baseMs + i * 1000).toISOString();
+          stmts.push(
+            db
+              .prepare(
+                `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, is_private, status, followers_count, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, 0, 'active', 0, ?, ?)`,
+              )
+              .bind(
+                userId,
+                `${userId}@example.com`,
+                `BenchUser${i}`,
+                `benchuser${i}`,
+                `seed-${userId}`,
+                iso,
+                iso,
+              ),
+          );
+        }
+        await db.batch(stmts);
+      }
+
+      // Seed 60 starter packs (each with 1 active member)
+      const packStmts: D1PreparedStatement[] = [];
+      for (let i = 0; i < starterPackCount; i += 1) {
+        const packId = `${benchPrefix}_p_${i}`;
+        const ownerId = `${benchPrefix}_u_${i}`;
+        const memberId = `${benchPrefix}_u_${(i + 1) % activeUserCount}`;
+        const iso = new Date(baseMs + 2_000_000 + i * 1000).toISOString();
+        packStmts.push(
+          db
+            .prepare(
+              `INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)`,
+            )
+            .bind(packId, ownerId, `Bench Pack ${i}`, `desc ${i}`, iso, iso),
+        );
+        packStmts.push(
+          db
+            .prepare(
+              `INSERT INTO starter_pack_members (pack_id, member_user_id, added_at)
+               VALUES (?, ?, ?)`,
+            )
+            .bind(packId, memberId, iso),
+        );
+      }
+      await db.batch(packStmts);
+
+      // Legacy plan (pre-optimization: driving from users via idx_users_status + temp B-tree sort)
+      const legacySql = `SELECT sp.id, sp.owner_id, sp.title, sp.description, sp.created_at, sp.updated_at,
+                                u.nickname AS creator_nickname,
+                                u.avatar_seed AS creator_avatar_seed,
+                                COALESCE(up.avatar_url, '') AS creator_avatar_url,
+                                COALESCE(up.bio, '') AS creator_bio,
+                                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS creator_is_official,
+                                COALESCE(oa.badge_label, '') AS creator_official_badge,
+                                (SELECT COUNT(*)
+                                 FROM starter_pack_members spm
+                                 CROSS JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+                                 WHERE spm.pack_id = sp.id) AS members_count
+                         FROM users u INDEXED BY idx_users_status
+                         CROSS JOIN starter_packs sp ON sp.owner_id = u.id
+                         LEFT JOIN user_profiles up ON up.user_id = u.id
+                         LEFT JOIN official_accounts oa ON oa.user_id = u.id
+                         WHERE u.status = 'active'
+                           AND u.is_private = 0
+                           AND EXISTS (
+                             SELECT 1
+                             FROM starter_pack_members spm
+                             JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+                             WHERE spm.pack_id = sp.id
+                           )
+                         ORDER BY sp.updated_at DESC, sp.created_at DESC, sp.id DESC
+                         LIMIT ? OFFSET ?`;
+
+      // Optimized plan (idx_starter_packs_updated_created_id + CROSS JOIN users u)
+      const optimizedSql = `SELECT sp.id, sp.owner_id, sp.title, sp.description, sp.created_at, sp.updated_at,
+                                   u.nickname AS creator_nickname,
+                                   u.avatar_seed AS creator_avatar_seed,
+                                   COALESCE(up.avatar_url, '') AS creator_avatar_url,
+                                   COALESCE(up.bio, '') AS creator_bio,
+                                   CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS creator_is_official,
+                                   COALESCE(oa.badge_label, '') AS creator_official_badge,
+                                   (SELECT COUNT(*)
+                                    FROM starter_pack_members spm
+                                    CROSS JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+                                    WHERE spm.pack_id = sp.id) AS members_count
+                            FROM starter_packs sp
+                            CROSS JOIN users u ON u.id = sp.owner_id
+                            LEFT JOIN user_profiles up ON up.user_id = u.id
+                            LEFT JOIN official_accounts oa ON oa.user_id = u.id
+                            WHERE u.status = 'active'
+                              AND u.is_private = 0
+                              AND EXISTS (
+                                SELECT 1
+                                FROM starter_pack_members spm
+                                JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+                                WHERE spm.pack_id = sp.id
+                              )
+                            ORDER BY sp.updated_at DESC, sp.created_at DESC, sp.id DESC
+                            LIMIT ? OFFSET ?`;
+
+      const legacyPlan = await explainQueryPlan(db, legacySql, [12, 0]);
+      assert.ok(
+        legacyPlan.join(' | ').includes('USE TEMP B-TREE FOR ORDER BY'),
+        `Expected legacy plan to trigger temp B-tree sort, got: ${legacyPlan.join(' | ')}`,
+      );
+
+      const legacyStart = performance.now();
+      const legacyRes = await db
+        .prepare(legacySql)
+        .bind(12, 0)
+        .all<{ id: string }>();
+      const legacyMs = performance.now() - legacyStart;
+      const legacyRowsRead = Number(legacyRes.meta?.rows_read ?? 0);
+
+      const optStart = performance.now();
+      const optRes = await db
+        .prepare(optimizedSql)
+        .bind(12, 0)
+        .all<{ id: string }>();
+      const optMs = performance.now() - optStart;
+      const optRowsRead = Number(optRes.meta?.rows_read ?? 0);
+
+      console.log(
+        `[starter-packs directory benchmark] users=${activeUserCount} packs=${starterPackCount} | legacy: rows_read=${legacyRowsRead} (${legacyMs.toFixed(2)}ms) -> optimized: rows_read=${optRowsRead} (${optMs.toFixed(2)}ms)`,
+      );
+
+      // Exact result parity
+      assert.deepEqual(
+        (optRes.results ?? []).map((r) => r.id),
+        (legacyRes.results ?? []).map((r) => r.id),
+      );
+      assert.equal((optRes.results ?? []).length, 12);
+
+      // Verify rows_read is bounded to O(LIMIT) and does not scale with 1,050 active users
+      assert.ok(
+        legacyRowsRead >= activeUserCount,
+        `Expected legacy rows_read (${legacyRowsRead}) >= ${activeUserCount} active users`,
+      );
+      assert.ok(
+        optRowsRead < legacyRowsRead * 0.2,
+        `Expected optimized rows_read (${optRowsRead}) to be < 20% of legacy rows_read (${legacyRowsRead})`,
+      );
+      assert.ok(
+        optRowsRead < 200,
+        `Expected optimized rows_read (${optRowsRead}) to stay bounded for LIMIT 12`,
+      );
+    } finally {
+      await db.batch([
+        db
+          .prepare('DELETE FROM starter_pack_members WHERE pack_id LIKE ?')
+          .bind(`${benchPrefix}_%`),
+        db
+          .prepare('DELETE FROM starter_packs WHERE id LIKE ?')
+          .bind(`${benchPrefix}_%`),
+        db
+          .prepare('DELETE FROM users WHERE id LIKE ?')
+          .bind(`${benchPrefix}_%`),
+      ]);
+    }
   });
 });
