@@ -639,3 +639,97 @@ export function getNextDmRecallExpiryDelayMs(params: {
 
   return minDelayMs;
 }
+
+export interface HighlightSegment {
+  text: string;
+  matched: boolean;
+  start: number;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function splitTextByKeywords(
+  text: string,
+  terms: readonly string[],
+): HighlightSegment[] {
+  if (!text) return [];
+  const normalizedTerms = Array.from(
+    new Set(
+      terms
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .map((t) => t.toLowerCase()),
+    ),
+  ).sort((a, b) => b.length - a.length);
+
+  if (normalizedTerms.length === 0) {
+    return [{ text, matched: false, start: 0 }];
+  }
+
+  const pattern = new RegExp(
+    `(${normalizedTerms.map(escapeRegExp).join('|')})`,
+    'gi',
+  );
+  const parts = text.split(pattern);
+  const segments: HighlightSegment[] = [];
+  let offset = 0;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (!part) continue;
+    segments.push({
+      text: part,
+      matched: i % 2 === 1,
+      start: offset,
+    });
+    offset += part.length;
+  }
+  return segments;
+}
+
+export function buildSearchSnippet(
+  content: string,
+  terms: readonly string[],
+  maxLength = 120,
+): string {
+  const flat = content.replace(/\s+/g, ' ').trim();
+  if (flat.length <= maxLength) return flat;
+
+  const lower = flat.toLowerCase();
+  let earliestIdx = -1;
+  for (const rawTerm of terms) {
+    const term = rawTerm.trim().toLowerCase();
+    if (!term) continue;
+    const idx = lower.indexOf(term);
+    if (idx !== -1 && (earliestIdx === -1 || idx < earliestIdx)) {
+      earliestIdx = idx;
+    }
+  }
+
+  if (earliestIdx === -1 || earliestIdx < Math.floor(maxLength * 0.4)) {
+    return `${flat.slice(0, maxLength)}…`;
+  }
+
+  const lead = Math.floor(maxLength * 0.35);
+  const start = Math.max(0, earliestIdx - lead);
+  const end = Math.min(flat.length, start + maxLength);
+  const prefix = start > 0 ? '…' : '';
+  const suffix = end < flat.length ? '…' : '';
+  return `${prefix}${flat.slice(start, end)}${suffix}`;
+}
+
+export function mergeUniqueById<T extends { id: string }>(
+  existing: readonly T[],
+  incoming: readonly T[],
+): T[] {
+  if (incoming.length === 0) return [...existing];
+  const seen = new Set(existing.map((item) => item.id));
+  const merged = [...existing];
+  for (const item of incoming) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    merged.push(item);
+  }
+  return merged;
+}

@@ -1,15 +1,20 @@
 import type {
   D1Database,
   D1PreparedStatement,
+  D1Result,
 } from '@cloudflare/workers-types';
 import { type Context, Hono } from 'hono';
 import {
+  DM_SEARCH_DEFAULT_LIMIT,
+  DM_SEARCH_MAX_LIMIT,
+  DM_SEARCH_MAX_QUERY_LENGTH,
   type DmConversationBox,
   type DmRequestStatus,
   isValidDmConversationBox,
   isValidDmReactionEmoji,
   isWithinDmRecallWindow,
   normalizeDmRequestStatus,
+  parseDmSearchTerms,
 } from '../../shared/dm';
 import { runInBackground } from '../lib/background';
 import { projectProtectedContent } from '../lib/content-protection';
@@ -735,80 +740,48 @@ messageRoutes.get('/conversations', async (c) => {
   });
 });
 
-messageRoutes.get('/with/:peerId', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录' }, 401);
+interface DmSearchMessageRow {
+  id: string;
+  sender_id: string;
+  receiver_id: string;
+  content: string;
+  images_json: string | null;
+  created_at: string;
+  shared_post_id: string | null;
+  request_status: string | null;
+  is_muted: number;
+  peer_id: string;
+  peer_nickname: string;
+  peer_avatar_seed: string;
+  peer_avatar_url: string;
+  peer_bio: string;
+}
+
+function parseDmSearchCursor(
+  raw: string,
+): { createdAt: string; id: string } | null {
+  const sep = raw.indexOf('|');
+  if (sep <= 0 || sep === raw.length - 1) return null;
+  const createdAt = raw.slice(0, sep);
+  const id = raw.slice(sep + 1);
+  if (!createdAt || !id || id.includes('|')) return null;
+  return { createdAt, id };
+}
+
+function buildDmBoxFilterClause(
+  box: DmConversationBox | null,
+  alias = 'dcs',
+): string {
+  if (box === 'requests') {
+    return `${alias}.request_status = 'request'`;
   }
-
-  const peerId = c.req.param('peerId');
-  if (peerId === user.id) {
-    return c.json({ error: '不能与自己建立私信会话' }, 400);
+  if (box === 'inbox') {
+    return `(${alias}.request_status IS NULL OR ${alias}.request_status = 'accepted')`;
   }
+  return `(${alias}.request_status IS NULL OR ${alias}.request_status != 'declined')`;
+}
 
-  const limitRaw = c.req.query('limit');
-  const offsetRaw = c.req.query('offset');
-  const limit = limitRaw !== undefined ? Number(limitRaw) : 50;
-  const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
-
-  if (
-    limitRaw === '' ||
-    offsetRaw === '' ||
-    !Number.isInteger(limit) ||
-    limit < 1 ||
-    limit > 100 ||
-    !Number.isInteger(offset) ||
-    offset < 0
-  ) {
-    return c.json({ error: '分页参数无效' }, 400);
-  }
-
-  const convKey = buildConversationKey(user.id, peerId);
-
-  const [
-    peerRes,
-    blockedByMeRes,
-    hasBlockedMeRes,
-    peerFollowsMeRes,
-    convStateRes,
-    countRes,
-    rowsRes,
-    reactionsRes,
-  ] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      `SELECT u.id, u.nickname, u.avatar_seed,
-              COALESCE(up.avatar_url, '') AS avatar_url,
-              COALESCE(up.bio, '') AS bio,
-              COALESCE(up.dm_policy, 'everyone') AS dm_policy,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-              COALESCE(oa.badge_label, '') AS official_badge
-       FROM users u
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       WHERE u.id = ?
-       LIMIT 1`,
-    ).bind(peerId),
-    c.env.DB.prepare(
-      'SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ? LIMIT 1',
-    ).bind(user.id, peerId),
-    c.env.DB.prepare(
-      'SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ? LIMIT 1',
-    ).bind(peerId, user.id),
-    c.env.DB.prepare(
-      'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
-    ).bind(peerId, user.id),
-    c.env.DB.prepare(
-      'SELECT request_status, muted_at FROM dm_conversation_states WHERE user_id = ? AND peer_id = ? LIMIT 1',
-    ).bind(user.id, peerId),
-    c.env.DB.prepare(
-      `SELECT COUNT(*) AS total
-       FROM direct_messages
-       WHERE conversation_key = ?
-         AND NOT (sender_id = ? AND deleted_by_sender = 1)
-         AND NOT (receiver_id = ? AND deleted_by_receiver = 1)`,
-    ).bind(convKey, user.id, user.id),
-    c.env.DB.prepare(
-      `SELECT dm.id, dm.conversation_key, dm.sender_id, dm.receiver_id, dm.content,
+const DM_THREAD_SELECT_FROM = `SELECT dm.id, dm.conversation_key, dm.sender_id, dm.receiver_id, dm.content,
               dm.images_json, dm.recalled_at, dm.is_read, dm.created_at,
               dmps.post_id AS shared_post_id,
               p.id AS post_exists_id,
@@ -856,41 +829,779 @@ messageRoutes.get('/with/:peerId', async (c) => {
        LEFT JOIN posts p ON p.id = dmps.post_id
        LEFT JOIN users pu ON pu.id = p.author_id
        LEFT JOIN user_profiles pup ON pup.user_id = pu.id
-       LEFT JOIN official_accounts poa ON poa.user_id = pu.id
+       LEFT JOIN official_accounts poa ON poa.user_id = pu.id`;
+
+messageRoutes.get('/search', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const rawQuery = (c.req.query('q') ?? '').trim();
+  if (!rawQuery) {
+    return c.json({ error: '请输入搜索关键词' }, 400);
+  }
+  if (rawQuery.length > DM_SEARCH_MAX_QUERY_LENGTH) {
+    return c.json(
+      { error: `搜索关键词不能超过 ${DM_SEARCH_MAX_QUERY_LENGTH} 个字符` },
+      400,
+    );
+  }
+
+  const terms = parseDmSearchTerms(rawQuery);
+  if (terms.length === 0) {
+    return c.json({ error: '请输入搜索关键词' }, 400);
+  }
+
+  const peerIdRaw = c.req.query('peerId');
+  const peerId = peerIdRaw !== undefined ? peerIdRaw.trim() : '';
+  if (peerIdRaw !== undefined && !peerId) {
+    return c.json({ error: 'peerId 参数无效' }, 400);
+  }
+  if (peerId && peerId === user.id) {
+    return c.json({ error: '不能搜索与自己的私信会话' }, 400);
+  }
+
+  const boxRaw = c.req.query('box');
+  let box: DmConversationBox | null = null;
+  if (boxRaw !== undefined && boxRaw !== '') {
+    if (!isValidDmConversationBox(boxRaw)) {
+      return c.json({ error: 'box 参数无效，仅支持 inbox 或 requests' }, 400);
+    }
+    box = boxRaw;
+  } else if (!peerId) {
+    box = 'inbox';
+  }
+
+  const limitRaw = c.req.query('limit');
+  const limit =
+    limitRaw !== undefined ? Number(limitRaw) : DM_SEARCH_DEFAULT_LIMIT;
+  if (
+    limitRaw === '' ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > DM_SEARCH_MAX_LIMIT
+  ) {
+    return c.json(
+      { error: `limit 参数需为 1 到 ${DM_SEARCH_MAX_LIMIT} 的整数` },
+      400,
+    );
+  }
+
+  const cursorRaw = c.req.query('cursor');
+  let cursor: { createdAt: string; id: string } | null = null;
+  if (cursorRaw !== undefined && cursorRaw !== '') {
+    cursor = parseDmSearchCursor(cursorRaw);
+    if (!cursor) {
+      return c.json({ error: 'cursor 参数无效' }, 400);
+    }
+  }
+
+  const likePatterns = terms.map(
+    (term) => `%${escapeSqlLike(term.toLowerCase())}%`,
+  );
+  const contentLikeClause = likePatterns
+    .map(() => "LOWER(dm.content) LIKE ? ESCAPE '\\'")
+    .join(' AND ');
+  const cursorClause = cursor
+    ? ' AND (dm.created_at < ? OR (dm.created_at = ? AND dm.id < ?))'
+    : '';
+  const cursorBinds = cursor
+    ? [cursor.createdAt, cursor.createdAt, cursor.id]
+    : [];
+  const boxClause = buildDmBoxFilterClause(box, 'dcs');
+
+  let messageRows: DmSearchMessageRow[] = [];
+  let conversationRows: DmConversationRow[] = [];
+
+  if (peerId) {
+    const convKey = buildConversationKey(user.id, peerId);
+    const res = await c.env.DB.prepare(
+      `SELECT
+         dm.id,
+         dm.sender_id,
+         dm.receiver_id,
+         dm.content,
+         dm.images_json,
+         dm.created_at,
+         dmps.post_id AS shared_post_id,
+         COALESCE(dcs.request_status, 'accepted') AS request_status,
+         CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
+         u.id AS peer_id,
+         u.nickname AS peer_nickname,
+         u.avatar_seed AS peer_avatar_seed,
+         COALESCE(up.avatar_url, '') AS peer_avatar_url,
+         COALESCE(up.bio, '') AS peer_bio
+       FROM direct_messages dm
+       LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
+       INNER JOIN users u ON u.id = ?
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ? AND dcs.peer_id = u.id
        WHERE dm.conversation_key = ?
-         AND NOT (dm.sender_id = ? AND dm.deleted_by_sender = 1)
-         AND NOT (dm.receiver_id = ? AND dm.deleted_by_receiver = 1)
+         AND ((dm.sender_id = ? AND dm.deleted_by_sender = 0) OR (dm.receiver_id = ? AND dm.deleted_by_receiver = 0))
+         AND dm.recalled_at IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
+         )
+         AND ${boxClause}
+         AND ${contentLikeClause}
+         ${cursorClause}
        ORDER BY dm.created_at DESC, dm.id DESC
-       LIMIT ? OFFSET ?`,
+       LIMIT ?`,
+    )
+      .bind(
+        peerId,
+        user.id,
+        convKey,
+        user.id,
+        user.id,
+        user.id,
+        ...likePatterns,
+        ...cursorBinds,
+        limit + 1,
+      )
+      .all<DmSearchMessageRow>();
+    messageRows = res.results ?? [];
+  } else {
+    const messagesStmt = c.env.DB.prepare(
+      `WITH visible_messages AS (
+         SELECT
+           dm.id,
+           dm.sender_id,
+           dm.receiver_id,
+           dm.content,
+           dm.images_json,
+           dm.created_at,
+           dm.receiver_id AS peer_id
+         FROM direct_messages dm
+         WHERE dm.sender_id = ?
+           AND dm.deleted_by_sender = 0
+           AND dm.recalled_at IS NULL
+           AND ${contentLikeClause}
+           ${cursorClause}
+         UNION ALL
+         SELECT
+           dm.id,
+           dm.sender_id,
+           dm.receiver_id,
+           dm.content,
+           dm.images_json,
+           dm.created_at,
+           dm.sender_id AS peer_id
+         FROM direct_messages dm
+         WHERE dm.receiver_id = ?
+           AND dm.deleted_by_receiver = 0
+           AND dm.recalled_at IS NULL
+           AND ${contentLikeClause}
+           ${cursorClause}
+       )
+       SELECT
+         vm.id,
+         vm.sender_id,
+         vm.receiver_id,
+         vm.content,
+         vm.images_json,
+         vm.created_at,
+         dmps.post_id AS shared_post_id,
+         COALESCE(dcs.request_status, 'accepted') AS request_status,
+         CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
+         u.id AS peer_id,
+         u.nickname AS peer_nickname,
+         u.avatar_seed AS peer_avatar_seed,
+         COALESCE(up.avatar_url, '') AS peer_avatar_url,
+         COALESCE(up.bio, '') AS peer_bio
+       FROM visible_messages vm
+       LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = vm.id
+       INNER JOIN users u ON u.id = vm.peer_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ? AND dcs.peer_id = u.id
+       WHERE NOT EXISTS (
+         SELECT 1 FROM user_blocks ub
+         WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
+       )
+         AND ${boxClause}
+       ORDER BY vm.created_at DESC, vm.id DESC
+       LIMIT ?`,
     ).bind(
       user.id,
+      ...likePatterns,
+      ...cursorBinds,
+      user.id,
+      ...likePatterns,
+      ...cursorBinds,
       user.id,
       user.id,
-      user.id,
-      user.id,
-      user.id,
-      user.id,
-      convKey,
-      user.id,
-      user.id,
-      limit,
-      offset,
-    ),
+      limit + 1,
+    );
+
+    if (!cursor) {
+      const nicknameLikeClause = likePatterns
+        .map(() => "u.nickname_lower LIKE ? ESCAPE '\\'")
+        .join(' AND ');
+      const conversationsStmt = c.env.DB.prepare(
+        `WITH per_direction AS (
+           SELECT
+             conversation_key,
+             MAX(created_at || '|' || id) AS max_sort_key,
+             0 AS unread_count
+           FROM direct_messages
+           WHERE sender_id = ? AND deleted_by_sender = 0
+           GROUP BY conversation_key
+           UNION ALL
+           SELECT
+             conversation_key,
+             MAX(created_at || '|' || id) AS max_sort_key,
+             SUM(CASE WHEN is_read = 0 AND recalled_at IS NULL THEN 1 ELSE 0 END) AS unread_count
+           FROM direct_messages
+           WHERE receiver_id = ? AND deleted_by_receiver = 0
+           GROUP BY conversation_key
+         ),
+         conv_agg AS (
+           SELECT
+             conversation_key,
+             SUBSTR(MAX(max_sort_key), INSTR(MAX(max_sort_key), '|') + 1) AS last_message_id,
+             SUM(unread_count) AS unread_count
+           FROM per_direction
+           GROUP BY conversation_key
+         )
+         SELECT
+           dm.id,
+           dm.sender_id,
+           dm.content,
+           dm.images_json,
+           dm.recalled_at,
+           dmps.post_id AS shared_post_id,
+           dm.created_at,
+           ca.unread_count,
+           0 AS total_unread,
+           0 AS total_conversations,
+           COALESCE(dcs.request_status, 'accepted') AS request_status,
+           CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
+           u.id AS peer_id,
+           u.nickname AS peer_nickname,
+           u.avatar_seed AS peer_avatar_seed,
+           COALESCE(up.avatar_url, '') AS peer_avatar_url,
+           COALESCE(up.bio, '') AS peer_bio
+         FROM conv_agg ca
+         INNER JOIN direct_messages dm ON dm.id = ca.last_message_id
+         LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
+         INNER JOIN users u ON u.id = CASE WHEN dm.sender_id = ? THEN dm.receiver_id ELSE dm.sender_id END
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ? AND dcs.peer_id = u.id
+         WHERE NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
+         )
+           AND ${boxClause}
+           AND ${nicknameLikeClause}
+         ORDER BY dm.created_at DESC, dm.id DESC
+         LIMIT 20`,
+      ).bind(user.id, user.id, user.id, user.id, user.id, ...likePatterns);
+
+      const [msgRes, convRes] = await c.env.DB.batch([
+        messagesStmt,
+        conversationsStmt,
+      ]);
+      messageRows = (msgRes?.results as DmSearchMessageRow[] | undefined) ?? [];
+      conversationRows =
+        (convRes?.results as DmConversationRow[] | undefined) ?? [];
+    } else {
+      const msgRes = await messagesStmt.all<DmSearchMessageRow>();
+      messageRows = msgRes.results ?? [];
+    }
+  }
+
+  const hasMore = messageRows.length > limit;
+  const pageRows = hasMore ? messageRows.slice(0, limit) : messageRows;
+  const lastRow = pageRows[pageRows.length - 1];
+  const nextCursor =
+    hasMore && lastRow ? `${lastRow.created_at}|${lastRow.id}` : null;
+
+  const conversations = conversationRows.map((row) => {
+    const isRecalled = Boolean(row.recalled_at);
+    const imagesCount = isRecalled
+      ? 0
+      : parseDmImagesJson(row.images_json).length;
+    return {
+      peer: {
+        id: row.peer_id,
+        nickname: row.peer_nickname,
+        avatarSeed: row.peer_avatar_seed,
+        avatarUrl: row.peer_avatar_url ?? '',
+        bio: row.peer_bio ?? '',
+      },
+      lastMessage: {
+        id: row.id,
+        senderId: row.sender_id,
+        content: isRecalled ? '' : row.content,
+        imagesCount,
+        sharedPostId: isRecalled ? null : (row.shared_post_id ?? null),
+        recalledAt: row.recalled_at ?? null,
+        createdAt: row.created_at,
+      },
+      unreadCount: Number(row.unread_count ?? 0),
+      requestStatus: normalizeDmRequestStatus(row.request_status),
+      muted: Boolean(row.is_muted),
+    };
+  });
+
+  const messages = pageRows.map((row) => ({
+    id: row.id,
+    peer: {
+      id: row.peer_id,
+      nickname: row.peer_nickname,
+      avatarSeed: row.peer_avatar_seed,
+      avatarUrl: row.peer_avatar_url ?? '',
+      bio: row.peer_bio ?? '',
+    },
+    senderId: row.sender_id,
+    receiverId: row.receiver_id,
+    content: row.content,
+    imagesCount: parseDmImagesJson(row.images_json).length,
+    sharedPostId: row.shared_post_id ?? null,
+    createdAt: row.created_at,
+    requestStatus: normalizeDmRequestStatus(row.request_status),
+    muted: Boolean(row.is_muted),
+  }));
+
+  return c.json({
+    query: rawQuery,
+    terms,
+    box,
+    peerId: peerId || null,
+    conversations,
+    messages,
+    hasMore,
+    nextCursor,
+  });
+});
+
+messageRoutes.get('/with/:peerId', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const peerId = c.req.param('peerId');
+  if (peerId === user.id) {
+    return c.json({ error: '不能与自己建立私信会话' }, 400);
+  }
+
+  const limitRaw = c.req.query('limit');
+  const offsetRaw = c.req.query('offset');
+  const aroundMessageIdRaw = c.req.query('aroundMessageId');
+  const beforeMessageIdRaw = c.req.query('beforeMessageId');
+  const afterMessageIdRaw = c.req.query('afterMessageId');
+  const limit = limitRaw !== undefined ? Number(limitRaw) : 50;
+  const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
+
+  if (
+    limitRaw === '' ||
+    offsetRaw === '' ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 100 ||
+    !Number.isInteger(offset) ||
+    offset < 0
+  ) {
+    return c.json({ error: '分页参数无效' }, 400);
+  }
+
+  const aroundMessageId =
+    aroundMessageIdRaw !== undefined ? aroundMessageIdRaw.trim() : undefined;
+  const beforeMessageId =
+    beforeMessageIdRaw !== undefined ? beforeMessageIdRaw.trim() : undefined;
+  const afterMessageId =
+    afterMessageIdRaw !== undefined ? afterMessageIdRaw.trim() : undefined;
+
+  if (
+    (aroundMessageIdRaw !== undefined && !aroundMessageId) ||
+    (beforeMessageIdRaw !== undefined && !beforeMessageId) ||
+    (afterMessageIdRaw !== undefined && !afterMessageId)
+  ) {
+    return c.json({ error: '定位消息参数无效' }, 400);
+  }
+
+  const anchorModesCount = [
+    aroundMessageId,
+    beforeMessageId,
+    afterMessageId,
+  ].filter(Boolean).length;
+  if (anchorModesCount > 1) {
+    return c.json(
+      {
+        error:
+          'aroundMessageId、beforeMessageId 与 afterMessageId 不能同时传入',
+      },
+      400,
+    );
+  }
+
+  const convKey = buildConversationKey(user.id, peerId);
+  const viewerThreadBinds = [
+    user.id,
+    user.id,
+    user.id,
+    user.id,
+    user.id,
+    user.id,
+    user.id,
+  ];
+
+  const metaStatements: D1PreparedStatement[] = [
     c.env.DB.prepare(
-      `SELECT r.message_id, r.emoji, r.user_id
-       FROM direct_message_reactions r
-       WHERE r.message_id IN (
-         SELECT dm.id
-         FROM direct_messages dm
+      `SELECT u.id, u.nickname, u.avatar_seed,
+              COALESCE(up.avatar_url, '') AS avatar_url,
+              COALESCE(up.bio, '') AS bio,
+              COALESCE(up.dm_policy, 'everyone') AS dm_policy,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+              COALESCE(oa.badge_label, '') AS official_badge
+       FROM users u
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE u.id = ?
+       LIMIT 1`,
+    ).bind(peerId),
+    c.env.DB.prepare(
+      'SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ? LIMIT 1',
+    ).bind(user.id, peerId),
+    c.env.DB.prepare(
+      'SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ? LIMIT 1',
+    ).bind(peerId, user.id),
+    c.env.DB.prepare(
+      'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
+    ).bind(peerId, user.id),
+    c.env.DB.prepare(
+      'SELECT request_status, muted_at FROM dm_conversation_states WHERE user_id = ? AND peer_id = ? LIMIT 1',
+    ).bind(user.id, peerId),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS total
+       FROM direct_messages
+       WHERE conversation_key = ?
+         AND NOT (sender_id = ? AND deleted_by_sender = 1)
+         AND NOT (receiver_id = ? AND deleted_by_receiver = 1)`,
+    ).bind(convKey, user.id, user.id),
+  ];
+
+  let peerRes: D1Result<unknown> | undefined;
+  let blockedByMeRes: D1Result<unknown> | undefined;
+  let hasBlockedMeRes: D1Result<unknown> | undefined;
+  let peerFollowsMeRes: D1Result<unknown> | undefined;
+  let convStateRes: D1Result<unknown> | undefined;
+  let countRes: D1Result<unknown> | undefined;
+  let chronologicalRows: DmThreadRow[] = [];
+  let fetchedReactionRows: Array<{
+    message_id: string;
+    emoji: string;
+    user_id: string;
+  }> = [];
+  let hasOlder = false;
+  let hasNewer = false;
+
+  const targetAnchorId = aroundMessageId ?? beforeMessageId ?? afterMessageId;
+
+  if (targetAnchorId) {
+    const [pRes, bMeRes, hMeRes, fMeRes, cStateRes, cntRes, anchorRes] =
+      await c.env.DB.batch([
+        ...metaStatements,
+        c.env.DB.prepare(
+          `SELECT id, created_at
+         FROM direct_messages
+         WHERE id = ?
+           AND conversation_key = ?
+           AND NOT (sender_id = ? AND deleted_by_sender = 1)
+           AND NOT (receiver_id = ? AND deleted_by_receiver = 1)
+         LIMIT 1`,
+        ).bind(targetAnchorId, convKey, user.id, user.id),
+      ]);
+
+    peerRes = pRes;
+    blockedByMeRes = bMeRes;
+    hasBlockedMeRes = hMeRes;
+    peerFollowsMeRes = fMeRes;
+    convStateRes = cStateRes;
+    countRes = cntRes;
+
+    const peer = (peerRes?.results?.[0] as PeerRow | undefined) ?? null;
+    if (!peer) {
+      return c.json({ error: '用户不存在' }, 404);
+    }
+
+    const anchorRow =
+      (anchorRes?.results?.[0] as
+        | { id: string; created_at: string }
+        | undefined) ?? null;
+    if (!anchorRow) {
+      return c.json({ error: '消息不存在或已被删除' }, 404);
+    }
+
+    if (aroundMessageId) {
+      const beforeLimit = Math.floor((limit - 1) / 2);
+      const afterLimit = limit - 1 - beforeLimit;
+      const olderPlusAnchorLimit = beforeLimit + 1;
+
+      const [olderAndAnchorRes, newerRes, reactRes] = await c.env.DB.batch([
+        c.env.DB.prepare(
+          `${DM_THREAD_SELECT_FROM}
+           WHERE dm.conversation_key = ?
+             AND NOT (dm.sender_id = ? AND dm.deleted_by_sender = 1)
+             AND NOT (dm.receiver_id = ? AND dm.deleted_by_receiver = 1)
+             AND (dm.created_at < ? OR (dm.created_at = ? AND dm.id <= ?))
+           ORDER BY dm.created_at DESC, dm.id DESC
+           LIMIT ?`,
+        ).bind(
+          ...viewerThreadBinds,
+          convKey,
+          user.id,
+          user.id,
+          anchorRow.created_at,
+          anchorRow.created_at,
+          anchorRow.id,
+          olderPlusAnchorLimit + 1,
+        ),
+        c.env.DB.prepare(
+          `${DM_THREAD_SELECT_FROM}
+           WHERE dm.conversation_key = ?
+             AND NOT (dm.sender_id = ? AND dm.deleted_by_sender = 1)
+             AND NOT (dm.receiver_id = ? AND dm.deleted_by_receiver = 1)
+             AND (dm.created_at > ? OR (dm.created_at = ? AND dm.id > ?))
+           ORDER BY dm.created_at ASC, dm.id ASC
+           LIMIT ?`,
+        ).bind(
+          ...viewerThreadBinds,
+          convKey,
+          user.id,
+          user.id,
+          anchorRow.created_at,
+          anchorRow.created_at,
+          anchorRow.id,
+          afterLimit + 1,
+        ),
+        c.env.DB.prepare(
+          `SELECT r.message_id, r.emoji, r.user_id
+           FROM direct_message_reactions r
+           WHERE r.message_id IN (
+             SELECT id FROM (
+               SELECT dm.id
+               FROM direct_messages dm
+               WHERE dm.conversation_key = ?
+                 AND NOT (dm.sender_id = ? AND dm.deleted_by_sender = 1)
+                 AND NOT (dm.receiver_id = ? AND dm.deleted_by_receiver = 1)
+                 AND (dm.created_at < ? OR (dm.created_at = ? AND dm.id <= ?))
+               ORDER BY dm.created_at DESC, dm.id DESC
+               LIMIT ?
+             )
+             UNION ALL
+             SELECT id FROM (
+               SELECT dm.id
+               FROM direct_messages dm
+               WHERE dm.conversation_key = ?
+                 AND NOT (dm.sender_id = ? AND dm.deleted_by_sender = 1)
+                 AND NOT (dm.receiver_id = ? AND dm.deleted_by_receiver = 1)
+                 AND (dm.created_at > ? OR (dm.created_at = ? AND dm.id > ?))
+               ORDER BY dm.created_at ASC, dm.id ASC
+               LIMIT ?
+             )
+           )
+           ORDER BY r.created_at ASC`,
+        ).bind(
+          convKey,
+          user.id,
+          user.id,
+          anchorRow.created_at,
+          anchorRow.created_at,
+          anchorRow.id,
+          olderPlusAnchorLimit,
+          convKey,
+          user.id,
+          user.id,
+          anchorRow.created_at,
+          anchorRow.created_at,
+          anchorRow.id,
+          afterLimit,
+        ),
+      ]);
+
+      const rawOlderAndAnchor =
+        (olderAndAnchorRes?.results as DmThreadRow[] | undefined) ?? [];
+      hasOlder = rawOlderAndAnchor.length > olderPlusAnchorLimit;
+      const olderAndAnchorPage = hasOlder
+        ? rawOlderAndAnchor.slice(0, olderPlusAnchorLimit)
+        : rawOlderAndAnchor;
+
+      const rawNewer = (newerRes?.results as DmThreadRow[] | undefined) ?? [];
+      hasNewer = rawNewer.length > afterLimit;
+      const newerPage = hasNewer ? rawNewer.slice(0, afterLimit) : rawNewer;
+
+      chronologicalRows = [...olderAndAnchorPage.reverse(), ...newerPage];
+      fetchedReactionRows =
+        (reactRes?.results as
+          | Array<{ message_id: string; emoji: string; user_id: string }>
+          | undefined) ?? [];
+    } else if (beforeMessageId) {
+      const [rowsRes, reactRes] = await c.env.DB.batch([
+        c.env.DB.prepare(
+          `${DM_THREAD_SELECT_FROM}
+           WHERE dm.conversation_key = ?
+             AND NOT (dm.sender_id = ? AND dm.deleted_by_sender = 1)
+             AND NOT (dm.receiver_id = ? AND dm.deleted_by_receiver = 1)
+             AND (dm.created_at < ? OR (dm.created_at = ? AND dm.id < ?))
+           ORDER BY dm.created_at DESC, dm.id DESC
+           LIMIT ?`,
+        ).bind(
+          ...viewerThreadBinds,
+          convKey,
+          user.id,
+          user.id,
+          anchorRow.created_at,
+          anchorRow.created_at,
+          anchorRow.id,
+          limit + 1,
+        ),
+        c.env.DB.prepare(
+          `SELECT r.message_id, r.emoji, r.user_id
+           FROM direct_message_reactions r
+           WHERE r.message_id IN (
+             SELECT dm.id
+             FROM direct_messages dm
+             WHERE dm.conversation_key = ?
+               AND NOT (dm.sender_id = ? AND dm.deleted_by_sender = 1)
+               AND NOT (dm.receiver_id = ? AND dm.deleted_by_receiver = 1)
+               AND (dm.created_at < ? OR (dm.created_at = ? AND dm.id < ?))
+             ORDER BY dm.created_at DESC, dm.id DESC
+             LIMIT ?
+           )
+           ORDER BY r.created_at ASC`,
+        ).bind(
+          convKey,
+          user.id,
+          user.id,
+          anchorRow.created_at,
+          anchorRow.created_at,
+          anchorRow.id,
+          limit,
+        ),
+      ]);
+
+      const rawRows = (rowsRes?.results as DmThreadRow[] | undefined) ?? [];
+      hasOlder = rawRows.length > limit;
+      const pageRows = hasOlder ? rawRows.slice(0, limit) : rawRows;
+      chronologicalRows = [...pageRows].reverse();
+      hasNewer = true;
+      fetchedReactionRows =
+        (reactRes?.results as
+          | Array<{ message_id: string; emoji: string; user_id: string }>
+          | undefined) ?? [];
+    } else {
+      const [rowsRes, reactRes] = await c.env.DB.batch([
+        c.env.DB.prepare(
+          `${DM_THREAD_SELECT_FROM}
+           WHERE dm.conversation_key = ?
+             AND NOT (dm.sender_id = ? AND dm.deleted_by_sender = 1)
+             AND NOT (dm.receiver_id = ? AND dm.deleted_by_receiver = 1)
+             AND (dm.created_at > ? OR (dm.created_at = ? AND dm.id > ?))
+           ORDER BY dm.created_at ASC, dm.id ASC
+           LIMIT ?`,
+        ).bind(
+          ...viewerThreadBinds,
+          convKey,
+          user.id,
+          user.id,
+          anchorRow.created_at,
+          anchorRow.created_at,
+          anchorRow.id,
+          limit + 1,
+        ),
+        c.env.DB.prepare(
+          `SELECT r.message_id, r.emoji, r.user_id
+           FROM direct_message_reactions r
+           WHERE r.message_id IN (
+             SELECT dm.id
+             FROM direct_messages dm
+             WHERE dm.conversation_key = ?
+               AND NOT (dm.sender_id = ? AND dm.deleted_by_sender = 1)
+               AND NOT (dm.receiver_id = ? AND dm.deleted_by_receiver = 1)
+               AND (dm.created_at > ? OR (dm.created_at = ? AND dm.id > ?))
+             ORDER BY dm.created_at ASC, dm.id ASC
+             LIMIT ?
+           )
+           ORDER BY r.created_at ASC`,
+        ).bind(
+          convKey,
+          user.id,
+          user.id,
+          anchorRow.created_at,
+          anchorRow.created_at,
+          anchorRow.id,
+          limit,
+        ),
+      ]);
+
+      const rawRows = (rowsRes?.results as DmThreadRow[] | undefined) ?? [];
+      hasNewer = rawRows.length > limit;
+      chronologicalRows = hasNewer ? rawRows.slice(0, limit) : rawRows;
+      hasOlder = true;
+      fetchedReactionRows =
+        (reactRes?.results as
+          | Array<{ message_id: string; emoji: string; user_id: string }>
+          | undefined) ?? [];
+    }
+  } else {
+    const [
+      pRes,
+      bMeRes,
+      hMeRes,
+      fMeRes,
+      cStateRes,
+      cntRes,
+      rowsRes,
+      reactionsRes,
+    ] = await c.env.DB.batch([
+      ...metaStatements,
+      c.env.DB.prepare(
+        `${DM_THREAD_SELECT_FROM}
          WHERE dm.conversation_key = ?
            AND NOT (dm.sender_id = ? AND dm.deleted_by_sender = 1)
            AND NOT (dm.receiver_id = ? AND dm.deleted_by_receiver = 1)
          ORDER BY dm.created_at DESC, dm.id DESC
-         LIMIT ? OFFSET ?
-       )
-       ORDER BY r.created_at ASC`,
-    ).bind(convKey, user.id, user.id, limit, offset),
-  ]);
+         LIMIT ? OFFSET ?`,
+      ).bind(...viewerThreadBinds, convKey, user.id, user.id, limit, offset),
+      c.env.DB.prepare(
+        `SELECT r.message_id, r.emoji, r.user_id
+         FROM direct_message_reactions r
+         WHERE r.message_id IN (
+           SELECT dm.id
+           FROM direct_messages dm
+           WHERE dm.conversation_key = ?
+             AND NOT (dm.sender_id = ? AND dm.deleted_by_sender = 1)
+             AND NOT (dm.receiver_id = ? AND dm.deleted_by_receiver = 1)
+           ORDER BY dm.created_at DESC, dm.id DESC
+           LIMIT ? OFFSET ?
+         )
+         ORDER BY r.created_at ASC`,
+      ).bind(convKey, user.id, user.id, limit, offset),
+    ]);
+
+    peerRes = pRes;
+    blockedByMeRes = bMeRes;
+    hasBlockedMeRes = hMeRes;
+    peerFollowsMeRes = fMeRes;
+    convStateRes = cStateRes;
+    countRes = cntRes;
+
+    const countRow =
+      (countRes?.results?.[0] as { total: number } | undefined) ?? null;
+    const totalCount = Number(countRow?.total ?? 0);
+    const fetchedRows = (rowsRes?.results as DmThreadRow[] | undefined) ?? [];
+    chronologicalRows = [...fetchedRows].reverse();
+    hasOlder = offset + fetchedRows.length < totalCount;
+    hasNewer = offset > 0;
+    fetchedReactionRows =
+      (reactionsRes?.results as
+        | Array<{ message_id: string; emoji: string; user_id: string }>
+        | undefined) ?? [];
+  }
 
   const peer = (peerRes?.results?.[0] as PeerRow | undefined) ?? null;
   if (!peer) {
@@ -910,19 +1621,12 @@ messageRoutes.get('/with/:peerId', async (c) => {
   const countRow =
     (countRes?.results?.[0] as { total: number } | undefined) ?? null;
   const total = Number(countRow?.total ?? 0);
-
-  const fetchedRows = (rowsRes?.results as DmThreadRow[] | undefined) ?? [];
-  const chronologicalRows = [...fetchedRows].reverse();
-  const hasMore = offset + fetchedRows.length < total;
+  const hasMore = hasOlder;
 
   const reactionsByMessageId = new Map<
     string,
     Array<{ emoji: string; user_id: string }>
   >();
-  const fetchedReactionRows =
-    (reactionsRes?.results as
-      | Array<{ message_id: string; emoji: string; user_id: string }>
-      | undefined) ?? [];
   for (const r of fetchedReactionRows) {
     const list = reactionsByMessageId.get(r.message_id);
     if (list) {
@@ -986,6 +1690,9 @@ messageRoutes.get('/with/:peerId', async (c) => {
     }),
     total,
     hasMore,
+    hasOlder,
+    hasNewer,
+    anchorMessageId: aroundMessageId ?? null,
   });
 });
 
