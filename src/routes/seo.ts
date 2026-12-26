@@ -1050,7 +1050,19 @@ async function handleRssFeed(
       rows.length === 0 && options.emptyCacheControl
         ? options.emptyCacheControl
         : RSS_CACHE_CONTROL;
-    return rssXmlResponse(c, xml, 200, cacheControl);
+    const etag = await computeWeakRssEtag(xml);
+
+    if (matchesIfNoneMatch(c.req.header('if-none-match'), etag)) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          'Cache-Control': cacheControl,
+        },
+      });
+    }
+
+    return rssXmlResponse(c, xml, 200, cacheControl, { ETag: etag });
   } catch (err) {
     console.error(options.errorMessage, err);
     const fallbackXml = buildRssFeedXml({
@@ -1336,7 +1348,7 @@ seoRoutes.get('/rss.xml', async (c) => {
 
   return await withPublicEdgeCache(
     c,
-    { cacheKey, label: 'rss-cache-put' },
+    { cacheKey, label: 'rss-cache-put', conditionalEtag: true },
     () =>
       handleRssFeed(c, {
         origin,
@@ -1382,7 +1394,7 @@ seoRoutes.get('/topics/:tag/rss.xml', async (c) => {
 
   return await withPublicEdgeCache(
     c,
-    { cacheKey, label: 'topic-rss-cache-put' },
+    { cacheKey, label: 'topic-rss-cache-put', conditionalEtag: true },
     () =>
       handleRssFeed(c, {
         origin,

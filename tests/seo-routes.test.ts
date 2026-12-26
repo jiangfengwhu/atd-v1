@@ -1815,8 +1815,33 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       assert.equal(siteRes.status, 200);
       assert.equal(siteRes.headers.get('content-type'), RSS_CONTENT_TYPE);
       assert.equal(siteRes.headers.get('cache-control'), RSS_CACHE_CONTROL);
+      const siteEtag = siteRes.headers.get('etag');
+      assert.ok(siteEtag);
+      assert.ok(siteEtag.startsWith('W/"'));
 
       const siteXml = await siteRes.text();
+      assert.equal(siteEtag, await computeWeakRssEtag(siteXml));
+
+      // 1b. Conditional GET on /rss.xml -> 304 on match, 200 on mismatch
+      const site304Res = await app.fetch(
+        new Request('https://community.example.com/rss.xml', {
+          headers: { 'If-None-Match': siteEtag },
+        }),
+        { DB: rawDb } as never,
+      );
+      assert.equal(site304Res.status, 304);
+      assert.equal(await site304Res.text(), '');
+      assert.equal(site304Res.headers.get('etag'), siteEtag);
+      assert.equal(site304Res.headers.get('cache-control'), RSS_CACHE_CONTROL);
+
+      const siteMismatchRes = await app.fetch(
+        new Request('https://community.example.com/rss.xml', {
+          headers: { 'If-None-Match': 'W/"stale-site-etag"' },
+        }),
+        { DB: rawDb } as never,
+      );
+      assert.equal(siteMismatchRes.status, 200);
+      assert.equal(siteMismatchRes.headers.get('etag'), siteEtag);
       assert.ok(siteXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
       assert.ok(
         siteXml.includes(
@@ -1871,8 +1896,38 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       assert.equal(zhTopicRes.status, 200);
       assert.equal(zhTopicRes.headers.get('content-type'), RSS_CONTENT_TYPE);
       assert.equal(zhTopicRes.headers.get('cache-control'), RSS_CACHE_CONTROL);
+      const zhTopicEtag = zhTopicRes.headers.get('etag');
+      assert.ok(zhTopicEtag);
+      assert.ok(zhTopicEtag.startsWith('W/"'));
 
       const zhTopicXml = await zhTopicRes.text();
+      assert.equal(zhTopicEtag, await computeWeakRssEtag(zhTopicXml));
+
+      // 2b. Conditional GET on /topics/:tag/rss.xml -> 304 on match, 200 on mismatch
+      const zhTopic304Res = await app.fetch(
+        new Request(
+          `https://community.example.com/topics/${encodedZhTag}/rss.xml`,
+          { headers: { 'If-None-Match': zhTopicEtag } },
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(zhTopic304Res.status, 304);
+      assert.equal(await zhTopic304Res.text(), '');
+      assert.equal(zhTopic304Res.headers.get('etag'), zhTopicEtag);
+      assert.equal(
+        zhTopic304Res.headers.get('cache-control'),
+        RSS_CACHE_CONTROL,
+      );
+
+      const zhTopicMismatchRes = await app.fetch(
+        new Request(
+          `https://community.example.com/topics/${encodedZhTag}/rss.xml`,
+          { headers: { 'If-None-Match': 'W/"stale-topic-etag"' } },
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(zhTopicMismatchRes.status, 200);
+      assert.equal(zhTopicMismatchRes.headers.get('etag'), zhTopicEtag);
       assert.ok(
         zhTopicXml.includes(
           `<atom:link href="https://community.example.com/topics/${encodedZhTag}/rss.xml" rel="self" type="application/rss+xml" />`,
@@ -1918,7 +1973,26 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
         emptyTopicRes.headers.get('cache-control'),
         RSS_EMPTY_TOPIC_CACHE_CONTROL,
       );
+      const emptyTopicEtag = emptyTopicRes.headers.get('etag');
+      assert.ok(emptyTopicEtag);
+      assert.ok(emptyTopicEtag.startsWith('W/"'));
       const emptyTopicXml = await emptyTopicRes.text();
+      assert.equal(emptyTopicEtag, await computeWeakRssEtag(emptyTopicXml));
+
+      const emptyTopic304Res = await app.fetch(
+        new Request(
+          `https://community.example.com/topics/${encodedEmptyTag}/rss.xml`,
+          { headers: { 'If-None-Match': emptyTopicEtag } },
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(emptyTopic304Res.status, 304);
+      assert.equal(await emptyTopic304Res.text(), '');
+      assert.equal(emptyTopic304Res.headers.get('etag'), emptyTopicEtag);
+      assert.equal(
+        emptyTopic304Res.headers.get('cache-control'),
+        RSS_EMPTY_TOPIC_CACHE_CONTROL,
+      );
       assert.ok(
         emptyTopicXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'),
       );
@@ -1983,6 +2057,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       assert.equal(siteRes.status, 503);
       assert.equal(siteRes.headers.get('content-type'), RSS_CONTENT_TYPE);
       assert.equal(siteRes.headers.get('cache-control'), 'no-store');
+      assert.equal(siteRes.headers.get('etag'), null);
 
       const topicRes = await app.fetch(
         new Request('https://degraded.example.com/topics/AI/rss.xml'),
@@ -1991,6 +2066,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       assert.equal(topicRes.status, 503);
       assert.equal(topicRes.headers.get('content-type'), RSS_CONTENT_TYPE);
       assert.equal(topicRes.headers.get('cache-control'), 'no-store');
+      assert.equal(topicRes.headers.get('etag'), null);
 
       assert.equal(errorLogs, 2);
     } finally {
@@ -4040,7 +4116,7 @@ describe('Public RSS edge cache & 304 fast path', () => {
     }) as typeof crypto.subtle.digest;
 
     try {
-      // 1. /rss.xml miss -> put -> hit with arbitrary query params
+      // 1. /rss.xml miss -> put -> 200 hit & 304 fast path (0 D1, 0 SHA-256)
       const execRss1 = makeExecCtx();
       const rssMiss = await app.fetch(
         new Request('https://edge.example.com/rss.xml?utm_source=reader&t=1'),
@@ -4048,7 +4124,11 @@ describe('Public RSS edge cache & 304 fast path', () => {
         execRss1.ctx as never,
       );
       assert.equal(rssMiss.status, 200);
+      const rssEtag = rssMiss.headers.get('etag');
+      assert.ok(rssEtag);
+      assert.ok(rssEtag.startsWith('W/"'));
       assert.equal(batchCalls, 1);
+      assert.equal(digestCalls, 1);
       await Promise.all(execRss1.pending);
       assert.equal(putCount, 1);
       assert.equal(putKeys[0], 'https://edge.example.com/rss.xml');
@@ -4060,10 +4140,44 @@ describe('Public RSS edge cache & 304 fast path', () => {
       );
       assert.equal(rssHit.status, 200);
       assert.equal(batchCalls, 1, '/rss.xml cache hit must not query D1');
+      assert.equal(
+        digestCalls,
+        1,
+        '/rss.xml cache hit must not recompute SHA-256 ETag',
+      );
+      assert.equal(rssHit.headers.get('etag'), rssEtag);
       assert.equal(rssHit.headers.get('cache-control'), RSS_CACHE_CONTROL);
       assert.equal(await rssHit.text(), rssBody);
 
-      // 2. /topics/:tag/rss.xml normalizes #prefix & query params to canonical key
+      const rss304 = await app.fetch(
+        new Request('https://edge.example.com/rss.xml?t=3', {
+          headers: { 'If-None-Match': rssEtag },
+        }),
+        { DB: rssDb } as never,
+      );
+      assert.equal(rss304.status, 304);
+      assert.equal(await rss304.text(), '');
+      assert.equal(rss304.headers.get('etag'), rssEtag);
+      assert.equal(rss304.headers.get('cache-control'), RSS_CACHE_CONTROL);
+      assert.equal(batchCalls, 1, '/rss.xml 304 fast path must not query D1');
+      assert.equal(
+        digestCalls,
+        1,
+        '/rss.xml 304 fast path must not recompute SHA-256 ETag',
+      );
+
+      const rssMismatch = await app.fetch(
+        new Request('https://edge.example.com/rss.xml', {
+          headers: { 'If-None-Match': 'W/"stale-rss-etag"' },
+        }),
+        { DB: rssDb } as never,
+      );
+      assert.equal(rssMismatch.status, 200);
+      assert.equal(batchCalls, 1);
+      assert.equal(digestCalls, 1);
+      assert.equal(await rssMismatch.text(), rssBody);
+
+      // 2. /topics/:tag/rss.xml normalizes #prefix & query params to canonical key + 304 fast path
       const execTopic1 = makeExecCtx();
       const topicMiss = await app.fetch(
         new Request(
@@ -4073,7 +4187,11 @@ describe('Public RSS edge cache & 304 fast path', () => {
         execTopic1.ctx as never,
       );
       assert.equal(topicMiss.status, 200);
+      const topicEtag = topicMiss.headers.get('etag');
+      assert.ok(topicEtag);
+      assert.ok(topicEtag.startsWith('W/"'));
       assert.equal(batchCalls, 2);
+      assert.equal(digestCalls, 2);
       await Promise.all(execTopic1.pending);
       assert.equal(putCount, 2);
       assert.equal(
@@ -4094,9 +4212,47 @@ describe('Public RSS edge cache & 304 fast path', () => {
         2,
         '/topics/:tag/rss.xml cache hit must not query D1',
       );
+      assert.equal(
+        digestCalls,
+        2,
+        '/topics/:tag/rss.xml cache hit must not recompute SHA-256 ETag',
+      );
+      assert.equal(topicHit.headers.get('etag'), topicEtag);
       assert.equal(await topicHit.text(), topicBody);
 
-      // 3. Empty topic RSS (Cache-Control: no-cache) must NOT be cached
+      const topic304 = await app.fetch(
+        new Request('https://edge.example.com/topics/EdgeCache/rss.xml?t=3', {
+          headers: { 'If-None-Match': topicEtag },
+        }),
+        { DB: rssDb } as never,
+      );
+      assert.equal(topic304.status, 304);
+      assert.equal(await topic304.text(), '');
+      assert.equal(topic304.headers.get('etag'), topicEtag);
+      assert.equal(topic304.headers.get('cache-control'), RSS_CACHE_CONTROL);
+      assert.equal(
+        batchCalls,
+        2,
+        '/topics/:tag/rss.xml 304 fast path must not query D1',
+      );
+      assert.equal(
+        digestCalls,
+        2,
+        '/topics/:tag/rss.xml 304 fast path must not recompute SHA-256 ETag',
+      );
+
+      const topicMismatch = await app.fetch(
+        new Request('https://edge.example.com/topics/EdgeCache/rss.xml', {
+          headers: { 'If-None-Match': 'W/"stale-topic-etag"' },
+        }),
+        { DB: rssDb } as never,
+      );
+      assert.equal(topicMismatch.status, 200);
+      assert.equal(batchCalls, 2);
+      assert.equal(digestCalls, 2);
+      assert.equal(await topicMismatch.text(), topicBody);
+
+      // 3. Empty topic RSS (Cache-Control: no-cache) must NOT be cached, but still supports ETag
       const execEmpty = makeExecCtx();
       const emptyTopicRes = await app.fetch(
         new Request('https://edge.example.com/topics/EmptyTopic/rss.xml'),
@@ -4108,6 +4264,10 @@ describe('Public RSS edge cache & 304 fast path', () => {
         emptyTopicRes.headers.get('cache-control'),
         RSS_EMPTY_TOPIC_CACHE_CONTROL,
       );
+      const emptyTopicEtag = emptyTopicRes.headers.get('etag');
+      assert.ok(emptyTopicEtag);
+      assert.ok(emptyTopicEtag.startsWith('W/"'));
+      assert.equal(digestCalls, 3);
       await Promise.all(execEmpty.pending);
       assert.equal(putCount, 2, 'no-cache empty topic RSS must not be cached');
 
@@ -4125,7 +4285,7 @@ describe('Public RSS edge cache & 304 fast path', () => {
       assert.ok(etag);
       assert.ok(etag.startsWith('W/"'));
       assert.equal(batchCalls, 4);
-      assert.equal(digestCalls, 1);
+      assert.equal(digestCalls, 4);
       await Promise.all(execUser1.pending);
       assert.equal(putCount, 3);
       assert.equal(
@@ -4143,7 +4303,7 @@ describe('Public RSS edge cache & 304 fast path', () => {
       assert.equal(batchCalls, 4, 'User RSS cache hit must not query D1');
       assert.equal(
         digestCalls,
-        1,
+        4,
         'User RSS cache hit must not recompute SHA-256 ETag',
       );
       assert.equal(userHit.headers.get('etag'), etag);
@@ -4164,7 +4324,7 @@ describe('Public RSS edge cache & 304 fast path', () => {
       assert.equal(batchCalls, 4, '304 fast path must not query D1');
       assert.equal(
         digestCalls,
-        1,
+        4,
         '304 fast path must not recompute SHA-256 ETag',
       );
 
@@ -4177,7 +4337,7 @@ describe('Public RSS edge cache & 304 fast path', () => {
       );
       assert.equal(userMismatch.status, 200);
       assert.equal(batchCalls, 4);
-      assert.equal(digestCalls, 1);
+      assert.equal(digestCalls, 4);
       assert.equal(await userMismatch.text(), userBody);
 
       // 5. 404 private/missing user RSS must NOT be cached

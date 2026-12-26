@@ -5,6 +5,7 @@ import { after, before, describe, it } from 'node:test';
 import type { D1Database } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
+import { CANONICAL_PILLAR_TOPICS } from '../shared/topic-taxonomy';
 import { sha256Hex } from '../src/lib/crypto';
 import { resolveMentionedUsers } from '../src/lib/mentions';
 import {
@@ -26,6 +27,7 @@ import {
   getTrendsAdminStatus,
   isBlockedSsrfHost,
   isLowResTrendThumbnailUrl,
+  MAX_TREND_HEADLINE_LENGTH,
   MAX_TREND_IMAGE_URL_LENGTH,
   MAX_TREND_NEWS_URL_LENGTH,
   parseGoogleTrendsRss,
@@ -35,6 +37,7 @@ import {
   sanitizeHttpsUrl,
   sanitizePublicHttpsUrl,
   scoreAndFilterTrendItems,
+  scoreTrendItem,
   TREND_COVER_CONCURRENCY,
   updateTrendConfig,
 } from '../src/lib/trends';
@@ -332,10 +335,18 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     const draft = buildTrendPostDraft(filtered[0], 'US');
     assert.ok(draft.content.length >= 20 && draft.content.length <= 5000);
     assert.ok(draft.content.includes('Google Trends'));
-    assert.ok(draft.tags.length >= 2 && draft.tags.length <= 8);
+    assert.ok(draft.content.includes('深度观察：'));
+    assert.ok(draft.content.includes('讨论引导：'));
+    assert.ok(draft.content.includes('参考出处：'));
+    assert.ok(draft.tags.length >= 1 && draft.tags.length <= 8);
     for (const tag of draft.tags) {
       assert.ok(tag.length >= 1 && tag.length <= 20);
+      assert.ok(
+        CANONICAL_PILLAR_TOPICS.includes(tag),
+        `Expected canonical pillar topic, got "${tag}"`,
+      );
     }
+    assert.ok(!draft.tags.includes('热点观察'));
   });
 
   it('3. Cron sync runs in observe-only mode (0 posts created) while manual sync remains idempotent and preserves topic_stats accuracy', async () => {
@@ -450,14 +461,22 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     assert.ok(firstPost);
     assert.equal(firstPost.author_id, OFFICIAL_TRENDS_USER_ID);
     const postTags = JSON.parse(firstPost.tags_json) as string[];
-    assert.ok(postTags.includes('热点观察'));
+    assert.ok(postTags.length >= 1);
+    for (const tag of postTags) {
+      assert.ok(
+        CANONICAL_PILLAR_TOPICS.includes(tag),
+        `Published trend post tag "${tag}" must belong to CANONICAL_PILLAR_TOPICS`,
+      );
+    }
+    assert.ok(!postTags.includes('热点观察'));
 
+    const primaryTag = postTags[0];
     const tagStatBefore = await db
       .prepare('SELECT posts_count, heat_score FROM topic_stats WHERE tag = ?')
-      .bind('热点观察')
+      .bind(primaryTag)
       .first<{ posts_count: number; heat_score: number }>();
     assert.ok(tagStatBefore);
-    assert.ok(tagStatBefore.posts_count >= 2);
+    assert.ok(tagStatBefore.posts_count >= 1);
 
     // Second manual run with boosted traffic on same trends -> 0 new posts, 3 updated topics
     const second = await runTrendsSync(db, {
@@ -478,7 +497,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
 
     const tagStatAfter = await db
       .prepare('SELECT posts_count, heat_score FROM topic_stats WHERE tag = ?')
-      .bind('热点观察')
+      .bind(primaryTag)
       .first<{ posts_count: number; heat_score: number }>();
     assert.deepEqual(tagStatAfter, tagStatBefore);
   });
@@ -520,7 +539,10 @@ describe('Google Trends RSS cron & auto-post loop', () => {
         `Old lifestyle fallback tag "${oldTag}" must not be returned`,
       );
     }
-    assert.ok(returnedTags.includes('热点观察'));
+    assert.ok(
+      returnedTags.some((tag) => CANONICAL_PILLAR_TOPICS.includes(tag)),
+      'Expected canonical pillar topics in discover topics response',
+    );
   });
 
   it('6. wrangler.toml declares crons, src/index.ts exports scheduled+fetch, and admin trends APIs work', async () => {
@@ -757,7 +779,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     );
   });
 
-  it('8. buildTrendPostDraft outputs validated HTTPS reference links and preserves trailing hashtags when truncating', () => {
+  it('8. buildTrendPostDraft outputs editorial sections, canonical tags, <=80-char headline, filters low-res fallback cover, and preserves trailing hashtags when truncating', () => {
     const validDraft = buildTrendPostDraft(
       {
         title: 'TypeScript Compiler',
@@ -787,15 +809,19 @@ describe('Google Trends RSS cron & auto-post loop', () => {
         normalizedTag: 'TypeScriptCompiler',
         relevanceScore: 50,
         matchedKeywords: ['typescript'],
-        categoryTag: '前端架构',
+        categoryTag: '软件工程',
       },
       'US',
     );
 
     assert.equal(
       validDraft.imageUrl,
-      'https://encrypted-tbn0.gstatic.com/images?q=tbn:ts-fast',
+      '',
+      'Fallback path must filter low-res encrypted-tbn thumbnail',
     );
+    assert.ok(validDraft.content.includes('深度观察：'));
+    assert.ok(validDraft.content.includes('讨论引导：'));
+    assert.ok(validDraft.content.includes('参考出处：'));
     assert.ok(
       validDraft.content.includes(
         '- TypeScript speeds up builds（DevBlog） https://example.com/ts-fast',
@@ -807,19 +833,47 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       ),
     );
     assert.ok(!validDraft.content.includes('http://insecure.example.com/ts'));
+    assert.deepEqual(validDraft.tags, ['软件工程']);
 
-    // Extremely long body content (> 4900 chars) must truncate body while preserving all trailing hashtags
+    // High-res fallback cover is preserved when imageUrlOverride is omitted
+    const hdFallbackDraft = buildTrendPostDraft(
+      {
+        title: 'NVIDIA Blackwell Ultra',
+        approxTraffic: '150,000+',
+        approxTrafficNum: 150_000,
+        pubDate: 'Tue, 22 Dec 2026 08:00:00 GMT',
+        link: 'https://trends.google.com/trending/rss?geo=US',
+        description: '',
+        picture: 'https://cdn.example.com/images/blackwell-hero.jpg?w=1600',
+        newsItems: [],
+        normalizedSlug: 'nvidia-blackwell-ultra',
+        normalizedTag: 'NVIDIABlackwellUltra',
+        relevanceScore: 70,
+        matchedKeywords: ['nvidia'],
+        categoryTag: '半导体',
+      },
+      'US',
+    );
+    assert.equal(
+      hdFallbackDraft.imageUrl,
+      'https://cdn.example.com/images/blackwell-hero.jpg?w=1600',
+    );
+    assert.deepEqual(hdFallbackDraft.tags, ['半导体', '英伟达']);
+
+    // Extremely long title & body content (> 4900 chars) must clamp headline <= 80 chars and preserve trailing canonical hashtags
+    const overlongTitle =
+      'Cloudflare Workers Edge Runtime Global Distributed Architecture Benchmark Analysis Report 2026 Edition';
     const longNewsTitle = '极长技术报道标题'.repeat(220);
     const longUrl = `https://example.com/article/${'x'.repeat(420)}`;
     const truncatedDraft = buildTrendPostDraft(
       {
-        title: 'Cloudflare Workers Edge',
+        title: overlongTitle,
         approxTraffic: '100,000+',
         approxTrafficNum: 100_000,
         pubDate: 'Tue, 22 Dec 2026 08:00:00 GMT',
         link: 'https://trends.google.com/trending/rss?geo=US',
         description: '',
-        picture: 'https://encrypted-tbn0.gstatic.com/images?q=tbn:cf-edge',
+        picture: 'https://cdn.example.com/thumb/cf-edge.jpg',
         newsItems: [
           {
             title: longNewsTitle,
@@ -856,16 +910,32 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       truncatedDraft.content.length <= 4900,
       `Expected truncated content <= 4900 chars, got ${truncatedDraft.content.length}`,
     );
-    const lastLine = truncatedDraft.content.split('\n').at(-1) ?? '';
-    assert.ok(lastLine.includes('#热点观察'), 'Must preserve #热点观察 tag');
+    const firstLine = truncatedDraft.content.split('\n')[0] ?? '';
     assert.ok(
-      lastLine.includes('#CloudflareWorkersEdg'),
-      'Must preserve normalized topic tag',
+      firstLine.startsWith('【热点观察】'),
+      'First line must keep 【热点观察】 prefix',
     );
-    assert.ok(lastLine.includes('#云计算'), 'Must preserve category tag');
+    assert.ok(
+      firstLine.length <= MAX_TREND_HEADLINE_LENGTH,
+      `First line must be <= ${MAX_TREND_HEADLINE_LENGTH} chars, got ${firstLine.length}`,
+    );
+    const lastLine = truncatedDraft.content.split('\n').at(-1) ?? '';
+    assert.ok(
+      !lastLine.includes('#热点观察'),
+      'Must not emit legacy #热点观察',
+    );
+    assert.ok(
+      !lastLine.includes('#CloudflareWorkersEdg'),
+      'Must not emit free-form normalizedTag in post hashtags',
+    );
+    assert.ok(
+      lastLine.includes('#云计算'),
+      'Must preserve canonical category tag',
+    );
     assert.equal(
       truncatedDraft.imageUrl,
-      'https://encrypted-tbn0.gstatic.com/images?q=tbn:cf-edge',
+      '',
+      'Fallback path must reject low-quality /thumb/ cover URL',
     );
   });
 
@@ -1152,6 +1222,65 @@ describe('Google Trends RSS cron & auto-post loop', () => {
         'https://encrypted-tbn1.gstatic.com/images?q=tbn:abc',
       ),
       true,
+    );
+    assert.equal(isLowResTrendThumbnailUrl('not-a-valid-url'), true);
+    assert.equal(
+      isLowResTrendThumbnailUrl('http://cdn.example.com/hero.jpg'),
+      true,
+    );
+    assert.equal(
+      isLowResTrendThumbnailUrl('https://thumb.example.com/hero.jpg'),
+      true,
+    );
+    assert.equal(
+      isLowResTrendThumbnailUrl('https://favicon.example.com/icon.png'),
+      true,
+    );
+    assert.equal(
+      isLowResTrendThumbnailUrl('https://cdn.example.com/images/thumb_01.jpg'),
+      true,
+    );
+    assert.equal(
+      isLowResTrendThumbnailUrl('https://cdn.example.com/thumbnail/card.webp'),
+      true,
+    );
+    assert.equal(
+      isLowResTrendThumbnailUrl('https://cdn.example.com/thumbs/a.png'),
+      true,
+    );
+    assert.equal(
+      isLowResTrendThumbnailUrl('https://cdn.example.com/brand-logo.png'),
+      true,
+    );
+    assert.equal(
+      isLowResTrendThumbnailUrl('https://cdn.example.com/favicon.ico'),
+      true,
+    );
+    assert.equal(
+      isLowResTrendThumbnailUrl('https://cdn.example.com/hero.jpg?w=800'),
+      true,
+    );
+    assert.equal(
+      isLowResTrendThumbnailUrl(
+        'https://cdn.example.com/hero.jpg?width=1199px',
+      ),
+      true,
+    );
+    assert.equal(
+      isLowResTrendThumbnailUrl(
+        'https://cdn.example.com/hero.jpg?resize=640,360',
+      ),
+      true,
+    );
+    assert.equal(
+      isLowResTrendThumbnailUrl('https://cdn.example.com/hero.jpg?w=1200'),
+      false,
+    );
+    assert.equal(
+      isLowResTrendThumbnailUrl(
+        'https://cdn.example.com/hero.jpg?resize=1600x900',
+      ),
+      false,
     );
     assert.equal(
       isLowResTrendThumbnailUrl('https://cdn.example.com/hero.jpg'),
@@ -2278,7 +2407,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     }
   });
 
-  it('18. buildTrendPostDraft excludes [#106]/#2026 noise and prioritizes controlled rawTags ahead of news-title hashtags', () => {
+  it('18. buildTrendPostDraft excludes [#106]/#2026/non-canonical noise and emits only canonical pillarTopics with 行业观察 fallback', () => {
     const draft = buildTrendPostDraft(
       {
         title: 'Toyotarou AI Drawing',
@@ -2290,7 +2419,8 @@ describe('Google Trends RSS cron & auto-post loop', () => {
         picture: '',
         newsItems: [
           {
-            title: '[#106] Toyotarou Tried To Draw #2026 #ExternalNewsTag',
+            title:
+              '[#106] Toyotarou Tried To Draw #2026 #ExternalNewsTag #AI安全',
             url: 'https://example.com/toyotarou-106',
             source: 'ComicNews',
             snippet: '',
@@ -2301,19 +2431,75 @@ describe('Google Trends RSS cron & auto-post loop', () => {
         normalizedTag: 'ToyotarouAI',
         relevanceScore: 45,
         matchedKeywords: ['ai'],
-        categoryTag: 'AI工程',
+        categoryTag: '人工智能',
       },
       'US',
     );
 
     assert.ok(!draft.tags.includes('106'), 'Must exclude [#106] noise tag');
     assert.ok(!draft.tags.includes('2026'), 'Must exclude #2026 numeric tag');
-    assert.deepEqual(draft.tags.slice(0, 3), [
-      '热点观察',
-      'ToyotarouAI',
-      'AI工程',
-    ]);
-    assert.ok(draft.tags.includes('ExternalNewsTag'));
+    assert.ok(
+      !draft.tags.includes('ExternalNewsTag'),
+      'Must exclude non-canonical external hashtag',
+    );
+    assert.ok(!draft.tags.includes('热点观察'), 'Must exclude legacy 热点观察');
+    assert.ok(
+      !draft.tags.includes('ToyotarouAI'),
+      'Must exclude free-form normalizedTag',
+    );
+    assert.deepEqual(draft.tags, ['人工智能', 'AI安全']);
+
+    // Unrecognized legacy category falls back to canonical '行业观察'
+    const fallbackDraft = buildTrendPostDraft(
+      {
+        title: 'Unknown Niche Event',
+        approxTraffic: '10,000+',
+        approxTrafficNum: 10_000,
+        pubDate: 'Thu, 24 Dec 2026 08:00:00 GMT',
+        link: 'https://trends.google.com/trending/rss?geo=US',
+        description: '',
+        picture: '',
+        newsItems: [],
+        normalizedSlug: 'unknown-niche-event',
+        normalizedTag: 'UnknownNicheEvent',
+        relevanceScore: 10,
+        matchedKeywords: [],
+        categoryTag: '旧版未知分类',
+      },
+      'US',
+    );
+    assert.deepEqual(fallbackDraft.tags, ['行业观察']);
+
+    // scoreTrendItem maps keywords across categories to canonical pillarTopics while preserving normalizedTag
+    const samples = [
+      { title: 'OpenAI GPT Release', expected: '人工智能' },
+      { title: 'NVIDIA GPU Launch', expected: '半导体' },
+      { title: 'TypeScript React Update', expected: '软件工程' },
+      { title: 'Linux Open Source Kernel', expected: '开源生态' },
+      { title: 'PostgreSQL Database Engine', expected: '基础设施' },
+      { title: 'Kubernetes Docker Cloud', expected: '云计算' },
+      { title: 'Zero-Day Cybersecurity CVE', expected: '网络安全' },
+      { title: 'Random Unmatched Trend', expected: '行业观察' },
+    ];
+    for (const sample of samples) {
+      const scored = scoreTrendItem(
+        {
+          title: sample.title,
+          approxTraffic: '50,000+',
+          approxTrafficNum: 50_000,
+          pubDate: 'Thu, 24 Dec 2026 08:00:00 GMT',
+          link: 'https://trends.google.com/trending/rss?geo=US',
+          description: '',
+          picture: '',
+          newsItems: [],
+        },
+        'all',
+      );
+      assert.ok(scored, `Expected scored item for ${sample.title}`);
+      assert.equal(scored.categoryTag, sample.expected);
+      assert.ok(CANONICAL_PILLAR_TOPICS.includes(scored.categoryTag));
+      assert.ok(scored.normalizedTag.length > 0);
+    }
   });
 
   it('19. Migration 0053 idempotently cleans historical Cron template posts and dirty numeric tags while preserving trend_* curated posts', async () => {
