@@ -216,6 +216,7 @@ export interface CommunityDialogsHostProps {
   listsManagerInitialId: string | null;
   onListsManagerOpenChange: (open: boolean) => void;
   onSelectListTimeline: (listId: string) => void;
+  onOpenCuratedList?: (listId: string) => void;
   onUserListsReplaced: (
     nextLists: UserListItem[],
     deletedListId?: string,
@@ -332,6 +333,7 @@ export function CommunityDialogsHost({
   listsManagerInitialId,
   onListsManagerOpenChange,
   onSelectListTimeline,
+  onOpenCuratedList,
   onUserListsReplaced,
   addToListTarget,
   onCloseAddToListTarget,
@@ -980,6 +982,7 @@ export function CommunityDialogsHost({
               initialSelectedListId={listsManagerInitialId}
               activeListId={activeListId}
               onSelectListTimeline={onSelectListTimeline}
+              onOpenCuratedList={onOpenCuratedList}
               onOpenUser={onOpenUserProfile}
               onListsChanged={onUserListsReplaced}
               onToast={onToast}

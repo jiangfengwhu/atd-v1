@@ -65,6 +65,7 @@
     "tests/profile-link-diagnostics.test.ts",
     "tests/profile-media.test.ts",
     "tests/profile-qr-share.test.ts",
+    "tests/public-user-lists-ui.test.ts",
     "tests/push-alerts-queue.test.ts",
     "tests/quote-inline-restore-ui.test.ts",
     "tests/realtime-client.test.ts",

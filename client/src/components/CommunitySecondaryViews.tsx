@@ -2,6 +2,7 @@ import { extractPostHeadline } from '@shared/post-headline';
 import { Bell, Bookmark, MessageSquare } from 'lucide-react';
 import * as React from 'react';
 import type { AuthGateCardProps } from '@/components/AuthGateCard';
+import type { CuratedListMetaUpdate } from '@/components/CuratedListDetailView';
 import type { ReportTarget } from '@/components/ReportDialog';
 import { ViewFallback } from '@/components/ResilienceFallbacks';
 import type { StarterPackMetaUpdate } from '@/components/StarterPackDetailView';
@@ -50,6 +51,11 @@ const StarterPackDetailView = React.lazy(() =>
     default: m.StarterPackDetailView,
   })),
 );
+const CuratedListDetailView = React.lazy(() =>
+  import('@/components/CuratedListDetailView').then((m) => ({
+    default: m.CuratedListDetailView,
+  })),
+);
 const NotificationsView = React.lazy(() =>
   import('@/components/NotificationsView').then((m) => ({
     default: m.NotificationsView,
@@ -96,6 +102,7 @@ export interface CommunitySecondaryViewsProps {
   starterPacksPage: number;
   viewingModerationListId: string | null;
   viewingStarterPackId: string | null;
+  viewingCuratedListId: string | null;
   messagePeerId: string | null;
 
   onEditModeConsumed: () => void;
@@ -181,6 +188,9 @@ export interface CommunitySecondaryViewsProps {
   onOpenStarterPack: (packId: string) => void;
   onStarterPackMetaChange: (meta: StarterPackMetaUpdate) => void;
   onStarterPackFollowStateChanged: () => void;
+  onOpenListManager?: (listId: string) => void;
+  onCuratedListMetaChange?: (meta: CuratedListMetaUpdate) => void;
+  onListSubscriptionChanged?: () => void;
   onNotificationsUnreadUpdated: (count: number) => void;
   onGoNotifications: () => void;
   onMessagesUnreadUpdated: (count: number) => void;
@@ -210,6 +220,7 @@ export function CommunitySecondaryViews({
   starterPacksPage,
   viewingModerationListId,
   viewingStarterPackId,
+  viewingCuratedListId,
   messagePeerId,
   onEditModeConsumed,
   onFocusReplyConsumed,
@@ -251,6 +262,9 @@ export function CommunitySecondaryViews({
   onOpenStarterPack,
   onStarterPackMetaChange,
   onStarterPackFollowStateChanged,
+  onOpenListManager,
+  onCuratedListMetaChange,
+  onListSubscriptionChanged,
   onNotificationsUnreadUpdated,
   onGoNotifications,
   onMessagesUnreadUpdated,
@@ -422,6 +436,26 @@ export function CommunitySecondaryViews({
               onToast={onToast}
               onPackMetaChange={onStarterPackMetaChange}
               onFollowStateChanged={onStarterPackFollowStateChanged}
+            />
+          </React.Suspense>
+        </div>
+      )}
+
+      {activeNav === 'curated_list' && viewingCuratedListId && (
+        <div className="pt-5">
+          <React.Suspense fallback={<ViewFallback />}>
+            <CuratedListDetailView
+              listId={viewingCuratedListId}
+              user={user}
+              onGoBack={onGoFeed}
+              onOpenPost={(postId) => onOpenPost(postId)}
+              onOpenUserProfile={onOpenUserProfile}
+              onSelectTag={onSelectTagFromAnyView}
+              onRequireAuth={onRequireAuth}
+              onToast={onToast}
+              onOpenListManager={onOpenListManager}
+              onListSubscriptionChanged={onListSubscriptionChanged}
+              onListMetaChange={onCuratedListMetaChange}
             />
           </React.Suspense>
         </div>

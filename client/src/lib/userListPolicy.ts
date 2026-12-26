@@ -1,4 +1,4 @@
-import type { UserListRepliesPolicy } from '@/lib/api';
+import type { UserListRepliesPolicy, UserListVisibility } from '@/lib/api';
 
 export interface UserListRepliesPolicyOption {
   value: UserListRepliesPolicy;
@@ -36,4 +36,52 @@ export function getUserListRepliesPolicyShortLabel(
     (item) => item.value === policy,
   );
   return matched?.shortLabel ?? USER_LIST_REPLIES_POLICY_OPTIONS[0].shortLabel;
+}
+
+export interface UserListVisibilityOption {
+  value: UserListVisibility;
+  label: string;
+  badgeLabel: string;
+  description: string;
+}
+
+export const USER_LIST_VISIBILITY_OPTIONS: readonly UserListVisibilityOption[] =
+  [
+    {
+      value: 'private',
+      label: '私密（仅自己可见）',
+      badgeLabel: '私密列表',
+      description: '仅自己可查看与浏览时间线，不对外展示',
+    },
+    {
+      value: 'unlisted',
+      label: '仅链接可见',
+      badgeLabel: '仅链接可见',
+      description: '不展示在个人主页，持有分享链接的人可预览与订阅',
+    },
+    {
+      value: 'public',
+      label: '公开（展示在个人主页）',
+      badgeLabel: '公开列表',
+      description: '展示在个人主页「列表」标签页，所有人均可预览与订阅',
+    },
+  ];
+
+export function normalizeClientUserListVisibility(
+  visibility: UserListVisibility | string | null | undefined,
+): UserListVisibility {
+  if (visibility === 'public' || visibility === 'unlisted') {
+    return visibility;
+  }
+  return 'private';
+}
+
+export function getUserListVisibilityBadgeLabel(
+  visibility: UserListVisibility | string | null | undefined,
+): string {
+  const normalized = normalizeClientUserListVisibility(visibility);
+  const matched = USER_LIST_VISIBILITY_OPTIONS.find(
+    (item) => item.value === normalized,
+  );
+  return matched?.badgeLabel ?? '私密列表';
 }

@@ -203,6 +203,7 @@ import {
   getSessionUser,
   getSessionUserForFeed,
 } from './auth';
+import { normalizeListVisibility } from './lists';
 import {
   buildConversationKey,
   buildMessagesUnreadCountsBatchStatement,
@@ -1312,7 +1313,7 @@ postRoutes.get('/', async (c) => {
       hasExclusiveLists: viewerHasExclusiveLists,
       moderationListGate,
       listRow,
-    } = hasAnySessionCookie
+    } = hasAnySessionCookie || listId
       ? await getSessionUserForFeed(c, nowIso, listId ? { listId } : undefined)
       : {
           user: null,
@@ -1323,9 +1324,6 @@ postRoutes.get('/', async (c) => {
           moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
           listRow: null,
         };
-    if (listId && !user) {
-      return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
-    }
     if (!listId && sort === 'following' && !user) {
       return c.json({ error: '请先登录后再查看我的关注动态' }, 401);
     }
@@ -1339,12 +1337,32 @@ postRoutes.get('/', async (c) => {
       );
     }
 
-    if (listId && user) {
+    if (listId) {
       if (!listRow) {
+        if (!user) {
+          return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
+        }
         return c.json({ error: '列表不存在' }, 404);
       }
-      if (listRow.owner_id !== user.id) {
-        return c.json({ error: '无权访问该私密列表' }, 403);
+      const listVisibility = normalizeListVisibility(listRow.visibility);
+      const isListOwner = Boolean(user && listRow.owner_id === user.id);
+      if (!isListOwner) {
+        if (listVisibility === 'private') {
+          if (!user) {
+            return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
+          }
+          return c.json({ error: '无权访问该私密列表' }, 403);
+        }
+        if (user) {
+          const blockedWithOwner = await hasBlockBetween(
+            c.env.DB,
+            user.id,
+            listRow.owner_id,
+          );
+          if (blockedWithOwner) {
+            return c.json({ error: '由于拉黑关系，无法查看该列表动态' }, 403);
+          }
+        }
       }
     }
 
@@ -1510,7 +1528,7 @@ postRoutes.get('/', async (c) => {
     let listQuery: string;
     let listBindings: (string | number)[];
 
-    if (listId && user) {
+    if (listId) {
       const effectiveRepliesPolicy = listRepliesPolicy ?? 'list';
       const listRepliesFilterClause =
         effectiveRepliesPolicy === 'none'
@@ -1527,7 +1545,8 @@ postRoutes.get('/', async (c) => {
           WHERE p_parent.id = p.parent_post_id
         )
       )`
-            : `(
+            : user
+              ? `(
         p.parent_post_id IS NULL
         OR EXISTS (
           SELECT 1
@@ -1543,22 +1562,101 @@ postRoutes.get('/', async (c) => {
               )
             )
         )
-      )`;
+      )`
+              : 'p.parent_post_id IS NULL';
       const listRepliesFilterParams: (string | number)[] =
         effectiveRepliesPolicy === 'none'
           ? []
           : effectiveRepliesPolicy === 'list'
             ? [listId]
-            : [user.id, user.id];
+            : user
+              ? [user.id, user.id]
+              : [];
 
-      const reposterSafety = buildAuthorVisibilityFilter(
-        'pr.user_id',
-        user.id,
-        nowIso,
-        moderationListGate,
-      );
+      const listPostVisibilityClause = user
+        ? `(
+        (
+          p.visibility IN ('public', 'unlisted')
+          AND NOT EXISTS (
+            SELECT 1 FROM users u_priv
+            WHERE u_priv.id = p.author_id AND COALESCE(u_priv.is_private, 0) = 1
+          )
+        )
+        OR (
+          p.visibility IN ('public', 'unlisted', 'followers')
+          AND (
+            p.author_id = ?
+            OR EXISTS (
+              SELECT 1 FROM user_follows uf_vis
+              WHERE uf_vis.follower_id = ? AND uf_vis.following_id = p.author_id
+            )
+          )
+        )
+      )`
+        : `(
+        p.visibility IN ('public', 'unlisted')
+        AND NOT EXISTS (
+          SELECT 1 FROM users u_priv
+          WHERE u_priv.id = p.author_id AND COALESCE(u_priv.is_private, 0) = 1
+        )
+      )`;
+      const listPostVisibilityParams: (string | number)[] = user
+        ? [user.id, user.id]
+        : [];
+
+      const listRepostPrivacyClause = user
+        ? `(
+        NOT EXISTS (
+          SELECT 1 FROM users u_rpriv
+          WHERE u_rpriv.id = pr.user_id AND COALESCE(u_rpriv.is_private, 0) = 1
+        )
+        OR pr.user_id = ?
+        OR EXISTS (
+          SELECT 1 FROM user_follows uf_rvis
+          WHERE uf_rvis.follower_id = ? AND uf_rvis.following_id = pr.user_id
+        )
+      ) AND (
+        NOT EXISTS (
+          SELECT 1 FROM users u_apriv
+          WHERE u_apriv.id = p.author_id AND COALESCE(u_apriv.is_private, 0) = 1
+        )
+        OR p.author_id = ?
+        OR EXISTS (
+          SELECT 1 FROM user_follows uf_avis
+          WHERE uf_avis.follower_id = ? AND uf_avis.following_id = p.author_id
+        )
+      )`
+        : `NOT EXISTS (
+        SELECT 1 FROM users u_rpriv
+        WHERE u_rpriv.id = pr.user_id AND COALESCE(u_rpriv.is_private, 0) = 1
+      ) AND NOT EXISTS (
+        SELECT 1 FROM users u_apriv
+        WHERE u_apriv.id = p.author_id AND COALESCE(u_apriv.is_private, 0) = 1
+      )`;
+      const listRepostPrivacyParams: (string | number)[] = user
+        ? [user.id, user.id, user.id, user.id]
+        : [];
+
+      const reposterSafety = user
+        ? buildAuthorVisibilityFilter(
+            'pr.user_id',
+            user.id,
+            nowIso,
+            moderationListGate,
+          )
+        : { clauses: [] as string[], params: [] as (string | number)[] };
+      const unboundedRepostSafetyClauses = [
+        'p.parent_post_id IS NULL',
+        "p.visibility IN ('public', 'unlisted')",
+        listRepostPrivacyClause,
+        ...reposterSafety.clauses,
+      ];
+      const unboundedRepostSafetyParams = [
+        ...listRepostPrivacyParams,
+        ...reposterSafety.params,
+      ];
       const feedPlan = buildDedupedFeedQueryPlan({
-        userId: user.id,
+        userId: user?.id ?? '',
         tag,
         parsedSearch,
         viewerSafety,
@@ -1576,34 +1674,21 @@ postRoutes.get('/', async (c) => {
       SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
       FROM posts p
       JOIN user_list_members ulm ON ulm.member_user_id = p.author_id AND ulm.list_id = ?
-      WHERE (
-        p.visibility IN ('public', 'unlisted')
-        OR (
-          p.visibility = 'followers'
-          AND (
-            p.author_id = ?
-            OR EXISTS (
-              SELECT 1 FROM user_follows uf_vis
-              WHERE uf_vis.follower_id = ? AND uf_vis.following_id = p.author_id
-            )
-          )
-        )
-      ) AND ${listRepliesFilterClause}
+      WHERE ${listPostVisibilityClause} AND ${listRepliesFilterClause}
       UNION ALL
       SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost, 1 AS branch_type, NULL AS matched_topic_tag
       FROM post_reposts pr
       JOIN user_list_members ulm ON ulm.member_user_id = pr.user_id AND ulm.list_id = ?
       JOIN posts p ON p.id = pr.post_id
-      WHERE p.parent_post_id IS NULL AND p.visibility IN ('public', 'unlisted') AND ${reposterSafety.clauses.join(' AND ')}
+      WHERE ${unboundedRepostSafetyClauses.join(' AND ')}
     ),
     ${buildDedupedEventsCteSuffix('list_events')}`,
           cteBindings: [
             listId,
-            user.id,
-            user.id,
+            ...listPostVisibilityParams,
             ...listRepliesFilterParams,
             listId,
-            ...reposterSafety.params,
+            ...unboundedRepostSafetyParams,
           ],
         }),
         buildBoundedCte: ({
@@ -1612,19 +1697,6 @@ postRoutes.get('/', async (c) => {
           postsBranchLimit,
           repostsBranchLimit,
         }) => {
-          const listPostVisibilityClause = `(
-          p.visibility IN ('public', 'unlisted')
-          OR (
-            p.visibility = 'followers'
-            AND (
-              p.author_id = ?
-              OR EXISTS (
-                SELECT 1 FROM user_follows uf_vis
-                WHERE uf_vis.follower_id = ? AND uf_vis.following_id = p.author_id
-              )
-            )
-          )
-        )`;
           const postBranchClauses = [
             listPostVisibilityClause,
             ...(effectiveRepliesPolicy === 'none'
@@ -1633,8 +1705,7 @@ postRoutes.get('/', async (c) => {
             ...commonPostBranchClauses,
           ];
           const postBranchParams = [
-            user.id,
-            user.id,
+            ...listPostVisibilityParams,
             ...(effectiveRepliesPolicy === 'none'
               ? []
               : listRepliesFilterParams),
@@ -1645,10 +1716,12 @@ postRoutes.get('/', async (c) => {
               ? []
               : ['p.parent_post_id IS NULL']),
             "p.visibility IN ('public', 'unlisted')",
+            listRepostPrivacyClause,
             ...reposterSafety.clauses,
             ...commonPostBranchClauses,
           ];
           const repostBranchParams = [
+            ...listRepostPrivacyParams,
             ...reposterSafety.params,
             ...commonPostBranchParams,
           ];

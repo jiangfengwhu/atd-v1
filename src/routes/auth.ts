@@ -614,6 +614,7 @@ export async function getSessionUserForFeed(
   listRow: {
     id: string;
     owner_id: string;
+    visibility: string;
     is_exclusive: number;
     replies_policy: string;
   } | null;
@@ -621,6 +622,26 @@ export async function getSessionUserForFeed(
 }> {
   const token = getCookie(c, USER_SESSION_COOKIE);
   if (!token) {
+    let guestListRow: {
+      id: string;
+      owner_id: string;
+      visibility: string;
+      is_exclusive: number;
+      replies_policy: string;
+    } | null = null;
+    if (options?.listId) {
+      guestListRow = await c.env.DB.prepare(
+        'SELECT id, owner_id, visibility, is_exclusive, replies_policy FROM user_lists WHERE id = ? LIMIT 1',
+      )
+        .bind(options.listId)
+        .first<{
+          id: string;
+          owner_id: string;
+          visibility: string;
+          is_exclusive: number;
+          replies_policy: string;
+        }>();
+    }
     return {
       user: null,
       hasSessionCookie: false,
@@ -629,7 +650,7 @@ export async function getSessionUserForFeed(
       hasActiveWarnMutedWords: false,
       hasExclusiveLists: false,
       moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
-      listRow: null,
+      listRow: guestListRow,
       bookmarkCollectionRow: null,
     };
   }
@@ -676,6 +697,7 @@ export async function getSessionUserForFeed(
   let listRow: {
     id: string;
     owner_id: string;
+    visibility: string;
     is_exclusive: number;
     replies_policy: string;
   } | null = null;
@@ -689,7 +711,7 @@ export async function getSessionUserForFeed(
     listIdx = batchStmts.length;
     batchStmts.push(
       c.env.DB.prepare(
-        'SELECT id, owner_id, is_exclusive, replies_policy FROM user_lists WHERE id = ? LIMIT 1',
+        'SELECT id, owner_id, visibility, is_exclusive, replies_policy FROM user_lists WHERE id = ? LIMIT 1',
       ).bind(options.listId),
     );
   }
@@ -712,6 +734,7 @@ export async function getSessionUserForFeed(
           | {
               id: string;
               owner_id: string;
+              visibility: string;
               is_exclusive: number;
               replies_policy: string;
             }
@@ -736,7 +759,7 @@ export async function getSessionUserForFeed(
       hasActiveWarnMutedWords: false,
       hasExclusiveLists: false,
       moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
-      listRow: null,
+      listRow,
       bookmarkCollectionRow: null,
     };
   }

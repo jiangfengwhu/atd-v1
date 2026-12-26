@@ -97,6 +97,7 @@ export type SeoRouteMatch =
   | { kind: 'post'; id: string }
   | { kind: 'user'; id: string }
   | { kind: 'starter_pack'; id: string }
+  | { kind: 'curated_list'; id: string }
   | { kind: 'topic'; tag: string }
   | { kind: 'private'; label: string }
   | { kind: 'not_found' }
@@ -484,6 +485,15 @@ export function classifySeoRoute(pathname: string): SeoRouteMatch {
     }
     const id = safeDecodeParam(rest);
     return { kind: 'starter_pack', id: id ?? '' };
+  }
+
+  if (normalized.startsWith('/lists/')) {
+    const rest = normalized.slice('/lists/'.length);
+    if (!rest || rest.includes('/')) {
+      return { kind: 'not_found' };
+    }
+    const id = safeDecodeParam(rest);
+    return { kind: 'curated_list', id: id ?? '' };
   }
 
   if (normalized === '/topics') {
@@ -1198,7 +1208,7 @@ export async function buildHomeSeoDocument(
 
 function buildNotFoundSeoDocument(
   siteName: string,
-  entityLabel: '页面' | '帖子' | '用户' | '话题' | '关注包',
+  entityLabel: '页面' | '帖子' | '用户' | '话题' | '关注包' | '列表',
   origin?: string,
   includeFallbackHtml = true,
 ): SeoDocument {
@@ -2650,6 +2660,147 @@ export async function buildStarterPackSeoDocument(
   };
 }
 
+export async function buildCuratedListSeoDocument(
+  db: D1Database,
+  origin: string,
+  listId: string,
+  options?: BuildSeoDocumentOptions,
+): Promise<SeoDocument> {
+  const visitorMode = options?.visitorMode ?? 'crawler';
+  const includeFallbackHtml = visitorMode === 'crawler';
+  const trimmedId = listId.trim();
+
+  if (!trimmedId) {
+    const siteRow = await db
+      .prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1')
+      .first<SiteNameRow>();
+    return buildNotFoundSeoDocument(
+      normalizeSiteName(siteRow ?? undefined),
+      '列表',
+      origin,
+      includeFallbackHtml,
+    );
+  }
+
+  const [siteResult, listResult, membersCountResult, subscribersCountResult] =
+    await db.batch([
+      db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+      db
+        .prepare(
+          `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.visibility, ul.created_at, ul.updated_at,
+                  u.nickname AS creator_nickname,
+                  u.is_private AS creator_is_private,
+                  COALESCE(up.avatar_url, '') AS creator_avatar_url
+           FROM user_lists ul
+           JOIN users u ON u.id = ul.owner_id AND u.status = 'active'
+           LEFT JOIN user_profiles up ON up.user_id = u.id
+           WHERE ul.id = ? AND ul.visibility IN ('public', 'unlisted')
+           LIMIT 1`,
+        )
+        .bind(trimmedId),
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM user_list_members ulm
+           JOIN users u ON u.id = ulm.member_user_id AND u.status = 'active'
+           WHERE ulm.list_id = ?`,
+        )
+        .bind(trimmedId),
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM user_list_subscriptions uls
+           WHERE uls.list_id = ?`,
+        )
+        .bind(trimmedId),
+    ]);
+
+  const siteName = normalizeSiteName(
+    siteResult?.results?.[0] as SiteNameRow | undefined,
+  );
+  const listRow = listResult?.results?.[0] as
+    | {
+        id: string;
+        owner_id: string;
+        name: string;
+        description: string;
+        visibility: string;
+        created_at: string;
+        updated_at: string;
+        creator_nickname: string;
+        creator_is_private?: number;
+        creator_avatar_url: string;
+      }
+    | undefined;
+
+  if (!listRow) {
+    return buildNotFoundSeoDocument(
+      siteName,
+      '列表',
+      origin,
+      includeFallbackHtml,
+    );
+  }
+
+  const membersCount = Number(
+    (membersCountResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0,
+  );
+  const subscribersCount = Number(
+    (subscribersCountResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0,
+  );
+  const normalizedOrigin = normalizeOrigin(origin);
+  const canonicalUrl = `${normalizedOrigin}/lists/${encodeURIComponent(listRow.id)}`;
+  const isUnlisted = listRow.visibility === 'unlisted';
+  const isIndexable =
+    !isUnlisted && membersCount > 0 && listRow.creator_is_private !== 1;
+  const title = `${listRow.name} - ${listRow.creator_nickname}的策展列表 - ${siteName}`;
+  const rawDescription = listRow.description.trim()
+    ? `${listRow.description.trim()}（由 ${listRow.creator_nickname} 策展 · ${membersCount} 位成员 · ${subscribersCount} 人订阅）`
+    : `由 ${listRow.creator_nickname} 策展的创作者列表，包含 ${membersCount} 位成员，已有 ${subscribersCount} 人订阅。`;
+  const description = makeContentPreview(rawDescription, 160);
+
+  const creatorAvatarUrl = resolvePublicImageUrl(
+    listRow.creator_avatar_url,
+    origin,
+  );
+  const defaultOgImage = `${normalizedOrigin}${DEFAULT_OG_IMAGE_PATH}`;
+  const ogImage = isRasterOgImageUrl(creatorAvatarUrl)
+    ? creatorAvatarUrl
+    : defaultOgImage;
+
+  const fallbackHtml = includeFallbackHtml
+    ? [
+        '<main data-edge-seo="curated-list">',
+        '<header>',
+        `<h1>${escapeHtml(listRow.name)}</h1>`,
+        `<p>策展人：<a href="/users/${encodeURIComponent(listRow.owner_id)}">${escapeHtml(listRow.creator_nickname)}</a> · ${membersCount} 位成员 · ${subscribersCount} 人订阅</p>`,
+        `<p>${escapeHtml(description)}</p>`,
+        '</header>',
+        '<p><a href="/">返回社区首页</a></p>',
+        '</main>',
+      ].join('')
+    : '';
+
+  return {
+    status: 200,
+    title,
+    description,
+    canonicalUrl: isUnlisted ? undefined : canonicalUrl,
+    robots: isUnlisted
+      ? NOINDEX_ROBOTS
+      : isIndexable
+        ? DEFAULT_INDEX_ROBOTS
+        : NOINDEX_FOLLOW_ROBOTS,
+    ogType: 'website',
+    ogSiteName: siteName,
+    ogImage,
+    ogImageAlt: `${listRow.name} - ${listRow.creator_nickname}的策展列表`,
+    twitterCard: 'summary',
+    fallbackHtml,
+    cacheControl: isUnlisted ? 'private, no-store' : PUBLIC_CACHE_CONTROL,
+  };
+}
+
 export async function buildTopicSeoDocument(
   db: D1Database,
   origin: string,
@@ -3249,6 +3400,7 @@ export function isPublicCommunitySeoRoute(routeMatch: SeoRouteMatch): boolean {
     routeMatch.kind === 'post' ||
     routeMatch.kind === 'user' ||
     routeMatch.kind === 'starter_pack' ||
+    routeMatch.kind === 'curated_list' ||
     routeMatch.kind === 'topic'
   );
 }
@@ -3455,6 +3607,8 @@ export function buildEdgeSeoCacheKey(
     pathname = `/posts/${encodeURIComponent(routeMatch.id)}`;
   } else if (routeMatch.kind === 'starter_pack') {
     pathname = `/starter-packs/${encodeURIComponent(routeMatch.id)}`;
+  } else if (routeMatch.kind === 'curated_list') {
+    pathname = `/lists/${encodeURIComponent(routeMatch.id)}`;
   } else {
     pathname = `/users/${encodeURIComponent(routeMatch.id)}`;
     const page = parseUserSeoPage(reqUrl.searchParams);
@@ -3492,6 +3646,7 @@ type PublicSeoRouteMatch = Extract<
       | 'post'
       | 'user'
       | 'starter_pack'
+      | 'curated_list'
       | 'topic';
   }
 >;
@@ -3536,6 +3691,14 @@ async function buildPublicSeoDocument(
   }
   if (routeMatch.kind === 'starter_pack') {
     return await buildStarterPackSeoDocument(
+      db,
+      origin,
+      routeMatch.id,
+      options,
+    );
+  }
+  if (routeMatch.kind === 'curated_list') {
+    return await buildCuratedListSeoDocument(
       db,
       origin,
       routeMatch.id,

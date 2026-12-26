@@ -590,6 +590,7 @@ export interface PublicUserProfile {
   repliesCount: number;
   bookmarksCount?: number;
   starterPacksCount?: number;
+  publicListsCount?: number;
   featuredTags?: FeaturedTagItem[];
   isFollowing: boolean;
   hideReposts?: boolean;
@@ -655,17 +656,42 @@ export interface HiddenRepostAccountItem {
 }
 
 export type UserListRepliesPolicy = 'followed' | 'list' | 'none';
+export type UserListVisibility = 'private' | 'unlisted' | 'public';
+
+export interface UserListOwnerSummary {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio?: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+}
+
+export interface UserListSubscriptionState {
+  isPinned: boolean;
+  pinOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface UserListItem {
   id: string;
   ownerId: string;
   name: string;
   description: string;
+  visibility?: UserListVisibility;
   isPinned: boolean;
   pinOrder: number;
   isExclusive: boolean;
   repliesPolicy: UserListRepliesPolicy;
   membersCount: number;
+  subscribersCount?: number;
+  sharePath?: string;
+  isOwner?: boolean;
+  isSubscribed?: boolean;
+  owner?: UserListOwnerSummary;
+  subscription?: UserListSubscriptionState | null;
   createdAt: string;
   updatedAt: string;
   isMember?: boolean;

@@ -28,6 +28,7 @@ import {
   Image as ImageIcon,
   ImageOff,
   ImagePlus,
+  List,
   Loader2,
   Lock,
   MessageCircle,
@@ -166,6 +167,11 @@ const ImageLightboxDialog = React.lazy(() =>
 const ProfileStarterPacksTab = React.lazy(() =>
   import('@/components/ProfileStarterPacksTab').then((m) => ({
     default: m.ProfileStarterPacksTab,
+  })),
+);
+const ProfileListsTab = React.lazy(() =>
+  import('@/components/ProfileListsTab').then((m) => ({
+    default: m.ProfileListsTab,
   })),
 );
 
@@ -429,9 +435,10 @@ type ActivityTab =
   | 'bookmarks'
   | 'comments'
   | 'replies'
-  | 'starter-packs';
+  | 'starter-packs'
+  | 'lists';
 
-type ApiActivityTab = Exclude<ActivityTab, 'starter-packs'>;
+type ApiActivityTab = Exclude<ActivityTab, 'starter-packs' | 'lists'>;
 
 const PROFILE_ACTIVITY_PAGE_SIZE = 24;
 
@@ -1117,6 +1124,8 @@ interface ProfileViewProps extends PostCardAuthorAndSafetyCallbacks {
   onCurrentUserUpdated: (user: UserProfile) => void;
   onUserListsChanged?: () => void;
   onOpenStarterPack?: (packId: string) => void;
+  onOpenCuratedList?: (listId: string) => void;
+  onManageOwnLists?: () => void;
   onOpenModerationList?: (listId: string) => void;
   onProfileLoaded?: (
     profile: PublicUserProfile | null,
@@ -1594,6 +1603,8 @@ function ProfileViewInner({
   onCurrentUserUpdated,
   onUserListsChanged,
   onOpenStarterPack,
+  onOpenCuratedList,
+  onManageOwnLists,
   onOpenModerationList,
   onProfileLoaded,
 }: ProfileViewProps) {
@@ -1791,7 +1802,7 @@ function ProfileViewInner({
     getId: (item) => item.id,
     defaultErrorMessage: '加载动态记录失败',
     fetchPage: async (offset, limit) => {
-      if (effectiveTab === 'starter-packs') {
+      if (effectiveTab === 'starter-packs' || effectiveTab === 'lists') {
         return { items: [], total: 0 };
       }
       const res = await api.getUserActivity(
@@ -1964,7 +1975,11 @@ function ProfileViewInner({
         return;
       }
       void loadProfile();
-      if (!isProfileBlockedRef.current && effectiveTab !== 'starter-packs') {
+      if (
+        !isProfileBlockedRef.current &&
+        effectiveTab !== 'starter-packs' &&
+        effectiveTab !== 'lists'
+      ) {
         void activity.refreshSilent(async (offset, limit) => {
           const res = await api.getUserActivity(
             userId,
@@ -1989,7 +2004,8 @@ function ProfileViewInner({
       if (
         hidden ||
         isProfileBlockedRef.current ||
-        effectiveTab === 'starter-packs'
+        effectiveTab === 'starter-packs' ||
+        effectiveTab === 'lists'
       ) {
         lastLoadedActivityKeyRef.current = null;
         return;
@@ -2135,7 +2151,7 @@ function ProfileViewInner({
       }
       return;
     }
-    if (effectiveTab === 'starter-packs') {
+    if (effectiveTab === 'starter-packs' || effectiveTab === 'lists') {
       return;
     }
     const nextKey = buildProfileActivityLoadKey({
@@ -4515,6 +4531,12 @@ function ProfileViewInner({
                 count: profile.starterPacksCount ?? 0,
                 icon: Sparkles,
               },
+              {
+                value: 'lists' as const,
+                label: '列表',
+                count: profile.publicListsCount ?? 0,
+                icon: List,
+              },
             ].map((tab) => {
               const Icon = tab.icon;
               return (
@@ -4563,6 +4585,39 @@ function ProfileViewInner({
                 onCountChanged={(count) => {
                   setProfile((prev) =>
                     prev ? { ...prev, starterPacksCount: count } : prev,
+                  );
+                }}
+                onToast={onToast}
+              />
+            </LazySectionBoundary>
+          ) : effectiveTab === 'lists' ? (
+            <LazySectionBoundary
+              resetKeys={[profile.id, effectiveTab, refreshKey]}
+              title="公开列表加载失败"
+              description="列表标签页加载异常，你可以重试或切换其他标签继续浏览。"
+              fallback={
+                <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
+                  <Loader2 className="h-6 w-6 animate-spin text-accent" />
+                </div>
+              }
+            >
+              <ProfileListsTab
+                profileUserId={profile.id}
+                isSelf={profile.isSelf}
+                refreshKey={refreshKey}
+                onOpenCuratedList={(listId) => {
+                  if (onOpenCuratedList) {
+                    onOpenCuratedList(listId);
+                  } else {
+                    window.location.assign(
+                      `/lists/${encodeURIComponent(listId)}`,
+                    );
+                  }
+                }}
+                onManageOwnLists={onManageOwnLists}
+                onCountChanged={(count) => {
+                  setProfile((prev) =>
+                    prev ? { ...prev, publicListsCount: count } : prev,
                   );
                 }}
                 onToast={onToast}
