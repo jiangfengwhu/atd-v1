@@ -2,7 +2,7 @@ import type {
   D1Database,
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import {
   isValidReduceMotionPreference,
   normalizeAutoplayGifs,
@@ -1059,8 +1059,29 @@ function buildUserPostsCountStatement(
 
 export function buildViewerRelationSql(includeMute: boolean): string {
   const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
-  if (includeMute) {
-    return `SELECT
+  const muteSelectClause = includeMute
+    ? `
+       CASE WHEN um.muted_id IS NOT NULL THEN 1 ELSE 0 END AS is_directly_muted_by_me,
+       EXISTS(
+         SELECT 1
+         FROM moderation_list_subscriptions mls
+         JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
+         WHERE mls.subscriber_id = ?
+           AND mls.action_mode = 'mute'
+           AND mlm.member_user_id = ?
+       ) AS is_muted_by_mod_list,
+       um.mute_notifications AS mute_notifications,
+       um.expires_at AS mute_expires_at,`
+    : '';
+  const muteJoinClause = includeMute
+    ? `
+     LEFT JOIN user_mutes um
+       ON um.muter_id = ?
+      AND um.muted_id = ?
+      AND (um.expires_at IS NULL OR um.expires_at > ?)`
+    : '';
+
+  return `SELECT
        CASE WHEN uf_rel.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
        COALESCE(uf_rel.hide_reposts, 0) AS hide_reposts,
        COALESCE(uf_rel.notify_on_post, 0) AS notify_on_post,
@@ -1088,65 +1109,13 @@ export function buildViewerRelationSql(includeMute: boolean): string {
                AND ${notOfficialMember}
            )
          THEN 1 ELSE 0
-       END AS has_blocked_me,
-       CASE WHEN um.muted_id IS NOT NULL THEN 1 ELSE 0 END AS is_directly_muted_by_me,
-       EXISTS(
-         SELECT 1
-         FROM moderation_list_subscriptions mls
-         JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
-         WHERE mls.subscriber_id = ?
-           AND mls.action_mode = 'mute'
-           AND mlm.member_user_id = ?
-       ) AS is_muted_by_mod_list,
-       um.mute_notifications AS mute_notifications,
-       um.expires_at AS mute_expires_at,
+       END AS has_blocked_me,${muteSelectClause}
        (SELECT note FROM user_private_notes WHERE author_id = ? AND target_user_id = ? LIMIT 1) AS private_note
      FROM (SELECT 1) AS _rel
      LEFT JOIN user_follows uf_rel
        ON uf_rel.follower_id = ?
-      AND uf_rel.following_id = ?
-     LEFT JOIN user_mutes um
-       ON um.muter_id = ?
-      AND um.muted_id = ?
-      AND (um.expires_at IS NULL OR um.expires_at > ?)
+      AND uf_rel.following_id = ?${muteJoinClause}
      LIMIT 1`;
-  }
-
-  return `SELECT
-     CASE WHEN uf_rel.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
-     COALESCE(uf_rel.hide_reposts, 0) AS hide_reposts,
-     COALESCE(uf_rel.notify_on_post, 0) AS notify_on_post,
-     EXISTS(SELECT 1 FROM follow_requests WHERE requester_id = ? AND target_id = ?) AS has_requested_follow,
-     EXISTS(SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?) AS follows_you,
-     EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS is_directly_blocked_by_me,
-     EXISTS(
-       SELECT 1
-       FROM moderation_list_subscriptions mls
-       JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
-       WHERE mls.subscriber_id = ?
-         AND mls.action_mode = 'block'
-         AND mlm.member_user_id = ?
-         AND ${notOfficialMember}
-     ) AS is_blocked_by_mod_list,
-     CASE
-       WHEN EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?)
-         OR EXISTS(
-           SELECT 1
-           FROM moderation_list_subscriptions mls
-           JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
-           WHERE mls.subscriber_id = ?
-             AND mls.action_mode = 'block'
-             AND mlm.member_user_id = ?
-             AND ${notOfficialMember}
-         )
-       THEN 1 ELSE 0
-     END AS has_blocked_me,
-     (SELECT note FROM user_private_notes WHERE author_id = ? AND target_user_id = ? LIMIT 1) AS private_note
-   FROM (SELECT 1) AS _rel
-   LEFT JOIN user_follows uf_rel
-     ON uf_rel.follower_id = ?
-    AND uf_rel.following_id = ?
-   LIMIT 1`;
 }
 
 function buildViewerRelationStatement(
@@ -1155,55 +1124,76 @@ function buildViewerRelationStatement(
   targetId: string,
   options: { includeMute: boolean; nowIso?: string },
 ): D1PreparedStatement {
-  if (options.includeMute) {
-    const nowIso = options.nowIso ?? new Date().toISOString();
-    return db
-      .prepare(buildViewerRelationSql(true))
-      .bind(
+  const baseRelationParams: string[] = [
+    viewerId,
+    targetId,
+    targetId,
+    viewerId,
+    viewerId,
+    targetId,
+    viewerId,
+    targetId,
+    targetId,
+    viewerId,
+    targetId,
+    viewerId,
+  ];
+  const trailingRelationParams: string[] = [
+    viewerId,
+    targetId,
+    viewerId,
+    targetId,
+  ];
+  const params = options.includeMute
+    ? [
+        ...baseRelationParams,
         viewerId,
         targetId,
-        targetId,
-        viewerId,
-        viewerId,
-        targetId,
+        ...trailingRelationParams,
         viewerId,
         targetId,
-        targetId,
-        viewerId,
-        targetId,
-        viewerId,
-        viewerId,
-        targetId,
-        viewerId,
-        targetId,
-        viewerId,
-        targetId,
-        viewerId,
-        targetId,
-        nowIso,
-      );
-  }
+        options.nowIso ?? new Date().toISOString(),
+      ]
+    : [...baseRelationParams, ...trailingRelationParams];
 
   return db
-    .prepare(buildViewerRelationSql(false))
-    .bind(
-      viewerId,
-      targetId,
-      targetId,
-      viewerId,
-      viewerId,
-      targetId,
-      viewerId,
-      targetId,
-      targetId,
-      viewerId,
-      targetId,
-      viewerId,
-      viewerId,
-      targetId,
-      viewerId,
-      targetId,
-    );
+    .prepare(buildViewerRelationSql(options.includeMute))
+    .bind(...params);
+}
+
+function deriveViewerProfileRelation(
+  relationRow: ViewerRelationRow | undefined,
+  options: {
+    isSelf: boolean;
+    maskFollowingWhenBlocked: boolean;
+  },
+) {
+  const { isSelf, maskFollowingWhenBlocked } = options;
+  const isDirectlyBlockedByMe = Boolean(relationRow?.is_directly_blocked_by_me);
+  const isBlockedByModList = Boolean(relationRow?.is_blocked_by_mod_list);
+  const isBlockedByMe = isDirectlyBlockedByMe || isBlockedByModList;
+  const hasBlockedMe = Boolean(relationRow?.has_blocked_me);
+  const hasBlock = isBlockedByMe || hasBlockedMe;
+  const rawIsFollowing = Boolean(relationRow?.is_following);
+  const isFollowing = maskFollowingWhenBlocked
+    ? !hasBlock && rawIsFollowing
+    : rawIsFollowing;
+  const followsYou = !isSelf && !hasBlock && Boolean(relationRow?.follows_you);
+  const isMutualFollow = !isSelf && !hasBlock && isFollowing && followsYou;
+  const hasRequestedFollow =
+    !isSelf && !hasBlock && Boolean(relationRow?.has_requested_follow);
+
+  return {
+    isDirectlyBlockedByMe,
+    isBlockedByModList,
+    isBlockedByMe,
+    hasBlockedMe,
+    hasBlock,
+    isFollowing,
+    followsYou,
+    isMutualFollow,
+    hasRequestedFollow,
+  };
 }
 
 function buildKnownFollowersPreviewStatement(
@@ -2025,16 +2015,32 @@ function buildSyncUserPrimaryPinnedPostStatement(
     .bind(userId, primaryPostId, nowIso);
 }
 
-userRoutes.post('/me/pinned-posts', async (c) => {
+type OwnedPinnedPostTargetResult =
+  | {
+      ok: true;
+      sessionUser: NonNullable<Awaited<ReturnType<typeof getSessionUser>>>;
+      post: { id: string; author_id: string };
+    }
+  | {
+      ok: false;
+      response: Response;
+    };
+
+async function resolveOwnedPinnedPostTarget(
+  c: Context<AppEnv>,
+): Promise<OwnedPinnedPostTargetResult> {
   const sessionUser = await getSessionUser(c);
   if (!sessionUser) {
-    return c.json({ error: '请先登录' }, 401);
+    return { ok: false, response: c.json({ error: '请先登录' }, 401) };
   }
 
   const body = await c.req.json<{ postId?: unknown }>().catch(() => null);
   const postId = typeof body?.postId === 'string' ? body.postId.trim() : '';
   if (!postId) {
-    return c.json({ error: '请提供要置顶的动态 ID' }, 400);
+    return {
+      ok: false,
+      response: c.json({ error: '请提供要置顶的动态 ID' }, 400),
+    };
   }
 
   const post = await c.env.DB.prepare(
@@ -2044,12 +2050,57 @@ userRoutes.post('/me/pinned-posts', async (c) => {
     .first<{ id: string; author_id: string }>();
 
   if (!post) {
-    return c.json({ error: '动态不存在' }, 404);
+    return { ok: false, response: c.json({ error: '动态不存在' }, 404) };
   }
 
   if (post.author_id !== sessionUser.id) {
-    return c.json({ error: '只能置顶自己发布的动态' }, 403);
+    return {
+      ok: false,
+      response: c.json({ error: '只能置顶自己发布的动态' }, 403),
+    };
   }
+
+  return { ok: true, sessionUser, post };
+}
+
+async function persistOrderedPinnedPosts(
+  db: D1Database,
+  userId: string,
+  pinnedPostIds: string[],
+): Promise<{
+  ok: true;
+  pinnedPostIds: string[];
+  pinnedPostId: string | null;
+}> {
+  const nowIso = new Date().toISOString();
+  const primaryPostId = pinnedPostIds[0] ?? null;
+  const statements: D1PreparedStatement[] = pinnedPostIds.map((id, idx) =>
+    db
+      .prepare(
+        `UPDATE user_pinned_posts
+         SET pin_order = ?
+         WHERE user_id = ? AND post_id = ?`,
+      )
+      .bind(idx, userId, id),
+  );
+  statements.push(
+    buildSyncUserPrimaryPinnedPostStatement(db, userId, primaryPostId, nowIso),
+  );
+  await db.batch(statements);
+
+  return {
+    ok: true,
+    pinnedPostIds,
+    pinnedPostId: primaryPostId,
+  };
+}
+
+userRoutes.post('/me/pinned-posts', async (c) => {
+  const target = await resolveOwnedPinnedPostTarget(c);
+  if (!target.ok) {
+    return target.response;
+  }
+  const { sessionUser, post } = target;
 
   const nowIso = new Date().toISOString();
   await c.env.DB.prepare(
@@ -2130,30 +2181,9 @@ userRoutes.put('/me/pinned-posts/order', async (c) => {
     return c.json({ error: '置顶排序列表与当前已置顶动态不一致' }, 400);
   }
 
-  const nowIso = new Date().toISOString();
-  const primaryPostId = postIds[0] ?? null;
-  const statements: D1PreparedStatement[] = postIds.map((id, idx) =>
-    c.env.DB.prepare(
-      `UPDATE user_pinned_posts
-       SET pin_order = ?
-       WHERE user_id = ? AND post_id = ?`,
-    ).bind(idx, sessionUser.id, id),
+  return c.json(
+    await persistOrderedPinnedPosts(c.env.DB, sessionUser.id, postIds),
   );
-  statements.push(
-    buildSyncUserPrimaryPinnedPostStatement(
-      c.env.DB,
-      sessionUser.id,
-      primaryPostId,
-      nowIso,
-    ),
-  );
-  await c.env.DB.batch(statements);
-
-  return c.json({
-    ok: true,
-    pinnedPostIds: postIds,
-    pinnedPostId: primaryPostId,
-  });
 });
 
 userRoutes.delete('/me/pinned-posts/:postId', async (c) => {
@@ -2177,57 +2207,17 @@ userRoutes.delete('/me/pinned-posts/:postId', async (c) => {
     c.env.DB,
     sessionUser.id,
   );
-  const nowIso = new Date().toISOString();
-  const primaryPostId = pinnedPostIds[0] ?? null;
-  const statements: D1PreparedStatement[] = pinnedPostIds.map((id, idx) =>
-    c.env.DB.prepare(
-      `UPDATE user_pinned_posts
-       SET pin_order = ?
-       WHERE user_id = ? AND post_id = ?`,
-    ).bind(idx, sessionUser.id, id),
+  return c.json(
+    await persistOrderedPinnedPosts(c.env.DB, sessionUser.id, pinnedPostIds),
   );
-  statements.push(
-    buildSyncUserPrimaryPinnedPostStatement(
-      c.env.DB,
-      sessionUser.id,
-      primaryPostId,
-      nowIso,
-    ),
-  );
-  await c.env.DB.batch(statements);
-
-  return c.json({
-    ok: true,
-    pinnedPostIds,
-    pinnedPostId: primaryPostId,
-  });
 });
 
 userRoutes.put('/me/pinned-post', async (c) => {
-  const sessionUser = await getSessionUser(c);
-  if (!sessionUser) {
-    return c.json({ error: '请先登录' }, 401);
+  const target = await resolveOwnedPinnedPostTarget(c);
+  if (!target.ok) {
+    return target.response;
   }
-
-  const body = await c.req.json<{ postId?: unknown }>().catch(() => null);
-  const postId = typeof body?.postId === 'string' ? body.postId.trim() : '';
-  if (!postId) {
-    return c.json({ error: '请提供要置顶的动态 ID' }, 400);
-  }
-
-  const post = await c.env.DB.prepare(
-    'SELECT id, author_id FROM posts WHERE id = ? LIMIT 1',
-  )
-    .bind(postId)
-    .first<{ id: string; author_id: string }>();
-
-  if (!post) {
-    return c.json({ error: '动态不存在' }, 404);
-  }
-
-  if (post.author_id !== sessionUser.id) {
-    return c.json({ error: '只能置顶自己发布的动态' }, 403);
-  }
+  const { sessionUser, post } = target;
 
   const nowIso = new Date().toISOString();
   await c.env.DB.batch([
@@ -3823,16 +3813,18 @@ userRoutes.get('/:id/card', async (c) => {
       : [];
 
   const isOfficial = Boolean(row.is_official);
-  const isDirectlyBlockedByMe = Boolean(relationRow?.is_directly_blocked_by_me);
-  const isBlockedByModList = Boolean(relationRow?.is_blocked_by_mod_list);
-  const isBlockedByMe = isDirectlyBlockedByMe || isBlockedByModList;
-  const hasBlockedMe = Boolean(relationRow?.has_blocked_me);
-  const hasBlock = isBlockedByMe || hasBlockedMe;
-  const isFollowing = !hasBlock && Boolean(relationRow?.is_following);
-  const followsYou = !isSelf && !hasBlock && Boolean(relationRow?.follows_you);
-  const isMutualFollow = !isSelf && !hasBlock && isFollowing && followsYou;
-  const hasRequestedFollow =
-    !isSelf && !hasBlock && Boolean(relationRow?.has_requested_follow);
+  const {
+    isBlockedByMe,
+    hasBlockedMe,
+    hasBlock,
+    isFollowing,
+    followsYou,
+    isMutualFollow,
+    hasRequestedFollow,
+  } = deriveViewerProfileRelation(relationRow, {
+    isSelf,
+    maskFollowingWhenBlocked: true,
+  });
   const { knownFollowersCount, knownFollowers } = mapKnownFollowersSummary(
     knownFollowersRows,
     checkFollowRel && !hasBlock,
@@ -4102,12 +4094,20 @@ WHERE ${profileVisFilter.clause}`,
   const postSubscriptionPolicy = normalizePostSubscriptionPolicy(
     row.post_subscription_policy,
   );
-  const isDirectlyBlockedByMe = Boolean(relationRow?.is_directly_blocked_by_me);
-  const isBlockedByModList = Boolean(relationRow?.is_blocked_by_mod_list);
-  const isBlockedByMe = isDirectlyBlockedByMe || isBlockedByModList;
-  const hasBlockedMe = Boolean(relationRow?.has_blocked_me);
-  const hasBlock = isBlockedByMe || hasBlockedMe;
-  const isFollowing = Boolean(relationRow?.is_following);
+  const {
+    isDirectlyBlockedByMe,
+    isBlockedByModList,
+    isBlockedByMe,
+    hasBlockedMe,
+    hasBlock,
+    isFollowing,
+    followsYou,
+    isMutualFollow,
+    hasRequestedFollow,
+  } = deriveViewerProfileRelation(relationRow, {
+    isSelf,
+    maskFollowingWhenBlocked: false,
+  });
   const hideReposts = isFollowing && Boolean(relationRow?.hide_reposts);
   const notifyOnPost =
     isFollowing && !hasBlock && Boolean(relationRow?.notify_on_post);
@@ -4119,10 +4119,6 @@ WHERE ${profileVisFilter.clause}`,
         isBlocked: hasBlock,
       })
     : null;
-  const followsYou = !isSelf && !hasBlock && Boolean(relationRow?.follows_you);
-  const isMutualFollow = !isSelf && !hasBlock && isFollowing && followsYou;
-  const hasRequestedFollow =
-    !isSelf && !hasBlock && Boolean(relationRow?.has_requested_follow);
   const isDirectlyMutedByMe = Boolean(relationRow?.is_directly_muted_by_me);
   const isMutedByModList = Boolean(relationRow?.is_muted_by_mod_list);
   const isMutedByMe = isDirectlyMutedByMe || isMutedByModList;
@@ -5469,6 +5465,34 @@ userRoutes.get('/:id/activity', async (c) => {
     });
   }
 
+  const viewerStateParams: string[] = sessionUser
+    ? [sessionUser.id, sessionUser.id, sessionUser.id, sessionUser.id]
+    : [];
+  const respondActivityPostsBatch = async (
+    countStmt: D1PreparedStatement,
+    listStmt: D1PreparedStatement,
+    boundedFallback?: BoundedProfilePostsFallbackOptions,
+  ) => {
+    const result = await runUserActivityPostsBatch(
+      c.env.DB,
+      targetId,
+      countStmt,
+      listStmt,
+      sessionUser?.id,
+      {
+        nowIso,
+        viewerHasActiveHideMutedWords,
+        viewerHasActiveWarnMutedWords,
+        moderationListGate,
+        ...(boundedFallback ? { boundedFallback } : {}),
+      },
+    );
+    if (!result) {
+      return c.json({ error: '用户不存在' }, 404);
+    }
+    return c.json({ tab, items: result.items, total: result.total });
+  };
+
   if (tab === 'posts') {
     const profileSearch = parseProfileActivitySearch({
       qRaw: c.req.query('q'),
@@ -5501,39 +5525,21 @@ userRoutes.get('/:id/activity', async (c) => {
         orderByClause: 'ORDER BY p.created_at DESC, p.id DESC',
         limitClause: 'LIMIT ? OFFSET ?',
       });
-      const listStmt = sessionUser
-        ? c.env.DB.prepare(listSql).bind(
-            sessionUser.id,
-            sessionUser.id,
-            sessionUser.id,
-            sessionUser.id,
-            ...filterParams,
-            limit,
-            offset,
-          )
-        : c.env.DB.prepare(listSql).bind(...filterParams, limit, offset);
+      const listStmt = c.env.DB.prepare(listSql).bind(
+        ...viewerStateParams,
+        ...filterParams,
+        limit,
+        offset,
+      );
 
-      const result = await runUserActivityPostsBatch(
-        c.env.DB,
-        targetId,
+      return respondActivityPostsBatch(
         c.env.DB.prepare(
           `SELECT COUNT(*) AS total
            FROM posts p
            ${whereClause}`,
         ).bind(...filterParams),
         listStmt,
-        sessionUser?.id,
-        {
-          nowIso,
-          viewerHasActiveHideMutedWords,
-          viewerHasActiveWarnMutedWords,
-          moderationListGate,
-        },
       );
-      if (!result) {
-        return c.json({ error: '用户不存在' }, 404);
-      }
-      return c.json({ tab, items: result.items, total: result.total });
     }
 
     let canSeeFollowers = false;
@@ -5619,10 +5625,7 @@ ${buildPostSelectQuery({
 })}`,
           ).bind(
             ...boundedCteParams,
-            sessionUser.id,
-            sessionUser.id,
-            sessionUser.id,
-            sessionUser.id,
+            ...viewerStateParams,
             ...mutedWords.params,
             limit,
             offset,
@@ -5631,15 +5634,7 @@ ${buildPostSelectQuery({
             canSeeFollowers
               ? PROFILE_POSTS_WITH_REPOSTS_BOUNDED_LIST_AUTH
               : PROFILE_POSTS_WITH_REPOSTS_BOUNDED_LIST_AUTH_PUBLIC_OR_MENTIONED,
-          ).bind(
-            ...boundedCteParams,
-            sessionUser.id,
-            sessionUser.id,
-            sessionUser.id,
-            sessionUser.id,
-            limit,
-            offset,
-          )
+          ).bind(...boundedCteParams, ...viewerStateParams, limit, offset)
       : c.env.DB.prepare(PROFILE_POSTS_WITH_REPOSTS_BOUNDED_LIST_ANON).bind(
           ...boundedCteParams,
           limit,
@@ -5657,10 +5652,7 @@ ${buildPostSelectQuery({
 })}`,
           ).bind(
             ...cteParams,
-            sessionUser.id,
-            sessionUser.id,
-            sessionUser.id,
-            sessionUser.id,
+            ...viewerStateParams,
             ...mutedWords.params,
             limit,
             offset,
@@ -5669,45 +5661,20 @@ ${buildPostSelectQuery({
             canSeeFollowers
               ? PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH
               : PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH_PUBLIC_OR_MENTIONED,
-          ).bind(
-            ...cteParams,
-            sessionUser.id,
-            sessionUser.id,
-            sessionUser.id,
-            sessionUser.id,
-            limit,
-            offset,
-          )
+          ).bind(...cteParams, ...viewerStateParams, limit, offset)
       : c.env.DB.prepare(PROFILE_POSTS_WITH_REPOSTS_LIST_ANON).bind(
           ...cteParams,
           limit,
           offset,
         );
 
-    const result = await runUserActivityPostsBatch(
-      c.env.DB,
-      targetId,
-      countStmt,
-      boundedListStmt,
-      sessionUser?.id,
-      {
-        nowIso,
-        viewerHasActiveHideMutedWords,
-        viewerHasActiveWarnMutedWords,
-        moderationListGate,
-        boundedFallback: {
-          fallbackListStmt,
-          limit,
-          offset,
-          postsBranchLimit: branchLimit,
-          repostsBranchLimit: branchLimit,
-        },
-      },
-    );
-    if (!result) {
-      return c.json({ error: '用户不存在' }, 404);
-    }
-    return c.json({ tab, items: result.items, total: result.total });
+    return respondActivityPostsBatch(countStmt, boundedListStmt, {
+      fallbackListStmt,
+      limit,
+      offset,
+      postsBranchLimit: branchLimit,
+      repostsBranchLimit: branchLimit,
+    });
   }
 
   if (tab === 'media') {
@@ -5745,43 +5712,21 @@ ${buildPostSelectQuery({
       orderByClause: 'ORDER BY p.created_at DESC',
       limitClause: 'LIMIT ? OFFSET ?',
     });
-    const listStmt = sessionUser
-      ? c.env.DB.prepare(mediaListSql).bind(
-          sessionUser.id,
-          sessionUser.id,
-          sessionUser.id,
-          sessionUser.id,
-          ...mediaFilterParams,
-          limit,
-          offset,
-        )
-      : c.env.DB.prepare(mediaListSql).bind(
-          ...mediaFilterParams,
-          limit,
-          offset,
-        );
+    const listStmt = c.env.DB.prepare(mediaListSql).bind(
+      ...viewerStateParams,
+      ...mediaFilterParams,
+      limit,
+      offset,
+    );
 
-    const result = await runUserActivityPostsBatch(
-      c.env.DB,
-      targetId,
+    return respondActivityPostsBatch(
       c.env.DB.prepare(
         `SELECT COUNT(*) AS total
          FROM posts p
          ${mediaWhereClause}`,
       ).bind(...mediaFilterParams),
       listStmt,
-      sessionUser?.id,
-      {
-        nowIso,
-        viewerHasActiveHideMutedWords,
-        viewerHasActiveWarnMutedWords,
-        moderationListGate,
-      },
     );
-    if (!result) {
-      return c.json({ error: '用户不存在' }, 404);
-    }
-    return c.json({ tab, items: result.items, total: result.total });
   }
 
   if (tab === 'likes') {
@@ -5808,25 +5753,14 @@ ${buildPostSelectQuery({
       orderByClause: 'ORDER BY pl.created_at DESC',
       limitClause: 'LIMIT ? OFFSET ?',
     });
-    const listStmt = sessionUser
-      ? c.env.DB.prepare(likesListSql).bind(
-          sessionUser.id,
-          sessionUser.id,
-          sessionUser.id,
-          sessionUser.id,
-          ...likesFilterParams,
-          limit,
-          offset,
-        )
-      : c.env.DB.prepare(likesListSql).bind(
-          ...likesFilterParams,
-          limit,
-          offset,
-        );
+    const listStmt = c.env.DB.prepare(likesListSql).bind(
+      ...viewerStateParams,
+      ...likesFilterParams,
+      limit,
+      offset,
+    );
 
-    const result = await runUserActivityPostsBatch(
-      c.env.DB,
-      targetId,
+    return respondActivityPostsBatch(
       c.env.DB.prepare(
         `SELECT COUNT(*) AS total
          FROM post_likes pl
@@ -5834,18 +5768,7 @@ ${buildPostSelectQuery({
          ${likesWhereClause}`,
       ).bind(...likesFilterParams),
       listStmt,
-      sessionUser?.id,
-      {
-        nowIso,
-        viewerHasActiveHideMutedWords,
-        viewerHasActiveWarnMutedWords,
-        moderationListGate,
-      },
     );
-    if (!result) {
-      return c.json({ error: '用户不存在' }, 404);
-    }
-    return c.json({ tab, items: result.items, total: result.total });
   }
 
   if (tab === 'comments') {
