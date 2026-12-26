@@ -2259,6 +2259,655 @@ postRoutes.get('/', async (c) => {
   return loadFeedResponse();
 });
 
+const NEW_POSTS_CHECK_LIMIT = 20;
+const NEW_POSTS_CHECK_FETCH_LIMIT = NEW_POSTS_CHECK_LIMIT + 1;
+
+function buildAfterCursorClause(
+  tsExpr: string,
+  idExpr: string,
+  afterAt: string | null,
+  afterId: string | null,
+): { clauses: string[]; params: (string | number)[] } {
+  if (!afterAt) {
+    return { clauses: [], params: [] };
+  }
+  if (afterId) {
+    return {
+      clauses: [`${tsExpr} >= ?`, `(${tsExpr} > ? OR ${idExpr} > ?)`],
+      params: [afterAt, afterAt, afterId],
+    };
+  }
+  return {
+    clauses: [`${tsExpr} > ?`],
+    params: [afterAt],
+  };
+}
+
+postRoutes.get('/new-count', async (c) => {
+  const sort = c.req.query('sort') || 'latest';
+  const listId = (c.req.query('listId') || '').trim();
+  const tagRaw = c.req.query('tag') || '';
+  const langRaw = c.req.query('lang') || '';
+  const afterAtRaw = (c.req.query('afterAt') || '').trim();
+  const afterIdRaw = (c.req.query('afterId') || '').trim();
+
+  if (sort !== 'latest' && sort !== 'following') {
+    return c.json({ error: '排序参数无效' }, 400);
+  }
+
+  if (afterAtRaw) {
+    if (afterAtRaw.length > 64 || Number.isNaN(Date.parse(afterAtRaw))) {
+      return c.json({ error: 'afterAt 参数无效' }, 400);
+    }
+  }
+  if (afterIdRaw && afterIdRaw.length > 128) {
+    return c.json({ error: 'afterId 参数无效' }, 400);
+  }
+
+  const parsedSearch = parsePostSearchQuery({
+    q: '',
+    tag: tagRaw,
+    author: '',
+    since: '',
+    until: '',
+    lang: langRaw,
+  });
+  if (!parsedSearch.ok) {
+    return c.json({ error: parsedSearch.error }, 400);
+  }
+
+  const hasAnySessionCookie = Boolean(
+    getCookie(c, USER_SESSION_COOKIE) ||
+      getCookie(c, USER_SESSION_VAULT_COOKIE),
+  );
+  const canUsePublicHeadCache =
+    !hasAnySessionCookie &&
+    !listId &&
+    sort === 'latest' &&
+    !parsedSearch.explicitTag &&
+    !parsedSearch.hasFilters;
+
+  if (canUsePublicHeadCache) {
+    return withPublicApiCache(
+      c,
+      {
+        prefix: 'posts',
+        routePath: '/api/posts/new-count',
+        queryParams: { mode: 'public-head-v1' },
+        ttlSeconds: PUBLIC_FEED_CACHE_TTL_SECONDS,
+        swrSeconds: PUBLIC_FEED_CACHE_SWR_SECONDS,
+        cacheControl: PUBLIC_FEED_CACHE_CONTROL,
+        vary: 'Cookie',
+      },
+      async () => {
+        const headRes = await c.env.DB.prepare(
+          `SELECT p.id, p.created_at
+           FROM posts p
+           WHERE p.visibility = 'public' AND p.parent_post_id IS NULL
+           ORDER BY p.created_at DESC, p.id DESC
+           LIMIT ?`,
+        )
+          .bind(NEW_POSTS_CHECK_LIMIT)
+          .all<{ id: string; created_at: string }>();
+
+        const items = (headRes.results ?? []).map((row) => ({
+          id: row.id,
+          createdAt: row.created_at,
+        }));
+        const latest = items[0] ?? null;
+
+        c.header('Vary', 'Cookie');
+        c.header('Cache-Control', PUBLIC_FEED_CACHE_CONTROL);
+        return c.json({
+          mode: 'public-head' as const,
+          items,
+          latestPostId: latest?.id ?? null,
+          latestAt: latest?.createdAt ?? null,
+        });
+      },
+    );
+  }
+
+  const afterAt = afterAtRaw || null;
+  const afterId = afterAt && afterIdRaw ? afterIdRaw : null;
+  const nowIso = new Date().toISOString();
+  const {
+    user,
+    hasActiveHideMutedWords: viewerHasActiveHideMutedWords,
+    hasExclusiveLists: viewerHasExclusiveLists,
+    moderationListGate,
+    listRow,
+  } = hasAnySessionCookie || listId
+    ? await getSessionUserForFeed(c, nowIso, listId ? { listId } : undefined)
+    : {
+        user: null,
+        hasActiveHideMutedWords: false,
+        hasExclusiveLists: false,
+        moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
+        listRow: null,
+      };
+
+  if (!listId && sort === 'following' && !user) {
+    return c.json({ error: '请先登录后再查看我的关注动态' }, 401);
+  }
+
+  if (listId) {
+    if (!listRow) {
+      if (!user) {
+        return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
+      }
+      return c.json({ error: '列表不存在' }, 404);
+    }
+    const listVisibility = normalizeListVisibility(listRow.visibility);
+    const isListOwner = Boolean(user && listRow.owner_id === user.id);
+    if (!isListOwner) {
+      if (listVisibility === 'private') {
+        if (!user) {
+          return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
+        }
+        return c.json({ error: '无权访问该私密列表' }, 403);
+      }
+      if (user) {
+        const blockedWithOwner = await hasBlockBetween(
+          c.env.DB,
+          user.id,
+          listRow.owner_id,
+        );
+        if (blockedWithOwner) {
+          return c.json({ error: '由于拉黑关系，无法查看该列表动态' }, 403);
+        }
+      }
+    }
+  }
+
+  const tag = parsedSearch.explicitTag;
+  const isUnfilteredHomeTimeline =
+    !listId &&
+    !parsedSearch.explicitTag &&
+    !parsedSearch.hasFilters &&
+    !parsedSearch.ignorePreferredLanguages;
+  const activePreferredLanguages =
+    user &&
+    isUnfilteredHomeTimeline &&
+    parsedSearch.languages.length === 0 &&
+    (user.preferredLanguages?.length ?? 0) > 0
+      ? user.preferredLanguages
+      : null;
+
+  const viewerSafety = user
+    ? buildAuthorVisibilityFilter(
+        'p.author_id',
+        user.id,
+        nowIso,
+        moderationListGate,
+      )
+    : null;
+  const mutedWordsContext =
+    listId || sort === 'following' ? 'home' : 'discover';
+  const viewerMutedWords =
+    user && viewerHasActiveHideMutedWords
+      ? buildPostMutedWordsFilter('p', user.id, nowIso, mutedWordsContext)
+      : null;
+
+  type NewPostSummaryRow = { post_id: string; event_at: string };
+  let rows: NewPostSummaryRow[] = [];
+
+  if (listId) {
+    const listRepliesPolicy: 'followed' | 'list' | 'none' =
+      user && listRow
+        ? listRow.replies_policy === 'followed' ||
+          listRow.replies_policy === 'none' ||
+          listRow.replies_policy === 'list'
+          ? listRow.replies_policy
+          : 'list'
+        : 'none';
+    const listRepliesFilterClause =
+      listRepliesPolicy === 'none'
+        ? 'p.parent_post_id IS NULL'
+        : listRepliesPolicy === 'list'
+          ? `(
+        p.parent_post_id IS NULL
+        OR EXISTS (
+          SELECT 1
+          FROM posts p_parent
+          JOIN user_list_members ulm_parent
+            ON ulm_parent.member_user_id = p_parent.author_id
+           AND ulm_parent.list_id = ?
+          WHERE p_parent.id = p.parent_post_id
+        )
+      )`
+          : user
+            ? `(
+        p.parent_post_id IS NULL
+        OR EXISTS (
+          SELECT 1
+          FROM posts p_parent
+          WHERE p_parent.id = p.parent_post_id
+            AND (
+              p_parent.author_id = ?
+              OR EXISTS (
+                SELECT 1
+                FROM user_follows uf_parent
+                WHERE uf_parent.follower_id = ?
+                  AND uf_parent.following_id = p_parent.author_id
+              )
+            )
+        )
+      )`
+            : 'p.parent_post_id IS NULL';
+    const listRepliesFilterParams: (string | number)[] =
+      listRepliesPolicy === 'none'
+        ? []
+        : listRepliesPolicy === 'list'
+          ? [listId]
+          : user
+            ? [user.id, user.id]
+            : [];
+
+    const listPostVisibilityClause = user
+      ? `(
+        (
+          p.visibility IN ('public', 'unlisted')
+          AND NOT EXISTS (
+            SELECT 1 FROM users u_priv
+            WHERE u_priv.id = p.author_id AND COALESCE(u_priv.is_private, 0) = 1
+          )
+        )
+        OR (
+          p.visibility IN ('public', 'unlisted', 'followers')
+          AND (
+            p.author_id = ?
+            OR EXISTS (
+              SELECT 1 FROM user_follows uf_vis
+              WHERE uf_vis.follower_id = ? AND uf_vis.following_id = p.author_id
+            )
+          )
+        )
+      )`
+      : `(
+        p.visibility IN ('public', 'unlisted')
+        AND NOT EXISTS (
+          SELECT 1 FROM users u_priv
+          WHERE u_priv.id = p.author_id AND COALESCE(u_priv.is_private, 0) = 1
+        )
+      )`;
+    const listPostVisibilityParams: (string | number)[] = user
+      ? [user.id, user.id]
+      : [];
+
+    const listRepostPrivacyClause = user
+      ? `(
+        NOT EXISTS (
+          SELECT 1 FROM users u_rpriv
+          WHERE u_rpriv.id = pr.user_id AND COALESCE(u_rpriv.is_private, 0) = 1
+        )
+        OR pr.user_id = ?
+        OR EXISTS (
+          SELECT 1 FROM user_follows uf_rvis
+          WHERE uf_rvis.follower_id = ? AND uf_rvis.following_id = pr.user_id
+        )
+      ) AND (
+        NOT EXISTS (
+          SELECT 1 FROM users u_apriv
+          WHERE u_apriv.id = p.author_id AND COALESCE(u_apriv.is_private, 0) = 1
+        )
+        OR p.author_id = ?
+        OR EXISTS (
+          SELECT 1 FROM user_follows uf_avis
+          WHERE uf_avis.follower_id = ? AND uf_avis.following_id = p.author_id
+        )
+      )`
+      : `NOT EXISTS (
+        SELECT 1 FROM users u_rpriv
+        WHERE u_rpriv.id = pr.user_id AND COALESCE(u_rpriv.is_private, 0) = 1
+      ) AND NOT EXISTS (
+        SELECT 1 FROM users u_apriv
+        WHERE u_apriv.id = p.author_id AND COALESCE(u_apriv.is_private, 0) = 1
+      )`;
+    const listRepostPrivacyParams: (string | number)[] = user
+      ? [user.id, user.id, user.id, user.id]
+      : [];
+
+    const reposterSafety = user
+      ? buildAuthorVisibilityFilter(
+          'pr.user_id',
+          user.id,
+          nowIso,
+          moderationListGate,
+        )
+      : { clauses: [] as string[], params: [] as (string | number)[] };
+
+    const commonClauses: string[] = [];
+    const commonParams: (string | number)[] = [];
+    appendPostSearchConditions(commonClauses, commonParams, {
+      parsedSearch,
+      preferredLanguages: activePreferredLanguages,
+      resolvedAuthorIds: null,
+      currentUserId: user?.id ?? null,
+      explicitTagMode: 'exists',
+    });
+    if (viewerSafety) {
+      commonClauses.push(...viewerSafety.clauses);
+      commonParams.push(...viewerSafety.params);
+    }
+    if (viewerMutedWords) {
+      commonClauses.push(...viewerMutedWords.clauses);
+      commonParams.push(...viewerMutedWords.params);
+    }
+
+    const postAfter = buildAfterCursorClause(
+      'p.created_at',
+      'p.id',
+      afterAt,
+      afterId,
+    );
+    const repostAfter = buildAfterCursorClause(
+      'pr.created_at',
+      'pr.post_id',
+      afterAt,
+      afterId,
+    );
+
+    const postBranchClauses = [
+      'ulm.list_id = ?',
+      listPostVisibilityClause,
+      listRepliesFilterClause,
+      ...postAfter.clauses,
+      ...commonClauses,
+    ];
+    const postBranchParams: (string | number)[] = [
+      listId,
+      ...listPostVisibilityParams,
+      ...listRepliesFilterParams,
+      ...postAfter.params,
+      ...commonParams,
+      NEW_POSTS_CHECK_FETCH_LIMIT,
+    ];
+
+    const repostBranchClauses = [
+      'ulm.list_id = ?',
+      'p.parent_post_id IS NULL',
+      "p.visibility IN ('public', 'unlisted')",
+      listRepostPrivacyClause,
+      ...reposterSafety.clauses,
+      ...repostAfter.clauses,
+      ...commonClauses,
+    ];
+    const repostBranchParams: (string | number)[] = [
+      listId,
+      ...listRepostPrivacyParams,
+      ...reposterSafety.params,
+      ...repostAfter.params,
+      ...commonParams,
+      NEW_POSTS_CHECK_FETCH_LIMIT,
+    ];
+
+    const sql = `WITH list_events AS (
+      SELECT post_id, event_at, branch_type
+      FROM (
+        SELECT p.id AS post_id, p.created_at AS event_at, 0 AS branch_type
+        FROM user_list_members ulm
+        CROSS JOIN posts p ON p.author_id = ulm.member_user_id
+        WHERE ${postBranchClauses.join(' AND ')}
+        ORDER BY p.created_at DESC, p.id DESC
+        LIMIT ?
+      )
+      UNION ALL
+      SELECT post_id, event_at, branch_type
+      FROM (
+        SELECT pr.post_id AS post_id, pr.created_at AS event_at, 1 AS branch_type
+        FROM user_list_members ulm
+        JOIN post_reposts pr ON pr.user_id = ulm.member_user_id
+        JOIN posts p ON p.id = pr.post_id
+        WHERE ${repostBranchClauses.join(' AND ')}
+        ORDER BY pr.created_at DESC, pr.post_id DESC
+        LIMIT ?
+      )
+    ),
+    deduped_events AS (
+      SELECT post_id, MAX(event_at) AS event_at
+      FROM list_events
+      GROUP BY post_id
+    )
+    SELECT post_id, event_at
+    FROM deduped_events
+    ORDER BY event_at DESC, post_id DESC
+    LIMIT ?`;
+
+    const res = await c.env.DB.prepare(sql)
+      .bind(
+        ...postBranchParams,
+        ...repostBranchParams,
+        NEW_POSTS_CHECK_FETCH_LIMIT,
+      )
+      .all<NewPostSummaryRow>();
+    rows = res.results ?? [];
+  } else if (sort === 'following' && user) {
+    const followingHideReposts = Boolean(user.followingHideReposts);
+    const followingHideReplies = Boolean(user.followingHideReplies);
+    const followingHideQuotes = Boolean(user.followingHideQuotes);
+    const exclusiveListExclusionClause = `NOT EXISTS (
+      SELECT 1
+      FROM user_lists ul_ex
+      JOIN user_list_members ulm_ex
+        ON ulm_ex.list_id = ul_ex.id
+      WHERE ul_ex.owner_id = ?
+        AND ul_ex.is_exclusive = 1
+        AND ulm_ex.member_user_id = uf.following_id
+    )`;
+
+    const commonClauses: string[] = [];
+    const commonParams: (string | number)[] = [];
+    appendPostSearchConditions(commonClauses, commonParams, {
+      parsedSearch,
+      preferredLanguages: activePreferredLanguages,
+      resolvedAuthorIds: null,
+      currentUserId: user.id,
+      explicitTagMode: 'exists',
+    });
+    if (viewerSafety) {
+      commonClauses.push(...viewerSafety.clauses);
+      commonParams.push(...viewerSafety.params);
+    }
+    if (viewerMutedWords) {
+      commonClauses.push(...viewerMutedWords.clauses);
+      commonParams.push(...viewerMutedWords.params);
+    }
+    if (followingHideReplies) {
+      commonClauses.push('p.parent_post_id IS NULL');
+    }
+    if (followingHideQuotes) {
+      commonClauses.push('p.quoted_post_id IS NULL');
+    }
+
+    const postAfter = buildAfterCursorClause(
+      'p.created_at',
+      'p.id',
+      afterAt,
+      afterId,
+    );
+    const postsWhereClauses = [
+      'uf.follower_id = ?',
+      ...(viewerHasExclusiveLists ? [exclusiveListExclusionClause] : []),
+      ...postAfter.clauses,
+      ...commonClauses,
+    ];
+    const branches: string[] = [
+      `SELECT post_id, event_at
+       FROM (
+         SELECT p.id AS post_id, p.created_at AS event_at
+         FROM user_follows uf
+         CROSS JOIN posts p ON p.author_id = uf.following_id
+         WHERE ${postsWhereClauses.join(' AND ')}
+         ORDER BY p.created_at DESC, p.id DESC
+         LIMIT ?
+       )`,
+    ];
+    const bindings: (string | number)[] = [
+      user.id,
+      ...(viewerHasExclusiveLists ? [user.id] : []),
+      ...postAfter.params,
+      ...commonParams,
+      NEW_POSTS_CHECK_FETCH_LIMIT,
+    ];
+
+    if (!followingHideReposts) {
+      const repostAfter = buildAfterCursorClause(
+        'pr.created_at',
+        'pr.post_id',
+        afterAt,
+        afterId,
+      );
+      const repostsWhereClauses = [
+        'uf.follower_id = ?',
+        'uf.hide_reposts = 0',
+        "p.visibility IN ('public', 'unlisted')",
+        ...(viewerHasExclusiveLists ? [exclusiveListExclusionClause] : []),
+        ...repostAfter.clauses,
+        ...commonClauses,
+      ];
+      branches.push(
+        `SELECT post_id, event_at
+         FROM (
+           SELECT pr.post_id AS post_id, pr.created_at AS event_at
+           FROM user_follows uf
+           JOIN post_reposts pr ON pr.user_id = uf.following_id
+           JOIN posts p ON p.id = pr.post_id
+           WHERE ${repostsWhereClauses.join(' AND ')}
+           ORDER BY pr.created_at DESC, pr.post_id DESC
+           LIMIT ?
+         )`,
+      );
+      bindings.push(
+        user.id,
+        ...(viewerHasExclusiveLists ? [user.id] : []),
+        ...repostAfter.params,
+        ...commonParams,
+        NEW_POSTS_CHECK_FETCH_LIMIT,
+      );
+    }
+
+    const topicAfter = buildAfterCursorClause(
+      'pt.post_created_at',
+      'pt.post_id',
+      afterAt,
+      afterId,
+    );
+    const topicsWhereClauses = [
+      'uft.user_id = ?',
+      "p.visibility = 'public'",
+      ...(commonClauses.includes('p.parent_post_id IS NULL')
+        ? []
+        : ['p.parent_post_id IS NULL']),
+      "u_t.status = 'active'",
+      ...topicAfter.clauses,
+      ...commonClauses,
+    ];
+    branches.push(
+      `SELECT post_id, event_at
+       FROM (
+         SELECT pt.post_id AS post_id, pt.post_created_at AS event_at
+         FROM user_followed_tags uft
+         CROSS JOIN post_tags pt ON pt.tag = uft.tag
+         CROSS JOIN posts p ON p.id = pt.post_id
+         CROSS JOIN users u_t ON u_t.id = p.author_id
+         WHERE ${topicsWhereClauses.join(' AND ')}
+         ORDER BY pt.post_created_at DESC, pt.post_id DESC
+         LIMIT ?
+       )`,
+    );
+    bindings.push(
+      user.id,
+      ...topicAfter.params,
+      ...commonParams,
+      NEW_POSTS_CHECK_FETCH_LIMIT,
+    );
+
+    const sql = `WITH following_events AS (
+      ${branches.join('\n      UNION ALL\n      ')}
+    ),
+    deduped_events AS (
+      SELECT post_id, MAX(event_at) AS event_at
+      FROM following_events
+      GROUP BY post_id
+    )
+    SELECT post_id, event_at
+    FROM deduped_events
+    ORDER BY event_at DESC, post_id DESC
+    LIMIT ?`;
+
+    const res = await c.env.DB.prepare(sql)
+      .bind(...bindings, NEW_POSTS_CHECK_FETCH_LIMIT)
+      .all<NewPostSummaryRow>();
+    rows = res.results ?? [];
+  } else {
+    const conditions: string[] = [
+      "p.visibility = 'public'",
+      'p.parent_post_id IS NULL',
+    ];
+    const params: (string | number)[] = [];
+
+    appendPostSearchConditions(conditions, params, {
+      parsedSearch,
+      preferredLanguages: activePreferredLanguages,
+      resolvedAuthorIds: null,
+      currentUserId: user?.id ?? null,
+      explicitTagMode: 'join-alias',
+    });
+
+    if (viewerSafety) {
+      conditions.push(...viewerSafety.clauses);
+      params.push(...viewerSafety.params);
+    }
+    if (viewerMutedWords) {
+      conditions.push(...viewerMutedWords.clauses);
+      params.push(...viewerMutedWords.params);
+    }
+
+    const afterCursor = tag
+      ? buildAfterCursorClause(
+          'pt.post_created_at',
+          'pt.post_id',
+          afterAt,
+          afterId,
+        )
+      : buildAfterCursorClause('p.created_at', 'p.id', afterAt, afterId);
+    conditions.push(...afterCursor.clauses);
+    params.push(...afterCursor.params);
+
+    const fromSql = tag
+      ? 'FROM post_tags pt JOIN posts p ON p.id = pt.post_id'
+      : 'FROM posts p';
+    const tsCol = tag ? 'pt.post_created_at' : 'p.created_at';
+    const idCol = tag ? 'pt.post_id' : 'p.id';
+
+    const sql = `SELECT ${idCol} AS post_id, ${tsCol} AS event_at
+      ${fromSql}
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY ${tsCol} DESC, ${idCol} DESC
+      LIMIT ?`;
+
+    const res = await c.env.DB.prepare(sql)
+      .bind(...params, NEW_POSTS_CHECK_FETCH_LIMIT)
+      .all<NewPostSummaryRow>();
+    rows = res.results ?? [];
+  }
+
+  const hasMore = rows.length > NEW_POSTS_CHECK_LIMIT;
+  const count = hasMore ? NEW_POSTS_CHECK_LIMIT : rows.length;
+  const latest = rows[0] ?? null;
+
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', PRIVATE_FEED_CACHE_CONTROL);
+  return c.json({
+    mode: 'count' as const,
+    count,
+    hasMore,
+    latestPostId: latest?.post_id ?? null,
+    latestAt: latest?.event_at ?? null,
+  });
+});
+
 postRoutes.post('/', async (c) => {
   const user = await getSessionUser(c);
   if (!user) {

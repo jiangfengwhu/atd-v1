@@ -208,6 +208,50 @@ export const listPosts = (params: {
   }>(`/api/posts${qs ? `?${qs}` : ''}`, { skipUnauthorizedEvent: true });
 };
 
+export interface FeedNewPostsHeadItem {
+  id: string;
+  createdAt: string;
+}
+
+export interface CheckNewPostsParams {
+  sort?: 'latest' | 'following';
+  listId?: string;
+  tag?: string;
+  lang?: string;
+  afterAt?: string;
+  afterId?: string;
+}
+
+export type CheckNewPostsResponse =
+  | {
+      mode: 'public-head';
+      items: FeedNewPostsHeadItem[];
+      latestPostId: string | null;
+      latestAt: string | null;
+    }
+  | {
+      mode: 'count';
+      count: number;
+      hasMore: boolean;
+      latestPostId: string | null;
+      latestAt: string | null;
+    };
+
+export const checkNewPosts = (params: CheckNewPostsParams) => {
+  const sp = new URLSearchParams();
+  if (params.sort) sp.set('sort', params.sort);
+  if (params.listId) sp.set('listId', params.listId);
+  if (params.tag) sp.set('tag', params.tag);
+  if (params.lang) sp.set('lang', params.lang);
+  if (params.afterAt) sp.set('afterAt', params.afterAt);
+  if (params.afterId) sp.set('afterId', params.afterId);
+  const qs = sp.toString();
+  return requestJson<CheckNewPostsResponse>(
+    `/api/posts/new-count${qs ? `?${qs}` : ''}`,
+    { skipUnauthorizedEvent: true },
+  );
+};
+
 export const getPost = (
   id: string,
   options?: {

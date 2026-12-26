@@ -62,6 +62,7 @@ import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/components/ui/toast';
+import { useFeedNewPostsPoller } from '@/hooks/useFeedNewPostsPoller';
 import { useGlobalKeyboardShortcuts } from '@/hooks/useGlobalKeyboardShortcuts';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
@@ -1158,6 +1159,7 @@ export function CommunityPage() {
     errorStatus,
     loadMoreError,
     loadInitial: loadInitialPosts,
+    refreshSilent: refreshPostsSilent,
     loadMore: loadMorePosts,
     reset: resetPosts,
     setItems: setPosts,
@@ -1222,6 +1224,50 @@ export function CommunityPage() {
     resetPosts,
     loadInitialPosts,
   ]);
+
+  const scrollFeedToTopSmooth = React.useCallback(() => {
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const behavior: ScrollBehavior = prefersReducedMotion ? 'auto' : 'smooth';
+    if (mainRef.current && mainRef.current.scrollTop > 0) {
+      mainRef.current.scrollTo({ top: 0, behavior });
+    }
+    if (typeof window !== 'undefined' && window.scrollY > 0) {
+      window.scrollTo({ top: 0, behavior });
+    }
+  }, []);
+
+  const handleSilentRefreshFeed = React.useCallback(async () => {
+    await refreshPostsSilent(undefined, { preserveTail: true });
+  }, [refreshPostsSilent]);
+
+  const {
+    pendingNewCount,
+    pendingHasMore,
+    loadingNewPosts,
+    applyNewPosts: handleApplyNewPosts,
+    syncBaseline: syncNewPostsBaseline,
+  } = useFeedNewPostsPoller({
+    currentFeedKey,
+    activeNav,
+    loading,
+    hasLoaded,
+    sort,
+    activeListId,
+    activeTag,
+    langFilter,
+    page,
+    activeQuery,
+    authorFilter,
+    untilFilter,
+    authLoaded,
+    isAuthenticated: Boolean(user),
+    posts,
+    onRefreshFeed: handleSilentRefreshFeed,
+    onScrollToTop: scrollFeedToTopSmooth,
+  });
 
   React.useEffect(() => {
     setDetailPostMeta((prev) =>
@@ -2577,6 +2623,7 @@ export function CommunityPage() {
 
   const handlePostCreated = (newPost: PostItem) => {
     prependPost(newPost, true);
+    syncNewPostsBaseline(newPost);
     if (newPost.quotedPost?.id) {
       const targetId = newPost.quotedPost.id;
       const existingInFeed = posts.find((p) => p.id === targetId);
@@ -4805,103 +4852,143 @@ export function CommunityPage() {
                           )}
                         </div>
                       </Banner>
-                    ) : posts.length === 0 ? (
-                      <React.Suspense fallback={<ViewFallback />}>
-                        <FeedEmptyState
-                          activeListId={activeListId}
-                          activeList={activeList}
-                          sort={sort}
-                          hasActiveFilters={hasActiveFilters}
-                          isPreferredLanguagesActiveOnHomeFeed={
-                            isPreferredLanguagesActiveOnHomeFeed
-                          }
-                          activePreferredLanguages={activePreferredLanguages}
-                          discoverTopics={discoverTopics}
-                          discoverRefreshKey={discoverRefreshKey}
-                          isTopicFollowed={isTopicFollowed}
-                          isTopicFollowPending={isTopicFollowPending}
-                          onToggleTopicFollow={handleToggleTopicFollow}
-                          onClearFeedFiltersPreserveList={
-                            clearFeedFiltersPreserveList
-                          }
-                          onClearActiveList={clearActiveList}
-                          onManageActiveList={(listId) => {
-                            setListsManagerInitialId(listId);
-                            setListsManagerOpen(true);
-                          }}
-                          onResetAllFilters={resetAllFilters}
-                          onChangeFeedSort={(nextSort) =>
-                            changeFeedSort(nextSort)
-                          }
-                          onViewAllLanguagesTemporarily={
-                            handleViewAllLanguagesTemporarily
-                          }
-                          onOpenLanguageSettings={handleOpenLanguageSettings}
-                          onOpenCompose={handleOpenCompose}
-                          onOpenUserProfile={goUserProfile}
-                          onStarterPackFollowed={(res) => {
-                            setDiscoverRefreshKey((k) => k + 1);
-                            setProfileRefreshKey((k) => k + 1);
-                            if (res.followedCount > 0) {
-                              feedLoadedKeyRef.current = null;
-                              void loadPosts();
-                              const skippedCount =
-                                res.skippedUserIds?.length ?? 0;
-                              showToast(
-                                skippedCount > 0
-                                  ? `已关注 ${res.followedCount} 位创作者（${skippedCount} 位因拉黑或不可用被跳过），正在刷新关注动态`
-                                  : `已关注 ${res.followedCount} 位创作者，正在刷新关注动态`,
-                              );
-                            }
-                          }}
-                          onToast={showToast}
-                        />
-                      </React.Suspense>
                     ) : (
-                      <FeedPostList
-                        posts={posts}
-                        currentUserId={user?.id ?? null}
-                        preferredLanguages={activePreferredLanguages}
-                        currentUserPinnedCount={
-                          user ? myPinnedPostIds.length : undefined
-                        }
-                        focusedPostId={focusedPostId}
-                        hidden={activeNav !== 'feed'}
-                        total={total}
-                        baseOffset={baseOffset}
-                        hasMore={hasMore}
-                        loadingMore={loadingMore}
-                        loadMoreError={loadMoreError}
-                        nextPageHref={nextPageHref}
-                        onLoadMore={loadMorePosts}
-                        onOpen={openPostDetail}
-                        onToggleLike={handleToggleLike}
-                        onToggleBookmark={handleToggleBookmark}
-                        onManageBookmarkCollections={
-                          handleManageBookmarkCollections
-                        }
-                        onToggleRepost={handleToggleRepost}
-                        onQuotePost={handleRequestQuotePost}
-                        onDetachQuote={handleDetachQuote}
-                        onRestoreQuote={handleRestoreQuote}
-                        onShareViaDm={handleRequestShareViaDm}
-                        onPostShared={handlePostSharedCount}
-                        onRequireAuth={requireAuthThen}
-                        onPollUpdated={handlePollUpdated}
-                        onToast={showToast}
-                        onOpenAuthor={goUserProfile}
-                        onSelectTag={handleToggleTopicTag}
-                        onAddAuthorToList={handleAddAuthorToList}
-                        onToggleMuteThread={handleToggleMuteThread}
-                        onMuteAuthor={handleMuteAuthor}
-                        onBlockAuthor={handleBlockAuthor}
-                        onReportPost={handleReportPost}
-                        onEditPost={handleEditPost}
-                        onDeleteAndRedraftPost={handleDeleteAndRedraftPost}
-                        onDeletePost={handleDeletePost}
-                        onTogglePin={handleTogglePin}
-                        onViewHistory={handleViewHistory}
-                      />
+                      <>
+                        <div
+                          aria-live="polite"
+                          aria-atomic="true"
+                          className={
+                            pendingNewCount > 0
+                              ? 'sticky top-2 z-20 mb-2.5 flex justify-center pointer-events-none'
+                              : 'sr-only'
+                          }
+                        >
+                          {pendingNewCount > 0 && (
+                            <button
+                              type="button"
+                              data-testid="feed-new-posts-banner"
+                              disabled={loadingNewPosts}
+                              onClick={() => void handleApplyNewPosts()}
+                              className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-xs font-semibold text-white shadow-md transition hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:opacity-70"
+                            >
+                              {loadingNewPosts ? (
+                                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <ChevronUp className="h-3.5 w-3.5" />
+                              )}
+                              <span>
+                                {loadingNewPosts
+                                  ? '正在加载新动态...'
+                                  : pendingHasMore
+                                    ? '有 20+ 条新动态'
+                                    : `有 ${pendingNewCount} 条新动态`}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                        {posts.length === 0 ? (
+                          <React.Suspense fallback={<ViewFallback />}>
+                            <FeedEmptyState
+                              activeListId={activeListId}
+                              activeList={activeList}
+                              sort={sort}
+                              hasActiveFilters={hasActiveFilters}
+                              isPreferredLanguagesActiveOnHomeFeed={
+                                isPreferredLanguagesActiveOnHomeFeed
+                              }
+                              activePreferredLanguages={
+                                activePreferredLanguages
+                              }
+                              discoverTopics={discoverTopics}
+                              discoverRefreshKey={discoverRefreshKey}
+                              isTopicFollowed={isTopicFollowed}
+                              isTopicFollowPending={isTopicFollowPending}
+                              onToggleTopicFollow={handleToggleTopicFollow}
+                              onClearFeedFiltersPreserveList={
+                                clearFeedFiltersPreserveList
+                              }
+                              onClearActiveList={clearActiveList}
+                              onManageActiveList={(listId) => {
+                                setListsManagerInitialId(listId);
+                                setListsManagerOpen(true);
+                              }}
+                              onResetAllFilters={resetAllFilters}
+                              onChangeFeedSort={(nextSort) =>
+                                changeFeedSort(nextSort)
+                              }
+                              onViewAllLanguagesTemporarily={
+                                handleViewAllLanguagesTemporarily
+                              }
+                              onOpenLanguageSettings={
+                                handleOpenLanguageSettings
+                              }
+                              onOpenCompose={handleOpenCompose}
+                              onOpenUserProfile={goUserProfile}
+                              onStarterPackFollowed={(res) => {
+                                setDiscoverRefreshKey((k) => k + 1);
+                                setProfileRefreshKey((k) => k + 1);
+                                if (res.followedCount > 0) {
+                                  feedLoadedKeyRef.current = null;
+                                  void loadPosts();
+                                  const skippedCount =
+                                    res.skippedUserIds?.length ?? 0;
+                                  showToast(
+                                    skippedCount > 0
+                                      ? `已关注 ${res.followedCount} 位创作者（${skippedCount} 位因拉黑或不可用被跳过），正在刷新关注动态`
+                                      : `已关注 ${res.followedCount} 位创作者，正在刷新关注动态`,
+                                  );
+                                }
+                              }}
+                              onToast={showToast}
+                            />
+                          </React.Suspense>
+                        ) : (
+                          <FeedPostList
+                            posts={posts}
+                            currentUserId={user?.id ?? null}
+                            preferredLanguages={activePreferredLanguages}
+                            currentUserPinnedCount={
+                              user ? myPinnedPostIds.length : undefined
+                            }
+                            focusedPostId={focusedPostId}
+                            hidden={activeNav !== 'feed'}
+                            total={total}
+                            baseOffset={baseOffset}
+                            hasMore={hasMore}
+                            loadingMore={loadingMore}
+                            loadMoreError={loadMoreError}
+                            nextPageHref={nextPageHref}
+                            onLoadMore={loadMorePosts}
+                            onOpen={openPostDetail}
+                            onToggleLike={handleToggleLike}
+                            onToggleBookmark={handleToggleBookmark}
+                            onManageBookmarkCollections={
+                              handleManageBookmarkCollections
+                            }
+                            onToggleRepost={handleToggleRepost}
+                            onQuotePost={handleRequestQuotePost}
+                            onDetachQuote={handleDetachQuote}
+                            onRestoreQuote={handleRestoreQuote}
+                            onShareViaDm={handleRequestShareViaDm}
+                            onPostShared={handlePostSharedCount}
+                            onRequireAuth={requireAuthThen}
+                            onPollUpdated={handlePollUpdated}
+                            onToast={showToast}
+                            onOpenAuthor={goUserProfile}
+                            onSelectTag={handleToggleTopicTag}
+                            onAddAuthorToList={handleAddAuthorToList}
+                            onToggleMuteThread={handleToggleMuteThread}
+                            onMuteAuthor={handleMuteAuthor}
+                            onBlockAuthor={handleBlockAuthor}
+                            onReportPost={handleReportPost}
+                            onEditPost={handleEditPost}
+                            onDeleteAndRedraftPost={handleDeleteAndRedraftPost}
+                            onDeletePost={handleDeletePost}
+                            onTogglePin={handleTogglePin}
+                            onViewHistory={handleViewHistory}
+                          />
+                        )}
+                      </>
                     )}
                   </div>
                 )}
