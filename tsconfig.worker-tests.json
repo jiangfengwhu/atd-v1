@@ -31,6 +31,7 @@
     "tests/dm-search-client.test.ts",
     "tests/draft-cloud-sync.test.ts",
     "tests/draft-storage.test.ts",
+    "tests/embed-post-dialog.test.ts",
     "tests/follow-toggle-helpers.test.ts",
     "tests/following-feed-preferences-ui.test.ts",
     "tests/inline-bookmark-collection-picker-ui.test.ts",

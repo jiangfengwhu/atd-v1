@@ -10,6 +10,8 @@ import {
   securityHeadersMiddleware,
 } from '../src/lib/security-headers';
 import {
+  buildEmbedIframeHtml,
+  EMBED_RESIZE_SCRIPT,
   embedRoutes,
   normalizeEmbedPostId,
   oembedRoutes,
@@ -153,6 +155,121 @@ describe('oEmbed & Embed pure helpers', () => {
     assert.match(html, /data-theme="dark"/);
     assert.match(html, /<script src="\/embed\/resize\.js" defer><\/script>/);
     assert.equal(html.includes('/assets/index-'), false);
+    // Only external resize script is allowed under EMBED_HTML_CSP (no inline script)
+    const scriptTags = html.match(/<script\b[^>]*>/gi) ?? [];
+    assert.deepEqual(scriptTags, ['<script src="/embed/resize.js" defer>']);
+  });
+
+  it('wraps content_warning and is_sensitive posts in collapsed details with blurred sensitive images', () => {
+    const basePost = {
+      id: 'cw-post-1',
+      author_id: 'author-1',
+      content: '剧透正文内容',
+      image_url: 'https://cdn.example.com/sensitive-1.jpg',
+      images_json: JSON.stringify([
+        { url: 'https://cdn.example.com/sensitive-1.jpg', alt: '敏感配图一' },
+        { url: 'https://cdn.example.com/sensitive-2.jpg', alt: '敏感配图二' },
+      ]),
+      content_warning: '剧透警告',
+      is_sensitive: 0,
+      language: 'zh',
+      likes_count: 5,
+      comments_count: 1,
+      reposts_count: 0,
+      shares_count: 0,
+      created_at: '2026-01-01 12:00:00',
+      edited_at: null,
+      author_nickname: '作者A',
+      author_avatar_url: '',
+      author_is_official: 0,
+      author_official_badge: '',
+      quoted_id: 'q-cw-1',
+      quoted_content: '被引用的敏感原帖',
+      quoted_created_at: '2026-01-01 10:00:00',
+      quoted_author_id: 'u-q',
+      quoted_author_nickname: '原帖作者',
+      quoted_author_is_official: 0,
+    };
+
+    const cwHtml = renderEmbedPostHtml({
+      origin: 'https://community.example.com',
+      siteName: 'dev社区',
+      theme: 'auto',
+      post: basePost,
+    });
+
+    // Collapsed native <details> (no open attribute)
+    assert.match(cwHtml, /<details class="embed-spoiler">/);
+    assert.equal(cwHtml.includes('<details class="embed-spoiler" open'), false);
+    assert.match(
+      cwHtml,
+      /<summary class="embed-warning embed-spoiler-summary">/,
+    );
+    assert.match(cwHtml, /内容提示：剧透警告/);
+    assert.match(cwHtml, /点击展开/);
+    assert.match(cwHtml, /收起内容/);
+
+    // Body, images, and quote are all inside <details>...</details>
+    const detailsStart = cwHtml.indexOf('<details class="embed-spoiler">');
+    const detailsEnd = cwHtml.indexOf('</details>');
+    assert.ok(detailsStart > 0 && detailsEnd > detailsStart);
+    const detailsSegment = cwHtml.slice(detailsStart, detailsEnd);
+    assert.ok(detailsSegment.includes('剧透正文内容'));
+    assert.ok(detailsSegment.includes('sensitive-1.jpg'));
+    assert.ok(detailsSegment.includes('sensitive-2.jpg'));
+    assert.ok(detailsSegment.includes('被引用的敏感原帖'));
+
+    // Sensitive images have blur mask CSS & independent native checkbox toggles
+    assert.match(cwHtml, /embed-media-item--sensitive/);
+    assert.match(cwHtml, /filter:blur\(/);
+    assert.match(cwHtml, /embed-media-toggle:checked ~ img\{filter:none/);
+    assert.match(cwHtml, /id="embed-media-reveal-0"/);
+    assert.match(cwHtml, /id="embed-media-reveal-1"/);
+    assert.match(cwHtml, /敏感图片 · 点击查看/);
+    assert.match(cwHtml, /重新遮罩/);
+
+    // Sensitive-only post (empty content_warning, is_sensitive = 1)
+    const sensitiveOnlyHtml = renderEmbedPostHtml({
+      origin: 'https://community.example.com',
+      siteName: 'dev社区',
+      theme: 'light',
+      post: { ...basePost, content_warning: '   ', is_sensitive: 1 },
+    });
+    assert.match(sensitiveOnlyHtml, /<details class="embed-spoiler">/);
+    assert.match(sensitiveOnlyHtml, /内容提示：敏感内容/);
+    assert.match(sensitiveOnlyHtml, /embed-media-item--sensitive/);
+
+    // Normal post (no content_warning, is_sensitive = 0) has no spoiler or blur mask
+    const normalHtml = renderEmbedPostHtml({
+      origin: 'https://community.example.com',
+      siteName: 'dev社区',
+      theme: 'light',
+      post: { ...basePost, content_warning: '   ', is_sensitive: 0 },
+    });
+    assert.equal(normalHtml.includes('<details class="embed-spoiler">'), false);
+    assert.equal(
+      normalHtml.includes(
+        'class="embed-media-item embed-media-item--sensitive"',
+      ),
+      false,
+    );
+    assert.equal(normalHtml.includes('embed-media-reveal-0'), false);
+  });
+
+  it('omits overflow:hidden in buildEmbedIframeHtml and listens for details toggle in resize script', () => {
+    const iframeHtml = buildEmbedIframeHtml({
+      embedUrl: 'https://community.example.com/embed/posts/p-1',
+      width: 550,
+      height: 820,
+      title: '作者 - dev社区',
+    });
+    assert.equal(iframeHtml.includes('overflow:hidden'), false);
+    assert.match(iframeHtml, /height="820"/);
+    assert.match(EMBED_RESIZE_SCRIPT, /querySelectorAll\('details'\)/);
+    assert.match(
+      EMBED_RESIZE_SCRIPT,
+      /addEventListener\('toggle',\s*reportHeight\)/,
+    );
   });
 });
 
@@ -403,6 +520,7 @@ describe('oEmbed, standalone embed page & edge SEO integration (D1)', () => {
         `<iframe src="${origin}/embed/posts/${publicPostId}\\?theme=dark"`,
       ),
     );
+    assert.equal(String(data.html).includes('overflow:hidden'), false);
   });
 
   it('returns 501 for non-json format and 400 for invalid parameters on GET /api/oembed', async () => {
@@ -534,7 +652,7 @@ describe('oEmbed, standalone embed page & edge SEO integration (D1)', () => {
       false,
     );
 
-    // Resize script serves JS with noindex & DENY
+    // Resize script serves JS with noindex & DENY and listens to details toggle
     const scriptRes = await app.fetch(
       new Request(`${origin}/embed/resize.js`),
       { DB: db } as AppEnv['Bindings'],
@@ -542,7 +660,9 @@ describe('oEmbed, standalone embed page & edge SEO integration (D1)', () => {
     assert.equal(scriptRes.status, 200);
     assert.equal(scriptRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
     assert.equal(scriptRes.headers.get('X-Frame-Options'), 'DENY');
-    assert.match(await scriptRes.text(), /atd:embed:resize/);
+    const scriptText = await scriptRes.text();
+    assert.match(scriptText, /atd:embed:resize/);
+    assert.match(scriptText, /addEventListener\('toggle'/);
   });
 
   it('injects oEmbed auto-discovery link only for public posts in edge SEO head tags', async () => {
