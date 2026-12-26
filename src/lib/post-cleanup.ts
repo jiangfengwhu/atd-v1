@@ -1,4 +1,8 @@
-import type { D1Database, ExecutionContext } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  ExecutionContext,
+} from '@cloudflare/workers-types';
 import {
   DEFAULT_POST_CLEANUP_POLICY,
   isValidPostCleanupAgeSeconds,
@@ -10,11 +14,16 @@ import {
 } from '../../shared/post-cleanup';
 import { invalidatePublicPostCountCache } from '../routes/posts';
 import type { Bindings } from '../types';
-import { deletePostCascade } from './posts';
+import { type deletePostCascade, deletePostsCascadeBatch } from './posts';
+import {
+  createScheduledBatchRealtimeBudget,
+  type RealtimePushBudget,
+} from './realtime';
 
 export const POST_CLEANUP_GLOBAL_BATCH_LIMIT = 60;
 export const POST_CLEANUP_PER_ACCOUNT_LIMIT = 10;
 export const POST_CLEANUP_POLICY_SCAN_LIMIT = 50;
+const POST_CLEANUP_D1_STATEMENT_BATCH_SIZE = 50;
 
 export interface PostCleanupPolicyRow {
   user_id: string;
@@ -47,6 +56,9 @@ export interface PostCleanupBatchOptions {
   perAccountLimit?: number;
   maxUsers?: number;
   deletePost?: typeof deletePostCascade;
+  deletePostsBatch?: typeof deletePostsCascadeBatch;
+  realtimeBudget?: RealtimePushBudget;
+  maxRealtimeSubrequests?: number;
   invalidateCache?: () => void;
 }
 
@@ -363,7 +375,8 @@ export async function previewPostCleanup(
 }
 
 export async function runPostCleanupBatch(
-  env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
+  env: Pick<Bindings, 'DB' | 'USER_REALTIME'> &
+    Partial<Pick<Bindings, 'REALTIME_PUSH_BUDGET_SCHEDULED'>>,
   options?: PostCleanupBatchOptions,
 ): Promise<PostCleanupBatchResult> {
   const now = options?.now ?? new Date();
@@ -381,13 +394,17 @@ export async function runPostCleanupBatch(
     1,
     options?.maxUsers ?? POST_CLEANUP_POLICY_SCAN_LIMIT,
   );
-  const deletePost = options?.deletePost ?? deletePostCascade;
+  const customDeletePost = options?.deletePost;
+  const deletePostsBatch = options?.deletePostsBatch ?? deletePostsCascadeBatch;
   const invalidateCache =
     options?.invalidateCache ?? invalidatePublicPostCountCache;
   const backgroundCtx = options?.executionCtx
     ? { executionCtx: options.executionCtx }
     : undefined;
 
+  // SQLite ASC ordering naturally places NULLs first, so ORDER BY last_run_at ASC, user_id ASC
+  // preserves "never-run first, then oldest-run" semantics while directly scanning
+  // idx_user_post_cleanup_policies_enabled_run without a temp B-Tree sort.
   const policiesRes = await env.DB.prepare(
     `SELECT user_id, enabled, min_post_age_seconds,
             keep_pinned, keep_polls, keep_media,
@@ -397,8 +414,7 @@ export async function runPostCleanupBatch(
             created_at, updated_at
      FROM user_post_cleanup_policies
      WHERE enabled = 1
-     ORDER BY CASE WHEN last_run_at IS NULL THEN 0 ELSE 1 END ASC,
-              last_run_at ASC,
+     ORDER BY last_run_at ASC,
               user_id ASC
      LIMIT ?`,
   )
@@ -406,93 +422,216 @@ export async function runPostCleanupBatch(
     .all<PostCleanupPolicyRow>();
 
   const policies = policiesRes.results ?? [];
-  let usersProcessed = 0;
-  let globalDeleted = 0;
+  if (policies.length === 0) {
+    return {
+      usersScanned: 0,
+      usersProcessed: 0,
+      deletedCount: 0,
+      failedCount: 0,
+      deletedPostIds: [],
+    };
+  }
+
   let failedCount = 0;
-  const deletedPostIds: string[] = [];
 
-  for (const row of policies) {
-    if (globalDeleted >= globalLimit) {
-      break;
-    }
-
-    const accountBudget = Math.min(
-      perAccountLimit,
-      globalLimit - globalDeleted,
-    );
+  // Step 1: Batch-query candidate post IDs across all scanned policies
+  const candidateQueries = policies.map((row) => {
     const rules = serializePostCleanupPolicyRow(row);
     const { whereSql, params } = buildEligibleCleanupPostsWhereClause(
       row.user_id,
       rules,
       nowMs,
     );
-
-    let candidateIds: string[] = [];
-    try {
-      const candidatesRes = await env.DB.prepare(
+    return {
+      row,
+      stmt: env.DB.prepare(
         `SELECT p.id
          FROM posts p
          WHERE ${whereSql}
          ORDER BY p.created_at ASC, p.id ASC
          LIMIT ?`,
-      )
-        .bind(...params, accountBudget)
-        .all<{ id: string }>();
-      candidateIds = (candidatesRes.results ?? []).map((item) => item.id);
-    } catch (err) {
+      ).bind(...params, perAccountLimit),
+    };
+  });
+
+  const candidateIdsByUser = new Map<string, string[]>();
+  const failedCandidateUsers = new Set<string>();
+
+  for (
+    let offset = 0;
+    offset < candidateQueries.length;
+    offset += POST_CLEANUP_D1_STATEMENT_BATCH_SIZE
+  ) {
+    const chunk = candidateQueries.slice(
+      offset,
+      offset + POST_CLEANUP_D1_STATEMENT_BATCH_SIZE,
+    );
+    try {
+      const batchResults = await env.DB.batch(chunk.map((item) => item.stmt));
+      for (let i = 0; i < chunk.length; i += 1) {
+        const rows = (batchResults[i]?.results ?? []) as Array<{ id: string }>;
+        candidateIdsByUser.set(
+          chunk[i].row.user_id,
+          rows.map((r) => r.id),
+        );
+      }
+    } catch (batchErr) {
       console.error(
-        `Post cleanup candidate query failed for user ${row.user_id}:`,
-        err,
+        'Post cleanup candidate batch query failed; falling back to per-user queries:',
+        batchErr,
       );
-      failedCount += 1;
+      for (const item of chunk) {
+        try {
+          const res = await item.stmt.all<{ id: string }>();
+          candidateIdsByUser.set(
+            item.row.user_id,
+            (res.results ?? []).map((r) => r.id),
+          );
+        } catch (err) {
+          console.error(
+            `Post cleanup candidate query failed for user ${item.row.user_id}:`,
+            err,
+          );
+          failedCount += 1;
+          failedCandidateUsers.add(item.row.user_id);
+        }
+      }
+    }
+  }
+
+  // Step 2: Apply per-account and global deletion budgets in policy order
+  const processedUserIds: string[] = [];
+  const selectedPostIds: string[] = [];
+  const postOwnerById = new Map<string, string>();
+  const deletedCountByUser = new Map<string, number>();
+  let plannedGlobalCount = 0;
+
+  for (const row of policies) {
+    if (plannedGlobalCount >= globalLimit) {
+      break;
+    }
+    if (failedCandidateUsers.has(row.user_id)) {
       continue;
     }
 
-    let accountDeleted = 0;
-    for (const postId of candidateIds) {
-      try {
-        await deletePost(env, postId, backgroundCtx);
-        accountDeleted += 1;
-        globalDeleted += 1;
-        deletedPostIds.push(postId);
-      } catch (err) {
-        console.error(
-          `Post cleanup cascade delete failed for user ${row.user_id}, post ${postId}:`,
-          err,
-        );
-        failedCount += 1;
-      }
-    }
+    const accountBudget = Math.min(
+      perAccountLimit,
+      globalLimit - plannedGlobalCount,
+    );
+    const candidates = candidateIdsByUser.get(row.user_id) ?? [];
+    const selected = candidates.slice(0, accountBudget);
 
-    try {
-      await env.DB.prepare(
-        `UPDATE user_post_cleanup_policies
-         SET last_run_at = ?,
-             last_deleted_count = ?,
-             total_deleted_count = total_deleted_count + ?,
-             updated_at = ?
-         WHERE user_id = ?`,
-      )
-        .bind(nowIso, accountDeleted, accountDeleted, nowIso, row.user_id)
-        .run();
-    } catch (err) {
-      console.error(
-        `Post cleanup failed to update last_run_at for user ${row.user_id}:`,
-        err,
-      );
-      failedCount += 1;
+    processedUserIds.push(row.user_id);
+    deletedCountByUser.set(row.user_id, 0);
+    for (const postId of selected) {
+      selectedPostIds.push(postId);
+      postOwnerById.set(postId, row.user_id);
     }
-
-    usersProcessed += 1;
+    plannedGlobalCount += selected.length;
   }
 
+  // Step 3: Execute deletions (batched cascade by default, or custom deletePost hook)
+  const deletedPostIds: string[] = [];
+  if (selectedPostIds.length > 0) {
+    if (customDeletePost) {
+      for (const postId of selectedPostIds) {
+        const ownerId = postOwnerById.get(postId) ?? '';
+        try {
+          await customDeletePost(env, postId, backgroundCtx);
+          deletedPostIds.push(postId);
+          deletedCountByUser.set(
+            ownerId,
+            (deletedCountByUser.get(ownerId) ?? 0) + 1,
+          );
+        } catch (err) {
+          console.error(
+            `Post cleanup cascade delete failed for user ${ownerId}, post ${postId}:`,
+            err,
+          );
+          failedCount += 1;
+        }
+      }
+    } else {
+      const sharedRealtimeBudget =
+        options?.realtimeBudget ??
+        createScheduledBatchRealtimeBudget(env, {
+          scope: 'post-cleanup-batch',
+          maxSubrequests: options?.maxRealtimeSubrequests,
+        });
+      const batchDeleteRes = await deletePostsBatch(env, selectedPostIds, {
+        backgroundCtx,
+        realtimeBudget: sharedRealtimeBudget,
+        fallbackToSingleOnError: true,
+      });
+      for (const postId of batchDeleteRes.deletedPostIds) {
+        const ownerId = postOwnerById.get(postId) ?? '';
+        deletedPostIds.push(postId);
+        deletedCountByUser.set(
+          ownerId,
+          (deletedCountByUser.get(ownerId) ?? 0) + 1,
+        );
+      }
+      failedCount += batchDeleteRes.failedPostIds.length;
+    }
+  }
+
+  // Step 4: Batch-update policy run metadata for all processed users
+  if (processedUserIds.length > 0) {
+    const updateItems: Array<{ userId: string; stmt: D1PreparedStatement }> =
+      processedUserIds.map((userId) => {
+        const accountDeleted = deletedCountByUser.get(userId) ?? 0;
+        return {
+          userId,
+          stmt: env.DB.prepare(
+            `UPDATE user_post_cleanup_policies
+             SET last_run_at = ?,
+                 last_deleted_count = ?,
+                 total_deleted_count = total_deleted_count + ?,
+                 updated_at = ?
+             WHERE user_id = ?`,
+          ).bind(nowIso, accountDeleted, accountDeleted, nowIso, userId),
+        };
+      });
+
+    for (
+      let offset = 0;
+      offset < updateItems.length;
+      offset += POST_CLEANUP_D1_STATEMENT_BATCH_SIZE
+    ) {
+      const chunk = updateItems.slice(
+        offset,
+        offset + POST_CLEANUP_D1_STATEMENT_BATCH_SIZE,
+      );
+      try {
+        await env.DB.batch(chunk.map((item) => item.stmt));
+      } catch (batchErr) {
+        console.error(
+          'Post cleanup policy status batch update failed; falling back to per-user updates:',
+          batchErr,
+        );
+        for (const item of chunk) {
+          try {
+            await item.stmt.run();
+          } catch (err) {
+            console.error(
+              `Post cleanup failed to update last_run_at for user ${item.userId}:`,
+              err,
+            );
+            failedCount += 1;
+          }
+        }
+      }
+    }
+  }
+
+  const globalDeleted = deletedPostIds.length;
   if (globalDeleted > 0) {
     invalidateCache();
   }
 
   return {
     usersScanned: policies.length,
-    usersProcessed,
+    usersProcessed: processedUserIds.length,
     deletedCount: globalDeleted,
     failedCount,
     deletedPostIds,
