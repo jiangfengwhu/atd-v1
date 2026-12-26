@@ -204,6 +204,8 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
     const isLoaded = loadedIndices.has(index);
     const retryCount = retryCounts[index] ?? 0;
     const effectiveSrc = buildRetryImageUrl(img.url, retryCount);
+    const isPriorityImage =
+      (variant === 'detail' || isPriorityLcp) && index === 0 && !isBlurred;
 
     return (
       <div
@@ -294,21 +296,11 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
                 }}
                 src={effectiveSrc}
                 alt={altAttr}
-                loading={
-                  (variant === 'detail' || isPriorityLcp) &&
-                  index === 0 &&
-                  !isBlurred
-                    ? 'eager'
-                    : 'lazy'
-                }
+                loading={isPriorityImage ? 'eager' : 'lazy'}
                 decoding="async"
-                fetchPriority={
-                  (variant === 'detail' || isPriorityLcp) &&
-                  index === 0 &&
-                  !isBlurred
-                    ? 'high'
-                    : undefined
-                }
+                {...(isPriorityImage
+                  ? ({ fetchpriority: 'high' } as Record<string, string>)
+                  : {})}
                 referrerPolicy="no-referrer"
                 onLoad={() => handleImageLoad(index)}
                 onError={() => handleImageError(index)}

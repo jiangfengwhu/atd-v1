@@ -12,7 +12,7 @@ const publicRoutePreloadManifestPath = path.join(
   distClientDir,
   'public-route-preload.json',
 );
-const MAX_PUBLIC_ROUTE_MODULEPRELOADS = 24;
+const MAX_PUBLIC_ROUTE_MODULEPRELOADS = 10;
 const PUBLIC_ROUTE_PRELOAD_HREF_RE = /^\/assets\/[A-Za-z0-9._-]+\.js$/;
 const LUCIDE_MICRO_CHUNK_MAX_RAW_BYTES = 1.2 * 1024;
 const LUCIDE_LICENSE_MARKER = '@license lucide-react';
