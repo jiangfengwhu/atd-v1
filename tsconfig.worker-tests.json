@@ -57,6 +57,7 @@
     "tests/reply-policy-labels.test.ts",
     "tests/safety-sync.test.ts",
     "tests/search-history-storage.test.ts",
+    "tests/shared-controls-a11y.test.ts",
     "tests/shared-parsing.test.ts",
     "tests/starter-pack-detail-state.test.ts",
     "tests/text-diff.test.ts",

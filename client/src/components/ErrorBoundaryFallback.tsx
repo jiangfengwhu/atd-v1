@@ -1,5 +1,11 @@
-import { AlertTriangle, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, RefreshCw, RotateCcw } from 'lucide-react';
 import type { ErrorBoundaryVariant } from '@/components/ErrorBoundary';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '@/components/ui/dialog';
 
 export interface ErrorBoundaryFallbackProps {
   variant: ErrorBoundaryVariant;
@@ -41,33 +47,46 @@ export function ErrorBoundaryFallback({
         : '该问题已自动上报，其余区域仍可正常浏览。你可以尝试重新加载当前模块。');
   if (variant === 'dialog') {
     return (
-      <div
-        role="alertdialog"
-        aria-modal="true"
-        aria-label={heading}
-        data-testid="error-boundary-dialog"
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+      <Dialog
+        open={true}
+        onOpenChange={(open) => {
+          if (!open && canClose) {
+            onClose();
+          }
+        }}
       >
-        <div className="relative w-full max-w-sm rounded-3xl border border-line-subtle bg-surface p-6 text-center text-ink-primary shadow-2xl">
-          {canClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="关闭弹窗"
-              className="absolute right-4 top-4 rounded-full p-2 text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
+        <DialogContent
+          role="alertdialog"
+          aria-modal="true"
+          aria-label={heading}
+          hideClose={!canClose}
+          data-testid="error-boundary-dialog"
+          onEscapeKeyDown={(event) => {
+            if (!canClose) {
+              event.preventDefault();
+            }
+          }}
+          onPointerDownOutside={(event) => {
+            if (!canClose) {
+              event.preventDefault();
+            }
+          }}
+          onInteractOutside={(event) => {
+            if (!canClose) {
+              event.preventDefault();
+            }
+          }}
+          className="max-w-sm text-center"
+        >
           <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-2xl bg-warning-bg text-warning-fg">
             <AlertTriangle className="h-5 w-5" />
           </div>
-          <h2 className="mt-3 text-base font-bold text-ink-primary">
+          <DialogTitle className="mt-3 text-base font-bold text-ink-primary">
             {heading}
-          </h2>
-          <p className="mt-2 text-xs leading-relaxed text-ink-muted">
+          </DialogTitle>
+          <DialogDescription className="mt-2 text-xs leading-relaxed text-ink-muted">
             {bodyText}
-          </p>
+          </DialogDescription>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
             {chunkError ? (
               <button
@@ -98,8 +117,8 @@ export function ErrorBoundaryFallback({
               </button>
             )}
           </div>
-        </div>
-      </div>
+        </DialogContent>
+      </Dialog>
     );
   }
 

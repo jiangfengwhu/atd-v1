@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 const OPEN_OVERLAY_SELECTOR =
-  '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="menu"]';
+  '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"], [role="menu"]';
 
 const INTERACTIVE_ENTER_SELECTOR =
   'a, button, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]';

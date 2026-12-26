@@ -985,6 +985,12 @@ export function UserListsManagerPanel({
                     rowClassName="border-transparent bg-transparent px-2 py-1.5 transition hover:bg-surface-subtle"
                     nicknameClassName="font-semibold"
                     stateTextClassName="px-2 py-2 text-[11px]"
+                    onSelectCandidate={(candidate) => {
+                      if (addingMemberId || removingMemberId) {
+                        return;
+                      }
+                      void handleAddMember(candidate);
+                    }}
                     renderAction={(candidate) => {
                       const isAdding = addingMemberId === candidate.id;
                       return (

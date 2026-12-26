@@ -3,6 +3,7 @@ import * as React from 'react';
 import { EmojiPickerPopover } from '@/components/EmojiPickerPopover';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import { Button } from '@/components/ui/button';
+import { getSubmitShortcutLabel } from '@/lib/platform';
 
 export interface InlineReplyComposerProps {
   replyToNickname: string;
@@ -19,6 +20,7 @@ export const InlineReplyComposer = React.memo(function InlineReplyComposer({
 }: InlineReplyComposerProps) {
   const [replyText, setReplyText] = React.useState('');
   const replyTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const submitShortcutLabel = React.useMemo(() => getSubmitShortcutLabel(), []);
 
   const submitDraft = React.useCallback(async () => {
     if (submitting) return;
@@ -78,7 +80,7 @@ export const InlineReplyComposer = React.memo(function InlineReplyComposer({
               testIdPrefix="reply-emoji"
             />
             <span className="text-[11px] text-ink-muted">
-              支持 @提及 / #话题 · Cmd+Enter 发送
+              支持 @提及 / #话题 · {submitShortcutLabel} 发送
             </span>
           </div>
           <div className="flex items-center gap-1.5">

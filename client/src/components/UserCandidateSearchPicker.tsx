@@ -25,6 +25,7 @@ export interface UserCandidateSearchPickerProps {
   resultsTestId?: string;
   getRowTestId?: (candidate: MentionCandidateItem) => string;
   renderAction: (candidate: MentionCandidateItem) => React.ReactNode;
+  onSelectCandidate?: (candidate: MentionCandidateItem) => void;
   className?: string;
   inputClassName?: string;
   searchIconClassName?: string;
@@ -56,6 +57,7 @@ export function UserCandidateSearchPicker({
   resultsTestId,
   getRowTestId,
   renderAction,
+  onSelectCandidate,
   className,
   inputClassName,
   searchIconClassName,
@@ -67,6 +69,13 @@ export function UserCandidateSearchPicker({
   stateTextClassName,
   showLoadingSpinner = false,
 }: UserCandidateSearchPickerProps) {
+  const baseId = React.useId();
+  const listboxId = `${baseId}-listbox`;
+  const [activeIndex, setActiveIndex] = React.useState(-1);
+  const [dismissed, setDismissed] = React.useState(false);
+  const inputRef = React.useRef<HTMLInputElement | null>(null);
+  const optionRefs = React.useRef<Array<HTMLDivElement | null>>([]);
+
   const visibleCandidates = React.useMemo(
     () =>
       excludeIds
@@ -75,11 +84,152 @@ export function UserCandidateSearchPicker({
     [results, excludeIds],
   );
 
+  const trimmedQuery = query.trim();
+  const hasQuery = Boolean(trimmedQuery);
+  const isPanelOpen = hasQuery && !dismissed;
+  const isListboxOpen =
+    isPanelOpen && !searching && !error && visibleCandidates.length > 0;
+  const getOptionId = (index: number) => `${baseId}-option-${index}`;
+  const activeOptionId =
+    isListboxOpen && activeIndex >= 0 && activeIndex < visibleCandidates.length
+      ? getOptionId(activeIndex)
+      : undefined;
+
+  React.useEffect(() => {
+    if (!hasQuery) {
+      setDismissed(false);
+      setActiveIndex(-1);
+      return;
+    }
+    setActiveIndex((prev) => (prev >= visibleCandidates.length ? -1 : prev));
+  }, [hasQuery, visibleCandidates.length]);
+
+  React.useEffect(() => {
+    if (!isPanelOpen) {
+      return;
+    }
+    const handleWindowEscape = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
+      if (event.key !== 'Escape') {
+        return;
+      }
+      if (inputRef.current && event.target === inputRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        setDismissed(true);
+        setActiveIndex(-1);
+      }
+    };
+    window.addEventListener('keydown', handleWindowEscape, true);
+    return () => {
+      window.removeEventListener('keydown', handleWindowEscape, true);
+    };
+  }, [isPanelOpen]);
+
+  React.useEffect(() => {
+    if (!isListboxOpen || activeIndex < 0) {
+      return;
+    }
+    optionRefs.current[activeIndex]?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeIndex, isListboxOpen]);
+
   const handleClear = () => {
+    setDismissed(false);
+    setActiveIndex(-1);
     if (onClear) {
       onClear();
     } else {
       onQueryChange('');
+    }
+  };
+
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setDismissed(false);
+    setActiveIndex(-1);
+    onQueryChange(e.target.value);
+  };
+
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+      return;
+    }
+
+    if (e.key === 'Escape') {
+      if (isPanelOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.nativeEvent.stopPropagation();
+        setDismissed(true);
+        setActiveIndex(-1);
+      }
+      return;
+    }
+
+    if (!hasQuery || searching || error || visibleCandidates.length === 0) {
+      return;
+    }
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (dismissed) {
+        setDismissed(false);
+        setActiveIndex(0);
+      } else {
+        setActiveIndex((prev) =>
+          prev < 0 || prev >= visibleCandidates.length - 1 ? 0 : prev + 1,
+        );
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (dismissed) {
+        setDismissed(false);
+        setActiveIndex(visibleCandidates.length - 1);
+      } else {
+        setActiveIndex((prev) =>
+          prev <= 0 ? visibleCandidates.length - 1 : prev - 1,
+        );
+      }
+      return;
+    }
+
+    if (dismissed) {
+      return;
+    }
+
+    if (e.key === 'Home') {
+      e.preventDefault();
+      setActiveIndex(0);
+      return;
+    }
+
+    if (e.key === 'End') {
+      e.preventDefault();
+      setActiveIndex(visibleCandidates.length - 1);
+      return;
+    }
+
+    if (
+      e.key === 'Enter' &&
+      activeIndex >= 0 &&
+      activeIndex < visibleCandidates.length
+    ) {
+      e.preventDefault();
+      const candidate = visibleCandidates[activeIndex];
+      if (onSelectCandidate) {
+        onSelectCandidate(candidate);
+      } else {
+        const rowEl = optionRefs.current[activeIndex];
+        const actionButton = rowEl?.querySelector<HTMLButtonElement>(
+          'button:not(:disabled)',
+        );
+        actionButton?.click();
+      }
     }
   };
 
@@ -93,8 +243,15 @@ export function UserCandidateSearchPicker({
           )}
         />
         <Input
+          ref={inputRef}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={isListboxOpen}
+          aria-controls={isListboxOpen ? listboxId : undefined}
+          aria-activedescendant={activeOptionId}
           value={query}
-          onChange={(e) => onQueryChange(e.target.value)}
+          onChange={handleInputChange}
+          onKeyDown={handleInputKeyDown}
           placeholder={placeholder}
           aria-label={inputAriaLabel}
           data-testid={inputTestId}
@@ -116,7 +273,7 @@ export function UserCandidateSearchPicker({
         )}
       </div>
 
-      {query.trim() && (
+      {isPanelOpen && (
         <div
           data-testid={resultsTestId}
           className={cn('space-y-1', resultsContainerClassName)}
@@ -162,56 +319,75 @@ export function UserCandidateSearchPicker({
               {emptyText}
             </p>
           ) : (
-            <ul className={cn('space-y-1', listClassName)}>
-              {visibleCandidates.map((candidate) => (
-                <li
-                  key={candidate.id}
-                  data-testid={getRowTestId?.(candidate)}
-                  className={cn(
-                    'flex items-center justify-between gap-2 rounded-lg border border-line-subtle bg-surface-subtle px-2.5 py-1.5',
-                    rowClassName,
-                  )}
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <AvatarBadge
-                      nickname={candidate.nickname}
-                      seed={candidate.avatarSeed}
-                      avatarUrl={candidate.avatarUrl}
-                      size="sm"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1">
-                        <span
-                          className={cn(
-                            'truncate text-xs font-medium text-ink-primary',
-                            nicknameClassName,
+            <div
+              id={listboxId}
+              role="listbox"
+              aria-label={inputAriaLabel ?? placeholder}
+              className={cn('space-y-1', listClassName)}
+            >
+              {visibleCandidates.map((candidate, index) => {
+                const isActive = index === activeIndex;
+                return (
+                  <div
+                    key={candidate.id}
+                    ref={(el) => {
+                      optionRefs.current[index] = el;
+                    }}
+                    id={getOptionId(index)}
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={isActive}
+                    data-active={isActive ? 'true' : undefined}
+                    data-testid={getRowTestId?.(candidate)}
+                    onMouseEnter={() => setActiveIndex(index)}
+                    className={cn(
+                      'flex items-center justify-between gap-2 rounded-lg border border-line-subtle bg-surface-subtle px-2.5 py-1.5',
+                      rowClassName,
+                      isActive &&
+                        'border-accent/60 bg-accent-soft/40 ring-1 ring-accent/40',
+                    )}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <AvatarBadge
+                        nickname={candidate.nickname}
+                        seed={candidate.avatarSeed}
+                        avatarUrl={candidate.avatarUrl}
+                        size="sm"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1">
+                          <span
+                            className={cn(
+                              'truncate text-xs font-medium text-ink-primary',
+                              nicknameClassName,
+                            )}
+                          >
+                            {candidate.nickname}
+                          </span>
+                          {candidate.isOfficial && (
+                            <OfficialBadge
+                              label={candidate.officialBadge}
+                              size="sm"
+                            />
                           )}
-                        >
-                          {candidate.nickname}
-                        </span>
-                        {candidate.isOfficial && (
-                          <OfficialBadge
-                            label={candidate.officialBadge}
-                            size="sm"
-                          />
+                        </div>
+                        {showBio && candidate.bio && (
+                          <p
+                            className={cn(
+                              'truncate text-[11px] text-ink-muted',
+                              bioClassName,
+                            )}
+                          >
+                            {candidate.bio}
+                          </p>
                         )}
                       </div>
-                      {showBio && candidate.bio && (
-                        <p
-                          className={cn(
-                            'truncate text-[11px] text-ink-muted',
-                            bioClassName,
-                          )}
-                        >
-                          {candidate.bio}
-                        </p>
-                      )}
                     </div>
+                    {renderAction(candidate)}
                   </div>
-                  {renderAction(candidate)}
-                </li>
-              ))}
-            </ul>
+                );
+              })}
+            </div>
           )}
         </div>
       )}
