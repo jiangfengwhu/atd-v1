@@ -562,6 +562,8 @@ export async function getSessionUserForFeed(
   user: AuthUser | null;
   hasSessionCookie: boolean;
   hasActiveMutedWords: boolean;
+  hasActiveHideMutedWords: boolean;
+  hasActiveWarnMutedWords: boolean;
   hasExclusiveLists: boolean;
   moderationListGate: Required<ModerationListSafetyGate>;
   listRow: {
@@ -578,6 +580,8 @@ export async function getSessionUserForFeed(
       user: null,
       hasSessionCookie: false,
       hasActiveMutedWords: false,
+      hasActiveHideMutedWords: false,
+      hasActiveWarnMutedWords: false,
       hasExclusiveLists: false,
       moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
       listRow: null,
@@ -592,8 +596,16 @@ export async function getSessionUserForFeed(
               SELECT 1
               FROM user_muted_words mw
               WHERE mw.user_id = u.id
+                AND mw.action = 'hide'
                 AND (mw.expires_at IS NULL OR mw.expires_at > ?)
-            ) AS has_active_muted_words,
+            ) AS has_active_muted_words_hide,
+            EXISTS (
+              SELECT 1
+              FROM user_muted_words mw
+              WHERE mw.user_id = u.id
+                AND mw.action = 'warn'
+                AND (mw.expires_at IS NULL OR mw.expires_at > ?)
+            ) AS has_active_muted_words_warn,
             EXISTS (
               SELECT 1
               FROM user_lists ul
@@ -606,11 +618,12 @@ export async function getSessionUserForFeed(
        LEFT JOIN user_profiles up ON up.user_id = u.id
        WHERE s.token_hash = ? AND s.expires_at > ? AND u.status = 'active'
        LIMIT 1`,
-  ).bind(nowIso, tokenHash, nowIso);
+  ).bind(nowIso, nowIso, tokenHash, nowIso);
 
   type SessionFeedRow = SessionUserRow &
     ModerationListGateRow & {
-      has_active_muted_words?: number;
+      has_active_muted_words_hide?: number;
+      has_active_muted_words_warn?: number;
       has_exclusive_lists?: number;
     };
 
@@ -674,6 +687,8 @@ export async function getSessionUserForFeed(
       user: null,
       hasSessionCookie: true,
       hasActiveMutedWords: false,
+      hasActiveHideMutedWords: false,
+      hasActiveWarnMutedWords: false,
       hasExclusiveLists: false,
       moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
       listRow: null,
@@ -684,10 +699,14 @@ export async function getSessionUserForFeed(
   const user = mapUserRow(row);
   const moderationListGate = mapModerationListGateRow(row);
   sessionModerationListGates.set(user, moderationListGate);
+  const hasActiveHideMutedWords = Boolean(row.has_active_muted_words_hide);
+  const hasActiveWarnMutedWords = Boolean(row.has_active_muted_words_warn);
   return {
     user,
     hasSessionCookie: true,
-    hasActiveMutedWords: Boolean(row.has_active_muted_words),
+    hasActiveMutedWords: hasActiveHideMutedWords || hasActiveWarnMutedWords,
+    hasActiveHideMutedWords,
+    hasActiveWarnMutedWords,
     hasExclusiveLists: Boolean(row.has_exclusive_lists),
     moderationListGate,
     listRow,

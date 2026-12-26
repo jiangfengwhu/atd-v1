@@ -4539,6 +4539,8 @@ async function runUserActivityPostsBatch(
   hydrationOptions?: {
     nowIso?: string;
     viewerHasActiveMutedWords?: boolean;
+    viewerHasActiveHideMutedWords?: boolean;
+    viewerHasActiveWarnMutedWords?: boolean;
     moderationListGate?: ModerationListSafetyGate;
   },
 ): Promise<{
@@ -4559,6 +4561,10 @@ async function runUserActivityPostsBatch(
     mode: 'list',
     nowIso: hydrationOptions?.nowIso,
     viewerHasActiveMutedWords: hydrationOptions?.viewerHasActiveMutedWords,
+    viewerHasActiveHideMutedWords:
+      hydrationOptions?.viewerHasActiveHideMutedWords,
+    viewerHasActiveWarnMutedWords:
+      hydrationOptions?.viewerHasActiveWarnMutedWords,
     mutedWordsContext: 'profile',
     moderationListGate: hydrationOptions?.moderationListGate,
   });
@@ -4579,7 +4585,8 @@ userRoutes.get('/:id/activity', async (c) => {
   const nowIso = new Date().toISOString();
   const {
     user: sessionUser,
-    hasActiveMutedWords: viewerHasActiveMutedWords,
+    hasActiveHideMutedWords: viewerHasActiveHideMutedWords,
+    hasActiveWarnMutedWords: viewerHasActiveWarnMutedWords,
     moderationListGate,
     bookmarkCollectionRow,
   } = await getSessionUserForFeed(
@@ -4720,7 +4727,7 @@ userRoutes.get('/:id/activity', async (c) => {
     conditions.push(...authorSafety.clauses);
     filterParams.push(...authorSafety.params);
 
-    if (viewerHasActiveMutedWords) {
+    if (viewerHasActiveHideMutedWords) {
       const mutedWords = buildPostMutedWordsFilter(
         'p',
         viewerId,
@@ -4760,7 +4767,12 @@ userRoutes.get('/:id/activity', async (c) => {
         offset,
       ),
       viewerId,
-      { nowIso, viewerHasActiveMutedWords, moderationListGate },
+      {
+        nowIso,
+        viewerHasActiveHideMutedWords,
+        viewerHasActiveWarnMutedWords,
+        moderationListGate,
+      },
     );
     if (!result) {
       return c.json({ error: '用户不存在' }, 404);
@@ -4797,7 +4809,7 @@ userRoutes.get('/:id/activity', async (c) => {
     const profileSearch = parseProfileActivitySearch({
       qRaw: c.req.query('q'),
       tagRaw: c.req.query('tag'),
-      viewerHasActiveMutedWords,
+      viewerHasActiveMutedWords: viewerHasActiveHideMutedWords,
       viewerId: sessionUser?.id ?? null,
       nowIso,
     });
@@ -4847,7 +4859,12 @@ userRoutes.get('/:id/activity', async (c) => {
         ).bind(...filterParams),
         listStmt,
         sessionUser?.id,
-        { nowIso, viewerHasActiveMutedWords, moderationListGate },
+        {
+          nowIso,
+          viewerHasActiveHideMutedWords,
+          viewerHasActiveWarnMutedWords,
+          moderationListGate,
+        },
       );
       if (!result) {
         return c.json({ error: '用户不存在' }, 404);
@@ -4940,7 +4957,12 @@ ${buildPostSelectQuery({
       countStmt,
       listStmt,
       sessionUser?.id,
-      { nowIso, viewerHasActiveMutedWords, moderationListGate },
+      {
+        nowIso,
+        viewerHasActiveHideMutedWords,
+        viewerHasActiveWarnMutedWords,
+        moderationListGate,
+      },
     );
     if (!result) {
       return c.json({ error: '用户不存在' }, 404);
@@ -4952,7 +4974,7 @@ ${buildPostSelectQuery({
     const profileSearch = parseProfileActivitySearch({
       qRaw: c.req.query('q'),
       tagRaw: c.req.query('tag'),
-      viewerHasActiveMutedWords,
+      viewerHasActiveMutedWords: viewerHasActiveHideMutedWords,
       viewerId: sessionUser?.id ?? null,
       nowIso,
     });
@@ -5009,7 +5031,12 @@ ${buildPostSelectQuery({
       ).bind(...mediaFilterParams),
       listStmt,
       sessionUser?.id,
-      { nowIso, viewerHasActiveMutedWords, moderationListGate },
+      {
+        nowIso,
+        viewerHasActiveHideMutedWords,
+        viewerHasActiveWarnMutedWords,
+        moderationListGate,
+      },
     );
     if (!result) {
       return c.json({ error: '用户不存在' }, 404);
@@ -5019,7 +5046,7 @@ ${buildPostSelectQuery({
 
   if (tab === 'likes') {
     const mutedWords =
-      viewerHasActiveMutedWords && sessionUser
+      viewerHasActiveHideMutedWords && sessionUser
         ? buildPostMutedWordsFilter('p', sessionUser.id, nowIso, 'profile')
         : null;
     const likesWhereConditions = ['pl.user_id = ?', visFilter.clause];
@@ -5068,7 +5095,12 @@ ${buildPostSelectQuery({
       ).bind(...likesFilterParams),
       listStmt,
       sessionUser?.id,
-      { nowIso, viewerHasActiveMutedWords, moderationListGate },
+      {
+        nowIso,
+        viewerHasActiveHideMutedWords,
+        viewerHasActiveWarnMutedWords,
+        moderationListGate,
+      },
     );
     if (!result) {
       return c.json({ error: '用户不存在' }, 404);
@@ -5078,7 +5110,7 @@ ${buildPostSelectQuery({
 
   if (tab === 'comments') {
     const mutedWords =
-      viewerHasActiveMutedWords && sessionUser
+      viewerHasActiveHideMutedWords && sessionUser
         ? buildCommentMutedWordsFilter('cm', sessionUser.id, nowIso, 'profile')
         : null;
     const commentsWhereConditions = ['cm.author_id = ?', visFilter.clause];
@@ -5152,7 +5184,7 @@ ${buildPostSelectQuery({
 
   // tab === 'replies'
   const mutedWords =
-    viewerHasActiveMutedWords && sessionUser
+    viewerHasActiveHideMutedWords && sessionUser
       ? buildCommentMutedWordsFilter('cr', sessionUser.id, nowIso, 'profile')
       : null;
   const repliesWhereConditions = [visFilter.clause];

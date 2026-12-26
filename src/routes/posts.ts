@@ -1286,7 +1286,8 @@ postRoutes.get('/', async (c) => {
     const {
       user,
       hasSessionCookie,
-      hasActiveMutedWords: viewerHasActiveMutedWords,
+      hasActiveHideMutedWords: viewerHasActiveHideMutedWords,
+      hasActiveWarnMutedWords: viewerHasActiveWarnMutedWords,
       hasExclusiveLists: viewerHasExclusiveLists,
       moderationListGate,
       listRow,
@@ -1295,7 +1296,8 @@ postRoutes.get('/', async (c) => {
       : {
           user: null,
           hasSessionCookie: false,
-          hasActiveMutedWords: false,
+          hasActiveHideMutedWords: false,
+          hasActiveWarnMutedWords: false,
           hasExclusiveLists: false,
           moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
           listRow: null,
@@ -1458,7 +1460,7 @@ postRoutes.get('/', async (c) => {
     const mutedWordsContext =
       listId || sort === 'following' ? 'home' : 'discover';
     const viewerMutedWords =
-      user && viewerHasActiveMutedWords
+      user && viewerHasActiveHideMutedWords
         ? buildPostMutedWordsFilter('p', user.id, nowIso, mutedWordsContext)
         : null;
     if (viewerSafety) {
@@ -1541,7 +1543,7 @@ postRoutes.get('/', async (c) => {
         viewerSafety,
         viewerMutedWords,
         viewerLanguageFilter,
-        viewerHasActiveMutedWords,
+        viewerHasActiveMutedWords: viewerHasActiveHideMutedWords,
         whereSql,
         filterParams,
         useWindowCount,
@@ -1691,7 +1693,7 @@ postRoutes.get('/', async (c) => {
         viewerSafety,
         viewerMutedWords,
         viewerLanguageFilter,
-        viewerHasActiveMutedWords,
+        viewerHasActiveMutedWords: viewerHasActiveHideMutedWords,
         whereSql,
         filterParams,
         useWindowCount,
@@ -1947,7 +1949,7 @@ postRoutes.get('/', async (c) => {
           cachePublicCountResult = true;
         }
       } else if (isTagOnlyFirstPage && tag) {
-        if (viewerHasActiveMutedWords) {
+        if (viewerHasActiveHideMutedWords) {
           countQuery = `SELECT COUNT(*) AS total ${fromPostsSql} ${publicWhereSql}`;
           countBindings = [...publicWhereBindings];
         } else {
@@ -2104,7 +2106,8 @@ postRoutes.get('/', async (c) => {
     const posts = await hydratePosts(c.env.DB, postResults, user?.id, {
       mode: 'list',
       nowIso,
-      viewerHasActiveMutedWords,
+      viewerHasActiveHideMutedWords,
+      viewerHasActiveWarnMutedWords,
       mutedWordsContext,
       moderationListGate,
     });
@@ -2754,7 +2757,7 @@ postRoutes.get('/:id/comments', async (c) => {
   const nowIso = new Date().toISOString();
   const {
     user,
-    hasActiveMutedWords: viewerHasActiveMutedWords,
+    hasActiveHideMutedWords: viewerHasActiveMutedWords,
     moderationListGate,
   } = await getSessionUserForFeed(c, nowIso);
 
@@ -2881,7 +2884,8 @@ postRoutes.get('/:id', async (c) => {
   const nowIso = new Date().toISOString();
   const {
     user,
-    hasActiveMutedWords: viewerHasActiveMutedWords,
+    hasActiveHideMutedWords: viewerHasActiveHideMutedWords,
+    hasActiveWarnMutedWords: viewerHasActiveWarnMutedWords,
     moderationListGate,
   } = await getSessionUserForFeed(c, nowIso);
 
@@ -2914,7 +2918,7 @@ postRoutes.get('/:id', async (c) => {
     db: c.env.DB,
     postId,
     viewerId: user?.id,
-    viewerHasActiveMutedWords,
+    viewerHasActiveMutedWords: viewerHasActiveHideMutedWords,
     moderationListGate,
     nowIso,
     limit: commentLimit,
@@ -2934,7 +2938,7 @@ postRoutes.get('/:id', async (c) => {
   );
 
   const warnMutedWordsStmt =
-    user && viewerHasActiveMutedWords
+    user && viewerHasActiveWarnMutedWords
       ? buildActiveMutedWordsStatement(c.env.DB, user.id, {
           nowIso,
           action: 'warn',
@@ -3036,7 +3040,7 @@ postRoutes.get('/:id', async (c) => {
     ? (buildQuotedPostsStatementsForIds(c.env.DB, [row.quoted_post_id], {
         viewerId: user?.id,
         nowIso,
-        includeMutedWordsFilter: viewerHasActiveMutedWords,
+        includeMutedWordsFilter: viewerHasActiveHideMutedWords,
         moderationListGate,
       })[0] ?? null)
     : null;
@@ -3061,7 +3065,7 @@ postRoutes.get('/:id', async (c) => {
     pageComments,
     user?.id,
     {
-      viewerHasActiveMutedWords,
+      viewerHasActiveMutedWords: viewerHasActiveHideMutedWords,
       moderationListGate,
       nowIso,
     },
@@ -3296,7 +3300,8 @@ postRoutes.get('/:id', async (c) => {
           user?.id,
           {
             nowIso,
-            viewerHasActiveMutedWords,
+            viewerHasActiveHideMutedWords,
+            viewerHasActiveWarnMutedWords,
             moderationListGate,
           },
         );
