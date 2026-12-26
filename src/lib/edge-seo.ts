@@ -15,6 +15,7 @@ import {
   parsePublicRoutePreloadManifest,
   sanitizePublicRouteModulePreloads,
 } from '../../shared/public-route-preload';
+import { resolveCanonicalTopicTag } from '../../shared/topic-taxonomy';
 import {
   EXTERNAL_LINK_REL,
   extractUrlsFromContent,
@@ -506,16 +507,74 @@ function normalizeSiteName(row: SiteNameRow | undefined): string {
   return value || DEFAULT_SITE_NAME;
 }
 
-export function renderTagsHtml(tags: string[]): string {
+export function renderTagsHtml(
+  tags: string[],
+  indexableTags?: ReadonlySet<string>,
+): string {
   const normalizedTags = tags.map((tag) => tag.trim()).filter(Boolean);
   if (normalizedTags.length === 0) return '';
   const items = normalizedTags
     .map((tag) => {
+      if (indexableTags && !indexableTags.has(tag)) {
+        return `<li><span>#${escapeHtml(tag)}</span></li>`;
+      }
       const topicPath = `/topics/${encodeURIComponent(tag)}`;
       return `<li><a href="${escapeHtml(topicPath)}">#${escapeHtml(tag)}</a></li>`;
     })
     .join('');
   return `<ul aria-label="话题标签">${items}</ul>`;
+}
+
+const INDEXABLE_TAGS_BATCH_CHUNK_SIZE = 90;
+
+async function fetchIndexableTagsForPosts(
+  db: D1Database,
+  posts: ReadonlyArray<{ tags_json?: string | null }>,
+  minIndexableTopicPosts: number,
+): Promise<ReadonlySet<string>> {
+  const uniqueTags: string[] = [];
+  const seen = new Set<string>();
+  for (const post of posts) {
+    for (const rawTag of parseTagsJson(post.tags_json ?? '[]')) {
+      const tag = rawTag.trim();
+      if (tag && !seen.has(tag)) {
+        seen.add(tag);
+        uniqueTags.push(tag);
+      }
+    }
+  }
+  if (uniqueTags.length === 0) {
+    return new Set<string>();
+  }
+
+  const indexable = new Set<string>();
+  for (
+    let offset = 0;
+    offset < uniqueTags.length;
+    offset += INDEXABLE_TAGS_BATCH_CHUNK_SIZE
+  ) {
+    const chunk = uniqueTags.slice(
+      offset,
+      offset + INDEXABLE_TAGS_BATCH_CHUNK_SIZE,
+    );
+    const placeholders = chunk.map(() => '?').join(', ');
+    const result = await db
+      .prepare(
+        `SELECT tag
+         FROM topic_stats
+         WHERE posts_count >= ?
+           AND tag IN (${placeholders})`,
+      )
+      .bind(minIndexableTopicPosts, ...chunk)
+      .all<{ tag: string }>();
+    for (const row of result?.results ?? []) {
+      const tag = (row.tag ?? '').trim();
+      if (tag) {
+        indexable.add(tag);
+      }
+    }
+  }
+  return indexable;
 }
 
 export function renderParagraphsHtml(content: string): string {
@@ -591,6 +650,21 @@ export function resolveLegacyHomeTagRedirectUrl(reqUrl: URL): string | null {
   }
   const { sort, page } = parseHomeSeoQuery(reqUrl.searchParams);
   return buildTopicSeoUrl(reqUrl.origin, legacyTag, sort, page);
+}
+
+export function resolveCanonicalTopicRedirectUrl(
+  reqUrl: URL,
+  rawTag: string,
+): string | null {
+  const trimmed = rawTag.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const canonicalTag = resolveCanonicalTopicTag(trimmed);
+  if (!canonicalTag || canonicalTag === trimmed) {
+    return null;
+  }
+  return `${normalizeOrigin(reqUrl.origin)}/topics/${encodeURIComponent(canonicalTag)}${reqUrl.search}`;
 }
 
 function normalizeOrigin(origin: string): string {
@@ -771,7 +845,10 @@ function buildFeedPaginationLinks(
   return { canonicalUrl, prevUrl, nextUrl };
 }
 
-function renderFeedPostListHtml(posts: readonly SeoHomePostRow[]): string {
+function renderFeedPostListHtml(
+  posts: readonly SeoHomePostRow[],
+  indexableTags?: ReadonlySet<string>,
+): string {
   return posts
     .map((post) => {
       const postPath = `/posts/${encodeURIComponent(post.id)}`;
@@ -783,7 +860,7 @@ function renderFeedPostListHtml(posts: readonly SeoHomePostRow[]): string {
         '<li class="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">',
         `<h3 class="text-base font-semibold"><a href="${escapeHtml(postPath)}">${escapeHtml(headline)}</a></h3>`,
         `<p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(excerpt)}</p>`,
-        renderTagsHtml(tags),
+        renderTagsHtml(tags, indexableTags),
         `<p class="mt-2 text-xs text-slate-500 dark:text-slate-400">作者：<a href="${escapeHtml(authorPath)}">${escapeHtml(post.author_nickname)}</a> · <time datetime="${escapeHtml(post.created_at)}">${escapeHtml(post.created_at)}</time> · ${post.likes_count} 赞 · ${post.comments_count} 评论</p>`,
         '</li>',
       ].join('');
@@ -902,8 +979,9 @@ function renderFeedSectionHtml(
   sort: HomeSeoSort,
   isOutOfRange: boolean,
   sectionAriaLabel: string,
+  indexableTags?: ReadonlySet<string>,
 ): string {
-  const postListHtml = renderFeedPostListHtml(posts);
+  const postListHtml = renderFeedPostListHtml(posts, indexableTags);
   const sectionHeading = sort === 'hot' ? '最热动态' : '最新动态';
   const emptyText = isOutOfRange
     ? '当前页码超出范围，暂无动态'
@@ -976,6 +1054,9 @@ export async function buildHomeSeoDocument(
 ): Promise<SeoDocument> {
   const visitorMode = options?.visitorMode ?? 'crawler';
   const includeFallbackHtml = visitorMode === 'crawler';
+  const minIndexableTopicPosts = resolveMinIndexableTopicPosts(
+    options?.minIndexableTopicPosts,
+  );
   const effectiveParams = searchParams ?? new URLSearchParams();
   const { sort, page } = parseHomeSeoQuery(effectiveParams);
   const hasFilterQuery = hasNonIndexableFeedQuery(effectiveParams);
@@ -1056,12 +1137,23 @@ export async function buildHomeSeoDocument(
     `${normalizedOrigin}${DEFAULT_OG_IMAGE_PATH}`;
 
   if (includeFallbackHtml) {
+    const indexableTags = await fetchIndexableTagsForPosts(
+      db,
+      posts,
+      minIndexableTopicPosts,
+    );
     const sectionAriaLabel = sort === 'hot' ? '最热公开帖子' : '最新公开帖子';
     fallbackHtml = [
       '<main data-edge-seo="home" class="mx-auto max-w-3xl px-4 py-8">',
       `<header class="mb-6"><h1 class="text-2xl font-bold">${escapeHtml(siteName)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400"><a href="/topics">热门话题目录</a> · <a href="/starter-packs">推荐关注包</a> · <a href="/rss.xml" type="application/rss+xml">RSS 订阅</a></p></header>`,
       renderFeedSortNavHtml('/', sort, '动态流排序'),
-      renderFeedSectionHtml(posts, sort, isOutOfRange, sectionAriaLabel),
+      renderFeedSectionHtml(
+        posts,
+        sort,
+        isOutOfRange,
+        sectionAriaLabel,
+        indexableTags,
+      ),
       renderFeedPaginationNavHtml(
         feedCtx,
         Boolean(prevUrl || nextUrl),
@@ -1294,6 +1386,7 @@ export async function buildPostSeoDocument(
       return a.tag.localeCompare(b.tag);
     });
   const primaryTag = indexableTagCandidates[0]?.tag ?? null;
+  const indexableTags = new Set(indexableTagCandidates.map((item) => item.tag));
   const relatedPosts = includeFallbackHtml
     ? ((relatedPostsResult?.results ?? []) as SeoRelatedPostRow[]).filter(
         (item) => item.id && item.id !== post.id,
@@ -1555,7 +1648,7 @@ export async function buildPostSeoDocument(
       renderParagraphsHtml(post.content),
       quotedPostHtml,
       imageHtml,
-      renderTagsHtml(tags),
+      renderTagsHtml(tags, indexableTags),
       `<p>${post.likes_count} 赞 · ${post.comments_count} 评论</p>`,
       '</article>',
       commentsHtml,
@@ -1613,6 +1706,9 @@ export async function buildUserSeoDocument(
       : (searchParamsOrOptions ?? options);
   const visitorMode = resolvedOptions?.visitorMode ?? 'crawler';
   const includeFallbackHtml = visitorMode === 'crawler';
+  const minIndexableTopicPosts = resolveMinIndexableTopicPosts(
+    resolvedOptions?.minIndexableTopicPosts,
+  );
   const page = parseUserSeoPage(searchParams);
   const hasFilterQuery = hasNonIndexableUserQuery(searchParams);
   const offset = (page - 1) * USER_SEO_PAGE_SIZE;
@@ -1863,6 +1959,11 @@ export async function buildUserSeoDocument(
 
   let fallbackHtml = '';
   if (includeFallbackHtml) {
+    const indexableTags = await fetchIndexableTagsForPosts(
+      db,
+      recentPosts,
+      minIndexableTopicPosts,
+    );
     const recentPostsHtml = recentPosts
       .map((post) => {
         const postPath = `/posts/${encodeURIComponent(post.id)}`;
@@ -1873,7 +1974,7 @@ export async function buildUserSeoDocument(
           '<article>',
           `<h3><a href="${escapeHtml(postPath)}">${escapeHtml(headline)}</a></h3>`,
           `<p>${escapeHtml(excerpt)}</p>`,
-          renderTagsHtml(tags),
+          renderTagsHtml(tags, indexableTags),
           `<p><time datetime="${escapeHtml(post.created_at)}">${escapeHtml(post.created_at)}</time> · ${post.likes_count} 赞 · ${post.comments_count} 评论</p>`,
           '</article>',
         ].join('');
@@ -2753,6 +2854,11 @@ export async function buildTopicSeoDocument(
 
   let fallbackHtml = '';
   if (includeFallbackHtml) {
+    const indexableTags = await fetchIndexableTagsForPosts(
+      db,
+      posts,
+      minIndexableTopicPosts,
+    );
     const topicRssPath = `${topicBasePath}/rss.xml`;
     const topicBreadcrumbHtml = [
       '<nav aria-label="面包屑" class="mb-4 text-xs text-slate-500 dark:text-slate-400"><ol class="flex items-center gap-1.5">',
@@ -2781,7 +2887,13 @@ export async function buildTopicSeoDocument(
       `<header class="mb-6"><h1 class="text-2xl font-bold">#${escapeHtml(normalizedTag)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400">共 ${totalPosts} 条公开动态 · <a href="/topics">热门话题目录</a> · <a href="${escapeHtml(topicRssPath)}" type="application/rss+xml">订阅 #${escapeHtml(normalizedTag)} RSS</a></p></header>`,
       relatedTopicsHtml,
       renderFeedSortNavHtml(topicBasePath, sort, '话题排序'),
-      renderFeedSectionHtml(posts, sort, isOutOfRange, '话题动态列表'),
+      renderFeedSectionHtml(
+        posts,
+        sort,
+        isOutOfRange,
+        '话题动态列表',
+        indexableTags,
+      ),
       renderFeedPaginationNavHtml(
         feedCtx,
         Boolean(prevUrl || nextUrl),
@@ -3288,6 +3400,13 @@ export function buildEdgeSeoCacheKey(
     return null;
   }
 
+  if (
+    routeMatch.kind === 'topic' &&
+    resolveCanonicalTopicRedirectUrl(reqUrl, routeMatch.tag)
+  ) {
+    return null;
+  }
+
   const normalizedOrigin = normalizeOrigin(reqUrl.origin);
   const params = new URLSearchParams();
   let pathname: string;
@@ -3474,6 +3593,23 @@ export async function handleEdgeSeoRequest(
 
   if (routeMatch.kind === 'home') {
     const redirectUrl = resolveLegacyHomeTagRedirectUrl(reqUrl);
+    if (redirectUrl) {
+      return new Response(null, {
+        status: 301,
+        headers: {
+          Location: redirectUrl,
+          'Cache-Control': NOT_FOUND_CACHE_CONTROL,
+          'X-Edge-Seo-Cache': 'BYPASS',
+        },
+      });
+    }
+  }
+
+  if (routeMatch.kind === 'topic') {
+    const redirectUrl = resolveCanonicalTopicRedirectUrl(
+      reqUrl,
+      routeMatch.tag,
+    );
     if (redirectUrl) {
       return new Response(null, {
         status: 301,

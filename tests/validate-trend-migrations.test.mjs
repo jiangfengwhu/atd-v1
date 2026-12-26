@@ -1742,3 +1742,187 @@ UPDATE users SET posts_count = (SELECT COUNT(*) FROM posts WHERE author_id = use
     );
   });
 });
+
+describe('0096 historical trend topic normalization and orphan cleanup', () => {
+  test('0096 merges expanded aliases, removes official_trends orphan tags without altering posts.content, reconciles topic_stats, and is strictly two-pass idempotent', () => {
+    const files = fs
+      .readdirSync(REPO_MIGRATIONS_DIR)
+      .filter((name) => name.endsWith('.sql'))
+      .sort();
+    const taxonomy = JSON.parse(
+      fs.readFileSync(
+        path.resolve(__dirname, '..', 'shared', 'topic-taxonomy.json'),
+        'utf8',
+      ),
+    );
+
+    const db = new DatabaseSync(':memory:');
+    try {
+      let contentBefore0096 = null;
+      for (const file of files) {
+        if (
+          file ===
+          '0096_normalize_historical_trend_topics_and_cleanup_orphans.sql'
+        ) {
+          contentBefore0096 = db
+            .prepare('SELECT id, content FROM posts ORDER BY id')
+            .all();
+          db.exec(`
+            INSERT OR IGNORE INTO user_followed_tags (user_id, tag, created_at)
+            VALUES
+              ('hist_user_1', '信息泄露', '2026-12-20T00:00:00.000Z'),
+              ('hist_user_1', '数据泄露', '2026-12-21T00:00:00.000Z'),
+              ('hist_user_2', 'AI基础设施', '2026-12-20T00:00:00.000Z'),
+              ('hist_user_2', '隐私合规', '2026-12-20T00:00:00.000Z');
+          `);
+        }
+        db.exec(fs.readFileSync(path.join(REPO_MIGRATIONS_DIR, file), 'utf8'));
+      }
+
+      const contentAfter0096 = db
+        .prepare('SELECT id, content FROM posts ORDER BY id')
+        .all();
+      assert.deepEqual(contentAfter0096, contentBefore0096);
+
+      const readSnapshot = () => ({
+        posts: Number(db.prepare('SELECT COUNT(*) AS c FROM posts').get().c),
+        post_tags: Number(
+          db.prepare('SELECT COUNT(*) AS c FROM post_tags').get().c,
+        ),
+        topic_stats: Number(
+          db.prepare('SELECT COUNT(*) AS c FROM topic_stats').get().c,
+        ),
+        user_followed_tags: Number(
+          db.prepare('SELECT COUNT(*) AS c FROM user_followed_tags').get().c,
+        ),
+      });
+
+      const pass1 = readSnapshot();
+      db.exec(
+        fs.readFileSync(
+          path.join(
+            REPO_MIGRATIONS_DIR,
+            '0096_normalize_historical_trend_topics_and_cleanup_orphans.sql',
+          ),
+          'utf8',
+        ),
+      );
+      const pass2 = readSnapshot();
+      assert.deepEqual(pass2, pass1);
+
+      // Zero single-post orphan tags remain on official_trends public posts
+      const orphanLinks = Number(
+        db
+          .prepare(
+            `SELECT COUNT(*) AS c
+             FROM post_tags pt
+             JOIN posts p ON p.id = pt.post_id
+             LEFT JOIN topic_stats ts ON ts.tag = pt.tag
+             WHERE p.author_id = 'official_trends'
+               AND p.visibility = 'public'
+               AND COALESCE(ts.posts_count, 0) < 2`,
+          )
+          .get().c,
+      );
+      assert.equal(orphanLinks, 0);
+
+      // Zero deprecated aliases remain in post_tags
+      const aliasSet = new Set(
+        Object.keys(taxonomy.aliasMap).map((a) => a.toLowerCase()),
+      );
+      const remainingAliases = db
+        .prepare('SELECT DISTINCT tag FROM post_tags')
+        .all()
+        .map((r) => String(r.tag))
+        .filter((t) => aliasSet.has(t.toLowerCase()));
+      assert.deepEqual(remainingAliases, []);
+
+      // Exact topic_stats reconciliation against public active post_tags
+      const mismatches = db
+        .prepare(
+          `SELECT ts.tag, ts.posts_count AS stat_cnt,
+                  (SELECT COUNT(DISTINCT pt.post_id)
+                   FROM post_tags pt
+                   JOIN posts p ON p.id = pt.post_id
+                   JOIN users u ON u.id = p.author_id
+                   WHERE pt.tag = ts.tag
+                     AND p.visibility = 'public'
+                     AND u.status = 'active') AS actual_cnt
+           FROM topic_stats ts
+           WHERE ts.posts_count != actual_cnt`,
+        )
+        .all();
+      assert.deepEqual(mismatches, []);
+
+      // user_followed_tags merged & deduplicated for new aliases
+      const followedRows = db
+        .prepare(
+          `SELECT user_id, tag FROM user_followed_tags
+           WHERE user_id IN ('hist_user_1', 'hist_user_2')
+           ORDER BY user_id, tag`,
+        )
+        .all();
+      assert.deepEqual(
+        followedRows.map((r) => [r.user_id, r.tag]),
+        [
+          ['hist_user_1', '数据泄露'],
+          ['hist_user_2', '基础设施'],
+          ['hist_user_2', '隐私保护'],
+        ],
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  test('validateTrendMigrations rejects orphan-topic-tag regressions when a cleanup_orphans migration is present', () => {
+    const schemaWithVisibility = `
+${BASE_SCHEMA_SQL}
+ALTER TABLE posts ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public';
+ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active';
+`;
+
+    const dir = createFixtureDir({
+      '0001_schema.sql': schemaWithVisibility,
+      '0038_seed_trends_a.sql': buildTrendSeedSql({
+        postId: 'post_a',
+        topicId: 'tt_a',
+        refUrl: 'https://example.com/a',
+        imageUrl: 'https://cdn.example.com/a.jpg',
+        tag: 'AI安全',
+      }),
+      '0039_seed_trends_b.sql': `${buildTrendSeedSql({
+        postId: 'post_b',
+        topicId: 'tt_b',
+        refUrl: 'https://example.com/b',
+        imageUrl: 'https://cdn.example.com/b.jpg',
+        tag: 'AI安全',
+      })}
+INSERT OR IGNORE INTO post_tags (post_id, tag, created_at)
+VALUES ('post_b', '单帖孤立回归标签', '2026-12-24T00:00:00.000Z');
+UPDATE posts SET tags_json = '["AI安全","单帖孤立回归标签"]' WHERE id = 'post_b';
+DELETE FROM topic_stats;
+INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+SELECT pt.tag, COUNT(DISTINCT pt.post_id), COUNT(DISTINCT pt.post_id) * 10, MAX(p.updated_at)
+FROM post_tags pt JOIN posts p ON p.id = pt.post_id GROUP BY pt.tag;
+`,
+      '0096_normalize_historical_trend_topics_and_cleanup_orphans.sql':
+        '-- no-op stub to trigger orphan-cleanup post-replay gate\nSELECT 1;',
+    });
+
+    const res = validateTrendMigrations({
+      migrationsDir: dir,
+      legacyBaselineFiles: null,
+    });
+    assert.equal(res.ok, false);
+    assert.ok(
+      res.errors.some(
+        (e) =>
+          e.rule === 'orphan-topic-tag' &&
+          e.postId === 'post_b' &&
+          e.message.includes('单帖孤立回归标签'),
+      ),
+      `Expected orphan-topic-tag error, got: ${JSON.stringify(res.errors)}`,
+    );
+  });
+});
