@@ -4748,8 +4748,9 @@ const VALID_SHARE_CHANNELS = new Set([
   'copy_link',
   'copy_text',
   'external',
+  'embed',
 ] as const);
-type ShareChannel = 'copy_link' | 'copy_text' | 'external';
+type ShareChannel = 'copy_link' | 'copy_text' | 'external' | 'embed';
 
 postRoutes.post('/:id/share', async (c) => {
   const rawBody = await c.req.text().catch(() => '');

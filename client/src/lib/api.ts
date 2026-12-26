@@ -790,7 +790,7 @@ export interface ReplyActivityItem {
   createdAt: string;
 }
 
-export type ShareChannel = 'copy_link' | 'copy_text' | 'external';
+export type ShareChannel = 'copy_link' | 'copy_text' | 'external' | 'embed';
 
 export interface ShareRecipientItem {
   id: string;
