@@ -50,6 +50,7 @@ export interface UsePaginatedListReturn<T> {
   setItems: React.Dispatch<React.SetStateAction<T[]>>;
   setTotal: React.Dispatch<React.SetStateAction<number>>;
   prependItem: (item: T, incrementTotal?: boolean) => void;
+  insertItemAt: (item: T, index: number, incrementTotal?: boolean) => void;
   removeItem: (id: string, decrementTotal?: boolean) => void;
 }
 
@@ -340,6 +341,42 @@ export function usePaginatedList<T>({
     }
   }, []);
 
+  const insertItemAt = React.useCallback(
+    (item: T, index: number, incrementTotal = true) => {
+      const id = getIdRef.current(item);
+      const existed = itemsRef.current.some(
+        (existing) => getIdRef.current(existing) === id,
+      );
+      setItemsState((prev) => {
+        const existingIdx = prev.findIndex(
+          (existing) => getIdRef.current(existing) === id,
+        );
+        if (existingIdx >= 0) {
+          const next = [...prev];
+          next[existingIdx] = item;
+          itemsRef.current = next;
+          return next;
+        }
+        const safeIndex = Math.max(0, Math.min(index, prev.length));
+        const next = [
+          ...prev.slice(0, safeIndex),
+          item,
+          ...prev.slice(safeIndex),
+        ];
+        itemsRef.current = next;
+        return next;
+      });
+      if (incrementTotal && !existed) {
+        setTotalState((prev) => {
+          const next = prev + 1;
+          totalRef.current = next;
+          return next;
+        });
+      }
+    },
+    [],
+  );
+
   const removeItem = React.useCallback((id: string, decrementTotal = true) => {
     const nextItems = itemsRef.current.filter(
       (item) => getIdRef.current(item) !== id,
@@ -376,6 +413,7 @@ export function usePaginatedList<T>({
     setItems,
     setTotal,
     prependItem,
+    insertItemAt,
     removeItem,
   };
 }

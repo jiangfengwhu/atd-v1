@@ -20,6 +20,7 @@
   "exclude": [
     "tests/api-resilience.test.ts",
     "tests/auth-prompt-and-continuation.test.ts",
+    "tests/bookmark-undo.test.ts",
     "tests/client-pagination-seo.test.ts",
     "tests/client-seo-head.test.ts",
     "tests/comment-sort-state.test.ts",

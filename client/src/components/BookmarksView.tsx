@@ -38,6 +38,12 @@ import {
 } from '@/lib/api';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
 import {
+  createUndoUnbookmarkHandler,
+  formatRestoreBookmarkToastMessage,
+  formatUnbookmarkToastMessage,
+  shouldRestorePostIntoCollectionFilter,
+} from '@/lib/bookmarkUndo';
+import {
   buildPostCardAuthorAndSafetyProps,
   type PostCardAuthorAndSafetyCallbacks,
 } from '@/lib/postCardActions';
@@ -136,6 +142,19 @@ export const BookmarksView = React.memo(function BookmarksView({
   const [managerOpen, setManagerOpen] = React.useState(false);
   const [pickerPost, setPickerPost] = React.useState<PostItem | null>(null);
   const hiddenSafetyUserIdsRef = React.useRef<Set<string>>(new Set());
+  const isMountedRef = React.useRef(true);
+  const undoBookmarkInFlightRef = React.useRef<Set<string>>(new Set());
+  const activeCollectionIdRef = React.useRef(activeCollectionId);
+  activeCollectionIdRef.current = activeCollectionId;
+  const debouncedQueryRef = React.useRef(debouncedQuery);
+  debouncedQueryRef.current = debouncedQuery;
+
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   React.useEffect(() => {
     void currentUser.id;
@@ -186,6 +205,7 @@ export const BookmarksView = React.memo(function BookmarksView({
     loadMore: loadMoreBookmarks,
     setItems,
     setTotal,
+    insertItemAt,
     removeItem,
   } = usePaginatedList<PostItem>({
     pageSize: 24,
@@ -407,6 +427,12 @@ export const BookmarksView = React.memo(function BookmarksView({
     },
     onBookmarkToggled: (postId, res) => {
       if (!res.bookmarked) {
+        const removedIndex = items.findIndex((item) => item.id === postId);
+        const removedPost = removedIndex >= 0 ? items[removedIndex] : null;
+        const removedCollectionIds =
+          res.removedCollectionIds ?? collectionIdsByPost[postId] ?? [];
+        const snapshotQuery = debouncedQuery;
+
         removeItem(postId, true);
         setCollectionIdsByPost((prev) => {
           const next = { ...prev };
@@ -414,6 +440,62 @@ export const BookmarksView = React.memo(function BookmarksView({
           return next;
         });
         void loadCollections();
+
+        if (onToast) {
+          const handleUndo = createUndoUnbookmarkHandler({
+            postId,
+            removedCollectionIds,
+            inFlightIds: undoBookmarkInFlightRef.current,
+            restoreBookmark: api.toggleBookmark,
+            onRestored: (restored, restoredIds) => {
+              if (isMountedRef.current) {
+                setCollectionIdsByPost((prev) => ({
+                  ...prev,
+                  [postId]: restoredIds,
+                }));
+                if (
+                  removedPost &&
+                  debouncedQueryRef.current === snapshotQuery &&
+                  shouldRestorePostIntoCollectionFilter(
+                    activeCollectionIdRef.current,
+                    restoredIds,
+                  )
+                ) {
+                  insertItemAt(
+                    {
+                      ...removedPost,
+                      bookmarkedByMe: true,
+                      bookmarksCount: restored.bookmarksCount,
+                    },
+                    removedIndex,
+                    true,
+                  );
+                }
+                void loadCollections();
+              }
+              onBookmarkChanged?.(
+                postId,
+                restored.bookmarked,
+                restored.bookmarksCount,
+              );
+              onToast(
+                formatRestoreBookmarkToastMessage(restoredIds),
+                'success',
+              );
+            },
+            onError: (message) => {
+              onToast(message, 'error');
+            },
+          });
+
+          onToast(formatUnbookmarkToastMessage(removedCollectionIds), {
+            duration: 5000,
+            action: {
+              label: '撤销',
+              onClick: handleUndo,
+            },
+          });
+        }
       } else {
         setItems((prev) =>
           patchPostInList(prev, postId, {

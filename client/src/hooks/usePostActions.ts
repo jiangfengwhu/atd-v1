@@ -44,6 +44,8 @@ export interface LikeToggleResult {
 export interface BookmarkToggleResult {
   bookmarked: boolean;
   bookmarksCount: number;
+  removedCollectionIds?: string[];
+  restoredCollectionIds?: string[];
 }
 
 export interface RepostToggleResult {
@@ -438,6 +440,12 @@ export function usePostActions(
           opts.onBookmarkToggled?.(postId, {
             bookmarked: res.bookmarked,
             bookmarksCount: res.bookmarksCount,
+            ...(res.removedCollectionIds !== undefined
+              ? { removedCollectionIds: res.removedCollectionIds }
+              : {}),
+            ...(res.restoredCollectionIds !== undefined
+              ? { restoredCollectionIds: res.restoredCollectionIds }
+              : {}),
           });
         },
         fallbackErrorMessage: '收藏失败，请稍后重试',

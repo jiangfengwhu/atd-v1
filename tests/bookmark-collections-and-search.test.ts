@@ -644,4 +644,215 @@ describe('bookmark collections, bookmark search, cascade cleanup, and in:bookmar
     );
     assert.equal(overLimit.status, 400);
   });
+
+  it('returns removedCollectionIds on unbookmark and atomically restores owned collections with idempotency', async () => {
+    // Query one collection owned by ownerId to test cross-user ownership guard
+    const ownerColRow = await db
+      .prepare('SELECT id FROM bookmark_collections WHERE owner_id = ? LIMIT 1')
+      .bind(ownerId)
+      .first<{ id: string }>();
+    assert.ok(ownerColRow?.id);
+    const foreignCollectionId = ownerColRow.id;
+
+    // Create two private collections for otherId
+    const createColA = await app.request(
+      'http://localhost/api/bookmark-collections',
+      {
+        method: 'POST',
+        headers: {
+          Cookie: otherCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: '设计参考' }),
+      },
+      { DB: db },
+    );
+    assert.equal(createColA.status, 201);
+    const colA = ((await createColA.json()) as { collection: { id: string } })
+      .collection;
+
+    const createColB = await app.request(
+      'http://localhost/api/bookmark-collections',
+      {
+        method: 'POST',
+        headers: {
+          Cookie: otherCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: '稍后精读' }),
+      },
+      { DB: db },
+    );
+    assert.equal(createColB.status, 201);
+    const colB = ((await createColB.json()) as { collection: { id: string } })
+      .collection;
+
+    // Add postAiId into both collections (auto-bookmarks postAiId for otherId)
+    for (const colId of [colA.id, colB.id]) {
+      const addRes = await app.request(
+        `http://localhost/api/bookmark-collections/${colId}/items`,
+        {
+          method: 'POST',
+          headers: {
+            Cookie: otherCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ postId: postAiId }),
+        },
+        { DB: db },
+      );
+      assert.equal(addRes.status, 200);
+    }
+
+    // 1. Unbookmark returns full removedCollectionIds and clears memberships
+    const unbookmarkRes = await app.request(
+      `http://localhost/api/posts/${postAiId}/bookmark`,
+      {
+        method: 'POST',
+        headers: { Cookie: otherCookie },
+      },
+      { DB: db },
+    );
+    assert.equal(unbookmarkRes.status, 200);
+    const unbookmarkData = (await unbookmarkRes.json()) as {
+      ok: boolean;
+      bookmarked: boolean;
+      bookmarksCount: number;
+      removedCollectionIds?: string[];
+    };
+    assert.equal(unbookmarkData.ok, true);
+    assert.equal(unbookmarkData.bookmarked, false);
+    assert.deepEqual(
+      [...(unbookmarkData.removedCollectionIds ?? [])].sort(),
+      [colA.id, colB.id].sort(),
+    );
+
+    const afterUnbmCols = await app.request(
+      'http://localhost/api/bookmark-collections',
+      { headers: { Cookie: otherCookie } },
+      { DB: db },
+    );
+    const afterUnbmColsData = (await afterUnbmCols.json()) as {
+      totalBookmarks: number;
+      collections: Array<{ id: string; itemsCount: number }>;
+    };
+    assert.equal(afterUnbmColsData.totalBookmarks, 0);
+    assert.equal(
+      afterUnbmColsData.collections.find((c) => c.id === colA.id)?.itemsCount,
+      0,
+    );
+    assert.equal(
+      afterUnbmColsData.collections.find((c) => c.id === colB.id)?.itemsCount,
+      0,
+    );
+
+    // 2. Restore with restoreCollectionIds (including foreign & nonexistent IDs to test ownership check)
+    const restoreRes = await app.request(
+      `http://localhost/api/posts/${postAiId}/bookmark`,
+      {
+        method: 'POST',
+        headers: {
+          Cookie: otherCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          restoreCollectionIds: [
+            colA.id,
+            colB.id,
+            colA.id,
+            foreignCollectionId,
+            'non_existent_collection_id',
+          ],
+        }),
+      },
+      { DB: db },
+    );
+    assert.equal(restoreRes.status, 200);
+    const restoreData = (await restoreRes.json()) as {
+      ok: boolean;
+      bookmarked: boolean;
+      bookmarksCount: number;
+      restoredCollectionIds?: string[];
+    };
+    assert.equal(restoreData.ok, true);
+    assert.equal(restoreData.bookmarked, true);
+    assert.deepEqual(restoreData.restoredCollectionIds, [colA.id, colB.id]);
+
+    // Verify both owned collections restored and foreign collection untouched
+    const afterRestoreCols = await app.request(
+      'http://localhost/api/bookmark-collections',
+      { headers: { Cookie: otherCookie } },
+      { DB: db },
+    );
+    const afterRestoreColsData = (await afterRestoreCols.json()) as {
+      totalBookmarks: number;
+      collections: Array<{ id: string; itemsCount: number }>;
+    };
+    assert.equal(afterRestoreColsData.totalBookmarks, 1);
+    assert.equal(
+      afterRestoreColsData.collections.find((c) => c.id === colA.id)
+        ?.itemsCount,
+      1,
+    );
+    assert.equal(
+      afterRestoreColsData.collections.find((c) => c.id === colB.id)
+        ?.itemsCount,
+      1,
+    );
+
+    const foreignWriteRow = await db
+      .prepare(
+        `SELECT 1 AS ok FROM bookmark_collection_items
+         WHERE collection_id = ? AND post_id = ? AND user_id = ?`,
+      )
+      .bind(foreignCollectionId, postAiId, otherId)
+      .first<{ ok: number }>();
+    assert.equal(foreignWriteRow, null);
+
+    // 3. Idempotent retry with restoreCollectionIds keeps bookmarked = true
+    const retryRestoreRes = await app.request(
+      `http://localhost/api/posts/${postAiId}/bookmark`,
+      {
+        method: 'POST',
+        headers: {
+          Cookie: otherCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          restoreCollectionIds: [colA.id, colB.id],
+        }),
+      },
+      { DB: db },
+    );
+    assert.equal(retryRestoreRes.status, 200);
+    const retryRestoreData = (await retryRestoreRes.json()) as {
+      ok: boolean;
+      bookmarked: boolean;
+      bookmarksCount: number;
+      restoredCollectionIds?: string[];
+    };
+    assert.equal(retryRestoreData.bookmarked, true);
+    assert.equal(retryRestoreData.bookmarksCount, restoreData.bookmarksCount);
+    assert.deepEqual(retryRestoreData.restoredCollectionIds, [
+      colA.id,
+      colB.id,
+    ]);
+
+    // 4. Restoring a deleted post returns 404
+    const deletedRestoreRes = await app.request(
+      `http://localhost/api/posts/${postToDeleteId}/bookmark`,
+      {
+        method: 'POST',
+        headers: {
+          Cookie: otherCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          restoreCollectionIds: [colA.id],
+        }),
+      },
+      { DB: db },
+    );
+    assert.equal(deletedRestoreRes.status, 404);
+  });
 });
