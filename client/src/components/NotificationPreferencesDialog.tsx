@@ -55,15 +55,22 @@ import {
   POST_SUBSCRIPTIONS_PAGE_SIZE,
   removeSubscribedAccount,
 } from '@/lib/postSubscriptionsPagination';
+import {
+  createPushAlertsController,
+  type SavingPushAlertKeys,
+} from '@/lib/pushAlertsQueue';
 import { cn } from '@/lib/utils';
 import {
   type BrowserPushPermission,
   getBrowserNotificationPermission,
   getExistingPushSubscription,
   isWebPushBrowserSupported,
+  subscribeBrowserNotificationPermissionChange,
   subscribeBrowserPush,
   unsubscribeBrowserPushAndSync,
 } from '@/lib/webPush';
+
+type PushLoadStatus = 'idle' | 'loading' | 'ready' | 'load_error';
 
 const DEFAULT_PREFERENCES: NotificationPreferences = {
   like: true,
@@ -356,7 +363,9 @@ export function NotificationPreferencesPanel({
     React.useState<BrowserPushPermission>(() =>
       getBrowserNotificationPermission(),
     );
-  const [pushServerSupported, setPushServerSupported] = React.useState(false);
+  const [pushServerSupported, setPushServerSupported] = React.useState<
+    boolean | null
+  >(null);
   const [pushVapidPublicKey, setPushVapidPublicKey] = React.useState<
     string | null
   >(null);
@@ -365,14 +374,14 @@ export function NotificationPreferencesPanel({
   const [pushAlerts, setPushAlerts] = React.useState<PushAlerts>({
     ...DEFAULT_PUSH_ALERTS,
   });
-  const [loadingPushStatus, setLoadingPushStatus] = React.useState(false);
+  const [pushLoadStatus, setPushLoadStatus] =
+    React.useState<PushLoadStatus>('idle');
   const [pushStatusError, setPushStatusError] = React.useState<string | null>(
     null,
   );
   const [togglingPush, setTogglingPush] = React.useState(false);
-  const [savingPushAlertKeys, setSavingPushAlertKeys] = React.useState<
-    Partial<Record<PushAlertKey, boolean>>
-  >({});
+  const [savingPushAlertKeys, setSavingPushAlertKeys] =
+    React.useState<SavingPushAlertKeys>({});
 
   const isMountedRef = React.useRef(true);
   const loadRequestIdRef = React.useRef(0);
@@ -381,6 +390,11 @@ export function NotificationPreferencesPanel({
   const subscribedAccountsRef = React.useRef<PostSubscribedAccountItem[]>([]);
   const loadingSubscriptionsRef = React.useRef(false);
   const loadingMoreSubscriptionsRef = React.useRef(false);
+  const pushSubscriptionRef = React.useRef<PushSubscriptionItem | null>(null);
+  const togglingPushRef = React.useRef(false);
+  const browserPushPermissionRef = React.useRef<BrowserPushPermission>(
+    browserPushPermission,
+  );
   const onToastRef = React.useRef(onToast);
   onToastRef.current = onToast;
 
@@ -414,6 +428,52 @@ export function NotificationPreferencesPanel({
             ? err.message
             : '保存通知设置失败，请稍后重试';
         setSaveError(message);
+        onToastRef.current?.(message, 'error');
+      },
+    });
+  }
+
+  const pushAlertsControllerRef = React.useRef<ReturnType<
+    typeof createPushAlertsController
+  > | null>(null);
+
+  if (!pushAlertsControllerRef.current) {
+    pushAlertsControllerRef.current = createPushAlertsController({
+      initialAlerts: DEFAULT_PUSH_ALERTS,
+      canEnqueue: () =>
+        Boolean(pushSubscriptionRef.current) && !togglingPushRef.current,
+      saveAlert: async (patch) => {
+        const currentSubscription = pushSubscriptionRef.current;
+        if (!currentSubscription) {
+          throw new Error('当前设备尚未开启浏览器离线推送');
+        }
+        const res = await api.updatePushSubscriptionAlerts({
+          endpoint: currentSubscription.endpoint,
+          alerts: patch,
+        });
+        return res.subscription.alerts;
+      },
+      onCommitted: (alerts) => {
+        if (!isMountedRef.current) return;
+        setPushSubscription((prev) => {
+          if (!prev) return prev;
+          const updated = { ...prev, alerts };
+          pushSubscriptionRef.current = updated;
+          return updated;
+        });
+      },
+      onStateChange: (state) => {
+        if (!isMountedRef.current) return;
+        setPushAlerts(state.alerts);
+        setSavingPushAlertKeys(state.savingKeys);
+      },
+      onError: (err) => {
+        if (!isMountedRef.current) return;
+        const message =
+          err instanceof ApiError
+            ? err.message
+            : '保存离线推送告警开关失败，请稍后重试';
+        setPushStatusError(message);
         onToastRef.current?.(message, 'error');
       },
     });
@@ -551,9 +611,11 @@ export function NotificationPreferencesPanel({
   const loadPushStatus = React.useCallback(async () => {
     const requestId = ++pushRequestIdRef.current;
     const supported = isWebPushBrowserSupported();
+    const permission = getBrowserNotificationPermission();
     setBrowserPushSupported(supported);
-    setBrowserPushPermission(getBrowserNotificationPermission());
-    setLoadingPushStatus(true);
+    browserPushPermissionRef.current = permission;
+    setBrowserPushPermission(permission);
+    setPushLoadStatus('loading');
     setPushStatusError(null);
     try {
       const existingBrowserSub = supported
@@ -567,27 +629,58 @@ export function NotificationPreferencesPanel({
       }
       setPushServerSupported(res.supported);
       setPushVapidPublicKey(res.vapidPublicKey);
+      pushSubscriptionRef.current = res.subscription;
       setPushSubscription(res.subscription);
-      setPushAlerts(
+      pushAlertsControllerRef.current?.reset(
         res.subscription?.alerts
           ? { ...res.subscription.alerts }
           : { ...res.defaultAlerts },
       );
+      setPushLoadStatus('ready');
     } catch (err) {
       if (!isMountedRef.current || requestId !== pushRequestIdRef.current) {
         return;
       }
+      setPushLoadStatus('load_error');
       setPushStatusError(
         err instanceof ApiError
           ? err.message
           : '加载浏览器离线推送状态失败，请稍后重试',
       );
-    } finally {
-      if (isMountedRef.current && requestId === pushRequestIdRef.current) {
-        setLoadingPushStatus(false);
-      }
     }
   }, []);
+
+  const syncBrowserPushPermission = React.useCallback(
+    (nextPermission?: BrowserPushPermission) => {
+      if (!isMountedRef.current) return;
+      const supported = isWebPushBrowserSupported();
+      const resolved = nextPermission ?? getBrowserNotificationPermission();
+      const previous = browserPushPermissionRef.current;
+      setBrowserPushSupported(supported);
+      browserPushPermissionRef.current = resolved;
+      setBrowserPushPermission(resolved);
+
+      if (
+        previous === 'denied' &&
+        (resolved === 'granted' || resolved === 'default')
+      ) {
+        setPushStatusError(null);
+        if (resolved === 'granted') {
+          void loadPushStatus();
+        }
+      }
+    },
+    [loadPushStatus],
+  );
+
+  const handleRecheckPushPermission = React.useCallback(() => {
+    const resolved = getBrowserNotificationPermission();
+    const wasDenied = browserPushPermissionRef.current === 'denied';
+    syncBrowserPushPermission(resolved);
+    if (!wasDenied && resolved === 'granted') {
+      void loadPushStatus();
+    }
+  }, [loadPushStatus, syncBrowserPushPermission]);
 
   React.useEffect(() => {
     if (active) {
@@ -600,24 +693,39 @@ export function NotificationPreferencesPanel({
       subscriptionsRequestIdRef.current += 1;
       loadingSubscriptionsRef.current = false;
       loadingMoreSubscriptionsRef.current = false;
+      pushSubscriptionRef.current = null;
+      togglingPushRef.current = false;
       setSaveError(null);
       setPushStatusError(null);
+      setPushLoadStatus('idle');
+      setPushServerSupported(null);
+      setTogglingPush(false);
+      pushAlertsControllerRef.current?.reset(DEFAULT_PUSH_ALERTS);
     }
   }, [active, loadPreferences, loadPushStatus, loadSubscribedAccounts]);
+
+  React.useEffect(() => {
+    if (!active) return;
+    return subscribeBrowserNotificationPermissionChange((nextPermission) => {
+      syncBrowserPushPermission(nextPermission);
+    });
+  }, [active, syncBrowserPushPermission]);
 
   const handleToggleBrowserPush = async () => {
     if (
       togglingPush ||
-      loadingPushStatus ||
+      pushLoadStatus !== 'ready' ||
       !browserPushSupported ||
-      !pushServerSupported
+      pushServerSupported !== true
     ) {
       return;
     }
     setPushStatusError(null);
+    togglingPushRef.current = true;
     setTogglingPush(true);
     try {
       if (pushSubscription) {
+        pushAlertsControllerRef.current?.reset();
         await unsubscribeBrowserPushAndSync((endpoint) =>
           api.deletePushSubscription(endpoint),
         );
@@ -626,8 +734,12 @@ export function NotificationPreferencesPanel({
           .deletePushSubscription(pushSubscription.endpoint)
           .catch(() => undefined);
         if (!isMountedRef.current) return;
+        pushSubscriptionRef.current = null;
         setPushSubscription(null);
-        setBrowserPushPermission(getBrowserNotificationPermission());
+        pushAlertsControllerRef.current?.reset();
+        const latestPermission = getBrowserNotificationPermission();
+        browserPushPermissionRef.current = latestPermission;
+        setBrowserPushPermission(latestPermission);
         onToastRef.current?.('已关闭当前设备的浏览器离线推送', 'info');
       } else {
         if (!pushVapidPublicKey) {
@@ -640,14 +752,19 @@ export function NotificationPreferencesPanel({
           alerts: pushAlerts,
         });
         if (!isMountedRef.current) return;
+        pushSubscriptionRef.current = res.subscription;
         setPushSubscription(res.subscription);
-        setPushAlerts({ ...res.subscription.alerts });
-        setBrowserPushPermission(getBrowserNotificationPermission());
+        pushAlertsControllerRef.current?.reset(res.subscription.alerts);
+        const latestPermission = getBrowserNotificationPermission();
+        browserPushPermissionRef.current = latestPermission;
+        setBrowserPushPermission(latestPermission);
         onToastRef.current?.('已开启浏览器离线推送', 'success');
       }
     } catch (err) {
       if (!isMountedRef.current) return;
-      setBrowserPushPermission(getBrowserNotificationPermission());
+      const latestPermission = getBrowserNotificationPermission();
+      browserPushPermissionRef.current = latestPermission;
+      setBrowserPushPermission(latestPermission);
       const message =
         err instanceof ApiError
           ? err.message
@@ -657,47 +774,19 @@ export function NotificationPreferencesPanel({
       setPushStatusError(message);
       onToastRef.current?.(message, 'error');
     } finally {
+      togglingPushRef.current = false;
       if (isMountedRef.current) {
         setTogglingPush(false);
       }
     }
   };
 
-  const handleTogglePushAlert = async (key: PushAlertKey) => {
+  const handleTogglePushAlert = (key: PushAlertKey) => {
     if (!pushSubscription || savingPushAlertKeys[key] || togglingPush) {
       return;
     }
-    const previousAlerts = pushAlerts;
-    const nextValue = !previousAlerts[key];
     setPushStatusError(null);
-    setPushAlerts((prev) => ({ ...prev, [key]: nextValue }));
-    setSavingPushAlertKeys((prev) => ({ ...prev, [key]: true }));
-    try {
-      const res = await api.updatePushSubscriptionAlerts({
-        endpoint: pushSubscription.endpoint,
-        alerts: { [key]: nextValue },
-      });
-      if (!isMountedRef.current) return;
-      setPushSubscription(res.subscription);
-      setPushAlerts({ ...res.subscription.alerts });
-    } catch (err) {
-      if (!isMountedRef.current) return;
-      setPushAlerts(previousAlerts);
-      const message =
-        err instanceof ApiError
-          ? err.message
-          : '保存离线推送告警开关失败，请稍后重试';
-      setPushStatusError(message);
-      onToastRef.current?.(message, 'error');
-    } finally {
-      if (isMountedRef.current) {
-        setSavingPushAlertKeys((prev) => {
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
-      }
-    }
+    pushAlertsControllerRef.current?.toggle(key);
   };
 
   const handleUnsubscribeAccount = async (
@@ -748,7 +837,16 @@ export function NotificationPreferencesPanel({
     controllerRef.current?.setValue(key, action);
   };
 
-  const hasSavingKeys = Object.values(savingKeys).some(Boolean);
+  const hasSavingKeys =
+    Object.values(savingKeys).some(Boolean) ||
+    Object.values(savingPushAlertKeys).some(Boolean);
+  const isPushLoading =
+    pushLoadStatus === 'idle' || pushLoadStatus === 'loading';
+  const isPushLoadError = pushLoadStatus === 'load_error';
+  const isPushServerUnavailable =
+    pushLoadStatus === 'ready' && pushServerSupported === false;
+  const isPushServerReady =
+    pushLoadStatus === 'ready' && pushServerSupported === true;
   const displaySubscribedTotal = Math.max(
     subscribedTotal,
     subscribedAccounts.length,
@@ -803,9 +901,33 @@ export function NotificationPreferencesPanel({
               </span>
             </div>
             <div className="rounded-2xl border border-line-subtle bg-surface">
-              {loadingPushStatus ? (
+              {isPushLoading ? (
                 <div className="flex items-center justify-center py-6">
                   <Loader2 className="h-4 w-4 animate-spin text-accent-text" />
+                </div>
+              ) : isPushLoadError ? (
+                <div className="space-y-2.5 p-3">
+                  <Banner
+                    variant="danger"
+                    data-testid="web-push-error-banner"
+                    className="rounded-xl px-3 py-2 text-xs"
+                  >
+                    {pushStatusError ??
+                      '加载浏览器离线推送状态失败，请稍后重试'}
+                  </Banner>
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="web-push-retry-btn"
+                      onClick={() => void loadPushStatus()}
+                      className="h-8 rounded-full px-3 text-xs"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      重新加载
+                    </Button>
+                  </div>
                 </div>
               ) : (
                 <div className="divide-y divide-line-subtle">
@@ -820,7 +942,7 @@ export function NotificationPreferencesPanel({
                             开启此设备的浏览器离线推送
                           </p>
                           <p className="text-xs text-ink-muted">
-                            {!pushServerSupported
+                            {isPushServerUnavailable
                               ? '服务端暂未配置浏览器推送服务'
                               : !browserPushSupported
                                 ? '当前浏览器不支持 Web Push 离线推送'
@@ -837,7 +959,7 @@ export function NotificationPreferencesPanel({
                         disabled={
                           togglingPush ||
                           !browserPushSupported ||
-                          !pushServerSupported ||
+                          !isPushServerReady ||
                           (!pushSubscription &&
                             browserPushPermission === 'denied')
                         }
@@ -859,7 +981,7 @@ export function NotificationPreferencesPanel({
                       </Banner>
                     )}
 
-                    {!pushServerSupported && (
+                    {isPushServerUnavailable && (
                       <div
                         data-testid="web-push-server-unavailable"
                         className="rounded-xl bg-surface-subtle px-3 py-2 text-xs leading-relaxed text-ink-muted"
@@ -869,7 +991,7 @@ export function NotificationPreferencesPanel({
                       </div>
                     )}
 
-                    {pushServerSupported && !browserPushSupported && (
+                    {isPushServerReady && !browserPushSupported && (
                       <div
                         data-testid="web-push-browser-unsupported"
                         className="rounded-xl bg-surface-subtle px-3 py-2 text-xs leading-relaxed text-ink-muted"
@@ -879,14 +1001,29 @@ export function NotificationPreferencesPanel({
                       </div>
                     )}
 
-                    {pushServerSupported &&
+                    {isPushServerReady &&
                       browserPushSupported &&
                       browserPushPermission === 'denied' && (
                         <div
                           data-testid="web-push-permission-denied"
-                          className="rounded-xl border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs leading-relaxed text-ink-secondary"
+                          className="space-y-2 rounded-xl border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs leading-relaxed text-ink-secondary"
                         >
-                          通知权限已被浏览器拦截。请点击地址栏左侧的站点信息图标，将“通知”权限修改为“允许”，然后重新开启开关。
+                          <p>
+                            通知权限已被浏览器拦截。请点击地址栏左侧的站点信息图标，将“通知”权限修改为“允许”，然后重新开启开关。
+                          </p>
+                          <div className="flex justify-end">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              data-testid="web-push-recheck-permission-btn"
+                              onClick={handleRecheckPushPermission}
+                              className="h-7 rounded-full px-3 text-xs"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              重新检测权限
+                            </Button>
+                          </div>
                         </div>
                       )}
                   </div>
@@ -926,9 +1063,7 @@ export function NotificationPreferencesPanel({
                               saving={isSavingAlert}
                               label={`离线推送：${item.label}`}
                               testId={`web-push-alert-switch-${item.key}`}
-                              onToggle={() =>
-                                void handleTogglePushAlert(item.key)
-                              }
+                              onToggle={() => handleTogglePushAlert(item.key)}
                             />
                           </div>
                         );

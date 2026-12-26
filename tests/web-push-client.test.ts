@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   arrayBufferToBase64Url,
+  type BrowserPushPermission,
   getBrowserNotificationPermission,
   isWebPushBrowserSupported,
   serializePushSubscription,
+  subscribeBrowserNotificationPermissionChange,
   unsubscribeBrowserPushAndSync,
   urlBase64ToUint8Array,
 } from '@/lib/webPush';
@@ -130,5 +132,219 @@ describe('Web Push client helpers and shared alert normalization', () => {
     assert.equal(validatePushAlertsPatch({}).ok, false);
     assert.equal(validatePushAlertsPatch({ unknown: true }).ok, false);
     assert.equal(validatePushAlertsPatch({ dm: 'yes' }).ok, false);
+  });
+
+  it('subscribes to navigator.permissions change events and cleans up listeners on unsubscribe', async () => {
+    const windowListeners = new Map<string, Set<() => void>>();
+    const docListeners = new Map<string, Set<() => void>>();
+    const statusListeners = new Map<string, Set<() => void>>();
+
+    const notificationObj = { permission: 'denied' as NotificationPermission };
+    const statusObj = {
+      state: 'denied' as PermissionState,
+      onchange: null as (() => void) | null,
+      addEventListener: (event: string, listener: () => void) => {
+        if (!statusListeners.has(event)) statusListeners.set(event, new Set());
+        statusListeners.get(event)?.add(listener);
+      },
+      removeEventListener: (event: string, listener: () => void) => {
+        statusListeners.get(event)?.delete(listener);
+      },
+    };
+
+    const changes: BrowserPushPermission[] = [];
+    const unsubscribe = subscribeBrowserNotificationPermissionChange(
+      (permission) => {
+        changes.push(permission);
+      },
+      {
+        window: {
+          PushManager: {},
+          Notification: notificationObj,
+          addEventListener: (event: string, listener: () => void) => {
+            if (!windowListeners.has(event)) {
+              windowListeners.set(event, new Set());
+            }
+            windowListeners.get(event)?.add(listener);
+          },
+          removeEventListener: (event: string, listener: () => void) => {
+            windowListeners.get(event)?.delete(listener);
+          },
+        } as unknown as Partial<Window>,
+        navigator: {
+          serviceWorker: {},
+          permissions: {
+            query: async () => statusObj as unknown as PermissionStatus,
+          },
+        } as unknown as Partial<Navigator>,
+        document: {
+          visibilityState: 'visible',
+          addEventListener: (event: string, listener: () => void) => {
+            if (!docListeners.has(event)) docListeners.set(event, new Set());
+            docListeners.get(event)?.add(listener);
+          },
+          removeEventListener: (event: string, listener: () => void) => {
+            docListeners.get(event)?.delete(listener);
+          },
+        } as unknown as Partial<Document>,
+      },
+    );
+
+    // Wait for permissions.query promise to resolve
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(statusListeners.get('change')?.size, 1);
+
+    // Trigger PermissionStatus change to prompt -> 'default'
+    notificationObj.permission = 'default';
+    statusObj.state = 'prompt';
+    for (const listener of statusListeners.get('change') ?? []) {
+      listener();
+    }
+    assert.deepEqual(changes, ['default']);
+
+    // Duplicate event without actual change does not re-emit
+    for (const listener of statusListeners.get('change') ?? []) {
+      listener();
+    }
+    assert.deepEqual(changes, ['default']);
+
+    // Trigger change to granted
+    notificationObj.permission = 'granted';
+    statusObj.state = 'granted';
+    for (const listener of statusListeners.get('change') ?? []) {
+      listener();
+    }
+    assert.deepEqual(changes, ['default', 'granted']);
+
+    // Unsubscribe removes all listeners
+    unsubscribe();
+    assert.equal(windowListeners.get('focus')?.size ?? 0, 0);
+    assert.equal(docListeners.get('visibilitychange')?.size ?? 0, 0);
+    assert.equal(statusListeners.get('change')?.size ?? 0, 0);
+
+    // Further mutations do not trigger callback
+    notificationObj.permission = 'denied';
+    statusObj.state = 'denied';
+    unsubscribe(); // idempotent
+    assert.deepEqual(changes, ['default', 'granted']);
+  });
+
+  it('falls back to window focus and document visibilitychange when permissions.query is absent or throws', async () => {
+    const windowListeners = new Map<string, Set<() => void>>();
+    const docListeners = new Map<string, Set<() => void>>();
+    const notificationObj = { permission: 'denied' as NotificationPermission };
+    const docObj = {
+      visibilityState: 'hidden' as DocumentVisibilityState,
+      addEventListener: (event: string, listener: () => void) => {
+        if (!docListeners.has(event)) docListeners.set(event, new Set());
+        docListeners.get(event)?.add(listener);
+      },
+      removeEventListener: (event: string, listener: () => void) => {
+        docListeners.get(event)?.delete(listener);
+      },
+    };
+
+    const changes: BrowserPushPermission[] = [];
+    const unsubscribe = subscribeBrowserNotificationPermissionChange(
+      (permission) => {
+        changes.push(permission);
+      },
+      {
+        window: {
+          PushManager: {},
+          Notification: notificationObj,
+          addEventListener: (event: string, listener: () => void) => {
+            if (!windowListeners.has(event)) {
+              windowListeners.set(event, new Set());
+            }
+            windowListeners.get(event)?.add(listener);
+          },
+          removeEventListener: (event: string, listener: () => void) => {
+            windowListeners.get(event)?.delete(listener);
+          },
+        } as unknown as Partial<Window>,
+        navigator: {
+          serviceWorker: {},
+          permissions: {
+            query: () => {
+              throw new TypeError('notifications permission query unsupported');
+            },
+          },
+        } as unknown as Partial<Navigator>,
+        document: docObj as unknown as Partial<Document>,
+      },
+    );
+
+    // Hidden visibilitychange should not trigger check
+    notificationObj.permission = 'granted';
+    for (const listener of docListeners.get('visibilitychange') ?? []) {
+      listener();
+    }
+    assert.deepEqual(changes, []);
+
+    // Visible visibilitychange detects granted permission
+    docObj.visibilityState = 'visible';
+    for (const listener of docListeners.get('visibilitychange') ?? []) {
+      listener();
+    }
+    assert.deepEqual(changes, ['granted']);
+
+    // Window focus detects subsequent change back to default
+    notificationObj.permission = 'default';
+    for (const listener of windowListeners.get('focus') ?? []) {
+      listener();
+    }
+    assert.deepEqual(changes, ['granted', 'default']);
+
+    unsubscribe();
+    assert.equal(windowListeners.get('focus')?.size ?? 0, 0);
+    assert.equal(docListeners.get('visibilitychange')?.size ?? 0, 0);
+  });
+
+  it('does not attach PermissionStatus listener if unsubscribed before permissions.query resolves', async () => {
+    let resolveQuery!: (status: PermissionStatus) => void;
+    let addedListener = false;
+
+    const statusObj = {
+      state: 'granted' as PermissionState,
+      onchange: null as (() => void) | null,
+      addEventListener: () => {
+        addedListener = true;
+      },
+      removeEventListener: () => {},
+    };
+
+    const changes: BrowserPushPermission[] = [];
+    const unsubscribe = subscribeBrowserNotificationPermissionChange(
+      (permission) => {
+        changes.push(permission);
+      },
+      {
+        window: {
+          PushManager: {},
+          Notification: { permission: 'denied' },
+        } as unknown as Partial<Window>,
+        navigator: {
+          serviceWorker: {},
+          permissions: {
+            query: () =>
+              new Promise<PermissionStatus>((resolve) => {
+                resolveQuery = resolve;
+              }),
+          },
+        } as unknown as Partial<Navigator>,
+        document: undefined,
+      },
+    );
+
+    unsubscribe();
+    resolveQuery(statusObj as unknown as PermissionStatus);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.equal(addedListener, false);
+    assert.equal(statusObj.onchange, null);
+    assert.deepEqual(changes, []);
   });
 });

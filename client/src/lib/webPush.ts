@@ -36,11 +36,14 @@ export function arrayBufferToBase64Url(buffer: ArrayBuffer): string {
     .replace(/=+$/, '');
 }
 
+export interface BrowserNotificationPermissionEnv {
+  window?: Partial<Window> | undefined;
+  navigator?: Partial<Navigator> | undefined;
+  document?: Partial<Document> | undefined;
+}
+
 export function isWebPushBrowserSupported(
-  env: {
-    window?: Partial<Window> | undefined;
-    navigator?: Partial<Navigator> | undefined;
-  } = {
+  env: BrowserNotificationPermissionEnv = {
     window: typeof window !== 'undefined' ? window : undefined,
     navigator: typeof navigator !== 'undefined' ? navigator : undefined,
   },
@@ -57,10 +60,7 @@ export function isWebPushBrowserSupported(
 }
 
 export function getBrowserNotificationPermission(
-  env: {
-    window?: Partial<Window> | undefined;
-    navigator?: Partial<Navigator> | undefined;
-  } = {
+  env: BrowserNotificationPermissionEnv = {
     window: typeof window !== 'undefined' ? window : undefined,
     navigator: typeof navigator !== 'undefined' ? navigator : undefined,
   },
@@ -72,6 +72,131 @@ export function getBrowserNotificationPermission(
     env.window as { Notification?: typeof Notification } | undefined
   )?.Notification;
   return notificationApi?.permission ?? 'unsupported';
+}
+
+function mapPermissionStateToBrowserPermission(
+  state: PermissionState | undefined,
+): BrowserPushPermission | null {
+  if (state === 'granted' || state === 'denied') {
+    return state;
+  }
+  if (state === 'prompt') {
+    return 'default';
+  }
+  return null;
+}
+
+export function subscribeBrowserNotificationPermissionChange(
+  onPermissionChange: (permission: BrowserPushPermission) => void,
+  env: BrowserNotificationPermissionEnv = {
+    window: typeof window !== 'undefined' ? window : undefined,
+    navigator: typeof navigator !== 'undefined' ? navigator : undefined,
+    document: typeof document !== 'undefined' ? document : undefined,
+  },
+): () => void {
+  const win = env.window;
+  const nav = env.navigator;
+  const doc = env.document;
+
+  let disposed = false;
+  let lastPermission = getBrowserNotificationPermission(env);
+  let permissionStatus: PermissionStatus | null = null;
+  let boundViaEventListener = false;
+
+  const emitIfChanged = (candidate?: BrowserPushPermission | null) => {
+    if (disposed) return;
+    const fromNotification = getBrowserNotificationPermission(env);
+    const nextPermission =
+      fromNotification !== lastPermission
+        ? fromNotification
+        : (candidate ?? fromNotification);
+    if (nextPermission === lastPermission) {
+      return;
+    }
+    lastPermission = nextPermission;
+    onPermissionChange(nextPermission);
+  };
+
+  const handlePermissionStatusChange = () => {
+    const mapped =
+      isWebPushBrowserSupported(env) && permissionStatus
+        ? mapPermissionStateToBrowserPermission(permissionStatus.state)
+        : null;
+    emitIfChanged(mapped);
+  };
+
+  const handleWindowFocus = () => {
+    emitIfChanged();
+  };
+
+  const handleVisibilityChange = () => {
+    if (doc?.visibilityState === 'hidden') {
+      return;
+    }
+    emitIfChanged();
+  };
+
+  if (typeof win?.addEventListener === 'function') {
+    win.addEventListener('focus', handleWindowFocus);
+  }
+  if (typeof doc?.addEventListener === 'function') {
+    doc.addEventListener('visibilitychange', handleVisibilityChange);
+  }
+
+  const permissionsApi = nav?.permissions;
+  if (typeof permissionsApi?.query === 'function') {
+    try {
+      const queryResult = permissionsApi.query({
+        name: 'notifications' as PermissionName,
+      });
+      if (queryResult && typeof queryResult.then === 'function') {
+        void queryResult
+          .then((status) => {
+            if (disposed || !status) {
+              return;
+            }
+            permissionStatus = status;
+            handlePermissionStatusChange();
+            if (typeof status.addEventListener === 'function') {
+              status.addEventListener('change', handlePermissionStatusChange);
+              boundViaEventListener = true;
+            } else {
+              status.onchange = handlePermissionStatusChange;
+              boundViaEventListener = false;
+            }
+          })
+          .catch(() => undefined);
+      }
+    } catch {
+      // Ignore browsers that throw on navigator.permissions.query({ name: 'notifications' })
+    }
+  }
+
+  return () => {
+    if (disposed) return;
+    disposed = true;
+
+    if (typeof win?.removeEventListener === 'function') {
+      win.removeEventListener('focus', handleWindowFocus);
+    }
+    if (typeof doc?.removeEventListener === 'function') {
+      doc.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
+    if (permissionStatus) {
+      if (
+        boundViaEventListener &&
+        typeof permissionStatus.removeEventListener === 'function'
+      ) {
+        permissionStatus.removeEventListener(
+          'change',
+          handlePermissionStatusChange,
+        );
+      } else if (permissionStatus.onchange === handlePermissionStatusChange) {
+        permissionStatus.onchange = null;
+      }
+      permissionStatus = null;
+    }
+  };
 }
 
 export function serializePushSubscription(
