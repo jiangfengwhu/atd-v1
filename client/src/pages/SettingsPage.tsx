@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import { Button } from '@/components/ui/button';
@@ -111,6 +112,11 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
   const [authLoading, setAuthLoading] = React.useState(true);
   const [user, setUser] = React.useState<UserProfile | null>(null);
   const [authDialogOpen, setAuthDialogOpen] = React.useState(false);
+  const [profileDirty, setProfileDirty] = React.useState(false);
+  const [profileBusy, setProfileBusy] = React.useState(false);
+  const [pendingNavigationPath, setPendingNavigationPath] = React.useState<
+    string | null
+  >(null);
   const mobileNavRefs = React.useRef<
     Partial<Record<SettingsSectionId, HTMLAnchorElement | null>>
   >({});
@@ -159,14 +165,46 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
     }
   }, [activeSection, authLoading, hasAuthenticatedUser]);
 
+  React.useEffect(() => {
+    if (activeSection !== 'profile' || !user) {
+      setProfileDirty(false);
+      setProfileBusy(false);
+      setPendingNavigationPath(null);
+    }
+  }, [activeSection, user]);
+
+  const requestNavigate = React.useCallback(
+    (nextPath: string) => {
+      if (activeSection === 'profile' && profileBusy) {
+        return;
+      }
+      if (activeSection === 'profile' && profileDirty) {
+        setPendingNavigationPath(nextPath);
+        return;
+      }
+      navigateToPath(nextPath);
+    },
+    [activeSection, profileBusy, profileDirty],
+  );
+
   const handleSelectSection = (section: SettingsSectionId) => {
+    if (section === activeSection) return;
     const nextPath = getSettingsSectionPath(section);
-    navigateToPath(nextPath);
+    requestNavigate(nextPath);
   };
 
   const handleGoHome = () => {
-    navigateToPath('/');
+    requestNavigate('/');
   };
+
+  const handleConfirmDiscardNavigation = React.useCallback(() => {
+    const targetPath = pendingNavigationPath;
+    setPendingNavigationPath(null);
+    setProfileDirty(false);
+    if (targetPath) {
+      navigateToPath(targetPath);
+    }
+  }, [pendingNavigationPath]);
 
   return (
     <div
@@ -392,6 +430,8 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                     <ProfileSettingsPanel
                       active
                       user={user}
+                      onDirtyChange={setProfileDirty}
+                      onBusyChange={setProfileBusy}
                       onUpdated={(updated) => {
                         setUser(updated);
                         showToast('个人资料已保存', 'success');
@@ -587,6 +627,22 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
           />
         </React.Suspense>
       )}
+
+      <ConfirmDialog
+        open={pendingNavigationPath !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setPendingNavigationPath(null);
+          }
+        }}
+        testId="settings-profile-discard-dialog"
+        title="放弃未保存的个人资料更改？"
+        description="你对个人资料所做的修改（含已上传待保存的头像或封面）尚未保存，离开当前页面后这些更改将被丢弃。"
+        cancelLabel="继续编辑"
+        confirmLabel="放弃更改"
+        variant="destructive"
+        onConfirm={handleConfirmDiscardNavigation}
+      />
     </div>
   );
 }

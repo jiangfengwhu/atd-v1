@@ -54,6 +54,7 @@
     "tests/post-editor-dirty-guard.test.ts",
     "tests/post-subscriptions-pagination.test.ts",
     "tests/post-sync-patch.test.ts",
+    "tests/profile-editor-dirty-guard.test.ts",
     "tests/profile-link-diagnostics.test.ts",
     "tests/profile-media.test.ts",
     "tests/push-alerts-queue.test.ts",
