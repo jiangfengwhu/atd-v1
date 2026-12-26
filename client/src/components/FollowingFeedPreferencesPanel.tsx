@@ -14,6 +14,7 @@ import { LanguagePreferencesCard } from '@/components/LanguagePreferencesCard';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/Switch';
 import type { ShowToastFn } from '@/components/ui/toast';
 import {
   ApiError,
@@ -63,57 +64,6 @@ const FEED_PREFERENCE_ITEMS: Array<{
     icon: Quote,
   },
 ];
-
-function FeedPreferenceSwitch({
-  checked,
-  disabled,
-  saving,
-  label,
-  testId,
-  onToggle,
-}: {
-  checked: boolean;
-  disabled?: boolean;
-  saving?: boolean;
-  label: string;
-  testId: string;
-  onToggle: () => void;
-}) {
-  return (
-    <div className="flex shrink-0 items-center gap-2">
-      {saving && (
-        <Loader2
-          aria-hidden="true"
-          className="h-3.5 w-3.5 animate-spin text-ink-muted"
-        />
-      )}
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-busy={saving || undefined}
-        aria-label={label}
-        data-testid={testId}
-        data-saving={saving ? 'true' : undefined}
-        disabled={disabled}
-        onClick={onToggle}
-        className={cn(
-          'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
-          checked
-            ? 'border-accent bg-accent'
-            : 'border-line-strong bg-surface-muted',
-        )}
-      >
-        <span
-          className={cn(
-            'inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform',
-            checked ? 'translate-x-5' : 'translate-x-1',
-          )}
-        />
-      </button>
-    </div>
-  );
-}
 
 export interface FollowingFeedPreferencesPanelProps {
   active: boolean;
@@ -281,13 +231,13 @@ export function FollowingFeedPreferencesPanel({
                     </p>
                   </div>
                 </div>
-                <FeedPreferenceSwitch
+                <Switch
                   checked={checked}
                   disabled={savingKey !== null}
                   saving={isSaving}
-                  label={item.label}
-                  testId={item.testId}
-                  onToggle={() => {
+                  aria-label={item.label}
+                  data-testid={item.testId}
+                  onCheckedChange={() => {
                     void handleTogglePreference(item.key);
                   }}
                 />

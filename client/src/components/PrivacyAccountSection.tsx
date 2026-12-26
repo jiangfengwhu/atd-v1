@@ -4,6 +4,7 @@ import { AvatarBadge } from '@/components/AvatarBadge';
 import { PostAutoCleanupCard } from '@/components/PostAutoCleanupCard';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/Switch';
 import {
   ApiError,
   api,
@@ -268,26 +269,16 @@ export function PrivacyAccountSection({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={isPrivate}
+          <Switch
+            checked={isPrivate}
+            disabled={privacySaving}
+            saving={privacySaving}
             aria-label="私密账号开关"
             data-testid="private-account-switch"
-            disabled={privacySaving}
-            onClick={handleTogglePrivateAccount}
-            className={cn(
-              'relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:opacity-60',
-              isPrivate ? 'bg-accent' : 'bg-line-strong',
-            )}
-          >
-            <span
-              className={cn(
-                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition duration-200',
-                isPrivate ? 'translate-x-5' : 'translate-x-0',
-              )}
-            />
-          </button>
+            onCheckedChange={() => {
+              void handleTogglePrivateAccount();
+            }}
+          />
         </div>
 
         {privacyError && <Banner variant="danger">{privacyError}</Banner>}

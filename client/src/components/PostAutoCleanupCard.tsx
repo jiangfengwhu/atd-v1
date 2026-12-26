@@ -18,6 +18,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { Switch } from '@/components/ui/Switch';
 import { ApiError, api } from '@/lib/api';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
@@ -441,28 +442,15 @@ export function PostAutoCleanupCard({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={draft.enabled}
+        <Switch
+          checked={draft.enabled}
+          disabled={loading || saving}
           aria-label="历史动态自动清理开关"
           data-testid="post-cleanup-enabled-switch"
-          disabled={loading || saving}
-          onClick={() =>
-            setDraft((prev) => ({ ...prev, enabled: !prev.enabled }))
+          onCheckedChange={(nextEnabled) =>
+            setDraft((prev) => ({ ...prev, enabled: nextEnabled }))
           }
-          className={cn(
-            'relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:opacity-60',
-            draft.enabled ? 'bg-accent' : 'bg-line-strong',
-          )}
-        >
-          <span
-            className={cn(
-              'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition duration-200',
-              draft.enabled ? 'translate-x-5' : 'translate-x-0',
-            )}
-          />
-        </button>
+        />
       </div>
 
       {loadError && (

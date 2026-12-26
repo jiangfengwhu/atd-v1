@@ -33,6 +33,7 @@ import {
   SettingsDialogBody,
   SettingsDialogContent,
 } from '@/components/ui/dialog';
+import { Switch } from '@/components/ui/Switch';
 import type { ShowToastFn } from '@/components/ui/toast';
 import {
   ApiError,
@@ -260,53 +261,51 @@ const WEB_PUSH_ALERT_ITEMS: Array<{
   },
 ];
 
-function PreferenceSwitch({
+function NotificationToggleRow({
+  icon: Icon,
+  label,
+  description,
   checked,
   disabled,
   saving,
-  label,
-  testId,
+  rowTestId,
+  switchTestId,
+  switchLabel,
   onToggle,
 }: {
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  description: string;
   checked: boolean;
   disabled?: boolean;
   saving?: boolean;
-  label: string;
-  testId?: string;
+  rowTestId?: string;
+  switchTestId?: string;
+  switchLabel?: string;
   onToggle: () => void;
 }) {
   return (
-    <div className="flex shrink-0 items-center gap-2">
-      {saving && (
-        <Loader2
-          aria-hidden="true"
-          className="h-3.5 w-3.5 animate-spin text-ink-muted"
-        />
-      )}
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-busy={saving || undefined}
-        aria-label={label}
-        data-testid={testId}
-        data-saving={saving ? 'true' : undefined}
+    <div
+      data-testid={rowTestId}
+      className="flex items-center justify-between gap-3 px-3.5 py-3"
+    >
+      <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface-muted text-ink-secondary">
+          <Icon className="h-4 w-4" />
+        </div>
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-ink-primary">{label}</p>
+          <p className="truncate text-xs text-ink-muted">{description}</p>
+        </div>
+      </div>
+      <Switch
+        checked={checked}
         disabled={disabled}
-        onClick={onToggle}
-        className={cn(
-          'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
-          checked
-            ? 'border-accent bg-accent'
-            : 'border-line-strong bg-surface-muted',
-        )}
-      >
-        <span
-          className={cn(
-            'pointer-events-none inline-block h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform',
-            checked ? 'translate-x-[22px]' : 'translate-x-[2px]',
-          )}
-        />
-      </button>
+        saving={saving}
+        aria-label={switchLabel ?? label}
+        data-testid={switchTestId}
+        onCheckedChange={onToggle}
+      />
     </div>
   );
 }
@@ -954,7 +953,7 @@ export function NotificationPreferencesPanel({
                           </p>
                         </div>
                       </div>
-                      <PreferenceSwitch
+                      <Switch
                         checked={Boolean(pushSubscription)}
                         disabled={
                           togglingPush ||
@@ -964,9 +963,9 @@ export function NotificationPreferencesPanel({
                             browserPushPermission === 'denied')
                         }
                         saving={togglingPush}
-                        label="浏览器离线推送总开关"
-                        testId="web-push-master-switch"
-                        onToggle={() => void handleToggleBrowserPush()}
+                        aria-label="浏览器离线推送总开关"
+                        data-testid="web-push-master-switch"
+                        onCheckedChange={() => void handleToggleBrowserPush()}
                       />
                     </div>
 
@@ -1034,38 +1033,23 @@ export function NotificationPreferencesPanel({
                       className="divide-y divide-line-subtle"
                     >
                       {WEB_PUSH_ALERT_ITEMS.map((item) => {
-                        const Icon = item.icon;
                         const isSavingAlert = Boolean(
                           savingPushAlertKeys[item.key],
                         );
                         return (
-                          <div
+                          <NotificationToggleRow
                             key={item.key}
-                            data-testid={`web-push-alert-row-${item.key}`}
-                            className="flex items-center justify-between gap-3 px-3.5 py-2.5"
-                          >
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-muted text-ink-secondary">
-                                <Icon className="h-3.5 w-3.5" />
-                              </div>
-                              <div className="min-w-0">
-                                <p className="text-sm font-medium text-ink-primary">
-                                  {item.label}
-                                </p>
-                                <p className="truncate text-xs text-ink-muted">
-                                  {item.description}
-                                </p>
-                              </div>
-                            </div>
-                            <PreferenceSwitch
-                              checked={pushAlerts[item.key]}
-                              disabled={isSavingAlert || togglingPush}
-                              saving={isSavingAlert}
-                              label={`离线推送：${item.label}`}
-                              testId={`web-push-alert-switch-${item.key}`}
-                              onToggle={() => handleTogglePushAlert(item.key)}
-                            />
-                          </div>
+                            icon={item.icon}
+                            label={item.label}
+                            description={item.description}
+                            checked={pushAlerts[item.key]}
+                            disabled={isSavingAlert || togglingPush}
+                            saving={isSavingAlert}
+                            rowTestId={`web-push-alert-row-${item.key}`}
+                            switchTestId={`web-push-alert-switch-${item.key}`}
+                            switchLabel={`离线推送：${item.label}`}
+                            onToggle={() => handleTogglePushAlert(item.key)}
+                          />
                         );
                       })}
                     </div>
@@ -1169,36 +1153,20 @@ export function NotificationPreferencesPanel({
             </p>
             <div className="divide-y divide-line-subtle rounded-2xl border border-line-subtle bg-surface">
               {PREFERENCE_TYPE_ITEMS.map((item) => {
-                const Icon = item.icon;
                 const isSavingItem = Boolean(savingKeys[item.key]);
                 return (
-                  <div
+                  <NotificationToggleRow
                     key={item.key}
-                    data-testid={`pref-row-${item.key}`}
-                    className="flex items-center justify-between gap-3 px-3.5 py-3"
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface-muted text-ink-secondary">
-                        <Icon className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-ink-primary">
-                          {item.label}
-                        </p>
-                        <p className="truncate text-xs text-ink-muted">
-                          {item.description}
-                        </p>
-                      </div>
-                    </div>
-                    <PreferenceSwitch
-                      checked={preferences[item.key]}
-                      disabled={isSavingItem}
-                      saving={isSavingItem}
-                      label={item.label}
-                      testId={`pref-switch-${item.key}`}
-                      onToggle={() => handleTogglePreference(item.key)}
-                    />
-                  </div>
+                    icon={item.icon}
+                    label={item.label}
+                    description={item.description}
+                    checked={preferences[item.key]}
+                    disabled={isSavingItem}
+                    saving={isSavingItem}
+                    rowTestId={`pref-row-${item.key}`}
+                    switchTestId={`pref-switch-${item.key}`}
+                    onToggle={() => handleTogglePreference(item.key)}
+                  />
                 );
               })}
             </div>
