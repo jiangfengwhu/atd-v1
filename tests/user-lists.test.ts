@@ -1799,4 +1799,260 @@ describe('private user lists & list timeline integration', () => {
       ]);
     }
   });
+
+  it('gates exclusive list subquery via getSessionUserForFeed has_exclusive_lists across no-list, disabled-list, enabled-list, and following filter toggle combinations', async () => {
+    const gateTag = `exgate_${runId}`;
+    const postMemberOrigId = `p_exgate_orig_${runId}`;
+    const postOutsiderRepostedId = `p_exgate_repost_${runId}`;
+    let listId = '';
+
+    const runTracedFollowing = async (query = '') => {
+      const trace: ListQueryTrace = {
+        roundTrips: 0,
+        batchCalls: 0,
+        queries: [],
+      };
+      const res = await app.request(
+        `/api/posts?sort=following&limit=50${query}`,
+        { headers: { Cookie: ownerCookie } },
+        { DB: createTracingD1(db, trace) },
+      );
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as { posts: Array<{ id: string }> };
+      const sessionQuery = trace.queries.find((q) =>
+        q.sql.includes('has_exclusive_lists'),
+      );
+      const followingQuery = trace.queries.find((q) =>
+        q.sql.includes('WITH following_events AS'),
+      );
+      assert.ok(
+        sessionQuery,
+        'Expected session query to select has_exclusive_lists',
+      );
+      assert.ok(
+        followingQuery,
+        'Expected following feed query with following_events CTE',
+      );
+      const planRes = await db
+        .prepare(`EXPLAIN QUERY PLAN ${followingQuery.sql}`)
+        .bind(...followingQuery.params)
+        .all<{ detail: string }>();
+      const planText = (planRes.results ?? []).map((r) => r.detail).join('\n');
+      return {
+        postIds: new Set(data.posts.map((p) => p.id)),
+        sessionQuery,
+        followingQuery,
+        planText,
+      };
+    };
+
+    try {
+      await seedPost(db, {
+        id: postMemberOrigId,
+        authorId: memberAId,
+        content: `Gate test original ${gateTag}`,
+        tags: [gateTag],
+        createdAt: '2026-12-23T10:00:00.000Z',
+      });
+      await seedPost(db, {
+        id: postOutsiderRepostedId,
+        authorId: outsiderId,
+        content: `Gate test reposted ${gateTag}`,
+        tags: [gateTag],
+        createdAt: '2026-12-23T09:00:00.000Z',
+      });
+      await db
+        .prepare(
+          'INSERT OR REPLACE INTO post_reposts (user_id, post_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(memberAId, postOutsiderRepostedId, '2026-12-23T11:00:00.000Z')
+        .run();
+
+      // 1. User has NO exclusive lists -> pruned SQL & EQP for bounded and unbounded CTEs
+      const noListBounded = await runTracedFollowing();
+      assert.equal(noListBounded.postIds.has(postMemberOrigId), true);
+      assert.equal(noListBounded.postIds.has(postOutsiderRepostedId), true);
+      assert.doesNotMatch(
+        noListBounded.followingQuery.sql,
+        /\buser_lists\b|\buser_list_members\b/,
+      );
+      assert.doesNotMatch(
+        noListBounded.planText,
+        /user_lists|user_list_members|idx_user_lists_owner_exclusive/,
+      );
+
+      // Verify session query EXPLAIN QUERY PLAN hits covering index idx_user_lists_owner_exclusive
+      const sessionPlanRes = await db
+        .prepare(`EXPLAIN QUERY PLAN ${noListBounded.sessionQuery.sql}`)
+        .bind(...noListBounded.sessionQuery.params)
+        .all<{ detail: string }>();
+      const sessionPlanText = (sessionPlanRes.results ?? [])
+        .map((r) => r.detail)
+        .join('\n');
+      assert.match(
+        sessionPlanText,
+        /SEARCH ul USING COVERING INDEX idx_user_lists_owner_exclusive \(owner_id=\? AND is_exclusive=\?\)/,
+      );
+
+      const noListUnbounded = await runTracedFollowing(
+        `&q=${encodeURIComponent(gateTag)}`,
+      );
+      assert.equal(noListUnbounded.postIds.has(postMemberOrigId), true);
+      assert.equal(noListUnbounded.postIds.has(postOutsiderRepostedId), true);
+      assert.doesNotMatch(
+        noListUnbounded.followingQuery.sql,
+        /\buser_lists\b|\buser_list_members\b/,
+      );
+      assert.doesNotMatch(
+        noListUnbounded.planText,
+        /user_lists|user_list_members|idx_user_lists_owner_exclusive/,
+      );
+
+      // 2. User has a non-exclusive list (is_exclusive = 0) -> still takes pruned path
+      const createRes = await app.request(
+        '/api/lists',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ name: '非独占门控列表', isExclusive: false }),
+        },
+        { DB: db },
+      );
+      assert.equal(createRes.status, 201);
+      listId = ((await createRes.json()) as { list: { id: string } }).list.id;
+
+      const addMemberRes = await app.request(
+        `/api/lists/${listId}/members`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ userId: memberAId }),
+        },
+        { DB: db },
+      );
+      assert.equal(addMemberRes.status, 200);
+
+      for (const extra of ['', `&q=${encodeURIComponent(gateTag)}`]) {
+        const disabledResult = await runTracedFollowing(extra);
+        assert.equal(disabledResult.postIds.has(postMemberOrigId), true);
+        assert.equal(disabledResult.postIds.has(postOutsiderRepostedId), true);
+        assert.doesNotMatch(
+          disabledResult.followingQuery.sql,
+          /\buser_lists\b|\buser_list_members\b/,
+        );
+        assert.doesNotMatch(
+          disabledResult.planText,
+          /user_lists|user_list_members|idx_user_lists_owner_exclusive/,
+        );
+      }
+
+      // 3. Enable is_exclusive = 1 -> subquery injected and member posts/reposts excluded
+      const enableRes = await app.request(
+        `/api/lists/${listId}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ isExclusive: true }),
+        },
+        { DB: db },
+      );
+      assert.equal(enableRes.status, 200);
+
+      for (const extra of ['', `&q=${encodeURIComponent(gateTag)}`]) {
+        const enabledResult = await runTracedFollowing(extra);
+        assert.equal(enabledResult.postIds.has(postMemberOrigId), false);
+        assert.equal(enabledResult.postIds.has(postOutsiderRepostedId), false);
+        assert.match(enabledResult.followingQuery.sql, /\buser_lists\b/);
+        assert.match(enabledResult.followingQuery.sql, /\buser_list_members\b/);
+        assert.match(enabledResult.planText, /idx_user_lists_owner_exclusive/);
+      }
+
+      // 4. Verify binding alignment across following_hide_reposts / replies / quotes toggles
+      for (const toggleState of [
+        { hideReposts: 1, hideReplies: 1, hideQuotes: 1 },
+        { hideReposts: 0, hideReplies: 1, hideQuotes: 1 },
+      ]) {
+        await db
+          .prepare(
+            `UPDATE users
+                SET following_hide_reposts = ?,
+                    following_hide_replies = ?,
+                    following_hide_quotes = ?
+              WHERE id = ?`,
+          )
+          .bind(
+            toggleState.hideReposts,
+            toggleState.hideReplies,
+            toggleState.hideQuotes,
+            ownerId,
+          )
+          .run();
+
+        for (const extra of ['', `&q=${encodeURIComponent(gateTag)}`]) {
+          const withExclusive = await runTracedFollowing(extra);
+          assert.equal(withExclusive.postIds.has(postMemberOrigId), false);
+          assert.equal(
+            withExclusive.postIds.has(postOutsiderRepostedId),
+            false,
+          );
+          assert.match(withExclusive.followingQuery.sql, /\buser_lists\b/);
+        }
+      }
+
+      // 5. Disable is_exclusive back to 0 -> immediately returns to pruned path with toggles active
+      const disableAgainRes = await app.request(
+        `/api/lists/${listId}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ isExclusive: false }),
+        },
+        { DB: db },
+      );
+      assert.equal(disableAgainRes.status, 200);
+
+      for (const extra of ['', `&q=${encodeURIComponent(gateTag)}`]) {
+        const rePruned = await runTracedFollowing(extra);
+        assert.equal(rePruned.postIds.has(postMemberOrigId), true);
+        assert.equal(rePruned.postIds.has(postOutsiderRepostedId), true);
+        assert.doesNotMatch(
+          rePruned.followingQuery.sql,
+          /\buser_lists\b|\buser_list_members\b/,
+        );
+        assert.doesNotMatch(
+          rePruned.planText,
+          /user_lists|user_list_members|idx_user_lists_owner_exclusive/,
+        );
+      }
+    } finally {
+      await db
+        .prepare(
+          `UPDATE users
+              SET following_hide_reposts = 0,
+                  following_hide_replies = 0,
+                  following_hide_quotes = 0
+            WHERE id = ?`,
+        )
+        .bind(ownerId)
+        .run();
+      if (listId) {
+        await app.request(
+          `/api/lists/${listId}`,
+          { method: 'DELETE', headers: { Cookie: ownerCookie } },
+          { DB: db },
+        );
+      }
+      await db.batch([
+        db
+          .prepare('DELETE FROM post_reposts WHERE user_id = ? AND post_id = ?')
+          .bind(memberAId, postOutsiderRepostedId),
+        db
+          .prepare('DELETE FROM post_tags WHERE post_id IN (?, ?)')
+          .bind(postMemberOrigId, postOutsiderRepostedId),
+        db
+          .prepare('DELETE FROM posts WHERE id IN (?, ?)')
+          .bind(postMemberOrigId, postOutsiderRepostedId),
+      ]);
+    }
+  });
 });

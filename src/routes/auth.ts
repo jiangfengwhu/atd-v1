@@ -562,6 +562,7 @@ export async function getSessionUserForFeed(
   user: AuthUser | null;
   hasSessionCookie: boolean;
   hasActiveMutedWords: boolean;
+  hasExclusiveLists: boolean;
   moderationListGate: Required<ModerationListSafetyGate>;
   listRow: {
     id: string;
@@ -577,6 +578,7 @@ export async function getSessionUserForFeed(
       user: null,
       hasSessionCookie: false,
       hasActiveMutedWords: false,
+      hasExclusiveLists: false,
       moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
       listRow: null,
       bookmarkCollectionRow: null,
@@ -592,6 +594,12 @@ export async function getSessionUserForFeed(
               WHERE mw.user_id = u.id
                 AND (mw.expires_at IS NULL OR mw.expires_at > ?)
             ) AS has_active_muted_words,
+            EXISTS (
+              SELECT 1
+              FROM user_lists ul
+              WHERE ul.owner_id = u.id
+                AND ul.is_exclusive = 1
+            ) AS has_exclusive_lists,
             ${buildModerationListGateSelectColumns('u.id')}
        FROM sessions s
        JOIN users u ON u.id = s.user_id
@@ -600,10 +608,13 @@ export async function getSessionUserForFeed(
        LIMIT 1`,
   ).bind(nowIso, tokenHash, nowIso);
 
-  let row:
-    | (SessionUserRow &
-        ModerationListGateRow & { has_active_muted_words?: number })
-    | null = null;
+  type SessionFeedRow = SessionUserRow &
+    ModerationListGateRow & {
+      has_active_muted_words?: number;
+      has_exclusive_lists?: number;
+    };
+
+  let row: SessionFeedRow | null = null;
   let listRow: {
     id: string;
     owner_id: string;
@@ -636,11 +647,7 @@ export async function getSessionUserForFeed(
 
   if (batchStmts.length > 1) {
     const batchResults = await c.env.DB.batch(batchStmts);
-    row =
-      (batchResults[0]?.results?.[0] as
-        | (SessionUserRow &
-            ModerationListGateRow & { has_active_muted_words?: number })
-        | undefined) ?? null;
+    row = (batchResults[0]?.results?.[0] as SessionFeedRow | undefined) ?? null;
     if (listIdx >= 0) {
       listRow =
         (batchResults[listIdx]?.results?.[0] as
@@ -659,10 +666,7 @@ export async function getSessionUserForFeed(
           | undefined) ?? null;
     }
   } else {
-    row = await sessionStmt.first<
-      SessionUserRow &
-        ModerationListGateRow & { has_active_muted_words?: number }
-    >();
+    row = await sessionStmt.first<SessionFeedRow>();
   }
 
   if (!row) {
@@ -670,6 +674,7 @@ export async function getSessionUserForFeed(
       user: null,
       hasSessionCookie: true,
       hasActiveMutedWords: false,
+      hasExclusiveLists: false,
       moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
       listRow: null,
       bookmarkCollectionRow: null,
@@ -683,6 +688,7 @@ export async function getSessionUserForFeed(
     user,
     hasSessionCookie: true,
     hasActiveMutedWords: Boolean(row.has_active_muted_words),
+    hasExclusiveLists: Boolean(row.has_exclusive_lists),
     moderationListGate,
     listRow,
     bookmarkCollectionRow,
