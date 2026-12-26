@@ -666,4 +666,513 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
     );
     assert.equal(bookmarksForbidden.status, 403);
   });
+
+  it('POST /:id/like, POST /:id/bookmark, POST /:id/repost, and DELETE /:id/repost stay within <= 4 round-trips (<= 3 idempotent) and <= 100 params with full visibility & concurrency semantics', async () => {
+    const now = '2026-02-02T00:00:00.000Z';
+    const authorId = `${prefix}_ia_author`;
+    const followerId = `${prefix}_ia_follower`;
+    const mentionedId = `${prefix}_ia_mentioned`;
+    const outsiderId = `${prefix}_ia_outsider`;
+
+    const authorToken = `${prefix}_tok_author_0001`;
+    const followerToken = `${prefix}_tok_follower_0001`;
+    const mentionedToken = `${prefix}_tok_mentioned_0001`;
+    const outsiderToken = `${prefix}_tok_outsider_0001`;
+
+    const [authorHash, followerHash, mentionedHash, outsiderHash] =
+      await Promise.all([
+        sha256Hex(authorToken),
+        sha256Hex(followerToken),
+        sha256Hex(mentionedToken),
+        sha256Hex(outsiderToken),
+      ]);
+
+    const authorCookie = `session_token=${authorToken}`;
+    const followerCookie = `session_token=${followerToken}`;
+    const mentionedCookie = `session_token=${mentionedToken}`;
+    const outsiderCookie = `session_token=${outsiderToken}`;
+
+    const publicPostId = `${prefix}_ia_public_post`;
+    const followersPostId = `${prefix}_ia_followers_post`;
+    const noMetricsPostId = `${prefix}_ia_no_metrics_post`;
+    const collectionId = `${prefix}_ia_collection`;
+    const tag = `${prefix}_ia_tag`;
+
+    await rawDb.batch([
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, 'IAAuthor', 'seed_ia_a', ?, ?)`,
+        )
+        .bind(authorId, `${authorId}@example.com`, now, now),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, 'IAFollower', 'seed_ia_f', ?, ?)`,
+        )
+        .bind(followerId, `${followerId}@example.com`, now, now),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, 'IAMentioned', 'seed_ia_m', ?, ?)`,
+        )
+        .bind(mentionedId, `${mentionedId}@example.com`, now, now),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, 'IAOutsider', 'seed_ia_o', ?, ?)`,
+        )
+        .bind(outsiderId, `${outsiderId}@example.com`, now, now),
+      rawDb
+        .prepare(
+          `INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+           VALUES (?, ?, '2030-01-01T00:00:00.000Z', ?)`,
+        )
+        .bind(authorHash, authorId, now),
+      rawDb
+        .prepare(
+          `INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+           VALUES (?, ?, '2030-01-01T00:00:00.000Z', ?)`,
+        )
+        .bind(followerHash, followerId, now),
+      rawDb
+        .prepare(
+          `INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+           VALUES (?, ?, '2030-01-01T00:00:00.000Z', ?)`,
+        )
+        .bind(mentionedHash, mentionedId, now),
+      rawDb
+        .prepare(
+          `INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+           VALUES (?, ?, '2030-01-01T00:00:00.000Z', ?)`,
+        )
+        .bind(outsiderHash, outsiderId, now),
+      rawDb
+        .prepare(
+          `INSERT INTO user_follows (follower_id, following_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(followerId, authorId, now),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, visibility, created_at, updated_at)
+           VALUES (?, ?, 'Public interaction post', '', ?, 0, 0, 'public', ?, ?)`,
+        )
+        .bind(publicPostId, authorId, JSON.stringify([tag]), now, now),
+      rawDb
+        .prepare(
+          `INSERT INTO post_tags (post_id, tag, post_created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(publicPostId, tag, now),
+      rawDb
+        .prepare(
+          `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+           VALUES (?, 1, 10, ?)`,
+        )
+        .bind(tag, now),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, visibility, created_at, updated_at)
+           VALUES (?, ?, 'Followers-only post @IAMentioned', '', '[]', 0, 0, 'followers', ?, ?)`,
+        )
+        .bind(followersPostId, authorId, now, now),
+      rawDb
+        .prepare(
+          `INSERT INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
+           VALUES (?, ?, 'IAMentioned', ?)`,
+        )
+        .bind(followersPostId, mentionedId, now),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, visibility, created_at, updated_at)
+           VALUES (?, ?, 'Post without metrics row', '', '[]', 0, 0, 'public', ?, ?)`,
+        )
+        .bind(noMetricsPostId, authorId, now, now),
+      rawDb
+        .prepare(
+          `INSERT INTO post_reposts (post_id, user_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(noMetricsPostId, followerId, now),
+      rawDb
+        .prepare(
+          `INSERT INTO bookmark_collections (id, owner_id, name, description, created_at, updated_at)
+           VALUES (?, ?, 'Saved', '', ?, ?)`,
+        )
+        .bind(collectionId, followerId, now, now),
+    ]);
+
+    async function callWithStats(req: Request): Promise<{
+      res: Response;
+      stats: QueryStats;
+    }> {
+      const stats = createStats();
+      let snapshot: QueryStats | null = null;
+      const bgPromises: Promise<unknown>[] = [];
+      const executionCtx = {
+        waitUntil(promise: Promise<unknown>) {
+          if (!snapshot) {
+            snapshot = { ...stats };
+          }
+          bgPromises.push(promise);
+        },
+        passThroughOnException() {},
+      };
+      const res = await app.fetch(
+        req,
+        { DB: createInstrumentedD1(rawDb, stats, 100) } as never,
+        executionCtx as never,
+      );
+      const criticalStats = snapshot ?? { ...stats };
+      if (bgPromises.length > 0) {
+        await Promise.all(bgPromises);
+      }
+      return { res, stats: criticalStats };
+    }
+
+    // --- 1) POST /:id/like ---
+    const likeRes1 = await callWithStats(
+      new Request(`http://127.0.0.1/api/posts/${publicPostId}/like`, {
+        method: 'POST',
+        headers: { cookie: followerCookie },
+      }),
+    );
+    assert.equal(likeRes1.res.status, 200);
+    assert.ok(
+      likeRes1.stats.roundTrips <= 4,
+      `Expected <= 4 round-trips for new like, got ${likeRes1.stats.roundTrips}`,
+    );
+    assert.ok(likeRes1.stats.maxParamsPerStatement <= 100);
+    assert.deepEqual(await likeRes1.res.json(), {
+      ok: true,
+      liked: true,
+      likesCount: 1,
+    });
+
+    const heatAfterLike = await rawDb
+      .prepare('SELECT heat_score FROM topic_stats WHERE tag = ?')
+      .bind(tag)
+      .first<{ heat_score: number }>();
+    assert.equal(heatAfterLike?.heat_score, 13);
+
+    const unlikeRes1 = await callWithStats(
+      new Request(`http://127.0.0.1/api/posts/${publicPostId}/like`, {
+        method: 'POST',
+        headers: { cookie: followerCookie },
+      }),
+    );
+    assert.equal(unlikeRes1.res.status, 200);
+    assert.ok(
+      unlikeRes1.stats.roundTrips <= 4,
+      `Expected <= 4 round-trips for unlike, got ${unlikeRes1.stats.roundTrips}`,
+    );
+    assert.ok(unlikeRes1.stats.maxParamsPerStatement <= 100);
+    assert.deepEqual(await unlikeRes1.res.json(), {
+      ok: true,
+      liked: false,
+      likesCount: 0,
+    });
+
+    // Followers-only visibility checks on POST /:id/like
+    const likeForbidden = await callWithStats(
+      new Request(`http://127.0.0.1/api/posts/${followersPostId}/like`, {
+        method: 'POST',
+        headers: { cookie: outsiderCookie },
+      }),
+    );
+    assert.equal(likeForbidden.res.status, 404);
+    assert.ok(
+      likeForbidden.stats.roundTrips <= 2,
+      `Expected <= 2 round-trips for forbidden followers like, got ${likeForbidden.stats.roundTrips}`,
+    );
+
+    for (const [label, userCookie, expectedCount] of [
+      ['follower', followerCookie, 1],
+      ['mentioned', mentionedCookie, 2],
+      ['author', authorCookie, 3],
+    ] as const) {
+      const r = await callWithStats(
+        new Request(`http://127.0.0.1/api/posts/${followersPostId}/like`, {
+          method: 'POST',
+          headers: { cookie: userCookie },
+        }),
+      );
+      assert.equal(r.res.status, 200, `Expected 200 for ${label} like`);
+      assert.ok(
+        r.stats.roundTrips <= 4,
+        `Expected <= 4 round-trips for ${label} followers like, got ${r.stats.roundTrips}`,
+      );
+      assert.ok(r.stats.maxParamsPerStatement <= 100);
+      assert.deepEqual(await r.res.json(), {
+        ok: true,
+        liked: true,
+        likesCount: expectedCount,
+      });
+    }
+
+    // Concurrent duplicate like on public post (idempotency)
+    const [concurrentLikeA, concurrentLikeB] = await Promise.all([
+      callWithStats(
+        new Request(`http://127.0.0.1/api/posts/${publicPostId}/like`, {
+          method: 'POST',
+          headers: { cookie: outsiderCookie },
+        }),
+      ),
+      callWithStats(
+        new Request(`http://127.0.0.1/api/posts/${publicPostId}/like`, {
+          method: 'POST',
+          headers: { cookie: outsiderCookie },
+        }),
+      ),
+    ]);
+    assert.equal(concurrentLikeA.res.status, 200);
+    assert.equal(concurrentLikeB.res.status, 200);
+    const likeMinRt = Math.min(
+      concurrentLikeA.stats.roundTrips,
+      concurrentLikeB.stats.roundTrips,
+    );
+    const likeMaxRt = Math.max(
+      concurrentLikeA.stats.roundTrips,
+      concurrentLikeB.stats.roundTrips,
+    );
+    assert.ok(
+      likeMaxRt <= 4,
+      `Expected <= 4 round-trips for concurrent like, got ${likeMaxRt}`,
+    );
+    assert.ok(
+      likeMinRt <= 3,
+      `Expected <= 3 round-trips for concurrent idempotent like no-op, got ${likeMinRt}`,
+    );
+    const postLikesRow = await rawDb
+      .prepare('SELECT likes_count FROM posts WHERE id = ?')
+      .bind(publicPostId)
+      .first<{ likes_count: number }>();
+    assert.equal(postLikesRow?.likes_count, 1);
+
+    // --- 2) POST /:id/bookmark ---
+    const bmAdd = await callWithStats(
+      new Request(`http://127.0.0.1/api/posts/${publicPostId}/bookmark`, {
+        method: 'POST',
+        headers: { cookie: followerCookie },
+      }),
+    );
+    assert.equal(bmAdd.res.status, 200);
+    assert.ok(
+      bmAdd.stats.roundTrips <= 4,
+      `Expected <= 4 round-trips for bookmark add, got ${bmAdd.stats.roundTrips}`,
+    );
+    assert.ok(bmAdd.stats.maxParamsPerStatement <= 100);
+    assert.deepEqual(await bmAdd.res.json(), {
+      ok: true,
+      bookmarked: true,
+      bookmarksCount: 1,
+    });
+
+    // Attach to a bookmark collection and verify unbookmark cleans it up
+    await rawDb
+      .prepare(
+        `INSERT INTO bookmark_collection_items (collection_id, post_id, user_id, added_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .bind(collectionId, publicPostId, followerId, now)
+      .run();
+
+    const bmRemove = await callWithStats(
+      new Request(`http://127.0.0.1/api/posts/${publicPostId}/bookmark`, {
+        method: 'POST',
+        headers: { cookie: followerCookie },
+      }),
+    );
+    assert.equal(bmRemove.res.status, 200);
+    assert.ok(
+      bmRemove.stats.roundTrips <= 4,
+      `Expected <= 4 round-trips for bookmark remove, got ${bmRemove.stats.roundTrips}`,
+    );
+    assert.ok(bmRemove.stats.maxParamsPerStatement <= 100);
+    assert.deepEqual(await bmRemove.res.json(), {
+      ok: true,
+      bookmarked: false,
+      bookmarksCount: 0,
+    });
+
+    const remainingColItem = await rawDb
+      .prepare(
+        'SELECT 1 AS ok FROM bookmark_collection_items WHERE user_id = ? AND post_id = ?',
+      )
+      .bind(followerId, publicPostId)
+      .first<{ ok: number }>();
+    assert.equal(remainingColItem, null);
+
+    // Followers-only visibility checks on POST /:id/bookmark
+    const bmForbidden = await callWithStats(
+      new Request(`http://127.0.0.1/api/posts/${followersPostId}/bookmark`, {
+        method: 'POST',
+        headers: { cookie: outsiderCookie },
+      }),
+    );
+    assert.equal(bmForbidden.res.status, 404);
+    assert.ok(
+      bmForbidden.stats.roundTrips <= 2,
+      `Expected <= 2 round-trips for forbidden followers bookmark, got ${bmForbidden.stats.roundTrips}`,
+    );
+
+    for (const [label, userCookie, expectedCount] of [
+      ['follower', followerCookie, 1],
+      ['mentioned', mentionedCookie, 2],
+      ['author', authorCookie, 3],
+    ] as const) {
+      const r = await callWithStats(
+        new Request(`http://127.0.0.1/api/posts/${followersPostId}/bookmark`, {
+          method: 'POST',
+          headers: { cookie: userCookie },
+        }),
+      );
+      assert.equal(r.res.status, 200, `Expected 200 for ${label} bookmark`);
+      assert.ok(
+        r.stats.roundTrips <= 4,
+        `Expected <= 4 round-trips for ${label} followers bookmark, got ${r.stats.roundTrips}`,
+      );
+      assert.ok(r.stats.maxParamsPerStatement <= 100);
+      assert.deepEqual(await r.res.json(), {
+        ok: true,
+        bookmarked: true,
+        bookmarksCount: expectedCount,
+      });
+    }
+
+    // Concurrent duplicate bookmark on public post
+    const [concurrentBmA, concurrentBmB] = await Promise.all([
+      callWithStats(
+        new Request(`http://127.0.0.1/api/posts/${publicPostId}/bookmark`, {
+          method: 'POST',
+          headers: { cookie: outsiderCookie },
+        }),
+      ),
+      callWithStats(
+        new Request(`http://127.0.0.1/api/posts/${publicPostId}/bookmark`, {
+          method: 'POST',
+          headers: { cookie: outsiderCookie },
+        }),
+      ),
+    ]);
+    assert.equal(concurrentBmA.res.status, 200);
+    assert.equal(concurrentBmB.res.status, 200);
+    assert.ok(concurrentBmA.stats.roundTrips <= 4);
+    assert.ok(concurrentBmB.stats.roundTrips <= 4);
+    const bmMetricsRow = await rawDb
+      .prepare('SELECT bookmarks_count FROM post_metrics WHERE post_id = ?')
+      .bind(publicPostId)
+      .first<{ bookmarks_count: number }>();
+    assert.equal(bmMetricsRow?.bookmarks_count, 1);
+
+    // --- 3) POST /:id/repost & DELETE /:id/repost ---
+    const repostFollowersForbidden = await callWithStats(
+      new Request(`http://127.0.0.1/api/posts/${followersPostId}/repost`, {
+        method: 'POST',
+        headers: { cookie: followerCookie },
+      }),
+    );
+    assert.equal(repostFollowersForbidden.res.status, 403);
+    assert.ok(repostFollowersForbidden.stats.roundTrips <= 2);
+
+    const repostAdd = await callWithStats(
+      new Request(`http://127.0.0.1/api/posts/${publicPostId}/repost`, {
+        method: 'POST',
+        headers: { cookie: followerCookie },
+      }),
+    );
+    assert.equal(repostAdd.res.status, 200);
+    assert.ok(
+      repostAdd.stats.roundTrips <= 4,
+      `Expected <= 4 round-trips for repost add, got ${repostAdd.stats.roundTrips}`,
+    );
+    assert.ok(repostAdd.stats.maxParamsPerStatement <= 100);
+    assert.deepEqual(await repostAdd.res.json(), {
+      ok: true,
+      reposted: true,
+      repostsCount: 1,
+      quotesCount: 0,
+    });
+
+    // Idempotent duplicate repost -> <= 3 round-trips
+    const repostRepeat = await callWithStats(
+      new Request(`http://127.0.0.1/api/posts/${publicPostId}/repost`, {
+        method: 'POST',
+        headers: { cookie: followerCookie },
+      }),
+    );
+    assert.equal(repostRepeat.res.status, 200);
+    assert.ok(
+      repostRepeat.stats.roundTrips <= 3,
+      `Expected <= 3 round-trips for idempotent repost, got ${repostRepeat.stats.roundTrips}`,
+    );
+    assert.ok(repostRepeat.stats.maxParamsPerStatement <= 100);
+    assert.deepEqual(await repostRepeat.res.json(), {
+      ok: true,
+      reposted: true,
+      repostsCount: 1,
+      quotesCount: 0,
+    });
+
+    // Active unrepost -> <= 4 round-trips
+    const unrepostRes = await callWithStats(
+      new Request(`http://127.0.0.1/api/posts/${publicPostId}/repost`, {
+        method: 'DELETE',
+        headers: { cookie: followerCookie },
+      }),
+    );
+    assert.equal(unrepostRes.res.status, 200);
+    assert.ok(
+      unrepostRes.stats.roundTrips <= 4,
+      `Expected <= 4 round-trips for unrepost, got ${unrepostRes.stats.roundTrips}`,
+    );
+    assert.ok(unrepostRes.stats.maxParamsPerStatement <= 100);
+    assert.deepEqual(await unrepostRes.res.json(), {
+      ok: true,
+      reposted: false,
+      repostsCount: 0,
+      quotesCount: 0,
+    });
+
+    // Idempotent duplicate unrepost -> <= 3 round-trips
+    const unrepostRepeat = await callWithStats(
+      new Request(`http://127.0.0.1/api/posts/${publicPostId}/repost`, {
+        method: 'DELETE',
+        headers: { cookie: followerCookie },
+      }),
+    );
+    assert.equal(unrepostRepeat.res.status, 200);
+    assert.ok(
+      unrepostRepeat.stats.roundTrips <= 3,
+      `Expected <= 3 round-trips for idempotent unrepost, got ${unrepostRepeat.stats.roundTrips}`,
+    );
+    assert.ok(unrepostRepeat.stats.maxParamsPerStatement <= 100);
+    assert.deepEqual(await unrepostRepeat.res.json(), {
+      ok: true,
+      reposted: false,
+      repostsCount: 0,
+      quotesCount: 0,
+    });
+
+    // DELETE /:id/repost when post_metrics row is missing -> falls back cleanly to 0
+    const unrepostNoMetrics = await callWithStats(
+      new Request(`http://127.0.0.1/api/posts/${noMetricsPostId}/repost`, {
+        method: 'DELETE',
+        headers: { cookie: followerCookie },
+      }),
+    );
+    assert.equal(unrepostNoMetrics.res.status, 200);
+    assert.ok(
+      unrepostNoMetrics.stats.roundTrips <= 4,
+      `Expected <= 4 round-trips for unrepost without post_metrics row, got ${unrepostNoMetrics.stats.roundTrips}`,
+    );
+    assert.ok(unrepostNoMetrics.stats.maxParamsPerStatement <= 100);
+    assert.deepEqual(await unrepostNoMetrics.res.json(), {
+      ok: true,
+      reposted: false,
+      repostsCount: 0,
+      quotesCount: 0,
+    });
+  });
 });

@@ -100,6 +100,7 @@ import {
   TOPIC_HEAT_WEIGHTS,
 } from '../lib/post-tags';
 import {
+  canViewPostVisibility,
   checkPostViewAccess,
   normalizePostVisibility,
   POST_REPOST_FORBIDDEN_FOLLOWERS_ERROR,
@@ -4525,12 +4526,36 @@ postRoutes.post('/:id/like', async (c) => {
 
   const postId = c.req.param('id');
   const post = await c.env.DB.prepare(
-    `SELECT id, author_id, content, COALESCE(content_warning, '') AS content_warning, likes_count, visibility
-     FROM posts
-     WHERE id = ?
+    `SELECT
+       p.id,
+       p.author_id,
+       p.content,
+       COALESCE(p.content_warning, '') AS content_warning,
+       p.likes_count,
+       p.visibility,
+       EXISTS(
+         SELECT 1 FROM post_likes pl
+         WHERE pl.post_id = p.id AND pl.user_id = ?
+       ) AS already_liked,
+       CASE
+         WHEN p.visibility = 'followers' THEN EXISTS(
+           SELECT 1 FROM user_follows uf
+           WHERE uf.follower_id = ? AND uf.following_id = p.author_id
+         )
+         ELSE 0
+       END AS viewer_follows_author,
+       CASE
+         WHEN p.visibility = 'followers' THEN EXISTS(
+           SELECT 1 FROM post_mentions pm
+           WHERE pm.post_id = p.id AND pm.mentioned_user_id = ?
+         )
+         ELSE 0
+       END AS viewer_is_mentioned
+     FROM posts p
+     WHERE p.id = ?
      LIMIT 1`,
   )
-    .bind(postId)
+    .bind(user.id, user.id, user.id, postId)
     .first<{
       id: string;
       author_id: string;
@@ -4538,61 +4563,69 @@ postRoutes.post('/:id/like', async (c) => {
       content_warning: string;
       likes_count: number;
       visibility?: string | null;
+      already_liked: number;
+      viewer_follows_author: number;
+      viewer_is_mentioned: number;
     }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
   }
 
-  if (normalizePostVisibility(post.visibility) === 'followers') {
-    const canView = await checkPostViewAccess(c.env.DB, {
-      postId,
+  if (
+    !canViewPostVisibility({
+      visibility: normalizePostVisibility(post.visibility),
       postAuthorId: post.author_id,
-      visibility: 'followers',
       viewerId: user.id,
-    });
-    if (!canView) {
-      return c.json({ error: '帖子不存在' }, 404);
-    }
+      viewerFollowsAuthor: Boolean(post.viewer_follows_author),
+      viewerIsMentioned: Boolean(post.viewer_is_mentioned),
+    })
+  ) {
+    return c.json({ error: '帖子不存在' }, 404);
   }
 
-  const delRes = await c.env.DB.prepare(
-    'DELETE FROM post_likes WHERE post_id = ? AND user_id = ?',
-  )
-    .bind(postId, user.id)
-    .run();
-
-  let liked = false;
+  const alreadyLiked = Boolean(post.already_liked);
+  let liked = !alreadyLiked;
   let likesCount = Number(post.likes_count ?? 0);
   const nowIso = new Date().toISOString();
 
-  if (delRes.meta.changes && delRes.meta.changes > 0) {
-    const [updateRes] = await c.env.DB.batch([
-      c.env.DB.prepare(
-        'UPDATE posts SET likes_count = MAX(0, likes_count - 1) WHERE id = ? RETURNING likes_count',
-      ).bind(postId),
-      buildTopicHeatDeltaStatement(
-        c.env.DB,
-        postId,
-        -TOPIC_HEAT_WEIGHTS.like,
-        nowIso,
-      ),
-    ]);
-    const updatedRow = updateRes.results?.[0] as
-      | { likes_count: number }
-      | undefined;
-    likesCount = Number(updatedRow?.likes_count ?? Math.max(0, likesCount - 1));
-    if (post.author_id !== user.id) {
-      runInBackground(
-        c,
-        () =>
-          clearUnreadLikeNotification(c.env, {
-            recipientId: post.author_id,
-            actorId: user.id,
-            postId,
-          }),
-        'post-unlike-notification',
+  if (alreadyLiked) {
+    const delRes = await c.env.DB.prepare(
+      'DELETE FROM post_likes WHERE post_id = ? AND user_id = ?',
+    )
+      .bind(postId, user.id)
+      .run();
+
+    if (delRes.meta.changes && delRes.meta.changes > 0) {
+      const [updateRes] = await c.env.DB.batch([
+        c.env.DB.prepare(
+          'UPDATE posts SET likes_count = MAX(0, likes_count - 1) WHERE id = ? RETURNING likes_count',
+        ).bind(postId),
+        buildTopicHeatDeltaStatement(
+          c.env.DB,
+          postId,
+          -TOPIC_HEAT_WEIGHTS.like,
+          nowIso,
+        ),
+      ]);
+      const updatedRow = updateRes.results?.[0] as
+        | { likes_count: number }
+        | undefined;
+      likesCount = Number(
+        updatedRow?.likes_count ?? Math.max(0, likesCount - 1),
       );
+      if (post.author_id !== user.id) {
+        runInBackground(
+          c,
+          () =>
+            clearUnreadLikeNotification(c.env, {
+              recipientId: post.author_id,
+              actorId: user.id,
+              postId,
+            }),
+          'post-unlike-notification',
+        );
+      }
     }
     liked = false;
   } else {
@@ -4601,6 +4634,7 @@ postRoutes.post('/:id/like', async (c) => {
     )
       .bind(postId, user.id, nowIso)
       .run();
+
     if (insRes.meta.changes && insRes.meta.changes > 0) {
       const [updateRes] = await c.env.DB.batch([
         c.env.DB.prepare(
@@ -4690,36 +4724,62 @@ postRoutes.post('/:id/bookmark', async (c) => {
 
   const postId = c.req.param('id');
   const post = await c.env.DB.prepare(
-    'SELECT id, author_id, visibility FROM posts WHERE id = ? LIMIT 1',
+    `SELECT
+       p.id,
+       p.author_id,
+       p.visibility,
+       EXISTS(
+         SELECT 1 FROM post_bookmarks pb
+         WHERE pb.post_id = p.id AND pb.user_id = ?
+       ) AS already_bookmarked,
+       CASE
+         WHEN p.visibility = 'followers' THEN EXISTS(
+           SELECT 1 FROM user_follows uf
+           WHERE uf.follower_id = ? AND uf.following_id = p.author_id
+         )
+         ELSE 0
+       END AS viewer_follows_author,
+       CASE
+         WHEN p.visibility = 'followers' THEN EXISTS(
+           SELECT 1 FROM post_mentions pm
+           WHERE pm.post_id = p.id AND pm.mentioned_user_id = ?
+         )
+         ELSE 0
+       END AS viewer_is_mentioned
+     FROM posts p
+     WHERE p.id = ?
+     LIMIT 1`,
   )
-    .bind(postId)
-    .first<{ id: string; author_id: string; visibility?: string | null }>();
+    .bind(user.id, user.id, user.id, postId)
+    .first<{
+      id: string;
+      author_id: string;
+      visibility?: string | null;
+      already_bookmarked: number;
+      viewer_follows_author: number;
+      viewer_is_mentioned: number;
+    }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
   }
 
-  if (normalizePostVisibility(post.visibility) === 'followers') {
-    const canView = await checkPostViewAccess(c.env.DB, {
-      postId,
+  if (
+    !canViewPostVisibility({
+      visibility: normalizePostVisibility(post.visibility),
       postAuthorId: post.author_id,
-      visibility: 'followers',
       viewerId: user.id,
-    });
-    if (!canView) {
-      return c.json({ error: '帖子不存在' }, 404);
-    }
+      viewerFollowsAuthor: Boolean(post.viewer_follows_author),
+      viewerIsMentioned: Boolean(post.viewer_is_mentioned),
+    })
+  ) {
+    return c.json({ error: '帖子不存在' }, 404);
   }
 
-  const existing = await c.env.DB.prepare(
-    'SELECT 1 AS ok FROM post_bookmarks WHERE post_id = ? AND user_id = ? LIMIT 1',
-  )
-    .bind(postId, user.id)
-    .first<{ ok: number }>();
-
+  const alreadyBookmarked = Boolean(post.already_bookmarked);
   const nowIso = new Date().toISOString();
   let bookmarkDelta = 0;
-  if (existing) {
+  if (alreadyBookmarked) {
     const [delRes] = await c.env.DB.batch([
       c.env.DB.prepare(
         'DELETE FROM post_bookmarks WHERE post_id = ? AND user_id = ?',
@@ -4742,30 +4802,18 @@ postRoutes.post('/:id/bookmark', async (c) => {
     }
   }
 
-  const [countRow, mineRow] = await Promise.all([
-    c.env.DB.prepare(
-      'SELECT COUNT(*) AS cnt FROM post_bookmarks WHERE post_id = ?',
-    )
-      .bind(postId)
-      .first<{ cnt: number }>(),
-    c.env.DB.prepare(
-      'SELECT 1 AS ok FROM post_bookmarks WHERE post_id = ? AND user_id = ? LIMIT 1',
-    )
-      .bind(postId, user.id)
-      .first<{ ok: number }>(),
-  ]);
-
-  const bookmarksCount = Math.max(0, Number(countRow?.cnt ?? 0));
   const metricsStmt = c.env.DB.prepare(
     `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
-     VALUES (?, 0, ?, 0, ?)
+     VALUES (?, 0, (SELECT COUNT(*) FROM post_bookmarks WHERE post_id = ?), 0, ?)
      ON CONFLICT(post_id) DO UPDATE SET
        bookmarks_count = excluded.bookmarks_count,
-       updated_at = excluded.updated_at`,
-  ).bind(postId, bookmarksCount, nowIso);
+       updated_at = excluded.updated_at
+     RETURNING bookmarks_count`,
+  ).bind(postId, postId, nowIso);
 
+  let metricsRow: { bookmarks_count: number } | undefined;
   if (bookmarkDelta !== 0) {
-    await c.env.DB.batch([
+    const [metricsRes] = await c.env.DB.batch([
       metricsStmt,
       buildTopicHeatDeltaStatement(
         c.env.DB,
@@ -4774,13 +4822,19 @@ postRoutes.post('/:id/bookmark', async (c) => {
         nowIso,
       ),
     ]);
+    metricsRow = metricsRes.results?.[0] as
+      | { bookmarks_count: number }
+      | undefined;
   } else {
-    await metricsStmt.run();
+    metricsRow =
+      (await metricsStmt.first<{ bookmarks_count: number }>()) ?? undefined;
   }
+
+  const bookmarksCount = Math.max(0, Number(metricsRow?.bookmarks_count ?? 0));
 
   return c.json({
     ok: true,
-    bookmarked: Boolean(mineRow?.ok),
+    bookmarked: !alreadyBookmarked,
     bookmarksCount,
   });
 });
@@ -4793,9 +4847,17 @@ postRoutes.post('/:id/repost', async (c) => {
 
   const postId = c.req.param('id');
   const post = await c.env.DB.prepare(
-    `SELECT id, author_id, content, COALESCE(content_warning, '') AS content_warning, visibility
-     FROM posts
-     WHERE id = ?
+    `SELECT
+       p.id,
+       p.author_id,
+       p.content,
+       COALESCE(p.content_warning, '') AS content_warning,
+       p.visibility,
+       COALESCE(pm.reposts_count, 0) AS reposts_count,
+       COALESCE(pm.quotes_count, 0) AS quotes_count
+     FROM posts p
+     LEFT JOIN post_metrics pm ON pm.post_id = p.id
+     WHERE p.id = ?
      LIMIT 1`,
   )
     .bind(postId)
@@ -4805,6 +4867,8 @@ postRoutes.post('/:id/repost', async (c) => {
       content: string;
       content_warning: string;
       visibility?: string | null;
+      reposts_count: number;
+      quotes_count: number;
     }>();
 
   if (!post) {
@@ -4822,14 +4886,18 @@ postRoutes.post('/:id/repost', async (c) => {
     .bind(postId, user.id, nowIso)
     .run();
 
+  let repostsCount = Number(post.reposts_count ?? 0);
+  let quotesCount = Number(post.quotes_count ?? 0);
+
   if (insRes.meta.changes && insRes.meta.changes > 0) {
-    await c.env.DB.batch([
+    const [metricsRes] = await c.env.DB.batch([
       c.env.DB.prepare(
         `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, reposts_count, quotes_count, updated_at)
          VALUES (?, 0, 0, 0, 1, 0, ?)
          ON CONFLICT(post_id) DO UPDATE SET
            reposts_count = post_metrics.reposts_count + 1,
-           updated_at = excluded.updated_at`,
+           updated_at = excluded.updated_at
+         RETURNING reposts_count, quotes_count`,
       ).bind(postId, nowIso),
       buildTopicHeatDeltaStatement(
         c.env.DB,
@@ -4838,6 +4906,11 @@ postRoutes.post('/:id/repost', async (c) => {
         nowIso,
       ),
     ]);
+    const updatedRow = metricsRes.results?.[0] as
+      | { reposts_count: number; quotes_count: number }
+      | undefined;
+    repostsCount = Number(updatedRow?.reposts_count ?? repostsCount + 1);
+    quotesCount = Number(updatedRow?.quotes_count ?? quotesCount);
 
     if (post.author_id !== user.id) {
       const preview = projectProtectedContent({
@@ -4860,17 +4933,11 @@ postRoutes.post('/:id/repost', async (c) => {
     }
   }
 
-  const metrics = await c.env.DB.prepare(
-    'SELECT reposts_count, quotes_count FROM post_metrics WHERE post_id = ? LIMIT 1',
-  )
-    .bind(postId)
-    .first<{ reposts_count: number; quotes_count: number }>();
-
   return c.json({
     ok: true,
     reposted: true,
-    repostsCount: Number(metrics?.reposts_count ?? 0),
-    quotesCount: Number(metrics?.quotes_count ?? 0),
+    repostsCount,
+    quotesCount,
   });
 });
 
@@ -4882,10 +4949,23 @@ postRoutes.delete('/:id/repost', async (c) => {
 
   const postId = c.req.param('id');
   const post = await c.env.DB.prepare(
-    'SELECT id, author_id FROM posts WHERE id = ? LIMIT 1',
+    `SELECT
+       p.id,
+       p.author_id,
+       COALESCE(pm.reposts_count, 0) AS reposts_count,
+       COALESCE(pm.quotes_count, 0) AS quotes_count
+     FROM posts p
+     LEFT JOIN post_metrics pm ON pm.post_id = p.id
+     WHERE p.id = ?
+     LIMIT 1`,
   )
     .bind(postId)
-    .first<{ id: string; author_id: string }>();
+    .first<{
+      id: string;
+      author_id: string;
+      reposts_count: number;
+      quotes_count: number;
+    }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
@@ -4898,12 +4978,16 @@ postRoutes.delete('/:id/repost', async (c) => {
     .bind(postId, user.id)
     .run();
 
+  let repostsCount = Number(post.reposts_count ?? 0);
+  let quotesCount = Number(post.quotes_count ?? 0);
+
   if (delRes.meta.changes && delRes.meta.changes > 0) {
-    await c.env.DB.batch([
+    const [metricsRes] = await c.env.DB.batch([
       c.env.DB.prepare(
         `UPDATE post_metrics
          SET reposts_count = MAX(0, reposts_count - 1), updated_at = ?
-         WHERE post_id = ?`,
+         WHERE post_id = ?
+         RETURNING reposts_count, quotes_count`,
       ).bind(nowIso, postId),
       buildTopicHeatDeltaStatement(
         c.env.DB,
@@ -4912,6 +4996,11 @@ postRoutes.delete('/:id/repost', async (c) => {
         nowIso,
       ),
     ]);
+    const updatedRow = metricsRes.results?.[0] as
+      | { reposts_count: number; quotes_count: number }
+      | undefined;
+    repostsCount = Number(updatedRow?.reposts_count ?? 0);
+    quotesCount = Number(updatedRow?.quotes_count ?? 0);
 
     if (post.author_id !== user.id) {
       runInBackground(
@@ -4927,17 +5016,11 @@ postRoutes.delete('/:id/repost', async (c) => {
     }
   }
 
-  const metrics = await c.env.DB.prepare(
-    'SELECT reposts_count, quotes_count FROM post_metrics WHERE post_id = ? LIMIT 1',
-  )
-    .bind(postId)
-    .first<{ reposts_count: number; quotes_count: number }>();
-
   return c.json({
     ok: true,
     reposted: false,
-    repostsCount: Number(metrics?.reposts_count ?? 0),
-    quotesCount: Number(metrics?.quotes_count ?? 0),
+    repostsCount,
+    quotesCount,
   });
 });
 
