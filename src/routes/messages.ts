@@ -831,6 +831,16 @@ const DM_THREAD_SELECT_FROM = `SELECT dm.id, dm.conversation_key, dm.sender_id, 
        LEFT JOIN user_profiles pup ON pup.user_id = pu.id
        LEFT JOIN official_accounts poa ON poa.user_id = pu.id`;
 
+export function canUseDmFts5Search(terms: readonly string[]): boolean {
+  return (
+    terms.length > 0 && terms.every((term) => Array.from(term).length >= 3)
+  );
+}
+
+export function buildDmFts5MatchQuery(terms: readonly string[]): string {
+  return terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(' AND ');
+}
+
 messageRoutes.get('/search', async (c) => {
   const user = await getSessionUser(c);
   if (!user) {
@@ -897,18 +907,16 @@ messageRoutes.get('/search', async (c) => {
     }
   }
 
+  const useFts5 = canUseDmFts5Search(terms);
+  const ftsMatchQuery = useFts5 ? buildDmFts5MatchQuery(terms) : '';
   const likePatterns = terms.map(
     (term) => `%${escapeSqlLike(term.toLowerCase())}%`,
   );
   const contentLikeClause = likePatterns
     .map(() => "LOWER(dm.content) LIKE ? ESCAPE '\\'")
     .join(' AND ');
-  const cursorClause = cursor
-    ? ' AND (dm.created_at < ? OR (dm.created_at = ? AND dm.id < ?))'
-    : '';
-  const cursorBinds = cursor
-    ? [cursor.createdAt, cursor.createdAt, cursor.id]
-    : [];
+  const cursorClause = cursor ? ' AND (dm.created_at, dm.id) < (?, ?)' : '';
+  const cursorBinds = cursor ? [cursor.createdAt, cursor.id] : [];
   const boxClause = buildDmBoxFilterClause(box, 'dcs');
 
   let messageRows: DmSearchMessageRow[] = [];
@@ -916,188 +924,361 @@ messageRoutes.get('/search', async (c) => {
 
   if (peerId) {
     const convKey = buildConversationKey(user.id, peerId);
-    const res = await c.env.DB.prepare(
-      `SELECT
-         dm.id,
-         dm.sender_id,
-         dm.receiver_id,
-         dm.content,
-         dm.images_json,
-         dm.created_at,
-         dmps.post_id AS shared_post_id,
-         COALESCE(dcs.request_status, 'accepted') AS request_status,
-         CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
-         u.id AS peer_id,
-         u.nickname AS peer_nickname,
-         u.avatar_seed AS peer_avatar_seed,
-         COALESCE(up.avatar_url, '') AS peer_avatar_url,
-         COALESCE(up.bio, '') AS peer_bio
-       FROM direct_messages dm
-       LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
-       INNER JOIN users u ON u.id = ?
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ? AND dcs.peer_id = u.id
-       WHERE dm.conversation_key = ?
-         AND ((dm.sender_id = ? AND dm.deleted_by_sender = 0) OR (dm.receiver_id = ? AND dm.deleted_by_receiver = 0))
-         AND dm.recalled_at IS NULL
-         AND NOT EXISTS (
-           SELECT 1 FROM user_blocks ub
-           WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
-         )
-         AND ${boxClause}
-         AND ${contentLikeClause}
-         ${cursorClause}
-       ORDER BY dm.created_at DESC, dm.id DESC
-       LIMIT ?`,
-    )
-      .bind(
-        peerId,
-        user.id,
-        convKey,
-        user.id,
-        user.id,
-        user.id,
-        ...likePatterns,
-        ...cursorBinds,
-        limit + 1,
-      )
-      .all<DmSearchMessageRow>();
+    const stmt = useFts5
+      ? c.env.DB.prepare(
+          `SELECT
+             dm.id,
+             dm.sender_id,
+             dm.receiver_id,
+             dm.content,
+             dm.images_json,
+             dm.created_at,
+             dmps.post_id AS shared_post_id,
+             COALESCE(dcs.request_status, 'accepted') AS request_status,
+             CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
+             u.id AS peer_id,
+             u.nickname AS peer_nickname,
+             u.avatar_seed AS peer_avatar_seed,
+             COALESCE(up.avatar_url, '') AS peer_avatar_url,
+             COALESCE(up.bio, '') AS peer_bio
+           FROM direct_messages_fts
+           INNER JOIN direct_messages dm ON dm.rowid = direct_messages_fts.rowid
+           LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
+           INNER JOIN users u ON u.id = ?
+           LEFT JOIN user_profiles up ON up.user_id = u.id
+           LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ? AND dcs.peer_id = u.id
+           WHERE direct_messages_fts MATCH ?
+             AND dm.conversation_key = ?
+             AND ((dm.sender_id = ? AND dm.deleted_by_sender = 0) OR (dm.receiver_id = ? AND dm.deleted_by_receiver = 0))
+             AND dm.recalled_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM user_blocks ub
+               WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
+             )
+             AND ${boxClause}
+             ${cursorClause}
+           ORDER BY dm.created_at DESC, dm.id DESC
+           LIMIT ?`,
+        ).bind(
+          peerId,
+          user.id,
+          ftsMatchQuery,
+          convKey,
+          user.id,
+          user.id,
+          user.id,
+          ...cursorBinds,
+          limit + 1,
+        )
+      : c.env.DB.prepare(
+          `SELECT
+             dm.id,
+             dm.sender_id,
+             dm.receiver_id,
+             dm.content,
+             dm.images_json,
+             dm.created_at,
+             dmps.post_id AS shared_post_id,
+             COALESCE(dcs.request_status, 'accepted') AS request_status,
+             CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
+             u.id AS peer_id,
+             u.nickname AS peer_nickname,
+             u.avatar_seed AS peer_avatar_seed,
+             COALESCE(up.avatar_url, '') AS peer_avatar_url,
+             COALESCE(up.bio, '') AS peer_bio
+           FROM direct_messages dm
+           LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
+           INNER JOIN users u ON u.id = ?
+           LEFT JOIN user_profiles up ON up.user_id = u.id
+           LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ? AND dcs.peer_id = u.id
+           WHERE dm.conversation_key = ?
+             AND ((dm.sender_id = ? AND dm.deleted_by_sender = 0) OR (dm.receiver_id = ? AND dm.deleted_by_receiver = 0))
+             AND dm.recalled_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM user_blocks ub
+               WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
+             )
+             AND ${boxClause}
+             AND ${contentLikeClause}
+             ${cursorClause}
+           ORDER BY dm.created_at DESC, dm.id DESC
+           LIMIT ?`,
+        ).bind(
+          peerId,
+          user.id,
+          convKey,
+          user.id,
+          user.id,
+          user.id,
+          ...likePatterns,
+          ...cursorBinds,
+          limit + 1,
+        );
+    const res = await stmt.all<DmSearchMessageRow>();
     messageRows = res.results ?? [];
   } else {
-    const messagesStmt = c.env.DB.prepare(
-      `WITH visible_messages AS (
-         SELECT
-           dm.id,
-           dm.sender_id,
-           dm.receiver_id,
-           dm.content,
-           dm.images_json,
-           dm.created_at,
-           dm.receiver_id AS peer_id
-         FROM direct_messages dm
-         WHERE dm.sender_id = ?
-           AND dm.deleted_by_sender = 0
-           AND dm.recalled_at IS NULL
-           AND ${contentLikeClause}
-           ${cursorClause}
-         UNION ALL
-         SELECT
-           dm.id,
-           dm.sender_id,
-           dm.receiver_id,
-           dm.content,
-           dm.images_json,
-           dm.created_at,
-           dm.sender_id AS peer_id
-         FROM direct_messages dm
-         WHERE dm.receiver_id = ?
-           AND dm.deleted_by_receiver = 0
-           AND dm.recalled_at IS NULL
-           AND ${contentLikeClause}
-           ${cursorClause}
-       )
-       SELECT
-         vm.id,
-         vm.sender_id,
-         vm.receiver_id,
-         vm.content,
-         vm.images_json,
-         vm.created_at,
-         dmps.post_id AS shared_post_id,
-         COALESCE(dcs.request_status, 'accepted') AS request_status,
-         CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
-         u.id AS peer_id,
-         u.nickname AS peer_nickname,
-         u.avatar_seed AS peer_avatar_seed,
-         COALESCE(up.avatar_url, '') AS peer_avatar_url,
-         COALESCE(up.bio, '') AS peer_bio
-       FROM visible_messages vm
-       LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = vm.id
-       INNER JOIN users u ON u.id = vm.peer_id
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ? AND dcs.peer_id = u.id
-       WHERE NOT EXISTS (
-         SELECT 1 FROM user_blocks ub
-         WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
-       )
-         AND ${boxClause}
-       ORDER BY vm.created_at DESC, vm.id DESC
-       LIMIT ?`,
-    ).bind(
-      user.id,
-      ...likePatterns,
-      ...cursorBinds,
-      user.id,
-      ...likePatterns,
-      ...cursorBinds,
-      user.id,
-      user.id,
-      limit + 1,
-    );
+    const messagesStmt = useFts5
+      ? c.env.DB.prepare(
+          `SELECT
+             dm.id,
+             dm.sender_id,
+             dm.receiver_id,
+             dm.content,
+             dm.images_json,
+             dm.created_at,
+             dmps.post_id AS shared_post_id,
+             COALESCE(dcs.request_status, 'accepted') AS request_status,
+             CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
+             u.id AS peer_id,
+             u.nickname AS peer_nickname,
+             u.avatar_seed AS peer_avatar_seed,
+             COALESCE(up.avatar_url, '') AS peer_avatar_url,
+             COALESCE(up.bio, '') AS peer_bio
+           FROM direct_messages_fts
+           INNER JOIN direct_messages dm ON dm.rowid = direct_messages_fts.rowid
+           LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
+           INNER JOIN users u ON u.id = CASE WHEN dm.sender_id = ? THEN dm.receiver_id ELSE dm.sender_id END
+           LEFT JOIN user_profiles up ON up.user_id = u.id
+           LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ? AND dcs.peer_id = u.id
+           WHERE direct_messages_fts MATCH ?
+             AND ((dm.sender_id = ? AND dm.deleted_by_sender = 0) OR (dm.receiver_id = ? AND dm.deleted_by_receiver = 0))
+             AND dm.recalled_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM user_blocks ub
+               WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
+             )
+             AND ${boxClause}
+             ${cursorClause}
+           ORDER BY dm.created_at DESC, dm.id DESC
+           LIMIT ?`,
+        ).bind(
+          user.id,
+          user.id,
+          ftsMatchQuery,
+          user.id,
+          user.id,
+          user.id,
+          ...cursorBinds,
+          limit + 1,
+        )
+      : c.env.DB.prepare(
+          `WITH visible_messages AS (
+             SELECT
+               dm.id,
+               dm.sender_id,
+               dm.receiver_id,
+               dm.content,
+               dm.images_json,
+               dm.created_at,
+               dm.receiver_id AS peer_id
+             FROM direct_messages dm
+             WHERE dm.sender_id = ?
+               AND dm.deleted_by_sender = 0
+               AND dm.recalled_at IS NULL
+               AND ${contentLikeClause}
+               ${cursorClause}
+             UNION ALL
+             SELECT
+               dm.id,
+               dm.sender_id,
+               dm.receiver_id,
+               dm.content,
+               dm.images_json,
+               dm.created_at,
+               dm.sender_id AS peer_id
+             FROM direct_messages dm
+             WHERE dm.receiver_id = ?
+               AND dm.deleted_by_receiver = 0
+               AND dm.recalled_at IS NULL
+               AND ${contentLikeClause}
+               ${cursorClause}
+           )
+           SELECT
+             vm.id,
+             vm.sender_id,
+             vm.receiver_id,
+             vm.content,
+             vm.images_json,
+             vm.created_at,
+             dmps.post_id AS shared_post_id,
+             COALESCE(dcs.request_status, 'accepted') AS request_status,
+             CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
+             u.id AS peer_id,
+             u.nickname AS peer_nickname,
+             u.avatar_seed AS peer_avatar_seed,
+             COALESCE(up.avatar_url, '') AS peer_avatar_url,
+             COALESCE(up.bio, '') AS peer_bio
+           FROM visible_messages vm
+           LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = vm.id
+           INNER JOIN users u ON u.id = vm.peer_id
+           LEFT JOIN user_profiles up ON up.user_id = u.id
+           LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ? AND dcs.peer_id = u.id
+           WHERE NOT EXISTS (
+             SELECT 1 FROM user_blocks ub
+             WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
+           )
+             AND ${boxClause}
+           ORDER BY vm.created_at DESC, vm.id DESC
+           LIMIT ?`,
+        ).bind(
+          user.id,
+          ...likePatterns,
+          ...cursorBinds,
+          user.id,
+          ...likePatterns,
+          ...cursorBinds,
+          user.id,
+          user.id,
+          limit + 1,
+        );
 
     if (!cursor) {
       const nicknameLikeClause = likePatterns
         .map(() => "u.nickname_lower LIKE ? ESCAPE '\\'")
         .join(' AND ');
-      const conversationsStmt = c.env.DB.prepare(
-        `WITH per_direction AS (
-           SELECT
-             conversation_key,
-             MAX(created_at || '|' || id) AS max_sort_key,
-             0 AS unread_count
-           FROM direct_messages
-           WHERE sender_id = ? AND deleted_by_sender = 0
-           GROUP BY conversation_key
-           UNION ALL
-           SELECT
-             conversation_key,
-             MAX(created_at || '|' || id) AS max_sort_key,
-             SUM(CASE WHEN is_read = 0 AND recalled_at IS NULL THEN 1 ELSE 0 END) AS unread_count
-           FROM direct_messages
-           WHERE receiver_id = ? AND deleted_by_receiver = 0
-           GROUP BY conversation_key
-         ),
-         conv_agg AS (
-           SELECT
-             conversation_key,
-             SUBSTR(MAX(max_sort_key), INSTR(MAX(max_sort_key), '|') + 1) AS last_message_id,
-             SUM(unread_count) AS unread_count
-           FROM per_direction
-           GROUP BY conversation_key
-         )
-         SELECT
-           dm.id,
-           dm.sender_id,
-           dm.content,
-           dm.images_json,
-           dm.recalled_at,
-           dmps.post_id AS shared_post_id,
-           dm.created_at,
-           ca.unread_count,
-           0 AS total_unread,
-           0 AS total_conversations,
-           COALESCE(dcs.request_status, 'accepted') AS request_status,
-           CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
-           u.id AS peer_id,
-           u.nickname AS peer_nickname,
-           u.avatar_seed AS peer_avatar_seed,
-           COALESCE(up.avatar_url, '') AS peer_avatar_url,
-           COALESCE(up.bio, '') AS peer_bio
-         FROM conv_agg ca
-         INNER JOIN direct_messages dm ON dm.id = ca.last_message_id
-         LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
-         INNER JOIN users u ON u.id = CASE WHEN dm.sender_id = ? THEN dm.receiver_id ELSE dm.sender_id END
-         LEFT JOIN user_profiles up ON up.user_id = u.id
-         LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ? AND dcs.peer_id = u.id
-         WHERE NOT EXISTS (
-           SELECT 1 FROM user_blocks ub
-           WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
-         )
-           AND ${boxClause}
-           AND ${nicknameLikeClause}
-         ORDER BY dm.created_at DESC, dm.id DESC
-         LIMIT 20`,
-      ).bind(user.id, user.id, user.id, user.id, user.id, ...likePatterns);
+      const conversationsStmt =
+        box === 'requests'
+          ? c.env.DB.prepare(
+              `WITH candidate_peers AS (
+                 SELECT
+                   u.id AS peer_id,
+                   u.nickname AS peer_nickname,
+                   u.avatar_seed AS peer_avatar_seed,
+                   dcs.request_status AS request_status,
+                   CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
+                   (
+                     SELECT dm_last.id
+                     FROM direct_messages dm_last
+                     WHERE dm_last.conversation_key = CASE WHEN ? < u.id THEN ? || ':' || u.id ELSE u.id || ':' || ? END
+                       AND ((dm_last.sender_id = ? AND dm_last.deleted_by_sender = 0)
+                            OR (dm_last.receiver_id = ? AND dm_last.deleted_by_receiver = 0))
+                     ORDER BY dm_last.created_at DESC, dm_last.id DESC
+                     LIMIT 1
+                   ) AS last_message_id
+                 FROM dm_conversation_states dcs
+                 INNER JOIN users u ON u.id = dcs.peer_id
+                 WHERE dcs.user_id = ?
+                   AND dcs.request_status = 'request'
+                   AND ${nicknameLikeClause}
+                   AND NOT EXISTS (
+                     SELECT 1 FROM user_blocks ub
+                     WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
+                   )
+               )
+               SELECT
+                 dm.id,
+                 dm.sender_id,
+                 dm.content,
+                 dm.images_json,
+                 dm.recalled_at,
+                 dmps.post_id AS shared_post_id,
+                 dm.created_at,
+                 (
+                   SELECT COUNT(*)
+                   FROM direct_messages dm_u
+                   WHERE dm_u.receiver_id = ?
+                     AND dm_u.is_read = 0
+                     AND dm_u.sender_id = cp.peer_id
+                     AND dm_u.deleted_by_receiver = 0
+                     AND dm_u.recalled_at IS NULL
+                 ) AS unread_count,
+                 0 AS total_unread,
+                 0 AS total_conversations,
+                 cp.request_status,
+                 cp.is_muted,
+                 cp.peer_id,
+                 cp.peer_nickname,
+                 cp.peer_avatar_seed,
+                 COALESCE(up.avatar_url, '') AS peer_avatar_url,
+                 COALESCE(up.bio, '') AS peer_bio
+               FROM candidate_peers cp
+               INNER JOIN direct_messages dm ON dm.id = cp.last_message_id
+               LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
+               LEFT JOIN user_profiles up ON up.user_id = cp.peer_id
+               ORDER BY dm.created_at DESC, dm.id DESC
+               LIMIT 20`,
+            ).bind(
+              user.id,
+              user.id,
+              user.id,
+              user.id,
+              user.id,
+              user.id,
+              ...likePatterns,
+              user.id,
+              user.id,
+            )
+          : c.env.DB.prepare(
+              `WITH candidate_peers AS (
+                 SELECT
+                   u.id AS peer_id,
+                   u.nickname AS peer_nickname,
+                   u.avatar_seed AS peer_avatar_seed,
+                   COALESCE(dcs.request_status, 'accepted') AS request_status,
+                   CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
+                   (
+                     SELECT dm_last.id
+                     FROM direct_messages dm_last
+                     WHERE dm_last.conversation_key = CASE WHEN ? < u.id THEN ? || ':' || u.id ELSE u.id || ':' || ? END
+                       AND ((dm_last.sender_id = ? AND dm_last.deleted_by_sender = 0)
+                            OR (dm_last.receiver_id = ? AND dm_last.deleted_by_receiver = 0))
+                     ORDER BY dm_last.created_at DESC, dm_last.id DESC
+                     LIMIT 1
+                   ) AS last_message_id
+                 FROM users u
+                 LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ? AND dcs.peer_id = u.id
+                 WHERE u.id != ?
+                   AND ${nicknameLikeClause}
+                   AND NOT EXISTS (
+                     SELECT 1 FROM user_blocks ub
+                     WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
+                   )
+                   AND ${boxClause}
+               )
+               SELECT
+                 dm.id,
+                 dm.sender_id,
+                 dm.content,
+                 dm.images_json,
+                 dm.recalled_at,
+                 dmps.post_id AS shared_post_id,
+                 dm.created_at,
+                 (
+                   SELECT COUNT(*)
+                   FROM direct_messages dm_u
+                   WHERE dm_u.receiver_id = ?
+                     AND dm_u.is_read = 0
+                     AND dm_u.sender_id = cp.peer_id
+                     AND dm_u.deleted_by_receiver = 0
+                     AND dm_u.recalled_at IS NULL
+                 ) AS unread_count,
+                 0 AS total_unread,
+                 0 AS total_conversations,
+                 cp.request_status,
+                 cp.is_muted,
+                 cp.peer_id,
+                 cp.peer_nickname,
+                 cp.peer_avatar_seed,
+                 COALESCE(up.avatar_url, '') AS peer_avatar_url,
+                 COALESCE(up.bio, '') AS peer_bio
+               FROM candidate_peers cp
+               INNER JOIN direct_messages dm ON dm.id = cp.last_message_id
+               LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
+               LEFT JOIN user_profiles up ON up.user_id = cp.peer_id
+               ORDER BY dm.created_at DESC, dm.id DESC
+               LIMIT 20`,
+            ).bind(
+              user.id,
+              user.id,
+              user.id,
+              user.id,
+              user.id,
+              user.id,
+              user.id,
+              ...likePatterns,
+              user.id,
+              user.id,
+            );
 
       const [msgRes, convRes] = await c.env.DB.batch([
         messagesStmt,
