@@ -93,6 +93,7 @@ import {
   api,
   type CommentActivityItem,
   type FollowUserItem,
+  type ModerationListSourceRef,
   type PollSummary,
   type PostImageItem,
   type PostItem,
@@ -1581,6 +1582,180 @@ const ProfileSearchInput = React.memo(function ProfileSearchInput({
   );
 });
 
+interface ProfileModerationBannerProps {
+  kind: 'block' | 'mute';
+  variant: 'danger' | 'warning';
+  modLists: ModerationListSourceRef[];
+  isDirectlyActive?: boolean;
+  muteNotifications?: boolean;
+  safetyBusy: boolean;
+  onOpenModerationList?: (listId: string) => void;
+  onRelease: () => void;
+}
+
+const ProfileModerationBanner = React.memo(function ProfileModerationBanner({
+  kind,
+  variant,
+  modLists,
+  isDirectlyActive,
+  muteNotifications,
+  safetyBusy,
+  onOpenModerationList,
+  onRelease,
+}: ProfileModerationBannerProps) {
+  const hasModLists = modLists.length > 0;
+  const isDirectly = isDirectlyActive ?? !hasModLists;
+
+  const renderModerationListLinks = () =>
+    modLists.map((list) => (
+      <a
+        key={list.id}
+        href={buildModerationListHref(list.id)}
+        data-testid={`profile-modlist-${kind}-link-${list.id}`}
+        onClick={(e) => {
+          if (onOpenModerationList) {
+            handleClientNavigation(e, () => onOpenModerationList(list.id));
+          }
+        }}
+        className="inline-flex items-center gap-0.5 font-semibold underline decoration-current/60 underline-offset-2 hover:opacity-80"
+      >
+        <span>「{list.name}」</span>
+        <ExternalLink className="h-3 w-3 shrink-0" />
+      </a>
+    ));
+
+  const manageLinkToneClassName =
+    variant === 'danger'
+      ? 'border-danger-border text-danger-fg hover:bg-danger-bg'
+      : 'border-warning-border text-warning-fg hover:bg-warning-bg';
+
+  const releaseTestId =
+    kind === 'block' ? 'profile-unblock-btn' : 'profile-unmute-btn';
+  const releaseLabel =
+    kind === 'block'
+      ? hasModLists
+        ? '解除个人拉黑'
+        : '解除拉黑'
+      : hasModLists
+        ? '取消个人屏蔽'
+        : '取消屏蔽';
+
+  return (
+    <Banner
+      variant={variant}
+      data-testid={
+        hasModLists
+          ? `profile-modlist-${kind}-banner`
+          : `profile-direct-${kind}-banner`
+      }
+      className="mt-4 flex flex-wrap items-center justify-between gap-2"
+    >
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+        {isDirectly && !hasModLists && (
+          <span>
+            {kind === 'block' ? (
+              '你已拉黑该用户，已解除关注并阻断私信与评论互动。'
+            ) : (
+              <>
+                你已屏蔽该用户
+                {muteNotifications ? '（已静音通知）' : ''}
+                ，首页动态流将隐藏其内容。
+              </>
+            )}
+          </span>
+        )}
+        {!isDirectly && hasModLists && (
+          <>
+            <span>
+              {kind === 'block'
+                ? '该用户已被你订阅的治理名单拉黑，已阻断关注、私信与评论互动：'
+                : '该用户已被你订阅的治理名单静音，首页动态流将隐藏其内容：'}
+            </span>
+            {renderModerationListLinks()}
+          </>
+        )}
+        {isDirectly && hasModLists && (
+          <>
+            <span>
+              {kind === 'block' ? (
+                '你已个人拉黑该用户，且该用户同时位于已订阅的治理名单'
+              ) : (
+                <>
+                  你已个人屏蔽该用户
+                  {muteNotifications ? '（已静音通知）' : ''}
+                  ，且该用户同时位于已订阅的静音治理名单
+                </>
+              )}
+            </span>
+            {renderModerationListLinks()}
+            <span>中。</span>
+          </>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {hasModLists && (
+          <a
+            href={buildModerationListHref(modLists[0].id)}
+            data-testid={`profile-modlist-${kind}-manage-btn`}
+            onClick={(e) => {
+              if (onOpenModerationList) {
+                handleClientNavigation(e, () =>
+                  onOpenModerationList(modLists[0].id),
+                );
+              }
+            }}
+            className={cn(
+              'inline-flex h-7 items-center gap-1 rounded-full border bg-surface px-2.5 text-xs font-medium transition',
+              manageLinkToneClassName,
+            )}
+          >
+            查看治理名单
+            <ExternalLink className="h-3 w-3" />
+          </a>
+        )}
+        {isDirectly && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={safetyBusy}
+            data-testid={releaseTestId}
+            onClick={onRelease}
+            className="h-7 gap-1 px-2.5 text-xs"
+          >
+            {safetyBusy && <Loader2 className="h-3 w-3 animate-spin" />}
+            {releaseLabel}
+          </Button>
+        )}
+      </div>
+    </Banner>
+  );
+});
+
+function applyBlockedProfileState(
+  prev: PublicUserProfile,
+  counts?: { followersCount: number; followingCount: number },
+): PublicUserProfile {
+  return {
+    ...prev,
+    isBlockedByMe: true,
+    isDirectlyBlockedByMe: true,
+    isFollowing: false,
+    postsCount: 0,
+    mediaCount: 0,
+    likesCount: 0,
+    commentsCount: 0,
+    repliesCount: 0,
+    featuredTags: [],
+    ...(counts
+      ? {
+          followersCount: counts.followersCount,
+          followingCount: counts.followingCount,
+        }
+      : {}),
+  };
+}
+
 function ProfileViewInner({
   hidden = false,
   userId,
@@ -1784,6 +1959,21 @@ function ProfileViewInner({
     setSelectedFeaturedTag(null);
   }, []);
 
+  const renderFilterEmptyResetButton = (testId: string) =>
+    isFilteringActive ? (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        data-testid={testId}
+        onClick={handleResetProfileSearch}
+        className="gap-1.5"
+      >
+        <RotateCcw className="h-3.5 w-3.5" />
+        重置筛选
+      </Button>
+    ) : undefined;
+
   const handleEnsureSearchableTab = React.useCallback(() => {
     setActiveTab('posts');
   }, []);
@@ -1974,6 +2164,28 @@ function ProfileViewInner({
     }
   }, [activity.reset, userId, refreshKey]);
 
+  const refreshProfileActivitySilent = React.useCallback(() => {
+    if (effectiveTab === 'starter-packs' || effectiveTab === 'lists') {
+      return;
+    }
+    void activity.refreshSilent(async (offset, limit) => {
+      const res = await api.getUserActivity(
+        userId,
+        effectiveTab,
+        limit,
+        offset,
+        buildProfileActivitySearchParams(
+          effectiveTab,
+          activeSearchFiltersRef.current,
+        ),
+      );
+      return {
+        items: res.items,
+        total: res.total,
+      };
+    });
+  }, [activity.refreshSilent, effectiveTab, userId]);
+
   useSafetySync((event) => {
     if (isThreadMuteSafetyAction(event.action) && event.rootPostId) {
       const nextMuted = event.action === 'thread_mute';
@@ -1996,22 +2208,7 @@ function ProfileViewInner({
         effectiveTab !== 'starter-packs' &&
         effectiveTab !== 'lists'
       ) {
-        void activity.refreshSilent(async (offset, limit) => {
-          const res = await api.getUserActivity(
-            userId,
-            effectiveTab,
-            limit,
-            offset,
-            buildProfileActivitySearchParams(
-              effectiveTab,
-              activeSearchFiltersRef.current,
-            ),
-          );
-          return {
-            items: res.items,
-            total: res.total,
-          };
-        });
+        refreshProfileActivitySilent();
       }
       return;
     }
@@ -2026,22 +2223,7 @@ function ProfileViewInner({
         lastLoadedActivityKeyRef.current = null;
         return;
       }
-      void activity.refreshSilent(async (offset, limit) => {
-        const res = await api.getUserActivity(
-          userId,
-          effectiveTab,
-          limit,
-          offset,
-          buildProfileActivitySearchParams(
-            effectiveTab,
-            activeSearchFiltersRef.current,
-          ),
-        );
-        return {
-          items: res.items,
-          total: res.total,
-        };
-      });
+      refreshProfileActivitySilent();
       return;
     }
 
@@ -2061,18 +2243,7 @@ function ProfileViewInner({
     setProfile((prev) => {
       if (!prev || prev.isSelf || prev.id !== event.userId) return prev;
       if (event.action === 'block') {
-        return {
-          ...prev,
-          isBlockedByMe: true,
-          isDirectlyBlockedByMe: true,
-          isFollowing: false,
-          postsCount: 0,
-          mediaCount: 0,
-          likesCount: 0,
-          commentsCount: 0,
-          repliesCount: 0,
-          featuredTags: [],
-        };
+        return applyBlockedProfileState(prev);
       }
       if (event.action === 'unblock') {
         const stillBlockedByModList =
@@ -3881,120 +4052,19 @@ function ProfileViewInner({
               </div>
             )}
 
-          {!profile.isSelf &&
-            profile.isBlockedByMe &&
-            (() => {
-              const blockModLists = profile.blockedByModerationLists ?? [];
-              const isDirectlyBlocked =
-                profile.isDirectlyBlockedByMe ?? blockModLists.length === 0;
-              return (
-                <Banner
-                  variant="danger"
-                  data-testid={
-                    blockModLists.length > 0
-                      ? 'profile-modlist-block-banner'
-                      : 'profile-direct-block-banner'
-                  }
-                  className="mt-4 flex flex-wrap items-center justify-between gap-2"
-                >
-                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-                    {isDirectlyBlocked && blockModLists.length === 0 && (
-                      <span>
-                        你已拉黑该用户，已解除关注并阻断私信与评论互动。
-                      </span>
-                    )}
-                    {!isDirectlyBlocked && blockModLists.length > 0 && (
-                      <>
-                        <span>
-                          该用户已被你订阅的治理名单拉黑，已阻断关注、私信与评论互动：
-                        </span>
-                        {blockModLists.map((list) => (
-                          <a
-                            key={list.id}
-                            href={buildModerationListHref(list.id)}
-                            data-testid={`profile-modlist-block-link-${list.id}`}
-                            onClick={(e) => {
-                              if (onOpenModerationList) {
-                                handleClientNavigation(e, () =>
-                                  onOpenModerationList(list.id),
-                                );
-                              }
-                            }}
-                            className="inline-flex items-center gap-0.5 font-semibold underline decoration-current/60 underline-offset-2 hover:opacity-80"
-                          >
-                            <span>「{list.name}」</span>
-                            <ExternalLink className="h-3 w-3 shrink-0" />
-                          </a>
-                        ))}
-                      </>
-                    )}
-                    {isDirectlyBlocked && blockModLists.length > 0 && (
-                      <>
-                        <span>
-                          你已个人拉黑该用户，且该用户同时位于已订阅的治理名单
-                        </span>
-                        {blockModLists.map((list) => (
-                          <a
-                            key={list.id}
-                            href={buildModerationListHref(list.id)}
-                            data-testid={`profile-modlist-block-link-${list.id}`}
-                            onClick={(e) => {
-                              if (onOpenModerationList) {
-                                handleClientNavigation(e, () =>
-                                  onOpenModerationList(list.id),
-                                );
-                              }
-                            }}
-                            className="inline-flex items-center gap-0.5 font-semibold underline decoration-current/60 underline-offset-2 hover:opacity-80"
-                          >
-                            <span>「{list.name}」</span>
-                            <ExternalLink className="h-3 w-3 shrink-0" />
-                          </a>
-                        ))}
-                        <span>中。</span>
-                      </>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {blockModLists.length > 0 && (
-                      <a
-                        href={buildModerationListHref(blockModLists[0].id)}
-                        data-testid="profile-modlist-block-manage-btn"
-                        onClick={(e) => {
-                          if (onOpenModerationList) {
-                            handleClientNavigation(e, () =>
-                              onOpenModerationList(blockModLists[0].id),
-                            );
-                          }
-                        }}
-                        className="inline-flex h-7 items-center gap-1 rounded-full border border-danger-border bg-surface px-2.5 text-xs font-medium text-danger-fg transition hover:bg-danger-bg"
-                      >
-                        查看治理名单
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
-                    {isDirectlyBlocked && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={safetyBusy}
-                        data-testid="profile-unblock-btn"
-                        onClick={() => {
-                          void handleUnblockProfile();
-                        }}
-                        className="h-7 gap-1 px-2.5 text-xs"
-                      >
-                        {safetyBusy && (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        )}
-                        {blockModLists.length > 0 ? '解除个人拉黑' : '解除拉黑'}
-                      </Button>
-                    )}
-                  </div>
-                </Banner>
-              );
-            })()}
+          {!profile.isSelf && profile.isBlockedByMe && (
+            <ProfileModerationBanner
+              kind="block"
+              variant="danger"
+              modLists={profile.blockedByModerationLists ?? []}
+              isDirectlyActive={profile.isDirectlyBlockedByMe}
+              safetyBusy={safetyBusy}
+              onOpenModerationList={onOpenModerationList}
+              onRelease={() => {
+                void handleUnblockProfile();
+              }}
+            />
+          )}
 
           {!profile.isSelf &&
             !profile.isBlockedByMe &&
@@ -4020,121 +4090,20 @@ function ProfileViewInner({
             );
           })()}
 
-          {!profile.isSelf &&
-            profile.isMutedByMe &&
-            (() => {
-              const muteModLists = profile.mutedByModerationLists ?? [];
-              const isDirectlyMuted =
-                profile.isDirectlyMutedByMe ?? muteModLists.length === 0;
-              return (
-                <Banner
-                  variant="warning"
-                  data-testid={
-                    muteModLists.length > 0
-                      ? 'profile-modlist-mute-banner'
-                      : 'profile-direct-mute-banner'
-                  }
-                  className="mt-4 flex flex-wrap items-center justify-between gap-2"
-                >
-                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-                    {isDirectlyMuted && muteModLists.length === 0 && (
-                      <span>
-                        你已屏蔽该用户
-                        {profile.muteNotifications ? '（已静音通知）' : ''}
-                        ，首页动态流将隐藏其内容。
-                      </span>
-                    )}
-                    {!isDirectlyMuted && muteModLists.length > 0 && (
-                      <>
-                        <span>
-                          该用户已被你订阅的治理名单静音，首页动态流将隐藏其内容：
-                        </span>
-                        {muteModLists.map((list) => (
-                          <a
-                            key={list.id}
-                            href={buildModerationListHref(list.id)}
-                            data-testid={`profile-modlist-mute-link-${list.id}`}
-                            onClick={(e) => {
-                              if (onOpenModerationList) {
-                                handleClientNavigation(e, () =>
-                                  onOpenModerationList(list.id),
-                                );
-                              }
-                            }}
-                            className="inline-flex items-center gap-0.5 font-semibold underline decoration-current/60 underline-offset-2 hover:opacity-80"
-                          >
-                            <span>「{list.name}」</span>
-                            <ExternalLink className="h-3 w-3 shrink-0" />
-                          </a>
-                        ))}
-                      </>
-                    )}
-                    {isDirectlyMuted && muteModLists.length > 0 && (
-                      <>
-                        <span>
-                          你已个人屏蔽该用户
-                          {profile.muteNotifications ? '（已静音通知）' : ''}
-                          ，且该用户同时位于已订阅的静音治理名单
-                        </span>
-                        {muteModLists.map((list) => (
-                          <a
-                            key={list.id}
-                            href={buildModerationListHref(list.id)}
-                            data-testid={`profile-modlist-mute-link-${list.id}`}
-                            onClick={(e) => {
-                              if (onOpenModerationList) {
-                                handleClientNavigation(e, () =>
-                                  onOpenModerationList(list.id),
-                                );
-                              }
-                            }}
-                            className="inline-flex items-center gap-0.5 font-semibold underline decoration-current/60 underline-offset-2 hover:opacity-80"
-                          >
-                            <span>「{list.name}」</span>
-                            <ExternalLink className="h-3 w-3 shrink-0" />
-                          </a>
-                        ))}
-                        <span>中。</span>
-                      </>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {muteModLists.length > 0 && (
-                      <a
-                        href={buildModerationListHref(muteModLists[0].id)}
-                        data-testid="profile-modlist-mute-manage-btn"
-                        onClick={(e) => {
-                          if (onOpenModerationList) {
-                            handleClientNavigation(e, () =>
-                              onOpenModerationList(muteModLists[0].id),
-                            );
-                          }
-                        }}
-                        className="inline-flex h-7 items-center gap-1 rounded-full border border-warning-border bg-surface px-2.5 text-xs font-medium text-warning-fg transition hover:bg-warning-bg"
-                      >
-                        查看治理名单
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
-                    {isDirectlyMuted && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={safetyBusy}
-                        data-testid="profile-unmute-btn"
-                        onClick={() => {
-                          void handleUnmuteProfile();
-                        }}
-                        className="h-7 px-2.5 text-xs"
-                      >
-                        {muteModLists.length > 0 ? '取消个人屏蔽' : '取消屏蔽'}
-                      </Button>
-                    )}
-                  </div>
-                </Banner>
-              );
-            })()}
+          {!profile.isSelf && profile.isMutedByMe && (
+            <ProfileModerationBanner
+              kind="mute"
+              variant="warning"
+              modLists={profile.mutedByModerationLists ?? []}
+              isDirectlyActive={profile.isDirectlyMutedByMe}
+              muteNotifications={profile.muteNotifications}
+              safetyBusy={safetyBusy}
+              onOpenModerationList={onOpenModerationList}
+              onRelease={() => {
+                void handleUnmuteProfile();
+              }}
+            />
+          )}
 
           <p className="mt-4 text-sm leading-relaxed text-ink-secondary">
             {profile.bio || '这个人很低调，还没有填写个人简介 ✨'}
@@ -4668,21 +4637,9 @@ function ProfileViewInner({
                       ? '没有找到符合当前筛选条件的动态'
                       : '还没有发布过图文动态'
                   }
-                  emptyAction={
-                    isFilteringActive ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        data-testid="profile-search-empty-reset-btn"
-                        onClick={handleResetProfileSearch}
-                        className="gap-1.5"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        重置筛选
-                      </Button>
-                    ) : undefined
-                  }
+                  emptyAction={renderFilterEmptyResetButton(
+                    'profile-search-empty-reset-btn',
+                  )}
                   posts={activity.items as PostItem[]}
                   pagination={activityPagination}
                   profileUserId={profile.id}
@@ -4720,21 +4677,9 @@ function ProfileViewInner({
                       ? '没有找到符合当前筛选条件的含图动态'
                       : '还没有发布过含图动态'
                   }
-                  emptyAction={
-                    isFilteringActive ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        data-testid="profile-media-search-empty-reset-btn"
-                        onClick={handleResetProfileSearch}
-                        className="gap-1.5"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        重置筛选
-                      </Button>
-                    ) : undefined
-                  }
+                  emptyAction={renderFilterEmptyResetButton(
+                    'profile-media-search-empty-reset-btn',
+                  )}
                   onOpenPost={onOpenPost}
                   pagination={activityPagination}
                 />
@@ -5186,19 +5131,10 @@ function ProfileViewInner({
                 invalidateUserHoverCardCache(profile.id);
                 setProfile((prev) =>
                   prev
-                    ? {
-                        ...prev,
-                        isBlockedByMe: true,
-                        isDirectlyBlockedByMe: true,
-                        isFollowing: false,
-                        postsCount: 0,
-                        mediaCount: 0,
-                        likesCount: 0,
-                        commentsCount: 0,
-                        repliesCount: 0,
+                    ? applyBlockedProfileState(prev, {
                         followersCount: res.followersCount,
                         followingCount: res.followingCount,
-                      }
+                      })
                     : prev,
                 );
                 emitSafetySync({
@@ -5275,20 +5211,7 @@ function ProfileViewInner({
             }}
             onQuickBlocked={() => {
               setProfile((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      isBlockedByMe: true,
-                      isDirectlyBlockedByMe: true,
-                      isFollowing: false,
-                      postsCount: 0,
-                      mediaCount: 0,
-                      likesCount: 0,
-                      commentsCount: 0,
-                      repliesCount: 0,
-                      featuredTags: [],
-                    }
-                  : prev,
+                prev ? applyBlockedProfileState(prev) : prev,
               );
             }}
           />
