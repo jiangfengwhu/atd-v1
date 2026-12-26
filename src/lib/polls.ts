@@ -4,7 +4,10 @@ import type {
   ExecutionContext,
 } from '@cloudflare/workers-types';
 import type { Bindings } from '../types';
-import { createOrUpdateNotificationsBatch } from './notifications';
+import {
+  type CreateOrUpdateNotificationsBatchParams,
+  createOrUpdateNotificationsMultiBatch,
+} from './notifications';
 import {
   createScheduledBatchRealtimeBudget,
   type RealtimePushBudget,
@@ -215,25 +218,42 @@ export function buildCreatePollStatements(
   };
 }
 
-export function buildDeletePostPollStatements(
+export function buildDeletePostsPollsStatements(
   db: D1Database,
-  postId: string,
+  postIds: readonly string[],
 ): D1PreparedStatement[] {
+  const uniqueIds = Array.from(
+    new Set(postIds.filter((id) => typeof id === 'string' && id.length > 0)),
+  );
+  if (uniqueIds.length === 0) {
+    return [];
+  }
+
+  const placeholders = uniqueIds.map(() => '?').join(', ');
   return [
     db
       .prepare(
         `DELETE FROM post_poll_votes
-         WHERE poll_id IN (SELECT id FROM post_polls WHERE post_id = ?)`,
+         WHERE poll_id IN (SELECT id FROM post_polls WHERE post_id IN (${placeholders}))`,
       )
-      .bind(postId),
+      .bind(...uniqueIds),
     db
       .prepare(
         `DELETE FROM post_poll_options
-         WHERE poll_id IN (SELECT id FROM post_polls WHERE post_id = ?)`,
+         WHERE poll_id IN (SELECT id FROM post_polls WHERE post_id IN (${placeholders}))`,
       )
-      .bind(postId),
-    db.prepare('DELETE FROM post_polls WHERE post_id = ?').bind(postId),
+      .bind(...uniqueIds),
+    db
+      .prepare(`DELETE FROM post_polls WHERE post_id IN (${placeholders})`)
+      .bind(...uniqueIds),
   ];
+}
+
+export function buildDeletePostPollStatements(
+  db: D1Database,
+  postId: string,
+): D1PreparedStatement[] {
+  return buildDeletePostsPollsStatements(db, [postId]);
 }
 
 export function buildPollsStatementsForPostIds(
@@ -583,6 +603,9 @@ export async function runExpiredPollNotificationsBatch(
   let notificationsInserted = 0;
   let failedPolls = 0;
 
+  const fanoutPollRows: DueExpiredPollRow[] = [];
+  const fanoutItems: CreateOrUpdateNotificationsBatchParams[] = [];
+
   for (const poll of claimedActiveRows) {
     const authorId = poll.post_author_id;
     if (!authorId) {
@@ -597,26 +620,43 @@ export async function runExpiredPollNotificationsBatch(
       options: pollOptions,
     });
 
-    try {
-      const batchRes = await createOrUpdateNotificationsBatch(env, {
-        recipientIds,
-        actorId: authorId,
-        type: 'poll',
-        postId: poll.post_id,
-        contentPreview,
-        nowIso,
-        realtimeBudget: sharedRealtimeBudget,
-        webPushBudget: sharedWebPushBudget,
-        webPushFetchImpl: options?.webPushFetchImpl,
-      });
+    fanoutPollRows.push(poll);
+    fanoutItems.push({
+      recipientIds,
+      actorId: authorId,
+      type: 'poll',
+      postId: poll.post_id,
+      contentPreview,
+      nowIso,
+      realtimeBudget: sharedRealtimeBudget,
+      webPushBudget: sharedWebPushBudget,
+      webPushFetchImpl: options?.webPushFetchImpl,
+    });
+  }
+
+  const fanoutOutcomes = await createOrUpdateNotificationsMultiBatch(
+    env,
+    fanoutItems,
+    {
+      itemChunkSize: 10,
+      realtimeBudget: sharedRealtimeBudget,
+      webPushBudget: sharedWebPushBudget,
+      webPushFetchImpl: options?.webPushFetchImpl,
+    },
+  );
+
+  for (let i = 0; i < fanoutOutcomes.length; i += 1) {
+    const outcome = fanoutOutcomes[i];
+    if (outcome.ok) {
       notifiedPolls += 1;
-      notificationsInserted += batchRes.insertedCount;
-    } catch (err) {
+      notificationsInserted += outcome.result.insertedCount;
+    } else {
       failedPolls += 1;
+      const poll = fanoutPollRows[i];
       console.error('Failed to fan out expired poll notifications:', {
-        pollId: poll.id,
-        postId: poll.post_id,
-        error: err,
+        pollId: poll?.id,
+        postId: poll?.post_id,
+        error: outcome.error,
       });
     }
   }

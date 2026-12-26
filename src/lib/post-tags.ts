@@ -93,6 +93,80 @@ export function buildTopicHeatDeltaStatement(
 }
 
 /**
+ * Returns statements that atomically subtract deleted public posts' counts and heat_score
+ * contributions from topic_stats (accurately aggregated per tag across all posts in the batch),
+ * prune zero-post rows, and remove post_tags rows.
+ * Non-public posts only remove their post_tags rows without mutating topic_stats.
+ * Must be placed BEFORE deleting from posts / post_metrics in the same D1 batch.
+ */
+export function buildDeletePostsTagsStatements(
+  db: D1Database,
+  postIds: readonly string[],
+  updatedAt: string,
+): D1PreparedStatement[] {
+  const uniqueIds = Array.from(
+    new Set(postIds.filter((id) => typeof id === 'string' && id.length > 0)),
+  );
+  if (uniqueIds.length === 0) {
+    return [];
+  }
+
+  const placeholders = uniqueIds.map(() => '?').join(', ');
+
+  return [
+    db
+      .prepare(
+        `UPDATE topic_stats
+         SET posts_count = MAX(0, topic_stats.posts_count - agg.deleted_count),
+             heat_score = CASE
+               WHEN topic_stats.posts_count <= agg.deleted_count THEN 0
+               ELSE MAX(0, topic_stats.heat_score - agg.deleted_heat)
+             END,
+             updated_at = ?
+         FROM (
+           SELECT
+             pt.tag AS tag,
+             COUNT(*) AS deleted_count,
+             SUM(
+               ${TOPIC_BASE_HEAT}
+               + COALESCE(p.likes_count, 0) * ${TOPIC_HEAT_WEIGHTS.like}
+               + COALESCE(p.comments_count, 0) * ${TOPIC_HEAT_WEIGHTS.comment}
+               + COALESCE(pm.views_count, 0) * ${TOPIC_HEAT_WEIGHTS.view}
+               + COALESCE(pm.bookmarks_count, 0) * ${TOPIC_HEAT_WEIGHTS.bookmark}
+               + COALESCE(pm.shares_count, 0) * ${TOPIC_HEAT_WEIGHTS.share}
+               + COALESCE(pm.reposts_count, 0) * ${TOPIC_HEAT_WEIGHTS.repost}
+               + COALESCE(pm.quotes_count, 0) * ${TOPIC_HEAT_WEIGHTS.quote}
+             ) AS deleted_heat
+           FROM post_tags pt
+           JOIN posts p ON p.id = pt.post_id
+           LEFT JOIN post_metrics pm ON pm.post_id = p.id
+           WHERE pt.post_id IN (${placeholders})
+             AND p.visibility = 'public'
+           GROUP BY pt.tag
+         ) AS agg
+         WHERE topic_stats.tag = agg.tag`,
+      )
+      .bind(updatedAt, ...uniqueIds),
+    db
+      .prepare(
+        `DELETE FROM topic_stats
+         WHERE posts_count <= 0
+           AND tag IN (
+             SELECT pt.tag
+             FROM post_tags pt
+             JOIN posts p ON p.id = pt.post_id
+             WHERE pt.post_id IN (${placeholders})
+               AND p.visibility = 'public'
+           )`,
+      )
+      .bind(...uniqueIds),
+    db
+      .prepare(`DELETE FROM post_tags WHERE post_id IN (${placeholders})`)
+      .bind(...uniqueIds),
+  ];
+}
+
+/**
  * Returns statements that atomically subtract a deleted public post's count and heat_score
  * contribution from topic_stats, prune zero-post rows, and remove post_tags rows.
  * Non-public posts only remove their post_tags rows without mutating topic_stats.
@@ -103,59 +177,7 @@ export function buildDeletePostTagsStatements(
   postId: string,
   updatedAt: string,
 ): D1PreparedStatement[] {
-  return [
-    db
-      .prepare(
-        `UPDATE topic_stats
-         SET posts_count = MAX(0, posts_count - 1),
-             heat_score = CASE
-               WHEN posts_count <= 1 THEN 0
-               ELSE MAX(
-                 0,
-                 heat_score - COALESCE(
-                   (
-                     SELECT
-                       ${TOPIC_BASE_HEAT}
-                       + COALESCE(p.likes_count, 0) * ${TOPIC_HEAT_WEIGHTS.like}
-                       + COALESCE(p.comments_count, 0) * ${TOPIC_HEAT_WEIGHTS.comment}
-                       + COALESCE(pm.views_count, 0) * ${TOPIC_HEAT_WEIGHTS.view}
-                       + COALESCE(pm.bookmarks_count, 0) * ${TOPIC_HEAT_WEIGHTS.bookmark}
-                       + COALESCE(pm.shares_count, 0) * ${TOPIC_HEAT_WEIGHTS.share}
-                       + COALESCE(pm.reposts_count, 0) * ${TOPIC_HEAT_WEIGHTS.repost}
-                       + COALESCE(pm.quotes_count, 0) * ${TOPIC_HEAT_WEIGHTS.quote}
-                     FROM posts p
-                     LEFT JOIN post_metrics pm ON pm.post_id = p.id
-                     WHERE p.id = ?
-                   ),
-                   0
-                 )
-               )
-             END,
-             updated_at = ?
-         WHERE tag IN (
-           SELECT pt.tag
-           FROM post_tags pt
-           JOIN posts p ON p.id = pt.post_id
-           WHERE pt.post_id = ?
-             AND p.visibility = 'public'
-         )`,
-      )
-      .bind(postId, updatedAt, postId),
-    db
-      .prepare(
-        `DELETE FROM topic_stats
-         WHERE posts_count <= 0
-           AND tag IN (
-             SELECT pt.tag
-             FROM post_tags pt
-             JOIN posts p ON p.id = pt.post_id
-             WHERE pt.post_id = ?
-               AND p.visibility = 'public'
-           )`,
-      )
-      .bind(postId),
-    db.prepare('DELETE FROM post_tags WHERE post_id = ?').bind(postId),
-  ];
+  return buildDeletePostsTagsStatements(db, [postId], updatedAt);
 }
 
 const POST_HEAT_SUBQUERY_SQL = `(
