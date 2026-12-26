@@ -1,4 +1,6 @@
 import { BarChart3, Plus, Trash2, X } from 'lucide-react';
+import * as React from 'react';
+import { Switch } from '@/components/ui/Switch';
 import type { CreatePollPayload } from '@/lib/apiTypes';
 import { cn } from '@/lib/utils';
 
@@ -50,6 +52,8 @@ export function ComposerPollEditor({
   onToggleMultiple,
   onChangeDuration,
 }: ComposerPollEditorProps) {
+  const multipleSwitchId = React.useId();
+
   return (
     <div
       data-testid="composer-poll-panel"
@@ -147,22 +151,27 @@ export function ComposerPollEditor({
             </button>
           )}
 
-          <button
-            type="button"
-            role="switch"
-            aria-checked={pollMultiple}
-            disabled={submitting}
-            data-testid="composer-poll-multiple-toggle"
-            onClick={onToggleMultiple}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-50',
-              pollMultiple
-                ? 'border-accent bg-accent-soft text-accent-text'
-                : 'border-line-subtle bg-surface text-ink-secondary hover:bg-surface-muted',
-            )}
-          >
-            <span>{pollMultiple ? '多选模式' : '单选模式'}</span>
-          </button>
+          <div className="inline-flex items-center gap-1.5">
+            <Switch
+              id={multipleSwitchId}
+              size="sm"
+              checked={pollMultiple}
+              disabled={submitting}
+              data-testid="composer-poll-multiple-toggle"
+              aria-label="允许多选"
+              onCheckedChange={() => onToggleMultiple()}
+            />
+            <label
+              htmlFor={multipleSwitchId}
+              className={cn(
+                'cursor-pointer select-none text-[11px] font-medium transition',
+                pollMultiple ? 'text-accent-text' : 'text-ink-secondary',
+                submitting && 'cursor-not-allowed opacity-50',
+              )}
+            >
+              {pollMultiple ? '多选模式' : '单选模式'}
+            </label>
+          </div>
         </div>
 
         <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-muted">

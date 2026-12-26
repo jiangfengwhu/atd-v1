@@ -20,6 +20,7 @@ import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { UserCandidateSearchPicker } from '@/components/UserCandidateSearchPicker';
+import { Badge } from '@/components/ui/badge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -711,12 +712,13 @@ export function UserListsManagerPanel({
                           {item.name}
                         </span>
                         {item.isExclusive && (
-                          <span
+                          <Badge
+                            variant="warning"
                             data-testid={`lists-manager-item-exclusive-badge-${item.id}`}
-                            className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+                            className="px-1.5 text-[10px]"
                           >
                             独占
-                          </span>
+                          </Badge>
                         )}
                       </div>
                       <span className="mt-0.5 text-[11px] text-ink-muted">
@@ -856,13 +858,14 @@ export function UserListsManagerPanel({
                           {selectedList.name}
                         </h3>
                         {selectedList.isExclusive && (
-                          <span
+                          <Badge
+                            variant="warning"
                             data-testid="lists-manager-detail-exclusive-badge"
-                            className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300"
+                            className="px-2"
                           >
                             <EyeOff className="h-3 w-3" />
                             独占
-                          </span>
+                          </Badge>
                         )}
                         <span
                           data-testid="lists-manager-detail-replies-policy"

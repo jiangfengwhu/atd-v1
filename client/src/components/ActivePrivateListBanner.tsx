@@ -1,4 +1,5 @@
 import { Edit3, EyeOff, Lock } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import type { UserListItem } from '@/lib/api';
 import { getUserListRepliesPolicyShortLabel } from '@/lib/userListPolicy';
@@ -26,13 +27,14 @@ export function ActivePrivateListBanner({
             私密列表
           </span>
           {activeList?.isExclusive && (
-            <span
+            <Badge
+              variant="warning"
               data-testid="active-list-exclusive-badge"
-              className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300"
+              className="px-2"
             >
               <EyeOff className="h-3 w-3" />
               独占
-            </span>
+            </Badge>
           )}
           <h2 className="truncate text-sm font-bold text-ink-primary">
             {activeList?.name ?? '自定义列表'}

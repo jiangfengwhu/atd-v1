@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { ComposerPollEditor } from '@/components/ComposerPollEditor';
 import { Switch } from '@/components/ui/Switch';
 import { getSubmitShortcutLabel, isApplePlatform } from '@/lib/platform';
 
@@ -108,4 +109,33 @@ test('Switch exposes saving indicator, aria-busy, data-saving, and disabled stat
   assert.match(savingHtml, /data-saving="true"/);
   assert.match(savingHtml, /disabled=""/);
   assert.match(savingHtml, /<svg[^>]*animate-spin[^>]*aria-hidden="true"/);
+});
+
+test('ComposerPollEditor uses shared Switch (size=sm) for multiple-choice toggle', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(ComposerPollEditor, {
+      pollOptions: [
+        { id: 'opt-1', label: '选项一' },
+        { id: 'opt-2', label: '选项二' },
+      ],
+      pollMultiple: true,
+      pollDurationSeconds: 86400,
+      autoImageUrl: '',
+      submitting: false,
+      onRemovePoll: () => {},
+      onRestoreAutoImage: () => {},
+      onChangeOption: () => {},
+      onRemoveOption: () => {},
+      onAddOption: () => {},
+      onToggleMultiple: () => {},
+      onChangeDuration: () => {},
+    }),
+  );
+  assert.match(html, /role="switch"/);
+  assert.match(html, /aria-checked="true"/);
+  assert.match(html, /data-testid="composer-poll-multiple-toggle"/);
+  assert.match(html, /aria-label="允许多选"/);
+  assert.match(html, /h-5 w-9/);
+  assert.match(html, /translate-x-\[18px\]/);
+  assert.match(html, /多选模式/);
 });

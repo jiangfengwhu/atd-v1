@@ -4145,13 +4145,13 @@ function ProfileViewInner({
                     }
                     className={
                       isVerified
-                        ? 'inline-flex max-w-full items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-700 transition hover:border-emerald-500/60 hover:bg-emerald-500/15 dark:border-emerald-400/35 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:border-emerald-400/55'
+                        ? 'inline-flex max-w-full items-center gap-1.5 rounded-full border border-success-border/50 bg-success-bg/75 px-3 py-1 text-xs font-medium text-success-fg transition hover:border-success-border/80 hover:bg-success-bg'
                         : 'inline-flex max-w-full items-center gap-1.5 rounded-full border border-line-subtle bg-surface-subtle px-3 py-1 text-xs font-medium text-ink-secondary transition hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent-text'
                     }
                   >
                     {isVerified ? (
                       <CheckCircle2
-                        className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                        className="h-3.5 w-3.5 shrink-0 text-success-fg"
                         aria-hidden="true"
                       />
                     ) : (

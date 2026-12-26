@@ -1,4 +1,5 @@
 import { SlidersHorizontal } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import {
   type FollowingFeedFilterPreferences,
   getActiveFollowingFeedFilters,
@@ -34,19 +35,26 @@ export function FollowingFeedFilterStatusBar({
           <SlidersHorizontal className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>过滤生效中</span>
         </span>
-        {activeFilters.map((badge) => (
-          <span
-            key={badge.key}
-            data-testid={badge.testId}
-            className={
-              badge.key === 'exclusiveLists'
-                ? 'inline-flex items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300'
-                : 'inline-flex items-center rounded-full bg-accent-soft/70 px-2 py-0.5 text-[11px] font-semibold text-accent-text'
-            }
-          >
-            {badge.label}
-          </span>
-        ))}
+        {activeFilters.map((badge) =>
+          badge.key === 'exclusiveLists' ? (
+            <Badge
+              key={badge.key}
+              variant="warning"
+              data-testid={badge.testId}
+              className="px-2"
+            >
+              {badge.label}
+            </Badge>
+          ) : (
+            <span
+              key={badge.key}
+              data-testid={badge.testId}
+              className="inline-flex items-center rounded-full bg-accent-soft/70 px-2 py-0.5 text-[11px] font-semibold text-accent-text"
+            >
+              {badge.label}
+            </span>
+          ),
+        )}
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {exclusiveListsCount > 0 && onOpenListsManager && (
@@ -54,7 +62,7 @@ export function FollowingFeedFilterStatusBar({
             type="button"
             data-testid="following-filter-manage-lists-btn"
             onClick={onOpenListsManager}
-            className="inline-flex shrink-0 items-center gap-1 rounded-xl px-2 py-1 text-xs font-semibold text-amber-700 transition hover:bg-amber-500/10 dark:text-amber-300"
+            className="inline-flex shrink-0 items-center gap-1 rounded-xl px-2 py-1 text-xs font-semibold text-warning-fg transition hover:bg-warning-bg/75"
           >
             管理列表
           </button>
