@@ -10,6 +10,7 @@ import { Hono } from 'hono';
 import {
   buildEdgeSeoCacheKey,
   buildHeadTagsHtml,
+  buildHomeSeoDocument,
   buildStarterPackSeoDocument,
   buildStarterPacksIndexSeoDocument,
   buildUserSeoDocument,
@@ -601,5 +602,20 @@ describe('Starter Packs Edge SEO (/starter-packs & /starter-packs/:id)', () => {
         globalObj.HTMLRewriter = originalHtmlRewriter;
       }
     }
+  });
+
+  it('includes /starter-packs link in home page crawler fallback HTML header', async () => {
+    const db = createMockStarterPackDb({ siteName: 'dev社区' });
+    const homeDoc = await buildHomeSeoDocument(
+      db,
+      'https://community.example.com',
+      new URLSearchParams(),
+      { visitorMode: 'crawler' },
+    );
+
+    assert.equal(homeDoc.status, 200);
+    assert.ok(homeDoc.fallbackHtml.includes('href="/topics"'));
+    assert.ok(homeDoc.fallbackHtml.includes('href="/starter-packs"'));
+    assert.ok(homeDoc.fallbackHtml.includes('href="/rss.xml"'));
   });
 });

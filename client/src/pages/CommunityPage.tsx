@@ -4190,6 +4190,7 @@ export function CommunityPage() {
                           sort={sort}
                           onSelectTag={selectTopicTag}
                           onOpenTopicsIndex={() => goTopicsIndex(1)}
+                          onOpenStarterPacks={openStarterPacksEntry}
                           onOpenDiscover={() => setDiscoverDrawerOpen(true)}
                         />
                       </React.Suspense>
