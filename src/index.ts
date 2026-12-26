@@ -22,6 +22,7 @@ import { listRoutes } from './routes/lists';
 import { messageRoutes } from './routes/messages';
 import { moderationListRoutes } from './routes/moderation-lists';
 import { notificationRoutes } from './routes/notifications';
+import { embedRoutes, oembedRoutes } from './routes/oembed';
 import { postRoutes } from './routes/posts';
 import { reportRoutes } from './routes/reports';
 import { safetyRoutes } from './routes/safety';
@@ -121,6 +122,7 @@ app.route('/api/saved-searches', savedSearchRoutes);
 app.route('/api/starter-packs', starterPackRoutes);
 app.route('/api/topics', topicRoutes);
 app.route('/api/link-preview', linkPreviewRoutes);
+app.route('/api/oembed', oembedRoutes);
 app.route('/api', signalsRoutes);
 
 app.get('/api/ws', async (c) => {
@@ -162,6 +164,8 @@ app.get('/api/ws', async (c) => {
 app.all('/api/*', (c) => {
   return c.json({ error: 'API route not found' }, 404);
 });
+
+app.route('/embed', embedRoutes);
 
 app.all('*', async (c) => {
   return await handleEdgeSeoRequest(c);

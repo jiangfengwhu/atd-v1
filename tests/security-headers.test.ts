@@ -11,7 +11,9 @@ import { Hono } from 'hono';
 import {
   API_DEFAULT_CSP,
   applySecurityHeaders,
+  EMBED_HTML_CSP,
   HSTS_HEADER_VALUE,
+  isEmbedPostPath,
   SPA_CSP,
   securityHeadersMiddleware,
 } from '../src/lib/security-headers';
@@ -197,6 +199,52 @@ describe('Worker securityHeadersMiddleware & applySecurityHeaders', () => {
     assert.equal(
       wrapped.headers.get('Strict-Transport-Security'),
       HSTS_HEADER_VALUE,
+    );
+  });
+
+  it('isolates iframe embedding headers strictly to /embed/posts/:id HTML responses', async () => {
+    assert.equal(isEmbedPostPath('https://example.com/embed/posts/p1'), true);
+    assert.equal(isEmbedPostPath('https://example.com/embed/posts/p1/'), true);
+    assert.equal(isEmbedPostPath('https://example.com/embed/resize.js'), false);
+    assert.equal(isEmbedPostPath('https://example.com/posts/p1'), false);
+    assert.equal(isEmbedPostPath('https://example.com/api/oembed'), false);
+
+    const app = new Hono<AppEnv>();
+    app.use('*', securityHeadersMiddleware);
+    app.get('/embed/posts/:id', (c) =>
+      c.html('<!doctype html><html><body>embed</body></html>'),
+    );
+    app.get('/posts/:id', (c) =>
+      c.html('<!doctype html><html><body>post</body></html>'),
+    );
+    app.get('/api/oembed', (c) => c.json({ type: 'rich' }));
+
+    const embedRes = await app.fetch(
+      new Request('https://example.com/embed/posts/p1?theme=dark'),
+    );
+    assert.equal(embedRes.headers.get('X-Frame-Options'), null);
+    assert.equal(
+      embedRes.headers.get('Content-Security-Policy'),
+      EMBED_HTML_CSP,
+    );
+    assert.match(EMBED_HTML_CSP, /frame-ancestors \*/);
+    assert.match(EMBED_HTML_CSP, /object-src 'none'/);
+    assert.match(EMBED_HTML_CSP, /base-uri 'none'/);
+    assert.equal(embedRes.headers.get('X-Content-Type-Options'), 'nosniff');
+
+    const postRes = await app.fetch(
+      new Request('https://example.com/posts/p1'),
+    );
+    assert.equal(postRes.headers.get('X-Frame-Options'), 'DENY');
+    assert.equal(postRes.headers.get('Content-Security-Policy'), SPA_CSP);
+
+    const oembedRes = await app.fetch(
+      new Request('https://example.com/api/oembed'),
+    );
+    assert.equal(oembedRes.headers.get('X-Frame-Options'), 'DENY');
+    assert.equal(
+      oembedRes.headers.get('Content-Security-Policy'),
+      API_DEFAULT_CSP,
     );
   });
 });

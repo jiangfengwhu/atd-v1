@@ -139,6 +139,8 @@ export function isNoIndexPath(pathname: string): boolean {
       : pathname;
   return (
     pathname.startsWith('/api/') ||
+    normalized === '/embed' ||
+    normalized.startsWith('/embed/') ||
     normalized === '/moderation-lists' ||
     normalized.startsWith('/moderation-lists/') ||
     classifySeoRoute(pathname).kind === 'private'

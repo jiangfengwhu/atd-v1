@@ -1,0 +1,755 @@
+import type { D1Database } from '@cloudflare/workers-types';
+import { Hono } from 'hono';
+import { getSeoLanguageMetadata } from '../../shared/languages';
+import { extractPostHeadline } from '../../shared/post-headline';
+import {
+  escapeHtml,
+  type ResolvedPublicPostImage,
+  resolvePublicImageUrl,
+  resolvePublicPostImages,
+} from '../lib/edge-seo';
+import type { AppEnv } from '../types';
+import { resolveSiteOrigin, withNoIndexHeader } from './seo';
+
+export type EmbedTheme = 'auto' | 'light' | 'dark';
+
+export const OEMBED_DEFAULT_WIDTH = 550;
+export const OEMBED_MIN_WIDTH = 280;
+export const OEMBED_MAX_WIDTH = 650;
+export const OEMBED_DEFAULT_HEIGHT = 360;
+export const OEMBED_MIN_HEIGHT = 180;
+export const OEMBED_MAX_HEIGHT = 1200;
+export const OEMBED_CACHE_AGE_SECONDS = 300;
+export const EMBED_PUBLIC_CACHE_CONTROL =
+  'public, max-age=60, s-maxage=120, stale-while-revalidate=300';
+export const EMBED_NOT_FOUND_CACHE_CONTROL = 'no-store';
+export const EMBED_RESIZE_SCRIPT_CACHE_CONTROL =
+  'public, max-age=86400, stale-while-revalidate=86400';
+
+const DEFAULT_SITE_NAME = 'dev社区';
+const MAX_POST_ID_LENGTH = 128;
+
+export interface EmbedPostRow {
+  id: string;
+  author_id: string;
+  content: string;
+  image_url: string | null;
+  images_json: string | null;
+  content_warning: string | null;
+  is_sensitive: number | null;
+  language: string | null;
+  likes_count: number;
+  comments_count: number;
+  reposts_count: number;
+  shares_count: number;
+  created_at: string;
+  edited_at: string | null;
+  author_nickname: string;
+  author_avatar_url: string;
+  author_is_official: number;
+  author_official_badge: string;
+  quoted_id: string | null;
+  quoted_content: string | null;
+  quoted_created_at: string | null;
+  quoted_author_id: string | null;
+  quoted_author_nickname: string | null;
+  quoted_author_is_official: number | null;
+}
+
+interface SiteNameRow {
+  site_name: string | null;
+}
+
+export interface EmbedPostRecord {
+  siteName: string;
+  post: EmbedPostRow;
+}
+
+export interface OEmbedResponsePayload {
+  type: 'rich';
+  version: '1.0';
+  title: string;
+  author_name: string;
+  author_url: string;
+  provider_name: string;
+  provider_url: string;
+  cache_age: number;
+  width: number;
+  height: number;
+  html: string;
+}
+
+export function normalizeEmbedPostId(
+  raw: string | undefined | null,
+): string | null {
+  if (!raw) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  const normalized = decoded.trim();
+  if (
+    !normalized ||
+    normalized.length > MAX_POST_ID_LENGTH ||
+    normalized.includes('/') ||
+    normalized.includes('\\') ||
+    normalized === '.' ||
+    normalized === '..'
+  ) {
+    return null;
+  }
+  for (let i = 0; i < normalized.length; i += 1) {
+    const code = normalized.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return null;
+    }
+  }
+  return normalized;
+}
+
+export function parseOEmbedPostUrl(
+  rawUrl: string | undefined | null,
+  allowedOrigins: ReadonlyArray<string>,
+): { ok: true; postId: string; origin: string } | { ok: false; error: string } {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) {
+    return { ok: false, error: '缺少必填参数 url' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: 'url 参数格式无效' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, error: 'url 参数仅支持 http/https 协议' };
+  }
+
+  const normalizedOrigins = new Set(
+    allowedOrigins.map((origin) => origin.trim()).filter(Boolean),
+  );
+  if (!normalizedOrigins.has(parsed.origin)) {
+    return { ok: false, error: '仅支持当前站点同源的动态链接' };
+  }
+
+  const match = /^\/posts\/([^/]+)\/?$/.exec(parsed.pathname);
+  if (!match) {
+    return { ok: false, error: 'url 必须指向 /posts/:id 动态页面' };
+  }
+
+  const postId = normalizeEmbedPostId(match[1]);
+  if (!postId) {
+    return { ok: false, error: '动态 ID 参数无效' };
+  }
+
+  return { ok: true, postId, origin: parsed.origin };
+}
+
+export function parseOEmbedTheme(
+  raw: string | undefined | null,
+): { ok: true; theme: EmbedTheme } | { ok: false; error: string } {
+  if (raw === undefined || raw === null || raw.trim() === '') {
+    return { ok: true, theme: 'auto' };
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (
+    normalized === 'auto' ||
+    normalized === 'light' ||
+    normalized === 'dark'
+  ) {
+    return { ok: true, theme: normalized };
+  }
+  return {
+    ok: false,
+    error: 'theme 参数无效，仅支持 auto、light 或 dark',
+  };
+}
+
+export function normalizeEmbedPageTheme(
+  raw: string | undefined | null,
+): EmbedTheme {
+  const parsed = parseOEmbedTheme(raw);
+  return parsed.ok ? parsed.theme : 'auto';
+}
+
+export function parsePositiveDimensionParam(
+  raw: string | undefined | null,
+  paramName: 'maxwidth' | 'maxheight',
+): { ok: true; value: number | null } | { ok: false; error: string } {
+  if (raw === undefined || raw === null || raw.trim() === '') {
+    return { ok: true, value: null };
+  }
+  const trimmed = raw.trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) {
+    return { ok: false, error: `${paramName} 必须为正整数` };
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return { ok: false, error: `${paramName} 必须为正整数` };
+  }
+  return { ok: true, value: parsed };
+}
+
+export function estimateEmbedHeight(
+  post: Pick<
+    EmbedPostRow,
+    'content' | 'image_url' | 'images_json' | 'quoted_id'
+  >,
+  origin: string,
+): number {
+  let height = 220;
+  const contentLen = (post.content ?? '').trim().length;
+  if (contentLen > 120) {
+    height += Math.min(220, Math.ceil((contentLen - 120) / 3));
+  }
+  const images = resolvePublicPostImages(
+    post.images_json,
+    post.image_url,
+    origin,
+  );
+  if (images.length > 0) {
+    height += images.length === 1 ? 260 : 220;
+  }
+  if (post.quoted_id) {
+    height += 120;
+  }
+  return Math.max(OEMBED_MIN_HEIGHT, Math.min(OEMBED_MAX_HEIGHT, height));
+}
+
+export function buildEmbedIframeHtml(options: {
+  embedUrl: string;
+  width: number;
+  height: number;
+  title: string;
+}): string {
+  const safeSrc = escapeHtml(options.embedUrl);
+  const safeTitle = escapeHtml(options.title);
+  return `<iframe src="${safeSrc}" width="${options.width}" height="${options.height}" frameborder="0" style="border:0;max-width:100%;overflow:hidden;border-radius:16px;" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" title="${safeTitle}"></iframe>`;
+}
+
+export function buildOEmbedPayload(options: {
+  origin: string;
+  siteName: string;
+  post: EmbedPostRow;
+  theme: EmbedTheme;
+  maxWidth: number | null;
+  maxHeight: number | null;
+}): OEmbedResponsePayload {
+  const { origin, siteName, post, theme, maxWidth, maxHeight } = options;
+  const width = Math.max(
+    OEMBED_MIN_WIDTH,
+    Math.min(OEMBED_MAX_WIDTH, maxWidth ?? OEMBED_DEFAULT_WIDTH),
+  );
+  const estimatedHeight = estimateEmbedHeight(post, origin);
+  const height = Math.max(
+    OEMBED_MIN_HEIGHT,
+    Math.min(
+      OEMBED_MAX_HEIGHT,
+      maxHeight !== null
+        ? Math.min(estimatedHeight, maxHeight)
+        : estimatedHeight,
+    ),
+  );
+
+  const title =
+    extractPostHeadline(post.content ?? '', 80) ||
+    `${post.author_nickname} 的动态`;
+  const embedUrl = `${origin}/embed/posts/${encodeURIComponent(post.id)}${theme === 'auto' ? '' : `?theme=${encodeURIComponent(theme)}`}`;
+  const authorUrl = `${origin}/users/${encodeURIComponent(post.author_id)}`;
+
+  return {
+    type: 'rich',
+    version: '1.0',
+    title,
+    author_name: post.author_nickname,
+    author_url: authorUrl,
+    provider_name: siteName,
+    provider_url: `${origin}/`,
+    cache_age: OEMBED_CACHE_AGE_SECONDS,
+    width,
+    height,
+    html: buildEmbedIframeHtml({
+      embedUrl,
+      width,
+      height,
+      title: `${post.author_nickname} - ${siteName}`,
+    }),
+  };
+}
+
+export async function fetchPublicEmbedPost(
+  db: D1Database,
+  postId: string,
+): Promise<EmbedPostRecord | null> {
+  const [siteResult, postResult] = await db.batch([
+    db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+    db
+      .prepare(
+        `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json,
+                p.content_warning, p.is_sensitive, p.language,
+                p.likes_count, p.comments_count,
+                COALESCE(pm.reposts_count, 0) AS reposts_count,
+                COALESCE(pm.shares_count, 0) AS shares_count,
+                p.created_at, p.edited_at,
+                u.nickname AS author_nickname,
+                COALESCE(up.avatar_url, '') AS author_avatar_url,
+                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+                COALESCE(oa.badge_label, '') AS author_official_badge,
+                qp.id AS quoted_id,
+                qp.content AS quoted_content,
+                qp.created_at AS quoted_created_at,
+                qp.author_id AS quoted_author_id,
+                qu.nickname AS quoted_author_nickname,
+                CASE WHEN qoa.user_id IS NOT NULL THEN 1 ELSE 0 END AS quoted_author_is_official
+         FROM posts p
+         JOIN users u ON u.id = p.author_id
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         LEFT JOIN official_accounts oa ON oa.user_id = u.id
+         LEFT JOIN post_metrics pm ON pm.post_id = p.id
+         LEFT JOIN posts qp ON qp.id = p.quoted_post_id
+           AND qp.visibility = 'public'
+           AND NOT EXISTS (
+             SELECT 1
+             FROM detached_quotes dq
+             WHERE dq.quoted_post_id = qp.id
+               AND dq.quoting_post_id = p.id
+           )
+         LEFT JOIN users qu ON qu.id = qp.author_id AND qu.status = 'active'
+         LEFT JOIN official_accounts qoa ON qoa.user_id = qu.id
+         WHERE p.id = ?
+           AND p.visibility = 'public'
+           AND u.status = 'active'
+         LIMIT 1`,
+      )
+      .bind(postId),
+  ]);
+
+  const siteRow = (siteResult?.results?.[0] as SiteNameRow | undefined) ?? null;
+  const postRow =
+    (postResult?.results?.[0] as EmbedPostRow | undefined) ?? null;
+  if (!postRow) {
+    return null;
+  }
+
+  const siteName = siteRow?.site_name?.trim() || DEFAULT_SITE_NAME;
+  return { siteName, post: postRow };
+}
+
+function formatEmbedTimestamp(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(
+    trimmed,
+  )
+    ? `${trimmed.replace(' ', 'T')}Z`
+    : trimmed;
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) {
+    return trimmed;
+  }
+  const yyyy = date.getUTCFullYear();
+  const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(date.getUTCDate()).padStart(2, '0');
+  const hh = String(date.getUTCHours()).padStart(2, '0');
+  const mi = String(date.getUTCMinutes()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd} ${hh}:${mi} UTC`;
+}
+
+function renderEscapedContentHtml(content: string): string {
+  const normalized = content.replace(/\r\n/g, '\n').trim();
+  if (!normalized) {
+    return '';
+  }
+  const paragraphs = normalized.split(/\n{2,}/);
+  return paragraphs
+    .map((paragraph) => {
+      const escapedLines = paragraph
+        .split('\n')
+        .map((line) => escapeHtml(line))
+        .join('<br />');
+      return `<p class="embed-text">${escapedLines}</p>`;
+    })
+    .join('');
+}
+
+function renderEmbedImagesHtml(images: ResolvedPublicPostImage[]): string {
+  if (images.length === 0) return '';
+  const limited = images.slice(0, 4);
+  const gridClass =
+    limited.length === 1
+      ? 'embed-media embed-media--single'
+      : 'embed-media embed-media--grid';
+  const items = limited
+    .map((img) => {
+      const alt = img.alt?.trim() || '动态配图';
+      return `<figure class="embed-media-item"><img src="${escapeHtml(img.url)}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async" /></figure>`;
+    })
+    .join('');
+  return `<div class="${gridClass}">${items}</div>`;
+}
+
+const EMBED_BASE_CSS = `
+:root{
+  color-scheme:light dark;
+  --bg:#ffffff;
+  --bg-subtle:#f8fafc;
+  --border:#e2e8f0;
+  --text:#0f172a;
+  --text-secondary:#475569;
+  --text-muted:#64748b;
+  --accent:#2563eb;
+  --accent-bg:#eff6ff;
+  --badge-bg:#dbeafe;
+  --badge-fg:#1d4ed8;
+  --warn-bg:#fef3c7;
+  --warn-fg:#92400e;
+}
+:root[data-theme="light"]{color-scheme:light;}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#0f172a;
+  --bg-subtle:#1e293b;
+  --border:#334155;
+  --text:#f8fafc;
+  --text-secondary:#cbd5e1;
+  --text-muted:#94a3b8;
+  --accent:#60a5fa;
+  --accent-bg:#172554;
+  --badge-bg:#1e3a8a;
+  --badge-fg:#bfdbfe;
+  --warn-bg:#451a03;
+  --warn-fg:#fcd34d;
+}
+@media (prefers-color-scheme: dark){
+  :root[data-theme="auto"]{
+    --bg:#0f172a;
+    --bg-subtle:#1e293b;
+    --border:#334155;
+    --text:#f8fafc;
+    --text-secondary:#cbd5e1;
+    --text-muted:#94a3b8;
+    --accent:#60a5fa;
+    --accent-bg:#172554;
+    --badge-bg:#1e3a8a;
+    --badge-fg:#bfdbfe;
+    --warn-bg:#451a03;
+    --warn-fg:#fcd34d;
+  }
+}
+*{box-sizing:border-box;}
+html,body{margin:0;padding:0;background:transparent;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;color:var(--text);-webkit-font-smoothing:antialiased;}
+a{color:inherit;text-decoration:none;}
+.embed-card{background:var(--bg);border:1px solid var(--border);border-radius:16px;padding:16px 18px;display:flex;flex-direction:column;gap:12px;}
+.embed-header{display:flex;align-items:center;justify-content:space-between;gap:12px;}
+.embed-author{display:flex;align-items:center;gap:10px;min-width:0;}
+.embed-avatar{width:40px;height:40px;border-radius:9999px;object-fit:cover;flex-shrink:0;background:var(--bg-subtle);border:1px solid var(--border);}
+.embed-avatar-fallback{width:40px;height:40px;border-radius:9999px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:15px;background:var(--accent-bg);color:var(--accent);border:1px solid var(--border);}
+.embed-author-meta{min-width:0;display:flex;flex-direction:column;gap:2px;}
+.embed-author-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.embed-author-name{font-size:14px;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px;}
+.embed-author-name:hover{text-decoration:underline;}
+.embed-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:9999px;font-size:11px;font-weight:600;background:var(--badge-bg);color:var(--badge-fg);}
+.embed-time{font-size:12px;color:var(--text-muted);}
+.embed-brand{font-size:12px;font-weight:700;color:var(--accent);padding:4px 10px;border-radius:9999px;background:var(--accent-bg);white-space:nowrap;flex-shrink:0;}
+.embed-brand:hover{opacity:0.9;}
+.embed-warning{font-size:12px;font-weight:600;padding:6px 10px;border-radius:10px;background:var(--warn-bg);color:var(--warn-fg);}
+.embed-body{display:flex;flex-direction:column;gap:8px;}
+.embed-text{margin:0;font-size:15px;line-height:1.6;color:var(--text);word-break:break-word;white-space:normal;}
+.embed-media{display:grid;gap:8px;}
+.embed-media--single{grid-template-columns:1fr;}
+.embed-media--grid{grid-template-columns:repeat(2,minmax(0,1fr));}
+.embed-media-item{margin:0;border-radius:12px;overflow:hidden;border:1px solid var(--border);background:var(--bg-subtle);}
+.embed-media-item img{display:block;width:100%;max-height:320px;object-fit:cover;}
+.embed-media--grid .embed-media-item img{height:160px;}
+.embed-quote{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:var(--bg-subtle);}
+.embed-quote:hover{border-color:var(--accent);}
+.embed-quote-header{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);}
+.embed-quote-author{font-weight:700;color:var(--text);}
+.embed-quote-text{margin:0;font-size:13px;line-height:1.5;color:var(--text-secondary);word-break:break-word;}
+.embed-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:10px;border-top:1px solid var(--border);font-size:12px;color:var(--text-muted);flex-wrap:wrap;}
+.embed-stats{display:flex;align-items:center;gap:14px;font-variant-numeric:tabular-nums;}
+.embed-cta{font-size:12px;font-weight:600;color:var(--accent);}
+.embed-cta:hover{text-decoration:underline;}
+.embed-empty{padding:28px 20px;text-align:center;color:var(--text-muted);font-size:14px;}
+.embed-empty-title{margin:0 0 6px;font-size:15px;font-weight:700;color:var(--text);}
+.embed-empty-desc{margin:0;font-size:13px;color:var(--text-muted);}
+`.trim();
+
+export const EMBED_RESIZE_SCRIPT = `(function(){
+  if (!window.parent || window.parent === window) return;
+  var postId = document.documentElement.getAttribute('data-post-id') || '';
+  var lastHeight = 0;
+  function reportHeight(){
+    var card = document.querySelector('.embed-card');
+    var raw = card ? Math.ceil(card.getBoundingClientRect().height) : Math.ceil(document.documentElement.scrollHeight);
+    var height = Math.max(120, Math.min(2000, raw || 180));
+    if (height === lastHeight) return;
+    lastHeight = height;
+    try {
+      window.parent.postMessage({ type: 'atd:embed:resize', postId: postId, height: height }, '*');
+    } catch (_) {}
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', reportHeight, { once: true });
+  } else {
+    reportHeight();
+  }
+  window.addEventListener('load', reportHeight);
+  window.addEventListener('resize', reportHeight);
+  if (typeof ResizeObserver === 'function' && document.body) {
+    try {
+      var ro = new ResizeObserver(reportHeight);
+      ro.observe(document.body);
+    } catch (_) {}
+  }
+})();
+`;
+
+export function renderEmbedPostHtml(options: {
+  origin: string;
+  siteName: string;
+  post: EmbedPostRow;
+  theme: EmbedTheme;
+}): string {
+  const { origin, siteName, post, theme } = options;
+  const postUrl = `${origin}/posts/${encodeURIComponent(post.id)}`;
+  const authorUrl = `${origin}/users/${encodeURIComponent(post.author_id)}`;
+  const homeUrl = `${origin}/`;
+  const title =
+    extractPostHeadline(post.content ?? '', 80) ||
+    `${post.author_nickname} 的动态`;
+  const langMeta = getSeoLanguageMetadata(post.language);
+  const htmlLang = langMeta?.bcp47 ?? 'zh-CN';
+
+  const avatarUrl = resolvePublicImageUrl(post.author_avatar_url, origin);
+  const initialChar = (post.author_nickname.trim()[0] || '?').toUpperCase();
+  const avatarHtml = avatarUrl
+    ? `<img class="embed-avatar" src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(post.author_nickname)}" loading="lazy" decoding="async" />`
+    : `<span class="embed-avatar-fallback" aria-hidden="true">${escapeHtml(initialChar)}</span>`;
+
+  const officialBadgeText = post.author_is_official
+    ? post.author_official_badge.trim() || '官方'
+    : '';
+  const badgeHtml = officialBadgeText
+    ? `<span class="embed-badge">${escapeHtml(officialBadgeText)}</span>`
+    : '';
+
+  const formattedTime = formatEmbedTimestamp(post.created_at);
+  const editedSuffix = post.edited_at ? ' · 已编辑' : '';
+
+  const warningText = post.content_warning?.trim() || '';
+  const warningHtml =
+    warningText || post.is_sensitive
+      ? `<div class="embed-warning">内容提示：${escapeHtml(warningText || '敏感内容')}</div>`
+      : '';
+
+  const images = resolvePublicPostImages(
+    post.images_json,
+    post.image_url,
+    origin,
+  );
+  const imagesHtml = renderEmbedImagesHtml(images);
+
+  let quotedHtml = '';
+  if (post.quoted_id && post.quoted_author_nickname) {
+    const quotedUrl = `${origin}/posts/${encodeURIComponent(post.quoted_id)}`;
+    const quotedContent = (post.quoted_content ?? '').trim();
+    const quotedExcerpt =
+      quotedContent.length > 220
+        ? `${quotedContent.slice(0, 220).trimEnd()}...`
+        : quotedContent;
+    const quotedOfficial = post.quoted_author_is_official
+      ? '<span class="embed-badge">官方</span>'
+      : '';
+    quotedHtml = `<a class="embed-quote" href="${escapeHtml(quotedUrl)}" target="_blank" rel="noopener noreferrer"><div class="embed-quote-header"><span class="embed-quote-author">${escapeHtml(post.quoted_author_nickname)}</span>${quotedOfficial}${post.quoted_created_at ? `<span>· ${escapeHtml(formatEmbedTimestamp(post.quoted_created_at))}</span>` : ''}</div><p class="embed-quote-text">${escapeHtml(quotedExcerpt)}</p></a>`;
+  }
+
+  const likesCount = Number(post.likes_count ?? 0);
+  const commentsCount = Number(post.comments_count ?? 0);
+  const repostsCount = Number(post.reposts_count ?? 0);
+
+  return `<!doctype html>
+<html lang="${escapeHtml(htmlLang)}" data-theme="${escapeHtml(theme)}" data-post-id="${escapeHtml(post.id)}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>${escapeHtml(title)} - ${escapeHtml(siteName)}</title>
+  <style>${EMBED_BASE_CSS}</style>
+</head>
+<body>
+  <article class="embed-card" data-embed-post-id="${escapeHtml(post.id)}">
+    <header class="embed-header">
+      <div class="embed-author">
+        <a href="${escapeHtml(authorUrl)}" target="_blank" rel="noopener noreferrer" aria-label="${escapeHtml(post.author_nickname)}">${avatarHtml}</a>
+        <div class="embed-author-meta">
+          <div class="embed-author-line">
+            <a class="embed-author-name" href="${escapeHtml(authorUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(post.author_nickname)}</a>
+            ${badgeHtml}
+          </div>
+          <time class="embed-time" datetime="${escapeHtml(post.created_at)}">${escapeHtml(formattedTime)}${editedSuffix}</time>
+        </div>
+      </div>
+      <a class="embed-brand" href="${escapeHtml(homeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(siteName)}</a>
+    </header>
+    ${warningHtml}
+    <div class="embed-body">${renderEscapedContentHtml(post.content ?? '')}</div>
+    ${imagesHtml}
+    ${quotedHtml}
+    <footer class="embed-footer">
+      <div class="embed-stats">
+        <span>${likesCount} 赞</span>
+        <span>${commentsCount} 评论</span>
+        ${repostsCount > 0 ? `<span>${repostsCount} 转发</span>` : ''}
+      </div>
+      <a class="embed-cta" href="${escapeHtml(postUrl)}" target="_blank" rel="noopener noreferrer">在 ${escapeHtml(siteName)} 查看原动态 →</a>
+    </footer>
+  </article>
+  <script src="/embed/resize.js" defer></script>
+</body>
+</html>`;
+}
+
+export function renderEmbedNotFoundHtml(options: {
+  siteName?: string;
+  theme: EmbedTheme;
+}): string {
+  const siteName = options.siteName?.trim() || DEFAULT_SITE_NAME;
+  return `<!doctype html>
+<html lang="zh-CN" data-theme="${escapeHtml(options.theme)}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>动态不可用 - ${escapeHtml(siteName)}</title>
+  <style>${EMBED_BASE_CSS}</style>
+</head>
+<body>
+  <article class="embed-card embed-empty">
+    <p class="embed-empty-title">该动态不存在或暂不支持嵌入</p>
+    <p class="embed-empty-desc">仅公开发布且作者状态正常的动态支持站外嵌入展示。</p>
+  </article>
+  <script src="/embed/resize.js" defer></script>
+</body>
+</html>`;
+}
+
+export const oembedRoutes = new Hono<AppEnv>();
+
+oembedRoutes.get('/', async (c) => {
+  const rawFormat = c.req.query('format');
+  if (
+    rawFormat !== undefined &&
+    rawFormat.trim() !== '' &&
+    rawFormat.trim().toLowerCase() !== 'json'
+  ) {
+    return c.json({ error: '仅支持 json 格式的 oEmbed 响应' }, 501, {
+      'Cache-Control': EMBED_NOT_FOUND_CACHE_CONTROL,
+    });
+  }
+
+  const resolvedOrigin = resolveSiteOrigin(c);
+  const reqOrigin = new URL(c.req.url).origin;
+  const parsedUrl = parseOEmbedPostUrl(c.req.query('url'), [
+    resolvedOrigin,
+    reqOrigin,
+  ]);
+  if (!parsedUrl.ok) {
+    return c.json({ error: parsedUrl.error }, 400, {
+      'Cache-Control': EMBED_NOT_FOUND_CACHE_CONTROL,
+    });
+  }
+
+  const parsedTheme = parseOEmbedTheme(c.req.query('theme'));
+  if (!parsedTheme.ok) {
+    return c.json({ error: parsedTheme.error }, 400, {
+      'Cache-Control': EMBED_NOT_FOUND_CACHE_CONTROL,
+    });
+  }
+
+  const parsedMaxWidth = parsePositiveDimensionParam(
+    c.req.query('maxwidth'),
+    'maxwidth',
+  );
+  if (!parsedMaxWidth.ok) {
+    return c.json({ error: parsedMaxWidth.error }, 400, {
+      'Cache-Control': EMBED_NOT_FOUND_CACHE_CONTROL,
+    });
+  }
+
+  const parsedMaxHeight = parsePositiveDimensionParam(
+    c.req.query('maxheight'),
+    'maxheight',
+  );
+  if (!parsedMaxHeight.ok) {
+    return c.json({ error: parsedMaxHeight.error }, 400, {
+      'Cache-Control': EMBED_NOT_FOUND_CACHE_CONTROL,
+    });
+  }
+
+  const record = await fetchPublicEmbedPost(c.env.DB, parsedUrl.postId);
+  if (!record) {
+    return c.json({ error: '动态不存在或不可嵌入' }, 404, {
+      'Cache-Control': EMBED_NOT_FOUND_CACHE_CONTROL,
+    });
+  }
+
+  const payload = buildOEmbedPayload({
+    origin: parsedUrl.origin,
+    siteName: record.siteName,
+    post: record.post,
+    theme: parsedTheme.theme,
+    maxWidth: parsedMaxWidth.value,
+    maxHeight: parsedMaxHeight.value,
+  });
+
+  return c.json(payload, 200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': EMBED_PUBLIC_CACHE_CONTROL,
+  });
+});
+
+export const embedRoutes = new Hono<AppEnv>();
+
+embedRoutes.use('*', async (c, next) => {
+  await next();
+  c.res = withNoIndexHeader(c.res);
+});
+
+embedRoutes.get('/resize.js', (c) => {
+  return c.body(EMBED_RESIZE_SCRIPT, 200, {
+    'Content-Type': 'application/javascript; charset=utf-8',
+    'Cache-Control': EMBED_RESIZE_SCRIPT_CACHE_CONTROL,
+  });
+});
+
+embedRoutes.get('/posts/:id', async (c) => {
+  const theme = normalizeEmbedPageTheme(c.req.query('theme'));
+  const postId = normalizeEmbedPostId(c.req.param('id'));
+  if (!postId) {
+    return c.html(renderEmbedNotFoundHtml({ theme }), 404, {
+      'Cache-Control': EMBED_NOT_FOUND_CACHE_CONTROL,
+    });
+  }
+
+  const record = await fetchPublicEmbedPost(c.env.DB, postId);
+  if (!record) {
+    return c.html(renderEmbedNotFoundHtml({ theme }), 404, {
+      'Cache-Control': EMBED_NOT_FOUND_CACHE_CONTROL,
+    });
+  }
+
+  const origin = resolveSiteOrigin(c);
+  const html = renderEmbedPostHtml({
+    origin,
+    siteName: record.siteName,
+    post: record.post,
+    theme,
+  });
+
+  return c.html(html, 200, {
+    'Cache-Control': EMBED_PUBLIC_CACHE_CONTROL,
+  });
+});

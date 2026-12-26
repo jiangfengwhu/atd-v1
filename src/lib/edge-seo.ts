@@ -106,6 +106,7 @@ export interface SeoDocument {
   prevUrl?: string;
   nextUrl?: string;
   rssFeeds?: RssFeedLink[];
+  oembedUrl?: string;
   relMeUrls?: string[];
   robots?: string;
   ogType?: 'website' | 'article' | 'profile';
@@ -1557,6 +1558,10 @@ export async function buildPostSeoDocument(
   }
 
   const isUnlisted = post.visibility === 'unlisted';
+  const oembedUrl =
+    post.visibility === 'public' && origin
+      ? `${origin}/api/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`
+      : undefined;
 
   return {
     status: 200,
@@ -1564,6 +1569,7 @@ export async function buildPostSeoDocument(
     description,
     canonicalUrl,
     rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
+    oembedUrl,
     robots: isUnlisted ? NOINDEX_ROBOTS : undefined,
     ogType: 'article',
     ogSiteName: siteName,
@@ -3009,6 +3015,12 @@ export function buildHeadTagsHtml(doc: SeoDocument): string {
         `<link rel="alternate" type="application/rss+xml" title="${escapeHtml(feed.title)}" href="${escapeHtml(feed.href)}" />`,
       );
     }
+  }
+
+  if (doc.oembedUrl?.trim()) {
+    tags.push(
+      `<link rel="alternate" type="application/json+oembed" title="${escapeHtml(doc.title)}" href="${escapeHtml(doc.oembedUrl.trim())}" />`,
+    );
   }
 
   if (doc.relMeUrls && doc.relMeUrls.length > 0) {

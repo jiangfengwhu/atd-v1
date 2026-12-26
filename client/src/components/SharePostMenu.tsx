@@ -1,9 +1,15 @@
-import { Check, Copy, Link2, Send, Share, Share2 } from 'lucide-react';
+import { Check, Code2, Copy, Link2, Send, Share, Share2 } from 'lucide-react';
 import * as React from 'react';
 import type { ShowToastFn } from '@/components/ui/toast';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { api, type PostItem, type ShareChannel } from '@/lib/api';
 import { cn } from '@/lib/utils';
+
+const LazyEmbedPostDialog = React.lazy(() =>
+  import('@/components/EmbedPostDialog').then((m) => ({
+    default: m.EmbedPostDialog,
+  })),
+);
 
 export interface SharePostMenuProps {
   post: PostItem;
@@ -38,8 +44,10 @@ export function SharePostMenu({
   onToast,
 }: SharePostMenuProps) {
   const [open, setOpen] = React.useState(defaultOpen);
+  const [embedDialogOpen, setEmbedDialogOpen] = React.useState(false);
   const [copied, setCopied] = React.useState(false);
   const [pending, setPending] = React.useState(false);
+  const isPublicPost = (post.visibility ?? 'public') === 'public';
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
@@ -127,6 +135,12 @@ export function SharePostMenu({
     onShareViaDm(post);
   };
 
+  const handleEmbedOption = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setOpen(false);
+    setEmbedDialogOpen(true);
+  };
+
   return (
     <div ref={containerRef} className="relative inline-flex">
       <button
@@ -206,6 +220,17 @@ export function SharePostMenu({
             <Copy className="h-3.5 w-3.5 shrink-0 text-warning-fg" />
             <span>复制分享文案</span>
           </button>
+          {isPublicPost && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={handleEmbedOption}
+              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+            >
+              <Code2 className="h-3.5 w-3.5 shrink-0 text-info-fg" />
+              <span>嵌入动态</span>
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"
@@ -216,6 +241,18 @@ export function SharePostMenu({
             <span>更多方式分享</span>
           </button>
         </div>
+      )}
+
+      {isPublicPost && embedDialogOpen && (
+        <React.Suspense fallback={null}>
+          <LazyEmbedPostDialog
+            open={embedDialogOpen}
+            onOpenChange={setEmbedDialogOpen}
+            post={post}
+            onShareSuccess={onShareSuccess}
+            onToast={onToast}
+          />
+        </React.Suspense>
       )}
     </div>
   );
