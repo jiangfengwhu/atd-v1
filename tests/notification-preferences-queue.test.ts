@@ -16,6 +16,7 @@ const BASE_PREFS: NotificationPreferences = {
   follow: true,
   newPost: true,
   poll: true,
+  postEdit: true,
   onlyFromFollowing: false,
   forNotFollowing: 'accept',
   forNotFollowers: 'accept',

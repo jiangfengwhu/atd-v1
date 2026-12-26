@@ -899,7 +899,8 @@ export type NotificationType =
   | 'repost'
   | 'quote'
   | 'new_post'
-  | 'poll';
+  | 'poll'
+  | 'post_edit';
 
 export interface UnreadByType {
   comment: number;
@@ -911,6 +912,7 @@ export interface UnreadByType {
   quote: number;
   new_post: number;
   poll: number;
+  post_edit: number;
 }
 
 export type NotificationFilterAction = 'accept' | 'filter' | 'drop';
@@ -927,6 +929,7 @@ export interface NotificationPreferences {
   follow: boolean;
   newPost: boolean;
   poll: boolean;
+  postEdit: boolean;
   onlyFromFollowing: boolean;
   forNotFollowing: NotificationFilterAction;
   forNotFollowers: NotificationFilterAction;
@@ -2413,6 +2416,9 @@ export const api = {
       editedAt: string | null;
       contentWarning?: string;
       isSensitive?: boolean;
+      currentContent?: string;
+      currentTags?: string[];
+      currentImages?: PostImageItem[];
       history: PostEditHistoryItem[];
     }>(`/api/posts/${encodeURIComponent(id)}/history?limit=${limit}`),
 

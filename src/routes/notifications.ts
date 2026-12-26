@@ -58,6 +58,7 @@ const VALID_TYPES = new Set([
   'quote',
   'new_post',
   'poll',
+  'post_edit',
 ]);
 
 const VALID_QUERY_TYPES = new Set([...VALID_TYPES, 'filtered']);
@@ -1038,9 +1039,16 @@ notificationRoutes.put('/preferences', async (c) => {
   if (body.poll !== undefined && typeof body.poll !== 'boolean') {
     return c.json({ error: '通知偏好参数无效' }, 400);
   }
+  if (body.postEdit !== undefined && typeof body.postEdit !== 'boolean') {
+    return c.json({ error: '通知偏好参数无效' }, 400);
+  }
 
   let existingPrefs: NotificationPreferences | null = null;
-  if (typeof body.newPost !== 'boolean' || typeof body.poll !== 'boolean') {
+  if (
+    typeof body.newPost !== 'boolean' ||
+    typeof body.poll !== 'boolean' ||
+    typeof body.postEdit !== 'boolean'
+  ) {
     existingPrefs = await getNotificationPreferences(c.env.DB, user.id);
   }
 
@@ -1050,6 +1058,10 @@ notificationRoutes.put('/preferences', async (c) => {
       : (existingPrefs?.newPost ?? true);
   const poll =
     typeof body.poll === 'boolean' ? body.poll : (existingPrefs?.poll ?? true);
+  const postEdit =
+    typeof body.postEdit === 'boolean'
+      ? body.postEdit
+      : (existingPrefs?.postEdit ?? true);
 
   const nextPreferences: NotificationPreferences = {
     like: body.like,
@@ -1060,6 +1072,7 @@ notificationRoutes.put('/preferences', async (c) => {
     follow: body.follow,
     newPost,
     poll,
+    postEdit,
     onlyFromFollowing: forNotFollowing === 'drop',
     forNotFollowing,
     forNotFollowers,
