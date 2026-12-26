@@ -458,6 +458,8 @@ interface PostDetailViewProps {
   onEditModeConsumed?: () => void;
   initialFocusReply?: boolean;
   onFocusReplyConsumed?: () => void;
+  initialOpenHistory?: boolean;
+  onOpenHistoryConsumed?: () => void;
   shareSync?: ShareSyncState | null;
   postSync?: PostSyncState | null;
   topics?: TrendingTopicItem[];
@@ -507,6 +509,8 @@ export function PostDetailView({
   onEditModeConsumed,
   initialFocusReply = false,
   onFocusReplyConsumed,
+  initialOpenHistory = false,
+  onOpenHistoryConsumed,
   shareSync,
   postSync,
   topics: sharedTopics,
@@ -2020,6 +2024,45 @@ export function PostDetailView({
       window.cancelAnimationFrame(rafId);
     };
   }, [initialFocusReply, loading, post, postId, isAdmin, selectedTicketStatus]);
+
+  const onOpenHistoryConsumedRef = React.useRef(onOpenHistoryConsumed);
+  onOpenHistoryConsumedRef.current = onOpenHistoryConsumed;
+
+  React.useEffect(() => {
+    if (!initialOpenHistory || loading) {
+      return;
+    }
+
+    const cleanHistoryQueryParam = () => {
+      if (typeof window === 'undefined') return;
+      try {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('history')) {
+          url.searchParams.delete('history');
+          const nextSearch = url.searchParams.toString();
+          const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${url.hash}`;
+          window.history.replaceState(window.history.state, '', nextUrl);
+        }
+      } catch {
+        // Ignore URL parsing errors in non-browser environments
+      }
+    };
+
+    if (!post || post.id !== postId) {
+      if (error) {
+        cleanHistoryQueryParam();
+        onOpenHistoryConsumedRef.current?.();
+      }
+      return;
+    }
+
+    const hasEditHistory = Boolean(post.editedAt) || isPostEdited(post);
+    if (hasEditHistory) {
+      setHistoryDialogOpen(true);
+    }
+    cleanHistoryQueryParam();
+    onOpenHistoryConsumedRef.current?.();
+  }, [initialOpenHistory, loading, post, postId, error]);
 
   const handleDelete = async () => {
     if (

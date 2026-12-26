@@ -19,6 +19,7 @@ export interface RouteState {
   profileUserId: string | null;
   detailPostId: string | null;
   detailCommentId: string | null;
+  detailOpenHistory: boolean;
   moderationListId: string | null;
   starterPackId: string | null;
   activeTag: string;
@@ -69,6 +70,7 @@ function createRouteState(overrides?: Partial<RouteState>): RouteState {
     profileUserId: null,
     detailPostId: null,
     detailCommentId: null,
+    detailOpenHistory: false,
     moderationListId: null,
     starterPackId: null,
     activeTag: '',
@@ -119,10 +121,13 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
     const decoded = safeDecodeURIComponent(rawSegment)?.trim();
     if (decoded) {
       const commentId = params.get('commentId')?.trim() || null;
+      const historyRaw = params.get('history')?.trim().toLowerCase() ?? '';
+      const detailOpenHistory = historyRaw === '1' || historyRaw === 'true';
       return createRouteState({
         view: 'post',
         detailPostId: decoded,
         detailCommentId: commentId,
+        detailOpenHistory,
       });
     }
   }
@@ -329,13 +334,19 @@ export function buildTopicsIndexHref(page = 1): string {
 
 export function buildPostHref(
   postId: string,
-  options?: { commentId?: string | null },
+  options?: { commentId?: string | null; history?: boolean },
 ): string {
   const basePath = `/posts/${encodeURIComponent(postId)}`;
   const commentId = options?.commentId?.trim();
-  if (!commentId) return basePath;
+  const openHistory = Boolean(options?.history);
+  if (!commentId && !openHistory) return basePath;
   const params = new URLSearchParams();
-  params.set('commentId', commentId);
+  if (commentId) {
+    params.set('commentId', commentId);
+  }
+  if (openHistory) {
+    params.set('history', '1');
+  }
   return `${basePath}?${params.toString()}`;
 }
 
