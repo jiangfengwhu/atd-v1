@@ -116,64 +116,22 @@ interface ShareRecipientRow {
 
 const UNICODE_PREFIX_UPPER_SUFFIX = '\u{10FFFF}';
 
-export const DM_CONVERSATIONS_QUERY = `WITH per_direction AS (
-  SELECT
-    conversation_key,
-    MAX(created_at || '|' || id) AS max_sort_key,
-    0 AS unread_count
-  FROM direct_messages
-  WHERE sender_id = ? AND deleted_by_sender = 0
-  GROUP BY conversation_key
-  UNION ALL
-  SELECT
-    conversation_key,
-    MAX(created_at || '|' || id) AS max_sort_key,
-    SUM(CASE WHEN is_read = 0 AND recalled_at IS NULL THEN 1 ELSE 0 END) AS unread_count
-  FROM direct_messages
-  WHERE receiver_id = ? AND deleted_by_receiver = 0
-  GROUP BY conversation_key
-),
-conv_agg AS (
-  SELECT
-    conversation_key,
-    SUBSTR(MAX(max_sort_key), INSTR(MAX(max_sort_key), '|') + 1) AS last_message_id,
-    SUM(unread_count) AS unread_count
-  FROM per_direction
-  GROUP BY conversation_key
-)
-SELECT
-  dm.id,
-  dm.sender_id,
-  dm.content,
-  dm.images_json,
-  dm.recalled_at,
-  dmps.post_id AS shared_post_id,
-  dm.created_at,
-  ca.unread_count,
-  SUM(CASE WHEN dcs.muted_at IS NULL THEN ca.unread_count ELSE 0 END) OVER () AS total_unread,
-  COUNT(*) OVER () AS total_conversations,
-  COALESCE(dcs.request_status, 'accepted') AS request_status,
-  CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
-  u.id AS peer_id,
-  u.nickname AS peer_nickname,
-  u.avatar_seed AS peer_avatar_seed,
-  COALESCE(up.avatar_url, '') AS peer_avatar_url,
-  COALESCE(up.bio, '') AS peer_bio
-FROM conv_agg ca
-INNER JOIN direct_messages dm ON dm.id = ca.last_message_id
-LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
-INNER JOIN users u ON u.id = CASE WHEN dm.sender_id = ? THEN dm.receiver_id ELSE dm.sender_id END
-LEFT JOIN user_profiles up ON up.user_id = u.id
-LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ?1 AND dcs.peer_id = u.id
-WHERE NOT EXISTS (
-  SELECT 1 FROM user_blocks ub
-  WHERE ub.blocker_id = ?1 AND ub.blocked_id = u.id
-)
-  AND (dcs.request_status IS NULL OR dcs.request_status = 'accepted')
-ORDER BY dm.created_at DESC, dm.id DESC
-LIMIT ? OFFSET ?`;
+function buildDmConversationsQuery(box: DmConversationBox): string {
+  const isRequests = box === 'requests';
+  const totalUnreadSelect = isRequests
+    ? '0 AS total_unread'
+    : 'SUM(CASE WHEN dcs.muted_at IS NULL THEN ca.unread_count ELSE 0 END) OVER () AS total_unread';
+  const requestStatusSelect = isRequests
+    ? 'dcs.request_status AS request_status'
+    : "COALESCE(dcs.request_status, 'accepted') AS request_status";
+  const stateJoin = isRequests
+    ? "INNER JOIN dm_conversation_states dcs ON dcs.user_id = ?1 AND dcs.peer_id = u.id AND dcs.request_status = 'request'"
+    : 'LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ?1 AND dcs.peer_id = u.id';
+  const boxWhereClause = isRequests
+    ? ''
+    : "\n  AND (dcs.request_status IS NULL OR dcs.request_status = 'accepted')";
 
-export const DM_REQUEST_CONVERSATIONS_QUERY = `WITH per_direction AS (
+  return `WITH per_direction AS (
   SELECT
     conversation_key,
     MAX(created_at || '|' || id) AS max_sort_key,
@@ -207,9 +165,9 @@ SELECT
   dmps.post_id AS shared_post_id,
   dm.created_at,
   ca.unread_count,
-  0 AS total_unread,
+  ${totalUnreadSelect},
   COUNT(*) OVER () AS total_conversations,
-  dcs.request_status AS request_status,
+  ${requestStatusSelect},
   CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
   u.id AS peer_id,
   u.nickname AS peer_nickname,
@@ -221,13 +179,95 @@ INNER JOIN direct_messages dm ON dm.id = ca.last_message_id
 LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
 INNER JOIN users u ON u.id = CASE WHEN dm.sender_id = ? THEN dm.receiver_id ELSE dm.sender_id END
 LEFT JOIN user_profiles up ON up.user_id = u.id
-INNER JOIN dm_conversation_states dcs ON dcs.user_id = ?1 AND dcs.peer_id = u.id AND dcs.request_status = 'request'
+${stateJoin}
 WHERE NOT EXISTS (
   SELECT 1 FROM user_blocks ub
   WHERE ub.blocker_id = ?1 AND ub.blocked_id = u.id
-)
+)${boxWhereClause}
 ORDER BY dm.created_at DESC, dm.id DESC
 LIMIT ? OFFSET ?`;
+}
+
+export const DM_CONVERSATIONS_QUERY = buildDmConversationsQuery('inbox');
+
+export const DM_REQUEST_CONVERSATIONS_QUERY =
+  buildDmConversationsQuery('requests');
+
+function buildDmSearchConversationsQuery(
+  box: DmConversationBox | null,
+  nicknameLikeClause: string,
+  boxClause: string,
+): string {
+  const isRequests = box === 'requests';
+  const requestStatusSelect = isRequests
+    ? 'dcs.request_status AS request_status'
+    : "COALESCE(dcs.request_status, 'accepted') AS request_status";
+  const peerSourceClause = isRequests
+    ? `FROM dm_conversation_states dcs
+       INNER JOIN users u ON u.id = dcs.peer_id
+       WHERE dcs.user_id = ?1
+         AND dcs.request_status = 'request'`
+    : `FROM users u
+       LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ?1 AND dcs.peer_id = u.id
+       WHERE u.id != ?1`;
+  const extraBoxClause = isRequests ? '' : `\n         AND ${boxClause}`;
+
+  return `WITH candidate_peers AS (
+       SELECT
+         u.id AS peer_id,
+         u.nickname AS peer_nickname,
+         u.avatar_seed AS peer_avatar_seed,
+         ${requestStatusSelect},
+         CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
+         (
+           SELECT dm_last.id
+           FROM direct_messages dm_last
+           WHERE dm_last.conversation_key = CASE WHEN ?1 < u.id THEN ?1 || ':' || u.id ELSE u.id || ':' || ?1 END
+             AND ((dm_last.sender_id = ?1 AND dm_last.deleted_by_sender = 0)
+                  OR (dm_last.receiver_id = ?1 AND dm_last.deleted_by_receiver = 0))
+           ORDER BY dm_last.created_at DESC, dm_last.id DESC
+           LIMIT 1
+         ) AS last_message_id
+       ${peerSourceClause}
+         AND ${nicknameLikeClause}
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE ub.blocker_id = ?1 AND ub.blocked_id = u.id
+         )${extraBoxClause}
+     )
+     SELECT
+       dm.id,
+       dm.sender_id,
+       dm.content,
+       dm.images_json,
+       dm.recalled_at,
+       dmps.post_id AS shared_post_id,
+       dm.created_at,
+       (
+         SELECT COUNT(*)
+         FROM direct_messages dm_u
+         WHERE dm_u.receiver_id = ?1
+           AND dm_u.is_read = 0
+           AND dm_u.sender_id = cp.peer_id
+           AND dm_u.deleted_by_receiver = 0
+           AND dm_u.recalled_at IS NULL
+       ) AS unread_count,
+       0 AS total_unread,
+       0 AS total_conversations,
+       cp.request_status,
+       cp.is_muted,
+       cp.peer_id,
+       cp.peer_nickname,
+       cp.peer_avatar_seed,
+       COALESCE(up.avatar_url, '') AS peer_avatar_url,
+       COALESCE(up.bio, '') AS peer_bio
+     FROM candidate_peers cp
+     INNER JOIN direct_messages dm ON dm.id = cp.last_message_id
+     LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
+     LEFT JOIN user_profiles up ON up.user_id = cp.peer_id
+     ORDER BY dm.created_at DESC, dm.id DESC
+     LIMIT 20`;
+}
 
 interface DmConversationRow {
   id: string;
@@ -290,6 +330,34 @@ function parseDmImagesJson(raw: string | null | undefined): string[] {
   } catch {
     return [];
   }
+}
+
+function serializeDmConversationRow(row: DmConversationRow) {
+  const isRecalled = Boolean(row.recalled_at);
+  const imagesCount = isRecalled
+    ? 0
+    : parseDmImagesJson(row.images_json).length;
+  return {
+    peer: {
+      id: row.peer_id,
+      nickname: row.peer_nickname,
+      avatarSeed: row.peer_avatar_seed,
+      avatarUrl: row.peer_avatar_url ?? '',
+      bio: row.peer_bio ?? '',
+    },
+    lastMessage: {
+      id: row.id,
+      senderId: row.sender_id,
+      content: isRecalled ? '' : row.content,
+      imagesCount,
+      sharedPostId: isRecalled ? null : (row.shared_post_id ?? null),
+      recalledAt: row.recalled_at ?? null,
+      createdAt: row.created_at,
+    },
+    unreadCount: Number(row.unread_count ?? 0),
+    requestStatus: normalizeDmRequestStatus(row.request_status),
+    muted: Boolean(row.is_muted),
+  };
 }
 
 function aggregateReactionsForUser(
@@ -703,33 +771,7 @@ messageRoutes.get('/conversations', async (c) => {
           ? Number(fallbackUnreadRow?.cnt ?? 0)
           : 0;
 
-  const conversations = rows.map((row) => {
-    const isRecalled = Boolean(row.recalled_at);
-    const imagesCount = isRecalled
-      ? 0
-      : parseDmImagesJson(row.images_json).length;
-    return {
-      peer: {
-        id: row.peer_id,
-        nickname: row.peer_nickname,
-        avatarSeed: row.peer_avatar_seed,
-        avatarUrl: row.peer_avatar_url ?? '',
-        bio: row.peer_bio ?? '',
-      },
-      lastMessage: {
-        id: row.id,
-        senderId: row.sender_id,
-        content: isRecalled ? '' : row.content,
-        imagesCount,
-        sharedPostId: isRecalled ? null : (row.shared_post_id ?? null),
-        recalledAt: row.recalled_at ?? null,
-        createdAt: row.created_at,
-      },
-      unreadCount: Number(row.unread_count ?? 0),
-      requestStatus: normalizeDmRequestStatus(row.request_status),
-      muted: Boolean(row.is_muted),
-    };
-  });
+  const conversations = rows.map(serializeDmConversationRow);
 
   return c.json({
     conversations,
@@ -1136,149 +1178,9 @@ messageRoutes.get('/search', async (c) => {
       const nicknameLikeClause = likePatterns
         .map(() => "u.nickname_lower LIKE ? ESCAPE '\\'")
         .join(' AND ');
-      const conversationsStmt =
-        box === 'requests'
-          ? c.env.DB.prepare(
-              `WITH candidate_peers AS (
-                 SELECT
-                   u.id AS peer_id,
-                   u.nickname AS peer_nickname,
-                   u.avatar_seed AS peer_avatar_seed,
-                   dcs.request_status AS request_status,
-                   CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
-                   (
-                     SELECT dm_last.id
-                     FROM direct_messages dm_last
-                     WHERE dm_last.conversation_key = CASE WHEN ? < u.id THEN ? || ':' || u.id ELSE u.id || ':' || ? END
-                       AND ((dm_last.sender_id = ? AND dm_last.deleted_by_sender = 0)
-                            OR (dm_last.receiver_id = ? AND dm_last.deleted_by_receiver = 0))
-                     ORDER BY dm_last.created_at DESC, dm_last.id DESC
-                     LIMIT 1
-                   ) AS last_message_id
-                 FROM dm_conversation_states dcs
-                 INNER JOIN users u ON u.id = dcs.peer_id
-                 WHERE dcs.user_id = ?
-                   AND dcs.request_status = 'request'
-                   AND ${nicknameLikeClause}
-                   AND NOT EXISTS (
-                     SELECT 1 FROM user_blocks ub
-                     WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
-                   )
-               )
-               SELECT
-                 dm.id,
-                 dm.sender_id,
-                 dm.content,
-                 dm.images_json,
-                 dm.recalled_at,
-                 dmps.post_id AS shared_post_id,
-                 dm.created_at,
-                 (
-                   SELECT COUNT(*)
-                   FROM direct_messages dm_u
-                   WHERE dm_u.receiver_id = ?
-                     AND dm_u.is_read = 0
-                     AND dm_u.sender_id = cp.peer_id
-                     AND dm_u.deleted_by_receiver = 0
-                     AND dm_u.recalled_at IS NULL
-                 ) AS unread_count,
-                 0 AS total_unread,
-                 0 AS total_conversations,
-                 cp.request_status,
-                 cp.is_muted,
-                 cp.peer_id,
-                 cp.peer_nickname,
-                 cp.peer_avatar_seed,
-                 COALESCE(up.avatar_url, '') AS peer_avatar_url,
-                 COALESCE(up.bio, '') AS peer_bio
-               FROM candidate_peers cp
-               INNER JOIN direct_messages dm ON dm.id = cp.last_message_id
-               LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
-               LEFT JOIN user_profiles up ON up.user_id = cp.peer_id
-               ORDER BY dm.created_at DESC, dm.id DESC
-               LIMIT 20`,
-            ).bind(
-              user.id,
-              user.id,
-              user.id,
-              user.id,
-              user.id,
-              user.id,
-              ...likePatterns,
-              user.id,
-              user.id,
-            )
-          : c.env.DB.prepare(
-              `WITH candidate_peers AS (
-                 SELECT
-                   u.id AS peer_id,
-                   u.nickname AS peer_nickname,
-                   u.avatar_seed AS peer_avatar_seed,
-                   COALESCE(dcs.request_status, 'accepted') AS request_status,
-                   CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
-                   (
-                     SELECT dm_last.id
-                     FROM direct_messages dm_last
-                     WHERE dm_last.conversation_key = CASE WHEN ? < u.id THEN ? || ':' || u.id ELSE u.id || ':' || ? END
-                       AND ((dm_last.sender_id = ? AND dm_last.deleted_by_sender = 0)
-                            OR (dm_last.receiver_id = ? AND dm_last.deleted_by_receiver = 0))
-                     ORDER BY dm_last.created_at DESC, dm_last.id DESC
-                     LIMIT 1
-                   ) AS last_message_id
-                 FROM users u
-                 LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ? AND dcs.peer_id = u.id
-                 WHERE u.id != ?
-                   AND ${nicknameLikeClause}
-                   AND NOT EXISTS (
-                     SELECT 1 FROM user_blocks ub
-                     WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
-                   )
-                   AND ${boxClause}
-               )
-               SELECT
-                 dm.id,
-                 dm.sender_id,
-                 dm.content,
-                 dm.images_json,
-                 dm.recalled_at,
-                 dmps.post_id AS shared_post_id,
-                 dm.created_at,
-                 (
-                   SELECT COUNT(*)
-                   FROM direct_messages dm_u
-                   WHERE dm_u.receiver_id = ?
-                     AND dm_u.is_read = 0
-                     AND dm_u.sender_id = cp.peer_id
-                     AND dm_u.deleted_by_receiver = 0
-                     AND dm_u.recalled_at IS NULL
-                 ) AS unread_count,
-                 0 AS total_unread,
-                 0 AS total_conversations,
-                 cp.request_status,
-                 cp.is_muted,
-                 cp.peer_id,
-                 cp.peer_nickname,
-                 cp.peer_avatar_seed,
-                 COALESCE(up.avatar_url, '') AS peer_avatar_url,
-                 COALESCE(up.bio, '') AS peer_bio
-               FROM candidate_peers cp
-               INNER JOIN direct_messages dm ON dm.id = cp.last_message_id
-               LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
-               LEFT JOIN user_profiles up ON up.user_id = cp.peer_id
-               ORDER BY dm.created_at DESC, dm.id DESC
-               LIMIT 20`,
-            ).bind(
-              user.id,
-              user.id,
-              user.id,
-              user.id,
-              user.id,
-              user.id,
-              user.id,
-              ...likePatterns,
-              user.id,
-              user.id,
-            );
+      const conversationsStmt = c.env.DB.prepare(
+        buildDmSearchConversationsQuery(box, nicknameLikeClause, boxClause),
+      ).bind(user.id, ...likePatterns);
 
       const [msgRes, convRes] = await c.env.DB.batch([
         messagesStmt,
@@ -1299,33 +1201,7 @@ messageRoutes.get('/search', async (c) => {
   const nextCursor =
     hasMore && lastRow ? `${lastRow.created_at}|${lastRow.id}` : null;
 
-  const conversations = conversationRows.map((row) => {
-    const isRecalled = Boolean(row.recalled_at);
-    const imagesCount = isRecalled
-      ? 0
-      : parseDmImagesJson(row.images_json).length;
-    return {
-      peer: {
-        id: row.peer_id,
-        nickname: row.peer_nickname,
-        avatarSeed: row.peer_avatar_seed,
-        avatarUrl: row.peer_avatar_url ?? '',
-        bio: row.peer_bio ?? '',
-      },
-      lastMessage: {
-        id: row.id,
-        senderId: row.sender_id,
-        content: isRecalled ? '' : row.content,
-        imagesCount,
-        sharedPostId: isRecalled ? null : (row.shared_post_id ?? null),
-        recalledAt: row.recalled_at ?? null,
-        createdAt: row.created_at,
-      },
-      unreadCount: Number(row.unread_count ?? 0),
-      requestStatus: normalizeDmRequestStatus(row.request_status),
-      muted: Boolean(row.is_muted),
-    };
-  });
+  const conversations = conversationRows.map(serializeDmConversationRow);
 
   const messages = pageRows.map((row) => ({
     id: row.id,
@@ -1946,13 +1822,35 @@ messageRoutes.post('/with/:peerId/read', async (c) => {
   return c.json({ ok: true, totalUnread });
 });
 
-messageRoutes.post('/with/:peerId/accept', async (c) => {
+type DmConversationStateSnapshot = Awaited<
+  ReturnType<typeof getDmConversationState>
+>;
+
+interface DmPeerStateMutationOptions {
+  pushTaskName: string;
+  applyMutation: (params: {
+    db: D1Database;
+    userId: string;
+    peerId: string;
+    nowIso: string;
+  }) => Promise<void>;
+  resolveOutcome: (state: DmConversationStateSnapshot) => {
+    requestStatus: DmRequestStatus;
+    muted: boolean;
+    mutedAt?: string | null;
+  };
+}
+
+async function handleDmPeerStateMutation(
+  c: Context<AppEnv>,
+  options: DmPeerStateMutationOptions,
+) {
   const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
 
-  const peerId = c.req.param('peerId');
+  const peerId = c.req.param('peerId') ?? '';
   if (peerId === user.id) {
     return c.json({ error: '不能对自己执行此操作' }, 400);
   }
@@ -1967,21 +1865,19 @@ messageRoutes.post('/with/:peerId/accept', async (c) => {
   }
 
   const nowIso = new Date().toISOString();
-  await c.env.DB.prepare(
-    `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, updated_at)
-     VALUES (?, ?, 'accepted', NULL, ?)
-     ON CONFLICT(user_id, peer_id) DO UPDATE SET
-       request_status = 'accepted',
-       updated_at = excluded.updated_at`,
-  )
-    .bind(user.id, peerId, nowIso)
-    .run();
+  await options.applyMutation({
+    db: c.env.DB,
+    userId: user.id,
+    peerId,
+    nowIso,
+  });
 
   const [state, totalUnread, requestCount] = await Promise.all([
     getDmConversationState(c.env.DB, user.id, peerId),
     getMessagesUnreadCount(c.env.DB, user.id),
     getDmRequestCount(c.env.DB, user.id),
   ]);
+  const outcome = options.resolveOutcome(state);
 
   runInBackground(
     c,
@@ -1989,92 +1885,78 @@ messageRoutes.post('/with/:peerId/accept', async (c) => {
       await pushUserEvent(c.env, user.id, {
         type: 'dm:state_updated',
         peerId,
-        requestStatus: 'accepted',
-        muted: state.muted,
+        requestStatus: outcome.requestStatus,
+        muted: outcome.muted,
         totalUnread,
         requestCount,
       });
     },
-    'dm-request-accept-push',
+    options.pushTaskName,
   );
 
   return c.json({
     ok: true,
     peerId,
-    requestStatus: 'accepted' as DmRequestStatus,
-    muted: state.muted,
+    requestStatus: outcome.requestStatus,
+    muted: outcome.muted,
+    ...('mutedAt' in outcome ? { mutedAt: outcome.mutedAt } : {}),
     totalUnread,
     requestCount,
   });
-});
+}
 
-messageRoutes.post('/with/:peerId/decline', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录' }, 401);
-  }
-
-  const peerId = c.req.param('peerId');
-  if (peerId === user.id) {
-    return c.json({ error: '不能对自己执行此操作' }, 400);
-  }
-
-  const peer = await c.env.DB.prepare(
-    'SELECT id FROM users WHERE id = ? LIMIT 1',
-  )
-    .bind(peerId)
-    .first<{ id: string }>();
-  if (!peer) {
-    return c.json({ error: '用户不存在' }, 404);
-  }
-
-  const convKey = buildConversationKey(user.id, peerId);
-  const nowIso = new Date().toISOString();
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, updated_at)
-       VALUES (?, ?, 'declined', NULL, ?)
-       ON CONFLICT(user_id, peer_id) DO UPDATE SET
-         request_status = 'declined',
-         updated_at = excluded.updated_at`,
-    ).bind(user.id, peerId, nowIso),
-    c.env.DB.prepare(
-      `UPDATE direct_messages
-       SET is_read = 1
-       WHERE conversation_key = ? AND receiver_id = ? AND is_read = 0 AND deleted_by_receiver = 0`,
-    ).bind(convKey, user.id),
-  ]);
-
-  const [state, totalUnread, requestCount] = await Promise.all([
-    getDmConversationState(c.env.DB, user.id, peerId),
-    getMessagesUnreadCount(c.env.DB, user.id),
-    getDmRequestCount(c.env.DB, user.id),
-  ]);
-
-  runInBackground(
-    c,
-    async () => {
-      await pushUserEvent(c.env, user.id, {
-        type: 'dm:state_updated',
-        peerId,
-        requestStatus: 'declined',
-        muted: state.muted,
-        totalUnread,
-        requestCount,
-      });
+messageRoutes.post('/with/:peerId/accept', (c) =>
+  handleDmPeerStateMutation(c, {
+    pushTaskName: 'dm-request-accept-push',
+    applyMutation: async ({ db, userId, peerId, nowIso }) => {
+      await db
+        .prepare(
+          `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, updated_at)
+           VALUES (?, ?, 'accepted', NULL, ?)
+           ON CONFLICT(user_id, peer_id) DO UPDATE SET
+             request_status = 'accepted',
+             updated_at = excluded.updated_at`,
+        )
+        .bind(userId, peerId, nowIso)
+        .run();
     },
-    'dm-request-decline-push',
-  );
+    resolveOutcome: (state) => ({
+      requestStatus: 'accepted',
+      muted: state.muted,
+    }),
+  }),
+);
 
-  return c.json({
-    ok: true,
-    peerId,
-    requestStatus: 'declined' as DmRequestStatus,
-    muted: state.muted,
-    totalUnread,
-    requestCount,
-  });
-});
+messageRoutes.post('/with/:peerId/decline', (c) =>
+  handleDmPeerStateMutation(c, {
+    pushTaskName: 'dm-request-decline-push',
+    applyMutation: async ({ db, userId, peerId, nowIso }) => {
+      const convKey = buildConversationKey(userId, peerId);
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, updated_at)
+             VALUES (?, ?, 'declined', NULL, ?)
+             ON CONFLICT(user_id, peer_id) DO UPDATE SET
+               request_status = 'declined',
+               updated_at = excluded.updated_at`,
+          )
+          .bind(userId, peerId, nowIso),
+        db
+          .prepare(
+            `UPDATE direct_messages
+             SET is_read = 1
+             WHERE conversation_key = ? AND receiver_id = ? AND is_read = 0 AND deleted_by_receiver = 0`,
+          )
+          .bind(convKey, userId),
+      ]);
+    },
+    resolveOutcome: (state) => ({
+      requestStatus: 'declined',
+      muted: state.muted,
+    }),
+  }),
+);
 
 messageRoutes.post('/with/:peerId/restore-request', async (c) => {
   const user = await getSessionUser(c);
@@ -2146,131 +2028,51 @@ messageRoutes.post('/with/:peerId/restore-request', async (c) => {
   });
 });
 
-messageRoutes.put('/with/:peerId/mute', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录' }, 401);
-  }
-
-  const peerId = c.req.param('peerId');
-  if (peerId === user.id) {
-    return c.json({ error: '不能对自己执行此操作' }, 400);
-  }
-
-  const peer = await c.env.DB.prepare(
-    'SELECT id FROM users WHERE id = ? LIMIT 1',
-  )
-    .bind(peerId)
-    .first<{ id: string }>();
-  if (!peer) {
-    return c.json({ error: '用户不存在' }, 404);
-  }
-
-  const nowIso = new Date().toISOString();
-  await c.env.DB.prepare(
-    `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, updated_at)
-     VALUES (?, ?, 'accepted', ?, ?)
-     ON CONFLICT(user_id, peer_id) DO UPDATE SET
-       muted_at = excluded.muted_at,
-       updated_at = excluded.updated_at`,
-  )
-    .bind(user.id, peerId, nowIso, nowIso)
-    .run();
-
-  const [state, totalUnread, requestCount] = await Promise.all([
-    getDmConversationState(c.env.DB, user.id, peerId),
-    getMessagesUnreadCount(c.env.DB, user.id),
-    getDmRequestCount(c.env.DB, user.id),
-  ]);
-
-  runInBackground(
-    c,
-    async () => {
-      await pushUserEvent(c.env, user.id, {
-        type: 'dm:state_updated',
-        peerId,
-        requestStatus: state.requestStatus,
-        muted: true,
-        totalUnread,
-        requestCount,
-      });
+messageRoutes.put('/with/:peerId/mute', (c) =>
+  handleDmPeerStateMutation(c, {
+    pushTaskName: 'dm-mute-push',
+    applyMutation: async ({ db, userId, peerId, nowIso }) => {
+      await db
+        .prepare(
+          `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, updated_at)
+           VALUES (?, ?, 'accepted', ?, ?)
+           ON CONFLICT(user_id, peer_id) DO UPDATE SET
+             muted_at = excluded.muted_at,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(userId, peerId, nowIso, nowIso)
+        .run();
     },
-    'dm-mute-push',
-  );
+    resolveOutcome: (state) => ({
+      requestStatus: state.requestStatus,
+      muted: true,
+      mutedAt: state.mutedAt,
+    }),
+  }),
+);
 
-  return c.json({
-    ok: true,
-    peerId,
-    requestStatus: state.requestStatus,
-    muted: true,
-    mutedAt: state.mutedAt,
-    totalUnread,
-    requestCount,
-  });
-});
-
-messageRoutes.delete('/with/:peerId/mute', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录' }, 401);
-  }
-
-  const peerId = c.req.param('peerId');
-  if (peerId === user.id) {
-    return c.json({ error: '不能对自己执行此操作' }, 400);
-  }
-
-  const peer = await c.env.DB.prepare(
-    'SELECT id FROM users WHERE id = ? LIMIT 1',
-  )
-    .bind(peerId)
-    .first<{ id: string }>();
-  if (!peer) {
-    return c.json({ error: '用户不存在' }, 404);
-  }
-
-  const nowIso = new Date().toISOString();
-  await c.env.DB.prepare(
-    `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, updated_at)
-     VALUES (?, ?, 'accepted', NULL, ?)
-     ON CONFLICT(user_id, peer_id) DO UPDATE SET
-       muted_at = NULL,
-       updated_at = excluded.updated_at`,
-  )
-    .bind(user.id, peerId, nowIso)
-    .run();
-
-  const [state, totalUnread, requestCount] = await Promise.all([
-    getDmConversationState(c.env.DB, user.id, peerId),
-    getMessagesUnreadCount(c.env.DB, user.id),
-    getDmRequestCount(c.env.DB, user.id),
-  ]);
-
-  runInBackground(
-    c,
-    async () => {
-      await pushUserEvent(c.env, user.id, {
-        type: 'dm:state_updated',
-        peerId,
-        requestStatus: state.requestStatus,
-        muted: false,
-        totalUnread,
-        requestCount,
-      });
+messageRoutes.delete('/with/:peerId/mute', (c) =>
+  handleDmPeerStateMutation(c, {
+    pushTaskName: 'dm-unmute-push',
+    applyMutation: async ({ db, userId, peerId, nowIso }) => {
+      await db
+        .prepare(
+          `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, updated_at)
+           VALUES (?, ?, 'accepted', NULL, ?)
+           ON CONFLICT(user_id, peer_id) DO UPDATE SET
+             muted_at = NULL,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(userId, peerId, nowIso)
+        .run();
     },
-    'dm-unmute-push',
-  );
-
-  return c.json({
-    ok: true,
-    peerId,
-    requestStatus: state.requestStatus,
-    muted: false,
-    mutedAt: null,
-    totalUnread,
-    requestCount,
-  });
-});
+    resolveOutcome: (state) => ({
+      requestStatus: state.requestStatus,
+      muted: false,
+      mutedAt: null,
+    }),
+  }),
+);
 
 messageRoutes.post('/with/:peerId', async (c) => {
   const user = await getSessionUser(c);
