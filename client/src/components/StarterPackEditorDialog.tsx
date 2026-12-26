@@ -1,5 +1,13 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { Loader2, Sparkles, UserPlus, Users, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Loader2,
+  RefreshCw,
+  Sparkles,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { UserCandidateSearchPicker } from '@/components/UserCandidateSearchPicker';
@@ -29,6 +37,20 @@ interface SelectedMemberSummary {
   officialBadge?: string;
 }
 
+function toSelectedMemberSummary(
+  member: UserStarterPackMember,
+): SelectedMemberSummary {
+  return {
+    id: member.id,
+    nickname: member.nickname,
+    avatarSeed: member.avatarSeed,
+    avatarUrl: member.avatarUrl,
+    bio: member.bio,
+    isOfficial: member.isOfficial,
+    officialBadge: member.officialBadge,
+  };
+}
+
 export interface StarterPackEditorDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -54,6 +76,12 @@ export function StarterPackEditorDialog({
     SelectedMemberSummary[]
   >([]);
   const [loadingMembers, setLoadingMembers] = React.useState(false);
+  const [membersLoadError, setMembersLoadError] = React.useState<string | null>(
+    null,
+  );
+  const loadSeqRef = React.useRef(0);
+  const isOpenRef = React.useRef(open);
+  const hasMembersLoadError = isEdit && Boolean(membersLoadError);
 
   const {
     query: searchQuery,
@@ -63,65 +91,82 @@ export function StarterPackEditorDialog({
     error: searchError,
     reset: resetMemberSearch,
   } = useUserCandidateSearch({
-    enabled: open,
+    enabled: open && !hasMembersLoadError,
   });
 
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
+  const loadExistingMembers = React.useCallback(
+    (packId: string) => {
+      const seq = ++loadSeqRef.current;
+      setSelectedMembers([]);
+      setMembersLoadError(null);
+      setError(null);
+      resetMemberSearch();
+      setLoadingMembers(true);
+      void api
+        .getUserStarterPack(packId)
+        .then((res) => {
+          if (loadSeqRef.current !== seq || !isOpenRef.current) return;
+          setSelectedMembers(res.members.map(toSelectedMemberSummary));
+          setMembersLoadError(null);
+        })
+        .catch((err) => {
+          if (loadSeqRef.current !== seq || !isOpenRef.current) return;
+          setMembersLoadError(
+            err instanceof ApiError ? err.message : '加载关注包成员失败',
+          );
+        })
+        .finally(() => {
+          if (loadSeqRef.current !== seq || !isOpenRef.current) return;
+          setLoadingMembers(false);
+        });
+    },
+    [resetMemberSearch],
+  );
+
   React.useEffect(() => {
-    if (!open) return;
+    isOpenRef.current = open;
+    if (!open) {
+      loadSeqRef.current += 1;
+      setLoadingMembers(false);
+      setMembersLoadError(null);
+      return;
+    }
     setError(null);
+    setMembersLoadError(null);
     resetMemberSearch();
     if (editingPack) {
       setTitle(editingPack.title);
       setDescription(editingPack.description ?? '');
       if (initialMembers) {
-        setSelectedMembers(
-          initialMembers.map((m) => ({
-            id: m.id,
-            nickname: m.nickname,
-            avatarSeed: m.avatarSeed,
-            avatarUrl: m.avatarUrl,
-            bio: m.bio,
-            isOfficial: m.isOfficial,
-            officialBadge: m.officialBadge,
-          })),
-        );
+        loadSeqRef.current += 1;
+        setSelectedMembers(initialMembers.map(toSelectedMemberSummary));
         setLoadingMembers(false);
+        setMembersLoadError(null);
       } else {
-        setLoadingMembers(true);
-        void api
-          .getUserStarterPack(editingPack.id)
-          .then((res) => {
-            setSelectedMembers(
-              res.members.map((m) => ({
-                id: m.id,
-                nickname: m.nickname,
-                avatarSeed: m.avatarSeed,
-                avatarUrl: m.avatarUrl,
-                bio: m.bio,
-                isOfficial: m.isOfficial,
-                officialBadge: m.officialBadge,
-              })),
-            );
-          })
-          .catch((err) => {
-            setError(
-              err instanceof ApiError ? err.message : '加载关注包成员失败',
-            );
-          })
-          .finally(() => {
-            setLoadingMembers(false);
-          });
+        loadExistingMembers(editingPack.id);
       }
     } else {
+      loadSeqRef.current += 1;
       setTitle('');
       setDescription('');
       setSelectedMembers([]);
       setLoadingMembers(false);
+      setMembersLoadError(null);
     }
-  }, [open, editingPack, initialMembers, resetMemberSearch]);
+    return () => {
+      isOpenRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, [
+    open,
+    editingPack,
+    initialMembers,
+    resetMemberSearch,
+    loadExistingMembers,
+  ]);
 
   const selectedIdSet = React.useMemo(
     () => new Set(selectedMembers.map((m) => m.id)),
@@ -129,6 +174,7 @@ export function StarterPackEditorDialog({
   );
 
   const handleAddCandidate = (candidate: MentionCandidateItem) => {
+    if (hasMembersLoadError || loadingMembers) return;
     setError(null);
     if (selectedIdSet.has(candidate.id)) return;
     if (selectedMembers.length >= MAX_MEMBERS) {
@@ -156,7 +202,7 @@ export function StarterPackEditorDialog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting || loadingMembers) return;
+    if (submitting || loadingMembers || hasMembersLoadError) return;
     const trimmedTitle = title.trim();
     const trimmedDesc = description.trim();
     if (!trimmedTitle) {
@@ -295,63 +341,102 @@ export function StarterPackEditorDialog({
                     推荐成员
                   </span>
                   <span className="text-xs text-ink-muted tabular-nums">
-                    {selectedMembers.length}/{MAX_MEMBERS}
+                    {hasMembersLoadError
+                      ? `--/${MAX_MEMBERS}`
+                      : `${selectedMembers.length}/${MAX_MEMBERS}`}
                   </span>
                 </div>
 
-                <UserCandidateSearchPicker
-                  query={searchQuery}
-                  onQueryChange={setSearchQuery}
-                  results={searchResults}
-                  searching={searching}
-                  error={searchError}
-                  placeholder="搜索用户昵称添加成员..."
-                  loadingText="搜索中..."
-                  emptyText="未找到匹配的用户"
-                  showBio
-                  showLoadingSpinner
-                  inputTestId="starter-pack-member-search"
-                  searchIconClassName="left-3 h-4 w-4"
-                  inputClassName="h-10 pl-9 text-sm"
-                  resultsContainerClassName="max-h-44 overflow-y-auto rounded-2xl border border-line-subtle bg-surface-subtle/60 p-1.5"
-                  rowClassName="rounded-xl border-transparent bg-transparent px-2.5 py-2 hover:bg-surface"
-                  nicknameClassName="text-sm"
-                  bioClassName="text-xs"
-                  stateTextClassName="py-4"
-                  onSelectCandidate={(candidate) => {
-                    if (
-                      selectedIdSet.has(candidate.id) ||
-                      selectedMembers.length >= MAX_MEMBERS
-                    ) {
-                      return;
-                    }
-                    handleAddCandidate(candidate);
-                  }}
-                  renderAction={(candidate) => {
-                    const alreadyAdded = selectedIdSet.has(candidate.id);
-                    return (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={alreadyAdded ? 'outline' : 'default'}
-                        disabled={
-                          alreadyAdded || selectedMembers.length >= MAX_MEMBERS
-                        }
-                        onClick={() => handleAddCandidate(candidate)}
-                        data-testid={`starter-pack-add-member-${candidate.id}`}
-                        className="shrink-0"
-                      >
-                        <UserPlus className="mr-1 h-3.5 w-3.5" />
-                        {alreadyAdded ? '已添加' : '添加'}
-                      </Button>
-                    );
-                  }}
-                />
+                {!hasMembersLoadError && (
+                  <UserCandidateSearchPicker
+                    query={searchQuery}
+                    onQueryChange={setSearchQuery}
+                    results={searchResults}
+                    searching={searching}
+                    error={searchError}
+                    placeholder="搜索用户昵称添加成员..."
+                    loadingText="搜索中..."
+                    emptyText="未找到匹配的用户"
+                    showBio
+                    showLoadingSpinner
+                    inputTestId="starter-pack-member-search"
+                    searchIconClassName="left-3 h-4 w-4"
+                    inputClassName="h-10 pl-9 text-sm"
+                    resultsContainerClassName="max-h-44 overflow-y-auto rounded-2xl border border-line-subtle bg-surface-subtle/60 p-1.5"
+                    rowClassName="rounded-xl border-transparent bg-transparent px-2.5 py-2 hover:bg-surface"
+                    nicknameClassName="text-sm"
+                    bioClassName="text-xs"
+                    stateTextClassName="py-4"
+                    onSelectCandidate={(candidate) => {
+                      if (
+                        loadingMembers ||
+                        hasMembersLoadError ||
+                        selectedIdSet.has(candidate.id) ||
+                        selectedMembers.length >= MAX_MEMBERS
+                      ) {
+                        return;
+                      }
+                      handleAddCandidate(candidate);
+                    }}
+                    renderAction={(candidate) => {
+                      const alreadyAdded = selectedIdSet.has(candidate.id);
+                      return (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={alreadyAdded ? 'outline' : 'default'}
+                          disabled={
+                            loadingMembers ||
+                            hasMembersLoadError ||
+                            alreadyAdded ||
+                            selectedMembers.length >= MAX_MEMBERS
+                          }
+                          onClick={() => handleAddCandidate(candidate)}
+                          data-testid={`starter-pack-add-member-${candidate.id}`}
+                          className="shrink-0"
+                        >
+                          <UserPlus className="mr-1 h-3.5 w-3.5" />
+                          {alreadyAdded ? '已添加' : '添加'}
+                        </Button>
+                      );
+                    }}
+                  />
+                )}
 
                 {loadingMembers ? (
                   <div className="flex items-center justify-center gap-2 rounded-2xl border border-line-subtle py-6 text-xs text-ink-muted">
                     <Loader2 className="h-4 w-4 animate-spin" />
                     <span>加载已有成员...</span>
+                  </div>
+                ) : hasMembersLoadError ? (
+                  <div
+                    role="alert"
+                    data-testid="starter-pack-members-load-error"
+                    className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-danger-border/50 bg-danger-bg/60 px-4 py-5 text-center"
+                  >
+                    <div className="flex flex-col items-center gap-1">
+                      <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-danger-fg">
+                        <AlertCircle className="h-4 w-4 shrink-0" />
+                        <span>{membersLoadError}</span>
+                      </div>
+                      <p className="text-xs text-ink-secondary">
+                        为避免覆盖原有成员，请先重新加载成员列表后再保存修改。
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        if (editingPack) {
+                          loadExistingMembers(editingPack.id);
+                        }
+                      }}
+                      data-testid="starter-pack-members-retry-btn"
+                    >
+                      <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                      重新加载成员
+                    </Button>
                   </div>
                 ) : selectedMembers.length === 0 ? (
                   <p className="rounded-2xl border border-dashed border-line-subtle px-4 py-5 text-center text-xs text-ink-muted">
@@ -400,7 +485,12 @@ export function StarterPackEditorDialog({
               </Button>
               <Button
                 type="submit"
-                disabled={submitting || loadingMembers || !title.trim()}
+                disabled={
+                  submitting ||
+                  loadingMembers ||
+                  hasMembersLoadError ||
+                  !title.trim()
+                }
                 data-testid="starter-pack-submit-btn"
               >
                 {submitting && (
