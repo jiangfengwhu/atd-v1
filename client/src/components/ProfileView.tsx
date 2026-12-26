@@ -1857,6 +1857,14 @@ function ProfileViewInner({
   const [followsRelationFilter, setFollowsRelationFilter] = React.useState<
     'all' | 'mutual' | 'not_following_back'
   >('all');
+  const [removeFollowerTarget, setRemoveFollowerTarget] =
+    React.useState<FollowUserItem | null>(null);
+  const [removingFollowerId, setRemovingFollowerId] = React.useState<
+    string | null
+  >(null);
+  const [removeFollowerError, setRemoveFollowerError] = React.useState<
+    string | null
+  >(null);
   const followsListScrollRef = React.useRef<HTMLDivElement | null>(null);
 
   const [cropSrc, setCropSrc] = React.useState<string | null>(null);
@@ -2755,6 +2763,8 @@ function ProfileViewInner({
 
   const closeFollowsModal = React.useCallback(() => {
     setFollowsModalType(null);
+    setRemoveFollowerTarget(null);
+    setRemoveFollowerError(null);
     resetFollowsModalFilters();
     follows.reset();
   }, [follows.reset, resetFollowsModalFilters]);
@@ -5040,24 +5050,50 @@ function ProfileViewInner({
                         </div>
                       </div>
                       {!isSelfItem && (
-                        <FollowActionButton
-                          isFollowing={u.isFollowing}
-                          isRequested={Boolean(
-                            !u.isFollowing && u.hasRequestedFollow,
-                          )}
-                          isPrivate={Boolean(u.isPrivate)}
-                          followsYou={Boolean(u.followsYou)}
-                          pending={pending}
-                          stopKeyDownPropagation
-                          testIdMap={{
-                            following: 'follows-modal-following-btn',
-                            requested: 'follows-modal-follow-pending-btn',
-                            requestFollow: 'follows-modal-request-follow-btn',
-                            follow: 'follows-modal-follow-btn',
-                          }}
-                          onClick={(e) => void handleToggleModalFollow(u, e)}
-                          className="h-7 shrink-0 rounded-full px-3 text-[11px] font-semibold"
-                        />
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <FollowActionButton
+                            isFollowing={u.isFollowing}
+                            isRequested={Boolean(
+                              !u.isFollowing && u.hasRequestedFollow,
+                            )}
+                            isPrivate={Boolean(u.isPrivate)}
+                            followsYou={Boolean(u.followsYou)}
+                            pending={pending}
+                            stopKeyDownPropagation
+                            testIdMap={{
+                              following: 'follows-modal-following-btn',
+                              requested: 'follows-modal-follow-pending-btn',
+                              requestFollow: 'follows-modal-request-follow-btn',
+                              follow: 'follows-modal-follow-btn',
+                            }}
+                            onClick={(e) => void handleToggleModalFollow(u, e)}
+                            className="h-7 shrink-0 rounded-full px-3 text-[11px] font-semibold"
+                          />
+                          {followsModalType === 'followers' &&
+                            Boolean(profile?.isSelf) && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                data-testid="follows-modal-remove-follower-btn"
+                                aria-label={`移除粉丝 ${u.nickname}`}
+                                disabled={removingFollowerId === u.id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setRemoveFollowerError(null);
+                                  setRemoveFollowerTarget(u);
+                                }}
+                                onKeyDown={(e) => {
+                                  e.stopPropagation();
+                                }}
+                                className="h-7 shrink-0 rounded-full px-2.5 text-[11px] font-medium text-ink-muted hover:border-danger-border hover:bg-danger-bg/60 hover:text-danger-fg"
+                              >
+                                {removingFollowerId === u.id
+                                  ? '移除中...'
+                                  : '移除粉丝'}
+                              </Button>
+                            )}
+                        </div>
                       )}
                     </li>
                   );
@@ -5150,6 +5186,64 @@ function ProfileViewInner({
                 );
               } finally {
                 setSafetyBusy(false);
+              }
+            }}
+          />
+        </LazyDialogBoundary>
+      )}
+
+      {removeFollowerTarget && (
+        <LazyDialogBoundary
+          resetKeys={[removeFollowerTarget.id, profile.id]}
+          onClose={() => {
+            if (!removingFollowerId) {
+              setRemoveFollowerTarget(null);
+              setRemoveFollowerError(null);
+            }
+          }}
+        >
+          <LazyConfirmDialog
+            open={Boolean(removeFollowerTarget)}
+            onOpenChange={(open) => {
+              if (!open && removingFollowerId) return;
+              if (!open) {
+                setRemoveFollowerTarget(null);
+                setRemoveFollowerError(null);
+              }
+            }}
+            title={`确认移除粉丝 ${removeFollowerTarget.nickname}？`}
+            description="移除后对方将不再关注你；此操作不会拉黑对方，也不会取消你对对方的关注。"
+            confirmLabel="确认移除"
+            loading={removingFollowerId === removeFollowerTarget.id}
+            error={removeFollowerError}
+            testId="profile-remove-follower-confirm-dialog"
+            onConfirm={async () => {
+              if (!removeFollowerTarget || removingFollowerId) return;
+              const target = removeFollowerTarget;
+              setRemovingFollowerId(target.id);
+              setRemoveFollowerError(null);
+              try {
+                const res = await api.removeFollower(target.id);
+                invalidateUserHoverCardCache(target.id);
+                follows.removeItem(target.id, true);
+                setProfile((prev) =>
+                  prev?.isSelf
+                    ? {
+                        ...prev,
+                        followersCount: res.followersCount,
+                      }
+                    : prev,
+                );
+                setRemoveFollowerTarget(null);
+                onToast?.(`已移除粉丝 ${target.nickname}`);
+              } catch (err) {
+                setRemoveFollowerError(
+                  err instanceof ApiError
+                    ? err.message
+                    : '移除粉丝失败，请稍后重试',
+                );
+              } finally {
+                setRemovingFollowerId(null);
               }
             }}
           />
