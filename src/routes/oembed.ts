@@ -226,7 +226,7 @@ export function buildEmbedIframeHtml(options: {
 }): string {
   const safeSrc = escapeHtml(options.embedUrl);
   const safeTitle = escapeHtml(options.title);
-  return `<iframe src="${safeSrc}" width="${options.width}" height="${options.height}" frameborder="0" style="border:0;max-width:100%;overflow:hidden;border-radius:16px;" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" title="${safeTitle}"></iframe>`;
+  return `<iframe src="${safeSrc}" width="${options.width}" height="${options.height}" frameborder="0" style="border:0;max-width:100%;border-radius:16px;" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" title="${safeTitle}"></iframe>`;
 }
 
 export function buildOEmbedPayload(options: {
@@ -374,7 +374,10 @@ function renderEscapedContentHtml(content: string): string {
     .join('');
 }
 
-function renderEmbedImagesHtml(images: ResolvedPublicPostImage[]): string {
+function renderEmbedImagesHtml(
+  images: ResolvedPublicPostImage[],
+  isSensitive = false,
+): string {
   if (images.length === 0) return '';
   const limited = images.slice(0, 4);
   const gridClass =
@@ -382,9 +385,14 @@ function renderEmbedImagesHtml(images: ResolvedPublicPostImage[]): string {
       ? 'embed-media embed-media--single'
       : 'embed-media embed-media--grid';
   const items = limited
-    .map((img) => {
+    .map((img, index) => {
       const alt = img.alt?.trim() || '动态配图';
-      return `<figure class="embed-media-item"><img src="${escapeHtml(img.url)}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async" /></figure>`;
+      const imgHtml = `<img src="${escapeHtml(img.url)}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async" />`;
+      if (!isSensitive) {
+        return `<figure class="embed-media-item">${imgHtml}</figure>`;
+      }
+      const toggleId = `embed-media-reveal-${index}`;
+      return `<figure class="embed-media-item embed-media-item--sensitive"><input class="embed-media-toggle" type="checkbox" id="${toggleId}" aria-label="切换显示敏感图片 ${index + 1}" />${imgHtml}<label class="embed-media-overlay" for="${toggleId}"><span class="embed-media-overlay-badge">敏感图片 · 点击查看</span></label><label class="embed-media-hide-btn" for="${toggleId}">重新遮罩</label></figure>`;
     })
     .join('');
   return `<div class="${gridClass}">${items}</div>`;
@@ -454,7 +462,16 @@ a{color:inherit;text-decoration:none;}
 .embed-time{font-size:12px;color:var(--text-muted);}
 .embed-brand{font-size:12px;font-weight:700;color:var(--accent);padding:4px 10px;border-radius:9999px;background:var(--accent-bg);white-space:nowrap;flex-shrink:0;}
 .embed-brand:hover{opacity:0.9;}
-.embed-warning{font-size:12px;font-weight:600;padding:6px 10px;border-radius:10px;background:var(--warn-bg);color:var(--warn-fg);}
+.embed-warning{font-size:12px;font-weight:600;padding:8px 12px;border-radius:10px;background:var(--warn-bg);color:var(--warn-fg);}
+.embed-spoiler{display:flex;flex-direction:column;}
+.embed-spoiler-summary{display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;list-style:none;user-select:none;}
+.embed-spoiler-summary::-webkit-details-marker{display:none;}
+.embed-spoiler-summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
+.embed-warning-label{min-width:0;word-break:break-word;}
+.embed-spoiler-toggle{flex-shrink:0;font-size:11px;font-weight:700;padding:2px 8px;border-radius:9999px;border:1px solid currentColor;opacity:0.9;}
+.embed-spoiler[open] .embed-spoiler-toggle--show{display:none;}
+.embed-spoiler:not([open]) .embed-spoiler-toggle--hide{display:none;}
+.embed-spoiler-content{display:flex;flex-direction:column;gap:12px;margin-top:12px;}
 .embed-body{display:flex;flex-direction:column;gap:8px;}
 .embed-text{margin:0;font-size:15px;line-height:1.6;color:var(--text);word-break:break-word;white-space:normal;}
 .embed-media{display:grid;gap:8px;}
@@ -463,6 +480,16 @@ a{color:inherit;text-decoration:none;}
 .embed-media-item{margin:0;border-radius:12px;overflow:hidden;border:1px solid var(--border);background:var(--bg-subtle);}
 .embed-media-item img{display:block;width:100%;max-height:320px;object-fit:cover;}
 .embed-media--grid .embed-media-item img{height:160px;}
+.embed-media-item--sensitive{position:relative;}
+.embed-media-toggle{position:absolute;width:1px;height:1px;margin:0;padding:0;opacity:0;pointer-events:none;}
+.embed-media-item--sensitive img{filter:blur(22px) brightness(0.75);transform:scale(1.08);transition:filter 0.2s ease,transform 0.2s ease;}
+.embed-media-item--sensitive .embed-media-toggle:checked ~ img{filter:none;transform:none;}
+.embed-media-overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:12px;background:rgba(15,23,42,0.35);cursor:pointer;text-align:center;}
+.embed-media-overlay-badge{display:inline-flex;align-items:center;padding:6px 12px;border-radius:9999px;font-size:12px;font-weight:600;background:rgba(15,23,42,0.82);color:#ffffff;border:1px solid rgba(255,255,255,0.2);}
+.embed-media-item--sensitive .embed-media-toggle:checked ~ .embed-media-overlay{display:none;}
+.embed-media-hide-btn{display:none;position:absolute;top:8px;right:8px;align-items:center;padding:4px 10px;border-radius:9999px;font-size:11px;font-weight:600;background:rgba(15,23,42,0.78);color:#ffffff;border:1px solid rgba(255,255,255,0.2);cursor:pointer;}
+.embed-media-item--sensitive .embed-media-toggle:checked ~ .embed-media-hide-btn{display:inline-flex;}
+.embed-media-toggle:focus-visible ~ .embed-media-overlay,.embed-media-toggle:focus-visible ~ .embed-media-hide-btn{outline:2px solid var(--accent);outline-offset:2px;}
 .embed-quote{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:var(--bg-subtle);}
 .embed-quote:hover{border-color:var(--accent);}
 .embed-quote-header{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);}
@@ -491,9 +518,19 @@ export const EMBED_RESIZE_SCRIPT = `(function(){
       window.parent.postMessage({ type: 'atd:embed:resize', postId: postId, height: height }, '*');
     } catch (_) {}
   }
+  function bindToggleListeners(){
+    var detailsList = document.querySelectorAll('details');
+    for (var i = 0; i < detailsList.length; i++) {
+      detailsList[i].addEventListener('toggle', reportHeight);
+    }
+  }
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', reportHeight, { once: true });
+    document.addEventListener('DOMContentLoaded', function(){
+      bindToggleListeners();
+      reportHeight();
+    }, { once: true });
   } else {
+    bindToggleListeners();
     reportHeight();
   }
   window.addEventListener('load', reportHeight);
@@ -540,17 +577,15 @@ export function renderEmbedPostHtml(options: {
   const editedSuffix = post.edited_at ? ' · 已编辑' : '';
 
   const warningText = post.content_warning?.trim() || '';
-  const warningHtml =
-    warningText || post.is_sensitive
-      ? `<div class="embed-warning">内容提示：${escapeHtml(warningText || '敏感内容')}</div>`
-      : '';
+  const hasContentProtection = Boolean(warningText || post.is_sensitive);
+  const warningLabel = warningText || '敏感内容';
 
   const images = resolvePublicPostImages(
     post.images_json,
     post.image_url,
     origin,
   );
-  const imagesHtml = renderEmbedImagesHtml(images);
+  const imagesHtml = renderEmbedImagesHtml(images, hasContentProtection);
 
   let quotedHtml = '';
   if (post.quoted_id && post.quoted_author_nickname) {
@@ -565,6 +600,11 @@ export function renderEmbedPostHtml(options: {
       : '';
     quotedHtml = `<a class="embed-quote" href="${escapeHtml(quotedUrl)}" target="_blank" rel="noopener noreferrer"><div class="embed-quote-header"><span class="embed-quote-author">${escapeHtml(post.quoted_author_nickname)}</span>${quotedOfficial}${post.quoted_created_at ? `<span>· ${escapeHtml(formatEmbedTimestamp(post.quoted_created_at))}</span>` : ''}</div><p class="embed-quote-text">${escapeHtml(quotedExcerpt)}</p></a>`;
   }
+
+  const bodyHtml = `<div class="embed-body">${renderEscapedContentHtml(post.content ?? '')}</div>`;
+  const mainContentHtml = hasContentProtection
+    ? `<details class="embed-spoiler"><summary class="embed-warning embed-spoiler-summary"><span class="embed-warning-label">内容提示：${escapeHtml(warningLabel)}</span><span class="embed-spoiler-toggle embed-spoiler-toggle--show">点击展开</span><span class="embed-spoiler-toggle embed-spoiler-toggle--hide">收起内容</span></summary><div class="embed-spoiler-content">${bodyHtml}${imagesHtml}${quotedHtml}</div></details>`
+    : `${bodyHtml}${imagesHtml}${quotedHtml}`;
 
   const likesCount = Number(post.likes_count ?? 0);
   const commentsCount = Number(post.comments_count ?? 0);
@@ -594,10 +634,7 @@ export function renderEmbedPostHtml(options: {
       </div>
       <a class="embed-brand" href="${escapeHtml(homeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(siteName)}</a>
     </header>
-    ${warningHtml}
-    <div class="embed-body">${renderEscapedContentHtml(post.content ?? '')}</div>
-    ${imagesHtml}
-    ${quotedHtml}
+    ${mainContentHtml}
     <footer class="embed-footer">
       <div class="embed-stats">
         <span>${likesCount} 赞</span>
