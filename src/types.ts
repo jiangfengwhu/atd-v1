@@ -3,6 +3,7 @@ import type {
   DurableObjectNamespace,
   Fetcher,
 } from '@cloudflare/workers-types';
+import type { ReduceMotionPreference } from '../shared/accessibility-preferences';
 import type { CommentSortMode } from '../shared/comments';
 import type { MediaDisplayMode } from '../shared/display-preferences';
 import type { PostLanguageCode } from '../shared/languages';
@@ -51,6 +52,8 @@ export interface Bindings {
   TOTP_ENCRYPTION_KEY?: string;
 }
 
+export type { ReduceMotionPreference };
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -64,6 +67,8 @@ export interface AuthUser {
   isPrivate?: boolean;
   postSubscriptionPolicy?: PostSubscriptionPolicy;
   requireAltText?: boolean;
+  autoplayGifs?: boolean;
+  reduceMotion?: ReduceMotionPreference;
   followingHideReposts?: boolean;
   followingHideReplies?: boolean;
   followingHideQuotes?: boolean;

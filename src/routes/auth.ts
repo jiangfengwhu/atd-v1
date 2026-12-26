@@ -1,5 +1,9 @@
 import { type Context, Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import {
+  normalizeAutoplayGifs,
+  normalizeReduceMotionPreference,
+} from '../../shared/accessibility-preferences';
 import { normalizeCommentSort } from '../../shared/comments';
 import { normalizeMediaDisplayMode } from '../../shared/display-preferences';
 import {
@@ -100,6 +104,8 @@ const AUTH_USER_SELECT_COLUMNS = `u.id, u.email, u.nickname, u.avatar_seed, u.cr
   COALESCE(u.is_private, 0) AS is_private,
   COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
   COALESCE(u.require_alt_text, 0) AS require_alt_text,
+  COALESCE(u.autoplay_gifs, 1) AS autoplay_gifs,
+  COALESCE(u.reduce_motion, 'system') AS reduce_motion,
   COALESCE(u.following_hide_reposts, 0) AS following_hide_reposts,
   COALESCE(u.following_hide_replies, 0) AS following_hide_replies,
   COALESCE(u.following_hide_quotes, 0) AS following_hide_quotes,
@@ -140,6 +146,8 @@ interface UserRow {
   is_private?: number | null;
   post_subscription_policy?: string | null;
   require_alt_text?: number | null;
+  autoplay_gifs?: number | null;
+  reduce_motion?: string | null;
   following_hide_reposts?: number | null;
   following_hide_replies?: number | null;
   following_hide_quotes?: number | null;
@@ -198,6 +206,8 @@ function mapUserRow(row: UserRow): AuthUser {
       row.post_subscription_policy,
     ),
     requireAltText: Boolean(row.require_alt_text),
+    autoplayGifs: normalizeAutoplayGifs(row.autoplay_gifs),
+    reduceMotion: normalizeReduceMotionPreference(row.reduce_motion),
     followingHideReposts: Boolean(row.following_hide_reposts),
     followingHideReplies: Boolean(row.following_hide_replies),
     followingHideQuotes: Boolean(row.following_hide_quotes),
@@ -234,6 +244,8 @@ function serializeAuthUser(
     isPrivate: Boolean(merged.isPrivate),
     postSubscriptionPolicy: merged.postSubscriptionPolicy ?? 'followers',
     requireAltText: Boolean(merged.requireAltText),
+    autoplayGifs: normalizeAutoplayGifs(merged.autoplayGifs),
+    reduceMotion: normalizeReduceMotionPreference(merged.reduceMotion),
     followingHideReposts: Boolean(merged.followingHideReposts),
     followingHideReplies: Boolean(merged.followingHideReplies),
     followingHideQuotes: Boolean(merged.followingHideQuotes),

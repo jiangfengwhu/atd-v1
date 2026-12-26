@@ -1,3 +1,4 @@
+import type { ReduceMotionPreference } from '@shared/accessibility-preferences';
 import type { CommentSortMode } from '@shared/comments';
 import type { MediaDisplayMode } from '@shared/display-preferences';
 import type { DmConversationBox, DmRequestStatus } from '@shared/dm';
@@ -45,6 +46,7 @@ export type {
   PushAlerts,
   PushSubscriptionItem,
   PushSubscriptionStatusResponse,
+  ReduceMotionPreference,
 };
 
 export type DmPolicy = 'everyone' | 'following' | 'none';
@@ -64,6 +66,8 @@ export interface UserProfile {
   dmPolicy?: DmPolicy;
   isPrivate?: boolean;
   requireAltText?: boolean;
+  autoplayGifs?: boolean;
+  reduceMotion?: ReduceMotionPreference;
   postSubscriptionPolicy?: PostSubscriptionPolicy;
   followingHideReposts?: boolean;
   followingHideReplies?: boolean;

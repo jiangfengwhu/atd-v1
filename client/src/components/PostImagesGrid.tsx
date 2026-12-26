@@ -6,12 +6,30 @@ import {
   imageFocusToObjectPosition,
   normalizeImageFocus,
 } from '@shared/image-focus';
-import { Eye, EyeOff, ImageOff, RotateCw, X, ZoomIn } from 'lucide-react';
+import {
+  Eye,
+  EyeOff,
+  ImageOff,
+  Pause,
+  Play,
+  RotateCw,
+  X,
+  ZoomIn,
+} from 'lucide-react';
 import * as React from 'react';
 import { LazyDialogBoundary } from '@/components/LazyBoundaries';
 import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
+import {
+  useAccessibilityPreferences,
+  useEffectiveReduceMotion,
+} from '@/lib/accessibilityPreferences';
 import type { PostImageItem } from '@/lib/api';
 import { useDisplayPreferences } from '@/lib/displayPreferences';
+import {
+  drawGifFirstFrameToCanvas,
+  useIsGifImage,
+  useIsomorphicLayoutEffect,
+} from '@/lib/gifMedia';
 import { buildRetryImageUrl } from '@/lib/media';
 import { getPerfHook } from '@/lib/perfHook';
 import { cn } from '@/lib/utils';
@@ -46,6 +64,319 @@ export function normalizePostImages(post: {
   return [];
 }
 
+interface PostImageTileProps {
+  img: PostImageItem;
+  index: number;
+  count: number;
+  fallbackAlt: string;
+  tileClassName: string;
+  imgClassName: string;
+  isSingleDetail: boolean;
+  isBlurred: boolean;
+  isFailed: boolean;
+  isLoaded: boolean;
+  isPriorityImage: boolean;
+  effectiveSrc: string;
+  retryCount: number;
+  defaultGifAutoplay: boolean;
+  isAltOpen: boolean;
+  altPopoverRef: React.MutableRefObject<HTMLDivElement | null>;
+  altTriggerRef: React.MutableRefObject<HTMLButtonElement | null>;
+  onOpenLightbox: (index: number, triggerEl: HTMLButtonElement | null) => void;
+  onImageLoad: (index: number) => void;
+  onImageError: (index: number) => void;
+  onRetryImage: (index: number) => void;
+  onToggleAlt: (index: number, triggerEl: HTMLButtonElement | null) => void;
+  onCloseAlt: () => void;
+}
+
+const PostImageTile = React.memo(function PostImageTile({
+  img,
+  index,
+  count,
+  fallbackAlt,
+  tileClassName,
+  imgClassName,
+  isSingleDetail,
+  isBlurred,
+  isFailed,
+  isLoaded,
+  isPriorityImage,
+  effectiveSrc,
+  retryCount,
+  defaultGifAutoplay,
+  isAltOpen,
+  altPopoverRef,
+  altTriggerRef,
+  onOpenLightbox,
+  onImageLoad,
+  onImageError,
+  onRetryImage,
+  onToggleAlt,
+  onCloseAlt,
+}: PostImageTileProps) {
+  const customAlt = img.alt.trim();
+  const altAttr = customAlt || fallbackAlt || '动态配图';
+  const isGif = useIsGifImage(img.url, !isFailed);
+  const [manualPlaying, setManualPlaying] = React.useState<boolean | null>(
+    null,
+  );
+  const [canvasReady, setCanvasReady] = React.useState(false);
+  const [canvasFallback, setCanvasFallback] = React.useState(false);
+  const imgRef = React.useRef<HTMLImageElement | null>(null);
+  const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
+
+  React.useEffect(() => {
+    void effectiveSrc;
+    void defaultGifAutoplay;
+    setManualPlaying(null);
+    setCanvasReady(false);
+    setCanvasFallback(false);
+  }, [effectiveSrc, defaultGifAutoplay]);
+
+  const isPlaying = manualPlaying ?? defaultGifAutoplay;
+  const shouldPauseGif = isGif && !isPlaying && !isBlurred && !canvasFallback;
+
+  useIsomorphicLayoutEffect(() => {
+    if (!shouldPauseGif || !isLoaded) {
+      setCanvasReady(false);
+      return;
+    }
+    const result = drawGifFirstFrameToCanvas(imgRef.current, canvasRef.current);
+    if (result.ok) {
+      setCanvasReady(true);
+    } else if (result.securityError) {
+      setCanvasReady(false);
+      setCanvasFallback(true);
+    } else {
+      setCanvasReady(false);
+    }
+  }, [shouldPauseGif, isLoaded, effectiveSrc]);
+
+  const showStaticCanvas = shouldPauseGif && isLoaded && canvasReady;
+  const focusStyle = isSingleDetail
+    ? undefined
+    : { objectPosition: imageFocusToObjectPosition(img.focus) };
+
+  return (
+    <div
+      className={cn('relative overflow-hidden bg-surface-muted', tileClassName)}
+    >
+      {isFailed ? (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="post-image-error-tile"
+          data-image-index={index}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+          className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-surface-subtle/95 p-3 text-center text-ink-muted"
+        >
+          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-muted text-ink-muted ring-1 ring-line-subtle">
+            <ImageOff className="h-4 w-4" aria-hidden="true" />
+          </span>
+          <p className="text-xs font-medium text-ink-secondary">图片加载失败</p>
+          {(customAlt || fallbackAlt) && (
+            <p
+              data-testid="post-image-error-alt"
+              className="line-clamp-2 max-w-[90%] break-words text-[11px] leading-snug text-ink-muted"
+            >
+              {customAlt || fallbackAlt}
+            </p>
+          )}
+          <button
+            type="button"
+            data-testid="post-image-retry-button"
+            aria-label={`重试加载第 ${index + 1} 张图片`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onRetryImage(index);
+            }}
+            className="mt-0.5 inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-xs font-medium text-ink-primary shadow-sm transition-colors hover:border-accent/50 hover:bg-accent-soft/50 hover:text-accent-text focus:outline-none focus:ring-2 focus:ring-accent"
+          >
+            <RotateCw className="h-3 w-3" aria-hidden="true" />
+            <span>重试</span>
+          </button>
+        </div>
+      ) : (
+        <>
+          <button
+            type="button"
+            tabIndex={isBlurred ? -1 : undefined}
+            aria-hidden={isBlurred || undefined}
+            data-testid={
+              index === 0
+                ? 'post-image-lightbox-trigger'
+                : `post-image-lightbox-trigger-${index}`
+            }
+            aria-label={
+              count > 1
+                ? `放大查看第 ${index + 1} 张配图（共 ${count} 张）`
+                : '放大查看配图'
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              if (isBlurred) return;
+              onOpenLightbox(index, e.currentTarget);
+            }}
+            className={cn(
+              'group/img relative block h-full w-full text-left focus:outline-none focus:ring-2 focus:ring-accent focus:ring-inset',
+              isBlurred ? 'pointer-events-none' : 'cursor-zoom-in',
+              isSingleDetail && isLoaded && 'bg-black/95',
+            )}
+          >
+            {!isLoaded && (
+              <div
+                aria-hidden="true"
+                data-testid="post-image-skeleton"
+                className="pointer-events-none absolute inset-0 animate-pulse bg-surface-muted"
+              />
+            )}
+            <img
+              key={`${img.url}-${index}-${retryCount}`}
+              ref={(el) => {
+                imgRef.current = el;
+                if (el?.complete && el.naturalWidth > 0 && !isLoaded) {
+                  onImageLoad(index);
+                }
+              }}
+              src={effectiveSrc}
+              alt={altAttr}
+              loading={isPriorityImage ? 'eager' : 'lazy'}
+              decoding="async"
+              {...(isPriorityImage
+                ? ({ fetchpriority: 'high' } as Record<string, string>)
+                : {})}
+              referrerPolicy="no-referrer"
+              onLoad={() => onImageLoad(index)}
+              onError={() => onImageError(index)}
+              style={focusStyle}
+              className={cn(
+                'block transition-all duration-200',
+                isBlurred
+                  ? 'scale-105 blur-2xl'
+                  : 'group-hover/img:scale-[1.01]',
+                isLoaded ? 'opacity-100' : 'opacity-0',
+                showStaticCanvas && 'hidden',
+                imgClassName,
+              )}
+            />
+            {shouldPauseGif && isLoaded && (
+              <canvas
+                ref={canvasRef}
+                role="img"
+                aria-label={altAttr}
+                data-testid="gif-static-canvas"
+                style={focusStyle}
+                className={cn(
+                  'block transition-all duration-200',
+                  'group-hover/img:scale-[1.01]',
+                  showStaticCanvas
+                    ? 'opacity-100'
+                    : 'pointer-events-none absolute inset-0 opacity-0',
+                  imgClassName,
+                )}
+              />
+            )}
+            {isSingleDetail && isLoaded && !isBlurred && (
+              <span className="pointer-events-none absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-black/75 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm transition-colors group-hover/img:bg-black/90">
+                <ZoomIn className="h-3.5 w-3.5" />
+                <span>点击放大查看</span>
+              </span>
+            )}
+          </button>
+
+          {isGif && !isBlurred && (
+            <div className="absolute left-2 top-2 z-10">
+              {canvasFallback ? (
+                <span
+                  data-testid="gif-badge"
+                  className="inline-flex items-center gap-1 rounded-md bg-black/80 px-1.5 py-0.5 text-[11px] font-bold tracking-wider text-white shadow-sm backdrop-blur-sm"
+                >
+                  GIF
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="gif-play-toggle"
+                  aria-pressed={isPlaying}
+                  aria-label={isPlaying ? '暂停 GIF 动图' : '播放 GIF 动图'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setManualPlaying(!isPlaying);
+                  }}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md bg-black/80 px-1.5 py-0.5 text-[11px] font-bold tracking-wider text-white shadow-sm backdrop-blur-sm transition hover:bg-black focus:outline-none focus:ring-2 focus:ring-white/80"
+                >
+                  {isPlaying ? (
+                    <Pause className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                  )}
+                  <span>GIF</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {customAlt && !isBlurred && (
+            <div className="absolute bottom-2 left-2 z-10">
+              <button
+                type="button"
+                data-testid="image-alt-badge"
+                aria-label={`查看第 ${index + 1} 张图片的替代文本`}
+                aria-expanded={isAltOpen}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  altTriggerRef.current = e.currentTarget;
+                  onToggleAlt(index, e.currentTarget);
+                }}
+                className="inline-flex items-center rounded-md bg-black/80 px-1.5 py-0.5 text-[11px] font-bold tracking-wider text-white shadow-sm backdrop-blur-sm transition hover:bg-black focus:outline-none focus:ring-2 focus:ring-white/80"
+              >
+                ALT
+              </button>
+            </div>
+          )}
+
+          {customAlt && isAltOpen && !isBlurred && (
+            <div
+              ref={altPopoverRef}
+              role="dialog"
+              aria-label="图片替代文本"
+              data-testid="image-alt-popover"
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => e.stopPropagation()}
+              className="absolute inset-x-2 bottom-9 z-20 max-h-40 overflow-y-auto rounded-xl border border-white/15 bg-black/90 p-3 text-xs leading-relaxed text-white shadow-xl backdrop-blur-md"
+            >
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold tracking-wider text-white/75">
+                  图片描述 (ALT)
+                </span>
+                <button
+                  type="button"
+                  aria-label="关闭图片描述"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCloseAlt();
+                  }}
+                  className="rounded-full p-0.5 text-white/75 transition hover:bg-white/15 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <p className="whitespace-pre-wrap break-words text-white/95">
+                {customAlt}
+              </p>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+});
+
 export interface PostImagesGridProps {
   images: PostImageItem[];
   fallbackAlt: string;
@@ -67,6 +398,10 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
 }: PostImagesGridProps) {
   getPerfHook()?.onPostImagesGridRender?.();
   const displayPrefs = useDisplayPreferences();
+  const accessibilityPrefs = useAccessibilityPreferences();
+  const effectiveReduceMotion = useEffectiveReduceMotion();
+  const defaultGifAutoplay =
+    accessibilityPrefs.autoplayGifs && !effectiveReduceMotion;
   const effectiveMediaDisplayMode =
     mediaDisplayMode ?? displayPrefs.mediaDisplayMode;
   const defaultBlurred = shouldBlurMediaByDisplayMode(
@@ -131,6 +466,14 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
   const closeAltPopover = React.useCallback(() => {
     setActiveAltIndex(null);
   }, []);
+
+  const handleToggleAlt = React.useCallback(
+    (index: number, triggerEl: HTMLButtonElement | null) => {
+      altTriggerRef.current = triggerEl;
+      setActiveAltIndex((prev) => (prev === index ? null : index));
+    },
+    [],
+  );
 
   useDismissOnOutsideClickOrEscape({
     open: activeAltIndex !== null,
@@ -216,8 +559,6 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
     imgClassName: string,
     isSingleDetail = false,
   ) => {
-    const customAlt = img.alt.trim();
-    const altAttr = customAlt || fallbackAlt || '动态配图';
     const isAltOpen = activeAltIndex === index;
     const isFailed = failedIndices.has(index);
     const isLoaded = loadedIndices.has(index);
@@ -227,179 +568,32 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
       (variant === 'detail' || isPriorityLcp) && index === 0 && !isBlurred;
 
     return (
-      <div
+      <PostImageTile
         key={`${img.url}-${index}`}
-        className={cn(
-          'relative overflow-hidden bg-surface-muted',
-          tileClassName,
-        )}
-      >
-        {isFailed ? (
-          <div
-            role="status"
-            aria-live="polite"
-            data-testid="post-image-error-tile"
-            data-image-index={index}
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => e.stopPropagation()}
-            className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-surface-subtle/95 p-3 text-center text-ink-muted"
-          >
-            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-muted text-ink-muted ring-1 ring-line-subtle">
-              <ImageOff className="h-4 w-4" aria-hidden="true" />
-            </span>
-            <p className="text-xs font-medium text-ink-secondary">
-              图片加载失败
-            </p>
-            {(customAlt || fallbackAlt) && (
-              <p
-                data-testid="post-image-error-alt"
-                className="line-clamp-2 max-w-[90%] break-words text-[11px] leading-snug text-ink-muted"
-              >
-                {customAlt || fallbackAlt}
-              </p>
-            )}
-            <button
-              type="button"
-              data-testid="post-image-retry-button"
-              aria-label={`重试加载第 ${index + 1} 张图片`}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleRetryImage(index);
-              }}
-              className="mt-0.5 inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-xs font-medium text-ink-primary shadow-sm transition-colors hover:border-accent/50 hover:bg-accent-soft/50 hover:text-accent-text focus:outline-none focus:ring-2 focus:ring-accent"
-            >
-              <RotateCw className="h-3 w-3" aria-hidden="true" />
-              <span>重试</span>
-            </button>
-          </div>
-        ) : (
-          <>
-            <button
-              type="button"
-              tabIndex={isBlurred ? -1 : undefined}
-              aria-hidden={isBlurred || undefined}
-              data-testid={
-                index === 0
-                  ? 'post-image-lightbox-trigger'
-                  : `post-image-lightbox-trigger-${index}`
-              }
-              aria-label={
-                count > 1
-                  ? `放大查看第 ${index + 1} 张配图（共 ${count} 张）`
-                  : '放大查看配图'
-              }
-              onClick={(e) => {
-                e.stopPropagation();
-                if (isBlurred) return;
-                openLightboxAt(index, e.currentTarget);
-              }}
-              className={cn(
-                'group/img relative block h-full w-full text-left focus:outline-none focus:ring-2 focus:ring-accent focus:ring-inset',
-                isBlurred ? 'pointer-events-none' : 'cursor-zoom-in',
-                isSingleDetail && isLoaded && 'bg-black/95',
-              )}
-            >
-              {!isLoaded && (
-                <div
-                  aria-hidden="true"
-                  data-testid="post-image-skeleton"
-                  className="pointer-events-none absolute inset-0 animate-pulse bg-surface-muted"
-                />
-              )}
-              <img
-                key={`${img.url}-${index}-${retryCount}`}
-                ref={(el) => {
-                  if (el?.complete && el.naturalWidth > 0 && !isLoaded) {
-                    handleImageLoad(index);
-                  }
-                }}
-                src={effectiveSrc}
-                alt={altAttr}
-                loading={isPriorityImage ? 'eager' : 'lazy'}
-                decoding="async"
-                {...(isPriorityImage
-                  ? ({ fetchpriority: 'high' } as Record<string, string>)
-                  : {})}
-                referrerPolicy="no-referrer"
-                onLoad={() => handleImageLoad(index)}
-                onError={() => handleImageError(index)}
-                style={
-                  isSingleDetail
-                    ? undefined
-                    : { objectPosition: imageFocusToObjectPosition(img.focus) }
-                }
-                className={cn(
-                  'block transition-all duration-200',
-                  isBlurred
-                    ? 'scale-105 blur-2xl'
-                    : 'group-hover/img:scale-[1.01]',
-                  isLoaded ? 'opacity-100' : 'opacity-0',
-                  imgClassName,
-                )}
-              />
-              {isSingleDetail && isLoaded && !isBlurred && (
-                <span className="pointer-events-none absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-black/75 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm transition-colors group-hover/img:bg-black/90">
-                  <ZoomIn className="h-3.5 w-3.5" />
-                  <span>点击放大查看</span>
-                </span>
-              )}
-            </button>
-
-            {customAlt && !isBlurred && (
-              <div className="absolute bottom-2 left-2 z-10">
-                <button
-                  type="button"
-                  data-testid="image-alt-badge"
-                  aria-label={`查看第 ${index + 1} 张图片的替代文本`}
-                  aria-expanded={isAltOpen}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    altTriggerRef.current = e.currentTarget;
-                    setActiveAltIndex((prev) =>
-                      prev === index ? null : index,
-                    );
-                  }}
-                  className="inline-flex items-center rounded-md bg-black/80 px-1.5 py-0.5 text-[11px] font-bold tracking-wider text-white shadow-sm backdrop-blur-sm transition hover:bg-black focus:outline-none focus:ring-2 focus:ring-white/80"
-                >
-                  ALT
-                </button>
-              </div>
-            )}
-
-            {customAlt && isAltOpen && !isBlurred && (
-              <div
-                ref={altPopoverRef}
-                role="dialog"
-                aria-label="图片替代文本"
-                data-testid="image-alt-popover"
-                onClick={(e) => e.stopPropagation()}
-                onKeyDown={(e) => e.stopPropagation()}
-                className="absolute inset-x-2 bottom-9 z-20 max-h-40 overflow-y-auto rounded-xl border border-white/15 bg-black/90 p-3 text-xs leading-relaxed text-white shadow-xl backdrop-blur-md"
-              >
-                <div className="mb-1 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold tracking-wider text-white/75">
-                    图片描述 (ALT)
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="关闭图片描述"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setActiveAltIndex(null);
-                    }}
-                    className="rounded-full p-0.5 text-white/75 transition hover:bg-white/15 hover:text-white"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-                <p className="whitespace-pre-wrap break-words text-white/95">
-                  {customAlt}
-                </p>
-              </div>
-            )}
-          </>
-        )}
-      </div>
+        img={img}
+        index={index}
+        count={count}
+        fallbackAlt={fallbackAlt}
+        tileClassName={tileClassName}
+        imgClassName={imgClassName}
+        isSingleDetail={isSingleDetail}
+        isBlurred={isBlurred}
+        isFailed={isFailed}
+        isLoaded={isLoaded}
+        isPriorityImage={isPriorityImage}
+        effectiveSrc={effectiveSrc}
+        retryCount={retryCount}
+        defaultGifAutoplay={defaultGifAutoplay}
+        isAltOpen={isAltOpen}
+        altPopoverRef={altPopoverRef}
+        altTriggerRef={altTriggerRef}
+        onOpenLightbox={openLightboxAt}
+        onImageLoad={handleImageLoad}
+        onImageError={handleImageError}
+        onRetryImage={handleRetryImage}
+        onToggleAlt={handleToggleAlt}
+        onCloseAlt={closeAltPopover}
+      />
     );
   };
 

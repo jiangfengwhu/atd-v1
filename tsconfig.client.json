@@ -22,6 +22,7 @@
     "client/src/**/*.ts",
     "client/src/**/*.tsx",
     "shared/**/*.ts",
+    "tests/accessibility-preferences-ui.test.ts",
     "tests/api-resilience.test.ts",
     "tests/auth-prompt-and-continuation.test.ts",
     "tests/client-pagination-seo.test.ts",

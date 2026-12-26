@@ -80,6 +80,10 @@ import { useTheme } from '@/hooks/useTheme';
 import { useThreadMuteToggle } from '@/hooks/useThreadMuteToggle';
 import { useTopicFollow } from '@/hooks/useTopicFollow';
 import {
+  isReduceMotionEnabled,
+  syncActiveAccessibilityPreferencesUser,
+} from '@/lib/accessibilityPreferences';
+import {
   type AccountMenuActionId,
   getAccountMenuItemTestId,
   SHARED_ACCOUNT_MENU_ITEMS,
@@ -1118,6 +1122,7 @@ export function CommunityPage() {
       const loadedUser = me.authenticated ? me.user : null;
       setUserHoverCardViewer(loadedUser?.id ?? null);
       syncActiveDisplayPreferencesUser(loadedUser);
+      syncActiveAccessibilityPreferencesUser(loadedUser);
       setUser(loadedUser);
       setAccounts(accountsRes.accounts);
       setAuthLoaded(true);
@@ -1126,6 +1131,7 @@ export function CommunityPage() {
       if (seq !== userHydrationSeqRef.current) return;
       setUserHoverCardViewer(null);
       syncActiveDisplayPreferencesUser(null);
+      syncActiveAccessibilityPreferencesUser(null);
       setUser(null);
       setAccounts([]);
       setMessagesUnread(0);
@@ -1690,6 +1696,7 @@ export function CommunityPage() {
       realtimeClient.disconnect();
       setUserHoverCardViewer(null);
       syncActiveDisplayPreferencesUser(null);
+      syncActiveAccessibilityPreferencesUser(null);
       setUser(null);
       setAccounts([]);
       setAuthRevision((r) => r + 1);
@@ -2665,8 +2672,7 @@ export function CommunityPage() {
       `[data-post-id="${escapedId}"]`,
     );
     if (!el) return;
-    const prefersReducedMotion =
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    const prefersReducedMotion = isReduceMotionEnabled();
     el.scrollIntoView({
       block: 'nearest',
       behavior: prefersReducedMotion ? 'auto' : 'smooth',
@@ -3213,6 +3219,7 @@ export function CommunityPage() {
   ) => {
     setUserHoverCardViewer(nextUser?.id ?? null);
     syncActiveDisplayPreferencesUser(nextUser);
+    syncActiveAccessibilityPreferencesUser(nextUser);
     setUser(nextUser);
     if (nextAccounts !== undefined) {
       setAccounts(nextAccounts);
