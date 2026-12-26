@@ -1,8 +1,10 @@
 import {
   CalendarClock,
+  Check,
   Clock,
   EyeOff,
   Globe,
+  Loader2,
   Lock,
   Users,
   X,
@@ -10,11 +12,14 @@ import {
 import * as React from 'react';
 import { PostPolicySelectPill } from '@/components/PostPolicySelectPill';
 import type { PostVisibility, QuotePolicy, ReplyPolicy } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import { broadcastPostingDefaultsUpdated } from '@/lib/postingDefaults';
 import {
   getPostVisibilityOption,
   POST_VISIBILITY_OPTIONS,
 } from '@/lib/postVisibility';
 import { getSchedulePresets, toDateTimeLocalValue } from '@/lib/scheduledPosts';
+import { updatePostingDefaults } from '@/lib/userApi';
 import { cn } from '@/lib/utils';
 
 export interface ComposerPublishSettingsPopoverProps {
@@ -31,6 +36,9 @@ export interface ComposerPublishSettingsPopoverProps {
   onReplyPolicyChange: (next: ReplyPolicy) => void;
   quotePolicy: QuotePolicy;
   onQuotePolicyChange: (next: QuotePolicy) => void;
+  defaultVisibility?: PostVisibility;
+  defaultReplyPolicy?: ReplyPolicy;
+  defaultQuotePolicy?: QuotePolicy;
   isThreadMode: boolean;
   scheduleEnabled: boolean;
   editingScheduledId: string | null;
@@ -58,6 +66,9 @@ export function ComposerPublishSettingsPopover({
   onReplyPolicyChange,
   quotePolicy,
   onQuotePolicyChange,
+  defaultVisibility = 'public',
+  defaultReplyPolicy = 'everyone',
+  defaultQuotePolicy = 'everyone',
   isThreadMode,
   scheduleEnabled,
   editingScheduledId,
@@ -73,6 +84,17 @@ export function ComposerPublishSettingsPopover({
   const panelRef = React.useRef<HTMLDivElement | null>(null);
   const visibilitySelectRef = React.useRef<HTMLSelectElement | null>(null);
   const closeButtonRef = React.useRef<HTMLButtonElement | null>(null);
+  const [savingDefaults, setSavingDefaults] = React.useState(false);
+  const [saveDefaultsNotice, setSaveDefaultsNotice] = React.useState<{
+    tone: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  React.useEffect(() => {
+    if (!open) {
+      setSaveDefaultsNotice(null);
+    }
+  }, [open]);
 
   const closeAndRestoreFocus = React.useCallback(() => {
     onClose();
@@ -129,6 +151,52 @@ export function ComposerPublishSettingsPopover({
     ? 'followers'
     : visibility;
   const visibilityOption = getPostVisibilityOption(effectiveVisibility);
+  const differsFromAccountDefaults =
+    Boolean(userId) &&
+    ((!isQuotingFollowersOnly && visibility !== defaultVisibility) ||
+      replyPolicy !== defaultReplyPolicy ||
+      quotePolicy !== defaultQuotePolicy);
+
+  const handleSaveAsDefaults = async () => {
+    if (!userId || savingDefaults) return;
+    setSavingDefaults(true);
+    setSaveDefaultsNotice(null);
+    try {
+      const payload: {
+        defaultPostVisibility?: PostVisibility;
+        defaultReplyPolicy: ReplyPolicy;
+        defaultQuotePolicy: QuotePolicy;
+      } = {
+        defaultReplyPolicy: replyPolicy,
+        defaultQuotePolicy: quotePolicy,
+      };
+      if (!isQuotingFollowersOnly) {
+        payload.defaultPostVisibility = visibility;
+      }
+      const res = await updatePostingDefaults(payload);
+      broadcastPostingDefaultsUpdated({
+        userId,
+        defaultPostVisibility: res.defaultPostVisibility,
+        defaultReplyPolicy: res.defaultReplyPolicy,
+        defaultQuotePolicy: res.defaultQuotePolicy,
+        defaultSensitiveMedia: res.defaultSensitiveMedia,
+      });
+      setSaveDefaultsNotice({
+        tone: 'success',
+        text: '已保存为账号默认发帖策略',
+      });
+    } catch (err) {
+      setSaveDefaultsNotice({
+        tone: 'error',
+        text:
+          err instanceof ApiError
+            ? err.message
+            : '保存默认发帖策略失败，请稍后重试',
+      });
+    } finally {
+      setSavingDefaults(false);
+    }
+  };
 
   return (
     <>
@@ -263,6 +331,42 @@ export function ComposerPublishSettingsPopover({
             />
           </div>
         </div>
+
+        {/* 保存为账号默认发帖策略 */}
+        {userId && (differsFromAccountDefaults || saveDefaultsNotice) && (
+          <div className="space-y-1.5 border-t border-line-subtle pt-2.5">
+            {differsFromAccountDefaults && (
+              <button
+                type="button"
+                disabled={submitting || savingDefaults}
+                data-testid="composer-save-posting-defaults-btn"
+                onClick={() => void handleSaveAsDefaults()}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-info-border bg-accent-soft/60 px-3 py-1.5 text-[11px] font-semibold text-accent-text transition hover:bg-accent-soft disabled:pointer-events-none disabled:opacity-50"
+              >
+                {savingDefaults ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Check className="h-3 w-3" />
+                )}
+                <span>保存为默认发帖策略</span>
+              </button>
+            )}
+            {saveDefaultsNotice && (
+              <p
+                role="status"
+                data-testid="composer-save-posting-defaults-notice"
+                className={cn(
+                  'text-[11px]',
+                  saveDefaultsNotice.tone === 'error'
+                    ? 'text-danger-text'
+                    : 'text-accent-text',
+                )}
+              >
+                {saveDefaultsNotice.text}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* 定时发布 */}
         {userId && (

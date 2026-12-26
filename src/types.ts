@@ -8,6 +8,9 @@ import type { PostLanguageCode } from '../shared/languages';
 import type { ProfileLink } from '../shared/profile-links';
 import type { DmPolicy } from './lib/dm-privacy';
 import type { PostSubscriptionPolicy } from './lib/post-subscriptions';
+import type { PostVisibility } from './lib/post-visibility';
+import type { QuotePolicy } from './lib/quote-policy';
+import type { ReplyPolicy } from './lib/reply-policy';
 
 export interface Bindings {
   DB: D1Database;
@@ -53,6 +56,10 @@ export interface AuthUser {
   followingHideQuotes?: boolean;
   preferredLanguages?: PostLanguageCode[];
   defaultPostLanguage?: PostLanguageCode | null;
+  defaultPostVisibility?: PostVisibility;
+  defaultReplyPolicy?: ReplyPolicy;
+  defaultQuotePolicy?: QuotePolicy;
+  defaultSensitiveMedia?: boolean;
   defaultCommentSort?: CommentSortMode;
   isOfficial?: boolean;
   officialBadge?: string;

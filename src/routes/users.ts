@@ -52,7 +52,11 @@ import {
   normalizePostSubscriptionPolicy,
   type PostSubscriptionPolicy,
 } from '../lib/post-subscriptions';
-import { normalizePostVisibility } from '../lib/post-visibility';
+import {
+  isValidPostVisibility,
+  normalizePostVisibility,
+  type PostVisibility,
+} from '../lib/post-visibility';
 import {
   type BuildPostSelectQueryOptions,
   buildPostSelectQuery,
@@ -60,7 +64,17 @@ import {
   type LeanSerializedPost,
   type PostRow,
 } from '../lib/posts-query';
+import {
+  isValidQuotePolicy,
+  normalizeQuotePolicy,
+  type QuotePolicy,
+} from '../lib/quote-policy';
 import { pushUserEvent } from '../lib/realtime';
+import {
+  isValidReplyPolicy,
+  normalizeReplyPolicy,
+  type ReplyPolicy,
+} from '../lib/reply-policy';
 import {
   buildAuthorVisibilityFilter,
   buildBidirectionalBlockFilter,
@@ -2625,6 +2639,94 @@ userRoutes.put('/me/language-preferences', async (c) => {
     ok: true,
     preferredLanguages: nextPreferred,
     defaultPostLanguage: nextDefault,
+  });
+});
+
+userRoutes.put('/me/posting-defaults', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req
+    .json<{
+      defaultPostVisibility?: unknown;
+      defaultReplyPolicy?: unknown;
+      defaultQuotePolicy?: unknown;
+      defaultSensitiveMedia?: unknown;
+    }>()
+    .catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  const hasVisibility = body.defaultPostVisibility !== undefined;
+  const hasReplyPolicy = body.defaultReplyPolicy !== undefined;
+  const hasQuotePolicy = body.defaultQuotePolicy !== undefined;
+  const hasSensitiveMedia = body.defaultSensitiveMedia !== undefined;
+  if (
+    !hasVisibility &&
+    !hasReplyPolicy &&
+    !hasQuotePolicy &&
+    !hasSensitiveMedia
+  ) {
+    return c.json(
+      {
+        error:
+          '请至少提供 defaultPostVisibility、defaultReplyPolicy、defaultQuotePolicy 或 defaultSensitiveMedia 参数',
+      },
+      400,
+    );
+  }
+
+  if (hasVisibility && !isValidPostVisibility(body.defaultPostVisibility)) {
+    return c.json({ error: 'defaultPostVisibility 参数无效' }, 400);
+  }
+  if (hasReplyPolicy && !isValidReplyPolicy(body.defaultReplyPolicy)) {
+    return c.json({ error: 'defaultReplyPolicy 参数无效' }, 400);
+  }
+  if (hasQuotePolicy && !isValidQuotePolicy(body.defaultQuotePolicy)) {
+    return c.json({ error: 'defaultQuotePolicy 参数无效' }, 400);
+  }
+  if (hasSensitiveMedia && typeof body.defaultSensitiveMedia !== 'boolean') {
+    return c.json({ error: 'defaultSensitiveMedia 参数需为布尔值' }, 400);
+  }
+
+  const nextVisibility: PostVisibility = hasVisibility
+    ? (body.defaultPostVisibility as PostVisibility)
+    : normalizePostVisibility(sessionUser.defaultPostVisibility);
+  const nextReplyPolicy: ReplyPolicy = hasReplyPolicy
+    ? (body.defaultReplyPolicy as ReplyPolicy)
+    : normalizeReplyPolicy(sessionUser.defaultReplyPolicy);
+  const nextQuotePolicy: QuotePolicy = hasQuotePolicy
+    ? (body.defaultQuotePolicy as QuotePolicy)
+    : normalizeQuotePolicy(sessionUser.defaultQuotePolicy);
+  const nextSensitiveMedia = hasSensitiveMedia
+    ? (body.defaultSensitiveMedia as boolean)
+    : Boolean(sessionUser.defaultSensitiveMedia);
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `UPDATE users
+     SET default_post_visibility = ?, default_reply_policy = ?, default_quote_policy = ?, default_sensitive_media = ?, updated_at = ?
+     WHERE id = ?`,
+  )
+    .bind(
+      nextVisibility,
+      nextReplyPolicy,
+      nextQuotePolicy,
+      nextSensitiveMedia ? 1 : 0,
+      nowIso,
+      sessionUser.id,
+    )
+    .run();
+
+  return c.json({
+    ok: true,
+    defaultPostVisibility: nextVisibility,
+    defaultReplyPolicy: nextReplyPolicy,
+    defaultQuotePolicy: nextQuotePolicy,
+    defaultSensitiveMedia: nextSensitiveMedia,
   });
 });
 

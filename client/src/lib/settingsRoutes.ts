@@ -45,7 +45,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: '内容与发帖偏好',
     shortLabel: '内容偏好',
     description:
-      '管理关注时间线过滤与已隐藏转发账号，以及内容阅读语言、默认发帖语言与图片 Alt 文本偏好。',
+      '管理关注时间线过滤与已隐藏转发账号，以及默认发帖策略、内容阅读语言、默认发帖语言与图片 Alt 文本偏好。',
   },
   {
     id: 'notifications',

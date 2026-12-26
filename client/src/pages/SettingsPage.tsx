@@ -23,6 +23,10 @@ import { useTheme } from '@/hooks/useTheme';
 import type { UserProfile } from '@/lib/apiTypes';
 import { me } from '@/lib/authApi';
 import { navigateToPath } from '@/lib/navigation';
+import {
+  POSTING_DEFAULTS_EVENT,
+  type PostingDefaultsEventDetail,
+} from '@/lib/postingDefaults';
 import { buildFeedHref } from '@/lib/routes';
 import { syncPrivatePageSeoHead } from '@/lib/seo-head';
 import {
@@ -147,6 +151,41 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
   React.useEffect(() => {
     void loadSession();
   }, [loadSession]);
+
+  React.useEffect(() => {
+    const handlePostingDefaultsUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<PostingDefaultsEventDetail>).detail;
+      if (!detail) return;
+      setUser((prev) => {
+        if (!prev) return prev;
+        if (detail.userId && detail.userId !== prev.id) return prev;
+        return {
+          ...prev,
+          ...(detail.defaultPostVisibility !== undefined
+            ? { defaultPostVisibility: detail.defaultPostVisibility }
+            : {}),
+          ...(detail.defaultReplyPolicy !== undefined
+            ? { defaultReplyPolicy: detail.defaultReplyPolicy }
+            : {}),
+          ...(detail.defaultQuotePolicy !== undefined
+            ? { defaultQuotePolicy: detail.defaultQuotePolicy }
+            : {}),
+          ...(detail.defaultSensitiveMedia !== undefined
+            ? { defaultSensitiveMedia: detail.defaultSensitiveMedia }
+            : {}),
+        };
+      });
+    };
+    window.addEventListener(
+      POSTING_DEFAULTS_EVENT,
+      handlePostingDefaultsUpdated,
+    );
+    return () =>
+      window.removeEventListener(
+        POSTING_DEFAULTS_EVENT,
+        handlePostingDefaultsUpdated,
+      );
+  }, []);
 
   React.useEffect(() => {
     syncPrivatePageSeoHead();
@@ -545,6 +584,21 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                                 ...prev,
                                 preferredLanguages: prefs.preferredLanguages,
                                 defaultPostLanguage: prefs.defaultPostLanguage,
+                              }
+                            : prev,
+                        );
+                      }}
+                      onPostingDefaultsUpdated={(defaults) => {
+                        setUser((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                defaultPostVisibility:
+                                  defaults.defaultPostVisibility,
+                                defaultReplyPolicy: defaults.defaultReplyPolicy,
+                                defaultQuotePolicy: defaults.defaultQuotePolicy,
+                                defaultSensitiveMedia:
+                                  defaults.defaultSensitiveMedia,
                               }
                             : prev,
                         );

@@ -58,6 +58,7 @@
     "tests/post-redraft.test.ts",
     "tests/post-subscriptions-pagination.test.ts",
     "tests/post-sync-patch.test.ts",
+    "tests/posting-defaults-ui.test.ts",
     "tests/profile-editor-dirty-guard.test.ts",
     "tests/profile-link-diagnostics.test.ts",
     "tests/profile-media.test.ts",

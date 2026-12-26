@@ -68,6 +68,10 @@ export interface UserProfile {
   followingHideQuotes?: boolean;
   preferredLanguages?: PostLanguageCode[];
   defaultPostLanguage?: PostLanguageCode | null;
+  defaultPostVisibility?: PostVisibility;
+  defaultReplyPolicy?: ReplyPolicy;
+  defaultQuotePolicy?: QuotePolicy;
+  defaultSensitiveMedia?: boolean;
   defaultCommentSort?: CommentSortMode;
   isOfficial?: boolean;
   officialBadge?: string;
