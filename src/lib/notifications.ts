@@ -8,7 +8,7 @@ import { projectProtectedContent } from './content-protection';
 import {
   pushUserEvent,
   pushUserEventWithResult,
-  type RealtimePushBudget,
+  RealtimePushBudget,
 } from './realtime';
 import {
   buildHasActiveMutedWordsStatement,
@@ -30,9 +30,11 @@ import {
 import {
   buildNotificationWebPushPayload,
   createWebPushFanoutBudget,
+  deliverOfflineWebPushBatch,
   deliverOfflineWebPushForUser,
   isWebPushConfigured,
   type WebPushFanoutBudget,
+  type WebPushPayload,
 } from './web-push';
 
 export type NotificationType =
@@ -1310,6 +1312,7 @@ export const DEFAULT_BATCH_NOTIFICATION_CHUNK_SIZE = 50;
 export const MAX_BATCH_NOTIFICATION_CHUNK_SIZE = 50;
 export const DEFAULT_BATCH_NOTIFICATION_PUSH_CONCURRENCY = 10;
 export const MAX_BATCH_NOTIFICATION_PUSH_CONCURRENCY = 20;
+export const DEFAULT_BATCH_NOTIFICATION_REALTIME_BUDGET = 250;
 
 export interface CreateOrUpdateNotificationsBatchParams {
   recipientIds: readonly string[];
@@ -1530,6 +1533,17 @@ export async function createOrUpdateNotificationsBatch(
   const isDedupFollowType = type === 'follow' || type === 'follow_request';
   const checkThreadMute =
     type !== 'follow' && type !== 'follow_request' && Boolean(postId);
+  const hasRealtime = Boolean(env.USER_REALTIME);
+  const webPushBudget = isWebPushConfigured(env)
+    ? (params.webPushBudget ?? createWebPushFanoutBudget(env))
+    : null;
+  const realtimeBudget = hasRealtime
+    ? (params.realtimeBudget ??
+      new RealtimePushBudget({
+        scope: `notification-batch:${type}`,
+        maxSubrequests: DEFAULT_BATCH_NOTIFICATION_REALTIME_BUDGET,
+      }))
+    : undefined;
 
   for (
     let offset = 0;
@@ -1869,61 +1883,66 @@ export async function createOrUpdateNotificationsBatch(
       pushTargets.push(plan);
     }
 
-    const hasRealtime = Boolean(env.USER_REALTIME);
-    const webPushBudget = isWebPushConfigured(env)
-      ? (params.webPushBudget ?? createWebPushFanoutBudget(env))
-      : null;
-
     if (pushTargets.length === 0 || (!hasRealtime && !webPushBudget)) {
       continue;
     }
 
-    // Round-trip 4 (per chunk): batch unread-by-type aggregation for push-eligible recipients
-    const unreadResults = hasRealtime
-      ? await env.DB.batch(
-          pushTargets.map((plan) =>
-            buildNotificationsUnreadByTypeStatement(env.DB, plan.recipientId, {
-              nowIso,
-              hasMutedWordRules: plan.hasMutedWordRules,
-              hasMutedThreads: plan.hasMutedThreads,
-              moderationListGate: plan.moderationListGate,
-            }),
-          ),
-        )
-      : [];
+    const buildChunkNotification = (plan: PlannedWrite) =>
+      serializeNotification({
+        id: plan.notificationId,
+        recipient_id: plan.recipientId,
+        actor_id: actorId,
+        type,
+        post_id: postId,
+        comment_id: commentId,
+        content_preview: contentPreview,
+        is_read: 0,
+        created_at: nowIso,
+        filtered_reason: null,
+        actor_nickname: actorRow.nickname,
+        actor_avatar_seed: actorRow.avatar_seed,
+        actor_avatar_url: actorRow.avatar_url,
+        actor_bio: actorRow.bio,
+        follow_request_pending: plan.followRequestPending ? 1 : 0,
+        follow_request_approved: plan.actorFollowsRecipient ? 1 : 0,
+        joined_post_id: actorRow.joined_post_id,
+        post_content: actorRow.post_content,
+        post_image_url: actorRow.post_image_url,
+        post_content_warning: actorRow.post_content_warning,
+        post_is_sensitive: actorRow.post_is_sensitive,
+        post_thread_root_id: actorRow.post_thread_root_id,
+        post_thread_count: actorRow.post_thread_count,
+        is_thread_muted: 0,
+      });
 
-    await runWithConcurrencyLimit(
-      pushTargets,
-      pushConcurrency,
-      async (plan, idx) => {
-        const syntheticRow: NotificationRow = {
-          id: plan.notificationId,
-          recipient_id: plan.recipientId,
-          actor_id: actorId,
-          type,
-          post_id: postId,
-          comment_id: commentId,
-          content_preview: contentPreview,
-          is_read: 0,
-          created_at: nowIso,
-          filtered_reason: null,
-          actor_nickname: actorRow.nickname,
-          actor_avatar_seed: actorRow.avatar_seed,
-          actor_avatar_url: actorRow.avatar_url,
-          actor_bio: actorRow.bio,
-          follow_request_pending: plan.followRequestPending ? 1 : 0,
-          follow_request_approved: plan.actorFollowsRecipient ? 1 : 0,
-          joined_post_id: actorRow.joined_post_id,
-          post_content: actorRow.post_content,
-          post_image_url: actorRow.post_image_url,
-          post_content_warning: actorRow.post_content_warning,
-          post_is_sensitive: actorRow.post_is_sensitive,
-          post_thread_root_id: actorRow.post_thread_root_id,
-          post_thread_count: actorRow.post_thread_count,
-          is_thread_muted: 0,
-        };
-        const notification = serializeNotification(syntheticRow);
-        if (hasRealtime) {
+    const offlineRecipientIds: string[] = [];
+    const offlinePayloads = new Map<string, WebPushPayload>();
+
+    if (hasRealtime) {
+      // Round-trip 4 (per chunk): batch unread-by-type aggregation for push-eligible recipients
+      const unreadResults =
+        !realtimeBudget || realtimeBudget.remaining() > 0
+          ? await env.DB.batch(
+              pushTargets.map((plan) =>
+                buildNotificationsUnreadByTypeStatement(
+                  env.DB,
+                  plan.recipientId,
+                  {
+                    nowIso,
+                    hasMutedWordRules: plan.hasMutedWordRules,
+                    hasMutedThreads: plan.hasMutedThreads,
+                    moderationListGate: plan.moderationListGate,
+                  },
+                ),
+              ),
+            )
+          : [];
+
+      await runWithConcurrencyLimit(
+        pushTargets,
+        pushConcurrency,
+        async (plan, idx) => {
+          const notification = buildChunkNotification(plan);
           const unreadByType = mapUnreadByTypeRows(
             unreadResults[idx]?.results as UnreadByTypeRow[] | undefined,
           );
@@ -1937,33 +1956,54 @@ export async function createOrUpdateNotificationsBatch(
               unreadByType,
             },
             {
-              budget: params.realtimeBudget,
+              budget: realtimeBudget,
               source: `notification:${type}`,
             },
           );
           if (pushRes.ok) {
             result.pushedCount += 1;
             if (pushRes.delivered === 0 && webPushBudget) {
-              await deliverOfflineWebPushForUser(env, {
-                userId: plan.recipientId,
-                alertKey: notificationTypeToPushAlertKey(type),
-                payload: buildNotificationWebPushPayload(notification),
-                budget: webPushBudget,
-                fetchImpl: params.webPushFetchImpl,
-              });
+              if (webPushBudget.remaining() > 0) {
+                offlineRecipientIds.push(plan.recipientId);
+                offlinePayloads.set(
+                  plan.recipientId,
+                  buildNotificationWebPushPayload(notification),
+                );
+              } else {
+                webPushBudget.recordSkippedBudget(1);
+              }
             }
           }
-        } else if (webPushBudget) {
-          await deliverOfflineWebPushForUser(env, {
-            userId: plan.recipientId,
-            alertKey: notificationTypeToPushAlertKey(type),
-            payload: buildNotificationWebPushPayload(notification),
-            budget: webPushBudget,
-            fetchImpl: params.webPushFetchImpl,
-          });
+        },
+      );
+    } else if (webPushBudget) {
+      if (webPushBudget.remaining() > 0) {
+        for (const plan of pushTargets) {
+          const notification = buildChunkNotification(plan);
+          offlineRecipientIds.push(plan.recipientId);
+          offlinePayloads.set(
+            plan.recipientId,
+            buildNotificationWebPushPayload(notification),
+          );
         }
-      },
-    );
+      } else {
+        webPushBudget.recordSkippedBudget(pushTargets.length);
+      }
+    }
+
+    if (
+      offlineRecipientIds.length > 0 &&
+      webPushBudget &&
+      webPushBudget.remaining() > 0
+    ) {
+      await deliverOfflineWebPushBatch(env, {
+        userIds: offlineRecipientIds,
+        alertKey: notificationTypeToPushAlertKey(type),
+        payload: (userId) => offlinePayloads.get(userId),
+        budget: webPushBudget,
+        fetchImpl: params.webPushFetchImpl,
+      });
+    }
   }
 
   return result;

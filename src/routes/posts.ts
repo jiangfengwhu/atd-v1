@@ -136,6 +136,7 @@ import {
   resolveQuotePermissionResults,
 } from '../lib/quote-policy';
 import {
+  createSinglePublishRealtimeBudget,
   pushUserEvent,
   pushUserEventWithResult,
   type SharedPostSummary,
@@ -173,6 +174,7 @@ import {
 } from '../lib/validation';
 import {
   buildDmWebPushPayload,
+  createWebPushFanoutBudget,
   deliverOfflineWebPushForUser,
   isWebPushConfigured,
 } from '../lib/web-push';
@@ -184,6 +186,8 @@ import {
   getSessionUserForFeed,
 } from './auth';
 import { buildConversationKey, getMessagesUnreadCount } from './messages';
+
+export const POST_EDIT_NOTIFICATION_MAX_RECIPIENTS = 200;
 
 interface CommentRow {
   id: string;
@@ -3758,11 +3762,23 @@ postRoutes.patch('/:id', async (c) => {
       c,
       async () => {
         const interactorRows = await c.env.DB.prepare(
-          `SELECT user_id FROM post_reposts WHERE post_id = ? AND user_id != ?
-           UNION
-           SELECT user_id FROM post_bookmarks WHERE post_id = ? AND user_id != ?`,
+          `SELECT user_id
+           FROM (
+             SELECT user_id, created_at FROM post_reposts WHERE post_id = ? AND user_id != ?
+             UNION ALL
+             SELECT user_id, created_at FROM post_bookmarks WHERE post_id = ? AND user_id != ?
+           )
+           GROUP BY user_id
+           ORDER BY MAX(created_at) DESC
+           LIMIT ?`,
         )
-          .bind(postId, user.id, postId, user.id)
+          .bind(
+            postId,
+            user.id,
+            postId,
+            user.id,
+            POST_EDIT_NOTIFICATION_MAX_RECIPIENTS,
+          )
           .all<{ user_id: string }>();
 
         const recipientIds = (interactorRows.results ?? []).map(
@@ -3771,6 +3787,13 @@ postRoutes.patch('/:id', async (c) => {
         if (recipientIds.length === 0) {
           return;
         }
+        const sharedRealtimeBudget = createSinglePublishRealtimeBudget(
+          c.env,
+          'post-edit-interactors',
+        );
+        const sharedWebPushBudget = isWebPushConfigured(c.env)
+          ? createWebPushFanoutBudget(c.env)
+          : undefined;
         await createOrUpdateNotificationsBatch(c.env, {
           recipientIds,
           actorId: user.id,
@@ -3778,6 +3801,8 @@ postRoutes.patch('/:id', async (c) => {
           postId,
           commentId: null,
           contentPreview: editPreview,
+          realtimeBudget: sharedRealtimeBudget,
+          webPushBudget: sharedWebPushBudget,
         });
       },
       'post-edit-interactor-notifications',

@@ -1,4 +1,7 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from '@cloudflare/workers-types';
 import {
   DEFAULT_PUSH_ALERTS,
   notificationTypeToPushAlertKey,
@@ -16,9 +19,13 @@ export const DEFAULT_WEB_PUSH_MAX_DEVICES_PER_USER = 10;
 export const DEFAULT_WEB_PUSH_FANOUT_BUDGET = 25;
 export const MAX_WEB_PUSH_FANOUT_BUDGET = 40;
 export const DEFAULT_WEB_PUSH_CONCURRENCY = 6;
+export const DEFAULT_WEB_PUSH_BATCH_QUERY_CHUNK_SIZE = 50;
 export const MAX_PUSH_ENDPOINT_LENGTH = 2048;
 
 const VAPID_JWT_LIFETIME_SECONDS = 12 * 3600;
+export const VAPID_JWT_MIN_REMAINING_SECONDS = 300;
+const MAX_CACHED_VAPID_CRYPTO_KEYS = 16;
+const MAX_STATE_WRITE_BATCH_STATEMENTS = 50;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
 const TEXT_ENCODER = new TextEncoder();
 const WEBPUSH_INFO_PREFIX = TEXT_ENCODER.encode('WebPush: info\0');
@@ -73,12 +80,45 @@ export interface WebPushPayload {
   messageId?: string;
 }
 
+export interface VapidAuthHeaderResult {
+  authorization: string;
+  jwt: string;
+}
+
+interface CachedVapidAuthEntry {
+  issuedAtSeconds: number;
+  expSeconds: number;
+  promise: Promise<VapidAuthHeaderResult>;
+}
+
+/**
+ * Per-batch / per-request cache of VAPID ES256 Authorization headers keyed by
+ * `(vapid.publicKey, vapid.subject, endpointUrl.origin)` with expiry validation.
+ */
+export type VapidAuthCache = Map<string, CachedVapidAuthEntry>;
+
+export function createVapidAuthCache(): VapidAuthCache {
+  return new Map();
+}
+
+export type PendingSubscriptionStateChange =
+  | { kind: 'success'; subscriptionId: string; nowIso: string }
+  | { kind: 'expired'; subscriptionId: string }
+  | {
+      kind: 'error';
+      subscriptionId: string;
+      nowIso: string;
+      status: number | null;
+    };
+
 export interface SendWebPushOptions {
   ttlSeconds?: number;
   urgency?: 'very-low' | 'low' | 'normal' | 'high';
   timeoutMs?: number;
   nowMs?: number;
   fetchImpl?: typeof fetch;
+  vapidAuthCache?: VapidAuthCache;
+  deferStateWrite?: boolean;
 }
 
 export interface SendWebPushResult {
@@ -87,6 +127,7 @@ export interface SendWebPushResult {
   expired?: boolean;
   skippedReason?: 'not_configured' | 'invalid_endpoint' | 'invalid_keys';
   error?: string;
+  pendingStateChange?: PendingSubscriptionStateChange;
 }
 
 export interface DeliverOfflineWebPushResult {
@@ -299,7 +340,19 @@ export function serializePushSubscriptionRow(
   };
 }
 
+const vapidPrivateKeyCache = new Map<string, Promise<CryptoKey>>();
+
+function buildVapidKeyCacheKey(vapid: VapidConfig): string {
+  return `${vapid.publicKey}\0${vapid.privateKey}`;
+}
+
 async function importVapidPrivateKey(vapid: VapidConfig): Promise<CryptoKey> {
+  const cacheKey = buildVapidKeyCacheKey(vapid);
+  const cached = vapidPrivateKeyCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
   const pubBytes = base64UrlDecode(vapid.publicKey);
   const privBytes = base64UrlDecode(vapid.privateKey);
   if (!pubBytes || pubBytes.length !== 65 || pubBytes[0] !== 0x04) {
@@ -312,20 +365,37 @@ async function importVapidPrivateKey(vapid: VapidConfig): Promise<CryptoKey> {
   const y = base64UrlEncode(pubBytes.subarray(33, 65));
   const d = base64UrlEncode(privBytes);
 
-  return crypto.subtle.importKey(
-    'jwk',
-    {
-      kty: 'EC',
-      crv: 'P-256',
-      x,
-      y,
-      d,
-      ext: false,
-    },
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    false,
-    ['sign'],
-  );
+  if (vapidPrivateKeyCache.size >= MAX_CACHED_VAPID_CRYPTO_KEYS) {
+    const oldestKey = vapidPrivateKeyCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      vapidPrivateKeyCache.delete(oldestKey);
+    }
+  }
+
+  const importPromise = crypto.subtle
+    .importKey(
+      'jwk',
+      {
+        kty: 'EC',
+        crv: 'P-256',
+        x,
+        y,
+        d,
+        ext: false,
+      },
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign'],
+    )
+    .catch((err) => {
+      if (vapidPrivateKeyCache.get(cacheKey) === importPromise) {
+        vapidPrivateKeyCache.delete(cacheKey);
+      }
+      throw err;
+    });
+
+  vapidPrivateKeyCache.set(cacheKey, importPromise);
+  return importPromise;
 }
 
 /**
@@ -336,31 +406,63 @@ export async function createVapidAuthHeader(
   endpointUrl: URL,
   vapid: VapidConfig,
   nowMs = Date.now(),
-): Promise<{ authorization: string; jwt: string }> {
-  const headerJson = JSON.stringify({ typ: 'JWT', alg: 'ES256' });
-  const exp = Math.floor(nowMs / 1000) + VAPID_JWT_LIFETIME_SECONDS;
-  const payloadJson = JSON.stringify({
-    aud: endpointUrl.origin,
-    exp,
-    sub: vapid.subject,
+  authCache?: VapidAuthCache,
+): Promise<VapidAuthHeaderResult> {
+  const nowSeconds = Math.floor(nowMs / 1000);
+  const cacheKey = `${vapid.publicKey}\0${vapid.subject}\0${endpointUrl.origin}`;
+
+  if (authCache) {
+    const cached = authCache.get(cacheKey);
+    if (
+      cached &&
+      nowSeconds >= cached.issuedAtSeconds - 60 &&
+      cached.expSeconds - nowSeconds >= VAPID_JWT_MIN_REMAINING_SECONDS
+    ) {
+      return cached.promise;
+    }
+  }
+
+  const exp = nowSeconds + VAPID_JWT_LIFETIME_SECONDS;
+  const signPromise = (async (): Promise<VapidAuthHeaderResult> => {
+    const headerJson = JSON.stringify({ typ: 'JWT', alg: 'ES256' });
+    const payloadJson = JSON.stringify({
+      aud: endpointUrl.origin,
+      exp,
+      sub: vapid.subject,
+    });
+
+    const encodedHeader = base64UrlEncode(TEXT_ENCODER.encode(headerJson));
+    const encodedPayload = base64UrlEncode(TEXT_ENCODER.encode(payloadJson));
+    const signingInput = `${encodedHeader}.${encodedPayload}`;
+
+    const privateKey = await importVapidPrivateKey(vapid);
+    const signatureBuffer = await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      privateKey,
+      TEXT_ENCODER.encode(signingInput),
+    );
+    const encodedSignature = base64UrlEncode(new Uint8Array(signatureBuffer));
+    const jwt = `${signingInput}.${encodedSignature}`;
+    return {
+      authorization: `vapid t=${jwt}, k=${vapid.publicKey}`,
+      jwt,
+    };
+  })().catch((err) => {
+    if (authCache?.get(cacheKey)?.promise === signPromise) {
+      authCache.delete(cacheKey);
+    }
+    throw err;
   });
 
-  const encodedHeader = base64UrlEncode(TEXT_ENCODER.encode(headerJson));
-  const encodedPayload = base64UrlEncode(TEXT_ENCODER.encode(payloadJson));
-  const signingInput = `${encodedHeader}.${encodedPayload}`;
+  if (authCache) {
+    authCache.set(cacheKey, {
+      issuedAtSeconds: nowSeconds,
+      expSeconds: exp,
+      promise: signPromise,
+    });
+  }
 
-  const privateKey = await importVapidPrivateKey(vapid);
-  const signatureBuffer = await crypto.subtle.sign(
-    { name: 'ECDSA', hash: 'SHA-256' },
-    privateKey,
-    TEXT_ENCODER.encode(signingInput),
-  );
-  const encodedSignature = base64UrlEncode(new Uint8Array(signatureBuffer));
-  const jwt = `${signingInput}.${encodedSignature}`;
-  return {
-    authorization: `vapid t=${jwt}, k=${vapid.publicKey}`,
-    jwt,
-  };
+  return signPromise;
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -650,6 +752,65 @@ export function buildDmWebPushPayload(params: {
   };
 }
 
+function buildSubscriptionStateStatement(
+  db: D1Database,
+  change: PendingSubscriptionStateChange,
+): D1PreparedStatement {
+  if (change.kind === 'expired') {
+    return db
+      .prepare('DELETE FROM push_subscriptions WHERE id = ?')
+      .bind(change.subscriptionId);
+  }
+  if (change.kind === 'success') {
+    return db
+      .prepare(
+        `UPDATE push_subscriptions
+            SET last_success_at = ?, last_error_at = NULL, last_error_status = NULL
+          WHERE id = ?`,
+      )
+      .bind(change.nowIso, change.subscriptionId);
+  }
+  return db
+    .prepare(
+      `UPDATE push_subscriptions
+          SET last_error_at = ?, last_error_status = ?
+        WHERE id = ?`,
+    )
+    .bind(change.nowIso, change.status, change.subscriptionId);
+}
+
+async function commitSubscriptionStateChanges(
+  db: D1Database,
+  changes: readonly PendingSubscriptionStateChange[],
+): Promise<void> {
+  if (changes.length === 0) return;
+
+  for (
+    let offset = 0;
+    offset < changes.length;
+    offset += MAX_STATE_WRITE_BATCH_STATEMENTS
+  ) {
+    const slice = changes.slice(
+      offset,
+      offset + MAX_STATE_WRITE_BATCH_STATEMENTS,
+    );
+    try {
+      await db.batch(
+        slice.map((change) => buildSubscriptionStateStatement(db, change)),
+      );
+    } catch (err) {
+      console.warn(
+        JSON.stringify({
+          event: 'web_push_batch_state_write_failed',
+          count: slice.length,
+          offset,
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
+    }
+  }
+}
+
 async function deleteExpiredSubscription(
   db: D1Database,
   subscriptionId: string,
@@ -744,10 +905,16 @@ export async function sendWebPushToSubscription(
     options?.urgency ??
     (payload.type === 'dm' || payload.type === 'mention' ? 'high' : 'normal');
   const fetchImpl = options?.fetchImpl ?? fetch;
+  const deferStateWrite = Boolean(options?.deferStateWrite);
 
   try {
     const [{ authorization }, encryptedBody] = await Promise.all([
-      createVapidAuthHeader(endpointCheck.url, vapid, nowMs),
+      createVapidAuthHeader(
+        endpointCheck.url,
+        vapid,
+        nowMs,
+        options?.vapidAuthCache,
+      ),
       encryptWebPushPayload({
         p256dh: keysCheck.p256dh,
         auth: keysCheck.auth,
@@ -779,28 +946,54 @@ export async function sendWebPushToSubscription(
     }
 
     if (res.status >= 200 && res.status < 300) {
-      await updateSubscriptionDeliveryState(env.DB, subscription.id, {
-        ok: true,
+      const pendingStateChange: PendingSubscriptionStateChange = {
+        kind: 'success',
+        subscriptionId: subscription.id,
         nowIso,
-      });
-      return { ok: true, status: res.status };
+      };
+      if (!deferStateWrite) {
+        await updateSubscriptionDeliveryState(env.DB, subscription.id, {
+          ok: true,
+          nowIso,
+        });
+      }
+      return {
+        ok: true,
+        status: res.status,
+        pendingStateChange: deferStateWrite ? pendingStateChange : undefined,
+      };
     }
 
     if (res.status === 404 || res.status === 410) {
-      await deleteExpiredSubscription(env.DB, subscription.id);
+      const pendingStateChange: PendingSubscriptionStateChange = {
+        kind: 'expired',
+        subscriptionId: subscription.id,
+      };
+      if (!deferStateWrite) {
+        await deleteExpiredSubscription(env.DB, subscription.id);
+      }
       return {
         ok: false,
         status: res.status,
         expired: true,
         error: `Push subscription expired (${res.status})`,
+        pendingStateChange: deferStateWrite ? pendingStateChange : undefined,
       };
     }
 
-    await updateSubscriptionDeliveryState(env.DB, subscription.id, {
-      ok: false,
+    const pendingStateChange: PendingSubscriptionStateChange = {
+      kind: 'error',
+      subscriptionId: subscription.id,
       nowIso,
       status: res.status,
-    });
+    };
+    if (!deferStateWrite) {
+      await updateSubscriptionDeliveryState(env.DB, subscription.id, {
+        ok: false,
+        nowIso,
+        status: res.status,
+      });
+    }
     console.warn(
       JSON.stringify({
         event: 'web_push_delivery_failed',
@@ -813,14 +1006,23 @@ export async function sendWebPushToSubscription(
       ok: false,
       status: res.status,
       error: `HTTP ${res.status}`,
+      pendingStateChange: deferStateWrite ? pendingStateChange : undefined,
     };
   } catch (err) {
     const errorMessage = err instanceof Error ? err.message : String(err);
-    await updateSubscriptionDeliveryState(env.DB, subscription.id, {
-      ok: false,
+    const pendingStateChange: PendingSubscriptionStateChange = {
+      kind: 'error',
+      subscriptionId: subscription.id,
       nowIso,
       status: null,
-    });
+    };
+    if (!deferStateWrite) {
+      await updateSubscriptionDeliveryState(env.DB, subscription.id, {
+        ok: false,
+        nowIso,
+        status: null,
+      });
+    }
     console.warn(
       JSON.stringify({
         event: 'web_push_delivery_error',
@@ -832,6 +1034,7 @@ export async function sendWebPushToSubscription(
     return {
       ok: false,
       error: errorMessage,
+      pendingStateChange: deferStateWrite ? pendingStateChange : undefined,
     };
   }
 }
@@ -889,6 +1092,12 @@ export async function deliverOfflineWebPushForUser(
     return result;
   }
 
+  if (params.budget && params.budget.remaining() <= 0) {
+    params.budget.recordSkippedBudget(1);
+    result.skippedBudget += 1;
+    return result;
+  }
+
   let rows: PushSubscriptionRow[] = [];
   try {
     const queryRes = await env.DB.prepare(
@@ -930,6 +1139,14 @@ export async function deliverOfflineWebPushForUser(
     toSend.push(row);
   }
 
+  if (toSend.length === 0) {
+    return result;
+  }
+
+  const batchNowMs = params.nowMs ?? Date.now();
+  const vapidAuthCache = createVapidAuthCache();
+  const pendingStateChanges: PendingSubscriptionStateChange[] = [];
+
   await runWithConcurrency(
     toSend,
     DEFAULT_WEB_PUSH_CONCURRENCY,
@@ -941,9 +1158,14 @@ export async function deliverOfflineWebPushForUser(
         params.payload,
         {
           fetchImpl: params.fetchImpl,
-          nowMs: params.nowMs,
+          nowMs: batchNowMs,
+          vapidAuthCache,
+          deferStateWrite: true,
         },
       );
+      if (sendRes.pendingStateChange) {
+        pendingStateChanges.push(sendRes.pendingStateChange);
+      }
       if (sendRes.ok) {
         result.sent += 1;
       } else if (sendRes.expired) {
@@ -954,6 +1176,8 @@ export async function deliverOfflineWebPushForUser(
     },
   );
 
+  await commitSubscriptionStateChanges(env.DB, pendingStateChanges);
+
   return result;
 }
 
@@ -962,9 +1186,10 @@ export async function deliverOfflineWebPushBatch(
   params: {
     userIds: readonly string[];
     alertKey: PushAlertKey;
-    payload: WebPushPayload;
+    payload: WebPushPayload | ((userId: string) => WebPushPayload | undefined);
     budget: WebPushFanoutBudget;
     concurrency?: number;
+    queryChunkSize?: number;
     fetchImpl?: typeof fetch;
     nowMs?: number;
   },
@@ -981,72 +1206,131 @@ export async function deliverOfflineWebPushBatch(
     return result;
   }
 
-  if (params.budget.remaining() <= 0) {
-    params.budget.recordSkippedBudget(params.userIds.length);
-    result.skippedBudget += params.userIds.length;
-    return result;
-  }
-
   const uniqueUserIds = Array.from(new Set(params.userIds.filter(Boolean)));
   if (uniqueUserIds.length === 0) {
     return result;
   }
 
-  const placeholders = uniqueUserIds.map(() => '?').join(', ');
-  let rows: PushSubscriptionRow[] = [];
-  try {
-    const queryRes = await env.DB.prepare(
-      `SELECT id, user_id, endpoint, p256dh, auth, alerts_json, user_agent,
-              last_success_at, last_error_at, last_error_status, created_at, updated_at
-         FROM push_subscriptions
-        WHERE user_id IN (${placeholders})
-        ORDER BY updated_at DESC`,
-    )
-      .bind(...uniqueUserIds)
-      .all<PushSubscriptionRow>();
-    rows = queryRes.results ?? [];
-  } catch (err) {
-    console.warn(
-      JSON.stringify({
-        event: 'web_push_batch_query_failed',
-        userCount: uniqueUserIds.length,
-        error: err instanceof Error ? err.message : String(err),
-      }),
-    );
+  if (params.budget.remaining() <= 0) {
+    params.budget.recordSkippedBudget(uniqueUserIds.length);
+    result.skippedBudget += uniqueUserIds.length;
     return result;
   }
 
-  const eligible = rows.filter((row) =>
-    isAlertEnabledForRow(row, params.alertKey),
+  const queryChunkSize = Math.max(
+    1,
+    Math.min(
+      DEFAULT_WEB_PUSH_BATCH_QUERY_CHUNK_SIZE,
+      Math.floor(
+        params.queryChunkSize ?? DEFAULT_WEB_PUSH_BATCH_QUERY_CHUNK_SIZE,
+      ),
+    ),
   );
-  if (eligible.length === 0) {
-    return result;
-  }
+  const resolvePayload =
+    typeof params.payload === 'function'
+      ? params.payload
+      : () => params.payload as WebPushPayload;
 
-  const toSend: PushSubscriptionRow[] = [];
-  for (const row of eligible) {
-    if (!params.budget.tryConsume(1)) {
-      params.budget.recordSkippedBudget(1);
-      result.skippedBudget += 1;
+  const toSend: Array<{ sub: PushSubscriptionRow; payload: WebPushPayload }> =
+    [];
+
+  for (
+    let offset = 0;
+    offset < uniqueUserIds.length;
+    offset += queryChunkSize
+  ) {
+    if (params.budget.remaining() <= 0) {
+      const remainingUsers = uniqueUserIds.length - offset;
+      params.budget.recordSkippedBudget(remainingUsers);
+      result.skippedBudget += remainingUsers;
+      break;
+    }
+
+    const chunkUserIds = uniqueUserIds.slice(offset, offset + queryChunkSize);
+    const placeholders = chunkUserIds.map(() => '?').join(', ');
+    let chunkRows: PushSubscriptionRow[] = [];
+    try {
+      const queryRes = await env.DB.prepare(
+        `SELECT id, user_id, endpoint, p256dh, auth, alerts_json, user_agent,
+                last_success_at, last_error_at, last_error_status, created_at, updated_at
+           FROM push_subscriptions
+          WHERE user_id IN (${placeholders})
+          ORDER BY updated_at DESC`,
+      )
+        .bind(...chunkUserIds)
+        .all<PushSubscriptionRow>();
+      chunkRows = queryRes.results ?? [];
+    } catch (err) {
+      console.warn(
+        JSON.stringify({
+          event: 'web_push_batch_query_failed',
+          userCount: chunkUserIds.length,
+          chunkOffset: offset,
+          totalUsers: uniqueUserIds.length,
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
       continue;
     }
-    toSend.push(row);
+
+    const devicesSeenByUser = new Map<string, number>();
+    for (const row of chunkRows) {
+      const seenCount = devicesSeenByUser.get(row.user_id) ?? 0;
+      if (seenCount >= DEFAULT_WEB_PUSH_MAX_DEVICES_PER_USER) {
+        continue;
+      }
+      devicesSeenByUser.set(row.user_id, seenCount + 1);
+
+      if (!isAlertEnabledForRow(row, params.alertKey)) {
+        continue;
+      }
+
+      const resolvedPayload = resolvePayload(row.user_id);
+      if (!resolvedPayload) {
+        continue;
+      }
+
+      if (!params.budget.tryConsume(1)) {
+        params.budget.recordSkippedBudget(1);
+        result.skippedBudget += 1;
+        continue;
+      }
+      toSend.push({ sub: row, payload: resolvedPayload });
+    }
+
+    if (params.budget.remaining() <= 0) {
+      const remainingUsers =
+        uniqueUserIds.length - (offset + chunkUserIds.length);
+      if (remainingUsers > 0) {
+        params.budget.recordSkippedBudget(remainingUsers);
+        result.skippedBudget += remainingUsers;
+      }
+      break;
+    }
   }
+
+  if (toSend.length === 0) {
+    return result;
+  }
+
+  const batchNowMs = params.nowMs ?? Date.now();
+  const vapidAuthCache = createVapidAuthCache();
+  const pendingStateChanges: PendingSubscriptionStateChange[] = [];
 
   await runWithConcurrency(
     toSend,
     params.concurrency ?? DEFAULT_WEB_PUSH_CONCURRENCY,
-    async (sub) => {
+    async ({ sub, payload }) => {
       result.attempted += 1;
-      const sendRes = await sendWebPushToSubscription(
-        env,
-        sub,
-        params.payload,
-        {
-          fetchImpl: params.fetchImpl,
-          nowMs: params.nowMs,
-        },
-      );
+      const sendRes = await sendWebPushToSubscription(env, sub, payload, {
+        fetchImpl: params.fetchImpl,
+        nowMs: batchNowMs,
+        vapidAuthCache,
+        deferStateWrite: true,
+      });
+      if (sendRes.pendingStateChange) {
+        pendingStateChanges.push(sendRes.pendingStateChange);
+      }
       if (sendRes.ok) {
         result.sent += 1;
       } else if (sendRes.expired) {
@@ -1056,6 +1340,8 @@ export async function deliverOfflineWebPushBatch(
       }
     },
   );
+
+  await commitSubscriptionStateChanges(env.DB, pendingStateChanges);
 
   return result;
 }

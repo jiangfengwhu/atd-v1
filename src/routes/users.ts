@@ -87,6 +87,10 @@ import {
   parsePostSearchQuery,
 } from '../lib/search-query';
 import { escapeSqlLike, parseProfileLinksJson } from '../lib/validation';
+import {
+  createWebPushFanoutBudget,
+  isWebPushConfigured,
+} from '../lib/web-push';
 import type { AppEnv } from '../types';
 import {
   getSessionModerationListGate,
@@ -2098,6 +2102,9 @@ userRoutes.put('/me/privacy', async (c) => {
     runInBackground(
       c,
       async () => {
+        const sharedWebPushBudget = isWebPushConfigured(c.env)
+          ? createWebPushFanoutBudget(c.env)
+          : undefined;
         await Promise.allSettled([
           notifyIds.length > 0
             ? createOrUpdateNotificationsBatch(c.env, {
@@ -2105,6 +2112,7 @@ userRoutes.put('/me/privacy', async (c) => {
                 actorId: sessionUser.id,
                 type: 'follow',
                 contentPreview: '通过了你的关注申请',
+                webPushBudget: sharedWebPushBudget,
               })
             : Promise.resolve(),
           (async () => {
