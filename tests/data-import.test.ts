@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
@@ -13,13 +17,112 @@ import {
   UTF8_BOM,
   unescapeCsvFormulaCell,
 } from '../src/lib/csv';
-import type {
-  CsvImportExecuteResult,
-  CsvImportPreviewResult,
+import {
+  type CsvImportExecuteResult,
+  type CsvImportPreviewResult,
+  executeCategoryCsvImport,
+  previewCategoryCsvImport,
 } from '../src/lib/data-import';
 import { exportRoutes } from '../src/routes/exports';
 import { importRoutes } from '../src/routes/imports';
 import type { AppEnv, Bindings } from '../src/types';
+
+interface QueryStats {
+  roundTrips: number;
+  statementsExecuted: number;
+  maxParamsPerStatement: number;
+  batchCalls: number;
+  singleCalls: number;
+}
+
+function createStats(): QueryStats {
+  return {
+    roundTrips: 0,
+    statementsExecuted: 0,
+    maxParamsPerStatement: 0,
+    batchCalls: 0,
+    singleCalls: 0,
+  };
+}
+
+function createInstrumentedD1(
+  rawDb: D1Database,
+  stats: QueryStats,
+  maxAllowedParams = 100,
+): D1Database {
+  function recordParams(count: number) {
+    if (count > stats.maxParamsPerStatement) {
+      stats.maxParamsPerStatement = count;
+    }
+    if (count > maxAllowedParams) {
+      throw new Error(
+        `D1_ERROR: too many SQL variables (bound ${count} > limit ${maxAllowedParams})`,
+      );
+    }
+  }
+
+  function wrapStatement(
+    stmt: D1PreparedStatement,
+    boundParams = 0,
+  ): D1PreparedStatement {
+    return new Proxy(stmt, {
+      get(target, prop, receiver) {
+        if (prop === 'bind') {
+          return (...values: unknown[]) => {
+            const bound = target.bind(...values);
+            return wrapStatement(bound, values.length);
+          };
+        }
+        if (
+          prop === 'first' ||
+          prop === 'all' ||
+          prop === 'run' ||
+          prop === 'raw'
+        ) {
+          return (...args: unknown[]) => {
+            recordParams(boundParams);
+            stats.roundTrips += 1;
+            stats.singleCalls += 1;
+            stats.statementsExecuted += 1;
+            return (target[prop] as (...a: unknown[]) => unknown)(...args);
+          };
+        }
+        if (prop === '__rawStmt') return target;
+        if (prop === '__boundParams') return boundParams;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  }
+
+  return new Proxy(rawDb, {
+    get(target, prop, receiver) {
+      if (prop === 'prepare') {
+        return (query: string) => wrapStatement(target.prepare(query), 0);
+      }
+      if (prop === 'batch') {
+        return <T = unknown>(
+          statements: D1PreparedStatement[],
+        ): Promise<D1Result<T>[]> => {
+          stats.roundTrips += 1;
+          stats.batchCalls += 1;
+          stats.statementsExecuted += statements.length;
+          const rawStatements = statements.map((s) => {
+            const wrapped = s as unknown as {
+              __rawStmt?: D1PreparedStatement;
+              __boundParams?: number;
+            };
+            recordParams(wrapped.__boundParams ?? 0);
+            return wrapped.__rawStmt ?? s;
+          });
+          return target.batch<T>(rawStatements);
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
+}
 
 function createTestApp() {
   const app = new Hono<AppEnv>();
@@ -884,5 +987,474 @@ describe('CSV batch import API integration tests', () => {
         { kind: 'skipped', reason: '屏蔽词规则已过期，已跳过' },
       ],
     );
+  });
+});
+
+describe('CSV batch import large-scale D1 batching & bind-param regression tests', () => {
+  let proxy: Awaited<ReturnType<typeof getPlatformProxy<{ DB: D1Database }>>>;
+  let rawDb: D1Database;
+  const runId = crypto.randomUUID().slice(0, 8);
+  const actorId = `bulk_actor_${runId}`;
+  const targetCount = 2000;
+  const targetIds = Array.from(
+    { length: targetCount },
+    (_, i) => `bulk_t_${runId}_${String(i).padStart(4, '0')}`,
+  );
+  const privateStartIdx = 1950; // last 50 targets are private accounts
+  const allUserIds = [actorId, ...targetIds];
+
+  function chunk<T>(items: readonly T[], size: number): T[][] {
+    const out: T[][] = [];
+    for (let i = 0; i < items.length; i += size) {
+      out.push(items.slice(i, i + size));
+    }
+    return out;
+  }
+
+  before(async () => {
+    proxy = await getPlatformProxy<{ DB: D1Database }>({
+      configPath: path.resolve(process.cwd(), 'wrangler.toml'),
+      persist: { path: path.resolve(process.cwd(), '.wrangler/state/v3') },
+    });
+    rawDb = proxy.env.DB;
+
+    const now = new Date().toISOString();
+    const seedStmts: D1PreparedStatement[] = [];
+    // Insert actor + 2000 target users in multi-row VALUES chunks (10 cols * 9 rows = 90 params)
+    for (const batch of chunk(allUserIds, 9)) {
+      const tuples = batch
+        .map(() => '(?, ?, ?, ?, ?, ?, ?, 0, ?, ?)')
+        .join(', ');
+      const bindings: unknown[] = [];
+      for (const id of batch) {
+        const isPrivate =
+          id !== actorId && Number.parseInt(id.slice(-4), 10) >= privateStartIdx
+            ? 1
+            : 0;
+        bindings.push(
+          id,
+          `${id}@bulk.local`,
+          id,
+          id.toLowerCase(),
+          id,
+          'active',
+          isPrivate,
+          now,
+          now,
+        );
+      }
+      seedStmts.push(
+        rawDb
+          .prepare(
+            `INSERT OR REPLACE INTO users (
+               id, email, nickname, nickname_lower, avatar_seed, status, is_private, followers_count, created_at, updated_at
+             ) VALUES ${tuples}`,
+          )
+          .bind(...bindings),
+      );
+    }
+    for (const stmtChunk of chunk(seedStmts, 100)) {
+      await rawDb.batch(stmtChunk);
+    }
+  });
+
+  after(async () => {
+    try {
+      const delStmts: D1PreparedStatement[] = [];
+      for (const idChunk of chunk(allUserIds, 90)) {
+        const ph = idChunk.map(() => '?').join(', ');
+        delStmts.push(
+          rawDb
+            .prepare(
+              `DELETE FROM user_list_members WHERE list_id IN (SELECT id FROM user_lists WHERE owner_id IN (${ph}))`,
+            )
+            .bind(...idChunk),
+          rawDb
+            .prepare(`DELETE FROM user_lists WHERE owner_id IN (${ph})`)
+            .bind(...idChunk),
+          rawDb
+            .prepare(`DELETE FROM user_muted_words WHERE user_id IN (${ph})`)
+            .bind(...idChunk),
+          rawDb
+            .prepare(`DELETE FROM user_mutes WHERE muter_id IN (${ph})`)
+            .bind(...idChunk),
+          rawDb
+            .prepare(`DELETE FROM user_blocks WHERE blocker_id IN (${ph})`)
+            .bind(...idChunk),
+          rawDb
+            .prepare(
+              `DELETE FROM follow_requests WHERE requester_id IN (${ph})`,
+            )
+            .bind(...idChunk),
+          rawDb
+            .prepare(`DELETE FROM user_follows WHERE follower_id IN (${ph})`)
+            .bind(...idChunk),
+          rawDb
+            .prepare(`DELETE FROM user_follows WHERE following_id IN (${ph})`)
+            .bind(...idChunk),
+          rawDb
+            .prepare(`DELETE FROM users WHERE id IN (${ph})`)
+            .bind(...idChunk),
+        );
+      }
+      for (const stmtChunk of chunk(delStmts, 100)) {
+        await rawDb.batch(stmtChunk);
+      }
+    } finally {
+      await proxy?.dispose();
+    }
+  });
+
+  it('keeps 2000-row follows preview <= 2 roundTrips and merge/overwrite execute <= 10 roundTrips with exact followers_count', async () => {
+    const csv2000 = `user_id\n${targetIds.join('\n')}\n`;
+
+    // 1. Preview 2000 rows (1950 public + 50 private)
+    const previewStats = createStats();
+    const previewDb = createInstrumentedD1(rawDb, previewStats, 100);
+    const preview = await previewCategoryCsvImport(
+      previewDb,
+      actorId,
+      'follows',
+      csv2000,
+      'merge',
+    );
+    assert.equal(preview.summary.totalRows, 2000);
+    assert.equal(preview.summary.toAdd, 1950);
+    assert.equal(preview.summary.toRequest, 50);
+    assert.equal(preview.summary.toFail, 0);
+    assert.ok(
+      previewStats.roundTrips <= 2,
+      `expected 2000-row follows preview roundTrips <= 2, got ${previewStats.roundTrips}`,
+    );
+    assert.ok(previewStats.maxParamsPerStatement <= 100);
+
+    // 2. Execute 2000-row merge
+    const mergeStats = createStats();
+    const mergeDb = createInstrumentedD1(rawDb, mergeStats, 100);
+    const mergeRes = await executeCategoryCsvImport(
+      mergeDb,
+      actorId,
+      'follows',
+      csv2000,
+      'merge',
+    );
+    assert.equal(mergeRes.summary.imported, 1950);
+    assert.equal(mergeRes.summary.requested, 50);
+    assert.equal(mergeRes.summary.failed, 0);
+    assert.ok(
+      mergeStats.roundTrips <= 10,
+      `expected 2000-row follows merge roundTrips <= 10, got ${mergeStats.roundTrips}`,
+    );
+    assert.ok(mergeStats.maxParamsPerStatement <= 100);
+
+    // Verify DB state & followers_count
+    const [followsCnt, reqCnt, samplePublic, samplePrivate] = await rawDb.batch(
+      [
+        rawDb
+          .prepare(
+            'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+          )
+          .bind(actorId),
+        rawDb
+          .prepare(
+            'SELECT COUNT(*) AS cnt FROM follow_requests WHERE requester_id = ?',
+          )
+          .bind(actorId),
+        rawDb
+          .prepare('SELECT followers_count FROM users WHERE id = ?')
+          .bind(targetIds[0]),
+        rawDb
+          .prepare('SELECT followers_count FROM users WHERE id = ?')
+          .bind(targetIds[privateStartIdx]),
+      ],
+    );
+    assert.equal(
+      (followsCnt.results?.[0] as { cnt: number } | undefined)?.cnt,
+      1950,
+    );
+    assert.equal((reqCnt.results?.[0] as { cnt: number } | undefined)?.cnt, 50);
+    assert.equal(
+      (samplePublic.results?.[0] as { followers_count: number } | undefined)
+        ?.followers_count,
+      1,
+    );
+    assert.equal(
+      (samplePrivate.results?.[0] as { followers_count: number } | undefined)
+        ?.followers_count,
+      0,
+    );
+
+    // 3. Execute overwrite replacing 1950 follows with first 500 (removing 1450)
+    const csv500 = `user_id\n${targetIds.slice(0, 500).join('\n')}\n`;
+    const overwriteStats = createStats();
+    const overwriteDb = createInstrumentedD1(rawDb, overwriteStats, 100);
+    const overwriteRes = await executeCategoryCsvImport(
+      overwriteDb,
+      actorId,
+      'follows',
+      csv500,
+      'overwrite',
+    );
+    assert.equal(overwriteRes.summary.removed, 1450);
+    assert.equal(overwriteRes.summary.skipped, 500);
+    assert.equal(overwriteRes.summary.imported, 0);
+    assert.ok(
+      overwriteStats.roundTrips <= 10,
+      `expected follows overwrite roundTrips <= 10, got ${overwriteStats.roundTrips}`,
+    );
+    assert.ok(overwriteStats.maxParamsPerStatement <= 100);
+
+    const [keptTarget, removedTarget] = await rawDb.batch([
+      rawDb
+        .prepare('SELECT followers_count FROM users WHERE id = ?')
+        .bind(targetIds[0]),
+      rawDb
+        .prepare('SELECT followers_count FROM users WHERE id = ?')
+        .bind(targetIds[500]),
+    ]);
+    assert.equal(
+      (keptTarget.results?.[0] as { followers_count: number } | undefined)
+        ?.followers_count,
+      1,
+    );
+    assert.equal(
+      (removedTarget.results?.[0] as { followers_count: number } | undefined)
+        ?.followers_count,
+      0,
+    );
+  });
+
+  it('keeps 2000-row blocks execute <= 10 roundTrips with bidirectional follow/request cleanup and accurate followers_count', async () => {
+    const now = new Date().toISOString();
+    // Actor currently follows targetIds[0..499] and has 50 follow_requests to targetIds[1950..1999].
+    // Seed 200 targets (targetIds[0..199]) also following actorId (mutual follows -> actorId has 200 followers).
+    const reverseFollowIds = targetIds.slice(0, 200);
+    const setupStmts: D1PreparedStatement[] = [];
+    for (const batch of chunk(reverseFollowIds, 30)) {
+      const tuples = batch.map(() => '(?, ?, ?)').join(', ');
+      const bindings: unknown[] = [];
+      for (const followerId of batch) {
+        bindings.push(followerId, actorId, now);
+      }
+      setupStmts.push(
+        rawDb
+          .prepare(
+            `INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES ${tuples}`,
+          )
+          .bind(...bindings),
+      );
+    }
+    setupStmts.push(
+      rawDb
+        .prepare('UPDATE users SET followers_count = 200 WHERE id = ?')
+        .bind(actorId),
+    );
+    await rawDb.batch(setupStmts);
+
+    const blocksCsv2000 = `user_id\n${targetIds.join('\n')}\n`;
+    const blockStats = createStats();
+    const blockDb = createInstrumentedD1(rawDb, blockStats, 100);
+    const blockRes = await executeCategoryCsvImport(
+      blockDb,
+      actorId,
+      'blocks',
+      blocksCsv2000,
+      'merge',
+    );
+    assert.equal(blockRes.summary.imported, 2000);
+    assert.equal(blockRes.summary.failed, 0);
+    assert.ok(
+      blockStats.roundTrips <= 10,
+      `expected 2000-row blocks execute roundTrips <= 10, got ${blockStats.roundTrips}`,
+    );
+    assert.ok(blockStats.maxParamsPerStatement <= 100);
+
+    // Verify blocks inserted, bidirectional follows & requests removed, and followers_count decremented to 0
+    const [
+      blocksCnt,
+      followsFromActor,
+      followsToActor,
+      reqsCnt,
+      actorCount,
+      target0Count,
+    ] = await rawDb.batch([
+      rawDb
+        .prepare('SELECT COUNT(*) AS cnt FROM user_blocks WHERE blocker_id = ?')
+        .bind(actorId),
+      rawDb
+        .prepare(
+          'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+        )
+        .bind(actorId),
+      rawDb
+        .prepare(
+          'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
+        )
+        .bind(actorId),
+      rawDb
+        .prepare(
+          'SELECT COUNT(*) AS cnt FROM follow_requests WHERE requester_id = ?',
+        )
+        .bind(actorId),
+      rawDb
+        .prepare('SELECT followers_count FROM users WHERE id = ?')
+        .bind(actorId),
+      rawDb
+        .prepare('SELECT followers_count FROM users WHERE id = ?')
+        .bind(targetIds[0]),
+    ]);
+    assert.equal(
+      (blocksCnt.results?.[0] as { cnt: number } | undefined)?.cnt,
+      2000,
+    );
+    assert.equal(
+      (followsFromActor.results?.[0] as { cnt: number } | undefined)?.cnt,
+      0,
+    );
+    assert.equal(
+      (followsToActor.results?.[0] as { cnt: number } | undefined)?.cnt,
+      0,
+    );
+    assert.equal((reqsCnt.results?.[0] as { cnt: number } | undefined)?.cnt, 0);
+    assert.equal(
+      (actorCount.results?.[0] as { followers_count: number } | undefined)
+        ?.followers_count,
+      0,
+    );
+    assert.equal(
+      (target0Count.results?.[0] as { followers_count: number } | undefined)
+        ?.followers_count,
+      0,
+    );
+
+    // Clear all 2000 blocks via overwrite with empty CSV and verify roundTrips <= 10
+    const unblockStats = createStats();
+    const unblockDb = createInstrumentedD1(rawDb, unblockStats, 100);
+    const unblockRes = await executeCategoryCsvImport(
+      unblockDb,
+      actorId,
+      'blocks',
+      'user_id\n',
+      'overwrite',
+    );
+    assert.equal(unblockRes.summary.removed, 2000);
+    assert.ok(
+      unblockStats.roundTrips <= 10,
+      `expected 2000-row blocks overwrite clear roundTrips <= 10, got ${unblockStats.roundTrips}`,
+    );
+    assert.ok(unblockStats.maxParamsPerStatement <= 100);
+  });
+
+  it('keeps 500-row mutes, muted_words, and lists batch imports <= 10 roundTrips and <= 100 params per statement', async () => {
+    const subset500 = targetIds.slice(0, 500);
+
+    // 1. 500-row mutes merge & overwrite
+    const mutesCsv500 = [
+      'user_id,mute_notifications',
+      ...subset500.map((id) => `${id},true`),
+    ].join('\n');
+    const muteStats = createStats();
+    const muteDb = createInstrumentedD1(rawDb, muteStats, 100);
+    const muteRes = await executeCategoryCsvImport(
+      muteDb,
+      actorId,
+      'mutes',
+      mutesCsv500,
+      'merge',
+    );
+    assert.equal(muteRes.summary.imported, 500);
+    assert.ok(
+      muteStats.roundTrips <= 10,
+      `expected 500-row mutes merge roundTrips <= 10, got ${muteStats.roundTrips}`,
+    );
+    assert.ok(muteStats.maxParamsPerStatement <= 100);
+
+    const mutesOverwriteCsv = [
+      'user_id,mute_notifications',
+      ...subset500.slice(0, 100).map((id) => `${id},false`),
+    ].join('\n');
+    const muteOvStats = createStats();
+    const muteOvDb = createInstrumentedD1(rawDb, muteOvStats, 100);
+    const muteOvRes = await executeCategoryCsvImport(
+      muteOvDb,
+      actorId,
+      'mutes',
+      mutesOverwriteCsv,
+      'overwrite',
+    );
+    assert.equal(muteOvRes.summary.updated, 100);
+    assert.equal(muteOvRes.summary.removed, 400);
+    assert.ok(
+      muteOvStats.roundTrips <= 10,
+      `expected 500-row mutes overwrite roundTrips <= 10, got ${muteOvStats.roundTrips}`,
+    );
+    assert.ok(muteOvStats.maxParamsPerStatement <= 100);
+
+    // 2. muted_words merge (50 cap) & overwrite
+    const mwCsv = [
+      'keyword,target,actor_scope,mute_notifications',
+      ...Array.from({ length: 50 }, (_, i) => `bulk_kw_${i},both,all,false`),
+    ].join('\n');
+    const mwStats = createStats();
+    const mwDb = createInstrumentedD1(rawDb, mwStats, 100);
+    const mwRes = await executeCategoryCsvImport(
+      mwDb,
+      actorId,
+      'muted_words',
+      mwCsv,
+      'merge',
+    );
+    assert.equal(mwRes.summary.imported, 50);
+    assert.ok(
+      mwStats.roundTrips <= 10,
+      `expected muted_words merge roundTrips <= 10, got ${mwStats.roundTrips}`,
+    );
+    assert.ok(mwStats.maxParamsPerStatement <= 100);
+
+    // 3. 500-row lists import across 5 lists (100 members each) + overwrite
+    const listRows = subset500.map(
+      (id, idx) => `BulkList_${Math.floor(idx / 100)},Desc,${id}`,
+    );
+    const listsCsv500 = [
+      'list_name,list_description,member_user_id',
+      ...listRows,
+    ].join('\n');
+    const listStats = createStats();
+    const listDb = createInstrumentedD1(rawDb, listStats, 100);
+    const listRes = await executeCategoryCsvImport(
+      listDb,
+      actorId,
+      'lists',
+      listsCsv500,
+      'merge',
+    );
+    assert.equal(listRes.summary.imported, 500);
+    assert.ok(
+      listStats.roundTrips <= 10,
+      `expected 500-row lists merge roundTrips <= 10, got ${listStats.roundTrips}`,
+    );
+    assert.ok(listStats.maxParamsPerStatement <= 100);
+
+    const listOverwriteCsv = [
+      'list_name,list_description,member_user_id',
+      ...subset500.slice(0, 50).map((id) => `BulkList_0,UpdatedDesc,${id}`),
+    ].join('\n');
+    const listOvStats = createStats();
+    const listOvDb = createInstrumentedD1(rawDb, listOvStats, 100);
+    const listOvRes = await executeCategoryCsvImport(
+      listOvDb,
+      actorId,
+      'lists',
+      listOverwriteCsv,
+      'overwrite',
+    );
+    assert.equal(listOvRes.summary.updated, 1);
+    // 4 deleted lists + 50 removed members from BulkList_0 = 54
+    assert.equal(listOvRes.summary.removed, 54);
+    assert.ok(
+      listOvStats.roundTrips <= 10,
+      `expected 500-row lists overwrite roundTrips <= 10, got ${listOvStats.roundTrips}`,
+    );
+    assert.ok(listOvStats.maxParamsPerStatement <= 100);
   });
 });
