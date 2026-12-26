@@ -255,6 +255,158 @@ function buildValuesPlaceholders(rowCount: number, colsPerRow: number): string {
   return Array.from({ length: rowCount }, () => rowTuple).join(', ');
 }
 
+function buildInClauseStatements<T>(
+  items: readonly T[],
+  chunkSize: number,
+  buildStatement: (placeholders: string, chunk: T[]) => D1PreparedStatement,
+): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = [];
+  for (const chunk of chunkArray(items, chunkSize)) {
+    if (chunk.length === 0) continue;
+    const placeholders = chunk.map(() => '?').join(', ');
+    statements.push(buildStatement(placeholders, chunk));
+  }
+  return statements;
+}
+
+function buildMultiRowStatements<T>(
+  db: D1Database,
+  items: readonly T[],
+  chunkSize: number,
+  colsPerRow: number,
+  appendBindings: (item: T, bindings: unknown[]) => void,
+  buildSql: (valuesSql: string) => string,
+): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = [];
+  for (const chunk of chunkArray(items, chunkSize)) {
+    if (chunk.length === 0) continue;
+    const valuesSql = buildValuesPlaceholders(chunk.length, colsPerRow);
+    const bindings: unknown[] = [];
+    for (const item of chunk) {
+      appendBindings(item, bindings);
+    }
+    statements.push(db.prepare(buildSql(valuesSql)).bind(...bindings));
+  }
+  return statements;
+}
+
+function flattenResultRows<TRow>(
+  results: readonly D1Result<unknown>[],
+): TRow[] {
+  const rows: TRow[] = [];
+  for (const res of results) {
+    for (const row of (res.results ?? []) as TRow[]) {
+      rows.push(row);
+    }
+  }
+  return rows;
+}
+
+function countReturnedRows(results: readonly D1Result<unknown>[]): number {
+  let count = 0;
+  for (const res of results) {
+    count += (res.results ?? []).length;
+  }
+  return count;
+}
+
+async function queryRowsInChunks<TItem, TRow>(
+  db: D1Database,
+  items: readonly TItem[],
+  chunkSize: number,
+  buildStatement: (placeholders: string, chunk: TItem[]) => D1PreparedStatement,
+): Promise<TRow[]> {
+  if (items.length === 0) {
+    return [];
+  }
+  const statements = buildInClauseStatements(items, chunkSize, buildStatement);
+  const results = await runStatementsInBatches<TRow>(db, statements);
+  return flattenResultRows<TRow>(results);
+}
+
+function tallyUpsertCounts(items: ReadonlyArray<{ isUpdate: boolean }>): {
+  imported: number;
+  updated: number;
+} {
+  let imported = 0;
+  let updated = 0;
+  for (const item of items) {
+    if (item.isUpdate) {
+      updated += 1;
+    } else {
+      imported += 1;
+    }
+  }
+  return { imported, updated };
+}
+
+function buildScopedInDeleteStatements(
+  db: D1Database,
+  table: string,
+  scopeCol: string,
+  scopeVal: string,
+  keyCol: string,
+  keys: readonly string[],
+): D1PreparedStatement[] {
+  return buildInClauseStatements(
+    keys,
+    D1_IN_CLAUSE_CHUNK_SIZE,
+    (placeholders, chunk) =>
+      db
+        .prepare(
+          `DELETE FROM ${table}
+           WHERE ${scopeCol} = ? AND ${keyCol} IN (${placeholders})
+           RETURNING ${keyCol}`,
+        )
+        .bind(scopeVal, ...chunk),
+  );
+}
+
+function buildUserTargetInsertIgnoreStatements(
+  db: D1Database,
+  table: string,
+  userCol: string,
+  targetCol: string,
+  userId: string,
+  targetIds: readonly string[],
+  nowIso: string,
+): D1PreparedStatement[] {
+  return buildMultiRowStatements(
+    db,
+    targetIds,
+    D1_THREE_COL_VALUES_CHUNK_SIZE,
+    3,
+    (targetId, bindings) => {
+      bindings.push(userId, targetId, nowIso);
+    },
+    (valuesSql) =>
+      `INSERT OR IGNORE INTO ${table} (${userCol}, ${targetCol}, created_at)
+       VALUES ${valuesSql}
+       RETURNING ${targetCol}`,
+  );
+}
+
+function buildFollowersCountUpdateStatements(
+  db: D1Database,
+  userIds: readonly string[],
+  delta: 1 | -1,
+): D1PreparedStatement[] {
+  const expr =
+    delta === 1 ? 'followers_count + 1' : 'MAX(0, followers_count - 1)';
+  return buildInClauseStatements(
+    userIds,
+    D1_IN_CLAUSE_CHUNK_SIZE,
+    (placeholders, chunk) =>
+      db
+        .prepare(
+          `UPDATE users
+           SET followers_count = ${expr}
+           WHERE id IN (${placeholders})`,
+        )
+        .bind(...chunk),
+  );
+}
+
 function charLength(value: string): number {
   return Array.from(value).length;
 }
@@ -317,6 +469,49 @@ function parseOptionalFutureIso(
   return { ok: true, status: 'future', value: iso };
 }
 
+function parseOptionalEnumCell<T extends string>(params: {
+  row: ParsedCsvRow;
+  colIdx: number;
+  defaultValue: T;
+  isValid: (value: string) => value is T;
+  identifier: string;
+  invalidReason: string;
+  issues: CsvImportIssue[];
+  normalize?: (raw: string) => string;
+}): T | null {
+  const raw = readCell(params.row, params.colIdx).trim();
+  const normalized = params.normalize ? params.normalize(raw) : raw;
+  if (!normalized) {
+    return params.defaultValue;
+  }
+  if (!params.isValid(normalized)) {
+    params.issues.push({
+      lineNumber: params.row.lineNumber,
+      kind: 'failed',
+      identifier: params.identifier,
+      reason: params.invalidReason,
+    });
+    return null;
+  }
+  return normalized;
+}
+
+function checkQuotaSlot(params: {
+  mode: CsvImportMode;
+  hasExisting: boolean;
+  currentCount: number;
+  maxCount: number;
+}): { allowed: true; nextCount: number } | { allowed: false } {
+  const takesNewSlot = params.mode === 'overwrite' || !params.hasExisting;
+  if (takesNewSlot && params.currentCount >= params.maxCount) {
+    return { allowed: false };
+  }
+  return {
+    allowed: true,
+    nextCount: takesNewSlot ? params.currentCount + 1 : params.currentCount,
+  };
+}
+
 interface UserLookupRow {
   id: string;
   status: string;
@@ -327,11 +522,10 @@ function buildUsersByIdsStatements(
   db: D1Database,
   ids: readonly string[],
 ): D1PreparedStatement[] {
-  const statements: D1PreparedStatement[] = [];
-  for (const chunk of chunkArray(ids, D1_IN_CLAUSE_CHUNK_SIZE)) {
-    if (chunk.length === 0) continue;
-    const placeholders = chunk.map(() => '?').join(', ');
-    statements.push(
+  return buildInClauseStatements(
+    ids,
+    D1_IN_CLAUSE_CHUNK_SIZE,
+    (placeholders, chunk) =>
       db
         .prepare(
           `SELECT id, status, COALESCE(is_private, 0) AS is_private
@@ -339,22 +533,18 @@ function buildUsersByIdsStatements(
            WHERE id IN (${placeholders})`,
         )
         .bind(...chunk),
-    );
-  }
-  return statements;
+  );
 }
 
 function parseUsersByIdsResults(
   results: readonly D1Result<unknown>[],
 ): Map<string, { active: boolean; isPrivate: boolean }> {
   const map = new Map<string, { active: boolean; isPrivate: boolean }>();
-  for (const res of results) {
-    for (const row of (res.results ?? []) as UserLookupRow[]) {
-      map.set(row.id, {
-        active: row.status === 'active',
-        isPrivate: Boolean(row.is_private),
-      });
-    }
+  for (const row of flattenResultRows<UserLookupRow>(results)) {
+    map.set(row.id, {
+      active: row.status === 'active',
+      isPrivate: Boolean(row.is_private),
+    });
   }
   return map;
 }
@@ -363,11 +553,10 @@ function buildOfficialUserIdsStatements(
   db: D1Database,
   ids: readonly string[],
 ): D1PreparedStatement[] {
-  const statements: D1PreparedStatement[] = [];
-  for (const chunk of chunkArray(ids, D1_IN_CLAUSE_CHUNK_SIZE)) {
-    if (chunk.length === 0) continue;
-    const placeholders = chunk.map(() => '?').join(', ');
-    statements.push(
+  return buildInClauseStatements(
+    ids,
+    D1_IN_CLAUSE_CHUNK_SIZE,
+    (placeholders, chunk) =>
       db
         .prepare(
           `SELECT user_id
@@ -375,19 +564,15 @@ function buildOfficialUserIdsStatements(
            WHERE user_id IN (${placeholders})`,
         )
         .bind(...chunk),
-    );
-  }
-  return statements;
+  );
 }
 
 function parseOfficialUserIdsResults(
   results: readonly D1Result<unknown>[],
 ): Set<string> {
   const set = new Set<string>();
-  for (const res of results) {
-    for (const row of (res.results ?? []) as Array<{ user_id: string }>) {
-      set.add(row.user_id);
-    }
+  for (const row of flattenResultRows<{ user_id: string }>(results)) {
+    set.add(row.user_id);
   }
   return set;
 }
@@ -397,12 +582,11 @@ function buildBlockedBetweenStatements(
   userId: string,
   targetIds: readonly string[],
 ): D1PreparedStatement[] {
-  const statements: D1PreparedStatement[] = [];
   // 45 * 2 + 2 = 92 bind params (safely under D1's 100 bind cap)
-  for (const chunk of chunkArray(targetIds, D1_BIDIRECTIONAL_IN_CHUNK_SIZE)) {
-    if (chunk.length === 0) continue;
-    const placeholders = chunk.map(() => '?').join(', ');
-    statements.push(
+  return buildInClauseStatements(
+    targetIds,
+    D1_BIDIRECTIONAL_IN_CHUNK_SIZE,
+    (placeholders, chunk) =>
       db
         .prepare(
           `SELECT blocker_id, blocked_id
@@ -411,9 +595,7 @@ function buildBlockedBetweenStatements(
               OR (blocked_id = ? AND blocker_id IN (${placeholders}))`,
         )
         .bind(userId, ...chunk, userId, ...chunk),
-    );
-  }
-  return statements;
+  );
 }
 
 function parseBlockedBetweenResults(
@@ -421,16 +603,14 @@ function parseBlockedBetweenResults(
   results: readonly D1Result<unknown>[],
 ): Set<string> {
   const blocked = new Set<string>();
-  for (const res of results) {
-    for (const row of (res.results ?? []) as Array<{
-      blocker_id: string;
-      blocked_id: string;
-    }>) {
-      if (row.blocker_id === userId) {
-        blocked.add(row.blocked_id);
-      } else {
-        blocked.add(row.blocker_id);
-      }
+  for (const row of flattenResultRows<{
+    blocker_id: string;
+    blocked_id: string;
+  }>(results)) {
+    if (row.blocker_id === userId) {
+      blocked.add(row.blocked_id);
+    } else {
+      blocked.add(row.blocker_id);
     }
   }
   return blocked;
@@ -1072,35 +1252,31 @@ async function planMutesImport(
 
     desiredMutes.add(item.targetId);
     const existing = existingMutes.get(item.targetId);
-    if (existing) {
-      if (
-        existing.muteNotifications === item.muteNotifications &&
-        existing.expiresAt === item.expiresAt
-      ) {
-        issues.push({
-          lineNumber: item.lineNumber,
-          kind: 'skipped',
-          identifier: item.targetId,
-          reason: '已在屏蔽名单中且配置一致',
-        });
-        continue;
-      }
-      toUpdateCount += 1;
-      toUpsert.push({
-        userId: item.targetId,
-        muteNotifications: item.muteNotifications,
-        expiresAt: item.expiresAt,
-        isUpdate: true,
+    if (
+      existing &&
+      existing.muteNotifications === item.muteNotifications &&
+      existing.expiresAt === item.expiresAt
+    ) {
+      issues.push({
+        lineNumber: item.lineNumber,
+        kind: 'skipped',
+        identifier: item.targetId,
+        reason: '已在屏蔽名单中且配置一致',
       });
+      continue;
+    }
+    const isUpdate = Boolean(existing);
+    if (isUpdate) {
+      toUpdateCount += 1;
     } else {
       toAddCount += 1;
-      toUpsert.push({
-        userId: item.targetId,
-        muteNotifications: item.muteNotifications,
-        expiresAt: item.expiresAt,
-        isUpdate: false,
-      });
     }
+    toUpsert.push({
+      userId: item.targetId,
+      muteNotifications: item.muteNotifications,
+      expiresAt: item.expiresAt,
+      isUpdate,
+    });
   }
 
   const toRemove = computeOverwriteRemovals(
@@ -1238,50 +1414,39 @@ async function planMutedWordsImport(
     }
     seenKeywords.add(keyword);
 
-    const rawTarget = readCell(row, targetIdx).trim();
-    let target: MutedWordTarget = 'both';
-    if (rawTarget) {
-      if (!isValidMutedWordTarget(rawTarget)) {
-        issues.push({
-          lineNumber: row.lineNumber,
-          kind: 'failed',
-          identifier: keyword,
-          reason: `target 无效（支持 content / tag / both）`,
-        });
-        continue;
-      }
-      target = rawTarget;
-    }
+    const target = parseOptionalEnumCell({
+      row,
+      colIdx: targetIdx,
+      defaultValue: 'both',
+      isValid: isValidMutedWordTarget,
+      identifier: keyword,
+      invalidReason: 'target 无效（支持 content / tag / both）',
+      issues,
+    });
+    if (!target) continue;
 
-    const rawScope = readCell(row, actorScopeIdx).trim();
-    let actorScope: MutedWordActorScope = 'all';
-    if (rawScope) {
-      if (!isValidMutedWordActorScope(rawScope)) {
-        issues.push({
-          lineNumber: row.lineNumber,
-          kind: 'failed',
-          identifier: keyword,
-          reason: `actor_scope 无效（支持 all / exclude_following）`,
-        });
-        continue;
-      }
-      actorScope = rawScope;
-    }
+    const actorScope = parseOptionalEnumCell({
+      row,
+      colIdx: actorScopeIdx,
+      defaultValue: 'all',
+      isValid: isValidMutedWordActorScope,
+      identifier: keyword,
+      invalidReason: 'actor_scope 无效（支持 all / exclude_following）',
+      issues,
+    });
+    if (!actorScope) continue;
 
-    const rawAction = readCell(row, actionIdx).trim().toLowerCase();
-    let action: MutedWordAction = DEFAULT_MUTED_WORD_ACTION;
-    if (rawAction) {
-      if (!isValidMutedWordAction(rawAction)) {
-        issues.push({
-          lineNumber: row.lineNumber,
-          kind: 'failed',
-          identifier: keyword,
-          reason: 'action 无效（支持 hide / warn）',
-        });
-        continue;
-      }
-      action = rawAction;
-    }
+    const action = parseOptionalEnumCell({
+      row,
+      colIdx: actionIdx,
+      defaultValue: DEFAULT_MUTED_WORD_ACTION,
+      isValid: isValidMutedWordAction,
+      identifier: keyword,
+      invalidReason: 'action 无效（支持 hide / warn）',
+      issues,
+      normalize: (raw) => raw.toLowerCase(),
+    });
+    if (!action) continue;
 
     const rawContexts = readCell(row, contextsIdx).trim();
     let hasExplicitContexts = false;
@@ -1381,8 +1546,13 @@ async function planMutedWordsImport(
 
   for (const item of validCandidates) {
     const existing = existingActive.get(item.keyword);
-    const takesNewSlot = mode === 'overwrite' || !existing;
-    if (takesNewSlot && projectedCount >= MAX_MUTED_WORDS_PER_USER) {
+    const quota = checkQuotaSlot({
+      mode,
+      hasExisting: Boolean(existing),
+      currentCount: projectedCount,
+      maxCount: MAX_MUTED_WORDS_PER_USER,
+    });
+    if (!quota.allowed) {
       issues.push({
         lineNumber: item.lineNumber,
         kind: 'failed',
@@ -1392,53 +1562,43 @@ async function planMutedWordsImport(
       continue;
     }
 
-    if (takesNewSlot) {
-      projectedCount += 1;
-    }
+    projectedCount = quota.nextCount;
     desiredKeywords.add(item.keyword);
 
     const itemContextsJson = serializeMutedWordContexts(item.contexts);
-    if (existing) {
-      if (
-        existing.target === item.target &&
-        existing.actorScope === item.actorScope &&
-        existing.action === item.action &&
-        existing.contextsJson === itemContextsJson &&
-        existing.muteNotifications === item.muteNotifications &&
-        existing.expiresAt === item.expiresAt
-      ) {
-        issues.push({
-          lineNumber: item.lineNumber,
-          kind: 'skipped',
-          identifier: item.keyword,
-          reason: '屏蔽词已存在且配置一致',
-        });
-        continue;
-      }
-      toUpdateCount += 1;
-      toUpsert.push({
-        keyword: item.keyword,
-        target: item.target,
-        actorScope: item.actorScope,
-        action: item.action,
-        contexts: item.contexts,
-        muteNotifications: item.muteNotifications,
-        expiresAt: item.expiresAt,
-        isUpdate: true,
+    if (
+      existing &&
+      existing.target === item.target &&
+      existing.actorScope === item.actorScope &&
+      existing.action === item.action &&
+      existing.contextsJson === itemContextsJson &&
+      existing.muteNotifications === item.muteNotifications &&
+      existing.expiresAt === item.expiresAt
+    ) {
+      issues.push({
+        lineNumber: item.lineNumber,
+        kind: 'skipped',
+        identifier: item.keyword,
+        reason: '屏蔽词已存在且配置一致',
       });
+      continue;
+    }
+    const isUpdate = Boolean(existing);
+    if (isUpdate) {
+      toUpdateCount += 1;
     } else {
       toAddCount += 1;
-      toUpsert.push({
-        keyword: item.keyword,
-        target: item.target,
-        actorScope: item.actorScope,
-        action: item.action,
-        contexts: item.contexts,
-        muteNotifications: item.muteNotifications,
-        expiresAt: item.expiresAt,
-        isUpdate: false,
-      });
     }
+    toUpsert.push({
+      keyword: item.keyword,
+      target: item.target,
+      actorScope: item.actorScope,
+      action: item.action,
+      contexts: item.contexts,
+      muteNotifications: item.muteNotifications,
+      expiresAt: item.expiresAt,
+      isUpdate,
+    });
   }
 
   const toRemoveKeywords = computeOverwriteRemovals(
@@ -1582,36 +1742,26 @@ async function planListsImport(
   }
 
   const existingMembersByListId = new Map<string, Set<string>>();
-  if (existingLists.length > 0) {
-    const memberQueryStmts: D1PreparedStatement[] = [];
-    for (const chunk of chunkArray(
-      existingLists.map((l) => l.id),
-      D1_IN_CLAUSE_CHUNK_SIZE,
-    )) {
-      if (chunk.length === 0) continue;
-      const placeholders = chunk.map(() => '?').join(', ');
-      memberQueryStmts.push(
-        db
-          .prepare(
-            `SELECT list_id, member_user_id
-             FROM user_list_members
-             WHERE list_id IN (${placeholders})`,
-          )
-          .bind(...chunk),
-      );
-    }
-    const memberQueryResults = await runStatementsInBatches<{
-      list_id: string;
-      member_user_id: string;
-    }>(db, memberQueryStmts);
-    for (const res of memberQueryResults) {
-      for (const row of res.results ?? []) {
-        const set =
-          existingMembersByListId.get(row.list_id) ?? new Set<string>();
-        set.add(row.member_user_id);
-        existingMembersByListId.set(row.list_id, set);
-      }
-    }
+  const existingMemberRows = await queryRowsInChunks<
+    string,
+    { list_id: string; member_user_id: string }
+  >(
+    db,
+    existingLists.map((l) => l.id),
+    D1_IN_CLAUSE_CHUNK_SIZE,
+    (placeholders, chunk) =>
+      db
+        .prepare(
+          `SELECT list_id, member_user_id
+           FROM user_list_members
+           WHERE list_id IN (${placeholders})`,
+        )
+        .bind(...chunk),
+  );
+  for (const row of existingMemberRows) {
+    const set = existingMembersByListId.get(row.list_id) ?? new Set<string>();
+    set.add(row.member_user_id);
+    existingMembersByListId.set(row.list_id, set);
   }
 
   const listsToCreate: ListsPlan['listsToCreate'] = [];
@@ -1630,38 +1780,38 @@ async function planListsImport(
   let toAddCount = 0;
   let toUpdateCount = 0;
 
+  const pushListLimitIssue = (row: (typeof parsedRows)[number]) => {
+    issues.push({
+      lineNumber: row.lineNumber,
+      kind: 'failed',
+      identifier: row.memberUserId
+        ? `${row.listName} / ${row.memberUserId}`
+        : row.listName,
+      reason: `超出最多 ${MAX_LISTS_PER_USER} 个自定义列表上限`,
+    });
+  };
+
   for (const row of parsedRows) {
     if (rejectedListNames.has(row.listName)) {
-      issues.push({
-        lineNumber: row.lineNumber,
-        kind: 'failed',
-        identifier: row.memberUserId
-          ? `${row.listName} / ${row.memberUserId}`
-          : row.listName,
-        reason: `超出最多 ${MAX_LISTS_PER_USER} 个自定义列表上限`,
-      });
+      pushListLimitIssue(row);
       continue;
     }
 
     const existingList = existingByName.get(row.listName) ?? null;
 
     if (!acceptedListNames.has(row.listName)) {
-      const takesNewSlot = mode === 'overwrite' || !existingList;
-      if (takesNewSlot && projectedListCount >= MAX_LISTS_PER_USER) {
+      const listQuota = checkQuotaSlot({
+        mode,
+        hasExisting: Boolean(existingList),
+        currentCount: projectedListCount,
+        maxCount: MAX_LISTS_PER_USER,
+      });
+      if (!listQuota.allowed) {
         rejectedListNames.add(row.listName);
-        issues.push({
-          lineNumber: row.lineNumber,
-          kind: 'failed',
-          identifier: row.memberUserId
-            ? `${row.listName} / ${row.memberUserId}`
-            : row.listName,
-          reason: `超出最多 ${MAX_LISTS_PER_USER} 个自定义列表上限`,
-        });
+        pushListLimitIssue(row);
         continue;
       }
-      if (takesNewSlot) {
-        projectedListCount += 1;
-      }
+      projectedListCount = listQuota.nextCount;
       acceptedListNames.add(row.listName);
       listDescriptionMap.set(row.listName, row.description);
       desiredMembersByListName.set(row.listName, new Set());
@@ -1751,8 +1901,13 @@ async function planListsImport(
     const alreadyMember = Boolean(existingMemberSet?.has(row.memberUserId));
 
     const currentProjected = projectedMemberCounts.get(row.listName) ?? 0;
-    const takesMemberSlot = mode === 'overwrite' || !alreadyMember;
-    if (takesMemberSlot && currentProjected >= MAX_MEMBERS_PER_LIST) {
+    const memberQuota = checkQuotaSlot({
+      mode,
+      hasExisting: alreadyMember,
+      currentCount: currentProjected,
+      maxCount: MAX_MEMBERS_PER_LIST,
+    });
+    if (!memberQuota.allowed) {
       issues.push({
         lineNumber: row.lineNumber,
         kind: 'failed',
@@ -1762,9 +1917,7 @@ async function planListsImport(
       continue;
     }
 
-    if (takesMemberSlot) {
-      projectedMemberCounts.set(row.listName, currentProjected + 1);
-    }
+    projectedMemberCounts.set(row.listName, memberQuota.nextCount);
     desiredMembersByListName.get(row.listName)?.add(row.memberUserId);
 
     if (alreadyMember) {
@@ -1807,21 +1960,16 @@ async function planListsImport(
     }
   }
 
-  const toSkip = issues.filter((i) => i.kind === 'skipped').length;
-  const toFail = issues.filter((i) => i.kind === 'failed').length;
-
   return {
     kind: 'lists',
     headers: parsed.headers,
-    summary: {
+    summary: buildCsvImportSummary({
       totalRows: parsed.rows.length,
       toAdd: toAddCount,
       toUpdate: toUpdateCount,
-      toRequest: 0,
-      toSkip,
-      toFail,
       toRemove: listIdsToDelete.length + membersToRemove.length,
-    },
+      issues,
+    }),
     issues,
     listsToCreate,
     listsToUpdate,
@@ -1909,61 +2057,32 @@ export async function executeCategoryCsvImport(
 
   switch (plan.kind) {
     case 'follows': {
-      const deleteStatements: D1PreparedStatement[] = [];
-      for (const chunk of chunkArray(plan.toRemove, D1_IN_CLAUSE_CHUNK_SIZE)) {
-        const placeholders = chunk.map(() => '?').join(', ');
-        deleteStatements.push(
-          db
-            .prepare(
-              `DELETE FROM user_follows
-               WHERE follower_id = ? AND following_id IN (${placeholders})
-               RETURNING following_id`,
-            )
-            .bind(userId, ...chunk),
-        );
-      }
-
-      const insertStatements: D1PreparedStatement[] = [];
-      for (const chunk of chunkArray(
+      const deleteStatements = buildScopedInDeleteStatements(
+        db,
+        'user_follows',
+        'follower_id',
+        userId,
+        'following_id',
+        plan.toRemove,
+      );
+      const insertStatements = buildUserTargetInsertIgnoreStatements(
+        db,
+        'user_follows',
+        'follower_id',
+        'following_id',
+        userId,
         plan.publicToAdd,
-        D1_THREE_COL_VALUES_CHUNK_SIZE,
-      )) {
-        const valuesSql = buildValuesPlaceholders(chunk.length, 3);
-        const bindings: unknown[] = [];
-        for (const targetId of chunk) {
-          bindings.push(userId, targetId, nowIso);
-        }
-        insertStatements.push(
-          db
-            .prepare(
-              `INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at)
-               VALUES ${valuesSql}
-               RETURNING following_id`,
-            )
-            .bind(...bindings),
-        );
-      }
-
-      const reqStatements: D1PreparedStatement[] = [];
-      for (const chunk of chunkArray(
+        nowIso,
+      );
+      const reqStatements = buildUserTargetInsertIgnoreStatements(
+        db,
+        'follow_requests',
+        'requester_id',
+        'target_id',
+        userId,
         plan.privateToRequest,
-        D1_THREE_COL_VALUES_CHUNK_SIZE,
-      )) {
-        const valuesSql = buildValuesPlaceholders(chunk.length, 3);
-        const bindings: unknown[] = [];
-        for (const targetId of chunk) {
-          bindings.push(userId, targetId, nowIso);
-        }
-        reqStatements.push(
-          db
-            .prepare(
-              `INSERT OR IGNORE INTO follow_requests (requester_id, target_id, created_at)
-               VALUES ${valuesSql}
-               RETURNING target_id`,
-            )
-            .bind(...bindings),
-        );
-      }
+        nowIso,
+      );
 
       const mutationResults = await runStatementsInBatches<unknown>(db, [
         ...deleteStatements,
@@ -1974,106 +2093,48 @@ export async function executeCategoryCsvImport(
       const delEnd = deleteStatements.length;
       const insEnd = delEnd + insertStatements.length;
 
-      const actuallyRemoved: string[] = [];
-      for (const res of mutationResults.slice(0, delEnd)) {
-        for (const row of (res.results ?? []) as Array<{
-          following_id: string;
-        }>) {
-          actuallyRemoved.push(row.following_id);
-        }
-      }
+      const actuallyRemoved = flattenResultRows<{ following_id: string }>(
+        mutationResults.slice(0, delEnd),
+      ).map((row) => row.following_id);
       removed = actuallyRemoved.length;
 
-      const newlyFollowed: string[] = [];
-      for (const res of mutationResults.slice(delEnd, insEnd)) {
-        for (const row of (res.results ?? []) as Array<{
-          following_id: string;
-        }>) {
-          newlyFollowed.push(row.following_id);
-        }
-      }
+      const newlyFollowed = flattenResultRows<{ following_id: string }>(
+        mutationResults.slice(delEnd, insEnd),
+      ).map((row) => row.following_id);
       imported = newlyFollowed.length;
 
-      for (const res of mutationResults.slice(insEnd)) {
-        requested += (res.results ?? []).length;
-      }
+      requested = countReturnedRows(mutationResults.slice(insEnd));
 
-      const counterStatements: D1PreparedStatement[] = [];
-      for (const chunk of chunkArray(
-        actuallyRemoved,
-        D1_IN_CLAUSE_CHUNK_SIZE,
-      )) {
-        const placeholders = chunk.map(() => '?').join(', ');
-        counterStatements.push(
-          db
-            .prepare(
-              `UPDATE users
-               SET followers_count = MAX(0, followers_count - 1)
-               WHERE id IN (${placeholders})`,
-            )
-            .bind(...chunk),
-        );
-      }
-      for (const chunk of chunkArray(newlyFollowed, D1_IN_CLAUSE_CHUNK_SIZE)) {
-        const placeholders = chunk.map(() => '?').join(', ');
-        counterStatements.push(
-          db
-            .prepare(
-              `UPDATE users
-               SET followers_count = followers_count + 1
-               WHERE id IN (${placeholders})`,
-            )
-            .bind(...chunk),
-        );
-      }
-      await runStatementsInBatches(db, counterStatements);
+      await runStatementsInBatches(db, [
+        ...buildFollowersCountUpdateStatements(db, actuallyRemoved, -1),
+        ...buildFollowersCountUpdateStatements(db, newlyFollowed, 1),
+      ]);
       break;
     }
 
     case 'blocks': {
-      const delBlockStatements: D1PreparedStatement[] = [];
-      for (const chunk of chunkArray(plan.toRemove, D1_IN_CLAUSE_CHUNK_SIZE)) {
-        const placeholders = chunk.map(() => '?').join(', ');
-        delBlockStatements.push(
-          db
-            .prepare(
-              `DELETE FROM user_blocks
-               WHERE blocker_id = ? AND blocked_id IN (${placeholders})
-               RETURNING blocked_id`,
-            )
-            .bind(userId, ...chunk),
-        );
-      }
-
-      const insBlockStatements: D1PreparedStatement[] = [];
-      for (const chunk of chunkArray(
+      const delBlockStatements = buildScopedInDeleteStatements(
+        db,
+        'user_blocks',
+        'blocker_id',
+        userId,
+        'blocked_id',
+        plan.toRemove,
+      );
+      const insBlockStatements = buildUserTargetInsertIgnoreStatements(
+        db,
+        'user_blocks',
+        'blocker_id',
+        'blocked_id',
+        userId,
         plan.toAdd,
-        D1_THREE_COL_VALUES_CHUNK_SIZE,
-      )) {
-        const valuesSql = buildValuesPlaceholders(chunk.length, 3);
-        const bindings: unknown[] = [];
-        for (const targetId of chunk) {
-          bindings.push(userId, targetId, nowIso);
-        }
-        insBlockStatements.push(
-          db
-            .prepare(
-              `INSERT OR IGNORE INTO user_blocks (blocker_id, blocked_id, created_at)
-               VALUES ${valuesSql}
-               RETURNING blocked_id`,
-            )
-            .bind(...bindings),
-        );
-      }
+        nowIso,
+      );
 
-      const delFollowStatements: D1PreparedStatement[] = [];
-      const delRequestStatements: D1PreparedStatement[] = [];
-      for (const chunk of chunkArray(
+      const delFollowStatements = buildInClauseStatements(
         plan.toAdd,
         D1_BIDIRECTIONAL_IN_CHUNK_SIZE,
-      )) {
-        const placeholders = chunk.map(() => '?').join(', ');
-        delFollowStatements.push(
+        (placeholders, chunk) =>
           db
             .prepare(
               `DELETE FROM user_follows
@@ -2082,8 +2143,12 @@ export async function executeCategoryCsvImport(
                RETURNING follower_id, following_id`,
             )
             .bind(userId, ...chunk, userId, ...chunk),
-        );
-        delRequestStatements.push(
+      );
+
+      const delRequestStatements = buildInClauseStatements(
+        plan.toAdd,
+        D1_BIDIRECTIONAL_IN_CHUNK_SIZE,
+        (placeholders, chunk) =>
           db
             .prepare(
               `DELETE FROM follow_requests
@@ -2091,8 +2156,7 @@ export async function executeCategoryCsvImport(
                   OR (target_id = ? AND requester_id IN (${placeholders}))`,
             )
             .bind(userId, ...chunk, userId, ...chunk),
-        );
-      }
+      );
 
       const mutationResults = await runStatementsInBatches<unknown>(db, [
         ...delBlockStatements,
@@ -2105,46 +2169,30 @@ export async function executeCategoryCsvImport(
       const insBlockEnd = delBlockEnd + insBlockStatements.length;
       const delFollowEnd = insBlockEnd + delFollowStatements.length;
 
-      for (const res of mutationResults.slice(0, delBlockEnd)) {
-        removed += (res.results ?? []).length;
-      }
-
-      for (const res of mutationResults.slice(delBlockEnd, insBlockEnd)) {
-        imported += (res.results ?? []).length;
-      }
+      removed = countReturnedRows(mutationResults.slice(0, delBlockEnd));
+      imported = countReturnedRows(
+        mutationResults.slice(delBlockEnd, insBlockEnd),
+      );
 
       const unfollowedTargetIds: string[] = [];
       let removedOwnFollowers = 0;
-      for (const res of mutationResults.slice(insBlockEnd, delFollowEnd)) {
-        for (const row of (res.results ?? []) as Array<{
-          follower_id: string;
-          following_id: string;
-        }>) {
-          if (row.follower_id === userId) {
-            unfollowedTargetIds.push(row.following_id);
-          }
-          if (row.following_id === userId) {
-            removedOwnFollowers += 1;
-          }
+      for (const row of flattenResultRows<{
+        follower_id: string;
+        following_id: string;
+      }>(mutationResults.slice(insBlockEnd, delFollowEnd))) {
+        if (row.follower_id === userId) {
+          unfollowedTargetIds.push(row.following_id);
+        }
+        if (row.following_id === userId) {
+          removedOwnFollowers += 1;
         }
       }
 
-      const counterStatements: D1PreparedStatement[] = [];
-      for (const chunk of chunkArray(
+      const counterStatements = buildFollowersCountUpdateStatements(
+        db,
         unfollowedTargetIds,
-        D1_IN_CLAUSE_CHUNK_SIZE,
-      )) {
-        const placeholders = chunk.map(() => '?').join(', ');
-        counterStatements.push(
-          db
-            .prepare(
-              `UPDATE users
-               SET followers_count = MAX(0, followers_count - 1)
-               WHERE id IN (${placeholders})`,
-            )
-            .bind(...chunk),
-        );
-      }
+        -1,
+      );
       if (removedOwnFollowers > 0) {
         counterStatements.push(
           db
@@ -2161,28 +2209,21 @@ export async function executeCategoryCsvImport(
     }
 
     case 'mutes': {
-      const delStatements: D1PreparedStatement[] = [];
-      for (const chunk of chunkArray(plan.toRemove, D1_IN_CLAUSE_CHUNK_SIZE)) {
-        const placeholders = chunk.map(() => '?').join(', ');
-        delStatements.push(
-          db
-            .prepare(
-              `DELETE FROM user_mutes
-               WHERE muter_id = ? AND muted_id IN (${placeholders})
-               RETURNING muted_id`,
-            )
-            .bind(userId, ...chunk),
-        );
-      }
+      const delStatements = buildScopedInDeleteStatements(
+        db,
+        'user_mutes',
+        'muter_id',
+        userId,
+        'muted_id',
+        plan.toRemove,
+      );
 
-      const upsertStatements: D1PreparedStatement[] = [];
-      for (const chunk of chunkArray(
+      const upsertStatements = buildMultiRowStatements(
+        db,
         plan.toUpsert,
         D1_FIVE_COL_VALUES_CHUNK_SIZE,
-      )) {
-        const valuesSql = buildValuesPlaceholders(chunk.length, 5);
-        const bindings: unknown[] = [];
-        for (const item of chunk) {
+        5,
+        (item, bindings) => {
           bindings.push(
             userId,
             item.userId,
@@ -2190,66 +2231,44 @@ export async function executeCategoryCsvImport(
             item.expiresAt,
             nowIso,
           );
-        }
-        upsertStatements.push(
-          db
-            .prepare(
-              `INSERT INTO user_mutes (muter_id, muted_id, mute_notifications, expires_at, created_at)
-               VALUES ${valuesSql}
-               ON CONFLICT(muter_id, muted_id) DO UPDATE SET
-                 mute_notifications = excluded.mute_notifications,
-                 expires_at = excluded.expires_at,
-                 created_at = excluded.created_at`,
-            )
-            .bind(...bindings),
-        );
-      }
+        },
+        (valuesSql) =>
+          `INSERT INTO user_mutes (muter_id, muted_id, mute_notifications, expires_at, created_at)
+           VALUES ${valuesSql}
+           ON CONFLICT(muter_id, muted_id) DO UPDATE SET
+             mute_notifications = excluded.mute_notifications,
+             expires_at = excluded.expires_at,
+             created_at = excluded.created_at`,
+      );
 
       const mutationResults = await runStatementsInBatches<unknown>(db, [
         ...delStatements,
         ...upsertStatements,
       ]);
 
-      for (const res of mutationResults.slice(0, delStatements.length)) {
-        removed += (res.results ?? []).length;
-      }
-
-      for (const item of plan.toUpsert) {
-        if (item.isUpdate) {
-          updated += 1;
-        } else {
-          imported += 1;
-        }
-      }
+      removed = countReturnedRows(
+        mutationResults.slice(0, delStatements.length),
+      );
+      ({ imported, updated } = tallyUpsertCounts(plan.toUpsert));
       break;
     }
 
     case 'muted_words': {
-      const delStatements: D1PreparedStatement[] = [];
-      for (const chunk of chunkArray(
+      const delStatements = buildScopedInDeleteStatements(
+        db,
+        'user_muted_words',
+        'user_id',
+        userId,
+        'keyword',
         plan.toRemoveKeywords,
-        D1_IN_CLAUSE_CHUNK_SIZE,
-      )) {
-        const placeholders = chunk.map(() => '?').join(', ');
-        delStatements.push(
-          db
-            .prepare(
-              `DELETE FROM user_muted_words
-               WHERE user_id = ? AND keyword IN (${placeholders})
-               RETURNING keyword`,
-            )
-            .bind(userId, ...chunk),
-        );
-      }
+      );
 
-      const upsertStatements: D1PreparedStatement[] = [];
-      for (const chunk of chunkArray(
+      const upsertStatements = buildMultiRowStatements(
+        db,
         plan.toUpsert,
         D1_TEN_COL_VALUES_CHUNK_SIZE,
-      )) {
-        const valuesSql = buildValuesPlaceholders(chunk.length, 10);
-        const bindings: unknown[] = [];
-        for (const item of chunk) {
+        10,
+        (item, bindings) => {
           bindings.push(
             crypto.randomUUID(),
             userId,
@@ -2262,43 +2281,31 @@ export async function executeCategoryCsvImport(
             item.expiresAt,
             nowIso,
           );
-        }
-        upsertStatements.push(
-          db
-            .prepare(
-              `INSERT INTO user_muted_words (
-                 id, user_id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
-               )
-               VALUES ${valuesSql}
-               ON CONFLICT(user_id, keyword) DO UPDATE SET
-                 target = excluded.target,
-                 actor_scope = excluded.actor_scope,
-                 action = excluded.action,
-                 contexts = excluded.contexts,
-                 mute_notifications = excluded.mute_notifications,
-                 expires_at = excluded.expires_at,
-                 created_at = excluded.created_at`,
-            )
-            .bind(...bindings),
-        );
-      }
+        },
+        (valuesSql) =>
+          `INSERT INTO user_muted_words (
+             id, user_id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
+           )
+           VALUES ${valuesSql}
+           ON CONFLICT(user_id, keyword) DO UPDATE SET
+             target = excluded.target,
+             actor_scope = excluded.actor_scope,
+             action = excluded.action,
+             contexts = excluded.contexts,
+             mute_notifications = excluded.mute_notifications,
+             expires_at = excluded.expires_at,
+             created_at = excluded.created_at`,
+      );
 
       const mutationResults = await runStatementsInBatches<unknown>(db, [
         ...delStatements,
         ...upsertStatements,
       ]);
 
-      for (const res of mutationResults.slice(0, delStatements.length)) {
-        removed += (res.results ?? []).length;
-      }
-
-      for (const item of plan.toUpsert) {
-        if (item.isUpdate) {
-          updated += 1;
-        } else {
-          imported += 1;
-        }
-      }
+      removed = countReturnedRows(
+        mutationResults.slice(0, delStatements.length),
+      );
+      ({ imported, updated } = tallyUpsertCounts(plan.toUpsert));
       break;
     }
 
@@ -2307,37 +2314,43 @@ export async function executeCategoryCsvImport(
       const removedResultIndices: number[] = [];
       const importedResultIndices: number[] = [];
 
+      const pushTrackedStatements = (
+        nextStatements: readonly D1PreparedStatement[],
+        trackIndices?: number[],
+      ) => {
+        for (const stmt of nextStatements) {
+          if (trackIndices) {
+            trackIndices.push(statements.length);
+          }
+          statements.push(stmt);
+        }
+      };
+
       if (plan.listIdsToDelete.length > 0) {
-        for (const chunk of chunkArray(
-          plan.listIdsToDelete,
-          D1_IN_CLAUSE_CHUNK_SIZE,
-        )) {
-          const placeholders = chunk.map(() => '?').join(', ');
-          statements.push(
-            db
-              .prepare(
-                `DELETE FROM user_list_members
-                 WHERE list_id IN (${placeholders})`,
-              )
-              .bind(...chunk),
-          );
-        }
-        for (const chunk of chunkArray(
-          plan.listIdsToDelete,
-          D1_IN_CLAUSE_CHUNK_SIZE,
-        )) {
-          const placeholders = chunk.map(() => '?').join(', ');
-          removedResultIndices.push(statements.length);
-          statements.push(
-            db
-              .prepare(
-                `DELETE FROM user_lists
-                 WHERE owner_id = ? AND id IN (${placeholders})
-                 RETURNING id`,
-              )
-              .bind(userId, ...chunk),
-          );
-        }
+        pushTrackedStatements(
+          buildInClauseStatements(
+            plan.listIdsToDelete,
+            D1_IN_CLAUSE_CHUNK_SIZE,
+            (placeholders, chunk) =>
+              db
+                .prepare(
+                  `DELETE FROM user_list_members
+                   WHERE list_id IN (${placeholders})`,
+                )
+                .bind(...chunk),
+          ),
+        );
+        pushTrackedStatements(
+          buildScopedInDeleteStatements(
+            db,
+            'user_lists',
+            'owner_id',
+            userId,
+            'id',
+            plan.listIdsToDelete,
+          ),
+          removedResultIndices,
+        );
       }
 
       if (plan.membersToRemove.length > 0) {
@@ -2348,22 +2361,17 @@ export async function executeCategoryCsvImport(
           membersByListId.set(item.listId, arr);
         }
         for (const [listId, memberUserIds] of membersByListId) {
-          for (const chunk of chunkArray(
-            memberUserIds,
-            D1_IN_CLAUSE_CHUNK_SIZE,
-          )) {
-            const placeholders = chunk.map(() => '?').join(', ');
-            removedResultIndices.push(statements.length);
-            statements.push(
-              db
-                .prepare(
-                  `DELETE FROM user_list_members
-                   WHERE list_id = ? AND member_user_id IN (${placeholders})
-                   RETURNING member_user_id`,
-                )
-                .bind(listId, ...chunk),
-            );
-          }
+          pushTrackedStatements(
+            buildScopedInDeleteStatements(
+              db,
+              'user_list_members',
+              'list_id',
+              listId,
+              'member_user_id',
+              memberUserIds,
+            ),
+            removedResultIndices,
+          );
         }
       }
 
@@ -2389,31 +2397,27 @@ export async function executeCategoryCsvImport(
           createdListIdsByName.set(item.name, id);
           return { id, name: item.name, description: item.description };
         });
-        for (const chunk of chunkArray(
-          listRowsToInsert,
-          D1_SIX_COL_VALUES_CHUNK_SIZE,
-        )) {
-          const valuesSql = buildValuesPlaceholders(chunk.length, 6);
-          const bindings: unknown[] = [];
-          for (const item of chunk) {
-            bindings.push(
-              item.id,
-              userId,
-              item.name,
-              item.description,
-              nowIso,
-              nowIso,
-            );
-          }
-          statements.push(
-            db
-              .prepare(
-                `INSERT INTO user_lists (id, owner_id, name, description, created_at, updated_at)
-                 VALUES ${valuesSql}`,
-              )
-              .bind(...bindings),
-          );
-        }
+        pushTrackedStatements(
+          buildMultiRowStatements(
+            db,
+            listRowsToInsert,
+            D1_SIX_COL_VALUES_CHUNK_SIZE,
+            6,
+            (item, bindings) => {
+              bindings.push(
+                item.id,
+                userId,
+                item.name,
+                item.description,
+                nowIso,
+                nowIso,
+              );
+            },
+            (valuesSql) =>
+              `INSERT INTO user_lists (id, owner_id, name, description, created_at, updated_at)
+               VALUES ${valuesSql}`,
+          ),
+        );
 
         const listNamesWithMembers = new Set(
           plan.membersToAdd.map((m) => m.listName),
@@ -2437,34 +2441,28 @@ export async function executeCategoryCsvImport(
           resolvedMembers.push({ listId, memberUserId: item.memberUserId });
         }
 
-        for (const chunk of chunkArray(
-          resolvedMembers,
-          D1_THREE_COL_VALUES_CHUNK_SIZE,
-        )) {
-          const valuesSql = buildValuesPlaceholders(chunk.length, 3);
-          const bindings: unknown[] = [];
-          for (const item of chunk) {
-            bindings.push(item.listId, item.memberUserId, nowIso);
-          }
-          importedResultIndices.push(statements.length);
-          statements.push(
-            db
-              .prepare(
-                `INSERT OR IGNORE INTO user_list_members (list_id, member_user_id, added_at)
-                 VALUES ${valuesSql}
-                 RETURNING member_user_id`,
-              )
-              .bind(...bindings),
-          );
-        }
+        pushTrackedStatements(
+          buildMultiRowStatements(
+            db,
+            resolvedMembers,
+            D1_THREE_COL_VALUES_CHUNK_SIZE,
+            3,
+            (item, bindings) => {
+              bindings.push(item.listId, item.memberUserId, nowIso);
+            },
+            (valuesSql) =>
+              `INSERT OR IGNORE INTO user_list_members (list_id, member_user_id, added_at)
+               VALUES ${valuesSql}
+               RETURNING member_user_id`,
+          ),
+          importedResultIndices,
+        );
 
-        if (touchedListIds.size > 0) {
-          for (const chunk of chunkArray(
+        pushTrackedStatements(
+          buildInClauseStatements(
             Array.from(touchedListIds),
             D1_IN_CLAUSE_CHUNK_SIZE,
-          )) {
-            const placeholders = chunk.map(() => '?').join(', ');
-            statements.push(
+            (placeholders, chunk) =>
               db
                 .prepare(
                   `UPDATE user_lists
@@ -2472,9 +2470,8 @@ export async function executeCategoryCsvImport(
                    WHERE owner_id = ? AND id IN (${placeholders})`,
                 )
                 .bind(nowIso, userId, ...chunk),
-            );
-          }
-        }
+          ),
+        );
       }
 
       const mutationResults = await runStatementsInBatches<unknown>(
