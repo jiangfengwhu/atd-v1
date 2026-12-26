@@ -76,6 +76,183 @@ function sortUserLists(items: UserListItem[]): UserListItem[] {
   });
 }
 
+export interface UserListFormValues {
+  name: string;
+  description: string;
+  visibility: UserListVisibility;
+  isExclusive: boolean;
+  repliesPolicy: UserListRepliesPolicy;
+}
+
+export const DEFAULT_LIST_FORM_VALUES: UserListFormValues = {
+  name: '',
+  description: '',
+  visibility: 'private',
+  isExclusive: false,
+  repliesPolicy: 'list',
+};
+
+export type NormalizeUserListFormResult =
+  { ok: true; values: UserListFormValues } | { ok: false; error: string };
+
+export function normalizeUserListForm(
+  values: UserListFormValues,
+): NormalizeUserListFormResult {
+  const name = values.name.trim();
+  if (!name) {
+    return { ok: false, error: '列表名称不能为空' };
+  }
+  return {
+    ok: true,
+    values: {
+      name,
+      description: values.description.trim(),
+      visibility: normalizeClientUserListVisibility(values.visibility),
+      isExclusive: Boolean(values.isExclusive),
+      repliesPolicy: values.repliesPolicy,
+    },
+  };
+}
+
+export interface UserListFormProps {
+  values: UserListFormValues;
+  onChange: (nextValues: UserListFormValues) => void;
+  onSubmit: (e: React.FormEvent<HTMLFormElement>) => void;
+  onCancel: () => void;
+  submitting: boolean;
+  submitLabel: string;
+  testIdPrefix: string;
+  submitTestId: string;
+  title?: React.ReactNode;
+  className?: string;
+}
+
+export function UserListForm({
+  values,
+  onChange,
+  onSubmit,
+  onCancel,
+  submitting,
+  submitLabel,
+  testIdPrefix,
+  submitTestId,
+  title,
+  className,
+}: UserListFormProps) {
+  return (
+    <form
+      onSubmit={onSubmit}
+      data-testid={`${testIdPrefix}-form`}
+      className={cn('space-y-2.5', className)}
+    >
+      {title && (
+        <div className="text-xs font-semibold text-ink-primary">{title}</div>
+      )}
+      <Input
+        value={values.name}
+        onChange={(e) => onChange({ ...values, name: e.target.value })}
+        maxLength={MAX_LIST_NAME_LENGTH}
+        placeholder="列表名称（1-30 个字符，例如：前端开发、核心好友）"
+        data-testid={`${testIdPrefix}-name`}
+        className="h-9 text-xs"
+      />
+      <Input
+        value={values.description}
+        onChange={(e) => onChange({ ...values, description: e.target.value })}
+        maxLength={MAX_LIST_DESCRIPTION_LENGTH}
+        placeholder="简介（可选，最多 120 个字符）"
+        data-testid={`${testIdPrefix}-desc`}
+        className="h-9 text-xs"
+      />
+      <label className="block space-y-1 text-xs">
+        <span className="block font-semibold text-ink-secondary">
+          列表可见性
+        </span>
+        <select
+          value={values.visibility}
+          onChange={(e) =>
+            onChange({
+              ...values,
+              visibility: e.target.value as UserListVisibility,
+            })
+          }
+          data-testid={`${testIdPrefix}-visibility`}
+          className="h-9 w-full rounded-xl border border-line-strong bg-surface px-3 text-xs text-ink-primary focus:border-accent focus:outline-none"
+        >
+          {USER_LIST_VISIBILITY_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line-subtle bg-surface px-3 py-2 text-xs">
+        <input
+          type="checkbox"
+          checked={values.isExclusive}
+          onChange={(e) =>
+            onChange({ ...values, isExclusive: e.target.checked })
+          }
+          data-testid={`${testIdPrefix}-exclusive`}
+          className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-accent"
+        />
+        <span className="min-w-0">
+          <span className="block font-semibold text-ink-primary">
+            从关注流隐藏成员动态
+          </span>
+          <span className="mt-0.5 block text-[11px] text-ink-muted">
+            开启后，该列表成员的发帖与转发不再出现在首页主关注流，仍保留在列表时间线中。
+          </span>
+        </span>
+      </label>
+      <label className="block space-y-1 text-xs">
+        <span className="block font-semibold text-ink-secondary">
+          回复显示策略
+        </span>
+        <select
+          value={values.repliesPolicy}
+          onChange={(e) =>
+            onChange({
+              ...values,
+              repliesPolicy: e.target.value as UserListRepliesPolicy,
+            })
+          }
+          data-testid={`${testIdPrefix}-replies-policy`}
+          className="h-9 w-full rounded-xl border border-line-strong bg-surface px-3 text-xs text-ink-primary focus:border-accent focus:outline-none"
+        >
+          {USER_LIST_REPLIES_POLICY_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="flex items-center justify-end gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onCancel}
+          className="h-8"
+        >
+          取消
+        </Button>
+        <Button
+          type="submit"
+          variant="gradient"
+          size="sm"
+          data-testid={submitTestId}
+          disabled={submitting || !values.name.trim()}
+          className="h-8"
+        >
+          {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+          {submitLabel}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 export interface UserListsManagerPanelProps {
   active: boolean;
   embedded?: boolean;
@@ -124,24 +301,16 @@ export function UserListsManagerPanel({
 
   // Create form state
   const [createMode, setCreateMode] = React.useState(false);
-  const [createName, setCreateName] = React.useState('');
-  const [createDescription, setCreateDescription] = React.useState('');
-  const [createVisibility, setCreateVisibility] =
-    React.useState<UserListVisibility>('private');
-  const [createExclusive, setCreateExclusive] = React.useState(false);
-  const [createRepliesPolicy, setCreateRepliesPolicy] =
-    React.useState<UserListRepliesPolicy>('list');
+  const [createForm, setCreateForm] = React.useState<UserListFormValues>(
+    DEFAULT_LIST_FORM_VALUES,
+  );
   const [creating, setCreating] = React.useState(false);
 
   // Edit form state
   const [editMode, setEditMode] = React.useState(false);
-  const [editName, setEditName] = React.useState('');
-  const [editDescription, setEditDescription] = React.useState('');
-  const [editVisibility, setEditVisibility] =
-    React.useState<UserListVisibility>('private');
-  const [editExclusive, setEditExclusive] = React.useState(false);
-  const [editRepliesPolicy, setEditRepliesPolicy] =
-    React.useState<UserListRepliesPolicy>('list');
+  const [editForm, setEditForm] = React.useState<UserListFormValues>(
+    DEFAULT_LIST_FORM_VALUES,
+  );
   const [savingEdit, setSavingEdit] = React.useState(false);
   const [copiedListId, setCopiedListId] = React.useState<string | null>(null);
 
@@ -302,10 +471,7 @@ export function UserListsManagerPanel({
     }
     setCreateMode(false);
     setEditMode(false);
-    setCreateName('');
-    setCreateDescription('');
-    setCreateExclusive(false);
-    setCreateRepliesPolicy('list');
+    setCreateForm(DEFAULT_LIST_FORM_VALUES);
     setConfirmDeleteOpen(false);
     resetMemberSearch();
     void loadLists(initialSelectedListId ?? activeListId ?? null);
@@ -325,6 +491,12 @@ export function UserListsManagerPanel({
     };
   }, []);
 
+  const applyUpdatedLists = React.useCallback((nextLists: UserListItem[]) => {
+    const sorted = sortUserLists(nextLists);
+    setLists(sorted);
+    onListsChangedRef.current?.(sorted);
+  }, []);
+
   const handleSelectList = (list: UserListItem) => {
     setSelectedListId(list.id);
     setCreateMode(false);
@@ -334,32 +506,24 @@ export function UserListsManagerPanel({
     void loadMembers(list.id);
   };
 
-  const handleCreateList = async (e: React.FormEvent) => {
+  const handleCreateList = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const trimmedName = createName.trim();
-    if (!trimmedName || creating) return;
+    if (creating) return;
+    const normalized = normalizeUserListForm(createForm);
+    if (!normalized.ok) {
+      setError(normalized.error);
+      return;
+    }
     setCreating(true);
     setError(null);
     try {
-      const res = await api.createUserList({
-        name: trimmedName,
-        description: createDescription.trim(),
-        visibility: createVisibility,
-        isExclusive: createExclusive,
-        repliesPolicy: createRepliesPolicy,
-      });
-      const nextLists = sortUserLists([res.list, ...lists]);
-      setLists(nextLists);
-      onListsChangedRef.current?.(nextLists);
+      const res = await api.createUserList(normalized.values);
+      applyUpdatedLists([res.list, ...lists]);
       membersRequestSeqRef.current += 1;
       setLoadingMembers(false);
       setSelectedListId(res.list.id);
       setMembers([]);
-      setCreateName('');
-      setCreateDescription('');
-      setCreateVisibility('private');
-      setCreateExclusive(false);
-      setCreateRepliesPolicy('list');
+      setCreateForm(DEFAULT_LIST_FORM_VALUES);
       setCreateMode(false);
       resetMemberSearch();
       onToast?.(`已创建列表「${res.list.name}」`);
@@ -372,40 +536,32 @@ export function UserListsManagerPanel({
 
   const handleStartEdit = () => {
     if (!selectedList) return;
-    setEditName(selectedList.name);
-    setEditDescription(selectedList.description);
-    setEditVisibility(
-      normalizeClientUserListVisibility(selectedList.visibility),
-    );
-    setEditExclusive(Boolean(selectedList.isExclusive));
-    setEditRepliesPolicy(selectedList.repliesPolicy ?? 'list');
+    setEditForm({
+      name: selectedList.name,
+      description: selectedList.description,
+      visibility: normalizeClientUserListVisibility(selectedList.visibility),
+      isExclusive: Boolean(selectedList.isExclusive),
+      repliesPolicy: selectedList.repliesPolicy ?? 'list',
+    });
     setEditMode(true);
     setError(null);
   };
 
-  const handleSaveEdit = async (e: React.FormEvent) => {
+  const handleSaveEdit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!selectedList || savingEdit) return;
-    const trimmedName = editName.trim();
-    if (!trimmedName) {
-      setError('列表名称不能为空');
+    const normalized = normalizeUserListForm(editForm);
+    if (!normalized.ok) {
+      setError(normalized.error);
       return;
     }
     setSavingEdit(true);
     setError(null);
     try {
-      const res = await api.updateUserList(selectedList.id, {
-        name: trimmedName,
-        description: editDescription.trim(),
-        visibility: editVisibility,
-        isExclusive: editExclusive,
-        repliesPolicy: editRepliesPolicy,
-      });
-      const nextLists = sortUserLists(
+      const res = await api.updateUserList(selectedList.id, normalized.values);
+      applyUpdatedLists(
         lists.map((item) => (item.id === selectedList.id ? res.list : item)),
       );
-      setLists(nextLists);
-      onListsChangedRef.current?.(nextLists);
       setEditMode(false);
       onToast?.(`已更新列表「${res.list.name}」`);
     } catch (err) {
@@ -481,11 +637,9 @@ export function UserListsManagerPanel({
       const res = await api.updateUserList(target.id, {
         isPinned: !target.isPinned,
       });
-      const nextLists = sortUserLists(
+      applyUpdatedLists(
         lists.map((item) => (item.id === target.id ? res.list : item)),
       );
-      setLists(nextLists);
-      onListsChangedRef.current?.(nextLists);
       onToast?.(
         res.list.isPinned
           ? `已将「${res.list.name}」固定到首页顶栏`
@@ -615,110 +769,18 @@ export function UserListsManagerPanel({
         {error && <Banner variant="danger">{error}</Banner>}
 
         {createMode && (
-          <form
+          <UserListForm
+            values={createForm}
+            onChange={setCreateForm}
             onSubmit={handleCreateList}
-            data-testid="lists-manager-create-form"
-            className="space-y-2.5 rounded-xl border border-line-strong bg-surface-subtle/60 p-3.5"
-          >
-            <div className="text-xs font-semibold text-ink-primary">
-              新建私密列表（{lists.length}/{MAX_LISTS_PER_USER}）
-            </div>
-            <Input
-              value={createName}
-              onChange={(e) => setCreateName(e.target.value)}
-              maxLength={MAX_LIST_NAME_LENGTH}
-              placeholder="列表名称（1-30 个字符，例如：前端开发、核心好友）"
-              data-testid="lists-manager-create-name"
-              className="h-9 text-xs"
-            />
-            <Input
-              value={createDescription}
-              onChange={(e) => setCreateDescription(e.target.value)}
-              maxLength={MAX_LIST_DESCRIPTION_LENGTH}
-              placeholder="简介（可选，最多 120 个字符）"
-              data-testid="lists-manager-create-desc"
-              className="h-9 text-xs"
-            />
-            <label className="block space-y-1 text-xs">
-              <span className="block font-semibold text-ink-secondary">
-                列表可见性
-              </span>
-              <select
-                value={createVisibility}
-                onChange={(e) =>
-                  setCreateVisibility(e.target.value as UserListVisibility)
-                }
-                data-testid="lists-manager-create-visibility"
-                className="h-9 w-full rounded-xl border border-line-strong bg-surface px-3 text-xs text-ink-primary focus:border-accent focus:outline-none"
-              >
-                {USER_LIST_VISIBILITY_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line-subtle bg-surface px-3 py-2 text-xs">
-              <input
-                type="checkbox"
-                checked={createExclusive}
-                onChange={(e) => setCreateExclusive(e.target.checked)}
-                data-testid="lists-manager-create-exclusive"
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-accent"
-              />
-              <span className="min-w-0">
-                <span className="block font-semibold text-ink-primary">
-                  从关注流隐藏成员动态
-                </span>
-                <span className="mt-0.5 block text-[11px] text-ink-muted">
-                  开启后，该列表成员的发帖与转发不再出现在首页主关注流，仍保留在列表时间线中。
-                </span>
-              </span>
-            </label>
-            <label className="block space-y-1 text-xs">
-              <span className="block font-semibold text-ink-secondary">
-                回复显示策略
-              </span>
-              <select
-                value={createRepliesPolicy}
-                onChange={(e) =>
-                  setCreateRepliesPolicy(
-                    e.target.value as UserListRepliesPolicy,
-                  )
-                }
-                data-testid="lists-manager-create-replies-policy"
-                className="h-9 w-full rounded-xl border border-line-strong bg-surface px-3 text-xs text-ink-primary focus:border-accent focus:outline-none"
-              >
-                {USER_LIST_REPLIES_POLICY_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="flex items-center justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setCreateMode(false)}
-                className="h-8"
-              >
-                取消
-              </Button>
-              <Button
-                type="submit"
-                variant="gradient"
-                size="sm"
-                data-testid="lists-manager-create-submit"
-                disabled={creating || !createName.trim()}
-                className="h-8"
-              >
-                {creating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                创建
-              </Button>
-            </div>
-          </form>
+            onCancel={() => setCreateMode(false)}
+            submitting={creating}
+            submitLabel="创建"
+            testIdPrefix="lists-manager-create"
+            submitTestId="lists-manager-create-submit"
+            title={`新建私密列表（${lists.length}/${MAX_LISTS_PER_USER}）`}
+            className="rounded-xl border border-line-strong bg-surface-subtle/60 p-3.5"
+          />
         )}
 
         {loadingLists ? (
@@ -823,111 +885,16 @@ export function UserListsManagerPanel({
             {selectedList && (
               <div className="min-w-0 space-y-3 rounded-2xl border border-line-subtle bg-surface-subtle/40 p-4">
                 {editMode ? (
-                  <form
+                  <UserListForm
+                    values={editForm}
+                    onChange={setEditForm}
                     onSubmit={handleSaveEdit}
-                    data-testid="lists-manager-edit-form"
-                    className="space-y-2.5"
-                  >
-                    <Input
-                      value={editName}
-                      onChange={(e) => setEditName(e.target.value)}
-                      maxLength={MAX_LIST_NAME_LENGTH}
-                      placeholder="列表名称（1-30 个字符）"
-                      data-testid="lists-manager-edit-name"
-                      className="h-9 text-xs"
-                    />
-                    <Input
-                      value={editDescription}
-                      onChange={(e) => setEditDescription(e.target.value)}
-                      maxLength={MAX_LIST_DESCRIPTION_LENGTH}
-                      placeholder="列表简介（最多 120 个字符）"
-                      data-testid="lists-manager-edit-desc"
-                      className="h-9 text-xs"
-                    />
-                    <label className="block space-y-1 text-xs">
-                      <span className="block font-semibold text-ink-secondary">
-                        列表可见性
-                      </span>
-                      <select
-                        value={editVisibility}
-                        onChange={(e) =>
-                          setEditVisibility(
-                            e.target.value as UserListVisibility,
-                          )
-                        }
-                        data-testid="lists-manager-edit-visibility"
-                        className="h-9 w-full rounded-xl border border-line-strong bg-surface px-3 text-xs text-ink-primary focus:border-accent focus:outline-none"
-                      >
-                        {USER_LIST_VISIBILITY_OPTIONS.map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line-subtle bg-surface px-3 py-2 text-xs">
-                      <input
-                        type="checkbox"
-                        checked={editExclusive}
-                        onChange={(e) => setEditExclusive(e.target.checked)}
-                        data-testid="lists-manager-edit-exclusive"
-                        className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-accent"
-                      />
-                      <span className="min-w-0">
-                        <span className="block font-semibold text-ink-primary">
-                          从关注流隐藏成员动态
-                        </span>
-                        <span className="mt-0.5 block text-[11px] text-ink-muted">
-                          开启后，该列表成员的发帖与转发不再出现在首页主关注流，仍保留在列表时间线中。
-                        </span>
-                      </span>
-                    </label>
-                    <label className="block space-y-1 text-xs">
-                      <span className="block font-semibold text-ink-secondary">
-                        回复显示策略
-                      </span>
-                      <select
-                        value={editRepliesPolicy}
-                        onChange={(e) =>
-                          setEditRepliesPolicy(
-                            e.target.value as UserListRepliesPolicy,
-                          )
-                        }
-                        data-testid="lists-manager-edit-replies-policy"
-                        className="h-9 w-full rounded-xl border border-line-strong bg-surface px-3 text-xs text-ink-primary focus:border-accent focus:outline-none"
-                      >
-                        {USER_LIST_REPLIES_POLICY_OPTIONS.map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <div className="flex items-center justify-end gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setEditMode(false)}
-                        className="h-8"
-                      >
-                        取消
-                      </Button>
-                      <Button
-                        type="submit"
-                        variant="gradient"
-                        size="sm"
-                        data-testid="lists-manager-edit-save"
-                        disabled={savingEdit || !editName.trim()}
-                        className="h-8"
-                      >
-                        {savingEdit && (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        )}
-                        保存
-                      </Button>
-                    </div>
-                  </form>
+                    onCancel={() => setEditMode(false)}
+                    submitting={savingEdit}
+                    submitLabel="保存"
+                    testIdPrefix="lists-manager-edit"
+                    submitTestId="lists-manager-edit-save"
+                  />
                 ) : (
                   <div className="space-y-2.5 border-b border-line-subtle pb-3">
                     <div className="min-w-0">

@@ -10,6 +10,12 @@ import {
   type UserListMembershipItem,
 } from '@/components/AddToListDialog';
 import { FollowingFeedFilterStatusBar } from '@/components/FollowingFeedFilterStatusBar';
+import {
+  DEFAULT_LIST_FORM_VALUES,
+  normalizeUserListForm,
+  UserListForm,
+  type UserListFormValues,
+} from '@/components/UserListsManagerDialog';
 import { Dialog } from '@/components/ui/dialog';
 import type { UserListItem } from '@/lib/api';
 import {
@@ -295,5 +301,109 @@ describe('AddToListDialog exclusive badge, hints, toast, and error retry state',
     assert.match(html, /已创建 0 \/ 20 个私密列表/);
     assert.doesNotMatch(html, /data-testid="add-to-list-error-state"/);
     assert.doesNotMatch(html, /data-testid="add-to-list-retry-btn"/);
+  });
+});
+
+describe('UserListForm shared component & normalizeUserListForm', () => {
+  it('trims name and description, normalizes visibility, and rejects empty names consistently', () => {
+    assert.deepEqual(
+      normalizeUserListForm({
+        ...DEFAULT_LIST_FORM_VALUES,
+        name: '   ',
+        description: '  说明  ',
+      }),
+      { ok: false, error: '列表名称不能为空' },
+    );
+
+    assert.deepEqual(
+      normalizeUserListForm({
+        name: '  前端核心圈  ',
+        description: '  架构与性能  ',
+        visibility: 'public',
+        isExclusive: true,
+        repliesPolicy: 'followed',
+      }),
+      {
+        ok: true,
+        values: {
+          name: '前端核心圈',
+          description: '架构与性能',
+          visibility: 'public',
+          isExclusive: true,
+          repliesPolicy: 'followed',
+        },
+      },
+    );
+  });
+
+  it('preserves all create/edit data-testid attributes, unified placeholders, and visibility selector', () => {
+    const sampleValues: UserListFormValues = {
+      name: '核心好友',
+      description: '日常动态',
+      visibility: 'unlisted',
+      isExclusive: true,
+      repliesPolicy: 'none',
+    };
+
+    const createHtml = renderToStaticMarkup(
+      React.createElement(UserListForm, {
+        values: sampleValues,
+        onChange: () => {},
+        onSubmit: () => {},
+        onCancel: () => {},
+        submitting: false,
+        submitLabel: '创建',
+        testIdPrefix: 'lists-manager-create',
+        submitTestId: 'lists-manager-create-submit',
+        title: '新建私密列表（1/20）',
+      }),
+    );
+
+    for (const testId of [
+      'lists-manager-create-form',
+      'lists-manager-create-name',
+      'lists-manager-create-desc',
+      'lists-manager-create-visibility',
+      'lists-manager-create-exclusive',
+      'lists-manager-create-replies-policy',
+      'lists-manager-create-submit',
+    ]) {
+      assert.match(createHtml, new RegExp(`data-testid="${testId}"`));
+    }
+    assert.match(createHtml, /新建私密列表（1\/20）/);
+    assert.match(
+      createHtml,
+      /列表名称（1-30 个字符，例如：前端开发、核心好友）/,
+    );
+    assert.match(createHtml, /简介（可选，最多 120 个字符）/);
+    assert.match(createHtml, /仅链接可见/);
+
+    const editHtml = renderToStaticMarkup(
+      React.createElement(UserListForm, {
+        values: sampleValues,
+        onChange: () => {},
+        onSubmit: () => {},
+        onCancel: () => {},
+        submitting: false,
+        submitLabel: '保存',
+        testIdPrefix: 'lists-manager-edit',
+        submitTestId: 'lists-manager-edit-save',
+      }),
+    );
+
+    for (const testId of [
+      'lists-manager-edit-form',
+      'lists-manager-edit-name',
+      'lists-manager-edit-desc',
+      'lists-manager-edit-visibility',
+      'lists-manager-edit-exclusive',
+      'lists-manager-edit-replies-policy',
+      'lists-manager-edit-save',
+    ]) {
+      assert.match(editHtml, new RegExp(`data-testid="${testId}"`));
+    }
+    assert.match(editHtml, /列表名称（1-30 个字符，例如：前端开发、核心好友）/);
+    assert.match(editHtml, /简介（可选，最多 120 个字符）/);
+    assert.match(editHtml, /保存/);
   });
 });
