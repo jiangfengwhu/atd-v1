@@ -3271,7 +3271,9 @@ function ProfileViewInner({
               <img
                 src={profile.bannerUrl}
                 alt={`${profile.nickname}的主页封面`}
-                loading="lazy"
+                loading="eager"
+                decoding="async"
+                fetchPriority="high"
                 onError={() => setBannerLoadFailed(true)}
                 className="h-full w-full object-cover"
               />
@@ -3314,6 +3316,7 @@ function ProfileViewInner({
                 seed={profile.avatarSeed}
                 avatarUrl={profile.avatarUrl}
                 size="xl"
+                loading="eager"
                 className="ring-4 ring-surface"
               />
               {profile.isSelf && (

@@ -6,14 +6,23 @@ interface AvatarBadgeProps {
   seed: string;
   avatarUrl?: string;
   size?: 'sm' | 'md' | 'lg' | 'xl';
+  loading?: 'lazy' | 'eager';
   className?: string;
 }
+
+const AVATAR_SIZE_PX: Record<NonNullable<AvatarBadgeProps['size']>, number> = {
+  sm: 24,
+  md: 32,
+  lg: 40,
+  xl: 80,
+};
 
 export function AvatarBadge({
   nickname,
   seed,
   avatarUrl,
   size = 'sm',
+  loading = 'lazy',
   className,
 }: AvatarBadgeProps) {
   const [imgError, setImgError] = React.useState(false);
@@ -24,6 +33,7 @@ export function AvatarBadge({
   }, [avatarUrl]);
 
   const initial = (nickname || 'U').trim().charAt(0).toUpperCase();
+  const sizePx = AVATAR_SIZE_PX[size];
   const sizeClass =
     size === 'xl'
       ? 'h-20 w-20 text-2xl'
@@ -45,6 +55,10 @@ export function AvatarBadge({
         <img
           src={avatarUrl}
           alt={nickname}
+          width={sizePx}
+          height={sizePx}
+          loading={loading}
+          decoding="async"
           onError={() => setImgError(true)}
           className="h-full w-full object-cover"
         />
