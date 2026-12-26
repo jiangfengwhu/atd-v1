@@ -46,6 +46,7 @@ import {
   parseUserSeoPage,
   renderParagraphsHtml,
   renderTagsHtml,
+  resolveCanonicalTopicRedirectUrl,
   resolveLegacyHomeTagRedirectUrl,
   resolveMinIndexableTopicPosts,
   resolvePublicImageUrl,
@@ -77,6 +78,7 @@ function createMockHomeDb(options: {
     created_at: string;
     author_nickname: string;
   }>;
+  indexableTags?: string[];
 }) {
   const statements: RecordedStatement[] = [];
   let batchCalls = 0;
@@ -88,6 +90,27 @@ function createMockHomeDb(options: {
         bind(...params: unknown[]) {
           record.params = params;
           return stmt;
+        },
+        async all() {
+          statements.push(record);
+          if (sql.includes('FROM topic_stats')) {
+            const requested = new Set(
+              record.params.slice(1).map((value) => String(value)),
+            );
+            const allowed = options.indexableTags ?? [];
+            return {
+              results: allowed
+                .filter((tag) => requested.has(tag))
+                .map((tag) => ({ tag })),
+              success: true,
+              meta: {} as D1Result['meta'],
+            };
+          }
+          return {
+            results: [],
+            success: true,
+            meta: {} as D1Result['meta'],
+          };
         },
         _record: record,
       };
@@ -189,6 +212,22 @@ function createTopicMockD1(options: {
             fallbackImageCount += 1;
             return {
               results: options.fallbackImages ?? [],
+              success: true,
+              meta: {} as D1Result['meta'],
+            };
+          }
+          if (query.includes('FROM topic_stats')) {
+            const minPosts = Number(params[0] ?? MIN_INDEXABLE_TOPIC_POSTS);
+            const requested = new Set(
+              params.slice(1).map((value) => String(value)),
+            );
+            return {
+              results: (options.topicStats ?? [])
+                .filter(
+                  (row) =>
+                    row.posts_count >= minPosts && requested.has(row.tag),
+                )
+                .map((row) => ({ tag: row.tag })),
               success: true,
               meta: {} as D1Result['meta'],
             };
@@ -546,7 +585,7 @@ describe('edge-seo helpers', () => {
     );
 
     assert.equal(mock.getBatchCalls(), 1);
-    assert.equal(mock.statements.length, 3);
+    assert.equal(mock.statements.length, 4);
     assert.equal(
       mock.statements[2].sql.includes(
         'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC',
@@ -904,6 +943,12 @@ describe('edge-seo helpers', () => {
           tag,
           posts_count: 18,
           heat_score: 260,
+          updated_at: '2026-04-12T08:00:00.000Z',
+        },
+        {
+          tag: 'Cloudflare',
+          posts_count: 5,
+          heat_score: 80,
           updated_at: '2026-04-12T08:00:00.000Z',
         },
       ],
@@ -3100,6 +3145,7 @@ function createUserMockD1(options: {
   featuredTags?: Array<{
     tag: string;
   }>;
+  indexableTags?: string[];
 }): {
   db: D1Database;
   batchCalls: () => number;
@@ -3125,6 +3171,28 @@ function createUserMockD1(options: {
             return { site_name: options.siteName ?? 'dev社区' };
           }
           return null;
+        },
+        async all() {
+          queries.push(query);
+          statements.push({ sql: query, params });
+          if (query.includes('FROM topic_stats')) {
+            const requested = new Set(
+              params.slice(1).map((value) => String(value)),
+            );
+            const allowed = options.indexableTags ?? [];
+            return {
+              results: allowed
+                .filter((tag) => requested.has(tag))
+                .map((tag) => ({ tag })),
+              success: true,
+              meta: {} as D1Result['meta'],
+            };
+          }
+          return {
+            results: [],
+            success: true,
+            meta: {} as D1Result['meta'],
+          };
         },
       });
       return makeStmt([]) as unknown as D1PreparedStatement;
@@ -3383,7 +3451,7 @@ describe('visitor-mode metadata parity for browser vs crawler', () => {
       ),
       true,
     );
-    assert.equal(crawlerMock.queries.length, 8);
+    assert.equal(crawlerMock.queries.length, 9);
     assert.equal(browserDoc.status, crawlerDoc.status);
     assert.equal(browserDoc.title, crawlerDoc.title);
     assert.equal(
@@ -8035,5 +8103,359 @@ describe('windowed pagination navigation in edge SEO', () => {
         '<a href="/topics?page=7" rel="next">下一页</a>',
       ),
     );
+  });
+});
+
+describe('orphan topic link interception and alias 301 canonical redirects', () => {
+  it('renderTagsHtml renders indexable tags as <a> links and orphan tags as non-crawlable <span> badges', () => {
+    const indexable = new Set(['数据泄露', 'AI安全']);
+    const html = renderTagsHtml(
+      ['数据泄露', '2026年度回顾', `AI安全`, `孤立 <tag>`],
+      indexable,
+    );
+    assert.equal(
+      html,
+      `<ul aria-label="话题标签"><li><a href="/topics/${encodeURIComponent('数据泄露')}">#数据泄露</a></li><li><span>#2026年度回顾</span></li><li><a href="/topics/${encodeURIComponent('AI安全')}">#AI安全</a></li><li><span>#孤立 &lt;tag&gt;</span></li></ul>`,
+    );
+  });
+
+  it('buildPostSeoDocument reuses indexableTagCandidates to suppress orphan topic links without extra queries', async () => {
+    const statements: RecordedStatement[] = [];
+    const postDb = {
+      prepare(sql: string) {
+        const makeStmt = (params: unknown[]) => ({
+          sql,
+          params,
+          bind(...values: unknown[]) {
+            return makeStmt(values);
+          },
+        });
+        return makeStmt([]);
+      },
+      async batch(batchStmts: Array<{ sql: string; params: unknown[] }>) {
+        for (const s of batchStmts) {
+          statements.push({ sql: s.sql, params: s.params });
+        }
+        return [
+          { results: [{ site_name: 'dev社区' }] },
+          {
+            results: [
+              {
+                id: 'post-orphan-test',
+                author_id: 'official_trends',
+                content: '测试帖子标题\n\n详细正文内容。',
+                image_url: '',
+                images_json: '[]',
+                tags_json: JSON.stringify(['AI安全', '单帖孤立标签']),
+                visibility: 'public',
+                language: 'zh',
+                likes_count: 3,
+                comments_count: 1,
+                created_at: '2026-12-26T00:00:00.000Z',
+                updated_at: '2026-12-26T00:00:00.000Z',
+                edited_at: null,
+                quoted_post_id: null,
+                author_nickname: '热点观察',
+                author_avatar_url: '',
+                author_is_official: 1,
+                author_official_badge: '官方',
+                quoted_id: null,
+                quoted_content: null,
+                quoted_author_id: null,
+                quoted_author_nickname: null,
+                quoted_created_at: null,
+              },
+            ],
+          },
+          { results: [] },
+          {
+            results: [
+              { tag: 'AI安全', posts_count: 12, heat_score: 200 },
+              { tag: '单帖孤立标签', posts_count: 1, heat_score: 10 },
+            ],
+          },
+          { results: [] },
+        ];
+      },
+    } as unknown as D1Database;
+
+    const doc = await buildPostSeoDocument(
+      postDb,
+      'https://dev.example.com',
+      'post-orphan-test',
+      { visitorMode: 'crawler' },
+    );
+
+    assert.equal(doc.status, 200);
+    assert.ok(
+      doc.fallbackHtml.includes(
+        `<li><a href="/topics/${encodeURIComponent('AI安全')}">#AI安全</a></li>`,
+      ),
+    );
+    assert.ok(doc.fallbackHtml.includes('<li><span>#单帖孤立标签</span></li>'));
+    assert.ok(
+      !doc.fallbackHtml.includes(
+        `href="/topics/${encodeURIComponent('单帖孤立标签')}"`,
+      ),
+    );
+  });
+
+  it('home, user, and topic SEO builders query topic_stats once in crawler mode and zero times in browser mode', async () => {
+    const homeCrawlerMock = createMockHomeDb({
+      siteName: 'dev社区',
+      totalPosts: 1,
+      posts: [
+        {
+          id: 'p-home-1',
+          author_id: 'u-1',
+          content: '首页测试帖子',
+          tags_json: JSON.stringify(['基础设施', '首页孤立标签']),
+          likes_count: 2,
+          comments_count: 0,
+          created_at: '2026-12-26T00:00:00.000Z',
+          author_nickname: '作者A',
+        },
+      ],
+      indexableTags: ['基础设施'],
+    });
+    const homeCrawlerDoc = await buildHomeSeoDocument(
+      homeCrawlerMock.db,
+      'https://dev.example.com',
+      new URLSearchParams(),
+      { visitorMode: 'crawler' },
+    );
+    assert.equal(
+      homeCrawlerMock.statements.filter((s) =>
+        s.sql.includes('FROM topic_stats'),
+      ).length,
+      1,
+    );
+    assert.ok(
+      homeCrawlerDoc.fallbackHtml.includes(
+        `<li><a href="/topics/${encodeURIComponent('基础设施')}">#基础设施</a></li>`,
+      ),
+    );
+    assert.ok(
+      homeCrawlerDoc.fallbackHtml.includes(
+        '<li><span>#首页孤立标签</span></li>',
+      ),
+    );
+
+    const homeBrowserMock = createMockHomeDb({
+      siteName: 'dev社区',
+      totalPosts: 1,
+      posts: [
+        {
+          id: 'p-home-1',
+          author_id: 'u-1',
+          content: '首页测试帖子',
+          tags_json: JSON.stringify(['基础设施', '首页孤立标签']),
+          likes_count: 2,
+          comments_count: 0,
+          created_at: '2026-12-26T00:00:00.000Z',
+          author_nickname: '作者A',
+        },
+      ],
+      indexableTags: ['基础设施'],
+    });
+    await buildHomeSeoDocument(
+      homeBrowserMock.db,
+      'https://dev.example.com',
+      new URLSearchParams(),
+      { visitorMode: 'browser' },
+    );
+    assert.equal(
+      homeBrowserMock.statements.filter((s) =>
+        s.sql.includes('FROM topic_stats'),
+      ).length,
+      0,
+    );
+
+    const userSnapshot = {
+      siteName: 'dev社区',
+      user: {
+        id: 'u-orphan',
+        nickname: '作者B',
+        bio: '',
+        avatar_url: '',
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      postsCount: 1,
+      followersCount: 1,
+      followingCount: 1,
+      recentPosts: [
+        {
+          id: 'p-user-1',
+          content: '用户主页测试帖子',
+          tags_json: JSON.stringify(['网络安全', '用户页孤立标签']),
+          likes_count: 1,
+          comments_count: 0,
+          created_at: '2026-12-26T00:00:00.000Z',
+        },
+      ],
+      indexableTags: ['网络安全'],
+    };
+    const userCrawlerMock = createUserMockD1(userSnapshot);
+    const userCrawlerDoc = await buildUserSeoDocument(
+      userCrawlerMock.db,
+      'https://dev.example.com',
+      'u-orphan',
+      { visitorMode: 'crawler' },
+    );
+    assert.equal(
+      userCrawlerMock.queries.filter((q) => q.includes('FROM topic_stats'))
+        .length,
+      1,
+    );
+    assert.ok(
+      userCrawlerDoc.fallbackHtml.includes(
+        `<li><a href="/topics/${encodeURIComponent('网络安全')}">#网络安全</a></li>`,
+      ),
+    );
+    assert.ok(
+      userCrawlerDoc.fallbackHtml.includes(
+        '<li><span>#用户页孤立标签</span></li>',
+      ),
+    );
+
+    const userBrowserMock = createUserMockD1(userSnapshot);
+    await buildUserSeoDocument(
+      userBrowserMock.db,
+      'https://dev.example.com',
+      'u-orphan',
+      { visitorMode: 'browser' },
+    );
+    assert.equal(
+      userBrowserMock.queries.filter((q) => q.includes('FROM topic_stats'))
+        .length,
+      0,
+    );
+
+    const topicCrawlerMock = createTopicMockD1({
+      siteName: 'dev社区',
+      totalPosts: 5,
+      topicStats: [
+        {
+          tag: '数据泄露',
+          posts_count: 5,
+          heat_score: 120,
+          updated_at: '2026-12-26T00:00:00.000Z',
+        },
+        {
+          tag: '话题页孤立标签',
+          posts_count: 1,
+          heat_score: 10,
+          updated_at: '2026-12-26T00:00:00.000Z',
+        },
+      ],
+      posts: [
+        {
+          id: 'p-topic-1',
+          author_id: 'u-1',
+          content: '话题页测试帖子',
+          tags_json: JSON.stringify(['数据泄露', '话题页孤立标签']),
+          likes_count: 1,
+          comments_count: 0,
+          created_at: '2026-12-26T00:00:00.000Z',
+          author_nickname: '作者C',
+        },
+      ],
+    });
+    const topicCrawlerDoc = await buildTopicSeoDocument(
+      topicCrawlerMock.db,
+      'https://dev.example.com',
+      '数据泄露',
+      new URLSearchParams(),
+      { visitorMode: 'crawler' },
+    );
+    assert.equal(
+      topicCrawlerMock.queries.filter((q) =>
+        q.includes('SELECT tag\n         FROM topic_stats'),
+      ).length,
+      1,
+    );
+    assert.ok(
+      topicCrawlerDoc.fallbackHtml.includes(
+        `<li><a href="/topics/${encodeURIComponent('数据泄露')}">#数据泄露</a></li>`,
+      ),
+    );
+    assert.ok(
+      topicCrawlerDoc.fallbackHtml.includes(
+        '<li><span>#话题页孤立标签</span></li>',
+      ),
+    );
+  });
+
+  it('returns 301 canonical redirect for deprecated topic aliases in handleEdgeSeoRequest', async () => {
+    assert.equal(
+      resolveCanonicalTopicRedirectUrl(
+        new URL(
+          `https://dev.example.com/topics/${encodeURIComponent('信息泄露')}?sort=hot`,
+        ),
+        '信息泄露',
+      ),
+      `https://dev.example.com/topics/${encodeURIComponent('数据泄露')}?sort=hot`,
+    );
+    assert.equal(
+      resolveCanonicalTopicRedirectUrl(
+        new URL(
+          `https://dev.example.com/topics/${encodeURIComponent('基础设施')}`,
+        ),
+        '基础设施',
+      ),
+      null,
+    );
+    assert.equal(
+      buildEdgeSeoCacheKey(
+        new URL(
+          `https://dev.example.com/topics/${encodeURIComponent('AI基础设施')}`,
+        ),
+        { kind: 'topic', tag: 'AI基础设施' },
+        'crawler',
+      ),
+      null,
+    );
+
+    const app = new Hono<AppEnv>();
+    app.get('*', (c) => handleEdgeSeoRequest(c));
+
+    const assetsStub = {
+      async fetch() {
+        throw new Error(
+          'ASSETS.fetch must not be called on 301 alias redirect',
+        );
+      },
+    } as unknown as Fetcher;
+
+    const envStub = {
+      ASSETS: assetsStub,
+      DB: {} as unknown as D1Database,
+    } as unknown as AppEnv['Bindings'];
+
+    const cases: Array<[string, string]> = [
+      ['信息泄露', '数据泄露'],
+      ['AI基础设施', '基础设施'],
+      ['AI攻防', 'AI安全'],
+      ['企业防护', '网络安全'],
+      ['数据合规', '数据安全'],
+      ['隐私合规', '隐私保护'],
+      ['开源安全', '开源生态'],
+    ];
+
+    for (const [alias, canonical] of cases) {
+      const res = await app.request(
+        `https://dev.example.com/topics/${encodeURIComponent(alias)}?page=2`,
+        {
+          headers: { 'User-Agent': 'Googlebot/2.1' },
+        },
+        envStub,
+      );
+      assert.equal(res.status, 301);
+      assert.equal(
+        res.headers.get('location'),
+        `https://dev.example.com/topics/${encodeURIComponent(canonical)}?page=2`,
+      );
+      assert.equal(res.headers.get('x-edge-seo-cache'), 'BYPASS');
+    }
   });
 });

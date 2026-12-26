@@ -177,7 +177,8 @@ export const LEGACY_NARROW_COVER_ALLOWLIST = new Map([
 
 const MIGRATION_PREFIX_RE = /^(\d{4})_.+\.sql$/;
 const TREND_MIGRATION_RE = /seed_trends/i;
-const TAXONOMY_MIGRATION_RE = /normalize_trend_topics/i;
+const TAXONOMY_MIGRATION_RE = /normalize_(?:historical_)?trend_topics/i;
+const ORPHAN_CLEANUP_MIGRATION_RE = /cleanup_orphans/i;
 const TRACKING_PARAM_RE =
   /^(utm_[a-z0-9_]+|fbclid|gclid|mc_cid|mc_eid|igshid|spm|ref|ref_src|from|si)$/i;
 const URL_IN_TEXT_RE = /https?:\/\/[^\s<>"')\]`]+/gi;
@@ -777,6 +778,9 @@ export function validateTrendMigrations(options = {}) {
   const enforcePostReplayTaxonomy = files.some((name) =>
     TAXONOMY_MIGRATION_RE.test(name),
   );
+  const enforcePostReplayOrphanCleanup = files.some((name) =>
+    ORPHAN_CLEANUP_MIGRATION_RE.test(name),
+  );
 
   // Rule 4: Migration prefix uniqueness & strict monotonicity
   errors.push(
@@ -1013,6 +1017,50 @@ export function validateTrendMigrations(options = {}) {
       }
     }
 
+    if (
+      enforcePostReplayOrphanCleanup &&
+      tableExists(db, 'topic_stats') &&
+      tableExists(db, 'post_tags') &&
+      tableExists(db, 'posts') &&
+      tableExists(db, 'users')
+    ) {
+      const hasUserStatusColumn = tableHasColumn(db, 'users', 'status');
+      const actualTopicCounts = new Map();
+      const rows = db
+        .prepare(
+          `SELECT pt.tag AS tag, COUNT(DISTINCT pt.post_id) AS cnt
+           FROM post_tags pt
+           JOIN posts p ON p.id = pt.post_id
+           JOIN users u ON u.id = p.author_id
+           WHERE ${hasVisibilityColumn ? "p.visibility = 'public'" : '1 = 1'}
+             AND ${hasUserStatusColumn ? "u.status = 'active'" : '1 = 1'}
+             AND TRIM(pt.tag) != ''
+           GROUP BY pt.tag`,
+        )
+        .all();
+      for (const row of rows) {
+        actualTopicCounts.set(
+          String(row.tag ?? '').trim(),
+          Number(row.cnt ?? 0),
+        );
+      }
+      const allReconcileTags = new Set([
+        ...topicPostsCountMap.keys(),
+        ...actualTopicCounts.keys(),
+      ]);
+      for (const tag of allReconcileTags) {
+        const statsCount = topicPostsCountMap.get(tag) ?? 0;
+        const actualCount = actualTopicCounts.get(tag) ?? 0;
+        if (statsCount !== actualCount) {
+          errors.push({
+            rule: 'topic-stats-reconciliation',
+            file: 'topic_stats',
+            message: `topic_stats mismatch for tag "${tag}": topic_stats.posts_count=${statsCount}, actual public active post_tags count=${actualCount}.`,
+          });
+        }
+      }
+    }
+
     const topics = tableExists(db, 'trend_topics')
       ? db
           .prepare('SELECT id, post_id, news_items_json FROM trend_topics')
@@ -1162,6 +1210,20 @@ export function validateTrendMigrations(options = {}) {
               postId: post.id,
               message: `Post "${post.id}" in ${fileLabel} has no indexable topic (posts_count >= ${minIndexableTopicPosts}); tags=${JSON.stringify(postTableTags)}. Include at least 1 canonical pillar or reused topic.`,
             });
+          }
+          if (enforcePostReplayOrphanCleanup) {
+            const orphanTags = postTableTags.filter(
+              (tag) =>
+                (topicPostsCountMap.get(tag) ?? 0) < minIndexableTopicPosts,
+            );
+            if (orphanTags.length > 0) {
+              errors.push({
+                rule: 'orphan-topic-tag',
+                file: fileLabel,
+                postId: post.id,
+                message: `Post "${post.id}" in ${fileLabel} retains single-post orphan topic tag(s) ${JSON.stringify(orphanTags)} with posts_count < ${minIndexableTopicPosts}.`,
+              });
+            }
           }
         }
       }
