@@ -33,6 +33,7 @@ import {
   MessageSquare,
   MoreHorizontal,
   Pin,
+  QrCode,
   RefreshCw,
   RotateCcw,
   Rss,
@@ -197,8 +198,15 @@ const LazyReportDialog = React.lazy(() =>
   })),
 );
 
+const LazyProfileQrShareDialog = React.lazy(() =>
+  import('@/components/ProfileQrShareDialog').then((m) => ({
+    default: m.ProfileQrShareDialog,
+  })),
+);
+
 interface ProfileSelfActionsMenuProps {
   includeFollowRequests: boolean;
+  onShareProfile?: () => void;
   onOpenFeaturedTags: () => void;
   onOpenFollowRequests?: () => void;
   onOpenSafetyLists?: () => void;
@@ -209,6 +217,7 @@ interface ProfileSelfActionsMenuProps {
 
 const ProfileSelfActionsMenu = React.memo(function ProfileSelfActionsMenu({
   includeFollowRequests,
+  onShareProfile,
   onOpenFeaturedTags,
   onOpenFollowRequests,
   onOpenSafetyLists,
@@ -262,6 +271,23 @@ const ProfileSelfActionsMenu = React.memo(function ProfileSelfActionsMenu({
           onKeyDown={handleMenuKeyDown}
           className="absolute right-0 top-full z-40 mt-1.5 w-44 max-w-[calc(100vw-2.5rem)] rounded-2xl border border-line-strong bg-surface p-1.5 shadow-xl"
         >
+          {onShareProfile && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="profile-more-share-qr-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                onShareProfile();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+            >
+              <QrCode className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+              <span>分享主页二维码</span>
+            </button>
+          )}
+
           <button
             type="button"
             role="menuitem"
@@ -1641,6 +1667,7 @@ function ProfileViewInner({
   }, [profileBannerUrl]);
 
   const [addToListOpen, setAddToListOpen] = React.useState(false);
+  const [qrShareDialogOpen, setQrShareDialogOpen] = React.useState(false);
   const [reportTarget, setReportTarget] = React.useState<ReportTarget | null>(
     null,
   );
@@ -3468,8 +3495,19 @@ function ProfileViewInner({
                           )}
                         </Button>
                       )}
+                      <button
+                        type="button"
+                        data-testid="profile-qr-share-btn"
+                        aria-label="分享主页二维码"
+                        title="分享主页二维码"
+                        onClick={() => setQrShareDialogOpen(true)}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-line-strong bg-surface text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary"
+                      >
+                        <QrCode className="h-4 w-4" />
+                      </button>
                       <ProfileSelfActionsMenu
                         includeFollowRequests={!showDirectFollowRequestsBtn}
+                        onShareProfile={() => setQrShareDialogOpen(true)}
                         onOpenFeaturedTags={() =>
                           setFeaturedTagsDialogOpen(true)
                         }
@@ -3611,6 +3649,7 @@ function ProfileViewInner({
                   <LazySafetyActionMenu
                     ariaLabel="用户安全操作"
                     triggerTestId="profile-safety-menu"
+                    shareProfileTestId="profile-share-qr-btn"
                     addToListTestId="profile-add-to-list-btn"
                     copyRssTestId="profile-rss-copy-btn"
                     openRssTestId="profile-rss-link"
@@ -3623,6 +3662,11 @@ function ProfileViewInner({
                     }
                     triggerClassName="h-9 w-9 border border-line-strong bg-surface"
                     onToast={onToast}
+                    onShareProfile={
+                      !profile.isBlockedByMe && !profile.hasBlockedMe
+                        ? () => setQrShareDialogOpen(true)
+                        : undefined
+                    }
                     onCopyRss={
                       !profile.isPrivate &&
                       !profile.isBlockedByMe &&
@@ -5224,6 +5268,20 @@ function ProfileViewInner({
             targetUser={{ id: profile.id, nickname: profile.nickname }}
             onToast={onToast}
             onListsChanged={onUserListsChanged}
+          />
+        </LazyDialogBoundary>
+      )}
+
+      {qrShareDialogOpen && !profile.isBlockedByMe && !profile.hasBlockedMe && (
+        <LazyDialogBoundary
+          resetKeys={[qrShareDialogOpen, profile.id]}
+          onClose={() => setQrShareDialogOpen(false)}
+        >
+          <LazyProfileQrShareDialog
+            open={qrShareDialogOpen}
+            onOpenChange={setQrShareDialogOpen}
+            profile={profile}
+            onToast={onToast}
           />
         </LazyDialogBoundary>
       )}
