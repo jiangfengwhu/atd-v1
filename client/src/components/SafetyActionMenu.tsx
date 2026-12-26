@@ -1,4 +1,10 @@
 import {
+  formatPinActionLabel,
+  formatPinnedQuotaFullMessage,
+  isPinnedQuotaFull,
+  MAX_PINNED_POSTS,
+} from '@shared/pinned-posts';
+import {
   Ban,
   Bell,
   BellOff,
@@ -35,6 +41,8 @@ export interface SafetyActionMenuProps {
   isBlocked?: boolean;
   isThreadMuted?: boolean;
   isPinned?: boolean;
+  pinnedCount?: number;
+  maxPinnedPosts?: number;
   hideReposts?: boolean;
   hideBlock?: boolean;
   reportLabel?: string;
@@ -47,6 +55,7 @@ export interface SafetyActionMenuProps {
   onMuteThread?: () => void;
   onUnmuteThread?: () => void;
   onTogglePin?: () => void;
+  onPinnedQuotaFull?: () => void;
   onEdit?: () => void;
   onDelete?: () => void;
   onMute?: () => void;
@@ -72,6 +81,8 @@ export function SafetyActionMenu({
   isBlocked = false,
   isThreadMuted = false,
   isPinned = false,
+  pinnedCount,
+  maxPinnedPosts = MAX_PINNED_POSTS,
   hideReposts = false,
   hideBlock = false,
   reportLabel = '举报',
@@ -84,6 +95,7 @@ export function SafetyActionMenu({
   onMuteThread,
   onUnmuteThread,
   onTogglePin,
+  onPinnedQuotaFull,
   onEdit,
   onDelete,
   onMute,
@@ -108,6 +120,15 @@ export function SafetyActionMenu({
     menuRef,
     triggerRef,
   });
+
+  const isPinQuotaFull =
+    !isPinned && isPinnedQuotaFull(pinnedCount, maxPinnedPosts);
+  const pinActionLabel = formatPinActionLabel({
+    isPinned,
+    pinnedCount,
+    maxPinnedPosts,
+  });
+  const pinQuotaFullMessage = formatPinnedQuotaFullMessage(maxPinnedPosts);
 
   const hasHideRepostsAction = hideReposts
     ? Boolean(onShowReposts)
@@ -162,7 +183,7 @@ export function SafetyActionMenu({
           onClick={(e) => e.stopPropagation()}
           onKeyDown={handleMenuKeyDown}
           className={cn(
-            'absolute top-full z-40 mt-1.5 w-44 max-w-[calc(100vw-2.5rem)] rounded-2xl border border-line-strong bg-surface p-1.5 shadow-xl',
+            'absolute top-full z-40 mt-1.5 min-w-[11.5rem] w-max max-w-[calc(100vw-2.5rem)] rounded-2xl border border-line-strong bg-surface p-1.5 shadow-xl',
             align === 'left' ? 'left-0' : 'right-0',
           )}
         >
@@ -211,22 +232,39 @@ export function SafetyActionMenu({
               type="button"
               role="menuitem"
               data-testid="post-card-pin-action"
+              data-pin-quota-full={isPinQuotaFull ? 'true' : undefined}
+              aria-disabled={isPinQuotaFull || undefined}
+              title={isPinQuotaFull ? pinQuotaFullMessage : undefined}
               onClick={(e) => {
                 e.stopPropagation();
                 setOpen(false);
+                if (isPinQuotaFull) {
+                  onPinnedQuotaFull?.();
+                  return;
+                }
                 onTogglePin();
               }}
-              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+              className={cn(
+                'flex w-full items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2 text-left text-xs font-semibold transition',
+                isPinQuotaFull
+                  ? 'cursor-not-allowed text-ink-muted hover:bg-surface-subtle'
+                  : 'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
+              )}
             >
               {isPinned ? (
                 <>
                   <PinOff className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
-                  <span>取消置顶</span>
+                  <span>{pinActionLabel}</span>
                 </>
               ) : (
                 <>
-                  <Pin className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                  <span>置顶到主页</span>
+                  <Pin
+                    className={cn(
+                      'h-3.5 w-3.5 shrink-0',
+                      isPinQuotaFull ? 'text-ink-muted' : 'text-accent-text',
+                    )}
+                  />
+                  <span>{pinActionLabel}</span>
                 </>
               )}
             </button>

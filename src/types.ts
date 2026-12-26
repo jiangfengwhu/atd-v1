@@ -55,6 +55,7 @@ export interface AuthUser {
   defaultCommentSort?: CommentSortMode;
   isOfficial?: boolean;
   officialBadge?: string;
+  pinnedPostIds?: string[];
   createdAt: string;
 }
 

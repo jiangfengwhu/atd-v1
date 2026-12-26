@@ -3,6 +3,11 @@ import {
   formatLanguageShortLabel,
 } from '@shared/languages';
 import {
+  formatPinnedBadgeLabel,
+  formatPinnedQuotaFullMessage,
+  MAX_PINNED_POSTS,
+} from '@shared/pinned-posts';
+import {
   AtSign,
   Bookmark,
   ChevronDown,
@@ -15,6 +20,7 @@ import {
   Heart,
   History,
   Layers,
+  Loader2,
   Lock,
   MessageCircle,
   MoreHorizontal,
@@ -261,7 +267,8 @@ interface PostCardProps extends PostCardAuthorAndSafetyCallbacks {
   onPollUpdated?: (postId: string, poll: PollSummary) => void;
   pinnedPosition?: number;
   pinnedCount?: number;
-  reorderingPinned?: boolean;
+  currentUserPinnedCount?: number;
+  movingPinnedDirection?: 'up' | 'down' | null;
   onMovePinnedPost?: (postId: string, direction: 'up' | 'down') => void;
 }
 
@@ -297,7 +304,8 @@ export const PostCard = React.memo(function PostCard({
   onPollUpdated,
   pinnedPosition,
   pinnedCount,
-  reorderingPinned = false,
+  currentUserPinnedCount,
+  movingPinnedDirection = null,
   onMovePinnedPost,
 }: PostCardProps) {
   getPerfHook()?.onPostCardRender?.(post.id);
@@ -456,42 +464,61 @@ export const PostCard = React.memo(function PostCard({
         >
           <div className="flex items-center gap-1.5">
             <Pin className="h-3.5 w-3.5 shrink-0" />
-            <span>已置顶</span>
+            <span>{formatPinnedBadgeLabel(pinnedPosition, pinnedCount)}</span>
           </div>
           {onMovePinnedPost &&
             pinnedCount !== undefined &&
             pinnedCount > 1 &&
             pinnedPosition !== undefined && (
-              <div className="flex items-center gap-1">
+              <div
+                role="toolbar"
+                aria-label="置顶顺序调整"
+                data-testid={`pin-reorder-controls-${post.id}`}
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+                className="-my-2 -mr-1.5 flex items-center gap-2"
+              >
                 <button
                   type="button"
                   data-testid={`pin-move-up-${post.id}`}
                   aria-label="上移置顶"
+                  aria-busy={movingPinnedDirection === 'up' || undefined}
                   title="上移置顶"
-                  disabled={reorderingPinned || pinnedPosition <= 0}
+                  disabled={pinnedPosition <= 0}
                   onClick={(e) => {
                     e.stopPropagation();
                     onMovePinnedPost(post.id, 'up');
                   }}
-                  className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-line-subtle bg-surface text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-40"
+                  className="group/pinbtn inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-ink-secondary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  <ChevronUp className="h-3.5 w-3.5" />
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-line-subtle bg-surface transition-colors group-hover/pinbtn:bg-surface-muted group-hover/pinbtn:text-ink-primary">
+                    {movingPinnedDirection === 'up' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-text" />
+                    ) : (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    )}
+                  </span>
                 </button>
                 <button
                   type="button"
                   data-testid={`pin-move-down-${post.id}`}
                   aria-label="下移置顶"
+                  aria-busy={movingPinnedDirection === 'down' || undefined}
                   title="下移置顶"
-                  disabled={
-                    reorderingPinned || pinnedPosition >= pinnedCount - 1
-                  }
+                  disabled={pinnedPosition >= pinnedCount - 1}
                   onClick={(e) => {
                     e.stopPropagation();
                     onMovePinnedPost(post.id, 'down');
                   }}
-                  className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-line-subtle bg-surface text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-40"
+                  className="group/pinbtn inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-ink-secondary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  <ChevronDown className="h-3.5 w-3.5" />
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-line-subtle bg-surface transition-colors group-hover/pinbtn:bg-surface-muted group-hover/pinbtn:text-ink-primary">
+                    {movingPinnedDirection === 'down' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-text" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                  </span>
                 </button>
               </div>
             )}
@@ -656,6 +683,8 @@ export const PostCard = React.memo(function PostCard({
                   triggerClassName="h-7 w-7 p-0"
                   isThreadMuted={Boolean(post.isThreadMuted)}
                   isPinned={Boolean(post.isPinned)}
+                  pinnedCount={currentUserPinnedCount}
+                  maxPinnedPosts={MAX_PINNED_POSTS}
                   hideBlock={Boolean(post.author.isOfficial)}
                   reportLabel="举报动态"
                   onMuteThread={
@@ -671,6 +700,15 @@ export const PostCard = React.memo(function PostCard({
                   onTogglePin={
                     canTogglePin && onTogglePin
                       ? () => onTogglePin(post)
+                      : undefined
+                  }
+                  onPinnedQuotaFull={
+                    canTogglePin
+                      ? () =>
+                          onToast?.(
+                            formatPinnedQuotaFullMessage(MAX_PINNED_POSTS),
+                            'error',
+                          )
                       : undefined
                   }
                   onEdit={

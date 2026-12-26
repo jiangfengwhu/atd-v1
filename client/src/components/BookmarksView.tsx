@@ -55,6 +55,7 @@ import { cn } from '@/lib/utils';
 interface BookmarksViewProps extends PostCardAuthorAndSafetyCallbacks {
   hidden?: boolean;
   currentUser: UserProfile;
+  currentUserPinnedCount?: number;
   refreshKey?: number;
   shareSync?: ShareSyncState | null;
   postSync?: PostSyncState | null;
@@ -93,6 +94,7 @@ const SEARCH_DEBOUNCE_MS = 300;
 export const BookmarksView = React.memo(function BookmarksView({
   hidden = false,
   currentUser,
+  currentUserPinnedCount,
   refreshKey = 0,
   shareSync,
   postSync,
@@ -791,6 +793,9 @@ export const BookmarksView = React.memo(function BookmarksView({
                 key={post.id}
                 post={post}
                 currentUserId={currentUser.id}
+                currentUserPinnedCount={
+                  currentUserPinnedCount ?? currentUser.pinnedPostIds?.length
+                }
                 onOpen={onOpenPost}
                 onToggleLike={handleToggleLike}
                 onToggleBookmark={handleToggleBookmark}

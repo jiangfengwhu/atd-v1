@@ -245,15 +245,20 @@ test.describe('Cross-view PostSyncPatch: poll, pin exclusivity & content warning
     await expect(pinDetailBtn).toContainText('取消置顶');
 
     // Switch back to cached ProfileView -> both oldMarker (#1) and newMarker (#2) are pinned
+    // Multi-pinned section defaults to showing #1 with an expand toggle for remaining pinned posts
     await profileLink.click();
     await expect(profileArticles.nth(0)).toContainText(oldMarker);
-    await expect(profileArticles.nth(1)).toContainText(newMarker);
     await expect(
       profileArticles.nth(0).locator('[data-testid="pinned-post-badge"]'),
-    ).toBeVisible();
+    ).toContainText('已置顶 1/2');
+    const pinnedToggle = page.locator('[data-testid="profile-pinned-toggle"]');
+    await expect(pinnedToggle).toBeVisible();
+    await expect(pinnedToggle).toContainText('展开其余 1 条置顶动态');
+    await pinnedToggle.click();
+    await expect(profileArticles.nth(1)).toContainText(newMarker);
     await expect(
       profileArticles.nth(1).locator('[data-testid="pinned-post-badge"]'),
-    ).toBeVisible();
+    ).toContainText('已置顶 2/2');
 
     // Reorder: move newMarker up to slot 0
     await page.locator(`[data-testid="pin-move-up-${newPostId}"]`).click();

@@ -12,6 +12,7 @@ import {
 export interface FeedPostListProps extends PostCardAuthorAndSafetyCallbacks {
   posts: PostItem[];
   currentUserId: string | null;
+  currentUserPinnedCount?: number;
   focusedPostId?: string | null;
   hidden?: boolean;
   total: number;
@@ -66,6 +67,7 @@ function areFeedPostListPropsEqual(
     prev.hidden === next.hidden &&
     prev.posts === next.posts &&
     prev.currentUserId === next.currentUserId &&
+    prev.currentUserPinnedCount === next.currentUserPinnedCount &&
     prev.focusedPostId === next.focusedPostId &&
     prev.total === next.total &&
     prev.baseOffset === next.baseOffset &&
@@ -104,6 +106,7 @@ function areFeedPostListPropsEqual(
 export const FeedPostList = React.memo(function FeedPostList({
   posts,
   currentUserId,
+  currentUserPinnedCount,
   focusedPostId = null,
   total,
   baseOffset,
@@ -156,6 +159,7 @@ export const FeedPostList = React.memo(function FeedPostList({
           key={post.id}
           post={post}
           currentUserId={currentUserId}
+          currentUserPinnedCount={currentUserPinnedCount}
           isKeyboardFocused={focusedPostId === post.id}
           isPriorityLcp={index === 0}
           onOpen={onOpen}
