@@ -46,10 +46,9 @@ import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ProtectedSummaryText } from '@/components/ContentProtectionPrimitives';
 import { FollowActionButton } from '@/components/FollowActionButton';
+import { LazySafetyActionMenu } from '@/components/LazyActionMenu';
 import {
-  getLazyMenuErrorMessage,
   LazyDialogBoundary,
-  LazyMenuBoundary,
   LazySectionBoundary,
 } from '@/components/LazyBoundaries';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
@@ -57,7 +56,6 @@ import type { MuteTarget } from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostCard } from '@/components/PostCard';
 import type { ReportTarget } from '@/components/ReportDialog';
-import type { SafetyActionMenuProps } from '@/components/SafetyActionMenu';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -193,86 +191,6 @@ const LazyReportDialog = React.lazy(() =>
     default: m.ReportDialog,
   })),
 );
-
-const loadSafetyActionMenu = () => import('@/components/SafetyActionMenu');
-const LazySafetyActionMenu = React.lazy(() =>
-  loadSafetyActionMenu().then((m) => ({
-    default: m.SafetyActionMenu,
-  })),
-);
-
-function LazyProfileSafetyActionMenu(
-  props: SafetyActionMenuProps & { onToast?: ShowToastFn },
-) {
-  const [activated, setActivated] = React.useState(false);
-  const { onToast, ...menuProps } = props;
-  const { ariaLabel = '更多操作', triggerTestId, triggerClassName } = menuProps;
-  const buttonClassName = cn(
-    'relative z-[1] inline-flex items-center justify-center rounded-full p-1.5 text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary',
-    triggerClassName,
-  );
-
-  const idleButton = (
-    <div className="relative inline-flex">
-      <button
-        type="button"
-        data-testid={triggerTestId}
-        aria-label={ariaLabel}
-        aria-haspopup="menu"
-        aria-expanded={false}
-        onPointerEnter={() => {
-          void loadSafetyActionMenu().catch(() => {});
-        }}
-        onFocus={() => {
-          void loadSafetyActionMenu().catch(() => {});
-        }}
-        onClick={(e) => {
-          e.stopPropagation();
-          setActivated(true);
-        }}
-        className={buttonClassName}
-      >
-        <MoreHorizontal className="h-4 w-4" />
-      </button>
-    </div>
-  );
-
-  const loadingButton = (
-    <div className="relative inline-flex">
-      <button
-        type="button"
-        disabled
-        aria-busy="true"
-        data-testid={triggerTestId}
-        aria-label={ariaLabel}
-        aria-haspopup="menu"
-        aria-expanded={false}
-        onClick={(e) => e.stopPropagation()}
-        className={cn(buttonClassName, 'cursor-wait opacity-80')}
-      >
-        <Loader2 className="h-4 w-4 animate-spin" />
-      </button>
-    </div>
-  );
-
-  if (!activated) {
-    return idleButton;
-  }
-
-  return (
-    <LazyMenuBoundary
-      fallback={idleButton}
-      onError={(_error, chunkError) => {
-        setActivated(false);
-        onToast?.(getLazyMenuErrorMessage(chunkError), 'error');
-      }}
-    >
-      <React.Suspense fallback={loadingButton}>
-        <LazySafetyActionMenu {...menuProps} defaultOpen />
-      </React.Suspense>
-    </LazyMenuBoundary>
-  );
-}
 
 interface ProfileSelfActionsMenuProps {
   includeFollowRequests: boolean;
@@ -3600,7 +3518,7 @@ function ProfileViewInner({
                       </Button>
                     );
                   })()}
-                  <LazyProfileSafetyActionMenu
+                  <LazySafetyActionMenu
                     ariaLabel="用户安全操作"
                     triggerTestId="profile-safety-menu"
                     addToListTestId="profile-add-to-list-btn"

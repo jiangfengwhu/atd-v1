@@ -23,10 +23,8 @@ import {
   Loader2,
   Lock,
   MessageCircle,
-  MoreHorizontal,
   Pin,
   Repeat2,
-  Share2,
   UserCheck,
   Users,
 } from 'lucide-react';
@@ -34,6 +32,11 @@ import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ContentWarningBanner } from '@/components/ContentWarningBanner';
 import { HashtagText } from '@/components/HashtagText';
+import {
+  LazyRepostMenu,
+  LazySafetyActionMenu,
+  LazySharePostMenu,
+} from '@/components/LazyActionMenu';
 import { LinkPreview } from '@/components/LinkPreview';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import {
@@ -41,9 +44,6 @@ import {
   PostImagesGrid,
 } from '@/components/PostImagesGrid';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
-import type { RepostMenuProps } from '@/components/RepostMenu';
-import type { SafetyActionMenuProps } from '@/components/SafetyActionMenu';
-import type { SharePostMenuProps } from '@/components/SharePostMenu';
 import { TicketStatusBadge } from '@/components/TicketStatusBadge';
 import type { ShowToastFn } from '@/components/ui/toast';
 import type {
@@ -68,167 +68,10 @@ import {
 import { cn, formatRelativeTime, isPostEdited } from '@/lib/utils';
 
 const loadPostPollCard = () => import('@/components/PostPollCard');
-const loadRepostMenu = () => import('@/components/RepostMenu');
-const loadSafetyActionMenu = () => import('@/components/SafetyActionMenu');
-const loadSharePostMenu = () => import('@/components/SharePostMenu');
 
 const LazyPostPollCard = React.lazy(() =>
   loadPostPollCard().then((m) => ({ default: m.PostPollCard })),
 );
-const LazyRepostMenu = React.lazy(() =>
-  loadRepostMenu().then((m) => ({ default: m.RepostMenu })),
-);
-const LazySafetyActionMenu = React.lazy(() =>
-  loadSafetyActionMenu().then((m) => ({ default: m.SafetyActionMenu })),
-);
-const LazySharePostMenu = React.lazy(() =>
-  loadSharePostMenu().then((m) => ({ default: m.SharePostMenu })),
-);
-
-function LazyCardRepostMenu(props: RepostMenuProps) {
-  const [activated, setActivated] = React.useState(false);
-  const { post } = props;
-  const reposted = Boolean(post.repostedByMe);
-  const isFollowersOnly = post.visibility === 'followers';
-  const totalCount = (post.repostsCount ?? 0) + (post.quotesCount ?? 0);
-
-  const idleButton = (
-    <div className="relative inline-flex">
-      <button
-        type="button"
-        aria-label={
-          isFollowersOnly
-            ? '仅关注者动态（不可转发，仅限仅关注者引用）'
-            : reposted
-              ? '已转发，打开转发菜单'
-              : '转发'
-        }
-        aria-haspopup="menu"
-        aria-expanded={false}
-        title={
-          isFollowersOnly
-            ? '仅关注者动态不支持转发，且不可公开引用'
-            : (post.quoteDisabledReason ?? undefined)
-        }
-        data-testid={`repost-trigger-${post.id}`}
-        onPointerEnter={() => {
-          void loadRepostMenu();
-        }}
-        onFocus={() => {
-          void loadRepostMenu();
-        }}
-        onClick={(e) => {
-          e.stopPropagation();
-          setActivated(true);
-        }}
-        className={cn(
-          'relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
-          isFollowersOnly
-            ? 'text-ink-muted hover:bg-surface-subtle hover:text-ink-secondary'
-            : reposted
-              ? 'bg-success-bg font-semibold text-success-fg'
-              : 'hover:bg-success-bg hover:text-success-fg',
-        )}
-      >
-        <Repeat2 className="h-4 w-4" />
-        <span className="tabular-nums">{totalCount}</span>
-      </button>
-    </div>
-  );
-
-  if (!activated) {
-    return idleButton;
-  }
-
-  return (
-    <React.Suspense fallback={idleButton}>
-      <LazyRepostMenu {...props} defaultOpen />
-    </React.Suspense>
-  );
-}
-
-function LazyCardSharePostMenu(props: SharePostMenuProps) {
-  const [activated, setActivated] = React.useState(false);
-  const { post } = props;
-
-  const idleButton = (
-    <div className="relative inline-flex">
-      <button
-        type="button"
-        aria-label="分享"
-        aria-haspopup="menu"
-        aria-expanded={false}
-        onPointerEnter={() => {
-          void loadSharePostMenu();
-        }}
-        onFocus={() => {
-          void loadSharePostMenu();
-        }}
-        onClick={(e) => {
-          e.stopPropagation();
-          setActivated(true);
-        }}
-        className="inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-info-bg hover:text-info-fg"
-      >
-        <Share2 className="h-4 w-4" />
-        <span className="tabular-nums">{post.sharesCount ?? 0}</span>
-      </button>
-    </div>
-  );
-
-  if (!activated) {
-    return idleButton;
-  }
-
-  return (
-    <React.Suspense fallback={idleButton}>
-      <LazySharePostMenu {...props} defaultOpen />
-    </React.Suspense>
-  );
-}
-
-function LazyCardSafetyActionMenu(props: SafetyActionMenuProps) {
-  const [activated, setActivated] = React.useState(false);
-  const { ariaLabel = '更多操作', triggerTestId, triggerClassName } = props;
-
-  const idleButton = (
-    <div className="relative inline-flex">
-      <button
-        type="button"
-        data-testid={triggerTestId}
-        aria-label={ariaLabel}
-        aria-haspopup="menu"
-        aria-expanded={false}
-        onPointerEnter={() => {
-          void loadSafetyActionMenu();
-        }}
-        onFocus={() => {
-          void loadSafetyActionMenu();
-        }}
-        onClick={(e) => {
-          e.stopPropagation();
-          setActivated(true);
-        }}
-        className={cn(
-          'relative z-[1] inline-flex items-center justify-center rounded-full p-1.5 text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary',
-          triggerClassName,
-        )}
-      >
-        <MoreHorizontal className="h-4 w-4" />
-      </button>
-    </div>
-  );
-
-  if (!activated) {
-    return idleButton;
-  }
-
-  return (
-    <React.Suspense fallback={idleButton}>
-      <LazySafetyActionMenu {...props} defaultOpen />
-    </React.Suspense>
-  );
-}
 
 interface PostCardProps extends PostCardAuthorAndSafetyCallbacks {
   post: PostItem;
@@ -669,8 +512,9 @@ export const PostCard = React.memo(function PostCard({
                 <TicketStatusBadge status={post.feedbackTicket.status} />
               )}
               {hasOverflowMenu && (
-                <LazyCardSafetyActionMenu
+                <LazySafetyActionMenu
                   ariaLabel={isAuthor ? '更多操作' : '更多动态操作'}
+                  onToast={onToast}
                   triggerTestId={
                     isAuthor
                       ? 'post-card-more-menu'
@@ -983,13 +827,14 @@ export const PostCard = React.memo(function PostCard({
               <span className="tabular-nums">{post.commentsCount}</span>
             </button>
 
-            <LazyCardRepostMenu
+            <LazyRepostMenu
               post={post}
               placement="down"
               align="left"
               triggerVariant="card"
               onToggleRepost={onToggleRepost}
               onQuotePost={onQuotePost}
+              onToast={onToast}
             />
 
             <button
@@ -1041,7 +886,7 @@ export const PostCard = React.memo(function PostCard({
               <span className="tabular-nums">{post.viewsCount ?? 0}</span>
             </span>
 
-            <LazyCardSharePostMenu
+            <LazySharePostMenu
               post={post}
               placement="down"
               align="right"
