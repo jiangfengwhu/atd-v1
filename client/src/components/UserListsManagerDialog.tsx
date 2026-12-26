@@ -2,8 +2,13 @@ import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  Check,
+  Copy,
   Edit3,
+  ExternalLink,
   EyeOff,
+  Globe,
+  Link2,
   List,
   Loader2,
   Lock,
@@ -39,11 +44,17 @@ import {
   type UserListItem,
   type UserListMemberItem,
   type UserListRepliesPolicy,
+  type UserListVisibility,
 } from '@/lib/api';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { isLatestActiveRequest } from '@/lib/requestSeqGuard';
+import { buildCuratedListHref, handleClientNavigation } from '@/lib/routes';
 import {
   getUserListRepliesPolicyShortLabel,
+  getUserListVisibilityBadgeLabel,
+  normalizeClientUserListVisibility,
   USER_LIST_REPLIES_POLICY_OPTIONS,
+  USER_LIST_VISIBILITY_OPTIONS,
 } from '@/lib/userListPolicy';
 import { cn } from '@/lib/utils';
 
@@ -72,6 +83,7 @@ export interface UserListsManagerPanelProps {
   activeListId?: string;
   onRequestClose?: () => void;
   onSelectListTimeline: (listId: string) => void;
+  onOpenCuratedList?: (listId: string) => void;
   onOpenUser?: (userId: string) => void;
   onListsChanged?: (lists: UserListItem[], deletedListId?: string) => void;
   onToast?: (message: string) => void;
@@ -83,6 +95,7 @@ export interface UserListsManagerDialogProps {
   initialSelectedListId?: string | null;
   activeListId?: string;
   onSelectListTimeline: (listId: string) => void;
+  onOpenCuratedList?: (listId: string) => void;
   onOpenUser?: (userId: string) => void;
   onListsChanged: (lists: UserListItem[], deletedListId?: string) => void;
   onToast?: (message: string) => void;
@@ -95,6 +108,7 @@ export function UserListsManagerPanel({
   activeListId,
   onRequestClose,
   onSelectListTimeline,
+  onOpenCuratedList,
   onOpenUser,
   onListsChanged,
   onToast,
@@ -112,6 +126,8 @@ export function UserListsManagerPanel({
   const [createMode, setCreateMode] = React.useState(false);
   const [createName, setCreateName] = React.useState('');
   const [createDescription, setCreateDescription] = React.useState('');
+  const [createVisibility, setCreateVisibility] =
+    React.useState<UserListVisibility>('private');
   const [createExclusive, setCreateExclusive] = React.useState(false);
   const [createRepliesPolicy, setCreateRepliesPolicy] =
     React.useState<UserListRepliesPolicy>('list');
@@ -121,10 +137,13 @@ export function UserListsManagerPanel({
   const [editMode, setEditMode] = React.useState(false);
   const [editName, setEditName] = React.useState('');
   const [editDescription, setEditDescription] = React.useState('');
+  const [editVisibility, setEditVisibility] =
+    React.useState<UserListVisibility>('private');
   const [editExclusive, setEditExclusive] = React.useState(false);
   const [editRepliesPolicy, setEditRepliesPolicy] =
     React.useState<UserListRepliesPolicy>('list');
   const [savingEdit, setSavingEdit] = React.useState(false);
+  const [copiedListId, setCopiedListId] = React.useState<string | null>(null);
 
   // Remove member / Delete list state
   const [removingMemberId, setRemovingMemberId] = React.useState<string | null>(
@@ -325,6 +344,7 @@ export function UserListsManagerPanel({
       const res = await api.createUserList({
         name: trimmedName,
         description: createDescription.trim(),
+        visibility: createVisibility,
         isExclusive: createExclusive,
         repliesPolicy: createRepliesPolicy,
       });
@@ -337,11 +357,12 @@ export function UserListsManagerPanel({
       setMembers([]);
       setCreateName('');
       setCreateDescription('');
+      setCreateVisibility('private');
       setCreateExclusive(false);
       setCreateRepliesPolicy('list');
       setCreateMode(false);
       resetMemberSearch();
-      onToast?.(`已创建私密列表「${res.list.name}」`);
+      onToast?.(`已创建列表「${res.list.name}」`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '创建列表失败');
     } finally {
@@ -353,6 +374,9 @@ export function UserListsManagerPanel({
     if (!selectedList) return;
     setEditName(selectedList.name);
     setEditDescription(selectedList.description);
+    setEditVisibility(
+      normalizeClientUserListVisibility(selectedList.visibility),
+    );
     setEditExclusive(Boolean(selectedList.isExclusive));
     setEditRepliesPolicy(selectedList.repliesPolicy ?? 'list');
     setEditMode(true);
@@ -373,6 +397,7 @@ export function UserListsManagerPanel({
       const res = await api.updateUserList(selectedList.id, {
         name: trimmedName,
         description: editDescription.trim(),
+        visibility: editVisibility,
         isExclusive: editExclusive,
         repliesPolicy: editRepliesPolicy,
       });
@@ -529,6 +554,20 @@ export function UserListsManagerPanel({
     }
   };
 
+  const handleCopyShareLink = async (listId: string) => {
+    const url = `${window.location.origin}${buildCuratedListHref(listId)}`;
+    const ok = await copyTextToClipboard(url);
+    if (ok) {
+      setCopiedListId(listId);
+      onToast?.('已复制列表分享链接');
+      window.setTimeout(() => {
+        setCopiedListId((prev) => (prev === listId ? null : prev));
+      }, 2000);
+    } else {
+      setError('复制链接失败，请手动复制');
+    }
+  };
+
   return (
     <>
       <div className="space-y-4">
@@ -540,7 +579,7 @@ export function UserListsManagerPanel({
         >
           {embedded ? (
             <div className="text-xs text-ink-muted">
-              当前已创建 {lists.length}/{MAX_LISTS_PER_USER} 个私密列表
+              当前已创建 {lists.length}/{MAX_LISTS_PER_USER} 个列表
             </div>
           ) : (
             <div className="flex items-start gap-3">
@@ -548,9 +587,9 @@ export function UserListsManagerPanel({
                 <List className="h-5 w-5" />
               </div>
               <DialogHeader className="min-w-0 space-y-1">
-                <DialogTitle>我的私密列表</DialogTitle>
+                <DialogTitle>我的列表</DialogTitle>
                 <DialogDescription>
-                  将创作者按兴趣或圈层分组浏览，列表仅自己可见，删除列表不会影响关注关系。
+                  将创作者按兴趣或圈层分组浏览，可设为私密、仅链接可见或公开分享，删除列表不会影响关注关系。
                 </DialogDescription>
               </DialogHeader>
             </div>
@@ -600,6 +639,25 @@ export function UserListsManagerPanel({
               data-testid="lists-manager-create-desc"
               className="h-9 text-xs"
             />
+            <label className="block space-y-1 text-xs">
+              <span className="block font-semibold text-ink-secondary">
+                列表可见性
+              </span>
+              <select
+                value={createVisibility}
+                onChange={(e) =>
+                  setCreateVisibility(e.target.value as UserListVisibility)
+                }
+                data-testid="lists-manager-create-visibility"
+                className="h-9 w-full rounded-xl border border-line-strong bg-surface px-3 text-xs text-ink-primary focus:border-accent focus:outline-none"
+              >
+                {USER_LIST_VISIBILITY_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
             <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line-subtle bg-surface px-3 py-2 text-xs">
               <input
                 type="checkbox"
@@ -786,6 +844,27 @@ export function UserListsManagerPanel({
                       data-testid="lists-manager-edit-desc"
                       className="h-9 text-xs"
                     />
+                    <label className="block space-y-1 text-xs">
+                      <span className="block font-semibold text-ink-secondary">
+                        列表可见性
+                      </span>
+                      <select
+                        value={editVisibility}
+                        onChange={(e) =>
+                          setEditVisibility(
+                            e.target.value as UserListVisibility,
+                          )
+                        }
+                        data-testid="lists-manager-edit-visibility"
+                        className="h-9 w-full rounded-xl border border-line-strong bg-surface px-3 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                      >
+                        {USER_LIST_VISIBILITY_OPTIONS.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                     <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line-subtle bg-surface px-3 py-2 text-xs">
                       <input
                         type="checkbox"
@@ -853,10 +932,28 @@ export function UserListsManagerPanel({
                   <div className="space-y-2.5 border-b border-line-subtle pb-3">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <Lock className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                        {normalizeClientUserListVisibility(
+                          selectedList.visibility,
+                        ) === 'public' ? (
+                          <Globe className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                        ) : normalizeClientUserListVisibility(
+                            selectedList.visibility,
+                          ) === 'unlisted' ? (
+                          <Link2 className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                        ) : (
+                          <Lock className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                        )}
                         <h3 className="truncate text-sm font-bold text-ink-primary">
                           {selectedList.name}
                         </h3>
+                        <span
+                          data-testid="lists-manager-detail-visibility-badge"
+                          className="inline-flex items-center rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-semibold text-accent-text"
+                        >
+                          {getUserListVisibilityBadgeLabel(
+                            selectedList.visibility,
+                          )}
+                        </span>
                         {selectedList.isExclusive && (
                           <Badge
                             variant="warning"
@@ -928,6 +1025,47 @@ export function UserListsManagerPanel({
                         查看时间线
                         <ArrowRight className="h-3.5 w-3.5" />
                       </Button>
+                      {normalizeClientUserListVisibility(
+                        selectedList.visibility,
+                      ) !== 'private' && (
+                        <>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            data-testid="lists-manager-copy-share-link-btn"
+                            onClick={() =>
+                              void handleCopyShareLink(selectedList.id)
+                            }
+                            className="h-8 px-2.5 text-xs"
+                          >
+                            {copiedListId === selectedList.id ? (
+                              <Check className="h-3.5 w-3.5 text-success-fg" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                            {copiedListId === selectedList.id
+                              ? '已复制链接'
+                              : '复制分享链接'}
+                          </Button>
+                          {onOpenCuratedList && (
+                            <a
+                              href={buildCuratedListHref(selectedList.id)}
+                              data-testid="lists-manager-open-detail-link"
+                              onClick={(e) =>
+                                handleClientNavigation(e, () => {
+                                  onOpenCuratedList(selectedList.id);
+                                  onRequestClose?.();
+                                })
+                              }
+                              className="inline-flex h-8 items-center gap-1 rounded-xl border border-line-strong bg-surface px-2.5 text-xs font-semibold text-ink-secondary transition hover:border-accent/40 hover:text-ink-primary"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                              详情页
+                            </a>
+                          )}
+                        </>
+                      )}
                       <Button
                         type="button"
                         variant="outline"
@@ -1116,6 +1254,7 @@ export function UserListsManagerDialog({
   initialSelectedListId,
   activeListId,
   onSelectListTimeline,
+  onOpenCuratedList,
   onOpenUser,
   onListsChanged,
   onToast,
@@ -1132,6 +1271,7 @@ export function UserListsManagerDialog({
           activeListId={activeListId}
           onRequestClose={() => onOpenChange(false)}
           onSelectListTimeline={onSelectListTimeline}
+          onOpenCuratedList={onOpenCuratedList}
           onOpenUser={onOpenUser}
           onListsChanged={onListsChanged}
           onToast={onToast}

@@ -702,7 +702,7 @@ describe('private user lists & list timeline integration', () => {
       assert.equal(addRes.status, 200);
     }
 
-    // 1. Unauthenticated without cookie -> 401 with 0 DB round-trips
+    // 1. Unauthenticated without cookie on private list -> 401 after 1 visibility lookup round-trip
     const noCookieTrace: ListQueryTrace = {
       roundTrips: 0,
       batchCalls: 0,
@@ -714,7 +714,7 @@ describe('private user lists & list timeline integration', () => {
       { DB: createTracingD1(db, noCookieTrace) },
     );
     assert.equal(noCookieRes.status, 401);
-    assert.equal(noCookieTrace.roundTrips, 0);
+    assert.equal(noCookieTrace.roundTrips, 1);
 
     // 2. Invalid session cookie -> 401 (takes precedence over 404/403) in 1 batched round-trip
     const badCookieTrace: ListQueryTrace = {

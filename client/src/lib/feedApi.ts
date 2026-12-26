@@ -37,6 +37,8 @@ import type {
   UserListItem,
   UserListMemberItem,
   UserListRepliesPolicy,
+  UserListSubscriptionState,
+  UserListVisibility,
   UserStarterPackItem,
   UserStarterPackMember,
 } from '@/lib/apiTypes';
@@ -654,8 +656,24 @@ export const listUserLists = (memberUserId?: string) => {
   const qs = memberUserId
     ? `?memberUserId=${encodeURIComponent(memberUserId)}`
     : '';
-  return requestJson<{ lists: UserListItem[] }>(`/api/lists${qs}`);
+  return requestJson<{
+    lists: UserListItem[];
+    subscribedLists?: UserListItem[];
+  }>(`/api/lists${qs}`);
 };
+
+export const listPublicUserLists = (userId: string) =>
+  requestJson<{ lists: UserListItem[] }>(
+    `/api/lists?userId=${encodeURIComponent(userId)}`,
+  );
+
+export const listSubscribedUserLists = () =>
+  requestJson<{ lists: UserListItem[] }>('/api/lists/subscriptions');
+
+export const getUserListDetail = (listId: string) =>
+  requestJson<{ list: UserListItem }>(
+    `/api/lists/${encodeURIComponent(listId)}`,
+  );
 
 export const getUserListMemberships = (userId: string) =>
   requestJson<{
@@ -667,6 +685,7 @@ export const getUserListMemberships = (userId: string) =>
 export const createUserList = (payload: {
   name: string;
   description?: string;
+  visibility?: UserListVisibility;
   isExclusive?: boolean;
   repliesPolicy?: UserListRepliesPolicy;
 }) =>
@@ -680,6 +699,7 @@ export const updateUserList = (
   payload: {
     name?: string;
     description?: string;
+    visibility?: UserListVisibility;
     isPinned?: boolean;
     pinOrder?: number;
     isExclusive?: boolean;
@@ -695,7 +715,11 @@ export const updateUserList = (
   );
 
 export const reorderPinnedUserLists = (listIds: string[]) =>
-  requestJson<{ ok: true; lists: UserListItem[] }>('/api/lists/pinned-order', {
+  requestJson<{
+    ok: true;
+    lists: UserListItem[];
+    subscribedLists?: UserListItem[];
+  }>('/api/lists/pinned-order', {
     method: 'PUT',
     body: JSON.stringify({ listIds }),
   });
@@ -705,10 +729,64 @@ export const deleteUserList = (listId: string) =>
     method: 'DELETE',
   });
 
-export const getUserListMembers = (listId: string) =>
-  requestJson<{ list: UserListItem; members: UserListMemberItem[] }>(
-    `/api/lists/${encodeURIComponent(listId)}/members`,
-  );
+export const getUserListMembers = (
+  listId: string,
+  options?: { limit?: number; offset?: number },
+) => {
+  const params = new URLSearchParams();
+  if (typeof options?.limit === 'number' && options.limit > 0) {
+    params.set('limit', String(options.limit));
+  }
+  if (typeof options?.offset === 'number' && options.offset > 0) {
+    params.set('offset', String(options.offset));
+  }
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  return requestJson<{
+    list: UserListItem;
+    members: UserListMemberItem[];
+    total?: number;
+    limit?: number;
+    offset?: number;
+    hasMore?: boolean;
+  }>(`/api/lists/${encodeURIComponent(listId)}/members${qs}`);
+};
+
+export const subscribeUserList = (
+  listId: string,
+  payload?: { isPinned?: boolean },
+) =>
+  requestJson<{
+    ok: true;
+    subscribed: true;
+    subscription: UserListSubscriptionState;
+    subscribersCount: number;
+    list: UserListItem | null;
+  }>(`/api/lists/${encodeURIComponent(listId)}/subscribe`, {
+    method: 'POST',
+    body: JSON.stringify(payload ?? {}),
+  });
+
+export const updateUserListSubscription = (
+  listId: string,
+  payload: { isPinned?: boolean; pinOrder?: number },
+) =>
+  requestJson<{
+    ok: true;
+    subscription: UserListSubscriptionState;
+    list: UserListItem | null;
+  }>(`/api/lists/${encodeURIComponent(listId)}/subscription`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+
+export const unsubscribeUserList = (listId: string) =>
+  requestJson<{
+    ok: true;
+    subscribed: false;
+    subscribersCount: number;
+  }>(`/api/lists/${encodeURIComponent(listId)}/subscribe`, {
+    method: 'DELETE',
+  });
 
 export const addUserListMember = (listId: string, userId: string) =>
   requestJson<{ ok: true; added: boolean; membersCount: number }>(

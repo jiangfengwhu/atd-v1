@@ -3854,6 +3854,13 @@ WHERE ${profileVisFilter.clause}`,
     ).bind(targetId),
   );
 
+  const publicListsIdx = statements.length;
+  statements.push(
+    c.env.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM user_lists WHERE owner_id = ? AND visibility = 'public'",
+    ).bind(targetId),
+  );
+
   const featuredTagsIdx = statements.length;
   statements.push(
     buildUserFeaturedTagsStatement(
@@ -3936,6 +3943,9 @@ WHERE ${profileVisFilter.clause}`,
     | { cnt: number }
     | undefined;
   const starterPacksRow = batchResults[starterPacksIdx]?.results?.[0] as
+    | { cnt: number }
+    | undefined;
+  const publicListsRow = batchResults[publicListsIdx]?.results?.[0] as
     | { cnt: number }
     | undefined;
   const featuredTagRows = (batchResults[featuredTagsIdx]?.results ??
@@ -4086,6 +4096,7 @@ WHERE ${profileVisFilter.clause}`,
     commentsCount: hasBlock ? 0 : Number(commentsRow?.cnt ?? 0),
     repliesCount: hasBlock ? 0 : Number(repliesRow?.cnt ?? 0),
     starterPacksCount: hasBlock ? 0 : Number(starterPacksRow?.cnt ?? 0),
+    publicListsCount: hasBlock ? 0 : Number(publicListsRow?.cnt ?? 0),
     featuredTags: hasBlock ? [] : featuredTagRows.map(serializeFeaturedTagRow),
     isFollowing,
     hideReposts,

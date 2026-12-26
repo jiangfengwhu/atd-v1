@@ -13,12 +13,15 @@ import {
 import {
   Bell,
   Bookmark,
+  BookmarkCheck,
   Check,
   ChevronDown,
   ChevronUp,
   Clock,
   Compass,
   Flame,
+  Globe,
+  Link2,
   List,
   Lock,
   LogIn,
@@ -40,6 +43,7 @@ import * as React from 'react';
 import type { AccountSecurityTab } from '@/components/AccountSecurityDialog';
 import type { AuthGateCardProps } from '@/components/AuthGateCard';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import type { CuratedListMetaUpdate } from '@/components/CuratedListDetailView';
 import type { DiscoverCardsProps } from '@/components/DiscoverSidebar';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import type { StructuredFilterValues } from '@/components/FeedFilterTrigger';
@@ -114,7 +118,9 @@ import {
   restoreQuote,
   saveSearch,
   unpinMyPost,
+  unsubscribeUserList,
   updateUserList,
+  updateUserListSubscription,
 } from '@/lib/feedApi';
 import {
   type ComposerInitialHandoff,
@@ -134,6 +140,7 @@ import {
 import { resolveFeedFilterResetHandler } from '@/lib/requestSeqGuard';
 import {
   type ActiveNav,
+  buildCuratedListHref,
   buildFeedBrowserUrl,
   buildFeedHref,
   buildModerationListHref,
@@ -376,6 +383,9 @@ export function CommunityPage() {
   const [viewingStarterPackId, setViewingStarterPackId] = React.useState<
     string | null
   >(initialRoute.starterPackId);
+  const [viewingCuratedListId, setViewingCuratedListId] = React.useState<
+    string | null
+  >(initialRoute.curatedListId);
   const [messagePeerId, setMessagePeerId] = React.useState<string | null>(null);
   const [hasActiveMessagePeer, setHasActiveMessagePeer] = React.useState(false);
   const [messagesUnread, setMessagesUnread] = React.useState(0);
@@ -413,6 +423,9 @@ export function CommunityPage() {
   );
 
   const [userLists, setUserLists] = React.useState<UserListItem[]>([]);
+  const [subscribedLists, setSubscribedLists] = React.useState<UserListItem[]>(
+    [],
+  );
   const [userListsLoading, setUserListsLoading] = React.useState(false);
   const [listMenuOpen, setListMenuOpen] = React.useState(false);
   const [listsManagerOpen, setListsManagerOpen] = React.useState(false);
@@ -495,6 +508,8 @@ export function CommunityPage() {
     membersCount?: number;
     notFound?: boolean;
   } | null>(null);
+  const [viewingCuratedListMeta, setViewingCuratedListMeta] =
+    React.useState<CuratedListMetaUpdate | null>(null);
   const [topicsPaginationMeta, setTopicsPaginationMeta] = React.useState<{
     page: number;
     totalPages: number;
@@ -730,6 +745,7 @@ export function CommunityPage() {
       setViewingUserId(parsed.profileUserId);
       setViewingModerationListId(parsed.moderationListId);
       setViewingStarterPackId(parsed.starterPackId);
+      setViewingCuratedListId(parsed.curatedListId);
       setDetailPostId(parsed.detailPostId);
       setDetailCommentId(parsed.detailCommentId);
       setDetailInitialOpenHistory(parsed.detailOpenHistory);
@@ -882,12 +898,14 @@ export function CommunityPage() {
   const loadUserLists = React.useCallback(async () => {
     if (!userRef.current) {
       setUserLists([]);
+      setSubscribedLists([]);
       return;
     }
     setUserListsLoading(true);
     try {
       const res = await listUserLists();
       setUserLists(res.lists);
+      setSubscribedLists(res.subscribedLists ?? []);
     } catch {
       // Ignore transient list fetch errors
     } finally {
@@ -896,17 +914,24 @@ export function CommunityPage() {
   }, []);
 
   const activeList = React.useMemo(
-    () => userLists.find((item) => item.id === activeListId) ?? null,
-    [userLists, activeListId],
+    () =>
+      userLists.find((item) => item.id === activeListId) ??
+      subscribedLists.find((item) => item.id === activeListId) ??
+      null,
+    [userLists, subscribedLists, activeListId],
   );
 
-  const pinnedLists = React.useMemo(
-    () =>
-      userLists
-        .filter((item) => item.isPinned)
-        .sort((a, b) => a.pinOrder - b.pinOrder),
-    [userLists],
-  );
+  const pinnedLists = React.useMemo(() => {
+    const ownedPinned = userLists.filter((item) => item.isPinned);
+    const subscribedPinned = subscribedLists.filter((item) =>
+      Boolean(item.subscription?.isPinned ?? item.isPinned),
+    );
+    return [...ownedPinned, ...subscribedPinned].sort((a, b) => {
+      const aOrder = a.subscription?.pinOrder ?? a.pinOrder ?? 0;
+      const bOrder = b.subscription?.pinOrder ?? b.pinOrder ?? 0;
+      return aOrder - bOrder;
+    });
+  }, [userLists, subscribedLists]);
 
   const activeExclusiveListsCount = React.useMemo(
     () =>
@@ -934,30 +959,59 @@ export function CommunityPage() {
   const handleTogglePinList = React.useCallback(
     async (item: UserListItem) => {
       if (pinningListId) return;
+      const isOwned =
+        item.isOwner !== false &&
+        (!userRef.current || item.ownerId === userRef.current.id);
+      const currentlyPinned = isOwned
+        ? item.isPinned
+        : Boolean(item.subscription?.isPinned ?? item.isPinned);
       setPinningListId(item.id);
       try {
-        const res = await updateUserList(item.id, {
-          isPinned: !item.isPinned,
-        });
-        setUserLists((prev) =>
-          prev
-            .map((entry) => (entry.id === item.id ? res.list : entry))
-            .sort((a, b) => {
-              if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-              if (a.isPinned && b.isPinned && a.pinOrder !== b.pinOrder) {
-                return a.pinOrder - b.pinOrder;
-              }
-              if (a.updatedAt !== b.updatedAt) {
-                return a.updatedAt > b.updatedAt ? -1 : 1;
-              }
-              return a.createdAt > b.createdAt ? -1 : 1;
-            }),
-        );
-        showToast(
-          res.list.isPinned
-            ? `已将「${res.list.name}」固定到首页顶栏`
-            : `已取消固定「${res.list.name}」`,
-        );
+        if (isOwned) {
+          const res = await updateUserList(item.id, {
+            isPinned: !currentlyPinned,
+          });
+          setUserLists((prev) =>
+            prev
+              .map((entry) => (entry.id === item.id ? res.list : entry))
+              .sort((a, b) => {
+                if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+                if (a.isPinned && b.isPinned && a.pinOrder !== b.pinOrder) {
+                  return a.pinOrder - b.pinOrder;
+                }
+                if (a.updatedAt !== b.updatedAt) {
+                  return a.updatedAt > b.updatedAt ? -1 : 1;
+                }
+                return a.createdAt > b.createdAt ? -1 : 1;
+              }),
+          );
+          showToast(
+            res.list.isPinned
+              ? `已将「${res.list.name}」固定到首页顶栏`
+              : `已取消固定「${res.list.name}」`,
+          );
+        } else {
+          const res = await updateUserListSubscription(item.id, {
+            isPinned: !currentlyPinned,
+          });
+          setSubscribedLists((prev) =>
+            prev.map((entry) =>
+              entry.id === item.id
+                ? {
+                    ...entry,
+                    isPinned: res.subscription.isPinned,
+                    pinOrder: res.subscription.pinOrder,
+                    subscription: res.subscription,
+                  }
+                : entry,
+            ),
+          );
+          showToast(
+            res.subscription.isPinned
+              ? `已将「${item.name}」固定到首页顶栏`
+              : `已取消固定「${item.name}」`,
+          );
+        }
       } catch (err) {
         showToast(
           err instanceof ApiError ? err.message : '更新列表固定状态失败',
@@ -1001,6 +1055,7 @@ export function CommunityPage() {
         setMessagesUnread(0);
         setNotificationsUnread(0);
         setUserLists([]);
+        setSubscribedLists([]);
         setUserListsLoading(false);
         setSavedSearches([]);
         setSavedSearchesError(null);
@@ -1019,6 +1074,7 @@ export function CommunityPage() {
       }
       if (listsRes.status === 'fulfilled') {
         setUserLists(listsRes.value.lists);
+        setSubscribedLists(listsRes.value.subscribedLists ?? []);
       }
       setUserListsLoading(false);
       if (savedRes.status === 'fulfilled') {
@@ -1072,6 +1128,7 @@ export function CommunityPage() {
       setMessagesUnread(0);
       setNotificationsUnread(0);
       setUserLists([]);
+      setSubscribedLists([]);
       setUserListsLoading(false);
       setSavedSearches([]);
       setSavedSearchesError(null);
@@ -1253,6 +1310,12 @@ export function CommunityPage() {
       viewingStarterPackMeta?.packId === viewingStarterPackId
         ? viewingStarterPackMeta
         : null;
+    const matchedCuratedListMeta =
+      activeNav === 'curated_list' &&
+      viewingCuratedListId &&
+      viewingCuratedListMeta?.listId === viewingCuratedListId
+        ? viewingCuratedListMeta
+        : null;
     const matchedPostMeta =
       activeNav === 'post' &&
       detailPostId &&
@@ -1301,6 +1364,7 @@ export function CommunityPage() {
           ? user.nickname
           : null,
       starterPackMeta: matchedStarterPackMeta,
+      curatedListMeta: matchedCuratedListMeta,
     });
 
     if (nextTitle && document.title !== nextTitle) {
@@ -1362,7 +1426,10 @@ export function CommunityPage() {
         !matchedProfileMeta) ||
       (activeNav === 'starter_pack' &&
         Boolean(viewingStarterPackId) &&
-        !matchedStarterPackMeta);
+        !matchedStarterPackMeta) ||
+      (activeNav === 'curated_list' &&
+        Boolean(viewingCuratedListId) &&
+        !matchedCuratedListMeta);
 
     const totalPagesForCanonical =
       activeNav === 'topics'
@@ -1392,6 +1459,9 @@ export function CommunityPage() {
         activeNav === 'profile' ? profileHasFilterQuery : false,
       starterPackId: viewingStarterPackId,
       starterPackNotFound: Boolean(matchedStarterPackMeta?.notFound),
+      curatedListId: viewingCuratedListId,
+      curatedListNotFound: Boolean(matchedCuratedListMeta?.notFound),
+      curatedListVisibility: matchedCuratedListMeta?.visibility,
       currentUserId: user?.id,
       activeTag,
       listId: activeListId,
@@ -1548,10 +1618,12 @@ export function CommunityPage() {
     detailPostMeta,
     viewingProfileMeta,
     viewingStarterPackMeta,
+    viewingCuratedListMeta,
     topicsPaginationMeta,
     starterPacksPaginationMeta,
     viewingUserId,
     viewingStarterPackId,
+    viewingCuratedListId,
     user,
     total,
     hasLoaded,
@@ -1620,6 +1692,7 @@ export function CommunityPage() {
       setMessagesUnread(0);
       setNotificationsUnread(0);
       setUserLists([]);
+      setSubscribedLists([]);
       setUserListsLoading(false);
       setSavedSearches([]);
       setSavedSearchesError(null);
@@ -1882,6 +1955,25 @@ export function CommunityPage() {
     });
   }, [navigateToFeedWithReset]);
 
+  const handleUnsubscribeList = React.useCallback(
+    async (listId: string) => {
+      try {
+        await unsubscribeUserList(listId);
+        setSubscribedLists((prev) => prev.filter((item) => item.id !== listId));
+        if (activeListIdRef.current === listId) {
+          clearActiveList();
+        }
+        showToast('已取消订阅该列表');
+      } catch (err) {
+        showToast(
+          err instanceof ApiError ? err.message : '取消订阅失败',
+          'error',
+        );
+      }
+    },
+    [clearActiveList, showToast],
+  );
+
   const selectTopicTag = React.useCallback(
     (nextTag: string) => {
       setActiveTag(nextTag);
@@ -2042,6 +2134,15 @@ export function CommunityPage() {
       setViewingStarterPackMeta(null);
       setViewingStarterPackId(packId);
       navigateTopView('starter_pack', buildStarterPackHref(packId));
+    },
+    [navigateTopView],
+  );
+
+  const goCuratedList = React.useCallback(
+    (listId: string) => {
+      setViewingCuratedListMeta(null);
+      setViewingCuratedListId(listId);
+      navigateTopView('curated_list', buildCuratedListHref(listId));
     },
     [navigateTopView],
   );
@@ -3118,6 +3219,7 @@ export function CommunityPage() {
       setMessagesUnread(0);
       setNotificationsUnread(0);
       setUserLists([]);
+      setSubscribedLists([]);
       setSavedSearches([]);
       setSavedSearchesError(null);
     }
@@ -3580,6 +3682,7 @@ export function CommunityPage() {
       (activeNav === 'moderation_list' && viewingModerationListId) ||
       activeNav === 'starter_packs' ||
       (activeNav === 'starter_pack' && viewingStarterPackId) ||
+      (activeNav === 'curated_list' && viewingCuratedListId) ||
       activeNav === 'notifications' ||
       activeNav === 'messages',
   );
@@ -4097,7 +4200,18 @@ export function CommunityPage() {
                             )}
                           >
                             {activeListId ? (
-                              <Lock className="h-3.5 w-3.5 shrink-0" />
+                              activeList?.isOwner === false ||
+                              (activeList &&
+                                user &&
+                                activeList.ownerId !== user.id) ? (
+                                <BookmarkCheck className="h-3.5 w-3.5 shrink-0" />
+                              ) : activeList?.visibility === 'public' ? (
+                                <Globe className="h-3.5 w-3.5 shrink-0" />
+                              ) : activeList?.visibility === 'unlisted' ? (
+                                <Link2 className="h-3.5 w-3.5 shrink-0" />
+                              ) : (
+                                <Lock className="h-3.5 w-3.5 shrink-0" />
+                              )
                             ) : (
                               <List className="h-3.5 w-3.5 shrink-0" />
                             )}
@@ -4118,8 +4232,8 @@ export function CommunityPage() {
                             >
                               <div className="flex items-center justify-between px-2.5 py-1.5 text-[11px] font-semibold text-ink-muted">
                                 <span className="inline-flex items-center gap-1">
-                                  <Lock className="h-3 w-3" />
-                                  我的私密列表
+                                  <List className="h-3 w-3" />
+                                  我的列表
                                 </span>
                                 <span>{userLists.length}/20</span>
                               </div>
@@ -4142,83 +4256,182 @@ export function CommunityPage() {
                                   <div className="px-3 py-4 text-center text-xs text-ink-muted">
                                     加载中...
                                   </div>
-                                ) : userLists.length === 0 ? (
+                                ) : userLists.length === 0 &&
+                                  subscribedLists.length === 0 ? (
                                   <div className="px-3 py-4 text-center text-xs text-ink-muted">
-                                    还没有创建私密列表
+                                    还没有创建或订阅任何列表
                                   </div>
                                 ) : (
-                                  userLists.map((item) => {
-                                    const isSelected = item.id === activeListId;
-                                    return (
-                                      <div
-                                        key={item.id}
-                                        className={cn(
-                                          'flex items-center gap-1 rounded-xl transition',
-                                          isSelected
-                                            ? 'bg-accent-soft/60 text-ink-primary'
-                                            : 'text-ink-primary hover:bg-surface-subtle',
-                                        )}
-                                      >
-                                        <button
-                                          type="button"
-                                          role="menuitem"
-                                          data-testid={`feed-list-option-${item.id}`}
-                                          onClick={() =>
-                                            selectUserList(item.id)
-                                          }
-                                          className="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-2 text-left text-xs"
-                                        >
-                                          <div className="min-w-0 flex-1">
-                                            <div className="flex items-center gap-1">
-                                              {item.isPinned && (
-                                                <Pin className="h-3 w-3 shrink-0 text-accent-text" />
-                                              )}
-                                              <span className="truncate font-semibold">
-                                                {item.name}
-                                              </span>
-                                            </div>
-                                            <div className="text-[11px] text-ink-muted">
-                                              {item.membersCount} 位成员
-                                            </div>
-                                          </div>
-                                          {isSelected && (
-                                            <Check className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                                          )}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          data-testid={`feed-list-pin-toggle-${item.id}`}
-                                          aria-label={
-                                            item.isPinned
-                                              ? `取消固定 ${item.name}`
-                                              : `固定 ${item.name} 到首页`
-                                          }
-                                          title={
-                                            item.isPinned
-                                              ? '取消固定'
-                                              : '固定到首页'
-                                          }
-                                          disabled={pinningListId === item.id}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            void handleTogglePinList(item);
-                                          }}
+                                  <>
+                                    {userLists.map((item) => {
+                                      const isSelected =
+                                        item.id === activeListId;
+                                      return (
+                                        <div
+                                          key={item.id}
                                           className={cn(
-                                            'mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition',
-                                            item.isPinned
-                                              ? 'text-accent-text hover:bg-accent-soft'
-                                              : 'text-ink-muted hover:bg-surface-muted hover:text-ink-primary',
+                                            'flex items-center gap-1 rounded-xl transition',
+                                            isSelected
+                                              ? 'bg-accent-soft/60 text-ink-primary'
+                                              : 'text-ink-primary hover:bg-surface-subtle',
                                           )}
                                         >
-                                          {item.isPinned ? (
-                                            <PinOff className="h-3.5 w-3.5" />
-                                          ) : (
-                                            <Pin className="h-3.5 w-3.5" />
-                                          )}
-                                        </button>
-                                      </div>
-                                    );
-                                  })
+                                          <button
+                                            type="button"
+                                            role="menuitem"
+                                            data-testid={`feed-list-option-${item.id}`}
+                                            onClick={() =>
+                                              selectUserList(item.id)
+                                            }
+                                            className="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-2 text-left text-xs"
+                                          >
+                                            <div className="min-w-0 flex-1">
+                                              <div className="flex items-center gap-1">
+                                                {item.isPinned && (
+                                                  <Pin className="h-3 w-3 shrink-0 text-accent-text" />
+                                                )}
+                                                <span className="truncate font-semibold">
+                                                  {item.name}
+                                                </span>
+                                              </div>
+                                              <div className="text-[11px] text-ink-muted">
+                                                {item.membersCount} 位成员
+                                              </div>
+                                            </div>
+                                            {isSelected && (
+                                              <Check className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                                            )}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            data-testid={`feed-list-pin-toggle-${item.id}`}
+                                            aria-label={
+                                              item.isPinned
+                                                ? `取消固定 ${item.name}`
+                                                : `固定 ${item.name} 到首页`
+                                            }
+                                            title={
+                                              item.isPinned
+                                                ? '取消固定'
+                                                : '固定到首页'
+                                            }
+                                            disabled={pinningListId === item.id}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              void handleTogglePinList(item);
+                                            }}
+                                            className={cn(
+                                              'mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition',
+                                              item.isPinned
+                                                ? 'text-accent-text hover:bg-accent-soft'
+                                                : 'text-ink-muted hover:bg-surface-muted hover:text-ink-primary',
+                                            )}
+                                          >
+                                            {item.isPinned ? (
+                                              <PinOff className="h-3.5 w-3.5" />
+                                            ) : (
+                                              <Pin className="h-3.5 w-3.5" />
+                                            )}
+                                          </button>
+                                        </div>
+                                      );
+                                    })}
+                                    {subscribedLists.length > 0 && (
+                                      <>
+                                        <div className="mt-1.5 flex items-center justify-between border-t border-line-subtle px-2.5 pb-1 pt-2 text-[11px] font-semibold text-ink-muted">
+                                          <span className="inline-flex items-center gap-1">
+                                            <BookmarkCheck className="h-3 w-3" />
+                                            已订阅列表
+                                          </span>
+                                          <span>{subscribedLists.length}</span>
+                                        </div>
+                                        {subscribedLists.map((item) => {
+                                          const isSelected =
+                                            item.id === activeListId;
+                                          const isItemPinned = Boolean(
+                                            item.subscription?.isPinned ??
+                                              item.isPinned,
+                                          );
+                                          return (
+                                            <div
+                                              key={`sub-${item.id}`}
+                                              className={cn(
+                                                'flex items-center gap-1 rounded-xl transition',
+                                                isSelected
+                                                  ? 'bg-accent-soft/60 text-ink-primary'
+                                                  : 'text-ink-primary hover:bg-surface-subtle',
+                                              )}
+                                            >
+                                              <button
+                                                type="button"
+                                                role="menuitem"
+                                                data-testid={`feed-subscribed-list-option-${item.id}`}
+                                                onClick={() =>
+                                                  selectUserList(item.id)
+                                                }
+                                                className="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-2 text-left text-xs"
+                                              >
+                                                <div className="min-w-0 flex-1">
+                                                  <div className="flex items-center gap-1">
+                                                    {isItemPinned && (
+                                                      <Pin className="h-3 w-3 shrink-0 text-accent-text" />
+                                                    )}
+                                                    <span className="truncate font-semibold">
+                                                      {item.name}
+                                                    </span>
+                                                  </div>
+                                                  <div className="truncate text-[11px] text-ink-muted">
+                                                    {item.owner?.nickname
+                                                      ? `@${item.owner.nickname} · `
+                                                      : ''}
+                                                    {item.membersCount} 位成员
+                                                  </div>
+                                                </div>
+                                                {isSelected && (
+                                                  <Check className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                                                )}
+                                              </button>
+                                              <button
+                                                type="button"
+                                                data-testid={`feed-list-pin-toggle-${item.id}`}
+                                                aria-label={
+                                                  isItemPinned
+                                                    ? `取消固定 ${item.name}`
+                                                    : `固定 ${item.name} 到首页`
+                                                }
+                                                title={
+                                                  isItemPinned
+                                                    ? '取消固定'
+                                                    : '固定到首页'
+                                                }
+                                                disabled={
+                                                  pinningListId === item.id
+                                                }
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  void handleTogglePinList(
+                                                    item,
+                                                  );
+                                                }}
+                                                className={cn(
+                                                  'mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition',
+                                                  isItemPinned
+                                                    ? 'text-accent-text hover:bg-accent-soft'
+                                                    : 'text-ink-muted hover:bg-surface-muted hover:text-ink-primary',
+                                                )}
+                                              >
+                                                {isItemPinned ? (
+                                                  <PinOff className="h-3.5 w-3.5" />
+                                                ) : (
+                                                  <Pin className="h-3.5 w-3.5" />
+                                                )}
+                                              </button>
+                                            </div>
+                                          );
+                                        })}
+                                      </>
+                                    )}
+                                  </>
                                 )}
                               </div>
 
@@ -4275,14 +4488,19 @@ export function CommunityPage() {
                         </React.Suspense>
                       )}
 
-                    {/* Active Private List Banner */}
+                    {/* Active List Banner */}
                     {activeListId && user && (
                       <React.Suspense fallback={null}>
                         <ActivePrivateListBanner
                           activeList={activeList}
+                          currentUserId={user.id}
                           onEditList={() => {
                             setListsManagerInitialId(activeListId);
                             setListsManagerOpen(true);
+                          }}
+                          onOpenDetail={goCuratedList}
+                          onUnsubscribeList={(listId) => {
+                            void handleUnsubscribeList(listId);
                           }}
                           onClearList={clearActiveList}
                         />
@@ -4702,6 +4920,7 @@ export function CommunityPage() {
                       starterPacksPage={starterPacksPage}
                       viewingModerationListId={viewingModerationListId}
                       viewingStarterPackId={viewingStarterPackId}
+                      viewingCuratedListId={viewingCuratedListId}
                       messagePeerId={messagePeerId}
                       onEditModeConsumed={() => setDetailInitialEditMode(false)}
                       onFocusReplyConsumed={() =>
@@ -4773,6 +4992,14 @@ export function CommunityPage() {
                         setProfileRefreshKey((k) => k + 1);
                         setDiscoverRefreshKey((k) => k + 1);
                       }}
+                      onOpenListManager={(listId) => {
+                        setListsManagerInitialId(listId);
+                        setListsManagerOpen(true);
+                      }}
+                      onCuratedListMetaChange={setViewingCuratedListMeta}
+                      onListSubscriptionChanged={() => {
+                        void loadUserLists();
+                      }}
                       onNotificationsUnreadUpdated={setNotificationsUnread}
                       onGoNotifications={goNotifications}
                       onMessagesUnreadUpdated={setMessagesUnread}
@@ -4803,6 +5030,11 @@ export function CommunityPage() {
                           onOpenPost={openPostDetail}
                           onOpenUserProfile={goUserProfile}
                           onOpenStarterPack={goStarterPack}
+                          onOpenCuratedList={goCuratedList}
+                          onManageOwnLists={() => {
+                            setListsManagerInitialId(null);
+                            setListsManagerOpen(true);
+                          }}
                           onOpenModerationList={goModerationList}
                           onSelectTag={handleSelectTagFromAnyView}
                           onStartMessage={handleProfileStartMessage}
@@ -5066,6 +5298,7 @@ export function CommunityPage() {
             listsManagerInitialId={listsManagerInitialId}
             onListsManagerOpenChange={setListsManagerOpen}
             onSelectListTimeline={selectUserList}
+            onOpenCuratedList={goCuratedList}
             onUserListsReplaced={(nextLists, deletedListId) => {
               setUserLists(nextLists);
               if (deletedListId && activeListIdRef.current === deletedListId) {

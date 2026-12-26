@@ -10,7 +10,8 @@ export type ActiveNav =
   | 'messages'
   | 'profile'
   | 'moderation_list'
-  | 'starter_pack';
+  | 'starter_pack'
+  | 'curated_list';
 
 export type FeedSort = 'latest' | 'hot' | 'following';
 
@@ -22,6 +23,7 @@ export interface RouteState {
   detailOpenHistory: boolean;
   moderationListId: string | null;
   starterPackId: string | null;
+  curatedListId: string | null;
   activeTag: string;
   listId: string;
   query: string;
@@ -73,6 +75,7 @@ function createRouteState(overrides?: Partial<RouteState>): RouteState {
     detailOpenHistory: false,
     moderationListId: null,
     starterPackId: null,
+    curatedListId: null,
     activeTag: '',
     listId: '',
     ...EMPTY_SEARCH_FILTERS,
@@ -154,6 +157,16 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       return createRouteState({
         view: 'starter_pack',
         starterPackId: decoded,
+      });
+    }
+  }
+  if (pathname.startsWith('/lists/')) {
+    const rawSegment = pathname.slice('/lists/'.length).split('/')[0] ?? '';
+    const decoded = safeDecodeURIComponent(rawSegment)?.trim();
+    if (decoded) {
+      return createRouteState({
+        view: 'curated_list',
+        curatedListId: decoded,
       });
     }
   }
@@ -404,6 +417,10 @@ export function buildStarterPackHref(packId: string): string {
   return `/starter-packs/${encodeURIComponent(packId)}`;
 }
 
+export function buildCuratedListHref(listId: string): string {
+  return `/lists/${encodeURIComponent(listId)}`;
+}
+
 export const DEFAULT_INDEX_ROBOTS = 'index, follow, max-image-preview:large';
 export const NOINDEX_FOLLOW_ROBOTS = 'noindex, follow';
 export const NOINDEX_ROBOTS = 'noindex, nofollow';
@@ -419,6 +436,9 @@ export interface CanonicalPathOptions {
   profileHasFilterQuery?: boolean;
   starterPackId?: string | null;
   starterPackNotFound?: boolean;
+  curatedListId?: string | null;
+  curatedListNotFound?: boolean;
+  curatedListVisibility?: 'private' | 'unlisted' | 'public';
   currentUserId?: string;
   activeTag?: string;
   listId?: string;
@@ -538,6 +558,18 @@ export function resolveCanonicalPath(
     return packId ? buildStarterPackHref(packId) : null;
   }
 
+  if (options.activeNav === 'curated_list') {
+    if (
+      options.curatedListNotFound ||
+      options.curatedListVisibility === 'unlisted' ||
+      options.curatedListVisibility === 'private'
+    ) {
+      return null;
+    }
+    const listId = options.curatedListId?.trim();
+    return listId ? buildCuratedListHref(listId) : null;
+  }
+
   if (options.activeNav === 'topics') {
     return buildTopicsIndexHref(canonicalPage);
   }
@@ -633,6 +665,21 @@ export function resolveRobotsDirective(
     return DEFAULT_INDEX_ROBOTS;
   }
 
+  if (options.activeNav === 'curated_list') {
+    if (
+      options.curatedListNotFound ||
+      !options.curatedListId?.trim() ||
+      options.curatedListVisibility === 'unlisted' ||
+      options.curatedListVisibility === 'private'
+    ) {
+      return NOINDEX_ROBOTS;
+    }
+    if (options.isThinContent) {
+      return NOINDEX_FOLLOW_ROBOTS;
+    }
+    return DEFAULT_INDEX_ROBOTS;
+  }
+
   const hasFilter = hasNonIndexableFeedFilter(options);
 
   if (options.activeNav === 'starter_packs') {
@@ -679,6 +726,7 @@ export function resolvePaginationLinks(
     options.detailPostId ||
     options.activeNav === 'post' ||
     options.activeNav === 'starter_pack' ||
+    options.activeNav === 'curated_list' ||
     options.activeNav === 'bookmarks' ||
     options.activeNav === 'notifications' ||
     options.activeNav === 'messages' ||
@@ -792,6 +840,11 @@ export function resolveCommunityPageTitle(options: {
     creatorNickname?: string;
     notFound?: boolean;
   } | null;
+  curatedListMeta?: {
+    name?: string;
+    creatorNickname?: string;
+    notFound?: boolean;
+  } | null;
 }): string | null {
   const {
     activeNav,
@@ -807,6 +860,7 @@ export function resolveCommunityPageTitle(options: {
     viewingProfileMeta,
     fallbackProfileNickname,
     starterPackMeta,
+    curatedListMeta,
   } = options;
   if (activeNav === 'post') {
     if (detailPostMeta?.title) return `${detailPostMeta.title} | ${siteName}`;
@@ -851,6 +905,18 @@ export function resolveCommunityPageTitle(options: {
     }
     if (starterPackMeta?.notFound) {
       return `关注包不存在 - ${siteName}`;
+    }
+    return null;
+  }
+  if (activeNav === 'curated_list') {
+    if (curatedListMeta?.name && curatedListMeta.creatorNickname) {
+      return `${curatedListMeta.name} - ${curatedListMeta.creatorNickname}的策展列表 - ${siteName}`;
+    }
+    if (curatedListMeta?.name) {
+      return `${curatedListMeta.name} - ${siteName}`;
+    }
+    if (curatedListMeta?.notFound) {
+      return `列表不存在或无权访问 - ${siteName}`;
     }
     return null;
   }
