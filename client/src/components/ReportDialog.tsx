@@ -53,6 +53,7 @@ interface ReportDialogProps {
   onSubmitted?: (message: string) => void;
   onQuickMuted?: (authorId: string, authorNickname?: string) => void;
   onQuickBlocked?: (authorId: string, authorNickname?: string) => void;
+  onViewReports?: () => void;
 }
 
 export function ReportDialog({
@@ -62,6 +63,7 @@ export function ReportDialog({
   onSubmitted,
   onQuickMuted,
   onQuickBlocked,
+  onViewReports,
 }: ReportDialogProps) {
   const [reason, setReason] = React.useState<ReportReasonCategory>('spam');
   const [details, setDetails] = React.useState('');
@@ -326,7 +328,22 @@ export function ReportDialog({
                 </Banner>
               )}
 
-              <div className="flex justify-end">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {onViewReports && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="report-view-history-btn"
+                    onClick={() => {
+                      onOpenChange(false);
+                      onViewReports();
+                    }}
+                  >
+                    <Flag className="h-3.5 w-3.5" />
+                    查看举报记录
+                  </Button>
+                )}
                 <Button
                   type="button"
                   size="sm"

@@ -739,7 +739,7 @@ export function buildNotificationMutedWordsFilter(
   );
   return {
     clauses: [
-      `NOT EXISTS (
+      `(${notifAlias}.type = 'report_resolved' OR NOT EXISTS (
         SELECT 1
         FROM user_muted_words mw
         WHERE mw.user_id = ?
@@ -748,7 +748,7 @@ export function buildNotificationMutedWordsFilter(
           AND (mw.expires_at IS NULL OR mw.expires_at > ?)
           AND ${actorScopeSql}
           AND ${targetMatchSql}
-      )`,
+      ))`,
     ],
     params: [recipientId, `"${context}"`, nowIso, recipientId],
   };

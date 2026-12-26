@@ -38,6 +38,7 @@ import { MessageComposer } from '@/components/MessageComposer';
 import { NewDmDialog } from '@/components/NewDmDialog';
 import type { ReportTarget } from '@/components/ReportDialog';
 import type { SafetyActionMenuProps } from '@/components/SafetyActionMenu';
+import type { SafetyListsTab } from '@/components/SafetyListsDialog';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/components/ui/toast-context';
@@ -197,6 +198,7 @@ interface MessagesViewProps {
   initialPeerId?: string | null;
   onOpenPost: (postId: string) => void;
   onOpenUserProfile: (userId: string) => void;
+  onOpenSafetyLists?: (tab?: SafetyListsTab) => void;
   onUnreadUpdated: (totalUnread: number) => void;
   onActivePeerChange?: (hasActivePeer: boolean) => void;
 }
@@ -257,6 +259,7 @@ export function MessagesView({
   initialPeerId,
   onOpenPost,
   onOpenUserProfile,
+  onOpenSafetyLists,
   onUnreadUpdated,
   onActivePeerChange,
 }: MessagesViewProps) {
@@ -3203,6 +3206,9 @@ export function MessagesView({
             onOpenChange={(open) => {
               if (!open) setReportTarget(null);
             }}
+            onViewReports={
+              onOpenSafetyLists ? () => onOpenSafetyLists('reports') : undefined
+            }
           />
         </LazyDialogBoundary>
       )}

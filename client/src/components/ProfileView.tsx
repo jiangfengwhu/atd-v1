@@ -59,6 +59,7 @@ import type { MuteTarget } from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostCard } from '@/components/PostCard';
 import type { ReportTarget } from '@/components/ReportDialog';
+import type { SafetyListsTab } from '@/components/SafetyListsDialog';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -1099,9 +1100,7 @@ interface ProfileViewProps extends PostCardAuthorAndSafetyCallbacks {
   postSync?: PostSyncState | null;
   onRequireAuth: RequireAuthHandler;
   onOpenEditProfile: () => void;
-  onOpenSafetyLists?: (
-    tab?: 'privacy' | 'blocks' | 'mutes' | 'words' | 'threads',
-  ) => void;
+  onOpenSafetyLists?: (tab?: SafetyListsTab) => void;
   onOpenAccountSecurity?: (tab?: 'sessions' | 'email' | 'lifecycle') => void;
   onOpenDataExport?: () => void;
   onOpenPost: (postId: string) => void;
@@ -5214,6 +5213,9 @@ function ProfileViewInner({
                 prev ? applyBlockedProfileState(prev) : prev,
               );
             }}
+            onViewReports={
+              onOpenSafetyLists ? () => onOpenSafetyLists('reports') : undefined
+            }
           />
         </LazyDialogBoundary>
       )}

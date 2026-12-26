@@ -77,6 +77,7 @@ import {
   toQuotedPostSummary,
 } from '@/components/QuotedPostCard';
 import type { ReportTarget } from '@/components/ReportDialog';
+import type { SafetyListsTab } from '@/components/SafetyListsDialog';
 import {
   TICKET_STATUS_META,
   TicketStatusBadge,
@@ -257,6 +258,7 @@ interface PostDetailViewProps {
   onManageBookmarkCollections?: (post: PostItem, e?: React.MouseEvent) => void;
   onToast?: ShowToastFn;
   onOpenAuthor?: (userId: string) => void;
+  onOpenSafetyLists?: (tab?: SafetyListsTab) => void;
   onSelectTag?: (tag: string) => void;
   onPostLoaded?: (
     post: PostItem | null,
@@ -906,6 +908,7 @@ export function PostDetailView({
   onManageBookmarkCollections,
   onToast,
   onOpenAuthor,
+  onOpenSafetyLists,
   onSelectTag,
   onPostLoaded,
 }: PostDetailViewProps) {
@@ -4653,6 +4656,9 @@ export function PostDetailView({
             onQuickBlocked={(_blockedId, nickname) => {
               onToast?.(`已拉黑 ${nickname || '该用户'}`);
             }}
+            onViewReports={
+              onOpenSafetyLists ? () => onOpenSafetyLists('reports') : undefined
+            }
           />
         </LazyDialogBoundary>
       )}

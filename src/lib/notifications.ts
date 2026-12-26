@@ -55,7 +55,8 @@ export type NotificationType =
   | 'quote'
   | 'new_post'
   | 'poll'
-  | 'post_edit';
+  | 'post_edit'
+  | 'report_resolved';
 
 export type NotificationFilterAction = 'accept' | 'filter' | 'drop';
 
@@ -210,9 +211,9 @@ export function evaluateNotificationPolicy(
   actor: NotificationActorProfile,
   nowIso: string = new Date().toISOString(),
 ): NotificationPolicyDecision {
-  // Follow requests are essential account approval actions for private accounts
-  // and must not be suppressed or filtered by source-dimension rules.
-  if (type === 'follow_request') {
+  // Follow requests and report resolution governance notices are essential
+  // system actions and must not be suppressed or filtered by source-dimension rules.
+  if (type === 'follow_request' || type === 'report_resolved') {
     return { action: 'accept', reason: null };
   }
   if (type === 'new_post') {
@@ -414,6 +415,7 @@ export interface UnreadByType {
   new_post: number;
   poll: number;
   post_edit: number;
+  report_resolved: number;
 }
 
 /**
@@ -1552,6 +1554,7 @@ export function mapUnreadByTypeRows(
     new_post: 0,
     poll: 0,
     post_edit: 0,
+    report_resolved: 0,
   };
   for (const row of rows ?? []) {
     if (
@@ -1564,7 +1567,8 @@ export function mapUnreadByTypeRows(
       row.type === 'quote' ||
       row.type === 'new_post' ||
       row.type === 'poll' ||
-      row.type === 'post_edit'
+      row.type === 'post_edit' ||
+      row.type === 'report_resolved'
     ) {
       summary[row.type] = Number(row.cnt ?? 0);
     }
@@ -1762,7 +1766,8 @@ export function sumUnreadByType(unreadByType: UnreadByType): number {
     unreadByType.quote +
     unreadByType.new_post +
     unreadByType.poll +
-    unreadByType.post_edit
+    unreadByType.post_edit +
+    unreadByType.report_resolved
   );
 }
 
@@ -1871,7 +1876,12 @@ export async function createOrUpdateNotification(
   ];
 
   let threadMutedIndex: number | null = null;
-  if (type !== 'follow' && type !== 'follow_request' && postId) {
+  if (
+    type !== 'follow' &&
+    type !== 'follow_request' &&
+    type !== 'report_resolved' &&
+    postId
+  ) {
     threadMutedIndex = precheckStatements.length;
     precheckStatements.push(
       buildIsThreadMutedStatement(env.DB, recipientId, postId, { type }),
@@ -1904,9 +1914,11 @@ export async function createOrUpdateNotification(
 
   const precheckResults = await env.DB.batch(precheckStatements);
 
-  const suppressedByBlockOrMute = Boolean(
-    (precheckResults[0]?.results?.[0] as { ok?: number } | undefined)?.ok,
-  );
+  const suppressedByBlockOrMute =
+    type !== 'report_resolved' &&
+    Boolean(
+      (precheckResults[0]?.results?.[0] as { ok?: number } | undefined)?.ok,
+    );
   if (suppressedByBlockOrMute) {
     return;
   }
@@ -1996,6 +2008,7 @@ export async function createOrUpdateNotification(
   }
 
   if (
+    type !== 'report_resolved' &&
     hasMutedWordRules &&
     (await shouldSuppressNotificationByMutedWords(env.DB, {
       recipientId,

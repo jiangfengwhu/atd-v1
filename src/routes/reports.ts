@@ -2,17 +2,206 @@ import { Hono } from 'hono';
 import { parsePostImages } from '../lib/posts-query';
 import {
   isValidReportReasonCategory,
+  isValidReportStatus,
   isValidReportTargetType,
   REPORT_RATE_LIMIT_MAX_PER_HOUR,
   REPORT_RATE_LIMIT_WINDOW_MS,
   REPORT_REASON_LABELS,
   REPORT_STATUS_LABELS,
+  type ReportReasonCategory,
+  type ReportStatus,
+  type ReportTargetType,
 } from '../lib/safety';
 import { makeContentPreview } from '../lib/validation';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
 
 export const reportRoutes = new Hono<AppEnv>();
+
+const DEFAULT_MY_REPORTS_LIMIT = 20;
+const MAX_MY_REPORTS_LIMIT = 50;
+
+export interface SafeReportSnapshotSummary {
+  targetType: ReportTargetType;
+  authorNickname: string;
+  previewText: string;
+}
+
+export function extractSafeReportSnapshotSummary(
+  targetType: ReportTargetType,
+  rawSnapshot: string | null | undefined,
+): SafeReportSnapshotSummary {
+  let authorNickname = '';
+  let previewText = '';
+
+  if (rawSnapshot) {
+    try {
+      const parsed = JSON.parse(rawSnapshot) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const rawAuthor =
+          targetType === 'user'
+            ? parsed.nickname
+            : targetType === 'message'
+              ? parsed.senderNickname
+              : targetType === 'moderation_list'
+                ? parsed.ownerNickname
+                : parsed.authorNickname;
+        if (typeof rawAuthor === 'string') {
+          authorNickname = makeContentPreview(rawAuthor, 40);
+        }
+
+        const rawText =
+          targetType === 'user'
+            ? parsed.bio
+            : targetType === 'moderation_list'
+              ? [parsed.name, parsed.description]
+                  .filter(
+                    (v): v is string =>
+                      typeof v === 'string' && v.trim().length > 0,
+                  )
+                  .join(' · ')
+              : parsed.content;
+        if (typeof rawText === 'string') {
+          previewText = makeContentPreview(rawText, 120);
+        }
+      }
+    } catch {
+      // Ignore malformed historical snapshots and return empty safe defaults
+    }
+  }
+
+  return {
+    targetType,
+    authorNickname,
+    previewText,
+  };
+}
+
+interface MyReportRow {
+  id: string;
+  target_type: ReportTargetType;
+  target_id: string;
+  reason_category: ReportReasonCategory;
+  details: string;
+  content_snapshot: string;
+  status: ReportStatus;
+  resolution_note: string;
+  handled_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+reportRoutes.get('/mine', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再查看举报记录' }, 401);
+  }
+
+  const rawStatus = (c.req.query('status') ?? 'all').trim();
+  if (rawStatus !== 'all' && !isValidReportStatus(rawStatus)) {
+    return c.json({ error: '举报状态筛选参数无效' }, 400);
+  }
+
+  const limitRaw = c.req.query('limit');
+  const offsetRaw = c.req.query('offset');
+  const parsedLimit =
+    limitRaw !== undefined ? Number(limitRaw) : DEFAULT_MY_REPORTS_LIMIT;
+  const parsedOffset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
+
+  if (
+    !Number.isFinite(parsedLimit) ||
+    !Number.isInteger(parsedLimit) ||
+    parsedLimit < 1
+  ) {
+    return c.json({ error: 'limit 参数无效' }, 400);
+  }
+  if (
+    !Number.isFinite(parsedOffset) ||
+    !Number.isInteger(parsedOffset) ||
+    parsedOffset < 0
+  ) {
+    return c.json({ error: 'offset 参数无效' }, 400);
+  }
+
+  const limit = Math.min(parsedLimit, MAX_MY_REPORTS_LIMIT);
+  const offset = parsedOffset;
+
+  const whereClause =
+    rawStatus === 'all'
+      ? 'WHERE reporter_id = ?'
+      : 'WHERE reporter_id = ? AND status = ?';
+  const listParams: (string | number)[] =
+    rawStatus === 'all'
+      ? [user.id, limit, offset]
+      : [user.id, rawStatus, limit, offset];
+
+  const [listRes, countsRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT id, target_type, target_id, reason_category, details, content_snapshot,
+              status, resolution_note, handled_at, created_at, updated_at
+       FROM content_reports
+       ${whereClause}
+       ORDER BY created_at DESC, id DESC
+       LIMIT ? OFFSET ?`,
+    ).bind(...listParams),
+    c.env.DB.prepare(
+      `SELECT status, COUNT(*) AS cnt
+       FROM content_reports
+       WHERE reporter_id = ?
+       GROUP BY status`,
+    ).bind(user.id),
+  ]);
+
+  const counts = {
+    all: 0,
+    pending: 0,
+    resolved: 0,
+    dismissed: 0,
+  };
+  for (const row of (countsRes.results ?? []) as Array<{
+    status: string;
+    cnt: number;
+  }>) {
+    const cnt = Number(row.cnt ?? 0);
+    if (
+      row.status === 'pending' ||
+      row.status === 'resolved' ||
+      row.status === 'dismissed'
+    ) {
+      counts[row.status] = cnt;
+      counts.all += cnt;
+    }
+  }
+
+  const total = rawStatus === 'all' ? counts.all : counts[rawStatus];
+  const rows = (listRes.results ?? []) as MyReportRow[];
+  const reports = rows.map((row) => ({
+    id: row.id,
+    targetType: row.target_type,
+    targetId: row.target_id,
+    reasonCategory: row.reason_category,
+    reasonLabel:
+      REPORT_REASON_LABELS[row.reason_category] ?? REPORT_REASON_LABELS.other,
+    details: row.details,
+    status: row.status,
+    statusLabel: REPORT_STATUS_LABELS[row.status] ?? row.status,
+    resolutionNote: row.resolution_note,
+    handledAt: row.handled_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    snapshotSummary: extractSafeReportSnapshotSummary(
+      row.target_type,
+      row.content_snapshot,
+    ),
+  }));
+
+  return c.json({
+    reports,
+    total,
+    hasMore: offset + reports.length < total,
+    counts,
+  });
+});
 
 reportRoutes.post('/', async (c) => {
   const user = await getSessionUser(c);

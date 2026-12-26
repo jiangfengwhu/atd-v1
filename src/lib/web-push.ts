@@ -615,7 +615,8 @@ export function buildNotificationWebPushPayload(notification: {
     | 'follow_request'
     | 'new_post'
     | 'poll'
-    | 'post_edit';
+    | 'post_edit'
+    | 'report_resolved';
   postId?: string | null;
   commentId?: string | null;
   contentPreview: string;
@@ -669,6 +670,11 @@ export function buildNotificationWebPushPayload(notification: {
       title = `${actorName} 编辑了动态`;
       body = previewText || '点击查看你转发或收藏动态的最新内容';
       break;
+    case 'report_resolved':
+      title = '举报处理结果通知';
+      body = previewText || '点击前往安全中心查看举报处理结果';
+      url = '/notifications';
+      break;
     case 'follow':
       title = `${actorName} 关注了你`;
       body = '点击查看对方主页';
@@ -696,7 +702,8 @@ export function buildNotificationWebPushPayload(notification: {
   if (
     resolvedPostId &&
     notification.type !== 'follow' &&
-    notification.type !== 'follow_request'
+    notification.type !== 'follow_request' &&
+    notification.type !== 'report_resolved'
   ) {
     const encodedPostId = encodeURIComponent(resolvedPostId);
     if (notification.type === 'post_edit') {
