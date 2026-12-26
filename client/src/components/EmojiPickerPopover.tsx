@@ -264,12 +264,22 @@ export function EmojiPickerPopover({
   const [placement, setPlacement] = React.useState<'top' | 'bottom'>('bottom');
   const [horizontalShift, setHorizontalShift] = React.useState(0);
 
+  const baseId = React.useId();
+  const panelId = `${baseId}-tabpanel`;
+  const getTabId = React.useCallback(
+    (categoryId: EmojiCategory['id']) => `${baseId}-tab-${categoryId}`,
+    [baseId],
+  );
+
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const popoverRef = React.useRef<HTMLDivElement | null>(null);
+  const tabButtonRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
   const emojiButtonRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
   const savedSelectionRef = React.useRef<{ start: number; end: number } | null>(
     null,
   );
+  const capturedOnMouseDownRef = React.useRef(false);
+  const wasOpenRef = React.useRef(false);
   const pendingCaretRef = React.useRef<number | null>(null);
 
   const activeCategoryEmojis = React.useMemo(() => {
@@ -339,12 +349,18 @@ export function EmojiPickerPopover({
     updatePosition();
   }, [open, activeCategoryId, updatePosition]);
 
+  const clearSavedSelection = React.useCallback(() => {
+    savedSelectionRef.current = null;
+    capturedOnMouseDownRef.current = false;
+  }, []);
+
   const closeAndFocusTrigger = React.useCallback(() => {
+    clearSavedSelection();
     setOpen(false);
     window.requestAnimationFrame(() => {
       triggerRef.current?.focus();
     });
-  }, []);
+  }, [clearSavedSelection]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -362,6 +378,7 @@ export function EmojiPickerPopover({
       if (!target) return;
       if (popoverRef.current?.contains(target)) return;
       if (triggerRef.current?.contains(target)) return;
+      clearSavedSelection();
       setOpen(false);
     };
 
@@ -379,16 +396,31 @@ export function EmojiPickerPopover({
       window.removeEventListener('resize', handleViewportChange);
       window.removeEventListener('scroll', handleViewportChange, true);
     };
-  }, [open, closeAndFocusTrigger, updatePosition]);
+  }, [open, closeAndFocusTrigger, clearSavedSelection, updatePosition]);
 
   React.useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      clearSavedSelection();
+      return;
+    }
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      setActiveEmojiIndex(0);
+      const rafId = window.requestAnimationFrame(() => {
+        emojiButtonRefs.current[0]?.focus();
+      });
+      return () => {
+        window.cancelAnimationFrame(rafId);
+      };
+    }
+  }, [open, clearSavedSelection]);
+
+  React.useEffect(() => {
     void activeCategoryId;
     setActiveEmojiIndex(0);
-    window.requestAnimationFrame(() => {
-      emojiButtonRefs.current[0]?.focus();
-    });
-  }, [open, activeCategoryId]);
+    emojiButtonRefs.current.length = activeCategoryEmojis.length;
+  }, [activeCategoryId, activeCategoryEmojis.length]);
 
   const captureTextareaSelection = React.useCallback(() => {
     const el = textareaRef.current;
@@ -404,14 +436,16 @@ export function EmojiPickerPopover({
   const handleToggle = React.useCallback(() => {
     if (disabled) return;
     if (!open) {
-      if (!savedSelectionRef.current) {
+      if (!capturedOnMouseDownRef.current || !savedSelectionRef.current) {
         captureTextareaSelection();
       }
+      capturedOnMouseDownRef.current = false;
       setOpen(true);
     } else {
+      clearSavedSelection();
       setOpen(false);
     }
-  }, [disabled, open, captureTextareaSelection]);
+  }, [disabled, open, captureTextareaSelection, clearSavedSelection]);
 
   const handleSelectEmoji = React.useCallback(
     (emoji: string) => {
@@ -430,7 +464,7 @@ export function EmojiPickerPopover({
         { atomicInsert: true },
       );
 
-      savedSelectionRef.current = null;
+      clearSavedSelection();
       setOpen(false);
 
       if (inserted) {
@@ -445,11 +479,55 @@ export function EmojiPickerPopover({
         });
       }
     },
-    [value, maxLength, onChange, onEmojiInserted, textareaRef],
+    [
+      value,
+      maxLength,
+      onChange,
+      onEmojiInserted,
+      textareaRef,
+      clearSavedSelection,
+    ],
+  );
+
+  const handleTabListKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const total = EMOJI_CATEGORIES.length;
+      if (total === 0) return;
+      const currentIdx = EMOJI_CATEGORIES.findIndex(
+        (cat) => cat.id === activeCategoryId,
+      );
+      const safeCurrentIdx = Math.max(currentIdx, 0);
+
+      let nextIndex: number | null = null;
+      if (e.key === 'ArrowRight') {
+        nextIndex = (safeCurrentIdx + 1) % total;
+      } else if (e.key === 'ArrowLeft') {
+        nextIndex = (safeCurrentIdx - 1 + total) % total;
+      } else if (e.key === 'Home') {
+        nextIndex = 0;
+      } else if (e.key === 'End') {
+        nextIndex = total - 1;
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActiveEmojiIndex(0);
+        emojiButtonRefs.current[0]?.focus();
+        return;
+      }
+
+      if (nextIndex !== null) {
+        e.preventDefault();
+        const nextCategory = EMOJI_CATEGORIES[nextIndex];
+        if (nextCategory) {
+          setActiveCategoryId(nextCategory.id);
+          tabButtonRefs.current[nextIndex]?.focus();
+        }
+      }
+    },
+    [activeCategoryId],
   );
 
   const handleGridKeyDown = React.useCallback(
-    (e: React.KeyboardEvent<HTMLFieldSetElement>) => {
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
       const total = activeCategoryEmojis.length;
       if (total === 0) return;
 
@@ -496,7 +574,10 @@ export function EmojiPickerPopover({
         aria-expanded={open}
         title="插入表情"
         onMouseDown={() => {
-          captureTextareaSelection();
+          if (!open) {
+            captureTextareaSelection();
+            capturedOnMouseDownRef.current = true;
+          }
         }}
         onClick={handleToggle}
         className={cn(
@@ -540,16 +621,23 @@ export function EmojiPickerPopover({
           <div
             role="tablist"
             aria-label="表情分类"
+            onKeyDown={handleTabListKeyDown}
             className="flex items-center gap-0.5 border-b border-line-subtle bg-surface-subtle px-1.5 py-1.5"
           >
-            {EMOJI_CATEGORIES.map((category) => {
+            {EMOJI_CATEGORIES.map((category, idx) => {
               const isSelected = category.id === activeCategoryId;
               return (
                 <button
                   key={category.id}
+                  ref={(node) => {
+                    tabButtonRefs.current[idx] = node;
+                  }}
+                  id={getTabId(category.id)}
                   type="button"
                   role="tab"
+                  tabIndex={isSelected ? 0 : -1}
                   aria-selected={isSelected}
+                  aria-controls={panelId}
                   data-testid={`${testIdPrefix}-tab-${category.id}`}
                   onClick={() => setActiveCategoryId(category.id)}
                   className={cn(
@@ -568,8 +656,10 @@ export function EmojiPickerPopover({
             })}
           </div>
 
-          <fieldset
-            aria-label="表情列表"
+          <div
+            id={panelId}
+            role="tabpanel"
+            aria-labelledby={getTabId(activeCategoryId)}
             onKeyDown={handleGridKeyDown}
             className="m-0 grid max-h-48 grid-cols-8 gap-0.5 overflow-y-auto border-0 p-2"
           >
@@ -597,7 +687,7 @@ export function EmojiPickerPopover({
                 </button>
               );
             })}
-          </fieldset>
+          </div>
 
           <div className="flex items-center justify-between border-t border-line-subtle bg-surface-subtle px-3 py-1.5 text-[11px] text-ink-muted">
             <span>↑↓←→ 移动 · Enter 插入</span>
