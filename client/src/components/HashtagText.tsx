@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { LazyMenuBoundary } from '@/components/LazyBoundaries';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import type { PostMentionItem } from '@/lib/api';
 import { getPerfHook } from '@/lib/perfHook';
@@ -54,6 +55,7 @@ function MentionHoverWrapper({
   }, []);
 
   React.useEffect(() => {
+    void activated;
     const el = triggerRef.current;
     if (!el) return;
 
@@ -113,7 +115,7 @@ function MentionHoverWrapper({
       el.removeEventListener('focusin', handleFocusIn);
       el.removeEventListener('focusout', handleFocusOut);
     };
-  }, [clearFocusTimer]);
+  }, [activated, clearFocusTimer]);
 
   const idleSpan = (
     <span ref={triggerRef} className="inline-flex items-center align-middle">
@@ -126,28 +128,38 @@ function MentionHoverWrapper({
   }
 
   return (
-    <React.Suspense fallback={idleSpan}>
-      <LazyUserHoverCard
-        userId={mention.userId}
-        initialUser={{
-          nickname: mention.nickname,
-          isOfficial: mention.isOfficial,
-          officialBadge: mention.officialBadge,
-        }}
-        initialOpenTriggerRef={pendingTriggerRef}
-        onOpenProfile={(uid) => {
-          if (onSelectMention) {
-            onSelectMention(mention, {
-              stopPropagation: () => {},
-            } as React.MouseEvent);
-          } else if (uid) {
-            window.history.pushState(null, '', buildUserHref(uid));
-          }
-        }}
-      >
-        {children}
-      </LazyUserHoverCard>
-    </React.Suspense>
+    <LazyMenuBoundary
+      fallback={idleSpan}
+      resetKeys={[mention.userId]}
+      onError={() => {
+        activatingRef.current = false;
+        pendingTriggerRef.current = null;
+        setActivated(false);
+      }}
+    >
+      <React.Suspense fallback={idleSpan}>
+        <LazyUserHoverCard
+          userId={mention.userId}
+          initialUser={{
+            nickname: mention.nickname,
+            isOfficial: mention.isOfficial,
+            officialBadge: mention.officialBadge,
+          }}
+          initialOpenTriggerRef={pendingTriggerRef}
+          onOpenProfile={(uid) => {
+            if (onSelectMention) {
+              onSelectMention(mention, {
+                stopPropagation: () => {},
+              } as React.MouseEvent);
+            } else if (uid) {
+              window.history.pushState(null, '', buildUserHref(uid));
+            }
+          }}
+        >
+          {children}
+        </LazyUserHoverCard>
+      </React.Suspense>
+    </LazyMenuBoundary>
   );
 }
 

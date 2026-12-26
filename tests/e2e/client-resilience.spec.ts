@@ -272,4 +272,63 @@ test.describe
       await expect(dialogError).toBeHidden();
       await expect(page.getByTestId('feed-sort-bar')).toBeVisible();
     });
+
+    test('7. 信息流配图灯箱与投票卡片分片失败时局部隔离降级，不中断列表浏览', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      const email = makeEmail('resilience-feed-lazy');
+      await loginUser(page.request, email, '信息流容错测试');
+
+      const pollText = `信息流投票容错测试 ${Date.now()}`;
+      const createPollRes = await page.request.post('/api/posts', {
+        data: {
+          content: pollText,
+          visibility: 'public',
+          poll: {
+            options: ['选项甲', '选项乙'],
+            multiple: false,
+            durationSeconds: 86400,
+          },
+        },
+      });
+      expect(createPollRes.status()).toBe(201);
+
+      await page.route('**/assets/PostPollCard-*.js', async (route) => {
+        await route.abort('failed');
+      });
+      await page.route('**/assets/ImageLightboxDialog-*.js', async (route) => {
+        await route.abort('failed');
+      });
+
+      await page.goto('/');
+      await expect(page.getByText(pollText)).toBeVisible({ timeout: 10000 });
+
+      const sectionError = page.getByTestId('error-boundary-section').first();
+      await expect(sectionError).toBeVisible({ timeout: 5000 });
+      await expect(sectionError).toContainText('投票卡片加载失败');
+
+      await page.screenshot({
+        path: '/tmp/resilience-feed-poll-section-boundary.png',
+      });
+
+      const firstImageTrigger = page
+        .getByTestId('post-image-lightbox-trigger')
+        .first();
+      await expect(firstImageTrigger).toBeVisible({ timeout: 5000 });
+      await firstImageTrigger.click();
+      const dialogError = page.getByTestId('error-boundary-dialog');
+      await expect(dialogError).toBeVisible({ timeout: 5000 });
+      await expect(dialogError).toContainText('图片预览加载失败');
+
+      await page.screenshot({
+        path: '/tmp/resilience-lightbox-dialog-boundary.png',
+      });
+
+      await dialogError
+        .getByRole('button', { name: '关闭', exact: true })
+        .click();
+      await expect(dialogError).toBeHidden();
+      await expect(page.getByText(pollText)).toBeVisible();
+    });
   });

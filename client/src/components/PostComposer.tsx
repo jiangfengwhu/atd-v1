@@ -29,6 +29,7 @@ import type { ComposerAutocompleteBridge } from '@/components/ComposerAutocomple
 import type { ComposerPollOptionItem } from '@/components/ComposerPollEditor';
 import {
   getLazyMenuErrorMessage,
+  LazyDialogBoundary,
   LazyMenuBoundary,
 } from '@/components/LazyBoundaries';
 import { LazyEmojiPickerPopover } from '@/components/LazyEmojiPickerPopover';
@@ -4739,7 +4740,12 @@ export function PostComposer({
       </form>
 
       {scheduledQueueOpen && (
-        <React.Suspense fallback={null}>
+        <LazyDialogBoundary
+          resetKeys={[scheduledQueueOpen]}
+          onClose={() => setScheduledQueueOpen(false)}
+          title="定时发布列表加载失败"
+          description="定时队列弹窗暂时无法加载，当前草稿内容仍已保留。"
+        >
           <ScheduledPostsDialog
             open={scheduledQueueOpen}
             onClose={() => setScheduledQueueOpen(false)}
@@ -4749,11 +4755,16 @@ export function PostComposer({
               void refreshScheduledCounts();
             }}
           />
-        </React.Suspense>
+        </LazyDialogBoundary>
       )}
 
       {cropTarget?.file && (
-        <React.Suspense fallback={null}>
+        <LazyDialogBoundary
+          resetKeys={[cropTarget.id, cropTarget.previewUrl]}
+          onClose={() => setCropTargetId(null)}
+          title="图片裁剪弹窗加载失败"
+          description="裁剪工具暂时无法加载，当前草稿与配图仍已保留。"
+        >
           <ImageCropDialog
             open={Boolean(cropTarget)}
             imageSrc={cropTarget.previewUrl}
@@ -4770,11 +4781,21 @@ export function PostComposer({
               setCropTargetId(null);
             }}
           />
-        </React.Suspense>
+        </LazyDialogBoundary>
       )}
 
       {activeFocusTarget && (
-        <React.Suspense fallback={null}>
+        <LazyDialogBoundary
+          resetKeys={[
+            activeFocusTarget.type,
+            activeFocusTarget.type === 'auto'
+              ? activeFocusTarget.imageSrc
+              : activeFocusTarget.id,
+          ]}
+          onClose={() => setFocusTarget(null)}
+          title="图片焦点设置加载失败"
+          description="焦点设置弹窗暂时无法加载，当前草稿与配图仍已保留。"
+        >
           <ImageFocalPointDialog
             open={Boolean(activeFocusTarget)}
             imageSrc={activeFocusTarget.imageSrc}
@@ -4794,7 +4815,7 @@ export function PostComposer({
               setFocusTarget(null);
             }}
           />
-        </React.Suspense>
+        </LazyDialogBoundary>
       )}
     </>
   );

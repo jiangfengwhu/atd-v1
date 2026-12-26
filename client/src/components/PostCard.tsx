@@ -37,6 +37,7 @@ import {
   LazySafetyActionMenu,
   LazySharePostMenu,
 } from '@/components/LazyActionMenu';
+import { LazySectionBoundary } from '@/components/LazyBoundaries';
 import { LinkPreview } from '@/components/LinkPreview';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import {
@@ -665,7 +666,10 @@ export const PostCard = React.memo(function PostCard({
 
                 {/* Media Images or Poll */}
                 {post.poll ? (
-                  <React.Suspense
+                  <LazySectionBoundary
+                    resetKeys={[post.id, post.poll.id]}
+                    title="投票卡片加载失败"
+                    description="该投票模块暂时无法加载，动态正文与其他信息流内容仍可正常浏览。"
                     fallback={
                       <div
                         aria-hidden="true"
@@ -681,7 +685,7 @@ export const PostCard = React.memo(function PostCard({
                       onPollUpdated={onPollUpdated}
                       onToast={onToast}
                     />
-                  </React.Suspense>
+                  </LazySectionBoundary>
                 ) : postImages.length > 0 && !shouldFallbackToLinkPreview ? (
                   <PostImagesGrid
                     key={imagesKey || post.id}

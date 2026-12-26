@@ -18,6 +18,7 @@ import {
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ContentWarningBanner } from '@/components/ContentWarningBanner';
+import { LazyDialogBoundary } from '@/components/LazyBoundaries';
 import {
   normalizePostImages,
   PostImagesGrid,
@@ -849,7 +850,12 @@ export function PostEditHistoryDialog({
       </DialogContent>
 
       {lightboxState && (
-        <React.Suspense fallback={null}>
+        <LazyDialogBoundary
+          resetKeys={[lightboxState.index, lightboxState.images.length]}
+          onClose={() => setLightboxState(null)}
+          title="历史配图预览加载失败"
+          description="图片灯箱暂时无法加载，编辑历史记录仍可正常浏览。"
+        >
           <ImageLightboxDialog
             open={true}
             onOpenChange={(nextOpen) => {
@@ -862,7 +868,7 @@ export function PostEditHistoryDialog({
             fallbackAlt="历史配图预览"
             returnFocusRef={lightboxTriggerRef}
           />
-        </React.Suspense>
+        </LazyDialogBoundary>
       )}
     </Dialog>
   );
