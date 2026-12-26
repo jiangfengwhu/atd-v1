@@ -46,12 +46,15 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { ComposerPublishSettingsPopover } from '@/components/ComposerPublishSettingsPopover';
-import { EmojiPickerPopover } from '@/components/EmojiPickerPopover';
 import {
   HashtagPopover,
   useHashtagPopoverPlacement,
 } from '@/components/HashtagPopover';
+import {
+  getLazyMenuErrorMessage,
+  LazyMenuBoundary,
+} from '@/components/LazyBoundaries';
+import { LazyEmojiPickerPopover } from '@/components/LazyEmojiPickerPopover';
 import {
   MentionPopover,
   useMentionPopoverPlacement,
@@ -67,7 +70,6 @@ import {
   QuotedPostCard,
   toQuotedPostSummary,
 } from '@/components/QuotedPostCard';
-import { UserHoverCard } from '@/components/UserHoverCard';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
@@ -183,6 +185,90 @@ const ScheduledPostsDialog = React.lazy(() =>
     default: m.ScheduledPostsDialog,
   })),
 );
+
+const loadComposerPublishSettingsPopover = () =>
+  import('@/components/ComposerPublishSettingsPopover');
+
+const LazyComposerPublishSettingsPopover = React.lazy(() =>
+  loadComposerPublishSettingsPopover().then((m) => ({
+    default: m.ComposerPublishSettingsPopover,
+  })),
+);
+
+const loadUserHoverCard = () => import('@/components/UserHoverCard');
+
+const LazyUserHoverCard = React.lazy(() =>
+  loadUserHoverCard().then((m) => ({
+    default: m.UserHoverCard,
+  })),
+);
+
+function LazyComposerUserHoverCard({
+  userId,
+  initialUser,
+  children,
+}: {
+  userId: string;
+  initialUser: MentionCandidateItem;
+  children: React.ReactNode;
+}) {
+  const [activated, setActivated] = React.useState(false);
+  const triggerRef = React.useRef<HTMLSpanElement | null>(null);
+  const pendingTriggerRef = React.useRef<'hover' | 'focus' | null>(null);
+
+  React.useEffect(() => {
+    const el = triggerRef.current;
+    if (!el || activated) return;
+
+    const handlePointerEnter = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') return;
+      pendingTriggerRef.current = 'hover';
+      setActivated(true);
+    };
+
+    const handleFocusIn = () => {
+      pendingTriggerRef.current = 'focus';
+      setActivated(true);
+    };
+
+    el.addEventListener('pointerenter', handlePointerEnter);
+    el.addEventListener('focusin', handleFocusIn);
+    return () => {
+      el.removeEventListener('pointerenter', handlePointerEnter);
+      el.removeEventListener('focusin', handleFocusIn);
+    };
+  }, [activated]);
+
+  const idleSpan = (
+    <span ref={triggerRef} className="inline-flex items-center align-middle">
+      {children}
+    </span>
+  );
+
+  if (!activated) {
+    return idleSpan;
+  }
+
+  return (
+    <LazyMenuBoundary
+      fallback={idleSpan}
+      onError={() => {
+        setActivated(false);
+        pendingTriggerRef.current = null;
+      }}
+    >
+      <React.Suspense fallback={idleSpan}>
+        <LazyUserHoverCard
+          userId={userId}
+          initialUser={initialUser}
+          initialOpenTriggerRef={pendingTriggerRef}
+        >
+          {children}
+        </LazyUserHoverCard>
+      </React.Suspense>
+    </LazyMenuBoundary>
+  );
+}
 
 const MIN_POLL_OPTIONS = 2;
 const MAX_POLL_OPTIONS = 4;
@@ -4275,7 +4361,7 @@ export function PostComposer({
                   提及预览：
                 </span>
                 {resolvedMentionsInEditor.map((item) => (
-                  <UserHoverCard
+                  <LazyComposerUserHoverCard
                     key={item.id}
                     userId={item.id}
                     initialUser={item}
@@ -4296,7 +4382,7 @@ export function PostComposer({
                         <OfficialBadge label={item.officialBadge} />
                       )}
                     </button>
-                  </UserHoverCard>
+                  </LazyComposerUserHoverCard>
                 ))}
                 {hasOfficialMentionInEditor && (
                   <span
@@ -5138,7 +5224,7 @@ export function PostComposer({
                         )}
                       </button>
 
-                      <EmojiPickerPopover
+                      <LazyEmojiPickerPopover
                         value={content}
                         onChange={setContent}
                         textareaRef={textareaRef}
@@ -5209,6 +5295,16 @@ export function PostComposer({
                       <button
                         ref={publishSettingsTriggerRef}
                         type="button"
+                        onPointerEnter={() => {
+                          void loadComposerPublishSettingsPopover().catch(
+                            () => {},
+                          );
+                        }}
+                        onFocus={() => {
+                          void loadComposerPublishSettingsPopover().catch(
+                            () => {},
+                          );
+                        }}
                         onClick={() => setPublishSettingsOpen((prev) => !prev)}
                         disabled={submitting}
                         data-testid="composer-publish-settings-button"
@@ -5297,32 +5393,56 @@ export function PostComposer({
                     </div>
                   </div>
 
-                  <ComposerPublishSettingsPopover
-                    open={publishSettingsOpen}
-                    onClose={() => setPublishSettingsOpen(false)}
-                    triggerRef={publishSettingsTriggerRef}
-                    compact={compact}
-                    submitting={submitting}
-                    userId={userId}
-                    visibility={visibility}
-                    onVisibilityChange={setVisibility}
-                    isQuotingFollowersOnly={isQuotingFollowersOnly}
-                    replyPolicy={replyPolicy}
-                    onReplyPolicyChange={setReplyPolicy}
-                    quotePolicy={quotePolicy}
-                    onQuotePolicyChange={setQuotePolicy}
-                    isThreadMode={isThreadMode}
-                    scheduleEnabled={scheduleEnabled}
-                    editingScheduledId={editingScheduledId}
-                    scheduledAtLocal={scheduledAtLocal}
-                    onScheduledAtLocalChange={setScheduledAtLocal}
-                    localTimeZoneLabel={localTimeZoneLabel}
-                    scheduledTotalCount={scheduledTotalCount}
-                    onToggleSchedule={handleToggleSchedule}
-                    onDisableSchedule={handleDisableSchedule}
-                    onOpenScheduledQueue={() => setScheduledQueueOpen(true)}
-                    onClearError={() => setError(null)}
-                  />
+                  {publishSettingsOpen && (
+                    <LazyMenuBoundary
+                      resetKeys={[publishSettingsOpen]}
+                      onError={(_err, chunkError) => {
+                        setPublishSettingsOpen(false);
+                        setError(getLazyMenuErrorMessage(chunkError));
+                      }}
+                    >
+                      <React.Suspense
+                        fallback={
+                          <div
+                            role="status"
+                            aria-live="polite"
+                            className="absolute right-0 top-full z-40 mt-2 flex w-[320px] max-w-[calc(100vw-24px)] items-center justify-center rounded-2xl border border-line-subtle bg-surface-elevated py-8 shadow-xl"
+                          >
+                            <Loader2 className="h-5 w-5 animate-spin text-accent" />
+                          </div>
+                        }
+                      >
+                        <LazyComposerPublishSettingsPopover
+                          open={publishSettingsOpen}
+                          onClose={() => setPublishSettingsOpen(false)}
+                          triggerRef={publishSettingsTriggerRef}
+                          compact={compact}
+                          submitting={submitting}
+                          userId={userId}
+                          visibility={visibility}
+                          onVisibilityChange={setVisibility}
+                          isQuotingFollowersOnly={isQuotingFollowersOnly}
+                          replyPolicy={replyPolicy}
+                          onReplyPolicyChange={setReplyPolicy}
+                          quotePolicy={quotePolicy}
+                          onQuotePolicyChange={setQuotePolicy}
+                          isThreadMode={isThreadMode}
+                          scheduleEnabled={scheduleEnabled}
+                          editingScheduledId={editingScheduledId}
+                          scheduledAtLocal={scheduledAtLocal}
+                          onScheduledAtLocalChange={setScheduledAtLocal}
+                          localTimeZoneLabel={localTimeZoneLabel}
+                          scheduledTotalCount={scheduledTotalCount}
+                          onToggleSchedule={handleToggleSchedule}
+                          onDisableSchedule={handleDisableSchedule}
+                          onOpenScheduledQueue={() =>
+                            setScheduledQueueOpen(true)
+                          }
+                          onClearError={() => setError(null)}
+                        />
+                      </React.Suspense>
+                    </LazyMenuBoundary>
+                  )}
                 </div>
               );
             })()}

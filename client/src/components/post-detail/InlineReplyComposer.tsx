@@ -1,6 +1,6 @@
 import { CornerDownRight, Loader2 } from 'lucide-react';
 import * as React from 'react';
-import { EmojiPickerPopover } from '@/components/EmojiPickerPopover';
+import { LazyEmojiPickerPopover } from '@/components/LazyEmojiPickerPopover';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import { Button } from '@/components/ui/button';
 import { getSubmitShortcutLabel } from '@/lib/platform';
@@ -70,7 +70,7 @@ export const InlineReplyComposer = React.memo(function InlineReplyComposer({
         />
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-2">
           <div className="flex items-center gap-2">
-            <EmojiPickerPopover
+            <LazyEmojiPickerPopover
               value={replyText}
               onChange={setReplyText}
               textareaRef={replyTextareaRef}

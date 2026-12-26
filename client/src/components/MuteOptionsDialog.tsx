@@ -10,18 +10,10 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { ApiError, api } from '@/lib/api';
+import { MUTE_DURATION_OPTIONS } from '@/lib/muteOptions';
 import { emitSafetySync } from '@/lib/safetySync';
 
-export const MUTE_DURATION_OPTIONS: Array<{
-  label: string;
-  shortLabel: string;
-  hours: number | null;
-}> = [
-  { label: '永久屏蔽（直到手动解除）', shortLabel: '永久', hours: null },
-  { label: '24 小时', shortLabel: '24 小时', hours: 24 },
-  { label: '7 天', shortLabel: '7 天', hours: 24 * 7 },
-  { label: '30 天', shortLabel: '30 天', hours: 24 * 30 },
-];
+export { MUTE_DURATION_OPTIONS };
 
 const DURATION_OPTIONS = MUTE_DURATION_OPTIONS;
 

@@ -238,6 +238,8 @@ export interface EmojiPickerPopoverProps {
   className?: string;
   buttonClassName?: string;
   onEmojiInserted?: (emoji: string) => void;
+  defaultOpen?: boolean;
+  initialSelection?: { start: number; end: number } | null;
 }
 
 export function EmojiPickerPopover({
@@ -253,8 +255,10 @@ export function EmojiPickerPopover({
   className,
   buttonClassName,
   onEmojiInserted,
+  defaultOpen = false,
+  initialSelection = null,
 }: EmojiPickerPopoverProps) {
-  const [open, setOpen] = React.useState(false);
+  const [open, setOpen] = React.useState(defaultOpen);
   const [activeCategoryId, setActiveCategoryId] =
     React.useState<EmojiCategory['id']>('frequent');
   const [recentEmojis, setRecentEmojis] = React.useState<string[]>(() =>
@@ -276,7 +280,7 @@ export function EmojiPickerPopover({
   const tabButtonRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
   const emojiButtonRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
   const savedSelectionRef = React.useRef<{ start: number; end: number } | null>(
-    null,
+    initialSelection,
   );
   const capturedOnMouseDownRef = React.useRef(false);
   const wasOpenRef = React.useRef(false);

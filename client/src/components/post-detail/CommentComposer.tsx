@@ -1,6 +1,6 @@
 import { AtSign, Loader2, Send } from 'lucide-react';
 import * as React from 'react';
-import { EmojiPickerPopover } from '@/components/EmojiPickerPopover';
+import { LazyEmojiPickerPopover } from '@/components/LazyEmojiPickerPopover';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import { Button } from '@/components/ui/button';
 import { getSubmitShortcutLabel } from '@/lib/platform';
@@ -9,6 +9,8 @@ export interface CommentComposerProps {
   submitting: boolean;
   placeholder: string;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
+  focusRequestId?: number;
+  onFocusRequestConsumed?: () => void;
   onSubmitComment: (text: string) => Promise<boolean>;
 }
 
@@ -16,12 +18,37 @@ export const CommentComposer = React.memo(function CommentComposer({
   submitting,
   placeholder,
   textareaRef,
+  focusRequestId = 0,
+  onFocusRequestConsumed,
   onSubmitComment,
 }: CommentComposerProps) {
   const [commentText, setCommentText] = React.useState('');
   const internalTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const commentTextareaRef = textareaRef ?? internalTextareaRef;
   const submitShortcutLabel = React.useMemo(() => getSubmitShortcutLabel(), []);
+  const onFocusRequestConsumedRef = React.useRef(onFocusRequestConsumed);
+  onFocusRequestConsumedRef.current = onFocusRequestConsumed;
+
+  React.useEffect(() => {
+    if (focusRequestId <= 0) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const textarea = commentTextareaRef.current;
+      if (textarea) {
+        const prefersReducedMotion =
+          window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ??
+          false;
+        textarea.scrollIntoView({
+          block: 'center',
+          behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        });
+        textarea.focus();
+      }
+      onFocusRequestConsumedRef.current?.();
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [focusRequestId, commentTextareaRef]);
 
   const submitDraft = React.useCallback(async () => {
     if (submitting) return;
@@ -95,7 +122,7 @@ export const CommentComposer = React.memo(function CommentComposer({
               <AtSign className="h-3.5 w-3.5" />
               <span>提及</span>
             </button>
-            <EmojiPickerPopover
+            <LazyEmojiPickerPopover
               value={commentText}
               onChange={setCommentText}
               textareaRef={commentTextareaRef}

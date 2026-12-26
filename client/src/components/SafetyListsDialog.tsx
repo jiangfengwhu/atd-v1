@@ -19,10 +19,23 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { CsvImportDialog } from '@/components/CsvImportDialog';
-import { MUTE_DURATION_OPTIONS } from '@/components/MuteOptionsDialog';
+import {
+  LazyDialogBoundary,
+  LazySectionBoundary,
+} from '@/components/LazyBoundaries';
 import { OfficialBadge } from '@/components/OfficialBadge';
-import { PrivacyAccountSection } from '@/components/PrivacyAccountSection';
+
+const LazyCsvImportDialog = React.lazy(() =>
+  import('@/components/CsvImportDialog').then((m) => ({
+    default: m.CsvImportDialog,
+  })),
+);
+
+const LazyPrivacyAccountSection = React.lazy(() =>
+  import('@/components/PrivacyAccountSection').then((m) => ({
+    default: m.PrivacyAccountSection,
+  })),
+);
 
 const ModerationListsTabPanel = React.lazy(() =>
   import('@/components/ModerationListsTabPanel').then((m) => ({
@@ -65,6 +78,7 @@ import {
   ExportRateLimitError,
   formatExportCooldown,
 } from '@/lib/exportApi';
+import { MUTE_DURATION_OPTIONS } from '@/lib/muteOptions';
 import { emitSafetySync } from '@/lib/safetySync';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
@@ -1262,58 +1276,83 @@ export function SafetyListsPanel({
 
         {user && (
           <Tabs.Content value="privacy" className="space-y-4">
-            <PrivacyAccountSection
-              active={active}
-              user={user}
-              onPrivacyUpdated={onPrivacyUpdated}
-              onPostSubscriptionPolicyUpdated={onPostSubscriptionPolicyUpdated}
-              onFollowRequestsCountChange={setFollowRequestsTotal}
-              onOpenUserProfile={(targetUserId) => {
-                onRequestClose?.();
-                onOpenUser?.(targetUserId);
-              }}
-              onNotify={(msg, tone) => onChanged?.(msg, tone)}
-            />
+            {active && tab === 'privacy' && (
+              <LazySectionBoundary
+                resetKeys={[active, tab, user.id]}
+                title="隐私设置加载失败"
+                fallback={
+                  <div className="flex items-center justify-center py-10">
+                    <Loader2 className="h-5 w-5 animate-spin text-accent" />
+                  </div>
+                }
+              >
+                <LazyPrivacyAccountSection
+                  active={active}
+                  user={user}
+                  onPrivacyUpdated={onPrivacyUpdated}
+                  onPostSubscriptionPolicyUpdated={
+                    onPostSubscriptionPolicyUpdated
+                  }
+                  onFollowRequestsCountChange={setFollowRequestsTotal}
+                  onOpenUserProfile={(targetUserId) => {
+                    onRequestClose?.();
+                    onOpenUser?.(targetUserId);
+                  }}
+                  onNotify={(msg, tone) => onChanged?.(msg, tone)}
+                />
+              </LazySectionBoundary>
+            )}
           </Tabs.Content>
         )}
 
         <Tabs.Content value="moderation_lists" className="space-y-4">
-          <React.Suspense
-            fallback={
-              <div className="flex items-center justify-center py-10">
-                <Loader2 className="h-5 w-5 animate-spin text-accent" />
-              </div>
-            }
-          >
-            <ModerationListsTabPanel
-              active={active && tab === 'moderation_lists'}
-              onOpenUser={onOpenUser}
-              onOpenModerationList={onOpenModerationList}
-              onRequestClose={onRequestClose}
-              onChanged={onChanged}
-              onCountsUpdated={setModerationListsCount}
-            />
-          </React.Suspense>
+          {active && tab === 'moderation_lists' && (
+            <LazySectionBoundary
+              resetKeys={[active, tab]}
+              title="治理名单加载失败"
+              fallback={
+                <div className="flex items-center justify-center py-10">
+                  <Loader2 className="h-5 w-5 animate-spin text-accent" />
+                </div>
+              }
+            >
+              <ModerationListsTabPanel
+                active={active && tab === 'moderation_lists'}
+                onOpenUser={onOpenUser}
+                onOpenModerationList={onOpenModerationList}
+                onRequestClose={onRequestClose}
+                onChanged={onChanged}
+                onCountsUpdated={setModerationListsCount}
+              />
+            </LazySectionBoundary>
+          )}
         </Tabs.Content>
       </Tabs.Root>
 
-      <CsvImportDialog
-        open={importTarget !== null}
-        category={importTarget?.category ?? null}
-        title={importTarget?.title ?? ''}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) {
-            setImportTarget(null);
-          }
-        }}
-        onImported={(res) => {
-          if (getEffectiveImportChanges(res.summary) > 0) {
-            void loadLists();
-            emitSafetySyncForCsvImport(res, user?.id ?? '');
-          }
-        }}
-        onToast={(msg, variant = 'success') => onChanged?.(msg, variant)}
-      />
+      {importTarget !== null && (
+        <LazyDialogBoundary
+          resetKeys={[importTarget.category]}
+          onClose={() => setImportTarget(null)}
+        >
+          <LazyCsvImportDialog
+            open
+            category={importTarget.category}
+            title={importTarget.title}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) {
+                setImportTarget(null);
+              }
+            }}
+            onImported={(res) => {
+              if (getEffectiveImportChanges(res.summary) > 0) {
+                void loadLists();
+                emitSafetySyncForCsvImport(res, user?.id ?? '');
+              }
+            }}
+            onToast={(msg, variant = 'success') => onChanged?.(msg, variant)}
+          />
+        </LazyDialogBoundary>
+      )}
     </div>
   );
 }
