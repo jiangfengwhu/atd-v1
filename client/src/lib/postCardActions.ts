@@ -3,6 +3,8 @@ import type { PostItem } from '@/lib/api';
 export interface PostCardAuthorAndSafetyCallbacks {
   onAddAuthorToList?: (author: PostItem['author']) => void;
   onToggleMuteThread?: (post: PostItem) => void;
+  onHidePost?: (post: PostItem) => Promise<void> | void;
+  onUnhidePost?: (post: PostItem) => Promise<void> | void;
   onMuteAuthor?: (author: PostItem['author']) => void;
   onBlockAuthor?: (author: PostItem['author']) => void;
   onReportPost?: (post: PostItem) => void;
@@ -22,6 +24,12 @@ export function buildPostCardAuthorAndSafetyProps(
   }
   if (callbacks.onToggleMuteThread) {
     props.onToggleMuteThread = callbacks.onToggleMuteThread;
+  }
+  if (callbacks.onHidePost) {
+    props.onHidePost = callbacks.onHidePost;
+  }
+  if (callbacks.onUnhidePost) {
+    props.onUnhidePost = callbacks.onUnhidePost;
   }
   if (callbacks.onMuteAuthor) {
     props.onMuteAuthor = callbacks.onMuteAuthor;

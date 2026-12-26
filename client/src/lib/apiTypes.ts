@@ -336,6 +336,7 @@ export interface PostItem {
   bookmarkedByMe: boolean;
   repostedByMe?: boolean;
   isThreadMuted?: boolean;
+  isHiddenByMe?: boolean;
   isPinned?: boolean;
   pinOrder?: number | null;
   quotedPost?: QuotedPostSummary | null;
@@ -1132,6 +1133,29 @@ export interface MuteThreadResponse {
 
 export interface MutedThreadsListResponse {
   threads: MutedThreadItem[];
+  total: number;
+  hasMore: boolean;
+}
+
+export interface HiddenPostItem {
+  postId: string;
+  hiddenAt: string;
+  contentPreview: string;
+  imageUrl: string;
+  contentWarning?: string;
+  isSensitive?: boolean;
+  postCreatedAt: string;
+  author: PostAuthor;
+}
+
+export interface HidePostResponse {
+  ok: true;
+  postId: string;
+  isHiddenByMe: boolean;
+}
+
+export interface HiddenPostsListResponse {
+  posts: HiddenPostItem[];
   total: number;
   hasMore: boolean;
 }

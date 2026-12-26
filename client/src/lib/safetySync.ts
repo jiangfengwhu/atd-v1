@@ -13,6 +13,8 @@ export type SafetyAction =
   | 'muted_word_delete'
   | 'thread_mute'
   | 'thread_unmute'
+  | 'post_hide'
+  | 'post_unhide'
   | 'moderation_list_subscribe'
   | 'moderation_list_update'
   | 'moderation_list_unsubscribe'
@@ -48,6 +50,10 @@ export function isMutedWordSafetyAction(action: SafetyAction): boolean {
 
 export function isThreadMuteSafetyAction(action: SafetyAction): boolean {
   return action === 'thread_mute' || action === 'thread_unmute';
+}
+
+export function isPostHideSafetyAction(action: SafetyAction): boolean {
+  return action === 'post_hide' || action === 'post_unhide';
 }
 
 export function isModerationListSafetyAction(action: SafetyAction): boolean {

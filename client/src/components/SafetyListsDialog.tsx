@@ -4,6 +4,7 @@ import {
   BellOff,
   Check,
   Download,
+  EyeOff,
   Flag,
   Hash,
   Layers,
@@ -61,6 +62,7 @@ import {
   ApiError,
   api,
   type BlockedUserItem,
+  type HiddenPostItem,
   type MutedThreadItem,
   type MutedUserItem,
   type MutedWordAction,
@@ -338,6 +340,7 @@ export type SafetyListsTab =
   | 'mutes'
   | 'words'
   | 'threads'
+  | 'hidden_posts'
   | 'moderation_lists'
   | 'reports';
 
@@ -690,6 +693,11 @@ export function SafetyListsPanel({
   const [mutedThreadsTotal, setMutedThreadsTotal] = React.useState(0);
   const [mutedThreadsHasMore, setMutedThreadsHasMore] = React.useState(false);
   const [loadingMoreThreads, setLoadingMoreThreads] = React.useState(false);
+  const [hiddenPosts, setHiddenPosts] = React.useState<HiddenPostItem[]>([]);
+  const [hiddenPostsTotal, setHiddenPostsTotal] = React.useState(0);
+  const [hiddenPostsHasMore, setHiddenPostsHasMore] = React.useState(false);
+  const [loadingMoreHiddenPosts, setLoadingMoreHiddenPosts] =
+    React.useState(false);
   const [maxMutedWords, setMaxMutedWords] = React.useState(
     DEFAULT_MAX_MUTED_WORDS,
   );
@@ -764,12 +772,14 @@ export function SafetyListsPanel({
     setLoading(true);
     setError(null);
     try {
-      const [blocksRes, mutesRes, wordsRes, threadsRes] = await Promise.all([
-        api.listBlockedUsers(),
-        api.listMutedUsers(),
-        api.listMutedWords(),
-        api.listMutedThreads({ limit: 20, offset: 0 }),
-      ]);
+      const [blocksRes, mutesRes, wordsRes, threadsRes, hiddenPostsRes] =
+        await Promise.all([
+          api.listBlockedUsers(),
+          api.listMutedUsers(),
+          api.listMutedWords(),
+          api.listMutedThreads({ limit: 20, offset: 0 }),
+          api.listHiddenPosts({ limit: 20, offset: 0 }),
+        ]);
       setLoadFailed(false);
       setBlocks(blocksRes.users);
       setMutes(mutesRes.users);
@@ -777,6 +787,9 @@ export function SafetyListsPanel({
       setMutedThreads(threadsRes.threads);
       setMutedThreadsTotal(threadsRes.total);
       setMutedThreadsHasMore(threadsRes.hasMore);
+      setHiddenPosts(hiddenPostsRes.posts);
+      setHiddenPostsTotal(hiddenPostsRes.total);
+      setHiddenPostsHasMore(hiddenPostsRes.hasMore);
       if (typeof wordsRes.maxRules === 'number' && wordsRes.maxRules > 0) {
         setMaxMutedWords(wordsRes.maxRules);
       }
@@ -1072,10 +1085,59 @@ export function SafetyListsPanel({
     }
   };
 
+  const handleUnhidePost = async (item: HiddenPostItem) => {
+    if (busyId) return;
+    setBusyId(item.postId);
+    setError(null);
+    try {
+      await api.unhidePost(item.postId);
+      setHiddenPosts((prev) =>
+        prev.filter((entry) => entry.postId !== item.postId),
+      );
+      setHiddenPostsTotal((prev) => Math.max(0, prev - 1));
+      emitSafetySync({
+        userId: '',
+        action: 'post_unhide',
+        postId: item.postId,
+      });
+      onChanged?.('已恢复显示该动态');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '恢复显示失败');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleLoadMoreHiddenPosts = async () => {
+    if (loadingMoreHiddenPosts || !hiddenPostsHasMore) return;
+    setLoadingMoreHiddenPosts(true);
+    setError(null);
+    try {
+      const res = await api.listHiddenPosts({
+        limit: 20,
+        offset: hiddenPosts.length,
+      });
+      setHiddenPosts((prev) => {
+        const seen = new Set(prev.map((entry) => entry.postId));
+        const next = res.posts.filter((entry) => !seen.has(entry.postId));
+        return [...prev, ...next];
+      });
+      setHiddenPostsTotal(res.total);
+      setHiddenPostsHasMore(res.hasMore);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : '加载更多已隐藏动态失败',
+      );
+    } finally {
+      setLoadingMoreHiddenPosts(false);
+    }
+  };
+
   const handleExportActiveTabCsv = async () => {
     if (
       exportingCsv ||
       tab === 'threads' ||
+      tab === 'hidden_posts' ||
       tab === 'privacy' ||
       tab === 'moderation_lists' ||
       tab === 'reports'
@@ -1118,6 +1180,7 @@ export function SafetyListsPanel({
   return (
     <div className="space-y-4">
       {tab !== 'threads' &&
+        tab !== 'hidden_posts' &&
         tab !== 'privacy' &&
         tab !== 'moderation_lists' &&
         tab !== 'reports' && (
@@ -1244,6 +1307,14 @@ export function SafetyListsPanel({
           >
             <BellOff className="h-3.5 w-3.5 shrink-0" />
             已静音对话{loadFailed ? '' : ` (${mutedThreadsTotal})`}
+          </Tabs.Trigger>
+          <Tabs.Trigger
+            value="hidden_posts"
+            data-testid="safety-tab-hidden-posts"
+            className={SAFETY_TAB_TRIGGER_BASE_CLASS}
+          >
+            <EyeOff className="h-3.5 w-3.5 shrink-0" />
+            已隐藏动态{loadFailed ? '' : ` (${hiddenPostsTotal})`}
           </Tabs.Trigger>
           <Tabs.Trigger
             value="moderation_lists"
@@ -1752,6 +1823,105 @@ export function SafetyListsPanel({
                         className="h-7 px-3 text-xs"
                       >
                         {loadingMoreThreads ? (
+                          <>
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                            加载中
+                          </>
+                        ) : (
+                          '加载更多'
+                        )}
+                      </Button>
+                    </div>
+                  )}
+                </>
+              )}
+            </Tabs.Content>
+
+            <Tabs.Content value="hidden_posts" className="space-y-2">
+              {loadFailed ? (
+                <SafetyListErrorState
+                  tabName="hidden_posts"
+                  message={error ?? '加载已隐藏动态失败，请重试'}
+                  retrying={loading}
+                  onRetry={() => void loadLists()}
+                />
+              ) : hiddenPosts.length === 0 ? (
+                <p
+                  data-testid="hidden-posts-empty"
+                  className="rounded-xl border border-dashed border-line-strong py-10 text-center text-xs text-ink-muted"
+                >
+                  当前没有已隐藏的动态
+                </p>
+              ) : (
+                <>
+                  <ul className="space-y-2.5" data-testid="hidden-posts-list">
+                    {hiddenPosts.map((item) => (
+                      <li
+                        key={item.postId}
+                        data-testid="hidden-post-item"
+                        className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-subtle p-3.5"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <button
+                            type="button"
+                            data-testid="hidden-post-open-btn"
+                            onClick={() => {
+                              onRequestClose?.();
+                              onOpenPost?.(item.postId);
+                            }}
+                            className="min-w-0 flex-1 text-left transition hover:text-accent-text"
+                          >
+                            <p className="line-clamp-2 text-xs font-medium leading-relaxed text-ink-primary">
+                              {item.contentWarning?.trim()
+                                ? `内容提示：${item.contentWarning.trim()}`
+                                : item.contentPreview || '（无正文内容）'}
+                            </p>
+                          </button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="unhide-post-btn"
+                            disabled={busyId === item.postId}
+                            onClick={() => void handleUnhidePost(item)}
+                            className="h-7 shrink-0 px-2.5 text-xs"
+                          >
+                            {busyId === item.postId ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              '恢复显示'
+                            )}
+                          </Button>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
+                          <div className="flex items-center gap-1.5">
+                            <span>作者：{item.author.nickname}</span>
+                            {item.author.isOfficial && (
+                              <OfficialBadge
+                                label={item.author.officialBadge}
+                              />
+                            )}
+                            <span>·</span>
+                            <span>
+                              隐藏于 {formatRelativeTime(item.hiddenAt)}
+                            </span>
+                          </div>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                  {hiddenPostsHasMore && (
+                    <div className="flex justify-center pt-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="hidden-posts-load-more-btn"
+                        disabled={loadingMoreHiddenPosts}
+                        onClick={() => void handleLoadMoreHiddenPosts()}
+                        className="h-7 px-3 text-xs"
+                      >
+                        {loadingMoreHiddenPosts ? (
                           <>
                             <Loader2 className="h-3 w-3 animate-spin" />
                             加载中

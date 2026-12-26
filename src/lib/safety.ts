@@ -1203,6 +1203,22 @@ export function buildAuthorVisibilityFilter(
 }
 
 /**
+ * Builds an index-backed NOT EXISTS clause to exclude posts explicitly hidden
+ * by viewerId via user_hidden_posts (hits PRIMARY KEY (user_id, post_id)).
+ */
+export function buildHiddenPostFilter(
+  postIdColumn: string,
+  viewerId: string,
+): { clauses: string[]; params: string[] } {
+  return {
+    clauses: [
+      `NOT EXISTS (SELECT 1 FROM user_hidden_posts uhp WHERE uhp.user_id = ? AND uhp.post_id = ${postIdColumn})`,
+    ],
+    params: [viewerId],
+  };
+}
+
+/**
  * Builds index-backed NOT EXISTS clauses to exclude users in a bidirectional block
  * relationship with viewerId (both personal user_blocks and active 'block'-mode
  * moderation list subscriptions).

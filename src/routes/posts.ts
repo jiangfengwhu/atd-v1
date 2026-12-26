@@ -171,6 +171,7 @@ import {
   buildAuthorVisibilityFilter,
   buildCommentMutedWordsFilter,
   buildHasBlockBetweenStatement,
+  buildHiddenPostFilter,
   buildPostMutedWordsFilter,
   DISABLED_MODERATION_LIST_GATE,
   hasBlockBetween,
@@ -982,6 +983,7 @@ interface DedupedFeedQueryPlanOptions {
     requireCurrentUser: boolean;
   };
   viewerSafety: DedupedFeedFilterFragment | null;
+  viewerHiddenPosts?: DedupedFeedFilterFragment | null;
   viewerMutedWords: DedupedFeedFilterFragment | null;
   viewerLanguageFilter?: DedupedFeedFilterFragment | null;
   viewerHasActiveMutedWords: boolean;
@@ -1018,6 +1020,7 @@ function buildDedupedFeedQueryPlan(
     tag,
     parsedSearch,
     viewerSafety,
+    viewerHiddenPosts = null,
     viewerMutedWords,
     viewerLanguageFilter = null,
     viewerHasActiveMutedWords,
@@ -1063,11 +1066,13 @@ function buildDedupedFeedQueryPlan(
     const commonPostBranchClauses = [
       ...(excludeReplies ? ['p.parent_post_id IS NULL'] : []),
       ...viewerSafety.clauses,
+      ...(viewerHiddenPosts ? viewerHiddenPosts.clauses : []),
       ...(viewerMutedWords ? viewerMutedWords.clauses : []),
       ...(viewerLanguageFilter ? viewerLanguageFilter.clauses : []),
     ];
     const commonPostBranchParams = [
       ...viewerSafety.params,
+      ...(viewerHiddenPosts ? viewerHiddenPosts.params : []),
       ...(viewerMutedWords ? viewerMutedWords.params : []),
       ...(viewerLanguageFilter ? viewerLanguageFilter.params : []),
     ];
@@ -1496,6 +1501,9 @@ postRoutes.get('/', async (c) => {
           moderationListGate,
         )
       : null;
+    const viewerHiddenPosts = user
+      ? buildHiddenPostFilter('p.id', user.id)
+      : null;
     const mutedWordsContext =
       listId || sort === 'following' ? 'home' : 'discover';
     const viewerMutedWords =
@@ -1505,6 +1513,11 @@ postRoutes.get('/', async (c) => {
     if (viewerSafety) {
       conditions.push(...viewerSafety.clauses);
       filterParams.push(...viewerSafety.params);
+
+      if (viewerHiddenPosts) {
+        conditions.push(...viewerHiddenPosts.clauses);
+        filterParams.push(...viewerHiddenPosts.params);
+      }
 
       if (viewerMutedWords) {
         conditions.push(...viewerMutedWords.clauses);
@@ -1660,6 +1673,7 @@ postRoutes.get('/', async (c) => {
         tag,
         parsedSearch,
         viewerSafety,
+        viewerHiddenPosts,
         viewerMutedWords,
         viewerLanguageFilter,
         viewerHasActiveMutedWords: viewerHasActiveHideMutedWords,
@@ -1785,6 +1799,7 @@ postRoutes.get('/', async (c) => {
         tag,
         parsedSearch,
         viewerSafety,
+        viewerHiddenPosts,
         viewerMutedWords,
         viewerLanguageFilter,
         viewerHasActiveMutedWords: viewerHasActiveHideMutedWords,
@@ -2442,6 +2457,9 @@ postRoutes.get('/new-count', async (c) => {
         moderationListGate,
       )
     : null;
+  const viewerHiddenPosts = user
+    ? buildHiddenPostFilter('p.id', user.id)
+    : null;
   const mutedWordsContext =
     listId || sort === 'following' ? 'home' : 'discover';
   const viewerMutedWords =
@@ -2590,6 +2608,10 @@ postRoutes.get('/new-count', async (c) => {
       commonClauses.push(...viewerSafety.clauses);
       commonParams.push(...viewerSafety.params);
     }
+    if (viewerHiddenPosts) {
+      commonClauses.push(...viewerHiddenPosts.clauses);
+      commonParams.push(...viewerHiddenPosts.params);
+    }
     if (viewerMutedWords) {
       commonClauses.push(...viewerMutedWords.clauses);
       commonParams.push(...viewerMutedWords.params);
@@ -2708,6 +2730,10 @@ postRoutes.get('/new-count', async (c) => {
     if (viewerSafety) {
       commonClauses.push(...viewerSafety.clauses);
       commonParams.push(...viewerSafety.params);
+    }
+    if (viewerHiddenPosts) {
+      commonClauses.push(...viewerHiddenPosts.clauses);
+      commonParams.push(...viewerHiddenPosts.params);
     }
     if (viewerMutedWords) {
       commonClauses.push(...viewerMutedWords.clauses);
@@ -2858,6 +2884,10 @@ postRoutes.get('/new-count', async (c) => {
     if (viewerSafety) {
       conditions.push(...viewerSafety.clauses);
       params.push(...viewerSafety.params);
+    }
+    if (viewerHiddenPosts) {
+      conditions.push(...viewerHiddenPosts.clauses);
+      params.push(...viewerHiddenPosts.params);
     }
     if (viewerMutedWords) {
       conditions.push(...viewerMutedWords.clauses);
@@ -3648,14 +3678,17 @@ postRoutes.get('/:id', async (c) => {
 
   const postQuery = buildPostSelectQuery({
     includeViewerState: Boolean(user),
-    extraSelectSql:
-      'CASE WHEN EXISTS (SELECT 1 FROM user_pinned_posts upp WHERE upp.user_id = p.author_id AND upp.post_id = p.id) THEN 1 ELSE 0 END AS is_pinned',
+    extraSelectSql: user
+      ? `CASE WHEN EXISTS (SELECT 1 FROM user_pinned_posts upp WHERE upp.user_id = p.author_id AND upp.post_id = p.id) THEN 1 ELSE 0 END AS is_pinned,
+       CASE WHEN EXISTS (SELECT 1 FROM user_hidden_posts uhp WHERE uhp.user_id = ? AND uhp.post_id = p.id) THEN 1 ELSE 0 END AS is_hidden_by_me`
+      : 'CASE WHEN EXISTS (SELECT 1 FROM user_pinned_posts upp WHERE upp.user_id = p.author_id AND upp.post_id = p.id) THEN 1 ELSE 0 END AS is_pinned',
     whereClause: 'WHERE p.id = ?',
     limitClause: 'LIMIT 1',
   });
 
   const postStmt = user
     ? c.env.DB.prepare(postQuery).bind(
+        user.id,
         user.id,
         user.id,
         user.id,
@@ -7447,6 +7480,104 @@ postRoutes.delete('/:id/mute-thread', async (c) => {
     isThreadMuted: false,
     unreadCount,
     unreadByType,
+  });
+});
+
+async function resolveAccessiblePostForHide(
+  c: Context<AppEnv>,
+  postId: string,
+  viewerId: string,
+): Promise<{ id: string; authorId: string } | null> {
+  const post = await c.env.DB.prepare(
+    `SELECT id, author_id, visibility
+     FROM posts
+     WHERE id = ?
+     LIMIT 1`,
+  )
+    .bind(postId)
+    .first<{
+      id: string;
+      author_id: string;
+      visibility: string | null;
+    }>();
+
+  if (!post) {
+    return null;
+  }
+
+  if (post.author_id !== viewerId) {
+    const blocked = await hasBlockBetween(c.env.DB, viewerId, post.author_id);
+    if (blocked) {
+      return null;
+    }
+    const visibility = normalizePostVisibility(post.visibility);
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId: post.id,
+      postAuthorId: post.author_id,
+      visibility,
+      viewerId,
+    });
+    if (!canView) {
+      return null;
+    }
+  }
+
+  return { id: post.id, authorId: post.author_id };
+}
+
+postRoutes.post('/:id/hide', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const postId = c.req.param('id');
+  const resolved = await resolveAccessiblePostForHide(c, postId, user.id);
+  if (!resolved) {
+    return c.json({ error: '帖子不存在或无权访问' }, 404);
+  }
+
+  if (resolved.authorId === user.id) {
+    return c.json({ error: '不能隐藏自己发布的动态' }, 400);
+  }
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `INSERT OR IGNORE INTO user_hidden_posts (user_id, post_id, created_at)
+     VALUES (?, ?, ?)`,
+  )
+    .bind(user.id, resolved.id, nowIso)
+    .run();
+
+  return c.json({
+    ok: true,
+    postId: resolved.id,
+    isHiddenByMe: true,
+  });
+});
+
+postRoutes.delete('/:id/hide', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const postId = c.req.param('id');
+  const resolved = await resolveAccessiblePostForHide(c, postId, user.id);
+  if (!resolved) {
+    return c.json({ error: '帖子不存在或无权访问' }, 404);
+  }
+
+  await c.env.DB.prepare(
+    'DELETE FROM user_hidden_posts WHERE user_id = ? AND post_id = ?',
+  )
+    .bind(user.id, resolved.id)
+    .run();
+
+  return c.json({
+    ok: true,
+    postId: resolved.id,
+    isHiddenByMe: false,
   });
 });
 

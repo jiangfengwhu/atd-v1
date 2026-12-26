@@ -88,6 +88,8 @@ interface PostCardProps extends PostCardAuthorAndSafetyCallbacks {
   translatePostFn?: TranslatePostFn;
   isKeyboardFocused?: boolean;
   isPriorityLcp?: boolean;
+  isHidden?: boolean;
+  hidePending?: boolean;
   onOpen: (postId: string) => void;
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark?: (postId: string, e: React.MouseEvent) => void;
@@ -132,6 +134,8 @@ export const PostCard = React.memo(function PostCard({
   translatePostFn,
   isKeyboardFocused = false,
   isPriorityLcp = false,
+  isHidden = false,
+  hidePending = false,
   onOpen,
   onToggleLike,
   onToggleBookmark,
@@ -148,6 +152,8 @@ export const PostCard = React.memo(function PostCard({
   onSelectTag,
   onAddAuthorToList,
   onToggleMuteThread,
+  onHidePost,
+  onUnhidePost,
   onMuteAuthor,
   onBlockAuthor,
   onReportPost,
@@ -239,11 +245,21 @@ export const PostCard = React.memo(function PostCard({
     Boolean(
       (Boolean(currentUserId) && Boolean(onAddAuthorToList)) ||
         (Boolean(currentUserId) && Boolean(onToggleMuteThread)) ||
+        onHidePost ||
         onMuteAuthor ||
         onBlockAuthor ||
         onReportPost,
     );
   const hasOverflowMenu = hasAuthorActions || hasOtherActions;
+
+  const hiddenUndoBtnRef = React.useRef<HTMLButtonElement | null>(null);
+  const prevIsHiddenRef = React.useRef(isHidden);
+  React.useEffect(() => {
+    if (isHidden && !prevIsHiddenRef.current) {
+      hiddenUndoBtnRef.current?.focus();
+    }
+    prevIsHiddenRef.current = isHidden;
+  }, [isHidden]);
 
   const hasVisibilityBadge = Boolean(
     post.visibility && post.visibility !== 'public',
@@ -298,6 +314,41 @@ export const PostCard = React.memo(function PostCard({
   const edited = isPostEdited(post);
   const threadCount = post.threadCount ?? 1;
   const hasThread = threadCount > 1;
+
+  if (isHidden) {
+    return (
+      <article
+        role="status"
+        aria-live="polite"
+        data-post-id={post.id}
+        data-testid={`post-hidden-placeholder-${post.id}`}
+        className="flex items-center justify-between gap-3 rounded-2xl border border-dashed border-line-strong bg-surface-subtle px-4 py-3 text-xs text-ink-secondary shadow-card"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <EyeOff className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+          <span className="truncate font-medium text-ink-primary">
+            已隐藏此动态
+          </span>
+        </div>
+        {onUnhidePost && (
+          <button
+            ref={hiddenUndoBtnRef}
+            type="button"
+            disabled={hidePending}
+            data-testid={`post-unhide-btn-${post.id}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              void onUnhidePost(post);
+            }}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-line-subtle bg-surface px-2.5 py-1 text-xs font-semibold text-accent-text transition hover:bg-accent-soft/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {hidePending && <Loader2 className="h-3 w-3 animate-spin" />}
+            撤销
+          </button>
+        )}
+      </article>
+    );
+  }
 
   return (
     // biome-ignore lint/a11y/useSemanticElements: Interactive post card contains nested links and buttons
@@ -580,6 +631,13 @@ export const PostCard = React.memo(function PostCard({
                   onUnmuteThread={
                     (isAuthor || currentUserId) && onToggleMuteThread
                       ? () => onToggleMuteThread(post)
+                      : undefined
+                  }
+                  onHidePost={
+                    !isAuthor && onHidePost
+                      ? () => {
+                          void onHidePost(post);
+                        }
                       : undefined
                   }
                   onTogglePin={

@@ -156,6 +156,7 @@ export interface PostRow {
   bookmarked_by_me?: number;
   reposted_by_me?: number;
   is_thread_muted?: number;
+  is_hidden_by_me?: number | null;
   has_mentions?: number;
   has_feedback_ticket?: number;
   has_poll?: number;
@@ -194,6 +195,7 @@ export interface SerializedPost {
   bookmarkedByMe: boolean;
   repostedByMe: boolean;
   isThreadMuted: boolean;
+  isHiddenByMe?: boolean;
   isPinned: boolean;
   pinOrder?: number | null;
   quotedPost: QuotedPostSummary | null;
@@ -249,6 +251,7 @@ export interface LeanSerializedPost {
   bookmarkedByMe: boolean;
   repostedByMe?: boolean;
   isThreadMuted?: boolean;
+  isHiddenByMe?: boolean;
   isPinned?: boolean;
   pinOrder?: number | null;
   quotedPost?: QuotedPostSummary | null;
@@ -712,6 +715,7 @@ export function serializePost(
       ? repostedByMeOverride
       : Boolean(row.reposted_by_me);
   const isThreadMuted = Boolean(row.is_thread_muted);
+  const isHiddenByMe = Boolean(row.is_hidden_by_me);
   const isPinned = Boolean(row.is_pinned);
   const pinOrder =
     isPinned && row.pin_order !== undefined && row.pin_order !== null
@@ -796,6 +800,7 @@ export function serializePost(
       bookmarkedByMe: Boolean(row.bookmarked_by_me),
       ...(repostedByMe ? { repostedByMe: true } : {}),
       ...(isThreadMuted ? { isThreadMuted: true } : {}),
+      ...(isHiddenByMe ? { isHiddenByMe: true } : {}),
       ...(isPinned ? { isPinned: true } : {}),
       ...(isPinned && pinOrder !== null ? { pinOrder } : {}),
       ...(quotedPost ? { quotedPost } : {}),
@@ -861,6 +866,7 @@ export function serializePost(
     bookmarkedByMe: Boolean(row.bookmarked_by_me),
     repostedByMe,
     isThreadMuted,
+    ...(isHiddenByMe ? { isHiddenByMe: true } : {}),
     isPinned,
     ...(isPinned && pinOrder !== null ? { pinOrder } : {}),
     quotedPost,
