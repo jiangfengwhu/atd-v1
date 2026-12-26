@@ -661,6 +661,7 @@ function sitemapNotFoundResponse(c: Context<AppEnv>): Response {
   return c.body('Not Found', 404, {
     'Content-Type': 'text/plain; charset=utf-8',
     'Cache-Control': SITEMAP_NO_STORE_CACHE_CONTROL,
+    'X-Robots-Tag': NOINDEX_HEADER_VALUE,
   });
 }
 
@@ -1019,6 +1020,7 @@ interface RssFeedOptions {
   buildChannelMeta: (siteName: string) => Omit<RssChannelInput, 'items'>;
   errorMessage: string;
   emptyCacheControl?: string;
+  notFoundWhenEmpty?: boolean;
 }
 
 async function handleRssFeed(
@@ -1034,6 +1036,9 @@ async function handleRssFeed(
     ]);
 
     const rows = (postsResult?.results ?? []) as RssPostRow[];
+    if (rows.length === 0 && options.notFoundWhenEmpty) {
+      return sitemapNotFoundResponse(c);
+    }
 
     const siteName =
       (
@@ -1398,7 +1403,7 @@ seoRoutes.get('/topics/:tag/rss.xml', async (c) => {
     () =>
       handleRssFeed(c, {
         origin,
-        emptyCacheControl: RSS_EMPTY_TOPIC_CACHE_CONTROL,
+        notFoundWhenEmpty: true,
         buildPostsStatement: (db) =>
           db
             .prepare(

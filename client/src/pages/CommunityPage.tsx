@@ -139,13 +139,13 @@ import {
   buildPostHref,
   buildStarterPackHref,
   buildStarterPacksIndexHref,
-  buildTopicRssHref,
   buildTopicsIndexHref,
   buildUserRssHref,
   type FeedBrowserUrlOptions,
   type FeedSort,
   getBrowserUrlForView,
   handleClientNavigation,
+  hasNonIndexableProfileSearch,
   parseRouteLocation,
   resolveCanonicalPath,
   resolveCommunityPageTitle,
@@ -175,6 +175,7 @@ import {
 import {
   buildPostOembedHref,
   clearCommunitySeoHead,
+  resolveTopicRssDescriptor,
   syncSeoHead,
   USER_SEO_PAGE_SIZE,
 } from '@/lib/seo-head';
@@ -398,6 +399,11 @@ export function CommunityPage() {
   );
   const [profilePage, setProfilePage] = React.useState(
     initialRoute.view === 'profile' ? initialRoute.page : 1,
+  );
+  const [profileHasFilterQuery, setProfileHasFilterQuery] = React.useState(
+    () =>
+      initialRoute.view === 'profile' &&
+      hasNonIndexableProfileSearch(window.location.search),
   );
 
   const [userLists, setUserLists] = React.useState<UserListItem[]>([]);
@@ -738,6 +744,9 @@ export function CommunityPage() {
         setStarterPacksPage(parsed.page);
       } else if (parsed.view === 'profile') {
         setProfilePage(parsed.page);
+        setProfileHasFilterQuery(
+          hasNonIndexableProfileSearch(window.location.search),
+        );
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -1373,6 +1382,8 @@ export function CommunityPage() {
       viewingUserId,
       profileNotFound: Boolean(matchedProfileMeta?.notFound),
       profileIsPrivate: Boolean(matchedProfileMeta?.isPrivate),
+      profileHasFilterQuery:
+        activeNav === 'profile' ? profileHasFilterQuery : false,
       starterPackId: viewingStarterPackId,
       starterPackNotFound: Boolean(matchedStarterPackMeta?.notFound),
       currentUserId: user?.id,
@@ -1454,13 +1465,16 @@ export function CommunityPage() {
           starterPackMembersCount: matchedStarterPackMeta?.membersCount,
         });
 
-    const topicRss =
-      activeNav === 'feed' && !detailPostId && trimmedTag
-        ? {
-            href: `${origin}${buildTopicRssHref(trimmedTag)}`,
-            title: `#${trimmedTag} - ${siteName} RSS`,
-          }
-        : null;
+    const topicRss = resolveTopicRssDescriptor({
+      activeNav,
+      detailPostId,
+      activeTag: trimmedTag,
+      origin,
+      siteName,
+      isFeedPaginationReady,
+      total,
+      hasNonIndexableFeedFilter,
+    });
 
     let userRss: { href: string; title: string } | null | undefined = null;
     let relMeUrls: string[] | null | undefined = null;
@@ -1523,6 +1537,7 @@ export function CommunityPage() {
     topicsPage,
     starterPacksPage,
     profilePage,
+    profileHasFilterQuery,
     detailPostId,
     detailPostMeta,
     viewingProfileMeta,
@@ -2082,6 +2097,7 @@ export function CommunityPage() {
       setActiveNav('profile');
       setViewingUserId(uid);
       setProfilePage(1);
+      setProfileHasFilterQuery(false);
       syncUrl('/profile');
     };
     const currentUser = userRef.current;
@@ -2099,6 +2115,7 @@ export function CommunityPage() {
       setActiveNav('profile');
       setViewingUserId(targetId);
       setProfilePage(1);
+      setProfileHasFilterQuery(false);
       const currentUser = userRef.current;
       syncUrl(
         currentUser && targetId === currentUser.id

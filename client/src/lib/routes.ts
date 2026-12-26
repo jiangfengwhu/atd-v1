@@ -416,6 +416,7 @@ export interface CanonicalPathOptions {
   viewingUserId: string | null;
   profileNotFound?: boolean;
   profileIsPrivate?: boolean;
+  profileHasFilterQuery?: boolean;
   starterPackId?: string | null;
   starterPackNotFound?: boolean;
   currentUserId?: string;
@@ -450,6 +451,22 @@ function isOutOfRangePage(
   }
   const effectiveTotalPages = Math.max(1, Math.floor(totalPages));
   return page > effectiveTotalPages;
+}
+
+export function hasNonIndexableProfileSearch(search: string): boolean {
+  if (!search) return false;
+  const params = new URLSearchParams(search);
+  return (
+    params.getAll('q').some((value) => value.trim().length > 0) ||
+    params.getAll('tag').some((value) => value.trim().length > 0)
+  );
+}
+
+function hasNonIndexableProfileFilter(options: CanonicalPathOptions): boolean {
+  if (typeof options.profileHasFilterQuery === 'boolean') {
+    return options.profileHasFilterQuery;
+  }
+  return Boolean(options.query?.trim() || options.activeTag?.trim());
 }
 
 function hasNonIndexableFeedFilter(options: CanonicalPathOptions): boolean {
@@ -502,6 +519,9 @@ export function resolveCanonicalPath(
       (options.currentUserId && profileId === options.currentUserId)
     ) {
       return null;
+    }
+    if (hasNonIndexableProfileFilter(options)) {
+      return buildUserHref(profileId, 1);
     }
     return buildUserHref(profileId, canonicalPage);
   }
@@ -588,6 +608,7 @@ export function resolveRobotsDirective(
     }
     if (
       outOfRange ||
+      hasNonIndexableProfileFilter(options) ||
       options.isThinContent ||
       (typeof options.profilePostsCount === 'number' &&
         options.profilePostsCount === 0)
@@ -699,7 +720,8 @@ export function resolvePaginationLinks(
     if (
       !profileId ||
       profileId === 'me' ||
-      (options.currentUserId && profileId === options.currentUserId)
+      (options.currentUserId && profileId === options.currentUserId) ||
+      hasNonIndexableProfileFilter(options)
     ) {
       return { prevPath: null, nextPath: null };
     }

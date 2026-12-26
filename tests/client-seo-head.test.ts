@@ -6,6 +6,7 @@ import {
   buildUserRssHref,
   DEFAULT_INDEX_ROBOTS,
   getBrowserUrlForView,
+  hasNonIndexableProfileSearch,
   NOINDEX_FOLLOW_ROBOTS,
   NOINDEX_ROBOTS,
   resolveCanonicalPath,
@@ -16,6 +17,7 @@ import {
 import {
   buildPostOembedHref,
   clearCommunitySeoHead,
+  resolveTopicRssDescriptor,
   type SeoHeadDocumentLike,
   type SeoLinkElementLike,
   type SeoMetaElementLike,
@@ -1267,6 +1269,169 @@ describe('getBrowserUrlForView lang filter preservation', () => {
         lang: 'zh',
       }),
       '/topics/Rust?sort=hot&lang=zh',
+    );
+  });
+});
+
+describe('filtered profile canonical/pagination/robots and topic RSS gating', () => {
+  it('detects non-empty q or tag search params for profile URLs', () => {
+    assert.equal(hasNonIndexableProfileSearch(''), false);
+    assert.equal(hasNonIndexableProfileSearch('?page=2'), false);
+    assert.equal(hasNonIndexableProfileSearch('?q=&tag=%20&page=2'), false);
+    assert.equal(hasNonIndexableProfileSearch('?q=test&page=2'), true);
+    assert.equal(hasNonIndexableProfileSearch('?tag=ai&page=2'), true);
+  });
+
+  it('converges filtered profile page 2 canonical to page 1, emits noindex follow, and omits prev/next', () => {
+    for (const filterOptions of [
+      { profileHasFilterQuery: true },
+      { query: 'test' },
+      { activeTag: 'ai' },
+    ]) {
+      const options = {
+        activeNav: 'profile' as const,
+        detailPostId: null,
+        viewingUserId: 'official_trends',
+        profilePostsCount: 36,
+        page: 2,
+        totalPages: 3,
+        ...filterOptions,
+      };
+      assert.equal(resolveCanonicalPath(options), '/users/official_trends');
+      assert.equal(resolveRobotsDirective(options), NOINDEX_FOLLOW_ROBOTS);
+      assert.deepEqual(resolvePaginationLinks(options), {
+        prevPath: null,
+        nextPath: null,
+      });
+    }
+
+    // Explicit profileHasFilterQuery: false keeps unfiltered page 2 canonical/pagination even if feed state retained query/activeTag
+    const unfilteredWithStaleFeedState = {
+      activeNav: 'profile' as const,
+      detailPostId: null,
+      viewingUserId: 'official_trends',
+      profileHasFilterQuery: false,
+      profilePostsCount: 36,
+      query: 'stale-feed-query',
+      activeTag: 'Rust',
+      page: 2,
+      totalPages: 3,
+    };
+    assert.equal(
+      resolveCanonicalPath(unfilteredWithStaleFeedState),
+      '/users/official_trends?page=2',
+    );
+    assert.equal(
+      resolveRobotsDirective(unfilteredWithStaleFeedState),
+      DEFAULT_INDEX_ROBOTS,
+    );
+    assert.deepEqual(resolvePaginationLinks(unfilteredWithStaleFeedState), {
+      prevPath: '/users/official_trends',
+      nextPath: '/users/official_trends?page=3',
+    });
+  });
+
+  it('gates topic RSS link with 3-state semantics across loading, empty, populated, and filtered-empty topic feeds', () => {
+    const base = {
+      activeNav: 'feed' as const,
+      detailPostId: null,
+      activeTag: 'Rust',
+      origin: 'https://community.example.com',
+      siteName: 'dev社区',
+    };
+
+    // 1. Still loading -> undefined (preserves SSR topic RSS link)
+    const loadingDescriptor = resolveTopicRssDescriptor({
+      ...base,
+      isFeedPaginationReady: false,
+      total: 0,
+      hasNonIndexableFeedFilter: false,
+    });
+    assert.equal(loadingDescriptor, undefined);
+
+    const { doc, links } = createMockDocument([
+      {
+        rel: 'alternate',
+        type: 'application/rss+xml',
+        title: 'dev社区 RSS',
+        href: 'https://community.example.com/rss.xml',
+        dataset: { rssFeed: 'site' },
+      },
+      {
+        rel: 'alternate',
+        type: 'application/rss+xml',
+        title: '#Rust - dev社区 RSS',
+        href: 'https://community.example.com/topics/Rust/rss.xml',
+      },
+    ]);
+    syncSeoHead({ topicRss: loadingDescriptor }, doc);
+    assert.equal(
+      links.filter((l) => l.href.includes('/topics/Rust/rss.xml')).length,
+      1,
+    );
+
+    // 2. Loaded unfiltered empty topic -> null (removes invalid topic RSS link, keeps site RSS)
+    const emptyUnfilteredDescriptor = resolveTopicRssDescriptor({
+      ...base,
+      activeTag: 'notopic99',
+      isFeedPaginationReady: true,
+      total: 0,
+      hasNonIndexableFeedFilter: false,
+    });
+    assert.equal(emptyUnfilteredDescriptor, null);
+    syncSeoHead({ topicRss: emptyUnfilteredDescriptor }, doc);
+    assert.equal(links.filter((l) => l.href.includes('/topics/')).length, 0);
+    assert.equal(
+      links.filter((l) => l.href === 'https://community.example.com/rss.xml')
+        .length,
+      1,
+    );
+
+    // 3. Loaded populated topic -> injects topic RSS descriptor
+    const populatedDescriptor = resolveTopicRssDescriptor({
+      ...base,
+      isFeedPaginationReady: true,
+      total: 5,
+      hasNonIndexableFeedFilter: false,
+    });
+    assert.deepEqual(populatedDescriptor, {
+      href: 'https://community.example.com/topics/Rust/rss.xml',
+      title: '#Rust - dev社区 RSS',
+    });
+    syncSeoHead({ topicRss: populatedDescriptor }, doc);
+    assert.equal(
+      links.filter(
+        (l) => l.href === 'https://community.example.com/topics/Rust/rss.xml',
+      ).length,
+      1,
+    );
+
+    // 4. Loaded filtered topic with 0 search results -> undefined (preserves valid topic RSS link)
+    const emptyFilteredDescriptor = resolveTopicRssDescriptor({
+      ...base,
+      isFeedPaginationReady: true,
+      total: 0,
+      hasNonIndexableFeedFilter: true,
+    });
+    assert.equal(emptyFilteredDescriptor, undefined);
+    syncSeoHead({ topicRss: emptyFilteredDescriptor }, doc);
+    assert.equal(
+      links.filter(
+        (l) => l.href === 'https://community.example.com/topics/Rust/rss.xml',
+      ).length,
+      1,
+    );
+
+    // 5. Navigating away from topic -> null (clears topic RSS link)
+    assert.equal(
+      resolveTopicRssDescriptor({
+        ...base,
+        activeTag: '',
+        isFeedPaginationReady: true,
+        total: 10,
+        hasNonIndexableFeedFilter: false,
+      }),
+      null,
     );
   });
 });
