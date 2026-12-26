@@ -803,10 +803,10 @@ export function mapUnreadByTypeRows(
   return summary;
 }
 
-export function buildNotificationsUnreadByTypeQuery(
+function buildNotificationCountFilterBase(
   userId: string,
   options?: UnreadByTypeQueryOptions,
-): { sql: string; params: string[] } {
+): { fromSql: string; clausesSql: string; params: string[] } {
   const nowIso = options?.nowIso ?? new Date().toISOString();
   const hasMutedWordRules = options?.hasMutedWordRules ?? false;
   const hasMutedThreads = options?.hasMutedThreads ?? false;
@@ -837,10 +837,25 @@ export function buildNotificationsUnreadByTypeQuery(
   const fromSql = needsPostsJoin
     ? 'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id'
     : 'FROM notifications n';
+  return {
+    fromSql,
+    clausesSql: clauses.join(' AND '),
+    params,
+  };
+}
+
+export function buildNotificationsUnreadByTypeQuery(
+  userId: string,
+  options?: UnreadByTypeQueryOptions,
+): { sql: string; params: string[] } {
+  const { fromSql, clausesSql, params } = buildNotificationCountFilterBase(
+    userId,
+    options,
+  );
   const sql = `SELECT n.type, COUNT(*) AS cnt
        ${fromSql}
        WHERE n.recipient_id = ? AND n.is_read = 0 AND n.filtered_reason IS NULL
-         AND ${clauses.join(' AND ')}
+         AND ${clausesSql}
        GROUP BY n.type`;
   return { sql, params };
 }
@@ -858,40 +873,14 @@ export function buildNotificationsFilteredCountQuery(
   userId: string,
   options?: UnreadByTypeQueryOptions,
 ): { sql: string; params: string[] } {
-  const nowIso = options?.nowIso ?? new Date().toISOString();
-  const hasMutedWordRules = options?.hasMutedWordRules ?? false;
-  const hasMutedThreads = options?.hasMutedThreads ?? false;
-  const safety = buildNotificationVisibilityFilter(
-    'n.actor_id',
+  const { fromSql, clausesSql, params } = buildNotificationCountFilterBase(
     userId,
-    nowIso,
-    options?.moderationListGate,
+    options,
   );
-  const clauses = [...safety.clauses];
-  const params = [userId, ...safety.params];
-  if (hasMutedThreads) {
-    const threadMute = buildNotificationThreadMuteFilter('n', 'p', userId);
-    clauses.push(...threadMute.clauses);
-    params.push(...threadMute.params);
-  }
-  if (hasMutedWordRules) {
-    const mutedWords = buildNotificationMutedWordsFilter(
-      'n',
-      'p',
-      userId,
-      nowIso,
-    );
-    clauses.push(...mutedWords.clauses);
-    params.push(...mutedWords.params);
-  }
-  const needsPostsJoin = hasMutedWordRules || hasMutedThreads;
-  const fromSql = needsPostsJoin
-    ? 'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id'
-    : 'FROM notifications n';
   const sql = `SELECT COUNT(*) AS cnt
        ${fromSql}
        WHERE n.recipient_id = ? AND n.filtered_reason IS NOT NULL AND n.filtered_reason >= ''
-         AND ${clauses.join(' AND ')}`;
+         AND ${clausesSql}`;
   return { sql, params };
 }
 
@@ -2766,17 +2755,28 @@ export async function createOrUpdateNotificationsMultiBatch(
   return outcomes;
 }
 
-export async function clearUnreadLikeNotification(
+async function clearUnreadNotificationByCondition(
   env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
-  params: { recipientId: string; actorId: string; postId: string },
+  params: {
+    recipientId: string;
+    actorId: string;
+    type: 'like' | 'repost' | 'follow' | 'follow_request';
+    postId?: string;
+  },
 ): Promise<void> {
   if (params.recipientId === params.actorId) return;
-  const res = await env.DB.prepare(
-    `DELETE FROM notifications
-     WHERE recipient_id = ? AND actor_id = ? AND type = 'like' AND post_id = ? AND is_read = 0`,
-  )
-    .bind(params.recipientId, params.actorId, params.postId)
-    .run();
+  const stmt =
+    params.postId !== undefined
+      ? env.DB.prepare(
+          `DELETE FROM notifications
+     WHERE recipient_id = ? AND actor_id = ? AND type = ? AND post_id = ? AND is_read = 0`,
+        ).bind(params.recipientId, params.actorId, params.type, params.postId)
+      : env.DB.prepare(
+          `DELETE FROM notifications
+     WHERE recipient_id = ? AND actor_id = ? AND type = ? AND is_read = 0`,
+        ).bind(params.recipientId, params.actorId, params.type);
+
+  const res = await stmt.run();
 
   if (res.meta.changes && res.meta.changes > 0) {
     const unreadByType = await getNotificationsUnreadByType(
@@ -2789,81 +2789,37 @@ export async function clearUnreadLikeNotification(
       unreadByType,
     });
   }
+}
+
+export async function clearUnreadLikeNotification(
+  env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
+  params: { recipientId: string; actorId: string; postId: string },
+): Promise<void> {
+  return clearUnreadNotificationByCondition(env, { ...params, type: 'like' });
 }
 
 export async function clearUnreadRepostNotification(
   env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
   params: { recipientId: string; actorId: string; postId: string },
 ): Promise<void> {
-  if (params.recipientId === params.actorId) return;
-  const res = await env.DB.prepare(
-    `DELETE FROM notifications
-     WHERE recipient_id = ? AND actor_id = ? AND type = 'repost' AND post_id = ? AND is_read = 0`,
-  )
-    .bind(params.recipientId, params.actorId, params.postId)
-    .run();
-
-  if (res.meta.changes && res.meta.changes > 0) {
-    const unreadByType = await getNotificationsUnreadByType(
-      env.DB,
-      params.recipientId,
-    );
-    await pushUserEvent(env, params.recipientId, {
-      type: 'notification:read',
-      unreadCount: sumUnreadByType(unreadByType),
-      unreadByType,
-    });
-  }
+  return clearUnreadNotificationByCondition(env, { ...params, type: 'repost' });
 }
 
 export async function clearUnreadFollowNotification(
   env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
   params: { recipientId: string; actorId: string },
 ): Promise<void> {
-  if (params.recipientId === params.actorId) return;
-  const res = await env.DB.prepare(
-    `DELETE FROM notifications
-     WHERE recipient_id = ? AND actor_id = ? AND type = 'follow' AND is_read = 0`,
-  )
-    .bind(params.recipientId, params.actorId)
-    .run();
-
-  if (res.meta.changes && res.meta.changes > 0) {
-    const unreadByType = await getNotificationsUnreadByType(
-      env.DB,
-      params.recipientId,
-    );
-    await pushUserEvent(env, params.recipientId, {
-      type: 'notification:read',
-      unreadCount: sumUnreadByType(unreadByType),
-      unreadByType,
-    });
-  }
+  return clearUnreadNotificationByCondition(env, { ...params, type: 'follow' });
 }
 
 export async function clearUnreadFollowRequestNotification(
   env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
   params: { recipientId: string; actorId: string },
 ): Promise<void> {
-  if (params.recipientId === params.actorId) return;
-  const res = await env.DB.prepare(
-    `DELETE FROM notifications
-     WHERE recipient_id = ? AND actor_id = ? AND type = 'follow_request' AND is_read = 0`,
-  )
-    .bind(params.recipientId, params.actorId)
-    .run();
-
-  if (res.meta.changes && res.meta.changes > 0) {
-    const unreadByType = await getNotificationsUnreadByType(
-      env.DB,
-      params.recipientId,
-    );
-    await pushUserEvent(env, params.recipientId, {
-      type: 'notification:read',
-      unreadCount: sumUnreadByType(unreadByType),
-      unreadByType,
-    });
-  }
+  return clearUnreadNotificationByCondition(env, {
+    ...params,
+    type: 'follow_request',
+  });
 }
 
 export async function getUnreadNotificationRecipientsForPost(
