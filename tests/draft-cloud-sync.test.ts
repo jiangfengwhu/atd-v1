@@ -3,14 +3,18 @@ import test from 'node:test';
 import { ApiError, type CloudPostDraftDto } from '@/lib/api';
 import {
   bootstrapCloudDrafts,
+  classifyDraftSyncError,
   type DraftsApiClient,
+  flushPendingCloudDeletes,
   flushPendingLocalDraftsToCloud,
   pushLocalDraftToCloud,
   resolveDraftConflictSaveAsNew,
   resolveDraftConflictWithCloud,
 } from '@/lib/draftCloudSync';
 import {
+  addPendingCloudDeleteId,
   hasMigratedPostDraftsToCloud,
+  readPendingCloudDeleteIds,
   readPostDraftList,
   savePostDraftToList,
 } from '@/lib/draftStorage';
@@ -422,5 +426,215 @@ test('offline degradation and reconnect flush: keeps local edits offline and syn
     assert.equal(createdCount, 1);
     assert.equal(flushed.store.drafts[0].cloudSynced, true);
     assert.equal(flushed.store.drafts[0].revision, 1);
+  });
+});
+
+test('multi-draft 409 conflict: background conflict save-as-new preserves conflicted draft B without disturbing active draft A', async () => {
+  const storage = new MemoryStorage();
+  await withMockBrowser(storage, true, async () => {
+    const draftB = savePostDraftToList(
+      'user-multi',
+      { content: '草稿 B 的本地未同步修改', updatedAt: 4000 },
+      { draftId: 'draft-b', revision: 1, cloudSynced: false },
+    );
+    assert.ok(draftB.draft);
+
+    const draftA = savePostDraftToList(
+      'user-multi',
+      { content: '草稿 A 正在编辑中的正文', updatedAt: 5000 },
+      { draftId: 'draft-a', revision: 3, cloudSynced: true },
+    );
+    assert.ok(draftA.draft);
+    assert.equal(readPostDraftList('user-multi').activeDraftId, 'draft-a');
+
+    const serverLatestB = makeCloudDraft(
+      'draft-b',
+      '草稿 B 在手机端的云端更新',
+      2,
+      'Safari · iOS',
+    );
+
+    const apiClient = createStubApi({
+      updateDraft: async (id) => {
+        if (id === 'draft-b') {
+          throw new ApiError(409, '版本冲突', 'server', {
+            conflict: true,
+            draft: serverLatestB,
+          });
+        }
+        return { ok: true, draft: makeCloudDraft(id, 'ok', 4) };
+      },
+      createDraft: async ({ id, payload }) => ({
+        ok: true,
+        maxLimit: 20,
+        draft: makeCloudDraft(
+          id ?? 'draft-b-copy',
+          payload.content ?? '',
+          1,
+          'Chrome · macOS',
+        ),
+      }),
+    });
+
+    const flushed = await flushPendingLocalDraftsToCloud('user-multi', {
+      apiClient,
+    });
+    assert.equal(flushed.conflicts.length, 1);
+    assert.equal(flushed.conflicts[0].draftId, 'draft-b');
+    assert.equal(flushed.conflict?.draftId, 'draft-b');
+
+    // Resolve background conflict B by saving B's real local payload (omitting localPayload) without changing activeDraftId A
+    const resolved = await resolveDraftConflictSaveAsNew(
+      'user-multi',
+      flushed.conflicts[0].serverDraft,
+      null,
+      { apiClient, setNewDraftActive: false },
+    );
+
+    assert.ok(resolved.newDraft);
+    assert.notEqual(resolved.newDraft.id, 'draft-b');
+    assert.notEqual(resolved.newDraft.id, 'draft-a');
+    assert.equal(resolved.newDraft.content, '草稿 B 的本地未同步修改');
+    assert.equal(resolved.pushResult?.outcome, 'synced');
+
+    // Verify all 3 drafts exist with exact contents and draft A remains active
+    const finalStore = readPostDraftList('user-multi');
+    assert.equal(finalStore.activeDraftId, 'draft-a');
+    assert.equal(finalStore.drafts.length, 3);
+    assert.equal(
+      finalStore.drafts.find((d) => d.id === 'draft-a')?.content,
+      '草稿 A 正在编辑中的正文',
+    );
+    assert.equal(
+      finalStore.drafts.find((d) => d.id === 'draft-b')?.content,
+      '草稿 B 在手机端的云端更新',
+    );
+    assert.equal(
+      finalStore.drafts.find((d) => d.id === resolved.newDraft?.id)?.content,
+      '草稿 B 的本地未同步修改',
+    );
+  });
+});
+
+test('error classification: distinguishes offline, HTTP 413, 401/403, timeout, 5xx, and network errors', async () => {
+  const storage = new MemoryStorage();
+  await withMockBrowser(storage, true, async () => {
+    const saved = savePostDraftToList('user-err', {
+      content: '测试同步错误分类',
+      updatedAt: 1000,
+    });
+    assert.ok(saved.draft);
+    const draftId = saved.draft.id;
+
+    // HTTP 413 payload too large
+    const res413 = await pushLocalDraftToCloud('user-err', draftId, {
+      apiClient: createStubApi({
+        createDraft: async () => {
+          throw new ApiError(413, '草稿体积超限', 'server');
+        },
+      }),
+    });
+    assert.equal(res413.outcome, 'local_only');
+    if (res413.outcome === 'local_only') {
+      assert.equal(res413.error.code, 'payload_too_large');
+      assert.equal(res413.error.status, 413);
+      assert.match(res413.error.message, /64 KiB/);
+    }
+
+    // HTTP 500 server error
+    const res500 = await pushLocalDraftToCloud('user-err', draftId, {
+      apiClient: createStubApi({
+        createDraft: async () => {
+          throw new ApiError(500, 'Internal Server Error', 'server');
+        },
+      }),
+    });
+    assert.equal(res500.outcome, 'local_only');
+    if (res500.outcome === 'local_only') {
+      assert.equal(res500.error.code, 'server_error');
+      assert.equal(res500.error.retryable, true);
+    }
+
+    // HTTP 401 unauthorized
+    const boot401 = await bootstrapCloudDrafts('user-err', {
+      apiClient: createStubApi({
+        migrateDrafts: async () => {
+          throw new ApiError(401, 'Unauthorized', 'unauthorized');
+        },
+      }),
+    });
+    assert.equal(boot401.ok, false);
+    assert.equal(boot401.error?.code, 'unauthorized');
+    assert.equal(boot401.error?.retryable, false);
+
+    // Timeout & network
+    const timeoutErr = classifyDraftSyncError(
+      new ApiError(408, 'Request Timeout', 'timeout'),
+    );
+    assert.equal(timeoutErr.code, 'timeout');
+    assert.equal(timeoutErr.retryable, true);
+
+    const networkErr = classifyDraftSyncError(
+      new ApiError(0, 'Failed to fetch', 'network'),
+    );
+    assert.equal(networkErr.code, 'network_error');
+    assert.equal(networkErr.retryable, true);
+  });
+
+  // Offline
+  await withMockBrowser(storage, false, async () => {
+    const bootOffline = await bootstrapCloudDrafts('user-err', {
+      apiClient: createStubApi(),
+    });
+    assert.equal(bootOffline.ok, false);
+    assert.equal(bootOffline.error?.code, 'offline');
+    assert.equal(bootOffline.error?.retryable, true);
+  });
+});
+
+test('flushPendingCloudDeletes & bootstrapCloudDrafts: clears on 200/404, retains on 500, and prevents resurrection', async () => {
+  const storage = new MemoryStorage();
+  await withMockBrowser(storage, true, async () => {
+    addPendingCloudDeleteId('user-del', 'd-200');
+    addPendingCloudDeleteId('user-del', 'd-404');
+    addPendingCloudDeleteId('user-del', 'd-500');
+
+    const deletedCalls: string[] = [];
+    const apiClient = createStubApi({
+      deleteDraft: async (id) => {
+        deletedCalls.push(id);
+        if (id === 'd-404') {
+          throw new ApiError(404, 'Not Found', 'server');
+        }
+        if (id === 'd-500') {
+          throw new ApiError(500, 'Server Error', 'server');
+        }
+        return { ok: true, id };
+      },
+      listDrafts: async () => ({
+        drafts: [
+          makeCloudDraft('d-500', '删除失败暂留云端的草稿', 1),
+          makeCloudDraft('d-live', '正常保留的云端草稿', 1),
+        ],
+        total: 2,
+        maxLimit: 20,
+      }),
+    });
+
+    const flushed = await flushPendingCloudDeletes('user-del', { apiClient });
+    assert.deepEqual(deletedCalls, ['d-200', 'd-404', 'd-500']);
+    assert.deepEqual(flushed.deletedIds, ['d-200', 'd-404']);
+    assert.deepEqual(flushed.failedIds, ['d-500']);
+    assert.equal(flushed.lastError?.code, 'server_error');
+    // Only d-500 remains in persisted queue
+    assert.deepEqual(readPendingCloudDeleteIds('user-del'), ['d-500']);
+
+    // Bootstrap still filters d-500 out of local store so it does not resurrect
+    const boot = await bootstrapCloudDrafts('user-del', { apiClient });
+    assert.equal(boot.ok, true);
+    assert.deepEqual(
+      boot.store.drafts.map((d) => d.id),
+      ['d-live'],
+    );
   });
 });

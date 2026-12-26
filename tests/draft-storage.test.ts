@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  addPendingCloudDeleteId,
   clearPostDraft,
   contentContainsTag,
   DEFAULT_DRAFT_POLL_DURATION_SECONDS,
   deletePostDraftFromList,
   formatInitialTagPrefix,
   getPostDraftStorageKey,
+  getPostDraftsPendingDeleteKey,
   getPostDraftsV2StorageKey,
   hasPostDraftContent,
   MAX_DRAFT_CONTENT_LENGTH,
@@ -14,11 +16,15 @@ import {
   MAX_DRAFT_POLL_OPTION_LENGTH,
   MAX_DRAFT_POLL_OPTIONS,
   MAX_SAVED_DRAFTS,
+  mergeCloudDraftsIntoLocalStore,
   normalizeInitialTag,
   POST_DRAFT_STORAGE_PREFIX,
+  POST_DRAFTS_PENDING_DELETE_PREFIX,
   POST_DRAFTS_V2_STORAGE_PREFIX,
+  readPendingCloudDeleteIds,
   readPostDraft,
   readPostDraftList,
+  removePendingCloudDeleteId,
   savePostDraftToList,
   switchActivePostDraft,
   writePostDraft,
@@ -698,5 +704,77 @@ test('visibility & per-post thread configs: roundtrip, secondary-only non-empty 
     assert.equal(legacyV2.posts?.[0]?.isSensitive, true);
     assert.equal(legacyV2.posts?.[1]?.content, '旧版 v2 次帖');
     assert.equal(legacyV2.posts?.[1]?.poll, undefined);
+  });
+});
+
+test('persisted pending cloud delete queue: isolates by userId, blocks resurrection on merge, and clears on same-ID recreate', () => {
+  const storage = new MemoryStorage();
+  withMockWindow(storage, () => {
+    assert.equal(getPostDraftsPendingDeleteKey(null), null);
+    assert.equal(
+      getPostDraftsPendingDeleteKey('user-1'),
+      `${POST_DRAFTS_PENDING_DELETE_PREFIX}:user-1`,
+    );
+
+    // Per-user isolation & deduplication
+    addPendingCloudDeleteId('user-1', 'draft-deleted-1');
+    addPendingCloudDeleteId('user-1', 'draft-deleted-1');
+    addPendingCloudDeleteId('user-2', 'draft-other-user');
+    assert.deepEqual(readPendingCloudDeleteIds('user-1'), ['draft-deleted-1']);
+    assert.deepEqual(readPendingCloudDeleteIds('user-2'), ['draft-other-user']);
+
+    // Merging cloud drafts must skip persisted pending delete IDs even without in-memory options.deletedIds
+    const merged = mergeCloudDraftsIntoLocalStore('user-1', [
+      {
+        id: 'draft-deleted-1',
+        revision: 2,
+        deviceLabel: 'Chrome · macOS',
+        createdAt: '2026-06-01T10:00:00.000Z',
+        updatedAt: '2026-06-02T10:00:00.000Z',
+        payload: {
+          content: '已离线删除的云端草稿',
+          dismissedImageUrls: [],
+          posts: [{ content: '已离线删除的云端草稿', dismissedImageUrls: [] }],
+          activeIndex: 0,
+          updatedAt: 1700000000000,
+        },
+      },
+      {
+        id: 'draft-keep-1',
+        revision: 1,
+        deviceLabel: 'Chrome · macOS',
+        createdAt: '2026-06-01T10:00:00.000Z',
+        updatedAt: '2026-06-02T10:05:00.000Z',
+        payload: {
+          content: '保留的云端草稿',
+          dismissedImageUrls: [],
+          posts: [{ content: '保留的云端草稿', dismissedImageUrls: [] }],
+          activeIndex: 0,
+          updatedAt: 1700000100000,
+        },
+      },
+    ]);
+    assert.deepEqual(
+      merged.drafts.map((d) => d.id),
+      ['draft-keep-1'],
+    );
+
+    // Re-saving a draft with the same ID must clear it from the pending delete queue
+    const recreated = savePostDraftToList(
+      'user-1',
+      { content: '同 ID 重新创建的内容', updatedAt: 1700000200000 },
+      { draftId: 'draft-deleted-1', setActive: false },
+    );
+    assert.equal(recreated.ok, true);
+    assert.deepEqual(readPendingCloudDeleteIds('user-1'), []);
+    // setActive: false preserves existing activeDraftId (null here)
+    assert.equal(recreated.store.activeDraftId, null);
+
+    // Removing last pending ID removes the localStorage key cleanly
+    removePendingCloudDeleteId('user-2', 'draft-other-user');
+    assert.deepEqual(readPendingCloudDeleteIds('user-2'), []);
+    const user2Key = getPostDraftsPendingDeleteKey('user-2');
+    assert.ok(user2Key);
+    assert.equal(storage.getItem(user2Key), null);
   });
 });

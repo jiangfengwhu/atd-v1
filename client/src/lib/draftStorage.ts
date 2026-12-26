@@ -49,6 +49,8 @@ export const POST_DRAFT_STORAGE_PREFIX = 'dev-community:post-draft:v1';
 export const POST_DRAFTS_V2_STORAGE_PREFIX = 'dev-community:post-drafts:v2';
 export const POST_DRAFTS_CLOUD_MIGRATED_PREFIX =
   'dev-community:post-drafts-cloud-migrated:v1';
+export const POST_DRAFTS_PENDING_DELETE_PREFIX =
+  'dev-community:post-drafts-pending-deletes:v1';
 export const POST_DRAFT_SYNC_EVENT = 'atd:post-draft-updated';
 
 export interface SavedPostDraft extends PostDraft {
@@ -164,6 +166,100 @@ export function markPostDraftsMigratedToCloud(userId?: string | null): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Build the per-user persisted pending cloud-delete queue localStorage key.
+ */
+export function getPostDraftsPendingDeleteKey(
+  userId?: string | null,
+): string | null {
+  const cleanUserId = (userId ?? '').trim();
+  if (!cleanUserId) return null;
+  return `${POST_DRAFTS_PENDING_DELETE_PREFIX}:${cleanUserId}`;
+}
+
+function sanitizePendingDeleteIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * Read the per-user persisted list of draft IDs waiting for cloud deletion.
+ */
+export function readPendingCloudDeleteIds(userId?: string | null): string[] {
+  const key = getPostDraftsPendingDeleteKey(userId);
+  if (!key) return [];
+  const storage = getSafeLocalStorage();
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return sanitizePendingDeleteIds(parsed);
+  } catch {
+    return [];
+  }
+}
+
+function writePendingCloudDeleteIds(
+  userId: string | null | undefined,
+  ids: string[],
+): string[] {
+  const cleanIds = sanitizePendingDeleteIds(ids);
+  const key = getPostDraftsPendingDeleteKey(userId);
+  if (!key) return [];
+  const storage = getSafeLocalStorage();
+  if (!storage) return cleanIds;
+  try {
+    if (cleanIds.length === 0) {
+      storage.removeItem(key);
+    } else {
+      storage.setItem(key, JSON.stringify(cleanIds));
+    }
+  } catch {
+    // Gracefully degrade on QuotaExceededError / SecurityError / private mode
+  }
+  return cleanIds;
+}
+
+/**
+ * Persist a draft ID into the per-user pending cloud-delete queue.
+ */
+export function addPendingCloudDeleteId(
+  userId: string | null | undefined,
+  draftId: string,
+): string[] {
+  const cleanDraftId = draftId.trim();
+  if (!cleanDraftId) return readPendingCloudDeleteIds(userId);
+  const current = readPendingCloudDeleteIds(userId);
+  if (current.includes(cleanDraftId)) return current;
+  return writePendingCloudDeleteIds(userId, [...current, cleanDraftId]);
+}
+
+/**
+ * Remove a draft ID from the per-user pending cloud-delete queue.
+ */
+export function removePendingCloudDeleteId(
+  userId: string | null | undefined,
+  draftId: string,
+): string[] {
+  const cleanDraftId = draftId.trim();
+  const current = readPendingCloudDeleteIds(userId);
+  if (!cleanDraftId || !current.includes(cleanDraftId)) return current;
+  return writePendingCloudDeleteIds(
+    userId,
+    current.filter((id) => id !== cleanDraftId),
+  );
 }
 
 /**
@@ -449,6 +545,7 @@ export function readPostDraftList(userId?: string | null): PostDraftStoreV2 {
 export interface SavePostDraftToListOptions {
   draftId?: string | null;
   createNew?: boolean;
+  setActive?: boolean;
   sourceId?: string;
   revision?: number;
   deviceLabel?: string;
@@ -519,6 +616,9 @@ export function savePostDraftToList(
       ? options.draftId.trim()
       : generateDraftId();
 
+  // If this draft ID was previously queued for offline deletion, clear it before re-saving
+  removePendingCloudDeleteId(userId, targetId);
+
   const existing = !options.createNew
     ? (currentStore.drafts.find((item) => item.id === targetId) ?? null)
     : null;
@@ -547,19 +647,30 @@ export function savePostDraftToList(
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, MAX_SAVED_DRAFTS);
 
+  const shouldSetActive = options.setActive !== false;
+  const nextActiveId = shouldSetActive
+    ? savedDraft.id
+    : currentStore.activeDraftId &&
+        nextDrafts.some((d) => d.id === currentStore.activeDraftId)
+      ? currentStore.activeDraftId
+      : null;
+
   const nextStore: PostDraftStoreV2 = {
     version: 2,
-    activeDraftId: savedDraft.id,
+    activeDraftId: nextActiveId,
     drafts: nextDrafts,
   };
 
   const storage = getSafeLocalStorage();
   const ok = storage ? persistV2Store(storage, v2Key, v1Key, nextStore) : false;
 
+  const activeDraft = nextActiveId
+    ? (nextDrafts.find((d) => d.id === nextActiveId) ?? null)
+    : null;
   emitDraftSyncEvent({
     key: v1Key,
-    draft: savedDraft,
-    draftId: savedDraft.id,
+    draft: activeDraft,
+    draftId: nextActiveId,
     drafts: nextStore.drafts,
     sourceId: options.sourceId,
   });
@@ -591,10 +702,16 @@ export function mergeCloudDraftsIntoLocalStore(
     localById.set(item.id, item);
   }
 
+  const persistedDeletedIds = new Set(readPendingCloudDeleteIds(userId));
   const mergedById = new Map<string, SavedPostDraft>();
 
   for (const cloud of cloudDrafts) {
-    if (options.deletedIds?.has(cloud.id)) continue;
+    if (
+      options.deletedIds?.has(cloud.id) ||
+      persistedDeletedIds.has(cloud.id)
+    ) {
+      continue;
+    }
     const local = localById.get(cloud.id);
     const migratedAt = options.migratedUpdatedAtById?.get(cloud.id);
     const cloudSaved = cloudDraftToSavedDraft(cloud);
@@ -620,7 +737,13 @@ export function mergeCloudDraftsIntoLocalStore(
 
   // Keep local drafts that have never been synced or have pending offline edits
   for (const local of currentStore.drafts) {
-    if (mergedById.has(local.id)) continue;
+    if (
+      mergedById.has(local.id) ||
+      options.deletedIds?.has(local.id) ||
+      persistedDeletedIds.has(local.id)
+    ) {
+      continue;
+    }
     if (local.cloudSynced === false || local.revision === undefined) {
       mergedById.set(local.id, local);
     }
