@@ -2147,4 +2147,240 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
         .run();
     }
   });
+
+  it('atomically updates muted word by ID via PATCH, enforces ownership and 409 conflicts, and allows editing at quota limit', async () => {
+    try {
+      // 1. Unauthenticated PATCH -> 401
+      const unauthRes = await req('/api/users/me/muted-words/nonexistent', {
+        method: 'PATCH',
+        body: { keyword: 'test' },
+      });
+      assert.equal(unauthRes.status, 401);
+
+      // 2. Seed two active rules for viewer
+      const createA = await req('/api/users/me/muted-words', {
+        method: 'POST',
+        token: viewerToken,
+        body: {
+          keyword: `${prefix}_typo`,
+          target: 'content',
+          actorScope: 'all',
+          action: 'hide',
+          contexts: ['home'],
+          durationHours: null,
+        },
+      });
+      assert.equal(createA.status, 200);
+      const ruleA = (
+        (await createA.json()) as {
+          rule: { id: string; keyword: string };
+        }
+      ).rule;
+
+      const createB = await req('/api/users/me/muted-words', {
+        method: 'POST',
+        token: viewerToken,
+        body: {
+          keyword: `${prefix}_other`,
+          target: 'both',
+          actorScope: 'all',
+          action: 'hide',
+        },
+      });
+      assert.equal(createB.status, 200);
+      const ruleB = (
+        (await createB.json()) as {
+          rule: { id: string; keyword: string };
+        }
+      ).rule;
+
+      // 3. Invalid payload -> 400 (reuses POST validation)
+      const invalidRes = await req(`/api/users/me/muted-words/${ruleA.id}`, {
+        method: 'PATCH',
+        token: viewerToken,
+        body: { keyword: '   ###   ' },
+      });
+      assert.equal(invalidRes.status, 400);
+
+      const invalidContextsRes = await req(
+        `/api/users/me/muted-words/${ruleA.id}`,
+        {
+          method: 'PATCH',
+          token: viewerToken,
+          body: { keyword: `${prefix}_fixed`, contexts: [] },
+        },
+      );
+      assert.equal(invalidContextsRes.status, 400);
+
+      // 4. Ownership check: another user cannot PATCH viewer's rule -> 404
+      const otherUserPatch = await req(
+        `/api/users/me/muted-words/${ruleA.id}`,
+        {
+          method: 'PATCH',
+          token: limitToken,
+          body: { keyword: `${prefix}_hijack` },
+        },
+      );
+      assert.equal(otherUserPatch.status, 404);
+
+      // Non-existent rule ID -> 404
+      const missingRes = await req(
+        `/api/users/me/muted-words/${prefix}_missing_id`,
+        {
+          method: 'PATCH',
+          token: viewerToken,
+          body: { keyword: `${prefix}_fixed` },
+        },
+      );
+      assert.equal(missingRes.status, 404);
+
+      // 5. Conflict with another active rule -> 409
+      const conflictRes = await req(`/api/users/me/muted-words/${ruleA.id}`, {
+        method: 'PATCH',
+        token: viewerToken,
+        body: {
+          keyword: `#${prefix.toUpperCase()}_OTHER`,
+          target: 'tag',
+        },
+      });
+      assert.equal(conflictRes.status, 409);
+      const conflictBody = (await conflictRes.json()) as { error: string };
+      assert.ok(conflictBody.error.includes('已存在'));
+
+      // 6. Conflict with an EXPIRED rule -> succeeds atomically by cleaning up the expired row
+      const expiredKeyword = `${prefix}_expired_target`;
+      await db
+        .prepare(
+          `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at)
+           VALUES (?, ?, ?, 'both', 'all', 'hide', '["home","discover","profile"]', 0, '2020-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z')`,
+        )
+        .bind(`${prefix}_expired_id`, viewerId, expiredKeyword)
+        .run();
+
+      const renameOverExpired = await req(
+        `/api/users/me/muted-words/${ruleA.id}`,
+        {
+          method: 'PATCH',
+          token: viewerToken,
+          body: {
+            keyword: `  #${expiredKeyword.toUpperCase()}  `,
+            target: 'tag',
+            actorScope: 'exclude_following',
+            action: 'warn',
+            contexts: ['discover', 'notifications'],
+            durationHours: 24,
+          },
+        },
+      );
+      assert.equal(renameOverExpired.status, 200);
+      const renamedData = (await renameOverExpired.json()) as {
+        ok: boolean;
+        updated: boolean;
+        rule: {
+          id: string;
+          keyword: string;
+          target: string;
+          actorScope: string;
+          action: string;
+          contexts: string[];
+          muteNotifications: boolean;
+          expiresAt: string | null;
+        };
+      };
+      assert.equal(renamedData.ok, true);
+      assert.equal(renamedData.updated, true);
+      assert.equal(renamedData.rule.id, ruleA.id);
+      assert.equal(renamedData.rule.keyword, expiredKeyword);
+      assert.equal(renamedData.rule.target, 'tag');
+      assert.equal(renamedData.rule.actorScope, 'exclude_following');
+      assert.equal(renamedData.rule.action, 'warn');
+      assert.deepEqual(renamedData.rule.contexts, [
+        'discover',
+        'notifications',
+      ]);
+      assert.equal(renamedData.rule.muteNotifications, true);
+      assert.ok(renamedData.rule.expiresAt);
+
+      // Verify old keyword is completely gone and only ruleA (renamed) + ruleB remain
+      const listAfterRename = await req('/api/users/me/muted-words', {
+        token: viewerToken,
+      });
+      const listData = (await listAfterRename.json()) as {
+        rules: Array<{ id: string; keyword: string }>;
+      };
+      assert.equal(listData.rules.length, 2);
+      assert.equal(
+        listData.rules.some((r) => r.keyword === `${prefix}_typo`),
+        false,
+        'old keyword must not remain after atomic PATCH rename',
+      );
+      assert.equal(
+        listData.rules.find((r) => r.id === ruleA.id)?.keyword,
+        expiredKeyword,
+      );
+      assert.equal(
+        listData.rules.find((r) => r.id === ruleB.id)?.keyword,
+        `${prefix}_other`,
+      );
+
+      // 7. Quota limit test: fill limitUserId to MAX_MUTED_WORDS_PER_USER active rules
+      await db
+        .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+        .bind(limitUserId)
+        .run();
+      let firstLimitRuleId = '';
+      for (let i = 0; i < MAX_MUTED_WORDS_PER_USER; i++) {
+        const id = `${prefix}_lim_${i}`;
+        if (i === 0) firstLimitRuleId = id;
+        await db
+          .prepare(
+            `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at)
+             VALUES (?, ?, ?, 'both', 'all', 'hide', '["home","discover","profile"]', 0, NULL, ?)`,
+          )
+          .bind(id, limitUserId, `${prefix}_lim_kw_${i}`, now)
+          .run();
+      }
+
+      // POST with a brand-new keyword is rejected at quota limit
+      const postAtLimit = await req('/api/users/me/muted-words', {
+        method: 'POST',
+        token: limitToken,
+        body: { keyword: `${prefix}_over_limit_new` },
+      });
+      assert.equal(postAtLimit.status, 400);
+
+      // PATCH on an existing active rule with a NEW keyword spelling succeeds at quota limit!
+      const patchAtLimit = await req(
+        `/api/users/me/muted-words/${firstLimitRuleId}`,
+        {
+          method: 'PATCH',
+          token: limitToken,
+          body: {
+            keyword: `${prefix}_lim_kw_0_renamed`,
+            target: 'both',
+            actorScope: 'all',
+            action: 'warn',
+            contexts: ['home', 'discover'],
+            durationHours: null,
+          },
+        },
+      );
+      assert.equal(patchAtLimit.status, 200);
+      const patchAtLimitBody = (await patchAtLimit.json()) as {
+        ok: boolean;
+        updated: boolean;
+        rule: { id: string; keyword: string; action: string };
+      };
+      assert.equal(patchAtLimitBody.ok, true);
+      assert.equal(patchAtLimitBody.updated, true);
+      assert.equal(patchAtLimitBody.rule.id, firstLimitRuleId);
+      assert.equal(patchAtLimitBody.rule.keyword, `${prefix}_lim_kw_0_renamed`);
+      assert.equal(patchAtLimitBody.rule.action, 'warn');
+    } finally {
+      await db
+        .prepare('DELETE FROM user_muted_words WHERE user_id IN (?, ?)')
+        .bind(viewerId, limitUserId)
+        .run();
+    }
+  });
 });

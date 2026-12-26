@@ -10,6 +10,7 @@ import {
   Lock,
   Pencil,
   Plus,
+  RotateCcw,
   Shield,
   ShieldAlert,
   Trash2,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import {
   LazyDialogBoundary,
   LazySectionBoundary,
@@ -79,10 +81,16 @@ import {
   formatExportCooldown,
 } from '@/lib/exportApi';
 import { MUTE_DURATION_OPTIONS } from '@/lib/muteOptions';
+import {
+  formatMutedWordDisplayTerm,
+  getSafetyRemovalConfirmCopy,
+  type PendingSafetyRemoval,
+  resolveMutedWordEditState,
+  validateMutedWordSubmission,
+} from '@/lib/safetyListsHelpers';
 import { emitSafetySync } from '@/lib/safetySync';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
-const MAX_MUTED_WORD_LENGTH = 64;
 const DEFAULT_MAX_MUTED_WORDS = 50;
 
 const TARGET_LABELS: Record<MutedWordTarget, string> = {
@@ -281,6 +289,44 @@ function SafetyUserListSection<TUser extends SafetyUserListItem>({
   );
 }
 
+function SafetyListErrorState({
+  tabName,
+  message,
+  retrying,
+  onRetry,
+}: {
+  tabName: string;
+  message: string;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      data-testid={`safety-list-error-${tabName}`}
+      className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-danger-border/60 bg-danger-bg/30 px-4 py-10 text-center"
+    >
+      <p className="text-xs font-medium text-danger-fg">{message}</p>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={retrying}
+        onClick={onRetry}
+        data-testid={`safety-list-retry-btn-${tabName}`}
+        className="h-7 gap-1.5 px-3 text-xs"
+      >
+        {retrying ? (
+          <Loader2 className="h-3 w-3 animate-spin" />
+        ) : (
+          <RotateCcw className="h-3 w-3" />
+        )}
+        重新加载
+      </Button>
+    </div>
+  );
+}
+
 export type SafetyListsTab =
   'privacy' | 'blocks' | 'mutes' | 'words' | 'threads' | 'moderation_lists';
 
@@ -331,6 +377,7 @@ export function SafetyListsPanel({
     title: string;
   } | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = React.useState(false);
   const [blocks, setBlocks] = React.useState<BlockedUserItem[]>([]);
   const [mutes, setMutes] = React.useState<MutedUserItem[]>([]);
   const [mutedWords, setMutedWords] = React.useState<MutedWordItem[]>([]);
@@ -342,6 +389,10 @@ export function SafetyListsPanel({
     DEFAULT_MAX_MUTED_WORDS,
   );
   const [busyId, setBusyId] = React.useState<string | null>(null);
+  const [pendingRemoval, setPendingRemoval] =
+    React.useState<PendingSafetyRemoval | null>(null);
+  const [confirmLoading, setConfirmLoading] = React.useState(false);
+  const [confirmError, setConfirmError] = React.useState<string | null>(null);
 
   const [wordInput, setWordInput] = React.useState('');
   const [wordTarget, setWordTarget] = React.useState<MutedWordTarget>('both');
@@ -388,21 +439,21 @@ export function SafetyListsPanel({
     [wordFormError],
   );
 
-  const normalizedWordInput = React.useMemo(
-    () => wordInput.trim().replace(/^#+/, '').trim().toLowerCase(),
-    [wordInput],
-  );
-
-  const matchedExistingRule = React.useMemo(
+  const {
+    normalizedWordInput,
+    editingRule,
+    conflictingRule,
+    matchedExistingRule,
+    isUpdatingExistingWord,
+  } = React.useMemo(
     () =>
-      normalizedWordInput
-        ? (mutedWords.find((item) => item.keyword === normalizedWordInput) ??
-          null)
-        : null,
-    [mutedWords, normalizedWordInput],
+      resolveMutedWordEditState({
+        mutedWords,
+        editingRuleId,
+        wordInput,
+      }),
+    [mutedWords, editingRuleId, wordInput],
   );
-
-  const isUpdatingExistingWord = Boolean(matchedExistingRule);
 
   const loadLists = React.useCallback(async () => {
     setLoading(true);
@@ -414,6 +465,7 @@ export function SafetyListsPanel({
         api.listMutedWords(),
         api.listMutedThreads({ limit: 20, offset: 0 }),
       ]);
+      setLoadFailed(false);
       setBlocks(blocksRes.users);
       setMutes(mutesRes.users);
       setMutedWords(wordsRes.rules);
@@ -424,6 +476,7 @@ export function SafetyListsPanel({
         setMaxMutedWords(wordsRes.maxRules);
       }
     } catch (err) {
+      setLoadFailed(true);
       setError(err instanceof ApiError ? err.message : '加载名单失败');
     } finally {
       setLoading(false);
@@ -434,9 +487,14 @@ export function SafetyListsPanel({
     if (active) {
       setTab(initialTab);
       resetWordForm();
+      setPendingRemoval(null);
+      setConfirmError(null);
       void loadLists();
     } else {
       resetWordForm();
+      setPendingRemoval(null);
+      setConfirmError(null);
+      setLoadFailed(false);
     }
   }, [active, initialTab, loadLists, resetWordForm]);
 
@@ -456,10 +514,11 @@ export function SafetyListsPanel({
     syncAction: 'unblock' | 'unmute';
     successMessage: string;
     fallbackErrorMessage: string;
-  }) => {
-    if (busyId) return;
+  }): Promise<boolean> => {
+    if (busyId) return false;
     setBusyId(targetUser.id);
     setError(null);
+    setConfirmError(null);
     try {
       await removeRequest(targetUser.id);
       removeFromList(targetUser.id);
@@ -469,8 +528,12 @@ export function SafetyListsPanel({
         nickname: targetUser.nickname,
       });
       onChanged?.(successMessage);
+      return true;
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : fallbackErrorMessage);
+      const message =
+        err instanceof ApiError ? err.message : fallbackErrorMessage;
+      setConfirmError(message);
+      return false;
     } finally {
       setBusyId(null);
     }
@@ -500,7 +563,7 @@ export function SafetyListsPanel({
 
   const handleStartEditMutedWord = (rule: MutedWordItem) => {
     setEditingRuleId(rule.id);
-    setWordInput(rule.target === 'tag' ? `#${rule.keyword}` : rule.keyword);
+    setWordInput(formatMutedWordDisplayTerm(rule));
     setWordTarget(rule.target);
     setWordActorScope(rule.actorScope);
     setWordAction(rule.action ?? 'hide');
@@ -526,33 +589,24 @@ export function SafetyListsPanel({
     setWordFormError(null);
     setError(null);
 
-    const normalized = wordInput.trim().replace(/^#+/, '').trim().toLowerCase();
-    if (!normalized) {
-      setWordFormError('请输入要屏蔽的关键词或话题');
-      return;
-    }
-    if (normalized.length > MAX_MUTED_WORD_LENGTH) {
-      setWordFormError(`屏蔽词长度不能超过 ${MAX_MUTED_WORD_LENGTH} 个字符`);
-      return;
-    }
-    if (wordContexts.length === 0) {
-      setWordFormError('请至少选择一个生效场景');
-      return;
-    }
-    const alreadyExists = mutedWords.some(
-      (item) => item.keyword === normalized,
-    );
-    if (!alreadyExists && mutedWords.length >= maxMutedWords) {
-      setWordFormError(
-        `最多只能同时生效 ${maxMutedWords} 条屏蔽词规则，请先删除部分规则`,
-      );
+    const validationError = validateMutedWordSubmission({
+      mutedWords,
+      editingRule,
+      conflictingRule,
+      normalizedWord: normalizedWordInput,
+      wordContexts,
+      maxMutedWords,
+      loadFailed,
+    });
+    if (validationError) {
+      setWordFormError(validationError);
       return;
     }
 
     setWordSubmitting(true);
     try {
       const muteNotifications = wordContexts.includes('notifications');
-      const res = await api.createMutedWord({
+      const payload = {
         keyword: wordInput,
         target: wordTarget,
         actorScope: wordActorScope,
@@ -560,12 +614,18 @@ export function SafetyListsPanel({
         contexts: wordContexts,
         muteNotifications,
         durationHours: wordDurationHours,
-      });
+      };
+      const res = editingRule
+        ? await api.updateMutedWord(editingRule.id, payload)
+        : await api.createMutedWord(payload);
+
       setMutedWords((prev) => [
         res.rule,
         ...prev.filter(
           (item) =>
-            item.id !== res.rule.id && item.keyword !== res.rule.keyword,
+            item.id !== editingRule?.id &&
+            item.id !== res.rule.id &&
+            item.keyword !== res.rule.keyword,
         ),
       ]);
       resetWordForm();
@@ -577,8 +637,7 @@ export function SafetyListsPanel({
         muteNotifications: res.rule.muteNotifications,
         expiresAt: res.rule.expiresAt,
       });
-      const displayTerm =
-        res.rule.target === 'tag' ? `#${res.rule.keyword}` : res.rule.keyword;
+      const displayTerm = formatMutedWordDisplayTerm(res.rule);
       onChanged?.(
         res.updated
           ? `已更新屏蔽词「${displayTerm}」`
@@ -586,18 +645,25 @@ export function SafetyListsPanel({
       );
     } catch (err) {
       setWordFormError(
-        err instanceof ApiError ? err.message : '添加屏蔽词失败，请稍后重试',
+        err instanceof ApiError
+          ? err.message
+          : editingRule
+            ? '更新屏蔽词失败，请稍后重试'
+            : '添加屏蔽词失败，请稍后重试',
       );
     } finally {
       setWordSubmitting(false);
     }
   };
 
-  const handleDeleteMutedWord = async (rule: MutedWordItem) => {
-    if (busyId) return;
+  const handleDeleteMutedWord = async (
+    rule: MutedWordItem,
+  ): Promise<boolean> => {
+    if (busyId) return false;
     setBusyId(rule.id);
     setError(null);
     setWordFormError(null);
+    setConfirmError(null);
     try {
       await api.deleteMutedWord(rule.id);
       setMutedWords((prev) => prev.filter((item) => item.id !== rule.id));
@@ -612,13 +678,41 @@ export function SafetyListsPanel({
         muteNotifications: rule.muteNotifications,
         expiresAt: rule.expiresAt,
       });
-      const displayTerm =
-        rule.target === 'tag' ? `#${rule.keyword}` : rule.keyword;
+      const displayTerm = formatMutedWordDisplayTerm(rule);
       onChanged?.(`已删除屏蔽词「${displayTerm}」`);
+      return true;
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '删除屏蔽词失败');
+      setConfirmError(err instanceof ApiError ? err.message : '删除屏蔽词失败');
+      return false;
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleRequestRemoval = (removal: PendingSafetyRemoval) => {
+    setConfirmError(null);
+    setPendingRemoval(removal);
+  };
+
+  const handleConfirmRemoval = async () => {
+    if (!pendingRemoval || confirmLoading) return;
+    setConfirmLoading(true);
+    setConfirmError(null);
+    try {
+      let ok = false;
+      if (pendingRemoval.type === 'unblock') {
+        ok = await handleUnblock(pendingRemoval.user);
+      } else if (pendingRemoval.type === 'unmute') {
+        ok = await handleUnmute(pendingRemoval.user);
+      } else {
+        ok = await handleDeleteMutedWord(pendingRemoval.rule);
+      }
+      if (ok) {
+        setPendingRemoval(null);
+        setConfirmError(null);
+      }
+    } finally {
+      setConfirmLoading(false);
     }
   };
 
@@ -795,7 +889,7 @@ export function SafetyListsPanel({
               data-testid="safety-tab-privacy"
               className={cn(
                 SAFETY_TAB_TRIGGER_BASE_CLASS,
-                'flex-1 min-w-[calc(50%-0.25rem)] sm:min-w-0',
+                'flex-1 min-w-[calc(50%-0.25rem)] sm:flex-none sm:min-w-0',
               )}
             >
               <Lock className="h-3.5 w-3.5 shrink-0" />
@@ -812,11 +906,11 @@ export function SafetyListsPanel({
             data-testid="safety-tab-blocks"
             className={cn(
               SAFETY_TAB_TRIGGER_BASE_CLASS,
-              'flex-1 min-w-[calc(50%-0.25rem)] sm:min-w-0',
+              'flex-1 min-w-[calc(50%-0.25rem)] sm:flex-none sm:min-w-0',
             )}
           >
             <Ban className="h-3.5 w-3.5 shrink-0" />
-            拉黑 ({blocks.length})
+            拉黑{loadFailed ? '' : ` (${blocks.length})`}
           </Tabs.Trigger>
           <Tabs.Trigger
             value="mutes"
@@ -824,7 +918,7 @@ export function SafetyListsPanel({
             className={SAFETY_TAB_TRIGGER_BASE_CLASS}
           >
             <VolumeX className="h-3.5 w-3.5 shrink-0" />
-            屏蔽名单 ({mutes.length})
+            屏蔽名单{loadFailed ? '' : ` (${mutes.length})`}
           </Tabs.Trigger>
           <Tabs.Trigger
             value="words"
@@ -832,7 +926,7 @@ export function SafetyListsPanel({
             className={SAFETY_TAB_TRIGGER_BASE_CLASS}
           >
             <Hash className="h-3.5 w-3.5 shrink-0" />
-            屏蔽词 ({mutedWords.length})
+            屏蔽词{loadFailed ? '' : ` (${mutedWords.length})`}
           </Tabs.Trigger>
           <Tabs.Trigger
             value="threads"
@@ -840,7 +934,7 @@ export function SafetyListsPanel({
             className={SAFETY_TAB_TRIGGER_BASE_CLASS}
           >
             <BellOff className="h-3.5 w-3.5 shrink-0" />
-            已静音对话 ({mutedThreadsTotal})
+            已静音对话{loadFailed ? '' : ` (${mutedThreadsTotal})`}
           </Tabs.Trigger>
           <Tabs.Trigger
             value="moderation_lists"
@@ -853,7 +947,31 @@ export function SafetyListsPanel({
           </Tabs.Trigger>
         </Tabs.List>
 
-        {error && <Banner variant="danger">{error}</Banner>}
+        {error && (
+          <Banner
+            variant="danger"
+            data-testid="safety-lists-error-banner"
+            action={
+              loadFailed ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={loading}
+                  onClick={() => void loadLists()}
+                  data-testid="safety-lists-banner-retry-btn"
+                  className="h-7 gap-1 px-2.5 text-xs"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  重新加载
+                </Button>
+              ) : undefined
+            }
+            onDismiss={loadFailed ? undefined : () => setError(null)}
+          >
+            {error}
+          </Banner>
+        )}
 
         {loading ? (
           <div className="flex items-center justify-center py-10">
@@ -862,324 +980,382 @@ export function SafetyListsPanel({
         ) : (
           <>
             <Tabs.Content value="blocks">
-              <SafetyUserListSection
-                users={blocks}
-                emptyMessage="当前没有拉黑任何用户"
-                actionLabel="解除拉黑"
-                busyId={busyId}
-                renderSubtitle={(u) =>
-                  `拉黑于 ${formatRelativeTime(u.blockedAt)}`
-                }
-                onSelectUser={(userId) => {
-                  onRequestClose?.();
-                  onOpenUser?.(userId);
-                }}
-                onAction={(u) => void handleUnblock(u)}
-              />
+              {loadFailed ? (
+                <SafetyListErrorState
+                  tabName="blocks"
+                  message={error ?? '加载拉黑名单失败，请重试'}
+                  retrying={loading}
+                  onRetry={() => void loadLists()}
+                />
+              ) : (
+                <SafetyUserListSection
+                  users={blocks}
+                  emptyMessage="当前没有拉黑任何用户"
+                  actionLabel="解除拉黑"
+                  busyId={busyId}
+                  renderSubtitle={(u) =>
+                    `拉黑于 ${formatRelativeTime(u.blockedAt)}`
+                  }
+                  onSelectUser={(userId) => {
+                    onRequestClose?.();
+                    onOpenUser?.(userId);
+                  }}
+                  onAction={(u) =>
+                    handleRequestRemoval({ type: 'unblock', user: u })
+                  }
+                />
+              )}
             </Tabs.Content>
 
             <Tabs.Content value="mutes">
-              <SafetyUserListSection
-                users={mutes}
-                emptyMessage="当前没有屏蔽任何用户"
-                actionLabel="解除屏蔽"
-                busyId={busyId}
-                renderSubtitle={(u) => (
-                  <>
-                    {u.muteNotifications ? '已静音通知' : '保留通知'}
-                    {u.expiresAt
-                      ? ` · 到期 ${new Date(u.expiresAt).toLocaleDateString('zh-CN')}`
-                      : ' · 永久'}
-                  </>
-                )}
-                onSelectUser={(userId) => {
-                  onRequestClose?.();
-                  onOpenUser?.(userId);
-                }}
-                onAction={(u) => void handleUnmute(u)}
-              />
+              {loadFailed ? (
+                <SafetyListErrorState
+                  tabName="mutes"
+                  message={error ?? '加载屏蔽名单失败，请重试'}
+                  retrying={loading}
+                  onRetry={() => void loadLists()}
+                />
+              ) : (
+                <SafetyUserListSection
+                  users={mutes}
+                  emptyMessage="当前没有屏蔽任何用户"
+                  actionLabel="解除屏蔽"
+                  busyId={busyId}
+                  renderSubtitle={(u) => (
+                    <>
+                      {u.muteNotifications ? '已静音通知' : '保留通知'}
+                      {u.expiresAt
+                        ? ` · 到期 ${new Date(u.expiresAt).toLocaleDateString('zh-CN')}`
+                        : ' · 永久'}
+                    </>
+                  )}
+                  onSelectUser={(userId) => {
+                    onRequestClose?.();
+                    onOpenUser?.(userId);
+                  }}
+                  onAction={(u) =>
+                    handleRequestRemoval({ type: 'unmute', user: u })
+                  }
+                />
+              )}
             </Tabs.Content>
 
             <Tabs.Content value="words" className="space-y-3">
-              <form
-                onSubmit={handleAddMutedWord}
-                data-testid="muted-word-form"
-                className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-subtle p-3"
-              >
-                <div className="flex gap-2">
-                  <input
-                    ref={wordInputRef}
-                    type="text"
-                    value={wordInput}
-                    onChange={(e) => {
-                      setWordInput(e.target.value);
-                      if (wordFormError) setWordFormError(null);
-                    }}
-                    placeholder="输入关键词或 #话题（如：剧透、#热搜）"
-                    data-testid="muted-word-input"
-                    aria-label="屏蔽词或话题"
-                    className="h-8 min-w-0 flex-1 rounded-lg border border-line-strong bg-surface px-2.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
-                  />
-                  <Button
-                    type="submit"
-                    size="sm"
-                    disabled={wordSubmitting}
-                    data-testid="muted-word-submit-btn"
-                    className="h-8 shrink-0 gap-1 px-3 text-xs"
+              {loadFailed ? (
+                <SafetyListErrorState
+                  tabName="words"
+                  message={error ?? '加载屏蔽词规则失败，请重试'}
+                  retrying={loading}
+                  onRetry={() => void loadLists()}
+                />
+              ) : (
+                <>
+                  <form
+                    onSubmit={handleAddMutedWord}
+                    data-testid="muted-word-form"
+                    className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-subtle p-3"
                   >
-                    {wordSubmitting ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : isUpdatingExistingWord ? (
-                      <Check className="h-3.5 w-3.5" />
-                    ) : (
-                      <Plus className="h-3.5 w-3.5" />
-                    )}
-                    {isUpdatingExistingWord ? '更新规则' : '添加'}
-                  </Button>
-                  {editingRuleId && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={wordSubmitting}
-                      onClick={resetWordForm}
-                      data-testid="muted-word-cancel-edit-btn"
-                      className="h-8 shrink-0 gap-1 px-2.5 text-xs"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                      取消
-                    </Button>
-                  )}
-                </div>
-
-                {matchedExistingRule && (
-                  <div
-                    role="status"
-                    data-testid="muted-word-overwrite-hint"
-                    className="rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-[11px] text-warning-fg"
-                  >
-                    {editingRuleId && matchedExistingRule.id === editingRuleId
-                      ? `正在编辑规则「${matchedExistingRule.target === 'tag' ? `#${matchedExistingRule.keyword}` : matchedExistingRule.keyword}」，提交后将更新当前配置。`
-                      : `已存在屏蔽词「${matchedExistingRule.target === 'tag' ? `#${matchedExistingRule.keyword}` : matchedExistingRule.keyword}」，提交将覆盖更新原有规则配置。`}
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                  <select
-                    value={wordAction}
-                    onChange={(e) =>
-                      setWordAction(e.target.value as MutedWordAction)
-                    }
-                    data-testid="muted-word-action-select"
-                    aria-label="处理方式"
-                    className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
-                  >
-                    <option value="hide">彻底隐藏</option>
-                    <option value="warn">折叠并提示</option>
-                  </select>
-
-                  <select
-                    value={wordTarget}
-                    onChange={(e) =>
-                      setWordTarget(e.target.value as MutedWordTarget)
-                    }
-                    data-testid="muted-word-target-select"
-                    aria-label="匹配目标"
-                    className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
-                  >
-                    <option value="both">正文与话题</option>
-                    <option value="content">仅正文</option>
-                    <option value="tag">仅话题标签</option>
-                  </select>
-
-                  <select
-                    value={wordActorScope}
-                    onChange={(e) =>
-                      setWordActorScope(e.target.value as MutedWordActorScope)
-                    }
-                    data-testid="muted-word-scope-select"
-                    aria-label="用户范围"
-                    className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
-                  >
-                    <option value="all">全部用户</option>
-                    <option value="exclude_following">排除已关注用户</option>
-                  </select>
-
-                  <select
-                    value={
-                      wordDurationHours === null
-                        ? 'permanent'
-                        : String(wordDurationHours)
-                    }
-                    onChange={(e) =>
-                      setWordDurationHours(
-                        e.target.value === 'permanent'
-                          ? null
-                          : Number(e.target.value),
-                      )
-                    }
-                    data-testid="muted-word-duration-select"
-                    aria-label="有效期"
-                    className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
-                  >
-                    {MUTE_DURATION_OPTIONS.map((opt) => (
-                      <option
-                        key={opt.hours ?? 'permanent'}
-                        value={
-                          opt.hours === null ? 'permanent' : String(opt.hours)
-                        }
+                    <div className="flex gap-2">
+                      <input
+                        ref={wordInputRef}
+                        type="text"
+                        value={wordInput}
+                        onChange={(e) => {
+                          setWordInput(e.target.value);
+                          if (wordFormError) setWordFormError(null);
+                        }}
+                        placeholder="输入关键词或 #话题（如：剧透、#热搜）"
+                        data-testid="muted-word-input"
+                        aria-label="屏蔽词或话题"
+                        className="h-8 min-w-0 flex-1 rounded-lg border border-line-strong bg-surface px-2.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+                      />
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={wordSubmitting}
+                        data-testid="muted-word-submit-btn"
+                        className="h-8 shrink-0 gap-1 px-3 text-xs"
                       >
-                        {opt.shortLabel}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="space-y-1.5 pt-0.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-ink-secondary">
-                      生效场景
-                    </span>
-                    <span className="text-[11px] text-ink-muted">
-                      已生效 {mutedWords.length} / {maxMutedWords}
-                    </span>
-                  </div>
-                  <div
-                    data-testid="muted-word-contexts-group"
-                    className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5"
-                  >
-                    {CONTEXT_OPTIONS.map((opt) => (
-                      <label
-                        key={opt.value}
-                        className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-secondary"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={wordContexts.includes(opt.value)}
-                          onChange={(e) =>
-                            handleToggleWordContext(opt.value, e.target.checked)
-                          }
-                          data-testid={opt.testId}
-                          className="h-3.5 w-3.5 rounded border-line-strong accent-accent"
-                        />
-                        {opt.label}
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                {wordFormError && (
-                  <Banner
-                    variant="danger"
-                    role="alert"
-                    data-testid="muted-word-form-error"
-                  >
-                    {wordFormError}
-                  </Banner>
-                )}
-              </form>
-
-              <div>
-                {mutedWords.length === 0 ? (
-                  <p className="rounded-xl border border-dashed border-line-strong py-8 text-center text-xs text-ink-muted">
-                    当前没有设置屏蔽词或话题规则
-                  </p>
-                ) : (
-                  <ul className="space-y-2" data-testid="muted-words-list">
-                    {mutedWords.map((rule) => (
-                      <li
-                        key={rule.id}
-                        data-testid="muted-word-item"
-                        className={cn(
-                          'flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition-colors',
-                          editingRuleId === rule.id
-                            ? 'border-accent bg-accent-soft/40'
-                            : 'border-line-subtle bg-surface-subtle',
+                        {wordSubmitting ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : isUpdatingExistingWord ? (
+                          <Check className="h-3.5 w-3.5" />
+                        ) : (
+                          <Plus className="h-3.5 w-3.5" />
                         )}
+                        {isUpdatingExistingWord ? '更新规则' : '添加'}
+                      </Button>
+                      {editingRuleId && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={wordSubmitting}
+                          onClick={resetWordForm}
+                          data-testid="muted-word-cancel-edit-btn"
+                          className="h-8 shrink-0 gap-1 px-2.5 text-xs"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          取消
+                        </Button>
+                      )}
+                    </div>
+
+                    {(editingRule || matchedExistingRule) && (
+                      <div
+                        role="status"
+                        data-testid="muted-word-overwrite-hint"
+                        className="rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-[11px] text-warning-fg"
                       >
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <p className="truncate text-xs font-bold text-ink-primary">
-                            {rule.target === 'tag'
-                              ? `#${rule.keyword}`
-                              : rule.keyword}
-                          </p>
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
-                            <span
-                              data-testid="muted-word-action-badge"
-                              className={cn(
-                                'rounded-md px-1.5 py-0.5 font-medium',
-                                rule.action === 'warn'
-                                  ? 'bg-warning-bg text-warning-fg'
-                                  : 'bg-surface text-ink-secondary',
-                              )}
-                            >
-                              {ACTION_LABELS[rule.action ?? 'hide']}
-                            </span>
-                            <span className="rounded-md bg-surface px-1.5 py-0.5 text-ink-secondary">
-                              {TARGET_LABELS[rule.target]}
-                            </span>
-                            <span className="rounded-md bg-surface px-1.5 py-0.5 text-ink-secondary">
-                              {ACTOR_SCOPE_LABELS[rule.actorScope]}
-                            </span>
-                            {formatRuleFeedContextsSummary(rule) && (
-                              <span
-                                data-testid="muted-word-contexts-badge"
-                                className="rounded-md bg-surface px-1.5 py-0.5 text-ink-secondary"
+                        {editingRule
+                          ? conflictingRule
+                            ? `已存在相同关键词的屏蔽词「${formatMutedWordDisplayTerm(conflictingRule)}」，请更换关键词或先删除原有规则。`
+                            : `正在编辑规则「${formatMutedWordDisplayTerm(editingRule)}」，提交后将更新当前配置。`
+                          : matchedExistingRule
+                            ? `已存在屏蔽词「${formatMutedWordDisplayTerm(matchedExistingRule)}」，提交将覆盖更新原有规则配置。`
+                            : null}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                      <select
+                        value={wordAction}
+                        onChange={(e) =>
+                          setWordAction(e.target.value as MutedWordAction)
+                        }
+                        data-testid="muted-word-action-select"
+                        aria-label="处理方式"
+                        className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                      >
+                        <option value="hide">彻底隐藏</option>
+                        <option value="warn">折叠并提示</option>
+                      </select>
+
+                      <select
+                        value={wordTarget}
+                        onChange={(e) =>
+                          setWordTarget(e.target.value as MutedWordTarget)
+                        }
+                        data-testid="muted-word-target-select"
+                        aria-label="匹配目标"
+                        className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                      >
+                        <option value="both">正文与话题</option>
+                        <option value="content">仅正文</option>
+                        <option value="tag">仅话题标签</option>
+                      </select>
+
+                      <select
+                        value={wordActorScope}
+                        onChange={(e) =>
+                          setWordActorScope(
+                            e.target.value as MutedWordActorScope,
+                          )
+                        }
+                        data-testid="muted-word-scope-select"
+                        aria-label="用户范围"
+                        className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                      >
+                        <option value="all">全部用户</option>
+                        <option value="exclude_following">
+                          排除已关注用户
+                        </option>
+                      </select>
+
+                      <select
+                        value={
+                          wordDurationHours === null
+                            ? 'permanent'
+                            : String(wordDurationHours)
+                        }
+                        onChange={(e) =>
+                          setWordDurationHours(
+                            e.target.value === 'permanent'
+                              ? null
+                              : Number(e.target.value),
+                          )
+                        }
+                        data-testid="muted-word-duration-select"
+                        aria-label="有效期"
+                        className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                      >
+                        {MUTE_DURATION_OPTIONS.map((opt) => (
+                          <option
+                            key={opt.hours ?? 'permanent'}
+                            value={
+                              opt.hours === null
+                                ? 'permanent'
+                                : String(opt.hours)
+                            }
+                          >
+                            {opt.shortLabel}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1.5 pt-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-ink-secondary">
+                          生效场景
+                        </span>
+                        <span className="text-[11px] text-ink-muted">
+                          已生效 {mutedWords.length} / {maxMutedWords}
+                        </span>
+                      </div>
+                      <div
+                        data-testid="muted-word-contexts-group"
+                        className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5"
+                      >
+                        {CONTEXT_OPTIONS.map((opt) => (
+                          <label
+                            key={opt.value}
+                            className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-secondary"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={wordContexts.includes(opt.value)}
+                              onChange={(e) =>
+                                handleToggleWordContext(
+                                  opt.value,
+                                  e.target.checked,
+                                )
+                              }
+                              data-testid={opt.testId}
+                              className="h-3.5 w-3.5 rounded border-line-strong accent-accent"
+                            />
+                            {opt.label}
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+
+                    {wordFormError && (
+                      <Banner
+                        variant="danger"
+                        role="alert"
+                        data-testid="muted-word-form-error"
+                      >
+                        {wordFormError}
+                      </Banner>
+                    )}
+                  </form>
+
+                  <div>
+                    {mutedWords.length === 0 ? (
+                      <p className="rounded-xl border border-dashed border-line-strong py-8 text-center text-xs text-ink-muted">
+                        当前没有设置屏蔽词或话题规则
+                      </p>
+                    ) : (
+                      <ul className="space-y-2" data-testid="muted-words-list">
+                        {mutedWords.map((rule) => (
+                          <li
+                            key={rule.id}
+                            data-testid="muted-word-item"
+                            className={cn(
+                              'flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition-colors',
+                              editingRuleId === rule.id
+                                ? 'border-accent bg-accent-soft/40'
+                                : 'border-line-subtle bg-surface-subtle',
+                            )}
+                          >
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <p className="truncate text-xs font-bold text-ink-primary">
+                                {rule.target === 'tag'
+                                  ? `#${rule.keyword}`
+                                  : rule.keyword}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+                                <span
+                                  data-testid="muted-word-action-badge"
+                                  className={cn(
+                                    'rounded-md px-1.5 py-0.5 font-medium',
+                                    rule.action === 'warn'
+                                      ? 'bg-warning-bg text-warning-fg'
+                                      : 'bg-surface text-ink-secondary',
+                                  )}
+                                >
+                                  {ACTION_LABELS[rule.action ?? 'hide']}
+                                </span>
+                                <span className="rounded-md bg-surface px-1.5 py-0.5 text-ink-secondary">
+                                  {TARGET_LABELS[rule.target]}
+                                </span>
+                                <span className="rounded-md bg-surface px-1.5 py-0.5 text-ink-secondary">
+                                  {ACTOR_SCOPE_LABELS[rule.actorScope]}
+                                </span>
+                                {formatRuleFeedContextsSummary(rule) && (
+                                  <span
+                                    data-testid="muted-word-contexts-badge"
+                                    className="rounded-md bg-surface px-1.5 py-0.5 text-ink-secondary"
+                                  >
+                                    {formatRuleFeedContextsSummary(rule)}
+                                  </span>
+                                )}
+                                {rule.muteNotifications && (
+                                  <span className="rounded-md bg-warning-bg px-1.5 py-0.5 text-warning-fg">
+                                    静音通知
+                                  </span>
+                                )}
+                                <span>
+                                  · {formatRemainingExpiry(rule.expiresAt)}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busyId === rule.id || wordSubmitting}
+                                onClick={() => handleStartEditMutedWord(rule)}
+                                data-testid="muted-word-edit-btn"
+                                className="h-7 shrink-0 gap-1 px-2.5 text-xs"
                               >
-                                {formatRuleFeedContextsSummary(rule)}
-                              </span>
-                            )}
-                            {rule.muteNotifications && (
-                              <span className="rounded-md bg-warning-bg px-1.5 py-0.5 text-warning-fg">
-                                静音通知
-                              </span>
-                            )}
-                            <span>
-                              · {formatRemainingExpiry(rule.expiresAt)}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={busyId === rule.id || wordSubmitting}
-                            onClick={() => handleStartEditMutedWord(rule)}
-                            data-testid="muted-word-edit-btn"
-                            className="h-7 shrink-0 gap-1 px-2.5 text-xs"
-                          >
-                            <Pencil className="h-3 w-3" />
-                            编辑
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={busyId === rule.id}
-                            onClick={() => handleDeleteMutedWord(rule)}
-                            data-testid="muted-word-delete-btn"
-                            className="h-7 shrink-0 gap-1 px-2.5 text-xs"
-                          >
-                            {busyId === rule.id ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              <>
-                                <Trash2 className="h-3 w-3" />
-                                删除
-                              </>
-                            )}
-                          </Button>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+                                <Pencil className="h-3 w-3" />
+                                编辑
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busyId === rule.id}
+                                onClick={() =>
+                                  handleRequestRemoval({
+                                    type: 'delete_muted_word',
+                                    rule,
+                                  })
+                                }
+                                data-testid="muted-word-delete-btn"
+                                className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+                              >
+                                {busyId === rule.id ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <>
+                                    <Trash2 className="h-3 w-3" />
+                                    删除
+                                  </>
+                                )}
+                              </Button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </>
+              )}
             </Tabs.Content>
 
             <Tabs.Content value="threads" className="space-y-2">
-              {mutedThreads.length === 0 ? (
+              {loadFailed ? (
+                <SafetyListErrorState
+                  tabName="threads"
+                  message={error ?? '加载静音对话失败，请重试'}
+                  retrying={loading}
+                  onRetry={() => void loadLists()}
+                />
+              ) : mutedThreads.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-line-strong py-10 text-center text-xs text-ink-muted">
                   当前没有静音任何对话
                 </p>
@@ -1328,6 +1504,24 @@ export function SafetyListsPanel({
           )}
         </Tabs.Content>
       </Tabs.Root>
+
+      {pendingRemoval !== null && (
+        <ConfirmDialog
+          open
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen && !confirmLoading) {
+              setPendingRemoval(null);
+              setConfirmError(null);
+            }
+          }}
+          {...getSafetyRemovalConfirmCopy(pendingRemoval)}
+          variant="destructive"
+          loading={confirmLoading}
+          error={confirmError}
+          onConfirm={handleConfirmRemoval}
+          testId="safety-confirm-dialog"
+        />
+      )}
 
       {importTarget !== null && (
         <LazyDialogBoundary

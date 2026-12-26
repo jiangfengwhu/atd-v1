@@ -62,7 +62,7 @@ export const listMutedWords = () =>
     '/api/users/me/muted-words',
   );
 
-export const createMutedWord = (payload: {
+export interface MutedWordPayload {
   keyword: string;
   target?: MutedWordTarget;
   actorScope?: MutedWordActorScope;
@@ -70,11 +70,22 @@ export const createMutedWord = (payload: {
   contexts?: MutedWordContext[];
   muteNotifications?: boolean;
   durationHours?: number | null;
-}) =>
+}
+
+export const createMutedWord = (payload: MutedWordPayload) =>
   requestJson<{ ok: true; updated: boolean; rule: MutedWordItem }>(
     '/api/users/me/muted-words',
     {
       method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const updateMutedWord = (ruleId: string, payload: MutedWordPayload) =>
+  requestJson<{ ok: true; updated: true; rule: MutedWordItem }>(
+    `/api/users/me/muted-words/${encodeURIComponent(ruleId)}`,
+    {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     },
   );

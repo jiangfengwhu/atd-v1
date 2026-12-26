@@ -520,8 +520,14 @@ test.describe('User safety (block/mute/report) & admin moderation queue', () => 
       await expect(safetyDialog).toBeVisible();
       await expect(safetyDialog).toContainText('TestAuthorB');
 
-      // Unblock from SafetyListsDialog
+      // Unblock from SafetyListsDialog (with ConfirmDialog)
       await safetyDialog.getByRole('button', { name: '解除拉黑' }).click();
+      const confirmDialog = page.locator(
+        '[data-testid="safety-confirm-dialog"]',
+      );
+      await expect(confirmDialog).toBeVisible();
+      await confirmDialog.getByRole('button', { name: '确认解除拉黑' }).click();
+      await expect(confirmDialog).toBeHidden();
       await expect(safetyDialog).not.toContainText('TestAuthorB');
 
       // Visit /admin -> login -> verify reports moderation queue
