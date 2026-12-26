@@ -1,4 +1,5 @@
-import { AlertTriangle, EyeOff } from 'lucide-react';
+import { AlertTriangle, EyeOff, ImageOff } from 'lucide-react';
+import * as React from 'react';
 import { cn } from '@/lib/utils';
 
 export interface ProtectedSummaryTextProps {
@@ -96,6 +97,44 @@ export function ProtectedSummaryText({
   );
 }
 
+export interface ProtectedThumbnailViewState {
+  shouldBlur: boolean;
+  hasError: boolean;
+  safeAlt: string;
+  fallbackAriaLabel: string;
+}
+
+export function getProtectedThumbnailViewState(params: {
+  src: string;
+  alt: string;
+  isSensitive?: boolean;
+  hasContentWarning?: boolean;
+  failedSrc: string | null;
+}): ProtectedThumbnailViewState {
+  const shouldBlur = Boolean(params.isSensitive || params.hasContentWarning);
+  const trimmedSrc = params.src.trim();
+  const hasError = !trimmedSrc || params.failedSrc === params.src;
+  const safeAlt = shouldBlur
+    ? params.isSensitive
+      ? '敏感内容配图（已模糊）'
+      : '内容警告配图（已模糊）'
+    : params.alt;
+  const fallbackAriaLabel = shouldBlur
+    ? params.isSensitive
+      ? '敏感内容配图（加载失败）'
+      : '内容警告配图（加载失败）'
+    : params.alt.trim()
+      ? `${params.alt.trim()}（图片加载失败）`
+      : '图片加载失败';
+
+  return {
+    shouldBlur,
+    hasError,
+    safeAlt,
+    fallbackAriaLabel,
+  };
+}
+
 export interface ProtectedThumbnailProps {
   src: string;
   alt: string;
@@ -113,12 +152,20 @@ export function ProtectedThumbnail({
   className,
   testId,
 }: ProtectedThumbnailProps) {
-  const shouldBlur = Boolean(isSensitive || hasContentWarning);
-  const safeAlt = shouldBlur
-    ? isSensitive
-      ? '敏感内容配图（已模糊）'
-      : '内容警告配图（已模糊）'
-    : alt;
+  const [failedSrc, setFailedSrc] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    setFailedSrc((prev) => (prev === src ? prev : null));
+  }, [src]);
+
+  const { shouldBlur, hasError, safeAlt, fallbackAriaLabel } =
+    getProtectedThumbnailViewState({
+      src,
+      alt,
+      isSensitive,
+      hasContentWarning,
+      failedSrc,
+    });
 
   return (
     <div
@@ -127,19 +174,36 @@ export function ProtectedThumbnail({
         (shouldBlur ? 'protected-thumbnail-blur' : 'protected-thumbnail')
       }
       data-sensitive-blurred={shouldBlur ? 'true' : 'false'}
+      data-image-error={hasError ? 'true' : 'false'}
       className={cn(
         'relative h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-line-subtle bg-surface-muted',
         className,
       )}
     >
-      <img
-        src={src}
-        alt={safeAlt}
-        className={cn(
-          'h-full w-full object-cover',
-          shouldBlur && 'scale-110 blur-md',
-        )}
-      />
+      {hasError ? (
+        <div
+          role="img"
+          aria-label={fallbackAriaLabel}
+          data-testid="protected-thumbnail-fallback"
+          className="flex h-full w-full items-center justify-center bg-surface-subtle text-ink-muted"
+        >
+          {!shouldBlur && (
+            <ImageOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+          )}
+        </div>
+      ) : (
+        <img
+          src={src}
+          alt={safeAlt}
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailedSrc(src)}
+          className={cn(
+            'h-full w-full object-cover',
+            shouldBlur && 'scale-110 blur-md',
+          )}
+        />
+      )}
       {shouldBlur && (
         <div
           aria-hidden="true"

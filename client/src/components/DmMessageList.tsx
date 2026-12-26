@@ -4,6 +4,8 @@ import {
   CheckCheck,
   ExternalLink,
   Flag,
+  ImageOff,
+  RotateCw,
   SmilePlus,
   Trash2,
   Undo2,
@@ -21,8 +23,94 @@ import {
   canReactToDmMessage,
   doesMessageMatchHighlightTerms,
 } from '@/lib/dm-state';
+import { buildRetryImageUrl } from '@/lib/media';
 import { getPerfHook } from '@/lib/perfHook';
 import { cn, formatRelativeTime } from '@/lib/utils';
+
+export interface DmImageLoadState {
+  failedIndices: Set<number>;
+  loadedIndices: Set<number>;
+  retryCounts: Record<number, number>;
+}
+
+export function createInitialDmImageLoadState(): DmImageLoadState {
+  return {
+    failedIndices: new Set<number>(),
+    loadedIndices: new Set<number>(),
+    retryCounts: {},
+  };
+}
+
+export function markDmImageLoaded(
+  state: DmImageLoadState,
+  index: number,
+): DmImageLoadState {
+  if (state.loadedIndices.has(index) && !state.failedIndices.has(index)) {
+    return state;
+  }
+  const loadedIndices = new Set(state.loadedIndices);
+  loadedIndices.add(index);
+  const failedIndices = new Set(state.failedIndices);
+  failedIndices.delete(index);
+  return {
+    ...state,
+    loadedIndices,
+    failedIndices,
+  };
+}
+
+export function markDmImageFailed(
+  state: DmImageLoadState,
+  index: number,
+): DmImageLoadState {
+  if (state.failedIndices.has(index)) {
+    return state;
+  }
+  const failedIndices = new Set(state.failedIndices);
+  failedIndices.add(index);
+  const loadedIndices = new Set(state.loadedIndices);
+  loadedIndices.delete(index);
+  return {
+    ...state,
+    failedIndices,
+    loadedIndices,
+  };
+}
+
+export function retryDmImage(
+  state: DmImageLoadState,
+  index: number,
+): DmImageLoadState {
+  const failedIndices = new Set(state.failedIndices);
+  failedIndices.delete(index);
+  const loadedIndices = new Set(state.loadedIndices);
+  loadedIndices.delete(index);
+  return {
+    failedIndices,
+    loadedIndices,
+    retryCounts: {
+      ...state.retryCounts,
+      [index]: (state.retryCounts[index] ?? 0) + 1,
+    },
+  };
+}
+
+export function canOpenDmImageLightbox(
+  state: DmImageLoadState,
+  index: number,
+): boolean {
+  return !state.failedIndices.has(index);
+}
+
+export function buildDmLightboxImages(
+  images: readonly string[],
+  retryCounts: Readonly<Record<number, number>>,
+): Array<{ url: string; alt: string }> {
+  return images.map((url, idx) => ({
+    url: buildRetryImageUrl(url, retryCounts[idx] ?? 0),
+    alt: `私信图片 ${idx + 1}`,
+  }));
+}
 
 export interface DmMessageItemProps {
   message: DirectMessageItem;
@@ -75,6 +163,27 @@ export const DmMessageItem = React.memo(function DmMessageItem({
   const msgImages = !isRecalled && Array.isArray(msg.images) ? msg.images : [];
   const msgReactions =
     !isRecalled && Array.isArray(msg.reactions) ? msg.reactions : [];
+  const imagesKey = msgImages.join('|');
+  const [imageState, setImageState] = React.useState<DmImageLoadState>(
+    createInitialDmImageLoadState,
+  );
+
+  React.useEffect(() => {
+    void imagesKey;
+    setImageState(createInitialDmImageLoadState());
+  }, [imagesKey]);
+
+  const handleImageLoad = React.useCallback((index: number) => {
+    setImageState((prev) => markDmImageLoaded(prev, index));
+  }, []);
+
+  const handleImageError = React.useCallback((index: number) => {
+    setImageState((prev) => markDmImageFailed(prev, index));
+  }, []);
+
+  const handleRetryImage = React.useCallback((index: number) => {
+    setImageState((prev) => retryDmImage(prev, index));
+  }, []);
 
   return (
     <div
@@ -125,42 +234,120 @@ export const DmMessageItem = React.memo(function DmMessageItem({
                 'grid gap-1.5 overflow-hidden',
                 msgImages.length === 1
                   ? 'w-full max-w-[260px] grid-cols-1'
-                  : 'max-w-[300px] grid-cols-2',
+                  : 'w-full max-w-[300px] grid-cols-2',
               )}
             >
-              {msgImages.map((imgUrl, idx) => (
-                <button
-                  key={`${msg.id}-${imgUrl}`}
-                  type="button"
-                  aria-label={`查看私信图片 ${idx + 1}`}
-                  data-testid={`dm-msg-image-${msg.id}-${idx}`}
-                  onClick={() =>
-                    onOpenLightbox(
-                      msgImages.map((url, i) => ({
-                        url,
-                        alt: `私信图片 ${i + 1}`,
-                      })),
-                      idx,
-                    )
-                  }
-                  className={cn(
-                    'overflow-hidden rounded-xl border border-line-subtle bg-surface-muted transition hover:opacity-95 focus:outline-none focus:ring-2 focus:ring-accent',
-                    msgImages.length === 1 &&
-                      'w-[260px] max-w-full aspect-[4/3]',
-                  )}
-                >
-                  <img
-                    src={imgUrl}
-                    alt={`私信图片 ${idx + 1}`}
-                    loading="lazy"
-                    decoding="async"
+              {msgImages.map((imgUrl, idx) => {
+                const isSingle = msgImages.length === 1;
+                const isFailed = imageState.failedIndices.has(idx);
+                const isLoaded = imageState.loadedIndices.has(idx);
+                const retryCount = imageState.retryCounts[idx] ?? 0;
+                const effectiveSrc = buildRetryImageUrl(imgUrl, retryCount);
+                const tileSizeClass = isSingle
+                  ? 'w-[260px] max-w-full aspect-[4/3]'
+                  : 'h-32 w-full';
+
+                if (isFailed) {
+                  return (
+                    <div
+                      key={`${msg.id}-${imgUrl}`}
+                      role="status"
+                      aria-live="polite"
+                      data-testid={`dm-msg-image-error-${msg.id}-${idx}`}
+                      data-image-index={idx}
+                      className={cn(
+                        'flex flex-col items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-line-subtle bg-surface-subtle/95 text-center text-ink-muted',
+                        isSingle ? 'p-3' : 'p-2',
+                        tileSizeClass,
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          'inline-flex shrink-0 items-center justify-center rounded-full bg-surface-muted text-ink-muted ring-1 ring-line-subtle',
+                          isSingle ? 'h-8 w-8' : 'h-7 w-7',
+                        )}
+                      >
+                        <ImageOff
+                          className={isSingle ? 'h-4 w-4' : 'h-3.5 w-3.5'}
+                          aria-hidden="true"
+                        />
+                      </span>
+                      <p
+                        className={cn(
+                          'font-medium text-ink-secondary',
+                          isSingle ? 'text-xs' : 'text-[11px]',
+                        )}
+                      >
+                        图片加载失败
+                      </p>
+                      <button
+                        type="button"
+                        data-testid={`dm-msg-image-retry-${msg.id}-${idx}`}
+                        aria-label={`重试加载私信图片 ${idx + 1}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRetryImage(idx);
+                        }}
+                        className="mt-0.5 inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-xs font-medium text-ink-primary shadow-sm transition-colors hover:border-accent/50 hover:bg-accent-soft/50 hover:text-accent-text focus:outline-none focus:ring-2 focus:ring-accent"
+                      >
+                        <RotateCw className="h-3 w-3" aria-hidden="true" />
+                        <span>重试</span>
+                      </button>
+                    </div>
+                  );
+                }
+
+                return (
+                  <button
+                    key={`${msg.id}-${imgUrl}`}
+                    type="button"
+                    aria-label={`查看私信图片 ${idx + 1}`}
+                    data-testid={`dm-msg-image-${msg.id}-${idx}`}
+                    onClick={() => {
+                      if (!canOpenDmImageLightbox(imageState, idx)) {
+                        return;
+                      }
+                      onOpenLightbox(
+                        buildDmLightboxImages(
+                          msgImages,
+                          imageState.retryCounts,
+                        ),
+                        idx,
+                      );
+                    }}
                     className={cn(
-                      'block w-full object-cover',
-                      msgImages.length === 1 ? 'h-full' : 'h-32',
+                      'relative overflow-hidden rounded-xl border border-line-subtle bg-surface-muted transition hover:opacity-95 focus:outline-none focus:ring-2 focus:ring-accent',
+                      tileSizeClass,
                     )}
-                  />
-                </button>
-              ))}
+                  >
+                    {!isLoaded && (
+                      <div
+                        aria-hidden="true"
+                        data-testid={`dm-msg-image-placeholder-${msg.id}-${idx}`}
+                        className="pointer-events-none absolute inset-0 animate-pulse bg-surface-muted"
+                      />
+                    )}
+                    <img
+                      key={`${msg.id}-${imgUrl}-${retryCount}`}
+                      ref={(el) => {
+                        if (el?.complete && el.naturalWidth > 0 && !isLoaded) {
+                          handleImageLoad(idx);
+                        }
+                      }}
+                      src={effectiveSrc}
+                      alt={`私信图片 ${idx + 1}`}
+                      loading="lazy"
+                      decoding="async"
+                      onLoad={() => handleImageLoad(idx)}
+                      onError={() => handleImageError(idx)}
+                      className={cn(
+                        'block h-full w-full object-cover transition-opacity duration-200',
+                        isLoaded ? 'opacity-100' : 'opacity-0',
+                      )}
+                    />
+                  </button>
+                );
+              })}
             </div>
           )}
 
