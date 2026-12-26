@@ -728,6 +728,10 @@ export function buildTopicRssUrl(origin: string, tag: string): string {
   return `${normalizeOrigin(origin)}/topics/${encodeURIComponent(tag)}/rss.xml`;
 }
 
+export function buildUserRssUrl(origin: string, userId: string): string {
+  return `${normalizeOrigin(origin)}/users/${encodeURIComponent(userId)}/rss.xml`;
+}
+
 interface FeedListContext {
   basePath: string;
   sort: HomeSeoSort;
@@ -940,6 +944,18 @@ function buildTopicRssFeedLink(
   return {
     title: `#${tag} - ${siteName} RSS`,
     href: buildTopicRssUrl(origin, tag),
+  };
+}
+
+export function buildUserRssFeedLink(
+  origin: string,
+  siteName: string,
+  userId: string,
+  nickname: string,
+): RssFeedLink {
+  return {
+    title: `${nickname}的动态 - ${siteName} RSS`,
+    href: buildUserRssUrl(origin, userId),
   };
 }
 
@@ -1969,13 +1985,15 @@ export async function buildUserSeoDocument(
       ? '当前页码超出范围，暂无动态'
       : '暂无公开动态';
 
+    const userRssPath = `/users/${encodeURIComponent(profile.id)}/rss.xml`;
+
     fallbackHtml = [
       '<main data-edge-seo="user">',
       '<header>',
       `<h1>${escapeHtml(profile.nickname)}${badgeHtml}</h1>`,
       `<p>${escapeHtml(description)}</p>`,
       linksHtml,
-      `<p>动态 ${postsCount} · 关注 ${followingCount} · 粉丝 ${followersCount}</p>`,
+      `<p>动态 ${postsCount} · 关注 ${followingCount} · 粉丝 ${followersCount} · <a href="${escapeHtml(userRssPath)}" type="application/rss+xml">订阅 ${escapeHtml(profile.nickname)} 的 RSS</a></p>`,
       '</header>',
       featuredTagsHtml,
       starterPacksHtml,
@@ -1996,7 +2014,10 @@ export async function buildUserSeoDocument(
     canonicalUrl,
     prevUrl,
     nextUrl,
-    rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
+    rssFeeds: [
+      buildSiteRssFeedLink(origin, siteName),
+      buildUserRssFeedLink(origin, siteName, profile.id, profile.nickname),
+    ],
     relMeUrls:
       profileLinks.length > 0
         ? profileLinks.map((link) => link.url)

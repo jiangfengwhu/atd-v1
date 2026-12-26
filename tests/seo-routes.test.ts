@@ -16,15 +16,18 @@ import {
   buildRssItemDescription,
   buildSitemapIndexXml,
   buildSitemapXml,
+  computeWeakRssEtag,
   escapeXml,
   formatRfc2822Date,
   inferImageMimeType,
   isNoIndexPath,
   isPublicUploadAssetPath,
   MIN_INDEXABLE_TOPIC_POSTS,
+  matchesIfNoneMatch,
   noIndexApiMiddleware,
   normalizeIsoDate,
   normalizeTopicTagParam,
+  normalizeUserIdParam,
   parseSitemapPageParam,
   RSS_CACHE_CONTROL,
   RSS_CONTENT_TYPE,
@@ -1882,6 +1885,325 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       assert.equal(topicRes.headers.get('cache-control'), 'no-store');
 
       assert.equal(errorLogs, 2);
+    } finally {
+      console.error = originalConsoleError;
+    }
+  });
+
+  it('normalizes user ID params and evaluates weak ETag If-None-Match headers accurately', async () => {
+    assert.equal(normalizeUserIdParam('user_123'), 'user_123');
+    assert.equal(normalizeUserIdParam('  user-abc  '), 'user-abc');
+    assert.equal(normalizeUserIdParam(encodeURIComponent('用户_1')), '用户_1');
+    assert.equal(normalizeUserIdParam(''), null);
+    assert.equal(normalizeUserIdParam('   '), null);
+    assert.equal(normalizeUserIdParam('%E0%A4%A'), null);
+    assert.equal(normalizeUserIdParam('..'), null);
+    assert.equal(normalizeUserIdParam('a%2Fb'), null);
+    assert.equal(normalizeUserIdParam('a'.repeat(129)), null);
+
+    const etag = await computeWeakRssEtag('<rss version="2.0"></rss>');
+    assert.match(etag, /^W\/"[0-9a-f]{32}"$/);
+    assert.equal(matchesIfNoneMatch(etag, etag), true);
+    assert.equal(matchesIfNoneMatch(etag.slice(2), etag), true);
+    assert.equal(matchesIfNoneMatch(`"other", ${etag}`, etag), true);
+    assert.equal(matchesIfNoneMatch('*', etag), true);
+    assert.equal(matchesIfNoneMatch('W/"deadbeef"', etag), false);
+    assert.equal(matchesIfNoneMatch(null, etag), false);
+  });
+
+  it('serves GET /users/:id/rss.xml for active public users with weak ETag, 304, empty-feed no-cache, and strict 404 privacy boundary', async () => {
+    const shortId = String(Date.now()).slice(-5);
+    const suffix = `urss-${shortId}`;
+    const publicUserId = `u-pub-${suffix}`;
+    const emptyUserId = `u-empty-${suffix}`;
+    const privateUserId = `u-priv-${suffix}`;
+    const inactiveUserId = `u-deact-${suffix}`;
+    const publicPostId = `p-pub-${suffix}`;
+    const followersPostId = `p-fol-${suffix}`;
+    const privateUserPostId = `p-priv-${suffix}`;
+    const inactiveUserPostId = `p-deact-${suffix}`;
+    const privateEmail = `secret-urss-${suffix}@private.example.com`;
+    const ts1 = '2099-12-30T23:59:59.000Z';
+    const ts2 = '2099-12-30T23:58:59.000Z';
+
+    await rawDb.batch([
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'active', 0, ?, ?)`,
+        )
+        .bind(
+          publicUserId,
+          privateEmail,
+          '开源作者 & <Dev>',
+          'seed-pub',
+          ts2,
+          ts2,
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO user_profiles (user_id, bio, updated_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(publicUserId, '专注分布式系统 & Cloudflare Workers 实践。', ts2),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'active', 0, ?, ?)`,
+        )
+        .bind(
+          emptyUserId,
+          `empty-${suffix}@example.com`,
+          '新注册作者',
+          'seed-empty',
+          ts2,
+          ts2,
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'active', 1, ?, ?)`,
+        )
+        .bind(
+          privateUserId,
+          `priv-${suffix}@example.com`,
+          '私密作者',
+          'seed-priv',
+          ts2,
+          ts2,
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'deactivated', 0, ?, ?)`,
+        )
+        .bind(
+          inactiveUserId,
+          `deact-${suffix}@example.com`,
+          '停用作者',
+          'seed-deact',
+          ts2,
+          ts2,
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, visibility, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'public', ?, ?)`,
+        )
+        .bind(
+          publicPostId,
+          publicUserId,
+          'Cloudflare Workers 个人 RSS 订阅发布 #RSS',
+          '/api/uploads/user_rss_cover.png',
+          JSON.stringify([
+            { url: 'https://cdn.example.com/user-rss.webp', alt: '作者封面' },
+          ]),
+          JSON.stringify(['RSS']),
+          ts1,
+          ts1,
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, visibility, created_at, updated_at)
+           VALUES (?, ?, ?, '', '[]', '[]', 'followers', ?, ?)`,
+        )
+        .bind(
+          followersPostId,
+          publicUserId,
+          '仅关注者可见的私密内容',
+          ts2,
+          ts2,
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, visibility, created_at, updated_at)
+           VALUES (?, ?, ?, '', '[]', '[]', 'public', ?, ?)`,
+        )
+        .bind(
+          privateUserPostId,
+          privateUserId,
+          '私密账号动态不可泄露',
+          ts1,
+          ts1,
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, visibility, created_at, updated_at)
+           VALUES (?, ?, ?, '', '[]', '[]', 'public', ?, ?)`,
+        )
+        .bind(
+          inactiveUserPostId,
+          inactiveUserId,
+          '停用账号动态不可泄露',
+          ts1,
+          ts1,
+        ),
+    ]);
+
+    try {
+      // 1. Active public user with public + followers-only posts
+      const pubRes = await app.fetch(
+        new Request(
+          `https://community.example.com/users/${encodeURIComponent(publicUserId)}/rss.xml`,
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(pubRes.status, 200);
+      assert.equal(pubRes.headers.get('content-type'), RSS_CONTENT_TYPE);
+      assert.equal(pubRes.headers.get('cache-control'), RSS_CACHE_CONTROL);
+      const etag = pubRes.headers.get('etag');
+      assert.ok(etag && /^W\/"[0-9a-f]{32}"$/.test(etag));
+
+      const pubXml = await pubRes.text();
+      assert.ok(pubXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+      assert.ok(pubXml.includes('<rss version="2.0"'));
+      assert.ok(
+        pubXml.includes(
+          `<link>https://community.example.com/users/${encodeURIComponent(publicUserId)}</link>`,
+        ),
+      );
+      assert.ok(
+        pubXml.includes(
+          `<atom:link href="https://community.example.com/users/${encodeURIComponent(publicUserId)}/rss.xml" rel="self" type="application/rss+xml" />`,
+        ),
+      );
+      assert.ok(pubXml.includes('开源作者 &amp; &lt;Dev&gt;的动态 - '));
+      assert.ok(
+        pubXml.includes(
+          '<description>专注分布式系统 &amp; Cloudflare Workers 实践。</description>',
+        ),
+      );
+      assert.ok(pubXml.includes(publicPostId));
+      assert.ok(
+        pubXml.includes(
+          '<enclosure url="https://cdn.example.com/user-rss.webp" length="0" type="image/webp" />',
+        ),
+      );
+      assert.ok(
+        pubXml.includes('<media:description>作者封面</media:description>'),
+      );
+      assert.ok(!pubXml.includes(followersPostId));
+      assert.ok(!pubXml.includes('仅关注者可见的私密内容'));
+      assert.ok(!pubXml.includes(privateEmail));
+      assert.equal((pubXml.match(/<item>/g) ?? []).length, 1);
+
+      // 2. Conditional GET with matching If-None-Match -> 304 Not Modified
+      const notModifiedRes = await app.fetch(
+        new Request(
+          `https://community.example.com/users/${encodeURIComponent(publicUserId)}/rss.xml`,
+          {
+            headers: { 'If-None-Match': etag },
+          },
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(notModifiedRes.status, 304);
+      assert.equal(notModifiedRes.headers.get('etag'), etag);
+      assert.equal(
+        notModifiedRes.headers.get('cache-control'),
+        RSS_CACHE_CONTROL,
+      );
+      assert.equal(await notModifiedRes.text(), '');
+
+      // 3. Active public user with no posts -> 200 empty RSS 2.0 + no-cache + fallback description
+      const emptyRes = await app.fetch(
+        new Request(
+          `https://community.example.com/users/${encodeURIComponent(emptyUserId)}/rss.xml`,
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(emptyRes.status, 200);
+      assert.equal(emptyRes.headers.get('content-type'), RSS_CONTENT_TYPE);
+      assert.equal(
+        emptyRes.headers.get('cache-control'),
+        RSS_EMPTY_TOPIC_CACHE_CONTROL,
+      );
+      const emptyEtag = emptyRes.headers.get('etag');
+      assert.ok(emptyEtag && /^W\/"[0-9a-f]{32}"$/.test(emptyEtag));
+      const emptyXml = await emptyRes.text();
+      assert.ok(emptyXml.includes('<rss version="2.0"'));
+      assert.ok(emptyXml.includes('新注册作者在'));
+      assert.equal((emptyXml.match(/<item>/g) ?? []).length, 0);
+
+      // 4. Private user -> 404 no-store
+      const privRes = await app.fetch(
+        new Request(
+          `https://community.example.com/users/${encodeURIComponent(privateUserId)}/rss.xml`,
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(privRes.status, 404);
+      assert.equal(privRes.headers.get('cache-control'), 'no-store');
+      const privBody = await privRes.text();
+      assert.ok(!privBody.includes('私密作者'));
+      assert.ok(!privBody.includes(privateUserPostId));
+
+      // 5. Deactivated user -> 404 no-store
+      const deactRes = await app.fetch(
+        new Request(
+          `https://community.example.com/users/${encodeURIComponent(inactiveUserId)}/rss.xml`,
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(deactRes.status, 404);
+      assert.equal(deactRes.headers.get('cache-control'), 'no-store');
+      const deactBody = await deactRes.text();
+      assert.ok(!deactBody.includes('停用作者'));
+      assert.ok(!deactBody.includes(inactiveUserPostId));
+
+      // 6. Non-existent user & malformed percent-encoding -> 404 no-store
+      const missingRes = await app.fetch(
+        new Request(
+          `https://community.example.com/users/nonexistent-${suffix}/rss.xml`,
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(missingRes.status, 404);
+      assert.equal(missingRes.headers.get('cache-control'), 'no-store');
+
+      const malformedRes = await app.fetch(
+        new Request('https://community.example.com/users/%E0%A4%A/rss.xml'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(malformedRes.status, 404);
+      assert.equal(malformedRes.headers.get('cache-control'), 'no-store');
+    } finally {
+      await rawDb.batch([
+        rawDb
+          .prepare('DELETE FROM posts WHERE id IN (?, ?, ?, ?)')
+          .bind(
+            publicPostId,
+            followersPostId,
+            privateUserPostId,
+            inactiveUserPostId,
+          ),
+        rawDb
+          .prepare('DELETE FROM user_profiles WHERE user_id = ?')
+          .bind(publicUserId),
+        rawDb
+          .prepare('DELETE FROM users WHERE id IN (?, ?, ?, ?)')
+          .bind(publicUserId, emptyUserId, privateUserId, inactiveUserId),
+      ]);
+    }
+  });
+
+  it('returns 503 no-store on /users/:id/rss.xml when D1 fails', async () => {
+    const { db } = createMockD1({ shouldFail: true });
+    const originalConsoleError = console.error;
+    let errorLogs = 0;
+    console.error = () => {
+      errorLogs += 1;
+    };
+
+    try {
+      const userRes = await app.fetch(
+        new Request('https://degraded.example.com/users/u-any/rss.xml'),
+        { DB: db } as never,
+      );
+      assert.equal(userRes.status, 503);
+      assert.equal(userRes.headers.get('content-type'), RSS_CONTENT_TYPE);
+      assert.equal(userRes.headers.get('cache-control'), 'no-store');
+      assert.equal(errorLogs, 1);
     } finally {
       console.error = originalConsoleError;
     }

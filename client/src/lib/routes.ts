@@ -317,6 +317,10 @@ export function buildTopicRssHref(tag: string): string {
   return `/topics/${encodeURIComponent(tag.trim())}/rss.xml`;
 }
 
+export function buildUserRssHref(userId: string): string {
+  return `/users/${encodeURIComponent(userId.trim())}/rss.xml`;
+}
+
 export function buildTopicsIndexHref(page = 1): string {
   return Number.isInteger(page) && page > 1
     ? `/topics?page=${page}`

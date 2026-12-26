@@ -72,6 +72,12 @@ interface RssSiteNameRow {
   site_name: string | null;
 }
 
+interface RssUserProfileRow {
+  id: string;
+  nickname: string | null;
+  bio: string | null;
+}
+
 interface RssPostRow {
   id: string;
   content: string | null;
@@ -322,6 +328,82 @@ export function normalizeTopicTagParam(
   return normalized;
 }
 
+const MAX_USER_ID_PARAM_LENGTH = 128;
+
+export function normalizeUserIdParam(
+  raw: string | undefined | null,
+): string | null {
+  if (!raw) {
+    return null;
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  const normalized = decoded.trim();
+  if (
+    !normalized ||
+    normalized.length > MAX_USER_ID_PARAM_LENGTH ||
+    normalized.includes('/') ||
+    normalized.includes('\\') ||
+    normalized === '.' ||
+    normalized === '..'
+  ) {
+    return null;
+  }
+  for (let i = 0; i < normalized.length; i += 1) {
+    const code = normalized.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return null;
+    }
+  }
+  return normalized;
+}
+
+export async function computeWeakRssEtag(xml: string): Promise<string> {
+  const bytes = new TextEncoder().encode(xml);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  const hex = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
+  return `W/"${hex.slice(0, 32)}"`;
+}
+
+function stripWeakEtagPrefix(tag: string): string {
+  const trimmed = tag.trim();
+  return trimmed.startsWith('W/') || trimmed.startsWith('w/')
+    ? trimmed.slice(2).trim()
+    : trimmed;
+}
+
+export function matchesIfNoneMatch(
+  ifNoneMatch: string | undefined | null,
+  etag: string,
+): boolean {
+  if (!ifNoneMatch) {
+    return false;
+  }
+  const target = stripWeakEtagPrefix(etag);
+  if (!target) {
+    return false;
+  }
+  for (const part of ifNoneMatch.split(',')) {
+    const candidate = part.trim();
+    if (!candidate) {
+      continue;
+    }
+    if (candidate === '*') {
+      return true;
+    }
+    if (stripWeakEtagPrefix(candidate) === target) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function parseRssPostTags(raw: string | null | undefined): string[] {
   if (!raw) return [];
   try {
@@ -449,10 +531,12 @@ function rssXmlResponse(
   xml: string,
   status: 200 | 503,
   cacheControl: string,
+  extraHeaders?: Record<string, string>,
 ): Response {
   return c.body(xml, status, {
     'Content-Type': RSS_CONTENT_TYPE,
     'Cache-Control': cacheControl,
+    ...extraHeaders,
   });
 }
 
@@ -1428,4 +1512,103 @@ seoRoutes.get('/topics/:tag/rss.xml', async (c) => {
     }),
     errorMessage: `Failed to generate topic RSS feed for "${tag}":`,
   });
+});
+
+seoRoutes.get('/users/:id/rss.xml', async (c) => {
+  const origin = resolveSiteOrigin(c);
+  const pathname = new URL(c.req.url).pathname;
+  const rawMatch = pathname.match(/^\/users\/([^/]+)\/rss\.xml$/);
+  const userId = normalizeUserIdParam(rawMatch?.[1] ?? c.req.param('id'));
+
+  if (!userId) {
+    return sitemapNotFoundResponse(c);
+  }
+
+  const encodedId = encodeURIComponent(userId);
+  const profileUrl = `${origin}/users/${encodedId}`;
+  const selfUrl = `${origin}/users/${encodedId}/rss.xml`;
+
+  try {
+    const [siteResult, userResult, postsResult] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
+      ),
+      c.env.DB.prepare(
+        `SELECT u.id, u.nickname, COALESCE(up.bio, '') AS bio
+         FROM users u
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         WHERE u.id = ? AND u.status = 'active' AND u.is_private = 0
+         LIMIT 1`,
+      ).bind(userId),
+      c.env.DB.prepare(
+        `SELECT p.id, p.content, p.image_url, p.images_json, p.tags_json,
+                p.created_at, p.updated_at,
+                u.nickname AS author_nickname
+         FROM posts p
+         JOIN users u ON u.id = p.author_id
+         WHERE p.author_id = ?
+           AND p.visibility = 'public'
+           AND u.status = 'active'
+           AND u.is_private = 0
+         ORDER BY p.created_at DESC, p.id DESC
+         LIMIT ?`,
+      ).bind(userId, RSS_FEED_LIMIT),
+    ]);
+
+    const userRow = userResult?.results?.[0] as RssUserProfileRow | undefined;
+    if (!userRow) {
+      return sitemapNotFoundResponse(c);
+    }
+
+    const siteName =
+      (
+        siteResult?.results?.[0] as RssSiteNameRow | undefined
+      )?.site_name?.trim() || DEFAULT_RSS_SITE_NAME;
+    const nickname = userRow.nickname?.trim() || userRow.id;
+    const bio = stripInvalidXmlChars(userRow.bio ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const description = bio
+      ? bio.length > 300
+        ? `${bio.slice(0, 297).trimEnd()}...`
+        : bio
+      : `${nickname}在${siteName}的公开动态订阅源。`;
+
+    const rows = (postsResult?.results ?? []) as RssPostRow[];
+    const items = mapPostRowsToRssItems(rows, origin);
+
+    const xml = buildRssFeedXml({
+      title: `${nickname}的动态 - ${siteName}`,
+      link: profileUrl,
+      selfUrl,
+      description,
+      items,
+    });
+
+    const cacheControl =
+      rows.length === 0 ? RSS_EMPTY_TOPIC_CACHE_CONTROL : RSS_CACHE_CONTROL;
+    const etag = await computeWeakRssEtag(xml);
+
+    if (matchesIfNoneMatch(c.req.header('if-none-match'), etag)) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          'Cache-Control': cacheControl,
+        },
+      });
+    }
+
+    return rssXmlResponse(c, xml, 200, cacheControl, { ETag: etag });
+  } catch (err) {
+    console.error(`Failed to generate user RSS feed for "${userId}":`, err);
+    const fallbackXml = buildRssFeedXml({
+      title: `${DEFAULT_RSS_SITE_NAME} - 用户动态`,
+      link: profileUrl,
+      selfUrl,
+      description: `${DEFAULT_RSS_SITE_NAME} 用户公开动态订阅源。`,
+      items: [],
+    });
+    return rssXmlResponse(c, fallbackXml, 503, SITEMAP_NO_STORE_CACHE_CONTROL);
+  }
 });
