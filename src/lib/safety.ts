@@ -414,6 +414,98 @@ export async function hasActiveMutedWords(
   return Boolean(row?.ok);
 }
 
+function buildMutedWordActorScopeSql(followingIdExpr: string): string {
+  return `(
+            mw.actor_scope = 'all'
+            OR NOT EXISTS (
+              SELECT 1
+              FROM user_follows uf_mw
+              WHERE uf_mw.follower_id = ?
+                AND uf_mw.following_id = ${followingIdExpr}
+            )
+          )`;
+}
+
+function buildPostTagMutedWordMatchSql(postIdExpr: string): string {
+  return `EXISTS (
+                SELECT 1
+                FROM post_tags pt_mw
+                WHERE pt_mw.post_id = ${postIdExpr}
+                  AND LOWER(pt_mw.tag) = mw.keyword
+              )`;
+}
+
+function buildMutedWordTargetMatchSql(
+  contentMatchSql: string,
+  tagMatchSql: string,
+): string {
+  return `(
+            (
+              mw.target IN ('content', 'both')
+              AND ${contentMatchSql}
+            )
+            OR (
+              mw.target IN ('tag', 'both')
+              AND ${tagMatchSql}
+            )
+          )`;
+}
+
+function buildPostMutedWordTargetMatchSql(postAlias: string): string {
+  return buildMutedWordTargetMatchSql(
+    `INSTR(LOWER(COALESCE(${postAlias}.content, '')), mw.keyword) > 0`,
+    buildPostTagMutedWordMatchSql(`${postAlias}.id`),
+  );
+}
+
+function buildNotificationMutedWordTargetMatchSql(
+  previewExpr: string,
+  postContentExpr: string,
+  postIdExpr: string,
+): string {
+  return buildMutedWordTargetMatchSql(
+    `(
+                INSTR(LOWER(${previewExpr}), mw.keyword) > 0
+                OR INSTR(LOWER(COALESCE(${postContentExpr}, '')), mw.keyword) > 0
+              )`,
+    `${postIdExpr} IS NOT NULL
+              AND ${buildPostTagMutedWordMatchSql(postIdExpr)}`,
+  );
+}
+
+function buildContentMutedWordsFilter(
+  entityAlias: string,
+  viewerId: string,
+  nowIso: string,
+  tagMatchSql: string,
+  context?: MutedWordContext,
+): { clauses: string[]; params: string[] } {
+  const contextClause = context
+    ? '\n          AND INSTR(mw.contexts, ?) > 0'
+    : '';
+  const params = context
+    ? [viewerId, viewerId, `"${context}"`, nowIso, viewerId]
+    : [viewerId, viewerId, nowIso, viewerId];
+  const targetMatchSql = buildMutedWordTargetMatchSql(
+    `INSTR(LOWER(COALESCE(${entityAlias}.content, '')), mw.keyword) > 0`,
+    tagMatchSql,
+  );
+  return {
+    clauses: [
+      `(${entityAlias}.author_id = ? OR NOT EXISTS (
+        SELECT 1
+        FROM user_muted_words mw
+        WHERE mw.user_id = ?
+          AND mw.action = 'hide'${contextClause}
+          AND (mw.expires_at IS NULL OR mw.expires_at > ?)
+          AND ${buildMutedWordActorScopeSql(`${entityAlias}.author_id`)}
+          AND ${targetMatchSql}
+      ))`,
+    ],
+    params,
+  };
+}
+
 /**
  * Builds a constant-parameter SQL clause hiding posts matching any active 'hide' muted word rule
  * for the given browsing context.
@@ -429,48 +521,13 @@ export function buildPostMutedWordsFilter(
   nowIso: string = new Date().toISOString(),
   context?: MutedWordContext,
 ): { clauses: string[]; params: string[] } {
-  const contextClause = context
-    ? '\n          AND INSTR(mw.contexts, ?) > 0'
-    : '';
-  const params = context
-    ? [viewerId, viewerId, `"${context}"`, nowIso, viewerId]
-    : [viewerId, viewerId, nowIso, viewerId];
-  return {
-    clauses: [
-      `(${postAlias}.author_id = ? OR NOT EXISTS (
-        SELECT 1
-        FROM user_muted_words mw
-        WHERE mw.user_id = ?
-          AND mw.action = 'hide'${contextClause}
-          AND (mw.expires_at IS NULL OR mw.expires_at > ?)
-          AND (
-            mw.actor_scope = 'all'
-            OR NOT EXISTS (
-              SELECT 1
-              FROM user_follows uf_mw
-              WHERE uf_mw.follower_id = ?
-                AND uf_mw.following_id = ${postAlias}.author_id
-            )
-          )
-          AND (
-            (
-              mw.target IN ('content', 'both')
-              AND INSTR(LOWER(COALESCE(${postAlias}.content, '')), mw.keyword) > 0
-            )
-            OR (
-              mw.target IN ('tag', 'both')
-              AND EXISTS (
-                SELECT 1
-                FROM post_tags pt_mw
-                WHERE pt_mw.post_id = ${postAlias}.id
-                  AND LOWER(pt_mw.tag) = mw.keyword
-              )
-            )
-          )
-      ))`,
-    ],
-    params,
-  };
+  return buildContentMutedWordsFilter(
+    postAlias,
+    viewerId,
+    nowIso,
+    buildPostTagMutedWordMatchSql(`${postAlias}.id`),
+    context,
+  );
 }
 
 /**
@@ -528,6 +585,8 @@ export function buildPostWarnMutedWordMatchesStatements(
   const contextClause = context
     ? '\n         AND INSTR(mw.contexts, ?) > 0'
     : '';
+  const actorScopeSql = buildMutedWordActorScopeSql('p.author_id');
+  const targetMatchSql = buildPostMutedWordTargetMatchSql('p');
 
   const statements: D1PreparedStatement[] = [];
   for (let i = 0; i < uniquePostIds.length; i += chunkSize) {
@@ -551,30 +610,8 @@ export function buildPostWarnMutedWordMatchesStatements(
              AND mw.action = 'warn'${contextClause}
              AND (mw.expires_at IS NULL OR mw.expires_at > ?)
              AND p.author_id != ?
-             AND (
-               mw.actor_scope = 'all'
-               OR NOT EXISTS (
-                 SELECT 1
-                 FROM user_follows uf_mw
-                 WHERE uf_mw.follower_id = ?
-                   AND uf_mw.following_id = p.author_id
-               )
-             )
-             AND (
-               (
-                 mw.target IN ('content', 'both')
-                 AND INSTR(LOWER(COALESCE(p.content, '')), mw.keyword) > 0
-               )
-               OR (
-                 mw.target IN ('tag', 'both')
-                 AND EXISTS (
-                   SELECT 1
-                   FROM post_tags pt_mw
-                   WHERE pt_mw.post_id = p.id
-                     AND LOWER(pt_mw.tag) = mw.keyword
-                 )
-               )
-             )
+             AND ${actorScopeSql}
+             AND ${targetMatchSql}
            ORDER BY mw.created_at DESC`,
         )
         .bind(...params),
@@ -596,43 +633,13 @@ export function buildCommentMutedWordsFilter(
   nowIso: string = new Date().toISOString(),
   context?: MutedWordContext,
 ): { clauses: string[]; params: string[] } {
-  const contextClause = context
-    ? '\n          AND INSTR(mw.contexts, ?) > 0'
-    : '';
-  const params = context
-    ? [viewerId, viewerId, `"${context}"`, nowIso, viewerId]
-    : [viewerId, viewerId, nowIso, viewerId];
-  return {
-    clauses: [
-      `(${commentAlias}.author_id = ? OR NOT EXISTS (
-        SELECT 1
-        FROM user_muted_words mw
-        WHERE mw.user_id = ?
-          AND mw.action = 'hide'${contextClause}
-          AND (mw.expires_at IS NULL OR mw.expires_at > ?)
-          AND (
-            mw.actor_scope = 'all'
-            OR NOT EXISTS (
-              SELECT 1
-              FROM user_follows uf_mw
-              WHERE uf_mw.follower_id = ?
-                AND uf_mw.following_id = ${commentAlias}.author_id
-            )
-          )
-          AND (
-            (
-              mw.target IN ('content', 'both')
-              AND INSTR(LOWER(COALESCE(${commentAlias}.content, '')), mw.keyword) > 0
-            )
-            OR (
-              mw.target IN ('tag', 'both')
-              AND INSTR(LOWER(COALESCE(${commentAlias}.content, '')), '#' || mw.keyword) > 0
-            )
-          )
-      ))`,
-    ],
-    params,
-  };
+  return buildContentMutedWordsFilter(
+    commentAlias,
+    viewerId,
+    nowIso,
+    `INSTR(LOWER(COALESCE(${commentAlias}.content, '')), '#' || mw.keyword) > 0`,
+    context,
+  );
 }
 
 /**
@@ -672,20 +679,18 @@ export async function shouldSuppressNotificationByMutedWords(
   const actorScopeClause =
     typeof params.recipientFollowsActor === 'boolean'
       ? `(? = 0 OR mw.actor_scope = 'all')`
-      : `(
-          mw.actor_scope = 'all'
-          OR NOT EXISTS (
-            SELECT 1
-            FROM user_follows uf_mw
-            WHERE uf_mw.follower_id = ?
-              AND uf_mw.following_id = ?
-          )
-        )`;
+      : buildMutedWordActorScopeSql('?');
 
   const actorScopeParams: (string | number)[] =
     typeof params.recipientFollowsActor === 'boolean'
       ? [params.recipientFollowsActor ? 1 : 0]
       : [recipientId, actorId];
+
+  const targetMatchSql = buildNotificationMutedWordTargetMatchSql(
+    '?',
+    'p.content',
+    '?',
+  );
 
   const row = await db
     .prepare(
@@ -697,25 +702,7 @@ export async function shouldSuppressNotificationByMutedWords(
          AND INSTR(mw.contexts, '"notifications"') > 0
          AND (mw.expires_at IS NULL OR mw.expires_at > ?)
          AND ${actorScopeClause}
-         AND (
-           (
-             mw.target IN ('content', 'both')
-             AND (
-               INSTR(LOWER(?), mw.keyword) > 0
-               OR INSTR(LOWER(COALESCE(p.content, '')), mw.keyword) > 0
-             )
-           )
-           OR (
-             mw.target IN ('tag', 'both')
-             AND ? IS NOT NULL
-             AND EXISTS (
-               SELECT 1
-               FROM post_tags pt_mw
-               WHERE pt_mw.post_id = ?
-                 AND LOWER(pt_mw.tag) = mw.keyword
-             )
-           )
-         )
+         AND ${targetMatchSql}
        LIMIT 1`,
     )
     .bind(
@@ -744,6 +731,12 @@ export function buildNotificationMutedWordsFilter(
   nowIso: string = new Date().toISOString(),
   context: MutedWordContext = 'notifications',
 ): { clauses: string[]; params: string[] } {
+  const actorScopeSql = buildMutedWordActorScopeSql(`${notifAlias}.actor_id`);
+  const targetMatchSql = buildNotificationMutedWordTargetMatchSql(
+    `COALESCE(${notifAlias}.content_preview, '')`,
+    `${postAlias}.content`,
+    `${notifAlias}.post_id`,
+  );
   return {
     clauses: [
       `NOT EXISTS (
@@ -753,34 +746,8 @@ export function buildNotificationMutedWordsFilter(
           AND mw.mute_notifications = 1
           AND INSTR(mw.contexts, ?) > 0
           AND (mw.expires_at IS NULL OR mw.expires_at > ?)
-          AND (
-            mw.actor_scope = 'all'
-            OR NOT EXISTS (
-              SELECT 1
-              FROM user_follows uf_mw
-              WHERE uf_mw.follower_id = ?
-                AND uf_mw.following_id = ${notifAlias}.actor_id
-            )
-          )
-          AND (
-            (
-              mw.target IN ('content', 'both')
-              AND (
-                INSTR(LOWER(COALESCE(${notifAlias}.content_preview, '')), mw.keyword) > 0
-                OR INSTR(LOWER(COALESCE(${postAlias}.content, '')), mw.keyword) > 0
-              )
-            )
-            OR (
-              mw.target IN ('tag', 'both')
-              AND ${notifAlias}.post_id IS NOT NULL
-              AND EXISTS (
-                SELECT 1
-                FROM post_tags pt_mw
-                WHERE pt_mw.post_id = ${notifAlias}.post_id
-                  AND LOWER(pt_mw.tag) = mw.keyword
-              )
-            )
-          )
+          AND ${actorScopeSql}
+          AND ${targetMatchSql}
       )`,
     ],
     params: [recipientId, `"${context}"`, nowIso, recipientId],
@@ -795,6 +762,53 @@ export function buildNotOfficialUserSql(userIdExpr: string): string {
   return `(${userIdExpr} NOT IN ('${OFFICIAL_FEEDBACK_USER_ID}', '${OFFICIAL_TRENDS_USER_ID}') AND NOT EXISTS (SELECT 1 FROM official_accounts oa WHERE oa.user_id = ${userIdExpr}))`;
 }
 
+const USER_BLOCK_SELECT_OK_SQL =
+  'SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?';
+
+function buildModerationListMatchSelectSql(options?: {
+  includeMuteMode?: boolean;
+  excludeSelfParam?: boolean;
+}): string {
+  const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
+  const excludeSelfClause = options?.excludeSelfParam
+    ? '\n         AND mlm.member_user_id != ?'
+    : '';
+  if (options?.includeMuteMode) {
+    return `SELECT 1 AS ok
+       FROM moderation_list_subscriptions mls
+       JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
+       WHERE mls.subscriber_id = ?
+         AND mlm.member_user_id = ?${excludeSelfClause}
+         AND (
+           mls.action_mode = 'mute'
+           OR (mls.action_mode = 'block' AND ${notOfficialMember})
+         )`;
+  }
+  return `SELECT 1 AS ok
+       FROM moderation_list_subscriptions mls
+       JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
+       WHERE mls.subscriber_id = ?
+         AND mls.action_mode = 'block'
+         AND mlm.member_user_id = ?${excludeSelfClause}
+         AND ${notOfficialMember}`;
+}
+
+function buildDirectionalBlockCheckStatement(
+  db: D1Database,
+  blockerId: string,
+  blockedId: string,
+): D1PreparedStatement {
+  const modListBlockSql = buildModerationListMatchSelectSql();
+  return db
+    .prepare(
+      `${USER_BLOCK_SELECT_OK_SQL}
+       UNION ALL
+       ${modListBlockSql}
+       LIMIT 1`,
+    )
+    .bind(blockerId, blockedId, blockerId, blockedId);
+}
+
 /**
  * Builds a single D1PreparedStatement checking whether either userA has blocked userB
  * or userB has blocked userA via personal user_blocks or an active 'block'-mode
@@ -805,28 +819,16 @@ export function buildHasBlockBetweenStatement(
   userA: string,
   userB: string,
 ): D1PreparedStatement {
-  const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
+  const modListBlockSql = buildModerationListMatchSelectSql();
   return db
     .prepare(
-      `SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
+      `${USER_BLOCK_SELECT_OK_SQL}
        UNION ALL
-       SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
+       ${USER_BLOCK_SELECT_OK_SQL}
        UNION ALL
-       SELECT 1 AS ok
-       FROM moderation_list_subscriptions mls
-       JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
-       WHERE mls.subscriber_id = ?
-         AND mls.action_mode = 'block'
-         AND mlm.member_user_id = ?
-         AND ${notOfficialMember}
+       ${modListBlockSql}
        UNION ALL
-       SELECT 1 AS ok
-       FROM moderation_list_subscriptions mls
-       JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
-       WHERE mls.subscriber_id = ?
-         AND mls.action_mode = 'block'
-         AND mlm.member_user_id = ?
-         AND ${notOfficialMember}
+       ${modListBlockSql}
        LIMIT 1`,
     )
     .bind(userA, userB, userB, userA, userA, userB, userB, userA);
@@ -862,36 +864,9 @@ export async function getBlockStateBetween(
   if (!viewerId || !targetId || viewerId === targetId) {
     return { isBlockedByMe: false, hasBlockedMe: false };
   }
-  const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
   const [byMeRes, blockedMeRes] = await db.batch([
-    db
-      .prepare(
-        `SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
-         UNION ALL
-         SELECT 1 AS ok
-         FROM moderation_list_subscriptions mls
-         JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
-         WHERE mls.subscriber_id = ?
-           AND mls.action_mode = 'block'
-           AND mlm.member_user_id = ?
-           AND ${notOfficialMember}
-         LIMIT 1`,
-      )
-      .bind(viewerId, targetId, viewerId, targetId),
-    db
-      .prepare(
-        `SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
-         UNION ALL
-         SELECT 1 AS ok
-         FROM moderation_list_subscriptions mls
-         JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
-         WHERE mls.subscriber_id = ?
-           AND mls.action_mode = 'block'
-           AND mlm.member_user_id = ?
-           AND ${notOfficialMember}
-         LIMIT 1`,
-      )
-      .bind(targetId, viewerId, targetId, viewerId),
+    buildDirectionalBlockCheckStatement(db, viewerId, targetId),
+    buildDirectionalBlockCheckStatement(db, targetId, viewerId),
   ]);
   const byMe = byMeRes.results?.[0] as { ok: number } | undefined;
   const blockedMe = blockedMeRes.results?.[0] as { ok: number } | undefined;
@@ -913,36 +888,26 @@ export function buildNotificationSuppressionStatement(
   actorId: string,
   nowIso: string = new Date().toISOString(),
 ): D1PreparedStatement {
-  const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
+  const recipientModListSql = buildModerationListMatchSelectSql({
+    includeMuteMode: true,
+    excludeSelfParam: true,
+  });
+  const actorModListBlockSql = buildModerationListMatchSelectSql({
+    excludeSelfParam: true,
+  });
   return db
     .prepare(
-      `SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
+      `${USER_BLOCK_SELECT_OK_SQL}
        UNION ALL
-       SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
+       ${USER_BLOCK_SELECT_OK_SQL}
        UNION ALL
        SELECT 1 AS ok FROM user_mutes
        WHERE muter_id = ? AND muted_id = ? AND mute_notifications = 1
          AND (expires_at IS NULL OR expires_at > ?)
        UNION ALL
-       SELECT 1 AS ok
-       FROM moderation_list_subscriptions mls
-       JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
-       WHERE mls.subscriber_id = ?
-         AND mlm.member_user_id = ?
-         AND mlm.member_user_id != ?
-         AND (
-           mls.action_mode = 'mute'
-           OR (mls.action_mode = 'block' AND ${notOfficialMember})
-         )
+       ${recipientModListSql}
        UNION ALL
-       SELECT 1 AS ok
-       FROM moderation_list_subscriptions mls
-       JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
-       WHERE mls.subscriber_id = ?
-         AND mls.action_mode = 'block'
-         AND mlm.member_user_id = ?
-         AND mlm.member_user_id != ?
-         AND ${notOfficialMember}
+       ${actorModListBlockSql}
        LIMIT 1`,
     )
     .bind(
@@ -1123,6 +1088,99 @@ function resolveModerationListGate(gate?: ModerationListSafetyGate): {
   };
 }
 
+function buildModerationListNotExistsClause(
+  subscriberExpr: string,
+  memberExpr: string,
+  columnExpr: string,
+  includeMuteMode: boolean,
+  notOfficialMember: string,
+): string {
+  if (includeMuteMode) {
+    return `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${subscriberExpr} AND mlm.member_user_id = ${memberExpr} AND ${columnExpr} != ? AND (mls.action_mode = 'mute' OR (mls.action_mode = 'block' AND ${notOfficialMember})))`;
+  }
+  return `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${subscriberExpr} AND mls.action_mode = 'block' AND mlm.member_user_id = ${memberExpr} AND ${columnExpr} != ? AND ${notOfficialMember})`;
+}
+
+function buildUserSafetyVisibilityFilter(options: {
+  column: string;
+  anchorUserId: string;
+  anchorRole: 'viewer' | 'actor';
+  includeMutes: boolean;
+  muteNotificationsOnly?: boolean;
+  nowIso?: string;
+  moderationListGate?: ModerationListSafetyGate;
+}): { clauses: string[]; params: string[] } {
+  const {
+    column,
+    anchorUserId,
+    anchorRole,
+    includeMutes,
+    muteNotificationsOnly = false,
+    nowIso = new Date().toISOString(),
+    moderationListGate,
+  } = options;
+  const gate = resolveModerationListGate(moderationListGate);
+  const viewerExpr = anchorRole === 'viewer' ? '?' : column;
+  const targetExpr = anchorRole === 'viewer' ? column : '?';
+
+  const clauses = [
+    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${viewerExpr} AND ub.blocked_id = ${targetExpr})`,
+    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${targetExpr} AND ub.blocked_id = ${viewerExpr})`,
+  ];
+  const params = [anchorUserId, anchorUserId];
+
+  if (includeMutes) {
+    const muteNotifClause = muteNotificationsOnly
+      ? ' AND um.mute_notifications = 1'
+      : '';
+    clauses.push(
+      `NOT EXISTS (SELECT 1 FROM user_mutes um WHERE um.muter_id = ${viewerExpr} AND um.muted_id = ${targetExpr}${muteNotifClause} AND (um.expires_at IS NULL OR um.expires_at > ?))`,
+    );
+    params.push(anchorUserId, nowIso);
+  }
+
+  const checkViewerModerationList =
+    anchorRole === 'viewer'
+      ? includeMutes
+        ? gate.checkAnyOutbound
+        : gate.checkBlockOutbound
+      : gate.checkMemberAnyMode;
+  const checkTargetBlockModerationList =
+    anchorRole === 'viewer'
+      ? gate.checkMemberBlockOnly
+      : gate.checkBlockOutbound;
+
+  if (checkViewerModerationList || checkTargetBlockModerationList) {
+    const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
+    if (checkViewerModerationList) {
+      clauses.push(
+        buildModerationListNotExistsClause(
+          viewerExpr,
+          targetExpr,
+          column,
+          includeMutes,
+          notOfficialMember,
+        ),
+      );
+      params.push(anchorUserId, anchorUserId);
+    }
+    if (checkTargetBlockModerationList) {
+      clauses.push(
+        buildModerationListNotExistsClause(
+          targetExpr,
+          viewerExpr,
+          column,
+          false,
+          notOfficialMember,
+        ),
+      );
+      params.push(anchorUserId, anchorUserId);
+    }
+  }
+
+  return { clauses, params };
+}
+
 /**
  * Builds index-backed NOT EXISTS clauses to hide content authored by
  * bidirectionally blocked users, actively muted users, or active moderation list members.
@@ -1134,32 +1192,14 @@ export function buildAuthorVisibilityFilter(
   nowIso: string = new Date().toISOString(),
   moderationListGate?: ModerationListSafetyGate,
 ): { clauses: string[]; params: string[] } {
-  const { checkAnyOutbound, checkMemberBlockOnly } =
-    resolveModerationListGate(moderationListGate);
-  const clauses = [
-    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = ${authorColumn})`,
-    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${authorColumn} AND ub.blocked_id = ?)`,
-    `NOT EXISTS (SELECT 1 FROM user_mutes um WHERE um.muter_id = ? AND um.muted_id = ${authorColumn} AND (um.expires_at IS NULL OR um.expires_at > ?))`,
-  ];
-  const params = [viewerId, viewerId, viewerId, nowIso];
-
-  if (checkAnyOutbound || checkMemberBlockOnly) {
-    const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
-    if (checkAnyOutbound) {
-      clauses.push(
-        `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ? AND mlm.member_user_id = ${authorColumn} AND ${authorColumn} != ? AND (mls.action_mode = 'mute' OR (mls.action_mode = 'block' AND ${notOfficialMember})))`,
-      );
-      params.push(viewerId, viewerId);
-    }
-    if (checkMemberBlockOnly) {
-      clauses.push(
-        `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${authorColumn} AND mls.action_mode = 'block' AND mlm.member_user_id = ? AND ${authorColumn} != ? AND ${notOfficialMember})`,
-      );
-      params.push(viewerId, viewerId);
-    }
-  }
-
-  return { clauses, params };
+  return buildUserSafetyVisibilityFilter({
+    column: authorColumn,
+    anchorUserId: viewerId,
+    anchorRole: 'viewer',
+    includeMutes: true,
+    nowIso,
+    moderationListGate,
+  });
 }
 
 /**
@@ -1173,31 +1213,13 @@ export function buildBidirectionalBlockFilter(
   viewerId: string,
   moderationListGate?: ModerationListSafetyGate,
 ): { clauses: string[]; params: string[] } {
-  const { checkBlockOutbound, checkMemberBlockOnly } =
-    resolveModerationListGate(moderationListGate);
-  const clauses = [
-    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = ${targetUserColumn})`,
-    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${targetUserColumn} AND ub.blocked_id = ?)`,
-  ];
-  const params = [viewerId, viewerId];
-
-  if (checkBlockOutbound || checkMemberBlockOnly) {
-    const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
-    if (checkBlockOutbound) {
-      clauses.push(
-        `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ? AND mls.action_mode = 'block' AND mlm.member_user_id = ${targetUserColumn} AND ${targetUserColumn} != ? AND ${notOfficialMember})`,
-      );
-      params.push(viewerId, viewerId);
-    }
-    if (checkMemberBlockOnly) {
-      clauses.push(
-        `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${targetUserColumn} AND mls.action_mode = 'block' AND mlm.member_user_id = ? AND ${targetUserColumn} != ? AND ${notOfficialMember})`,
-      );
-      params.push(viewerId, viewerId);
-    }
-  }
-
-  return { clauses, params };
+  return buildUserSafetyVisibilityFilter({
+    column: targetUserColumn,
+    anchorUserId: viewerId,
+    anchorRole: 'viewer',
+    includeMutes: false,
+    moderationListGate,
+  });
 }
 
 /**
@@ -1215,32 +1237,15 @@ export function buildNotificationRecipientSafetyFilter(
   nowIso: string = new Date().toISOString(),
   moderationListGate?: ModerationListSafetyGate,
 ): { clauses: string[]; params: string[] } {
-  const { checkBlockOutbound, checkMemberAnyMode } =
-    resolveModerationListGate(moderationListGate);
-  const clauses = [
-    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${recipientColumn} AND ub.blocked_id = ?)`,
-    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = ${recipientColumn})`,
-    `NOT EXISTS (SELECT 1 FROM user_mutes um WHERE um.muter_id = ${recipientColumn} AND um.muted_id = ? AND um.mute_notifications = 1 AND (um.expires_at IS NULL OR um.expires_at > ?))`,
-  ];
-  const params = [actorId, actorId, actorId, nowIso];
-
-  if (checkMemberAnyMode || checkBlockOutbound) {
-    const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
-    if (checkMemberAnyMode) {
-      clauses.push(
-        `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${recipientColumn} AND mlm.member_user_id = ? AND ${recipientColumn} != ? AND (mls.action_mode = 'mute' OR (mls.action_mode = 'block' AND ${notOfficialMember})))`,
-      );
-      params.push(actorId, actorId);
-    }
-    if (checkBlockOutbound) {
-      clauses.push(
-        `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ? AND mls.action_mode = 'block' AND mlm.member_user_id = ${recipientColumn} AND ${recipientColumn} != ? AND ${notOfficialMember})`,
-      );
-      params.push(actorId, actorId);
-    }
-  }
-
-  return { clauses, params };
+  return buildUserSafetyVisibilityFilter({
+    column: recipientColumn,
+    anchorUserId: actorId,
+    anchorRole: 'actor',
+    includeMutes: true,
+    muteNotificationsOnly: true,
+    nowIso,
+    moderationListGate,
+  });
 }
 
 /**
@@ -1255,32 +1260,15 @@ export function buildNotificationVisibilityFilter(
   nowIso: string = new Date().toISOString(),
   moderationListGate?: ModerationListSafetyGate,
 ): { clauses: string[]; params: string[] } {
-  const { checkAnyOutbound, checkMemberBlockOnly } =
-    resolveModerationListGate(moderationListGate);
-  const clauses = [
-    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = ${actorColumn})`,
-    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${actorColumn} AND ub.blocked_id = ?)`,
-    `NOT EXISTS (SELECT 1 FROM user_mutes um WHERE um.muter_id = ? AND um.muted_id = ${actorColumn} AND um.mute_notifications = 1 AND (um.expires_at IS NULL OR um.expires_at > ?))`,
-  ];
-  const params = [recipientId, recipientId, recipientId, nowIso];
-
-  if (checkAnyOutbound || checkMemberBlockOnly) {
-    const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
-    if (checkAnyOutbound) {
-      clauses.push(
-        `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ? AND mlm.member_user_id = ${actorColumn} AND ${actorColumn} != ? AND (mls.action_mode = 'mute' OR (mls.action_mode = 'block' AND ${notOfficialMember})))`,
-      );
-      params.push(recipientId, recipientId);
-    }
-    if (checkMemberBlockOnly) {
-      clauses.push(
-        `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${actorColumn} AND mls.action_mode = 'block' AND mlm.member_user_id = ? AND ${actorColumn} != ? AND ${notOfficialMember})`,
-      );
-      params.push(recipientId, recipientId);
-    }
-  }
-
-  return { clauses, params };
+  return buildUserSafetyVisibilityFilter({
+    column: actorColumn,
+    anchorUserId: recipientId,
+    anchorRole: 'viewer',
+    includeMutes: true,
+    muteNotificationsOnly: true,
+    nowIso,
+    moderationListGate,
+  });
 }
 
 /**
