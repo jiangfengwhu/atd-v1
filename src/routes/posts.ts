@@ -58,6 +58,7 @@ import {
   clearUnreadLikeNotification,
   clearUnreadRepostNotification,
   createOrUpdateNotification,
+  createOrUpdateNotificationsBatch,
   getNotificationsUnreadByType,
   sumUnreadByType,
 } from '../lib/notifications';
@@ -3210,7 +3211,7 @@ postRoutes.get('/:id/history', async (c) => {
 
   const user = await getSessionUser(c);
   const post = await c.env.DB.prepare(
-    `SELECT id, author_id, visibility, edited_at, COALESCE(content_warning, '') AS content_warning, COALESCE(is_sensitive, 0) AS is_sensitive
+    `SELECT id, author_id, visibility, content, image_url, images_json, tags_json, edited_at, COALESCE(content_warning, '') AS content_warning, COALESCE(is_sensitive, 0) AS is_sensitive
      FROM posts
      WHERE id = ?
      LIMIT 1`,
@@ -3220,6 +3221,10 @@ postRoutes.get('/:id/history', async (c) => {
       id: string;
       author_id: string;
       visibility?: string | null;
+      content: string;
+      image_url: string;
+      images_json?: string | null;
+      tags_json: string;
       edited_at: string | null;
       content_warning: string;
       is_sensitive: number;
@@ -3306,11 +3311,25 @@ postRoutes.get('/:id/history', async (c) => {
     };
   });
 
+  let currentTags: string[] = [];
+  try {
+    const parsed = JSON.parse(post.tags_json);
+    if (Array.isArray(parsed)) {
+      currentTags = parsed.filter((x): x is string => typeof x === 'string');
+    }
+  } catch {
+    currentTags = [];
+  }
+  const currentImages = parsePostImages(post.images_json, post.image_url);
+
   return c.json({
     postId: post.id,
     editedAt: post.edited_at ?? null,
     contentWarning: (post.content_warning ?? '').trim(),
     isSensitive: Boolean(post.is_sensitive),
+    currentContent: post.content ?? '',
+    currentTags,
+    currentImages,
     history,
   });
 });
@@ -3601,6 +3620,12 @@ postRoutes.patch('/:id', async (c) => {
       ),
     ]);
 
+    const editPreview = projectProtectedContent({
+      content,
+      contentWarning,
+      maxLength: 160,
+    }).summaryText;
+
     const newMentionRecipients = mentions.filter(
       (m) =>
         !existingMentionIds.has(m.userId) &&
@@ -3609,11 +3634,6 @@ postRoutes.patch('/:id', async (c) => {
         !m.isFeedbackAccount,
     );
     if (newMentionRecipients.length > 0) {
-      const mentionPreview = projectProtectedContent({
-        content,
-        contentWarning,
-        maxLength: 160,
-      }).summaryText;
       runInBackground(
         c,
         async () => {
@@ -3625,7 +3645,7 @@ postRoutes.patch('/:id', async (c) => {
                 type: 'mention',
                 postId,
                 commentId: null,
-                contentPreview: mentionPreview,
+                contentPreview: editPreview,
               }),
             ),
           );
@@ -3633,6 +3653,35 @@ postRoutes.patch('/:id', async (c) => {
         'post-edit-mention-notifications',
       );
     }
+
+    runInBackground(
+      c,
+      async () => {
+        const interactorRows = await c.env.DB.prepare(
+          `SELECT user_id FROM post_reposts WHERE post_id = ? AND user_id != ?
+           UNION
+           SELECT user_id FROM post_bookmarks WHERE post_id = ? AND user_id != ?`,
+        )
+          .bind(postId, user.id, postId, user.id)
+          .all<{ user_id: string }>();
+
+        const recipientIds = (interactorRows.results ?? []).map(
+          (row) => row.user_id,
+        );
+        if (recipientIds.length === 0) {
+          return;
+        }
+        await createOrUpdateNotificationsBatch(c.env, {
+          recipientIds,
+          actorId: user.id,
+          type: 'post_edit',
+          postId,
+          commentId: null,
+          contentPreview: editPreview,
+        });
+      },
+      'post-edit-interactor-notifications',
+    );
   } else if (
     hasReplyPolicyChanged ||
     hasQuotePolicyChanged ||

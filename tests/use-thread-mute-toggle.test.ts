@@ -40,6 +40,7 @@ function makeMuteResponse(
       follow_request: 0,
       new_post: 0,
       poll: 0,
+      post_edit: 0,
     },
     ...overrides,
   };

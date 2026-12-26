@@ -12,6 +12,7 @@ import {
   Layers,
   Loader2,
   MessageCircle,
+  Pencil,
   Quote,
   RefreshCw,
   Repeat2,
@@ -90,6 +91,7 @@ const FILTER_TABS: Array<{ value: FilterType; label: string }> = [
   { value: 'follow', label: '关注' },
   { value: 'new_post', label: '新帖订阅' },
   { value: 'poll', label: '投票结果' },
+  { value: 'post_edit', label: '动态编辑' },
   { value: 'follow_request', label: '关注申请' },
   { value: 'filtered', label: '已过滤' },
 ];
@@ -143,6 +145,11 @@ const EMPTY_STATE_BY_FILTER: Record<
     title: '暂无投票结果提醒',
     description: '你发起或参与的投票截止后，最终结果提醒会第一时间出现在这里',
   },
+  post_edit: {
+    title: '暂无动态编辑提醒',
+    description:
+      '你转发或收藏的动态被原作者编辑后，更新提醒会第一时间出现在这里',
+  },
   follow_request: {
     title: '暂无待审批关注申请',
     description: '开启私密账号后，新的关注申请会出现在这里等待你的批准或拒绝',
@@ -164,6 +171,7 @@ const EMPTY_UNREAD_BY_TYPE: UnreadByType = {
   quote: 0,
   new_post: 0,
   poll: 0,
+  post_edit: 0,
 };
 
 function getTypeMeta(
@@ -230,6 +238,12 @@ function getTypeMeta(
         icon: BarChart3,
         variant: 'info',
       };
+    case 'post_edit':
+      return {
+        label: '编辑了你转发或收藏的动态',
+        icon: Pencil,
+        variant: 'info',
+      };
   }
 }
 
@@ -247,7 +261,7 @@ interface ExpandedGroupState {
 const EXPANDED_ACTORS_PAGE_SIZE = 20;
 
 const BOXED_PREVIEW_FALLBACKS: Record<
-  'quote' | 'new_post',
+  'quote' | 'new_post' | 'post_edit',
   { defaultText: string; withImageText: string }
 > = {
   quote: {
@@ -257,6 +271,10 @@ const BOXED_PREVIEW_FALLBACKS: Record<
   new_post: {
     defaultText: '发布了新动态',
     withImageText: '发布了新动态（含图片）',
+  },
+  post_edit: {
+    defaultText: '编辑了你转发或收藏的动态',
+    withImageText: '编辑了你转发或收藏的动态（含图片）',
   },
 };
 
@@ -333,6 +351,7 @@ function NotificationPreview({
       );
     case 'quote':
     case 'new_post':
+    case 'post_edit':
       return renderBoxedNotificationPreview(
         item,
         BOXED_PREVIEW_FALLBACKS[item.type],

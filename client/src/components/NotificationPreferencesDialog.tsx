@@ -10,6 +10,7 @@ import {
   Loader2,
   Mail,
   MessageCircle,
+  Pencil,
   Quote,
   RefreshCw,
   Repeat2,
@@ -73,6 +74,7 @@ const DEFAULT_PREFERENCES: NotificationPreferences = {
   follow: true,
   newPost: true,
   poll: true,
+  postEdit: true,
   onlyFromFollowing: false,
   forNotFollowing: 'accept',
   forNotFollowers: 'accept',
@@ -138,6 +140,12 @@ const PREFERENCE_TYPE_ITEMS: Array<{
     label: '投票结果',
     description: '你发起或参与的投票截止后提醒查看最终结果',
     icon: BarChart3,
+  },
+  {
+    key: 'postEdit',
+    label: '动态编辑更新',
+    description: '你转发或收藏的动态被原作者编辑正文、配图或标签时提醒',
+    icon: Pencil,
   },
   {
     key: 'mention',
@@ -212,6 +220,12 @@ const WEB_PUSH_ALERT_ITEMS: Array<{
     label: '投票结果',
     description: '离线时你发起或参与的投票截止后推送结果提醒',
     icon: BarChart3,
+  },
+  {
+    key: 'post_edit',
+    label: '动态编辑更新',
+    description: '离线时你转发或收藏的动态被原作者编辑时推送提醒',
+    icon: Pencil,
   },
   {
     key: 'follow',
