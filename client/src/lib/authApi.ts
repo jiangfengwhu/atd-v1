@@ -3,8 +3,15 @@ import type {
   AccountClosedResponse,
   AccountSummary,
   ActiveSessionItem,
+  AuthVerifySuccessResponse,
   OtpSendResponse,
+  RecoveryCodesRegenerateResponse,
+  TotpDisableResponse,
+  TotpEnableResponse,
+  TotpSetupResponse,
+  TwoFactorStatusResponse,
   UserProfile,
+  VerifyCodeResponse,
 } from '@/lib/apiTypes';
 
 export const me = () =>
@@ -28,12 +35,49 @@ export const verifyCode = (payload: {
   code: string;
   nickname?: string;
 }) =>
-  requestJson<{
-    ok: true;
-    isNewUser: boolean;
-    reactivated?: boolean;
-    user: UserProfile;
-  }>('/api/auth/verify-code', {
+  requestJson<VerifyCodeResponse>('/api/auth/verify-code', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const verifyTwoFactor = (payload: {
+  challengeToken: string;
+  code?: string;
+  recoveryCode?: string;
+}) =>
+  requestJson<AuthVerifySuccessResponse>('/api/auth/verify-2fa', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const getTwoFactorStatus = () =>
+  requestJson<TwoFactorStatusResponse>('/api/auth/2fa/status');
+
+export const setupTotp = () =>
+  requestJson<TotpSetupResponse>('/api/auth/2fa/totp/setup', {
+    method: 'POST',
+  });
+
+export const enableTotp = (payload: { code: string }) =>
+  requestJson<TotpEnableResponse>('/api/auth/2fa/totp/enable', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const regenerateRecoveryCodes = (payload: { code: string }) =>
+  requestJson<RecoveryCodesRegenerateResponse>(
+    '/api/auth/2fa/recovery-codes/regenerate',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const disableTotp = (payload: {
+  code?: string;
+  recoveryCode?: string;
+}) =>
+  requestJson<TotpDisableResponse>('/api/auth/2fa/totp/disable', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
@@ -95,6 +139,8 @@ export const confirmChangeEmail = (payload: {
   newEmail: string;
   currentCode: string;
   newCode: string;
+  totpCode?: string;
+  recoveryCode?: string;
 }) =>
   requestJson<{
     ok: true;
@@ -118,6 +164,8 @@ export const sendDeleteAccountCode = () =>
 export const confirmDeleteAccount = (payload: {
   code: string;
   confirmAcknowledge: boolean;
+  totpCode?: string;
+  recoveryCode?: string;
 }) =>
   requestJson<AccountClosedResponse>('/api/auth/delete/confirm', {
     method: 'POST',

@@ -377,7 +377,12 @@ export function CommunityDialogsHost({
                 const previousUserId = user?.id;
                 realtimeClient.disconnect();
                 onApplyAccountTransition(loggedUser, undefined, previousUserId);
-                if (meta?.reactivated) {
+                if (meta?.usedRecoveryCode) {
+                  onToast(
+                    `已通过备用恢复码登录，剩余 ${meta.recoveryCodesRemaining ?? 0} 个可用恢复码，建议前往账号安全中心重新绑定验证器或重置恢复码。`,
+                    'info',
+                  );
+                } else if (meta?.reactivated) {
                   onToast('账号已恢复正常使用，欢迎回来！', 'success');
                 }
                 if (pendingAction) {

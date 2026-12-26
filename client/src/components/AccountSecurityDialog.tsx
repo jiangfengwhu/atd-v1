@@ -1,7 +1,9 @@
 import * as Tabs from '@radix-ui/react-tabs';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   Globe,
   KeyRound,
@@ -10,9 +12,11 @@ import {
   LogOut,
   Mail,
   PauseCircle,
+  QrCode,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  ShieldOff,
   Smartphone,
   Tablet,
   Trash2,
@@ -36,8 +40,11 @@ import {
   ApiError,
   api,
   type SessionClientType,
+  type TotpSetupResponse,
+  type TwoFactorStatusResponse,
   type UserProfile,
 } from '@/lib/api';
+import { buildQrSvgPath } from '@/lib/qrCode';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -74,7 +81,8 @@ function DeviceTypeIcon({ type }: { type: SessionClientType }) {
   }
 }
 
-export type AccountSecurityTab = 'sessions' | 'email' | 'lifecycle';
+export type AccountSecurityTab =
+  'sessions' | 'two-factor' | 'email' | 'lifecycle';
 
 type SessionRevokeConfirmTarget =
   | { mode: 'single'; session: ActiveSessionItem }
@@ -184,6 +192,42 @@ export function AccountSecurityPanel({
   const [deletingAccount, setDeletingAccount] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
 
+  // Two-Factor Authentication state
+  const [twoFactorStatus, setTwoFactorStatus] =
+    React.useState<TwoFactorStatusResponse | null>(null);
+  const [twoFactorLoading, setTwoFactorLoading] = React.useState(false);
+  const [twoFactorError, setTwoFactorError] = React.useState<string | null>(
+    null,
+  );
+  const [totpSetup, setTotpSetup] = React.useState<TotpSetupResponse | null>(
+    null,
+  );
+  const [startingTotpSetup, setStartingTotpSetup] = React.useState(false);
+  const [totpEnableCode, setTotpEnableCode] = React.useState('');
+  const [enablingTotp, setEnablingTotp] = React.useState(false);
+  const [copiedSecret, setCopiedSecret] = React.useState(false);
+  const [oneTimeRecoveryCodes, setOneTimeRecoveryCodes] = React.useState<
+    string[] | null
+  >(null);
+  const [copiedRecoveryCodes, setCopiedRecoveryCodes] = React.useState(false);
+  const [regenCode, setRegenCode] = React.useState('');
+  const [regeneratingCodes, setRegeneratingCodes] = React.useState(false);
+  const [disableMethod, setDisableMethod] = React.useState<
+    'totp' | 'recovery_code'
+  >('totp');
+  const [disableCode, setDisableCode] = React.useState('');
+  const [disablingTotp, setDisablingTotp] = React.useState(false);
+
+  // 2FA credentials for high-sensitivity operations (email rebind & permanent delete)
+  const [emailMfaMethod, setEmailMfaMethod] = React.useState<
+    'totp' | 'recovery_code'
+  >('totp');
+  const [emailMfaCode, setEmailMfaCode] = React.useState('');
+  const [deleteMfaMethod, setDeleteMfaMethod] = React.useState<
+    'totp' | 'recovery_code'
+  >('totp');
+  const [deleteMfaCode, setDeleteMfaCode] = React.useState('');
+
   const currentCountdown =
     currentCodeCooldownUntil > nowMs
       ? Math.ceil((currentCodeCooldownUntil - nowMs) / 1000)
@@ -223,6 +267,21 @@ export function AccountSecurityPanel({
     }
   }, []);
 
+  const loadTwoFactorStatus = React.useCallback(async () => {
+    setTwoFactorLoading(true);
+    setTwoFactorError(null);
+    try {
+      const res = await api.getTwoFactorStatus();
+      setTwoFactorStatus(res);
+    } catch (err) {
+      setTwoFactorError(
+        err instanceof ApiError ? err.message : '加载双重验证状态失败',
+      );
+    } finally {
+      setTwoFactorLoading(false);
+    }
+  }, []);
+
   const resetSensitiveState = React.useCallback(
     (options?: { resetCooldowns?: boolean }) => {
       setCurrentEmailCode('');
@@ -234,6 +293,8 @@ export function AccountSecurityPanel({
       setNewCodeHint(null);
       setEmailError(null);
       setEmailSuccess(null);
+      setEmailMfaMethod('totp');
+      setEmailMfaCode('');
 
       setDeactivateConfirming(false);
       setDeactivateError(null);
@@ -242,6 +303,18 @@ export function AccountSecurityPanel({
       setDeleteDevCode(null);
       setDeleteCodeHint(null);
       setDeleteError(null);
+      setDeleteMfaMethod('totp');
+      setDeleteMfaCode('');
+
+      setTotpSetup(null);
+      setTotpEnableCode('');
+      setCopiedSecret(false);
+      setOneTimeRecoveryCodes(null);
+      setCopiedRecoveryCodes(false);
+      setRegenCode('');
+      setDisableMethod('totp');
+      setDisableCode('');
+      setTwoFactorError(null);
 
       setSessionRevokeConfirm(null);
       setSessionRevokeError(null);
@@ -252,6 +325,7 @@ export function AccountSecurityPanel({
         setDeleteCooldownUntil(0);
         setSessions([]);
         setSessionsError(null);
+        setTwoFactorStatus(null);
       }
     },
     [],
@@ -275,10 +349,19 @@ export function AccountSecurityPanel({
       setDeactivateConfirming(false);
       setDeactivateError(null);
       setDeleteError(null);
+      setTwoFactorError(null);
       setNowMs(Date.now());
       void loadSessions();
+      void loadTwoFactorStatus();
     }
-  }, [active, initialTab, user?.id, loadSessions, resetSensitiveState]);
+  }, [
+    active,
+    initialTab,
+    user?.id,
+    loadSessions,
+    loadTwoFactorStatus,
+    resetSensitiveState,
+  ]);
 
   const sessionRevokeLoading =
     sessionRevokeConfirm?.mode === 'single'
@@ -291,10 +374,187 @@ export function AccountSecurityPanel({
     onSessionRevokeLoadingChange?.(sessionRevokeLoading);
   }, [sessionRevokeLoading, onSessionRevokeLoadingChange]);
 
+  const qrSvgData = React.useMemo(() => {
+    if (!totpSetup?.otpauthUri) return null;
+    try {
+      return buildQrSvgPath(totpSetup.otpauthUri);
+    } catch {
+      return null;
+    }
+  }, [totpSetup?.otpauthUri]);
+
   if (!user) return null;
 
   const isOfficial = Boolean(user.isOfficial);
+  const twoFactorEnabled = Boolean(twoFactorStatus?.enabled);
   const otherSessionsCount = sessions.filter((s) => !s.isCurrent).length;
+
+  const handleStartTotpSetup = async () => {
+    setTwoFactorError(null);
+    setOneTimeRecoveryCodes(null);
+    setStartingTotpSetup(true);
+    try {
+      const res = await api.setupTotp();
+      setTotpSetup(res);
+      setTotpEnableCode('');
+      setCopiedSecret(false);
+    } catch (err) {
+      setTwoFactorError(
+        err instanceof ApiError ? err.message : '生成验证器密钥失败，请重试',
+      );
+    } finally {
+      setStartingTotpSetup(false);
+    }
+  };
+
+  const handleCopyTotpSecret = async () => {
+    if (!totpSetup?.secret) return;
+    try {
+      await navigator.clipboard.writeText(totpSetup.secret);
+      setCopiedSecret(true);
+      onNotify?.('已复制 Base32 手动密钥', 'success');
+      window.setTimeout(() => setCopiedSecret(false), 2000);
+    } catch {
+      onNotify?.('复制失败，请手动选中密钥复制', 'error');
+    }
+  };
+
+  const handleEnableTotp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTwoFactorError(null);
+    const trimmed = totpEnableCode.trim();
+    if (!/^\d{6}$/.test(trimmed)) {
+      setTwoFactorError('请输入验证器显示的 6 位数字动态口令');
+      return;
+    }
+    setEnablingTotp(true);
+    try {
+      const res = await api.enableTotp({ code: trimmed });
+      setTotpSetup(null);
+      setTotpEnableCode('');
+      setOneTimeRecoveryCodes(res.recoveryCodes);
+      setCopiedRecoveryCodes(false);
+      setTwoFactorStatus((prev) => ({
+        enabled: true,
+        enabledAt: res.enabledAt,
+        recoveryCodesRemaining: res.recoveryCodesRemaining,
+        isOfficial: prev?.isOfficial ?? isOfficial,
+        configured: true,
+      }));
+      onNotify?.('已成功开启双重验证，请务必妥善保存备用恢复码', 'success');
+    } catch (err) {
+      setTwoFactorError(
+        err instanceof ApiError ? err.message : '开启双重验证失败，请核对口令',
+      );
+    } finally {
+      setEnablingTotp(false);
+    }
+  };
+
+  const handleCopyRecoveryCodes = async () => {
+    if (!oneTimeRecoveryCodes || oneTimeRecoveryCodes.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(oneTimeRecoveryCodes.join('\n'));
+      setCopiedRecoveryCodes(true);
+      onNotify?.('已复制全部 10 个备用恢复码', 'success');
+      window.setTimeout(() => setCopiedRecoveryCodes(false), 2000);
+    } catch {
+      onNotify?.('复制失败，请手动复制或下载恢复码文件', 'error');
+    }
+  };
+
+  const handleDownloadRecoveryCodes = () => {
+    if (!oneTimeRecoveryCodes || oneTimeRecoveryCodes.length === 0) return;
+    const content = [
+      `账号：${user.email}`,
+      `生成时间：${new Date().toISOString()}`,
+      '说明：每个备用恢复码仅可使用一次，请妥善离线保存，勿泄露给他人。',
+      '',
+      ...oneTimeRecoveryCodes,
+      '',
+    ].join('\n');
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `recovery-codes-${user.id.slice(0, 8)}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    onNotify?.('已下载备用恢复码文本文件', 'success');
+  };
+
+  const handleRegenerateRecoveryCodes = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTwoFactorError(null);
+    const trimmed = regenCode.trim();
+    if (!/^\d{6}$/.test(trimmed)) {
+      setTwoFactorError('请输入验证器当前显示的 6 位数字动态口令');
+      return;
+    }
+    setRegeneratingCodes(true);
+    try {
+      const res = await api.regenerateRecoveryCodes({ code: trimmed });
+      setRegenCode('');
+      setOneTimeRecoveryCodes(res.recoveryCodes);
+      setCopiedRecoveryCodes(false);
+      setTwoFactorStatus((prev) =>
+        prev
+          ? { ...prev, recoveryCodesRemaining: res.recoveryCodesRemaining }
+          : prev,
+      );
+      onNotify?.('已重新生成 10 个备用恢复码，旧恢复码已全部失效', 'success');
+    } catch (err) {
+      setTwoFactorError(
+        err instanceof ApiError ? err.message : '重新生成恢复码失败，请重试',
+      );
+    } finally {
+      setRegeneratingCodes(false);
+    }
+  };
+
+  const handleDisableTotp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTwoFactorError(null);
+    const trimmed = disableCode.trim();
+    if (disableMethod === 'totp') {
+      if (!/^\d{6}$/.test(trimmed)) {
+        setTwoFactorError('请输入验证器当前显示的 6 位数字动态口令');
+        return;
+      }
+    } else if (trimmed.replace(/[\s-]+/g, '').length < 8) {
+      setTwoFactorError('请输入有效的 8 位一次性备用恢复码');
+      return;
+    }
+
+    setDisablingTotp(true);
+    try {
+      await api.disableTotp(
+        disableMethod === 'totp'
+          ? { code: trimmed }
+          : { recoveryCode: trimmed },
+      );
+      setDisableCode('');
+      setDisableMethod('totp');
+      setOneTimeRecoveryCodes(null);
+      setTotpSetup(null);
+      setTwoFactorStatus((prev) => ({
+        enabled: false,
+        enabledAt: null,
+        recoveryCodesRemaining: 0,
+        isOfficial: prev?.isOfficial ?? isOfficial,
+        configured: prev?.configured ?? true,
+      }));
+      onNotify?.('已关闭双重验证并清除原有恢复码', 'info');
+    } catch (err) {
+      setTwoFactorError(
+        err instanceof ApiError ? err.message : '关闭双重验证失败，请核对凭据',
+      );
+    } finally {
+      setDisablingTotp(false);
+    }
+  };
 
   const handleRevokeSession = async (session: ActiveSessionItem) => {
     if (session.isCurrent) return;
@@ -441,16 +701,37 @@ export function AccountSecurityPanel({
       return;
     }
 
+    const trimmedEmailMfa = emailMfaCode.trim();
+    if (twoFactorEnabled) {
+      if (emailMfaMethod === 'totp' && !/^\d{6}$/.test(trimmedEmailMfa)) {
+        setEmailError('当前账号已开启双重验证，请输入 6 位动态口令');
+        return;
+      }
+      if (
+        emailMfaMethod === 'recovery_code' &&
+        trimmedEmailMfa.replace(/[\s-]+/g, '').length < 8
+      ) {
+        setEmailError('请输入有效的 8 位一次性备用恢复码');
+        return;
+      }
+    }
+
     setConfirmingEmail(true);
     try {
       const res = await api.confirmChangeEmail({
         newEmail: trimmedNewEmail,
         currentCode: trimmedCurrentCode,
         newCode: trimmedNewCode,
+        ...(twoFactorEnabled
+          ? emailMfaMethod === 'totp'
+            ? { totpCode: trimmedEmailMfa }
+            : { recoveryCode: trimmedEmailMfa }
+          : {}),
       });
       setCurrentEmailCode('');
       setNewEmail('');
       setNewEmailCode('');
+      setEmailMfaCode('');
       setCurrentDevCode(null);
       setNewDevCode(null);
       setCurrentCodeHint(null);
@@ -460,6 +741,9 @@ export function AccountSecurityPanel({
       );
       onEmailUpdated(res.user, res.revokedOtherSessionsCount);
       void loadSessions();
+      if (twoFactorEnabled) {
+        void loadTwoFactorStatus();
+      }
     } catch (err) {
       setEmailError(
         err instanceof ApiError
@@ -527,13 +811,34 @@ export function AccountSecurityPanel({
       return;
     }
 
+    const trimmedDeleteMfa = deleteMfaCode.trim();
+    if (twoFactorEnabled) {
+      if (deleteMfaMethod === 'totp' && !/^\d{6}$/.test(trimmedDeleteMfa)) {
+        setDeleteError('当前账号已开启双重验证，请输入 6 位动态口令');
+        return;
+      }
+      if (
+        deleteMfaMethod === 'recovery_code' &&
+        trimmedDeleteMfa.replace(/[\s-]+/g, '').length < 8
+      ) {
+        setDeleteError('请输入有效的 8 位一次性备用恢复码');
+        return;
+      }
+    }
+
     setDeletingAccount(true);
     try {
       const res = await api.confirmDeleteAccount({
         code: trimmedCode,
         confirmAcknowledge: true,
+        ...(twoFactorEnabled
+          ? deleteMfaMethod === 'totp'
+            ? { totpCode: trimmedDeleteMfa }
+            : { recoveryCode: trimmedDeleteMfa }
+          : {}),
       });
       setDeleteCode('');
+      setDeleteMfaCode('');
       setDeleteAck(false);
       setDeleteDevCode(null);
       setDeleteCodeHint(null);
@@ -554,7 +859,7 @@ export function AccountSecurityPanel({
         value={tab}
         onValueChange={(v) => setTab(v as AccountSecurityTab)}
       >
-        <Tabs.List className="grid grid-cols-3 gap-1 rounded-2xl border border-line-subtle bg-surface-muted p-1">
+        <Tabs.List className="grid grid-cols-2 gap-1 rounded-2xl border border-line-subtle bg-surface-muted p-1 sm:grid-cols-4">
           <Tabs.Trigger
             value="sessions"
             data-testid="security-tab-sessions"
@@ -562,6 +867,14 @@ export function AccountSecurityPanel({
           >
             <Laptop className="h-3.5 w-3.5 shrink-0" />
             <span>活跃设备</span>
+          </Tabs.Trigger>
+          <Tabs.Trigger
+            value="two-factor"
+            data-testid="security-tab-two-factor"
+            className="flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs font-semibold text-ink-secondary transition hover:text-ink-primary data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+            <span>双重验证</span>
           </Tabs.Trigger>
           <Tabs.Trigger
             value="email"
@@ -724,7 +1037,457 @@ export function AccountSecurityPanel({
           </div>
         </Tabs.Content>
 
-        {/* Tab 2: Email Rebinding */}
+        {/* Tab 2: Two-Factor Authentication */}
+        <Tabs.Content
+          value="two-factor"
+          data-testid="two-factor-panel"
+          className="mt-4 space-y-4"
+        >
+          {isOfficial ? (
+            <Banner variant="warning">
+              官方系统账号受安全护栏保护，不支持开启或修改双重验证配置。
+            </Banner>
+          ) : twoFactorLoading && !twoFactorStatus ? (
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-line-subtle bg-surface-muted/50 py-10 text-xs text-ink-muted">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              正在加载双重验证状态...
+            </div>
+          ) : (
+            <>
+              {/* Status summary card */}
+              <div className="flex flex-col gap-3 rounded-2xl border border-line-subtle bg-surface-muted/50 p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-bold text-ink-primary">
+                      验证器双重验证（TOTP）
+                    </span>
+                    <span
+                      data-testid="two-factor-status-badge"
+                      className={cn(
+                        'inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-bold',
+                        twoFactorEnabled
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-surface text-ink-muted ring-1 ring-line-subtle',
+                      )}
+                    >
+                      {twoFactorEnabled ? '已开启' : '未开启'}
+                    </span>
+                  </div>
+                  <p className="text-xs leading-relaxed text-ink-secondary">
+                    {twoFactorEnabled
+                      ? `开启于 ${twoFactorStatus?.enabledAt ? formatSessionDate(twoFactorStatus.enabledAt) : '刚刚'} · 剩余可用备用恢复码：`
+                      : '绑定 1Password、Google Authenticator、Aegis 等标准 TOTP 验证器应用，登录及换绑邮箱、永久注销等高敏操作将受双因素保护。'}
+                    {twoFactorEnabled && (
+                      <strong
+                        data-testid="recovery-codes-remaining-count"
+                        className="font-mono text-ink-primary"
+                      >
+                        {twoFactorStatus?.recoveryCodesRemaining ?? 0}
+                      </strong>
+                    )}
+                    {twoFactorEnabled && ' / 10 个'}
+                  </p>
+                </div>
+
+                {!twoFactorEnabled && !totpSetup && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="start-totp-setup-btn"
+                    disabled={
+                      startingTotpSetup || twoFactorStatus?.configured === false
+                    }
+                    onClick={() => void handleStartTotpSetup()}
+                    className="shrink-0"
+                  >
+                    {startingTotpSetup ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <QrCode className="h-3.5 w-3.5" />
+                    )}
+                    开启双重验证
+                  </Button>
+                )}
+              </div>
+
+              {twoFactorStatus?.configured === false && !twoFactorEnabled && (
+                <Banner variant="warning">
+                  站点尚未配置双因素认证加密密钥（TOTP_ENCRYPTION_KEY），暂不可开启双重验证。
+                </Banner>
+              )}
+
+              {twoFactorError && (
+                <Banner variant="danger" data-testid="two-factor-error">
+                  {twoFactorError}
+                </Banner>
+              )}
+
+              {/* One-time plaintext recovery codes display */}
+              {oneTimeRecoveryCodes && oneTimeRecoveryCodes.length > 0 && (
+                <div
+                  data-testid="recovery-codes-card"
+                  className="space-y-3 rounded-2xl border border-warning-border bg-warning-bg/40 p-4"
+                >
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-bold text-ink-primary">
+                      请立即保存你的 10 个一次性备用恢复码
+                    </h3>
+                    <p className="text-xs leading-relaxed text-ink-secondary">
+                      恢复码仅在此处明文展示一次，关闭后将不再展示。当手机丢失或验证器无法使用时，可通过任意一个未使用的恢复码登录账号。
+                    </p>
+                  </div>
+
+                  <div
+                    data-testid="recovery-codes-list"
+                    className="grid grid-cols-2 gap-2 rounded-xl border border-line-subtle bg-surface p-3 font-mono text-xs font-semibold tracking-wider text-ink-primary"
+                  >
+                    {oneTimeRecoveryCodes.map((rc) => (
+                      <div
+                        key={rc}
+                        data-testid="recovery-code-item"
+                        className="rounded-lg bg-surface-muted/70 px-2.5 py-1.5 text-center select-all"
+                      >
+                        {rc}
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="copy-recovery-codes-btn"
+                        onClick={() => void handleCopyRecoveryCodes()}
+                        className="h-8 text-xs"
+                      >
+                        {copiedRecoveryCodes ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        {copiedRecoveryCodes ? '已复制' : '复制全部恢复码'}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="download-recovery-codes-btn"
+                        onClick={handleDownloadRecoveryCodes}
+                        className="h-8 text-xs"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        下载 .txt 文件
+                      </Button>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      data-testid="dismiss-recovery-codes-btn"
+                      onClick={() => setOneTimeRecoveryCodes(null)}
+                      className="h-8 text-xs"
+                    >
+                      我已妥善保存
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {/* Setup wizard when disabled & setup initiated */}
+              {!twoFactorEnabled && totpSetup && (
+                <form
+                  onSubmit={handleEnableTotp}
+                  data-testid="totp-setup-form"
+                  className="space-y-4 rounded-2xl border border-line-subtle bg-surface p-4"
+                >
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-bold text-ink-primary">
+                      第 1 步：使用验证器扫描二维码或手动输入密钥
+                    </h3>
+                    <p className="text-xs text-ink-secondary">
+                      打开 1Password、Google Authenticator、Aegis 或其他支持 RFC
+                      6238 的验证器应用扫描下方二维码。
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-start">
+                    {qrSvgData && (
+                      <div
+                        data-testid="totp-qr-code"
+                        className="shrink-0 rounded-2xl border border-line-subtle bg-white p-3 shadow-sm"
+                      >
+                        <svg
+                          viewBox={`0 0 ${qrSvgData.viewBoxSize} ${qrSvgData.viewBoxSize}`}
+                          className="h-40 w-40"
+                          role="img"
+                          aria-label="TOTP 验证器绑定二维码"
+                        >
+                          <rect
+                            width={qrSvgData.viewBoxSize}
+                            height={qrSvgData.viewBoxSize}
+                            fill="#ffffff"
+                          />
+                          <path d={qrSvgData.path} fill="#111827" />
+                        </svg>
+                      </div>
+                    )}
+
+                    <div className="min-w-0 flex-1 space-y-2.5">
+                      <div className="space-y-1">
+                        <p className="text-[11px] font-semibold text-ink-muted">
+                          手动输入密钥（Base32）
+                        </p>
+                        <div className="flex items-center gap-2 rounded-xl border border-line-subtle bg-surface-muted/60 px-3 py-2">
+                          <code
+                            data-testid="totp-manual-secret"
+                            className="min-w-0 flex-1 break-all font-mono text-xs font-semibold tracking-wider text-ink-primary select-all"
+                          >
+                            {totpSetup.secret}
+                          </code>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            data-testid="copy-totp-secret-btn"
+                            onClick={() => void handleCopyTotpSecret()}
+                            className="h-7 shrink-0 px-2 text-xs"
+                          >
+                            {copiedSecret ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                            {copiedSecret ? '已复制' : '复制'}
+                          </Button>
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-ink-muted">
+                        账号标识：{totpSetup.accountName} · 算法：SHA1 ·
+                        周期：30 秒 · 位数：6 位
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 border-t border-line-subtle pt-3">
+                    <label
+                      htmlFor="totp-enable-code"
+                      className="text-xs font-semibold text-ink-primary"
+                    >
+                      第 2 步：输入验证器显示的 6 位动态口令完成激活
+                    </label>
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <Input
+                        id="totp-enable-code"
+                        data-testid="totp-enable-code-input"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={totpEnableCode}
+                        onChange={(e) =>
+                          setTotpEnableCode(
+                            e.target.value.replace(/\D/g, '').slice(0, 6),
+                          )
+                        }
+                        placeholder="输入 6 位数字动态口令"
+                        className="font-mono tracking-[0.25em] sm:flex-1"
+                      />
+                      <div className="flex gap-2">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={enablingTotp}
+                          onClick={() => {
+                            setTotpSetup(null);
+                            setTotpEnableCode('');
+                            setTwoFactorError(null);
+                          }}
+                          className="h-10 px-3 text-xs"
+                        >
+                          取消
+                        </Button>
+                        <Button
+                          type="submit"
+                          size="sm"
+                          data-testid="totp-enable-submit-btn"
+                          disabled={
+                            enablingTotp || !/^\d{6}$/.test(totpEnableCode)
+                          }
+                          className="h-10 shrink-0 px-4 text-xs"
+                        >
+                          {enablingTotp && (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          )}
+                          验证并开启
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                </form>
+              )}
+
+              {/* Management actions when 2FA is enabled */}
+              {twoFactorEnabled && (
+                <div className="space-y-4">
+                  {/* Regenerate recovery codes */}
+                  <form
+                    onSubmit={handleRegenerateRecoveryCodes}
+                    data-testid="regenerate-recovery-codes-form"
+                    className="space-y-3 rounded-2xl border border-line-subtle p-4"
+                  >
+                    <div className="space-y-0.5">
+                      <h3 className="text-xs font-bold text-ink-primary">
+                        重新生成备用恢复码
+                      </h3>
+                      <p className="text-[11px] leading-relaxed text-ink-muted">
+                        怀疑恢复码泄露或剩余数量不足时，输入当前验证器 6
+                        位动态口令即可生成 10 个新恢复码，旧恢复码将立即失效。
+                      </p>
+                    </div>
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <Input
+                        data-testid="regen-recovery-totp-input"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={regenCode}
+                        onChange={(e) =>
+                          setRegenCode(
+                            e.target.value.replace(/\D/g, '').slice(0, 6),
+                          )
+                        }
+                        placeholder="输入 6 位验证器动态口令"
+                        className="font-mono tracking-[0.2em] sm:flex-1"
+                      />
+                      <Button
+                        type="submit"
+                        variant="outline"
+                        size="sm"
+                        data-testid="regen-recovery-submit-btn"
+                        disabled={
+                          regeneratingCodes || !/^\d{6}$/.test(regenCode)
+                        }
+                        className="h-10 shrink-0 px-3.5 text-xs"
+                      >
+                        {regeneratingCodes ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        )}
+                        重置全部恢复码
+                      </Button>
+                    </div>
+                  </form>
+
+                  {/* Disable 2FA */}
+                  <form
+                    onSubmit={handleDisableTotp}
+                    data-testid="disable-totp-form"
+                    className="space-y-3 rounded-2xl border border-danger-border/70 bg-danger-bg/20 p-4"
+                  >
+                    <div className="space-y-0.5">
+                      <h3 className="text-xs font-bold text-danger-fg">
+                        关闭双重验证
+                      </h3>
+                      <p className="text-[11px] leading-relaxed text-ink-secondary">
+                        关闭后登录及高敏操作将恢复仅使用邮箱验证码。请通过当前验证器动态口令或一次性备用恢复码确认身份。
+                      </p>
+                    </div>
+
+                    <div className="inline-flex rounded-xl border border-line-subtle bg-surface-muted p-0.5">
+                      <button
+                        type="button"
+                        data-testid="disable-2fa-mode-totp"
+                        onClick={() => {
+                          setDisableMethod('totp');
+                          setDisableCode('');
+                          setTwoFactorError(null);
+                        }}
+                        className={cn(
+                          'rounded-lg px-2.5 py-1 text-[11px] font-semibold transition',
+                          disableMethod === 'totp'
+                            ? 'bg-surface text-ink-primary shadow-sm'
+                            : 'text-ink-secondary hover:text-ink-primary',
+                        )}
+                      >
+                        使用动态口令
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="disable-2fa-mode-recovery"
+                        onClick={() => {
+                          setDisableMethod('recovery_code');
+                          setDisableCode('');
+                          setTwoFactorError(null);
+                        }}
+                        className={cn(
+                          'rounded-lg px-2.5 py-1 text-[11px] font-semibold transition',
+                          disableMethod === 'recovery_code'
+                            ? 'bg-surface text-ink-primary shadow-sm'
+                            : 'text-ink-secondary hover:text-ink-primary',
+                        )}
+                      >
+                        使用备用恢复码
+                      </button>
+                    </div>
+
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      {disableMethod === 'totp' ? (
+                        <Input
+                          data-testid="disable-totp-code-input"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={disableCode}
+                          onChange={(e) =>
+                            setDisableCode(
+                              e.target.value.replace(/\D/g, '').slice(0, 6),
+                            )
+                          }
+                          placeholder="输入 6 位验证器动态口令"
+                          className="font-mono tracking-[0.2em] sm:flex-1"
+                        />
+                      ) : (
+                        <Input
+                          data-testid="disable-totp-recovery-input"
+                          maxLength={16}
+                          value={disableCode}
+                          onChange={(e) =>
+                            setDisableCode(
+                              e.target.value.toUpperCase().slice(0, 16),
+                            )
+                          }
+                          placeholder="输入 8 位备用恢复码（如 ABCD-EFGH）"
+                          className="font-mono tracking-[0.12em] sm:flex-1"
+                        />
+                      )}
+                      <Button
+                        type="submit"
+                        variant="outline"
+                        size="sm"
+                        data-testid="disable-totp-submit-btn"
+                        disabled={
+                          disablingTotp ||
+                          (disableMethod === 'totp'
+                            ? !/^\d{6}$/.test(disableCode)
+                            : disableCode.replace(/[\s-]+/g, '').length < 8)
+                        }
+                        className="h-10 shrink-0 border-danger-border px-3.5 text-xs text-danger-fg hover:bg-danger-bg"
+                      >
+                        {disablingTotp ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <ShieldOff className="h-3.5 w-3.5" />
+                        )}
+                        关闭双重验证
+                      </Button>
+                    </div>
+                  </form>
+                </div>
+              )}
+            </>
+          )}
+        </Tabs.Content>
+
+        {/* Tab 3: Email Rebinding */}
         <Tabs.Content value="email" className="mt-4 space-y-4">
           {isOfficial ? (
             <Banner variant="warning">
@@ -888,6 +1651,79 @@ export function AccountSecurityPanel({
                   <p className="text-[11px] text-ink-muted">{newCodeHint}</p>
                 )}
               </div>
+
+              {twoFactorEnabled && (
+                <div
+                  data-testid="change-email-2fa-section"
+                  className="space-y-2.5 rounded-2xl border border-line-subtle p-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-ink-primary">
+                      第 3 步：双重验证确认
+                    </p>
+                    <div className="inline-flex rounded-lg border border-line-subtle bg-surface-muted p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEmailMfaMethod('totp');
+                          setEmailMfaCode('');
+                        }}
+                        className={cn(
+                          'rounded-md px-2 py-0.5 text-[11px] font-semibold transition',
+                          emailMfaMethod === 'totp'
+                            ? 'bg-surface text-ink-primary shadow-sm'
+                            : 'text-ink-secondary',
+                        )}
+                      >
+                        动态口令
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEmailMfaMethod('recovery_code');
+                          setEmailMfaCode('');
+                        }}
+                        className={cn(
+                          'rounded-md px-2 py-0.5 text-[11px] font-semibold transition',
+                          emailMfaMethod === 'recovery_code'
+                            ? 'bg-surface text-ink-primary shadow-sm'
+                            : 'text-ink-secondary',
+                        )}
+                      >
+                        备用恢复码
+                      </button>
+                    </div>
+                  </div>
+                  {emailMfaMethod === 'totp' ? (
+                    <Input
+                      data-testid="change-email-totp-input"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={emailMfaCode}
+                      onChange={(e) =>
+                        setEmailMfaCode(
+                          e.target.value.replace(/\D/g, '').slice(0, 6),
+                        )
+                      }
+                      placeholder="输入验证器 6 位动态口令"
+                      className="font-mono tracking-[0.2em]"
+                    />
+                  ) : (
+                    <Input
+                      data-testid="change-email-recovery-input"
+                      maxLength={16}
+                      value={emailMfaCode}
+                      onChange={(e) =>
+                        setEmailMfaCode(
+                          e.target.value.toUpperCase().slice(0, 16),
+                        )
+                      }
+                      placeholder="输入 8 位一次性备用恢复码"
+                      className="font-mono tracking-[0.12em]"
+                    />
+                  )}
+                </div>
+              )}
 
               {emailError && (
                 <Banner variant="danger" data-testid="change-email-error">
@@ -1112,6 +1948,79 @@ export function AccountSecurityPanel({
                     </p>
                   )}
 
+                  {twoFactorEnabled && (
+                    <div
+                      data-testid="delete-account-2fa-section"
+                      className="space-y-2 border-t border-danger-border/40 pt-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-ink-primary">
+                          双重验证确认
+                        </span>
+                        <div className="inline-flex rounded-lg border border-line-subtle bg-surface-muted p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteMfaMethod('totp');
+                              setDeleteMfaCode('');
+                            }}
+                            className={cn(
+                              'rounded-md px-2 py-0.5 text-[11px] font-semibold transition',
+                              deleteMfaMethod === 'totp'
+                                ? 'bg-surface text-ink-primary shadow-sm'
+                                : 'text-ink-secondary',
+                            )}
+                          >
+                            动态口令
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteMfaMethod('recovery_code');
+                              setDeleteMfaCode('');
+                            }}
+                            className={cn(
+                              'rounded-md px-2 py-0.5 text-[11px] font-semibold transition',
+                              deleteMfaMethod === 'recovery_code'
+                                ? 'bg-surface text-ink-primary shadow-sm'
+                                : 'text-ink-secondary',
+                            )}
+                          >
+                            备用恢复码
+                          </button>
+                        </div>
+                      </div>
+                      {deleteMfaMethod === 'totp' ? (
+                        <Input
+                          data-testid="delete-account-totp-input"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={deleteMfaCode}
+                          onChange={(e) =>
+                            setDeleteMfaCode(
+                              e.target.value.replace(/\D/g, '').slice(0, 6),
+                            )
+                          }
+                          placeholder="输入验证器 6 位动态口令"
+                          className="font-mono tracking-[0.2em]"
+                        />
+                      ) : (
+                        <Input
+                          data-testid="delete-account-recovery-input"
+                          maxLength={16}
+                          value={deleteMfaCode}
+                          onChange={(e) =>
+                            setDeleteMfaCode(
+                              e.target.value.toUpperCase().slice(0, 16),
+                            )
+                          }
+                          placeholder="输入 8 位一次性备用恢复码"
+                          className="font-mono tracking-[0.12em]"
+                        />
+                      )}
+                    </div>
+                  )}
+
                   <label className="flex cursor-pointer items-start gap-2 pt-1 text-xs text-ink-primary">
                     <input
                       type="checkbox"
@@ -1222,7 +2131,7 @@ export function AccountSecurityDialog({
           </div>
           <DialogTitle>账号与安全中心</DialogTitle>
           <DialogDescription>
-            管理当前账号的活跃登录设备、绑定邮箱，或执行临时停用与永久注销。
+            管理当前账号的活跃登录设备、双重验证、绑定邮箱，或执行临时停用与永久注销。
           </DialogDescription>
         </DialogHeader>
 

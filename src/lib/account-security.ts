@@ -284,11 +284,18 @@ export function buildDeleteUserAccountStatements(
   const normalizedEmail = email.trim().toLowerCase();
 
   return [
-    // 1. Revoke all sessions and OTPs
+    // 1. Revoke all sessions, OTPs, and 2FA factors/challenges
     db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId),
     db
       .prepare('DELETE FROM email_otps WHERE user_id = ? OR LOWER(email) = ?')
       .bind(userId, normalizedEmail),
+    db
+      .prepare('DELETE FROM auth_mfa_challenges WHERE user_id = ?')
+      .bind(userId),
+    db
+      .prepare('DELETE FROM user_recovery_codes WHERE user_id = ?')
+      .bind(userId),
+    db.prepare('DELETE FROM user_totp_factors WHERE user_id = ?').bind(userId),
 
     // 2. Clean up follow counters before removing follow graph edges
     db

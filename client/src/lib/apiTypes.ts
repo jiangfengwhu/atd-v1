@@ -115,6 +115,63 @@ export interface AccountClosedResponse {
   accounts: AccountSummary[];
 }
 
+export interface TwoFactorChallengeResponse {
+  ok: true;
+  requiresTwoFactor: true;
+  challengeToken: string;
+  expiresInSeconds: number;
+  methods: Array<'totp' | 'recovery_code'>;
+}
+
+export interface AuthVerifySuccessResponse {
+  ok: true;
+  requiresTwoFactor?: false;
+  isNewUser: boolean;
+  reactivated?: boolean;
+  usedRecoveryCode?: boolean;
+  recoveryCodesRemaining?: number;
+  user: UserProfile;
+}
+
+export type VerifyCodeResponse =
+  AuthVerifySuccessResponse | TwoFactorChallengeResponse;
+
+export interface TwoFactorStatusResponse {
+  enabled: boolean;
+  enabledAt: string | null;
+  recoveryCodesRemaining: number;
+  isOfficial: boolean;
+  configured: boolean;
+}
+
+export interface TotpSetupResponse {
+  ok: true;
+  secret: string;
+  otpauthUri: string;
+  issuer: string;
+  accountName: string;
+}
+
+export interface TotpEnableResponse {
+  ok: true;
+  enabled: true;
+  enabledAt: string;
+  recoveryCodes: string[];
+  recoveryCodesRemaining: number;
+}
+
+export interface RecoveryCodesRegenerateResponse {
+  ok: true;
+  recoveryCodes: string[];
+  recoveryCodesRemaining: number;
+}
+
+export interface TotpDisableResponse {
+  ok: true;
+  enabled: false;
+  recoveryCodesRemaining: number;
+}
+
 export interface PostAuthor {
   id: string;
   nickname: string;

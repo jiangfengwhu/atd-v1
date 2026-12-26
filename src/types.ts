@@ -32,6 +32,7 @@ export interface Bindings {
   VAPID_PRIVATE_KEY?: string;
   VAPID_SUBJECT?: string;
   WEB_PUSH_FANOUT_BUDGET?: string | number;
+  TOTP_ENCRYPTION_KEY?: string;
 }
 
 export interface AuthUser {
