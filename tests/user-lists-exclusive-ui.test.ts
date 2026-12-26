@@ -3,7 +3,14 @@ import { describe, it } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ActivePrivateListBanner } from '@/components/ActivePrivateListBanner';
+import {
+  AddToListDialogBody,
+  type AddToListDialogBodyProps,
+  formatAddToListMembershipToast,
+  type UserListMembershipItem,
+} from '@/components/AddToListDialog';
 import { FollowingFeedFilterStatusBar } from '@/components/FollowingFeedFilterStatusBar';
+import { Dialog } from '@/components/ui/dialog';
 import type { UserListItem } from '@/lib/api';
 import {
   getUserListRepliesPolicyShortLabel,
@@ -114,5 +121,175 @@ describe('FollowingFeedFilterStatusBar exclusive lists indicator', () => {
     assert.match(html, /独占列表隐藏中/);
     assert.match(html, /data-testid="following-filter-manage-lists-btn"/);
     assert.match(html, /管理列表/);
+  });
+});
+
+function makeAddToListBodyProps(
+  overrides: Partial<AddToListDialogBodyProps> = {},
+): AddToListDialogBodyProps {
+  return {
+    targetUser: { id: 'author-42', nickname: '林清歌' },
+    lists: [],
+    loading: false,
+    error: null,
+    loadFailed: false,
+    togglingId: null,
+    newListName: '',
+    creating: false,
+    onNewListNameChange: () => {},
+    onQuickCreate: () => {},
+    onToggleMembership: () => {},
+    onRetryLoad: () => {},
+    onClose: () => {},
+    ...overrides,
+  };
+}
+
+function renderAddToListBody(
+  overrides: Partial<AddToListDialogBodyProps> = {},
+): string {
+  return renderToStaticMarkup(
+    React.createElement(
+      Dialog,
+      { open: true },
+      React.createElement(
+        AddToListDialogBody,
+        makeAddToListBodyProps(overrides),
+      ),
+    ),
+  );
+}
+
+describe('AddToListDialog exclusive badge, hints, toast, and error retry state', () => {
+  it('formats distinct toast messages for exclusive vs normal list add/remove', () => {
+    assert.equal(
+      formatAddToListMembershipToast({
+        action: 'add',
+        targetNickname: '林清歌',
+        listName: '核心资讯',
+        isExclusive: true,
+      }),
+      '已将 林清歌 加入独占列表「核心资讯」，其动态将从主关注流隐藏',
+    );
+    assert.equal(
+      formatAddToListMembershipToast({
+        action: 'remove',
+        targetNickname: '林清歌',
+        listName: '核心资讯',
+        isExclusive: true,
+      }),
+      '已将 林清歌 移出独占列表「核心资讯」，若仍关注该作者，其动态将恢复显示在主关注流',
+    );
+    assert.equal(
+      formatAddToListMembershipToast({
+        action: 'add',
+        targetNickname: '林清歌',
+        listName: '日常关注',
+        isExclusive: false,
+      }),
+      '已将 林清歌 加入「日常关注」',
+    );
+    assert.equal(
+      formatAddToListMembershipToast({
+        action: 'remove',
+        targetNickname: '林清歌',
+        listName: '日常关注',
+        isExclusive: false,
+      }),
+      '已将 林清歌 移出「日常关注」',
+    );
+  });
+
+  it('renders exclusive badge, secondary hint, and header hint only for exclusive lists', () => {
+    const exclusiveList: UserListMembershipItem = {
+      ...baseList,
+      id: 'list-ex',
+      name: '行业快讯',
+      isExclusive: true,
+      isMember: false,
+    };
+    const normalList: UserListMembershipItem = {
+      ...baseList,
+      id: 'list-normal',
+      name: '技术笔记',
+      description: '前端文章',
+      isExclusive: false,
+      isMember: true,
+    };
+
+    const html = renderAddToListBody({
+      lists: [exclusiveList, normalList],
+    });
+
+    assert.match(html, /data-testid="add-to-list-exclusive-hint"/);
+    assert.match(html, /「我的关注」主时间线隐藏/);
+    assert.match(
+      html,
+      /data-testid="add-to-list-item-exclusive-badge-list-ex"/,
+    );
+    assert.match(html, /不显示在主关注流/);
+    assert.doesNotMatch(
+      html,
+      /data-testid="add-to-list-item-exclusive-badge-list-normal"/,
+    );
+  });
+
+  it('omits header exclusive hint when user has no exclusive lists', () => {
+    const normalList: UserListMembershipItem = {
+      ...baseList,
+      id: 'list-normal-only',
+      name: '日常阅读',
+      isExclusive: false,
+      isMember: false,
+    };
+
+    const html = renderAddToListBody({
+      lists: [normalList],
+    });
+
+    assert.doesNotMatch(html, /data-testid="add-to-list-exclusive-hint"/);
+    assert.doesNotMatch(
+      html,
+      /data-testid="add-to-list-item-exclusive-badge-list-normal-only"/,
+    );
+    assert.doesNotMatch(html, /不显示在主关注流/);
+  });
+
+  it('renders error recovery view with retry button instead of empty state on load failure', () => {
+    const html = renderAddToListBody({
+      lists: [],
+      loading: false,
+      error: '加载个人列表失败，请稍后重试',
+      loadFailed: true,
+    });
+
+    assert.match(html, /data-testid="add-to-list-error-state"/);
+    assert.match(html, /加载个人列表失败，请稍后重试/);
+    assert.match(html, /data-testid="add-to-list-retry-btn"/);
+    assert.match(html, /重新加载/);
+    assert.doesNotMatch(html, /data-testid="add-to-list-empty-state"/);
+    assert.doesNotMatch(html, /还没有任何私密列表/);
+    assert.match(html, /暂未获取到列表数量/);
+    assert.doesNotMatch(html, /已创建 0 \/ 20 个私密列表/);
+    // Quick-create input is disabled during load error recovery state
+    assert.match(
+      html,
+      /data-testid="add-to-list-new-name-input"[^>]*disabled=""|disabled=""[^>]*data-testid="add-to-list-new-name-input"/,
+    );
+  });
+
+  it('renders empty state only when there is no load error and lists are empty', () => {
+    const html = renderAddToListBody({
+      lists: [],
+      loading: false,
+      error: null,
+      loadFailed: false,
+    });
+
+    assert.match(html, /data-testid="add-to-list-empty-state"/);
+    assert.match(html, /还没有任何私密列表/);
+    assert.match(html, /已创建 0 \/ 20 个私密列表/);
+    assert.doesNotMatch(html, /data-testid="add-to-list-error-state"/);
+    assert.doesNotMatch(html, /data-testid="add-to-list-retry-btn"/);
   });
 });
