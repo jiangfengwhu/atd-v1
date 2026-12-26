@@ -149,6 +149,8 @@ import {
   parseRouteLocation,
   resolveCanonicalPath,
   resolveCommunityPageTitle,
+  resolvePaginationLinks,
+  resolveRobotsDirective,
 } from '@/lib/routes';
 import {
   applyThreadMuteStateToPosts,
@@ -172,6 +174,7 @@ import {
 } from '@/lib/searchHistoryStorage';
 import {
   buildPostOembedHref,
+  clearCommunitySeoHead,
   syncSeoHead,
   USER_SEO_PAGE_SIZE,
 } from '@/lib/seo-head';
@@ -477,6 +480,7 @@ export function CommunityPage() {
     packId: string;
     title?: string;
     creatorNickname?: string;
+    membersCount?: number;
     notFound?: boolean;
   } | null>(null);
   const [topicsPaginationMeta, setTopicsPaginationMeta] = React.useState<{
@@ -488,6 +492,7 @@ export function CommunityPage() {
     React.useState<{
       page: number;
       totalPages: number;
+      total?: number;
       isOutOfRange: boolean;
     } | null>(null);
   const [returnRoute, setReturnRoute] = React.useState<{
@@ -1361,7 +1366,7 @@ export function CommunityPage() {
           ? matchedStarterPacksPagination?.isOutOfRange
           : undefined;
 
-    const canonicalPath = resolveCanonicalPath({
+    const seoRouteOptions = {
       activeNav,
       detailPostId,
       detailPostNotFound: Boolean(matchedPostMeta?.notFound),
@@ -1389,7 +1394,8 @@ export function CommunityPage() {
               : page,
       totalPages: totalPagesForCanonical,
       isOutOfRange: isOutOfRangeForCanonical,
-    });
+    };
+    const canonicalPath = resolveCanonicalPath(seoRouteOptions);
     const canonicalHref = isCanonicalPending
       ? undefined
       : canonicalPath === null
@@ -1397,6 +1403,57 @@ export function CommunityPage() {
         : `${origin}${canonicalPath}`;
 
     const trimmedTag = activeTag.trim();
+    const isPaginationPending =
+      (activeNav === 'feed' &&
+        !detailPostId &&
+        !hasNonIndexableFeedFilter &&
+        !isFeedPaginationReady) ||
+      (activeNav === 'topics' && !matchedTopicsPagination) ||
+      (activeNav === 'starter_packs' && !matchedStarterPacksPagination) ||
+      (activeNav === 'profile' &&
+        !isSelfProfileView &&
+        Boolean(viewingUserId) &&
+        !matchedProfileMeta);
+    const paginationLinks = isPaginationPending
+      ? null
+      : resolvePaginationLinks(seoRouteOptions);
+    const prevHref = isPaginationPending
+      ? undefined
+      : paginationLinks?.prevPath
+        ? `${origin}${paginationLinks.prevPath}`
+        : null;
+    const nextHref = isPaginationPending
+      ? undefined
+      : paginationLinks?.nextPath
+        ? `${origin}${paginationLinks.nextPath}`
+        : null;
+
+    const isRobotsPending =
+      isCanonicalPending ||
+      (activeNav === 'feed' &&
+        !detailPostId &&
+        !hasNonIndexableFeedFilter &&
+        Boolean(trimmedTag) &&
+        !isFeedPaginationReady) ||
+      (activeNav === 'starter_packs' && !matchedStarterPacksPagination);
+    const robots = isRobotsPending
+      ? undefined
+      : resolveRobotsDirective({
+          ...seoRouteOptions,
+          detailPostVisibility:
+            matchedPostMeta?.visibility ?? cachedPost?.visibility,
+          profilePostsCount: matchedProfileMeta?.postsCount,
+          totalItems:
+            activeNav === 'feed'
+              ? isFeedPaginationReady
+                ? total
+                : undefined
+              : activeNav === 'starter_packs'
+                ? matchedStarterPacksPagination?.total
+                : undefined,
+          starterPackMembersCount: matchedStarterPackMeta?.membersCount,
+        });
+
     const topicRss =
       activeNav === 'feed' && !detailPostId && trimmedTag
         ? {
@@ -1442,7 +1499,10 @@ export function CommunityPage() {
     }
 
     syncSeoHead({
+      robots,
       canonicalHref,
+      prevHref,
+      nextHref,
       topicRss,
       userRss,
       oembed,
@@ -1478,6 +1538,8 @@ export function CommunityPage() {
     error,
     currentFeedKey,
   ]);
+
+  React.useEffect(() => () => clearCommunitySeoHead(), []);
 
   React.useEffect(() => {
     if (!user?.id) {

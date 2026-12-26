@@ -395,6 +395,7 @@ export function getBrowserUrlForView(
     author: feedOpts?.author,
     since: feedOpts?.since,
     until: feedOpts?.until,
+    lang: feedOpts?.lang,
     page: feedOpts?.page,
   });
 }
@@ -402,6 +403,11 @@ export function getBrowserUrlForView(
 export function buildStarterPackHref(packId: string): string {
   return `/starter-packs/${encodeURIComponent(packId)}`;
 }
+
+export const DEFAULT_INDEX_ROBOTS = 'index, follow, max-image-preview:large';
+export const NOINDEX_FOLLOW_ROBOTS = 'noindex, follow';
+export const NOINDEX_ROBOTS = 'noindex, nofollow';
+export const MIN_INDEXABLE_TOPIC_POSTS = 2;
 
 export interface CanonicalPathOptions {
   activeNav: ActiveNav;
@@ -444,6 +450,19 @@ function isOutOfRangePage(
   }
   const effectiveTotalPages = Math.max(1, Math.floor(totalPages));
   return page > effectiveTotalPages;
+}
+
+function hasNonIndexableFeedFilter(options: CanonicalPathOptions): boolean {
+  return Boolean(
+    options.listId?.trim() ||
+      options.query?.trim() ||
+      options.author?.trim() ||
+      options.since?.trim() ||
+      options.until?.trim() ||
+      options.lang?.trim() ||
+      options.sort === 'following' ||
+      options.sort === 'hot',
+  );
 }
 
 export function resolveCanonicalPath(
@@ -504,18 +523,7 @@ export function resolveCanonicalPath(
   }
 
   const trimmedTag = options.activeTag?.trim() ?? '';
-  const hasNonIndexableFilter = Boolean(
-    options.listId?.trim() ||
-      options.query?.trim() ||
-      options.author?.trim() ||
-      options.since?.trim() ||
-      options.until?.trim() ||
-      options.lang?.trim() ||
-      options.sort === 'following' ||
-      options.sort === 'hot',
-  );
-
-  if (hasNonIndexableFilter) {
+  if (hasNonIndexableFeedFilter(options)) {
     return trimmedTag ? `/topics/${encodeURIComponent(trimmedTag)}` : '/';
   }
 
@@ -524,6 +532,217 @@ export function resolveCanonicalPath(
     sort: 'latest',
     page: canonicalPage,
   });
+}
+
+export interface RobotsDirectiveOptions extends CanonicalPathOptions {
+  detailPostVisibility?: string;
+  profilePostsCount?: number;
+  totalItems?: number;
+  isThinContent?: boolean;
+  starterPackMembersCount?: number;
+  starterPackCreatorIsPrivate?: boolean;
+}
+
+export function resolveRobotsDirective(
+  options: RobotsDirectiveOptions,
+): string {
+  if (options.detailPostId) {
+    if (options.detailPostNotFound) {
+      return NOINDEX_ROBOTS;
+    }
+    if (
+      options.detailPostVisibility &&
+      options.detailPostVisibility !== 'public'
+    ) {
+      return NOINDEX_ROBOTS;
+    }
+    return DEFAULT_INDEX_ROBOTS;
+  }
+
+  if (
+    options.activeNav === 'bookmarks' ||
+    options.activeNav === 'notifications' ||
+    options.activeNav === 'messages' ||
+    options.activeNav === 'moderation_list'
+  ) {
+    return NOINDEX_ROBOTS;
+  }
+
+  const outOfRange = isOutOfRangePage(
+    options.page,
+    options.isOutOfRange,
+    options.totalPages,
+  );
+
+  if (options.activeNav === 'profile') {
+    if (options.profileNotFound || options.profileIsPrivate) {
+      return NOINDEX_ROBOTS;
+    }
+    const profileId = options.viewingUserId;
+    if (
+      !profileId ||
+      profileId === 'me' ||
+      (options.currentUserId && profileId === options.currentUserId)
+    ) {
+      return NOINDEX_ROBOTS;
+    }
+    if (
+      outOfRange ||
+      options.isThinContent ||
+      (typeof options.profilePostsCount === 'number' &&
+        options.profilePostsCount === 0)
+    ) {
+      return NOINDEX_FOLLOW_ROBOTS;
+    }
+    return DEFAULT_INDEX_ROBOTS;
+  }
+
+  if (options.activeNav === 'starter_pack') {
+    if (options.starterPackNotFound || !options.starterPackId?.trim()) {
+      return NOINDEX_ROBOTS;
+    }
+    if (
+      options.isThinContent ||
+      options.starterPackCreatorIsPrivate ||
+      (typeof options.starterPackMembersCount === 'number' &&
+        options.starterPackMembersCount === 0)
+    ) {
+      return NOINDEX_FOLLOW_ROBOTS;
+    }
+    return DEFAULT_INDEX_ROBOTS;
+  }
+
+  const hasFilter = hasNonIndexableFeedFilter(options);
+
+  if (options.activeNav === 'starter_packs') {
+    if (
+      outOfRange ||
+      hasFilter ||
+      options.isThinContent ||
+      (typeof options.totalItems === 'number' && options.totalItems === 0)
+    ) {
+      return NOINDEX_FOLLOW_ROBOTS;
+    }
+    return DEFAULT_INDEX_ROBOTS;
+  }
+
+  if (options.activeNav === 'topics') {
+    if (outOfRange || hasFilter || options.isThinContent) {
+      return NOINDEX_FOLLOW_ROBOTS;
+    }
+    return DEFAULT_INDEX_ROBOTS;
+  }
+
+  const trimmedTag = options.activeTag?.trim() ?? '';
+  const isThinTopic =
+    Boolean(trimmedTag) &&
+    typeof options.totalItems === 'number' &&
+    options.totalItems < MIN_INDEXABLE_TOPIC_POSTS;
+
+  if (outOfRange || hasFilter || options.isThinContent || isThinTopic) {
+    return NOINDEX_FOLLOW_ROBOTS;
+  }
+
+  return DEFAULT_INDEX_ROBOTS;
+}
+
+export interface PaginationLinksResult {
+  prevPath: string | null;
+  nextPath: string | null;
+}
+
+export function resolvePaginationLinks(
+  options: CanonicalPathOptions,
+): PaginationLinksResult {
+  if (
+    options.detailPostId ||
+    options.activeNav === 'post' ||
+    options.activeNav === 'starter_pack' ||
+    options.activeNav === 'bookmarks' ||
+    options.activeNav === 'notifications' ||
+    options.activeNav === 'messages' ||
+    options.activeNav === 'moderation_list'
+  ) {
+    return { prevPath: null, nextPath: null };
+  }
+
+  const page =
+    typeof options.page === 'number' &&
+    Number.isInteger(options.page) &&
+    options.page >= 1
+      ? options.page
+      : 1;
+  const outOfRange = isOutOfRangePage(
+    page,
+    options.isOutOfRange,
+    options.totalPages,
+  );
+  if (outOfRange) {
+    return { prevPath: null, nextPath: null };
+  }
+
+  const effectiveTotalPages =
+    typeof options.totalPages === 'number' &&
+    Number.isFinite(options.totalPages) &&
+    options.totalPages >= 0
+      ? Math.max(1, Math.floor(options.totalPages))
+      : null;
+  if (effectiveTotalPages === null) {
+    return { prevPath: null, nextPath: null };
+  }
+
+  if (options.activeNav === 'profile') {
+    if (options.profileNotFound || options.profileIsPrivate) {
+      return { prevPath: null, nextPath: null };
+    }
+    const profileId = options.viewingUserId;
+    if (
+      !profileId ||
+      profileId === 'me' ||
+      (options.currentUserId && profileId === options.currentUserId)
+    ) {
+      return { prevPath: null, nextPath: null };
+    }
+    return {
+      prevPath: page > 1 ? buildUserHref(profileId, page - 1) : null,
+      nextPath:
+        page < effectiveTotalPages ? buildUserHref(profileId, page + 1) : null,
+    };
+  }
+
+  if (hasNonIndexableFeedFilter(options)) {
+    return { prevPath: null, nextPath: null };
+  }
+
+  if (options.activeNav === 'topics') {
+    return {
+      prevPath: page > 1 ? buildTopicsIndexHref(page - 1) : null,
+      nextPath:
+        page < effectiveTotalPages ? buildTopicsIndexHref(page + 1) : null,
+    };
+  }
+
+  if (options.activeNav === 'starter_packs') {
+    return {
+      prevPath: page > 1 ? buildStarterPacksIndexHref(page - 1) : null,
+      nextPath:
+        page < effectiveTotalPages
+          ? buildStarterPacksIndexHref(page + 1)
+          : null,
+    };
+  }
+
+  const trimmedTag = options.activeTag?.trim() ?? '';
+  return {
+    prevPath:
+      page > 1
+        ? buildFeedHref({ tag: trimmedTag, sort: 'latest', page: page - 1 })
+        : null,
+    nextPath:
+      page < effectiveTotalPages
+        ? buildFeedHref({ tag: trimmedTag, sort: 'latest', page: page + 1 })
+        : null,
+  };
 }
 
 export function resolveCommunityPageTitle(options: {

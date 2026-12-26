@@ -24,6 +24,7 @@ import type { UserProfile } from '@/lib/apiTypes';
 import { me } from '@/lib/authApi';
 import { navigateToPath } from '@/lib/navigation';
 import { buildFeedHref } from '@/lib/routes';
+import { syncPrivatePageSeoHead } from '@/lib/seo-head';
 import {
   getSettingsSectionMeta,
   getSettingsSectionPath,
@@ -146,6 +147,10 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
   React.useEffect(() => {
     void loadSession();
   }, [loadSession]);
+
+  React.useEffect(() => {
+    syncPrivatePageSeoHead();
+  }, []);
 
   React.useEffect(() => {
     document.title = `${activeMeta.label} · 设置中心`;
