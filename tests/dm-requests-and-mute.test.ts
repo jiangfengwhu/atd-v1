@@ -79,12 +79,14 @@ describe('DM conversation states: requests inbox, read receipt guard, and per-co
   const shareStrangerId = `${tag}_share_stranger`;
   const friendId = `${tag}_friend`;
   const legacyPeerId = `${tag}_legacy`;
+  const restoreStrangerId = `${tag}_restore_stranger`;
   const allUserIds = [
     recipientId,
     strangerId,
     shareStrangerId,
     friendId,
     legacyPeerId,
+    restoreStrangerId,
   ];
 
   const tokens = new Map<string, string>();
@@ -210,6 +212,16 @@ describe('DM conversation states: requests inbox, read receipt guard, and per-co
   after(async () => {
     try {
       const ph = allUserIds.map(() => '?').join(', ');
+      await db
+        .prepare(
+          `DELETE FROM direct_message_reactions
+           WHERE message_id IN (
+             SELECT id FROM direct_messages
+             WHERE sender_id IN (${ph}) OR receiver_id IN (${ph})
+           )`,
+        )
+        .bind(...allUserIds, ...allUserIds)
+        .run();
       await db
         .prepare(
           `DELETE FROM direct_message_post_shares
@@ -675,5 +687,246 @@ describe('DM conversation states: requests inbox, read receipt guard, and per-co
       },
     );
     assert.equal(missingPeerDecline.status, 404);
+  });
+
+  it('blocks PUT/DELETE reactions while request_status is request or declined and supports restoring declined requests without notifying the stranger', async () => {
+    // Clear unread from earlier friend test so totalUnread baseline is predictable
+    await req(`/api/messages/with/${friendId}/read`, {
+      method: 'POST',
+      userId: recipientId,
+    });
+
+    // 1. Unfollowed stranger sends a DM -> recipient gets requestStatus='request'
+    const sendRes = await req(`/api/messages/with/${recipientId}`, {
+      method: 'POST',
+      userId: restoreStrangerId,
+      body: { content: 'hello, can we chat?' },
+    });
+    assert.equal(sendRes.status, 201);
+    const sendData = (await sendRes.json()) as {
+      message: { id: string };
+    };
+    const msgId = sendData.message.id;
+
+    // 2. While in 'request' status, PUT and DELETE reactions return 403, write no DB rows, and emit no dm:reaction
+    rt.clear();
+    const putWhileRequest = await req(`/api/messages/${msgId}/reactions`, {
+      method: 'PUT',
+      userId: recipientId,
+      body: { emoji: '👍' },
+    });
+    assert.equal(putWhileRequest.status, 403);
+
+    const delWhileRequest = await req(
+      `/api/messages/${msgId}/reactions?emoji=${encodeURIComponent('👍')}`,
+      {
+        method: 'DELETE',
+        userId: recipientId,
+      },
+    );
+    assert.equal(delWhileRequest.status, 403);
+    assert.equal(
+      rt.pushes.some((p) => p.event.type === 'dm:reaction'),
+      false,
+    );
+
+    const rowsWhileRequest = await db
+      .prepare(
+        'SELECT COUNT(*) AS cnt FROM direct_message_reactions WHERE message_id = ?',
+      )
+      .bind(msgId)
+      .first<{ cnt: number }>();
+    assert.equal(Number(rowsWhileRequest?.cnt ?? 0), 0);
+
+    // 3. Cannot restore a conversation that is still in 'request' status
+    const restoreWhileRequest = await req(
+      `/api/messages/with/${restoreStrangerId}/restore-request`,
+      {
+        method: 'POST',
+        userId: recipientId,
+      },
+    );
+    assert.equal(restoreWhileRequest.status, 409);
+
+    // 4. Decline the request
+    const declineRes = await req(
+      `/api/messages/with/${restoreStrangerId}/decline`,
+      {
+        method: 'POST',
+        userId: recipientId,
+      },
+    );
+    assert.equal(declineRes.status, 200);
+    const declineData = (await declineRes.json()) as {
+      requestStatus: string;
+      requestCount: number;
+    };
+    assert.equal(declineData.requestStatus, 'declined');
+    assert.equal(declineData.requestCount, 0);
+
+    // 5. While in 'declined' status, PUT and DELETE reactions still return 403 with no push
+    rt.clear();
+    const putWhileDeclined = await req(`/api/messages/${msgId}/reactions`, {
+      method: 'PUT',
+      userId: recipientId,
+      body: { emoji: '❤️' },
+    });
+    assert.equal(putWhileDeclined.status, 403);
+
+    const delWhileDeclined = await req(
+      `/api/messages/${msgId}/reactions?emoji=${encodeURIComponent('❤️')}`,
+      {
+        method: 'DELETE',
+        userId: recipientId,
+      },
+    );
+    assert.equal(delWhileDeclined.status, 403);
+    assert.equal(
+      rt.pushes.some((p) => p.event.type === 'dm:reaction'),
+      false,
+    );
+
+    // 6. Restore declined request -> returns to 'request', emits dm:state_updated ONLY to recipient
+    rt.clear();
+    const restoreRes = await req(
+      `/api/messages/with/${restoreStrangerId}/restore-request`,
+      {
+        method: 'POST',
+        userId: recipientId,
+      },
+    );
+    assert.equal(restoreRes.status, 200);
+    const restoreData = (await restoreRes.json()) as {
+      ok: boolean;
+      peerId: string;
+      requestStatus: string;
+      muted: boolean;
+      totalUnread: number;
+      requestCount: number;
+    };
+    assert.equal(restoreData.ok, true);
+    assert.equal(restoreData.peerId, restoreStrangerId);
+    assert.equal(restoreData.requestStatus, 'request');
+    assert.equal(restoreData.muted, false);
+    assert.equal(restoreData.totalUnread, 0);
+    assert.equal(restoreData.requestCount, 1);
+
+    const recipientStatePush = rt.pushes.find(
+      (p) =>
+        p.userId === recipientId &&
+        p.event.type === 'dm:state_updated' &&
+        p.event.peerId === restoreStrangerId,
+    );
+    assert.ok(
+      recipientStatePush &&
+        recipientStatePush.event.type === 'dm:state_updated',
+    );
+    assert.equal(recipientStatePush.event.requestStatus, 'request');
+    assert.equal(recipientStatePush.event.requestCount, 1);
+    assert.equal(recipientStatePush.event.totalUnread, 0);
+
+    // Stranger must NOT receive any realtime notification on restore
+    assert.equal(
+      rt.pushes.some((p) => p.userId === restoreStrangerId),
+      false,
+    );
+
+    // 7. Restored conversation appears in requests box again
+    const reqBoxAfterRestore = (await (
+      await req('/api/messages/conversations?box=requests', {
+        userId: recipientId,
+      })
+    ).json()) as {
+      conversations: Array<{ peer: { id: string }; requestStatus: string }>;
+      requestCount: number;
+    };
+    assert.equal(reqBoxAfterRestore.requestCount, 1);
+    const restoredConv = reqBoxAfterRestore.conversations.find(
+      (c) => c.peer.id === restoreStrangerId,
+    );
+    assert.ok(restoredConv);
+    assert.equal(restoredConv.requestStatus, 'request');
+
+    // 8. Reactions remain blocked while restored to 'request'
+    const putAfterRestore = await req(`/api/messages/${msgId}/reactions`, {
+      method: 'PUT',
+      userId: recipientId,
+      body: { emoji: '👍' },
+    });
+    assert.equal(putAfterRestore.status, 403);
+
+    // 9. Accept request -> reactions now succeed and broadcast dm:reaction
+    const acceptRes = await req(
+      `/api/messages/with/${restoreStrangerId}/accept`,
+      {
+        method: 'POST',
+        userId: recipientId,
+      },
+    );
+    assert.equal(acceptRes.status, 200);
+
+    rt.clear();
+    const putAfterAccept = await req(`/api/messages/${msgId}/reactions`, {
+      method: 'PUT',
+      userId: recipientId,
+      body: { emoji: '👍' },
+    });
+    assert.equal(putAfterAccept.status, 200);
+    assert.equal(
+      rt.pushes.some(
+        (p) => p.userId === restoreStrangerId && p.event.type === 'dm:reaction',
+      ),
+      true,
+    );
+
+    rt.clear();
+    const delAfterAccept = await req(
+      `/api/messages/${msgId}/reactions?emoji=${encodeURIComponent('👍')}`,
+      {
+        method: 'DELETE',
+        userId: recipientId,
+      },
+    );
+    assert.equal(delAfterAccept.status, 200);
+    assert.equal(
+      rt.pushes.some(
+        (p) => p.userId === restoreStrangerId && p.event.type === 'dm:reaction',
+      ),
+      true,
+    );
+
+    // 10. Auth & state guards on restore-request
+    const restoreAccepted = await req(
+      `/api/messages/with/${restoreStrangerId}/restore-request`,
+      {
+        method: 'POST',
+        userId: recipientId,
+      },
+    );
+    assert.equal(restoreAccepted.status, 409);
+
+    const unauthRestore = await req(
+      `/api/messages/with/${restoreStrangerId}/restore-request`,
+      { method: 'POST' },
+    );
+    assert.equal(unauthRestore.status, 401);
+
+    const selfRestore = await req(
+      `/api/messages/with/${recipientId}/restore-request`,
+      {
+        method: 'POST',
+        userId: recipientId,
+      },
+    );
+    assert.equal(selfRestore.status, 400);
+
+    const missingPeerRestore = await req(
+      '/api/messages/with/nonexistent_user_xyz/restore-request',
+      {
+        method: 'POST',
+        userId: recipientId,
+      },
+    );
+    assert.equal(missingPeerRestore.status, 404);
   });
 });

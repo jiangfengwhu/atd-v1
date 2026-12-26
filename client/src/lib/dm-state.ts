@@ -79,6 +79,38 @@ export function shouldMarkRealtimeDmRead(params: {
   );
 }
 
+export function canReactToDmMessage(params: {
+  recalledAt?: string | null;
+  canMessagePeer: boolean;
+  isBlockedByMe: boolean;
+  hasBlockedMe: boolean;
+  requestStatus: DmRequestStatus;
+}): boolean {
+  return (
+    !params.recalledAt &&
+    params.canMessagePeer &&
+    !params.isBlockedByMe &&
+    !params.hasBlockedMe &&
+    params.requestStatus === 'accepted'
+  );
+}
+
+export function getDmMuteFeedbackToast(muted: boolean): {
+  message: string;
+  variant: 'info' | 'success';
+} {
+  if (muted) {
+    return {
+      message: '已开启消息免打扰：新消息不再计入未读红点，也不再推送提醒',
+      variant: 'info',
+    };
+  }
+  return {
+    message: '已取消消息免打扰：新消息将恢复未读红点与推送提醒',
+    variant: 'success',
+  };
+}
+
 export interface ApplyRealtimeDmToConversationsParams {
   conversations: readonly ConversationItem[];
   peerId: string;

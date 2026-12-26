@@ -1895,6 +1895,76 @@ messageRoutes.post('/with/:peerId/decline', async (c) => {
   });
 });
 
+messageRoutes.post('/with/:peerId/restore-request', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const peerId = c.req.param('peerId');
+  if (peerId === user.id) {
+    return c.json({ error: '不能对自己执行此操作' }, 400);
+  }
+
+  const peer = await c.env.DB.prepare(
+    'SELECT id FROM users WHERE id = ? LIMIT 1',
+  )
+    .bind(peerId)
+    .first<{ id: string }>();
+  if (!peer) {
+    return c.json({ error: '用户不存在' }, 404);
+  }
+
+  const currentState = await getDmConversationState(c.env.DB, user.id, peerId);
+  if (!currentState.exists || currentState.requestStatus !== 'declined') {
+    return c.json({ error: '仅可恢复已拒绝的私信请求' }, 409);
+  }
+
+  const nowIso = new Date().toISOString();
+  const updateRes = await c.env.DB.prepare(
+    `UPDATE dm_conversation_states
+     SET request_status = 'request',
+         updated_at = ?
+     WHERE user_id = ? AND peer_id = ? AND request_status = 'declined'`,
+  )
+    .bind(nowIso, user.id, peerId)
+    .run();
+
+  if (Number(updateRes.meta?.changes ?? 0) === 0) {
+    return c.json({ error: '仅可恢复已拒绝的私信请求' }, 409);
+  }
+
+  const [state, totalUnread, requestCount] = await Promise.all([
+    getDmConversationState(c.env.DB, user.id, peerId),
+    getMessagesUnreadCount(c.env.DB, user.id),
+    getDmRequestCount(c.env.DB, user.id),
+  ]);
+
+  runInBackground(
+    c,
+    async () => {
+      await pushUserEvent(c.env, user.id, {
+        type: 'dm:state_updated',
+        peerId,
+        requestStatus: 'request',
+        muted: state.muted,
+        totalUnread,
+        requestCount,
+      });
+    },
+    'dm-request-restore-push',
+  );
+
+  return c.json({
+    ok: true,
+    peerId,
+    requestStatus: 'request' as DmRequestStatus,
+    muted: state.muted,
+    totalUnread,
+    requestCount,
+  });
+});
+
 messageRoutes.put('/with/:peerId/mute', async (c) => {
   const user = await getSessionUser(c);
   if (!user) {
@@ -2308,6 +2378,11 @@ messageRoutes.put('/:messageId/reactions', async (c) => {
   }
   const { peerId } = target;
 
+  const convState = await getDmConversationState(c.env.DB, user.id, peerId);
+  if (convState.requestStatus !== 'accepted') {
+    return c.json({ error: '请先接受私信请求后再添加表情回应' }, 403);
+  }
+
   const permission = await checkDmPermission(c.env.DB, user.id, peerId);
   if (!permission.canMessage) {
     return c.json(
@@ -2354,6 +2429,11 @@ messageRoutes.delete('/:messageId/reactions', async (c) => {
     return c.json({ error: target.error }, target.status);
   }
   const { peerId } = target;
+
+  const convState = await getDmConversationState(c.env.DB, user.id, peerId);
+  if (convState.requestStatus !== 'accepted') {
+    return c.json({ error: '请先接受私信请求后再修改表情回应' }, 403);
+  }
 
   const blockState = await getBlockStateBetween(c.env.DB, user.id, peerId);
   if (blockState.isBlockedByMe || blockState.hasBlockedMe) {

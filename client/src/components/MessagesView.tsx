@@ -8,7 +8,6 @@ import {
   AlertCircle,
   ArrowDown,
   Ban,
-  Bell,
   BellOff,
   Check,
   CheckCheck,
@@ -43,6 +42,7 @@ import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { SafetyActionMenu } from '@/components/SafetyActionMenu';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import { useToast } from '@/components/ui/toast-context';
 import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
 import {
   ApiError,
@@ -63,9 +63,11 @@ import {
   buildSearchSnippet,
   CONVERSATIONS_PAGE_SIZE,
   canChangeConfirmDialogOpen,
+  canReactToDmMessage,
   createConversationsFetchDeduper,
   executeUnblockAndRefreshThread,
   formatMessageDeletePreview,
+  getDmMuteFeedbackToast,
   getDmPrivacyPopoverMode,
   getNextDmRecallExpiryDelayMs,
   isScrollNearBottom,
@@ -361,6 +363,9 @@ export function MessagesView({
   const [privacyError, setPrivacyError] = React.useState<string | null>(null);
   const privacyMenuRef = React.useRef<HTMLDivElement | null>(null);
   const privacyTriggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const { showToast } = useToast();
+  const [confirmDeclineOpen, setConfirmDeclineOpen] = React.useState(false);
+  const [declineError, setDeclineError] = React.useState<string | null>(null);
   const [confirmBlockOpen, setConfirmBlockOpen] = React.useState(false);
   const [blocking, setBlocking] = React.useState(false);
   const [blockError, setBlockError] = React.useState<string | null>(null);
@@ -1260,6 +1265,8 @@ export function MessagesView({
     setActiveConversationMuted(false);
     setRequestActionBusy(null);
     setMuteSaving(false);
+    setConfirmDeclineOpen(false);
+    setDeclineError(null);
     setConfirmBlockOpen(false);
     setBlockError(null);
     setDeleteTargetMsg(null);
@@ -2111,35 +2118,79 @@ export function MessagesView({
   const handleDeclineRequest = React.useCallback(async () => {
     const peer = activePeerRef.current;
     if (!peer || requestActionBusy) return;
+    const peerId = peer.id;
+    const peerNickname = peer.nickname;
     setRequestActionBusy('decline');
+    setDeclineError(null);
     setThreadError(null);
     try {
-      const res = await api.declineConversationRequest(peer.id);
+      const res = await api.declineConversationRequest(peerId);
       if (!isMountedRef.current) return;
+      setConfirmDeclineOpen(false);
+      setDeclineError(null);
       activeRequestStatusRef.current = 'declined';
       setActiveRequestStatus('declined');
       setRequestCount(res.requestCount);
       onUnreadUpdated(res.totalUnread);
       setConversations((prev) => {
-        const next = prev.filter((c) => c.peer.id !== peer.id);
+        const next = prev.filter((c) => c.peer.id !== peerId);
         conversationsRef.current = next;
         return next;
       });
       setActivePeerId(null);
+      showToast(`已拒绝 ${peerNickname} 的私信请求`, {
+        variant: 'info',
+        duration: 5000,
+        action: {
+          label: '撤销',
+          onClick: async () => {
+            try {
+              const restored = await api.restoreConversationRequest(peerId);
+              if (isMountedRef.current) {
+                setRequestCount(restored.requestCount);
+                onUnreadUpdated(restored.totalUnread);
+                if (activeBoxRef.current === 'requests') {
+                  void loadConversations(true, 'requests');
+                } else {
+                  handleSwitchBox('requests');
+                }
+                setActivePeerId(peerId);
+              }
+              showToast(`已恢复 ${peerNickname} 的私信请求`, {
+                variant: 'success',
+              });
+            } catch (restoreErr) {
+              showToast(
+                restoreErr instanceof ApiError
+                  ? restoreErr.message
+                  : '恢复私信请求失败，请稍后重试',
+                { variant: 'error' },
+              );
+            }
+          },
+        },
+      });
     } catch (err) {
       if (isMountedRef.current) {
-        setThreadError(
+        const message =
           err instanceof ApiError
             ? err.message
-            : '拒绝消息请求失败，请稍后重试',
-        );
+            : '拒绝消息请求失败，请稍后重试';
+        setDeclineError(message);
+        setThreadError(message);
       }
     } finally {
       if (isMountedRef.current) {
         setRequestActionBusy(null);
       }
     }
-  }, [onUnreadUpdated, requestActionBusy]);
+  }, [
+    handleSwitchBox,
+    loadConversations,
+    onUnreadUpdated,
+    requestActionBusy,
+    showToast,
+  ]);
 
   const handleToggleMuteConversation = React.useCallback(async () => {
     const peer = activePeerRef.current;
@@ -2162,6 +2213,8 @@ export function MessagesView({
         conversationsRef.current = next;
         return next;
       });
+      const feedback = getDmMuteFeedbackToast(res.muted);
+      showToast(feedback.message, { variant: feedback.variant });
     } catch (err) {
       if (isMountedRef.current) {
         setThreadError(
@@ -2177,7 +2230,7 @@ export function MessagesView({
         setMuteSaving(false);
       }
     }
-  }, [activeConversationMuted, muteSaving, onUnreadUpdated]);
+  }, [activeConversationMuted, muteSaving, onUnreadUpdated, showToast]);
 
   const isThreadReady = Boolean(
     activePeerId &&
@@ -2197,10 +2250,13 @@ export function MessagesView({
     emoji: string,
   ) => {
     if (
-      msg.recalledAt ||
-      blockState.isBlockedByMe ||
-      blockState.hasBlockedMe ||
-      !canMessagePeer
+      !canReactToDmMessage({
+        recalledAt: msg.recalledAt,
+        canMessagePeer,
+        isBlockedByMe: blockState.isBlockedByMe,
+        hasBlockedMe: blockState.hasBlockedMe,
+        requestStatus: activeRequestStatusRef.current,
+      })
     ) {
       return;
     }
@@ -3324,35 +3380,16 @@ export function MessagesView({
                       <Search className="h-3.5 w-3.5" />
                       <span className="hidden sm:inline">搜索</span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={muteSaving}
-                      data-testid="dm-header-mute-button"
-                      aria-label={
-                        activeConversationMuted ? '取消免打扰' : '消息免打扰'
-                      }
-                      title={
-                        activeConversationMuted ? '取消免打扰' : '消息免打扰'
-                      }
-                      onClick={() => void handleToggleMuteConversation()}
-                      className={cn(
-                        'inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1.5 text-xs font-medium transition-colors disabled:opacity-50',
-                        activeConversationMuted
-                          ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
-                          : 'text-ink-muted hover:bg-surface-muted hover:text-ink-primary',
-                      )}
-                    >
-                      {muteSaving ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : activeConversationMuted ? (
-                        <BellOff className="h-3.5 w-3.5" />
-                      ) : (
-                        <Bell className="h-3.5 w-3.5" />
-                      )}
-                      {activeConversationMuted && (
-                        <span className="hidden sm:inline">已免打扰</span>
-                      )}
-                    </button>
+                    {activeConversationMuted && (
+                      <span
+                        data-testid="dm-header-muted-indicator"
+                        title="已开启消息免打扰"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-muted px-2 py-1 text-[11px] font-medium text-ink-muted"
+                      >
+                        <BellOff className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span className="sr-only sm:not-sr-only">已免打扰</span>
+                      </span>
+                    )}
                     <SafetyActionMenu
                       ariaLabel="会话安全操作"
                       triggerTestId="dm-safety-menu"
@@ -3699,11 +3736,13 @@ export function MessagesView({
                             !isRecalled && Array.isArray(msg.reactions)
                               ? msg.reactions
                               : [];
-                          const canReact =
-                            !isRecalled &&
-                            canMessagePeer &&
-                            !blockState.isBlockedByMe &&
-                            !blockState.hasBlockedMe;
+                          const canReact = canReactToDmMessage({
+                            recalledAt: msg.recalledAt,
+                            canMessagePeer,
+                            isBlockedByMe: blockState.isBlockedByMe,
+                            hasBlockedMe: blockState.hasBlockedMe,
+                            requestStatus: activeRequestStatus,
+                          });
                           const canRecall =
                             isMine &&
                             !isRecalled &&
@@ -4276,7 +4315,10 @@ export function MessagesView({
                       size="sm"
                       disabled={requestActionBusy !== null}
                       data-testid="dm-request-decline-button"
-                      onClick={() => void handleDeclineRequest()}
+                      onClick={() => {
+                        setDeclineError(null);
+                        setConfirmDeclineOpen(true);
+                      }}
                       className="h-8 gap-1.5 px-3.5 text-xs"
                     >
                       {requestActionBusy === 'decline' ? (
@@ -4351,6 +4393,28 @@ export function MessagesView({
         onSelectUser={(userId) => {
           setActivePeerId(userId);
         }}
+      />
+
+      <ConfirmDialog
+        open={confirmDeclineOpen}
+        onOpenChange={(open) => {
+          if (
+            !canChangeConfirmDialogOpen(open, requestActionBusy === 'decline')
+          ) {
+            return;
+          }
+          setConfirmDeclineOpen(open);
+          if (!open) setDeclineError(null);
+        }}
+        title={`确认拒绝 ${activePeer?.nickname || '该用户'} 的私信请求？`}
+        description="拒绝后，对方后续发送的私信将被隐藏且不再提醒你。确认后可在提示中撤销本次操作。"
+        confirmLabel="确认拒绝"
+        cancelLabel="取消"
+        variant="destructive"
+        loading={requestActionBusy === 'decline'}
+        error={declineError}
+        testId="dm-decline-request-confirm-dialog"
+        onConfirm={handleDeclineRequest}
       />
 
       <ConfirmDialog
