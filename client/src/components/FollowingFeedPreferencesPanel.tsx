@@ -18,6 +18,7 @@ import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/Switch';
 import type { ShowToastFn } from '@/components/ui/toast';
+import type { AccessibilityPreferences } from '@/lib/accessibilityPreferences';
 import {
   ApiError,
   api,
@@ -79,7 +80,7 @@ export interface FollowingFeedPreferencesPanelProps {
   }) => void;
   onPostingDefaultsUpdated?: (defaults: PostingDefaults) => void;
   onDisplayPreferencesUpdated?: (prefs: DisplayPreferences) => void;
-  onAccessibilityUpdated?: (requireAltText: boolean) => void;
+  onAccessibilityUpdated?: (prefs: AccessibilityPreferences) => void;
   onOpenUser: (userId: string) => void;
   onToast?: ShowToastFn;
 }

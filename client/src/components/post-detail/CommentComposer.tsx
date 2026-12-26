@@ -3,6 +3,7 @@ import * as React from 'react';
 import { LazyEmojiPickerPopover } from '@/components/LazyEmojiPickerPopover';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import { Button } from '@/components/ui/button';
+import { isReduceMotionEnabled } from '@/lib/accessibilityPreferences';
 import { getSubmitShortcutLabel } from '@/lib/platform';
 
 export interface CommentComposerProps {
@@ -34,9 +35,7 @@ export const CommentComposer = React.memo(function CommentComposer({
     const rafId = window.requestAnimationFrame(() => {
       const textarea = commentTextareaRef.current;
       if (textarea) {
-        const prefersReducedMotion =
-          window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ??
-          false;
+        const prefersReducedMotion = isReduceMotionEnabled();
         textarea.scrollIntoView({
           block: 'center',
           behavior: prefersReducedMotion ? 'auto' : 'smooth',

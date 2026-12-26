@@ -2,6 +2,12 @@ import * as React from 'react';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { NetworkStatusBanner } from '@/components/NetworkStatusBanner';
 import { ToastProvider } from '@/components/ui/toast-context';
+import {
+  applyReduceMotionAttribute,
+  getBootCachedAccessibilityPreferences,
+  resolveEffectiveReduceMotion,
+  useEffectiveReduceMotion,
+} from '@/lib/accessibilityPreferences';
 import { APP_NAVIGATE_EVENT } from '@/lib/navigation';
 
 function isAdminPath(pathname: string): boolean {
@@ -26,6 +32,14 @@ function loadCommunityPage() {
       });
   }
   return communityPagePromise;
+}
+
+if (typeof window !== 'undefined') {
+  applyReduceMotionAttribute(
+    resolveEffectiveReduceMotion(
+      getBootCachedAccessibilityPreferences().reduceMotion,
+    ),
+  );
 }
 
 if (
@@ -57,9 +71,14 @@ function RouteFallback() {
 }
 
 export function App() {
+  const effectiveReduceMotion = useEffectiveReduceMotion();
   const [pathname, setPathname] = React.useState(
     () => window.location.pathname,
   );
+
+  React.useLayoutEffect(() => {
+    applyReduceMotionAttribute(effectiveReduceMotion);
+  }, [effectiveReduceMotion]);
 
   React.useEffect(() => {
     const syncPath = () => setPathname(window.location.pathname);

@@ -25,6 +25,7 @@ import type {
   ProfileLinkVerificationSummary,
   PublicUserProfile,
   QuotePolicy,
+  ReduceMotionPreference,
   ReplyActivityItem,
   ReplyPolicy,
   UnreadByType,
@@ -179,11 +180,15 @@ export const previewPostCleanupPolicy = (payload: PostCleanupPolicyRules) =>
   );
 
 export const updateAccessibilityPreferences = (payload: {
-  requireAltText: boolean;
+  requireAltText?: boolean;
+  autoplayGifs?: boolean;
+  reduceMotion?: ReduceMotionPreference;
 }) =>
   requestJson<{
     ok: true;
     requireAltText: boolean;
+    autoplayGifs: boolean;
+    reduceMotion: ReduceMotionPreference;
   }>('/api/users/me/accessibility', {
     method: 'PUT',
     body: JSON.stringify(payload),

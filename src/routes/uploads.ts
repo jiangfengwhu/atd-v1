@@ -170,6 +170,35 @@ uploadRoutes.post('/', async (c) => {
 
 uploadRoutes.get('/:id', async (c) => {
   const id = c.req.param('id');
+
+  if (c.req.method === 'HEAD') {
+    const row = await c.env.DB.prepare(
+      'SELECT mime_type, size_bytes FROM media_assets WHERE id = ? LIMIT 1',
+    )
+      .bind(id)
+      .first<{ mime_type: string; size_bytes?: number | null }>();
+
+    if (!row) {
+      return new Response(null, { status: 404 });
+    }
+
+    const headers: Record<string, string> = {
+      'Content-Type': row.mime_type,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+    };
+    if (
+      typeof row.size_bytes === 'number' &&
+      Number.isFinite(row.size_bytes) &&
+      row.size_bytes >= 0
+    ) {
+      headers['Content-Length'] = String(row.size_bytes);
+    }
+
+    return new Response(null, { status: 200, headers });
+  }
+
   const cache = c.req.method === 'GET' ? getDefaultEdgeCache() : null;
   const cacheKey = cache ? buildUploadCacheKey(c.req.url, id) : null;
 

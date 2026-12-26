@@ -6,6 +6,8 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  Pause,
+  Play,
   RotateCw,
   X,
 } from 'lucide-react';
@@ -16,7 +18,16 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog';
+import {
+  useAccessibilityPreferences,
+  useEffectiveReduceMotion,
+} from '@/lib/accessibilityPreferences';
 import type { PostImageItem } from '@/lib/api';
+import {
+  drawGifFirstFrameToCanvas,
+  useIsGifImage,
+  useIsomorphicLayoutEffect,
+} from '@/lib/gifMedia';
 import { buildRetryImageUrl } from '@/lib/media';
 import { cn } from '@/lib/utils';
 
@@ -60,6 +71,17 @@ export function ImageLightboxDialog({
   const [retryCounts, setRetryCounts] = React.useState<Record<number, number>>(
     {},
   );
+  const accessibilityPrefs = useAccessibilityPreferences();
+  const effectiveReduceMotion = useEffectiveReduceMotion();
+  const defaultGifAutoplay =
+    accessibilityPrefs.autoplayGifs && !effectiveReduceMotion;
+  const [manualPlaying, setManualPlaying] = React.useState<boolean | null>(
+    null,
+  );
+  const [canvasReady, setCanvasReady] = React.useState(false);
+  const [canvasFallback, setCanvasFallback] = React.useState(false);
+  const imgRef = React.useRef<HTMLImageElement | null>(null);
+  const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
 
   React.useEffect(() => {
     if (open) {
@@ -82,13 +104,46 @@ export function ImageLightboxDialog({
   const activeAltAttr = activeCustomAlt || alt || fallbackAlt || '高清原图';
   const activeRetryCount = retryCounts[currentIndex] ?? 0;
   const effectiveSrc = buildRetryImageUrl(activeSrc, activeRetryCount);
+  const isActiveGif = useIsGifImage(
+    activeSrc,
+    open && loadStatus !== 'error' && Boolean(activeSrc),
+  );
+  const isPlaying = manualPlaying ?? defaultGifAutoplay;
+  const shouldPauseGif = isActiveGif && !isPlaying && !canvasFallback;
 
   React.useEffect(() => {
     if (!open || !activeSrc) return;
     void effectiveSrc;
     void currentIndex;
     setLoadStatus('loading');
+    setManualPlaying(null);
+    setCanvasReady(false);
+    setCanvasFallback(false);
   }, [open, activeSrc, effectiveSrc, currentIndex]);
+
+  React.useEffect(() => {
+    void defaultGifAutoplay;
+    setManualPlaying(null);
+  }, [defaultGifAutoplay]);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!open || !shouldPauseGif || loadStatus !== 'loaded') {
+      setCanvasReady(false);
+      return;
+    }
+    const result = drawGifFirstFrameToCanvas(imgRef.current, canvasRef.current);
+    if (result.ok) {
+      setCanvasReady(true);
+    } else if (result.securityError) {
+      setCanvasReady(false);
+      setCanvasFallback(true);
+    } else {
+      setCanvasReady(false);
+    }
+  }, [open, shouldPauseGif, loadStatus, effectiveSrc]);
+
+  const showStaticCanvas =
+    shouldPauseGif && loadStatus === 'loaded' && canvasReady;
 
   const goPrev = React.useCallback(() => {
     if (total <= 1) return;
@@ -194,6 +249,44 @@ export function ImageLightboxDialog({
               <ExternalLink className="h-3.5 w-3.5" />
               <span>新标签页打开</span>
             </a>
+
+            {isActiveGif &&
+              loadStatus !== 'error' &&
+              (canvasFallback ? (
+                <span
+                  data-testid="lightbox-gif-badge"
+                  className="inline-flex items-center rounded-full border border-white/20 bg-white/10 px-2.5 py-1 text-xs font-semibold tracking-wider text-white"
+                >
+                  GIF
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="lightbox-gif-toggle"
+                  aria-pressed={isPlaying}
+                  aria-label={isPlaying ? '暂停 GIF 动图' : '播放 GIF 动图'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setManualPlaying(!isPlaying);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/20 focus:outline-none focus:ring-2 focus:ring-white/60"
+                >
+                  {isPlaying ? (
+                    <>
+                      <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>暂停 GIF</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play
+                        className="h-3.5 w-3.5 fill-current"
+                        aria-hidden="true"
+                      />
+                      <span>播放 GIF</span>
+                    </>
+                  )}
+                </button>
+              ))}
           </div>
 
           <button
@@ -317,13 +410,14 @@ export function ImageLightboxDialog({
                 aria-label={actualSize ? '切换为适应屏幕' : '切换为原始尺寸'}
                 onClick={() => setActualSize((prev) => !prev)}
                 className={cn(
-                  'rounded-lg focus:outline-none focus:ring-2 focus:ring-white/60',
+                  'relative rounded-lg focus:outline-none focus:ring-2 focus:ring-white/60',
                   actualSize ? 'cursor-zoom-out' : 'cursor-zoom-in',
                 )}
               >
                 <img
                   key={`${currentIndex}-${effectiveSrc}`}
                   ref={(el) => {
+                    imgRef.current = el;
                     if (
                       el?.complete &&
                       el.naturalWidth > 0 &&
@@ -342,6 +436,7 @@ export function ImageLightboxDialog({
                   className={cn(
                     'block select-none rounded-lg transition-opacity duration-200',
                     loadStatus === 'loaded' ? 'opacity-100' : 'opacity-0',
+                    showStaticCanvas && 'hidden',
                     actualSize
                       ? 'h-auto w-auto max-w-none max-h-none'
                       : activeCustomAlt
@@ -349,6 +444,25 @@ export function ImageLightboxDialog({
                         : 'lightbox-img-max-h max-w-full object-contain',
                   )}
                 />
+                {shouldPauseGif && loadStatus === 'loaded' && (
+                  <canvas
+                    ref={canvasRef}
+                    role="img"
+                    aria-label={activeAltAttr}
+                    data-testid="lightbox-gif-static-canvas"
+                    className={cn(
+                      'block select-none rounded-lg transition-opacity duration-200',
+                      showStaticCanvas
+                        ? 'opacity-100'
+                        : 'pointer-events-none absolute inset-0 opacity-0',
+                      actualSize
+                        ? 'h-auto w-auto max-w-none max-h-none'
+                        : activeCustomAlt
+                          ? 'lightbox-img-alt-max-h max-w-full object-contain'
+                          : 'lightbox-img-max-h max-w-full object-contain',
+                    )}
+                  />
+                )}
               </button>
             )}
           </div>

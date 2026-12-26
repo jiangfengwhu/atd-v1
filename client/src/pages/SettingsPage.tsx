@@ -20,6 +20,7 @@ import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/components/ui/toast';
 import { useTheme } from '@/hooks/useTheme';
+import { syncActiveAccessibilityPreferencesUser } from '@/lib/accessibilityPreferences';
 import type { UserProfile } from '@/lib/apiTypes';
 import { me } from '@/lib/authApi';
 import { syncActiveDisplayPreferencesUser } from '@/lib/displayPreferences';
@@ -155,6 +156,7 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
 
   React.useEffect(() => {
     syncActiveDisplayPreferencesUser(user);
+    syncActiveAccessibilityPreferencesUser(user);
   }, [user]);
 
   React.useEffect(() => {
@@ -619,10 +621,15 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                             : prev,
                         );
                       }}
-                      onAccessibilityUpdated={(nextRequireAltText) => {
+                      onAccessibilityUpdated={(prefs) => {
                         setUser((prev) =>
                           prev
-                            ? { ...prev, requireAltText: nextRequireAltText }
+                            ? {
+                                ...prev,
+                                requireAltText: prefs.requireAltText,
+                                autoplayGifs: prefs.autoplayGifs,
+                                reduceMotion: prefs.reduceMotion,
+                              }
                             : prev,
                         );
                       }}

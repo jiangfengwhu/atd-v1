@@ -3,6 +3,12 @@ import type {
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
+import {
+  isValidReduceMotionPreference,
+  normalizeAutoplayGifs,
+  normalizeReduceMotionPreference,
+  type ReduceMotionPreference,
+} from '../../shared/accessibility-preferences';
 import { isValidCommentSort } from '../../shared/comments';
 import {
   isValidMediaDisplayMode,
@@ -2569,22 +2575,69 @@ userRoutes.put('/me/accessibility', async (c) => {
   }
 
   const body = await c.req
-    .json<{ requireAltText?: unknown }>()
+    .json<{
+      requireAltText?: unknown;
+      autoplayGifs?: unknown;
+      reduceMotion?: unknown;
+    }>()
     .catch(() => null);
-  if (!body || typeof body.requireAltText !== 'boolean') {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  const hasRequireAltText = body.requireAltText !== undefined;
+  const hasAutoplayGifs = body.autoplayGifs !== undefined;
+  const hasReduceMotion = body.reduceMotion !== undefined;
+  if (!hasRequireAltText && !hasAutoplayGifs && !hasReduceMotion) {
+    return c.json(
+      { error: '请至少提供 requireAltText、autoplayGifs 或 reduceMotion 参数' },
+      400,
+    );
+  }
+
+  if (hasRequireAltText && typeof body.requireAltText !== 'boolean') {
     return c.json({ error: 'requireAltText 参数需为布尔值' }, 400);
   }
+  if (hasAutoplayGifs && typeof body.autoplayGifs !== 'boolean') {
+    return c.json({ error: 'autoplayGifs 参数需为布尔值' }, 400);
+  }
+  if (hasReduceMotion && !isValidReduceMotionPreference(body.reduceMotion)) {
+    return c.json(
+      { error: 'reduceMotion 参数无效，仅支持 system、on 或 off' },
+      400,
+    );
+  }
+
+  const nextRequireAltText = hasRequireAltText
+    ? (body.requireAltText as boolean)
+    : Boolean(sessionUser.requireAltText);
+  const nextAutoplayGifs = hasAutoplayGifs
+    ? (body.autoplayGifs as boolean)
+    : normalizeAutoplayGifs(sessionUser.autoplayGifs);
+  const nextReduceMotion: ReduceMotionPreference = hasReduceMotion
+    ? (body.reduceMotion as ReduceMotionPreference)
+    : normalizeReduceMotionPreference(sessionUser.reduceMotion);
 
   const nowIso = new Date().toISOString();
   await c.env.DB.prepare(
-    'UPDATE users SET require_alt_text = ?, updated_at = ? WHERE id = ?',
+    `UPDATE users
+     SET require_alt_text = ?, autoplay_gifs = ?, reduce_motion = ?, updated_at = ?
+     WHERE id = ?`,
   )
-    .bind(body.requireAltText ? 1 : 0, nowIso, sessionUser.id)
+    .bind(
+      nextRequireAltText ? 1 : 0,
+      nextAutoplayGifs ? 1 : 0,
+      nextReduceMotion,
+      nowIso,
+      sessionUser.id,
+    )
     .run();
 
   return c.json({
     ok: true,
-    requireAltText: body.requireAltText,
+    requireAltText: nextRequireAltText,
+    autoplayGifs: nextAutoplayGifs,
+    reduceMotion: nextReduceMotion,
   });
 });
 

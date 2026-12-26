@@ -92,6 +92,7 @@ import {
   usePostActions,
 } from '@/hooks/usePostActions';
 import { useThreadMuteToggle } from '@/hooks/useThreadMuteToggle';
+import { isReduceMotionEnabled } from '@/lib/accessibilityPreferences';
 import { adminMe } from '@/lib/adminApi';
 import {
   ApiError,
@@ -1452,10 +1453,7 @@ export function PostDetailView({
 
     if (existsInComments) {
       handledTargetCommentKeyRef.current = targetKey;
-      const prefersReducedMotion =
-        typeof window !== 'undefined' &&
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const prefersReducedMotion = isReduceMotionEnabled();
 
       window.requestAnimationFrame(() => {
         const el = document.getElementById(`comment-${targetCommentId}`);
