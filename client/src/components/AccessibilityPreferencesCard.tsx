@@ -1,12 +1,12 @@
 import { Eye } from 'lucide-react';
 import * as React from 'react';
 import { Banner } from '@/components/ui/banner';
+import { Switch } from '@/components/ui/Switch';
 import {
   setCachedRequireAltText,
   useRequireAltTextPreference,
 } from '@/lib/accessibilityPreferences';
 import { ApiError, api, type UserProfile } from '@/lib/api';
-import { cn } from '@/lib/utils';
 
 export interface AccessibilityPreferencesCardProps {
   user: UserProfile | null;
@@ -87,26 +87,16 @@ export function AccessibilityPreferencesCard({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={checked}
+        <Switch
+          checked={checked}
+          disabled={saving}
+          saving={saving}
           aria-label="发布前强制填写图片 Alt 文本"
           data-testid="require-alt-text-switch"
-          disabled={saving}
-          onClick={() => void handleToggle()}
-          className={cn(
-            'relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:opacity-60',
-            checked ? 'bg-accent' : 'bg-line-strong',
-          )}
-        >
-          <span
-            className={cn(
-              'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition duration-200',
-              checked ? 'translate-x-5' : 'translate-x-0',
-            )}
-          />
-        </button>
+          onCheckedChange={() => {
+            void handleToggle();
+          }}
+        />
       </div>
 
       {error && <Banner variant="danger">{error}</Banner>}

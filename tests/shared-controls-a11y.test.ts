@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { Switch } from '@/components/ui/Switch';
 import { getSubmitShortcutLabel, isApplePlatform } from '@/lib/platform';
 
 test('isApplePlatform & getSubmitShortcutLabel detect macOS and iOS platforms', () => {
@@ -59,4 +62,50 @@ test('isApplePlatform prioritizes navigator.platform over userAgentData.platform
     }),
     false,
   );
+});
+
+test('Switch renders role="switch", aria-checked, aria-label, data-testid, and default md sizing', () => {
+  const checkedHtml = renderToStaticMarkup(
+    React.createElement(Switch, {
+      checked: true,
+      'aria-label': '点赞通知',
+      'data-testid': 'pref-switch-like',
+    }),
+  );
+  assert.match(checkedHtml, /role="switch"/);
+  assert.match(checkedHtml, /aria-checked="true"/);
+  assert.match(checkedHtml, /aria-label="点赞通知"/);
+  assert.match(checkedHtml, /data-testid="pref-switch-like"/);
+  assert.match(checkedHtml, /h-6 w-11/);
+  assert.match(checkedHtml, /h-\[18px\] w-\[18px\]/);
+  assert.match(checkedHtml, /translate-x-\[22px\]/);
+  assert.doesNotMatch(checkedHtml, /aria-busy=/);
+  assert.doesNotMatch(checkedHtml, /data-saving=/);
+
+  const uncheckedHtml = renderToStaticMarkup(
+    React.createElement(Switch, {
+      checked: false,
+      size: 'sm',
+      'aria-label': '紧凑开关',
+    }),
+  );
+  assert.match(uncheckedHtml, /aria-checked="false"/);
+  assert.match(uncheckedHtml, /h-5 w-9/);
+  assert.match(uncheckedHtml, /h-3\.5 w-3\.5/);
+  assert.match(uncheckedHtml, /translate-x-\[2px\]/);
+});
+
+test('Switch exposes saving indicator, aria-busy, data-saving, and disabled state while saving', () => {
+  const savingHtml = renderToStaticMarkup(
+    React.createElement(Switch, {
+      checked: true,
+      saving: true,
+      'aria-label': '私密账号开关',
+      'data-testid': 'private-account-switch',
+    }),
+  );
+  assert.match(savingHtml, /aria-busy="true"/);
+  assert.match(savingHtml, /data-saving="true"/);
+  assert.match(savingHtml, /disabled=""/);
+  assert.match(savingHtml, /<svg[^>]*animate-spin[^>]*aria-hidden="true"/);
 });
