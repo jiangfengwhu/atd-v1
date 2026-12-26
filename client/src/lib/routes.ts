@@ -86,7 +86,8 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
   const params = new URLSearchParams(search);
   const sort = parseFeedSort(params.get('sort'));
   const page = parsePositivePage(params.get('page'));
-  const listId = params.get('listId')?.trim() ?? '';
+  const listId =
+    params.get('listId')?.trim() || params.get('list')?.trim() || '';
   const query = params.get('q')?.trim() ?? '';
   const author = params.get('author')?.trim() ?? '';
   const since = params.get('since')?.trim() ?? '';

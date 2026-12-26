@@ -19,9 +19,10 @@ import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/components/ui/toast';
 import { useTheme } from '@/hooks/useTheme';
-import type { AccountSummary, UserProfile } from '@/lib/apiTypes';
-import { listAccounts, me } from '@/lib/authApi';
+import type { UserProfile } from '@/lib/apiTypes';
+import { me } from '@/lib/authApi';
 import { navigateToPath } from '@/lib/navigation';
+import { buildFeedHref } from '@/lib/routes';
 import {
   getSettingsSectionMeta,
   getSettingsSectionPath,
@@ -109,8 +110,10 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
 
   const [authLoading, setAuthLoading] = React.useState(true);
   const [user, setUser] = React.useState<UserProfile | null>(null);
-  const [, setAccounts] = React.useState<AccountSummary[]>([]);
   const [authDialogOpen, setAuthDialogOpen] = React.useState(false);
+  const mobileNavRefs = React.useRef<
+    Partial<Record<SettingsSectionId, HTMLAnchorElement | null>>
+  >({});
 
   const activeSection = React.useMemo(
     () => parseSettingsSection(pathname),
@@ -127,15 +130,8 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
     try {
       const meRes = await me();
       setUser(meRes.authenticated ? meRes.user : null);
-      if (meRes.authenticated && meRes.user) {
-        const accRes = await listAccounts().catch(() => ({ accounts: [] }));
-        setAccounts(accRes.accounts);
-      } else {
-        setAccounts([]);
-      }
     } catch {
       setUser(null);
-      setAccounts([]);
     } finally {
       setAuthLoading(false);
     }
@@ -148,6 +144,20 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
   React.useEffect(() => {
     document.title = `${activeMeta.label} · 设置中心`;
   }, [activeMeta.label]);
+
+  const hasAuthenticatedUser = Boolean(user);
+
+  React.useEffect(() => {
+    if (authLoading || !hasAuthenticatedUser) return;
+    const activeEl = mobileNavRefs.current[activeSection];
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({
+        behavior: 'smooth',
+        inline: 'center',
+        block: 'nearest',
+      });
+    }
+  }, [activeSection, authLoading, hasAuthenticatedUser]);
 
   const handleSelectSection = (section: SettingsSectionId) => {
     const nextPath = getSettingsSectionPath(section);
@@ -164,7 +174,7 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
       className="min-h-screen bg-canvas text-ink-primary"
     >
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-line-subtle bg-surface/90 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-line-subtle bg-surface/90 pt-safe backdrop-blur-md">
         <div className="mx-auto flex h-14 max-w-5xl items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <Button
@@ -266,7 +276,7 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
             <nav
               aria-label="设置分区导航"
               data-testid="settings-mobile-nav"
-              className="flex gap-1.5 overflow-x-auto pb-1 md:hidden"
+              className="scrollbar-none flex gap-1.5 overflow-x-auto pb-1 md:hidden"
             >
               {SETTINGS_SECTIONS.map((section) => {
                 const Icon = SECTION_ICONS[section.id];
@@ -274,6 +284,9 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                 return (
                   <a
                     key={section.id}
+                    ref={(el) => {
+                      mobileNavRefs.current[section.id] = el;
+                    }}
                     href={section.path}
                     data-testid={`settings-mobile-nav-${section.id}`}
                     aria-current={isActive ? 'page' : undefined}
@@ -371,7 +384,7 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
               </div>
 
               <ErrorBoundary
-                variant="page"
+                variant="section"
                 resetKeys={[activeSection, user.id]}
               >
                 <React.Suspense fallback={<PanelLoadingFallback />}>
@@ -405,7 +418,6 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                       }}
                       onAccountClosed={(res, reason) => {
                         setUser(res.activeUser);
-                        setAccounts(res.accounts);
                         if (reason === 'deactivated') {
                           showToast(
                             res.activeUser
@@ -534,7 +546,7 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                       active
                       embedded
                       onSelectListTimeline={(listId) =>
-                        navigateToPath(`/?list=${encodeURIComponent(listId)}`)
+                        navigateToPath(buildFeedHref({ listId }))
                       }
                       onOpenUser={(targetUserId) =>
                         navigateToPath(
@@ -571,9 +583,6 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
             onSuccess={(authedUser) => {
               setUser(authedUser);
               setAuthDialogOpen(false);
-              void listAccounts()
-                .then((res) => setAccounts(res.accounts))
-                .catch(() => {});
             }}
           />
         </React.Suspense>
