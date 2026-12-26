@@ -46,6 +46,7 @@ export interface PostDraftPoll {
   enabled: boolean;
   options: string[];
   multiple: boolean;
+  hideTotals?: boolean;
   durationSeconds: PostDraftPollDurationSeconds;
 }
 
@@ -65,6 +66,7 @@ export interface ThreadPostDraftItemInput {
     enabled?: boolean;
     options?: string[];
     multiple?: boolean;
+    hideTotals?: boolean;
     durationSeconds?: number;
   } | null;
   cwEnabled?: boolean;
@@ -96,6 +98,7 @@ export interface PostDraftInput {
     enabled?: boolean;
     options?: string[];
     multiple?: boolean;
+    hideTotals?: boolean;
     durationSeconds?: number;
   } | null;
   cwEnabled?: boolean;
@@ -199,6 +202,7 @@ function sanitizeDraftPoll(raw: unknown): PostDraftPoll | undefined {
     enabled: true,
     options,
     multiple: Boolean(record.multiple),
+    ...(record.hideTotals ? { hideTotals: true } : {}),
     durationSeconds: sanitizePollDuration(record.durationSeconds),
   };
 }

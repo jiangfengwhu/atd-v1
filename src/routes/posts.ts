@@ -5123,7 +5123,7 @@ postRoutes.post('/:id/poll/vote', async (c) => {
 
   const [pollRes, optionsRes, existingVotesRes] = await c.env.DB.batch([
     c.env.DB.prepare(
-      `SELECT id, post_id, multiple, expires_at, voters_count, votes_count, created_at
+      `SELECT id, post_id, multiple, hide_totals, expires_at, voters_count, votes_count, created_at
        FROM post_polls
        WHERE post_id = ?
        LIMIT 1`,
@@ -5225,7 +5225,7 @@ postRoutes.post('/:id/poll/vote', async (c) => {
         user.id,
       ),
       c.env.DB.prepare(
-        `SELECT id, post_id, multiple, expires_at, voters_count, votes_count, created_at
+        `SELECT id, post_id, multiple, hide_totals, expires_at, voters_count, votes_count, created_at
          FROM post_polls
          WHERE id = ?
          LIMIT 1`,

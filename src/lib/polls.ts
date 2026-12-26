@@ -33,12 +33,13 @@ export interface PollOptionSummary {
   id: string;
   position: number;
   label: string;
-  votesCount: number;
+  votesCount: number | null;
 }
 
 export interface PollSummary {
   id: string;
   multiple: boolean;
+  hideTotals: boolean;
   expiresAt: string;
   expired: boolean;
   votesCount: number;
@@ -51,6 +52,7 @@ export interface PollSummary {
 export interface SanitizedPollInput {
   options: string[];
   multiple: boolean;
+  hideTotals: boolean;
   durationSeconds: PollDurationSeconds;
 }
 
@@ -61,6 +63,7 @@ export interface PostPollRow {
   id: string;
   post_id: string;
   multiple: number;
+  hide_totals?: number;
   expires_at: string;
   voters_count: number;
   votes_count: number;
@@ -91,6 +94,7 @@ export function sanitizePollInput(raw: unknown): SanitizePollInputResult {
   const record = raw as {
     options?: unknown;
     multiple?: unknown;
+    hideTotals?: unknown;
     durationSeconds?: unknown;
   };
 
@@ -138,6 +142,14 @@ export function sanitizePollInput(raw: unknown): SanitizePollInputResult {
     multiple = record.multiple;
   }
 
+  let hideTotals = false;
+  if (record.hideTotals !== undefined) {
+    if (typeof record.hideTotals !== 'boolean') {
+      return { ok: false, error: '投票隐藏票数参数无效' };
+    }
+    hideTotals = record.hideTotals;
+  }
+
   const durationNum =
     typeof record.durationSeconds === 'number'
       ? record.durationSeconds
@@ -157,6 +169,7 @@ export function sanitizePollInput(raw: unknown): SanitizePollInputResult {
     poll: {
       options,
       multiple,
+      hideTotals,
       durationSeconds: durationNum as PollDurationSeconds,
     },
   };
@@ -181,17 +194,24 @@ export function buildCreatePollStatements(
       id: crypto.randomUUID(),
       position: index,
       label,
-      votesCount: 0,
+      votesCount: input.hideTotals ? null : 0,
     }),
   );
 
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
-        `INSERT INTO post_polls (id, post_id, multiple, expires_at, voters_count, votes_count, created_at)
-         VALUES (?, ?, ?, ?, 0, 0, ?)`,
+        `INSERT INTO post_polls (id, post_id, multiple, hide_totals, expires_at, voters_count, votes_count, created_at)
+         VALUES (?, ?, ?, ?, ?, 0, 0, ?)`,
       )
-      .bind(pollId, postId, input.multiple ? 1 : 0, expiresAt, nowIso),
+      .bind(
+        pollId,
+        postId,
+        input.multiple ? 1 : 0,
+        input.hideTotals ? 1 : 0,
+        expiresAt,
+        nowIso,
+      ),
     ...optionSummaries.map((opt) =>
       db
         .prepare(
@@ -207,6 +227,7 @@ export function buildCreatePollStatements(
     summary: {
       id: pollId,
       multiple: input.multiple,
+      hideTotals: input.hideTotals,
       expiresAt,
       expired: false,
       votesCount: 0,
@@ -276,7 +297,7 @@ export function buildPollsStatementsForPostIds(
     pollStmts.push(
       db
         .prepare(
-          `SELECT id, post_id, multiple, expires_at, voters_count, votes_count, created_at
+          `SELECT id, post_id, multiple, hide_totals, expires_at, voters_count, votes_count, created_at
            FROM post_polls
            WHERE post_id IN (${placeholders})`,
         )
@@ -326,11 +347,16 @@ export function serializePoll(
     .filter((opt) => ownOptionIdSet.has(opt.id))
     .map((opt) => opt.id);
 
+  const expired = Date.parse(pollRow.expires_at) <= nowMs;
+  const hideTotals = Boolean(pollRow.hide_totals);
+  const maskOptionVotes = hideTotals && !expired;
+
   return {
     id: pollRow.id,
     multiple: Boolean(pollRow.multiple),
+    hideTotals,
     expiresAt: pollRow.expires_at,
-    expired: Date.parse(pollRow.expires_at) <= nowMs,
+    expired,
     votesCount: Number(pollRow.votes_count ?? 0),
     votersCount: Number(pollRow.voters_count ?? 0),
     voted: ownOptionIds.length > 0,
@@ -339,7 +365,7 @@ export function serializePoll(
       id: opt.id,
       position: Number(opt.position),
       label: opt.label,
-      votesCount: Number(opt.votes_count ?? 0),
+      votesCount: maskOptionVotes ? null : Number(opt.votes_count ?? 0),
     })),
   };
 }

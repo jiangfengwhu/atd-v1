@@ -95,6 +95,7 @@ export function buildRedraftPayloadFromPost(
       poll = {
         options: sortedOptions,
         multiple: Boolean(post.poll.multiple),
+        ...(post.poll.hideTotals ? { hideTotals: true } : {}),
         durationSeconds: resolveNearestPollDurationSeconds(
           post.createdAt,
           post.poll.expiresAt,

@@ -111,7 +111,7 @@ test('Switch exposes saving indicator, aria-busy, data-saving, and disabled stat
   assert.match(savingHtml, /<svg[^>]*animate-spin[^>]*aria-hidden="true"/);
 });
 
-test('ComposerPollEditor uses shared Switch (size=sm) for multiple-choice toggle', () => {
+test('ComposerPollEditor uses shared Switch (size=sm) for multiple-choice and hide-totals toggles', () => {
   const html = renderToStaticMarkup(
     React.createElement(ComposerPollEditor, {
       pollOptions: [
@@ -119,6 +119,7 @@ test('ComposerPollEditor uses shared Switch (size=sm) for multiple-choice toggle
         { id: 'opt-2', label: '选项二' },
       ],
       pollMultiple: true,
+      pollHideTotals: true,
       pollDurationSeconds: 86400,
       autoImageUrl: '',
       submitting: false,
@@ -128,6 +129,7 @@ test('ComposerPollEditor uses shared Switch (size=sm) for multiple-choice toggle
       onRemoveOption: () => {},
       onAddOption: () => {},
       onToggleMultiple: () => {},
+      onToggleHideTotals: () => {},
       onChangeDuration: () => {},
     }),
   );
@@ -135,7 +137,10 @@ test('ComposerPollEditor uses shared Switch (size=sm) for multiple-choice toggle
   assert.match(html, /aria-checked="true"/);
   assert.match(html, /data-testid="composer-poll-multiple-toggle"/);
   assert.match(html, /aria-label="允许多选"/);
+  assert.match(html, /data-testid="composer-poll-hide-totals-toggle"/);
+  assert.match(html, /aria-label="截止前隐藏票数"/);
   assert.match(html, /h-5 w-9/);
   assert.match(html, /translate-x-\[18px\]/);
   assert.match(html, /多选模式/);
+  assert.match(html, /截止前隐藏票数/);
 });
