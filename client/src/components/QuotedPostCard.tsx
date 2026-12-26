@@ -185,6 +185,10 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
   const href = buildPostHref(quotedPost.id);
   const author = quotedPost.author;
   const quotedWarning = (quotedPost.contentWarning ?? '').trim();
+  const quotedFilteredKeywords = Array.from(
+    new Set((quotedPost.filteredBy ?? []).map((item) => item.keyword)),
+  );
+  const hasQuotedMutedWordWarning = quotedFilteredKeywords.length > 0;
   const thumbnailAlt =
     firstImage?.alt.trim() || quotedPost.content.slice(0, 30) || '引用配图';
 
@@ -212,7 +216,21 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
   };
 
   const renderBody = () =>
-    quotedWarning ? (
+    hasQuotedMutedWordWarning ? (
+      <div
+        data-testid="quoted-post-muted-word-warning"
+        className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs"
+      >
+        <AlertTriangle
+          aria-hidden="true"
+          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-fg"
+        />
+        <p className="min-w-0 flex-1 line-clamp-2 text-ink-primary">
+          <span className="font-semibold text-warning-fg">屏蔽词折叠：</span>
+          已命中屏蔽词「{quotedFilteredKeywords.join('、')}」
+        </p>
+      </div>
+    ) : quotedWarning ? (
       <div
         data-testid="quoted-post-cw"
         className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs"

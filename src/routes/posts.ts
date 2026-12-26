@@ -1441,9 +1441,11 @@ postRoutes.get('/', async (c) => {
           moderationListGate,
         )
       : null;
+    const mutedWordsContext =
+      listId || sort === 'following' ? 'home' : 'discover';
     const viewerMutedWords =
       user && viewerHasActiveMutedWords
-        ? buildPostMutedWordsFilter('p', user.id, nowIso)
+        ? buildPostMutedWordsFilter('p', user.id, nowIso, mutedWordsContext)
         : null;
     if (viewerSafety) {
       conditions.push(...viewerSafety.clauses);
@@ -2073,6 +2075,7 @@ postRoutes.get('/', async (c) => {
       mode: 'list',
       nowIso,
       viewerHasActiveMutedWords,
+      mutedWordsContext,
       moderationListGate,
     });
 

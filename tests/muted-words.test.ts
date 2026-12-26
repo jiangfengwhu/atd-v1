@@ -9,6 +9,12 @@ import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
+import {
+  buildCategoryCsv,
+  buildFullUserArchive,
+  resolveExportConfig,
+} from '../src/lib/data-export';
+import { executeCategoryCsvImport } from '../src/lib/data-import';
 import { createOrUpdateNotification } from '../src/lib/notifications';
 import { MAX_MUTED_WORDS_PER_USER } from '../src/lib/safety';
 import { authRoutes } from '../src/routes/auth';
@@ -1386,6 +1392,520 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
       await db
         .prepare('DELETE FROM post_reposts WHERE user_id = ?')
         .bind(followedId)
+        .run();
+    }
+  });
+
+  it('validates and persists action and contexts, syncing muteNotifications with notifications context', async () => {
+    const badActionRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: { keyword: 'act_bad', action: 'invalid' },
+    });
+    assert.equal(badActionRes.status, 400);
+
+    const emptyContextsRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: { keyword: 'ctx_empty', contexts: [] },
+    });
+    assert.equal(emptyContextsRes.status, 400);
+
+    const badContextRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: { keyword: 'ctx_bad', contexts: ['home', 'unknown_ctx'] },
+    });
+    assert.equal(badContextRes.status, 400);
+
+    // Create warn rule scoped to home + notifications -> muteNotifications synced true
+    const createRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: `${prefix}_ctx_sync`,
+        action: 'warn',
+        contexts: ['notifications', 'home'],
+        muteNotifications: false,
+      },
+    });
+    assert.equal(createRes.status, 200);
+    const created = (await createRes.json()) as {
+      rule: {
+        id: string;
+        action: string;
+        contexts: string[];
+        muteNotifications: boolean;
+      };
+    };
+    assert.equal(created.rule.action, 'warn');
+    assert.deepEqual(created.rule.contexts, ['home', 'notifications']);
+    assert.equal(created.rule.muteNotifications, true);
+
+    // Update contexts to remove notifications -> muteNotifications synced false
+    const updateRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: `${prefix}_ctx_sync`,
+        action: 'hide',
+        contexts: ['discover'],
+      },
+    });
+    assert.equal(updateRes.status, 200);
+    const updated = (await updateRes.json()) as {
+      rule: {
+        id: string;
+        action: string;
+        contexts: string[];
+        muteNotifications: boolean;
+      };
+    };
+    assert.equal(updated.rule.action, 'hide');
+    assert.deepEqual(updated.rule.contexts, ['discover']);
+    assert.equal(updated.rule.muteNotifications, false);
+
+    // Cleanup
+    await req(`/api/users/me/muted-words/${created.rule.id}`, {
+      method: 'DELETE',
+      token: viewerToken,
+    });
+  });
+
+  it('splits SQL hide vs in-memory warn by context, matches long posts before truncation, handles quoted posts, and respects exemptions', async () => {
+    const longWarnKeyword = `tailwarn${Date.now().toString(36)}`;
+    const hideDiscoverKeyword = `hidedisc${Date.now().toString(36)}`;
+    const longPrefix =
+      '这是一段很长的正文内容，用来测试超过三百和六百字符截断后的屏蔽词匹配。'.repeat(
+        25,
+      );
+    assert.ok(longPrefix.length > 650);
+
+    const longFollowedPostId = `${prefix}_p_long_followed_warn`;
+    const longStrangerPostId = `${prefix}_p_long_stranger_warn`;
+    const quotedWarnTargetId = `${prefix}_p_quoted_warn_target`;
+    const quotingCleanPostId = `${prefix}_p_quoting_clean`;
+    const hideDiscoverPostId = `${prefix}_p_hide_discover_only`;
+
+    await seedPost({
+      id: longFollowedPostId,
+      authorId: followedId,
+      content: `${scopeMarker} ${longPrefix} ${longWarnKeyword}`,
+      createdAt: '2026-06-01T12:20:00.000Z',
+    });
+    await seedPost({
+      id: longStrangerPostId,
+      authorId: strangerId,
+      content: `${scopeMarker} ${longPrefix} ${longWarnKeyword}`,
+      createdAt: '2026-06-01T12:19:00.000Z',
+    });
+    await seedPost({
+      id: quotedWarnTargetId,
+      authorId: strangerId,
+      content: `被引用的原帖包含 ${longWarnKeyword}`,
+      createdAt: '2026-06-01T12:18:00.000Z',
+    });
+    await seedPost({
+      id: quotingCleanPostId,
+      authorId: followedId,
+      content: `${scopeMarker} 转发引用一条普通动态`,
+      createdAt: '2026-06-01T12:17:00.000Z',
+    });
+    await db
+      .prepare('UPDATE posts SET quoted_post_id = ? WHERE id = ?')
+      .bind(quotedWarnTargetId, quotingCleanPostId)
+      .run();
+    await seedPost({
+      id: hideDiscoverPostId,
+      authorId: followedId,
+      content: `${scopeMarker} 仅在发现流隐藏 ${hideDiscoverKeyword}`,
+      createdAt: '2026-06-01T12:16:00.000Z',
+    });
+
+    // 1. Create warn rule scoped to ['home'] only (actorScope = 'all')
+    const warnRuleRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: longWarnKeyword,
+        target: 'content',
+        actorScope: 'all',
+        action: 'warn',
+        contexts: ['home'],
+      },
+    });
+    assert.equal(warnRuleRes.status, 200);
+    const warnRule = (await warnRuleRes.json()) as { rule: { id: string } };
+
+    // 2. Create hide rule scoped to ['discover'] only
+    const hideRuleRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: hideDiscoverKeyword,
+        target: 'content',
+        actorScope: 'all',
+        action: 'hide',
+        contexts: ['discover'],
+      },
+    });
+    assert.equal(hideRuleRes.status, 200);
+
+    try {
+      // Home feed (sort=following):
+      // - longFollowedPostId is NOT hidden, truncated <= 300 chars, AND annotated with filteredBy!
+      // - quotingCleanPostId has quotedPost.filteredBy annotated!
+      // - hideDiscoverPostId IS visible because hide rule is scoped to ['discover'] only!
+      const homeRes = await req(
+        `/api/posts?q=${encodeURIComponent(scopeMarker)}&sort=following`,
+        { token: viewerToken },
+      );
+      assert.equal(homeRes.status, 200);
+      const homeData = (await homeRes.json()) as {
+        posts: Array<{
+          id: string;
+          content: string;
+          contentTruncated?: boolean;
+          filteredBy?: Array<{
+            ruleId: string;
+            keyword: string;
+            action: string;
+          }>;
+          quotedPost?: {
+            id: string;
+            unavailable: boolean;
+            filteredBy?: Array<{
+              ruleId: string;
+              keyword: string;
+              action: string;
+            }>;
+          } | null;
+        }>;
+      };
+      const longFollowedInHome = homeData.posts.find(
+        (p) => p.id === longFollowedPostId,
+      );
+      assert.ok(longFollowedInHome, 'warn post should remain in home feed');
+      assert.equal(longFollowedInHome.contentTruncated, true);
+      assert.ok(longFollowedInHome.content.length <= 300);
+      assert.deepEqual(longFollowedInHome.filteredBy, [
+        { ruleId: warnRule.rule.id, keyword: longWarnKeyword, action: 'warn' },
+      ]);
+
+      const quotingInHome = homeData.posts.find(
+        (p) => p.id === quotingCleanPostId,
+      );
+      assert.ok(quotingInHome);
+      assert.equal(quotingInHome.filteredBy, undefined);
+      assert.equal(quotingInHome.quotedPost?.unavailable, false);
+      assert.deepEqual(quotingInHome.quotedPost?.filteredBy, [
+        { ruleId: warnRule.rule.id, keyword: longWarnKeyword, action: 'warn' },
+      ]);
+
+      assert.ok(
+        homeData.posts.some((p) => p.id === hideDiscoverPostId),
+        'discover-only hide rule must not hide post in home feed',
+      );
+
+      // Discover feed (sort=latest):
+      // - hideDiscoverPostId is completely excluded by SQL!
+      // - longFollowedPostId & longStrangerPostId are visible WITHOUT filteredBy (warn rule is home-only)!
+      const discoverRes = await req(
+        `/api/posts?q=${encodeURIComponent(scopeMarker)}&sort=latest&limit=30`,
+        { token: viewerToken },
+      );
+      assert.equal(discoverRes.status, 200);
+      const discoverData = (await discoverRes.json()) as {
+        posts: Array<{
+          id: string;
+          filteredBy?: Array<{
+            ruleId: string;
+            keyword: string;
+            action: string;
+          }>;
+        }>;
+      };
+      assert.ok(
+        !discoverData.posts.some((p) => p.id === hideDiscoverPostId),
+        'discover-only hide rule must exclude post from discover feed',
+      );
+      const longFollowedInDiscover = discoverData.posts.find(
+        (p) => p.id === longFollowedPostId,
+      );
+      assert.ok(longFollowedInDiscover);
+      assert.equal(longFollowedInDiscover.filteredBy, undefined);
+
+      // Profile feed (GET /api/users/:id/activity?tab=posts):
+      // - hideDiscoverPostId is visible (hide rule is discover-only)
+      // - longFollowedPostId has NO filteredBy (warn rule is home-only)
+      const profileRes = await req(
+        `/api/users/${followedId}/activity?tab=posts&limit=30`,
+        { token: viewerToken },
+      );
+      assert.equal(profileRes.status, 200);
+      const profileData = (await profileRes.json()) as {
+        items: Array<{
+          id: string;
+          filteredBy?: Array<{
+            ruleId: string;
+            keyword: string;
+            action: string;
+          }>;
+        }>;
+      };
+      assert.ok(
+        profileData.items.some((p) => p.id === hideDiscoverPostId),
+        'discover-only hide rule must not hide post on profile',
+      );
+      const longFollowedInProfile = profileData.items.find(
+        (p) => p.id === longFollowedPostId,
+      );
+      assert.ok(longFollowedInProfile);
+      assert.equal(longFollowedInProfile.filteredBy, undefined);
+
+      // 3. Switch warn rule to discover + exclude_following:
+      // - longStrangerPostId gets filteredBy in discover
+      // - longFollowedPostId is exempted (followed author)
+      // - self-authored post is exempted
+      await req('/api/users/me/muted-words', {
+        method: 'POST',
+        token: viewerToken,
+        body: {
+          keyword: longWarnKeyword,
+          target: 'content',
+          actorScope: 'exclude_following',
+          action: 'warn',
+          contexts: ['discover'],
+        },
+      });
+      const selfWarnPostId = `${prefix}_p_self_warn_exempt`;
+      await seedPost({
+        id: selfWarnPostId,
+        authorId: viewerId,
+        content: `${scopeMarker} 我自己发的 ${longWarnKeyword}`,
+        createdAt: '2026-06-01T12:21:00.000Z',
+      });
+
+      const discoverExRes = await req(
+        `/api/posts?q=${encodeURIComponent(scopeMarker)}&sort=latest&limit=30`,
+        { token: viewerToken },
+      );
+      const discoverExData = (await discoverExRes.json()) as {
+        posts: Array<{
+          id: string;
+          filteredBy?: Array<{
+            ruleId: string;
+            keyword: string;
+            action: string;
+          }>;
+        }>;
+      };
+      const strangerInDiscover = discoverExData.posts.find(
+        (p) => p.id === longStrangerPostId,
+      );
+      const followedInDiscover = discoverExData.posts.find(
+        (p) => p.id === longFollowedPostId,
+      );
+      const selfInDiscover = discoverExData.posts.find(
+        (p) => p.id === selfWarnPostId,
+      );
+      assert.deepEqual(strangerInDiscover?.filteredBy, [
+        { ruleId: warnRule.rule.id, keyword: longWarnKeyword, action: 'warn' },
+      ]);
+      assert.equal(followedInDiscover?.filteredBy, undefined);
+      assert.equal(selfInDiscover?.filteredBy, undefined);
+
+      // 4. Warn rule with notifications context does NOT hard-hide notifications
+      const notifBaselineRes = await req('/api/notifications/unread-count', {
+        token: viewerToken,
+      });
+      const notifBaselineData = (await notifBaselineRes.json()) as {
+        notificationsUnread: number;
+      };
+      assert.ok(notifBaselineData.notificationsUnread >= 4);
+
+      await req('/api/users/me/muted-words', {
+        method: 'POST',
+        token: viewerToken,
+        body: {
+          keyword: spoilerWord,
+          target: 'content',
+          actorScope: 'all',
+          action: 'warn',
+          contexts: ['notifications'],
+        },
+      });
+      const notifWarnRes = await req('/api/notifications/unread-count', {
+        token: viewerToken,
+      });
+      const notifWarnData = (await notifWarnRes.json()) as {
+        notificationsUnread: number;
+      };
+      assert.equal(
+        notifWarnData.notificationsUnread,
+        notifBaselineData.notificationsUnread,
+        'warn action rule should not hard-hide notifications',
+      );
+    } finally {
+      await db
+        .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+        .bind(viewerId)
+        .run();
+    }
+  });
+
+  it('preserves action and contexts in JSON archive and CSV export/import round-trip, with legacy CSV fallback', async () => {
+    const r1Res = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: `${prefix}_exp_warn`,
+        target: 'content',
+        actorScope: 'exclude_following',
+        action: 'warn',
+        contexts: ['home', 'discover'],
+      },
+    });
+    assert.equal(r1Res.status, 200);
+
+    const r2Res = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: `${prefix}_exp_hide`,
+        target: 'both',
+        actorScope: 'all',
+        action: 'hide',
+        contexts: ['discover', 'profile', 'notifications'],
+      },
+    });
+    assert.equal(r2Res.status, 200);
+
+    try {
+      // 1. JSON archive includes action and contexts
+      const exportConfig = resolveExportConfig({});
+      const exportNow = new Date('2026-06-01T12:00:00.000Z');
+      const archive = await buildFullUserArchive(
+        db,
+        viewerId,
+        exportConfig,
+        exportNow,
+      );
+      const warnExported = archive.safety.mutedWords.find(
+        (m) => m.keyword === `${prefix}_exp_warn`,
+      );
+      const hideExported = archive.safety.mutedWords.find(
+        (m) => m.keyword === `${prefix}_exp_hide`,
+      );
+      assert.equal(warnExported?.action, 'warn');
+      assert.deepEqual(warnExported?.contexts, ['home', 'discover']);
+      assert.equal(warnExported?.muteNotifications, false);
+      assert.equal(hideExported?.action, 'hide');
+      assert.deepEqual(hideExported?.contexts, [
+        'discover',
+        'profile',
+        'notifications',
+      ]);
+      assert.equal(hideExported?.muteNotifications, true);
+
+      // 2. CSV export & overwrite re-import round-trip
+      const csvExport = await buildCategoryCsv(
+        db,
+        viewerId,
+        'muted_words',
+        exportConfig,
+        exportNow,
+      );
+      assert.ok(csvExport.csv.includes('action,contexts'));
+      assert.ok(csvExport.csv.includes('warn,home|discover'));
+
+      // Wipe and re-import from exported CSV
+      await db
+        .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+        .bind(viewerId)
+        .run();
+
+      const importRes = await executeCategoryCsvImport(
+        db,
+        viewerId,
+        'muted_words',
+        csvExport.csv,
+        'overwrite',
+        exportNow,
+      );
+      assert.equal(importRes.summary.imported, 2);
+      assert.equal(importRes.summary.failed, 0);
+
+      const listRes = await req('/api/users/me/muted-words', {
+        token: viewerToken,
+      });
+      const listData = (await listRes.json()) as {
+        rules: Array<{
+          keyword: string;
+          action: string;
+          contexts: string[];
+          muteNotifications: boolean;
+        }>;
+      };
+      const restoredWarn = listData.rules.find(
+        (r) => r.keyword === `${prefix}_exp_warn`,
+      );
+      const restoredHide = listData.rules.find(
+        (r) => r.keyword === `${prefix}_exp_hide`,
+      );
+      assert.equal(restoredWarn?.action, 'warn');
+      assert.deepEqual(restoredWarn?.contexts, ['home', 'discover']);
+      assert.equal(restoredWarn?.muteNotifications, false);
+      assert.equal(restoredHide?.action, 'hide');
+      assert.deepEqual(restoredHide?.contexts, [
+        'discover',
+        'profile',
+        'notifications',
+      ]);
+      assert.equal(restoredHide?.muteNotifications, true);
+
+      // 3. Legacy CSV without action & contexts columns defaults to hide + all contexts
+      const legacyCsv = [
+        'keyword,target,actor_scope,mute_notifications,expires_at',
+        `${prefix}_legacy_word,both,all,false,`,
+      ].join('\n');
+      const legacyImport = await executeCategoryCsvImport(
+        db,
+        viewerId,
+        'muted_words',
+        legacyCsv,
+        'merge',
+        exportNow,
+      );
+      assert.equal(legacyImport.summary.imported, 1);
+      assert.equal(legacyImport.summary.failed, 0);
+
+      const afterLegacyRes = await req('/api/users/me/muted-words', {
+        token: viewerToken,
+      });
+      const afterLegacy = (await afterLegacyRes.json()) as {
+        rules: Array<{
+          keyword: string;
+          action: string;
+          contexts: string[];
+          muteNotifications: boolean;
+        }>;
+      };
+      const legacyRule = afterLegacy.rules.find(
+        (r) => r.keyword === `${prefix}_legacy_word`,
+      );
+      assert.equal(legacyRule?.action, 'hide');
+      assert.deepEqual(legacyRule?.contexts, [
+        'home',
+        'discover',
+        'profile',
+        'notifications',
+      ]);
+      assert.equal(legacyRule?.muteNotifications, false);
+    } finally {
+      await db
+        .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+        .bind(viewerId)
         .run();
     }
   });

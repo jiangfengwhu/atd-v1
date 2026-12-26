@@ -5,6 +5,12 @@ import type {
 import { serializeCsv } from './csv';
 import { type DmPolicy, normalizeDmPolicy } from './dm-privacy';
 import {
+  type MutedWordAction,
+  type MutedWordContext,
+  normalizeMutedWordAction,
+  parseMutedWordContexts,
+} from './safety';
+import {
   computeWindowStartIso,
   evaluateSlidingWindowRateLimit,
 } from './sliding-window-rate-limit';
@@ -226,6 +232,8 @@ export interface PersonalDataArchive {
       keyword: string;
       target: string;
       actorScope: string;
+      action: MutedWordAction;
+      contexts: MutedWordContext[];
       muteNotifications: boolean;
       expiresAt: string | null;
       createdAt: string;
@@ -605,6 +613,8 @@ interface MutedWordExportRow {
   keyword: string;
   target: string;
   actor_scope: string;
+  action?: string | null;
+  contexts?: string | null;
   mute_notifications: number;
   expires_at: string | null;
   created_at: string;
@@ -913,7 +923,7 @@ function createMutedWordsSpec(
       if (cursor) {
         return db
           .prepare(
-            `SELECT id, keyword, target, actor_scope, mute_notifications, expires_at, created_at
+            `SELECT id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
              FROM user_muted_words
              WHERE user_id = ?
                AND (expires_at IS NULL OR expires_at > ?)
@@ -925,7 +935,7 @@ function createMutedWordsSpec(
       }
       return db
         .prepare(
-          `SELECT id, keyword, target, actor_scope, mute_notifications, expires_at, created_at
+          `SELECT id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
            FROM user_muted_words
            WHERE user_id = ?
              AND (expires_at IS NULL OR expires_at > ?)
@@ -940,6 +950,8 @@ function createMutedWordsSpec(
       keyword: r.keyword,
       target: r.target,
       actorScope: r.actor_scope,
+      action: normalizeMutedWordAction(r.action),
+      contexts: parseMutedWordContexts(r.contexts),
       muteNotifications: r.mute_notifications !== 0,
       expiresAt: r.expires_at ?? null,
       createdAt: r.created_at,
@@ -1920,6 +1932,8 @@ export async function buildCategoryCsv(
           'mute_notifications',
           'expires_at',
           'created_at',
+          'action',
+          'contexts',
         ],
         res.items.map((item) => [
           item.keyword,
@@ -1928,6 +1942,8 @@ export async function buildCategoryCsv(
           item.muteNotifications ? 'true' : 'false',
           item.expiresAt ?? '',
           item.createdAt,
+          item.action,
+          item.contexts.join('|'),
         ]),
       );
       return {

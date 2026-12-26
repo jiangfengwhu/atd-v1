@@ -5,6 +5,10 @@ export interface ContentWarningBannerProps {
   warning: string;
   expanded: boolean;
   onToggle: () => void;
+  label?: string;
+  bannerTestId?: string;
+  textTestId?: string;
+  toggleTestId?: string;
   className?: string;
 }
 
@@ -12,11 +16,15 @@ export function ContentWarningBanner({
   warning,
   expanded,
   onToggle,
+  label = '内容警告：',
+  bannerTestId = 'content-warning-banner',
+  textTestId = 'content-warning-text',
+  toggleTestId = 'content-warning-toggle',
   className,
 }: ContentWarningBannerProps) {
   return (
     <div
-      data-testid="content-warning-banner"
+      data-testid={bannerTestId}
       className={cn(
         'relative z-[1] flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg px-3 py-2.5 text-xs',
         className,
@@ -28,9 +36,9 @@ export function ContentWarningBanner({
           className="mt-0.5 h-4 w-4 shrink-0 text-warning-fg"
         />
         <div className="min-w-0 flex-1">
-          <span className="font-semibold text-warning-fg">内容警告：</span>
+          <span className="font-semibold text-warning-fg">{label}</span>
           <span
-            data-testid="content-warning-text"
+            data-testid={textTestId}
             className="break-words text-ink-primary"
           >
             {warning}
@@ -40,7 +48,7 @@ export function ContentWarningBanner({
 
       <button
         type="button"
-        data-testid="content-warning-toggle"
+        data-testid={toggleTestId}
         aria-expanded={expanded}
         aria-label={expanded ? '隐藏内容' : '显示内容'}
         onClick={(e) => {

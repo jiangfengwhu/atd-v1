@@ -177,6 +177,7 @@ export interface QuotedPostSummary {
   tags?: string[];
   contentWarning?: string;
   isSensitive?: boolean;
+  filteredBy?: PostFilterMatch[];
   visibility?: PostVisibility;
   author: PostAuthor | null;
   createdAt: string | null;
@@ -231,6 +232,7 @@ export interface PostItem {
   tags: string[];
   contentWarning?: string;
   isSensitive?: boolean;
+  filteredBy?: PostFilterMatch[];
   mentions?: PostMentionItem[];
   feedbackTicket?: FeedbackTicketSummary | null;
   poll?: PollSummary | null;
@@ -643,12 +645,23 @@ export interface UserListMemberItem {
 
 export type MutedWordTarget = 'content' | 'tag' | 'both';
 export type MutedWordActorScope = 'all' | 'exclude_following';
+export type MutedWordAction = 'hide' | 'warn';
+export type MutedWordContext =
+  'home' | 'discover' | 'profile' | 'notifications';
+
+export interface PostFilterMatch {
+  ruleId: string;
+  keyword: string;
+  action: MutedWordAction;
+}
 
 export interface MutedWordItem {
   id: string;
   keyword: string;
   target: MutedWordTarget;
   actorScope: MutedWordActorScope;
+  action: MutedWordAction;
+  contexts: MutedWordContext[];
   muteNotifications: boolean;
   expiresAt: string | null;
   createdAt: string;
@@ -3017,6 +3030,8 @@ export const api = {
     keyword: string;
     target?: MutedWordTarget;
     actorScope?: MutedWordActorScope;
+    action?: MutedWordAction;
+    contexts?: MutedWordContext[];
     muteNotifications?: boolean;
     durationHours?: number | null;
   }) =>
