@@ -95,15 +95,16 @@ export interface SeoMetaElementLike {
   remove(): void;
 }
 
-export interface SeoHeadDocumentLike {
+export interface SeoHeadDocumentLike<
+  TLink extends SeoLinkElementLike = SeoLinkElementLike,
+  TMeta extends SeoMetaElementLike = SeoMetaElementLike,
+> {
   head: {
-    appendChild(node: SeoLinkElementLike | SeoMetaElementLike): unknown;
+    appendChild(node: TLink | TMeta): unknown;
   };
-  querySelectorAll(
-    selector: string,
-  ): Iterable<SeoLinkElementLike | SeoMetaElementLike>;
-  createElement(tagName: 'link'): SeoLinkElementLike;
-  createElement(tagName: 'meta'): SeoMetaElementLike;
+  querySelectorAll(selector: string): Iterable<unknown>;
+  createElement(tagName: 'link'): TLink;
+  createElement(tagName: 'meta'): TMeta;
 }
 
 const TOPIC_RSS_PATH_RE = /\/topics\/[^/]+\/rss\.xml$/i;
@@ -143,22 +144,72 @@ function isUserRssLink(el: SeoLinkElementLike): boolean {
   return USER_RSS_PATH_RE.test(extractLinkPathname(el));
 }
 
-function queryLinks(
-  doc: SeoHeadDocumentLike,
+function isSeoLinkElementLike(node: unknown): node is SeoLinkElementLike {
+  return (
+    typeof node === 'object' &&
+    node !== null &&
+    'rel' in node &&
+    typeof node.rel === 'string' &&
+    'type' in node &&
+    typeof node.type === 'string' &&
+    'title' in node &&
+    typeof node.title === 'string' &&
+    'href' in node &&
+    typeof node.href === 'string' &&
+    'dataset' in node &&
+    typeof node.dataset === 'object' &&
+    node.dataset !== null &&
+    'getAttribute' in node &&
+    typeof node.getAttribute === 'function' &&
+    'remove' in node &&
+    typeof node.remove === 'function'
+  );
+}
+
+function isSeoMetaElementLike(node: unknown): node is SeoMetaElementLike {
+  return (
+    typeof node === 'object' &&
+    node !== null &&
+    'name' in node &&
+    typeof node.name === 'string' &&
+    'content' in node &&
+    typeof node.content === 'string' &&
+    'getAttribute' in node &&
+    typeof node.getAttribute === 'function' &&
+    'remove' in node &&
+    typeof node.remove === 'function'
+  );
+}
+
+function queryLinks<
+  TLink extends SeoLinkElementLike,
+  TMeta extends SeoMetaElementLike,
+>(
+  doc: SeoHeadDocumentLike<TLink, TMeta>,
   selector: string,
 ): SeoLinkElementLike[] {
-  return Array.from(doc.querySelectorAll(selector)) as SeoLinkElementLike[];
+  return Array.from(doc.querySelectorAll(selector)).filter(
+    isSeoLinkElementLike,
+  );
 }
 
-function queryMetas(
-  doc: SeoHeadDocumentLike,
+function queryMetas<
+  TLink extends SeoLinkElementLike,
+  TMeta extends SeoMetaElementLike,
+>(
+  doc: SeoHeadDocumentLike<TLink, TMeta>,
   selector: string,
 ): SeoMetaElementLike[] {
-  return Array.from(doc.querySelectorAll(selector)) as SeoMetaElementLike[];
+  return Array.from(doc.querySelectorAll(selector)).filter(
+    isSeoMetaElementLike,
+  );
 }
 
-function syncRobotsMeta(
-  doc: SeoHeadDocumentLike,
+function syncRobotsMeta<
+  TLink extends SeoLinkElementLike,
+  TMeta extends SeoMetaElementLike,
+>(
+  doc: SeoHeadDocumentLike<TLink, TMeta>,
   robots: string | null | undefined,
 ): void {
   if (robots === undefined) return;
@@ -169,7 +220,14 @@ function syncRobotsMeta(
     }
     return;
   }
-  const primary = existing[0] ?? doc.createElement('meta');
+  let primary: SeoMetaElementLike;
+  let created: TMeta | null = null;
+  if (existing[0]) {
+    primary = existing[0];
+  } else {
+    created = doc.createElement('meta');
+    primary = created;
+  }
   if (primary.name !== 'robots') {
     primary.name = 'robots';
   }
@@ -177,16 +235,19 @@ function syncRobotsMeta(
   if (currentContent !== robots && primary.content !== robots) {
     primary.content = robots;
   }
-  if (!primary.parentNode) {
-    doc.head.appendChild(primary);
+  if (created && !created.parentNode) {
+    doc.head.appendChild(created);
   }
   for (const extra of existing.slice(1)) {
     extra.remove();
   }
 }
 
-function syncRelHrefLink(
-  doc: SeoHeadDocumentLike,
+function syncRelHrefLink<
+  TLink extends SeoLinkElementLike,
+  TMeta extends SeoMetaElementLike,
+>(
+  doc: SeoHeadDocumentLike<TLink, TMeta>,
   rel: 'canonical' | 'prev' | 'next',
   href: string | null | undefined,
 ): void {
@@ -198,7 +259,14 @@ function syncRelHrefLink(
     }
     return;
   }
-  const primary = existing[0] ?? doc.createElement('link');
+  let primary: SeoLinkElementLike;
+  let created: TLink | null = null;
+  if (existing[0]) {
+    primary = existing[0];
+  } else {
+    created = doc.createElement('link');
+    primary = created;
+  }
   if (primary.rel !== rel) {
     primary.rel = rel;
   }
@@ -206,16 +274,19 @@ function syncRelHrefLink(
   if (currentHref !== href && primary.href !== href) {
     primary.href = href;
   }
-  if (!primary.parentNode) {
-    doc.head.appendChild(primary);
+  if (created && !created.parentNode) {
+    doc.head.appendChild(created);
   }
   for (const extra of existing.slice(1)) {
     extra.remove();
   }
 }
 
-function syncRssLink(
-  doc: SeoHeadDocumentLike,
+function syncRssLink<
+  TLink extends SeoLinkElementLike,
+  TMeta extends SeoMetaElementLike,
+>(
+  doc: SeoHeadDocumentLike<TLink, TMeta>,
   feedKind: 'topic' | 'user',
   matcher: (el: SeoLinkElementLike) => boolean,
   descriptor: SeoFeedLinkDescriptor | null | undefined,
@@ -233,7 +304,14 @@ function syncRssLink(
     return;
   }
 
-  const primary = existing[0] ?? doc.createElement('link');
+  let primary: SeoLinkElementLike;
+  let created: TLink | null = null;
+  if (existing[0]) {
+    primary = existing[0];
+  } else {
+    created = doc.createElement('link');
+    primary = created;
+  }
   if (primary.rel !== 'alternate') {
     primary.rel = 'alternate';
   }
@@ -250,16 +328,19 @@ function syncRssLink(
   if (currentHref !== descriptor.href && primary.href !== descriptor.href) {
     primary.href = descriptor.href;
   }
-  if (!primary.parentNode) {
-    doc.head.appendChild(primary);
+  if (created && !created.parentNode) {
+    doc.head.appendChild(created);
   }
   for (const extra of existing.slice(1)) {
     extra.remove();
   }
 }
 
-function syncOembedLink(
-  doc: SeoHeadDocumentLike,
+function syncOembedLink<
+  TLink extends SeoLinkElementLike,
+  TMeta extends SeoMetaElementLike,
+>(
+  doc: SeoHeadDocumentLike<TLink, TMeta>,
   descriptor: SeoFeedLinkDescriptor | null | undefined,
 ): void {
   if (descriptor === undefined) return;
@@ -275,7 +356,14 @@ function syncOembedLink(
     return;
   }
 
-  const primary = existing[0] ?? doc.createElement('link');
+  let primary: SeoLinkElementLike;
+  let created: TLink | null = null;
+  if (existing[0]) {
+    primary = existing[0];
+  } else {
+    created = doc.createElement('link');
+    primary = created;
+  }
   if (primary.rel !== 'alternate') {
     primary.rel = 'alternate';
   }
@@ -289,16 +377,19 @@ function syncOembedLink(
   if (currentHref !== descriptor.href && primary.href !== descriptor.href) {
     primary.href = descriptor.href;
   }
-  if (!primary.parentNode) {
-    doc.head.appendChild(primary);
+  if (created && !created.parentNode) {
+    doc.head.appendChild(created);
   }
   for (const extra of existing.slice(1)) {
     extra.remove();
   }
 }
 
-function syncRelMeLinks(
-  doc: SeoHeadDocumentLike,
+function syncRelMeLinks<
+  TLink extends SeoLinkElementLike,
+  TMeta extends SeoMetaElementLike,
+>(
+  doc: SeoHeadDocumentLike<TLink, TMeta>,
   relMeUrls: readonly string[] | null | undefined,
 ): void {
   if (relMeUrls === undefined) return;
@@ -342,7 +433,9 @@ function syncRelMeLinks(
     const link = doc.createElement('link');
     link.rel = 'me';
     link.href = url;
-    doc.head.appendChild(link);
+    if (!link.parentNode) {
+      doc.head.appendChild(link);
+    }
   }
 }
 
@@ -382,10 +475,10 @@ export function resolveTopicRssDescriptor(
   return options.hasNonIndexableFeedFilter ? undefined : null;
 }
 
-export function syncSeoHead(
-  options: SeoHeadSyncOptions,
-  doc: SeoHeadDocumentLike = document as unknown as SeoHeadDocumentLike,
-): void {
+function syncSeoHeadWithDocument<
+  TLink extends SeoLinkElementLike,
+  TMeta extends SeoMetaElementLike,
+>(options: SeoHeadSyncOptions, doc: SeoHeadDocumentLike<TLink, TMeta>): void {
   syncRobotsMeta(doc, options.robots);
   syncRelHrefLink(doc, 'canonical', options.canonicalHref);
   syncRelHrefLink(doc, 'prev', options.prevHref);
@@ -396,37 +489,76 @@ export function syncSeoHead(
   syncRelMeLinks(doc, options.relMeUrls);
 }
 
+export function syncSeoHead(
+  options: SeoHeadSyncOptions,
+  doc?: SeoHeadDocumentLike<HTMLLinkElement, HTMLMetaElement>,
+): void;
+export function syncSeoHead<
+  TLink extends SeoLinkElementLike,
+  TMeta extends SeoMetaElementLike,
+>(options: SeoHeadSyncOptions, doc: SeoHeadDocumentLike<TLink, TMeta>): void;
+export function syncSeoHead<
+  TLink extends SeoLinkElementLike = HTMLLinkElement,
+  TMeta extends SeoMetaElementLike = HTMLMetaElement,
+>(options: SeoHeadSyncOptions, doc?: SeoHeadDocumentLike<TLink, TMeta>): void {
+  if (doc) {
+    syncSeoHeadWithDocument(options, doc);
+    return;
+  }
+  syncSeoHeadWithDocument<HTMLLinkElement, HTMLMetaElement>(options, document);
+}
+
 export function clearCommunitySeoHead(
-  doc: SeoHeadDocumentLike = document as unknown as SeoHeadDocumentLike,
-): void {
-  syncSeoHead(
-    {
-      canonicalHref: null,
-      prevHref: null,
-      nextHref: null,
-      topicRss: null,
-      userRss: null,
-      oembed: null,
-      relMeUrls: null,
-    },
-    doc,
-  );
+  doc?: SeoHeadDocumentLike<HTMLLinkElement, HTMLMetaElement>,
+): void;
+export function clearCommunitySeoHead<
+  TLink extends SeoLinkElementLike,
+  TMeta extends SeoMetaElementLike,
+>(doc: SeoHeadDocumentLike<TLink, TMeta>): void;
+export function clearCommunitySeoHead<
+  TLink extends SeoLinkElementLike = HTMLLinkElement,
+  TMeta extends SeoMetaElementLike = HTMLMetaElement,
+>(doc?: SeoHeadDocumentLike<TLink, TMeta>): void {
+  const options: SeoHeadSyncOptions = {
+    canonicalHref: null,
+    prevHref: null,
+    nextHref: null,
+    topicRss: null,
+    userRss: null,
+    oembed: null,
+    relMeUrls: null,
+  };
+  if (doc) {
+    syncSeoHead(options, doc);
+    return;
+  }
+  syncSeoHead(options);
 }
 
 export function syncPrivatePageSeoHead(
-  doc: SeoHeadDocumentLike = document as unknown as SeoHeadDocumentLike,
-): void {
-  syncSeoHead(
-    {
-      robots: NOINDEX_ROBOTS,
-      canonicalHref: null,
-      prevHref: null,
-      nextHref: null,
-      topicRss: null,
-      userRss: null,
-      oembed: null,
-      relMeUrls: null,
-    },
-    doc,
-  );
+  doc?: SeoHeadDocumentLike<HTMLLinkElement, HTMLMetaElement>,
+): void;
+export function syncPrivatePageSeoHead<
+  TLink extends SeoLinkElementLike,
+  TMeta extends SeoMetaElementLike,
+>(doc: SeoHeadDocumentLike<TLink, TMeta>): void;
+export function syncPrivatePageSeoHead<
+  TLink extends SeoLinkElementLike = HTMLLinkElement,
+  TMeta extends SeoMetaElementLike = HTMLMetaElement,
+>(doc?: SeoHeadDocumentLike<TLink, TMeta>): void {
+  const options: SeoHeadSyncOptions = {
+    robots: NOINDEX_ROBOTS,
+    canonicalHref: null,
+    prevHref: null,
+    nextHref: null,
+    topicRss: null,
+    userRss: null,
+    oembed: null,
+    relMeUrls: null,
+  };
+  if (doc) {
+    syncSeoHead(options, doc);
+    return;
+  }
+  syncSeoHead(options);
 }

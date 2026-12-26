@@ -895,6 +895,77 @@ describe('syncSeoHead unified head link synchronization', () => {
       ),
     );
   });
+
+  it('accepts native DOM Document without type assertions and safely ignores malformed queried nodes', () => {
+    // Compile-time static type assertions: native Document satisfies SeoHeadDocumentLike<HTMLLinkElement, HTMLMetaElement>
+    // and can be passed directly to syncSeoHead / clearCommunitySeoHead / syncPrivatePageSeoHead without casting.
+    const verifyNativeDocumentCompatibility = (nativeDoc: Document): void => {
+      const typedDoc: SeoHeadDocumentLike<HTMLLinkElement, HTMLMetaElement> =
+        nativeDoc;
+      syncSeoHead({ canonicalHref: 'https://community.example.com/' });
+      syncSeoHead(
+        { canonicalHref: 'https://community.example.com/' },
+        nativeDoc,
+      );
+      syncSeoHead(
+        { canonicalHref: 'https://community.example.com/' },
+        typedDoc,
+      );
+      clearCommunitySeoHead();
+      clearCommunitySeoHead(nativeDoc);
+      syncPrivatePageSeoHead();
+      syncPrivatePageSeoHead(nativeDoc);
+    };
+    assert.equal(typeof verifyNativeDocumentCompatibility, 'function');
+
+    // Runtime guard check: non-link / non-meta or incomplete nodes from querySelectorAll are filtered safely
+    const { doc: baseDoc, links, metas } = createMockDocument();
+    const docWithMalformedNodes: SeoHeadDocumentLike = {
+      head: baseDoc.head,
+      createElement: baseDoc.createElement,
+      querySelectorAll(selector: string): Iterable<unknown> {
+        return [
+          null,
+          undefined,
+          { tagName: 'DIV' },
+          { rel: 'canonical', href: 'https://example.invalid/' },
+          { name: 'robots', content: 'noindex' },
+          ...baseDoc.querySelectorAll(selector),
+        ];
+      },
+    };
+
+    syncSeoHead(
+      {
+        robots: DEFAULT_INDEX_ROBOTS,
+        canonicalHref: 'https://community.example.com/',
+        oembed: {
+          href: buildPostOembedHref(
+            'https://community.example.com',
+            'https://community.example.com/posts/1',
+          ),
+          title: '帖子标题',
+        },
+        relMeUrls: ['https://github.com/alice'],
+      },
+      docWithMalformedNodes,
+    );
+
+    assert.equal(metas.length, 1);
+    assert.equal(metas[0]?.content, DEFAULT_INDEX_ROBOTS);
+    assert.equal(
+      links.find((l) => l.rel === 'canonical')?.href,
+      'https://community.example.com/',
+    );
+    assert.equal(
+      links.filter((l) => l.type === 'application/json+oembed').length,
+      1,
+    );
+    assert.deepEqual(
+      links.filter((l) => l.rel === 'me').map((l) => l.href),
+      ['https://github.com/alice'],
+    );
+  });
 });
 
 describe('resolveRobotsDirective and resolvePaginationLinks', () => {
