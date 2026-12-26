@@ -102,6 +102,8 @@ export function getSessionModerationListGate(
 
 const AUTH_USER_SELECT_COLUMNS = `u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
   COALESCE(u.is_private, 0) AS is_private,
+  COALESCE(u.hide_collections, 0) AS hide_collections,
+  COALESCE(u.noindex, 0) AS noindex,
   COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
   COALESCE(u.require_alt_text, 0) AS require_alt_text,
   COALESCE(u.autoplay_gifs, 1) AS autoplay_gifs,
@@ -144,6 +146,8 @@ interface UserRow {
   links_json?: string | null;
   dm_policy?: string | null;
   is_private?: number | null;
+  hide_collections?: number | null;
+  noindex?: number | null;
   post_subscription_policy?: string | null;
   require_alt_text?: number | null;
   autoplay_gifs?: number | null;
@@ -202,6 +206,8 @@ function mapUserRow(row: UserRow): AuthUser {
     links: parseProfileLinksJson(row.links_json),
     dmPolicy: normalizeDmPolicy(row.dm_policy),
     isPrivate: Boolean(row.is_private),
+    hideCollections: Boolean(row.hide_collections),
+    noindex: Boolean(row.noindex),
     postSubscriptionPolicy: normalizePostSubscriptionPolicy(
       row.post_subscription_policy,
     ),
@@ -242,6 +248,8 @@ function serializeAuthUser(
     links: merged.links,
     dmPolicy: merged.dmPolicy ?? 'everyone',
     isPrivate: Boolean(merged.isPrivate),
+    hideCollections: Boolean(merged.hideCollections),
+    noindex: Boolean(merged.noindex),
     postSubscriptionPolicy: merged.postSubscriptionPolicy ?? 'followers',
     requireAltText: Boolean(merged.requireAltText),
     autoplayGifs: normalizeAutoplayGifs(merged.autoplayGifs),

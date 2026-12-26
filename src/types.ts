@@ -65,6 +65,8 @@ export interface AuthUser {
   links: ProfileLink[];
   dmPolicy?: DmPolicy;
   isPrivate?: boolean;
+  hideCollections?: boolean;
+  noindex?: boolean;
   postSubscriptionPolicy?: PostSubscriptionPolicy;
   requireAltText?: boolean;
   autoplayGifs?: boolean;

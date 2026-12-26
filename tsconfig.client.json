@@ -64,6 +64,7 @@
     "tests/post-sync-patch.test.ts",
     "tests/post-translation-ui.test.ts",
     "tests/posting-defaults-ui.test.ts",
+    "tests/privacy-hide-collections-noindex-ui.test.ts",
     "tests/profile-editor-dirty-guard.test.ts",
     "tests/profile-link-diagnostics.test.ts",
     "tests/profile-media.test.ts",

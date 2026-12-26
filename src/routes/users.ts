@@ -534,6 +534,8 @@ interface UserProfileRow {
   pinned_post_id: string | null;
   pinned_post_visibility?: string | null;
   is_private: number;
+  hide_collections?: number;
+  noindex?: number;
   post_subscription_policy?: string | null;
   is_official: number;
   official_badge: string;
@@ -768,6 +770,7 @@ interface RunFollowListBatchQueryOptions {
 type FollowListBatchQueryResult =
   | { kind: 'not_found' }
   | { kind: 'blocked' }
+  | { kind: 'hidden' }
   | {
       kind: 'ok';
       users: ReturnType<typeof serializeFollowUserRow>[];
@@ -780,8 +783,8 @@ async function runFollowListBatchQuery(
   const { db, targetId, viewerId, requireActiveTarget, countStmt, listStmt } =
     options;
   const targetUserSql = requireActiveTarget
-    ? "SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1"
-    : 'SELECT id FROM users WHERE id = ? LIMIT 1';
+    ? "SELECT id, COALESCE(hide_collections, 0) AS hide_collections FROM users WHERE id = ? AND status = 'active' LIMIT 1"
+    : 'SELECT id, COALESCE(hide_collections, 0) AS hide_collections FROM users WHERE id = ? LIMIT 1';
 
   const [targetUserRes, blockRes, countRes, listRes] = await db.batch([
     db.prepare(targetUserSql).bind(targetId),
@@ -801,7 +804,9 @@ async function runFollowListBatchQuery(
   ]);
 
   const targetUser =
-    (targetUserRes.results?.[0] as { id: string } | undefined) ?? null;
+    (targetUserRes.results?.[0] as
+      | { id: string; hide_collections?: number | null }
+      | undefined) ?? null;
   if (!targetUser) {
     return { kind: 'not_found' };
   }
@@ -811,6 +816,10 @@ async function runFollowListBatchQuery(
   );
   if (isBlocked) {
     return { kind: 'blocked' };
+  }
+
+  if (targetUser.hide_collections && viewerId !== targetId) {
+    return { kind: 'hidden' };
   }
 
   const countRow =
@@ -913,6 +922,7 @@ interface UserHoverCardRow {
   avatar_url: string;
   bio: string;
   is_private: number;
+  hide_collections?: number;
   is_official: number;
   official_badge: string;
   official_handle: string;
@@ -2275,6 +2285,8 @@ userRoutes.put('/me/privacy', async (c) => {
       isPrivate?: unknown;
       pendingAction?: unknown;
       postSubscriptionPolicy?: unknown;
+      hideCollections?: unknown;
+      noindex?: unknown;
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object') {
@@ -2283,7 +2295,14 @@ userRoutes.put('/me/privacy', async (c) => {
 
   const hasIsPrivate = body.isPrivate !== undefined;
   const hasPostSubscriptionPolicy = body.postSubscriptionPolicy !== undefined;
-  if (!hasIsPrivate && !hasPostSubscriptionPolicy) {
+  const hasHideCollections = body.hideCollections !== undefined;
+  const hasNoindex = body.noindex !== undefined;
+  if (
+    !hasIsPrivate &&
+    !hasPostSubscriptionPolicy &&
+    !hasHideCollections &&
+    !hasNoindex
+  ) {
     return c.json({ error: '请提供要更新的隐私设置参数' }, 400);
   }
   if (hasIsPrivate && typeof body.isPrivate !== 'boolean') {
@@ -2294,6 +2313,12 @@ userRoutes.put('/me/privacy', async (c) => {
     !isValidPostSubscriptionPolicy(body.postSubscriptionPolicy)
   ) {
     return c.json({ error: 'postSubscriptionPolicy 参数无效' }, 400);
+  }
+  if (hasHideCollections && typeof body.hideCollections !== 'boolean') {
+    return c.json({ error: 'hideCollections 参数需为布尔值' }, 400);
+  }
+  if (hasNoindex && typeof body.noindex !== 'boolean') {
+    return c.json({ error: 'noindex 参数需为布尔值' }, 400);
   }
 
   const pendingAction =
@@ -2309,14 +2334,22 @@ userRoutes.put('/me/privacy', async (c) => {
     hasPostSubscriptionPolicy
       ? (body.postSubscriptionPolicy as PostSubscriptionPolicy)
       : normalizePostSubscriptionPolicy(sessionUser.postSubscriptionPolicy);
+  const nextHideCollections = hasHideCollections
+    ? (body.hideCollections as boolean)
+    : Boolean(sessionUser.hideCollections);
+  const nextNoindex = hasNoindex
+    ? (body.noindex as boolean)
+    : Boolean(sessionUser.noindex);
 
   const nowIso = new Date().toISOString();
   await c.env.DB.prepare(
-    'UPDATE users SET is_private = ?, post_subscription_policy = ?, updated_at = ? WHERE id = ?',
+    'UPDATE users SET is_private = ?, post_subscription_policy = ?, hide_collections = ?, noindex = ?, updated_at = ? WHERE id = ?',
   )
     .bind(
       nextIsPrivate ? 1 : 0,
       nextPostSubscriptionPolicy,
+      nextHideCollections ? 1 : 0,
+      nextNoindex ? 1 : 0,
       nowIso,
       sessionUser.id,
     )
@@ -2486,6 +2519,8 @@ userRoutes.put('/me/privacy', async (c) => {
   return c.json({
     ok: true,
     isPrivate: nextIsPrivate,
+    hideCollections: nextHideCollections,
+    noindex: nextNoindex,
     postSubscriptionPolicy: nextPostSubscriptionPolicy,
     approvedCount: newlyApprovedRequesterIds.length,
     pendingFollowRequestsCount: Number(pendingRow?.cnt ?? 0),
@@ -3811,6 +3846,7 @@ userRoutes.get('/:id/card', async (c) => {
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
               COALESCE(u.is_private, 0) AS is_private,
+              COALESCE(u.hide_collections, 0) AS hide_collections,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge,
               COALESCE(oa.handle, '') AS official_handle,
@@ -3879,9 +3915,10 @@ userRoutes.get('/:id/card', async (c) => {
     isSelf,
     maskFollowingWhenBlocked: true,
   });
+  const cardHideCollections = Boolean(row.hide_collections);
   const { knownFollowersCount, knownFollowers } = mapKnownFollowersSummary(
     knownFollowersRows,
-    checkFollowRel && !hasBlock,
+    checkFollowRel && !hasBlock && !(cardHideCollections && !isSelf),
   );
 
   const userPayload: Record<string, unknown> = {
@@ -3898,6 +3935,7 @@ userRoutes.get('/:id/card', async (c) => {
         }
       : {}),
     isPrivate: Boolean(row.is_private),
+    hideCollections: cardHideCollections,
     postsCount: hasBlock ? 0 : Number(postsRow?.cnt ?? 0),
     followingCount: Number(row.following_count ?? 0),
     followersCount: Number(row.followers_count ?? 0),
@@ -3952,6 +3990,8 @@ userRoutes.get('/:id', async (c) => {
               pp.id AS pinned_post_id,
               pp.visibility AS pinned_post_visibility,
               COALESCE(u.is_private, 0) AS is_private,
+              COALESCE(u.hide_collections, 0) AS hide_collections,
+              COALESCE(u.noindex, 0) AS noindex,
               COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge,
@@ -4203,9 +4243,10 @@ WHERE ${profileVisFilter.clause}`,
       }
     }
   }
+  const hideCollections = Boolean(row.hide_collections);
   const { knownFollowersCount, knownFollowers } = mapKnownFollowersSummary(
     knownFollowersRows,
-    checkFollowRel && !hasBlock,
+    checkFollowRel && !hasBlock && !(hideCollections && !isSelf),
   );
   const dmPermission = !isSelf
     ? evaluateDmPermission({
@@ -4270,6 +4311,7 @@ WHERE ${profileVisFilter.clause}`,
     hideReposts,
     notifyOnPost,
     isPrivate: Boolean(row.is_private),
+    hideCollections,
     ...(postSubscriptionPermission
       ? {
           canSubscribeToPosts: postSubscriptionPermission.canSubscribe,
@@ -4321,6 +4363,7 @@ WHERE ${profileVisFilter.clause}`,
     userPayload.email = row.email;
     userPayload.bookmarksCount = Number(bookmarksRow?.cnt ?? 0);
     userPayload.dmPolicy = dmPolicy;
+    userPayload.noindex = Boolean(row.noindex);
     userPayload.postSubscriptionPolicy = postSubscriptionPolicy;
     userPayload.pendingFollowRequestsCount = Number(
       pendingFollowRequestsRow?.cnt ?? 0,
@@ -5105,6 +5148,10 @@ userRoutes.get('/:id/follows', async (c) => {
     return c.json({ type, users: [], total: 0 });
   }
 
+  if (batchResult.kind === 'hidden') {
+    return c.json({ type, users: [], total: 0, hideCollections: true });
+  }
+
   return c.json({
     type,
     users: batchResult.users,
@@ -5167,6 +5214,10 @@ userRoutes.get('/:id/known-followers', async (c) => {
 
   if (batchResult.kind === 'blocked') {
     return c.json({ users: [], total: 0 });
+  }
+
+  if (batchResult.kind === 'hidden') {
+    return c.json({ users: [], total: 0, hideCollections: true });
   }
 
   return c.json({

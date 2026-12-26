@@ -557,6 +557,18 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                           prev ? { ...prev, isPrivate: nextPrivate } : prev,
                         );
                       }}
+                      onHideCollectionsUpdated={(nextHideCollections) => {
+                        setUser((prev) =>
+                          prev
+                            ? { ...prev, hideCollections: nextHideCollections }
+                            : prev,
+                        );
+                      }}
+                      onNoindexUpdated={(nextNoindex) => {
+                        setUser((prev) =>
+                          prev ? { ...prev, noindex: nextNoindex } : prev,
+                        );
+                      }}
                       onPostSubscriptionPolicyUpdated={(nextPolicy) => {
                         setUser((prev) =>
                           prev

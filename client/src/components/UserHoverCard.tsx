@@ -587,6 +587,7 @@ export function UserHoverCard({
               !profile.isSelf &&
               !profile.isBlockedByMe &&
               !profile.hasBlockedMe &&
+              !profile.hideCollections &&
               (profile.knownFollowersCount ?? 0) > 0 && (
                 <div
                   data-testid="hover-card-known-followers"
