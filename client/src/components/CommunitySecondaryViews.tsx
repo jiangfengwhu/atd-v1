@@ -400,6 +400,7 @@ export function CommunitySecondaryViews({
             <React.Suspense fallback={<ViewFallback />}>
               <NotificationsView
                 key={user.id}
+                currentUserId={user.id}
                 onUnreadUpdated={onNotificationsUnreadUpdated}
                 onOpenPost={onOpenPost}
                 onOpenUserProfile={onOpenUserProfile}

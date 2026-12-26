@@ -11,6 +11,7 @@ export type BooleanNotificationPreferenceKey =
   | 'quote'
   | 'follow'
   | 'newPost'
+  | 'poll'
   | 'onlyFromFollowing';
 
 export type PolicyNotificationPreferenceKey =

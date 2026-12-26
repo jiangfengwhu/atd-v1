@@ -3,6 +3,7 @@ export type PushAlertKey =
   | 'mention'
   | 'comment'
   | 'new_post'
+  | 'poll'
   | 'follow'
   | 'like'
   | 'repost'
@@ -13,6 +14,7 @@ export const PUSH_ALERT_KEYS: readonly PushAlertKey[] = [
   'mention',
   'comment',
   'new_post',
+  'poll',
   'follow',
   'like',
   'repost',
@@ -26,6 +28,7 @@ export const DEFAULT_PUSH_ALERTS: PushAlerts = {
   mention: true,
   comment: true,
   new_post: true,
+  poll: true,
   follow: true,
   like: false,
   repost: false,
@@ -120,7 +123,8 @@ export function notificationTypeToPushAlertKey(
     | 'quote'
     | 'follow'
     | 'follow_request'
-    | 'new_post',
+    | 'new_post'
+    | 'poll',
 ): PushAlertKey {
   if (type === 'follow_request') {
     return 'follow';

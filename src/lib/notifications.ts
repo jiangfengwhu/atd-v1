@@ -32,6 +32,7 @@ import {
   createWebPushFanoutBudget,
   deliverOfflineWebPushForUser,
   isWebPushConfigured,
+  type WebPushFanoutBudget,
 } from './web-push';
 
 export type NotificationType =
@@ -42,7 +43,8 @@ export type NotificationType =
   | 'mention'
   | 'repost'
   | 'quote'
-  | 'new_post';
+  | 'new_post'
+  | 'poll';
 
 export type NotificationFilterAction = 'accept' | 'filter' | 'drop';
 
@@ -74,6 +76,7 @@ export interface NotificationPreferences {
   quote: boolean;
   follow: boolean;
   newPost: boolean;
+  poll: boolean;
   onlyFromFollowing: boolean;
   forNotFollowing: NotificationFilterAction;
   forNotFollowers: NotificationFilterAction;
@@ -89,6 +92,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   quote: true,
   follow: true,
   newPost: true,
+  poll: true,
   onlyFromFollowing: false,
   forNotFollowing: 'accept',
   forNotFollowers: 'accept',
@@ -104,6 +108,7 @@ interface NotificationPreferencesRow {
   allow_quote: number;
   allow_follow: number;
   notify_new_post?: number | null;
+  notify_poll?: number | null;
   only_from_following: number;
   for_not_following?: string | null;
   for_not_followers?: string | null;
@@ -140,6 +145,10 @@ function rowToNotificationPreferences(
       row.notify_new_post === undefined || row.notify_new_post === null
         ? true
         : Boolean(row.notify_new_post),
+    poll:
+      row.notify_poll === undefined || row.notify_poll === null
+        ? true
+        : Boolean(row.notify_poll),
     onlyFromFollowing: forNotFollowing === 'drop',
     forNotFollowing,
     forNotFollowers: normalizeNotificationFilterAction(
@@ -190,6 +199,11 @@ export function evaluateNotificationPolicy(
   }
   if (type === 'new_post') {
     return prefs.newPost
+      ? { action: 'accept', reason: null }
+      : { action: 'drop', reason: null };
+  }
+  if (type === 'poll') {
+    return prefs.poll
       ? { action: 'accept', reason: null }
       : { action: 'drop', reason: null };
   }
@@ -254,6 +268,7 @@ export async function getNotificationPreferences(
     .prepare(
       `SELECT allow_like, allow_comment, allow_mention, allow_repost, allow_quote, allow_follow,
               COALESCE(notify_new_post, 1) AS notify_new_post,
+              COALESCE(notify_poll, 1) AS notify_poll,
               only_from_following, for_not_following, for_not_followers, for_new_accounts, for_no_avatar
        FROM user_notification_preferences
        WHERE user_id = ?
@@ -299,6 +314,7 @@ export async function upsertNotificationPreferences(
          allow_quote,
          allow_follow,
          notify_new_post,
+         notify_poll,
          only_from_following,
          for_not_following,
          for_not_followers,
@@ -306,7 +322,7 @@ export async function upsertNotificationPreferences(
          for_no_avatar,
          updated_at
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id) DO UPDATE SET
          allow_like = excluded.allow_like,
          allow_comment = excluded.allow_comment,
@@ -315,6 +331,7 @@ export async function upsertNotificationPreferences(
          allow_quote = excluded.allow_quote,
          allow_follow = excluded.allow_follow,
          notify_new_post = excluded.notify_new_post,
+         notify_poll = excluded.notify_poll,
          only_from_following = excluded.only_from_following,
          for_not_following = excluded.for_not_following,
          for_not_followers = excluded.for_not_followers,
@@ -331,6 +348,7 @@ export async function upsertNotificationPreferences(
       prefs.quote ? 1 : 0,
       prefs.follow ? 1 : 0,
       prefs.newPost ? 1 : 0,
+      prefs.poll ? 1 : 0,
       onlyFromFollowing ? 1 : 0,
       forNotFollowing,
       forNotFollowers,
@@ -348,6 +366,7 @@ export async function upsertNotificationPreferences(
     quote: prefs.quote,
     follow: prefs.follow,
     newPost: prefs.newPost,
+    poll: prefs.poll,
     onlyFromFollowing,
     forNotFollowing,
     forNotFollowers,
@@ -365,6 +384,7 @@ export interface UnreadByType {
   repost: number;
   quote: number;
   new_post: number;
+  poll: number;
 }
 
 /**
@@ -555,6 +575,7 @@ export function serializeNotification(row: NotificationRow) {
     row.type === 'repost' ||
     row.type === 'quote' ||
     row.type === 'new_post' ||
+    row.type === 'poll' ||
     (row.type === 'mention' && !row.comment_id);
   const contentPreview =
     projection?.hasContentWarning && isPostDerivedPreview
@@ -738,6 +759,7 @@ export function mapUnreadByTypeRows(
     repost: 0,
     quote: 0,
     new_post: 0,
+    poll: 0,
   };
   for (const row of rows ?? []) {
     if (
@@ -748,7 +770,8 @@ export function mapUnreadByTypeRows(
       row.type === 'mention' ||
       row.type === 'repost' ||
       row.type === 'quote' ||
-      row.type === 'new_post'
+      row.type === 'new_post' ||
+      row.type === 'poll'
     ) {
       summary[row.type] = Number(row.cnt ?? 0);
     }
@@ -955,7 +978,8 @@ export function sumUnreadByType(unreadByType: UnreadByType): number {
     unreadByType.mention +
     unreadByType.repost +
     unreadByType.quote +
-    unreadByType.new_post
+    unreadByType.new_post +
+    unreadByType.poll
   );
 }
 
@@ -1015,7 +1039,11 @@ export async function createOrUpdateNotification(
   },
 ): Promise<void> {
   const { recipientId, actorId, type } = params;
-  if (!recipientId || !actorId || recipientId === actorId) {
+  if (
+    !recipientId ||
+    !actorId ||
+    (recipientId === actorId && type !== 'poll')
+  ) {
     return;
   }
 
@@ -1029,6 +1057,7 @@ export async function createOrUpdateNotification(
     env.DB.prepare(
       `SELECT allow_like, allow_comment, allow_mention, allow_repost, allow_quote, allow_follow,
               COALESCE(notify_new_post, 1) AS notify_new_post,
+              COALESCE(notify_poll, 1) AS notify_poll,
               only_from_following, for_not_following, for_not_followers, for_new_accounts, for_no_avatar
          FROM user_notification_preferences
          WHERE user_id = ?
@@ -1266,6 +1295,8 @@ export interface CreateOrUpdateNotificationsBatchParams {
   chunkSize?: number;
   pushConcurrency?: number;
   realtimeBudget?: RealtimePushBudget;
+  webPushBudget?: WebPushFanoutBudget;
+  webPushFetchImpl?: typeof fetch;
 }
 
 export interface CreateOrUpdateNotificationsBatchResult {
@@ -1374,7 +1405,7 @@ export async function createOrUpdateNotificationsBatch(
     const recipientId = rawId.trim();
     if (
       !recipientId ||
-      recipientId === actorId ||
+      (recipientId === actorId && type !== 'poll') ||
       seenRecipients.has(recipientId)
     ) {
       continue;
@@ -1495,6 +1526,7 @@ export async function createOrUpdateNotificationsBatch(
            unp.allow_quote,
            unp.allow_follow,
            COALESCE(unp.notify_new_post, 1) AS notify_new_post,
+           COALESCE(unp.notify_poll, 1) AS notify_poll,
            unp.only_from_following,
            unp.for_not_following,
            unp.for_not_followers,
@@ -1807,25 +1839,28 @@ export async function createOrUpdateNotificationsBatch(
       pushTargets.push(plan);
     }
 
-    if (pushTargets.length === 0 || !env.USER_REALTIME) {
+    const hasRealtime = Boolean(env.USER_REALTIME);
+    const webPushBudget = isWebPushConfigured(env)
+      ? (params.webPushBudget ?? createWebPushFanoutBudget(env))
+      : null;
+
+    if (pushTargets.length === 0 || (!hasRealtime && !webPushBudget)) {
       continue;
     }
 
     // Round-trip 4 (per chunk): batch unread-by-type aggregation for push-eligible recipients
-    const unreadResults = await env.DB.batch(
-      pushTargets.map((plan) =>
-        buildNotificationsUnreadByTypeStatement(env.DB, plan.recipientId, {
-          nowIso,
-          hasMutedWordRules: plan.hasMutedWordRules,
-          hasMutedThreads: plan.hasMutedThreads,
-          moderationListGate: plan.moderationListGate,
-        }),
-      ),
-    );
-
-    const webPushBudget = isWebPushConfigured(env)
-      ? createWebPushFanoutBudget(env)
-      : null;
+    const unreadResults = hasRealtime
+      ? await env.DB.batch(
+          pushTargets.map((plan) =>
+            buildNotificationsUnreadByTypeStatement(env.DB, plan.recipientId, {
+              nowIso,
+              hasMutedWordRules: plan.hasMutedWordRules,
+              hasMutedThreads: plan.hasMutedThreads,
+              moderationListGate: plan.moderationListGate,
+            }),
+          ),
+        )
+      : [];
 
     await runWithConcurrencyLimit(
       pushTargets,
@@ -1858,33 +1893,44 @@ export async function createOrUpdateNotificationsBatch(
           is_thread_muted: 0,
         };
         const notification = serializeNotification(syntheticRow);
-        const unreadByType = mapUnreadByTypeRows(
-          unreadResults[idx]?.results as UnreadByTypeRow[] | undefined,
-        );
-        const pushRes = await pushUserEventWithResult(
-          env,
-          plan.recipientId,
-          {
-            type: 'notification:new',
-            notification,
-            unreadCount: sumUnreadByType(unreadByType),
-            unreadByType,
-          },
-          {
-            budget: params.realtimeBudget,
-            source: `notification:${type}`,
-          },
-        );
-        if (pushRes.ok) {
-          result.pushedCount += 1;
-          if (pushRes.delivered === 0 && webPushBudget) {
-            await deliverOfflineWebPushForUser(env, {
-              userId: plan.recipientId,
-              alertKey: notificationTypeToPushAlertKey(type),
-              payload: buildNotificationWebPushPayload(notification),
-              budget: webPushBudget,
-            });
+        if (hasRealtime) {
+          const unreadByType = mapUnreadByTypeRows(
+            unreadResults[idx]?.results as UnreadByTypeRow[] | undefined,
+          );
+          const pushRes = await pushUserEventWithResult(
+            env,
+            plan.recipientId,
+            {
+              type: 'notification:new',
+              notification,
+              unreadCount: sumUnreadByType(unreadByType),
+              unreadByType,
+            },
+            {
+              budget: params.realtimeBudget,
+              source: `notification:${type}`,
+            },
+          );
+          if (pushRes.ok) {
+            result.pushedCount += 1;
+            if (pushRes.delivered === 0 && webPushBudget) {
+              await deliverOfflineWebPushForUser(env, {
+                userId: plan.recipientId,
+                alertKey: notificationTypeToPushAlertKey(type),
+                payload: buildNotificationWebPushPayload(notification),
+                budget: webPushBudget,
+                fetchImpl: params.webPushFetchImpl,
+              });
+            }
           }
+        } else if (webPushBudget) {
+          await deliverOfflineWebPushForUser(env, {
+            userId: plan.recipientId,
+            alertKey: notificationTypeToPushAlertKey(type),
+            payload: buildNotificationWebPushPayload(notification),
+            budget: webPushBudget,
+            fetchImpl: params.webPushFetchImpl,
+          });
         }
       },
     );

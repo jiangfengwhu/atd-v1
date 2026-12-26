@@ -1,7 +1,19 @@
 import type {
   D1Database,
   D1PreparedStatement,
+  ExecutionContext,
 } from '@cloudflare/workers-types';
+import type { Bindings } from '../types';
+import { createOrUpdateNotificationsBatch } from './notifications';
+import {
+  createScheduledBatchRealtimeBudget,
+  type RealtimePushBudget,
+} from './realtime';
+import {
+  createWebPushFanoutBudget,
+  isWebPushConfigured,
+  type WebPushFanoutBudget,
+} from './web-push';
 
 const QUERY_CHUNK_SIZE = 50;
 
@@ -346,4 +358,276 @@ export function mapPollRows(
     result.set(poll.post_id, serializePoll(poll, options, ownSet, nowMs));
   }
   return result;
+}
+
+export const DEFAULT_EXPIRED_POLL_BATCH_LIMIT = 50;
+export const MAX_EXPIRED_POLL_BATCH_LIMIT = 50;
+
+interface DueExpiredPollRow {
+  id: string;
+  post_id: string;
+  multiple: number;
+  expires_at: string;
+  voters_count: number;
+  votes_count: number;
+  post_author_id: string | null;
+}
+
+interface PollVoterRow {
+  poll_id: string;
+  user_id: string;
+}
+
+export interface RunExpiredPollNotificationsBatchOptions {
+  now?: Date;
+  limit?: number;
+  executionCtx?: ExecutionContext;
+  realtimeBudget?: RealtimePushBudget;
+  webPushBudget?: WebPushFanoutBudget;
+  maxRealtimeSubrequests?: number;
+  webPushFetchImpl?: typeof fetch;
+}
+
+export interface RunExpiredPollNotificationsBatchResult {
+  scanned: number;
+  claimed: number;
+  notifiedPolls: number;
+  skippedDeletedPosts: number;
+  skippedAlreadyClaimed: number;
+  notificationsInserted: number;
+  failedPolls: number;
+}
+
+export function formatExpiredPollContentPreview(params: {
+  votersCount: number;
+  votesCount: number;
+  options: ReadonlyArray<Pick<PostPollOptionRow, 'label' | 'votes_count'>>;
+}): string {
+  const votersCount = Math.max(0, Number(params.votersCount ?? 0));
+  const votesCount = Math.max(0, Number(params.votesCount ?? 0));
+  if (votesCount === 0 || params.options.length === 0) {
+    return '投票已结束 · 暂无投票';
+  }
+
+  let maxVotes = 0;
+  for (const opt of params.options) {
+    const count = Number(opt.votes_count ?? 0);
+    if (count > maxVotes) {
+      maxVotes = count;
+    }
+  }
+  if (maxVotes <= 0) {
+    return `投票已结束 · 共 ${votersCount} 人参与`;
+  }
+
+  const winners = params.options.filter(
+    (opt) => Number(opt.votes_count ?? 0) === maxVotes,
+  );
+  const pct = Math.round((maxVotes / votesCount) * 100);
+  const participantsText =
+    votersCount > 0 ? `共 ${votersCount} 人投票` : `共 ${votesCount} 票`;
+  if (winners.length === 1) {
+    return `${participantsText} · 最高票：「${winners[0].label}」（${pct}%）`.slice(
+      0,
+      160,
+    );
+  }
+  const labels = winners.map((w) => w.label).join(' / ');
+  return `${participantsText} · 并列最高：「${labels}」（${pct}%）`.slice(
+    0,
+    160,
+  );
+}
+
+/**
+ * Scans expired post polls that have not yet dispatched expiration notifications,
+ * atomically claims them via conditional UPDATE, and fans out `poll` notifications
+ * to the poll creator and all distinct voters within shared realtime & Web Push budgets.
+ */
+export async function runExpiredPollNotificationsBatch(
+  env: Pick<
+    Bindings,
+    | 'DB'
+    | 'USER_REALTIME'
+    | 'REALTIME_PUSH_BUDGET_SCHEDULED'
+    | 'VAPID_PUBLIC_KEY'
+    | 'VAPID_PRIVATE_KEY'
+    | 'VAPID_SUBJECT'
+    | 'WEB_PUSH_FANOUT_BUDGET'
+  >,
+  options?: RunExpiredPollNotificationsBatchOptions,
+): Promise<RunExpiredPollNotificationsBatchResult> {
+  const nowIso = (options?.now ?? new Date()).toISOString();
+  const limit = Math.max(
+    1,
+    Math.min(
+      MAX_EXPIRED_POLL_BATCH_LIMIT,
+      Math.floor(options?.limit ?? DEFAULT_EXPIRED_POLL_BATCH_LIMIT),
+    ),
+  );
+
+  // Step 1: Scan due unnotified polls using idx_post_polls_pending_expiration_notify
+  const dueRes = await env.DB.prepare(
+    `SELECT pp.id, pp.post_id, pp.multiple, pp.expires_at, pp.voters_count, pp.votes_count,
+            p.author_id AS post_author_id
+     FROM post_polls pp
+     LEFT JOIN posts p ON p.id = pp.post_id
+     WHERE pp.expired_notified_at IS NULL
+       AND pp.expires_at <= ?
+     ORDER BY pp.expires_at ASC
+     LIMIT ?`,
+  )
+    .bind(nowIso, limit)
+    .all<DueExpiredPollRow>();
+
+  const dueRows = (dueRes.results ?? []) as DueExpiredPollRow[];
+  if (dueRows.length === 0) {
+    return {
+      scanned: 0,
+      claimed: 0,
+      notifiedPolls: 0,
+      skippedDeletedPosts: 0,
+      skippedAlreadyClaimed: 0,
+      notificationsInserted: 0,
+      failedPolls: 0,
+    };
+  }
+
+  // Step 2: Atomic batch conditional claim so concurrent cron runs never double-dispatch
+  const claimResults = await env.DB.batch(
+    dueRows.map((row) =>
+      env.DB.prepare(
+        `UPDATE post_polls
+         SET expired_notified_at = ?
+         WHERE id = ?
+           AND expired_notified_at IS NULL
+           AND expires_at <= ?`,
+      ).bind(nowIso, row.id, nowIso),
+    ),
+  );
+
+  const claimedActiveRows: DueExpiredPollRow[] = [];
+  let claimed = 0;
+  let skippedDeletedPosts = 0;
+  let skippedAlreadyClaimed = 0;
+
+  for (let i = 0; i < dueRows.length; i += 1) {
+    if (Number(claimResults[i]?.meta?.changes ?? 0) !== 1) {
+      skippedAlreadyClaimed += 1;
+      continue;
+    }
+    claimed += 1;
+    const row = dueRows[i];
+    if (!row.post_author_id) {
+      skippedDeletedPosts += 1;
+      continue;
+    }
+    claimedActiveRows.push(row);
+  }
+
+  if (claimedActiveRows.length === 0) {
+    return {
+      scanned: dueRows.length,
+      claimed,
+      notifiedPolls: 0,
+      skippedDeletedPosts,
+      skippedAlreadyClaimed,
+      notificationsInserted: 0,
+      failedPolls: 0,
+    };
+  }
+
+  // Step 3: Batch-fetch options and distinct voters for all claimed active polls
+  const claimedPollIds = claimedActiveRows.map((r) => r.id);
+  const placeholders = claimedPollIds.map(() => '?').join(', ');
+  const [optionsRes, votersRes] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT id, poll_id, position, label, votes_count
+       FROM post_poll_options
+       WHERE poll_id IN (${placeholders})
+       ORDER BY poll_id ASC, position ASC`,
+    ).bind(...claimedPollIds),
+    env.DB.prepare(
+      `SELECT DISTINCT poll_id, user_id
+       FROM post_poll_votes
+       WHERE poll_id IN (${placeholders})`,
+    ).bind(...claimedPollIds),
+  ]);
+
+  const optionsByPollId = new Map<string, PostPollOptionRow[]>();
+  for (const opt of (optionsRes?.results ?? []) as PostPollOptionRow[]) {
+    const list = optionsByPollId.get(opt.poll_id) ?? [];
+    list.push(opt);
+    optionsByPollId.set(opt.poll_id, list);
+  }
+
+  const votersByPollId = new Map<string, string[]>();
+  for (const vote of (votersRes?.results ?? []) as PollVoterRow[]) {
+    const list = votersByPollId.get(vote.poll_id) ?? [];
+    list.push(vote.user_id);
+    votersByPollId.set(vote.poll_id, list);
+  }
+
+  // Step 4: Fan out notifications with shared realtime & Web Push budgets
+  const sharedRealtimeBudget =
+    options?.realtimeBudget ??
+    createScheduledBatchRealtimeBudget(env, {
+      scope: 'expired-polls-batch',
+      maxSubrequests: options?.maxRealtimeSubrequests,
+    });
+  const sharedWebPushBudget =
+    options?.webPushBudget ??
+    (isWebPushConfigured(env) ? createWebPushFanoutBudget(env) : undefined);
+
+  let notifiedPolls = 0;
+  let notificationsInserted = 0;
+  let failedPolls = 0;
+
+  for (const poll of claimedActiveRows) {
+    const authorId = poll.post_author_id;
+    if (!authorId) {
+      continue;
+    }
+    const pollOptions = optionsByPollId.get(poll.id) ?? [];
+    const voterIds = votersByPollId.get(poll.id) ?? [];
+    const recipientIds = [authorId, ...voterIds];
+    const contentPreview = formatExpiredPollContentPreview({
+      votersCount: poll.voters_count,
+      votesCount: poll.votes_count,
+      options: pollOptions,
+    });
+
+    try {
+      const batchRes = await createOrUpdateNotificationsBatch(env, {
+        recipientIds,
+        actorId: authorId,
+        type: 'poll',
+        postId: poll.post_id,
+        contentPreview,
+        nowIso,
+        realtimeBudget: sharedRealtimeBudget,
+        webPushBudget: sharedWebPushBudget,
+        webPushFetchImpl: options?.webPushFetchImpl,
+      });
+      notifiedPolls += 1;
+      notificationsInserted += batchRes.insertedCount;
+    } catch (err) {
+      failedPolls += 1;
+      console.error('Failed to fan out expired poll notifications:', {
+        pollId: poll.id,
+        postId: poll.post_id,
+        error: err,
+      });
+    }
+  }
+
+  return {
+    scanned: dueRows.length,
+    claimed,
+    notifiedPolls,
+    skippedDeletedPosts,
+    skippedAlreadyClaimed,
+    notificationsInserted,
+    failedPolls,
+  };
 }

@@ -275,6 +275,7 @@ describe('Notification preferences API and write-time filtering', () => {
       quote: true,
       follow: true,
       newPost: true,
+      poll: true,
       onlyFromFollowing: false,
       forNotFollowing: 'accept',
       forNotFollowers: 'accept',
