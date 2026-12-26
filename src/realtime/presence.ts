@@ -150,11 +150,13 @@ export interface HubWebSocketLike {
   close(code?: number, reason?: string): void;
 }
 
-export interface HubContextLike {
+export interface HubContextLike<
+  TWebSocket extends HubWebSocketLike = HubWebSocketLike,
+> {
   storage?: PresenceStorageLike | DurableObjectStorage;
-  getWebSockets(tag?: string): HubWebSocketLike[];
-  getTags?(ws: HubWebSocketLike): string[];
-  acceptWebSocket(ws: HubWebSocketLike, tags?: string[]): void;
+  getWebSockets(tag?: string): TWebSocket[];
+  getTags?(ws: TWebSocket): string[];
+  acceptWebSocket(ws: TWebSocket, tags?: string[]): void;
   waitUntil?(promise: Promise<unknown>): void;
 }
 
@@ -162,9 +164,11 @@ export interface HubEnvLike {
   USER_REALTIME?: DurableObjectNamespace;
 }
 
-export interface CreateWebSocketPairResult {
-  client: HubWebSocketLike;
-  server: HubWebSocketLike;
+export interface CreateWebSocketPairResult<
+  TWebSocket extends HubWebSocketLike = HubWebSocketLike,
+> {
+  client: TWebSocket;
+  server: TWebSocket;
   createUpgradeResponse?: () => Response;
 }
 
@@ -173,20 +177,22 @@ export interface CreateWebSocketPairResult {
  * Supports both per-user WebSocket fan-out hubs and the singleton presence
  * registry instance (`PRESENCE_REGISTRY_DO_NAME`).
  */
-export class UserRealtimeHubController {
-  private readonly ctx: HubContextLike;
+export class UserRealtimeHubController<
+  TWebSocket extends HubWebSocketLike = HubWebSocketLike,
+> {
+  private readonly ctx: HubContextLike<TWebSocket>;
   private readonly env: HubEnvLike;
   private readonly presenceStore: RealtimePresenceStore;
   private readonly lastHeartbeatSyncedAt = new Map<string, number>();
   private readonly nowFn: () => number;
-  private readonly createPair?: () => CreateWebSocketPairResult;
+  private readonly createPair?: () => CreateWebSocketPairResult<TWebSocket>;
 
   constructor(
-    ctx: HubContextLike,
+    ctx: HubContextLike<TWebSocket>,
     env: HubEnvLike,
     options?: {
       nowFn?: () => number;
-      createPair?: () => CreateWebSocketPairResult;
+      createPair?: () => CreateWebSocketPairResult<TWebSocket>;
     },
   ) {
     this.ctx = ctx;
@@ -205,7 +211,7 @@ export class UserRealtimeHubController {
     }
   }
 
-  private getSocketUserId(ws: HubWebSocketLike): string {
+  private getSocketUserId(ws: TWebSocket): string {
     if (typeof this.ctx.getTags === 'function') {
       const tags = this.ctx.getTags(ws);
       if (Array.isArray(tags) && typeof tags[0] === 'string' && tags[0]) {
@@ -399,7 +405,7 @@ export class UserRealtimeHubController {
   }
 
   async webSocketMessage(
-    ws: HubWebSocketLike,
+    ws: TWebSocket,
     message: string | ArrayBuffer,
   ): Promise<void> {
     if (typeof message !== 'string') return;
@@ -431,7 +437,7 @@ export class UserRealtimeHubController {
   }
 
   async webSocketClose(
-    ws: HubWebSocketLike,
+    ws: TWebSocket,
     code: number,
     reason: string,
     _wasClean: boolean,
@@ -452,7 +458,7 @@ export class UserRealtimeHubController {
     }
   }
 
-  async webSocketError(ws: HubWebSocketLike): Promise<void> {
+  async webSocketError(ws: TWebSocket): Promise<void> {
     const userId = this.getSocketUserId(ws);
     try {
       ws.close(1011, 'WebSocket error');
