@@ -100,8 +100,13 @@ import {
   splitEditorTextByMentions,
 } from '@/lib/mentions';
 import { getPerfHook } from '@/lib/perfHook';
+import {
+  resolveComposerDraftPolicies,
+  resolvePostingDefaults,
+  shouldAutoMarkSensitiveMedia,
+  usePostingDefaultsPreference,
+} from '@/lib/postingDefaults';
 import type { PostRedraftPayload } from '@/lib/postRedraft';
-import { getDefaultPostVisibility } from '@/lib/postVisibility';
 import {
   extractUrlsFromContent,
   formatPastedTextWithUrls,
@@ -399,7 +404,9 @@ function hasExtraComposerConfig(
   visibility: PostVisibility,
   defaultVisibility: PostVisibility,
   replyPolicy: ReplyPolicy,
+  defaultReplyPolicy: ReplyPolicy,
   quotePolicy: QuotePolicy,
+  defaultQuotePolicy: QuotePolicy,
 ): boolean {
   return (
     posts.some(
@@ -410,8 +417,8 @@ function hasExtraComposerConfig(
         p.isSensitive,
     ) ||
     visibility !== defaultVisibility ||
-    replyPolicy !== 'everyone' ||
-    quotePolicy !== 'everyone'
+    replyPolicy !== defaultReplyPolicy ||
+    quotePolicy !== defaultQuotePolicy
   );
 }
 
@@ -595,10 +602,8 @@ export function PostComposer({
     let saved: PostDraft | null = null;
     let activeDraftId: string | null = null;
     let savedDrafts: SavedPostDraft[] = [];
-    const fallbackVisibility: PostVisibility =
-      quotedPost?.visibility === 'followers'
-        ? 'followers'
-        : getDefaultPostVisibility(currentUser?.id);
+    const initDefaults = resolvePostingDefaults(currentUser);
+    const isQuotedFollowers = quotedPost?.visibility === 'followers';
 
     if (isMultiDraftMode && userId) {
       const store = readPostDraftList(userId);
@@ -612,18 +617,19 @@ export function PostComposer({
       saved = readPostDraft(draftKey);
     }
 
+    const policies = resolveComposerDraftPolicies({
+      defaults: initDefaults,
+      draft: saved,
+      isQuotingFollowersOnly: isQuotedFollowers,
+    });
+
     if (saved) {
       const { posts: savedPosts, activeIndex: savedActiveIdx } =
         createComposerPostsFromDraft(saved);
       return {
         posts: savedPosts,
         activeIndex: savedActiveIdx,
-        visibility:
-          quotedPost?.visibility === 'followers'
-            ? ('followers' as PostVisibility)
-            : (saved.visibility ?? fallbackVisibility),
-        replyPolicy: saved.replyPolicy ?? ('everyone' as ReplyPolicy),
-        quotePolicy: saved.quotePolicy ?? ('everyone' as QuotePolicy),
+        ...policies,
         restored: true,
         autoPrefilledText: null as string | null,
         activeDraftId,
@@ -634,9 +640,7 @@ export function PostComposer({
       return {
         posts: [createComposerPostItem(initialTagPrefix, [])],
         activeIndex: 0,
-        visibility: fallbackVisibility,
-        replyPolicy: 'everyone' as ReplyPolicy,
-        quotePolicy: 'everyone' as QuotePolicy,
+        ...policies,
         restored: false,
         autoPrefilledText: initialTagPrefix,
         activeDraftId: null as string | null,
@@ -646,9 +650,7 @@ export function PostComposer({
     return {
       posts: [createComposerPostItem('', [])],
       activeIndex: 0,
-      visibility: fallbackVisibility,
-      replyPolicy: 'everyone' as ReplyPolicy,
-      quotePolicy: 'everyone' as QuotePolicy,
+      ...policies,
       restored: false,
       autoPrefilledText: null as string | null,
       activeDraftId: null as string | null,
@@ -956,11 +958,12 @@ export function PostComposer({
     ? restoredQuotedPost
     : (propQuotedPostSummary ?? restoredQuotedPost);
   const isQuotingFollowersOnly = activeQuotedPost?.visibility === 'followers';
-  const defaultVisibility = React.useMemo<PostVisibility>(
-    () =>
-      isQuotingFollowersOnly ? 'followers' : getDefaultPostVisibility(userId),
-    [isQuotingFollowersOnly, userId],
-  );
+  const postingDefaults = usePostingDefaultsPreference(currentUser);
+  const defaultVisibility: PostVisibility = isQuotingFollowersOnly
+    ? 'followers'
+    : postingDefaults.defaultPostVisibility;
+  const { defaultReplyPolicy, defaultQuotePolicy, defaultSensitiveMedia } =
+    postingDefaults;
   const [visibility, setVisibility] = React.useState<PostVisibility>(
     initialDraftBootstrap.visibility,
   );
@@ -1176,7 +1179,9 @@ export function PostComposer({
     visibility,
     defaultVisibility,
     replyPolicy,
+    defaultReplyPolicy,
     quotePolicy,
+    defaultQuotePolicy,
   });
   draftStateRef.current = {
     userId,
@@ -1189,7 +1194,9 @@ export function PostComposer({
     visibility,
     defaultVisibility,
     replyPolicy,
+    defaultReplyPolicy,
     quotePolicy,
+    defaultQuotePolicy,
   };
 
   const { disposeAll: disposeAllQueues } = threadQueues;
@@ -1197,30 +1204,24 @@ export function PostComposer({
   const applyDraftFields = React.useCallback(
     (draft: PostDraft | null) => {
       disposeAllQueues();
+      const policies = resolveComposerDraftPolicies({
+        defaults: postingDefaults,
+        draft,
+        isQuotingFollowersOnly,
+      });
       if (!draft) {
         setThreadPosts([createComposerPostItem('', [])]);
         setActivePostIndex(0);
-        setVisibility(
-          isQuotingFollowersOnly
-            ? 'followers'
-            : getDefaultPostVisibility(userId),
-        );
-        setReplyPolicy('everyone');
-        setQuotePolicy('everyone');
-        return;
+      } else {
+        const { posts, activeIndex } = createComposerPostsFromDraft(draft);
+        setThreadPosts(posts);
+        setActivePostIndex(activeIndex);
       }
-      const { posts, activeIndex } = createComposerPostsFromDraft(draft);
-      setThreadPosts(posts);
-      setActivePostIndex(activeIndex);
-      setVisibility(
-        isQuotingFollowersOnly
-          ? 'followers'
-          : (draft.visibility ?? getDefaultPostVisibility(userId)),
-      );
-      setReplyPolicy(draft.replyPolicy ?? 'everyone');
-      setQuotePolicy(draft.quotePolicy ?? 'everyone');
+      setVisibility(policies.visibility);
+      setReplyPolicy(policies.replyPolicy);
+      setQuotePolicy(policies.quotePolicy);
     },
-    [disposeAllQueues, isQuotingFollowersOnly, userId],
+    [disposeAllQueues, isQuotingFollowersOnly, postingDefaults],
   );
 
   const buildDraftPayloadFromRef = React.useCallback((): PostDraftInput => {
@@ -1436,7 +1437,9 @@ export function PostComposer({
         s.visibility,
         s.defaultVisibility,
         s.replyPolicy,
+        s.defaultReplyPolicy,
         s.quotePolicy,
+        s.defaultQuotePolicy,
       );
 
       if (
@@ -1617,7 +1620,9 @@ export function PostComposer({
           s.visibility,
           s.defaultVisibility,
           s.replyPolicy,
+          s.defaultReplyPolicy,
           s.quotePolicy,
+          s.defaultQuotePolicy,
         );
         const isUnmodifiedPrefill =
           s.threadPosts.length === 1 &&
@@ -1788,11 +1793,9 @@ export function PostComposer({
       autoPrefilledTextRef.current = initialTagPrefix;
       setThreadPosts([createComposerPostItem(initialTagPrefix, [])]);
       setActivePostIndex(0);
-      setVisibility(
-        isQuotingFollowersOnly ? 'followers' : getDefaultPostVisibility(userId),
-      );
-      setReplyPolicy('everyone');
-      setQuotePolicy('everyone');
+      setVisibility(defaultVisibility);
+      setReplyPolicy(defaultReplyPolicy);
+      setQuotePolicy(defaultQuotePolicy);
       setRestoredDraft(false);
       if (autoFocus) {
         pendingCaretRef.current = initialTagPrefix.length;
@@ -1807,9 +1810,11 @@ export function PostComposer({
     draftKey,
     userId,
     isMultiDraftMode,
-    isQuotingFollowersOnly,
     initialTagPrefix,
     autoFocus,
+    defaultVisibility,
+    defaultReplyPolicy,
+    defaultQuotePolicy,
     flushPendingDraftSave,
     applyDraftFields,
   ]);
@@ -1826,7 +1831,9 @@ export function PostComposer({
       visibility,
       defaultVisibility,
       replyPolicy,
+      defaultReplyPolicy,
       quotePolicy,
+      defaultQuotePolicy,
     );
     const isEmptyOrUnmodifiedPrefill =
       !hasExtraConfig &&
@@ -1854,7 +1861,9 @@ export function PostComposer({
     visibility,
     defaultVisibility,
     replyPolicy,
+    defaultReplyPolicy,
     quotePolicy,
+    defaultQuotePolicy,
     autoFocus,
     cancelPendingDraftSave,
     updatePostAtIndex,
@@ -1906,7 +1915,9 @@ export function PostComposer({
       visibility,
       defaultVisibility,
       replyPolicy,
+      defaultReplyPolicy,
       quotePolicy,
+      defaultQuotePolicy,
     );
 
     if (
@@ -1980,7 +1991,9 @@ export function PostComposer({
     visibility,
     defaultVisibility,
     replyPolicy,
+    defaultReplyPolicy,
     quotePolicy,
+    defaultQuotePolicy,
     draftSignature,
     instanceId,
     cancelPendingDraftSave,
@@ -2214,13 +2227,14 @@ export function PostComposer({
           Math.max(0, Math.min(draft.activeIndex, syncedPosts.length - 1)),
         );
       }
-      setVisibility(
-        isQuotingFollowersOnly
-          ? 'followers'
-          : (draft.visibility ?? getDefaultPostVisibility(userId)),
-      );
-      setReplyPolicy(draft.replyPolicy ?? 'everyone');
-      setQuotePolicy(draft.quotePolicy ?? 'everyone');
+      const policies = resolveComposerDraftPolicies({
+        defaults: postingDefaults,
+        draft,
+        isQuotingFollowersOnly,
+      });
+      setVisibility(policies.visibility);
+      setReplyPolicy(policies.replyPolicy);
+      setQuotePolicy(policies.quotePolicy);
     };
 
     const handleDraftSync = (event: Event) => {
@@ -2263,6 +2277,7 @@ export function PostComposer({
     userId,
     isMultiDraftMode,
     isQuotingFollowersOnly,
+    postingDefaults,
     instanceId,
     cancelPendingDraftSave,
     applyDraftFields,
@@ -2286,8 +2301,8 @@ export function PostComposer({
   const hasSensitiveFlag = threadPosts.some((p) => p.isSensitive);
   const hasNonDefaultVisibility =
     !isQuotingFollowersOnly && visibility !== defaultVisibility;
-  const hasNonDefaultReplyPolicy = replyPolicy !== 'everyone';
-  const hasNonDefaultQuotePolicy = quotePolicy !== 'everyone';
+  const hasNonDefaultReplyPolicy = replyPolicy !== defaultReplyPolicy;
+  const hasNonDefaultQuotePolicy = quotePolicy !== defaultQuotePolicy;
   const hasDraftChanges =
     hasTextContent ||
     hasPollConfig ||
@@ -2599,14 +2614,19 @@ export function PostComposer({
     if (activePost.sensitiveManualOverride) {
       return;
     }
-    const hasNonEmptyCw = cwEnabled && contentWarning.trim().length > 0;
-    if (activePost.isSensitive !== hasNonEmptyCw) {
-      setIsSensitive(hasNonEmptyCw);
+    const shouldBeSensitive = shouldAutoMarkSensitiveMedia({
+      cwEnabled,
+      contentWarning,
+      defaultSensitiveMedia,
+    });
+    if (activePost.isSensitive !== shouldBeSensitive) {
+      setIsSensitive(shouldBeSensitive);
     }
   }, [
     hasComposerImages,
     cwEnabled,
     contentWarning,
+    defaultSensitiveMedia,
     activePost.isSensitive,
     activePost.sensitiveManualOverride,
     updateActivePost,
@@ -2647,7 +2667,7 @@ export function PostComposer({
     setVisibility(
       quotedPost?.visibility === 'followers'
         ? 'followers'
-        : getDefaultPostVisibility(userId),
+        : postingDefaults.defaultPostVisibility,
     );
     setLanguage(
       resolveInitialComposerLanguage({
@@ -2696,7 +2716,7 @@ export function PostComposer({
     setVisibility(
       quotedPost?.visibility === 'followers'
         ? 'followers'
-        : getDefaultPostVisibility(userId),
+        : postingDefaults.defaultPostVisibility,
     );
     setError(null);
     resetMentionState();
@@ -2731,6 +2751,7 @@ export function PostComposer({
     resetMentionState,
     resetHashtagState,
     quotedPost?.visibility,
+    postingDefaults.defaultPostVisibility,
     isMultiDraftMode,
     userId,
     instanceId,
@@ -3470,7 +3491,9 @@ export function PostComposer({
         s.visibility,
         s.defaultVisibility,
         s.replyPolicy,
+        s.defaultReplyPolicy,
         s.quotePolicy,
+        s.defaultQuotePolicy,
       );
       const isUnmodifiedPrefill =
         s.threadPosts.length === 1 &&
@@ -4715,6 +4738,11 @@ export function PostComposer({
                           onReplyPolicyChange={setReplyPolicy}
                           quotePolicy={quotePolicy}
                           onQuotePolicyChange={setQuotePolicy}
+                          defaultVisibility={
+                            postingDefaults.defaultPostVisibility
+                          }
+                          defaultReplyPolicy={defaultReplyPolicy}
+                          defaultQuotePolicy={defaultQuotePolicy}
                           isThreadMode={isThreadMode}
                           scheduleEnabled={scheduleEnabled}
                           editingScheduledId={editingScheduledId}

@@ -50,7 +50,10 @@ import {
 } from '../lib/official';
 import { getOrderedUserPinnedPostIds } from '../lib/pinned-posts';
 import { normalizePostSubscriptionPolicy } from '../lib/post-subscriptions';
+import { normalizePostVisibility } from '../lib/post-visibility';
 import { verifyProfileLinksRelMe } from '../lib/profile-link-verify';
+import { normalizeQuotePolicy } from '../lib/quote-policy';
+import { normalizeReplyPolicy } from '../lib/reply-policy';
 import {
   buildModerationListGateSelectColumns,
   DISABLED_MODERATION_LIST_GATE,
@@ -101,6 +104,10 @@ const AUTH_USER_SELECT_COLUMNS = `u.id, u.email, u.nickname, u.avatar_seed, u.cr
   COALESCE(u.following_hide_quotes, 0) AS following_hide_quotes,
   COALESCE(u.preferred_languages_json, '[]') AS preferred_languages_json,
   u.default_post_language,
+  COALESCE(u.default_post_visibility, 'public') AS default_post_visibility,
+  COALESCE(u.default_reply_policy, 'everyone') AS default_reply_policy,
+  COALESCE(u.default_quote_policy, 'everyone') AS default_quote_policy,
+  COALESCE(u.default_sensitive_media, 0) AS default_sensitive_media,
   COALESCE(u.default_comment_sort, 'oldest') AS default_comment_sort,
   COALESCE(up.avatar_url, '') AS avatar_url,
   COALESCE(up.bio, '') AS bio,
@@ -135,6 +142,10 @@ interface UserRow {
   following_hide_quotes?: number | null;
   preferred_languages_json?: string | null;
   default_post_language?: string | null;
+  default_post_visibility?: string | null;
+  default_reply_policy?: string | null;
+  default_quote_policy?: string | null;
+  default_sensitive_media?: number | null;
   default_comment_sort?: string | null;
   status?: string | null;
   created_at: string;
@@ -189,6 +200,10 @@ function mapUserRow(row: UserRow): AuthUser {
       row.preferred_languages_json,
     ),
     defaultPostLanguage: normalizeLanguageCode(row.default_post_language),
+    defaultPostVisibility: normalizePostVisibility(row.default_post_visibility),
+    defaultReplyPolicy: normalizeReplyPolicy(row.default_reply_policy),
+    defaultQuotePolicy: normalizeQuotePolicy(row.default_quote_policy),
+    defaultSensitiveMedia: Boolean(row.default_sensitive_media),
     defaultCommentSort: normalizeCommentSort(row.default_comment_sort),
     createdAt: row.created_at,
   };
@@ -217,6 +232,12 @@ function serializeAuthUser(
     followingHideQuotes: Boolean(merged.followingHideQuotes),
     preferredLanguages: merged.preferredLanguages ?? [],
     defaultPostLanguage: merged.defaultPostLanguage ?? null,
+    defaultPostVisibility: normalizePostVisibility(
+      merged.defaultPostVisibility,
+    ),
+    defaultReplyPolicy: normalizeReplyPolicy(merged.defaultReplyPolicy),
+    defaultQuotePolicy: normalizeQuotePolicy(merged.defaultQuotePolicy),
+    defaultSensitiveMedia: Boolean(merged.defaultSensitiveMedia),
     defaultCommentSort: normalizeCommentSort(merged.defaultCommentSort),
     ...(Array.isArray(merged.pinnedPostIds)
       ? { pinnedPostIds: merged.pinnedPostIds }

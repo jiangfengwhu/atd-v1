@@ -13,9 +13,11 @@ import {
   type UserProfile,
 } from '@/lib/api';
 import {
-  getDefaultPostVisibility,
-  setDefaultPostVisibility,
-} from '@/lib/postVisibility';
+  broadcastPostingDefaultsUpdated,
+  POSTING_DEFAULTS_EVENT,
+  type PostingDefaultsEventDetail,
+  resolvePostingDefaults,
+} from '@/lib/postingDefaults';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 const LazyPostAutoCleanupCard = React.lazy(() =>
@@ -80,9 +82,11 @@ export function PrivacyAccountSection({
   const [disableConfirmOpen, setDisableConfirmOpen] = React.useState(false);
   const [visibilityHintDismissed, setVisibilityHintDismissed] =
     React.useState(false);
-  const [defaultVisibility, setDefaultVisibilityState] = React.useState(() =>
-    getDefaultPostVisibility(user?.id),
+  const [defaultVisibility, setDefaultVisibilityState] = React.useState(
+    () => resolvePostingDefaults(user).defaultPostVisibility,
   );
+  const [defaultVisibilitySaving, setDefaultVisibilitySaving] =
+    React.useState(false);
   const [followRequests, setFollowRequests] = React.useState<
     FollowRequestItem[]
   >([]);
@@ -126,7 +130,12 @@ export function PrivacyAccountSection({
     setIsPrivate(Boolean(user.isPrivate));
     setPostSubscriptionPolicy(user.postSubscriptionPolicy ?? 'followers');
     setSubscriptionPolicyError(null);
-    setDefaultVisibilityState(getDefaultPostVisibility(user.id));
+    setDefaultVisibilityState(
+      resolvePostingDefaults({
+        id: user.id,
+        defaultPostVisibility: user.defaultPostVisibility,
+      }).defaultPostVisibility,
+    );
     setVisibilityHintDismissed(false);
     setDisableConfirmOpen(false);
     setPrivacyError(null);
@@ -136,8 +145,24 @@ export function PrivacyAccountSection({
     user?.id,
     user?.isPrivate,
     user?.postSubscriptionPolicy,
+    user?.defaultPostVisibility,
     loadFollowRequests,
   ]);
+
+  React.useEffect(() => {
+    const userId = user?.id;
+    if (!userId) return;
+    const handleUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<PostingDefaultsEventDetail>).detail;
+      if (!detail || (detail.userId && detail.userId !== userId)) return;
+      if (detail.defaultPostVisibility) {
+        setDefaultVisibilityState(detail.defaultPostVisibility);
+      }
+    };
+    window.addEventListener(POSTING_DEFAULTS_EVENT, handleUpdated);
+    return () =>
+      window.removeEventListener(POSTING_DEFAULTS_EVENT, handleUpdated);
+  }, [user?.id]);
 
   if (!user) return null;
 
@@ -222,10 +247,32 @@ export function PrivacyAccountSection({
     void applyPrivacyChange(!isPrivate, 'keep');
   };
 
-  const handleAdoptFollowersDefaultVisibility = () => {
-    setDefaultPostVisibility('followers', user.id);
-    setDefaultVisibilityState('followers');
-    onNotify?.('已将新动态默认可见性设为「仅关注者」', 'success');
+  const handleAdoptFollowersDefaultVisibility = async () => {
+    if (defaultVisibilitySaving) return;
+    setDefaultVisibilitySaving(true);
+    setPrivacyError(null);
+    try {
+      const res = await api.updatePostingDefaults({
+        defaultPostVisibility: 'followers',
+      });
+      setDefaultVisibilityState(res.defaultPostVisibility);
+      broadcastPostingDefaultsUpdated({
+        userId: user.id,
+        defaultPostVisibility: res.defaultPostVisibility,
+        defaultReplyPolicy: res.defaultReplyPolicy,
+        defaultQuotePolicy: res.defaultQuotePolicy,
+        defaultSensitiveMedia: res.defaultSensitiveMedia,
+      });
+      onNotify?.('已将新动态默认可见性设为「仅关注者」并同步至账号', 'success');
+    } catch (err) {
+      setPrivacyError(
+        err instanceof ApiError
+          ? err.message
+          : '保存默认可见性失败，请稍后重试',
+      );
+    } finally {
+      setDefaultVisibilitySaving(false);
+    }
   };
 
   const handleFollowRequestAction = async (
@@ -314,10 +361,14 @@ export function PrivacyAccountSection({
                     type="button"
                     variant="outline"
                     size="sm"
+                    disabled={defaultVisibilitySaving}
                     data-testid="adopt-followers-visibility-btn"
-                    onClick={handleAdoptFollowersDefaultVisibility}
+                    onClick={() => void handleAdoptFollowersDefaultVisibility()}
                     className="h-7 border-info-border bg-surface px-3 text-xs text-accent-text hover:bg-accent-soft"
                   >
+                    {defaultVisibilitySaving ? (
+                      <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                    ) : null}
                     设为仅关注者
                   </Button>
                   <Button

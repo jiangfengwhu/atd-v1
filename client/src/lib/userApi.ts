@@ -19,10 +19,13 @@ import type {
   PostItem,
   PostSubscribedAccountItem,
   PostSubscriptionPolicy,
+  PostVisibility,
   ProfileLinkVerificationResult,
   ProfileLinkVerificationSummary,
   PublicUserProfile,
+  QuotePolicy,
   ReplyActivityItem,
+  ReplyPolicy,
   UnreadByType,
   UserHoverCardProfile,
   UserProfile,
@@ -194,6 +197,23 @@ export const updateLanguagePreferences = (payload: {
     preferredLanguages: PostLanguageCode[];
     defaultPostLanguage: PostLanguageCode | null;
   }>('/api/users/me/language-preferences', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+
+export const updatePostingDefaults = (payload: {
+  defaultPostVisibility?: PostVisibility;
+  defaultReplyPolicy?: ReplyPolicy;
+  defaultQuotePolicy?: QuotePolicy;
+  defaultSensitiveMedia?: boolean;
+}) =>
+  requestJson<{
+    ok: true;
+    defaultPostVisibility: PostVisibility;
+    defaultReplyPolicy: ReplyPolicy;
+    defaultQuotePolicy: QuotePolicy;
+    defaultSensitiveMedia: boolean;
+  }>('/api/users/me/posting-defaults', {
     method: 'PUT',
     body: JSON.stringify(payload),
   });

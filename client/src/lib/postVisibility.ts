@@ -42,6 +42,8 @@ export function getPostVisibilityOption(
 }
 
 const DEFAULT_VISIBILITY_STORAGE_PREFIX = 'atd_default_post_visibility';
+const DEFAULT_VISIBILITY_MIGRATED_PREFIX =
+  'atd_default_post_visibility_migrated';
 
 function getDefaultVisibilityStorageKey(userId?: string | null): string {
   return userId
@@ -49,10 +51,14 @@ function getDefaultVisibilityStorageKey(userId?: string | null): string {
     : DEFAULT_VISIBILITY_STORAGE_PREFIX;
 }
 
-export function getDefaultPostVisibility(
+function getDefaultVisibilityMigratedKey(userId: string): string {
+  return `${DEFAULT_VISIBILITY_MIGRATED_PREFIX}:${userId}`;
+}
+
+export function getStoredDefaultPostVisibility(
   userId?: string | null,
-): PostVisibility {
-  if (typeof window === 'undefined') return 'public';
+): PostVisibility | null {
+  if (typeof window === 'undefined') return null;
   try {
     const raw = window.localStorage.getItem(
       getDefaultVisibilityStorageKey(userId),
@@ -63,7 +69,13 @@ export function getDefaultPostVisibility(
   } catch {
     // Ignore storage access errors
   }
-  return 'public';
+  return null;
+}
+
+export function getDefaultPostVisibility(
+  userId?: string | null,
+): PostVisibility {
+  return getStoredDefaultPostVisibility(userId) ?? 'public';
 }
 
 export function setDefaultPostVisibility(
@@ -76,6 +88,33 @@ export function setDefaultPostVisibility(
       getDefaultVisibilityStorageKey(userId),
       visibility,
     );
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export function isLegacyDefaultPostVisibilityMigrated(
+  userId?: string | null,
+): boolean {
+  const cleanId = userId?.trim();
+  if (!cleanId || typeof window === 'undefined') return false;
+  try {
+    return (
+      window.localStorage.getItem(getDefaultVisibilityMigratedKey(cleanId)) ===
+      '1'
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function markLegacyDefaultPostVisibilityMigrated(
+  userId?: string | null,
+): void {
+  const cleanId = userId?.trim();
+  if (!cleanId || typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(getDefaultVisibilityMigratedKey(cleanId), '1');
   } catch {
     // Ignore storage access errors
   }

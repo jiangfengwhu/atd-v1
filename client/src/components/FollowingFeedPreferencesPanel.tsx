@@ -12,6 +12,7 @@ import { AccessibilityPreferencesCard } from '@/components/AccessibilityPreferen
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { LanguagePreferencesCard } from '@/components/LanguagePreferencesCard';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import { PostingDefaultsCard } from '@/components/PostingDefaultsCard';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/Switch';
@@ -22,6 +23,7 @@ import {
   type HiddenRepostAccountItem,
   type UserProfile,
 } from '@/lib/api';
+import type { PostingDefaults } from '@/lib/postingDefaults';
 import { emitSafetySync } from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
 
@@ -73,6 +75,7 @@ export interface FollowingFeedPreferencesPanelProps {
     preferredLanguages: PostLanguageCode[];
     defaultPostLanguage: PostLanguageCode | null;
   }) => void;
+  onPostingDefaultsUpdated?: (defaults: PostingDefaults) => void;
   onAccessibilityUpdated?: (requireAltText: boolean) => void;
   onOpenUser: (userId: string) => void;
   onToast?: ShowToastFn;
@@ -83,6 +86,7 @@ export function FollowingFeedPreferencesPanel({
   user,
   onPreferencesUpdated,
   onLanguagePreferencesUpdated,
+  onPostingDefaultsUpdated,
   onAccessibilityUpdated,
   onOpenUser,
   onToast,
@@ -351,6 +355,14 @@ export function FollowingFeedPreferencesPanel({
             })}
           </ul>
         )}
+      </section>
+
+      <section className="space-y-3">
+        <PostingDefaultsCard
+          user={user}
+          onPostingDefaultsUpdated={onPostingDefaultsUpdated}
+          onNotify={(msg, tone = 'info') => onToast?.(msg, tone)}
+        />
       </section>
 
       <section className="space-y-3">
