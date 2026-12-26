@@ -22,6 +22,7 @@
     "tests/auth-prompt-and-continuation.test.ts",
     "tests/client-pagination-seo.test.ts",
     "tests/client-seo-head.test.ts",
+    "tests/comment-sort-state.test.ts",
     "tests/composer-hashtag-emoji.test.ts",
     "tests/csv-import-feedback.test.ts",
     "tests/dm-fetch-dedupe.test.ts",
