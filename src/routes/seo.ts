@@ -1070,6 +1070,7 @@ seoRoutes.get('/robots.txt', (c) => {
     'Allow: /',
     'Disallow: /admin',
     'Allow: /api/uploads/',
+    'Allow: /api/oembed',
     'Disallow: /api/',
     'Disallow: /bookmarks',
     'Disallow: /notifications',

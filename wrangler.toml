@@ -16,6 +16,8 @@ run_worker_first = [
   "/",
   "/posts",
   "/posts/*",
+  "/embed",
+  "/embed/*",
   "/users",
   "/users/*",
   "/topics",
