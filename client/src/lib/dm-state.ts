@@ -216,6 +216,35 @@ export function applyRealtimeDmToConversations(
   };
 }
 
+export interface LocalMessagesReadResult {
+  messages: DirectMessageItem[];
+  changed: boolean;
+}
+
+export function markPeerMessagesReadLocally(
+  messages: DirectMessageItem[],
+  peerId: string,
+  currentUserId: string,
+): LocalMessagesReadResult {
+  let changed = false;
+  const nextMessages = messages.map((msg) => {
+    if (
+      msg.senderId === peerId &&
+      msg.receiverId === currentUserId &&
+      !msg.isRead
+    ) {
+      changed = true;
+      return { ...msg, isRead: true };
+    }
+    return msg;
+  });
+
+  return {
+    messages: changed ? nextMessages : messages,
+    changed,
+  };
+}
+
 export interface LocalReadResult {
   conversations: ConversationItem[];
   found: boolean;

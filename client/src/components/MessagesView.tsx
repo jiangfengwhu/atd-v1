@@ -70,6 +70,7 @@ import {
   getNextDmRecallExpiryDelayMs,
   isScrollNearBottom,
   markConversationReadLocally,
+  markPeerMessagesReadLocally,
   mergeConversationsByPeerId,
   resolveConversationsRefresh,
   resolveDmJumpAction,
@@ -782,6 +783,72 @@ export function MessagesView({
     [handleHighlightTermsChange],
   );
 
+  const syncConversationReadReceipt = React.useCallback(
+    (
+      peerId: string,
+      options?: {
+        markLocalMessages?: boolean;
+        markLocalConversation?: boolean;
+        onConversationMissing?: () => void;
+      },
+    ) => {
+      const markLocalMessages = options?.markLocalMessages ?? true;
+      const markLocalConversation = options?.markLocalConversation ?? true;
+
+      if (markLocalMessages) {
+        setMessages((prev) => {
+          const updated = markPeerMessagesReadLocally(
+            prev,
+            peerId,
+            currentUser.id,
+          );
+          if (!updated.changed) return prev;
+          messagesRef.current = updated.messages;
+          return updated.messages;
+        });
+      }
+
+      conversationsDeduperRef.current.markPeerReadWhileInFlight(peerId);
+
+      if (markLocalConversation) {
+        const localRead = markConversationReadLocally(
+          conversationsRef.current,
+          peerId,
+        );
+        if (localRead.found) {
+          if (localRead.unreadCleared) {
+            conversationsRef.current = localRead.conversations;
+            setConversations(localRead.conversations);
+          }
+          onUnreadUpdated(localRead.totalUnread);
+        } else {
+          options?.onConversationMissing?.();
+        }
+      }
+
+      const requestUserId = currentUser.id;
+      void api
+        .markConversationRead(peerId)
+        .then((readRes) => {
+          if (
+            !isMountedRef.current ||
+            currentUserIdRef.current !== requestUserId
+          ) {
+            return;
+          }
+          setConversations((prev) => {
+            const updated = markConversationReadLocally(prev, peerId);
+            if (!updated.unreadCleared) return prev;
+            conversationsRef.current = updated.conversations;
+            return updated.conversations;
+          });
+          onUnreadUpdated(readRes.totalUnread);
+        })
+        .catch(() => {});
+    },
+    [currentUser.id, onUnreadUpdated],
+  );
+
   const loadThread = React.useCallback(
     async (peerId: string, silent = false) => {
       if (silent && hasNewerMessagesRef.current) {
@@ -897,63 +964,19 @@ export function MessagesView({
         });
 
         if (shouldMarkRead) {
-          setMessages((prev) => {
-            let changed = false;
-            const next = prev.map((m) => {
+          syncConversationReadReceipt(peerId, {
+            onConversationMissing: () => {
               if (
-                m.senderId === peerId &&
-                m.receiverId === currentUser.id &&
-                !m.isRead
+                shouldRefreshConversationsAfterThreadLoad({
+                  foundInConversations: false,
+                  messagesCount: res.messages.length,
+                  hasInFlightConversations: deduper.isInFlight(),
+                })
               ) {
-                changed = true;
-                return { ...m, isRead: true };
+                void loadConversations(true);
               }
-              return m;
-            });
-            if (!changed) return prev;
-            messagesRef.current = next;
-            return next;
+            },
           });
-          deduper.markPeerReadWhileInFlight(peerId);
-          const localRead = markConversationReadLocally(
-            conversationsRef.current,
-            peerId,
-          );
-          if (localRead.found) {
-            if (localRead.unreadCleared) {
-              conversationsRef.current = localRead.conversations;
-              setConversations(localRead.conversations);
-            }
-            onUnreadUpdated(localRead.totalUnread);
-          } else if (
-            shouldRefreshConversationsAfterThreadLoad({
-              foundInConversations: localRead.found,
-              messagesCount: res.messages.length,
-              hasInFlightConversations: deduper.isInFlight(),
-            })
-          ) {
-            void loadConversations(true);
-          }
-
-          const requestUserId = currentUser.id;
-          void api
-            .markConversationRead(peerId)
-            .then((readRes) => {
-              if (
-                !isMountedRef.current ||
-                currentUserIdRef.current !== requestUserId
-              ) {
-                return;
-              }
-              setConversations((prev) => {
-                const updated = markConversationReadLocally(prev, peerId);
-                if (!updated.unreadCleared) return prev;
-                conversationsRef.current = updated.conversations;
-                return updated.conversations;
-              });
-              onUnreadUpdated(readRes.totalUnread);
-            })
-            .catch(() => {});
         } else if (
           shouldRefreshConversationsAfterThreadLoad({
             foundInConversations,
@@ -977,7 +1000,7 @@ export function MessagesView({
         }
       }
     },
-    [currentUser.id, loadConversations, onUnreadUpdated],
+    [currentUser.id, loadConversations, syncConversationReadReceipt],
   );
 
   useSafetySync((event) => {
@@ -1373,59 +1396,9 @@ export function MessagesView({
         return;
       }
 
-      setMessages((prev) => {
-        let changed = false;
-        const next = prev.map((m) => {
-          if (
-            m.senderId === peerId &&
-            m.receiverId === currentUser.id &&
-            !m.isRead
-          ) {
-            changed = true;
-            return { ...m, isRead: true };
-          }
-          return m;
-        });
-        if (!changed) return prev;
-        messagesRef.current = next;
-        return next;
-      });
-
-      const deduper = conversationsDeduperRef.current;
-      deduper.markPeerReadWhileInFlight(peerId);
-      const localRead = markConversationReadLocally(
-        conversationsRef.current,
-        peerId,
-      );
-      if (localRead.found) {
-        if (localRead.unreadCleared) {
-          conversationsRef.current = localRead.conversations;
-          setConversations(localRead.conversations);
-        }
-        onUnreadUpdated(localRead.totalUnread);
-      }
-
-      const requestUserId = currentUser.id;
-      void api
-        .markConversationRead(peerId)
-        .then((readRes) => {
-          if (
-            !isMountedRef.current ||
-            currentUserIdRef.current !== requestUserId
-          ) {
-            return;
-          }
-          setConversations((prev) => {
-            const updated = markConversationReadLocally(prev, peerId);
-            if (!updated.unreadCleared) return prev;
-            conversationsRef.current = updated.conversations;
-            return updated.conversations;
-          });
-          onUnreadUpdated(readRes.totalUnread);
-        })
-        .catch(() => {});
+      syncConversationReadReceipt(peerId);
     },
-    [currentUser.id, onUnreadUpdated],
+    [currentUser.id, syncConversationReadReceipt],
   );
 
   React.useEffect(() => {
@@ -1517,26 +1490,10 @@ export function MessagesView({
             }
           }
           if (shouldMarkRead) {
-            conversationsDeduperRef.current.markPeerReadWhileInFlight(peerId);
-            const requestUserId = currentUser.id;
-            void api
-              .markConversationRead(peerId)
-              .then((readRes) => {
-                if (
-                  !isMountedRef.current ||
-                  currentUserIdRef.current !== requestUserId
-                ) {
-                  return;
-                }
-                setConversations((prev) => {
-                  const updated = markConversationReadLocally(prev, peerId);
-                  if (!updated.unreadCleared) return prev;
-                  conversationsRef.current = updated.conversations;
-                  return updated.conversations;
-                });
-                onUnreadUpdated(readRes.totalUnread);
-              })
-              .catch(() => {});
+            syncConversationReadReceipt(peerId, {
+              markLocalMessages: true,
+              markLocalConversation: false,
+            });
           }
         }
 
@@ -1710,6 +1667,7 @@ export function MessagesView({
     loadConversations,
     loadThread,
     onUnreadUpdated,
+    syncConversationReadReceipt,
   ]);
 
   React.useLayoutEffect(() => {

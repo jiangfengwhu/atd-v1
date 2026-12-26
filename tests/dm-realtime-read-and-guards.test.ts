@@ -10,6 +10,7 @@ import {
   canChangeConfirmDialogOpen,
   getDmPrivacyPopoverMode,
   markConversationReadLocally,
+  markPeerMessagesReadLocally,
   type ScrollMetrics,
   shouldFetchDmPrivacy,
   shouldMarkRealtimeDmRead,
@@ -298,6 +299,102 @@ describe('DM realtime read gating & error/dialog state guards', () => {
       });
       assert.equal(readNew.foundPeer, true);
       assert.equal(readNew.conversations[0].unreadCount, 0);
+    });
+  });
+
+  describe('markPeerMessagesReadLocally', () => {
+    it('returns the original array reference when there are no unread messages from target peer', () => {
+      const empty: DirectMessageItem[] = [];
+      const emptyResult = markPeerMessagesReadLocally(empty, 'peer-1', 'me');
+      assert.equal(emptyResult.changed, false);
+      assert.equal(emptyResult.messages, empty);
+
+      const alreadyRead = [
+        makeMessage({
+          id: 'm-read-1',
+          senderId: 'peer-1',
+          receiverId: 'me',
+          isRead: true,
+        }),
+        makeMessage({
+          id: 'm-own-unread',
+          senderId: 'me',
+          receiverId: 'peer-1',
+          isRead: false,
+        }),
+        makeMessage({
+          id: 'm-other-peer-unread',
+          senderId: 'peer-2',
+          receiverId: 'me',
+          isRead: false,
+        }),
+      ];
+      const noChangeResult = markPeerMessagesReadLocally(
+        alreadyRead,
+        'peer-1',
+        'me',
+      );
+      assert.equal(noChangeResult.changed, false);
+      assert.equal(noChangeResult.messages, alreadyRead);
+    });
+
+    it('marks only target peer unread incoming messages as read without mutating input or unrelated messages', () => {
+      const targetUnread = makeMessage({
+        id: 'm-target-unread',
+        senderId: 'peer-1',
+        receiverId: 'me',
+        isRead: false,
+      });
+      const targetAlreadyRead = makeMessage({
+        id: 'm-target-read',
+        senderId: 'peer-1',
+        receiverId: 'me',
+        isRead: true,
+      });
+      const ownUnread = makeMessage({
+        id: 'm-own-unread',
+        senderId: 'me',
+        receiverId: 'peer-1',
+        isRead: false,
+      });
+      const otherPeerUnread = makeMessage({
+        id: 'm-other-peer-unread',
+        senderId: 'peer-2',
+        receiverId: 'me',
+        isRead: false,
+      });
+      const wrongReceiver = makeMessage({
+        id: 'm-wrong-receiver',
+        senderId: 'peer-1',
+        receiverId: 'someone-else',
+        isRead: false,
+      });
+
+      const original = [
+        targetUnread,
+        targetAlreadyRead,
+        ownUnread,
+        otherPeerUnread,
+        wrongReceiver,
+      ];
+
+      const result = markPeerMessagesReadLocally(original, 'peer-1', 'me');
+
+      assert.equal(result.changed, true);
+      assert.notEqual(result.messages, original);
+      // Original message object is not mutated
+      assert.equal(targetUnread.isRead, false);
+      // Only targetUnread is updated
+      assert.equal(result.messages[0].isRead, true);
+      assert.equal(result.messages[0].id, 'm-target-unread');
+      // All other items keep their exact references and isRead flags
+      assert.equal(result.messages[1], targetAlreadyRead);
+      assert.equal(result.messages[2], ownUnread);
+      assert.equal(result.messages[2].isRead, false);
+      assert.equal(result.messages[3], otherPeerUnread);
+      assert.equal(result.messages[3].isRead, false);
+      assert.equal(result.messages[4], wrongReceiver);
+      assert.equal(result.messages[4].isRead, false);
     });
   });
 
