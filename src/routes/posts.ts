@@ -27,10 +27,15 @@ import { runInBackground } from '../lib/background';
 import { projectProtectedContent } from '../lib/content-protection';
 import { USER_SESSION_COOKIE, USER_SESSION_VAULT_COOKIE } from '../lib/cookies';
 import {
-  getDmRequestCount,
-  syncDmConversationStatesOnSend,
+  buildDmConversationStatePreflightStatements,
+  buildDmRequestCountsBatchStatement,
+  parseUserCountResultMap,
+  prepareDmConversationStateWrites,
 } from '../lib/dm-conversation-state';
-import { checkDmPermissionsBatch } from '../lib/dm-privacy';
+import {
+  buildDmPermissionsBatchStatements,
+  parseDmPermissionsBatchResults,
+} from '../lib/dm-privacy';
 import {
   buildFeedbackTicketsStatementsForPostIds,
   buildTicketEventsStatementsForCommentIds,
@@ -154,6 +159,7 @@ import {
   buildActiveMutedWordsStatement,
   buildAuthorVisibilityFilter,
   buildCommentMutedWordsFilter,
+  buildHasBlockBetweenStatement,
   buildPostMutedWordsFilter,
   DISABLED_MODERATION_LIST_GATE,
   hasBlockBetween,
@@ -186,7 +192,10 @@ import {
   getSessionUser,
   getSessionUserForFeed,
 } from './auth';
-import { buildConversationKey, getMessagesUnreadCount } from './messages';
+import {
+  buildConversationKey,
+  buildMessagesUnreadCountsBatchStatement,
+} from './messages';
 
 export const POST_EDIT_NOTIFICATION_MAX_RECIPIENTS = 200;
 
@@ -5127,7 +5136,7 @@ postRoutes.post('/:id/share-dm', async (c) => {
   const postId = c.req.param('id');
   const recipientPlaceholders = uniqueRecipients.map(() => '?').join(', ');
 
-  const [postRow, recipientRows] = await Promise.all([
+  const [postRes, recipientRows] = await c.env.DB.batch([
     c.env.DB.prepare(
       `SELECT p.id, p.content, p.image_url, p.created_at,
               p.visibility, p.content_warning, p.is_sensitive,
@@ -5141,9 +5150,14 @@ postRoutes.post('/:id/share-dm', async (c) => {
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
        WHERE p.id = ?
        LIMIT 1`,
-    )
-      .bind(postId)
-      .first<{
+    ).bind(postId),
+    c.env.DB.prepare(
+      `SELECT id, nickname FROM users WHERE id IN (${recipientPlaceholders})`,
+    ).bind(...uniqueRecipients),
+  ]);
+
+  const postRow = postRes.results?.[0] as
+    | {
         id: string;
         content: string;
         image_url: string;
@@ -5157,13 +5171,8 @@ postRoutes.post('/:id/share-dm', async (c) => {
         author_avatar_url: string;
         author_is_official: number;
         author_official_badge: string;
-      }>(),
-    c.env.DB.prepare(
-      `SELECT id, nickname FROM users WHERE id IN (${recipientPlaceholders})`,
-    )
-      .bind(...uniqueRecipients)
-      .all<{ id: string; nickname: string }>(),
-  ]);
+      }
+    | undefined;
 
   if (!postRow) {
     return c.json({ error: '动态不存在或已被删除' }, 404);
@@ -5171,39 +5180,180 @@ postRoutes.post('/:id/share-dm', async (c) => {
 
   const postVisibility = normalizePostVisibility(postRow.visibility);
 
-  if (user.id !== postRow.author_id) {
-    const [senderBlockedWithAuthor, senderCanViewPost] = await Promise.all([
-      hasBlockBetween(c.env.DB, user.id, postRow.author_id),
-      checkPostViewAccess(c.env.DB, {
-        postId: postRow.id,
-        postAuthorId: postRow.author_id,
-        visibility: postVisibility,
-        viewerId: user.id,
-      }),
-    ]);
+  const recipientNameMap = new Map<string, string>();
+  for (const r of (recipientRows.results ?? []) as Array<{
+    id: string;
+    nickname: string;
+  }>) {
+    recipientNameMap.set(r.id, r.nickname);
+  }
+  const allRecipientsExist = recipientNameMap.size === uniqueRecipients.length;
+  const senderIsAuthor = user.id === postRow.author_id;
+
+  if (senderIsAuthor && !allRecipientsExist) {
+    return c.json({ error: '部分接收好友不存在' }, 404);
+  }
+
+  const nonAuthorRecipients = uniqueRecipients.filter(
+    (id) => id !== postRow.author_id,
+  );
+
+  // Build RTT 3 combined preflight batch:
+  // sender visibility + DM permissions + recipient post visibility + DM conversation state preflight
+  const preflightStatements: D1PreparedStatement[] = [];
+  let senderBlockIdx = -1;
+  let senderFollowIdx = -1;
+  let senderMentionIdx = -1;
+
+  if (!senderIsAuthor) {
+    senderBlockIdx = preflightStatements.length;
+    preflightStatements.push(
+      buildHasBlockBetweenStatement(c.env.DB, user.id, postRow.author_id),
+    );
+    if (postVisibility === 'followers') {
+      senderFollowIdx = preflightStatements.length;
+      preflightStatements.push(
+        c.env.DB.prepare(
+          'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
+        ).bind(user.id, postRow.author_id),
+      );
+      senderMentionIdx = preflightStatements.length;
+      preflightStatements.push(
+        c.env.DB.prepare(
+          'SELECT 1 AS ok FROM post_mentions WHERE post_id = ? AND mentioned_user_id = ? LIMIT 1',
+        ).bind(postRow.id, user.id),
+      );
+    }
+  }
+
+  let dmPermStartIdx = -1;
+  let recipientAuthorBlocksIdx = -1;
+  let recipientFollowsAuthorIdx = -1;
+  let recipientMentionedIdx = -1;
+  let statePreflightStartIdx = -1;
+  const statePreflight = allRecipientsExist
+    ? buildDmConversationStatePreflightStatements(c.env.DB, {
+        senderId: user.id,
+        recipientIds: uniqueRecipients,
+        includeProfilesAndFollows: false,
+      })
+    : null;
+
+  if (allRecipientsExist) {
+    dmPermStartIdx = preflightStatements.length;
+    preflightStatements.push(
+      ...buildDmPermissionsBatchStatements(c.env.DB, user.id, uniqueRecipients),
+    );
+
+    if (nonAuthorRecipients.length > 0) {
+      const nonAuthorPlaceholders = nonAuthorRecipients
+        .map(() => '?')
+        .join(', ');
+      recipientAuthorBlocksIdx = preflightStatements.length;
+      preflightStatements.push(
+        c.env.DB.prepare(
+          `SELECT blocker_id, blocked_id
+           FROM user_blocks
+           WHERE (blocker_id = ? AND blocked_id IN (${nonAuthorPlaceholders}))
+              OR (blocked_id = ? AND blocker_id IN (${nonAuthorPlaceholders}))`,
+        ).bind(
+          postRow.author_id,
+          ...nonAuthorRecipients,
+          postRow.author_id,
+          ...nonAuthorRecipients,
+        ),
+      );
+
+      if (postVisibility === 'followers') {
+        // When sender IS the author, DM permission preflight already queried
+        // user_follows(following_id = user.id, follower_id IN (...)), so reuse it!
+        if (!senderIsAuthor) {
+          recipientFollowsAuthorIdx = preflightStatements.length;
+          preflightStatements.push(
+            c.env.DB.prepare(
+              `SELECT follower_id
+               FROM user_follows
+               WHERE following_id = ? AND follower_id IN (${nonAuthorPlaceholders})`,
+            ).bind(postRow.author_id, ...nonAuthorRecipients),
+          );
+        }
+        recipientMentionedIdx = preflightStatements.length;
+        preflightStatements.push(
+          c.env.DB.prepare(
+            `SELECT mentioned_user_id
+             FROM post_mentions
+             WHERE post_id = ? AND mentioned_user_id IN (${nonAuthorPlaceholders})`,
+          ).bind(postRow.id, ...nonAuthorRecipients),
+        );
+      }
+    }
+
+    if (statePreflight) {
+      statePreflightStartIdx = preflightStatements.length;
+      preflightStatements.push(...statePreflight.statements);
+    }
+  }
+
+  const preflightResults =
+    preflightStatements.length > 0
+      ? await c.env.DB.batch(preflightStatements)
+      : [];
+
+  // 1) Check sender visibility (403) before missing recipients (404)
+  if (!senderIsAuthor) {
+    const senderBlockedWithAuthor = Boolean(
+      (
+        preflightResults[senderBlockIdx]?.results?.[0] as
+          | { ok?: number }
+          | undefined
+      )?.ok,
+    );
+    const senderCanViewPost = canViewPostVisibility({
+      visibility: postVisibility,
+      postAuthorId: postRow.author_id,
+      viewerId: user.id,
+      viewerFollowsAuthor:
+        senderFollowIdx >= 0
+          ? Boolean(
+              (
+                preflightResults[senderFollowIdx]?.results?.[0] as
+                  | { ok?: number }
+                  | undefined
+              )?.ok,
+            )
+          : false,
+      viewerIsMentioned:
+        senderMentionIdx >= 0
+          ? Boolean(
+              (
+                preflightResults[senderMentionIdx]?.results?.[0] as
+                  | { ok?: number }
+                  | undefined
+              )?.ok,
+            )
+          : false,
+    });
     if (senderBlockedWithAuthor || !senderCanViewPost) {
       return c.json({ error: '由于隐私或权限限制，暂时无法分享该动态' }, 403);
     }
   }
 
-  const recipientNameMap = new Map<string, string>();
-  for (const r of recipientRows.results ?? []) {
-    recipientNameMap.set(r.id, r.nickname);
-  }
-  if (recipientNameMap.size !== uniqueRecipients.length) {
+  // 2) Check missing recipients (404)
+  if (!allRecipientsExist || !statePreflight) {
     return c.json({ error: '部分接收好友不存在' }, 404);
   }
 
-  const permissionMap = await checkDmPermissionsBatch(
-    c.env.DB,
+  // 3) Check batch DM permissions (403)
+  const dmPermPreflight = parseDmPermissionsBatchResults(
     user.id,
     uniqueRecipients,
+    preflightResults.slice(dmPermStartIdx, dmPermStartIdx + 3),
   );
   const disallowed = uniqueRecipients
     .map((id) => ({
       id,
       nickname: recipientNameMap.get(id) ?? id,
-      permission: permissionMap.get(id),
+      permission: dmPermPreflight.permissions.get(id),
     }))
     .filter((entry) => entry.permission && !entry.permission.canMessage);
 
@@ -5223,43 +5373,11 @@ postRoutes.post('/:id/share-dm', async (c) => {
     );
   }
 
-  const nonAuthorRecipients = uniqueRecipients.filter(
-    (id) => id !== postRow.author_id,
-  );
+  // 4) Check recipient post visibility (403)
   if (nonAuthorRecipients.length > 0) {
-    const nonAuthorPlaceholders = nonAuthorRecipients.map(() => '?').join(', ');
-    const accessChecks = [
-      c.env.DB.prepare(
-        `SELECT blocker_id, blocked_id
-         FROM user_blocks
-         WHERE (blocker_id = ? AND blocked_id IN (${nonAuthorPlaceholders}))
-            OR (blocked_id = ? AND blocker_id IN (${nonAuthorPlaceholders}))`,
-      ).bind(
-        postRow.author_id,
-        ...nonAuthorRecipients,
-        postRow.author_id,
-        ...nonAuthorRecipients,
-      ),
-    ];
-
-    if (postVisibility === 'followers') {
-      accessChecks.push(
-        c.env.DB.prepare(
-          `SELECT follower_id
-           FROM user_follows
-           WHERE following_id = ? AND follower_id IN (${nonAuthorPlaceholders})`,
-        ).bind(postRow.author_id, ...nonAuthorRecipients),
-        c.env.DB.prepare(
-          `SELECT mentioned_user_id
-           FROM post_mentions
-           WHERE post_id = ? AND mentioned_user_id IN (${nonAuthorPlaceholders})`,
-        ).bind(postRow.id, ...nonAuthorRecipients),
-      );
-    }
-
-    const accessResults = await c.env.DB.batch(accessChecks);
     const blockedWithAuthorSet = new Set<string>();
-    for (const row of (accessResults[0]?.results ?? []) as Array<{
+    for (const row of (preflightResults[recipientAuthorBlocksIdx]?.results ??
+      []) as Array<{
       blocker_id: string;
       blocked_id: string;
     }>) {
@@ -5273,15 +5391,25 @@ postRoutes.post('/:id/share-dm', async (c) => {
     const followsAuthorSet = new Set<string>();
     const mentionedSet = new Set<string>();
     if (postVisibility === 'followers') {
-      for (const row of (accessResults[1]?.results ?? []) as Array<{
-        follower_id: string;
-      }>) {
-        followsAuthorSet.add(row.follower_id);
+      if (senderIsAuthor) {
+        for (const followerId of dmPermPreflight.followsSenderSet) {
+          followsAuthorSet.add(followerId);
+        }
+      } else if (recipientFollowsAuthorIdx >= 0) {
+        for (const row of (preflightResults[recipientFollowsAuthorIdx]
+          ?.results ?? []) as Array<{
+          follower_id: string;
+        }>) {
+          followsAuthorSet.add(row.follower_id);
+        }
       }
-      for (const row of (accessResults[2]?.results ?? []) as Array<{
-        mentioned_user_id: string;
-      }>) {
-        mentionedSet.add(row.mentioned_user_id);
+      if (recipientMentionedIdx >= 0) {
+        for (const row of (preflightResults[recipientMentionedIdx]?.results ??
+          []) as Array<{
+          mentioned_user_id: string;
+        }>) {
+          mentionedSet.add(row.mentioned_user_id);
+        }
       }
     }
 
@@ -5363,7 +5491,20 @@ postRoutes.post('/:id/share-dm', async (c) => {
     createdAt: string;
   }> = [];
 
-  const statements = [];
+  const { writeStatements: dmStateWriteStatements, outcome: dmStateOutcome } =
+    prepareDmConversationStateWrites(c.env.DB, {
+      senderId: user.id,
+      uniqueRecipientIds: statePreflight.uniqueRecipientIds,
+      nowIso,
+      preflightResults: preflightResults.slice(
+        statePreflightStartIdx,
+        statePreflightStartIdx + statePreflight.statements.length,
+      ),
+      policyMap: dmPermPreflight.policyMap,
+      followsSenderSet: dmPermPreflight.followsSenderSet,
+    });
+
+  const statements: D1PreparedStatement[] = [...dmStateWriteStatements];
   for (const recipientId of uniqueRecipients) {
     const msgId = crypto.randomUUID();
     const convKey = buildConversationKey(user.id, recipientId);
@@ -5392,13 +5533,15 @@ postRoutes.post('/:id/share-dm', async (c) => {
     });
   }
 
+  const metricsStmtIdx = statements.length;
   statements.push(
     c.env.DB.prepare(
       `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
        VALUES (?, 0, 0, ?, ?)
        ON CONFLICT(post_id) DO UPDATE SET
          shares_count = post_metrics.shares_count + excluded.shares_count,
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at
+       RETURNING shares_count`,
     ).bind(postId, uniqueRecipients.length, nowIso),
     buildTopicHeatDeltaStatement(
       c.env.DB,
@@ -5408,19 +5551,10 @@ postRoutes.post('/:id/share-dm', async (c) => {
     ),
   );
 
-  const dmStateOutcome = await syncDmConversationStatesOnSend(c.env.DB, {
-    senderId: user.id,
-    recipientIds: uniqueRecipients,
-    nowIso,
-  });
-
-  await c.env.DB.batch(statements);
-
-  const metrics = await c.env.DB.prepare(
-    'SELECT shares_count FROM post_metrics WHERE post_id = ? LIMIT 1',
-  )
-    .bind(postId)
-    .first<{ shares_count: number }>();
+  const writeResults = await c.env.DB.batch(statements);
+  const metrics = writeResults[metricsStmtIdx]?.results?.[0] as
+    | { shares_count: number }
+    | undefined;
 
   const senderPayload = {
     id: user.id,
@@ -5433,26 +5567,21 @@ postRoutes.post('/:id/share-dm', async (c) => {
   runInBackground(
     c,
     async () => {
-      const [
-        senderUnread,
-        senderRequestCount,
-        receiverUnreads,
-        receiverRequestCounts,
-      ] = await Promise.all([
-        getMessagesUnreadCount(c.env.DB, user.id),
-        getDmRequestCount(c.env.DB, user.id),
-        Promise.all(
-          createdMessages.map((m) =>
-            getMessagesUnreadCount(c.env.DB, m.receiverId),
-          ),
-        ),
-        Promise.all(
-          createdMessages.map((m) => getDmRequestCount(c.env.DB, m.receiverId)),
-        ),
+      const countUserIds = [
+        user.id,
+        ...createdMessages.map((m) => m.receiverId),
+      ];
+      const [unreadCountsRes, requestCountsRes] = await c.env.DB.batch([
+        buildMessagesUnreadCountsBatchStatement(c.env.DB, countUserIds),
+        buildDmRequestCountsBatchStatement(c.env.DB, countUserIds),
       ]);
+      const unreadMap = parseUserCountResultMap(unreadCountsRes);
+      const requestCountMap = parseUserCountResultMap(requestCountsRes);
+      const senderUnread = unreadMap.get(user.id) ?? 0;
+      const senderRequestCount = requestCountMap.get(user.id) ?? 0;
 
       const pushResults = await Promise.all(
-        createdMessages.flatMap((msg, idx) => {
+        createdMessages.flatMap((msg) => {
           const receiverState = dmStateOutcome.recipients.get(
             msg.receiverId,
           ) ?? {
@@ -5468,10 +5597,10 @@ postRoutes.post('/:id/share-dm', async (c) => {
                   message: msg,
                   sender: senderPayload,
                   receiverId: msg.receiverId,
-                  totalUnread: receiverUnreads[idx] ?? 0,
+                  totalUnread: unreadMap.get(msg.receiverId) ?? 0,
                   requestStatus: receiverState.requestStatus,
                   isMuted: receiverState.isMuted,
-                  requestCount: receiverRequestCounts[idx] ?? 0,
+                  requestCount: requestCountMap.get(msg.receiverId) ?? 0,
                 })
               : Promise.resolve({ ok: false as const, delivered: 0 }),
             pushUserEvent(c.env, user.id, {
