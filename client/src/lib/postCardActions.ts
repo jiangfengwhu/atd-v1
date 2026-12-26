@@ -7,6 +7,7 @@ export interface PostCardAuthorAndSafetyCallbacks {
   onBlockAuthor?: (author: PostItem['author']) => void;
   onReportPost?: (post: PostItem) => void;
   onEditPost?: (post: PostItem) => void;
+  onDeleteAndRedraftPost?: (post: PostItem) => void;
   onDeletePost?: (post: PostItem) => void;
   onTogglePin?: (post: PostItem) => void;
   onViewHistory?: (post: PostItem) => void;
@@ -33,6 +34,9 @@ export function buildPostCardAuthorAndSafetyProps(
   }
   if (callbacks.onEditPost) {
     props.onEditPost = callbacks.onEditPost;
+  }
+  if (callbacks.onDeleteAndRedraftPost) {
+    props.onDeleteAndRedraftPost = callbacks.onDeleteAndRedraftPost;
   }
   if (callbacks.onDeletePost) {
     props.onDeletePost = callbacks.onDeletePost;

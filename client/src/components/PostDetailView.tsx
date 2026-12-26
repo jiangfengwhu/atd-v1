@@ -41,6 +41,7 @@ import {
   Pin,
   PinOff,
   RefreshCw,
+  RotateCcw,
   Trash2,
   UserCheck,
   Users,
@@ -229,6 +230,7 @@ interface PostDetailViewProps {
   onRequireAuth: RequireAuthHandler;
   onPostUpdated: (post: PostItem, meta?: PostDetailUpdateMeta) => void;
   onPostDeleted: (postId: string) => void;
+  onDeleteAndRedraftPost?: (post: PostItem) => void;
   onQuotePost?: (post: PostItem) => void;
   onDetachQuote?: (
     quotedPostId: string,
@@ -890,6 +892,7 @@ export function PostDetailView({
   onRequireAuth,
   onPostUpdated,
   onPostDeleted,
+  onDeleteAndRedraftPost,
   onQuotePost,
   onDetachQuote,
   onRestoreQuote,
@@ -3288,6 +3291,22 @@ export function PostDetailView({
                                   <Pencil className="h-3.5 w-3.5" />
                                   编辑
                                 </Button>
+                                {onDeleteAndRedraftPost && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    data-testid="redraft-post-button"
+                                    onClick={() => onDeleteAndRedraftPost(post)}
+                                    disabled={
+                                      deleting || editingBusy || togglingPin
+                                    }
+                                    className="shrink-0 text-warning-fg hover:bg-warning-bg hover:text-warning-fg"
+                                  >
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                    删除并重新编辑
+                                  </Button>
+                                )}
                                 <Button
                                   type="button"
                                   size="sm"

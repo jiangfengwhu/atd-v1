@@ -16,6 +16,7 @@ import {
   Pin,
   PinOff,
   Repeat2,
+  RotateCcw,
   Rss,
   Trash2,
   Volume2,
@@ -57,6 +58,7 @@ export interface SafetyActionMenuProps {
   onTogglePin?: () => void;
   onPinnedQuotaFull?: () => void;
   onEdit?: () => void;
+  onDeleteAndRedraft?: () => void;
   onDelete?: () => void;
   onMute?: () => void;
   onUnmute?: () => void;
@@ -97,6 +99,7 @@ export function SafetyActionMenu({
   onTogglePin,
   onPinnedQuotaFull,
   onEdit,
+  onDeleteAndRedraft,
   onDelete,
   onMute,
   onUnmute,
@@ -146,6 +149,7 @@ export function SafetyActionMenu({
     hasThreadMuteAction ||
     Boolean(onTogglePin) ||
     Boolean(onEdit) ||
+    Boolean(onDeleteAndRedraft) ||
     Boolean(onDelete) ||
     hasMuteAction ||
     hasBlockAction ||
@@ -284,6 +288,23 @@ export function SafetyActionMenu({
             >
               <Pencil className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
               <span>编辑</span>
+            </button>
+          )}
+
+          {onDeleteAndRedraft && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="post-card-redraft-action"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                onDeleteAndRedraft();
+              }}
+              className="flex w-full items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2 text-left text-xs font-semibold text-warning-fg transition hover:bg-warning-bg"
+            >
+              <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+              <span>删除并重新编辑</span>
             </button>
           )}
 

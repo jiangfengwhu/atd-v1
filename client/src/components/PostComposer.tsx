@@ -99,6 +99,7 @@ import {
   splitEditorTextByMentions,
 } from '@/lib/mentions';
 import { getPerfHook } from '@/lib/perfHook';
+import type { PostRedraftPayload } from '@/lib/postRedraft';
 import { getDefaultPostVisibility } from '@/lib/postVisibility';
 import {
   extractUrlsFromContent,
@@ -545,6 +546,8 @@ export interface PostComposerProps {
   autoFocus?: boolean;
   initialHandoff?: ComposerInitialHandoff | null;
   onInitialHandoffConsumed?: () => void;
+  redraftPayload?: PostRedraftPayload | null;
+  onRedraftPayloadConsumed?: () => void;
   onCreated: (post: PostItem) => void;
   onCancel?: () => void;
   onUnsavedMediaChange?: (state: ComposerUnsavedMediaState) => void;
@@ -563,6 +566,8 @@ export function PostComposer({
   autoFocus = false,
   initialHandoff = null,
   onInitialHandoffConsumed,
+  redraftPayload = null,
+  onRedraftPayloadConsumed,
   onCreated,
   onCancel,
   onUnsavedMediaChange,
@@ -970,11 +975,12 @@ export function PostComposer({
     initialDraftBootstrap.quotePolicy,
   );
   const defaultPostLanguage = useDefaultPostLanguagePreference(currentUser);
+  const redraftLanguageAppliedRef = React.useRef(false);
   const [language, setLanguage] = React.useState<PostLanguageCode | ''>(() =>
     resolveInitialComposerLanguage(currentUser),
   );
   React.useEffect(() => {
-    if (editingScheduledId) return;
+    if (editingScheduledId || redraftLanguageAppliedRef.current) return;
     setLanguage(
       resolveInitialComposerLanguage({
         id: userId,
@@ -1746,6 +1752,7 @@ export function PostComposer({
     flushPendingDraftSave();
     prevDraftKeyRef.current = draftKey;
     skipNextPersistRef.current = true;
+    redraftLanguageAppliedRef.current = false;
     draftStateRef.current.editingScheduledId = null;
     setEditingScheduledId(null);
     setScheduleEnabled(false);
@@ -3422,6 +3429,125 @@ export function PostComposer({
 
     actions.onInitialHandoffConsumed?.();
   }, [initialHandoff]);
+
+  const consumedRedraftPayloadRef = React.useRef<PostRedraftPayload | null>(
+    null,
+  );
+  const redraftActionsRef = React.useRef({
+    buildDraftPayloadFromRef,
+    persistDraftNow,
+    cancelPendingDraftSave,
+    disposeAllQueues,
+    resetPostQueue,
+    onRedraftPayloadConsumed,
+  });
+  redraftActionsRef.current = {
+    buildDraftPayloadFromRef,
+    persistDraftNow,
+    cancelPendingDraftSave,
+    disposeAllQueues,
+    resetPostQueue,
+    onRedraftPayloadConsumed,
+  };
+  React.useEffect(() => {
+    if (
+      !redraftPayload ||
+      consumedRedraftPayloadRef.current === redraftPayload
+    ) {
+      return;
+    }
+    consumedRedraftPayloadRef.current = redraftPayload;
+
+    const actions = redraftActionsRef.current;
+    const s = draftStateRef.current;
+
+    if (s.isMultiDraftMode && s.userId && !s.editingScheduledId) {
+      const currentDraftPayload = actions.buildDraftPayloadFromRef();
+      const primary = s.threadPosts[0];
+      const hasExtraConfig = hasExtraComposerConfig(
+        s.threadPosts,
+        s.visibility,
+        s.defaultVisibility,
+        s.replyPolicy,
+        s.quotePolicy,
+      );
+      const isUnmodifiedPrefill =
+        s.threadPosts.length === 1 &&
+        autoPrefilledTextRef.current !== null &&
+        primary?.content === autoPrefilledTextRef.current &&
+        !hasExtraConfig;
+      if (
+        !isUnmodifiedPrefill &&
+        hasPostDraftContent(currentDraftPayload, s.defaultVisibility)
+      ) {
+        actions.persistDraftNow(true);
+      } else {
+        actions.cancelPendingDraftSave();
+      }
+      draftStateRef.current.activeDraftId = null;
+      setActiveDraftId(null);
+    } else {
+      actions.cancelPendingDraftSave();
+    }
+
+    draftStateRef.current.editingScheduledId = null;
+    autoPrefilledTextRef.current = null;
+    stashedDraftContextRef.current = null;
+    setStashedDraftContext(null);
+    setEditingScheduledId(null);
+    setScheduleEnabled(false);
+    setSuspendedSchedule(null);
+
+    const pollOpts =
+      redraftPayload.poll &&
+      redraftPayload.poll.options.length >= MIN_POLL_OPTIONS
+        ? redraftPayload.poll.options
+            .slice(0, MAX_POLL_OPTIONS)
+            .map((label) => createPollOption(label))
+        : createInitialPollOptions();
+    const hasPoll = Boolean(
+      redraftPayload.poll &&
+        redraftPayload.poll.options.length >= MIN_POLL_OPTIONS,
+    );
+    const singlePost: ComposerPostItem = {
+      ...createComposerPostItem(redraftPayload.content, []),
+      cwEnabled: Boolean(redraftPayload.contentWarning),
+      contentWarning: redraftPayload.contentWarning,
+      isSensitive: redraftPayload.isSensitive,
+      sensitiveManualOverride: redraftPayload.isSensitive,
+      pollEnabled: hasPoll,
+      pollOptions: pollOpts,
+      pollMultiple: Boolean(redraftPayload.poll?.multiple),
+      pollDurationSeconds: redraftPayload.poll?.durationSeconds ?? 86400,
+    };
+
+    const restoredImages = hasPoll
+      ? []
+      : redraftPayload.images.slice(0, MAX_POST_IMAGES);
+    actions.disposeAllQueues();
+    if (restoredImages.length > 0) {
+      actions.resetPostQueue(singlePost.id, restoredImages);
+    }
+
+    setThreadPosts([singlePost]);
+    setActivePostIndex(0);
+    setRestoredQuotedPost(redraftPayload.quotedPost ?? null);
+    setVisibility(
+      redraftPayload.quotedPost?.visibility === 'followers'
+        ? 'followers'
+        : redraftPayload.visibility,
+    );
+    setReplyPolicy(redraftPayload.replyPolicy);
+    setQuotePolicy(redraftPayload.quotePolicy);
+    redraftLanguageAppliedRef.current = true;
+    setLanguage(redraftPayload.language);
+    setRestoredDraft(false);
+    setDraftsPanelOpen(false);
+    setError(null);
+    setScheduleSuccessNotice(null);
+    pendingCaretRef.current = singlePost.content.length;
+    actions.onRedraftPayloadConsumed?.();
+  }, [redraftPayload]);
 
   const removeImageById = (id: string) => {
     const target = images.find((img) => img.id === id);

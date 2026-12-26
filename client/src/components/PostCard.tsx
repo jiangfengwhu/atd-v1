@@ -140,6 +140,7 @@ export const PostCard = React.memo(function PostCard({
   onBlockAuthor,
   onReportPost,
   onEditPost,
+  onDeleteAndRedraftPost,
   onDeletePost,
   onTogglePin,
   onViewHistory,
@@ -204,7 +205,13 @@ export const PostCard = React.memo(function PostCard({
   const canTogglePin = isAuthor && !post.repostedBy && Boolean(onTogglePin);
   const hasAuthorActions =
     isAuthor &&
-    Boolean(onEditPost || onDeletePost || canTogglePin || onToggleMuteThread);
+    Boolean(
+      onEditPost ||
+        onDeleteAndRedraftPost ||
+        onDeletePost ||
+        canTogglePin ||
+        onToggleMuteThread,
+    );
   const hasOtherActions =
     !isAuthor &&
     Boolean(
@@ -557,6 +564,11 @@ export const PostCard = React.memo(function PostCard({
                   }
                   onEdit={
                     isAuthor && onEditPost ? () => onEditPost(post) : undefined
+                  }
+                  onDeleteAndRedraft={
+                    isAuthor && onDeleteAndRedraftPost
+                      ? () => onDeleteAndRedraftPost(post)
+                      : undefined
                   }
                   onDelete={
                     isAuthor && onDeletePost
