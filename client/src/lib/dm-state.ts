@@ -765,3 +765,70 @@ export function mergeUniqueById<T extends { id: string }>(
   }
   return merged;
 }
+
+export function resolveNextThreadSearchIndex(params: {
+  currentIndex: number;
+  total: number;
+  direction: 'prev' | 'next';
+}): number {
+  const { currentIndex, total, direction } = params;
+  if (total <= 0) return -1;
+  if (currentIndex < 0 || currentIndex >= total) {
+    return direction === 'next' ? 0 : total - 1;
+  }
+  return direction === 'next'
+    ? (currentIndex + 1) % total
+    : (currentIndex - 1 + total) % total;
+}
+
+export type DmJumpAction =
+  'scroll-local' | 'load-around-now' | 'switch-peer-and-queue';
+
+export function resolveDmJumpAction(params: {
+  activePeerId: string | null;
+  activePeerLoadedId: string | null;
+  targetPeerId: string;
+  targetMessageLoaded: boolean;
+}): DmJumpAction {
+  const {
+    activePeerId,
+    activePeerLoadedId,
+    targetPeerId,
+    targetMessageLoaded,
+  } = params;
+  if (activePeerId !== targetPeerId) {
+    return 'switch-peer-and-queue';
+  }
+  if (activePeerLoadedId === targetPeerId && targetMessageLoaded) {
+    return 'scroll-local';
+  }
+  return 'load-around-now';
+}
+
+export type DmThreadRetryTarget =
+  | {
+      mode: 'latest';
+      peerId: string;
+    }
+  | {
+      mode: 'around';
+      peerId: string;
+      messageId: string;
+      terms: string[];
+    };
+
+export type DmSidebarPanelMode =
+  'loading' | 'error' | 'search' | 'empty' | 'list';
+
+export function resolveSidebarPanelMode(params: {
+  loadingList: boolean;
+  listError: string | null;
+  conversationSearch: string;
+  conversationCount: number;
+}): DmSidebarPanelMode {
+  if (params.loadingList) return 'loading';
+  if (params.listError) return 'error';
+  if (params.conversationSearch.trim().length > 0) return 'search';
+  if (params.conversationCount === 0) return 'empty';
+  return 'list';
+}
