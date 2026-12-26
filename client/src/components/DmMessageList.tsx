@@ -124,7 +124,7 @@ export const DmMessageItem = React.memo(function DmMessageItem({
               className={cn(
                 'grid gap-1.5 overflow-hidden',
                 msgImages.length === 1
-                  ? 'max-w-[260px] grid-cols-1'
+                  ? 'w-full max-w-[260px] grid-cols-1'
                   : 'max-w-[300px] grid-cols-2',
               )}
             >
@@ -143,15 +143,20 @@ export const DmMessageItem = React.memo(function DmMessageItem({
                       idx,
                     )
                   }
-                  className="overflow-hidden rounded-xl border border-line-subtle bg-surface-muted transition hover:opacity-95 focus:outline-none focus:ring-2 focus:ring-accent"
+                  className={cn(
+                    'overflow-hidden rounded-xl border border-line-subtle bg-surface-muted transition hover:opacity-95 focus:outline-none focus:ring-2 focus:ring-accent',
+                    msgImages.length === 1 &&
+                      'w-[260px] max-w-full aspect-[4/3]',
+                  )}
                 >
                   <img
                     src={imgUrl}
                     alt={`私信图片 ${idx + 1}`}
                     loading="lazy"
+                    decoding="async"
                     className={cn(
                       'block w-full object-cover',
-                      msgImages.length === 1 ? 'max-h-[260px]' : 'h-32',
+                      msgImages.length === 1 ? 'h-full' : 'h-32',
                     )}
                   />
                 </button>
