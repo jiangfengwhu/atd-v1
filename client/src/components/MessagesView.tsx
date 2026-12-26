@@ -1,4 +1,9 @@
-import { DM_REACTION_EMOJIS, isWithinDmRecallWindow } from '@shared/dm';
+import {
+  DM_REACTION_EMOJIS,
+  DM_SEARCH_MAX_QUERY_LENGTH,
+  isWithinDmRecallWindow,
+  parseDmSearchTerms,
+} from '@shared/dm';
 import {
   AlertCircle,
   ArrowDown,
@@ -7,7 +12,9 @@ import {
   BellOff,
   Check,
   CheckCheck,
+  ChevronDown,
   ChevronLeft,
+  ChevronUp,
   ExternalLink,
   Flag,
   Loader2,
@@ -46,12 +53,14 @@ import {
   type DmPolicy,
   type DmReactionItem,
   type DmRequestStatus,
+  type DmSearchMessageItem,
   type MessageBlockState,
   type UserProfile,
 } from '@/lib/api';
 import {
   applyPendingReadPeers,
   applyRealtimeDmToConversations,
+  buildSearchSnippet,
   CONVERSATIONS_PAGE_SIZE,
   canChangeConfirmDialogOpen,
   createConversationsFetchDeduper,
@@ -62,6 +71,7 @@ import {
   isScrollNearBottom,
   markConversationReadLocally,
   mergeConversationsByPeerId,
+  mergeUniqueById,
   resolveConversationsRefresh,
   resolveIncomingMessagesScrollState,
   shouldFetchDmPrivacy,
@@ -69,6 +79,7 @@ import {
   shouldMarkRealtimeDmRead,
   shouldMarkThreadRead,
   shouldRefreshConversationsAfterThreadLoad,
+  splitTextByKeywords,
 } from '@/lib/dm-state';
 import { getPerfHook } from '@/lib/perfHook';
 import { type RealtimeConnectionStatus, realtimeClient } from '@/lib/realtime';
@@ -175,6 +186,40 @@ function applyOptimisticReaction(
   return list;
 }
 
+function HighlightedText({
+  text,
+  terms,
+  markClassName,
+}: {
+  text: string;
+  terms: readonly string[];
+  markClassName?: string;
+}) {
+  if (!terms.length || !text) {
+    return <>{text}</>;
+  }
+  const segments = splitTextByKeywords(text, terms);
+  return (
+    <>
+      {segments.map((seg) =>
+        seg.matched ? (
+          <mark
+            key={seg.start}
+            className={cn(
+              'rounded bg-warning-bg px-0.5 font-semibold text-ink-primary',
+              markClassName,
+            )}
+          >
+            {seg.text}
+          </mark>
+        ) : (
+          <React.Fragment key={seg.start}>{seg.text}</React.Fragment>
+        ),
+      )}
+    </>
+  );
+}
+
 export function MessagesView({
   currentUser,
   initialPeerId,
@@ -202,16 +247,69 @@ export function MessagesView({
   const [messages, setMessages] = React.useState<DirectMessageItem[]>([]);
   const [totalMessages, setTotalMessages] = React.useState(0);
   const [hasMoreMessages, setHasMoreMessages] = React.useState(false);
+  const [hasNewerMessages, setHasNewerMessages] = React.useState(false);
   const [loadingThread, setLoadingThread] = React.useState(false);
   const [loadingOlder, setLoadingOlder] = React.useState(false);
+  const [loadingNewer, setLoadingNewer] = React.useState(false);
   const [threadError, setThreadError] = React.useState<string | null>(null);
   const [loadOlderError, setLoadOlderError] = React.useState<string | null>(
     null,
   );
+  const [loadNewerError, setLoadNewerError] = React.useState<string | null>(
+    null,
+  );
+  const [highlightedMessageId, setHighlightedMessageId] = React.useState<
+    string | null
+  >(null);
+  const [activeHighlightTerms, setActiveHighlightTerms] = React.useState<
+    string[]
+  >([]);
 
   const draftsByPeerRef = React.useRef<Record<string, string>>({});
   const pendingImagesByPeerRef = React.useRef<Record<string, string[]>>({});
   const [conversationSearch, setConversationSearch] = React.useState('');
+  const [sidebarSearchLoading, setSidebarSearchLoading] = React.useState(false);
+  const [sidebarSearchLoadingMore, setSidebarSearchLoadingMore] =
+    React.useState(false);
+  const [sidebarSearchError, setSidebarSearchError] = React.useState<
+    string | null
+  >(null);
+  const [sidebarSearchTerms, setSidebarSearchTerms] = React.useState<string[]>(
+    [],
+  );
+  const [sidebarSearchConversations, setSidebarSearchConversations] =
+    React.useState<ConversationItem[]>([]);
+  const [sidebarSearchMessages, setSidebarSearchMessages] = React.useState<
+    DmSearchMessageItem[]
+  >([]);
+  const [sidebarSearchHasMore, setSidebarSearchHasMore] = React.useState(false);
+  const [sidebarSearchNextCursor, setSidebarSearchNextCursor] = React.useState<
+    string | null
+  >(null);
+  const [sidebarSearchReloadTick, setSidebarSearchReloadTick] =
+    React.useState(0);
+
+  const [threadSearchOpen, setThreadSearchOpen] = React.useState(false);
+  const [threadSearchQuery, setThreadSearchQuery] = React.useState('');
+  const [threadSearchLoading, setThreadSearchLoading] = React.useState(false);
+  const [threadSearchLoadingMore, setThreadSearchLoadingMore] =
+    React.useState(false);
+  const [threadSearchError, setThreadSearchError] = React.useState<
+    string | null
+  >(null);
+  const [threadSearchTerms, setThreadSearchTerms] = React.useState<string[]>(
+    [],
+  );
+  const [threadSearchResults, setThreadSearchResults] = React.useState<
+    DmSearchMessageItem[]
+  >([]);
+  const [threadSearchHasMore, setThreadSearchHasMore] = React.useState(false);
+  const [threadSearchNextCursor, setThreadSearchNextCursor] = React.useState<
+    string | null
+  >(null);
+  const [threadSearchActiveIndex, setThreadSearchActiveIndex] =
+    React.useState(-1);
+  const [threadSearchReloadTick, setThreadSearchReloadTick] = React.useState(0);
   const [openReactionPickerMsgId, setOpenReactionPickerMsgId] = React.useState<
     string | null
   >(null);
@@ -308,12 +406,29 @@ export function MessagesView({
   initialDmPolicyRef.current = currentUser.dmPolicy;
   const threadSeqRef = React.useRef(0);
   const loadingOlderRef = React.useRef(false);
+  const loadingNewerRef = React.useRef(false);
+  const hasNewerMessagesRef = React.useRef(false);
+  hasNewerMessagesRef.current = hasNewerMessages;
+  const sidebarSearchSeqRef = React.useRef(0);
+  const threadSearchSeqRef = React.useRef(0);
+  const threadSearchInputRef = React.useRef<HTMLInputElement | null>(null);
+  const pendingJumpRef = React.useRef<{
+    peerId: string;
+    messageId: string;
+    terms: string[];
+  } | null>(null);
+  const targetScrollMessageIdRef = React.useRef<string | null>(null);
+  const highlightTimerRef = React.useRef<number | null>(null);
   const hasMoreConversationsRef = React.useRef(false);
   hasMoreConversationsRef.current = hasMoreConversations;
   const loadingMoreConversationsRef = React.useRef(false);
   const conversationsGenerationRef = React.useRef(0);
   const scrollActionRef = React.useRef<
-    'bottom-instant' | 'bottom-smooth' | 'preserve' | 'none'
+    | 'bottom-instant'
+    | 'bottom-smooth'
+    | 'preserve'
+    | 'scroll-to-message'
+    | 'none'
   >('none');
   const prevScrollHeightRef = React.useRef(0);
   const prevScrollTopRef = React.useRef(0);
@@ -342,6 +457,28 @@ export function MessagesView({
     setDeletingMsg(false);
     setDeleteMsgError(null);
     setRecallClockNowMs(Date.now());
+    sidebarSearchSeqRef.current += 1;
+    threadSearchSeqRef.current += 1;
+    setSidebarSearchLoading(false);
+    setSidebarSearchLoadingMore(false);
+    setSidebarSearchError(null);
+    setSidebarSearchTerms([]);
+    setSidebarSearchConversations([]);
+    setSidebarSearchMessages([]);
+    setSidebarSearchHasMore(false);
+    setSidebarSearchNextCursor(null);
+    setThreadSearchOpen(false);
+    setThreadSearchQuery('');
+    setThreadSearchResults([]);
+    setThreadSearchTerms([]);
+    setThreadSearchHasMore(false);
+    setThreadSearchNextCursor(null);
+    setThreadSearchActiveIndex(-1);
+    setThreadSearchError(null);
+    setHasNewerMessages(false);
+    hasNewerMessagesRef.current = false;
+    setHighlightedMessageId(null);
+    setActiveHighlightTerms([]);
   }, [currentUser.id]);
 
   React.useEffect(() => {
@@ -355,6 +492,12 @@ export function MessagesView({
       conversationsDeduperRef.current.invalidate();
       conversationsGenerationRef.current += 1;
       threadSeqRef.current += 1;
+      sidebarSearchSeqRef.current += 1;
+      threadSearchSeqRef.current += 1;
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -634,17 +777,43 @@ export function MessagesView({
     }
   }, [loadingList]);
 
+  const triggerMessageHighlight = React.useCallback(
+    (messageId: string, terms: readonly string[]) => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      setHighlightedMessageId(messageId);
+      setActiveHighlightTerms([...terms]);
+      highlightTimerRef.current = window.setTimeout(() => {
+        if (isMountedRef.current) {
+          setHighlightedMessageId((prev) => (prev === messageId ? null : prev));
+        }
+        highlightTimerRef.current = null;
+      }, 3000);
+    },
+    [],
+  );
+
   const loadThread = React.useCallback(
     async (peerId: string, silent = false) => {
+      if (silent && hasNewerMessagesRef.current) {
+        return;
+      }
       const seq = ++threadSeqRef.current;
       if (!silent) {
         loadingOlderRef.current = false;
+        loadingNewerRef.current = false;
+        hasNewerMessagesRef.current = false;
         setLoadingOlder(false);
+        setLoadingNewer(false);
         setLoadOlderError(null);
+        setLoadNewerError(null);
         setLoadingThread(true);
         setThreadError(null);
         setHasMoreMessages(false);
+        setHasNewerMessages(false);
         setTotalMessages(0);
+        setPendingNewMessagesCount(0);
       }
       try {
         const res = await api.getMessagesWith(peerId, 50, 0);
@@ -707,13 +876,14 @@ export function MessagesView({
           setMessages(res.messages);
         }
         setTotalMessages(res.total);
-        setHasMoreMessages(
-          Boolean(
-            res.hasMore &&
-              res.messages.length > 0 &&
-              messagesRef.current.length < res.total,
-          ),
+        const nextHasOlder = Boolean(
+          (res.hasOlder ?? res.hasMore) &&
+            res.messages.length > 0 &&
+            messagesRef.current.length < res.total,
         );
+        setHasMoreMessages(nextHasOlder);
+        hasNewerMessagesRef.current = false;
+        setHasNewerMessages(false);
         // Explicitly confirm read status via POST /api/messages/with/:peerId/read
         // only when unread incoming messages exist and the user is actively viewing this thread.
         const deduper = conversationsDeduperRef.current;
@@ -850,6 +1020,92 @@ export function MessagesView({
     }
   });
 
+  const loadThreadAround = React.useCallback(
+    async (peerId: string, messageId: string, terms: readonly string[]) => {
+      const seq = ++threadSeqRef.current;
+      loadingOlderRef.current = false;
+      loadingNewerRef.current = false;
+      setLoadingOlder(false);
+      setLoadingNewer(false);
+      setLoadOlderError(null);
+      setLoadNewerError(null);
+      setLoadingThread(true);
+      setThreadError(null);
+      setPendingNewMessagesCount(0);
+
+      try {
+        const res = await api.getMessagesWith(peerId, 50, 0, {
+          aroundMessageId: messageId,
+        });
+        if (!isMountedRef.current || seq !== threadSeqRef.current) return;
+        setActivePeer(res.peer);
+        setBlockState(
+          res.blockState ?? { isBlockedByMe: false, hasBlockedMe: false },
+        );
+        setCanMessagePeer(res.canMessage !== false);
+        setDmBlockedReason(res.dmBlockedReason ?? null);
+        const resolvedRequestStatus: DmRequestStatus =
+          res.requestStatus ?? 'accepted';
+        activeRequestStatusRef.current = resolvedRequestStatus;
+        setActiveRequestStatus(resolvedRequestStatus);
+        setActiveConversationMuted(Boolean(res.muted));
+        targetScrollMessageIdRef.current = messageId;
+        scrollActionRef.current = 'scroll-to-message';
+        messagesRef.current = res.messages;
+        setMessages(res.messages);
+        setTotalMessages(res.total);
+        setHasMoreMessages(Boolean(res.hasOlder ?? res.hasMore));
+        const nextHasNewer = Boolean(res.hasNewer);
+        hasNewerMessagesRef.current = nextHasNewer;
+        setHasNewerMessages(nextHasNewer);
+        triggerMessageHighlight(messageId, terms);
+      } catch (err) {
+        if (!isMountedRef.current || seq !== threadSeqRef.current) return;
+        setThreadError(
+          err instanceof ApiError ? err.message : '定位历史消息失败',
+        );
+      } finally {
+        if (isMountedRef.current && seq === threadSeqRef.current) {
+          setLoadingThread(false);
+        }
+      }
+    },
+    [triggerMessageHighlight],
+  );
+
+  const jumpToMessage = React.useCallback(
+    (peerId: string, messageId: string, terms: readonly string[]) => {
+      if (
+        activePeerIdRef.current === peerId &&
+        activePeerRef.current?.id === peerId
+      ) {
+        const alreadyLoaded = messagesRef.current.some(
+          (m) => m.id === messageId,
+        );
+        if (alreadyLoaded) {
+          const el = scrollContainerRef.current?.querySelector<HTMLElement>(
+            `[data-testid="dm-message-${CSS.escape(messageId)}"]`,
+          );
+          if (el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          }
+          triggerMessageHighlight(messageId, terms);
+          return;
+        }
+        void loadThreadAround(peerId, messageId, terms);
+        return;
+      }
+
+      pendingJumpRef.current = {
+        peerId,
+        messageId,
+        terms: [...terms],
+      };
+      setActivePeerId(peerId);
+    },
+    [loadThreadAround, triggerMessageHighlight],
+  );
+
   const handleLoadOlder = React.useCallback(async () => {
     if (
       !activePeerId ||
@@ -861,13 +1117,19 @@ export function MessagesView({
     }
 
     const seq = threadSeqRef.current;
+    const oldestMsgId = messagesRef.current[0]?.id;
+    const useBeforeAnchor = Boolean(hasNewerMessagesRef.current && oldestMsgId);
     const offset = messagesRef.current.length;
     loadingOlderRef.current = true;
     setLoadingOlder(true);
     setLoadOlderError(null);
 
     try {
-      const res = await api.getMessagesWith(activePeerId, 50, offset);
+      const res = useBeforeAnchor
+        ? await api.getMessagesWith(activePeerId, 50, 0, {
+            beforeMessageId: oldestMsgId,
+          })
+        : await api.getMessagesWith(activePeerId, 50, offset);
       if (!isMountedRef.current || seq !== threadSeqRef.current) return;
 
       const existingIds = new Set(messagesRef.current.map((m) => m.id));
@@ -891,7 +1153,9 @@ export function MessagesView({
         });
       }
       setTotalMessages(res.total);
-      setHasMoreMessages(Boolean(res.hasMore && res.messages.length > 0));
+      setHasMoreMessages(
+        Boolean((res.hasOlder ?? res.hasMore) && res.messages.length > 0),
+      );
     } catch (err) {
       if (!isMountedRef.current || seq !== threadSeqRef.current) return;
       setLoadOlderError(
@@ -905,6 +1169,69 @@ export function MessagesView({
     }
   }, [activePeerId, hasMoreMessages, loadingThread]);
 
+  const handleLoadNewer = React.useCallback(async () => {
+    if (
+      !activePeerId ||
+      loadingThread ||
+      loadingNewerRef.current ||
+      !hasNewerMessagesRef.current
+    ) {
+      return;
+    }
+
+    const newestMsgId = messagesRef.current[messagesRef.current.length - 1]?.id;
+    if (!newestMsgId) return;
+
+    const seq = threadSeqRef.current;
+    loadingNewerRef.current = true;
+    setLoadingNewer(true);
+    setLoadNewerError(null);
+
+    try {
+      const res = await api.getMessagesWith(activePeerId, 50, 0, {
+        afterMessageId: newestMsgId,
+      });
+      if (!isMountedRef.current || seq !== threadSeqRef.current) return;
+
+      const existingIds = new Set(messagesRef.current.map((m) => m.id));
+      const uniqueNewer = res.messages.filter((m) => !existingIds.has(m.id));
+      if (uniqueNewer.length > 0) {
+        setMessages((prev) => {
+          const prevIds = new Set(prev.map((m) => m.id));
+          const toAppend = uniqueNewer.filter((m) => !prevIds.has(m.id));
+          if (toAppend.length === 0) return prev;
+          const next = [...prev, ...toAppend];
+          messagesRef.current = next;
+          return next;
+        });
+      }
+      setTotalMessages(res.total);
+      const nextHasNewer = Boolean(res.hasNewer && res.messages.length > 0);
+      hasNewerMessagesRef.current = nextHasNewer;
+      setHasNewerMessages(nextHasNewer);
+      if (!nextHasNewer) {
+        setPendingNewMessagesCount(0);
+      }
+    } catch (err) {
+      if (!isMountedRef.current || seq !== threadSeqRef.current) return;
+      setLoadNewerError(
+        err instanceof ApiError ? err.message : '加载更新消息失败，请稍后重试',
+      );
+    } finally {
+      if (isMountedRef.current && seq === threadSeqRef.current) {
+        loadingNewerRef.current = false;
+        setLoadingNewer(false);
+      }
+    }
+  }, [activePeerId, loadingThread]);
+
+  const handleReturnToLatest = React.useCallback(() => {
+    if (!activePeerId) return;
+    setActiveHighlightTerms([]);
+    setHighlightedMessageId(null);
+    void loadThread(activePeerId, false);
+  }, [activePeerId, loadThread]);
+
   React.useEffect(() => {
     loadConversations(false);
   }, [loadConversations]);
@@ -912,13 +1239,18 @@ export function MessagesView({
   React.useEffect(() => {
     threadSeqRef.current += 1;
     loadingOlderRef.current = false;
+    loadingNewerRef.current = false;
+    hasNewerMessagesRef.current = false;
     messagesRef.current = [];
     setActivePeer(null);
     setMessages([]);
     setTotalMessages(0);
     setHasMoreMessages(false);
+    setHasNewerMessages(false);
     setLoadingOlder(false);
+    setLoadingNewer(false);
     setLoadOlderError(null);
+    setLoadNewerError(null);
     setThreadError(null);
     setBlockState({ isBlockedByMe: false, hasBlockedMe: false });
     setCanMessagePeer(true);
@@ -937,13 +1269,300 @@ export function MessagesView({
     setPendingNewMessagesCount(0);
     setReportTarget(null);
     setOpenReactionPickerMsgId(null);
+    threadSearchSeqRef.current += 1;
+    setThreadSearchOpen(false);
+    setThreadSearchQuery('');
+    setThreadSearchLoading(false);
+    setThreadSearchLoadingMore(false);
+    setThreadSearchError(null);
+    setThreadSearchTerms([]);
+    setThreadSearchResults([]);
+    setThreadSearchHasMore(false);
+    setThreadSearchNextCursor(null);
+    setThreadSearchActiveIndex(-1);
+    setHighlightedMessageId(null);
+    setActiveHighlightTerms([]);
 
     if (!activePeerId) {
       setLoadingThread(false);
       return;
     }
+    const pendingJump = pendingJumpRef.current;
+    if (pendingJump && pendingJump.peerId === activePeerId) {
+      pendingJumpRef.current = null;
+      void loadThreadAround(
+        activePeerId,
+        pendingJump.messageId,
+        pendingJump.terms,
+      );
+      return;
+    }
     loadThread(activePeerId, false);
-  }, [activePeerId, loadThread]);
+  }, [activePeerId, loadThread, loadThreadAround]);
+
+  React.useEffect(() => {
+    void sidebarSearchReloadTick;
+    const trimmed = conversationSearch.trim();
+    if (!trimmed) {
+      sidebarSearchSeqRef.current += 1;
+      setSidebarSearchLoading(false);
+      setSidebarSearchLoadingMore(false);
+      setSidebarSearchError(null);
+      setSidebarSearchTerms([]);
+      setSidebarSearchConversations([]);
+      setSidebarSearchMessages([]);
+      setSidebarSearchHasMore(false);
+      setSidebarSearchNextCursor(null);
+      return;
+    }
+
+    if (trimmed.length > DM_SEARCH_MAX_QUERY_LENGTH) {
+      sidebarSearchSeqRef.current += 1;
+      setSidebarSearchLoading(false);
+      setSidebarSearchError(
+        `搜索关键词不能超过 ${DM_SEARCH_MAX_QUERY_LENGTH} 个字符`,
+      );
+      setSidebarSearchConversations([]);
+      setSidebarSearchMessages([]);
+      setSidebarSearchHasMore(false);
+      setSidebarSearchNextCursor(null);
+      return;
+    }
+
+    const seq = ++sidebarSearchSeqRef.current;
+    const targetBox = activeBox;
+    setSidebarSearchLoading(true);
+    setSidebarSearchError(null);
+
+    const timerId = window.setTimeout(() => {
+      void api
+        .searchMessages({ q: trimmed, box: targetBox, limit: 20 })
+        .then((res) => {
+          if (!isMountedRef.current || seq !== sidebarSearchSeqRef.current) {
+            return;
+          }
+          setSidebarSearchTerms(
+            res.terms.length > 0 ? res.terms : parseDmSearchTerms(trimmed),
+          );
+          setSidebarSearchConversations(res.conversations);
+          setSidebarSearchMessages(res.messages);
+          setSidebarSearchHasMore(res.hasMore);
+          setSidebarSearchNextCursor(res.nextCursor);
+          setSidebarSearchError(null);
+        })
+        .catch((err) => {
+          if (!isMountedRef.current || seq !== sidebarSearchSeqRef.current) {
+            return;
+          }
+          setSidebarSearchError(
+            err instanceof ApiError ? err.message : '搜索历史私信失败，请重试',
+          );
+        })
+        .finally(() => {
+          if (isMountedRef.current && seq === sidebarSearchSeqRef.current) {
+            setSidebarSearchLoading(false);
+          }
+        });
+    }, 220);
+
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [activeBox, conversationSearch, sidebarSearchReloadTick]);
+
+  const handleLoadMoreSidebarSearch = React.useCallback(async () => {
+    const trimmed = conversationSearch.trim();
+    if (
+      !trimmed ||
+      !sidebarSearchNextCursor ||
+      sidebarSearchLoading ||
+      sidebarSearchLoadingMore
+    ) {
+      return;
+    }
+    const seq = sidebarSearchSeqRef.current;
+    setSidebarSearchLoadingMore(true);
+    setSidebarSearchError(null);
+    try {
+      const res = await api.searchMessages({
+        q: trimmed,
+        box: activeBoxRef.current,
+        limit: 20,
+        cursor: sidebarSearchNextCursor,
+      });
+      if (!isMountedRef.current || seq !== sidebarSearchSeqRef.current) return;
+      setSidebarSearchMessages((prev) => mergeUniqueById(prev, res.messages));
+      setSidebarSearchHasMore(res.hasMore);
+      setSidebarSearchNextCursor(res.nextCursor);
+    } catch (err) {
+      if (!isMountedRef.current || seq !== sidebarSearchSeqRef.current) return;
+      setSidebarSearchError(
+        err instanceof ApiError ? err.message : '加载更多搜索结果失败',
+      );
+    } finally {
+      if (isMountedRef.current && seq === sidebarSearchSeqRef.current) {
+        setSidebarSearchLoadingMore(false);
+      }
+    }
+  }, [
+    conversationSearch,
+    sidebarSearchLoading,
+    sidebarSearchLoadingMore,
+    sidebarSearchNextCursor,
+  ]);
+
+  React.useEffect(() => {
+    void threadSearchReloadTick;
+    if (!threadSearchOpen || !activePeerId) {
+      threadSearchSeqRef.current += 1;
+      setThreadSearchLoading(false);
+      setThreadSearchLoadingMore(false);
+      setThreadSearchError(null);
+      return;
+    }
+
+    const trimmed = threadSearchQuery.trim();
+    if (!trimmed) {
+      threadSearchSeqRef.current += 1;
+      setThreadSearchLoading(false);
+      setThreadSearchLoadingMore(false);
+      setThreadSearchError(null);
+      setThreadSearchTerms([]);
+      setThreadSearchResults([]);
+      setThreadSearchHasMore(false);
+      setThreadSearchNextCursor(null);
+      setThreadSearchActiveIndex(-1);
+      setActiveHighlightTerms([]);
+      return;
+    }
+
+    if (trimmed.length > DM_SEARCH_MAX_QUERY_LENGTH) {
+      threadSearchSeqRef.current += 1;
+      setThreadSearchLoading(false);
+      setThreadSearchError(
+        `搜索关键词不能超过 ${DM_SEARCH_MAX_QUERY_LENGTH} 个字符`,
+      );
+      setThreadSearchResults([]);
+      setThreadSearchHasMore(false);
+      setThreadSearchNextCursor(null);
+      setThreadSearchActiveIndex(-1);
+      return;
+    }
+
+    const seq = ++threadSearchSeqRef.current;
+    const peerId = activePeerId;
+    setThreadSearchLoading(true);
+    setThreadSearchError(null);
+
+    const timerId = window.setTimeout(() => {
+      void api
+        .searchMessages({ q: trimmed, peerId, limit: 20 })
+        .then((res) => {
+          if (!isMountedRef.current || seq !== threadSearchSeqRef.current) {
+            return;
+          }
+          const terms =
+            res.terms.length > 0 ? res.terms : parseDmSearchTerms(trimmed);
+          setThreadSearchTerms(terms);
+          setActiveHighlightTerms(terms);
+          setThreadSearchResults(res.messages);
+          setThreadSearchHasMore(res.hasMore);
+          setThreadSearchNextCursor(res.nextCursor);
+          setThreadSearchActiveIndex(res.messages.length > 0 ? 0 : -1);
+          setThreadSearchError(null);
+        })
+        .catch((err) => {
+          if (!isMountedRef.current || seq !== threadSearchSeqRef.current) {
+            return;
+          }
+          setThreadSearchError(
+            err instanceof ApiError ? err.message : '搜索当前会话失败，请重试',
+          );
+        })
+        .finally(() => {
+          if (isMountedRef.current && seq === threadSearchSeqRef.current) {
+            setThreadSearchLoading(false);
+          }
+        });
+    }, 220);
+
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [
+    activePeerId,
+    threadSearchOpen,
+    threadSearchQuery,
+    threadSearchReloadTick,
+  ]);
+
+  const handleLoadMoreThreadSearch = React.useCallback(async () => {
+    const trimmed = threadSearchQuery.trim();
+    if (
+      !activePeerId ||
+      !trimmed ||
+      !threadSearchNextCursor ||
+      threadSearchLoading ||
+      threadSearchLoadingMore
+    ) {
+      return;
+    }
+    const seq = threadSearchSeqRef.current;
+    setThreadSearchLoadingMore(true);
+    setThreadSearchError(null);
+    try {
+      const res = await api.searchMessages({
+        q: trimmed,
+        peerId: activePeerId,
+        limit: 20,
+        cursor: threadSearchNextCursor,
+      });
+      if (!isMountedRef.current || seq !== threadSearchSeqRef.current) return;
+      setThreadSearchResults((prev) => mergeUniqueById(prev, res.messages));
+      setThreadSearchHasMore(res.hasMore);
+      setThreadSearchNextCursor(res.nextCursor);
+    } catch (err) {
+      if (!isMountedRef.current || seq !== threadSearchSeqRef.current) return;
+      setThreadSearchError(
+        err instanceof ApiError ? err.message : '加载更多命中消息失败',
+      );
+    } finally {
+      if (isMountedRef.current && seq === threadSearchSeqRef.current) {
+        setThreadSearchLoadingMore(false);
+      }
+    }
+  }, [
+    activePeerId,
+    threadSearchLoading,
+    threadSearchLoadingMore,
+    threadSearchNextCursor,
+    threadSearchQuery,
+  ]);
+
+  const handleNavigateThreadSearch = React.useCallback(
+    (direction: 'prev' | 'next') => {
+      if (!activePeerId || threadSearchResults.length === 0) return;
+      const total = threadSearchResults.length;
+      const nextIndex =
+        threadSearchActiveIndex < 0
+          ? 0
+          : direction === 'next'
+            ? (threadSearchActiveIndex + 1) % total
+            : (threadSearchActiveIndex - 1 + total) % total;
+      setThreadSearchActiveIndex(nextIndex);
+      const target = threadSearchResults[nextIndex];
+      if (target) {
+        jumpToMessage(activePeerId, target.id, threadSearchTerms);
+      }
+    },
+    [
+      activePeerId,
+      jumpToMessage,
+      threadSearchActiveIndex,
+      threadSearchResults,
+      threadSearchTerms,
+    ],
+  );
 
   React.useEffect(() => {
     if (!activePeerId) return;
@@ -975,7 +1594,11 @@ export function MessagesView({
   const confirmActiveThreadRead = React.useCallback(
     (options?: { forceNearBottom?: boolean }) => {
       const peerId = activePeerIdRef.current;
-      if (!peerId || activePeerRef.current?.id !== peerId) {
+      if (
+        !peerId ||
+        activePeerRef.current?.id !== peerId ||
+        hasNewerMessagesRef.current
+      ) {
         return;
       }
       const isDocumentVisible =
@@ -1101,39 +1724,49 @@ export function MessagesView({
           typeof document === 'undefined'
             ? true
             : document.visibilityState !== 'hidden';
-        const shouldMarkRead = shouldMarkRealtimeDmRead({
-          isIncoming,
-          isLoadedThread,
-          requestStatus: resolvedEventStatus,
-          isDocumentVisible,
-          scrollMetrics: scrollContainerRef.current,
-        });
+        const isViewingHistory = hasNewerMessagesRef.current;
+        const shouldMarkRead =
+          !isViewingHistory &&
+          shouldMarkRealtimeDmRead({
+            isIncoming,
+            isLoadedThread,
+            requestStatus: resolvedEventStatus,
+            isDocumentVisible,
+            scrollMetrics: scrollContainerRef.current,
+          });
 
         if (isLoadedThread) {
-          const alreadyExists = messagesRef.current.some(
-            (m) => m.id === msg.id,
-          );
-          if (!alreadyExists) {
-            setPendingNewMessagesCount((prevPending) => {
-              const resolved = resolveIncomingMessagesScrollState({
-                hasOwnNewMessage: !isIncoming,
-                incomingCount: isIncoming ? 1 : 0,
-                metrics: scrollContainerRef.current,
-                currentPendingCount: prevPending,
-              });
-              scrollActionRef.current = resolved.scrollAction;
-              return resolved.pendingNewMessagesCount;
-            });
-            const messageToAppend = shouldMarkRead
-              ? { ...msg, isRead: true }
-              : msg;
-            setMessages((prev) => {
-              if (prev.some((m) => m.id === msg.id)) return prev;
-              const next = [...prev, messageToAppend];
-              messagesRef.current = next;
-              return next;
-            });
+          if (isViewingHistory) {
+            if (isIncoming) {
+              setPendingNewMessagesCount((prev) => prev + 1);
+            }
             setTotalMessages((t) => t + 1);
+          } else {
+            const alreadyExists = messagesRef.current.some(
+              (m) => m.id === msg.id,
+            );
+            if (!alreadyExists) {
+              setPendingNewMessagesCount((prevPending) => {
+                const resolved = resolveIncomingMessagesScrollState({
+                  hasOwnNewMessage: !isIncoming,
+                  incomingCount: isIncoming ? 1 : 0,
+                  metrics: scrollContainerRef.current,
+                  currentPendingCount: prevPending,
+                });
+                scrollActionRef.current = resolved.scrollAction;
+                return resolved.pendingNewMessagesCount;
+              });
+              const messageToAppend = shouldMarkRead
+                ? { ...msg, isRead: true }
+                : msg;
+              setMessages((prev) => {
+                if (prev.some((m) => m.id === msg.id)) return prev;
+                const next = [...prev, messageToAppend];
+                messagesRef.current = next;
+                return next;
+              });
+              setTotalMessages((t) => t + 1);
+            }
           }
           if (shouldMarkRead) {
             conversationsDeduperRef.current.markPeerReadWhileInFlight(peerId);
@@ -1341,6 +1974,24 @@ export function MessagesView({
     if (action === 'preserve') {
       const delta = container.scrollHeight - prevScrollHeightRef.current;
       container.scrollTop = prevScrollTopRef.current + delta;
+    } else if (action === 'scroll-to-message') {
+      const targetId = targetScrollMessageIdRef.current;
+      targetScrollMessageIdRef.current = null;
+      if (targetId) {
+        const el = container.querySelector<HTMLElement>(
+          `[data-testid="dm-message-${CSS.escape(targetId)}"]`,
+        );
+        if (el) {
+          if (typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ block: 'center', behavior: 'auto' });
+          } else {
+            container.scrollTop = Math.max(
+              0,
+              el.offsetTop - container.clientHeight / 2,
+            );
+          }
+        }
+      }
     } else if (action === 'bottom-instant') {
       container.scrollTop = container.scrollHeight;
     } else if (action === 'bottom-smooth') {
@@ -1622,6 +2273,8 @@ export function MessagesView({
         messagesRef.current = next;
         return next;
       });
+      setSidebarSearchMessages((prev) => prev.filter((m) => m.id !== msg.id));
+      setThreadSearchResults((prev) => prev.filter((m) => m.id !== msg.id));
       void loadConversations(true);
     } catch (err) {
       if (!isMountedRef.current) return;
@@ -1649,6 +2302,8 @@ export function MessagesView({
         messagesRef.current = next;
         return next;
       });
+      setSidebarSearchMessages((prev) => prev.filter((m) => m.id !== msg.id));
+      setThreadSearchResults((prev) => prev.filter((m) => m.id !== msg.id));
       setTotalMessages((t) => Math.max(0, t - 1));
       setDeleteTargetMsg(null);
       onUnreadUpdated(res.totalUnread);
@@ -1689,19 +2344,23 @@ export function MessagesView({
         const res = await api.sendMessage(targetPeerId, text, imagesToSend);
         if (!isMountedRef.current) return false;
         if (activePeerIdRef.current === targetPeerId) {
-          const alreadyExists = messagesRef.current.some(
-            (m) => m.id === res.message.id,
-          );
-          if (!alreadyExists) {
-            scrollActionRef.current = 'bottom-smooth';
-            setPendingNewMessagesCount(0);
-            setMessages((prev) => {
-              if (prev.some((m) => m.id === res.message.id)) return prev;
-              const next = [...prev, res.message];
-              messagesRef.current = next;
-              return next;
-            });
-            setTotalMessages((t) => t + 1);
+          if (hasNewerMessagesRef.current) {
+            void loadThread(targetPeerId, false);
+          } else {
+            const alreadyExists = messagesRef.current.some(
+              (m) => m.id === res.message.id,
+            );
+            if (!alreadyExists) {
+              scrollActionRef.current = 'bottom-smooth';
+              setPendingNewMessagesCount(0);
+              setMessages((prev) => {
+                if (prev.some((m) => m.id === res.message.id)) return prev;
+                const next = [...prev, res.message];
+                messagesRef.current = next;
+                return next;
+              });
+              setTotalMessages((t) => t + 1);
+            }
           }
         }
         delete draftsByPeerRef.current[targetPeerId];
@@ -1726,7 +2385,14 @@ export function MessagesView({
         }
       }
     },
-    [activePeerId, canMessagePeer, isThreadReady, loadConversations, sending],
+    [
+      activePeerId,
+      canMessagePeer,
+      isThreadReady,
+      loadConversations,
+      loadThread,
+      sending,
+    ],
   );
 
   // Ensure a newly initiated peer conversation is shown in the sidebar list even before first message,
@@ -2104,8 +2770,8 @@ export function MessagesView({
                 type="text"
                 value={conversationSearch}
                 onChange={(e) => setConversationSearch(e.target.value)}
-                placeholder="搜索联系人或最近消息..."
-                aria-label="搜索私信会话"
+                placeholder="搜索联系人或历史私信..."
+                aria-label="搜索私信会话与历史消息"
                 data-testid="messages-conversation-search"
                 className="h-8 w-full rounded-xl border border-line-subtle bg-surface-subtle pl-8 pr-7 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:bg-surface focus:outline-none"
               />
@@ -2176,6 +2842,202 @@ export function MessagesView({
                 </Button>
               )}
             </div>
+          ) : conversationSearch.trim().length > 0 ? (
+            sidebarSearchLoading ? (
+              <div
+                data-testid="messages-conversation-search-loading"
+                className="flex flex-1 items-center justify-center gap-2 px-6 py-14 text-xs text-ink-muted"
+              >
+                <Loader2 className="h-4 w-4 animate-spin text-accent" />
+                <span>正在搜索历史私信...</span>
+              </div>
+            ) : sidebarSearchError ? (
+              <div className="flex-1 p-4">
+                <Banner
+                  variant="danger"
+                  data-testid="messages-conversation-search-error"
+                  className="flex flex-col items-center gap-2 px-4 py-4 text-center"
+                >
+                  <p className="text-xs font-medium text-danger-fg">
+                    {sidebarSearchError}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setSidebarSearchReloadTick((n) => n + 1)}
+                    className="h-7 px-3 text-xs"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    重试
+                  </Button>
+                </Banner>
+              </div>
+            ) : sidebarSearchConversations.length === 0 &&
+              sidebarSearchMessages.length === 0 ? (
+              <div
+                data-testid="messages-conversation-search-empty"
+                className="flex flex-col items-center justify-center px-6 py-14 text-center"
+              >
+                <Search className="h-7 w-7 text-ink-muted/70" />
+                <p className="mt-2.5 text-xs font-medium text-ink-secondary">
+                  未找到匹配的联系人或历史私信
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setConversationSearch('')}
+                  className="mt-3 h-7 px-3 text-xs"
+                >
+                  清空搜索
+                </Button>
+              </div>
+            ) : (
+              <div
+                data-testid="messages-search-results"
+                className="min-h-0 flex-1 max-h-[calc(100dvh-17.5rem-var(--safe-area-bottom))] overflow-y-auto md:max-h-none"
+              >
+                {sidebarSearchConversations.length > 0 && (
+                  <div data-testid="dm-search-group-conversations">
+                    <div className="sticky top-0 z-10 border-b border-line-subtle bg-surface-subtle/95 px-4 py-1.5 text-[11px] font-semibold text-ink-secondary backdrop-blur-sm">
+                      联系人会话 ({sidebarSearchConversations.length})
+                    </div>
+                    <ul className="divide-y divide-line-subtle">
+                      {sidebarSearchConversations.map((conv) => {
+                        const selected = conv.peer.id === activePeerId;
+                        return (
+                          <li key={conv.peer.id}>
+                            <button
+                              type="button"
+                              data-testid={`dm-search-conv-${conv.peer.id}`}
+                              onClick={() => setActivePeerId(conv.peer.id)}
+                              className={cn(
+                                'flex w-full items-center gap-3 px-4 py-3 text-left transition',
+                                selected
+                                  ? 'bg-accent-soft'
+                                  : 'hover:bg-surface-subtle',
+                              )}
+                            >
+                              <AvatarBadge
+                                nickname={conv.peer.nickname}
+                                seed={conv.peer.avatarSeed}
+                                avatarUrl={conv.peer.avatarUrl}
+                                size="sm"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="truncate text-xs font-semibold text-ink-primary">
+                                    <HighlightedText
+                                      text={conv.peer.nickname}
+                                      terms={sidebarSearchTerms}
+                                    />
+                                  </span>
+                                  <span className="shrink-0 text-[10px] text-ink-muted">
+                                    {formatRelativeTime(
+                                      conv.lastMessage.createdAt,
+                                    )}
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 truncate text-[11px] text-ink-secondary">
+                                  {formatConversationPreview(
+                                    conv.lastMessage,
+                                    currentUser.id,
+                                  )}
+                                </p>
+                              </div>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
+
+                {sidebarSearchMessages.length > 0 && (
+                  <div data-testid="dm-search-group-messages">
+                    <div className="sticky top-0 z-10 border-b border-line-subtle bg-surface-subtle/95 px-4 py-1.5 text-[11px] font-semibold text-ink-secondary backdrop-blur-sm">
+                      历史消息 ({sidebarSearchMessages.length}
+                      {sidebarSearchHasMore ? '+' : ''})
+                    </div>
+                    <ul className="divide-y divide-line-subtle">
+                      {sidebarSearchMessages.map((item) => {
+                        const isMine = item.senderId === currentUser.id;
+                        const snippet = buildSearchSnippet(
+                          item.content,
+                          sidebarSearchTerms,
+                          96,
+                        );
+                        return (
+                          <li key={item.id}>
+                            <button
+                              type="button"
+                              data-testid={`dm-search-hit-${item.id}`}
+                              onClick={() =>
+                                jumpToMessage(
+                                  item.peer.id,
+                                  item.id,
+                                  sidebarSearchTerms,
+                                )
+                              }
+                              className="flex w-full items-start gap-3 px-4 py-3 text-left transition hover:bg-surface-subtle"
+                            >
+                              <AvatarBadge
+                                nickname={item.peer.nickname}
+                                seed={item.peer.avatarSeed}
+                                avatarUrl={item.peer.avatarUrl}
+                                size="sm"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="truncate text-xs font-semibold text-ink-primary">
+                                    {item.peer.nickname}
+                                  </span>
+                                  <span className="shrink-0 text-[10px] text-ink-muted">
+                                    {formatRelativeTime(item.createdAt)}
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-ink-secondary">
+                                  {isMine && (
+                                    <span className="mr-1 text-ink-muted">
+                                      我:
+                                    </span>
+                                  )}
+                                  <HighlightedText
+                                    text={snippet}
+                                    terms={sidebarSearchTerms}
+                                  />
+                                </p>
+                              </div>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {sidebarSearchHasMore && (
+                      <div className="px-4 py-3 text-center">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={sidebarSearchLoadingMore}
+                          data-testid="dm-search-load-more"
+                          onClick={() => void handleLoadMoreSidebarSearch()}
+                          className="h-8 w-full gap-1.5 text-xs"
+                        >
+                          {sidebarSearchLoadingMore && (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          )}
+                          {sidebarSearchLoadingMore
+                            ? '加载中...'
+                            : '加载更多历史消息'}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )
           ) : filteredConversations.length === 0 ? (
             <div
               data-testid="messages-conversation-search-empty"
@@ -2435,6 +3297,35 @@ export function MessagesView({
                     </button>
                     <button
                       type="button"
+                      data-testid="dm-header-search-button"
+                      aria-label="搜索聊天记录"
+                      aria-expanded={threadSearchOpen}
+                      title="搜索聊天记录"
+                      onClick={() => {
+                        setThreadSearchOpen((prev) => {
+                          const next = !prev;
+                          if (next) {
+                            window.setTimeout(() => {
+                              threadSearchInputRef.current?.focus();
+                            }, 0);
+                          } else {
+                            setActiveHighlightTerms([]);
+                          }
+                          return next;
+                        });
+                      }}
+                      className={cn(
+                        'inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1.5 text-xs font-medium transition-colors',
+                        threadSearchOpen
+                          ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
+                          : 'text-ink-muted hover:bg-surface-muted hover:text-ink-primary',
+                      )}
+                    >
+                      <Search className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">搜索</span>
+                    </button>
+                    <button
+                      type="button"
                       disabled={muteSaving}
                       data-testid="dm-header-mute-button"
                       aria-label={
@@ -2499,6 +3390,197 @@ export function MessagesView({
                   </>
                 )}
               </div>
+
+              {threadSearchOpen && activePeer && (
+                <div
+                  data-testid="dm-thread-search-bar"
+                  className="shrink-0 border-b border-line-subtle bg-surface-subtle/80 px-3.5 py-2.5 md:px-5"
+                >
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
+                      <input
+                        ref={threadSearchInputRef}
+                        type="text"
+                        value={threadSearchQuery}
+                        onChange={(e) => setThreadSearchQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (
+                            e.key === 'Enter' &&
+                            threadSearchResults.length > 0
+                          ) {
+                            e.preventDefault();
+                            handleNavigateThreadSearch(
+                              e.shiftKey ? 'prev' : 'next',
+                            );
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setThreadSearchOpen(false);
+                            setActiveHighlightTerms([]);
+                          }
+                        }}
+                        placeholder="搜索当前会话历史消息..."
+                        aria-label="搜索当前会话历史消息"
+                        data-testid="dm-thread-search-input"
+                        className="h-8 w-full rounded-xl border border-line-subtle bg-surface pl-8 pr-7 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+                      />
+                      {threadSearchQuery && (
+                        <button
+                          type="button"
+                          aria-label="清空会话内搜索"
+                          data-testid="dm-thread-search-clear"
+                          onClick={() => setThreadSearchQuery('')}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-ink-muted hover:bg-surface-muted hover:text-ink-primary"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+
+                    {threadSearchResults.length > 0 && (
+                      <div className="flex shrink-0 items-center gap-1">
+                        <span
+                          data-testid="dm-thread-search-count"
+                          className="px-1.5 text-[11px] font-medium text-ink-secondary tabular-nums"
+                        >
+                          {threadSearchActiveIndex >= 0
+                            ? `${threadSearchActiveIndex + 1} / ${threadSearchResults.length}${threadSearchHasMore ? '+' : ''}`
+                            : `${threadSearchResults.length}${threadSearchHasMore ? '+' : ''} 条`}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="上一条匹配消息"
+                          data-testid="dm-thread-search-prev"
+                          onClick={() => handleNavigateThreadSearch('prev')}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-line-subtle bg-surface text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+                        >
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="下一条匹配消息"
+                          data-testid="dm-thread-search-next"
+                          onClick={() => handleNavigateThreadSearch('next')}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-line-subtle bg-surface text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+                        >
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      aria-label="关闭会话内搜索"
+                      data-testid="dm-thread-search-close"
+                      onClick={() => {
+                        setThreadSearchOpen(false);
+                        setActiveHighlightTerms([]);
+                      }}
+                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-muted transition hover:bg-surface-muted hover:text-ink-primary"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  {threadSearchQuery.trim().length > 0 && (
+                    <div className="mt-2">
+                      {threadSearchLoading ? (
+                        <div className="flex items-center gap-1.5 py-1 text-[11px] text-ink-muted">
+                          <Loader2 className="h-3 w-3 animate-spin text-accent" />
+                          <span>搜索中...</span>
+                        </div>
+                      ) : threadSearchError ? (
+                        <div className="flex items-center justify-between gap-2 rounded-lg bg-danger-bg px-2.5 py-1.5 text-[11px] text-danger-fg">
+                          <span>{threadSearchError}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setThreadSearchReloadTick((n) => n + 1)
+                            }
+                            className="font-semibold underline"
+                          >
+                            重试
+                          </button>
+                        </div>
+                      ) : threadSearchResults.length === 0 ? (
+                        <p
+                          data-testid="dm-thread-search-empty"
+                          className="py-1 text-[11px] text-ink-muted"
+                        >
+                          当前会话中未找到匹配的历史消息
+                        </p>
+                      ) : (
+                        <div
+                          data-testid="dm-thread-search-results"
+                          className="max-h-40 space-y-1 overflow-y-auto rounded-xl border border-line-subtle bg-surface p-1.5"
+                        >
+                          {threadSearchResults.map((hit, idx) => {
+                            const isSelected = idx === threadSearchActiveIndex;
+                            const isMine = hit.senderId === currentUser.id;
+                            const snippet = buildSearchSnippet(
+                              hit.content,
+                              threadSearchTerms,
+                              90,
+                            );
+                            return (
+                              <button
+                                key={hit.id}
+                                type="button"
+                                data-testid={`dm-thread-search-hit-${hit.id}`}
+                                onClick={() => {
+                                  setThreadSearchActiveIndex(idx);
+                                  jumpToMessage(
+                                    activePeer.id,
+                                    hit.id,
+                                    threadSearchTerms,
+                                  );
+                                }}
+                                className={cn(
+                                  'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition',
+                                  isSelected
+                                    ? 'bg-accent-soft text-ink-primary'
+                                    : 'hover:bg-surface-subtle text-ink-secondary',
+                                )}
+                              >
+                                <span className="min-w-0 flex-1 truncate">
+                                  <span className="mr-1 text-[11px] text-ink-muted">
+                                    {isMine ? '我:' : `${activePeer.nickname}:`}
+                                  </span>
+                                  <HighlightedText
+                                    text={snippet}
+                                    terms={threadSearchTerms}
+                                  />
+                                </span>
+                                <span className="shrink-0 text-[10px] text-ink-muted">
+                                  {formatRelativeTime(hit.createdAt)}
+                                </span>
+                              </button>
+                            );
+                          })}
+                          {threadSearchHasMore && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              disabled={threadSearchLoadingMore}
+                              data-testid="dm-thread-search-load-more"
+                              onClick={() => void handleLoadMoreThreadSearch()}
+                              className="h-7 w-full gap-1 text-[11px]"
+                            >
+                              {threadSearchLoadingMore && (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              )}
+                              {threadSearchLoadingMore
+                                ? '加载中...'
+                                : '加载更多命中消息'}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="relative flex min-h-0 flex-1 flex-col">
                 <div
@@ -2632,13 +3714,20 @@ export function MessagesView({
                           const isPickerOpen =
                             openReactionPickerMsgId === msg.id;
 
+                          const isHighlighted = highlightedMessageId === msg.id;
+
                           return (
                             <div
                               key={msg.id}
                               data-testid={`dm-message-${msg.id}`}
+                              data-highlighted={
+                                isHighlighted ? 'true' : undefined
+                              }
                               className={cn(
-                                'group/msg flex flex-col gap-1.5',
+                                'group/msg flex flex-col gap-1.5 rounded-2xl transition-all duration-300',
                                 isMine ? 'items-end' : 'items-start',
+                                isHighlighted &&
+                                  'bg-accent-soft/70 p-2 -mx-2 ring-2 ring-accent/70',
                               )}
                             >
                               {isRecalled ? (
@@ -2661,7 +3750,19 @@ export function MessagesView({
                                           : 'border border-line-subtle bg-surface-elevated text-ink-primary',
                                       )}
                                     >
-                                      {msg.content}
+                                      {activeHighlightTerms.length > 0 ? (
+                                        <HighlightedText
+                                          text={msg.content}
+                                          terms={activeHighlightTerms}
+                                          markClassName={
+                                            isMine
+                                              ? 'bg-surface/90 text-ink-primary'
+                                              : undefined
+                                          }
+                                        />
+                                      ) : (
+                                        msg.content
+                                      )}
                                     </div>
                                   )}
 
@@ -2998,22 +4099,84 @@ export function MessagesView({
                           );
                         })
                       )}
+                      {hasNewerMessages && (
+                        <div className="flex flex-col items-center justify-center pt-2">
+                          {loadNewerError ? (
+                            <Banner
+                              variant="danger"
+                              className="flex flex-col items-center gap-1.5 px-3 py-2 text-center"
+                            >
+                              <p className="text-xs font-medium text-danger-fg">
+                                {loadNewerError}
+                              </p>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={loadingNewer}
+                                onClick={() => void handleLoadNewer()}
+                                className="h-7 px-3 text-xs"
+                              >
+                                <RefreshCw className="h-3 w-3" />
+                                重新加载
+                              </Button>
+                            </Banner>
+                          ) : (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={loadingNewer}
+                              data-testid="dm-load-newer-button"
+                              onClick={() => void handleLoadNewer()}
+                              className="h-8 rounded-full px-4 text-xs font-semibold"
+                            >
+                              {loadingNewer ? (
+                                <>
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  加载中...
+                                </>
+                              ) : (
+                                '加载更新消息'
+                              )}
+                            </Button>
+                          )}
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
 
-                {pendingNewMessagesCount > 0 && (
+                {hasNewerMessages ? (
                   <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-4">
                     <button
                       type="button"
-                      data-testid="dm-new-messages-pill"
-                      onClick={handleScrollToBottom}
+                      data-testid="dm-return-latest-button"
+                      onClick={handleReturnToLatest}
                       className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-foreground shadow-lg transition hover:opacity-95 focus:outline-none focus:ring-2 focus:ring-accent/50"
                     >
                       <ArrowDown className="h-3.5 w-3.5 shrink-0" />
-                      <span>{pendingNewMessagesCount} 条新消息</span>
+                      <span>
+                        {pendingNewMessagesCount > 0
+                          ? `返回最新消息 (${pendingNewMessagesCount} 条新消息)`
+                          : '返回最新消息'}
+                      </span>
                     </button>
                   </div>
+                ) : (
+                  pendingNewMessagesCount > 0 && (
+                    <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-4">
+                      <button
+                        type="button"
+                        data-testid="dm-new-messages-pill"
+                        onClick={handleScrollToBottom}
+                        className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-foreground shadow-lg transition hover:opacity-95 focus:outline-none focus:ring-2 focus:ring-accent/50"
+                      >
+                        <ArrowDown className="h-3.5 w-3.5 shrink-0" />
+                        <span>{pendingNewMessagesCount} 条新消息</span>
+                      </button>
+                    </div>
+                  )
                 )}
               </div>
 

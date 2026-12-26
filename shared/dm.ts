@@ -1,6 +1,29 @@
 export const DM_MAX_IMAGES = 4;
 export const DM_RECALL_WINDOW_MS = 2 * 60 * 1000; // 2 minutes
 
+export const DM_SEARCH_MAX_QUERY_LENGTH = 100;
+export const DM_SEARCH_MAX_TERMS = 4;
+export const DM_SEARCH_DEFAULT_LIMIT = 20;
+export const DM_SEARCH_MAX_LIMIT = 50;
+
+export function parseDmSearchTerms(rawQuery: string): string[] {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return [];
+  const rawTerms = trimmed.split(/\s+/).filter(Boolean);
+  const seen = new Set<string>();
+  const terms: string[] = [];
+  for (const term of rawTerms) {
+    const lower = term.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    terms.push(term);
+    if (terms.length >= DM_SEARCH_MAX_TERMS) {
+      break;
+    }
+  }
+  return terms;
+}
+
 export type DmRequestStatus = 'accepted' | 'request' | 'declined';
 export type DmConversationBox = 'inbox' | 'requests';
 

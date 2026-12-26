@@ -860,6 +860,36 @@ export interface DirectMessageItem {
   createdAt: string;
 }
 
+export interface DmSearchMessageItem {
+  id: string;
+  peer: {
+    id: string;
+    nickname: string;
+    avatarSeed: string;
+    avatarUrl: string;
+    bio: string;
+  };
+  senderId: string;
+  receiverId: string;
+  content: string;
+  imagesCount: number;
+  sharedPostId: string | null;
+  createdAt: string;
+  requestStatus?: DmRequestStatus;
+  muted?: boolean;
+}
+
+export interface DmSearchResponse {
+  query: string;
+  terms: string[];
+  box: DmConversationBox | null;
+  peerId: string | null;
+  conversations: ConversationItem[];
+  messages: DmSearchMessageItem[];
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
 export type NotificationType =
   | 'comment'
   | 'like'
@@ -2613,8 +2643,45 @@ export const api = {
     }>(`/api/messages/conversations${qs ? `?${qs}` : ''}`);
   },
 
-  getMessagesWith: (peerId: string, limit = 50, offset = 0) =>
-    requestJson<{
+  searchMessages: (params: {
+    q: string;
+    peerId?: string;
+    box?: DmConversationBox;
+    limit?: number;
+    cursor?: string;
+  }) => {
+    const sp = new URLSearchParams();
+    sp.set('q', params.q);
+    if (params.peerId) sp.set('peerId', params.peerId);
+    if (params.box) sp.set('box', params.box);
+    if (params.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params.cursor) sp.set('cursor', params.cursor);
+    return requestJson<DmSearchResponse>(
+      `/api/messages/search?${sp.toString()}`,
+    );
+  },
+
+  getMessagesWith: (
+    peerId: string,
+    limit = 50,
+    offset = 0,
+    options?: {
+      aroundMessageId?: string;
+      beforeMessageId?: string;
+      afterMessageId?: string;
+    },
+  ) => {
+    const sp = new URLSearchParams();
+    sp.set('limit', String(limit));
+    sp.set('offset', String(offset));
+    if (options?.aroundMessageId) {
+      sp.set('aroundMessageId', options.aroundMessageId);
+    } else if (options?.beforeMessageId) {
+      sp.set('beforeMessageId', options.beforeMessageId);
+    } else if (options?.afterMessageId) {
+      sp.set('afterMessageId', options.afterMessageId);
+    }
+    return requestJson<{
       peer: {
         id: string;
         nickname: string;
@@ -2633,9 +2700,11 @@ export const api = {
       messages: DirectMessageItem[];
       total: number;
       hasMore: boolean;
-    }>(
-      `/api/messages/with/${encodeURIComponent(peerId)}?limit=${limit}&offset=${offset}`,
-    ),
+      hasOlder?: boolean;
+      hasNewer?: boolean;
+      anchorMessageId?: string | null;
+    }>(`/api/messages/with/${encodeURIComponent(peerId)}?${sp.toString()}`);
+  },
 
   acceptConversationRequest: (peerId: string) =>
     requestJson<{
