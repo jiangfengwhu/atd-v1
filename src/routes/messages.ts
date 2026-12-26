@@ -17,7 +17,11 @@ import {
   parseDmSearchTerms,
 } from '../../shared/dm';
 import { runInBackground } from '../lib/background';
-import { projectProtectedContent } from '../lib/content-protection';
+import {
+  buildContentPreviewSqlExpr,
+  CONTENT_PREVIEW_140_SQL_PREFIX_CHARS,
+  projectProtectedContent,
+} from '../lib/content-protection';
 import {
   buildDmConversationStatePreflightStatements,
   buildDmRequestCountStatement,
@@ -865,7 +869,7 @@ const DM_THREAD_SELECT_FROM = `SELECT dm.id, dm.conversation_key, dm.sender_id, 
               dm.images_json, dm.recalled_at, dm.is_read, dm.created_at,
               dmps.post_id AS shared_post_id,
               p.id AS post_exists_id,
-              p.content AS post_content,
+              ${buildContentPreviewSqlExpr('p.content', 'post_content', CONTENT_PREVIEW_140_SQL_PREFIX_CHARS)},
               p.image_url AS post_image_url,
               p.visibility AS post_visibility,
               p.content_warning AS post_content_warning,

@@ -1124,6 +1124,7 @@ export async function fetchPostEnrichments(
     }>;
     moderationListGate?: ModerationListSafetyGate;
     mode?: PostSerializationMode;
+    skipQuotedPostHydration?: boolean;
   },
 ): Promise<{
   mentionsMap: Map<string, ResolvedMention[]>;
@@ -1188,9 +1189,16 @@ export async function fetchPostEnrichments(
   const effectiveHideMutedWords =
     options?.viewerHasActiveHideMutedWords ??
     options?.viewerHasActiveMutedWords;
+  const skipQuotedPostHydration = Boolean(options?.skipQuotedPostHydration);
+  const effectiveQuotedPostIds = skipQuotedPostHydration
+    ? []
+    : (options?.quotedPostIds ?? []);
+  const effectiveQuotingPostIds = skipQuotedPostHydration
+    ? []
+    : (options?.quotingPostIds ?? []);
   const quotedPostStmts = buildQuotedPostsStatementsForIds(
     db,
-    options?.quotedPostIds ?? [],
+    effectiveQuotedPostIds,
     {
       viewerId: options?.viewerId,
       nowIso: options?.nowIso,
@@ -1202,7 +1210,7 @@ export async function fetchPostEnrichments(
   );
   const detachedQuoteStmts = buildDetachedQuotesStatementsForQuotingPostIds(
     db,
-    options?.quotingPostIds ?? [],
+    effectiveQuotingPostIds,
   );
   const { blockByViewerStmts, blockOfViewerStmts, followStmts } =
     buildBatchQuotePermissionStatements(
@@ -1230,7 +1238,7 @@ export async function fetchPostEnrichments(
               .filter((p) => p.author_id !== warnMutedWordsViewerId)
               .map((p) => p.id)
           : postIds),
-        ...(options?.quotedPostIds ?? []),
+        ...effectiveQuotedPostIds,
       ]
     : [];
   const warnMatchStmts =
@@ -1453,6 +1461,7 @@ export interface HydratePostsOptions extends SerializePostOptions {
   viewerHasActiveWarnMutedWords?: boolean;
   mutedWordsContext?: MutedWordContext;
   moderationListGate?: ModerationListSafetyGate;
+  skipQuotedPostHydration?: boolean;
 }
 
 export async function hydratePosts(
@@ -1477,16 +1486,22 @@ export async function hydratePosts(
     return [];
   }
 
+  const skipQuotedPostHydration = Boolean(options?.skipQuotedPostHydration);
   const postIds = rows.map((row) => row.id);
-  const quotedPostIds = rows
-    .map((row) => row.quoted_post_id)
-    .filter((id): id is string => typeof id === 'string' && id.length > 0);
-  const quotingPostIds = rows
-    .filter(
-      (row) =>
-        typeof row.quoted_post_id === 'string' && row.quoted_post_id.length > 0,
-    )
-    .map((row) => row.id);
+  const quotedPostIds = skipQuotedPostHydration
+    ? []
+    : rows
+        .map((row) => row.quoted_post_id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+  const quotingPostIds = skipQuotedPostHydration
+    ? []
+    : rows
+        .filter(
+          (row) =>
+            typeof row.quoted_post_id === 'string' &&
+            row.quoted_post_id.length > 0,
+        )
+        .map((row) => row.id);
   const mentionPostIds = rows
     .filter(
       (row) => row.has_mentions === undefined || Boolean(row.has_mentions),
@@ -1539,6 +1554,7 @@ export async function hydratePosts(
         warnMatchPosts: rows,
         moderationListGate: options?.moderationListGate,
         mode: options?.mode,
+        skipQuotedPostHydration,
       })
     : {
         mentionsMap: new Map<string, ResolvedMention[]>(),
@@ -1565,49 +1581,56 @@ export async function hydratePosts(
       };
 
   return rows.map((row) => {
-    const quotedPost = row.quoted_post_id
-      ? detachedQuoteKeys.has(makeDetachedQuoteKey(row.quoted_post_id, row.id))
-        ? buildUnavailableQuotedPost(row.quoted_post_id, {
-            detached: true,
-            canRestore: Boolean(
-              viewerId &&
-                quotedPostAuthorsMap.get(row.quoted_post_id) === viewerId,
-            ),
-            mode: options?.mode,
-          })
-        : (quotedPostsMap.get(row.quoted_post_id) ??
-          buildUnavailableQuotedPost(row.quoted_post_id, {
-            mode: options?.mode,
-          }))
-      : null;
+    const quotedPost =
+      skipQuotedPostHydration || !row.quoted_post_id
+        ? null
+        : detachedQuoteKeys.has(
+              makeDetachedQuoteKey(row.quoted_post_id, row.id),
+            )
+          ? buildUnavailableQuotedPost(row.quoted_post_id, {
+              detached: true,
+              canRestore: Boolean(
+                viewerId &&
+                  quotedPostAuthorsMap.get(row.quoted_post_id) === viewerId,
+              ),
+              mode: options?.mode,
+            })
+          : (quotedPostsMap.get(row.quoted_post_id) ??
+            buildUnavailableQuotedPost(row.quoted_post_id, {
+              mode: options?.mode,
+            }));
     const repostedByMe = Boolean(row.reposted_by_me);
     const filteredBy = filteredByMap.get(row.id);
-    return options?.mode === 'list'
-      ? serializePost(
-          row,
-          mentionsMap.get(row.id) ?? [],
-          ticketsMap.get(row.id) ?? null,
-          quotedPost,
-          repostedByMe,
-          pollsMap.get(row.id) ?? null,
-          undefined,
-          quotePermissionsMap.get(row.id),
-          {
-            mode: 'list',
-            maxContentChars: options.maxContentChars,
-            filteredBy,
-          },
-        )
-      : serializePost(
-          row,
-          mentionsMap.get(row.id) ?? [],
-          ticketsMap.get(row.id) ?? null,
-          quotedPost,
-          repostedByMe,
-          pollsMap.get(row.id) ?? null,
-          undefined,
-          quotePermissionsMap.get(row.id),
-          filteredBy ? { filteredBy } : undefined,
-        );
+    if (options?.mode === 'list') {
+      const serialized = serializePost(
+        row,
+        mentionsMap.get(row.id) ?? [],
+        ticketsMap.get(row.id) ?? null,
+        quotedPost,
+        repostedByMe,
+        pollsMap.get(row.id) ?? null,
+        undefined,
+        quotePermissionsMap.get(row.id),
+        {
+          mode: 'list',
+          maxContentChars: options.maxContentChars,
+          filteredBy,
+        },
+      );
+      return skipQuotedPostHydration
+        ? { ...serialized, quotedPost: null }
+        : serialized;
+    }
+    return serializePost(
+      row,
+      mentionsMap.get(row.id) ?? [],
+      ticketsMap.get(row.id) ?? null,
+      quotedPost,
+      repostedByMe,
+      pollsMap.get(row.id) ?? null,
+      undefined,
+      quotePermissionsMap.get(row.id),
+      filteredBy ? { filteredBy } : undefined,
+    );
   });
 }

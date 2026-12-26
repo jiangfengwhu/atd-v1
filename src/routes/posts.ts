@@ -24,7 +24,12 @@ import {
   setCachedSiteName,
 } from '../lib/admin-config';
 import { runInBackground } from '../lib/background';
-import { projectProtectedContent } from '../lib/content-protection';
+import {
+  buildContentPreviewSqlExpr,
+  CONTENT_PREVIEW_80_SQL_PREFIX_CHARS,
+  CONTENT_PREVIEW_140_SQL_PREFIX_CHARS,
+  projectProtectedContent,
+} from '../lib/content-protection';
 import { USER_SESSION_COOKIE, USER_SESSION_VAULT_COOKIE } from '../lib/cookies';
 import {
   buildDmConversationStatePreflightStatements,
@@ -4172,6 +4177,7 @@ postRoutes.get('/:id/quotes', async (c) => {
 
   const listQuery = buildPostSelectQuery({
     includeViewerState: Boolean(viewerId),
+    contentMode: 'list',
     extraSelectSql:
       'CASE WHEN dq.quoting_post_id IS NOT NULL THEN 1 ELSE 0 END AS is_detached',
     extraJoinSql:
@@ -4203,6 +4209,8 @@ postRoutes.get('/:id/quotes', async (c) => {
   );
   const rows = (listRes?.results ?? []) as QuoteInteractionPostRow[];
   const hydrated = await hydratePosts(c.env.DB, rows, viewerId, {
+    mode: 'list',
+    skipQuotedPostHydration: true,
     nowIso,
     moderationListGate: getSessionModerationListGate(user),
   });
@@ -4538,7 +4546,7 @@ postRoutes.post('/:id/like', async (c) => {
     `SELECT
        p.id,
        p.author_id,
-       p.content,
+       ${buildContentPreviewSqlExpr('p.content', 'content', CONTENT_PREVIEW_80_SQL_PREFIX_CHARS)},
        COALESCE(p.content_warning, '') AS content_warning,
        p.likes_count,
        p.visibility,
@@ -4859,7 +4867,7 @@ postRoutes.post('/:id/repost', async (c) => {
     `SELECT
        p.id,
        p.author_id,
-       p.content,
+       ${buildContentPreviewSqlExpr('p.content', 'content', CONTENT_PREVIEW_80_SQL_PREFIX_CHARS)},
        COALESCE(p.content_warning, '') AS content_warning,
        p.visibility,
        COALESCE(pm.reposts_count, 0) AS reposts_count,
@@ -5138,7 +5146,7 @@ postRoutes.post('/:id/share-dm', async (c) => {
 
   const [postRes, recipientRows] = await c.env.DB.batch([
     c.env.DB.prepare(
-      `SELECT p.id, p.content, p.image_url, p.created_at,
+      `SELECT p.id, ${buildContentPreviewSqlExpr('p.content', 'content', CONTENT_PREVIEW_140_SQL_PREFIX_CHARS)}, p.image_url, p.created_at,
               p.visibility, p.content_warning, p.is_sensitive,
               u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
