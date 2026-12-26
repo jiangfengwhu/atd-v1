@@ -3212,7 +3212,7 @@ export function CommunityPage() {
   );
 
   const handleOpenAccountSecurity = React.useCallback(
-    (tab: 'sessions' | 'email' | 'lifecycle' = 'sessions') => {
+    (tab: AccountSecurityTab = 'sessions') => {
       setAccountSecurityTab(tab);
       setAccountSecurityOpen(true);
     },

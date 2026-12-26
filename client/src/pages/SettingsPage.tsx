@@ -625,9 +625,15 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
             open={authDialogOpen}
             mode="login"
             onOpenChange={setAuthDialogOpen}
-            onSuccess={(authedUser) => {
+            onSuccess={(authedUser, meta) => {
               setUser(authedUser);
               setAuthDialogOpen(false);
+              if (meta?.usedRecoveryCode) {
+                showToast(
+                  `已通过备用恢复码登录，剩余 ${meta.recoveryCodesRemaining ?? 0} 个可用恢复码，建议在安全中心重新绑定验证器或重置恢复码。`,
+                  'info',
+                );
+              }
             }}
           />
         </React.Suspense>
