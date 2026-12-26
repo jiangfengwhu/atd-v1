@@ -146,6 +146,7 @@ export interface StarterPacksDirectoryViewProps {
   onPaginationMetaChange?: (meta: {
     page: number;
     totalPages: number;
+    total?: number;
     isOutOfRange: boolean;
   }) => void;
 }
@@ -187,6 +188,7 @@ export function StarterPacksDirectoryView({
       onPaginationMetaChangeRef.current?.({
         page: targetPage,
         totalPages: res.pagination.totalPages,
+        total: res.pagination.total,
         isOutOfRange: targetPage > 1 && targetPage > res.pagination.totalPages,
       });
     } catch (err) {

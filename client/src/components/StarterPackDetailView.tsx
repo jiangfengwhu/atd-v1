@@ -60,6 +60,7 @@ export interface StarterPackMetaUpdate {
   packId: string;
   title?: string;
   creatorNickname?: string;
+  membersCount?: number;
   notFound?: boolean;
 }
 
@@ -183,6 +184,7 @@ export function StarterPackDetailView({
           packId: res.pack.id,
           title: res.pack.title,
           creatorNickname: res.pack.creator.nickname,
+          membersCount: res.pack.membersCount,
           notFound: false,
         });
       } catch (err) {
@@ -818,6 +820,7 @@ export function StarterPackDetailView({
                 packId: updatedPack.id,
                 title: updatedPack.title,
                 creatorNickname: updatedPack.creator.nickname,
+                membersCount: updatedPack.membersCount,
                 notFound: false,
               });
               onToast?.('关注包已更新', 'success');

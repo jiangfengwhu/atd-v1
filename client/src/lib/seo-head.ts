@@ -1,11 +1,14 @@
 /**
- * Unified client-side SEO <head> link synchronization module.
+ * Unified client-side SEO <head> synchronization module.
  *
- * Keeps `link[rel="canonical"]`, topic RSS, user RSS, post oEmbed, and
- * public profile `link[rel="me"]` tags aligned with server-side SSR output
+ * Keeps `meta[name="robots"]`, `link[rel="canonical"]`, `link[rel="prev"]`,
+ * `link[rel="next"]`, topic RSS, user RSS, post oEmbed, and public profile
+ * `link[rel="me"]` tags aligned with server-side SSR output
  * (`src/lib/edge-seo.ts`) across hydration and SPA navigations while
  * preserving the site-wide `/rss.xml` and unrelated static `<link>` tags.
  */
+
+import { NOINDEX_ROBOTS } from './routes';
 
 export const USER_SEO_PAGE_SIZE = 12;
 
@@ -16,12 +19,33 @@ export interface SeoFeedLinkDescriptor {
 
 export interface SeoHeadSyncOptions {
   /**
+   * Robots meta directive (`meta[name="robots"]`):
+   * - `string`: upsert and deduplicate `meta[name="robots"]`
+   * - `null`: remove all `meta[name="robots"]`
+   * - `undefined`: defer (leave existing SSR robots untouched while async data loads)
+   */
+  robots?: string | null;
+  /**
    * Canonical link href:
    * - `string`: upsert and deduplicate `link[rel="canonical"]`
    * - `null`: remove all `link[rel="canonical"]`
    * - `undefined`: defer (leave existing SSR canonical untouched while async data loads)
    */
   canonicalHref?: string | null;
+  /**
+   * Previous page link (`link[rel="prev"]`):
+   * - `string`: upsert and deduplicate `link[rel="prev"]`
+   * - `null`: remove all `link[rel="prev"]`
+   * - `undefined`: defer (leave existing SSR prev link untouched while async data loads)
+   */
+  prevHref?: string | null;
+  /**
+   * Next page link (`link[rel="next"]`):
+   * - `string`: upsert and deduplicate `link[rel="next"]`
+   * - `null`: remove all `link[rel="next"]`
+   * - `undefined`: defer (leave existing SSR next link untouched while async data loads)
+   */
+  nextHref?: string | null;
   /**
    * Topic RSS feed (`/topics/:tag/rss.xml`):
    * - `{ href, title }`: upsert and deduplicate
@@ -63,12 +87,23 @@ export interface SeoLinkElementLike {
   remove(): void;
 }
 
+export interface SeoMetaElementLike {
+  name: string;
+  content: string;
+  parentNode: unknown;
+  getAttribute(name: string): string | null;
+  remove(): void;
+}
+
 export interface SeoHeadDocumentLike {
   head: {
-    appendChild(node: SeoLinkElementLike): unknown;
+    appendChild(node: SeoLinkElementLike | SeoMetaElementLike): unknown;
   };
-  querySelectorAll(selector: string): Iterable<SeoLinkElementLike>;
+  querySelectorAll(
+    selector: string,
+  ): Iterable<SeoLinkElementLike | SeoMetaElementLike>;
   createElement(tagName: 'link'): SeoLinkElementLike;
+  createElement(tagName: 'meta'): SeoMetaElementLike;
 }
 
 const TOPIC_RSS_PATH_RE = /\/topics\/[^/]+\/rss\.xml$/i;
@@ -108,25 +143,68 @@ function isUserRssLink(el: SeoLinkElementLike): boolean {
   return USER_RSS_PATH_RE.test(extractLinkPathname(el));
 }
 
-function syncCanonicalLink(
+function queryLinks(
   doc: SeoHeadDocumentLike,
-  canonicalHref: string | null | undefined,
+  selector: string,
+): SeoLinkElementLike[] {
+  return Array.from(doc.querySelectorAll(selector)) as SeoLinkElementLike[];
+}
+
+function queryMetas(
+  doc: SeoHeadDocumentLike,
+  selector: string,
+): SeoMetaElementLike[] {
+  return Array.from(doc.querySelectorAll(selector)) as SeoMetaElementLike[];
+}
+
+function syncRobotsMeta(
+  doc: SeoHeadDocumentLike,
+  robots: string | null | undefined,
 ): void {
-  if (canonicalHref === undefined) return;
-  const existing = Array.from(doc.querySelectorAll('link[rel="canonical"]'));
-  if (canonicalHref === null) {
+  if (robots === undefined) return;
+  const existing = queryMetas(doc, 'meta[name="robots"]');
+  if (robots === null) {
+    for (const meta of existing) {
+      meta.remove();
+    }
+    return;
+  }
+  const primary = existing[0] ?? doc.createElement('meta');
+  if (primary.name !== 'robots') {
+    primary.name = 'robots';
+  }
+  const currentContent = primary.getAttribute('content') ?? primary.content;
+  if (currentContent !== robots && primary.content !== robots) {
+    primary.content = robots;
+  }
+  if (!primary.parentNode) {
+    doc.head.appendChild(primary);
+  }
+  for (const extra of existing.slice(1)) {
+    extra.remove();
+  }
+}
+
+function syncRelHrefLink(
+  doc: SeoHeadDocumentLike,
+  rel: 'canonical' | 'prev' | 'next',
+  href: string | null | undefined,
+): void {
+  if (href === undefined) return;
+  const existing = queryLinks(doc, `link[rel="${rel}"]`);
+  if (href === null) {
     for (const link of existing) {
       link.remove();
     }
     return;
   }
   const primary = existing[0] ?? doc.createElement('link');
-  if (primary.rel !== 'canonical') {
-    primary.rel = 'canonical';
+  if (primary.rel !== rel) {
+    primary.rel = rel;
   }
   const currentHref = primary.getAttribute('href') ?? primary.href;
-  if (currentHref !== canonicalHref && primary.href !== canonicalHref) {
-    primary.href = canonicalHref;
+  if (currentHref !== href && primary.href !== href) {
+    primary.href = href;
   }
   if (!primary.parentNode) {
     doc.head.appendChild(primary);
@@ -143,8 +221,9 @@ function syncRssLink(
   descriptor: SeoFeedLinkDescriptor | null | undefined,
 ): void {
   if (descriptor === undefined) return;
-  const existing = Array.from(
-    doc.querySelectorAll('link[rel="alternate"][type="application/rss+xml"]'),
+  const existing = queryLinks(
+    doc,
+    'link[rel="alternate"][type="application/rss+xml"]',
   ).filter(matcher);
 
   if (descriptor === null) {
@@ -184,10 +263,9 @@ function syncOembedLink(
   descriptor: SeoFeedLinkDescriptor | null | undefined,
 ): void {
   if (descriptor === undefined) return;
-  const existing = Array.from(
-    doc.querySelectorAll(
-      'link[rel="alternate"][type="application/json+oembed"]',
-    ),
+  const existing = queryLinks(
+    doc,
+    'link[rel="alternate"][type="application/json+oembed"]',
   );
 
   if (descriptor === null) {
@@ -224,7 +302,7 @@ function syncRelMeLinks(
   relMeUrls: readonly string[] | null | undefined,
 ): void {
   if (relMeUrls === undefined) return;
-  const existing = Array.from(doc.querySelectorAll('link[rel="me"]'));
+  const existing = queryLinks(doc, 'link[rel="me"]');
 
   if (relMeUrls === null || relMeUrls.length === 0) {
     for (const stale of existing) {
@@ -272,9 +350,47 @@ export function syncSeoHead(
   options: SeoHeadSyncOptions,
   doc: SeoHeadDocumentLike = document as unknown as SeoHeadDocumentLike,
 ): void {
-  syncCanonicalLink(doc, options.canonicalHref);
+  syncRobotsMeta(doc, options.robots);
+  syncRelHrefLink(doc, 'canonical', options.canonicalHref);
+  syncRelHrefLink(doc, 'prev', options.prevHref);
+  syncRelHrefLink(doc, 'next', options.nextHref);
   syncRssLink(doc, 'topic', isTopicRssLink, options.topicRss);
   syncRssLink(doc, 'user', isUserRssLink, options.userRss);
   syncOembedLink(doc, options.oembed);
   syncRelMeLinks(doc, options.relMeUrls);
+}
+
+export function clearCommunitySeoHead(
+  doc: SeoHeadDocumentLike = document as unknown as SeoHeadDocumentLike,
+): void {
+  syncSeoHead(
+    {
+      canonicalHref: null,
+      prevHref: null,
+      nextHref: null,
+      topicRss: null,
+      userRss: null,
+      oembed: null,
+      relMeUrls: null,
+    },
+    doc,
+  );
+}
+
+export function syncPrivatePageSeoHead(
+  doc: SeoHeadDocumentLike = document as unknown as SeoHeadDocumentLike,
+): void {
+  syncSeoHead(
+    {
+      robots: NOINDEX_ROBOTS,
+      canonicalHref: null,
+      prevHref: null,
+      nextHref: null,
+      topicRss: null,
+      userRss: null,
+      oembed: null,
+      relMeUrls: null,
+    },
+    doc,
+  );
 }

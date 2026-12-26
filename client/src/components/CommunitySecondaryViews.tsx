@@ -174,6 +174,7 @@ export interface CommunitySecondaryViewsProps {
   onStarterPacksPaginationMetaChange?: (meta: {
     page: number;
     totalPages: number;
+    total?: number;
     isOutOfRange: boolean;
   }) => void;
   onOpenStarterPack: (packId: string) => void;

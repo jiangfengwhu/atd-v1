@@ -73,6 +73,7 @@ import {
   isAdminTab,
   parseAdminTab,
 } from '@/lib/routes';
+import { syncPrivatePageSeoHead } from '@/lib/seo-head';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 const ADMIN_POSTS_PAGE_SIZE = 20;
@@ -933,6 +934,10 @@ export function AdminPage() {
       setLightboxState(null);
       setLoginError('管理员会话已过期，请重新登录');
     });
+  }, []);
+
+  React.useEffect(() => {
+    syncPrivatePageSeoHead();
   }, []);
 
   React.useEffect(() => {

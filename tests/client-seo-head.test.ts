@@ -4,13 +4,22 @@ import {
   buildPostHref,
   buildTopicRssHref,
   buildUserRssHref,
+  DEFAULT_INDEX_ROBOTS,
+  getBrowserUrlForView,
+  NOINDEX_FOLLOW_ROBOTS,
+  NOINDEX_ROBOTS,
   resolveCanonicalPath,
   resolveCommunityPageTitle,
+  resolvePaginationLinks,
+  resolveRobotsDirective,
 } from '@/lib/routes';
 import {
   buildPostOembedHref,
+  clearCommunitySeoHead,
   type SeoHeadDocumentLike,
   type SeoLinkElementLike,
+  type SeoMetaElementLike,
+  syncPrivatePageSeoHead,
   syncSeoHead,
   USER_SEO_PAGE_SIZE,
 } from '@/lib/seo-head';
@@ -18,6 +27,11 @@ import {
 interface MockLinkElement extends SeoLinkElementLike {
   hrefWrites: number;
   _href: string;
+}
+
+interface MockMetaElement extends SeoMetaElementLike {
+  contentWrites: number;
+  _content: string;
 }
 
 function createMockDocument(
@@ -28,11 +42,17 @@ function createMockDocument(
     href: string;
     dataset?: Record<string, string | undefined>;
   }> = [],
+  initialMetas: Array<{
+    name: string;
+    content: string;
+  }> = [],
 ): {
   doc: SeoHeadDocumentLike;
   links: MockLinkElement[];
+  metas: MockMetaElement[];
 } {
   const links: MockLinkElement[] = [];
+  const metas: MockMetaElement[] = [];
 
   const makeLink = (init?: {
     rel?: string;
@@ -74,29 +94,89 @@ function createMockDocument(
     return el;
   };
 
+  const makeMeta = (init?: {
+    name?: string;
+    content?: string;
+  }): MockMetaElement => {
+    const el: MockMetaElement = {
+      name: init?.name ?? '',
+      _content: init?.content ?? '',
+      contentWrites: 0,
+      parentNode: null,
+      get content(): string {
+        return this._content;
+      },
+      set content(value: string) {
+        this.contentWrites += 1;
+        this._content = value;
+      },
+      getAttribute(name: string): string | null {
+        if (name === 'name') return this.name || null;
+        if (name === 'content') return this._content || null;
+        return null;
+      },
+      remove(): void {
+        const idx = metas.indexOf(this);
+        if (idx !== -1) {
+          metas.splice(idx, 1);
+        }
+        this.parentNode = null;
+      },
+    };
+    return el;
+  };
+
   const head = {
-    appendChild(node: SeoLinkElementLike): unknown {
-      const mockNode = node as MockLinkElement;
-      if (!links.includes(mockNode)) {
-        links.push(mockNode);
+    appendChild(node: SeoLinkElementLike | SeoMetaElementLike): unknown {
+      if ('rel' in node) {
+        const mockLink = node as MockLinkElement;
+        if (!links.includes(mockLink)) {
+          links.push(mockLink);
+        }
+        mockLink.parentNode = head;
+        return mockLink;
       }
-      mockNode.parentNode = head;
-      return mockNode;
+      const mockMeta = node as MockMetaElement;
+      if (!metas.includes(mockMeta)) {
+        metas.push(mockMeta);
+      }
+      mockMeta.parentNode = head;
+      return mockMeta;
     },
   };
 
   for (const item of initialLinks) {
     head.appendChild(makeLink(item));
   }
+  for (const item of initialMetas) {
+    head.appendChild(makeMeta(item));
+  }
+
+  function createElement(tagName: 'link'): SeoLinkElementLike;
+  function createElement(tagName: 'meta'): SeoMetaElementLike;
+  function createElement(
+    tagName: 'link' | 'meta',
+  ): SeoLinkElementLike | SeoMetaElementLike {
+    return tagName === 'meta' ? makeMeta() : makeLink();
+  }
 
   const doc: SeoHeadDocumentLike = {
     head,
-    createElement(): SeoLinkElementLike {
-      return makeLink();
-    },
-    querySelectorAll(selector: string): Iterable<SeoLinkElementLike> {
+    createElement,
+    querySelectorAll(
+      selector: string,
+    ): Iterable<SeoLinkElementLike | SeoMetaElementLike> {
+      if (selector === 'meta[name="robots"]') {
+        return metas.filter((el) => el.name === 'robots');
+      }
       if (selector === 'link[rel="canonical"]') {
         return links.filter((el) => el.rel === 'canonical');
+      }
+      if (selector === 'link[rel="prev"]') {
+        return links.filter((el) => el.rel === 'prev');
+      }
+      if (selector === 'link[rel="next"]') {
+        return links.filter((el) => el.rel === 'next');
       }
       if (selector === 'link[rel="alternate"][type="application/rss+xml"]') {
         return links.filter(
@@ -118,7 +198,7 @@ function createMockDocument(
     },
   };
 
-  return { doc, links };
+  return { doc, links, metas };
 }
 
 describe('resolveCanonicalPath extended SEO rules', () => {
@@ -615,5 +695,578 @@ describe('syncSeoHead unified head link synchronization', () => {
     assert.equal(remainingRss.length, 1);
     assert.equal(remainingRss[0]?.href, '/rss.xml');
     assert.equal(links.filter((l) => l.rel === 'me').length, 0);
+  });
+
+  it('supports three-state robots meta synchronization, deduplication, and zero redundant writes', () => {
+    const { doc, metas } = createMockDocument(
+      [],
+      [
+        { name: 'robots', content: NOINDEX_FOLLOW_ROBOTS },
+        { name: 'robots', content: NOINDEX_FOLLOW_ROBOTS },
+      ],
+    );
+
+    // 1. undefined preserves existing SSR robots tags while async data loads
+    syncSeoHead({ robots: undefined }, doc);
+    assert.equal(metas.length, 2);
+    assert.equal(metas[0]?.contentWrites, 0);
+
+    // 2. matching string deduplicates without writing content
+    syncSeoHead({ robots: NOINDEX_FOLLOW_ROBOTS }, doc);
+    assert.equal(metas.length, 1);
+    assert.equal(metas[0]?.content, NOINDEX_FOLLOW_ROBOTS);
+    assert.equal(metas[0]?.contentWrites, 0);
+
+    // 3. updating to indexable directive updates single meta tag in place
+    syncSeoHead({ robots: DEFAULT_INDEX_ROBOTS }, doc);
+    assert.equal(metas.length, 1);
+    assert.equal(metas[0]?.content, DEFAULT_INDEX_ROBOTS);
+    assert.equal(metas[0]?.contentWrites, 1);
+
+    // 4. repeating same directive performs zero writes
+    syncSeoHead({ robots: DEFAULT_INDEX_ROBOTS }, doc);
+    assert.equal(metas[0]?.contentWrites, 1);
+
+    // 5. null removes meta[name="robots"]
+    syncSeoHead({ robots: null }, doc);
+    assert.equal(metas.length, 0);
+
+    // 6. string after null creates a new meta[name="robots"]
+    syncSeoHead({ robots: NOINDEX_ROBOTS }, doc);
+    assert.equal(metas.length, 1);
+    assert.equal(metas[0]?.name, 'robots');
+    assert.equal(metas[0]?.content, NOINDEX_ROBOTS);
+  });
+
+  it('supports three-state prev/next synchronization, deduplication, and removal on SPA transitions', () => {
+    const origin = 'https://community.example.com';
+    const { doc, links, metas } = createMockDocument(
+      [
+        { rel: 'canonical', href: `${origin}/?page=2` },
+        { rel: 'prev', href: `${origin}/` },
+        { rel: 'prev', href: `${origin}/` },
+        { rel: 'next', href: `${origin}/?page=3` },
+        { rel: 'next', href: `${origin}/?page=3` },
+      ],
+      [{ name: 'robots', content: DEFAULT_INDEX_ROBOTS }],
+    );
+
+    // 1. undefined preserves existing SSR prev/next during hydration
+    syncSeoHead({ prevHref: undefined, nextHref: undefined }, doc);
+    assert.equal(links.filter((l) => l.rel === 'prev').length, 2);
+    assert.equal(links.filter((l) => l.rel === 'next').length, 2);
+
+    // 2. syncing identical prev/next deduplicates with zero href writes
+    syncSeoHead(
+      {
+        prevHref: `${origin}/`,
+        nextHref: `${origin}/?page=3`,
+      },
+      doc,
+    );
+    const prevLink = links.find((l) => l.rel === 'prev');
+    const nextLink = links.find((l) => l.rel === 'next');
+    assert.equal(links.filter((l) => l.rel === 'prev').length, 1);
+    assert.equal(links.filter((l) => l.rel === 'next').length, 1);
+    assert.equal(prevLink?.hrefWrites, 0);
+    assert.equal(nextLink?.hrefWrites, 0);
+
+    // 3. SPA navigate from /?page=2 to /?sort=hot -> removes prev/next and sets noindex, follow
+    syncSeoHead(
+      {
+        robots: NOINDEX_FOLLOW_ROBOTS,
+        canonicalHref: `${origin}/`,
+        prevHref: null,
+        nextHref: null,
+      },
+      doc,
+    );
+    assert.equal(links.filter((l) => l.rel === 'prev').length, 0);
+    assert.equal(links.filter((l) => l.rel === 'next').length, 0);
+    assert.equal(metas.length, 1);
+    assert.equal(metas[0]?.content, NOINDEX_FOLLOW_ROBOTS);
+
+    // 4. SPA navigate from /?sort=hot to public post detail -> updates robots to indexable, keeps prev/next absent
+    const postUrl = `${origin}/posts/post-42`;
+    syncSeoHead(
+      {
+        robots: DEFAULT_INDEX_ROBOTS,
+        canonicalHref: postUrl,
+        prevHref: null,
+        nextHref: null,
+        oembed: {
+          href: buildPostOembedHref(origin, postUrl),
+          title: '帖子标题 | dev社区',
+        },
+      },
+      doc,
+    );
+    assert.equal(metas.length, 1);
+    assert.equal(metas[0]?.content, DEFAULT_INDEX_ROBOTS);
+    assert.equal(links.find((l) => l.rel === 'canonical')?.href, postUrl);
+    assert.equal(links.filter((l) => l.rel === 'prev').length, 0);
+    assert.equal(links.filter((l) => l.rel === 'next').length, 0);
+    assert.equal(
+      links.filter((l) => l.type === 'application/json+oembed').length,
+      1,
+    );
+  });
+
+  it('clears public tags on CommunityPage unmount and isolates private Settings/Admin pages while preserving site RSS and static assets', () => {
+    const origin = 'https://community.example.com';
+    const { doc, links, metas } = createMockDocument(
+      [
+        { rel: 'icon', href: '/favicon.ico' },
+        { rel: 'stylesheet', href: '/assets/index.css' },
+        {
+          rel: 'alternate',
+          type: 'application/rss+xml',
+          title: 'dev社区 RSS',
+          href: '/rss.xml',
+          dataset: { rssFeed: 'site' },
+        },
+        { rel: 'canonical', href: `${origin}/users/alice?page=2` },
+        { rel: 'prev', href: `${origin}/users/alice` },
+        { rel: 'next', href: `${origin}/users/alice?page=3` },
+        {
+          rel: 'alternate',
+          type: 'application/rss+xml',
+          title: 'Alice RSS',
+          href: `${origin}/users/alice/rss.xml`,
+        },
+        {
+          rel: 'alternate',
+          type: 'application/rss+xml',
+          title: '#Rust RSS',
+          href: `${origin}/topics/Rust/rss.xml`,
+        },
+        {
+          rel: 'alternate',
+          type: 'application/json+oembed',
+          title: 'Post oEmbed',
+          href: buildPostOembedHref(origin, `${origin}/posts/p-1`),
+        },
+        { rel: 'me', href: 'https://github.com/alice' },
+      ],
+      [{ name: 'robots', content: DEFAULT_INDEX_ROBOTS }],
+    );
+
+    // 1. CommunityPage unmounts
+    clearCommunitySeoHead(doc);
+    assert.equal(links.filter((l) => l.rel === 'canonical').length, 0);
+    assert.equal(links.filter((l) => l.rel === 'prev').length, 0);
+    assert.equal(links.filter((l) => l.rel === 'next').length, 0);
+    assert.equal(
+      links.filter((l) => l.type === 'application/json+oembed').length,
+      0,
+    );
+    assert.equal(links.filter((l) => l.rel === 'me').length, 0);
+    assert.equal(
+      links.filter((l) => l.type === 'application/rss+xml').length,
+      1,
+    );
+    assert.equal(
+      links.find((l) => l.type === 'application/rss+xml')?.href,
+      '/rss.xml',
+    );
+
+    // 2. SettingsPage or AdminPage mounts
+    syncPrivatePageSeoHead(doc);
+    assert.equal(metas.length, 1);
+    assert.equal(metas[0]?.content, NOINDEX_ROBOTS);
+    assert.equal(links.filter((l) => l.rel === 'canonical').length, 0);
+    assert.equal(links.filter((l) => l.rel === 'prev').length, 0);
+    assert.equal(links.filter((l) => l.rel === 'next').length, 0);
+    assert.equal(links.filter((l) => l.rel === 'me').length, 0);
+    assert.equal(
+      links.filter((l) => l.type === 'application/rss+xml').length,
+      1,
+    );
+    assert.equal(
+      links.find((l) => l.type === 'application/rss+xml')?.href,
+      '/rss.xml',
+    );
+    assert.ok(links.some((l) => l.rel === 'icon' && l.href === '/favicon.ico'));
+    assert.ok(
+      links.some(
+        (l) => l.rel === 'stylesheet' && l.href === '/assets/index.css',
+      ),
+    );
+  });
+});
+
+describe('resolveRobotsDirective and resolvePaginationLinks', () => {
+  it('matches server edge-seo robots directives across public, filtered, thin, private, unlisted, and 404 routes', () => {
+    // Public indexable routes
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        page: 1,
+        totalPages: 3,
+      }),
+      DEFAULT_INDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        activeTag: 'Rust',
+        page: 1,
+        totalPages: 2,
+        totalItems: 5,
+      }),
+      DEFAULT_INDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'post',
+        detailPostId: 'p-1',
+        detailPostVisibility: 'public',
+        viewingUserId: null,
+      }),
+      DEFAULT_INDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'alice',
+        profilePostsCount: 4,
+        page: 1,
+        totalPages: 1,
+      }),
+      DEFAULT_INDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'starter_packs',
+        detailPostId: null,
+        viewingUserId: null,
+        page: 1,
+        totalPages: 1,
+        totalItems: 3,
+      }),
+      DEFAULT_INDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'starter_pack',
+        detailPostId: null,
+        viewingUserId: null,
+        starterPackId: 'pack-1',
+        starterPackMembersCount: 4,
+      }),
+      DEFAULT_INDEX_ROBOTS,
+    );
+
+    // noindex, follow routes (filters, sort=hot, out-of-range, thin content)
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        sort: 'hot',
+      }),
+      NOINDEX_FOLLOW_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        lang: 'zh',
+      }),
+      NOINDEX_FOLLOW_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        page: 99,
+        totalPages: 2,
+      }),
+      NOINDEX_FOLLOW_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        activeTag: 'NewTag',
+        totalItems: 1,
+      }),
+      NOINDEX_FOLLOW_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'starter_packs',
+        detailPostId: null,
+        viewingUserId: null,
+        page: 1,
+        totalPages: 1,
+        totalItems: 0,
+      }),
+      NOINDEX_FOLLOW_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'starter_pack',
+        detailPostId: null,
+        viewingUserId: null,
+        starterPackId: 'empty-pack',
+        starterPackMembersCount: 0,
+      }),
+      NOINDEX_FOLLOW_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'empty-user',
+        profilePostsCount: 0,
+      }),
+      NOINDEX_FOLLOW_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'topics',
+        detailPostId: null,
+        viewingUserId: null,
+        page: 5,
+        totalPages: 2,
+      }),
+      NOINDEX_FOLLOW_ROBOTS,
+    );
+
+    // noindex, nofollow routes (private, self profile, unlisted post, 404)
+    for (const nav of [
+      'bookmarks',
+      'notifications',
+      'messages',
+      'moderation_list',
+    ] as const) {
+      assert.equal(
+        resolveRobotsDirective({
+          activeNav: nav,
+          detailPostId: null,
+          viewingUserId: null,
+        }),
+        NOINDEX_ROBOTS,
+      );
+    }
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'me',
+      }),
+      NOINDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'private-user',
+        profileIsPrivate: true,
+      }),
+      NOINDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'missing-user',
+        profileNotFound: true,
+      }),
+      NOINDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'post',
+        detailPostId: 'unlisted-1',
+        detailPostVisibility: 'unlisted',
+        viewingUserId: null,
+      }),
+      NOINDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'post',
+        detailPostId: 'missing-1',
+        detailPostNotFound: true,
+        viewingUserId: null,
+      }),
+      NOINDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'starter_pack',
+        detailPostId: null,
+        viewingUserId: null,
+        starterPackId: 'missing-pack',
+        starterPackNotFound: true,
+      }),
+      NOINDEX_ROBOTS,
+    );
+  });
+
+  it('computes prev/next pagination paths only for unfiltered in-range paginated public views', () => {
+    assert.deepEqual(
+      resolvePaginationLinks({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        page: 1,
+        totalPages: 3,
+      }),
+      { prevPath: null, nextPath: '/?page=2' },
+    );
+    assert.deepEqual(
+      resolvePaginationLinks({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        page: 2,
+        totalPages: 3,
+      }),
+      { prevPath: '/', nextPath: '/?page=3' },
+    );
+    assert.deepEqual(
+      resolvePaginationLinks({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        page: 3,
+        totalPages: 3,
+      }),
+      { prevPath: '/?page=2', nextPath: null },
+    );
+    assert.deepEqual(
+      resolvePaginationLinks({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        activeTag: 'Rust',
+        page: 2,
+        totalPages: 4,
+      }),
+      { prevPath: '/topics/Rust', nextPath: '/topics/Rust?page=3' },
+    );
+    assert.deepEqual(
+      resolvePaginationLinks({
+        activeNav: 'topics',
+        detailPostId: null,
+        viewingUserId: null,
+        page: 2,
+        totalPages: 3,
+      }),
+      { prevPath: '/topics', nextPath: '/topics?page=3' },
+    );
+    assert.deepEqual(
+      resolvePaginationLinks({
+        activeNav: 'starter_packs',
+        detailPostId: null,
+        viewingUserId: null,
+        page: 2,
+        totalPages: 2,
+      }),
+      { prevPath: '/starter-packs', nextPath: null },
+    );
+    assert.deepEqual(
+      resolvePaginationLinks({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'alice',
+        page: 2,
+        totalPages: 3,
+      }),
+      { prevPath: '/users/alice', nextPath: '/users/alice?page=3' },
+    );
+
+    // Filtered, out-of-range, private, and non-paginated routes omit prev/next
+    assert.deepEqual(
+      resolvePaginationLinks({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        sort: 'hot',
+        page: 2,
+        totalPages: 3,
+      }),
+      { prevPath: null, nextPath: null },
+    );
+    assert.deepEqual(
+      resolvePaginationLinks({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        lang: 'zh',
+        page: 2,
+        totalPages: 3,
+      }),
+      { prevPath: null, nextPath: null },
+    );
+    assert.deepEqual(
+      resolvePaginationLinks({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        page: 5,
+        totalPages: 3,
+      }),
+      { prevPath: null, nextPath: null },
+    );
+    assert.deepEqual(
+      resolvePaginationLinks({
+        activeNav: 'post',
+        detailPostId: 'p-1',
+        viewingUserId: null,
+        page: 2,
+        totalPages: 3,
+      }),
+      { prevPath: null, nextPath: null },
+    );
+    assert.deepEqual(
+      resolvePaginationLinks({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'private-user',
+        profileIsPrivate: true,
+        page: 2,
+        totalPages: 3,
+      }),
+      { prevPath: null, nextPath: null },
+    );
+  });
+});
+
+describe('getBrowserUrlForView lang filter preservation', () => {
+  it('preserves lang query parameter when returning to home or topic feed', () => {
+    assert.equal(
+      getBrowserUrlForView('feed', null, undefined, {
+        lang: 'zh',
+      }),
+      '/?lang=zh',
+    );
+    assert.equal(
+      getBrowserUrlForView('feed', null, undefined, {
+        tag: 'Rust',
+        lang: 'en',
+        page: 2,
+      }),
+      '/topics/Rust?lang=en&page=2',
+    );
+    assert.equal(
+      getBrowserUrlForView('feed', null, undefined, {
+        tag: 'Rust',
+        sort: 'hot',
+        lang: 'zh',
+      }),
+      '/topics/Rust?sort=hot&lang=zh',
+    );
   });
 });
