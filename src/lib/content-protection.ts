@@ -1,5 +1,27 @@
 import { makeContentPreview } from './validation';
 
+/**
+ * SQL prefix buffer lengths for `makeContentPreview(..., 80)` and `makeContentPreview(..., 140)`.
+ * Uses a 3x buffer after trimming leading ASCII whitespace to cover interior whitespace collapsing.
+ */
+export const CONTENT_PREVIEW_80_SQL_PREFIX_CHARS = 240;
+export const CONTENT_PREVIEW_140_SQL_PREFIX_CHARS = 420;
+
+const SQL_LEADING_WHITESPACE_CHARS = "' ' || CHAR(9) || CHAR(10) || CHAR(13)";
+
+/**
+ * Builds a SQLite/D1 SQL projection that trims leading ASCII whitespace (space, tab, LF, CR)
+ * and reads only a bounded character prefix for content preview construction.
+ */
+export function buildContentPreviewSqlExpr(
+  columnExpr: string,
+  alias: string,
+  prefixChars: number = CONTENT_PREVIEW_80_SQL_PREFIX_CHARS,
+): string {
+  const safePrefixChars = Math.max(1, Math.floor(prefixChars));
+  return `SUBSTR(LTRIM(${columnExpr}, ${SQL_LEADING_WHITESPACE_CHARS}), 1, ${safePrefixChars}) AS ${alias}`;
+}
+
 export interface ProtectedContentInput {
   content?: string | null;
   imageUrl?: string | null;

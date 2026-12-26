@@ -16,7 +16,11 @@ import {
 } from '../../shared/languages';
 import { MAX_PINNED_POSTS } from '../../shared/pinned-posts';
 import { runInBackground } from '../lib/background';
-import { projectProtectedContent } from '../lib/content-protection';
+import {
+  buildContentPreviewSqlExpr,
+  CONTENT_PREVIEW_80_SQL_PREFIX_CHARS,
+  projectProtectedContent,
+} from '../lib/content-protection';
 import { evaluateDmPermission, normalizeDmPolicy } from '../lib/dm-privacy';
 import { executeBatchFollow } from '../lib/follow-batch';
 import {
@@ -453,7 +457,7 @@ JOIN comments cm ON cm.id = cr.comment_id`,
  FROM comments cm
  JOIN posts p ON p.id = cm.post_id
  WHERE cm.author_id = ?`,
-  activityCommentsList: `SELECT cm.id, cm.post_id, p.content AS post_content,
+  activityCommentsList: `SELECT cm.id, cm.post_id, ${buildContentPreviewSqlExpr('p.content', 'post_content', CONTENT_PREVIEW_80_SQL_PREFIX_CHARS)},
         COALESCE(p.content_warning, '') AS post_content_warning,
         COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
         cm.content, cm.created_at,
@@ -473,7 +477,7 @@ JOIN comment_replies cr ON cr.id = mr.id
 JOIN comments cm ON cm.id = cr.comment_id
 JOIN posts p ON p.id = cr.post_id`,
   activityRepliesList: `${MATCHED_REPLIES_CTE}
-SELECT cr.id, cr.comment_id, cr.post_id, p.content AS post_content,
+SELECT cr.id, cr.comment_id, cr.post_id, ${buildContentPreviewSqlExpr('p.content', 'post_content', CONTENT_PREVIEW_80_SQL_PREFIX_CHARS)},
        COALESCE(p.content_warning, '') AS post_content_warning,
        COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
        cm.content AS parent_comment_content,
@@ -5639,7 +5643,7 @@ ${buildPostSelectQuery({
          ${commentsWhereClause}`,
       ).bind(...commentsFilterParams),
       c.env.DB.prepare(
-        `SELECT cm.id, cm.post_id, p.content AS post_content,
+        `SELECT cm.id, cm.post_id, ${buildContentPreviewSqlExpr('p.content', 'post_content', CONTENT_PREVIEW_80_SQL_PREFIX_CHARS)},
                 COALESCE(p.content_warning, '') AS post_content_warning,
                 COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
                 cm.content, cm.created_at,
@@ -5714,7 +5718,7 @@ ${repliesWhereClause}`,
     ).bind(targetId, targetId, targetId, ...repliesFilterParams),
     c.env.DB.prepare(
       `${MATCHED_REPLIES_CTE}
-SELECT cr.id, cr.comment_id, cr.post_id, p.content AS post_content,
+SELECT cr.id, cr.comment_id, cr.post_id, ${buildContentPreviewSqlExpr('p.content', 'post_content', CONTENT_PREVIEW_80_SQL_PREFIX_CHARS)},
        COALESCE(p.content_warning, '') AS post_content_warning,
        COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
        cm.content AS parent_comment_content,

@@ -4,7 +4,11 @@ import type {
 } from '@cloudflare/workers-types';
 import { notificationTypeToPushAlertKey } from '../../shared/web-push';
 import type { Bindings } from '../types';
-import { projectProtectedContent } from './content-protection';
+import {
+  buildContentPreviewSqlExpr,
+  CONTENT_PREVIEW_80_SQL_PREFIX_CHARS,
+  projectProtectedContent,
+} from './content-protection';
 import {
   pushUserEvent,
   pushUserEventWithResult,
@@ -413,8 +417,11 @@ export interface UnreadByType {
  * Strips leading ASCII whitespace (space, tab, LF, CR) and reads a 240-char prefix
  * so makeContentPreview(..., 80) has sufficient context without loading up to 5,000 chars.
  */
-export const NOTIFICATION_POST_CONTENT_PREVIEW_SQL =
-  "SUBSTR(LTRIM(p.content, ' ' || CHAR(9) || CHAR(10) || CHAR(13)), 1, 240) AS post_content";
+export const NOTIFICATION_POST_CONTENT_PREVIEW_SQL = buildContentPreviewSqlExpr(
+  'p.content',
+  'post_content',
+  CONTENT_PREVIEW_80_SQL_PREFIX_CHARS,
+);
 
 export const FOLLOW_REQUEST_APPROVED_PREVIEW = '通过了你的关注申请';
 export const GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT = 5;
