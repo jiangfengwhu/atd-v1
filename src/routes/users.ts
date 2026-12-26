@@ -2849,41 +2849,110 @@ function serializeFeaturedTagRow(row: FeaturedTagRow): FeaturedTagItem {
   };
 }
 
-function buildUserFeaturedTagsStatement(
-  db: D1Database,
+export interface UserFeaturedTagsVisibilityOptions {
+  isSelf?: boolean;
+  isFollowing?: boolean;
+}
+
+export function buildUserFeaturedTagsQuery(
   targetId: string,
-  visFilter: { clause: string; params: string[] },
-): D1PreparedStatement {
-  return db
-    .prepare(
-      `SELECT uft.tag,
+  viewerId: string | null,
+  options?: UserFeaturedTagsVisibilityOptions,
+): { sql: string; params: string[] } {
+  const isSelf = Boolean(
+    options?.isSelf || (viewerId !== null && viewerId === targetId),
+  );
+  const isFollowing = options?.isFollowing;
+
+  let mentionJoinClause = '';
+  let visibilityWhereClause = '';
+  const innerParams: string[] = [targetId];
+
+  if (isSelf || isFollowing === true) {
+    // Author or confirmed follower can see all posts by targetId.
+    innerParams.push(targetId, targetId);
+  } else if (!viewerId) {
+    visibilityWhereClause =
+      "\n         AND p.visibility IN ('public', 'unlisted')";
+    innerParams.push(targetId, targetId);
+  } else if (isFollowing === false) {
+    mentionJoinClause = `\n       LEFT JOIN post_mentions pm_vis
+         ON p.visibility NOT IN ('public', 'unlisted')
+        AND pm_vis.post_id = p.id
+        AND pm_vis.mentioned_user_id = ?`;
+    visibilityWhereClause = `\n         AND (p.visibility IN ('public', 'unlisted') OR pm_vis.post_id IS NOT NULL)`;
+    innerParams.push(viewerId, targetId, targetId);
+  } else {
+    mentionJoinClause = `\n       LEFT JOIN post_mentions pm_vis
+         ON p.visibility NOT IN ('public', 'unlisted')
+        AND pm_vis.post_id = p.id
+        AND pm_vis.mentioned_user_id = ?`;
+    visibilityWhereClause = `\n         AND (
+           p.visibility IN ('public', 'unlisted')
+           OR EXISTS (
+             SELECT 1
+             FROM user_follows uf_vis
+             WHERE uf_vis.follower_id = ? AND uf_vis.following_id = ?
+           )
+           OR pm_vis.post_id IS NOT NULL
+         )`;
+    innerParams.push(viewerId, targetId, targetId, viewerId, targetId);
+  }
+
+  const sql = `SELECT uft.tag,
               uft.position,
               uft.created_at,
-              (
-                SELECT COUNT(DISTINCT p.id)
-                FROM post_tags pt
-                JOIN posts p ON p.id = pt.post_id
-                WHERE p.author_id = uft.user_id
-                  AND pt.tag = uft.tag
-                  AND ${visFilter.clause}
-              ) AS posts_count
+              COALESCE(tc.posts_count, 0) AS posts_count
        FROM user_featured_tags uft
+       LEFT JOIN (
+         SELECT pt.tag AS tag, COUNT(p.id) AS posts_count
+         FROM posts p
+         JOIN post_tags pt ON pt.post_id = p.id
+         JOIN user_featured_tags uft_filter
+           ON uft_filter.user_id = ?
+          AND uft_filter.tag = pt.tag${mentionJoinClause}
+         WHERE p.author_id = ?
+           AND EXISTS (
+             SELECT 1
+             FROM user_featured_tags uft_any
+             WHERE uft_any.user_id = ?
+           )${visibilityWhereClause}
+         GROUP BY pt.tag
+       ) tc ON tc.tag = uft.tag
        WHERE uft.user_id = ?
-       ORDER BY uft.position ASC, uft.created_at ASC, uft.tag ASC`,
-    )
-    .bind(...visFilter.params, targetId);
+       ORDER BY uft.position ASC, uft.created_at ASC, uft.tag ASC`;
+
+  return {
+    sql,
+    params: [...innerParams, targetId],
+  };
+}
+
+export function buildUserFeaturedTagsStatement(
+  db: D1Database,
+  targetId: string,
+  viewerId: string | null,
+  options?: UserFeaturedTagsVisibilityOptions,
+): D1PreparedStatement {
+  const { sql, params } = buildUserFeaturedTagsQuery(
+    targetId,
+    viewerId,
+    options,
+  );
+  return db.prepare(sql).bind(...params);
 }
 
 async function listUserFeaturedTags(
   db: D1Database,
   targetId: string,
   viewerId: string | null,
+  options?: UserFeaturedTagsVisibilityOptions,
 ): Promise<FeaturedTagItem[]> {
-  const visFilter = buildViewerPostVisibilityCondition(viewerId);
   const res = await buildUserFeaturedTagsStatement(
     db,
     targetId,
-    visFilter,
+    viewerId,
+    options,
   ).all<FeaturedTagRow>();
   return (res.results ?? []).map(serializeFeaturedTagRow);
 }
@@ -3362,7 +3431,12 @@ WHERE ${profileVisFilter.clause}`,
 
   const featuredTagsIdx = statements.length;
   statements.push(
-    buildUserFeaturedTagsStatement(c.env.DB, targetId, profileVisFilter),
+    buildUserFeaturedTagsStatement(
+      c.env.DB,
+      targetId,
+      sessionUser?.id ?? null,
+      { isSelf },
+    ),
   );
 
   const pinnedPostsIdx = statements.length;
