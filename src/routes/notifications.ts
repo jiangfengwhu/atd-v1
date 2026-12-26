@@ -6,17 +6,21 @@ import {
 } from '../../shared/web-push';
 import { runInBackground } from '../lib/background';
 import {
+  accumulateGroupedNotificationRows,
+  buildGroupedNotificationsStage1WindowQuery,
   buildNotificationsFilteredCountStatement,
   buildNotificationsUnreadByTypeStatement,
   buildSerializedNotificationStatement,
+  computeGroupedNotificationsWindowSize,
+  createGroupedNotificationAccumulator,
   FOLLOW_REQUEST_APPROVED_PREVIEW,
-  GROUPED_NOTIFICATION_IDS_LIMIT,
-  GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT,
-  type GroupedNotificationRow,
+  GROUPED_NOTIFICATIONS_MAX_SCAN_WINDOWS,
+  type GroupedNotificationScanCursor,
+  type GroupedNotificationStage1Row,
   getNotificationPreferences,
+  hydrateGroupedNotificationPage,
   isValidNotificationFilterAction,
   mapUnreadByTypeRows,
-  NOTIFICATION_GROUP_KEY_SQL,
   NOTIFICATION_POST_CONTENT_PREVIEW_SQL,
   type NotificationFilterAction,
   type NotificationPreferences,
@@ -24,7 +28,6 @@ import {
   type NotificationType,
   type ParsedNotificationGroupKey,
   parseNotificationGroupKey,
-  serializeGroupedNotification,
   serializeNotification,
   sumUnreadByType,
   type UnreadByTypeRow,
@@ -338,141 +341,26 @@ notificationRoutes.get('/', async (c) => {
     });
   }
 
-  const groupedRowsBindings = hasMutedThreads
-    ? [...filterBindings, limit, offset, user.id]
-    : [...filterBindings, limit, offset];
+  const targetGroupCount = offset + limit + 1;
+  const firstWindowLimit = computeGroupedNotificationsWindowSize(
+    targetGroupCount,
+    0,
+  );
+  const firstWindowQuery = buildGroupedNotificationsStage1WindowQuery({
+    fromSql: countFromSql,
+    whereSql,
+    filterBindings,
+    windowLimit: firstWindowLimit,
+    cursor: null,
+  });
+  const firstWindowStmt = c.env.DB.prepare(firstWindowQuery.sql).bind(
+    ...firstWindowQuery.params,
+  );
 
-  const groupedRowsStmt = c.env.DB.prepare(
-    `WITH filtered AS MATERIALIZED (
-       SELECT
-         n.id, n.recipient_id, n.actor_id, n.type, n.post_id, n.comment_id,
-         n.content_preview, n.is_read, n.created_at,
-         ${NOTIFICATION_GROUP_KEY_SQL} AS group_key
-       ${countFromSql}
-       WHERE ${whereSql}
-     ),
-     grouped_summary AS MATERIALIZED (
-       SELECT
-         group_key,
-         MAX(created_at) AS latest_created_at,
-         MIN(is_read) AS group_is_read,
-         COUNT(DISTINCT actor_id) AS actor_count,
-         COUNT(*) AS notification_count
-       FROM filtered
-       GROUP BY group_key
-     ),
-     total_groups AS (
-       SELECT COUNT(*) AS total_groups
-       FROM grouped_summary
-     ),
-     paged_groups AS (
-       SELECT
-         group_key,
-         latest_created_at,
-         group_is_read,
-         actor_count,
-         notification_count
-       FROM grouped_summary
-       ORDER BY latest_created_at DESC, group_key DESC
-       LIMIT ? OFFSET ?
-     ),
-     ranked_notifs AS (
-       SELECT
-         f.*,
-         pg.latest_created_at,
-         pg.group_is_read,
-         pg.actor_count,
-         pg.notification_count,
-         ROW_NUMBER() OVER (
-           PARTITION BY f.group_key
-           ORDER BY f.created_at DESC, f.id DESC
-         ) AS notif_rn,
-         ROW_NUMBER() OVER (
-           PARTITION BY f.group_key, f.actor_id
-           ORDER BY f.created_at DESC, f.id DESC
-         ) AS actor_dedup_rn
-       FROM filtered f
-       JOIN paged_groups pg ON pg.group_key = f.group_key
-     ),
-     dedup_actors AS (
-       SELECT
-         group_key,
-         actor_id,
-         ROW_NUMBER() OVER (
-           PARTITION BY group_key
-           ORDER BY created_at DESC, id DESC
-         ) AS actor_rn
-       FROM ranked_notifs
-       WHERE actor_dedup_rn = 1
-     ),
-     top_actors AS (
-       SELECT
-         da.group_key,
-         json_group_array(
-           json_object(
-             'id', da.actor_id,
-             'nickname', u.nickname,
-             'avatarSeed', u.avatar_seed,
-             'avatarUrl', COALESCE(up.avatar_url, ''),
-             'bio', COALESCE(up.bio, ''),
-             'rn', da.actor_rn
-           )
-         ) AS actors_json
-       FROM dedup_actors da
-       JOIN users u ON u.id = da.actor_id
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       WHERE da.actor_rn <= ${GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT}
-       GROUP BY da.group_key
-     ),
-     top_notif_ids AS (
-       SELECT
-         group_key,
-         json_group_array(
-           json_object('id', id, 'rn', notif_rn)
-         ) AS notification_ids_json
-       FROM ranked_notifs
-       WHERE notif_rn <= ${GROUPED_NOTIFICATION_IDS_LIMIT}
-       GROUP BY group_key
-     ),
-     paged_rows AS (
-       SELECT
-         rn.id, rn.recipient_id, rn.actor_id, rn.type, rn.post_id, rn.comment_id,
-         rn.content_preview, rn.group_is_read AS is_read, rn.latest_created_at AS created_at,
-         rn.group_key, rn.actor_count, rn.notification_count,
-         ta.actors_json, tni.notification_ids_json,
-         u.nickname AS actor_nickname, u.avatar_seed AS actor_avatar_seed,
-         COALESCE(up.avatar_url, '') AS actor_avatar_url,
-         COALESCE(up.bio, '') AS actor_bio,
-         CASE WHEN fr.requester_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_pending,
-         CASE WHEN uf_req.follower_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_approved,
-         p.id AS joined_post_id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL}, p.image_url AS post_image_url,
-         COALESCE(p.content_warning, '') AS post_content_warning,
-         COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
-         p.thread_root_id AS post_thread_root_id,
-         CASE WHEN p.thread_root_id IS NOT NULL THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = p.thread_root_id) ELSE 1 END AS post_thread_count,
-         ${isThreadMutedSql}
-       FROM ranked_notifs rn
-       JOIN top_actors ta ON ta.group_key = rn.group_key
-       JOIN top_notif_ids tni ON tni.group_key = rn.group_key
-       JOIN users u ON u.id = rn.actor_id
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN posts p ON p.id = rn.post_id
-       LEFT JOIN follow_requests fr ON rn.type = 'follow_request' AND fr.target_id = rn.recipient_id AND fr.requester_id = rn.actor_id
-       LEFT JOIN user_follows uf_req ON rn.type = 'follow_request' AND uf_req.following_id = rn.recipient_id AND uf_req.follower_id = rn.actor_id
-       WHERE rn.notif_rn = 1
-     )
-     SELECT
-       tg.total_groups,
-       pr.*
-     FROM total_groups tg
-     LEFT JOIN paged_rows pr ON 1 = 1
-     ORDER BY pr.created_at DESC, pr.id DESC`,
-  ).bind(...groupedRowsBindings);
-
-  const [unreadRes, filteredCountRes, rowsRes] = await c.env.DB.batch([
+  const [unreadRes, filteredCountRes, firstWindowRes] = await c.env.DB.batch([
     unreadStmt,
     filteredCountStmt,
-    groupedRowsStmt,
+    firstWindowStmt,
   ]);
 
   const unreadByType = mapUnreadByTypeRows(
@@ -481,18 +369,82 @@ notificationRoutes.get('/', async (c) => {
   const filteredCount = Number(
     (filteredCountRes.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0,
   );
-  type GroupedNotificationQueryRow = Partial<GroupedNotificationRow> & {
-    total_groups?: number | null;
-  };
-  const rawRows = (rowsRes.results ?? []) as GroupedNotificationQueryRow[];
-  const total = Number(rawRows[0]?.total_groups ?? 0);
-  const rows = rawRows.filter(
-    (row): row is GroupedNotificationRow =>
-      typeof row.id === 'string' && row.id.length > 0,
-  );
+
+  const accumulator = createGroupedNotificationAccumulator();
+  let windowRows = (firstWindowRes.results ??
+    []) as GroupedNotificationStage1Row[];
+  accumulateGroupedNotificationRows(accumulator, windowRows);
+
+  let scanExhausted = windowRows.length < firstWindowLimit;
+  let scanCursor: GroupedNotificationScanCursor | null =
+    windowRows.length > 0
+      ? {
+          createdAt: windowRows[windowRows.length - 1].created_at,
+          id: windowRows[windowRows.length - 1].id,
+        }
+      : null;
+
+  for (
+    let windowIndex = 1;
+    !scanExhausted &&
+    accumulator.orderedGroups.length < targetGroupCount &&
+    windowIndex < GROUPED_NOTIFICATIONS_MAX_SCAN_WINDOWS &&
+    scanCursor !== null;
+    windowIndex += 1
+  ) {
+    const nextWindowLimit = computeGroupedNotificationsWindowSize(
+      targetGroupCount,
+      windowIndex,
+    );
+    const nextWindowQuery = buildGroupedNotificationsStage1WindowQuery({
+      fromSql: countFromSql,
+      whereSql,
+      filterBindings,
+      windowLimit: nextWindowLimit,
+      cursor: scanCursor,
+    });
+    const nextWindowRes = await c.env.DB.prepare(nextWindowQuery.sql)
+      .bind(...nextWindowQuery.params)
+      .all<GroupedNotificationStage1Row>();
+    windowRows = nextWindowRes.results ?? [];
+    accumulateGroupedNotificationRows(accumulator, windowRows);
+
+    if (windowRows.length < nextWindowLimit) {
+      scanExhausted = true;
+    } else {
+      const lastRow = windowRows[windowRows.length - 1];
+      scanCursor = lastRow
+        ? { createdAt: lastRow.created_at, id: lastRow.id }
+        : null;
+    }
+  }
+
+  const pageGroups = accumulator.orderedGroups.slice(offset, offset + limit);
+  const notifications = await hydrateGroupedNotificationPage({
+    db: c.env.DB,
+    userId: user.id,
+    pageGroups,
+    scanExhausted,
+    scanCursor,
+    countFromSql,
+    safetyClausesSql: clauses.join(' AND '),
+    safetyParams,
+    hasMutedThreads,
+  });
+
+  const discoveredTotal = accumulator.orderedGroups.length;
+  const hasMore =
+    discoveredTotal > offset + pageGroups.length ||
+    (!scanExhausted && pageGroups.length > 0);
+  const total = scanExhausted
+    ? discoveredTotal
+    : Math.max(
+        discoveredTotal,
+        offset + notifications.length + (hasMore ? 1 : 0),
+      );
 
   return c.json({
-    notifications: rows.map(serializeGroupedNotification),
+    notifications,
     total,
     unreadCount: sumUnreadByType(unreadByType),
     unreadByType,
