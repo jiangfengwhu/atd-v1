@@ -592,7 +592,7 @@ describe('Edge SEO public route modulepreload injection', () => {
       const injected = extractModulePreloadHrefs(html).filter(
         (href) => href !== '/assets/vendor-react-abc.js',
       );
-      assert.equal(MAX_PUBLIC_ROUTE_MODULEPRELOADS, 24);
+      assert.equal(MAX_PUBLIC_ROUTE_MODULEPRELOADS, 10);
       assert.equal(injected.length, MAX_PUBLIC_ROUTE_MODULEPRELOADS);
       assert.equal(new Set(injected).size, MAX_PUBLIC_ROUTE_MODULEPRELOADS);
       assert.equal(injected[0], '/assets/chunk-0.js');
@@ -605,7 +605,7 @@ describe('Edge SEO public route modulepreload injection', () => {
     }
   });
 
-  it('keeps tightened preload cap at 24 and emits a single vendor-icons modulepreload link', async () => {
+  it('keeps tightened preload cap at 10 and emits a single vendor-icons modulepreload link', async () => {
     const globalObj = globalThis as unknown as {
       HTMLRewriter?: unknown;
       caches?: unknown;
@@ -657,8 +657,8 @@ describe('Edge SEO public route modulepreload injection', () => {
       const injected = extractModulePreloadHrefs(html).filter(
         (href) => href !== '/assets/vendor-react-abc.js',
       );
-      assert.equal(MAX_PUBLIC_ROUTE_MODULEPRELOADS, 24);
-      assert.equal(injected.length, 24);
+      assert.equal(MAX_PUBLIC_ROUTE_MODULEPRELOADS, 10);
+      assert.equal(injected.length, 10);
       assert.deepEqual(
         injected.filter((href) => href.startsWith('/assets/vendor-icons-')),
         ['/assets/vendor-icons-icon123.js'],

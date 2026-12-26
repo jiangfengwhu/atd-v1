@@ -3,7 +3,8 @@ import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 import {
   PUBLIC_ROUTE_PRELOAD_MANIFEST_FILE,
-  sanitizePublicRouteModulePreloads,
+  type PublicRouteModulePreloadCandidate,
+  selectPublicRouteModulePreloadHrefs,
 } from './shared/public-route-preload';
 
 const EXCLUDED_PUBLIC_PRELOAD_PREFIXES = [
@@ -41,7 +42,7 @@ function publicRoutePreloadManifestPlugin(): Plugin {
     generateBundle(_options, bundle) {
       const chunksByFileName = new Map<
         string,
-        { fileName: string; isEntry: boolean; imports: string[] }
+        { fileName: string; isEntry: boolean; imports: string[]; bytes: number }
       >();
 
       for (const output of Object.values(bundle)) {
@@ -50,6 +51,7 @@ function publicRoutePreloadManifestPlugin(): Plugin {
             fileName: output.fileName,
             isEntry: output.isEntry,
             imports: output.imports,
+            bytes: Buffer.byteLength(output.code, 'utf8'),
           });
         }
       }
@@ -85,13 +87,14 @@ function publicRoutePreloadManifestPlugin(): Plugin {
 
       const visited = new Set<string>();
       const queue = [communityEntry.fileName];
-      const rawPaths: string[] = [];
+      const rawCandidates: PublicRouteModulePreloadCandidate[] = [];
 
       while (queue.length > 0) {
         const current = queue.shift();
         if (!current || visited.has(current)) continue;
         visited.add(current);
 
+        const chunk = chunksByFileName.get(current);
         const baseName = path.posix.basename(current);
         const isExcluded =
           initialPreloaded.has(current) ||
@@ -100,10 +103,12 @@ function publicRoutePreloadManifestPlugin(): Plugin {
           );
 
         if (!isExcluded && current.endsWith('.js')) {
-          rawPaths.push(`/${current}`);
+          rawCandidates.push({
+            href: `/${current}`,
+            bytes: chunk?.bytes ?? 0,
+          });
         }
 
-        const chunk = chunksByFileName.get(current);
         if (!chunk) continue;
         for (const imported of chunk.imports) {
           if (!visited.has(imported)) {
@@ -112,7 +117,7 @@ function publicRoutePreloadManifestPlugin(): Plugin {
         }
       }
 
-      const community = sanitizePublicRouteModulePreloads(rawPaths);
+      const community = selectPublicRouteModulePreloadHrefs(rawCandidates);
       this.emitFile({
         type: 'asset',
         fileName: PUBLIC_ROUTE_PRELOAD_MANIFEST_FILE,

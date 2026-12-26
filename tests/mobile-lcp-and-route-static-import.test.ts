@@ -6,8 +6,10 @@ import { fileURLToPath } from 'node:url';
 import {
   buildModulePreloadTagsHtml,
   MAX_PUBLIC_ROUTE_MODULEPRELOADS,
+  MIN_PUBLIC_ROUTE_PRELOAD_BYTES,
   parsePublicRoutePreloadManifest,
   sanitizePublicRouteModulePreloads,
+  selectPublicRouteModulePreloadHrefs,
 } from '@shared/public-route-preload';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -23,6 +25,22 @@ const repoRoot = path.resolve(__dirname, '..');
 
 function extractImgTags(html: string): string[] {
   return html.match(/<img\b[^>]*>/gi) ?? [];
+}
+
+function renderWithoutConsoleErrors(renderFn: () => string): {
+  html: string;
+  consoleErrors: string[];
+} {
+  const originalConsoleError = console.error;
+  const consoleErrors: string[] = [];
+  console.error = (...args: unknown[]) => {
+    consoleErrors.push(args.map((arg) => String(arg)).join(' '));
+  };
+  try {
+    return { html: renderFn(), consoleErrors };
+  } finally {
+    console.error = originalConsoleError;
+  }
 }
 
 function makeFeedPost(overrides: Partial<PostItem> = {}): PostItem {
@@ -79,23 +97,26 @@ function renderFeedList(posts: PostItem[]): string {
 }
 
 describe('Mobile LCP image priority in PostImagesGrid', () => {
-  it('sets eager loading and high fetchPriority only on the first image of a priority card', () => {
-    const html = renderToStaticMarkup(
-      React.createElement(PostImagesGrid, {
-        images: [
-          { url: 'https://cdn.example.com/1.webp', alt: '首图' },
-          { url: 'https://cdn.example.com/2.webp', alt: '次图' },
-        ],
-        fallbackAlt: '动态配图',
-        variant: 'card',
-        isPriorityLcp: true,
-      }),
+  it('sets eager loading and high fetchpriority only on the first image of a priority card without React DOM warnings', () => {
+    const { html, consoleErrors } = renderWithoutConsoleErrors(() =>
+      renderToStaticMarkup(
+        React.createElement(PostImagesGrid, {
+          images: [
+            { url: 'https://cdn.example.com/1.webp', alt: '首图' },
+            { url: 'https://cdn.example.com/2.webp', alt: '次图' },
+          ],
+          fallbackAlt: '动态配图',
+          variant: 'card',
+          isPriorityLcp: true,
+        }),
+      ),
     );
 
+    assert.deepEqual(consoleErrors, []);
     const imgs = extractImgTags(html);
     assert.equal(imgs.length, 2);
     assert.match(imgs[0], /\bloading="eager"/);
-    assert.match(imgs[0], /\bfetchpriority="high"/i);
+    assert.match(imgs[0], /\bfetchpriority="high"/);
     assert.match(imgs[1], /\bloading="lazy"/);
     assert.doesNotMatch(imgs[1], /\bfetchpriority=/i);
   });
@@ -204,12 +225,15 @@ describe('FeedPostList dynamic LCP priority, App.tsx lazy routing, and public ro
 
     assert.equal(findFirstPriorityLcpPostIndex(posts), 1);
 
-    const html = renderFeedList(posts);
+    const { html, consoleErrors } = renderWithoutConsoleErrors(() =>
+      renderFeedList(posts),
+    );
+    assert.deepEqual(consoleErrors, []);
     const imgs = extractImgTags(html);
     assert.equal(imgs.length, 3);
     assert.match(imgs[0], /src="https:\/\/cdn\.example\.com\/lcp-1\.webp"/);
     assert.match(imgs[0], /\bloading="eager"/);
-    assert.match(imgs[0], /\bfetchpriority="high"/i);
+    assert.match(imgs[0], /\bfetchpriority="high"/);
     assert.match(imgs[1], /\bloading="lazy"/);
     assert.doesNotMatch(imgs[1], /\bfetchpriority=/i);
     assert.match(imgs[2], /\bloading="lazy"/);
@@ -358,5 +382,51 @@ describe('FeedPostList dynamic LCP priority, App.tsx lazy routing, and public ro
       html,
       /<link rel="modulepreload" crossorigin href="\/assets\/utils-123\.js" \/>/,
     );
+  });
+
+  it('filters sub-2KiB chunks, pins CommunityPage first, sorts by bytes descending, and caps at 10', () => {
+    assert.equal(MAX_PUBLIC_ROUTE_MODULEPRELOADS, 10);
+    assert.equal(MIN_PUBLIC_ROUTE_PRELOAD_BYTES, 2048);
+
+    const selected = selectPublicRouteModulePreloadHrefs([
+      { href: '/assets/tiny-icon-a.js', bytes: 420 },
+      { href: '/assets/utils-abc.js', bytes: 30_104 },
+      { href: '/assets/CommunityPage-main.js', bytes: 18_000 },
+      { href: '/assets/vendor-icons-xyz.js', bytes: 53_823 },
+      { href: '/assets/below-threshold.js', bytes: 2047 },
+      { href: '/assets/at-threshold.js', bytes: 2048 },
+      { href: '/assets/seo-head-123.js', bytes: 28_788 },
+      { href: '/assets/userApi-456.js', bytes: 16_052 },
+      { href: '/assets/LazyBoundaries-789.js', bytes: 4_204 },
+      { href: '/assets/authPrompt-111.js', bytes: 2_465 },
+      { href: '/assets/authApi-222.js', bytes: 2_268 },
+      { href: '/assets/chunk-a.js', bytes: 6_000 },
+      { href: '/assets/chunk-b.js', bytes: 5_000 },
+      { href: '/assets/chunk-c.js', bytes: 3_000 },
+      { href: 'https://evil.example.com/assets/x.js', bytes: 99_999 },
+      { href: '/assets/vendor-icons-xyz.js', bytes: 1_024 },
+    ]);
+
+    assert.equal(selected.length, MAX_PUBLIC_ROUTE_MODULEPRELOADS);
+    assert.deepEqual(selected, [
+      '/assets/CommunityPage-main.js',
+      '/assets/vendor-icons-xyz.js',
+      '/assets/utils-abc.js',
+      '/assets/seo-head-123.js',
+      '/assets/userApi-456.js',
+      '/assets/chunk-a.js',
+      '/assets/chunk-b.js',
+      '/assets/LazyBoundaries-789.js',
+      '/assets/chunk-c.js',
+      '/assets/authPrompt-111.js',
+    ]);
+
+    // Edge case: always preserve CommunityPage entry even when all dependencies (and entry itself) are < 2 KiB
+    const onlyCommunity = selectPublicRouteModulePreloadHrefs([
+      { href: '/assets/micro-1.js', bytes: 337 },
+      { href: '/assets/CommunityPage-small.js', bytes: 1024 },
+      { href: '/assets/micro-2.js', bytes: 1730 },
+    ]);
+    assert.deepEqual(onlyCommunity, ['/assets/CommunityPage-small.js']);
   });
 });

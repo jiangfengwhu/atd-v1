@@ -1,12 +1,24 @@
 export const PUBLIC_ROUTE_PRELOAD_MANIFEST_FILE = 'public-route-preload.json';
 export const PUBLIC_ROUTE_PRELOAD_MANIFEST_PATH = `/${PUBLIC_ROUTE_PRELOAD_MANIFEST_FILE}`;
-export const MAX_PUBLIC_ROUTE_MODULEPRELOADS = 24;
+export const MAX_PUBLIC_ROUTE_MODULEPRELOADS = 10;
+export const MIN_PUBLIC_ROUTE_PRELOAD_BYTES = 2048;
 
 const PUBLIC_ROUTE_MODULEPRELOAD_HREF_PATTERN =
   /^\/assets\/[A-Za-z0-9._-]+\.js$/;
+const COMMUNITY_ENTRY_HREF_PREFIX = '/assets/CommunityPage-';
 
 export interface PublicRoutePreloadManifest {
   community: string[];
+}
+
+export interface PublicRouteModulePreloadCandidate {
+  href: string;
+  bytes: number;
+}
+
+export interface SelectPublicRouteModulePreloadOptions {
+  minBytes?: number;
+  maxCount?: number;
 }
 
 export function isValidPublicRouteModulePreloadHref(href: string): boolean {
@@ -41,6 +53,57 @@ export function sanitizePublicRouteModulePreloads(
     }
   }
   return result;
+}
+
+export function selectPublicRouteModulePreloadHrefs(
+  candidates: readonly PublicRouteModulePreloadCandidate[],
+  options: SelectPublicRouteModulePreloadOptions = {},
+): string[] {
+  const minBytes =
+    typeof options.minBytes === 'number' &&
+    Number.isFinite(options.minBytes) &&
+    options.minBytes >= 0
+      ? options.minBytes
+      : MIN_PUBLIC_ROUTE_PRELOAD_BYTES;
+  const maxCount = options.maxCount ?? MAX_PUBLIC_ROUTE_MODULEPRELOADS;
+
+  const deduped = new Map<string, PublicRouteModulePreloadCandidate>();
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate.href !== 'string') continue;
+    const href = candidate.href.trim();
+    if (!isValidPublicRouteModulePreloadHref(href)) continue;
+    const bytes =
+      typeof candidate.bytes === 'number' &&
+      Number.isFinite(candidate.bytes) &&
+      candidate.bytes >= 0
+        ? candidate.bytes
+        : 0;
+    const existing = deduped.get(href);
+    if (!existing || bytes > existing.bytes) {
+      deduped.set(href, { href, bytes });
+    }
+  }
+
+  const communityEntries: PublicRouteModulePreloadCandidate[] = [];
+  const otherCandidates: PublicRouteModulePreloadCandidate[] = [];
+
+  for (const candidate of deduped.values()) {
+    if (candidate.href.startsWith(COMMUNITY_ENTRY_HREF_PREFIX)) {
+      communityEntries.push(candidate);
+    } else if (candidate.bytes >= minBytes) {
+      otherCandidates.push(candidate);
+    }
+  }
+
+  otherCandidates.sort((a, b) => b.bytes - a.bytes);
+
+  return sanitizePublicRouteModulePreloads(
+    [
+      ...communityEntries.map((item) => item.href),
+      ...otherCandidates.map((item) => item.href),
+    ],
+    maxCount,
+  );
 }
 
 export function parsePublicRoutePreloadManifest(raw: unknown): string[] | null {
