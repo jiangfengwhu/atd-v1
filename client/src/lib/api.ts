@@ -868,7 +868,8 @@ export type NotificationType =
   | 'mention'
   | 'repost'
   | 'quote'
-  | 'new_post';
+  | 'new_post'
+  | 'poll';
 
 export interface UnreadByType {
   comment: number;
@@ -879,6 +880,7 @@ export interface UnreadByType {
   repost: number;
   quote: number;
   new_post: number;
+  poll: number;
 }
 
 export type NotificationFilterAction = 'accept' | 'filter' | 'drop';
@@ -894,6 +896,7 @@ export interface NotificationPreferences {
   quote: boolean;
   follow: boolean;
   newPost: boolean;
+  poll: boolean;
   onlyFromFollowing: boolean;
   forNotFollowing: NotificationFilterAction;
   forNotFollowers: NotificationFilterAction;

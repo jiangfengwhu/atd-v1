@@ -1,5 +1,6 @@
 import {
   AtSign,
+  BarChart3,
   Bell,
   BellOff,
   Check,
@@ -72,6 +73,7 @@ import { cn, formatRelativeTime } from '@/lib/utils';
 type FilterType = 'all' | 'filtered' | NotificationType;
 
 interface NotificationsViewProps {
+  currentUserId?: string | null;
   onUnreadUpdated: (unreadCount: number) => void;
   onOpenPost: (postId: string, options?: { commentId?: string | null }) => void;
   onOpenUserProfile: (userId: string) => void;
@@ -87,6 +89,7 @@ const FILTER_TABS: Array<{ value: FilterType; label: string }> = [
   { value: 'quote', label: '引用' },
   { value: 'follow', label: '关注' },
   { value: 'new_post', label: '新帖订阅' },
+  { value: 'poll', label: '投票结果' },
   { value: 'follow_request', label: '关注申请' },
   { value: 'filtered', label: '已过滤' },
 ];
@@ -136,6 +139,10 @@ const EMPTY_STATE_BY_FILTER: Record<
     description:
       '在已关注账号的主页点击铃铛开启订阅后，TA 发布新动态时会在这里第一时间提醒你',
   },
+  poll: {
+    title: '暂无投票结果提醒',
+    description: '你发起或参与的投票截止后，最终结果提醒会第一时间出现在这里',
+  },
   follow_request: {
     title: '暂无待审批关注申请',
     description: '开启私密账号后，新的关注申请会出现在这里等待你的批准或拒绝',
@@ -156,11 +163,13 @@ const EMPTY_UNREAD_BY_TYPE: UnreadByType = {
   repost: 0,
   quote: 0,
   new_post: 0,
+  poll: 0,
 };
 
 function getTypeMeta(
   type: NotificationType,
   commentId?: string | null,
+  isOwnPoll?: boolean,
 ): {
   label: string;
   icon: typeof AtSign;
@@ -213,6 +222,12 @@ function getTypeMeta(
       return {
         label: '发布了新动态',
         icon: Bell,
+        variant: 'info',
+      };
+    case 'poll':
+      return {
+        label: isOwnPoll ? '你发起的投票已结束' : '你参与的投票已结束',
+        icon: BarChart3,
         variant: 'info',
       };
   }
@@ -322,6 +337,24 @@ function NotificationPreview({
         item,
         BOXED_PREVIEW_FALLBACKS[item.type],
       );
+    case 'poll':
+      return (
+        <>
+          <ProtectedSummaryText
+            variant="box"
+            text={item.contentPreview || '投票已结束，点击查看最终结果'}
+            contentWarning={item.post?.contentWarning}
+          />
+          {(item.post?.contentPreview || item.post?.contentWarning?.trim()) && (
+            <ProtectedSummaryText
+              prefix="原动态："
+              text={item.post?.contentPreview}
+              contentWarning={item.post?.contentWarning}
+              className="block truncate text-xs text-ink-muted"
+            />
+          )}
+        </>
+      );
     case 'follow':
       return (
         <p className="text-xs text-ink-muted">
@@ -342,6 +375,7 @@ function NotificationPreview({
 }
 
 export function NotificationsView({
+  currentUserId,
   onUnreadUpdated,
   onOpenPost,
   onOpenUserProfile,
@@ -1382,7 +1416,10 @@ export function NotificationsView({
           <ul className="space-y-2.5">
             {notifications.map((item) => {
               const itemKey = getNotificationItemKey(item);
-              const meta = getTypeMeta(item.type, item.commentId);
+              const isOwnPoll =
+                item.type === 'poll' &&
+                Boolean(currentUserId && item.actor.id === currentUserId);
+              const meta = getTypeMeta(item.type, item.commentId, isOwnPoll);
               const Icon = meta.icon;
               const isDeletedPost =
                 item.type !== 'follow' &&

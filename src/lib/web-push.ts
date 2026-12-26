@@ -511,7 +511,8 @@ export function buildNotificationWebPushPayload(notification: {
     | 'quote'
     | 'follow'
     | 'follow_request'
-    | 'new_post';
+    | 'new_post'
+    | 'poll';
   postId?: string | null;
   commentId?: string | null;
   contentPreview: string;
@@ -556,6 +557,10 @@ export function buildNotificationWebPushPayload(notification: {
     case 'new_post':
       title = `${actorName} 发布了新动态`;
       body = previewText || '点击查看最新动态';
+      break;
+    case 'poll':
+      title = '投票已结束';
+      body = previewText || '点击查看最终投票结果';
       break;
     case 'follow':
       title = `${actorName} 关注了你`;

@@ -1,6 +1,7 @@
 import { DEFAULT_PUSH_ALERTS } from '@shared/web-push';
 import {
   AtSign,
+  BarChart3,
   Bell,
   BellOff,
   BellRing,
@@ -71,6 +72,7 @@ const DEFAULT_PREFERENCES: NotificationPreferences = {
   quote: true,
   follow: true,
   newPost: true,
+  poll: true,
   onlyFromFollowing: false,
   forNotFollowing: 'accept',
   forNotFollowers: 'accept',
@@ -130,6 +132,12 @@ const PREFERENCE_TYPE_ITEMS: Array<{
     label: '关注账号新帖',
     description: '已开启铃铛订阅的关注账号发布新动态时提醒',
     icon: Bell,
+  },
+  {
+    key: 'poll',
+    label: '投票结果',
+    description: '你发起或参与的投票截止后提醒查看最终结果',
+    icon: BarChart3,
   },
   {
     key: 'mention',
@@ -198,6 +206,12 @@ const WEB_PUSH_ALERT_ITEMS: Array<{
     label: '关注账号新帖',
     description: '离线时已订阅的关注账号发布新动态时提醒',
     icon: Bell,
+  },
+  {
+    key: 'poll',
+    label: '投票结果',
+    description: '离线时你发起或参与的投票截止后推送结果提醒',
+    icon: BarChart3,
   },
   {
     key: 'follow',

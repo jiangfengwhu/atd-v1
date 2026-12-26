@@ -40,6 +40,7 @@ export interface RealtimeUnreadByType {
   repost: number;
   quote: number;
   new_post: number;
+  poll: number;
 }
 
 export type RealtimeServerEvent =
@@ -66,7 +67,8 @@ export type RealtimeServerEvent =
         | 'mention'
         | 'repost'
         | 'quote'
-        | 'new_post';
+        | 'new_post'
+        | 'poll';
     }
   | {
       type: 'dm:new';
