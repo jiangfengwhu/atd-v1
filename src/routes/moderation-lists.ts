@@ -1,4 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
+import type { Context } from 'hono';
 import { Hono } from 'hono';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
@@ -44,7 +45,7 @@ interface ModerationListOwnerRow {
   subscription_updated_at?: string | null;
 }
 
-interface ModerationListMemberRow {
+interface ModerationListMemberUserRow {
   id: string;
   nickname: string;
   avatar_seed: string;
@@ -52,8 +53,45 @@ interface ModerationListMemberRow {
   bio: string;
   is_official: number;
   official_badge: string;
+}
+
+interface ModerationListMemberRow extends ModerationListMemberUserRow {
   added_at: string;
 }
+
+interface OwnedModerationListRow {
+  id: string;
+  owner_id: string;
+  name: string;
+  description: string;
+  recommended_mode: string;
+  created_at: string;
+  updated_at: string;
+}
+
+const MODERATION_LIST_BASE_SELECT_COLUMNS = `ml.id, ml.owner_id, ml.name, ml.description, ml.recommended_mode,
+  ml.created_at, ml.updated_at,
+  (SELECT COUNT(*) FROM moderation_list_members mlm WHERE mlm.list_id = ml.id) AS members_count,
+  (SELECT COUNT(*) FROM moderation_list_subscriptions mls WHERE mls.list_id = ml.id) AS subscribers_count,
+  COALESCE(u.nickname, '社区用户') AS owner_nickname,
+  COALESCE(u.avatar_seed, ml.owner_id) AS owner_avatar_seed,
+  COALESCE(up.avatar_url, '') AS owner_avatar_url,
+  COALESCE(up.bio, '') AS owner_bio,
+  CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS owner_is_official,
+  COALESCE(oa.badge_label, '') AS owner_official_badge`;
+
+const MODERATION_LIST_OWNER_JOINS = `LEFT JOIN users u ON u.id = ml.owner_id
+  LEFT JOIN user_profiles up ON up.user_id = ml.owner_id
+  LEFT JOIN official_accounts oa ON oa.user_id = ml.owner_id`;
+
+const MODERATION_LIST_SUBSCRIPTION_SELECT_COLUMNS = `sub.action_mode AS subscription_action_mode,
+  sub.created_at AS subscription_created_at,
+  sub.updated_at AS subscription_updated_at`;
+
+const MODERATION_LIST_MEMBER_SELECT_COLUMNS = `u.id, u.nickname, u.avatar_seed, COALESCE(up.avatar_url, '') AS avatar_url,
+  COALESCE(up.bio, '') AS bio,
+  CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+  COALESCE(oa.badge_label, '') AS official_badge`;
 
 function charLength(value: string): number {
   return Array.from(value).length;
@@ -143,6 +181,22 @@ function serializeModerationList(
   };
 }
 
+function serializeModerationListMember(
+  row: ModerationListMemberUserRow,
+  addedAt: string,
+) {
+  return {
+    id: row.id,
+    nickname: row.nickname,
+    avatarSeed: row.avatar_seed,
+    avatarUrl: row.avatar_url,
+    bio: row.bio,
+    isOfficial: Boolean(row.is_official),
+    officialBadge: row.official_badge,
+    addedAt,
+  };
+}
+
 /**
  * Cascade-delete a moderation list along with its members and subscriptions.
  */
@@ -175,15 +229,7 @@ async function getOwnedModerationList(
 ): Promise<
   | {
       ok: true;
-      list: {
-        id: string;
-        owner_id: string;
-        name: string;
-        description: string;
-        recommended_mode: string;
-        created_at: string;
-        updated_at: string;
-      };
+      list: OwnedModerationListRow;
     }
   | { ok: false; status: 403 | 404; error: string }
 > {
@@ -195,15 +241,7 @@ async function getOwnedModerationList(
        LIMIT 1`,
     )
     .bind(listId)
-    .first<{
-      id: string;
-      owner_id: string;
-      name: string;
-      description: string;
-      recommended_mode: string;
-      created_at: string;
-      updated_at: string;
-    }>();
+    .first<OwnedModerationListRow>();
 
   if (!row) {
     return { ok: false, status: 404, error: '治理名单不存在' };
@@ -214,63 +252,108 @@ async function getOwnedModerationList(
   return { ok: true, list: row };
 }
 
+async function requireOwnedModerationListRequest(
+  c: Context<AppEnv>,
+  unauthorizedMessage: string,
+  beforeOwnershipCheck?: () => Response | null,
+): Promise<
+  | {
+      ok: true;
+      user: NonNullable<Awaited<ReturnType<typeof getSessionUser>>>;
+      listId: string;
+      list: OwnedModerationListRow;
+    }
+  | { ok: false; response: Response }
+> {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return {
+      ok: false,
+      response: c.json({ error: unauthorizedMessage }, 401),
+    };
+  }
+
+  const preCheckError = beforeOwnershipCheck?.();
+  if (preCheckError) {
+    return { ok: false, response: preCheckError };
+  }
+
+  const listId = (c.req.param('id') ?? '').trim();
+  const owned = await getOwnedModerationList(c.env.DB, listId, user.id);
+  if (!owned.ok) {
+    return {
+      ok: false,
+      response: c.json({ error: owned.error }, owned.status),
+    };
+  }
+
+  return { ok: true, user, listId, list: owned.list };
+}
+
+async function requireExistingModerationListId(
+  c: Context<AppEnv>,
+): Promise<{ ok: true; listId: string } | { ok: false; response: Response }> {
+  const listId = (c.req.param('id') ?? '').trim();
+  if (!listId) {
+    return { ok: false, response: c.json({ error: '治理名单 ID 无效' }, 400) };
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id FROM moderation_lists WHERE id = ? LIMIT 1',
+  )
+    .bind(listId)
+    .first<{ id: string }>();
+  if (!existing) {
+    return {
+      ok: false,
+      response: c.json({ error: '治理名单不存在或已被删除' }, 404),
+    };
+  }
+
+  return { ok: true, listId };
+}
+
+async function countModerationListSubscribers(
+  db: D1Database,
+  listId: string,
+): Promise<number> {
+  const subscribersRow = await db
+    .prepare(
+      'SELECT COUNT(*) AS cnt FROM moderation_list_subscriptions WHERE list_id = ?',
+    )
+    .bind(listId)
+    .first<{ cnt: number }>();
+
+  return Number(subscribersRow?.cnt ?? 0);
+}
+
 async function fetchModerationListDetailRow(
   db: D1Database,
   listId: string,
   viewerId: string | null,
 ): Promise<ModerationListOwnerRow | null> {
-  if (viewerId) {
-    return await db
-      .prepare(
-        `SELECT ml.id, ml.owner_id, ml.name, ml.description, ml.recommended_mode,
-                ml.created_at, ml.updated_at,
-                (SELECT COUNT(*) FROM moderation_list_members mlm WHERE mlm.list_id = ml.id) AS members_count,
-                (SELECT COUNT(*) FROM moderation_list_subscriptions mls WHERE mls.list_id = ml.id) AS subscribers_count,
-                COALESCE(u.nickname, '社区用户') AS owner_nickname,
-                COALESCE(u.avatar_seed, ml.owner_id) AS owner_avatar_seed,
-                COALESCE(up.avatar_url, '') AS owner_avatar_url,
-                COALESCE(up.bio, '') AS owner_bio,
-                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS owner_is_official,
-                COALESCE(oa.badge_label, '') AS owner_official_badge,
-                sub.action_mode AS subscription_action_mode,
-                sub.created_at AS subscription_created_at,
-                sub.updated_at AS subscription_updated_at
-         FROM moderation_lists ml
-         LEFT JOIN users u ON u.id = ml.owner_id
-         LEFT JOIN user_profiles up ON up.user_id = ml.owner_id
-         LEFT JOIN official_accounts oa ON oa.user_id = ml.owner_id
-         LEFT JOIN moderation_list_subscriptions sub
-           ON sub.list_id = ml.id AND sub.subscriber_id = ?
-         WHERE ml.id = ?
-         LIMIT 1`,
-      )
-      .bind(viewerId, listId)
-      .first<ModerationListOwnerRow>();
-  }
+  const subscriptionColumns = viewerId
+    ? MODERATION_LIST_SUBSCRIPTION_SELECT_COLUMNS
+    : `NULL AS subscription_action_mode,
+       NULL AS subscription_created_at,
+       NULL AS subscription_updated_at`;
+  const subscriptionJoin = viewerId
+    ? `LEFT JOIN moderation_list_subscriptions sub
+         ON sub.list_id = ml.id AND sub.subscriber_id = ?`
+    : '';
+  const bindings = viewerId ? [viewerId, listId] : [listId];
 
   return await db
     .prepare(
-      `SELECT ml.id, ml.owner_id, ml.name, ml.description, ml.recommended_mode,
-              ml.created_at, ml.updated_at,
-              (SELECT COUNT(*) FROM moderation_list_members mlm WHERE mlm.list_id = ml.id) AS members_count,
-              (SELECT COUNT(*) FROM moderation_list_subscriptions mls WHERE mls.list_id = ml.id) AS subscribers_count,
-              COALESCE(u.nickname, '社区用户') AS owner_nickname,
-              COALESCE(u.avatar_seed, ml.owner_id) AS owner_avatar_seed,
-              COALESCE(up.avatar_url, '') AS owner_avatar_url,
-              COALESCE(up.bio, '') AS owner_bio,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS owner_is_official,
-              COALESCE(oa.badge_label, '') AS owner_official_badge,
-              NULL AS subscription_action_mode,
-              NULL AS subscription_created_at,
-              NULL AS subscription_updated_at
+      `SELECT ${MODERATION_LIST_BASE_SELECT_COLUMNS},
+              ${subscriptionColumns}
        FROM moderation_lists ml
-       LEFT JOIN users u ON u.id = ml.owner_id
-       LEFT JOIN user_profiles up ON up.user_id = ml.owner_id
-       LEFT JOIN official_accounts oa ON oa.user_id = ml.owner_id
+       ${MODERATION_LIST_OWNER_JOINS}
+       ${subscriptionJoin}
        WHERE ml.id = ?
        LIMIT 1`,
     )
-    .bind(listId)
+    .bind(...bindings)
     .first<ModerationListOwnerRow>();
 }
 
@@ -285,47 +368,21 @@ moderationListRoutes.get('/mine', async (c) => {
 
   const [ownedRes, subscribedRes] = await c.env.DB.batch([
     c.env.DB.prepare(
-      `SELECT ml.id, ml.owner_id, ml.name, ml.description, ml.recommended_mode,
-              ml.created_at, ml.updated_at,
-              (SELECT COUNT(*) FROM moderation_list_members mlm WHERE mlm.list_id = ml.id) AS members_count,
-              (SELECT COUNT(*) FROM moderation_list_subscriptions mls WHERE mls.list_id = ml.id) AS subscribers_count,
-              COALESCE(u.nickname, '社区用户') AS owner_nickname,
-              COALESCE(u.avatar_seed, ml.owner_id) AS owner_avatar_seed,
-              COALESCE(up.avatar_url, '') AS owner_avatar_url,
-              COALESCE(up.bio, '') AS owner_bio,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS owner_is_official,
-              COALESCE(oa.badge_label, '') AS owner_official_badge,
-              sub.action_mode AS subscription_action_mode,
-              sub.created_at AS subscription_created_at,
-              sub.updated_at AS subscription_updated_at
+      `SELECT ${MODERATION_LIST_BASE_SELECT_COLUMNS},
+              ${MODERATION_LIST_SUBSCRIPTION_SELECT_COLUMNS}
        FROM moderation_lists ml
-       LEFT JOIN users u ON u.id = ml.owner_id
-       LEFT JOIN user_profiles up ON up.user_id = ml.owner_id
-       LEFT JOIN official_accounts oa ON oa.user_id = ml.owner_id
+       ${MODERATION_LIST_OWNER_JOINS}
        LEFT JOIN moderation_list_subscriptions sub
          ON sub.list_id = ml.id AND sub.subscriber_id = ?
        WHERE ml.owner_id = ?
        ORDER BY ml.updated_at DESC, ml.created_at DESC`,
     ).bind(user.id, user.id),
     c.env.DB.prepare(
-      `SELECT ml.id, ml.owner_id, ml.name, ml.description, ml.recommended_mode,
-              ml.created_at, ml.updated_at,
-              (SELECT COUNT(*) FROM moderation_list_members mlm WHERE mlm.list_id = ml.id) AS members_count,
-              (SELECT COUNT(*) FROM moderation_list_subscriptions mls WHERE mls.list_id = ml.id) AS subscribers_count,
-              COALESCE(u.nickname, '社区用户') AS owner_nickname,
-              COALESCE(u.avatar_seed, ml.owner_id) AS owner_avatar_seed,
-              COALESCE(up.avatar_url, '') AS owner_avatar_url,
-              COALESCE(up.bio, '') AS owner_bio,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS owner_is_official,
-              COALESCE(oa.badge_label, '') AS owner_official_badge,
-              sub.action_mode AS subscription_action_mode,
-              sub.created_at AS subscription_created_at,
-              sub.updated_at AS subscription_updated_at
+      `SELECT ${MODERATION_LIST_BASE_SELECT_COLUMNS},
+              ${MODERATION_LIST_SUBSCRIPTION_SELECT_COLUMNS}
        FROM moderation_list_subscriptions sub
        JOIN moderation_lists ml ON ml.id = sub.list_id
-       LEFT JOIN users u ON u.id = ml.owner_id
-       LEFT JOIN user_profiles up ON up.user_id = ml.owner_id
-       LEFT JOIN official_accounts oa ON oa.user_id = ml.owner_id
+       ${MODERATION_LIST_OWNER_JOINS}
        WHERE sub.subscriber_id = ?
        ORDER BY sub.updated_at DESC, sub.created_at DESC`,
     ).bind(user.id),
@@ -461,16 +518,14 @@ moderationListRoutes.get('/:id', async (c) => {
 
 // PATCH /api/moderation-lists/:id - edit moderation list metadata (owner only)
 moderationListRoutes.patch('/:id', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录后再编辑治理名单' }, 401);
-  }
-
-  const listId = c.req.param('id').trim();
-  const owned = await getOwnedModerationList(c.env.DB, listId, user.id);
+  const owned = await requireOwnedModerationListRequest(
+    c,
+    '请先登录后再编辑治理名单',
+  );
   if (!owned.ok) {
-    return c.json({ error: owned.error }, owned.status);
+    return owned.response;
   }
+  const { user, listId } = owned;
 
   const body = await c.req
     .json<{
@@ -541,16 +596,14 @@ moderationListRoutes.patch('/:id', async (c) => {
 
 // DELETE /api/moderation-lists/:id - cascade delete list, members, and subscriptions (owner only)
 moderationListRoutes.delete('/:id', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录后再删除治理名单' }, 401);
-  }
-
-  const listId = c.req.param('id').trim();
-  const owned = await getOwnedModerationList(c.env.DB, listId, user.id);
+  const owned = await requireOwnedModerationListRequest(
+    c,
+    '请先登录后再删除治理名单',
+  );
   if (!owned.ok) {
-    return c.json({ error: owned.error }, owned.status);
+    return owned.response;
   }
+  const { listId } = owned;
 
   await deleteModerationListCascade(c.env.DB, listId);
   return c.json({ ok: true, id: listId });
@@ -558,19 +611,11 @@ moderationListRoutes.delete('/:id', async (c) => {
 
 // GET /api/moderation-lists/:id/members - public paginated member list
 moderationListRoutes.get('/:id/members', async (c) => {
-  const listId = c.req.param('id').trim();
-  if (!listId) {
-    return c.json({ error: '治理名单 ID 无效' }, 400);
+  const listCheck = await requireExistingModerationListId(c);
+  if (!listCheck.ok) {
+    return listCheck.response;
   }
-
-  const existing = await c.env.DB.prepare(
-    'SELECT id FROM moderation_lists WHERE id = ? LIMIT 1',
-  )
-    .bind(listId)
-    .first<{ id: string }>();
-  if (!existing) {
-    return c.json({ error: '治理名单不存在或已被删除' }, 404);
-  }
+  const { listId } = listCheck;
 
   const rawLimit = Number(c.req.query('limit') ?? 20);
   const rawOffset = Number(c.req.query('offset') ?? 0);
@@ -586,10 +631,7 @@ moderationListRoutes.get('/:id/members', async (c) => {
       'SELECT COUNT(*) AS total FROM moderation_list_members WHERE list_id = ?',
     ).bind(listId),
     c.env.DB.prepare(
-      `SELECT u.id, u.nickname, u.avatar_seed, COALESCE(up.avatar_url, '') AS avatar_url,
-              COALESCE(up.bio, '') AS bio,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-              COALESCE(oa.badge_label, '') AS official_badge,
+      `SELECT ${MODERATION_LIST_MEMBER_SELECT_COLUMNS},
               mlm.added_at
        FROM moderation_list_members mlm
        JOIN users u ON u.id = mlm.member_user_id
@@ -605,16 +647,7 @@ moderationListRoutes.get('/:id/members', async (c) => {
     (countRes.results?.[0] as { total: number } | undefined)?.total ?? 0,
   );
   const members = ((membersRes.results ?? []) as ModerationListMemberRow[]).map(
-    (row) => ({
-      id: row.id,
-      nickname: row.nickname,
-      avatarSeed: row.avatar_seed,
-      avatarUrl: row.avatar_url,
-      bio: row.bio,
-      isOfficial: Boolean(row.is_official),
-      officialBadge: row.official_badge,
-      addedAt: row.added_at,
-    }),
+    (row) => serializeModerationListMember(row, row.added_at),
   );
 
   return c.json({
@@ -629,19 +662,11 @@ moderationListRoutes.get('/:id/members', async (c) => {
 
 // GET /api/moderation-lists/:id/members/check - lightweight batch membership check by candidate user IDs
 moderationListRoutes.get('/:id/members/check', async (c) => {
-  const listId = c.req.param('id').trim();
-  if (!listId) {
-    return c.json({ error: '治理名单 ID 无效' }, 400);
+  const listCheck = await requireExistingModerationListId(c);
+  if (!listCheck.ok) {
+    return listCheck.response;
   }
-
-  const existing = await c.env.DB.prepare(
-    'SELECT id FROM moderation_lists WHERE id = ? LIMIT 1',
-  )
-    .bind(listId)
-    .first<{ id: string }>();
-  if (!existing) {
-    return c.json({ error: '治理名单不存在或已被删除' }, 404);
-  }
+  const { listId } = listCheck;
 
   const rawUserIds = c.req.query('userIds') ?? '';
   const uniqueIds = Array.from(
@@ -675,16 +700,14 @@ moderationListRoutes.get('/:id/members/check', async (c) => {
 
 // POST /api/moderation-lists/:id/members - add a member (owner only, no notification sent)
 moderationListRoutes.post('/:id/members', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录后再管理治理名单成员' }, 401);
-  }
-
-  const listId = c.req.param('id').trim();
-  const owned = await getOwnedModerationList(c.env.DB, listId, user.id);
+  const owned = await requireOwnedModerationListRequest(
+    c,
+    '请先登录后再管理治理名单成员',
+  );
   if (!owned.ok) {
-    return c.json({ error: owned.error }, owned.status);
+    return owned.response;
   }
+  const { listId } = owned;
 
   const body = await c.req.json<{ userId?: unknown }>().catch(() => null);
   const targetUserId =
@@ -695,10 +718,7 @@ moderationListRoutes.post('/:id/members', async (c) => {
 
   const [targetUserRes, existingMemberRes, countRes] = await c.env.DB.batch([
     c.env.DB.prepare(
-      `SELECT u.id, u.nickname, u.avatar_seed, COALESCE(up.avatar_url, '') AS avatar_url,
-              COALESCE(up.bio, '') AS bio,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-              COALESCE(oa.badge_label, '') AS official_badge
+      `SELECT ${MODERATION_LIST_MEMBER_SELECT_COLUMNS}
        FROM users u
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
@@ -716,7 +736,7 @@ moderationListRoutes.post('/:id/members', async (c) => {
   ]);
 
   const targetUser = targetUserRes.results?.[0] as
-    | Omit<ModerationListMemberRow, 'added_at'>
+    | ModerationListMemberUserRow
     | undefined;
   if (!targetUser) {
     return c.json({ error: '目标用户不存在' }, 404);
@@ -735,16 +755,10 @@ moderationListRoutes.post('/:id/members', async (c) => {
       alreadyMember: true,
       listId,
       membersCount: currentCount,
-      member: {
-        id: targetUser.id,
-        nickname: targetUser.nickname,
-        avatarSeed: targetUser.avatar_seed,
-        avatarUrl: targetUser.avatar_url,
-        bio: targetUser.bio,
-        isOfficial: Boolean(targetUser.is_official),
-        officialBadge: targetUser.official_badge,
-        addedAt: existingMember.added_at,
-      },
+      member: serializeModerationListMember(
+        targetUser,
+        existingMember.added_at,
+      ),
     });
   }
 
@@ -775,16 +789,7 @@ moderationListRoutes.post('/:id/members', async (c) => {
       alreadyMember: false,
       listId,
       membersCount: currentCount + 1,
-      member: {
-        id: targetUser.id,
-        nickname: targetUser.nickname,
-        avatarSeed: targetUser.avatar_seed,
-        avatarUrl: targetUser.avatar_url,
-        bio: targetUser.bio,
-        isOfficial: Boolean(targetUser.is_official),
-        officialBadge: targetUser.official_badge,
-        addedAt: nowIso,
-      },
+      member: serializeModerationListMember(targetUser, nowIso),
     },
     201,
   );
@@ -792,21 +797,16 @@ moderationListRoutes.post('/:id/members', async (c) => {
 
 // DELETE /api/moderation-lists/:id/members/:userId - remove a member (owner only)
 moderationListRoutes.delete('/:id/members/:userId', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录后再管理治理名单成员' }, 401);
-  }
-
-  const listId = c.req.param('id').trim();
   const targetUserId = c.req.param('userId').trim();
-  if (!targetUserId) {
-    return c.json({ error: '目标用户 ID 无效' }, 400);
-  }
-
-  const owned = await getOwnedModerationList(c.env.DB, listId, user.id);
+  const owned = await requireOwnedModerationListRequest(
+    c,
+    '请先登录后再管理治理名单成员',
+    () => (targetUserId ? null : c.json({ error: '目标用户 ID 无效' }, 400)),
+  );
   if (!owned.ok) {
-    return c.json({ error: owned.error }, owned.status);
+    return owned.response;
   }
+  const { listId } = owned;
 
   const nowIso = new Date().toISOString();
   await c.env.DB.batch([
@@ -907,18 +907,17 @@ moderationListRoutes.put('/:id/subscription', async (c) => {
     .bind(user.id, listId, actionMode, nowIso, nowIso)
     .run();
 
-  const subscribersRow = await c.env.DB.prepare(
-    'SELECT COUNT(*) AS cnt FROM moderation_list_subscriptions WHERE list_id = ?',
-  )
-    .bind(listId)
-    .first<{ cnt: number }>();
+  const subscribersCount = await countModerationListSubscribers(
+    c.env.DB,
+    listId,
+  );
 
   return c.json({
     ok: true,
     listId,
     subscribed: true,
     actionMode,
-    subscribersCount: Number(subscribersRow?.cnt ?? 0),
+    subscribersCount,
     createdAt: existingSub?.created_at ?? nowIso,
     updatedAt: nowIso,
   });
@@ -942,16 +941,15 @@ moderationListRoutes.delete('/:id/subscription', async (c) => {
     .bind(user.id, listId)
     .run();
 
-  const subscribersRow = await c.env.DB.prepare(
-    'SELECT COUNT(*) AS cnt FROM moderation_list_subscriptions WHERE list_id = ?',
-  )
-    .bind(listId)
-    .first<{ cnt: number }>();
+  const subscribersCount = await countModerationListSubscribers(
+    c.env.DB,
+    listId,
+  );
 
   return c.json({
     ok: true,
     listId,
     subscribed: false,
-    subscribersCount: Number(subscribersRow?.cnt ?? 0),
+    subscribersCount,
   });
 });
