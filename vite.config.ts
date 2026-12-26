@@ -33,6 +33,7 @@ const EXCLUDED_PUBLIC_PRELOAD_PREFIXES = [
   'ReportDialog-',
   'AddToListDialog-',
   'FeaturedTagsManager-',
+  'ProfileQrShareDialog-',
 ];
 
 function publicRoutePreloadManifestPlugin(): Plugin {

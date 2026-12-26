@@ -86,6 +86,7 @@ const LAZY_PROFILE_VIEW_CHUNK_PREFIXES = [
   'ConfirmDialog-',
   'FeaturedTagsManager-',
   'MuteOptionsDialog-',
+  'ProfileQrShareDialog-',
   'ReportDialog-',
   'SafetyActionMenu-',
   'UserHoverCard-',

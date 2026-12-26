@@ -15,6 +15,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  QrCode,
   Repeat2,
   RotateCcw,
   Rss,
@@ -31,6 +32,7 @@ export interface SafetyActionMenuProps {
   triggerTestId?: string;
   menuTestId?: string;
   addToListTestId?: string;
+  shareProfileTestId?: string;
   copyRssTestId?: string;
   openRssTestId?: string;
   rssHref?: string;
@@ -50,6 +52,7 @@ export interface SafetyActionMenuProps {
   threadMuteLabel?: string;
   threadUnmuteLabel?: string;
   onAddToList?: () => void;
+  onShareProfile?: () => void;
   onCopyRss?: () => void;
   onHideReposts?: () => void;
   onShowReposts?: () => void;
@@ -72,6 +75,7 @@ export function SafetyActionMenu({
   triggerTestId,
   menuTestId,
   addToListTestId = 'safety-menu-add-to-list',
+  shareProfileTestId = 'safety-menu-share-profile',
   copyRssTestId = 'safety-menu-copy-rss',
   openRssTestId = 'safety-menu-open-rss',
   rssHref,
@@ -91,6 +95,7 @@ export function SafetyActionMenu({
   threadMuteLabel = '静音此对话',
   threadUnmuteLabel = '取消静音对话',
   onAddToList,
+  onShareProfile,
   onCopyRss,
   onHideReposts,
   onShowReposts,
@@ -143,6 +148,7 @@ export function SafetyActionMenu({
   const hasBlockAction =
     !hideBlock && (isBlocked ? Boolean(onUnblock) : Boolean(onBlock));
   const hasAnyAction =
+    Boolean(onShareProfile) ||
     Boolean(onAddToList) ||
     Boolean(onCopyRss) ||
     hasHideRepostsAction ||
@@ -322,6 +328,23 @@ export function SafetyActionMenu({
             >
               <Trash2 className="h-3.5 w-3.5 shrink-0" />
               <span>删除</span>
+            </button>
+          )}
+
+          {onShareProfile && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid={shareProfileTestId}
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                onShareProfile();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+            >
+              <QrCode className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+              <span>分享主页二维码</span>
             </button>
           )}
 
