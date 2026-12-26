@@ -3,6 +3,7 @@ import * as React from 'react';
 import type { ShowToastFn } from '@/components/ui/toast';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { api, type PostItem, type ShareChannel } from '@/lib/api';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { cn } from '@/lib/utils';
 
 const LazyEmbedPostDialog = React.lazy(() =>
@@ -26,11 +27,123 @@ export interface SharePostMenuProps {
   onToast?: ShowToastFn;
 }
 
-function buildShareCopyText(post: PostItem, shareUrl: string): string {
+export function buildPostShareUrl(origin: string, postId: string): string {
+  return `${origin}/posts/${encodeURIComponent(postId)}`;
+}
+
+export function buildShareCopyText(post: PostItem, shareUrl: string): string {
   const normalized = post.content.replace(/\s+/g, ' ').trim();
   const preview =
     normalized.length > 100 ? `${normalized.slice(0, 100)}...` : normalized;
   return `${post.author.nickname} 在 dev社区 分享了一条动态：\n「${preview}」\n查看详情：${shareUrl}`;
+}
+
+function isAbortError(err: unknown): boolean {
+  if (err instanceof Error && err.name === 'AbortError') {
+    return true;
+  }
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'AbortError'
+  );
+}
+
+export interface ExecuteSharePostChannelOptions {
+  post: PostItem;
+  channel: ShareChannel;
+  origin: string;
+  copyText: (text: string) => Promise<boolean>;
+  nativeShare?: ((data: ShareData) => Promise<void>) | null;
+  sharePost: (
+    postId: string,
+    channel: ShareChannel,
+  ) => Promise<{ sharesCount: number }>;
+  onCopied?: () => void;
+  onShareSuccess?: (
+    postId: string,
+    sharesCount: number,
+    channel: ShareChannel,
+  ) => void;
+  onToast?: ShowToastFn;
+}
+
+export async function executeSharePostChannel(
+  options: ExecuteSharePostChannelOptions,
+): Promise<boolean> {
+  const { post, channel, origin } = options;
+  const shareUrl = buildPostShareUrl(origin, post.id);
+
+  const reportShare = () => {
+    void Promise.resolve()
+      .then(() => options.sharePost(post.id, channel))
+      .then((res) => {
+        options.onShareSuccess?.(post.id, res.sharesCount, channel);
+      })
+      .catch(() => {
+        // 分享统计接口异常不阻断也不覆盖已成功的本地分享/复制反馈
+      });
+  };
+
+  if (channel === 'copy_link') {
+    const copied = await options.copyText(shareUrl);
+    if (!copied) {
+      options.onToast?.('复制链接失败，请检查浏览器剪贴板权限后重试', 'error');
+      return false;
+    }
+    options.onCopied?.();
+    options.onToast?.('已复制分享链接', 'success');
+    reportShare();
+    return true;
+  }
+
+  if (channel === 'copy_text') {
+    const shareText = buildShareCopyText(post, shareUrl);
+    const copied = await options.copyText(shareText);
+    if (!copied) {
+      options.onToast?.(
+        '复制分享文案失败，请检查浏览器剪贴板权限后重试',
+        'error',
+      );
+      return false;
+    }
+    options.onCopied?.();
+    options.onToast?.('已复制分享文案', 'success');
+    reportShare();
+    return true;
+  }
+
+  if (options.nativeShare) {
+    try {
+      await options.nativeShare({
+        title: `${post.author.nickname} 的社区动态`,
+        text: post.content.slice(0, 120),
+        url: shareUrl,
+      });
+      options.onToast?.('已完成分享', 'success');
+      reportShare();
+      return true;
+    } catch (err) {
+      if (isAbortError(err)) {
+        return false;
+      }
+    }
+  }
+
+  const shareText = buildShareCopyText(post, shareUrl);
+  const copied = await options.copyText(shareText);
+  if (!copied) {
+    options.onToast?.(
+      '分享失败，无法写入剪贴板，请检查浏览器权限后重试',
+      'error',
+    );
+    return false;
+  }
+  options.onCopied?.();
+  options.onToast?.('已复制带摘要的分享链接，可粘贴分享给其他应用', 'success');
+  reportShare();
+  return true;
 }
 
 export function SharePostMenu({
@@ -46,11 +159,24 @@ export function SharePostMenu({
   const [open, setOpen] = React.useState(defaultOpen);
   const [embedDialogOpen, setEmbedDialogOpen] = React.useState(false);
   const [copied, setCopied] = React.useState(false);
-  const [pending, setPending] = React.useState(false);
   const isPublicPost = (post.visibility ?? 'public') === 'public';
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const pendingRef = React.useRef(false);
+  const copiedTimerRef = React.useRef<number | null>(null);
+  const mountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const closeMenu = React.useCallback(() => {
     setOpen(false);
@@ -64,68 +190,50 @@ export function SharePostMenu({
     triggerRef,
   });
 
-  const markCopied = () => {
+  const markCopied = React.useCallback(() => {
+    if (!mountedRef.current) return;
     setCopied(true);
-    window.setTimeout(() => setCopied(false), 2000);
-  };
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopied(false);
+      }
+      copiedTimerRef.current = null;
+    }, 2000);
+  }, []);
 
   const handleChannelShare = async (
     channel: ShareChannel,
     e: React.MouseEvent,
   ) => {
     e.stopPropagation();
-    if (pending) return;
+    if (pendingRef.current) return;
     setOpen(false);
-    setPending(true);
+    pendingRef.current = true;
+
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const nativeShare =
+      typeof navigator !== 'undefined' && typeof navigator.share === 'function'
+        ? (data: ShareData) => navigator.share(data)
+        : null;
 
     try {
-      const res = await api.sharePost(post.id, channel);
-      const shareUrl = `${window.location.origin}${res.sharePath}`;
-      onShareSuccess?.(post.id, res.sharesCount, channel);
-
-      if (channel === 'copy_link') {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(shareUrl).catch(() => {});
-        }
-        markCopied();
-        onToast?.('已复制分享链接', 'success');
-      } else if (channel === 'copy_text') {
-        const shareText = buildShareCopyText(post, shareUrl);
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(shareText).catch(() => {});
-        }
-        markCopied();
-        onToast?.('已复制分享文案', 'success');
-      } else {
-        const shareText = buildShareCopyText(post, shareUrl);
-        if (
-          typeof navigator !== 'undefined' &&
-          typeof navigator.share === 'function'
-        ) {
-          try {
-            await navigator.share({
-              title: `${post.author.nickname} 的社区动态`,
-              text: post.content.slice(0, 120),
-              url: shareUrl,
-            });
-            onToast?.('已完成分享', 'success');
-            return;
-          } catch (err) {
-            if (err instanceof Error && err.name === 'AbortError') {
-              return;
-            }
-          }
-        }
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(shareText).catch(() => {});
-        }
-        markCopied();
-        onToast?.('已复制带摘要的分享链接，可粘贴分享给其他应用', 'success');
-      }
-    } catch {
-      onToast?.('分享失败，请稍后重试', 'error');
+      await executeSharePostChannel({
+        post,
+        channel,
+        origin,
+        copyText: (text) => copyTextToClipboard(text),
+        nativeShare,
+        sharePost: (postId, shareChannel) =>
+          api.sharePost(postId, shareChannel),
+        onCopied: markCopied,
+        onShareSuccess,
+        onToast,
+      });
     } finally {
-      setPending(false);
+      pendingRef.current = false;
     }
   };
 
