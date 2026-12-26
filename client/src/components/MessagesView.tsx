@@ -10,6 +10,7 @@ import {
   Lock,
   MessageSquare,
   MessageSquarePlus,
+  MoreHorizontal,
   RefreshCw,
   Search,
   Shield,
@@ -28,10 +29,15 @@ import {
   DmThreadSearchBar,
   type DmThreadSearchBarHandle,
 } from '@/components/DmThreadSearchBar';
+import {
+  getLazyMenuErrorMessage,
+  LazyDialogBoundary,
+  LazyMenuBoundary,
+} from '@/components/LazyBoundaries';
 import { MessageComposer } from '@/components/MessageComposer';
 import { NewDmDialog } from '@/components/NewDmDialog';
-import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
-import { SafetyActionMenu } from '@/components/SafetyActionMenu';
+import type { ReportTarget } from '@/components/ReportDialog';
+import type { SafetyActionMenuProps } from '@/components/SafetyActionMenu';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/components/ui/toast-context';
@@ -88,6 +94,92 @@ const ImageLightboxDialog = React.lazy(() =>
     default: m.ImageLightboxDialog,
   })),
 );
+
+const loadReportDialog = () => import('@/components/ReportDialog');
+const loadSafetyActionMenu = () => import('@/components/SafetyActionMenu');
+
+const LazyReportDialog = React.lazy(() =>
+  loadReportDialog().then((m) => ({ default: m.ReportDialog })),
+);
+
+const LazySafetyActionMenu = React.lazy(() =>
+  loadSafetyActionMenu().then((m) => ({ default: m.SafetyActionMenu })),
+);
+
+function LazyDmSafetyActionMenu(
+  props: SafetyActionMenuProps & {
+    onErrorToast?: (message: string) => void;
+  },
+) {
+  const [activated, setActivated] = React.useState(false);
+  const { onErrorToast, ...menuProps } = props;
+  const { ariaLabel = '更多操作', triggerTestId, triggerClassName } = menuProps;
+  const buttonClassName = cn(
+    'relative z-[1] inline-flex items-center justify-center rounded-full p-1.5 text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary',
+    triggerClassName,
+  );
+
+  const idleButton = (
+    <div className="relative inline-flex">
+      <button
+        type="button"
+        data-testid={triggerTestId}
+        aria-label={ariaLabel}
+        aria-haspopup="menu"
+        aria-expanded={false}
+        onPointerEnter={() => {
+          void loadSafetyActionMenu().catch(() => {});
+        }}
+        onFocus={() => {
+          void loadSafetyActionMenu().catch(() => {});
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          setActivated(true);
+        }}
+        className={buttonClassName}
+      >
+        <MoreHorizontal className="h-4 w-4" />
+      </button>
+    </div>
+  );
+
+  const loadingButton = (
+    <div className="relative inline-flex">
+      <button
+        type="button"
+        disabled
+        aria-busy="true"
+        data-testid={triggerTestId}
+        aria-label={ariaLabel}
+        aria-haspopup="menu"
+        aria-expanded={false}
+        onClick={(e) => e.stopPropagation()}
+        className={cn(buttonClassName, 'cursor-wait opacity-80')}
+      >
+        <Loader2 className="h-4 w-4 animate-spin" />
+      </button>
+    </div>
+  );
+
+  if (!activated) {
+    return idleButton;
+  }
+
+  return (
+    <LazyMenuBoundary
+      fallback={idleButton}
+      onError={(_error, chunkError) => {
+        setActivated(false);
+        onErrorToast?.(getLazyMenuErrorMessage(chunkError));
+      }}
+    >
+      <React.Suspense fallback={loadingButton}>
+        <LazySafetyActionMenu {...menuProps} defaultOpen />
+      </React.Suspense>
+    </LazyMenuBoundary>
+  );
+}
 
 interface PeerSummary {
   id: string;
@@ -2590,7 +2682,7 @@ export function MessagesView({
                         <span className="sr-only sm:not-sr-only">已免打扰</span>
                       </span>
                     )}
-                    <SafetyActionMenu
+                    <LazyDmSafetyActionMenu
                       ariaLabel="会话安全操作"
                       triggerTestId="dm-safety-menu"
                       threadMuteTestId="dm-safety-menu-mute"
@@ -2623,6 +2715,9 @@ export function MessagesView({
                           previewText: activePeer.bio || activePeer.nickname,
                         });
                       }}
+                      onErrorToast={(message) =>
+                        showToast(message, { variant: 'error' })
+                      }
                     />
                   </>
                 )}
@@ -3139,13 +3234,20 @@ export function MessagesView({
         )}
       </ConfirmDialog>
 
-      <ReportDialog
-        open={Boolean(reportTarget)}
-        target={reportTarget}
-        onOpenChange={(open) => {
-          if (!open) setReportTarget(null);
-        }}
-      />
+      {Boolean(reportTarget) && (
+        <LazyDialogBoundary
+          resetKeys={[reportTarget?.targetType, reportTarget?.targetId]}
+          onClose={() => setReportTarget(null)}
+        >
+          <LazyReportDialog
+            open={Boolean(reportTarget)}
+            target={reportTarget}
+            onOpenChange={(open) => {
+              if (!open) setReportTarget(null);
+            }}
+          />
+        </LazyDialogBoundary>
+      )}
 
       {lightboxState.open && (
         <React.Suspense fallback={null}>

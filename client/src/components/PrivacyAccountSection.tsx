@@ -1,7 +1,7 @@
 import { Bell, Check, Loader2, Lock, RefreshCw, UserCheck } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { PostAutoCleanupCard } from '@/components/PostAutoCleanupCard';
+import { LazySectionBoundary } from '@/components/LazyBoundaries';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/Switch';
@@ -17,6 +17,12 @@ import {
   setDefaultPostVisibility,
 } from '@/lib/postVisibility';
 import { cn, formatRelativeTime } from '@/lib/utils';
+
+const LazyPostAutoCleanupCard = React.lazy(() =>
+  import('@/components/PostAutoCleanupCard').then((m) => ({
+    default: m.PostAutoCleanupCard,
+  })),
+);
 
 const POST_SUBSCRIPTION_POLICY_OPTIONS: Array<{
   value: PostSubscriptionPolicy;
@@ -568,11 +574,23 @@ export function PrivacyAccountSection({
         </p>
       </div>
 
-      <PostAutoCleanupCard
-        active={active}
-        userId={user.id}
-        onNotify={onNotify}
-      />
+      {active && (
+        <LazySectionBoundary
+          resetKeys={[active, user.id]}
+          title="自动清理设置加载失败"
+          fallback={
+            <div className="flex items-center justify-center rounded-2xl border border-line-subtle bg-surface-subtle py-8">
+              <Loader2 className="h-5 w-5 animate-spin text-accent" />
+            </div>
+          }
+        >
+          <LazyPostAutoCleanupCard
+            active={active}
+            userId={user.id}
+            onNotify={onNotify}
+          />
+        </LazySectionBoundary>
+      )}
     </div>
   );
 }

@@ -60,8 +60,6 @@ import {
   normalizePostImages,
   PostImagesGrid,
 } from '@/components/PostImagesGrid';
-import { CommentComposer } from '@/components/post-detail/CommentComposer';
-import { InlineReplyComposer } from '@/components/post-detail/InlineReplyComposer';
 import {
   getPostSummaryTitle,
   RelatedPostsList,
@@ -135,6 +133,10 @@ import { cn, formatRelativeTime, isPostEdited } from '@/lib/utils';
 
 const COMMENT_PAGE_SIZE = 30;
 
+const loadCommentComposer = () =>
+  import('@/components/post-detail/CommentComposer');
+const loadInlineReplyComposer = () =>
+  import('@/components/post-detail/InlineReplyComposer');
 const loadConfirmDialog = () => import('@/components/ConfirmDialog');
 const loadMuteOptionsDialog = () => import('@/components/MuteOptionsDialog');
 const loadPostEditHistoryDialog = () =>
@@ -148,6 +150,12 @@ const loadRepostMenu = () => import('@/components/RepostMenu');
 const loadSafetyActionMenu = () => import('@/components/SafetyActionMenu');
 const loadSharePostMenu = () => import('@/components/SharePostMenu');
 
+const LazyCommentComposer = React.lazy(() =>
+  loadCommentComposer().then((m) => ({ default: m.CommentComposer })),
+);
+const LazyInlineReplyComposer = React.lazy(() =>
+  loadInlineReplyComposer().then((m) => ({ default: m.InlineReplyComposer })),
+);
 const LazyConfirmDialog = React.lazy(() =>
   loadConfirmDialog().then((m) => ({ default: m.ConfirmDialog })),
 );
@@ -1991,6 +1999,8 @@ export function PostDetailView({
   const onFocusReplyConsumedRef = React.useRef(onFocusReplyConsumed);
   onFocusReplyConsumedRef.current = onFocusReplyConsumed;
 
+  const [commentFocusRequestId, setCommentFocusRequestId] = React.useState(0);
+
   React.useEffect(() => {
     if (!initialFocusReply || loading || !post || post.id !== postId) {
       return;
@@ -2005,25 +2015,26 @@ export function PostDetailView({
       return;
     }
 
-    const rafId = window.requestAnimationFrame(() => {
-      const textarea = commentTextareaRef.current;
-      if (textarea) {
-        const prefersReducedMotion =
-          window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ??
-          false;
-        textarea.scrollIntoView({
-          block: 'center',
-          behavior: prefersReducedMotion ? 'auto' : 'smooth',
-        });
-        textarea.focus();
-      }
+    const canMountComposer = Boolean(
+      currentUser || (isAdmin && post.feedbackTicket && selectedTicketStatus),
+    );
+    if (!canMountComposer) {
       onFocusReplyConsumedRef.current?.();
-    });
+      onRequireAuth(undefined, AUTH_PROMPT_CONTEXTS.comment);
+      return;
+    }
 
-    return () => {
-      window.cancelAnimationFrame(rafId);
-    };
-  }, [initialFocusReply, loading, post, postId, isAdmin, selectedTicketStatus]);
+    setCommentFocusRequestId((prev) => prev + 1);
+  }, [
+    initialFocusReply,
+    loading,
+    post,
+    postId,
+    currentUser,
+    isAdmin,
+    selectedTicketStatus,
+    onRequireAuth,
+  ]);
 
   const onOpenHistoryConsumedRef = React.useRef(onOpenHistoryConsumed);
   onOpenHistoryConsumedRef.current = onOpenHistoryConsumed;
@@ -3498,19 +3509,48 @@ export function PostDetailView({
                     '当前无法发表评论'}
                 </span>
               </div>
-            ) : (
-              <CommentComposer
-                key={post.id}
-                textareaRef={commentTextareaRef}
-                submitting={submittingComment}
-                placeholder={
-                  currentUser ||
-                  (isAdmin && post.feedbackTicket && selectedTicketStatus)
-                    ? '写下你的评论或补充建议，支持换行与 @提及...'
-                    : '登录后即可发表评论'
+            ) : currentUser ||
+              (isAdmin && post.feedbackTicket && selectedTicketStatus) ? (
+              <LazySectionBoundary
+                resetKeys={[post.id]}
+                title="评论输入框加载失败"
+                fallback={
+                  <div className="flex h-[116px] items-center justify-center rounded-2xl border border-line-strong bg-surface-subtle p-3">
+                    <Loader2 className="h-4 w-4 animate-spin text-ink-muted" />
+                  </div>
                 }
-                onSubmitComment={submitComment}
-              />
+              >
+                <LazyCommentComposer
+                  key={post.id}
+                  textareaRef={commentTextareaRef}
+                  focusRequestId={commentFocusRequestId}
+                  onFocusRequestConsumed={() => {
+                    onFocusReplyConsumedRef.current?.();
+                  }}
+                  submitting={submittingComment}
+                  placeholder="写下你的评论或补充建议，支持换行与 @提及..."
+                  onSubmitComment={submitComment}
+                />
+              </LazySectionBoundary>
+            ) : (
+              <div
+                data-testid="guest-comment-prompt"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line-strong bg-surface-subtle px-4 py-3.5"
+              >
+                <span className="text-xs text-ink-muted">
+                  登录后即可发表评论或参与讨论
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() =>
+                    onRequireAuth(undefined, AUTH_PROMPT_CONTEXTS.comment)
+                  }
+                  className="h-8 shrink-0 rounded-full px-4 text-xs"
+                >
+                  登录后发表评论
+                </Button>
+              </div>
             )}
 
             {comments.length === 0 ? (
@@ -4011,13 +4051,26 @@ export function PostDetailView({
                       )}
 
                       {isReplyingHere && (
-                        <InlineReplyComposer
-                          key={`${replyTarget.commentId}:${replyTarget.replyToUserId ?? ''}`}
-                          replyToNickname={replyTarget.replyToNickname}
-                          submitting={submittingReply}
-                          onCancel={handleCancelReply}
-                          onSubmitReply={submitReply}
-                        />
+                        <LazySectionBoundary
+                          resetKeys={[
+                            replyTarget.commentId,
+                            replyTarget.replyToUserId ?? '',
+                          ]}
+                          title="回复输入框加载失败"
+                          fallback={
+                            <div className="ml-6 sm:ml-8 flex items-center justify-center rounded-xl border border-line-strong bg-surface py-6">
+                              <Loader2 className="h-4 w-4 animate-spin text-ink-muted" />
+                            </div>
+                          }
+                        >
+                          <LazyInlineReplyComposer
+                            key={`${replyTarget.commentId}:${replyTarget.replyToUserId ?? ''}`}
+                            replyToNickname={replyTarget.replyToNickname}
+                            submitting={submittingReply}
+                            onCancel={handleCancelReply}
+                            onSubmitReply={submitReply}
+                          />
+                        </LazySectionBoundary>
                       )}
                     </li>
                   );
