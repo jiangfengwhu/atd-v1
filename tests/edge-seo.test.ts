@@ -6817,7 +6817,11 @@ describe('buildTopicSeoDocument co-occurring related topics SSR', () => {
     assert.ok(relatedStmt.sql.includes("p.visibility = 'public'"));
     assert.ok(relatedStmt.sql.includes("u.status = 'active'"));
     assert.ok(relatedStmt.sql.includes('ts.posts_count >= ?'));
+    assert.ok(relatedStmt.sql.includes('recent_topic_posts'));
     assert.deepEqual(relatedStmt.params, [
+      'AIAgent',
+      500,
+      'AIAgent',
       'AIAgent',
       MIN_INDEXABLE_TOPIC_POSTS,
       8,

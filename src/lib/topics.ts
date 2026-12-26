@@ -7,6 +7,7 @@ import { MAX_HASHTAG_LENGTH } from '../../shared/hashtags';
 export const MAX_FOLLOWED_TOPICS = 100;
 export const DEFAULT_RELATED_TOPICS_LIMIT = 8;
 export const MAX_RELATED_TOPICS_LIMIT = 12;
+export const RELATED_TOPICS_RECENT_POST_WINDOW = 500;
 
 const VALID_TOPIC_TAG_REGEX = /^[\u4e00-\u9fa5a-zA-Z0-9_-]+$/;
 
@@ -26,25 +27,33 @@ export interface RelatedTopicItem {
 
 /**
  * Shared SQL query for co-occurring indexable related topics.
- * Strictly filters public posts by active authors and enforces topic_stats.posts_count >= minIndexableTopicPosts.
+ * Caps the self-join to the most recent public posts by active authors via
+ * idx_post_tags_tag_created (tag, post_created_at DESC, post_id) and enforces
+ * topic_stats.posts_count >= minIndexableTopicPosts.
  */
-export const RELATED_TOPICS_SQL = `SELECT
+export const RELATED_TOPICS_SQL = `WITH recent_topic_posts AS (
+  SELECT pt1.post_id
+  FROM post_tags pt1
+  JOIN posts p ON p.id = pt1.post_id
+  JOIN users u ON u.id = p.author_id
+  WHERE pt1.tag = ?
+    AND p.visibility = 'public'
+    AND u.status = 'active'
+  ORDER BY pt1.post_created_at DESC, pt1.post_id ASC
+  LIMIT ?
+)
+SELECT
   pt2.tag AS tag,
-  COUNT(DISTINCT pt2.post_id) AS co_occurrence_count,
+  COUNT(*) AS co_occurrence_count,
   ts.posts_count AS posts_count,
   ts.heat_score AS heat_score
-FROM post_tags pt1
+FROM recent_topic_posts rtp
 JOIN post_tags pt2
-  ON pt2.post_id = pt1.post_id
- AND pt2.tag != pt1.tag
- AND LOWER(pt2.tag) != LOWER(pt1.tag)
-JOIN posts p ON p.id = pt1.post_id
-JOIN users u ON u.id = p.author_id
+  ON pt2.post_id = rtp.post_id
+ AND pt2.tag != ?
+ AND LOWER(pt2.tag) != LOWER(?)
 JOIN topic_stats ts ON ts.tag = pt2.tag
-WHERE pt1.tag = ?
-  AND p.visibility = 'public'
-  AND u.status = 'active'
-  AND TRIM(pt2.tag) != ''
+WHERE TRIM(pt2.tag) != ''
   AND ts.posts_count >= ?
 GROUP BY pt2.tag, ts.posts_count, ts.heat_score
 ORDER BY co_occurrence_count DESC, ts.posts_count DESC, ts.heat_score DESC, pt2.tag ASC
@@ -55,14 +64,23 @@ export function buildRelatedTopicsStatement(
   tag: string,
   minIndexableTopicPosts: number,
   limit = DEFAULT_RELATED_TOPICS_LIMIT,
+  recentPostWindow = RELATED_TOPICS_RECENT_POST_WINDOW,
 ): D1PreparedStatement {
   const safeLimit = Math.max(
     1,
     Math.min(MAX_RELATED_TOPICS_LIMIT, Math.floor(limit)),
   );
+  const safeWindow = Math.max(
+    1,
+    Math.floor(
+      Number.isFinite(recentPostWindow)
+        ? recentPostWindow
+        : RELATED_TOPICS_RECENT_POST_WINDOW,
+    ),
+  );
   return db
     .prepare(RELATED_TOPICS_SQL)
-    .bind(tag, minIndexableTopicPosts, safeLimit);
+    .bind(tag, safeWindow, tag, tag, minIndexableTopicPosts, safeLimit);
 }
 
 export function mapRelatedTopicRows(
