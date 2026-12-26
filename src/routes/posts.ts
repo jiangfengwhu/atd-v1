@@ -101,6 +101,7 @@ import {
   buildAuthorLookupByIdSql,
   buildAuthorLookupByNicknameLowerSql,
   buildPreferredLanguagesClause,
+  canUsePostFts5Keyword,
   resolveAuthorIntersectionFromBatch,
 } from '../lib/post-search-filter';
 import {
@@ -1925,7 +1926,14 @@ postRoutes.get('/', async (c) => {
         )`);
         visibilityParams.push(user.id, user.id, user.id);
       } else if (!(user && parsedSearch.requireCurrentUser)) {
-        visibilityConditions.push("p.visibility = 'public'");
+        // Unary `+` prevents SQLite (without sqlite_stat1) from scanning
+        // low-selectivity idx_posts_visibility_* ahead of posts_fts rowid lookups.
+        const useFts5Search = parsedSearch.keywords.some(canUsePostFts5Keyword);
+        visibilityConditions.push(
+          useFts5Search
+            ? "+p.visibility = 'public'"
+            : "p.visibility = 'public'",
+        );
       }
 
       const publicConditions = [...visibilityConditions, ...conditions];

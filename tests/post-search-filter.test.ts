@@ -10,6 +10,8 @@ import {
   buildAuthorLookupBatchPlan,
   buildAuthorLookupByIdSql,
   buildAuthorLookupByNicknameLowerSql,
+  buildPostFts5MatchQuery,
+  canUsePostFts5Keyword,
   resolveAuthorIntersectionFromBatch,
   resolvePostSearchAuthors,
 } from '../src/lib/post-search-filter';
@@ -294,7 +296,27 @@ describe('post-search-filter appendPostSearchConditions', () => {
     assert.deepEqual(p5, []);
   });
 
-  it('appends requireCurrentUser, date bounds, escaped LIKE keywords, and join-alias tags in order', () => {
+  it('evaluates FTS5 eligibility by Unicode code point length and builds escaped MATCH queries', () => {
+    assert.equal(canUsePostFts5Keyword(''), false);
+    assert.equal(canUsePostFts5Keyword('a'), false);
+    assert.equal(canUsePostFts5Keyword('喝茶'), false);
+    // Surrogate-pair emoji + 1 ASCII char has UTF-16 length 3 but only 2 code points
+    assert.equal(canUsePostFts5Keyword('🚀a'), false);
+    assert.equal(canUsePostFts5Keyword('🚀ab'), true);
+    assert.equal(canUsePostFts5Keyword('abc'), true);
+    assert.equal(canUsePostFts5Keyword('火星基'), true);
+
+    assert.equal(
+      buildPostFts5MatchQuery(['AND', 'NOT', 'NEAR']),
+      '"AND" AND "NOT" AND "NEAR"',
+    );
+    assert.equal(
+      buildPostFts5MatchQuery(['foo"bar', '100%_raw\\k']),
+      '"foo""bar" AND "100%_raw\\k"',
+    );
+  });
+
+  it('appends requireCurrentUser, date bounds, FTS5 + short LIKE keywords, and join-alias tags in order', () => {
     const conditions: string[] = ['p.parent_post_id IS NULL'];
     const filterParams: (string | number)[] = [];
 
@@ -303,7 +325,7 @@ describe('post-search-filter appendPostSearchConditions', () => {
         requireCurrentUser: true,
         sinceIso: '2026-05-01T00:00:00.000Z',
         untilIso: '2026-05-31T23:59:59.999Z',
-        keywords: ['100%_raw\\k'],
+        keywords: ['100%_raw\\k', 'a%', 'foo"bar', '_\\'],
         explicitTag: 'dev',
         inlineTags: ['ts', 'd1'],
       }),
@@ -317,6 +339,8 @@ describe('post-search-filter appendPostSearchConditions', () => {
       'p.author_id = ?',
       'p.created_at >= ?',
       'p.created_at <= ?',
+      'p.rowid IN (SELECT rowid FROM posts_fts WHERE posts_fts MATCH ?)',
+      "(p.content LIKE ? ESCAPE '\\' OR p.tags_json LIKE ? ESCAPE '\\')",
       "(p.content LIKE ? ESCAPE '\\' OR p.tags_json LIKE ? ESCAPE '\\')",
       'pt.tag = ?',
       'EXISTS (SELECT 1 FROM post_tags pt_f WHERE pt_f.post_id = p.id AND pt_f.tag = ?)',
@@ -326,12 +350,34 @@ describe('post-search-filter appendPostSearchConditions', () => {
       'u_me',
       '2026-05-01T00:00:00.000Z',
       '2026-05-31T23:59:59.999Z',
-      '%100\\%\\_raw\\\\k%',
-      '%100\\%\\_raw\\\\k%',
+      '"100%_raw\\k" AND "foo""bar"',
+      '%a\\%%',
+      '%a\\%%',
+      '%\\_\\\\%',
+      '%\\_\\\\%',
       'dev',
       'ts',
       'd1',
     ]);
+  });
+
+  it('falls back solely to escaped LIKE when all keywords are shorter than 3 code points', () => {
+    const conditions: string[] = [];
+    const filterParams: (string | number)[] = [];
+
+    appendPostSearchConditions(conditions, filterParams, {
+      parsedSearch: makeParsedSearch({
+        keywords: ['喝茶', '🚀a'],
+      }),
+      resolvedAuthorIds: null,
+      explicitTagMode: 'exists',
+    });
+
+    assert.deepEqual(conditions, [
+      "(p.content LIKE ? ESCAPE '\\' OR p.tags_json LIKE ? ESCAPE '\\')",
+      "(p.content LIKE ? ESCAPE '\\' OR p.tags_json LIKE ? ESCAPE '\\')",
+    ]);
+    assert.deepEqual(filterParams, ['%喝茶%', '%喝茶%', '%🚀a%', '%🚀a%']);
   });
 
   it('merges and deduplicates explicitTag and inlineTags in exists mode', () => {
