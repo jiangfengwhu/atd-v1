@@ -13,9 +13,11 @@ import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
 import {
   createOrUpdateNotificationsBatch,
+  createOrUpdateNotificationsMultiBatch,
   DEFAULT_BATCH_NOTIFICATION_PUSH_CONCURRENCY,
   type UnreadByType,
 } from '../src/lib/notifications';
+import { RealtimePushBudget } from '../src/lib/realtime';
 import { starterPackRoutes } from '../src/routes/starter-packs';
 import {
   PRIVACY_APPROVE_ALL_CHUNK_SIZE,
@@ -967,5 +969,215 @@ describe('Batch notification fan-out & chunked social write paths', () => {
       .bind(ownerId)
       .first<{ followers_count: number }>();
     assert.equal(Number(ownerFollowersCount?.followers_count ?? 0), 210);
+  });
+
+  it('skips unread-by-type aggregation in createOrUpdateNotificationsMultiBatch when realtimeBudget is exhausted', async () => {
+    const actor1 = uid('mb_rt_actor1');
+    const actor2 = uid('mb_rt_actor2');
+    const rec1 = uid('mb_rt_rec1');
+    const rec2 = uid('mb_rt_rec2');
+    const rec3 = uid('mb_rt_rec3');
+
+    await seedUsersBulk([
+      { id: actor1, nickname: 'MbRtActor1' },
+      { id: actor2, nickname: 'MbRtActor2' },
+      { id: rec1, nickname: 'MbRtRec1' },
+      { id: rec2, nickname: 'MbRtRec2' },
+      { id: rec3, nickname: 'MbRtRec3' },
+    ]);
+
+    // Case 1: shared realtimeBudget exhausted (0 remaining) -> skips RT 4 unread-by-type D1 batch completely
+    const exhaustedTrace = createTrace();
+    const tracingDbExhausted = createTracingD1(db, () => exhaustedTrace);
+    const realtimeExhausted = createMockRealtimeTracker();
+    const sharedExhaustedBudget = new RealtimePushBudget({
+      scope: 'multi-batch-exhausted',
+      maxSubrequests: 0,
+    });
+
+    const exhaustedOutcomes = await createOrUpdateNotificationsMultiBatch(
+      { DB: tracingDbExhausted, USER_REALTIME: realtimeExhausted.namespace },
+      [
+        {
+          actorId: actor1,
+          recipientIds: [rec1, rec2],
+          type: 'follow',
+          contentPreview: '关注了你',
+        },
+      ],
+      { realtimeBudget: sharedExhaustedBudget },
+    );
+
+    assert.equal(exhaustedOutcomes.length, 1);
+    assert.equal(exhaustedOutcomes[0].ok, true);
+    if (exhaustedOutcomes[0].ok) {
+      assert.equal(exhaustedOutcomes[0].result.insertedCount, 2);
+      assert.equal(exhaustedOutcomes[0].result.pushedCount, 0);
+    }
+    assert.equal(exhaustedTrace.roundTrips, 3);
+    const exhaustedUnreadQueries = exhaustedTrace.calls
+      .flatMap((c) => c.statements)
+      .filter((s) => /GROUP\s+BY\s+n\.type/i.test(s.sql));
+    assert.equal(exhaustedUnreadQueries.length, 0);
+    assert.equal(realtimeExhausted.pushedEvents.length, 0);
+    assert.equal(sharedExhaustedBudget.getStats().skippedBudgetExhausted, 2);
+
+    // Case 2: mixed per-item budgets in the same chunk -> only non-exhausted item runs unread-by-type query
+    const mixedTrace = createTrace();
+    const tracingDbMixed = createTracingD1(db, () => mixedTrace);
+    const realtimeMixed = createMockRealtimeTracker();
+    const item1ExhaustedBudget = new RealtimePushBudget({
+      scope: 'item1-exhausted',
+      maxSubrequests: 0,
+    });
+    const item2LiveBudget = new RealtimePushBudget({
+      scope: 'item2-live',
+      maxSubrequests: 5,
+    });
+
+    const mixedOutcomes = await createOrUpdateNotificationsMultiBatch(
+      { DB: tracingDbMixed, USER_REALTIME: realtimeMixed.namespace },
+      [
+        {
+          actorId: actor1,
+          recipientIds: [rec3],
+          type: 'follow',
+          contentPreview: '关注了你',
+          realtimeBudget: item1ExhaustedBudget,
+        },
+        {
+          actorId: actor2,
+          recipientIds: [rec3],
+          type: 'follow',
+          contentPreview: '也关注了你',
+          realtimeBudget: item2LiveBudget,
+        },
+      ],
+      { itemChunkSize: 10 },
+    );
+
+    assert.equal(mixedOutcomes.length, 2);
+    assert.equal(mixedOutcomes[0].ok, true);
+    assert.equal(mixedOutcomes[1].ok, true);
+    if (mixedOutcomes[0].ok && mixedOutcomes[1].ok) {
+      assert.equal(mixedOutcomes[0].result.insertedCount, 1);
+      assert.equal(mixedOutcomes[0].result.pushedCount, 0);
+      assert.equal(mixedOutcomes[1].result.insertedCount, 1);
+      assert.equal(mixedOutcomes[1].result.pushedCount, 1);
+    }
+    const mixedUnreadQueries = mixedTrace.calls
+      .flatMap((c) => c.statements)
+      .filter((s) => /GROUP\s+BY\s+n\.type/i.test(s.sql));
+    assert.equal(
+      mixedUnreadQueries.length,
+      1,
+      'Only the non-exhausted item target should issue an unread-by-type query',
+    );
+    assert.equal(item1ExhaustedBudget.getStats().skippedBudgetExhausted, 1);
+    assert.equal(realtimeMixed.pushedEvents.length, 1);
+    assert.equal(realtimeMixed.pushedEvents[0].userId, rec3);
+  });
+
+  it('produces identical counters between createOrUpdateNotificationsBatch and createOrUpdateNotificationsMultiBatch', async () => {
+    const setupScenario = async (tag: string) => {
+      const actorId = uid(`ctr_${tag}_actor`);
+      const normalId = uid(`ctr_${tag}_normal`);
+      const dedupId = uid(`ctr_${tag}_dedup`);
+      const blockedId = uid(`ctr_${tag}_blocked`);
+      const filteredId = uid(`ctr_${tag}_filtered`);
+      const mutedWordId = uid(`ctr_${tag}_muted_word`);
+
+      await seedUsersBulk([
+        { id: actorId, nickname: `CtrActor_${tag}` },
+        { id: normalId, nickname: `CtrNormal_${tag}` },
+        { id: dedupId, nickname: `CtrDedup_${tag}` },
+        { id: blockedId, nickname: `CtrBlocked_${tag}` },
+        { id: filteredId, nickname: `CtrFiltered_${tag}` },
+        { id: mutedWordId, nickname: `CtrMutedWord_${tag}` },
+      ]);
+
+      const nowIso = new Date().toISOString();
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at, filtered_reason)
+             VALUES (?, ?, ?, 'follow', NULL, NULL, '旧关注', 0, ?, NULL)`,
+          )
+          .bind(
+            `notif_ctr_${tag}_${crypto.randomUUID()}`,
+            dedupId,
+            actorId,
+            nowIso,
+          ),
+        db
+          .prepare(
+            'INSERT INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+          )
+          .bind(blockedId, actorId, nowIso),
+        db
+          .prepare(
+            `INSERT INTO user_notification_preferences
+               (user_id, allow_like, allow_comment, allow_mention, allow_repost, allow_quote, allow_follow, only_from_following, for_not_following, for_not_followers, for_new_accounts, for_no_avatar, updated_at)
+             VALUES (?, 1, 1, 1, 1, 1, 1, 0, 'filter', 'accept', 'accept', 'accept', ?)`,
+          )
+          .bind(filteredId, nowIso),
+        db
+          .prepare(
+            `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at)
+             VALUES (?, ?, '关注了你', 'content', 'all', 1, NULL, ?)`,
+          )
+          .bind(`mw_ctr_${tag}_${crypto.randomUUID()}`, mutedWordId, nowIso),
+      ]);
+
+      return {
+        actorId,
+        recipientIds: [
+          actorId, // self-skip
+          normalId,
+          normalId, // duplicate skip
+          dedupId,
+          blockedId,
+          filteredId,
+          mutedWordId,
+        ],
+      };
+    };
+
+    const singleScenario = await setupScenario('single');
+    const multiScenario = await setupScenario('multi');
+    const realtimeSingle = createMockRealtimeTracker();
+    const realtimeMulti = createMockRealtimeTracker();
+
+    const singleRes = await createOrUpdateNotificationsBatch(
+      { DB: db, USER_REALTIME: realtimeSingle.namespace },
+      {
+        actorId: singleScenario.actorId,
+        recipientIds: singleScenario.recipientIds,
+        type: 'follow',
+        contentPreview: '关注了你',
+      },
+    );
+
+    const multiOutcomes = await createOrUpdateNotificationsMultiBatch(
+      { DB: db, USER_REALTIME: realtimeMulti.namespace },
+      [
+        {
+          actorId: multiScenario.actorId,
+          recipientIds: multiScenario.recipientIds,
+          type: 'follow',
+          contentPreview: '关注了你',
+        },
+      ],
+    );
+
+    assert.equal(multiOutcomes.length, 1);
+    assert.equal(multiOutcomes[0].ok, true);
+    if (multiOutcomes[0].ok) {
+      assert.deepEqual(multiOutcomes[0].result, singleRes);
+    }
+    assert.equal(
+      realtimeMulti.pushedEvents.length,
+      realtimeSingle.pushedEvents.length,
+    );
   });
 });

@@ -15,6 +15,7 @@ import {
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
 import {
+  createOrUpdateNotificationsMultiBatch,
   DEFAULT_NOTIFICATION_PREFERENCES,
   evaluateNotificationPolicy,
   type NotificationPreferences,
@@ -812,5 +813,138 @@ describe('Poll expiration notifications D1 integration & 5-minute Cron', () => {
     };
     assert.equal(prefPutJson.ok, true);
     assert.equal(prefPutJson.preferences.poll, false);
+  });
+
+  it('preserves distinct offline Web Push payloads when multiple items in one multi-batch chunk hit the same recipient and records skippedBudget when exhausted', async () => {
+    const vapid = await generateVapidKeyPair();
+    const { namespace: realtimeNs, pushedEvents } =
+      createOfflineRealtimeNamespace();
+    const pushRequests: Array<{ url: string; bodyByteLength: number }> = [];
+    const mockWebPushFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const bodyBytes =
+        init?.body instanceof Uint8Array
+          ? init.body.byteLength
+          : init?.body instanceof ArrayBuffer
+            ? init.body.byteLength
+            : 0;
+      pushRequests.push({ url, bodyByteLength: bodyBytes });
+      return new Response(null, { status: 201 });
+    };
+
+    const env = {
+      DB: db,
+      USER_REALTIME: realtimeNs,
+      VAPID_PUBLIC_KEY: vapid.publicKey,
+      VAPID_PRIVATE_KEY: vapid.privateKey,
+      VAPID_SUBJECT: vapid.subject,
+    } as unknown as Bindings;
+
+    // Two distinct poll items in the same chunk targeting the same offline voter1Id
+    const sharedBudget = new WebPushFanoutBudget(10);
+    const outcomes = await createOrUpdateNotificationsMultiBatch(
+      env,
+      [
+        {
+          actorId: creatorId,
+          recipientIds: [voter1Id],
+          type: 'poll',
+          postId: expiredPostId,
+          contentPreview: '第一场投票已结束 · 最高票：「露营」',
+        },
+        {
+          actorId: creatorId,
+          recipientIds: [voter1Id],
+          type: 'poll',
+          postId: activePostId,
+          contentPreview: '第二场投票已结束 · 最高票：「方案 B」',
+        },
+      ],
+      {
+        itemChunkSize: 10,
+        webPushBudget: sharedBudget,
+        webPushFetchImpl: mockWebPushFetch,
+      },
+    );
+
+    assert.equal(outcomes.length, 2);
+    assert.equal(outcomes[0].ok, true);
+    assert.equal(outcomes[1].ok, true);
+    if (outcomes[0].ok && outcomes[1].ok) {
+      assert.equal(outcomes[0].result.insertedCount, 1);
+      assert.equal(outcomes[0].result.pushedCount, 1);
+      assert.equal(outcomes[1].result.insertedCount, 1);
+      assert.equal(outcomes[1].result.pushedCount, 1);
+    }
+
+    // Both notifications must be delivered via separate duplicate-free waves (no payload overwrite)
+    assert.equal(pushedEvents.length, 2);
+    assert.equal(pushRequests.length, 2);
+    assert.equal(pushRequests[0].url, 'https://push.example.com/sub/voter1');
+    assert.equal(pushRequests[1].url, 'https://push.example.com/sub/voter1');
+    assert.equal(sharedBudget.getStats().consumed, 2);
+    assert.equal(sharedBudget.getStats().skippedBudget, 0);
+
+    // Budget exhaustion across waves: budget=1 allows wave 1 and records wave 2 as skippedBudget
+    pushRequests.length = 0;
+    const tightBudget = new WebPushFanoutBudget(1);
+    await createOrUpdateNotificationsMultiBatch(
+      env,
+      [
+        {
+          actorId: creatorId,
+          recipientIds: [voter1Id],
+          type: 'poll',
+          postId: expiredPostId,
+          contentPreview: '限额测试 A',
+        },
+        {
+          actorId: creatorId,
+          recipientIds: [voter1Id],
+          type: 'poll',
+          postId: activePostId,
+          contentPreview: '限额测试 B',
+        },
+      ],
+      {
+        itemChunkSize: 10,
+        webPushBudget: tightBudget,
+        webPushFetchImpl: mockWebPushFetch,
+      },
+    );
+    assert.equal(pushRequests.length, 1);
+    assert.equal(tightBudget.getStats().consumed, 1);
+    assert.equal(tightBudget.getStats().skippedBudget, 1);
+
+    // Pre-exhausted budget=0 records both targets as skippedBudget without sending HTTP requests
+    pushRequests.length = 0;
+    const zeroBudget = new WebPushFanoutBudget(0);
+    await createOrUpdateNotificationsMultiBatch(
+      env,
+      [
+        {
+          actorId: creatorId,
+          recipientIds: [voter1Id],
+          type: 'poll',
+          postId: expiredPostId,
+          contentPreview: '零预算测试 A',
+        },
+        {
+          actorId: creatorId,
+          recipientIds: [voter1Id],
+          type: 'poll',
+          postId: activePostId,
+          contentPreview: '零预算测试 B',
+        },
+      ],
+      {
+        itemChunkSize: 10,
+        webPushBudget: zeroBudget,
+        webPushFetchImpl: mockWebPushFetch,
+      },
+    );
+    assert.equal(pushRequests.length, 0);
+    assert.equal(zeroBudget.getStats().consumed, 0);
+    assert.equal(zeroBudget.getStats().skippedBudget, 2);
   });
 });
