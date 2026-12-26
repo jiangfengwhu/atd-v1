@@ -44,6 +44,7 @@ export interface UsePaginatedListReturn<T> {
       limit: number,
       isCurrent: () => boolean,
     ) => Promise<PaginatedPageResult<T>>,
+    options?: { preserveTail?: boolean },
   ) => Promise<void>;
   loadMore: () => Promise<void>;
   reset: () => void;
@@ -233,6 +234,7 @@ export function usePaginatedList<T>({
         limit: number,
         isCurrent: () => boolean,
       ) => Promise<PaginatedPageResult<T>>,
+      options?: { preserveTail?: boolean },
     ) => {
       if (loadingRef.current) return;
       const seq = ++requestSeqRef.current;
@@ -246,7 +248,7 @@ export function usePaginatedList<T>({
 
         const fresh = deduplicateItems([], res.items, getIdRef.current);
         const merged =
-          itemsRef.current.length > pageSize
+          options?.preserveTail || itemsRef.current.length > pageSize
             ? deduplicateItems(fresh, itemsRef.current, getIdRef.current)
             : fresh;
         const nextTotal = Math.max(res.total, safeOffset + merged.length);
