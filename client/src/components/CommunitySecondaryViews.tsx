@@ -78,6 +78,7 @@ export interface CommunitySecondaryViewsProps {
   isBookmarksMounted: boolean;
   isMobileImmersiveChat: boolean;
   user: UserProfile | null;
+  currentUserPinnedCount?: number;
   authLoaded: boolean;
   authRevision: number;
   isAdmin: boolean;
@@ -178,6 +179,7 @@ export function CommunitySecondaryViews({
   isBookmarksMounted,
   isMobileImmersiveChat,
   user,
+  currentUserPinnedCount,
   authLoaded,
   authRevision,
   isAdmin,
@@ -246,6 +248,7 @@ export function CommunitySecondaryViews({
             postId={detailPostId}
             targetCommentId={detailCommentId}
             currentUser={user}
+            myPinnedCount={currentUserPinnedCount}
             authRevision={authRevision}
             isAdmin={isAdmin}
             initialEditMode={detailInitialEditMode}
@@ -300,6 +303,7 @@ export function CommunitySecondaryViews({
               <BookmarksView
                 hidden={activeNav !== 'bookmarks'}
                 currentUser={user}
+                currentUserPinnedCount={currentUserPinnedCount}
                 refreshKey={bookmarksRefreshKey}
                 shareSync={shareSync}
                 postSync={postSync}

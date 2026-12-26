@@ -71,6 +71,7 @@ export interface UserProfile {
   defaultCommentSort?: CommentSortMode;
   isOfficial?: boolean;
   officialBadge?: string;
+  pinnedPostIds?: string[];
   createdAt?: string;
 }
 

@@ -14,6 +14,7 @@ import {
   sanitizePostLanguage,
   sanitizePreferredLanguages,
 } from '../../shared/languages';
+import { MAX_PINNED_POSTS } from '../../shared/pinned-posts';
 import { runInBackground } from '../lib/background';
 import { projectProtectedContent } from '../lib/content-protection';
 import { evaluateDmPermission, normalizeDmPolicy } from '../lib/dm-privacy';
@@ -30,6 +31,7 @@ import {
   type UnreadByTypeRow,
 } from '../lib/notifications';
 import { isOfficialUserId } from '../lib/official';
+import { getOrderedUserPinnedPostIds } from '../lib/pinned-posts';
 import {
   getUserPostCleanupPolicy,
   previewPostCleanup,
@@ -1641,24 +1643,7 @@ userRoutes.post('/follow-batch', async (c) => {
   });
 });
 
-export const MAX_PINNED_POSTS = 5;
-
-async function getOrderedUserPinnedPostIds(
-  db: D1Database,
-  userId: string,
-): Promise<string[]> {
-  const res = await db
-    .prepare(
-      `SELECT upp.post_id
-       FROM user_pinned_posts upp
-       JOIN posts p ON p.id = upp.post_id AND p.author_id = upp.user_id
-       WHERE upp.user_id = ?
-       ORDER BY upp.pin_order ASC, upp.pinned_at DESC`,
-    )
-    .bind(userId)
-    .all<{ post_id: string }>();
-  return (res.results ?? []).map((row) => row.post_id);
-}
+export { MAX_PINNED_POSTS };
 
 function buildSyncUserPrimaryPinnedPostStatement(
   db: D1Database,

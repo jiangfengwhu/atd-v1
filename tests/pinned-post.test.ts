@@ -11,11 +11,13 @@ import {
   resolveExportConfig,
 } from '../src/lib/data-export';
 import { deletePostCascade } from '../src/lib/posts';
+import { authRoutes } from '../src/routes/auth';
 import { postRoutes } from '../src/routes/posts';
 import { userRoutes } from '../src/routes/users';
 import type { AppEnv } from '../src/types';
 
 const app = new Hono<AppEnv>();
+app.route('/api/auth', authRoutes);
 app.route('/api/users', userRoutes);
 app.route('/api/posts', postRoutes);
 
@@ -458,6 +460,16 @@ describe('Profile pinned post API, ordering, deduplication, and cascade cleanup'
       pinnedPostIds: reordered,
       pinnedPostId: extraIds[1],
     });
+
+    // GET /api/auth/me exposes ordered pinnedPostIds for frontend quota preflight
+    const authMeRes = await req('/api/auth/me', { token: aliceToken });
+    assert.equal(authMeRes.status, 200);
+    const authMeBody = (await authMeRes.json()) as {
+      authenticated: boolean;
+      user: { id: string; pinnedPostIds?: string[] } | null;
+    };
+    assert.equal(authMeBody.authenticated, true);
+    assert.deepEqual(authMeBody.user?.pinnedPostIds, reordered);
 
     // GET /api/users/:id/activity?tab=posts returns pinned posts in exact custom pin_order
     const activityRes = await req(

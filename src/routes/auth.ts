@@ -39,6 +39,7 @@ import {
   isOfficialUserId,
   isReservedOfficialNickname,
 } from '../lib/official';
+import { getOrderedUserPinnedPostIds } from '../lib/pinned-posts';
 import { normalizePostSubscriptionPolicy } from '../lib/post-subscriptions';
 import { verifyProfileLinksRelMe } from '../lib/profile-link-verify';
 import {
@@ -197,6 +198,9 @@ function serializeAuthUser(
     preferredLanguages: merged.preferredLanguages ?? [],
     defaultPostLanguage: merged.defaultPostLanguage ?? null,
     defaultCommentSort: normalizeCommentSort(merged.defaultCommentSort),
+    ...(Array.isArray(merged.pinnedPostIds)
+      ? { pinnedPostIds: merged.pinnedPostIds }
+      : {}),
     createdAt: merged.createdAt,
   };
 }
@@ -1233,11 +1237,16 @@ authRoutes.post('/verify-code', async (c) => {
   const nextVaultTokens = [rawToken, ...finalKeptEntries.map((e) => e.token)];
   setUserSessionCookies(c, rawToken, nextVaultTokens);
 
+  const pinnedPostIds = await getOrderedUserPinnedPostIds(c.env.DB, user.id);
+
   return c.json({
     ok: true,
     isNewUser,
     ...(reactivated ? { reactivated: true } : {}),
-    user: mapUserRow(user),
+    user: {
+      ...mapUserRow(user),
+      pinnedPostIds,
+    },
   });
 });
 
@@ -1246,9 +1255,10 @@ authRoutes.get('/me', async (c) => {
   if (!user) {
     return c.json({ authenticated: false, user: null });
   }
+  const pinnedPostIds = await getOrderedUserPinnedPostIds(c.env.DB, user.id);
   return c.json({
     authenticated: true,
-    user: serializeAuthUser(user),
+    user: serializeAuthUser(user, { pinnedPostIds }),
   });
 });
 
@@ -1284,9 +1294,14 @@ authRoutes.post('/switch', async (c) => {
     entries.map((e) => e.token),
   );
 
+  const pinnedPostIds = await getOrderedUserPinnedPostIds(
+    c.env.DB,
+    targetEntry.user.id,
+  );
+
   return c.json({
     ok: true,
-    user: targetEntry.user,
+    user: serializeAuthUser(targetEntry.user, { pinnedPostIds }),
     accounts: serializeAccountSummaries(entries, targetUserId),
   });
 });

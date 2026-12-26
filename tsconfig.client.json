@@ -46,6 +46,7 @@
     "tests/mobile-lcp-and-route-static-import.test.ts",
     "tests/muted-words-detail-and-quote-ui.test.ts",
     "tests/notification-preferences-queue.test.ts",
+    "tests/pinned-posts-ux-helpers.test.ts",
     "tests/post-actions-optimistic.test.ts",
     "tests/post-detail-orchestration.test.ts",
     "tests/post-edit-history-image-diff.test.ts",

@@ -10,6 +10,12 @@ import {
   formatLanguageShortLabel,
 } from '@shared/languages';
 import {
+  formatPinActionLabel,
+  formatPinnedQuotaFullMessage,
+  isPinnedQuotaFull,
+  MAX_PINNED_POSTS,
+} from '@shared/pinned-posts';
+import {
   ArrowLeft,
   AtSign,
   Ban,
@@ -452,6 +458,7 @@ interface PostDetailViewProps {
   postId: string;
   targetCommentId?: string | null;
   currentUser: UserProfile | null;
+  myPinnedCount?: number;
   authRevision?: number;
   isAdmin?: boolean;
   initialEditMode?: boolean;
@@ -503,6 +510,7 @@ export function PostDetailView({
   postId,
   targetCommentId,
   currentUser,
+  myPinnedCount,
   authRevision = 0,
   isAdmin: controlledIsAdmin,
   initialEditMode = false,
@@ -2648,135 +2656,178 @@ export function PostDetailView({
                         </div>
 
                         {currentUser?.id === post.author.id ? (
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              data-testid="pin-post-button"
-                              onClick={async () => {
-                                if (togglingPin) return;
-                                const nextPinned = !post.isPinned;
-                                setTogglingPin(true);
-                                try {
-                                  const res = nextPinned
-                                    ? await api.pinMyPost(post.id)
-                                    : await api.unpinMyPost(post.id);
-                                  const nextOrderIdx =
-                                    res.pinnedPostIds.indexOf(post.id);
-                                  const updatedPost: PostItem = {
-                                    ...post,
-                                    isPinned: nextPinned,
-                                    pinOrder:
-                                      nextOrderIdx >= 0 ? nextOrderIdx : null,
-                                  };
-                                  setPost(updatedPost);
-                                  onPostUpdated(updatedPost, {
-                                    kind: 'engagement',
-                                    pinChanged: true,
-                                    pinnedPostIds: res.pinnedPostIds,
-                                  });
-                                  onToast?.(
-                                    nextPinned
-                                      ? '已置顶到个人主页'
-                                      : '已取消置顶',
-                                  );
-                                } catch (err) {
-                                  onToast?.(
-                                    err instanceof ApiError
-                                      ? err.message
-                                      : '置顶操作失败，请稍后重试',
-                                    'error',
-                                  );
-                                } finally {
-                                  setTogglingPin(false);
-                                }
-                              }}
-                              disabled={deleting || editingBusy || togglingPin}
-                              className={cn(
-                                'shrink-0',
-                                post.isPinned
-                                  ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
-                                  : 'text-ink-secondary hover:bg-accent-soft hover:text-accent-text',
-                              )}
-                            >
-                              {togglingPin ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : post.isPinned ? (
-                                <PinOff className="h-3.5 w-3.5" />
-                              ) : (
-                                <Pin className="h-3.5 w-3.5" />
-                              )}
-                              {post.isPinned ? '取消置顶' : '置顶到主页'}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              data-testid="post-detail-mute-thread-btn"
-                              onClick={() => void handleToggleThreadMute()}
-                              disabled={
-                                deleting ||
-                                editingBusy ||
-                                togglingPin ||
-                                togglingThreadMute
-                              }
-                              className={cn(
-                                'shrink-0',
-                                post.isThreadMuted
-                                  ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
-                                  : 'text-ink-secondary hover:bg-accent-soft hover:text-accent-text',
-                              )}
-                            >
-                              {togglingThreadMute ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : post.isThreadMuted ? (
-                                <Bell className="h-3.5 w-3.5" />
-                              ) : (
-                                <BellOff className="h-3.5 w-3.5" />
-                              )}
-                              {post.isThreadMuted
-                                ? '取消静音对话'
-                                : '静音此对话'}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              data-testid="edit-post-button"
-                              onClick={() => {
-                                if (isEditingPost) {
-                                  requestExitEditMode();
-                                } else {
-                                  openEditMode();
-                                }
-                              }}
-                              disabled={deleting || editingBusy || togglingPin}
-                              className={cn(
-                                'shrink-0',
-                                isEditingPost
-                                  ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
-                                  : 'text-ink-secondary hover:bg-accent-soft hover:text-accent-text',
-                              )}
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                              编辑
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => {
-                                setDeleteError(null);
-                                setConfirmDeleteOpen(true);
-                              }}
-                              disabled={deleting || editingBusy || togglingPin}
-                              className="shrink-0 text-danger-fg hover:bg-danger-bg hover:text-danger-fg"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              删除
-                            </Button>
-                          </div>
+                          (() => {
+                            const resolvedPinnedCount =
+                              myPinnedCount ??
+                              currentUser.pinnedPostIds?.length;
+                            const pinQuotaFull =
+                              !post.isPinned &&
+                              isPinnedQuotaFull(
+                                resolvedPinnedCount,
+                                MAX_PINNED_POSTS,
+                              );
+                            const pinActionLabel = formatPinActionLabel({
+                              isPinned: Boolean(post.isPinned),
+                              pinnedCount: resolvedPinnedCount,
+                              maxPinnedPosts: MAX_PINNED_POSTS,
+                            });
+                            const pinQuotaFullMessage =
+                              formatPinnedQuotaFullMessage(MAX_PINNED_POSTS);
+                            return (
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  data-testid="pin-post-button"
+                                  data-pin-quota-full={
+                                    pinQuotaFull ? 'true' : undefined
+                                  }
+                                  aria-disabled={pinQuotaFull || undefined}
+                                  title={
+                                    pinQuotaFull
+                                      ? pinQuotaFullMessage
+                                      : undefined
+                                  }
+                                  onClick={async () => {
+                                    if (togglingPin) return;
+                                    const nextPinned = !post.isPinned;
+                                    if (nextPinned && pinQuotaFull) {
+                                      onToast?.(pinQuotaFullMessage, 'error');
+                                      return;
+                                    }
+                                    setTogglingPin(true);
+                                    try {
+                                      const res = nextPinned
+                                        ? await api.pinMyPost(post.id)
+                                        : await api.unpinMyPost(post.id);
+                                      const nextOrderIdx =
+                                        res.pinnedPostIds.indexOf(post.id);
+                                      const updatedPost: PostItem = {
+                                        ...post,
+                                        isPinned: nextPinned,
+                                        pinOrder:
+                                          nextOrderIdx >= 0
+                                            ? nextOrderIdx
+                                            : null,
+                                      };
+                                      setPost(updatedPost);
+                                      onPostUpdated(updatedPost, {
+                                        kind: 'engagement',
+                                        pinChanged: true,
+                                        pinnedPostIds: res.pinnedPostIds,
+                                      });
+                                      onToast?.(
+                                        nextPinned
+                                          ? '已置顶到个人主页'
+                                          : '已取消置顶',
+                                      );
+                                    } catch (err) {
+                                      onToast?.(
+                                        err instanceof ApiError
+                                          ? err.message
+                                          : '置顶操作失败，请稍后重试',
+                                        'error',
+                                      );
+                                    } finally {
+                                      setTogglingPin(false);
+                                    }
+                                  }}
+                                  disabled={
+                                    deleting || editingBusy || togglingPin
+                                  }
+                                  className={cn(
+                                    'shrink-0',
+                                    post.isPinned
+                                      ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
+                                      : pinQuotaFull
+                                        ? 'cursor-not-allowed text-ink-muted hover:bg-surface-subtle hover:text-ink-muted'
+                                        : 'text-ink-secondary hover:bg-accent-soft hover:text-accent-text',
+                                  )}
+                                >
+                                  {togglingPin ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : post.isPinned ? (
+                                    <PinOff className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Pin className="h-3.5 w-3.5" />
+                                  )}
+                                  {pinActionLabel}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  data-testid="post-detail-mute-thread-btn"
+                                  onClick={() => void handleToggleThreadMute()}
+                                  disabled={
+                                    deleting ||
+                                    editingBusy ||
+                                    togglingPin ||
+                                    togglingThreadMute
+                                  }
+                                  className={cn(
+                                    'shrink-0',
+                                    post.isThreadMuted
+                                      ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
+                                      : 'text-ink-secondary hover:bg-accent-soft hover:text-accent-text',
+                                  )}
+                                >
+                                  {togglingThreadMute ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : post.isThreadMuted ? (
+                                    <Bell className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <BellOff className="h-3.5 w-3.5" />
+                                  )}
+                                  {post.isThreadMuted
+                                    ? '取消静音对话'
+                                    : '静音此对话'}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  data-testid="edit-post-button"
+                                  onClick={() => {
+                                    if (isEditingPost) {
+                                      requestExitEditMode();
+                                    } else {
+                                      openEditMode();
+                                    }
+                                  }}
+                                  disabled={
+                                    deleting || editingBusy || togglingPin
+                                  }
+                                  className={cn(
+                                    'shrink-0',
+                                    isEditingPost
+                                      ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
+                                      : 'text-ink-secondary hover:bg-accent-soft hover:text-accent-text',
+                                  )}
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                  编辑
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    setDeleteError(null);
+                                    setConfirmDeleteOpen(true);
+                                  }}
+                                  disabled={
+                                    deleting || editingBusy || togglingPin
+                                  }
+                                  className="shrink-0 text-danger-fg hover:bg-danger-bg hover:text-danger-fg"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  删除
+                                </Button>
+                              </div>
+                            );
+                          })()
                         ) : (
                           <LazyDetailSafetyActionMenu
                             ariaLabel="更多动态操作"

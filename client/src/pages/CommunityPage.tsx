@@ -1,4 +1,9 @@
 import { FEED_PAGE_SIZE } from '@shared/feed';
+import {
+  formatPinnedQuotaFullMessage,
+  isPinnedQuotaFull,
+  MAX_PINNED_POSTS,
+} from '@shared/pinned-posts';
 import { extractPostHeadline } from '@shared/post-headline';
 import {
   buildSavedSearchNormalizedKey,
@@ -275,6 +280,48 @@ export function CommunityPage() {
   );
 
   const [user, setUser] = React.useState<UserProfile | null>(null);
+  const [myPinnedPostIds, setMyPinnedPostIds] = React.useState<string[]>([]);
+  const myPinnedPostIdsRef = React.useRef<string[]>(myPinnedPostIds);
+  myPinnedPostIdsRef.current = myPinnedPostIds;
+
+  const syncMyPinnedPostIds = React.useCallback((nextIds: string[]) => {
+    setMyPinnedPostIds((prev) => {
+      if (
+        prev.length === nextIds.length &&
+        prev.every((id, idx) => id === nextIds[idx])
+      ) {
+        return prev;
+      }
+      return nextIds;
+    });
+    setUser((prev) => {
+      if (!prev) return prev;
+      const prevIds = prev.pinnedPostIds ?? [];
+      if (
+        prevIds.length === nextIds.length &&
+        prevIds.every((id, idx) => id === nextIds[idx])
+      ) {
+        return prev;
+      }
+      return { ...prev, pinnedPostIds: nextIds };
+    });
+  }, []);
+
+  React.useEffect(() => {
+    if (!user) {
+      setMyPinnedPostIds([]);
+      return;
+    }
+    if (Array.isArray(user.pinnedPostIds)) {
+      const nextIds = user.pinnedPostIds;
+      setMyPinnedPostIds((prev) =>
+        prev.length === nextIds.length &&
+        prev.every((id, idx) => id === nextIds[idx])
+          ? prev
+          : nextIds,
+      );
+    }
+  }, [user]);
   const [inlineComposerActivated, setInlineComposerActivated] =
     React.useState(false);
   const [inlineComposerAutoFocus, setInlineComposerAutoFocus] =
@@ -2447,6 +2494,9 @@ export function CommunityPage() {
       authorId: string,
       pinnedPostIds?: string[],
     ) => {
+      if (authorId === userRef.current?.id && Array.isArray(pinnedPostIds)) {
+        syncMyPinnedPostIds(pinnedPostIds);
+      }
       const patch: PostSyncPatch = { isPinned: pinned };
       const pinContext: PostSyncPinContext = {
         authorId,
@@ -2460,7 +2510,7 @@ export function CommunityPage() {
       setPosts((prev) => applyPostSyncToList(prev, postId, patch, pinContext));
       emitPostSync(postId, patch, pinContext);
     },
-    [setPosts, emitPostSync],
+    [setPosts, emitPostSync, syncMyPinnedPostIds],
   );
 
   const pinningPostRef = React.useRef(false);
@@ -2475,6 +2525,13 @@ export function CommunityPage() {
         return;
       }
       const nextPinned = !targetPost.isPinned;
+      if (
+        nextPinned &&
+        isPinnedQuotaFull(myPinnedPostIdsRef.current.length, MAX_PINNED_POSTS)
+      ) {
+        showToast(formatPinnedQuotaFullMessage(MAX_PINNED_POSTS), 'error');
+        return;
+      }
       pinningPostRef.current = true;
       try {
         const res = nextPinned
@@ -2666,6 +2723,13 @@ export function CommunityPage() {
                 : null,
           }
         : undefined;
+      if (
+        options?.pinChanged &&
+        updated.author.id === userRef.current?.id &&
+        Array.isArray(options.pinnedPostIds)
+      ) {
+        syncMyPinnedPostIds(options.pinnedPostIds);
+      }
       setPosts((prev) => {
         const withUpdated = prev.map((p) =>
           p.id === updated.id ? updated : p,
@@ -2719,7 +2783,7 @@ export function CommunityPage() {
         showToast(options.toastMessage);
       }
     },
-    [setPosts, emitPostSync, showToast],
+    [setPosts, emitPostSync, showToast, syncMyPinnedPostIds],
   );
 
   const restoringQuotesRef = React.useRef<Set<string>>(new Set());
@@ -2989,6 +3053,9 @@ export function CommunityPage() {
 
   const handleProfileLoaded = React.useCallback(
     (loadedProfile: PublicUserProfile | null, loadErr: string | null) => {
+      if (loadedProfile?.isSelf && Array.isArray(loadedProfile.pinnedPostIds)) {
+        syncMyPinnedPostIds(loadedProfile.pinnedPostIds);
+      }
       if (!resolvedProfileId) return;
       setViewingProfileMeta({
         userId: resolvedProfileId,
@@ -2996,7 +3063,7 @@ export function CommunityPage() {
         notFound: Boolean(!loadedProfile && loadErr),
       });
     },
-    [resolvedProfileId],
+    [resolvedProfileId, syncMyPinnedPostIds],
   );
 
   const isFeedMounted =
@@ -4373,6 +4440,9 @@ export function CommunityPage() {
                       <FeedPostList
                         posts={posts}
                         currentUserId={user?.id ?? null}
+                        currentUserPinnedCount={
+                          user ? myPinnedPostIds.length : undefined
+                        }
                         focusedPostId={focusedPostId}
                         hidden={activeNav !== 'feed'}
                         total={total}
@@ -4420,6 +4490,9 @@ export function CommunityPage() {
                       isBookmarksMounted={isBookmarksMounted}
                       isMobileImmersiveChat={isMobileImmersiveChat}
                       user={user}
+                      currentUserPinnedCount={
+                        user ? myPinnedPostIds.length : undefined
+                      }
                       authLoaded={authLoaded}
                       authRevision={authRevision}
                       isAdmin={isAdmin}
@@ -4450,6 +4523,13 @@ export function CommunityPage() {
                       onRequireAuth={requireAuthThen}
                       onSyncUpdatedPost={syncUpdatedPost}
                       onPostDeleted={(deletedId) => {
+                        if (myPinnedPostIdsRef.current.includes(deletedId)) {
+                          syncMyPinnedPostIds(
+                            myPinnedPostIdsRef.current.filter(
+                              (id) => id !== deletedId,
+                            ),
+                          );
+                        }
                         removePost(deletedId, true);
                         setBookmarksRefreshKey((k) => k + 1);
                         setProfileRefreshKey((k) => k + 1);
