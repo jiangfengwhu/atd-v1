@@ -24,19 +24,18 @@ export {
  * (`PRESENCE_REGISTRY_DO_NAME`) for batch online subscriber lookups.
  */
 export class UserRealtimeHub extends DurableObject<Bindings> {
-  private readonly controller: UserRealtimeHubController;
+  private readonly controller: UserRealtimeHubController<WebSocket>;
 
   constructor(ctx: DurableObjectState, env: Bindings) {
     super(ctx, env);
     // Note: Do not auto-respond to 'ping' without waking the DO so heartbeat
     // messages refresh the user's online presence TTL window.
-    this.controller = new UserRealtimeHubController(
+    this.controller = new UserRealtimeHubController<WebSocket>(
       {
         storage: ctx.storage,
         getWebSockets: (tag) => ctx.getWebSockets(tag),
-        getTags: (ws) => ctx.getTags(ws as unknown as WebSocket),
-        acceptWebSocket: (ws, tags) =>
-          ctx.acceptWebSocket(ws as unknown as WebSocket, tags),
+        getTags: (ws) => ctx.getTags(ws),
+        acceptWebSocket: (ws, tags) => ctx.acceptWebSocket(ws, tags),
         waitUntil: (promise) => ctx.waitUntil(promise),
       },
       env,
