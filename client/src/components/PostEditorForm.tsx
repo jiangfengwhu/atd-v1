@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import * as React from 'react';
+import { LazyDialogBoundary } from '@/components/LazyBoundaries';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
 import { PostImageQueueSection } from '@/components/PostImageQueueSection';
@@ -932,7 +933,12 @@ export function PostEditorForm({
         </Button>
       </div>
       {focusTarget && (
-        <React.Suspense fallback={null}>
+        <LazyDialogBoundary
+          resetKeys={[focusTarget.id, focusTarget.previewUrl]}
+          onClose={() => setFocusTargetId(null)}
+          title="图片焦点设置加载失败"
+          description="焦点设置弹窗暂时无法加载，当前编辑内容与配图仍已保留。"
+        >
           <ImageFocalPointDialog
             open={Boolean(focusTarget)}
             imageSrc={focusTarget.previewUrl}
@@ -944,7 +950,7 @@ export function PostEditorForm({
               setFocusTargetId(null);
             }}
           />
-        </React.Suspense>
+        </LazyDialogBoundary>
       )}
     </form>
   );

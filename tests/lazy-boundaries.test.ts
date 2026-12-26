@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import * as React from 'react';
 import { renderToPipeableStream, renderToStaticMarkup } from 'react-dom/server';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { HashtagText } from '@/components/HashtagText';
 import {
   LazyRepostMenu,
   LazySafetyActionMenu,
@@ -454,5 +455,185 @@ describe('LazyActionMenu shared lazy boundary & three-view coverage invariants',
     assert.match(safetyHtml, /aria-haspopup="menu"/);
     assert.match(safetyHtml, /aria-expanded="false"/);
     assert.match(safetyHtml, /h-9 w-9/);
+  });
+});
+
+describe('Composer, editor, lightbox, feed poll & mention hover lazy boundaries', () => {
+  const postComposerSource = fs.readFileSync(
+    path.join(repoRoot, 'client/src/components/PostComposer.tsx'),
+    'utf8',
+  );
+  const postEditorFormSource = fs.readFileSync(
+    path.join(repoRoot, 'client/src/components/PostEditorForm.tsx'),
+    'utf8',
+  );
+  const postImagesGridSource = fs.readFileSync(
+    path.join(repoRoot, 'client/src/components/PostImagesGrid.tsx'),
+    'utf8',
+  );
+  const postEditHistorySource = fs.readFileSync(
+    path.join(repoRoot, 'client/src/components/PostEditHistoryDialog.tsx'),
+    'utf8',
+  );
+  const postCardSource = fs.readFileSync(
+    path.join(repoRoot, 'client/src/components/PostCard.tsx'),
+    'utf8',
+  );
+  const hashtagTextSource = fs.readFileSync(
+    path.join(repoRoot, 'client/src/components/HashtagText.tsx'),
+    'utf8',
+  );
+
+  it('wraps ScheduledPostsDialog, ImageCropDialog, and ImageFocalPointDialog in PostComposer with LazyDialogBoundary', () => {
+    assert.match(
+      postComposerSource,
+      /<LazyDialogBoundary[\s\S]*?onClose=\{\(\) => setScheduledQueueOpen\(false\)\}[\s\S]*?<ScheduledPostsDialog/,
+    );
+    assert.match(
+      postComposerSource,
+      /<LazyDialogBoundary[\s\S]*?onClose=\{\(\) => setCropTargetId\(null\)\}[\s\S]*?<ImageCropDialog/,
+    );
+    assert.match(
+      postComposerSource,
+      /<LazyDialogBoundary[\s\S]*?onClose=\{\(\) => setFocusTarget\(null\)\}[\s\S]*?<ImageFocalPointDialog/,
+    );
+    assert.doesNotMatch(
+      postComposerSource,
+      /<React\.Suspense\s+fallback=\{null\}>\s*<(ScheduledPostsDialog|ImageCropDialog|ImageFocalPointDialog)\b/,
+    );
+  });
+
+  it('wraps ImageFocalPointDialog in PostEditorForm with LazyDialogBoundary', () => {
+    assert.doesNotMatch(
+      postEditorFormSource,
+      /<React\.Suspense\s+fallback=\{null\}/,
+    );
+    assert.match(
+      postEditorFormSource,
+      /<LazyDialogBoundary[\s\S]*?resetKeys=\{\[focusTarget\.id, focusTarget\.previewUrl\]\}[\s\S]*?onClose=\{\(\) => setFocusTargetId\(null\)\}[\s\S]*?<ImageFocalPointDialog/,
+    );
+  });
+
+  it('wraps ImageLightboxDialog in PostImagesGrid and PostEditHistoryDialog with LazyDialogBoundary and preserves focus refs', () => {
+    assert.doesNotMatch(
+      postImagesGridSource,
+      /<React\.Suspense\s+fallback=\{null\}/,
+    );
+    assert.match(
+      postImagesGridSource,
+      /<LazyDialogBoundary[\s\S]*?onClose=\{\(\) => setLightboxOpen\(false\)\}[\s\S]*?<ImageLightboxDialog[\s\S]*?returnFocusRef=\{activeTriggerRef\}/,
+    );
+
+    assert.doesNotMatch(
+      postEditHistorySource,
+      /<React\.Suspense\s+fallback=\{null\}/,
+    );
+    assert.match(
+      postEditHistorySource,
+      /<LazyDialogBoundary[\s\S]*?onClose=\{\(\) => setLightboxState\(null\)\}[\s\S]*?<ImageLightboxDialog[\s\S]*?returnFocusRef=\{lightboxTriggerRef\}/,
+    );
+  });
+
+  it('wraps LazyPostPollCard in PostCard with LazySectionBoundary and preserves skeleton fallback and resetKeys', () => {
+    assert.match(
+      postCardSource,
+      /<LazySectionBoundary[\s\S]*?resetKeys=\{\[post\.id, post\.poll\.id\]\}[\s\S]*?title="投票卡片加载失败"[\s\S]*?fallback=\{[\s\S]*?animate-pulse[\s\S]*?\}[\s\S]*?<LazyPostPollCard/,
+    );
+    assert.equal((postCardSource.match(/<React\.Suspense\b/g) ?? []).length, 0);
+  });
+
+  it('wraps LazyUserHoverCard in HashtagText with LazyMenuBoundary and resets activation state on chunk error', () => {
+    assert.match(
+      hashtagTextSource,
+      /<LazyMenuBoundary[\s\S]*?fallback=\{idleSpan\}[\s\S]*?resetKeys=\{\[mention\.userId\]\}[\s\S]*?onError=\{\(\) => \{[\s\S]*?pendingTriggerRef\.current = null;[\s\S]*?setActivated\(false\);[\s\S]*?\}\}[\s\S]*?<React\.Suspense fallback=\{idleSpan\}>[\s\S]*?<LazyUserHoverCard/,
+    );
+  });
+
+  it('renders custom Chinese title and description in dialog error boundary and allows closing to preserve draft state', () => {
+    let closed = false;
+    const boundary = new ErrorBoundary({
+      variant: 'dialog',
+      resetKeys: ['img-1', 'blob:preview-1'],
+      onClose: () => {
+        closed = true;
+      },
+      title: '图片焦点设置加载失败',
+      description: '焦点设置弹窗暂时无法加载，当前草稿与配图仍已保留。',
+      children: React.createElement('div', null, 'focal point dialog'),
+    });
+
+    const chunkErr = new TypeError(
+      'Failed to fetch dynamically imported module: https://example.com/assets/ImageFocalPointDialog-xyz.js',
+    );
+    boundary.state = ErrorBoundary.getDerivedStateFromError(chunkErr);
+
+    const rendered = boundary.render();
+    assert.ok(React.isValidElement(rendered));
+    const suspenseProps = rendered.props as { fallback: React.ReactElement };
+    const html = renderToStaticMarkup(suspenseProps.fallback);
+    assert.match(html, /data-testid="error-boundary-dialog"/);
+    assert.match(html, /图片焦点设置加载失败/);
+    assert.match(html, /焦点设置弹窗暂时无法加载，当前草稿与配图仍已保留。/);
+    assert.match(html, /关闭/);
+
+    let resetState: unknown = null;
+    boundary.setState = ((partial: unknown) => {
+      resetState = partial;
+    }) as typeof boundary.setState;
+    (boundary as unknown as { handleClose: () => void }).handleClose();
+    assert.equal(closed, true);
+    assert.deepEqual(resetState, { hasError: false, error: null });
+  });
+
+  it('renders clickable mention link in HashtagText and gracefully degrades via LazyMenuBoundary on hover card chunk failure', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(HashtagText, {
+        content: '你好 @测试用户 欢迎使用',
+        mentions: [
+          {
+            userId: 'user-99',
+            nickname: '测试用户',
+            matchedText: '@测试用户',
+            isOfficial: false,
+            officialBadge: '',
+          },
+        ],
+      }),
+    );
+    assert.match(html, /href="\/users\/user-99"/);
+    assert.match(html, /@测试用户/);
+
+    let activated = true;
+    let pendingTrigger: 'hover' | 'focus' | null = 'hover';
+    const idleSpan = React.createElement(
+      'span',
+      { 'data-testid': 'mention-idle-span' },
+      React.createElement('a', { href: '/users/user-99' }, '@测试用户'),
+    );
+
+    const boundary = new LazyMenuBoundary({
+      fallback: idleSpan,
+      resetKeys: ['user-99'],
+      onError: () => {
+        pendingTrigger = null;
+        activated = false;
+      },
+      children: React.createElement('div', null, 'hover card'),
+    });
+
+    const chunkErr = new TypeError(
+      'Failed to fetch dynamically imported module: /assets/UserHoverCard-abc.js',
+    );
+    boundary.state = LazyMenuBoundary.getDerivedStateFromError(chunkErr);
+    boundary.componentDidCatch(chunkErr, { componentStack: '' });
+
+    assert.equal(activated, false);
+    assert.equal(pendingTrigger, null);
+
+    const degradedHtml = renderToStaticMarkup(
+      boundary.render() as React.ReactElement,
+    );
+    assert.match(degradedHtml, /data-testid="mention-idle-span"/);
+    assert.match(degradedHtml, /href="\/users\/user-99"/);
   });
 });

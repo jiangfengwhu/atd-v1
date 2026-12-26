@@ -4,6 +4,7 @@ import {
 } from '@shared/image-focus';
 import { Eye, EyeOff, ImageOff, RotateCw, X, ZoomIn } from 'lucide-react';
 import * as React from 'react';
+import { LazyDialogBoundary } from '@/components/LazyBoundaries';
 import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
 import type { PostImageItem } from '@/lib/api';
 import { buildRetryImageUrl } from '@/lib/media';
@@ -535,7 +536,12 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
       </div>
 
       {lightboxOpen && (
-        <React.Suspense fallback={null}>
+        <LazyDialogBoundary
+          resetKeys={[lightboxOpen, lightboxIndex, images.length]}
+          onClose={() => setLightboxOpen(false)}
+          title="图片预览加载失败"
+          description="图片灯箱暂时无法加载，当前动态列表仍可正常浏览。"
+        >
           <ImageLightboxDialog
             open={lightboxOpen}
             onOpenChange={setLightboxOpen}
@@ -544,7 +550,7 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
             fallbackAlt={fallbackAlt}
             returnFocusRef={activeTriggerRef}
           />
-        </React.Suspense>
+        </LazyDialogBoundary>
       )}
     </>
   );
