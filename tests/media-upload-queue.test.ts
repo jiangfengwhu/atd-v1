@@ -547,4 +547,51 @@ describe('MediaUploadQueueController state machine', () => {
     ]);
     assert.ok(revokedUrls.includes(croppedUrl));
   });
+
+  it('preserves initial focus, updates focus non-destructively, and clears focus on center reset or file replacement', async () => {
+    let urlCounter = 0;
+    const controller = new MediaUploadQueueController({
+      initialImages: [
+        {
+          url: '/api/uploads/existing_1',
+          alt: '初始图',
+          focus: { x: -0.4, y: 0.6 },
+        },
+      ],
+      createObjectUrl: (f) => `blob:${++urlCounter}:${f.name}`,
+      revokeObjectUrl: () => {},
+      uploadFn: async () => ({
+        ok: true,
+        id: 'replaced_1',
+        url: '/api/uploads/replaced_1',
+        mimeType: 'image/png',
+        sizeBytes: 1024,
+      }),
+    });
+
+    const initial = controller.getSnapshot()[0];
+    assert.deepEqual(initial.focus, { x: -0.4, y: 0.6 });
+
+    // Non-destructive focus update does not alter upload status or URL
+    controller.updateItemFocus(initial.id, { x: 0.35, y: 0.85 });
+    assert.deepEqual(controller.getSnapshot()[0].focus, { x: 0.35, y: 0.85 });
+    assert.equal(controller.getSnapshot()[0].status, 'uploaded');
+    assert.equal(
+      controller.getSnapshot()[0].uploadedUrl,
+      '/api/uploads/existing_1',
+    );
+
+    // Resetting to center normalizes focus to undefined
+    controller.updateItemFocus(initial.id, { x: 0, y: 0 });
+    assert.equal(controller.getSnapshot()[0].focus, undefined);
+
+    // Setting focus again then replacing file clears focus
+    controller.updateItemFocus(initial.id, { x: -0.5, y: 0.5 });
+    assert.deepEqual(controller.getSnapshot()[0].focus, { x: -0.5, y: 0.5 });
+    controller.replaceItemFile(initial.id, makeFile('cropped.png'));
+    await flushMicrotasks();
+    assert.equal(controller.getSnapshot()[0].focus, undefined);
+
+    controller.dispose();
+  });
 });

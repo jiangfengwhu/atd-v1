@@ -1,3 +1,4 @@
+import type { PostImageFocus } from '@shared/image-focus';
 import * as React from 'react';
 import {
   type EnqueueFilesResult,
@@ -30,6 +31,7 @@ export interface UseMediaUploadQueueReturn {
   replaceItemFile: (id: string, newFile: File) => void;
   moveItem: (id: string, delta: -1 | 1) => void;
   updateItemAlt: (id: string, nextAlt: string) => void;
+  updateItemFocus: (id: string, nextFocus: PostImageFocus | undefined) => void;
   abortAll: () => void;
   reset: (initialImages?: InitialMediaImage[]) => void;
 }
@@ -120,6 +122,11 @@ export function useMediaUploadQueue(
     (id: string, nextAlt: string) => controller.updateItemAlt(id, nextAlt),
     [controller],
   );
+  const updateItemFocus = React.useCallback(
+    (id: string, nextFocus: PostImageFocus | undefined) =>
+      controller.updateItemFocus(id, nextFocus),
+    [controller],
+  );
   const abortAll = React.useCallback(() => controller.abortAll(), [controller]);
   const reset = React.useCallback(
     (initialImages?: InitialMediaImage[]) => controller.reset(initialImages),
@@ -137,6 +144,7 @@ export function useMediaUploadQueue(
     replaceItemFile,
     moveItem,
     updateItemAlt,
+    updateItemFocus,
     abortAll,
     reset,
   };
@@ -152,6 +160,11 @@ export interface ThreadMediaUploadQueuesReturn {
   replaceItemFile: (postId: string, itemId: string, newFile: File) => void;
   moveItem: (postId: string, itemId: string, delta: -1 | 1) => void;
   updateItemAlt: (postId: string, itemId: string, nextAlt: string) => void;
+  updateItemFocus: (
+    postId: string,
+    itemId: string,
+    nextFocus: PostImageFocus | undefined,
+  ) => void;
   resetPost: (postId: string, initialImages?: InitialMediaImage[]) => void;
   disposePost: (postId: string) => void;
   disposeAll: () => void;
@@ -246,6 +259,15 @@ export function useThreadMediaUploadQueues(
     [],
   );
 
+  const updateItemFocus = React.useCallback(
+    (postId: string, itemId: string, nextFocus: PostImageFocus | undefined) => {
+      controllersRef.current
+        .get(postId)
+        ?.controller.updateItemFocus(itemId, nextFocus);
+    },
+    [],
+  );
+
   const resetPost = React.useCallback(
     (postId: string, initialImages?: InitialMediaImage[]) => {
       const entry = controllersRef.current.get(postId);
@@ -282,6 +304,7 @@ export function useThreadMediaUploadQueues(
     replaceItemFile,
     moveItem,
     updateItemAlt,
+    updateItemFocus,
     resetPost,
     disposePost,
     disposeAll,

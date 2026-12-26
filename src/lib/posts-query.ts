@@ -3,6 +3,7 @@ import type {
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
 import { HASHTAG_PATTERN } from '../../shared/hashtags';
+import { normalizeImageFocus } from '../../shared/image-focus';
 import {
   normalizeLanguageCode,
   type PostLanguageCode,
@@ -499,11 +500,12 @@ export function parsePostImages(
           if (!item || typeof item !== 'object' || Array.isArray(item)) {
             continue;
           }
-          const rec = item as { url?: unknown; alt?: unknown };
+          const rec = item as { url?: unknown; alt?: unknown; focus?: unknown };
           const url = typeof rec.url === 'string' ? rec.url.trim() : '';
           if (!url) continue;
           const alt = typeof rec.alt === 'string' ? rec.alt.trim() : '';
-          out.push({ url, alt });
+          const focus = normalizeImageFocus(rec.focus);
+          out.push(focus ? { url, alt, focus } : { url, alt });
         }
       }
     } catch {

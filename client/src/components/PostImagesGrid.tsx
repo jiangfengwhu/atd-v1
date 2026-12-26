@@ -1,3 +1,7 @@
+import {
+  imageFocusToObjectPosition,
+  normalizeImageFocus,
+} from '@shared/image-focus';
 import { Eye, EyeOff, ImageOff, RotateCw, X, ZoomIn } from 'lucide-react';
 import * as React from 'react';
 import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
@@ -20,10 +24,14 @@ export function normalizePostImages(post: {
     return post.images
       .filter((img) => Boolean(img?.url?.trim()))
       .slice(0, 4)
-      .map((img) => ({
-        url: img.url.trim(),
-        alt: (img.alt ?? '').trim(),
-      }));
+      .map((img) => {
+        const focus = normalizeImageFocus(img.focus);
+        return {
+          url: img.url.trim(),
+          alt: (img.alt ?? '').trim(),
+          ...(focus ? { focus } : {}),
+        };
+      });
   }
   const fallback = (post.imageUrl ?? '').trim();
   if (fallback) {
@@ -304,6 +312,11 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
                 referrerPolicy="no-referrer"
                 onLoad={() => handleImageLoad(index)}
                 onError={() => handleImageError(index)}
+                style={
+                  isSingleDetail
+                    ? undefined
+                    : { objectPosition: imageFocusToObjectPosition(img.focus) }
+                }
                 className={cn(
                   'block transition-all duration-200',
                   isBlurred

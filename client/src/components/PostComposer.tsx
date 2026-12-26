@@ -1,5 +1,12 @@
 import { extractHashtagsFromContent } from '@shared/hashtags';
 import {
+  hasCustomImageFocus,
+  imageFocusToObjectPosition,
+  isDefaultImageFocus,
+  normalizeImageFocus,
+  type PostImageFocus,
+} from '@shared/image-focus';
+import {
   formatLanguageLabel,
   formatLanguageShortLabel,
   type PostLanguageCode,
@@ -18,6 +25,7 @@ import {
   Cloud,
   CloudOff,
   Crop,
+  Crosshair,
   EyeOff,
   FileText,
   FolderOpen,
@@ -158,6 +166,12 @@ const ImageCropDialog = React.lazy(() =>
   })),
 );
 
+const ImageFocalPointDialog = React.lazy(() =>
+  import('@/components/ImageFocalPointDialog').then((m) => ({
+    default: m.ImageFocalPointDialog,
+  })),
+);
+
 const ScheduledPostsDialog = React.lazy(() =>
   import('@/components/ScheduledPostsDialog').then((m) => ({
     default: m.ScheduledPostsDialog,
@@ -200,6 +214,7 @@ interface ComposerPostItem {
   pollMultiple: boolean;
   pollDurationSeconds: CreatePollPayload['durationSeconds'];
   autoImageAlt: string;
+  autoImageFocus?: PostImageFocus;
   editingAltId: string | null;
   dismissedImageUrls: string[];
   failedImageUrls: string[];
@@ -281,6 +296,7 @@ function createComposerPostItem(
     pollMultiple: Boolean(draftConfig?.poll?.multiple),
     pollDurationSeconds: draftConfig?.poll?.durationSeconds ?? 86400,
     autoImageAlt: '',
+    autoImageFocus: undefined,
     editingAltId: null,
     dismissedImageUrls,
     failedImageUrls: [],
@@ -564,6 +580,7 @@ export function PostComposer({
   const pollMultiple = activePost.pollMultiple;
   const pollDurationSeconds = activePost.pollDurationSeconds;
   const autoImageAlt = activePost.autoImageAlt;
+  const autoImageFocus = activePost.autoImageFocus;
   const editingAltId = activePost.editingAltId;
   const dismissedImageUrls = activePost.dismissedImageUrls;
   const failedImageUrls = activePost.failedImageUrls;
@@ -671,6 +688,18 @@ export function PostComposer({
     },
     [updateActivePost],
   );
+  const setAutoImageFocus = React.useCallback(
+    (nextFocus: PostImageFocus | undefined) => {
+      const normalized = normalizeImageFocus(nextFocus);
+      const resolved =
+        normalized && !isDefaultImageFocus(normalized) ? normalized : undefined;
+      updateActivePost((prev) => ({
+        ...prev,
+        autoImageFocus: resolved,
+      }));
+    },
+    [updateActivePost],
+  );
   const setEditingAltId = React.useCallback(
     (next: React.SetStateAction<string | null>) => {
       updateActivePost((prev) => ({
@@ -765,6 +794,9 @@ export function PostComposer({
   const latestUserIdRef = React.useRef<string | null>(userId);
   latestUserIdRef.current = userId;
   const [cropTargetId, setCropTargetId] = React.useState<string | null>(null);
+  const [focusTarget, setFocusTarget] = React.useState<
+    { type: 'queue'; id: string } | { type: 'auto' } | null
+  >(null);
   const [isDragging, setIsDragging] = React.useState(false);
   const [editingScheduledId, setEditingScheduledId] = React.useState<
     string | null
@@ -1146,10 +1178,14 @@ export function PostComposer({
       };
       const restoredImages: InitialMediaImage[] =
         item.images.length > 0
-          ? item.images.map((img) => ({
-              url: img.url,
-              alt: img.alt || '',
-            }))
+          ? item.images.map((img) => {
+              const focus = normalizeImageFocus(img.focus);
+              return {
+                url: img.url,
+                alt: img.alt || '',
+                ...(focus && !isDefaultImageFocus(focus) ? { focus } : {}),
+              };
+            })
           : item.imageUrl
             ? [{ url: item.imageUrl, alt: '' }]
             : [];
@@ -1746,7 +1782,7 @@ export function PostComposer({
   ]);
 
   // Compute dirty state for close guard and beforeunload protection
-  const cropOpen = Boolean(cropTargetId);
+  const cropOpen = Boolean(cropTargetId || focusTarget);
   const isProcessingMedia = Boolean(compressingImage || uploadingImages);
   const hasUnsavedLocalMedia = Boolean(hasLocalImage || isProcessingMedia);
   const isUnmodifiedTopicPrefill =
@@ -2119,6 +2155,34 @@ export function PostComposer({
   );
 
   const effectiveAutoImageUrl = pollEnabled ? '' : autoImageUrl;
+
+  const activeFocusTarget = React.useMemo(() => {
+    if (!focusTarget) return null;
+    if (focusTarget.type === 'auto') {
+      if (!effectiveAutoImageUrl) return null;
+      return {
+        type: 'auto' as const,
+        imageSrc: effectiveAutoImageUrl,
+        imageAlt: autoImageAlt.trim() || '配图预览',
+        focus: autoImageFocus,
+      };
+    }
+    const item = images.find((img) => img.id === focusTarget.id);
+    if (!item) return null;
+    return {
+      type: 'queue' as const,
+      id: item.id,
+      imageSrc: item.previewUrl,
+      imageAlt: item.alt.trim() || '配图预览',
+      focus: item.focus,
+    };
+  }, [
+    focusTarget,
+    effectiveAutoImageUrl,
+    autoImageAlt,
+    autoImageFocus,
+    images,
+  ]);
   const hasComposerImages = images.length > 0 || Boolean(effectiveAutoImageUrl);
 
   React.useEffect(() => {
@@ -2779,6 +2843,9 @@ export function PostComposer({
     if (cropTargetId === id) {
       setCropTargetId(null);
     }
+    if (focusTarget?.type === 'queue' && focusTarget.id === id) {
+      setFocusTarget(null);
+    }
     if (target.oversizedGif && !hasOtherOversizedGif) {
       setError(null);
     }
@@ -2801,8 +2868,12 @@ export function PostComposer({
       prev.includes(autoImageUrl) ? prev : [...prev, autoImageUrl],
     );
     setAutoImageAlt('');
+    setAutoImageFocus(undefined);
     if (editingAltId === '__auto__') {
       setEditingAltId(null);
+    }
+    if (focusTarget?.type === 'auto') {
+      setFocusTarget(null);
     }
   };
 
@@ -3000,7 +3071,7 @@ export function PostComposer({
       const builtPayloads: Array<{
         content: string;
         imageUrl?: string;
-        images?: Array<{ url: string; alt?: string }>;
+        images?: Array<{ url: string; alt?: string; focus?: PostImageFocus }>;
         contentWarning?: string;
         isSensitive?: boolean;
         quotedPostId?: string;
@@ -3010,7 +3081,11 @@ export function PostComposer({
       for (let i = 0; i < validatedMeta.length; i += 1) {
         const { postItem, trimmedContent, trimmedCw, pollPayload, autoUrl } =
           validatedMeta[i];
-        const payloadImages: Array<{ url: string; alt: string }> = [];
+        const payloadImages: Array<{
+          url: string;
+          alt: string;
+          focus?: PostImageFocus;
+        }> = [];
         const postImages = threadQueues.getItems(postItem.id);
 
         if (!pollPayload && postImages.length > 0) {
@@ -3021,15 +3096,21 @@ export function PostComposer({
               setSubmitting(false);
               return;
             }
+            const focus = normalizeImageFocus(item.focus);
             payloadImages.push({
               url: item.uploadedUrl,
               alt: item.alt.trim(),
+              ...(focus && !isDefaultImageFocus(focus) ? { focus } : {}),
             });
           }
         } else if (!pollPayload && autoUrl) {
+          const autoFocus = normalizeImageFocus(postItem.autoImageFocus);
           payloadImages.push({
             url: autoUrl,
             alt: postItem.autoImageAlt.trim(),
+            ...(autoFocus && !isDefaultImageFocus(autoFocus)
+              ? { focus: autoFocus }
+              : {}),
           });
         }
         builtPayloads.push({
@@ -3974,6 +4055,7 @@ export function PostComposer({
               onRetry={(itemId) =>
                 threadQueues.retryItem(activePost.id, itemId)
               }
+              onEditFocus={(id) => setFocusTarget({ type: 'queue', id })}
               onToggleAlt={(id) =>
                 setEditingAltId((prev) => (prev === id ? null : id))
               }
@@ -4004,6 +4086,10 @@ export function PostComposer({
                   <img
                     src={effectiveAutoImageUrl}
                     alt={autoImageAlt.trim() || '配图预览'}
+                    style={{
+                      objectPosition:
+                        imageFocusToObjectPosition(autoImageFocus),
+                    }}
                     onError={() => {
                       setFailedImageUrls((prev) =>
                         prev.includes(effectiveAutoImageUrl)
@@ -4026,7 +4112,7 @@ export function PostComposer({
                       <X className="h-4 w-4" />
                     </button>
                   </div>
-                  <div className="absolute bottom-2.5 left-2.5">
+                  <div className="absolute bottom-2.5 left-2.5 flex items-center gap-1.5">
                     <button
                       type="button"
                       data-testid="composer-auto-image-alt-btn"
@@ -4058,6 +4144,31 @@ export function PostComposer({
                           : 'ALT'}
                       </span>
                       {autoImageAlt.trim() && <Check className="h-3 w-3" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="composer-auto-image-focus-btn"
+                      data-has-focus={
+                        hasCustomImageFocus(autoImageFocus) ? 'true' : undefined
+                      }
+                      aria-label="设置外链配图的缩略图焦点"
+                      onClick={() => setFocusTarget({ type: 'auto' })}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
+                        hasCustomImageFocus(autoImageFocus)
+                          ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
+                          : 'bg-black/80 text-white hover:bg-black',
+                      )}
+                    >
+                      <Crosshair
+                        className="h-3 w-3 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>焦点</span>
+                      {hasCustomImageFocus(autoImageFocus) && (
+                        <Check className="h-3 w-3" aria-hidden="true" />
+                      )}
                     </button>
                   </div>
                 </div>
@@ -4909,6 +5020,30 @@ export function PostComposer({
               );
               setError(null);
               setCropTargetId(null);
+            }}
+          />
+        </React.Suspense>
+      )}
+
+      {activeFocusTarget && (
+        <React.Suspense fallback={null}>
+          <ImageFocalPointDialog
+            open={Boolean(activeFocusTarget)}
+            imageSrc={activeFocusTarget.imageSrc}
+            imageAlt={activeFocusTarget.imageAlt}
+            initialFocus={activeFocusTarget.focus}
+            onClose={() => setFocusTarget(null)}
+            onConfirm={(nextFocus) => {
+              if (activeFocusTarget.type === 'auto') {
+                setAutoImageFocus(nextFocus);
+              } else {
+                threadQueues.updateItemFocus(
+                  activePost.id,
+                  activeFocusTarget.id,
+                  nextFocus,
+                );
+              }
+              setFocusTarget(null);
             }}
           />
         </React.Suspense>
