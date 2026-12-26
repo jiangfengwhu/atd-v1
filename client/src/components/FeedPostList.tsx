@@ -17,6 +17,8 @@ export interface FeedPostListProps extends PostCardAuthorAndSafetyCallbacks {
   preferredLanguages?: readonly PostLanguageCode[];
   currentUserPinnedCount?: number;
   focusedPostId?: string | null;
+  hiddenPostIds?: ReadonlySet<string>;
+  pendingHidePostIds?: ReadonlySet<string>;
   hidden?: boolean;
   total: number;
   baseOffset: number;
@@ -73,6 +75,8 @@ function areFeedPostListPropsEqual(
     prev.preferredLanguages === next.preferredLanguages &&
     prev.currentUserPinnedCount === next.currentUserPinnedCount &&
     prev.focusedPostId === next.focusedPostId &&
+    prev.hiddenPostIds === next.hiddenPostIds &&
+    prev.pendingHidePostIds === next.pendingHidePostIds &&
     prev.total === next.total &&
     prev.baseOffset === next.baseOffset &&
     prev.hasMore === next.hasMore &&
@@ -97,6 +101,8 @@ function areFeedPostListPropsEqual(
     prev.onSelectTag === next.onSelectTag &&
     prev.onAddAuthorToList === next.onAddAuthorToList &&
     prev.onToggleMuteThread === next.onToggleMuteThread &&
+    prev.onHidePost === next.onHidePost &&
+    prev.onUnhidePost === next.onUnhidePost &&
     prev.onMuteAuthor === next.onMuteAuthor &&
     prev.onBlockAuthor === next.onBlockAuthor &&
     prev.onReportPost === next.onReportPost &&
@@ -128,6 +134,8 @@ export const FeedPostList = React.memo(function FeedPostList({
   preferredLanguages,
   currentUserPinnedCount,
   focusedPostId = null,
+  hiddenPostIds,
+  pendingHidePostIds,
   total,
   baseOffset,
   hasMore,
@@ -152,6 +160,8 @@ export const FeedPostList = React.memo(function FeedPostList({
   onSelectTag,
   onAddAuthorToList,
   onToggleMuteThread,
+  onHidePost,
+  onUnhidePost,
   onMuteAuthor,
   onBlockAuthor,
   onReportPost,
@@ -164,6 +174,8 @@ export const FeedPostList = React.memo(function FeedPostList({
   const authorAndSafetyProps = buildPostCardAuthorAndSafetyProps({
     onAddAuthorToList,
     onToggleMuteThread,
+    onHidePost,
+    onUnhidePost,
     onMuteAuthor,
     onBlockAuthor,
     onReportPost,
@@ -190,6 +202,8 @@ export const FeedPostList = React.memo(function FeedPostList({
           currentUserPinnedCount={currentUserPinnedCount}
           isKeyboardFocused={focusedPostId === post.id}
           isPriorityLcp={index === firstImagePostIndex}
+          isHidden={hiddenPostIds?.has(post.id) ?? false}
+          hidePending={pendingHidePostIds?.has(post.id) ?? false}
           onOpen={onOpen}
           onToggleLike={onToggleLike}
           onToggleBookmark={onToggleBookmark}

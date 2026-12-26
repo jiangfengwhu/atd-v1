@@ -1,6 +1,8 @@
 import { requestJson } from '@/lib/apiClient';
 import type {
   BlockedUserItem,
+  HiddenPostsListResponse,
+  HidePostResponse,
   MutedThreadsListResponse,
   MutedUserItem,
   MutedWordAction,
@@ -119,6 +121,31 @@ export const listMutedThreads = (params?: {
   const qs = query.toString();
   return requestJson<MutedThreadsListResponse>(
     `/api/safety/muted-threads${qs ? `?${qs}` : ''}`,
+  );
+};
+
+export const hidePost = (postId: string) =>
+  requestJson<HidePostResponse>(
+    `/api/posts/${encodeURIComponent(postId)}/hide`,
+    { method: 'POST' },
+  );
+
+export const unhidePost = (postId: string) =>
+  requestJson<HidePostResponse>(
+    `/api/posts/${encodeURIComponent(postId)}/hide`,
+    { method: 'DELETE' },
+  );
+
+export const listHiddenPosts = (params?: {
+  limit?: number;
+  offset?: number;
+}) => {
+  const query = new URLSearchParams();
+  if (params?.limit !== undefined) query.set('limit', String(params.limit));
+  if (params?.offset !== undefined) query.set('offset', String(params.offset));
+  const qs = query.toString();
+  return requestJson<HiddenPostsListResponse>(
+    `/api/safety/hidden-posts${qs ? `?${qs}` : ''}`,
   );
 };
 

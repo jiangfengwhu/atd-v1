@@ -9,6 +9,8 @@ import {
   Bell,
   BellOff,
   ExternalLink,
+  Eye,
+  EyeOff,
   Flag,
   ListPlus,
   MoreHorizontal,
@@ -37,12 +39,14 @@ export interface SafetyActionMenuProps {
   openRssTestId?: string;
   rssHref?: string;
   threadMuteTestId?: string;
+  hidePostTestId?: string;
   triggerClassName?: string;
   align?: 'left' | 'right';
   defaultOpen?: boolean;
   isMuted?: boolean;
   isBlocked?: boolean;
   isThreadMuted?: boolean;
+  isHiddenPost?: boolean;
   isPinned?: boolean;
   pinnedCount?: number;
   maxPinnedPosts?: number;
@@ -51,6 +55,8 @@ export interface SafetyActionMenuProps {
   reportLabel?: string;
   threadMuteLabel?: string;
   threadUnmuteLabel?: string;
+  hidePostLabel?: string;
+  unhidePostLabel?: string;
   onAddToList?: () => void;
   onShareProfile?: () => void;
   onCopyRss?: () => void;
@@ -58,6 +64,8 @@ export interface SafetyActionMenuProps {
   onShowReposts?: () => void;
   onMuteThread?: () => void;
   onUnmuteThread?: () => void;
+  onHidePost?: () => void;
+  onUnhidePost?: () => void;
   onTogglePin?: () => void;
   onPinnedQuotaFull?: () => void;
   onEdit?: () => void;
@@ -80,12 +88,14 @@ export function SafetyActionMenu({
   openRssTestId = 'safety-menu-open-rss',
   rssHref,
   threadMuteTestId,
+  hidePostTestId,
   triggerClassName,
   align = 'right',
   defaultOpen = false,
   isMuted = false,
   isBlocked = false,
   isThreadMuted = false,
+  isHiddenPost = false,
   isPinned = false,
   pinnedCount,
   maxPinnedPosts = MAX_PINNED_POSTS,
@@ -94,6 +104,8 @@ export function SafetyActionMenu({
   reportLabel = '举报',
   threadMuteLabel = '静音此对话',
   threadUnmuteLabel = '取消静音对话',
+  hidePostLabel = '隐藏此动态',
+  unhidePostLabel = '取消隐藏此动态',
   onAddToList,
   onShareProfile,
   onCopyRss,
@@ -101,6 +113,8 @@ export function SafetyActionMenu({
   onShowReposts,
   onMuteThread,
   onUnmuteThread,
+  onHidePost,
+  onUnhidePost,
   onTogglePin,
   onPinnedQuotaFull,
   onEdit,
@@ -144,6 +158,9 @@ export function SafetyActionMenu({
   const hasThreadMuteAction = isThreadMuted
     ? Boolean(onUnmuteThread)
     : Boolean(onMuteThread);
+  const hasHidePostAction = isHiddenPost
+    ? Boolean(onUnhidePost)
+    : Boolean(onHidePost);
   const hasMuteAction = isMuted ? Boolean(onUnmute) : Boolean(onMute);
   const hasBlockAction =
     !hideBlock && (isBlocked ? Boolean(onUnblock) : Boolean(onBlock));
@@ -153,6 +170,7 @@ export function SafetyActionMenu({
     Boolean(onCopyRss) ||
     hasHideRepostsAction ||
     hasThreadMuteAction ||
+    hasHidePostAction ||
     Boolean(onTogglePin) ||
     Boolean(onEdit) ||
     Boolean(onDeleteAndRedraft) ||
@@ -232,6 +250,46 @@ export function SafetyActionMenu({
                 <>
                   <BellOff className="h-3.5 w-3.5 shrink-0 text-accent-text" />
                   <span>{threadMuteLabel}</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {hasHidePostAction && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid={
+                hidePostTestId ??
+                (isHiddenPost
+                  ? 'safety-menu-unhide-post'
+                  : 'safety-menu-hide-post')
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                if (isHiddenPost) {
+                  onUnhidePost?.();
+                } else {
+                  onHidePost?.();
+                }
+              }}
+              className={cn(
+                'flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold transition',
+                isHiddenPost
+                  ? 'text-accent-text hover:bg-accent-soft/70'
+                  : 'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
+              )}
+            >
+              {isHiddenPost ? (
+                <>
+                  <Eye className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                  <span>{unhidePostLabel}</span>
+                </>
+              ) : (
+                <>
+                  <EyeOff className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                  <span>{hidePostLabel}</span>
                 </>
               )}
             </button>

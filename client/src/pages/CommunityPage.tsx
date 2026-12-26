@@ -109,7 +109,7 @@ import {
   logout,
   switchAccount,
 } from '@/lib/authApi';
-import type { AuthPromptContext } from '@/lib/authPrompt';
+import { AUTH_PROMPT_CONTEXTS, type AuthPromptContext } from '@/lib/authPrompt';
 import { forwardCommunityWheelEvent } from '@/lib/communityWheelForwarding';
 import { syncActiveDisplayPreferencesUser } from '@/lib/displayPreferences';
 import {
@@ -166,14 +166,17 @@ import {
   resolvePaginationLinks,
   resolveRobotsDirective,
 } from '@/lib/routes';
+import { hidePost, unhidePost } from '@/lib/safetyApi';
 import {
   applyThreadMuteStateToPosts,
+  emitSafetySync,
   filterPostsExcludingRepostsByUser,
   filterPostsExcludingSafetyUser,
   isBulkSafetyImportAction,
   isFollowRepostPreferenceAction,
   isModerationListSafetyAction,
   isMutedWordSafetyAction,
+  isPostHideSafetyAction,
   isThreadMuteSafetyAction,
   useSafetySync,
 } from '@/lib/safetySync';
@@ -583,6 +586,14 @@ export function CommunityPage() {
     userId: string;
     nickname: string;
   } | null>(null);
+  const [hiddenPostIds, setHiddenPostIds] = React.useState<Set<string>>(
+    () => new Set(),
+  );
+  const [pendingHidePostIds, setPendingHidePostIds] = React.useState<
+    Set<string>
+  >(() => new Set());
+  const hiddenPostIdsRef = React.useRef<Set<string>>(hiddenPostIds);
+  hiddenPostIdsRef.current = hiddenPostIds;
   const [shareSync, setShareSync] = React.useState<ShareSyncState | null>(null);
   const [postSync, setPostSync] = React.useState<PostSyncState | null>(null);
   const accountMenuRef = React.useRef<HTMLDivElement | null>(null);
@@ -1291,7 +1302,49 @@ export function CommunityPage() {
     void loadPosts();
   }, [activeNav, currentFeedKey, loadPosts]);
 
+  React.useEffect(() => {
+    void currentFeedKey;
+    void user?.id;
+    setHiddenPostIds((prev) => (prev.size > 0 ? new Set() : prev));
+  }, [currentFeedKey, user?.id]);
+
   useSafetySync((event) => {
+    if (isPostHideSafetyAction(event.action) && event.postId) {
+      const targetPostId = event.postId;
+      if (event.action === 'post_hide') {
+        setHiddenPostIds((prev) => {
+          if (prev.has(targetPostId)) return prev;
+          const next = new Set(prev);
+          next.add(targetPostId);
+          return next;
+        });
+        feedLoadedKeyRef.current = null;
+        setDiscoverRefreshKey((k) => k + 1);
+      } else {
+        const wasCollapsedInCurrentFeed =
+          hiddenPostIdsRef.current.has(targetPostId);
+        if (wasCollapsedInCurrentFeed) {
+          setHiddenPostIds((prev) => {
+            if (!prev.has(targetPostId)) return prev;
+            const next = new Set(prev);
+            next.delete(targetPostId);
+            return next;
+          });
+        }
+        const existsInCurrentPosts = postsRef.current.some(
+          (p) => p.id === targetPostId,
+        );
+        if (!existsInCurrentPosts) {
+          feedLoadedKeyRef.current = null;
+          setDiscoverRefreshKey((k) => k + 1);
+          if (activeNavRef.current === 'feed') {
+            void loadPosts();
+          }
+        }
+      }
+      return;
+    }
+
     if (isThreadMuteSafetyAction(event.action) && event.rootPostId) {
       const nextMuted = event.action === 'thread_mute';
       const targetRootId = event.rootPostId;
@@ -2940,6 +2993,107 @@ export function CommunityPage() {
       setNotificationsUnread(res.unreadCount);
     },
   });
+
+  const handleHidePost = React.useCallback(
+    async (post: PostItem) => {
+      if (!userRef.current) {
+        requireAuthThen(() => {
+          void handleHidePost(post);
+        }, AUTH_PROMPT_CONTEXTS.safetyAction);
+        return;
+      }
+      if (userRef.current.id === post.author.id) {
+        return;
+      }
+      setHiddenPostIds((prev) => {
+        if (prev.has(post.id)) return prev;
+        const next = new Set(prev);
+        next.add(post.id);
+        return next;
+      });
+      setPendingHidePostIds((prev) => {
+        const next = new Set(prev);
+        next.add(post.id);
+        return next;
+      });
+      try {
+        await hidePost(post.id);
+        emitSafetySync({
+          userId: '',
+          action: 'post_hide',
+          postId: post.id,
+        });
+      } catch (err) {
+        setHiddenPostIds((prev) => {
+          if (!prev.has(post.id)) return prev;
+          const next = new Set(prev);
+          next.delete(post.id);
+          return next;
+        });
+        showToast(
+          err instanceof ApiError ? err.message : '隐藏动态失败，请稍后重试',
+          'error',
+        );
+      } finally {
+        setPendingHidePostIds((prev) => {
+          if (!prev.has(post.id)) return prev;
+          const next = new Set(prev);
+          next.delete(post.id);
+          return next;
+        });
+      }
+    },
+    [requireAuthThen, showToast],
+  );
+
+  const handleUnhidePost = React.useCallback(
+    async (post: PostItem) => {
+      if (!userRef.current) {
+        requireAuthThen(() => {
+          void handleUnhidePost(post);
+        }, AUTH_PROMPT_CONTEXTS.safetyAction);
+        return;
+      }
+      setHiddenPostIds((prev) => {
+        if (!prev.has(post.id)) return prev;
+        const next = new Set(prev);
+        next.delete(post.id);
+        return next;
+      });
+      setPendingHidePostIds((prev) => {
+        const next = new Set(prev);
+        next.add(post.id);
+        return next;
+      });
+      try {
+        await unhidePost(post.id);
+        emitSafetySync({
+          userId: '',
+          action: 'post_unhide',
+          postId: post.id,
+        });
+      } catch (err) {
+        setHiddenPostIds((prev) => {
+          if (prev.has(post.id)) return prev;
+          const next = new Set(prev);
+          next.add(post.id);
+          return next;
+        });
+        showToast(
+          err instanceof ApiError ? err.message : '取消隐藏失败，请稍后重试',
+          'error',
+        );
+      } finally {
+        setPendingHidePostIds((prev) => {
+          if (!prev.has(post.id)) return prev;
+          const next = new Set(prev);
+          next.delete(post.id);
+          return next;
+        });
+      }
+    },
+    [requireAuthThen, showToast],
+  );
 
   const handleMuteAuthor = React.useCallback(
     (author: PostItem['author']) => {
@@ -4951,6 +5105,8 @@ export function CommunityPage() {
                               user ? myPinnedPostIds.length : undefined
                             }
                             focusedPostId={focusedPostId}
+                            hiddenPostIds={hiddenPostIds}
+                            pendingHidePostIds={pendingHidePostIds}
                             hidden={activeNav !== 'feed'}
                             total={total}
                             baseOffset={baseOffset}
@@ -4978,6 +5134,8 @@ export function CommunityPage() {
                             onSelectTag={handleToggleTopicTag}
                             onAddAuthorToList={handleAddAuthorToList}
                             onToggleMuteThread={handleToggleMuteThread}
+                            onHidePost={handleHidePost}
+                            onUnhidePost={handleUnhidePost}
                             onMuteAuthor={handleMuteAuthor}
                             onBlockAuthor={handleBlockAuthor}
                             onReportPost={handleReportPost}

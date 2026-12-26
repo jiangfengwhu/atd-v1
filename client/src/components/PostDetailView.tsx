@@ -140,6 +140,7 @@ import {
   emitSafetySync,
   isBulkSafetyImportAction,
   isMutedWordSafetyAction,
+  isPostHideSafetyAction,
   isThreadMuteSafetyAction,
   useSafetySync,
 } from '@/lib/safetySync';
@@ -1256,6 +1257,17 @@ export function PostDetailView({
   const silentRefreshSeqRef = React.useRef(0);
 
   useSafetySync((event) => {
+    if (isPostHideSafetyAction(event.action) && event.postId) {
+      const nextHidden = event.action === 'post_hide';
+      const targetPostId = event.postId;
+      setPost((prev) =>
+        prev && prev.id === targetPostId
+          ? { ...prev, isHiddenByMe: nextHidden }
+          : prev,
+      );
+      return;
+    }
+
     if (isThreadMuteSafetyAction(event.action) && event.rootPostId) {
       const nextMuted = event.action === 'thread_mute';
       const targetRootId = event.rootPostId;
@@ -1376,6 +1388,57 @@ export function PostDetailView({
     if (!post) return;
     return toggleMuteThread(post);
   }, [post, toggleMuteThread]);
+
+  const [togglingHidePost, setTogglingHidePost] = React.useState(false);
+
+  const handleToggleHidePost = React.useCallback(async () => {
+    if (!post || togglingHidePost) return;
+    const execute = async () => {
+      if (!post || togglingHidePost) return;
+      const nextHidden = !post.isHiddenByMe;
+      setTogglingHidePost(true);
+      try {
+        if (nextHidden) {
+          await api.hidePost(post.id);
+        } else {
+          await api.unhidePost(post.id);
+        }
+        setPost((prev) =>
+          prev && prev.id === post.id
+            ? { ...prev, isHiddenByMe: nextHidden }
+            : prev,
+        );
+        emitSafetySync({
+          userId: '',
+          action: nextHidden ? 'post_hide' : 'post_unhide',
+          postId: post.id,
+        });
+        onToastRef.current?.(
+          nextHidden
+            ? '已隐藏此动态，它不会再出现在信息流中'
+            : '已恢复显示该动态',
+        );
+      } catch (err) {
+        onToastRef.current?.(
+          err instanceof ApiError
+            ? err.message
+            : nextHidden
+              ? '隐藏动态失败，请稍后重试'
+              : '恢复显示失败，请稍后重试',
+          'error',
+        );
+      } finally {
+        setTogglingHidePost(false);
+      }
+    };
+    if (!currentUser) {
+      onRequireAuth(() => {
+        void execute();
+      }, AUTH_PROMPT_CONTEXTS.safetyAction);
+      return;
+    }
+    await execute();
+  }, [currentUser, onRequireAuth, post, togglingHidePost]);
 
   const handleUnmuteAuthor = React.useCallback(async () => {
     if (!currentUser || !post || authorSafetyBusy) return;
@@ -3354,6 +3417,7 @@ export function PostDetailView({
                             isMuted={authorMuted}
                             isBlocked={authorBlocked}
                             isThreadMuted={Boolean(post.isThreadMuted)}
+                            isHiddenPost={Boolean(post.isHiddenByMe)}
                             hideBlock={Boolean(post.author.isOfficial)}
                             reportLabel="举报动态"
                             onMuteThread={() => {
@@ -3361,6 +3425,12 @@ export function PostDetailView({
                             }}
                             onUnmuteThread={() => {
                               void handleToggleThreadMute();
+                            }}
+                            onHidePost={() => {
+                              void handleToggleHidePost();
+                            }}
+                            onUnhidePost={() => {
+                              void handleToggleHidePost();
                             }}
                             onMute={() => {
                               const openMute = () =>
@@ -3426,6 +3496,30 @@ export function PostDetailView({
 
                       {/* Article Body or Inline Edit Panel */}
                       <div className="px-5 py-5 space-y-4">
+                        {currentUser && post.isHiddenByMe && (
+                          <div
+                            role="status"
+                            data-testid="post-detail-hidden-banner"
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-strong bg-surface-subtle px-3.5 py-2.5 text-xs text-ink-primary"
+                          >
+                            <div className="flex items-center gap-2">
+                              <EyeOff className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                              <span>你已隐藏此动态，它不会出现在信息流中</span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={togglingHidePost}
+                              data-testid="post-detail-unhide-btn"
+                              onClick={() => void handleToggleHidePost()}
+                              className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-semibold text-accent-text transition hover:bg-accent-soft hover:underline disabled:opacity-50"
+                            >
+                              {togglingHidePost && (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              )}
+                              恢复显示
+                            </button>
+                          </div>
+                        )}
                         {currentUser && post.isThreadMuted && (
                           <div
                             role="status"
