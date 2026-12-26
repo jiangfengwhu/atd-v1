@@ -1,4 +1,4 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type { D1Database, Fetcher } from '@cloudflare/workers-types';
 import type { Context } from 'hono';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
 import {
@@ -8,6 +8,13 @@ import {
 } from '../../shared/languages';
 import { buildPaginationWindow } from '../../shared/pagination';
 import { extractPostHeadline } from '../../shared/post-headline';
+import {
+  buildModulePreloadTagsHtml,
+  MAX_PUBLIC_ROUTE_MODULEPRELOADS,
+  PUBLIC_ROUTE_PRELOAD_MANIFEST_PATH,
+  parsePublicRoutePreloadManifest,
+  sanitizePublicRouteModulePreloads,
+} from '../../shared/public-route-preload';
 import {
   EXTERNAL_LINK_REL,
   extractUrlsFromContent,
@@ -3112,7 +3119,78 @@ export function appendVaryHeader(headers: Headers, value: string): void {
 export interface ApplySeoRewriterOptions {
   injectFallbackHtml?: boolean;
   cacheStatus?: SeoCacheStatus;
+  modulePreloadHrefs?: readonly string[];
 }
+
+export function isPublicCommunitySeoRoute(routeMatch: SeoRouteMatch): boolean {
+  return (
+    routeMatch.kind === 'home' ||
+    routeMatch.kind === 'topics_index' ||
+    routeMatch.kind === 'starter_packs_index' ||
+    routeMatch.kind === 'post' ||
+    routeMatch.kind === 'user' ||
+    routeMatch.kind === 'starter_pack' ||
+    routeMatch.kind === 'topic'
+  );
+}
+
+let cachedPublicRouteModulePreloads: string[] | null = null;
+let inFlightPublicRouteModulePreloads: Promise<string[]> | null = null;
+
+export function resetPublicRoutePreloadCache(): void {
+  cachedPublicRouteModulePreloads = null;
+  inFlightPublicRouteModulePreloads = null;
+}
+
+export async function loadPublicRouteModulePreloads(
+  assets: Fetcher,
+  reqUrl: string,
+): Promise<string[]> {
+  if (cachedPublicRouteModulePreloads !== null) {
+    return cachedPublicRouteModulePreloads;
+  }
+  if (inFlightPublicRouteModulePreloads) {
+    return await inFlightPublicRouteModulePreloads;
+  }
+
+  const manifestUrl = new URL(PUBLIC_ROUTE_PRELOAD_MANIFEST_PATH, reqUrl);
+  const loadPromise = (async (): Promise<string[]> => {
+    try {
+      const res = await assets.fetch(
+        new Request(manifestUrl.toString(), {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+          },
+        }),
+      );
+      if (!res.ok) {
+        return [];
+      }
+      const parsed = parsePublicRoutePreloadManifest(await res.json());
+      if (parsed === null) {
+        return [];
+      }
+      cachedPublicRouteModulePreloads = parsed;
+      return parsed;
+    } catch {
+      return [];
+    }
+  })().finally(() => {
+    inFlightPublicRouteModulePreloads = null;
+  });
+
+  inFlightPublicRouteModulePreloads = loadPromise;
+  return await loadPromise;
+}
+
+export {
+  buildModulePreloadTagsHtml,
+  MAX_PUBLIC_ROUTE_MODULEPRELOADS,
+  PUBLIC_ROUTE_PRELOAD_MANIFEST_PATH,
+  parsePublicRoutePreloadManifest,
+  sanitizePublicRouteModulePreloads,
+};
 
 export function applySeoRewriter(
   baseResponse: Response,
@@ -3145,7 +3223,10 @@ export function applySeoRewriter(
     });
   }
 
-  const headTagsHtml = buildHeadTagsHtml(doc);
+  const modulePreloadTagsHtml = buildModulePreloadTagsHtml(
+    options?.modulePreloadHrefs,
+  );
+  const headTagsHtml = `${modulePreloadTagsHtml}${buildHeadTagsHtml(doc)}`;
   const responseWithStatus = new Response(baseResponse.body, {
     status: doc.status,
     headers,
@@ -3482,6 +3563,10 @@ export async function handleEdgeSeoRequest(
     }
   }
 
+  const shouldInjectPublicModulePreloads =
+    isPublicCommunitySeoRoute(routeMatch) &&
+    visitorMode === 'browser' &&
+    method === 'GET';
   const baseResponsePromise = fetchBaseIndexHtml(assets, c.req.url);
   const docResultPromise = buildPublicSeoDocument(
     c.env.DB,
@@ -3494,10 +3579,14 @@ export async function handleEdgeSeoRequest(
     (doc) => ({ ok: true as const, doc }),
     (err: unknown) => ({ ok: false as const, err }),
   );
+  const modulePreloadHrefsPromise = shouldInjectPublicModulePreloads
+    ? loadPublicRouteModulePreloads(assets, c.req.url)
+    : Promise.resolve<string[]>([]);
 
-  const [baseResponse, docResult] = await Promise.all([
+  const [baseResponse, docResult, modulePreloadHrefs] = await Promise.all([
     baseResponsePromise,
     docResultPromise,
+    modulePreloadHrefsPromise,
   ]);
 
   const contentType = baseResponse.headers.get('content-type') || '';
@@ -3535,6 +3624,7 @@ export async function handleEdgeSeoRequest(
   const response = applySeoRewriter(baseResponse, doc, method, {
     injectFallbackHtml,
     cacheStatus: shouldCache ? 'MISS' : 'BYPASS',
+    modulePreloadHrefs,
   });
 
   if (shouldCache && edgeCache && cacheKey) {

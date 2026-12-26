@@ -8,6 +8,12 @@ const rootDir = path.resolve(__dirname, '..');
 const distClientDir = path.join(rootDir, 'dist', 'client');
 const assetsDir = path.join(distClientDir, 'assets');
 const indexHtmlPath = path.join(distClientDir, 'index.html');
+const publicRoutePreloadManifestPath = path.join(
+  distClientDir,
+  'public-route-preload.json',
+);
+const MAX_PUBLIC_ROUTE_MODULEPRELOADS = 64;
+const PUBLIC_ROUTE_PRELOAD_HREF_RE = /^\/assets\/[A-Za-z0-9._-]+\.js$/;
 
 const ENTRY_MAX_RAW_BYTES = 40 * 1024;
 const ENTRY_MAX_GZIP_BYTES = 16 * 1024;
@@ -439,6 +445,104 @@ const settingsStats = getChunkStats(path.join(assetsDir, settingsFile));
 const cropFile = assetFiles.find((f) => f.startsWith('ImageCropDialog-'));
 const cropStats = getChunkStats(path.join(assetsDir, cropFile));
 
+// Verify public-route-preload.json manifest exists and contains only real, non-forbidden static assets for CommunityPage
+if (!fs.existsSync(publicRoutePreloadManifestPath)) {
+  fail(
+    'Public route preload manifest dist/client/public-route-preload.json is missing.',
+  );
+}
+
+let preloadManifest;
+try {
+  preloadManifest = JSON.parse(
+    fs.readFileSync(publicRoutePreloadManifestPath, 'utf8'),
+  );
+} catch (err) {
+  fail(
+    `Public route preload manifest is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+  );
+}
+
+if (
+  !preloadManifest ||
+  typeof preloadManifest !== 'object' ||
+  Array.isArray(preloadManifest) ||
+  !Array.isArray(preloadManifest.community) ||
+  preloadManifest.community.length === 0
+) {
+  fail(
+    'Public route preload manifest must export a non-empty "community" array.',
+  );
+}
+
+if (preloadManifest.community.length > MAX_PUBLIC_ROUTE_MODULEPRELOADS) {
+  fail(
+    `Public route preload manifest has ${preloadManifest.community.length} entries, exceeding max ${MAX_PUBLIC_ROUTE_MODULEPRELOADS}.`,
+  );
+}
+
+const forbiddenManifestPrefixes = [
+  'vendor-react-',
+  'vendor-radix-',
+  'AdminPage-',
+  'SettingsPage-',
+  'adminApi-',
+  'PostComposer-',
+  'useMentionAutocomplete-',
+  'userHoverCardCache-',
+  ...LAZY_COMMUNITY_CHUNK_PREFIXES,
+  ...LAZY_POST_DETAIL_CHUNK_PREFIXES,
+  ...LAZY_PROFILE_VIEW_CHUNK_PREFIXES,
+];
+const initialPreloadFileSet = new Set(initialPreloadFiles);
+const seenManifestHrefs = new Set();
+let hasCommunityEntryInManifest = false;
+
+for (const href of preloadManifest.community) {
+  if (
+    typeof href !== 'string' ||
+    !PUBLIC_ROUTE_PRELOAD_HREF_RE.test(href) ||
+    href.includes('..')
+  ) {
+    fail(
+      `Public route preload manifest contains invalid href "${String(href)}". Expected same-origin /assets/*.js path.`,
+    );
+  }
+  if (seenManifestHrefs.has(href)) {
+    fail(`Public route preload manifest contains duplicate href "${href}".`);
+  }
+  seenManifestHrefs.add(href);
+
+  const fileName = href.slice('/assets/'.length);
+  if (fileName === communityPageFile) {
+    hasCommunityEntryInManifest = true;
+  }
+  if (initialPreloadFileSet.has(fileName)) {
+    fail(
+      `Public route preload manifest must not duplicate initial index.html preload "${href}".`,
+    );
+  }
+  const matchedForbidden = forbiddenManifestPrefixes.find((prefix) =>
+    fileName.startsWith(prefix),
+  );
+  if (matchedForbidden) {
+    fail(
+      `Public route preload manifest must not include forbidden/lazy chunk "${href}".`,
+    );
+  }
+  if (!fs.existsSync(path.join(assetsDir, fileName))) {
+    fail(
+      `Public route preload manifest references missing build asset "${href}".`,
+    );
+  }
+}
+
+if (!hasCommunityEntryInManifest) {
+  fail(
+    `Public route preload manifest must include current CommunityPage chunk "/assets/${communityPageFile}".`,
+  );
+}
+
 console.log('[verify-bundle] PASSED');
 console.log(
   `  entry (${entryFileName}): ${formatKb(entryStats.rawBytes)} raw | ${formatKb(entryStats.gzipBytes)} gzip (budget <= ${formatKb(ENTRY_MAX_RAW_BYTES)} raw / ${formatKb(ENTRY_MAX_GZIP_BYTES)} gzip)`,
@@ -474,3 +578,6 @@ console.log(
   `  ImageCropDialog (${cropFile}): ${formatKb(cropStats.rawBytes)} raw | ${formatKb(cropStats.gzipBytes)} gzip`,
 );
 console.log(`  total JS chunks: ${assetFiles.length}`);
+console.log(
+  `  public-route-preload.json: ${preloadManifest.community.length} community chunks`,
+);
