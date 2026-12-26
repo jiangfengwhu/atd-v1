@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { createFrameCoalescedScheduler } from '../client/src/hooks/useMediaUploadQueue';
 import {
   ApiError,
   api,
   resetUnauthorizedThrottle,
   subscribeUnauthorized,
   type UnauthorizedEvent,
+  UPLOAD_PROGRESS_THROTTLE_MS,
   type UploadedImageResponse,
   type UploadImageOptions,
 } from '../client/src/lib/api';
@@ -123,53 +125,189 @@ describe('api.uploadImage (XMLHttpRequest progress, abort, timeout, error handli
   it('reports upload progress, sets withCredentials, and resolves uploaded JSON', async () => {
     const file = makeFile('photo.png', 'image/png', 2048);
     const progressEvents: number[] = [];
+    const originalNow = Date.now;
+    let fakeNow = 10_000;
+    Date.now = () => fakeNow;
 
-    const promise = api.uploadImage(file, {
-      onProgress: (pct) => progressEvents.push(pct),
-    });
+    try {
+      const promise = api.uploadImage(file, {
+        onProgress: (pct) => progressEvents.push(pct),
+      });
 
-    assert.equal(xhrInstances.length, 1);
-    const xhr = xhrInstances[0];
-    assert.equal(xhr.method, 'POST');
-    assert.equal(xhr.url, '/api/uploads');
-    assert.equal(xhr.withCredentials, true);
-    assert.ok(xhr.sentBody instanceof FormData);
+      assert.equal(xhrInstances.length, 1);
+      const xhr = xhrInstances[0];
+      assert.equal(xhr.method, 'POST');
+      assert.equal(xhr.url, '/api/uploads');
+      assert.equal(xhr.withCredentials, true);
+      assert.ok(xhr.sentBody instanceof FormData);
 
-    xhr.upload.onprogress?.({
-      lengthComputable: true,
-      loaded: 512,
-      total: 2048,
-    });
-    xhr.upload.onprogress?.({
-      lengthComputable: true,
-      loaded: 1536,
-      total: 2048,
-    });
-    xhr.upload.onprogress?.({
-      lengthComputable: true,
-      loaded: 2048,
-      total: 2048,
-    });
+      xhr.upload.onprogress?.({
+        lengthComputable: true,
+        loaded: 512,
+        total: 2048,
+      });
+      fakeNow += UPLOAD_PROGRESS_THROTTLE_MS;
+      xhr.upload.onprogress?.({
+        lengthComputable: true,
+        loaded: 1536,
+        total: 2048,
+      });
+      xhr.upload.onprogress?.({
+        lengthComputable: true,
+        loaded: 2048,
+        total: 2048,
+      });
 
-    xhr.status = 201;
-    xhr.responseText = JSON.stringify({
-      ok: true,
-      id: 'asset_123',
-      url: '/api/uploads/asset_123',
-      mimeType: 'image/png',
-      sizeBytes: 2048,
-    });
-    xhr.onload?.();
+      xhr.status = 201;
+      xhr.responseText = JSON.stringify({
+        ok: true,
+        id: 'asset_123',
+        url: '/api/uploads/asset_123',
+        mimeType: 'image/png',
+        sizeBytes: 2048,
+      });
+      xhr.onload?.();
 
-    const res = await promise;
-    assert.deepEqual(progressEvents, [25, 75, 100]);
-    assert.deepEqual(res, {
-      ok: true,
-      id: 'asset_123',
-      url: '/api/uploads/asset_123',
-      mimeType: 'image/png',
-      sizeBytes: 2048,
-    });
+      const res = await promise;
+      assert.deepEqual(progressEvents, [25, 75, 100]);
+      assert.deepEqual(res, {
+        ok: true,
+        id: 'asset_123',
+        url: '/api/uploads/asset_123',
+        mimeType: 'image/png',
+        sizeBytes: 2048,
+      });
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
+  it('deduplicates repeated percentages and throttles high-frequency progress events over a 2s window', async () => {
+    const file = makeFile('large.png', 'image/png', 2000);
+    const progressEvents: number[] = [];
+    const originalNow = Date.now;
+    let fakeNow = 50_000;
+    Date.now = () => fakeNow;
+
+    try {
+      const promise = api.uploadImage(file, {
+        onProgress: (pct) => progressEvents.push(pct),
+      });
+      const xhr = xhrInstances[0];
+
+      // Simulate 100 progress events at 20ms intervals (2s total), including repeated rounded percentages
+      for (let i = 0; i < 100; i += 1) {
+        const loaded = i === 99 ? 2000 : Math.floor(Math.floor(i / 2) * 2 * 20);
+        xhr.upload.onprogress?.({
+          lengthComputable: true,
+          loaded,
+          total: 2000,
+        });
+        fakeNow += 20;
+      }
+
+      // Duplicate 100% should also be ignored
+      xhr.upload.onprogress?.({
+        lengthComputable: true,
+        loaded: 2000,
+        total: 2000,
+      });
+
+      xhr.status = 201;
+      xhr.responseText = JSON.stringify({
+        ok: true,
+        id: 'asset_large',
+        url: '/api/uploads/asset_large',
+        mimeType: 'image/png',
+        sizeBytes: 2000,
+      });
+      xhr.onload?.();
+
+      await promise;
+
+      assert.equal(progressEvents[0], 0);
+      assert.equal(progressEvents[progressEvents.length - 1], 100);
+      assert.ok(
+        progressEvents.length <= 21,
+        `expected <= 21 throttled progress events over 2s window, got ${progressEvents.length}`,
+      );
+      for (let i = 1; i < progressEvents.length; i += 1) {
+        assert.notEqual(
+          progressEvents[i],
+          progressEvents[i - 1],
+          'progress events must not contain consecutive duplicates',
+        );
+      }
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
+  it('always delivers terminal 0% and 100% on fast uploads and isolates throttle state across uploads', async () => {
+    const originalNow = Date.now;
+    let fakeNow = 80_000;
+    Date.now = () => fakeNow;
+
+    try {
+      const fastEvents: number[] = [];
+      const p1 = api.uploadImage(makeFile('fast.png', 'image/png', 1000), {
+        onProgress: (pct) => fastEvents.push(pct),
+      });
+      const xhr1 = xhrInstances[0];
+      xhr1.upload.onprogress?.({
+        lengthComputable: true,
+        loaded: 0,
+        total: 1000,
+      });
+      fakeNow += 5;
+      xhr1.upload.onprogress?.({
+        lengthComputable: true,
+        loaded: 400,
+        total: 1000,
+      });
+      fakeNow += 5;
+      xhr1.upload.onprogress?.({
+        lengthComputable: true,
+        loaded: 1000,
+        total: 1000,
+      });
+      xhr1.status = 201;
+      xhr1.responseText = JSON.stringify({
+        ok: true,
+        id: 'fast_1',
+        url: '/api/uploads/fast_1',
+        mimeType: 'image/png',
+        sizeBytes: 1000,
+      });
+      xhr1.onload?.();
+      await p1;
+      assert.deepEqual(fastEvents, [0, 100]);
+
+      // Second upload immediately at the same timestamp must not be throttled by first upload
+      const secondEvents: number[] = [];
+      const p2 = api.uploadImage(makeFile('second.png', 'image/png', 1000), {
+        onProgress: (pct) => secondEvents.push(pct),
+      });
+      const xhr2 = xhrInstances[1];
+      xhr2.upload.onprogress?.({
+        lengthComputable: true,
+        loaded: 150,
+        total: 1000,
+      });
+      xhr2.status = 201;
+      xhr2.responseText = JSON.stringify({
+        ok: true,
+        id: 'fast_2',
+        url: '/api/uploads/fast_2',
+        mimeType: 'image/png',
+        sizeBytes: 1000,
+      });
+      xhr2.onload?.();
+      await p2;
+      assert.deepEqual(secondEvents, [15]);
+    } finally {
+      Date.now = originalNow;
+    }
   });
 
   it('rejects malformed 200 upload responses with ApiError(kind=server)', async () => {
@@ -593,5 +731,199 @@ describe('MediaUploadQueueController state machine', () => {
     assert.equal(controller.getSnapshot()[0].focus, undefined);
 
     controller.dispose();
+  });
+
+  it('skips subscribe broadcasts and keeps snapshot references when progress is unchanged, while delivering state transitions and ignoring stale tasks', async () => {
+    const deferreds: DeferredUpload[] = [];
+    let emitCount = 0;
+
+    const controller = new MediaUploadQueueController({
+      maxConcurrency: 2,
+      createObjectUrl: (f) => `blob:${f.name}`,
+      revokeObjectUrl: () => {},
+      uploadFn: (file, options) =>
+        new Promise<UploadedImageResponse>((resolve, reject) => {
+          deferreds.push({ file, options, resolve, reject });
+        }),
+    });
+
+    controller.enqueueFiles([makeFile('dedup.png')]);
+    const unsub = controller.subscribe(() => {
+      emitCount += 1;
+    });
+
+    const initialSnapshot = controller.getSnapshot();
+    const initialItem = initialSnapshot[0];
+    assert.equal(initialItem.status, 'uploading');
+    assert.equal(initialItem.progress, 0);
+
+    // Repeated 0% progress must trigger 0 broadcasts and keep identical references
+    for (let i = 0; i < 10; i += 1) {
+      deferreds[0].options?.onProgress?.(0);
+    }
+    assert.equal(emitCount, 0);
+    assert.equal(controller.getSnapshot(), initialSnapshot);
+    assert.equal(controller.getSnapshot()[0], initialItem);
+
+    // Distinct percentage triggers exactly 1 broadcast
+    deferreds[0].options?.onProgress?.(45);
+    assert.equal(emitCount, 1);
+    const midSnapshot = controller.getSnapshot();
+    const midItem = midSnapshot[0];
+    assert.equal(midItem.progress, 45);
+
+    // Repeated 45% triggers 0 additional broadcasts
+    for (let i = 0; i < 25; i += 1) {
+      deferreds[0].options?.onProgress?.(45);
+    }
+    assert.equal(emitCount, 1);
+    assert.equal(controller.getSnapshot(), midSnapshot);
+    assert.equal(controller.getSnapshot()[0], midItem);
+
+    // Cancel and retry -> stale progress from first task must be ignored
+    controller.cancelItem(midItem.id);
+    assert.equal(controller.getSnapshot()[0].status, 'aborted');
+    const countAfterCancel = emitCount;
+    deferreds[0].options?.onProgress?.(88);
+    assert.equal(emitCount, countAfterCancel);
+    assert.equal(controller.getSnapshot()[0].status, 'aborted');
+
+    controller.retryItem(midItem.id);
+    assert.equal(deferreds.length, 2);
+    assert.equal(controller.getSnapshot()[0].status, 'uploading');
+    assert.equal(controller.getSnapshot()[0].progress, 0);
+
+    // Late progress from old task must not pollute retried task
+    const countAfterRetry = emitCount;
+    deferreds[0].options?.onProgress?.(99);
+    assert.equal(emitCount, countAfterRetry);
+    assert.equal(controller.getSnapshot()[0].progress, 0);
+
+    // Terminal 100% and uploaded transition on current task fire immediately
+    deferreds[1].options?.onProgress?.(100);
+    assert.equal(controller.getSnapshot()[0].progress, 100);
+    deferreds[1].resolve({
+      ok: true,
+      id: 'dedup_ok',
+      url: '/api/uploads/dedup_ok',
+      mimeType: 'image/png',
+      sizeBytes: 1024,
+    });
+    await flushMicrotasks();
+    assert.equal(controller.getSnapshot()[0].status, 'uploaded');
+
+    unsub();
+    controller.dispose();
+  });
+});
+
+describe('createFrameCoalescedScheduler', () => {
+  it('coalesces multiple schedules within one animation frame and cancels pending frames cleanly', () => {
+    const originalRaf = globalThis.requestAnimationFrame;
+    const originalCancelRaf = globalThis.cancelAnimationFrame;
+    const scheduled = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const canceledIds: number[] = [];
+
+    Object.defineProperty(globalThis, 'requestAnimationFrame', {
+      value: (cb: FrameRequestCallback) => {
+        const id = nextRafId++;
+        scheduled.set(id, cb);
+        return id;
+      },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'cancelAnimationFrame', {
+      value: (id: number) => {
+        canceledIds.push(id);
+        scheduled.delete(id);
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      let runs = 0;
+      const scheduler = createFrameCoalescedScheduler(() => {
+        runs += 1;
+      });
+
+      // Simulate concurrent notifications from 2 active uploads in the same frame
+      scheduler.schedule();
+      scheduler.schedule();
+      scheduler.schedule();
+      assert.equal(scheduled.size, 1);
+      assert.equal(runs, 0);
+
+      // Flush frame -> runs exactly once
+      const [[frameId, frameCb]] = [...scheduled.entries()];
+      scheduled.delete(frameId);
+      frameCb(16);
+      assert.equal(runs, 1);
+
+      // Schedule then cancel before frame executes -> never runs
+      scheduler.schedule();
+      assert.equal(scheduled.size, 1);
+      scheduler.cancel();
+      assert.equal(canceledIds.length, 1);
+      assert.equal(scheduled.size, 0);
+      assert.equal(runs, 1);
+
+      // Scheduling again after cancel (e.g. StrictMode remount) still works
+      scheduler.schedule();
+      assert.equal(scheduled.size, 1);
+      const [[frameId2, frameCb2]] = [...scheduled.entries()];
+      scheduled.delete(frameId2);
+      frameCb2(32);
+      assert.equal(runs, 2);
+    } finally {
+      Object.defineProperty(globalThis, 'requestAnimationFrame', {
+        value: originalRaf,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(globalThis, 'cancelAnimationFrame', {
+        value: originalCancelRaf,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it('falls back to microtask coalescing when requestAnimationFrame is unavailable', async () => {
+    const originalRaf = globalThis.requestAnimationFrame;
+    Object.defineProperty(globalThis, 'requestAnimationFrame', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      let runs = 0;
+      const scheduler = createFrameCoalescedScheduler(() => {
+        runs += 1;
+      });
+
+      scheduler.schedule();
+      scheduler.schedule();
+      scheduler.schedule();
+      assert.equal(runs, 0);
+
+      await Promise.resolve();
+      assert.equal(runs, 1);
+
+      // Cancel before microtask runs suppresses callback
+      scheduler.schedule();
+      scheduler.cancel();
+      await Promise.resolve();
+      assert.equal(runs, 1);
+    } finally {
+      Object.defineProperty(globalThis, 'requestAnimationFrame', {
+        value: originalRaf,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });

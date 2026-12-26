@@ -16,6 +16,7 @@ type UnauthorizedListener = (event: UnauthorizedEvent) => void;
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 export const UPLOAD_REQUEST_TIMEOUT_MS = 60_000;
+export const UPLOAD_PROGRESS_THROTTLE_MS = 100;
 const UNAUTHORIZED_DEDUP_WINDOW_MS = 2_000;
 
 const UNAUTHORIZED_SKIP_PATHS = new Set([
@@ -338,6 +339,8 @@ export function uploadImageWithXhr(
     xhr.withCredentials = true;
 
     if (xhr.upload && onProgress) {
+      let lastReportedPercent = -1;
+      let lastReportedAt = Number.NEGATIVE_INFINITY;
       xhr.upload.onprogress = (event) => {
         if (settled) return;
         if (event.lengthComputable && event.total > 0) {
@@ -345,6 +348,17 @@ export function uploadImageWithXhr(
             100,
             Math.max(0, Math.round((event.loaded / event.total) * 100)),
           );
+          if (percent === lastReportedPercent) return;
+          const now = Date.now();
+          const isBoundary = percent === 0 || percent === 100;
+          if (
+            !isBoundary &&
+            now - lastReportedAt < UPLOAD_PROGRESS_THROTTLE_MS
+          ) {
+            return;
+          }
+          lastReportedPercent = percent;
+          lastReportedAt = now;
           onProgress(percent);
         }
       };

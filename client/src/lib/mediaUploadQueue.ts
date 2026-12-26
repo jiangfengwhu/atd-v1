@@ -191,15 +191,14 @@ export class MediaUploadQueueController {
     id: string,
     updater: (item: MediaUploadItem) => MediaUploadItem,
   ): void {
-    let changed = false;
-    const next = this.items.map((item) => {
-      if (item.id !== id) return item;
-      changed = true;
-      return updater(item);
-    });
-    if (changed) {
-      this.setItems(next);
-    }
+    const index = this.items.findIndex((item) => item.id === id);
+    if (index === -1) return;
+    const current = this.items[index];
+    const updated = updater(current);
+    if (updated === current) return;
+    const next = this.items.slice();
+    next[index] = updated;
+    this.setItems(next);
   }
 
   private trackObjectUrl(file: File): string {
@@ -424,7 +423,9 @@ export class MediaUploadQueueController {
         onProgress: (percent) => {
           if (!this.isCurrentTask(id, token)) return;
           this.updateItem(id, (item) =>
-            item.status === 'uploading' ? { ...item, progress: percent } : item,
+            item.status === 'uploading' && item.progress !== percent
+              ? { ...item, progress: percent }
+              : item,
           );
         },
       });

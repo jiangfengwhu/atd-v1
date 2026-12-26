@@ -145,6 +145,7 @@ import {
   OFFICIAL_MENTION_ALIASES,
   splitEditorTextByMentions,
 } from '@/lib/mentions';
+import { getPerfHook } from '@/lib/perfHook';
 import {
   getDefaultPostVisibility,
   getPostVisibilityOption,
@@ -473,6 +474,7 @@ export function PostComposer({
   onUnsavedMediaChange,
   draftActionsRef,
 }: PostComposerProps) {
+  getPerfHook()?.onPostComposerRender?.();
   const instanceId = React.useId();
   const userId = currentUser?.id ?? null;
   const isMultiDraftMode = Boolean(userId && !quotedPost);
