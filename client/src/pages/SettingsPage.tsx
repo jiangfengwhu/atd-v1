@@ -22,6 +22,7 @@ import { useToast } from '@/components/ui/toast';
 import { useTheme } from '@/hooks/useTheme';
 import type { UserProfile } from '@/lib/apiTypes';
 import { me } from '@/lib/authApi';
+import { syncActiveDisplayPreferencesUser } from '@/lib/displayPreferences';
 import { navigateToPath } from '@/lib/navigation';
 import {
   POSTING_DEFAULTS_EVENT,
@@ -151,6 +152,10 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
   React.useEffect(() => {
     void loadSession();
   }, [loadSession]);
+
+  React.useEffect(() => {
+    syncActiveDisplayPreferencesUser(user);
+  }, [user]);
 
   React.useEffect(() => {
     const handlePostingDefaultsUpdated = (ev: Event) => {
@@ -599,6 +604,17 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                                 defaultQuotePolicy: defaults.defaultQuotePolicy,
                                 defaultSensitiveMedia:
                                   defaults.defaultSensitiveMedia,
+                              }
+                            : prev,
+                        );
+                      }}
+                      onDisplayPreferencesUpdated={(prefs) => {
+                        setUser((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                alwaysExpandCw: prefs.alwaysExpandCw,
+                                mediaDisplayMode: prefs.mediaDisplayMode,
                               }
                             : prev,
                         );

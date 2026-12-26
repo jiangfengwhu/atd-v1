@@ -56,6 +56,7 @@ import type {
   ShareChannel,
 } from '@/lib/api';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
+import { useDisplayPreferences } from '@/lib/displayPreferences';
 import { getPerfHook } from '@/lib/perfHook';
 import type { PostCardAuthorAndSafetyCallbacks } from '@/lib/postCardActions';
 import { parsePostContent } from '@/lib/postTextParser';
@@ -186,10 +187,19 @@ export const PostCard = React.memo(function PostCard({
     setFailedImagesKey(imagesKey);
   }, [imagesKey]);
   const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
-  const [cwExpandedKey, setCwExpandedKey] = React.useState<string | null>(null);
+  const { alwaysExpandCw, mediaDisplayMode } = useDisplayPreferences();
+  const [cwOverride, setCwOverride] = React.useState<{
+    key: string;
+    expanded: boolean;
+  } | null>(null);
   const [mutedWordExpandedKey, setMutedWordExpandedKey] = React.useState<
     string | null
   >(null);
+
+  React.useEffect(() => {
+    void alwaysExpandCw;
+    setCwOverride(null);
+  }, [alwaysExpandCw]);
 
   const filteredBy = post.filteredBy ?? [];
   const hasMutedWordWarning = filteredBy.length > 0;
@@ -210,7 +220,8 @@ export const PostCard = React.memo(function PostCard({
   const contentWarning = (post.contentWarning ?? '').trim();
   const hasContentWarning = contentWarning.length > 0;
   const cwKey = `${post.id}:${contentWarning}`;
-  const cwExpanded = cwExpandedKey === cwKey;
+  const cwExpanded =
+    cwOverride?.key === cwKey ? cwOverride.expanded : alwaysExpandCw;
 
   const isAuthor = Boolean(currentUserId && currentUserId === post.author.id);
   const canTogglePin = isAuthor && !post.repostedBy && Boolean(onTogglePin);
@@ -644,7 +655,7 @@ export const PostCard = React.memo(function PostCard({
               warning={contentWarning}
               expanded={cwExpanded}
               onToggle={() =>
-                setCwExpandedKey((prev) => (prev === cwKey ? null : cwKey))
+                setCwOverride({ key: cwKey, expanded: !cwExpanded })
               }
             />
           )}
@@ -755,6 +766,7 @@ export const PostCard = React.memo(function PostCard({
                     fallbackAlt={post.content.slice(0, 40) || '动态配图'}
                     variant="card"
                     isSensitive={Boolean(post.isSensitive)}
+                    mediaDisplayMode={mediaDisplayMode}
                     isPriorityLcp={isPriorityLcp}
                     onAllImagesError={handleAllImagesError}
                   />
@@ -776,6 +788,8 @@ export const PostCard = React.memo(function PostCard({
                     currentUserId={currentUserId}
                     onDetachQuote={onDetachQuote}
                     onRestoreQuote={onRestoreQuote}
+                    alwaysExpandCw={alwaysExpandCw}
+                    mediaDisplayMode={mediaDisplayMode}
                   />
                 )}
               </>

@@ -5,6 +5,11 @@ import type {
 import { Hono } from 'hono';
 import { isValidCommentSort } from '../../shared/comments';
 import {
+  isValidMediaDisplayMode,
+  type MediaDisplayMode,
+  normalizeMediaDisplayMode,
+} from '../../shared/display-preferences';
+import {
   type FeaturedTagItem,
   type FeaturedTagSuggestionItem,
   MAX_FEATURED_TAGS,
@@ -2580,6 +2585,66 @@ userRoutes.put('/me/accessibility', async (c) => {
   return c.json({
     ok: true,
     requireAltText: body.requireAltText,
+  });
+});
+
+userRoutes.put('/me/display-preferences', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req
+    .json<{
+      alwaysExpandCw?: unknown;
+      mediaDisplayMode?: unknown;
+    }>()
+    .catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  const hasAlwaysExpandCw = body.alwaysExpandCw !== undefined;
+  const hasMediaDisplayMode = body.mediaDisplayMode !== undefined;
+  if (!hasAlwaysExpandCw && !hasMediaDisplayMode) {
+    return c.json(
+      { error: '请至少提供 alwaysExpandCw 或 mediaDisplayMode 参数' },
+      400,
+    );
+  }
+
+  if (hasAlwaysExpandCw && typeof body.alwaysExpandCw !== 'boolean') {
+    return c.json({ error: 'alwaysExpandCw 参数需为布尔值' }, 400);
+  }
+  if (hasMediaDisplayMode && !isValidMediaDisplayMode(body.mediaDisplayMode)) {
+    return c.json({ error: 'mediaDisplayMode 参数无效' }, 400);
+  }
+
+  const nextAlwaysExpandCw = hasAlwaysExpandCw
+    ? (body.alwaysExpandCw as boolean)
+    : Boolean(sessionUser.alwaysExpandCw);
+  const nextMediaDisplayMode: MediaDisplayMode = hasMediaDisplayMode
+    ? (body.mediaDisplayMode as MediaDisplayMode)
+    : normalizeMediaDisplayMode(sessionUser.mediaDisplayMode);
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `UPDATE users
+     SET always_expand_cw = ?, media_display_mode = ?, updated_at = ?
+     WHERE id = ?`,
+  )
+    .bind(
+      nextAlwaysExpandCw ? 1 : 0,
+      nextMediaDisplayMode,
+      nowIso,
+      sessionUser.id,
+    )
+    .run();
+
+  return c.json({
+    ok: true,
+    alwaysExpandCw: nextAlwaysExpandCw,
+    mediaDisplayMode: nextMediaDisplayMode,
   });
 });
 

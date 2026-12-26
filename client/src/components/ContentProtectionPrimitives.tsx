@@ -1,5 +1,11 @@
+import {
+  type MediaDisplayMode,
+  normalizeMediaDisplayMode,
+  shouldBlurMediaByDisplayMode,
+} from '@shared/display-preferences';
 import { AlertTriangle, EyeOff, ImageOff } from 'lucide-react';
 import * as React from 'react';
+import { useDisplayPreferences } from '@/lib/displayPreferences';
 import { cn } from '@/lib/utils';
 
 export interface ProtectedSummaryTextProps {
@@ -109,20 +115,33 @@ export function getProtectedThumbnailViewState(params: {
   alt: string;
   isSensitive?: boolean;
   hasContentWarning?: boolean;
+  mediaDisplayMode?: MediaDisplayMode;
+  alwaysExpandCw?: boolean;
   failedSrc: string | null;
 }): ProtectedThumbnailViewState {
-  const shouldBlur = Boolean(params.isSensitive || params.hasContentWarning);
+  const mode = normalizeMediaDisplayMode(params.mediaDisplayMode);
+  const alwaysExpandCw = Boolean(params.alwaysExpandCw);
+  const blurredByMedia = shouldBlurMediaByDisplayMode(
+    Boolean(params.isSensitive),
+    mode,
+  );
+  const blurredByCw = Boolean(params.hasContentWarning) && !alwaysExpandCw;
+  const shouldBlur = blurredByMedia || blurredByCw;
   const trimmedSrc = params.src.trim();
   const hasError = !trimmedSrc || params.failedSrc === params.src;
   const safeAlt = shouldBlur
     ? params.isSensitive
       ? '敏感内容配图（已模糊）'
-      : '内容警告配图（已模糊）'
+      : blurredByCw
+        ? '内容警告配图（已模糊）'
+        : '已按偏好隐藏的配图（已模糊）'
     : params.alt;
   const fallbackAriaLabel = shouldBlur
     ? params.isSensitive
       ? '敏感内容配图（加载失败）'
-      : '内容警告配图（加载失败）'
+      : blurredByCw
+        ? '内容警告配图（加载失败）'
+        : '已按偏好隐藏的配图（加载失败）'
     : params.alt.trim()
       ? `${params.alt.trim()}（图片加载失败）`
       : '图片加载失败';
@@ -140,6 +159,8 @@ export interface ProtectedThumbnailProps {
   alt: string;
   isSensitive?: boolean;
   hasContentWarning?: boolean;
+  mediaDisplayMode?: MediaDisplayMode;
+  alwaysExpandCw?: boolean;
   className?: string;
   testId?: string;
 }
@@ -149,9 +170,15 @@ export function ProtectedThumbnail({
   alt,
   isSensitive = false,
   hasContentWarning = false,
+  mediaDisplayMode,
+  alwaysExpandCw,
   className,
   testId,
 }: ProtectedThumbnailProps) {
+  const displayPrefs = useDisplayPreferences();
+  const effectiveMediaDisplayMode =
+    mediaDisplayMode ?? displayPrefs.mediaDisplayMode;
+  const effectiveAlwaysExpandCw = alwaysExpandCw ?? displayPrefs.alwaysExpandCw;
   const [failedSrc, setFailedSrc] = React.useState<string | null>(null);
 
   React.useEffect(() => {
@@ -164,6 +191,8 @@ export function ProtectedThumbnail({
       alt,
       isSensitive,
       hasContentWarning,
+      mediaDisplayMode: effectiveMediaDisplayMode,
+      alwaysExpandCw: effectiveAlwaysExpandCw,
       failedSrc,
     });
 

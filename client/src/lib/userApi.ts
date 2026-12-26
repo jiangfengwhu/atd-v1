@@ -11,6 +11,7 @@ import type {
   FollowRequestItem,
   FollowUserItem,
   HiddenRepostAccountItem,
+  MediaDisplayMode,
   MentionCandidateItem,
   PostCleanupPolicy,
   PostCleanupPolicyInput,
@@ -184,6 +185,19 @@ export const updateAccessibilityPreferences = (payload: {
     ok: true;
     requireAltText: boolean;
   }>('/api/users/me/accessibility', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+
+export const updateDisplayPreferences = (payload: {
+  alwaysExpandCw?: boolean;
+  mediaDisplayMode?: MediaDisplayMode;
+}) =>
+  requestJson<{
+    ok: true;
+    alwaysExpandCw: boolean;
+    mediaDisplayMode: MediaDisplayMode;
+  }>('/api/users/me/display-preferences', {
     method: 'PUT',
     body: JSON.stringify(payload),
   });

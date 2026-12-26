@@ -4,6 +4,7 @@ import type {
   Fetcher,
 } from '@cloudflare/workers-types';
 import type { CommentSortMode } from '../shared/comments';
+import type { MediaDisplayMode } from '../shared/display-preferences';
 import type { PostLanguageCode } from '../shared/languages';
 import type { ProfileLink } from '../shared/profile-links';
 import type { DmPolicy } from './lib/dm-privacy';
@@ -73,6 +74,8 @@ export interface AuthUser {
   defaultQuotePolicy?: QuotePolicy;
   defaultSensitiveMedia?: boolean;
   defaultCommentSort?: CommentSortMode;
+  alwaysExpandCw?: boolean;
+  mediaDisplayMode?: MediaDisplayMode;
   isOfficial?: boolean;
   officialBadge?: string;
   pinnedPostIds?: string[];

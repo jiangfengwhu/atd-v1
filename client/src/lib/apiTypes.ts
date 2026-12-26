@@ -1,4 +1,5 @@
 import type { CommentSortMode } from '@shared/comments';
+import type { MediaDisplayMode } from '@shared/display-preferences';
 import type { DmConversationBox, DmRequestStatus } from '@shared/dm';
 import type {
   FeaturedTagItem,
@@ -32,6 +33,7 @@ export type {
   DmRequestStatus,
   FeaturedTagItem,
   FeaturedTagSuggestionItem,
+  MediaDisplayMode,
   PostCleanupPolicy,
   PostCleanupPolicyInput,
   PostCleanupPolicyRules,
@@ -73,6 +75,8 @@ export interface UserProfile {
   defaultQuotePolicy?: QuotePolicy;
   defaultSensitiveMedia?: boolean;
   defaultCommentSort?: CommentSortMode;
+  alwaysExpandCw?: boolean;
+  mediaDisplayMode?: MediaDisplayMode;
   isOfficial?: boolean;
   officialBadge?: string;
   pinnedPostIds?: string[];

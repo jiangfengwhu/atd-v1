@@ -106,6 +106,7 @@ import {
 } from '@/lib/authApi';
 import type { AuthPromptContext } from '@/lib/authPrompt';
 import { forwardCommunityWheelEvent } from '@/lib/communityWheelForwarding';
+import { syncActiveDisplayPreferencesUser } from '@/lib/displayPreferences';
 import {
   deleteSavedSearch,
   detachQuote,
@@ -1116,6 +1117,7 @@ export function CommunityPage() {
       if (seq !== userHydrationSeqRef.current) return;
       const loadedUser = me.authenticated ? me.user : null;
       setUserHoverCardViewer(loadedUser?.id ?? null);
+      syncActiveDisplayPreferencesUser(loadedUser);
       setUser(loadedUser);
       setAccounts(accountsRes.accounts);
       setAuthLoaded(true);
@@ -1123,6 +1125,7 @@ export function CommunityPage() {
     } catch {
       if (seq !== userHydrationSeqRef.current) return;
       setUserHoverCardViewer(null);
+      syncActiveDisplayPreferencesUser(null);
       setUser(null);
       setAccounts([]);
       setMessagesUnread(0);
@@ -1686,6 +1689,7 @@ export function CommunityPage() {
       unreadSummarySeqRef.current += 1;
       realtimeClient.disconnect();
       setUserHoverCardViewer(null);
+      syncActiveDisplayPreferencesUser(null);
       setUser(null);
       setAccounts([]);
       setAuthRevision((r) => r + 1);
@@ -3208,6 +3212,7 @@ export function CommunityPage() {
     previousUserId?: string,
   ) => {
     setUserHoverCardViewer(nextUser?.id ?? null);
+    syncActiveDisplayPreferencesUser(nextUser);
     setUser(nextUser);
     if (nextAccounts !== undefined) {
       setAccounts(nextAccounts);

@@ -1,4 +1,8 @@
 import {
+  type MediaDisplayMode,
+  shouldBlurMediaByDisplayMode,
+} from '@shared/display-preferences';
+import {
   imageFocusToObjectPosition,
   normalizeImageFocus,
 } from '@shared/image-focus';
@@ -7,6 +11,7 @@ import * as React from 'react';
 import { LazyDialogBoundary } from '@/components/LazyBoundaries';
 import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
 import type { PostImageItem } from '@/lib/api';
+import { useDisplayPreferences } from '@/lib/displayPreferences';
 import { buildRetryImageUrl } from '@/lib/media';
 import { getPerfHook } from '@/lib/perfHook';
 import { cn } from '@/lib/utils';
@@ -46,6 +51,7 @@ export interface PostImagesGridProps {
   fallbackAlt: string;
   variant: 'card' | 'detail';
   isSensitive?: boolean;
+  mediaDisplayMode?: MediaDisplayMode;
   isPriorityLcp?: boolean;
   onAllImagesError?: () => void;
 }
@@ -55,10 +61,18 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
   fallbackAlt,
   variant,
   isSensitive = false,
+  mediaDisplayMode,
   isPriorityLcp = false,
   onAllImagesError,
 }: PostImagesGridProps) {
   getPerfHook()?.onPostImagesGridRender?.();
+  const displayPrefs = useDisplayPreferences();
+  const effectiveMediaDisplayMode =
+    mediaDisplayMode ?? displayPrefs.mediaDisplayMode;
+  const defaultBlurred = shouldBlurMediaByDisplayMode(
+    Boolean(isSensitive),
+    effectiveMediaDisplayMode,
+  );
   const imagesKey = React.useMemo(
     () => images.map((img) => img.url).join('|'),
     [images],
@@ -77,7 +91,10 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
   const [activeAltIndex, setActiveAltIndex] = React.useState<number | null>(
     null,
   );
-  const [sensitiveRevealed, setSensitiveRevealed] = React.useState(false);
+  const [blurOverride, setBlurOverride] = React.useState<{
+    key: string;
+    blurred: boolean;
+  } | null>(null);
   const activeTriggerRef = React.useRef<HTMLElement | null>(null);
   const wasLightboxOpenRef = React.useRef(false);
   const altPopoverRef = React.useRef<HTMLDivElement | null>(null);
@@ -86,12 +103,13 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
   onAllImagesErrorRef.current = onAllImagesError;
 
   React.useEffect(() => {
-    if (!isSensitive) {
-      setSensitiveRevealed(false);
-    }
-  }, [isSensitive]);
+    void defaultBlurred;
+    setBlurOverride(null);
+  }, [defaultBlurred]);
 
-  const isBlurred = Boolean(isSensitive) && !sensitiveRevealed;
+  const isBlurred =
+    blurOverride?.key === imagesKey ? blurOverride.blurred : defaultBlurred;
+  const isHiddenByPreferenceOnly = !isSensitive && defaultBlurred;
 
   // Reset per-image error/load/retry/alt state whenever the images list changes
   React.useEffect(() => {
@@ -101,7 +119,7 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
     setRetryCounts({});
     setActiveAltIndex(null);
     setLightboxOpen(false);
-    setSensitiveRevealed(false);
+    setBlurOverride(null);
   }, [imagesKey]);
 
   React.useEffect(() => {
@@ -482,6 +500,9 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
         {isBlurred && (
           <div
             data-testid="sensitive-media-overlay"
+            data-hide-reason={
+              isHiddenByPreferenceOnly ? 'hide_all_preference' : 'sensitive'
+            }
             className={cn(
               'absolute inset-0 z-20 flex items-center justify-center bg-black/55 backdrop-blur-xl',
               variant === 'detail' ? 'rounded-2xl' : 'rounded-xl',
@@ -491,10 +512,14 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
               type="button"
               data-testid="sensitive-media-reveal-btn"
               aria-expanded={false}
-              aria-label="敏感内容，点击查看图片"
+              aria-label={
+                isHiddenByPreferenceOnly
+                  ? '已按偏好隐藏媒体，点击查看图片'
+                  : '敏感内容，点击查看图片'
+              }
               onClick={(e) => {
                 e.stopPropagation();
-                setSensitiveRevealed(true);
+                setBlurOverride({ key: imagesKey, blurred: false });
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -505,22 +530,28 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
             >
               <span className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-black/75 px-4 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur-md transition hover:bg-black/90">
                 <EyeOff className="h-4 w-4 shrink-0" />
-                <span>敏感内容，点击查看</span>
+                <span>
+                  {isHiddenByPreferenceOnly
+                    ? '已按偏好隐藏媒体，点击查看'
+                    : '敏感内容，点击查看'}
+                </span>
               </span>
             </button>
           </div>
         )}
 
-        {isSensitive && sensitiveRevealed && (
+        {defaultBlurred && !isBlurred && (
           <button
             type="button"
             data-testid="sensitive-media-hide-btn"
             aria-expanded={true}
-            aria-label="重新隐藏敏感图片"
+            aria-label={
+              isHiddenByPreferenceOnly ? '重新隐藏图片' : '重新隐藏敏感图片'
+            }
             onClick={(e) => {
               e.stopPropagation();
               setActiveAltIndex(null);
-              setSensitiveRevealed(false);
+              setBlurOverride({ key: imagesKey, blurred: true });
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
