@@ -17,6 +17,7 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Trash2,
   UserCheck,
@@ -25,6 +26,7 @@ import {
 import * as React from 'react';
 import type { AccountSecurityTab } from '@/components/AccountSecurityDialog';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { FeaturedTagsManager } from '@/components/FeaturedTagsManager';
 import { Button } from '@/components/ui/button';
 import {
@@ -42,6 +44,7 @@ import {
   type ProfileLinkVerificationResult,
   type UserProfile,
 } from '@/lib/api';
+import { getProfileEditorDirtyState } from '@/lib/profileEditorState';
 import {
   buildPostSaveUnverifiedNotice,
   buildVerifySummaryNotice,
@@ -91,6 +94,8 @@ export interface ProfileSettingsPanelProps {
   user: UserProfile | null;
   onUpdated: (user: UserProfile) => void;
   onLinksVerified?: (user: UserProfile) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onBusyChange?: (busy: boolean) => void;
   onCancel?: () => void;
   onSaved?: (user: UserProfile) => void;
 }
@@ -104,11 +109,16 @@ interface ProfileDialogProps {
   onOpenAccountSecurity?: (tab?: AccountSecurityTab) => void;
 }
 
+type PendingProfileDialogAction =
+  { type: 'close' } | { type: 'account-security'; tab: AccountSecurityTab };
+
 export function ProfileSettingsPanel({
   active,
   user,
   onUpdated,
   onLinksVerified,
+  onDirtyChange,
+  onBusyChange,
   onCancel,
   onSaved,
 }: ProfileSettingsPanelProps) {
@@ -277,6 +287,7 @@ export function ProfileSettingsPanel({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isDirty || busy) return;
     const trimmedNick = nickname.trim();
     const trimmedBio = bio.trim();
     if (trimmedNick.length < 1 || trimmedNick.length > 30) {
@@ -311,6 +322,11 @@ export function ProfileSettingsPanel({
         links: sanitized.links,
       });
       const savedLinks = res.user.links ?? [];
+      setNickname(res.user.nickname);
+      setBio(res.user.bio ?? '');
+      setAvatarUrl(res.user.avatarUrl ?? '');
+      setBannerUrl(res.user.bannerUrl ?? '');
+      setBannerLoadFailed(false);
       setLinks((prev) =>
         syncSavedLinksPreservingKeys(prev, savedLinks, createLinkRowKey),
       );
@@ -401,6 +417,63 @@ export function ProfileSettingsPanel({
 
   const hasSavedLinks = (user?.links?.length ?? 0) > 0;
   const busy = saving || uploadingAvatar || uploadingBanner || verifyingLinks;
+  const { isDirty, hasMediaChanges } = React.useMemo(
+    () =>
+      getProfileEditorDirtyState(user, {
+        nickname,
+        bio,
+        avatarUrl,
+        bannerUrl,
+        links,
+      }),
+    [user, nickname, bio, avatarUrl, bannerUrl, links],
+  );
+
+  React.useEffect(() => {
+    onDirtyChange?.(active && isDirty);
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [active, isDirty, onDirtyChange]);
+
+  React.useEffect(() => {
+    onBusyChange?.(active && busy);
+    return () => {
+      onBusyChange?.(false);
+    };
+  }, [active, busy, onBusyChange]);
+
+  React.useEffect(() => {
+    if (!active || (!isDirty && !busy)) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [active, isDirty, busy]);
+
+  const handleDiscardChanges = () => {
+    if (!user || busy) return;
+    setNickname(user.nickname);
+    setBio(user.bio ?? '');
+    setAvatarUrl(user.avatarUrl ?? '');
+    setBannerUrl(user.bannerUrl ?? '');
+    setBannerLoadFailed(false);
+    setLinks(
+      (user.links ?? []).map((item) => ({
+        key: createLinkRowKey(),
+        label: item.label,
+        url: item.url,
+        savedUrl: item.url,
+        verifiedAt: item.verifiedAt,
+      })),
+    );
+    setPostSavePendingClose(false);
+    setError(null);
+  };
 
   return (
     <>
@@ -790,7 +863,35 @@ export function ProfileSettingsPanel({
           </p>
         )}
 
-        <div className="flex justify-end gap-2 pt-1">
+        {isDirty && (
+          <div
+            data-testid="profile-unsaved-notice"
+            role="status"
+            aria-live="polite"
+            className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:text-amber-200"
+          >
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>
+              {hasMediaChanges
+                ? '你有未保存的个人资料更改（含已上传待保存的头像或封面），点击「保存资料」后才会生效。'
+                : '你有未保存的个人资料更改，点击「保存资料」后才会生效。'}
+            </span>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          {isDirty && (
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="profile-dialog-discard-changes"
+              disabled={busy}
+              onClick={handleDiscardChanges}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              放弃更改
+            </Button>
+          )}
           {onCancel && (
             <Button
               type="button"
@@ -800,12 +901,17 @@ export function ProfileSettingsPanel({
                   ? 'profile-dialog-close-after-save'
                   : 'profile-dialog-cancel'
               }
+              disabled={busy}
               onClick={onCancel}
             >
               {postSavePendingClose ? '关闭' : '取消'}
             </Button>
           )}
-          <Button type="submit" disabled={busy}>
+          <Button
+            type="submit"
+            data-testid="profile-dialog-save"
+            disabled={!isDirty || busy}
+          >
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
             保存资料
           </Button>
@@ -839,47 +945,145 @@ export function ProfileDialog({
   onLinksVerified,
   onOpenAccountSecurity,
 }: ProfileDialogProps) {
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <SettingsDialogContent
-        data-testid="profile-dialog"
-        className="sm:max-w-lg"
-      >
-        <DialogHeader className="shrink-0 pr-8">
-          <div className="mb-1 inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-accent text-accent-foreground">
-            <UserCheck className="h-5 w-5" />
-          </div>
-          <DialogTitle>个人资料设置</DialogTitle>
-          <DialogDescription className="flex flex-wrap items-center justify-between gap-2">
-            <span className="truncate">{user?.email}</span>
-            {onOpenAccountSecurity && (
-              <button
-                type="button"
-                data-testid="profile-dialog-account-security-btn"
-                onClick={() => {
-                  onOpenChange(false);
-                  onOpenAccountSecurity('email');
-                }}
-                className="inline-flex items-center gap-1 rounded-full border border-line-strong bg-surface-muted px-2.5 py-0.5 text-[11px] font-semibold text-ink-primary transition hover:bg-surface"
-              >
-                <ShieldCheck className="h-3 w-3 text-accent-text" />
-                账号与安全
-              </button>
-            )}
-          </DialogDescription>
-        </DialogHeader>
+  const [isDirty, setIsDirty] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const [pendingAction, setPendingAction] =
+    React.useState<PendingProfileDialogAction | null>(null);
 
-        <SettingsDialogBody className="mt-4">
-          <ProfileSettingsPanel
-            active={open}
-            user={user}
-            onUpdated={onUpdated}
-            onLinksVerified={onLinksVerified ?? onUpdated}
-            onCancel={() => onOpenChange(false)}
-            onSaved={() => onOpenChange(false)}
-          />
-        </SettingsDialogBody>
-      </SettingsDialogContent>
-    </Dialog>
+  React.useEffect(() => {
+    if (!open) {
+      setIsDirty(false);
+      setBusy(false);
+      setPendingAction(null);
+    }
+  }, [open]);
+
+  const requestAction = React.useCallback(
+    (action: PendingProfileDialogAction) => {
+      if (busy) return;
+      if (isDirty) {
+        setPendingAction(action);
+        return;
+      }
+      onOpenChange(false);
+      if (action.type === 'account-security') {
+        onOpenAccountSecurity?.(action.tab);
+      }
+    },
+    [busy, isDirty, onOpenChange, onOpenAccountSecurity],
+  );
+
+  const handleOpenChange = React.useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen) {
+        requestAction({ type: 'close' });
+        return;
+      }
+      onOpenChange(true);
+    },
+    [requestAction, onOpenChange],
+  );
+
+  const handleConfirmDiscard = React.useCallback(() => {
+    const action = pendingAction;
+    setPendingAction(null);
+    setIsDirty(false);
+    onOpenChange(false);
+    if (action?.type === 'account-security') {
+      onOpenAccountSecurity?.(action.tab);
+    }
+  }, [pendingAction, onOpenChange, onOpenAccountSecurity]);
+
+  return (
+    <>
+      <Dialog open={open} onOpenChange={handleOpenChange}>
+        <SettingsDialogContent
+          data-testid="profile-dialog"
+          hideClose={busy}
+          className="sm:max-w-lg"
+          onPointerDownOutside={(event) => {
+            if (busy || pendingAction !== null) {
+              event.preventDefault();
+              return;
+            }
+            if (isDirty) {
+              event.preventDefault();
+              setPendingAction({ type: 'close' });
+            }
+          }}
+          onEscapeKeyDown={(event) => {
+            if (busy || pendingAction !== null) {
+              event.preventDefault();
+              return;
+            }
+            if (isDirty) {
+              event.preventDefault();
+              setPendingAction({ type: 'close' });
+            }
+          }}
+        >
+          <DialogHeader className="shrink-0 pr-8">
+            <div className="mb-1 inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-accent text-accent-foreground">
+              <UserCheck className="h-5 w-5" />
+            </div>
+            <DialogTitle>个人资料设置</DialogTitle>
+            <DialogDescription className="flex flex-wrap items-center justify-between gap-2">
+              <span className="truncate">{user?.email}</span>
+              {onOpenAccountSecurity && (
+                <button
+                  type="button"
+                  data-testid="profile-dialog-account-security-btn"
+                  disabled={busy}
+                  onClick={() => {
+                    requestAction({ type: 'account-security', tab: 'email' });
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-line-strong bg-surface-muted px-2.5 py-0.5 text-[11px] font-semibold text-ink-primary transition hover:bg-surface disabled:pointer-events-none disabled:opacity-50"
+                >
+                  <ShieldCheck className="h-3 w-3 text-accent-text" />
+                  账号与安全
+                </button>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+
+          <SettingsDialogBody className="mt-4">
+            <ProfileSettingsPanel
+              active={open}
+              user={user}
+              onUpdated={onUpdated}
+              onLinksVerified={onLinksVerified ?? onUpdated}
+              onDirtyChange={setIsDirty}
+              onBusyChange={setBusy}
+              onCancel={() => requestAction({ type: 'close' })}
+              onSaved={() => {
+                setPendingAction(null);
+                setIsDirty(false);
+                onOpenChange(false);
+              }}
+            />
+          </SettingsDialogBody>
+        </SettingsDialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={pendingAction !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setPendingAction(null);
+          }
+        }}
+        testId="profile-dialog-discard-confirm"
+        title="放弃未保存的个人资料更改？"
+        description={
+          pendingAction?.type === 'account-security'
+            ? '你对个人资料所做的修改（含已上传待保存的头像或封面）尚未保存，前往「账号与安全」后当前更改将被丢弃。'
+            : '你对个人资料所做的修改（含已上传待保存的头像或封面）尚未保存，关闭弹窗后当前更改将被丢弃。'
+        }
+        cancelLabel="继续编辑"
+        confirmLabel="放弃更改"
+        variant="destructive"
+        onConfirm={handleConfirmDiscard}
+      />
+    </>
   );
 }
