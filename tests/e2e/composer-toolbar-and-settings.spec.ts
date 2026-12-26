@@ -521,4 +521,312 @@ test.describe('PostComposer toolbar refactor, publish settings popover, and thre
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('EmojiPickerPopover clears stale selection on cancel/close so keyboard reopen inserts at latest caret', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await loginUser(
+      page.request,
+      makeEmail('emoji-selection-lifecycle'),
+      '选区验证用户',
+    );
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await page.goto('/');
+    await openInlineComposer(page);
+
+    const form = page.getByTestId('post-composer-form').first();
+    await expect(form).toBeVisible();
+    const textarea = form.locator('textarea').first();
+    const emojiBtn = form.getByTestId('composer-emoji-button');
+    const emojiPopover = form.getByTestId('composer-emoji-popover');
+
+    // 1. Type initial text, open emoji picker, then cancel via Escape
+    await textarea.click();
+    await textarea.fill('第一段');
+    await textarea.evaluate((el: HTMLTextAreaElement) => {
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+
+    await emojiBtn.click();
+    await expect(emojiPopover).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(emojiPopover).toBeHidden();
+    await expect(emojiBtn).toBeFocused();
+
+    // 2. Continue typing more text, then reopen via keyboard Enter (no mousedown)
+    await textarea.click();
+    await textarea.pressSequentially('追加新内容');
+    await expect(textarea).toHaveValue('第一段追加新内容');
+
+    await emojiBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(emojiPopover).toBeVisible();
+    await expect(
+      emojiPopover.getByTestId('composer-emoji-item-😀'),
+    ).toBeFocused();
+
+    // Select first emoji with Enter -> must insert at end of latest text
+    await page.keyboard.press('Enter');
+    await expect(emojiPopover).toBeHidden();
+    await expect(textarea).toHaveValue('第一段追加新内容😀');
+    await expect(textarea).toBeFocused();
+
+    // 3. Also verify outside-click close clears selection cache before keyboard reopen
+    await emojiBtn.click();
+    await expect(emojiPopover).toBeVisible();
+    await page.mouse.click(10, 10);
+    await expect(emojiPopover).toBeHidden();
+
+    await textarea.click();
+    await textarea.pressSequentially('收尾');
+    await expect(textarea).toHaveValue('第一段追加新内容😀收尾');
+
+    await emojiBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(emojiPopover).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(emojiPopover).toBeHidden();
+    await expect(textarea).toHaveValue('第一段追加新内容😀收尾😀');
+    await expect(textarea).toBeFocused();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('HashtagPopover scrolls active option into view when navigating 8 candidates via keyboard', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await loginUser(
+      page.request,
+      makeEmail('hashtag-scroll-follow'),
+      '滚屏验证用户',
+    );
+
+    const mockTopics = Array.from({ length: 8 }, (_, i) => ({
+      tag: `话题选项${i + 1}`,
+      postsCount: 100 - i * 5,
+      heatScore: 500 - i * 20,
+      isFollowing: i === 0,
+    }));
+
+    await page.route('**/api/discover/topics*', async (route) => {
+      const url = route.request().url();
+      if (url.includes('/directory')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            topics: mockTopics,
+            pagination: {
+              page: 1,
+              limit: 50,
+              total: mockTopics.length,
+              totalPages: 1,
+              hasPrev: false,
+              hasNext: false,
+            },
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ topics: mockTopics }),
+      });
+    });
+
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await page.goto('/');
+    await openInlineComposer(page);
+
+    const form = page.getByTestId('post-composer-form').first();
+    await expect(form).toBeVisible();
+    const textarea = form.locator('textarea').first();
+
+    await textarea.click();
+    await textarea.pressSequentially('#话题');
+
+    const hashtagPopover = form.getByTestId('hashtag-popover');
+    await expect(hashtagPopover).toBeVisible();
+    await expect(hashtagPopover.getByRole('option')).toHaveCount(8);
+
+    // Confirm the scroll container actually overflows its max-h-56 viewport
+    const overflows = await hashtagPopover.evaluate((popover) => {
+      const scroller = popover.firstElementChild as HTMLElement | null;
+      return scroller ? scroller.scrollHeight > scroller.clientHeight : false;
+    });
+    expect(overflows).toBe(true);
+
+    // Move down to 6th, 7th, and 8th items (indices 5, 6, 7) and verify each is inside scroll viewport
+    for (let step = 1; step <= 7; step += 1) {
+      await page.keyboard.press('ArrowDown');
+      if (step >= 5) {
+        const option = hashtagPopover.getByTestId(
+          `hashtag-option-话题选项${step + 1}`,
+        );
+        await expect(option).toHaveAttribute('aria-selected', 'true');
+
+        const bounds = await hashtagPopover.evaluate(
+          (popover, testId) => {
+            const scroller = popover.firstElementChild as HTMLElement;
+            const item = popover.querySelector(
+              `[data-testid="${testId}"]`,
+            ) as HTMLElement;
+            const sr = scroller.getBoundingClientRect();
+            const ir = item.getBoundingClientRect();
+            return {
+              scrollerTop: sr.top,
+              scrollerBottom: sr.bottom,
+              itemTop: ir.top,
+              itemBottom: ir.bottom,
+              scrollTop: scroller.scrollTop,
+            };
+          },
+          `hashtag-option-话题选项${step + 1}`,
+        );
+
+        expect(bounds.scrollTop).toBeGreaterThan(0);
+        expect(bounds.itemTop).toBeGreaterThanOrEqual(bounds.scrollerTop - 2);
+        expect(bounds.itemBottom).toBeLessThanOrEqual(
+          bounds.scrollerBottom + 2,
+        );
+      }
+    }
+
+    if (shouldCapture) {
+      await page.screenshot({
+        path: '/tmp/hashtag-popover-scrolled.png',
+        fullPage: false,
+      });
+    }
+
+    // Pressing Enter inserts the 8th option cleanly
+    await page.keyboard.press('Enter');
+    await expect(hashtagPopover).toBeHidden();
+    await expect(textarea).toHaveValue('#话题选项8 ');
+    await expect(textarea).toBeFocused();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('EmojiPickerPopover category tablist supports WAI-ARIA Tabs semantics and arrow navigation without stealing focus', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await loginUser(
+      page.request,
+      makeEmail('emoji-tabs-a11y'),
+      '无障碍验证用户',
+    );
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await page.goto('/');
+    await openInlineComposer(page);
+
+    const form = page.getByTestId('post-composer-form').first();
+    await expect(form).toBeVisible();
+    const textarea = form.locator('textarea').first();
+
+    await form.getByTestId('composer-emoji-button').click();
+    const emojiPopover = form.getByTestId('composer-emoji-popover');
+    await expect(emojiPopover).toBeVisible();
+
+    const tabpanel = emojiPopover.getByRole('tabpanel');
+    await expect(tabpanel).toBeVisible();
+    const panelId = await tabpanel.getAttribute('id');
+    expect(panelId).toBeTruthy();
+
+    const categoryIds = [
+      'frequent',
+      'smileys',
+      'gestures',
+      'symbols',
+      'nature',
+    ] as const;
+
+    // Verify aria-controls, id, and roving tabIndex on every tab
+    for (const id of categoryIds) {
+      const tab = emojiPopover.getByTestId(`composer-emoji-tab-${id}`);
+      await expect(tab).toHaveAttribute('aria-controls', panelId as string);
+      const tabId = await tab.getAttribute('id');
+      expect(tabId).toBeTruthy();
+      await expect(tab).toHaveAttribute(
+        'tabindex',
+        id === 'frequent' ? '0' : '-1',
+      );
+    }
+
+    const frequentTab = emojiPopover.getByTestId('composer-emoji-tab-frequent');
+    const smileysTab = emojiPopover.getByTestId('composer-emoji-tab-smileys');
+    const gesturesTab = emojiPopover.getByTestId('composer-emoji-tab-gestures');
+    const natureTab = emojiPopover.getByTestId('composer-emoji-tab-nature');
+
+    const frequentTabId = (await frequentTab.getAttribute('id')) as string;
+    await expect(tabpanel).toHaveAttribute('aria-labelledby', frequentTabId);
+
+    // Focus the active tab and navigate continuously with ArrowRight / End / ArrowLeft / Home
+    await frequentTab.focus();
+    await expect(frequentTab).toBeFocused();
+
+    await page.keyboard.press('ArrowRight');
+    await expect(smileysTab).toHaveAttribute('aria-selected', 'true');
+    await expect(smileysTab).toHaveAttribute('tabindex', '0');
+    await expect(frequentTab).toHaveAttribute('tabindex', '-1');
+    await expect(smileysTab).toBeFocused();
+    await expect(tabpanel).toHaveAttribute(
+      'aria-labelledby',
+      (await smileysTab.getAttribute('id')) as string,
+    );
+
+    await page.keyboard.press('ArrowRight');
+    await expect(gesturesTab).toHaveAttribute('aria-selected', 'true');
+    await expect(gesturesTab).toBeFocused();
+
+    if (shouldCapture) {
+      await page.screenshot({
+        path: '/tmp/emoji-popover-tabs-a11y.png',
+        fullPage: false,
+      });
+    }
+
+    await page.keyboard.press('End');
+    await expect(natureTab).toHaveAttribute('aria-selected', 'true');
+    await expect(natureTab).toBeFocused();
+
+    // Wrap around from last tab to first tab with ArrowRight
+    await page.keyboard.press('ArrowRight');
+    await expect(frequentTab).toHaveAttribute('aria-selected', 'true');
+    await expect(frequentTab).toBeFocused();
+
+    // Wrap around from first tab to last tab with ArrowLeft
+    await page.keyboard.press('ArrowLeft');
+    await expect(natureTab).toHaveAttribute('aria-selected', 'true');
+    await expect(natureTab).toBeFocused();
+
+    // Home returns to first tab
+    await page.keyboard.press('Home');
+    await expect(frequentTab).toHaveAttribute('aria-selected', 'true');
+    await expect(frequentTab).toBeFocused();
+
+    // ArrowDown enters the emoji grid's first item
+    await page.keyboard.press('ArrowDown');
+    const firstEmojiBtn = tabpanel.locator('button').first();
+    await expect(firstEmojiBtn).toBeFocused();
+
+    // Enter inserts the focused emoji and restores focus to textarea
+    await page.keyboard.press('Enter');
+    await expect(emojiPopover).toBeHidden();
+    await expect(textarea).toBeFocused();
+    expect((await textarea.inputValue()).length).toBeGreaterThan(0);
+
+    expect(pageErrors).toEqual([]);
+  });
 });

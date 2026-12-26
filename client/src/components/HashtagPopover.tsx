@@ -136,6 +136,17 @@ export function HashtagPopover({
   className,
   emptyText = '未找到匹配话题，可直接发布创建自定义话题',
 }: HashtagPopoverProps) {
+  const optionRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
+
+  React.useEffect(() => {
+    optionRefs.current.length = candidates.length;
+    if (!open || candidates.length === 0) return;
+    const activeOption = optionRefs.current[activeIndex];
+    if (activeOption && typeof activeOption.scrollIntoView === 'function') {
+      activeOption.scrollIntoView({ block: 'nearest' });
+    }
+  }, [open, activeIndex, candidates.length]);
+
   if (!open) return null;
 
   return (
@@ -168,6 +179,9 @@ export function HashtagPopover({
               return (
                 <button
                   key={candidate.tag}
+                  ref={(node) => {
+                    optionRefs.current[idx] = node;
+                  }}
                   id={getOptionId(candidate.tag)}
                   type="button"
                   role="option"
