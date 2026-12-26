@@ -27,6 +27,7 @@
     "tests/composer-hashtag-emoji.test.ts",
     "tests/csv-import-feedback.test.ts",
     "tests/dm-fetch-dedupe.test.ts",
+    "tests/dm-image-placeholder-and-fallback.test.ts",
     "tests/dm-pagination-delete-recall.test.ts",
     "tests/dm-permissions-and-scroll.test.ts",
     "tests/dm-realtime-read-and-guards.test.ts",
