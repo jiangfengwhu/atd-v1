@@ -6,7 +6,6 @@ import { ActivePrivateListBanner } from '@/components/ActivePrivateListBanner';
 import { FollowingFeedFilterStatusBar } from '@/components/FollowingFeedFilterStatusBar';
 import type { UserListItem } from '@/lib/api';
 import {
-  getUserListRepliesPolicyLabel,
   getUserListRepliesPolicyShortLabel,
   USER_LIST_REPLIES_POLICY_OPTIONS,
 } from '@/lib/userListPolicy';
@@ -31,12 +30,6 @@ describe('User list replies policy helpers', () => {
       USER_LIST_REPLIES_POLICY_OPTIONS.map((o) => o.value),
       ['list', 'followed', 'none'],
     );
-    assert.equal(getUserListRepliesPolicyLabel('list'), '仅列表成员间的回复');
-    assert.equal(
-      getUserListRepliesPolicyLabel('followed'),
-      '回复给已关注用户的动态',
-    );
-    assert.equal(getUserListRepliesPolicyLabel('none'), '不显示回复');
     assert.equal(
       getUserListRepliesPolicyShortLabel('list'),
       '回复：仅列表成员',

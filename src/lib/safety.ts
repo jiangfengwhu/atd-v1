@@ -115,9 +115,6 @@ export const DEFAULT_MUTED_WORD_ACTION: MutedWordAction = 'hide';
 export const DEFAULT_MUTED_WORD_CONTEXTS: MutedWordContext[] = [
   ...MUTED_WORD_CONTEXTS,
 ];
-export const DEFAULT_MUTED_WORD_CONTEXTS_JSON = JSON.stringify(
-  DEFAULT_MUTED_WORD_CONTEXTS,
-);
 
 export const MAX_MUTED_WORDS_PER_USER = 50;
 export const MAX_MUTED_WORD_LENGTH = 64;
@@ -1102,20 +1099,6 @@ export function buildModerationListGateStatement(
          ) AS is_official_account`,
     )
     .bind(userId, userId, userId, userId);
-}
-
-/**
- * Executes the lightweight covering-index moderation-list gate precheck for a user.
- */
-export async function getModerationListSafetyGate(
-  db: D1Database,
-  userId: string,
-): Promise<Required<ModerationListSafetyGate>> {
-  const row = await buildModerationListGateStatement(
-    db,
-    userId,
-  ).first<ModerationListGateRow>();
-  return mapModerationListGateRow(row);
 }
 
 function resolveModerationListGate(gate?: ModerationListSafetyGate): {
