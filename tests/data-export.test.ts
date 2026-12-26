@@ -1372,4 +1372,287 @@ describe('Data export keyset pagination, controlled concurrency, and edit histor
       }
     }
   });
+
+  it('preserves asymmetric follows/followers direction, dual-param nowIso filtering across pages, 3-tuple list_members order, and all 5 CSV categories fields and truncation flags', async () => {
+    const asymUserId = `expks_asym_${runId}`;
+    const followingIds = Array.from(
+      { length: 5 },
+      (_, i) => `expks_fwing_${runId}_${String(i).padStart(2, '0')}`,
+    );
+    const followerIds = Array.from(
+      { length: 4 },
+      (_, i) => `expks_fwer_${runId}_${String(i).padStart(2, '0')}`,
+    );
+    const expiredPeerId = `expks_exppeer_${runId}`;
+    const listWithMembersId = `expks_alist_1_${runId}`;
+    const emptyListId = `expks_alist_2_${runId}`;
+    const pastIso = '2026-12-24T00:00:00.000Z';
+
+    await seedUserWithSession(db, asymUserId, `AsymUser_${runId}`, 'asym bio');
+
+    try {
+      const seedStmts: D1PreparedStatement[] = [];
+      for (const id of [...followingIds, ...followerIds, expiredPeerId]) {
+        seedStmts.push(
+          db
+            .prepare(
+              `INSERT OR REPLACE INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)`,
+            )
+            .bind(id, `${id}@test.local`, `Nick_${id}`, id, tsA, tsA),
+        );
+      }
+
+      // Asymmetric follows (asymUser -> followingIds) and followers (followerIds -> asymUser)
+      for (const id of followingIds) {
+        seedStmts.push(
+          db
+            .prepare(
+              `INSERT INTO user_follows (follower_id, following_id, created_at)
+               VALUES (?, ?, ?)`,
+            )
+            .bind(asymUserId, id, tsA),
+        );
+      }
+      for (const id of followerIds) {
+        seedStmts.push(
+          db
+            .prepare(
+              `INSERT INTO user_follows (follower_id, following_id, created_at)
+               VALUES (?, ?, ?)`,
+            )
+            .bind(id, asymUserId, tsA),
+        );
+      }
+
+      // 5 active mutes + 1 expired mute (must stay excluded on continuation pages)
+      for (const id of followingIds) {
+        seedStmts.push(
+          db
+            .prepare(
+              `INSERT INTO user_mutes (muter_id, muted_id, mute_notifications, expires_at, created_at)
+               VALUES (?, ?, 1, ?, ?)`,
+            )
+            .bind(asymUserId, id, futureIso, tsA),
+        );
+      }
+      seedStmts.push(
+        db
+          .prepare(
+            `INSERT INTO user_mutes (muter_id, muted_id, mute_notifications, expires_at, created_at)
+             VALUES (?, ?, 1, ?, ?)`,
+          )
+          .bind(asymUserId, expiredPeerId, pastIso, tsB),
+      );
+
+      // 5 active muted words + 1 expired muted word
+      for (let i = 0; i < 5; i += 1) {
+        seedStmts.push(
+          db
+            .prepare(
+              `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at)
+               VALUES (?, ?, ?, 'both', 'all', 1, ?, ?)`,
+            )
+            .bind(
+              `expks_amw_${runId}_${i}`,
+              asymUserId,
+              `active_kw_${i}`,
+              futureIso,
+              tsA,
+            ),
+        );
+      }
+      seedStmts.push(
+        db
+          .prepare(
+            `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at)
+             VALUES (?, ?, ?, 'both', 'all', 1, ?, ?)`,
+          )
+          .bind(
+            `expks_amw_expired_${runId}`,
+            asymUserId,
+            'expired_kw',
+            pastIso,
+            tsB,
+          ),
+      );
+
+      // 2 lists: 1 with 4 members (with same added_at ties) + 1 empty list
+      seedStmts.push(
+        db
+          .prepare(
+            `INSERT INTO user_lists (id, owner_id, name, description, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            listWithMembersId,
+            asymUserId,
+            'Active List',
+            'Has members',
+            tsA,
+            tsA,
+          ),
+        db
+          .prepare(
+            `INSERT INTO user_lists (id, owner_id, name, description, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            emptyListId,
+            asymUserId,
+            'Placeholder List',
+            'No members',
+            tsB,
+            tsB,
+          ),
+      );
+      for (let i = 0; i < 4; i += 1) {
+        seedStmts.push(
+          db
+            .prepare(
+              `INSERT INTO user_list_members (list_id, member_user_id, added_at)
+               VALUES (?, ?, ?)`,
+            )
+            .bind(listWithMembersId, followingIds[i], tsA),
+        );
+      }
+
+      await db.batch(seedStmts);
+
+      const fullConfig = resolveExportConfig({
+        EXPORT_MAX_RECORDS_PER_CATEGORY: '5000',
+      });
+      const multiPageArchive = await buildFullUserArchive(
+        db,
+        asymUserId,
+        fullConfig,
+        fixedNow,
+        { batchSize: 2 },
+      );
+      const singlePageArchive = await buildFullUserArchive(
+        db,
+        asymUserId,
+        fullConfig,
+        fixedNow,
+        { batchSize: 1000 },
+      );
+
+      assert.deepEqual(multiPageArchive, singlePageArchive);
+
+      // Verify follows and followers are strictly distinct and ordered DESC by userId on timestamp ties
+      assert.deepEqual(
+        multiPageArchive.social.follows.map((f) => f.userId),
+        [...followingIds].reverse(),
+      );
+      assert.deepEqual(
+        multiPageArchive.social.followers.map((f) => f.userId),
+        [...followerIds].reverse(),
+      );
+
+      // Verify expired mutes and muted_words are filtered out across continuation pages
+      assert.equal(multiPageArchive.safety.mutes.length, 5);
+      assert.ok(
+        !multiPageArchive.safety.mutes.some((m) => m.userId === expiredPeerId),
+      );
+      assert.equal(multiPageArchive.safety.mutedWords.length, 5);
+      assert.ok(
+        !multiPageArchive.safety.mutedWords.some(
+          (mw) => mw.keyword === 'expired_kw',
+        ),
+      );
+
+      // Verify 3-tuple cursor ordering on user_list_members across page boundaries
+      const activeList = multiPageArchive.social.lists.find(
+        (l) => l.id === listWithMembersId,
+      );
+      assert.ok(activeList);
+      assert.deepEqual(
+        activeList.members.map((m) => m.userId),
+        followingIds.slice(0, 4).reverse(),
+      );
+
+      // Verify all 5 CSV categories headers, record counts, and truncation flags
+      const cap5Config = resolveExportConfig({
+        EXPORT_MAX_RECORDS_PER_CATEGORY: '5',
+      });
+      const expectedHeaders: Record<
+        (typeof EXPORT_CSV_CATEGORIES)[number],
+        string
+      > = {
+        follows: 'user_id,nickname,bio,followed_at',
+        blocks: 'user_id,nickname,blocked_at',
+        mutes: 'user_id,nickname,mute_notifications,expires_at,muted_at',
+        muted_words:
+          'keyword,target,actor_scope,mute_notifications,expires_at,created_at,action,contexts',
+        lists:
+          'list_id,list_name,list_description,member_user_id,member_nickname,added_at',
+      };
+
+      for (const category of EXPORT_CSV_CATEGORIES) {
+        const capped = await buildCategoryCsv(
+          db,
+          keysetUserId,
+          category,
+          cap5Config,
+          fixedNow,
+        );
+        const firstLine = capped.csv.slice(UTF8_BOM.length).split('\r\n')[0];
+        assert.equal(firstLine, expectedHeaders[category]);
+        assert.equal(capped.truncated, true);
+        if (category !== 'lists') {
+          assert.equal(capped.recordCount, 5);
+        }
+      }
+
+      // Verify lists CSV keeps empty-member placeholder row and merges membersTruncated (listsTruncated=false, membersTruncated=true)
+      const membersOnlyTruncRes = await buildCategoryCsv(
+        db,
+        asymUserId,
+        'lists',
+        resolveExportConfig({ EXPORT_MAX_RECORDS_PER_CATEGORY: '3' }),
+        fixedNow,
+      );
+      assert.equal(membersOnlyTruncRes.truncated, true);
+      assert.equal(membersOnlyTruncRes.recordCount, 4); // 3 truncated members + 1 empty list placeholder row
+      assert.ok(
+        membersOnlyTruncRes.csv.includes(
+          `${emptyListId},Placeholder List,No members,,,`,
+        ),
+      );
+    } finally {
+      await db.batch([
+        db
+          .prepare(`DELETE FROM user_muted_words WHERE user_id = ?`)
+          .bind(asymUserId),
+        db
+          .prepare(`DELETE FROM user_mutes WHERE muter_id = ?`)
+          .bind(asymUserId),
+        db
+          .prepare(`DELETE FROM user_list_members WHERE list_id IN (?, ?)`)
+          .bind(listWithMembersId, emptyListId),
+        db
+          .prepare(`DELETE FROM user_lists WHERE owner_id = ?`)
+          .bind(asymUserId),
+        db
+          .prepare(
+            `DELETE FROM user_follows WHERE follower_id = ? OR following_id = ?`,
+          )
+          .bind(asymUserId, asymUserId),
+        db.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(asymUserId),
+        db
+          .prepare(`DELETE FROM user_profiles WHERE user_id = ?`)
+          .bind(asymUserId),
+        db
+          .prepare(
+            `DELETE FROM users WHERE id LIKE ? OR id LIKE ? OR id LIKE ? OR id = ?`,
+          )
+          .bind(
+            `expks_fwing_${runId}_%`,
+            `expks_fwer_${runId}_%`,
+            asymUserId,
+            expiredPeerId,
+          ),
+      ]);
+    }
+  });
 });
