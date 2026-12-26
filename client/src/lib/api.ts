@@ -2755,6 +2755,18 @@ export const api = {
       method: 'POST',
     }),
 
+  restoreConversationRequest: (peerId: string) =>
+    requestJson<{
+      ok: true;
+      peerId: string;
+      requestStatus: DmRequestStatus;
+      muted: boolean;
+      totalUnread: number;
+      requestCount: number;
+    }>(`/api/messages/with/${encodeURIComponent(peerId)}/restore-request`, {
+      method: 'POST',
+    }),
+
   muteConversation: (peerId: string) =>
     requestJson<{
       ok: true;
