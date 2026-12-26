@@ -4,6 +4,9 @@ import { api } from '../client/src/lib/api';
 import {
   buildSearchSnippet,
   mergeUniqueById,
+  resolveDmJumpAction,
+  resolveNextThreadSearchIndex,
+  resolveSidebarPanelMode,
   splitTextByKeywords,
 } from '../client/src/lib/dm-state';
 import { DM_SEARCH_MAX_TERMS, parseDmSearchTerms } from '../shared/dm';
@@ -65,6 +68,212 @@ describe('DM history search client helpers & API contract', () => {
         [{ id: 'm2' }, { id: 'm3' }],
       );
       assert.deepEqual(merged, [{ id: 'm1' }, { id: 'm2' }, { id: 'm3' }]);
+    });
+  });
+
+  describe('resolveNextThreadSearchIndex', () => {
+    it('returns -1 when total is 0 or negative', () => {
+      assert.equal(
+        resolveNextThreadSearchIndex({
+          currentIndex: -1,
+          total: 0,
+          direction: 'next',
+        }),
+        -1,
+      );
+      assert.equal(
+        resolveNextThreadSearchIndex({
+          currentIndex: 0,
+          total: -2,
+          direction: 'prev',
+        }),
+        -1,
+      );
+    });
+
+    it('lands on index 0 for next and last index for prev when unpositioned (-1)', () => {
+      assert.equal(
+        resolveNextThreadSearchIndex({
+          currentIndex: -1,
+          total: 3,
+          direction: 'next',
+        }),
+        0,
+      );
+      assert.equal(
+        resolveNextThreadSearchIndex({
+          currentIndex: -1,
+          total: 3,
+          direction: 'prev',
+        }),
+        2,
+      );
+      assert.equal(
+        resolveNextThreadSearchIndex({
+          currentIndex: -1,
+          total: 1,
+          direction: 'prev',
+        }),
+        0,
+      );
+    });
+
+    it('wraps cyclically for both directions and recovers from out-of-bounds indices', () => {
+      assert.equal(
+        resolveNextThreadSearchIndex({
+          currentIndex: 0,
+          total: 3,
+          direction: 'next',
+        }),
+        1,
+      );
+      assert.equal(
+        resolveNextThreadSearchIndex({
+          currentIndex: 2,
+          total: 3,
+          direction: 'next',
+        }),
+        0,
+      );
+      assert.equal(
+        resolveNextThreadSearchIndex({
+          currentIndex: 0,
+          total: 3,
+          direction: 'prev',
+        }),
+        2,
+      );
+      assert.equal(
+        resolveNextThreadSearchIndex({
+          currentIndex: 5,
+          total: 3,
+          direction: 'next',
+        }),
+        0,
+      );
+      assert.equal(
+        resolveNextThreadSearchIndex({
+          currentIndex: 5,
+          total: 3,
+          direction: 'prev',
+        }),
+        2,
+      );
+    });
+  });
+
+  describe('resolveDmJumpAction', () => {
+    it('returns switch-peer-and-queue when activePeerId differs from targetPeerId', () => {
+      assert.equal(
+        resolveDmJumpAction({
+          activePeerId: null,
+          activePeerLoadedId: null,
+          targetPeerId: 'bob',
+          targetMessageLoaded: false,
+        }),
+        'switch-peer-and-queue',
+      );
+      assert.equal(
+        resolveDmJumpAction({
+          activePeerId: 'carol',
+          activePeerLoadedId: 'carol',
+          targetPeerId: 'bob',
+          targetMessageLoaded: true,
+        }),
+        'switch-peer-and-queue',
+      );
+    });
+
+    it('returns load-around-now when target peer is active but still loading or message is not in window', () => {
+      assert.equal(
+        resolveDmJumpAction({
+          activePeerId: 'bob',
+          activePeerLoadedId: null,
+          targetPeerId: 'bob',
+          targetMessageLoaded: false,
+        }),
+        'load-around-now',
+      );
+      assert.equal(
+        resolveDmJumpAction({
+          activePeerId: 'bob',
+          activePeerLoadedId: 'carol',
+          targetPeerId: 'bob',
+          targetMessageLoaded: true,
+        }),
+        'load-around-now',
+      );
+      assert.equal(
+        resolveDmJumpAction({
+          activePeerId: 'bob',
+          activePeerLoadedId: 'bob',
+          targetPeerId: 'bob',
+          targetMessageLoaded: false,
+        }),
+        'load-around-now',
+      );
+    });
+
+    it('returns scroll-local only when target peer is loaded and target message is already rendered', () => {
+      assert.equal(
+        resolveDmJumpAction({
+          activePeerId: 'bob',
+          activePeerLoadedId: 'bob',
+          targetPeerId: 'bob',
+          targetMessageLoaded: true,
+        }),
+        'scroll-local',
+      );
+    });
+  });
+
+  describe('resolveSidebarPanelMode', () => {
+    it('enforces deterministic priority: loading -> error -> search -> empty -> list', () => {
+      assert.equal(
+        resolveSidebarPanelMode({
+          loadingList: true,
+          listError: 'err',
+          conversationSearch: 'alpha',
+          conversationCount: 0,
+        }),
+        'loading',
+      );
+      assert.equal(
+        resolveSidebarPanelMode({
+          loadingList: false,
+          listError: 'err',
+          conversationSearch: 'alpha',
+          conversationCount: 0,
+        }),
+        'error',
+      );
+      assert.equal(
+        resolveSidebarPanelMode({
+          loadingList: false,
+          listError: null,
+          conversationSearch: '  alpha ',
+          conversationCount: 0,
+        }),
+        'search',
+      );
+      assert.equal(
+        resolveSidebarPanelMode({
+          loadingList: false,
+          listError: null,
+          conversationSearch: '   ',
+          conversationCount: 0,
+        }),
+        'empty',
+      );
+      assert.equal(
+        resolveSidebarPanelMode({
+          loadingList: false,
+          listError: null,
+          conversationSearch: '',
+          conversationCount: 2,
+        }),
+        'list',
+      );
     });
   });
 

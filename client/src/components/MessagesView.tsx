@@ -65,6 +65,7 @@ import {
   canChangeConfirmDialogOpen,
   canReactToDmMessage,
   createConversationsFetchDeduper,
+  type DmThreadRetryTarget,
   executeUnblockAndRefreshThread,
   formatMessageDeletePreview,
   getDmMuteFeedbackToast,
@@ -75,7 +76,10 @@ import {
   mergeConversationsByPeerId,
   mergeUniqueById,
   resolveConversationsRefresh,
+  resolveDmJumpAction,
   resolveIncomingMessagesScrollState,
+  resolveNextThreadSearchIndex,
+  resolveSidebarPanelMode,
   shouldFetchDmPrivacy,
   shouldInsertSyntheticConversation,
   shouldMarkRealtimeDmRead,
@@ -254,6 +258,8 @@ export function MessagesView({
   const [loadingOlder, setLoadingOlder] = React.useState(false);
   const [loadingNewer, setLoadingNewer] = React.useState(false);
   const [threadError, setThreadError] = React.useState<string | null>(null);
+  const [threadRetryTarget, setThreadRetryTarget] =
+    React.useState<DmThreadRetryTarget | null>(null);
   const [loadOlderError, setLoadOlderError] = React.useState<string | null>(
     null,
   );
@@ -815,6 +821,7 @@ export function MessagesView({
         setLoadNewerError(null);
         setLoadingThread(true);
         setThreadError(null);
+        setThreadRetryTarget(null);
         setHasMoreMessages(false);
         setHasNewerMessages(false);
         setTotalMessages(0);
@@ -823,6 +830,7 @@ export function MessagesView({
       try {
         const res = await api.getMessagesWith(peerId, 50, 0);
         if (!isMountedRef.current || seq !== threadSeqRef.current) return;
+        setThreadRetryTarget(null);
         setActivePeer(res.peer);
         setBlockState(
           res.blockState ?? { isBlockedByMe: false, hasBlockedMe: false },
@@ -984,6 +992,7 @@ export function MessagesView({
           setThreadError(
             err instanceof ApiError ? err.message : '加载聊天记录失败',
           );
+          setThreadRetryTarget({ mode: 'latest', peerId });
         }
       } finally {
         if (!silent && isMountedRef.current && seq === threadSeqRef.current) {
@@ -1036,6 +1045,7 @@ export function MessagesView({
       setLoadNewerError(null);
       setLoadingThread(true);
       setThreadError(null);
+      setThreadRetryTarget(null);
       setPendingNewMessagesCount(0);
 
       try {
@@ -1043,6 +1053,7 @@ export function MessagesView({
           aroundMessageId: messageId,
         });
         if (!isMountedRef.current || seq !== threadSeqRef.current) return;
+        setThreadRetryTarget(null);
         setActivePeer(res.peer);
         setBlockState(
           res.blockState ?? { isBlockedByMe: false, hasBlockedMe: false },
@@ -1069,6 +1080,12 @@ export function MessagesView({
         setThreadError(
           err instanceof ApiError ? err.message : '定位历史消息失败',
         );
+        setThreadRetryTarget({
+          mode: 'around',
+          peerId,
+          messageId,
+          terms: [...terms],
+        });
       } finally {
         if (isMountedRef.current && seq === threadSeqRef.current) {
           setLoadingThread(false);
@@ -1080,23 +1097,29 @@ export function MessagesView({
 
   const jumpToMessage = React.useCallback(
     (peerId: string, messageId: string, terms: readonly string[]) => {
-      if (
-        activePeerIdRef.current === peerId &&
-        activePeerRef.current?.id === peerId
-      ) {
-        const alreadyLoaded = messagesRef.current.some(
-          (m) => m.id === messageId,
+      const targetMessageLoaded = messagesRef.current.some(
+        (m) => m.id === messageId,
+      );
+      const action = resolveDmJumpAction({
+        activePeerId: activePeerIdRef.current,
+        activePeerLoadedId: activePeerRef.current?.id ?? null,
+        targetPeerId: peerId,
+        targetMessageLoaded,
+      });
+
+      if (action === 'scroll-local') {
+        const el = scrollContainerRef.current?.querySelector<HTMLElement>(
+          `[data-testid="dm-message-${CSS.escape(messageId)}"]`,
         );
-        if (alreadyLoaded) {
-          const el = scrollContainerRef.current?.querySelector<HTMLElement>(
-            `[data-testid="dm-message-${CSS.escape(messageId)}"]`,
-          );
-          if (el && typeof el.scrollIntoView === 'function') {
-            el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-          }
-          triggerMessageHighlight(messageId, terms);
-          return;
+        if (el && typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ block: 'center', behavior: 'smooth' });
         }
+        triggerMessageHighlight(messageId, terms);
+        return;
+      }
+
+      if (action === 'load-around-now') {
+        pendingJumpRef.current = null;
         void loadThreadAround(peerId, messageId, terms);
         return;
       }
@@ -1237,6 +1260,20 @@ export function MessagesView({
     void loadThread(activePeerId, false);
   }, [activePeerId, loadThread]);
 
+  const handleRetryThread = React.useCallback(() => {
+    if (threadRetryTarget?.mode === 'around') {
+      void loadThreadAround(
+        threadRetryTarget.peerId,
+        threadRetryTarget.messageId,
+        threadRetryTarget.terms,
+      );
+      return;
+    }
+    const targetPeerId = threadRetryTarget?.peerId ?? activePeerId;
+    if (!targetPeerId) return;
+    void loadThread(targetPeerId, false);
+  }, [activePeerId, loadThread, loadThreadAround, threadRetryTarget]);
+
   React.useEffect(() => {
     loadConversations(false);
   }, [loadConversations]);
@@ -1257,6 +1294,7 @@ export function MessagesView({
     setLoadOlderError(null);
     setLoadNewerError(null);
     setThreadError(null);
+    setThreadRetryTarget(null);
     setBlockState({ isBlockedByMe: false, hasBlockedMe: false });
     setCanMessagePeer(true);
     setDmBlockedReason(null);
@@ -1475,7 +1513,7 @@ export function MessagesView({
           setThreadSearchResults(res.messages);
           setThreadSearchHasMore(res.hasMore);
           setThreadSearchNextCursor(res.nextCursor);
-          setThreadSearchActiveIndex(res.messages.length > 0 ? 0 : -1);
+          setThreadSearchActiveIndex(-1);
           setThreadSearchError(null);
         })
         .catch((err) => {
@@ -1549,13 +1587,12 @@ export function MessagesView({
   const handleNavigateThreadSearch = React.useCallback(
     (direction: 'prev' | 'next') => {
       if (!activePeerId || threadSearchResults.length === 0) return;
-      const total = threadSearchResults.length;
-      const nextIndex =
-        threadSearchActiveIndex < 0
-          ? 0
-          : direction === 'next'
-            ? (threadSearchActiveIndex + 1) % total
-            : (threadSearchActiveIndex - 1 + total) % total;
+      const nextIndex = resolveNextThreadSearchIndex({
+        currentIndex: threadSearchActiveIndex,
+        total: threadSearchResults.length,
+        direction,
+      });
+      if (nextIndex < 0) return;
       setThreadSearchActiveIndex(nextIndex);
       const target = threadSearchResults[nextIndex];
       if (target) {
@@ -2493,20 +2530,12 @@ export function MessagesView({
     messages.length,
   ]);
 
-  const filteredConversations = React.useMemo(() => {
-    const kw = conversationSearch.trim().toLowerCase();
-    if (!kw) return displayConversations;
-    return displayConversations.filter((conv) => {
-      if (conv.peer.nickname.toLowerCase().includes(kw)) return true;
-      const preview = formatConversationPreview(
-        conv.lastMessage,
-        currentUser.id,
-      ).toLowerCase();
-      if (preview.includes(kw)) return true;
-      if (conv.lastMessage.content.toLowerCase().includes(kw)) return true;
-      return false;
-    });
-  }, [conversationSearch, currentUser.id, displayConversations]);
+  const sidebarPanelMode = resolveSidebarPanelMode({
+    loadingList,
+    listError,
+    conversationSearch,
+    conversationCount: displayConversations.length,
+  });
 
   const hasActivePeer = Boolean(activePeerId);
 
@@ -2845,11 +2874,11 @@ export function MessagesView({
             </div>
           </div>
 
-          {loadingList ? (
+          {sidebarPanelMode === 'loading' ? (
             <div className="flex h-60 flex-1 items-center justify-center">
               <Loader2 className="h-5 w-5 animate-spin text-accent" />
             </div>
-          ) : listError ? (
+          ) : sidebarPanelMode === 'error' ? (
             <div className="flex-1 p-4">
               <Banner
                 variant="danger"
@@ -2873,32 +2902,7 @@ export function MessagesView({
                 </Button>
               </Banner>
             </div>
-          ) : displayConversations.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
-              <MessageSquare className="h-8 w-8 text-ink-muted" />
-              <p className="mt-3 text-sm font-medium text-ink-secondary">
-                {activeBox === 'requests' ? '暂无消息请求' : '还没有私信会话'}
-              </p>
-              <p className="mt-1 text-xs text-ink-muted">
-                {activeBox === 'requests'
-                  ? '来自未关注用户的私信请求会隔离显示在这里，接受前不会发送已读回执'
-                  : '搜索社区成员昵称，直接发起第一条私信对话'}
-              </p>
-              {activeBox === 'inbox' && (
-                <Button
-                  type="button"
-                  variant="gradient"
-                  size="sm"
-                  data-testid="messages-empty-new-dm-button"
-                  onClick={() => setNewDmOpen(true)}
-                  className="mt-4 h-8 gap-1.5 px-3.5 text-xs"
-                >
-                  <MessageSquarePlus className="h-3.5 w-3.5" />
-                  发起私信
-                </Button>
-              )}
-            </div>
-          ) : conversationSearch.trim().length > 0 ? (
+          ) : sidebarPanelMode === 'search' ? (
             sidebarSearchLoading ? (
               <div
                 data-testid="messages-conversation-search-loading"
@@ -3094,67 +3098,34 @@ export function MessagesView({
                 )}
               </div>
             )
-          ) : filteredConversations.length === 0 ? (
-            <div
-              data-testid="messages-conversation-search-empty"
-              className="flex flex-col items-center justify-center px-6 py-14 text-center"
-            >
-              <Search className="h-7 w-7 text-ink-muted/70" />
-              <p className="mt-2.5 text-xs font-medium text-ink-secondary">
-                未找到匹配的私信会话
+          ) : sidebarPanelMode === 'empty' ? (
+            <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
+              <MessageSquare className="h-8 w-8 text-ink-muted" />
+              <p className="mt-3 text-sm font-medium text-ink-secondary">
+                {activeBox === 'requests' ? '暂无消息请求' : '还没有私信会话'}
               </p>
-              {hasMoreConversations && (
-                <p
-                  data-testid="messages-conversation-search-more-hint"
-                  className="mt-1 text-[11px] leading-relaxed text-ink-muted"
-                >
-                  仅在已加载的 {displayConversations.length}{' '}
-                  个会话中搜索，仍有更多历史会话未加载
-                </p>
-              )}
-              {hasMoreConversations && loadMoreError && (
-                <p
-                  role="alert"
-                  className="mt-1.5 text-[11px] font-medium text-danger-fg"
-                >
-                  {loadMoreError}
-                </p>
-              )}
-              <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-                {hasMoreConversations && (
-                  <Button
-                    type="button"
-                    variant="default"
-                    size="sm"
-                    disabled={loadingMoreConversations}
-                    data-testid="messages-search-load-more-conversations"
-                    onClick={() => void handleLoadMoreConversations()}
-                    className="h-7 gap-1 px-3 text-xs"
-                  >
-                    {loadingMoreConversations && (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    )}
-                    {loadingMoreConversations
-                      ? '加载中...'
-                      : loadMoreError
-                        ? '重试加载更多'
-                        : '加载更多会话'}
-                  </Button>
-                )}
+              <p className="mt-1 text-xs text-ink-muted">
+                {activeBox === 'requests'
+                  ? '来自未关注用户的私信请求会隔离显示在这里，接受前不会发送已读回执'
+                  : '搜索社区成员昵称，直接发起第一条私信对话'}
+              </p>
+              {activeBox === 'inbox' && (
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="gradient"
                   size="sm"
-                  onClick={() => setConversationSearch('')}
-                  className="h-7 px-3 text-xs"
+                  data-testid="messages-empty-new-dm-button"
+                  onClick={() => setNewDmOpen(true)}
+                  className="mt-4 h-8 gap-1.5 px-3.5 text-xs"
                 >
-                  清空搜索
+                  <MessageSquarePlus className="h-3.5 w-3.5" />
+                  发起私信
                 </Button>
-              </div>
+              )}
             </div>
           ) : (
             <ul className="min-h-0 flex-1 max-h-[calc(100dvh-17.5rem-var(--safe-area-bottom))] divide-y divide-line-subtle overflow-y-auto md:max-h-none">
-              {filteredConversations.map((conv) => {
+              {displayConversations.map((conv) => {
                 const selected = conv.peer.id === activePeerId;
                 return (
                   <li key={conv.peer.id}>
@@ -3637,18 +3608,36 @@ export function MessagesView({
                         <p className="text-xs font-medium text-danger-fg">
                           {threadError}
                         </p>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={loadingThread}
-                          onClick={() => loadThread(activePeerId, false)}
-                          data-testid="messages-thread-retry"
-                          className="h-7 px-3 text-xs"
-                        >
-                          <RefreshCw className="h-3 w-3" />
-                          重新加载
-                        </Button>
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={loadingThread}
+                            onClick={handleRetryThread}
+                            data-testid="messages-thread-retry"
+                            className="h-7 px-3 text-xs"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            重新加载
+                          </Button>
+                          {threadRetryTarget?.mode === 'around' &&
+                            activePeerId && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                disabled={loadingThread}
+                                onClick={() =>
+                                  void loadThread(activePeerId, false)
+                                }
+                                data-testid="messages-thread-fallback-latest"
+                                className="h-7 px-3 text-xs"
+                              >
+                                查看最新消息
+                              </Button>
+                            )}
+                        </div>
                       </Banner>
                     </div>
                   ) : (
@@ -4222,7 +4211,27 @@ export function MessagesView({
               {threadError && activePeer && (
                 <Banner
                   variant="danger"
-                  onDismiss={() => setThreadError(null)}
+                  data-testid="messages-thread-error-banner"
+                  onDismiss={() => {
+                    setThreadError(null);
+                    setThreadRetryTarget(null);
+                  }}
+                  action={
+                    threadRetryTarget && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={loadingThread}
+                        onClick={handleRetryThread}
+                        data-testid="messages-thread-banner-retry"
+                        className="h-7 gap-1 px-2.5 text-xs"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        重试
+                      </Button>
+                    )
+                  }
                   className="rounded-none border-x-0 border-b-0 px-4 py-2"
                 >
                   {threadError}
