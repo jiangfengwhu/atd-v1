@@ -149,13 +149,18 @@ const MATCHED_REPLIES_CTE = `WITH matched_replies AS (
 
 type ProfilePostsVisibilityMode = 'all' | 'public_only' | 'public_or_mentioned';
 
+function buildProfileOwnPostsVisibilityClause(
+  mode: ProfilePostsVisibilityMode,
+): string {
+  return mode === 'all'
+    ? ''
+    : mode === 'public_or_mentioned'
+      ? " AND (p.visibility IN ('public', 'unlisted') OR EXISTS (SELECT 1 FROM post_mentions pm_vis WHERE pm_vis.post_id = p.id AND pm_vis.mentioned_user_id = ?))"
+      : " AND p.visibility IN ('public', 'unlisted')";
+}
+
 function buildProfilePostsEventsCte(mode: ProfilePostsVisibilityMode): string {
-  const ownPostsVisibilityClause =
-    mode === 'all'
-      ? ''
-      : mode === 'public_or_mentioned'
-        ? " AND (p.visibility IN ('public', 'unlisted') OR EXISTS (SELECT 1 FROM post_mentions pm_vis WHERE pm_vis.post_id = p.id AND pm_vis.mentioned_user_id = ?))"
-        : " AND p.visibility IN ('public', 'unlisted')";
+  const ownPostsVisibilityClause = buildProfileOwnPostsVisibilityClause(mode);
   return `WITH target_pin AS (
   SELECT post_id, pin_order
   FROM user_pinned_posts
@@ -191,6 +196,91 @@ deduped_events AS (
 )`;
 }
 
+function buildBoundedProfilePostsEventsCte(
+  mode: ProfilePostsVisibilityMode,
+): string {
+  const ownPostsVisibilityClause = buildProfileOwnPostsVisibilityClause(mode);
+  return `WITH target_pin AS MATERIALIZED (
+  SELECT post_id, pin_order
+  FROM user_pinned_posts
+  WHERE user_id = ?
+),
+profile_events AS (
+  SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 2 AS branch_type
+  FROM target_pin tp
+  CROSS JOIN posts p ON p.id = tp.post_id
+  WHERE p.author_id = ?${ownPostsVisibilityClause}
+  UNION ALL
+  SELECT post_id, event_at, repost_user_id, is_repost, branch_type
+  FROM (
+    SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type
+    FROM posts p
+    WHERE p.author_id = ?${ownPostsVisibilityClause}
+    ORDER BY p.created_at DESC
+    LIMIT ?
+  )
+  UNION ALL
+  SELECT post_id, event_at, repost_user_id, is_repost, branch_type
+  FROM (
+    SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost, 1 AS branch_type
+    FROM post_reposts pr
+    JOIN posts p ON p.id = pr.post_id
+    WHERE pr.user_id = ? AND p.visibility IN ('public', 'unlisted')
+    ORDER BY pr.created_at DESC
+    LIMIT ?
+  )
+),
+branch_counts AS (
+  SELECT
+    COALESCE(SUM(CASE WHEN branch_type = 0 THEN 1 ELSE 0 END), 0) AS posts_branch_count,
+    COALESCE(SUM(CASE WHEN branch_type = 1 THEN 1 ELSE 0 END), 0) AS reposts_branch_count
+  FROM profile_events
+),
+ranked_events AS (
+  SELECT pe.post_id, pe.event_at, pe.repost_user_id,
+         CASE WHEN tp.post_id IS NOT NULL AND pe.is_repost = 0 THEN 1 ELSE 0 END AS is_pinned,
+         CASE WHEN tp.post_id IS NOT NULL AND pe.is_repost = 0 THEN tp.pin_order ELSE 999999 END AS pin_order,
+         ROW_NUMBER() OVER (
+           PARTITION BY pe.post_id
+           ORDER BY CASE WHEN tp.post_id IS NOT NULL THEN pe.is_repost ELSE 0 END ASC,
+                    pe.event_at DESC,
+                    pe.is_repost ASC
+         ) AS rn
+  FROM profile_events pe
+  LEFT JOIN target_pin tp ON tp.post_id = pe.post_id
+),
+deduped_events AS (
+  SELECT post_id, event_at, repost_user_id, is_pinned, pin_order
+  FROM ranked_events
+  WHERE rn = 1
+)`;
+}
+
+function buildProfilePostsCountQuery(
+  mode: ProfilePostsVisibilityMode,
+  mutedWordsClauses: readonly string[] = [],
+): string {
+  const ownPostsVisibilityClause = buildProfileOwnPostsVisibilityClause(mode);
+  const mutedWordsClause =
+    mutedWordsClauses.length > 0
+      ? ` AND ${mutedWordsClauses.join(' AND ')}`
+      : '';
+  return `SELECT (
+  SELECT COUNT(*)
+  FROM posts p
+  WHERE p.author_id = ?${ownPostsVisibilityClause}${mutedWordsClause}
+) + (
+  SELECT COUNT(*)
+  FROM post_reposts pr
+  JOIN posts p ON p.id = pr.post_id
+  WHERE pr.user_id = ? AND p.author_id != ? AND p.visibility IN ('public', 'unlisted')${mutedWordsClause}
+) AS total`;
+}
+
+function computeProfilePostsBranchLimit(offset: number, limit: number): number {
+  return Math.max((offset + limit) * 2 + 10, 60);
+}
+
 function buildViewerPostVisibilityCondition(viewerId: string | null): {
   clause: string;
   params: string[];
@@ -217,12 +307,18 @@ const PROFILE_POSTS_EVENTS_CTE_PUBLIC_OR_MENTIONED = buildProfilePostsEventsCte(
   'public_or_mentioned',
 );
 
-const PROFILE_POSTS_WITH_REPOSTS_COUNT = `${PROFILE_POSTS_EVENTS_CTE}
-SELECT COUNT(*) AS total FROM deduped_events`;
-const PROFILE_POSTS_WITH_REPOSTS_COUNT_PUBLIC_ONLY = `${PROFILE_POSTS_EVENTS_CTE_PUBLIC_ONLY}
-SELECT COUNT(*) AS total FROM deduped_events`;
-const PROFILE_POSTS_WITH_REPOSTS_COUNT_PUBLIC_OR_MENTIONED = `${PROFILE_POSTS_EVENTS_CTE_PUBLIC_OR_MENTIONED}
-SELECT COUNT(*) AS total FROM deduped_events`;
+const PROFILE_POSTS_BOUNDED_EVENTS_CTE =
+  buildBoundedProfilePostsEventsCte('all');
+const PROFILE_POSTS_BOUNDED_EVENTS_CTE_PUBLIC_ONLY =
+  buildBoundedProfilePostsEventsCte('public_only');
+const PROFILE_POSTS_BOUNDED_EVENTS_CTE_PUBLIC_OR_MENTIONED =
+  buildBoundedProfilePostsEventsCte('public_or_mentioned');
+
+const PROFILE_POSTS_WITH_REPOSTS_COUNT = buildProfilePostsCountQuery('all');
+const PROFILE_POSTS_WITH_REPOSTS_COUNT_PUBLIC_ONLY =
+  buildProfilePostsCountQuery('public_only');
+const PROFILE_POSTS_WITH_REPOSTS_COUNT_PUBLIC_OR_MENTIONED =
+  buildProfilePostsCountQuery('public_or_mentioned');
 
 const PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT = [
   'de.is_pinned AS is_pinned,',
@@ -234,9 +330,20 @@ const PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT = [
   'CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at',
 ].join('\n       ');
 
+const PROFILE_POSTS_WITH_REPOSTS_BOUNDED_EXTRA_SELECT = [
+  `${PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT},`,
+  'bc.posts_branch_count AS posts_branch_count,',
+  'bc.reposts_branch_count AS reposts_branch_count',
+].join('\n       ');
+
 const PROFILE_POSTS_WITH_REPOSTS_EXTRA_JOIN = [
   'LEFT JOIN users ru ON ru.id = de.repost_user_id',
   'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
+].join('\n');
+
+const PROFILE_POSTS_WITH_REPOSTS_BOUNDED_EXTRA_JOIN = [
+  PROFILE_POSTS_WITH_REPOSTS_EXTRA_JOIN,
+  'CROSS JOIN branch_counts bc',
 ].join('\n');
 
 function buildAuthAnonPostSelectQueries(
@@ -266,6 +373,15 @@ const PROFILE_POSTS_WITH_REPOSTS_LIST_OPTIONS: Omit<
   limitClause: 'LIMIT ? OFFSET ?',
 };
 
+const PROFILE_POSTS_WITH_REPOSTS_BOUNDED_LIST_OPTIONS: Omit<
+  BuildPostSelectQueryOptions,
+  'includeViewerState'
+> = {
+  ...PROFILE_POSTS_WITH_REPOSTS_LIST_OPTIONS,
+  extraSelectSql: PROFILE_POSTS_WITH_REPOSTS_BOUNDED_EXTRA_SELECT,
+  extraJoinSql: PROFILE_POSTS_WITH_REPOSTS_BOUNDED_EXTRA_JOIN,
+};
+
 const { auth: PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH } =
   buildAuthAnonPostSelectQueries(
     PROFILE_POSTS_WITH_REPOSTS_LIST_OPTIONS,
@@ -283,6 +399,25 @@ const { auth: PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH_PUBLIC_OR_MENTIONED } =
     PROFILE_POSTS_WITH_REPOSTS_LIST_OPTIONS,
     PROFILE_POSTS_EVENTS_CTE_PUBLIC_OR_MENTIONED,
   );
+
+const { auth: PROFILE_POSTS_WITH_REPOSTS_BOUNDED_LIST_AUTH } =
+  buildAuthAnonPostSelectQueries(
+    PROFILE_POSTS_WITH_REPOSTS_BOUNDED_LIST_OPTIONS,
+    PROFILE_POSTS_BOUNDED_EVENTS_CTE,
+  );
+
+const { anon: PROFILE_POSTS_WITH_REPOSTS_BOUNDED_LIST_ANON } =
+  buildAuthAnonPostSelectQueries(
+    PROFILE_POSTS_WITH_REPOSTS_BOUNDED_LIST_OPTIONS,
+    PROFILE_POSTS_BOUNDED_EVENTS_CTE_PUBLIC_ONLY,
+  );
+
+const {
+  auth: PROFILE_POSTS_WITH_REPOSTS_BOUNDED_LIST_AUTH_PUBLIC_OR_MENTIONED,
+} = buildAuthAnonPostSelectQueries(
+  PROFILE_POSTS_WITH_REPOSTS_BOUNDED_LIST_OPTIONS,
+  PROFILE_POSTS_BOUNDED_EVENTS_CTE_PUBLIC_OR_MENTIONED,
+);
 
 const ACTIVITY_POSTS_LIST_QUERIES = buildAuthAnonPostSelectQueries({
   whereClause: 'WHERE p.author_id = ?',
@@ -4788,6 +4923,19 @@ async function runUserActivityBatch<T>(
   };
 }
 
+type ProfilePostRowWithBranchCounts = PostRow & {
+  posts_branch_count?: number;
+  reposts_branch_count?: number;
+};
+
+interface BoundedProfilePostsFallbackOptions {
+  fallbackListStmt: D1PreparedStatement;
+  limit: number;
+  offset: number;
+  postsBranchLimit: number;
+  repostsBranchLimit: number;
+}
+
 async function runUserActivityPostsBatch(
   db: D1Database,
   targetId: string,
@@ -4800,12 +4948,13 @@ async function runUserActivityPostsBatch(
     viewerHasActiveHideMutedWords?: boolean;
     viewerHasActiveWarnMutedWords?: boolean;
     moderationListGate?: ModerationListSafetyGate;
+    boundedFallback?: BoundedProfilePostsFallbackOptions;
   },
 ): Promise<{
   items: LeanSerializedPost[];
   total: number;
 } | null> {
-  const batch = await runUserActivityBatch<PostRow>(
+  const batch = await runUserActivityBatch<ProfilePostRowWithBranchCounts>(
     db,
     targetId,
     countStmt,
@@ -4815,7 +4964,29 @@ async function runUserActivityPostsBatch(
     return null;
   }
 
-  const items = await hydratePosts(db, batch.rows, viewerId, {
+  let rows: PostRow[] = batch.rows;
+  const boundedFallback = hydrationOptions?.boundedFallback;
+  if (boundedFallback && batch.rows.length < boundedFallback.limit) {
+    const firstRow = batch.rows[0];
+    const postsBranchHitCap =
+      firstRow !== undefined &&
+      Number(firstRow.posts_branch_count ?? 0) >=
+        boundedFallback.postsBranchLimit;
+    const repostsBranchHitCap =
+      firstRow !== undefined &&
+      Number(firstRow.reposts_branch_count ?? 0) >=
+        boundedFallback.repostsBranchLimit;
+    if (
+      postsBranchHitCap ||
+      repostsBranchHitCap ||
+      (batch.rows.length === 0 && boundedFallback.offset < batch.total)
+    ) {
+      const fallbackRes = await boundedFallback.fallbackListStmt.all<PostRow>();
+      rows = fallbackRes.results ?? [];
+    }
+  }
+
+  const items = await hydratePosts(db, rows, viewerId, {
     mode: 'list',
     nowIso: hydrationOptions?.nowIso,
     viewerHasActiveMutedWords: hydrationOptions?.viewerHasActiveMutedWords,
@@ -5145,33 +5316,102 @@ userRoutes.get('/:id/activity', async (c) => {
     }
 
     const usePublicOrMentioned = Boolean(sessionUser && !canSeeFollowers);
+    const visibilityMode: ProfilePostsVisibilityMode = canSeeFollowers
+      ? 'all'
+      : usePublicOrMentioned
+        ? 'public_or_mentioned'
+        : 'public_only';
+
     const postsEventsCte = canSeeFollowers
       ? PROFILE_POSTS_EVENTS_CTE
       : usePublicOrMentioned
         ? PROFILE_POSTS_EVENTS_CTE_PUBLIC_OR_MENTIONED
         : PROFILE_POSTS_EVENTS_CTE_PUBLIC_ONLY;
+    const boundedPostsEventsCte = canSeeFollowers
+      ? PROFILE_POSTS_BOUNDED_EVENTS_CTE
+      : usePublicOrMentioned
+        ? PROFILE_POSTS_BOUNDED_EVENTS_CTE_PUBLIC_OR_MENTIONED
+        : PROFILE_POSTS_BOUNDED_EVENTS_CTE_PUBLIC_ONLY;
+
+    const branchLimit = computeProfilePostsBranchLimit(offset, limit);
     const cteParams =
       usePublicOrMentioned && sessionUser
         ? [targetId, targetId, sessionUser.id, targetId]
         : [targetId, targetId, targetId];
+    const boundedCteParams: (string | number)[] =
+      usePublicOrMentioned && sessionUser
+        ? [
+            targetId,
+            targetId,
+            sessionUser.id,
+            targetId,
+            sessionUser.id,
+            branchLimit,
+            targetId,
+            branchLimit,
+          ]
+        : [targetId, targetId, targetId, branchLimit, targetId, branchLimit];
+
+    const countParams: (string | number)[] = [
+      targetId,
+      ...(usePublicOrMentioned && sessionUser ? [sessionUser.id] : []),
+      ...(mutedWords ? mutedWords.params : []),
+      targetId,
+      targetId,
+      ...(mutedWords ? mutedWords.params : []),
+    ];
 
     const countStmt = mutedWords
       ? c.env.DB.prepare(
-          `${postsEventsCte}
-SELECT COUNT(*) AS total
-FROM deduped_events de
-JOIN posts p ON p.id = de.post_id
-WHERE ${mutedWords.clauses.join(' AND ')}`,
-        ).bind(...cteParams, ...mutedWords.params)
+          buildProfilePostsCountQuery(visibilityMode, mutedWords.clauses),
+        ).bind(...countParams)
       : c.env.DB.prepare(
           canSeeFollowers
             ? PROFILE_POSTS_WITH_REPOSTS_COUNT
             : usePublicOrMentioned
               ? PROFILE_POSTS_WITH_REPOSTS_COUNT_PUBLIC_OR_MENTIONED
               : PROFILE_POSTS_WITH_REPOSTS_COUNT_PUBLIC_ONLY,
-        ).bind(...cteParams);
+        ).bind(...countParams);
 
-    const listStmt = sessionUser
+    const boundedListStmt = sessionUser
+      ? mutedWords
+        ? c.env.DB.prepare(
+            `${boundedPostsEventsCte}
+${buildPostSelectQuery({
+  ...PROFILE_POSTS_WITH_REPOSTS_BOUNDED_LIST_OPTIONS,
+  includeViewerState: true,
+  whereClause: `WHERE ${mutedWords.clauses.join(' AND ')}`,
+})}`,
+          ).bind(
+            ...boundedCteParams,
+            sessionUser.id,
+            sessionUser.id,
+            sessionUser.id,
+            sessionUser.id,
+            ...mutedWords.params,
+            limit,
+            offset,
+          )
+        : c.env.DB.prepare(
+            canSeeFollowers
+              ? PROFILE_POSTS_WITH_REPOSTS_BOUNDED_LIST_AUTH
+              : PROFILE_POSTS_WITH_REPOSTS_BOUNDED_LIST_AUTH_PUBLIC_OR_MENTIONED,
+          ).bind(
+            ...boundedCteParams,
+            sessionUser.id,
+            sessionUser.id,
+            sessionUser.id,
+            sessionUser.id,
+            limit,
+            offset,
+          )
+      : c.env.DB.prepare(PROFILE_POSTS_WITH_REPOSTS_BOUNDED_LIST_ANON).bind(
+          ...boundedCteParams,
+          limit,
+          offset,
+        );
+
+    const fallbackListStmt = sessionUser
       ? mutedWords
         ? c.env.DB.prepare(
             `${postsEventsCte}
@@ -5213,13 +5453,20 @@ ${buildPostSelectQuery({
       c.env.DB,
       targetId,
       countStmt,
-      listStmt,
+      boundedListStmt,
       sessionUser?.id,
       {
         nowIso,
         viewerHasActiveHideMutedWords,
         viewerHasActiveWarnMutedWords,
         moderationListGate,
+        boundedFallback: {
+          fallbackListStmt,
+          limit,
+          offset,
+          postsBranchLimit: branchLimit,
+          repostsBranchLimit: branchLimit,
+        },
       },
     );
     if (!result) {
