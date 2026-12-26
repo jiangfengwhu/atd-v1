@@ -16,6 +16,7 @@ import {
 import type { AppEnv } from '../types';
 import { runInBackground } from './background';
 import { parsePostImages } from './posts-query';
+import { getDefaultEdgeCache } from './public-edge-cache';
 import {
   buildRelatedTopicsStatement,
   DEFAULT_RELATED_TOPICS_LIMIT,
@@ -1621,53 +1622,38 @@ export async function buildUserSeoDocument(
     );
   }
 
-  let siteResult: { results?: unknown[] } | undefined;
-  let userResult: { results?: unknown[] } | undefined;
-  let postsCountResult: { results?: unknown[] } | undefined;
-  let followersCountResult: { results?: unknown[] } | undefined;
-  let followingCountResult: { results?: unknown[] } | undefined;
-  let recentPostsResult: { results?: unknown[] } | undefined;
-  let userStarterPacksResult: { results?: unknown[] } | undefined;
-  let userFeaturedTagsResult: { results?: unknown[] } | undefined;
+  const statements = [
+    db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+    db
+      .prepare(
+        `SELECT u.id, u.nickname, u.created_at, u.is_private,
+                COALESCE(up.avatar_url, '') AS avatar_url,
+                COALESCE(up.bio, '') AS bio,
+                COALESCE(up.banner_url, '') AS banner_url,
+                COALESCE(up.links_json, '[]') AS links_json,
+                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+                COALESCE(oa.badge_label, '') AS official_badge
+         FROM users u
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         LEFT JOIN official_accounts oa ON oa.user_id = u.id
+         WHERE u.id = ? AND u.status = 'active'
+         LIMIT 1`,
+      )
+      .bind(userId),
+    db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ? AND visibility = 'public'",
+      )
+      .bind(userId),
+    db
+      .prepare(
+        'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
+      )
+      .bind(userId),
+  ];
 
   if (includeFallbackHtml) {
-    [
-      siteResult,
-      userResult,
-      postsCountResult,
-      followersCountResult,
-      followingCountResult,
-      recentPostsResult,
-      userStarterPacksResult,
-      userFeaturedTagsResult,
-    ] = await db.batch([
-      db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-      db
-        .prepare(
-          `SELECT u.id, u.nickname, u.created_at, u.is_private,
-                  COALESCE(up.avatar_url, '') AS avatar_url,
-                  COALESCE(up.bio, '') AS bio,
-                  COALESCE(up.banner_url, '') AS banner_url,
-                  COALESCE(up.links_json, '[]') AS links_json,
-                  CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-                  COALESCE(oa.badge_label, '') AS official_badge
-           FROM users u
-           LEFT JOIN user_profiles up ON up.user_id = u.id
-           LEFT JOIN official_accounts oa ON oa.user_id = u.id
-           WHERE u.id = ? AND u.status = 'active'
-           LIMIT 1`,
-        )
-        .bind(userId),
-      db
-        .prepare(
-          "SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ? AND visibility = 'public'",
-        )
-        .bind(userId),
-      db
-        .prepare(
-          'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
-        )
-        .bind(userId),
+    statements.push(
       db
         .prepare(
           'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
@@ -1709,39 +1695,19 @@ export async function buildUserSeoDocument(
            ORDER BY position ASC, created_at ASC, tag ASC`,
         )
         .bind(userId),
-    ]);
-  } else {
-    [siteResult, userResult, postsCountResult, followersCountResult] =
-      await db.batch([
-        db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-        db
-          .prepare(
-            `SELECT u.id, u.nickname, u.created_at, u.is_private,
-                    COALESCE(up.avatar_url, '') AS avatar_url,
-                    COALESCE(up.bio, '') AS bio,
-                    COALESCE(up.banner_url, '') AS banner_url,
-                    COALESCE(up.links_json, '[]') AS links_json,
-                    CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-                    COALESCE(oa.badge_label, '') AS official_badge
-             FROM users u
-             LEFT JOIN user_profiles up ON up.user_id = u.id
-             LEFT JOIN official_accounts oa ON oa.user_id = u.id
-             WHERE u.id = ? AND u.status = 'active'
-             LIMIT 1`,
-          )
-          .bind(userId),
-        db
-          .prepare(
-            "SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ? AND visibility = 'public'",
-          )
-          .bind(userId),
-        db
-          .prepare(
-            'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
-          )
-          .bind(userId),
-      ]);
+    );
   }
+
+  const [
+    siteResult,
+    userResult,
+    postsCountResult,
+    followersCountResult,
+    followingCountResult,
+    recentPostsResult,
+    userStarterPacksResult,
+    userFeaturedTagsResult,
+  ] = await db.batch(statements);
 
   const siteName = normalizeSiteName(
     siteResult?.results?.[0] as SiteNameRow | undefined,
@@ -2080,6 +2046,188 @@ export function buildStarterPacksIndexSeoUrl(origin: string, page = 1): string {
   return `${normalizeOrigin(origin)}${buildStarterPacksIndexSeoPath(page)}`;
 }
 
+interface DirectoryIndexSeoDocumentOptions<TItem> {
+  origin: string;
+  siteName: string;
+  page: number;
+  pageSize: number;
+  offset: number;
+  totalItems: number;
+  rows: ReadonlyArray<TItem>;
+  hasFilterQuery: boolean;
+  includeFallbackHtml: boolean;
+  noindexWhenEmpty: boolean;
+  heading: string;
+  description: string;
+  breadcrumbLabel: string;
+  dataEdgeSeo: string;
+  headerMetaHtml: string;
+  sectionAriaLabel: string;
+  sectionHeading: string;
+  outOfRangeEmptyText: string;
+  emptyListText: string;
+  rootPath: string;
+  rootLabel: string;
+  buildPagePath: (targetPage: number) => string;
+  buildPageUrl: (origin: string, targetPage: number) => string;
+  mapJsonLdItem: (
+    item: TItem,
+    normalizedOrigin: string,
+  ) => { url: string; name: string };
+  renderItemHtml: (item: TItem) => string;
+}
+
+function buildDirectoryIndexSeoDocument<TItem>(
+  options: DirectoryIndexSeoDocumentOptions<TItem>,
+): SeoDocument {
+  const {
+    origin,
+    siteName,
+    page,
+    pageSize,
+    offset,
+    totalItems,
+    rows,
+    hasFilterQuery,
+    includeFallbackHtml,
+    noindexWhenEmpty,
+    heading,
+    description,
+    breadcrumbLabel,
+    dataEdgeSeo,
+    headerMetaHtml,
+    sectionAriaLabel,
+    sectionHeading,
+    outOfRangeEmptyText,
+    emptyListText,
+    rootPath,
+    rootLabel,
+    buildPagePath,
+    buildPageUrl,
+    mapJsonLdItem,
+    renderItemHtml,
+  } = options;
+
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  const isOutOfRange = page > 1 && page > totalPages;
+  const items = isOutOfRange ? [] : rows;
+
+  const normalizedOrigin = normalizeOrigin(origin);
+  const baseUrl = buildPageUrl(normalizedOrigin, 1);
+  const canonicalUrl =
+    isOutOfRange || hasFilterQuery
+      ? baseUrl
+      : buildPageUrl(normalizedOrigin, page);
+  const prevUrl =
+    !isOutOfRange && !hasFilterQuery && page > 1
+      ? buildPageUrl(normalizedOrigin, page - 1)
+      : undefined;
+  const nextUrl =
+    !isOutOfRange && !hasFilterQuery && page < totalPages
+      ? buildPageUrl(normalizedOrigin, page + 1)
+      : undefined;
+
+  const title =
+    page > 1
+      ? `${heading} - 第 ${page} 页 - ${siteName}`
+      : `${heading} - ${siteName}`;
+
+  const jsonLd: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'CollectionPage',
+    name: page > 1 ? `${heading} - 第 ${page} 页` : heading,
+    url: canonicalUrl,
+    description,
+    mainEntity: {
+      '@type': 'ItemList',
+      numberOfItems: totalItems,
+      itemListElement: items.map((item, index) => {
+        const mapped = mapJsonLdItem(item, normalizedOrigin);
+        return {
+          '@type': 'ListItem',
+          position: offset + index + 1,
+          url: mapped.url,
+          name: mapped.name,
+        };
+      }),
+    },
+  };
+
+  const breadcrumbJsonLd: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      {
+        '@type': 'ListItem',
+        position: 1,
+        name: '首页',
+        item: `${normalizedOrigin}/`,
+      },
+      {
+        '@type': 'ListItem',
+        position: 2,
+        name: breadcrumbLabel,
+        item: baseUrl,
+      },
+    ],
+  };
+
+  let fallbackHtml = '';
+  if (includeFallbackHtml) {
+    const itemsHtml = items.map(renderItemHtml).join('');
+    const paginationNavHtml = renderWindowedPaginationNavHtml({
+      page,
+      totalPages,
+      isOutOfRange,
+      hasPaginationLinks: Boolean(prevUrl || nextUrl),
+      buildPagePath,
+      rootPath,
+      rootLabel,
+      navClassName: 'mt-6 flex flex-wrap items-center gap-3 text-sm',
+    });
+
+    const emptyText = isOutOfRange ? outOfRangeEmptyText : emptyListText;
+
+    fallbackHtml = [
+      `<main data-edge-seo="${dataEdgeSeo}" class="mx-auto max-w-3xl px-4 py-8">`,
+      `<nav aria-label="面包屑" class="mb-4 text-xs text-slate-500 dark:text-slate-400"><ol class="flex items-center gap-1.5"><li><a href="/">首页</a></li><li aria-current="page">${breadcrumbLabel}</li></ol></nav>`,
+      `<header class="mb-6"><h1 class="text-2xl font-bold">${heading}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400">${headerMetaHtml}</p></header>`,
+      `<section aria-label="${sectionAriaLabel}">`,
+      `<h2>${sectionHeading}</h2>`,
+      itemsHtml
+        ? `<ul class="space-y-3">${itemsHtml}</ul>`
+        : `<p>${emptyText}</p>`,
+      '</section>',
+      paginationNavHtml,
+      '<p class="mt-6"><a href="/">返回社区首页</a></p>',
+      '</main>',
+    ].join('');
+  }
+
+  const shouldNoIndex =
+    (noindexWhenEmpty && totalItems === 0) || isOutOfRange || hasFilterQuery;
+
+  return {
+    status: 200,
+    title,
+    description,
+    canonicalUrl,
+    prevUrl,
+    nextUrl,
+    rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
+    robots: shouldNoIndex ? NOINDEX_FOLLOW_ROBOTS : undefined,
+    ogType: 'website',
+    ogSiteName: siteName,
+    ogImage: `${normalizedOrigin}${DEFAULT_OG_IMAGE_PATH}`,
+    ogImageAlt: `${heading} - ${siteName}`,
+    twitterCard: 'summary_large_image',
+    jsonLd,
+    extraJsonLd: [breadcrumbJsonLd],
+    fallbackHtml,
+    cacheControl: PUBLIC_CACHE_CONTROL,
+  };
+}
+
 export async function buildStarterPacksIndexSeoDocument(
   db: D1Database,
   origin: string,
@@ -2138,146 +2286,52 @@ export async function buildStarterPacksIndexSeoDocument(
   const totalPacks = Number(
     (countResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0,
   );
-  const totalPages = Math.max(
-    1,
-    Math.ceil(totalPacks / STARTER_PACKS_INDEX_SEO_PAGE_SIZE),
-  );
-  const isOutOfRange = page > 1 && page > totalPages;
-  const packs = isOutOfRange
-    ? []
-    : ((packsResult?.results ?? []) as SeoStarterPacksIndexRow[]);
 
-  const normalizedOrigin = normalizeOrigin(origin);
-  const baseUrl = buildStarterPacksIndexSeoUrl(normalizedOrigin, 1);
-  const canonicalUrl =
-    isOutOfRange || hasFilterQuery
-      ? baseUrl
-      : buildStarterPacksIndexSeoUrl(normalizedOrigin, page);
-  const prevUrl =
-    !isOutOfRange && !hasFilterQuery && page > 1
-      ? buildStarterPacksIndexSeoUrl(normalizedOrigin, page - 1)
-      : undefined;
-  const nextUrl =
-    !isOutOfRange && !hasFilterQuery && page < totalPages
-      ? buildStarterPacksIndexSeoUrl(normalizedOrigin, page + 1)
-      : undefined;
-
-  const title =
-    page > 1
-      ? `推荐关注包目录 - 第 ${page} 页 - ${siteName}`
-      : `推荐关注包目录 - ${siteName}`;
-  const description = `浏览 ${siteName} 的 ${totalPacks} 个社区推荐关注包，一键关注各领域优质创作者。`;
-
-  const jsonLd: Record<string, unknown> = {
-    '@context': 'https://schema.org',
-    '@type': 'CollectionPage',
-    name: page > 1 ? `推荐关注包目录 - 第 ${page} 页` : '推荐关注包目录',
-    url: canonicalUrl,
-    description,
-    mainEntity: {
-      '@type': 'ItemList',
-      numberOfItems: totalPacks,
-      itemListElement: packs.map((pack, index) => ({
-        '@type': 'ListItem',
-        position: offset + index + 1,
-        url: buildStarterPackSeoUrl(normalizedOrigin, pack.id),
-        name: pack.title,
-      })),
+  return buildDirectoryIndexSeoDocument<SeoStarterPacksIndexRow>({
+    origin,
+    siteName,
+    page,
+    pageSize: STARTER_PACKS_INDEX_SEO_PAGE_SIZE,
+    offset,
+    totalItems: totalPacks,
+    rows: (packsResult?.results ?? []) as SeoStarterPacksIndexRow[],
+    hasFilterQuery,
+    includeFallbackHtml,
+    noindexWhenEmpty: true,
+    heading: '推荐关注包目录',
+    description: `浏览 ${siteName} 的 ${totalPacks} 个社区推荐关注包，一键关注各领域优质创作者。`,
+    breadcrumbLabel: '关注包目录',
+    dataEdgeSeo: 'starter-packs-index',
+    headerMetaHtml: `共 ${totalPacks} 个公开关注包`,
+    sectionAriaLabel: '推荐关注包列表',
+    sectionHeading: '推荐关注包',
+    outOfRangeEmptyText: '当前页码超出范围，暂无关注包',
+    emptyListText: '暂无公开推荐关注包',
+    rootPath: '/starter-packs',
+    rootLabel: '返回关注包目录首页',
+    buildPagePath: (targetPage) => buildStarterPacksIndexSeoPath(targetPage),
+    buildPageUrl: (targetOrigin, targetPage) =>
+      buildStarterPacksIndexSeoUrl(targetOrigin, targetPage),
+    mapJsonLdItem: (pack, normalizedOrigin) => ({
+      url: buildStarterPackSeoUrl(normalizedOrigin, pack.id),
+      name: pack.title,
+    }),
+    renderItemHtml: (pack) => {
+      const packPath = `/starter-packs/${encodeURIComponent(pack.id)}`;
+      const creatorPath = `/users/${encodeURIComponent(pack.owner_id)}`;
+      const count = Number(pack.members_count ?? 0);
+      const descHtml = pack.description?.trim()
+        ? `<p>${escapeHtml(makeContentPreview(pack.description.trim(), 120))}</p>`
+        : '';
+      return [
+        '<li>',
+        `<h3><a href="${escapeHtml(packPath)}">${escapeHtml(pack.title)}</a></h3>`,
+        `<p>创建者：<a href="${escapeHtml(creatorPath)}">${escapeHtml(pack.creator_nickname)}</a> · ${count} 位创作者</p>`,
+        descHtml,
+        '</li>',
+      ].join('');
     },
-  };
-
-  const breadcrumbJsonLd: Record<string, unknown> = {
-    '@context': 'https://schema.org',
-    '@type': 'BreadcrumbList',
-    itemListElement: [
-      {
-        '@type': 'ListItem',
-        position: 1,
-        name: '首页',
-        item: `${normalizedOrigin}/`,
-      },
-      {
-        '@type': 'ListItem',
-        position: 2,
-        name: '关注包目录',
-        item: baseUrl,
-      },
-    ],
-  };
-
-  let fallbackHtml = '';
-  if (includeFallbackHtml) {
-    const packItemsHtml = packs
-      .map((pack) => {
-        const packPath = `/starter-packs/${encodeURIComponent(pack.id)}`;
-        const creatorPath = `/users/${encodeURIComponent(pack.owner_id)}`;
-        const count = Number(pack.members_count ?? 0);
-        const descHtml = pack.description?.trim()
-          ? `<p>${escapeHtml(makeContentPreview(pack.description.trim(), 120))}</p>`
-          : '';
-        return [
-          '<li>',
-          `<h3><a href="${escapeHtml(packPath)}">${escapeHtml(pack.title)}</a></h3>`,
-          `<p>创建者：<a href="${escapeHtml(creatorPath)}">${escapeHtml(pack.creator_nickname)}</a> · ${count} 位创作者</p>`,
-          descHtml,
-          '</li>',
-        ].join('');
-      })
-      .join('');
-
-    const paginationNavHtml = renderWindowedPaginationNavHtml({
-      page,
-      totalPages,
-      isOutOfRange,
-      hasPaginationLinks: Boolean(prevUrl || nextUrl),
-      buildPagePath: (targetPage) => buildStarterPacksIndexSeoPath(targetPage),
-      rootPath: '/starter-packs',
-      rootLabel: '返回关注包目录首页',
-      navClassName: 'mt-6 flex flex-wrap items-center gap-3 text-sm',
-    });
-
-    const emptyText = isOutOfRange
-      ? '当前页码超出范围，暂无关注包'
-      : '暂无公开推荐关注包';
-
-    fallbackHtml = [
-      '<main data-edge-seo="starter-packs-index" class="mx-auto max-w-3xl px-4 py-8">',
-      '<nav aria-label="面包屑" class="mb-4 text-xs text-slate-500 dark:text-slate-400"><ol class="flex items-center gap-1.5"><li><a href="/">首页</a></li><li aria-current="page">关注包目录</li></ol></nav>',
-      `<header class="mb-6"><h1 class="text-2xl font-bold">推荐关注包目录</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400">共 ${totalPacks} 个公开关注包</p></header>`,
-      '<section aria-label="推荐关注包列表">',
-      '<h2>推荐关注包</h2>',
-      packItemsHtml
-        ? `<ul class="space-y-3">${packItemsHtml}</ul>`
-        : `<p>${emptyText}</p>`,
-      '</section>',
-      paginationNavHtml,
-      '<p class="mt-6"><a href="/">返回社区首页</a></p>',
-      '</main>',
-    ].join('');
-  }
-
-  return {
-    status: 200,
-    title,
-    description,
-    canonicalUrl,
-    prevUrl,
-    nextUrl,
-    rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
-    robots:
-      totalPacks === 0 || isOutOfRange || hasFilterQuery
-        ? NOINDEX_FOLLOW_ROBOTS
-        : undefined,
-    ogType: 'website',
-    ogSiteName: siteName,
-    ogImage: `${normalizedOrigin}${DEFAULT_OG_IMAGE_PATH}`,
-    ogImageAlt: `推荐关注包目录 - ${siteName}`,
-    twitterCard: 'summary_large_image',
-    jsonLd,
-    extraJsonLd: [breadcrumbJsonLd],
-    fallbackHtml,
-    cacheControl: PUBLIC_CACHE_CONTROL,
-  };
+  });
 }
 
 export function buildStarterPackSeoUrl(origin: string, packId: string): string {
@@ -2821,133 +2875,42 @@ export async function buildTopicsIndexSeoDocument(
   const totalTopics = Number(
     (countResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0,
   );
-  const totalPages = Math.max(
-    1,
-    Math.ceil(totalTopics / TOPICS_INDEX_SEO_PAGE_SIZE),
-  );
-  const isOutOfRange = page > 1 && page > totalPages;
-  const topics = isOutOfRange
-    ? []
-    : ((topicsResult?.results ?? []) as SeoTopicsIndexRow[]);
 
-  const normalizedOrigin = normalizeOrigin(origin);
-  const topicsBaseUrl = buildTopicsIndexSeoUrl(normalizedOrigin, 1);
-  const canonicalUrl =
-    isOutOfRange || hasFilterQuery
-      ? topicsBaseUrl
-      : buildTopicsIndexSeoUrl(normalizedOrigin, page);
-  const prevUrl =
-    !isOutOfRange && !hasFilterQuery && page > 1
-      ? buildTopicsIndexSeoUrl(normalizedOrigin, page - 1)
-      : undefined;
-  const nextUrl =
-    !isOutOfRange && !hasFilterQuery && page < totalPages
-      ? buildTopicsIndexSeoUrl(normalizedOrigin, page + 1)
-      : undefined;
-
-  const title =
-    page > 1
-      ? `热门话题目录 - 第 ${page} 页 - ${siteName}`
-      : `热门话题目录 - ${siteName}`;
-  const description = `浏览 ${siteName} 的 ${totalTopics} 个热门技术话题目录，按话题热度与公开动态数排序。`;
-
-  const jsonLd: Record<string, unknown> = {
-    '@context': 'https://schema.org',
-    '@type': 'CollectionPage',
-    name: page > 1 ? `热门话题目录 - 第 ${page} 页` : '热门话题目录',
-    url: canonicalUrl,
-    description,
-    mainEntity: {
-      '@type': 'ItemList',
-      numberOfItems: totalTopics,
-      itemListElement: topics.map((topic, index) => ({
-        '@type': 'ListItem',
-        position: offset + index + 1,
-        url: `${normalizedOrigin}/topics/${encodeURIComponent(topic.tag)}`,
-        name: `#${topic.tag}`,
-      })),
+  return buildDirectoryIndexSeoDocument<SeoTopicsIndexRow>({
+    origin,
+    siteName,
+    page,
+    pageSize: TOPICS_INDEX_SEO_PAGE_SIZE,
+    offset,
+    totalItems: totalTopics,
+    rows: (topicsResult?.results ?? []) as SeoTopicsIndexRow[],
+    hasFilterQuery,
+    includeFallbackHtml,
+    noindexWhenEmpty: false,
+    heading: '热门话题目录',
+    description: `浏览 ${siteName} 的 ${totalTopics} 个热门技术话题目录，按话题热度与公开动态数排序。`,
+    breadcrumbLabel: '话题目录',
+    dataEdgeSeo: 'topics-index',
+    headerMetaHtml: `共 ${totalTopics} 个可索引话题 · <a href="/rss.xml" type="application/rss+xml">全站 RSS 订阅</a>`,
+    sectionAriaLabel: '热门话题列表',
+    sectionHeading: '热门话题',
+    outOfRangeEmptyText: '当前页码超出范围，暂无话题',
+    emptyListText: '暂无可索引热门话题',
+    rootPath: '/topics',
+    rootLabel: '返回话题目录首页',
+    buildPagePath: (targetPage) => buildTopicsIndexSeoPath(targetPage),
+    buildPageUrl: (targetOrigin, targetPage) =>
+      buildTopicsIndexSeoUrl(targetOrigin, targetPage),
+    mapJsonLdItem: (topic, normalizedOrigin) => ({
+      url: `${normalizedOrigin}/topics/${encodeURIComponent(topic.tag)}`,
+      name: `#${topic.tag}`,
+    }),
+    renderItemHtml: (topic) => {
+      const topicPath = `/topics/${encodeURIComponent(topic.tag)}`;
+      const count = Number(topic.posts_count ?? 0);
+      return `<li><a href="${escapeHtml(topicPath)}">#${escapeHtml(topic.tag)}</a> · <span>${count} 条公开动态</span></li>`;
     },
-  };
-
-  const breadcrumbJsonLd: Record<string, unknown> = {
-    '@context': 'https://schema.org',
-    '@type': 'BreadcrumbList',
-    itemListElement: [
-      {
-        '@type': 'ListItem',
-        position: 1,
-        name: '首页',
-        item: `${normalizedOrigin}/`,
-      },
-      {
-        '@type': 'ListItem',
-        position: 2,
-        name: '话题目录',
-        item: topicsBaseUrl,
-      },
-    ],
-  };
-
-  let fallbackHtml = '';
-  if (includeFallbackHtml) {
-    const topicItemsHtml = topics
-      .map((topic) => {
-        const topicPath = `/topics/${encodeURIComponent(topic.tag)}`;
-        const count = Number(topic.posts_count ?? 0);
-        return `<li><a href="${escapeHtml(topicPath)}">#${escapeHtml(topic.tag)}</a> · <span>${count} 条公开动态</span></li>`;
-      })
-      .join('');
-
-    const paginationNavHtml = renderWindowedPaginationNavHtml({
-      page,
-      totalPages,
-      isOutOfRange,
-      hasPaginationLinks: Boolean(prevUrl || nextUrl),
-      buildPagePath: (targetPage) => buildTopicsIndexSeoPath(targetPage),
-      rootPath: '/topics',
-      rootLabel: '返回话题目录首页',
-      navClassName: 'mt-6 flex flex-wrap items-center gap-3 text-sm',
-    });
-
-    const emptyText = isOutOfRange
-      ? '当前页码超出范围，暂无话题'
-      : '暂无可索引热门话题';
-
-    fallbackHtml = [
-      '<main data-edge-seo="topics-index" class="mx-auto max-w-3xl px-4 py-8">',
-      '<nav aria-label="面包屑" class="mb-4 text-xs text-slate-500 dark:text-slate-400"><ol class="flex items-center gap-1.5"><li><a href="/">首页</a></li><li aria-current="page">话题目录</li></ol></nav>',
-      `<header class="mb-6"><h1 class="text-2xl font-bold">热门话题目录</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400">共 ${totalTopics} 个可索引话题 · <a href="/rss.xml" type="application/rss+xml">全站 RSS 订阅</a></p></header>`,
-      '<section aria-label="热门话题列表">',
-      '<h2>热门话题</h2>',
-      topicItemsHtml
-        ? `<ul class="space-y-3">${topicItemsHtml}</ul>`
-        : `<p>${emptyText}</p>`,
-      '</section>',
-      paginationNavHtml,
-      '<p class="mt-6"><a href="/">返回社区首页</a></p>',
-      '</main>',
-    ].join('');
-  }
-
-  return {
-    status: 200,
-    title,
-    description,
-    canonicalUrl,
-    prevUrl,
-    nextUrl,
-    rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
-    robots: isOutOfRange || hasFilterQuery ? NOINDEX_FOLLOW_ROBOTS : undefined,
-    ogType: 'website',
-    ogSiteName: siteName,
-    ogImage: `${normalizedOrigin}${DEFAULT_OG_IMAGE_PATH}`,
-    ogImageAlt: `热门话题目录 - ${siteName}`,
-    twitterCard: 'summary_large_image',
-    jsonLd,
-    extraJsonLd: [breadcrumbJsonLd],
-    fallbackHtml,
-    cacheControl: PUBLIC_CACHE_CONTROL,
-  };
+  });
 }
 
 function buildPrivateSeoDocument(
@@ -3225,21 +3188,6 @@ export function applySeoRewriter(
   }
 
   return rewriter.transform(responseWithStatus);
-}
-
-function getDefaultEdgeCache(): Cache | null {
-  if (typeof caches === 'undefined') {
-    return null;
-  }
-  const defaultCache = caches?.default;
-  if (
-    !defaultCache ||
-    typeof defaultCache.match !== 'function' ||
-    typeof defaultCache.put !== 'function'
-  ) {
-    return null;
-  }
-  return defaultCache;
 }
 
 export function buildEdgeSeoCacheKey(
