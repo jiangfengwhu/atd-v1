@@ -1,8 +1,8 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import { executeBatchFollow } from '../lib/follow-batch';
 import { hasBlockBetween } from '../lib/safety';
-import type { AppEnv } from '../types';
+import type { AppEnv, AuthUser } from '../types';
 import { getSessionUser } from './auth';
 
 export const MAX_STARTER_PACKS_PER_USER = 20;
@@ -192,13 +192,7 @@ function serializeMember(row: StarterPackMemberRow, viewerId: string | null) {
   };
 }
 
-async function fetchPackById(
-  db: D1Database,
-  packId: string,
-): Promise<StarterPackRow | null> {
-  const row = await db
-    .prepare(
-      `SELECT sp.id, sp.owner_id, sp.title, sp.description, sp.created_at, sp.updated_at,
+const STARTER_PACK_SELECT_COLUMNS = `sp.id, sp.owner_id, sp.title, sp.description, sp.created_at, sp.updated_at,
               u.nickname AS creator_nickname,
               u.avatar_seed AS creator_avatar_seed,
               COALESCE(up.avatar_url, '') AS creator_avatar_url,
@@ -207,13 +201,132 @@ async function fetchPackById(
               COALESCE(oa.badge_label, '') AS creator_official_badge,
               (SELECT COUNT(*)
                FROM starter_pack_members spm
-               JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
-               WHERE spm.pack_id = sp.id) AS members_count
-       FROM starter_packs sp
-       JOIN users u ON u.id = sp.owner_id AND u.status = 'active'
+               CROSS JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+               WHERE spm.pack_id = sp.id) AS members_count`;
+
+const STARTER_PACK_CREATOR_JOINS = `CROSS JOIN users u ON u.id = sp.owner_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id`;
+
+function buildBidirectionalUserBlockFilterSql(userAlias: string): string {
+  return `AND NOT EXISTS (
+         SELECT 1
+         FROM user_blocks ub
+         WHERE ub.blocker_id = ? AND ub.blocked_id = ${userAlias}.id
+       )
+       AND NOT EXISTS (
+         SELECT 1
+         FROM user_blocks ub
+         WHERE ub.blocked_id = ? AND ub.blocker_id = ${userAlias}.id
+       )`;
+}
+
+function setStarterPackCacheHeaders(
+  c: Context<AppEnv>,
+  viewerId: string | null,
+): void {
+  c.header('Vary', 'Cookie');
+  c.header(
+    'Cache-Control',
+    viewerId
+      ? 'private, no-store'
+      : 'public, max-age=30, stale-while-revalidate=60',
+  );
+}
+
+interface OwnedStarterPackSummary {
+  id: string;
+  owner_id: string;
+}
+
+interface RequireOwnedStarterPackMessages {
+  unauthenticated: string;
+  forbidden: string;
+  invalidId?: string;
+}
+
+async function requireOwnedStarterPack(
+  c: Context<AppEnv>,
+  messages: RequireOwnedStarterPackMessages,
+  options: { loadFullPack: true; extraRequiredParam?: string },
+): Promise<
+  | { ok: true; user: AuthUser; packId: string; pack: StarterPackRow }
+  | { ok: false; response: Response }
+>;
+async function requireOwnedStarterPack(
+  c: Context<AppEnv>,
+  messages: RequireOwnedStarterPackMessages,
+  options?: { loadFullPack?: false; extraRequiredParam?: string },
+): Promise<
+  | {
+      ok: true;
+      user: AuthUser;
+      packId: string;
+      pack: OwnedStarterPackSummary;
+    }
+  | { ok: false; response: Response }
+>;
+async function requireOwnedStarterPack(
+  c: Context<AppEnv>,
+  messages: RequireOwnedStarterPackMessages,
+  options?: { loadFullPack?: boolean; extraRequiredParam?: string },
+): Promise<
+  | {
+      ok: true;
+      user: AuthUser;
+      packId: string;
+      pack: StarterPackRow | OwnedStarterPackSummary;
+    }
+  | { ok: false; response: Response }
+> {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return {
+      ok: false,
+      response: c.json({ error: messages.unauthenticated }, 401),
+    };
+  }
+
+  const packId = (c.req.param('id') ?? '').trim();
+  const extraParamMissing =
+    options?.extraRequiredParam !== undefined &&
+    !(c.req.param(options.extraRequiredParam) ?? '').trim();
+  if (!packId || extraParamMissing) {
+    return {
+      ok: false,
+      response: c.json({ error: messages.invalidId ?? '关注包 ID 无效' }, 400),
+    };
+  }
+
+  const existing = options?.loadFullPack
+    ? await fetchPackById(c.env.DB, packId)
+    : await c.env.DB.prepare(
+        'SELECT id, owner_id FROM starter_packs WHERE id = ? LIMIT 1',
+      )
+        .bind(packId)
+        .first<OwnedStarterPackSummary>();
+
+  if (!existing) {
+    return { ok: false, response: c.json({ error: '关注包不存在' }, 404) };
+  }
+  if (existing.owner_id !== user.id) {
+    return { ok: false, response: c.json({ error: messages.forbidden }, 403) };
+  }
+
+  return { ok: true, user, packId, pack: existing };
+}
+
+async function fetchPackById(
+  db: D1Database,
+  packId: string,
+): Promise<StarterPackRow | null> {
+  const row = await db
+    .prepare(
+      `SELECT ${STARTER_PACK_SELECT_COLUMNS}
+       FROM starter_packs sp
+       ${STARTER_PACK_CREATOR_JOINS}
        WHERE sp.id = ?
+         AND u.status = 'active'
        LIMIT 1`,
     )
     .bind(packId)
@@ -226,42 +339,26 @@ async function fetchPackMembers(
   packId: string,
   viewerId: string | null,
 ): Promise<StarterPackMemberRow[]> {
-  if (viewerId) {
-    const res = await db
-      .prepare(
-        `SELECT u.id, u.nickname, u.avatar_seed,
-                COALESCE(up.avatar_url, '') AS avatar_url,
-                COALESCE(up.bio, '') AS bio,
-                COALESCE(u.followers_count, 0) AS followers_count,
-                COALESCE(u.is_private, 0) AS is_private,
-                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-                COALESCE(oa.badge_label, '') AS official_badge,
-                spm.added_at,
+  const viewerSelectColumns = viewerId
+    ? `,
                 CASE WHEN uf.follower_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
                 CASE WHEN fr.requester_id IS NOT NULL THEN 1 ELSE 0 END AS has_requested_follow,
-                CASE WHEN uf_rev.follower_id IS NOT NULL THEN 1 ELSE 0 END AS follows_you
-         FROM starter_pack_members spm
-         JOIN users u ON u.id = spm.member_user_id AND u.status = 'active'
-         LEFT JOIN user_profiles up ON up.user_id = u.id
-         LEFT JOIN official_accounts oa ON oa.user_id = u.id
-         LEFT JOIN user_follows uf
+                CASE WHEN uf_rev.follower_id IS NOT NULL THEN 1 ELSE 0 END AS follows_you`
+    : '';
+  const viewerJoins = viewerId
+    ? `LEFT JOIN user_follows uf
            ON uf.follower_id = ? AND uf.following_id = u.id
          LEFT JOIN follow_requests fr
            ON fr.requester_id = ? AND fr.target_id = u.id
          LEFT JOIN user_follows uf_rev
-           ON uf_rev.follower_id = u.id AND uf_rev.following_id = ?
-         WHERE spm.pack_id = ?
-           AND NOT EXISTS (
-             SELECT 1 FROM user_blocks ub
-             WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
-                OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-           )
-         ORDER BY spm.added_at ASC, u.id ASC`,
-      )
-      .bind(viewerId, viewerId, viewerId, packId, viewerId, viewerId)
-      .all<StarterPackMemberRow>();
-    return res.results ?? [];
-  }
+           ON uf_rev.follower_id = u.id AND uf_rev.following_id = ?`
+    : '';
+  const blockFilterClause = viewerId
+    ? buildBidirectionalUserBlockFilterSql('u')
+    : '';
+  const params = viewerId
+    ? [viewerId, viewerId, viewerId, packId, viewerId, viewerId]
+    : [packId];
 
   const res = await db
     .prepare(
@@ -272,15 +369,17 @@ async function fetchPackMembers(
               COALESCE(u.is_private, 0) AS is_private,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge,
-              spm.added_at
+              spm.added_at${viewerSelectColumns}
        FROM starter_pack_members spm
        JOIN users u ON u.id = spm.member_user_id AND u.status = 'active'
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       ${viewerJoins}
        WHERE spm.pack_id = ?
+         ${blockFilterClause}
        ORDER BY spm.added_at ASC, u.id ASC`,
     )
-    .bind(packId)
+    .bind(...params)
     .all<StarterPackMemberRow>();
   return res.results ?? [];
 }
@@ -380,73 +479,40 @@ async function loadPreviewMembersMap(
   }
 
   const placeholders = packIds.map(() => '?').join(', ');
-  const previewRes = viewerId
-    ? await db
-        .prepare(
-          `WITH ranked_members AS (
-             SELECT spm.pack_id,
-                    u.id,
-                    u.nickname,
-                    u.avatar_seed,
-                    ROW_NUMBER() OVER (
-                      PARTITION BY spm.pack_id
-                      ORDER BY spm.added_at ASC, u.id ASC
-                    ) AS rn
-             FROM starter_pack_members spm
-             CROSS JOIN users u
-               ON u.id = spm.member_user_id AND u.status = 'active'
-             WHERE spm.pack_id IN (${placeholders})
-               AND NOT EXISTS (
-                 SELECT 1
-                 FROM user_blocks ub
-                 WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
-               )
-               AND NOT EXISTS (
-                 SELECT 1
-                 FROM user_blocks ub
-                 WHERE ub.blocked_id = ? AND ub.blocker_id = u.id
-               )
-           )
-           SELECT ranked.pack_id,
-                  ranked.id,
-                  ranked.nickname,
-                  ranked.avatar_seed,
-                  COALESCE(up.avatar_url, '') AS avatar_url
-           FROM ranked_members ranked
-           LEFT JOIN user_profiles up ON up.user_id = ranked.id
-           WHERE ranked.rn <= ${MAX_PREVIEW_MEMBERS_PER_PACK}
-           ORDER BY ranked.pack_id ASC, ranked.rn ASC`,
-        )
-        .bind(...packIds, viewerId, viewerId)
-        .all<StarterPackPreviewMemberRow>()
-    : await db
-        .prepare(
-          `WITH ranked_members AS (
-             SELECT spm.pack_id,
-                    u.id,
-                    u.nickname,
-                    u.avatar_seed,
-                    ROW_NUMBER() OVER (
-                      PARTITION BY spm.pack_id
-                      ORDER BY spm.added_at ASC, u.id ASC
-                    ) AS rn
-             FROM starter_pack_members spm
-             CROSS JOIN users u
-               ON u.id = spm.member_user_id AND u.status = 'active'
-             WHERE spm.pack_id IN (${placeholders})
-           )
-           SELECT ranked.pack_id,
-                  ranked.id,
-                  ranked.nickname,
-                  ranked.avatar_seed,
-                  COALESCE(up.avatar_url, '') AS avatar_url
-           FROM ranked_members ranked
-           LEFT JOIN user_profiles up ON up.user_id = ranked.id
-           WHERE ranked.rn <= ${MAX_PREVIEW_MEMBERS_PER_PACK}
-           ORDER BY ranked.pack_id ASC, ranked.rn ASC`,
-        )
-        .bind(...packIds)
-        .all<StarterPackPreviewMemberRow>();
+  const blockFilterClause = viewerId
+    ? buildBidirectionalUserBlockFilterSql('u')
+    : '';
+  const params = viewerId ? [...packIds, viewerId, viewerId] : packIds;
+
+  const previewRes = await db
+    .prepare(
+      `WITH ranked_members AS (
+         SELECT spm.pack_id,
+                u.id,
+                u.nickname,
+                u.avatar_seed,
+                ROW_NUMBER() OVER (
+                  PARTITION BY spm.pack_id
+                  ORDER BY spm.added_at ASC, u.id ASC
+                ) AS rn
+         FROM starter_pack_members spm
+         CROSS JOIN users u
+           ON u.id = spm.member_user_id AND u.status = 'active'
+         WHERE spm.pack_id IN (${placeholders})
+           ${blockFilterClause}
+       )
+       SELECT ranked.pack_id,
+              ranked.id,
+              ranked.nickname,
+              ranked.avatar_seed,
+              COALESCE(up.avatar_url, '') AS avatar_url
+       FROM ranked_members ranked
+       LEFT JOIN user_profiles up ON up.user_id = ranked.id
+       WHERE ranked.rn <= ${MAX_PREVIEW_MEMBERS_PER_PACK}
+       ORDER BY ranked.pack_id ASC, ranked.rn ASC`,
+    )
+    .bind(...params)
+    .all<StarterPackPreviewMemberRow>();
 
   for (const member of previewRes.results ?? []) {
     const list = previewMap.get(member.pack_id) ?? [];
@@ -462,6 +528,25 @@ async function loadPreviewMembersMap(
   }
 
   return previewMap;
+}
+
+async function hydrateStarterPacksWithPreviewsAndHeaders(
+  c: Context<AppEnv>,
+  rows: StarterPackRow[],
+  viewerId: string | null,
+) {
+  const previewMap = await loadPreviewMembersMap(
+    c.env.DB,
+    rows.map((r) => r.id),
+    viewerId,
+  );
+  const packs = rows.map((row) =>
+    serializePack(row, viewerId, {
+      previewMembers: previewMap.get(row.id) ?? [],
+    }),
+  );
+  setStarterPackCacheHeaders(c, viewerId);
+  return packs;
 }
 
 export const starterPackRoutes = new Hono<AppEnv>();
@@ -486,16 +571,7 @@ starterPackRoutes.get('/directory', async (c) => {
   const offset = (page - 1) * limit;
 
   const blockFilterClause = viewerId
-    ? `AND NOT EXISTS (
-         SELECT 1
-         FROM user_blocks ub
-         WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
-       )
-       AND NOT EXISTS (
-         SELECT 1
-         FROM user_blocks ub
-         WHERE ub.blocked_id = ? AND ub.blocker_id = u.id
-       )`
+    ? buildBidirectionalUserBlockFilterSql('u')
     : '';
   const blockParams = viewerId ? [viewerId, viewerId] : [];
 
@@ -515,21 +591,9 @@ starterPackRoutes.get('/directory', async (c) => {
          )`,
     ).bind(...blockParams),
     c.env.DB.prepare(
-      `SELECT sp.id, sp.owner_id, sp.title, sp.description, sp.created_at, sp.updated_at,
-              u.nickname AS creator_nickname,
-              u.avatar_seed AS creator_avatar_seed,
-              COALESCE(up.avatar_url, '') AS creator_avatar_url,
-              COALESCE(up.bio, '') AS creator_bio,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS creator_is_official,
-              COALESCE(oa.badge_label, '') AS creator_official_badge,
-              (SELECT COUNT(*)
-               FROM starter_pack_members spm
-               CROSS JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
-               WHERE spm.pack_id = sp.id) AS members_count
+      `SELECT ${STARTER_PACK_SELECT_COLUMNS}
        FROM starter_packs sp
-       CROSS JOIN users u ON u.id = sp.owner_id
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       ${STARTER_PACK_CREATOR_JOINS}
        WHERE u.status = 'active'
          AND u.is_private = 0
          ${blockFilterClause}
@@ -555,24 +619,10 @@ starterPackRoutes.get('/directory', async (c) => {
   const rows =
     page > totalPages ? [] : ((packsRes?.results ?? []) as StarterPackRow[]);
 
-  const previewMap = await loadPreviewMembersMap(
-    c.env.DB,
-    rows.map((r) => r.id),
+  const packs = await hydrateStarterPacksWithPreviewsAndHeaders(
+    c,
+    rows,
     viewerId,
-  );
-
-  const packs = rows.map((row) =>
-    serializePack(row, viewerId, {
-      previewMembers: previewMap.get(row.id) ?? [],
-    }),
-  );
-
-  c.header('Vary', 'Cookie');
-  c.header(
-    'Cache-Control',
-    viewerId
-      ? 'private, no-store'
-      : 'public, max-age=30, stale-while-revalidate=60',
   );
   return c.json({
     packs,
@@ -601,8 +651,7 @@ starterPackRoutes.get('/', async (c) => {
   if (viewerId && viewerId !== targetUserId) {
     const blocked = await hasBlockBetween(c.env.DB, viewerId, targetUserId);
     if (blocked) {
-      c.header('Vary', 'Cookie');
-      c.header('Cache-Control', 'private, no-store');
+      setStarterPackCacheHeaders(c, viewerId);
       return c.json({
         packs: [],
         total: 0,
@@ -612,22 +661,11 @@ starterPackRoutes.get('/', async (c) => {
   }
 
   const packsRes = await c.env.DB.prepare(
-    `SELECT sp.id, sp.owner_id, sp.title, sp.description, sp.created_at, sp.updated_at,
-            u.nickname AS creator_nickname,
-            u.avatar_seed AS creator_avatar_seed,
-            COALESCE(up.avatar_url, '') AS creator_avatar_url,
-            COALESCE(up.bio, '') AS creator_bio,
-            CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS creator_is_official,
-            COALESCE(oa.badge_label, '') AS creator_official_badge,
-            (SELECT COUNT(*)
-             FROM starter_pack_members spm
-             CROSS JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
-             WHERE spm.pack_id = sp.id) AS members_count
+    `SELECT ${STARTER_PACK_SELECT_COLUMNS}
      FROM starter_packs sp
-     JOIN users u ON u.id = sp.owner_id AND u.status = 'active'
-     LEFT JOIN user_profiles up ON up.user_id = u.id
-     LEFT JOIN official_accounts oa ON oa.user_id = u.id
+     ${STARTER_PACK_CREATOR_JOINS}
      WHERE sp.owner_id = ?
+       AND u.status = 'active'
      ORDER BY sp.updated_at DESC, sp.created_at DESC
      LIMIT ?`,
   )
@@ -635,24 +673,10 @@ starterPackRoutes.get('/', async (c) => {
     .all<StarterPackRow>();
 
   const rows = packsRes.results ?? [];
-  const previewMap = await loadPreviewMembersMap(
-    c.env.DB,
-    rows.map((r) => r.id),
+  const packs = await hydrateStarterPacksWithPreviewsAndHeaders(
+    c,
+    rows,
     viewerId,
-  );
-
-  const packs = rows.map((row) =>
-    serializePack(row, viewerId, {
-      previewMembers: previewMap.get(row.id) ?? [],
-    }),
-  );
-
-  c.header('Vary', 'Cookie');
-  c.header(
-    'Cache-Control',
-    viewerId
-      ? 'private, no-store'
-      : 'public, max-age=30, stale-while-revalidate=60',
   );
   return c.json({
     packs,
@@ -779,13 +803,7 @@ starterPackRoutes.get('/:id', async (c) => {
 
   const memberRows = await fetchPackMembers(c.env.DB, packId, viewerId);
 
-  c.header('Vary', 'Cookie');
-  c.header(
-    'Cache-Control',
-    viewerId
-      ? 'private, no-store'
-      : 'public, max-age=30, stale-while-revalidate=60',
-  );
+  setStarterPackCacheHeaders(c, viewerId);
   return c.json({
     pack: serializePack(packRow, viewerId, {
       membersCount: memberRows.length,
@@ -796,23 +814,16 @@ starterPackRoutes.get('/:id', async (c) => {
 
 // PATCH /api/starter-packs/:id - update starter pack metadata and/or members
 starterPackRoutes.patch('/:id', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录后再编辑关注包' }, 401);
-  }
-
-  const packId = c.req.param('id').trim();
-  if (!packId) {
-    return c.json({ error: '关注包 ID 无效' }, 400);
-  }
-
-  const existing = await fetchPackById(c.env.DB, packId);
-  if (!existing) {
-    return c.json({ error: '关注包不存在' }, 404);
-  }
-  if (existing.owner_id !== user.id) {
-    return c.json({ error: '无权编辑他人的关注包' }, 403);
-  }
+  const guard = await requireOwnedStarterPack(
+    c,
+    {
+      unauthenticated: '请先登录后再编辑关注包',
+      forbidden: '无权编辑他人的关注包',
+    },
+    { loadFullPack: true },
+  );
+  if (!guard.ok) return guard.response;
+  const { user, packId, pack: existing } = guard;
 
   const body = await c.req
     .json<{
@@ -907,28 +918,12 @@ starterPackRoutes.patch('/:id', async (c) => {
 
 // DELETE /api/starter-packs/:id - delete starter pack
 starterPackRoutes.delete('/:id', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录后再删除关注包' }, 401);
-  }
-
-  const packId = c.req.param('id').trim();
-  if (!packId) {
-    return c.json({ error: '关注包 ID 无效' }, 400);
-  }
-
-  const existing = await c.env.DB.prepare(
-    'SELECT id, owner_id FROM starter_packs WHERE id = ? LIMIT 1',
-  )
-    .bind(packId)
-    .first<{ id: string; owner_id: string }>();
-
-  if (!existing) {
-    return c.json({ error: '关注包不存在' }, 404);
-  }
-  if (existing.owner_id !== user.id) {
-    return c.json({ error: '无权删除他人的关注包' }, 403);
-  }
+  const guard = await requireOwnedStarterPack(c, {
+    unauthenticated: '请先登录后再删除关注包',
+    forbidden: '无权删除他人的关注包',
+  });
+  if (!guard.ok) return guard.response;
+  const { user, packId } = guard;
 
   await c.env.DB.batch([
     c.env.DB.prepare('DELETE FROM starter_pack_members WHERE pack_id = ?').bind(
@@ -944,28 +939,12 @@ starterPackRoutes.delete('/:id', async (c) => {
 
 // POST /api/starter-packs/:id/members - add a single member to starter pack
 starterPackRoutes.post('/:id/members', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录后再管理关注包成员' }, 401);
-  }
-
-  const packId = c.req.param('id').trim();
-  if (!packId) {
-    return c.json({ error: '关注包 ID 无效' }, 400);
-  }
-
-  const existing = await c.env.DB.prepare(
-    'SELECT id, owner_id FROM starter_packs WHERE id = ? LIMIT 1',
-  )
-    .bind(packId)
-    .first<{ id: string; owner_id: string }>();
-
-  if (!existing) {
-    return c.json({ error: '关注包不存在' }, 404);
-  }
-  if (existing.owner_id !== user.id) {
-    return c.json({ error: '无权修改他人的关注包成员' }, 403);
-  }
+  const guard = await requireOwnedStarterPack(c, {
+    unauthenticated: '请先登录后再管理关注包成员',
+    forbidden: '无权修改他人的关注包成员',
+  });
+  if (!guard.ok) return guard.response;
+  const { user, packId } = guard;
 
   const body = await c.req.json<{ userId?: unknown }>().catch(() => null);
   const targetUserId =
@@ -1049,29 +1028,18 @@ starterPackRoutes.post('/:id/members', async (c) => {
 
 // DELETE /api/starter-packs/:id/members/:userId - remove member from starter pack
 starterPackRoutes.delete('/:id/members/:userId', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录后再管理关注包成员' }, 401);
-  }
-
-  const packId = c.req.param('id').trim();
+  const guard = await requireOwnedStarterPack(
+    c,
+    {
+      unauthenticated: '请先登录后再管理关注包成员',
+      forbidden: '无权修改他人的关注包成员',
+      invalidId: '参数无效',
+    },
+    { extraRequiredParam: 'userId' },
+  );
+  if (!guard.ok) return guard.response;
+  const { packId } = guard;
   const targetUserId = c.req.param('userId').trim();
-  if (!packId || !targetUserId) {
-    return c.json({ error: '参数无效' }, 400);
-  }
-
-  const existing = await c.env.DB.prepare(
-    'SELECT id, owner_id FROM starter_packs WHERE id = ? LIMIT 1',
-  )
-    .bind(packId)
-    .first<{ id: string; owner_id: string }>();
-
-  if (!existing) {
-    return c.json({ error: '关注包不存在' }, 404);
-  }
-  if (existing.owner_id !== user.id) {
-    return c.json({ error: '无权修改他人的关注包成员' }, 403);
-  }
 
   const nowIso = new Date().toISOString();
   const [delRes] = await c.env.DB.batch([
