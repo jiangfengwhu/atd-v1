@@ -5904,7 +5904,51 @@ async function countHiddenItemsForPost(
   return Number(row?.total_hidden ?? 0);
 }
 
-postRoutes.post('/:id/comments/:commentId/hide', async (c) => {
+type ModerationSession = {
+  user: Awaited<ReturnType<typeof getSessionUser>>;
+  isAdmin: boolean;
+};
+
+type ModerationPostRow = {
+  id: string;
+  author_id: string;
+};
+
+type CommentModerationRow = {
+  id: string;
+  post_id: string;
+  author_id: string;
+  hidden_by_author: number;
+  hidden_at: string | null;
+};
+
+type ReplyModerationRow = CommentModerationRow & {
+  comment_id: string;
+  content: string;
+};
+
+type CommentModerationContext = ModerationSession & {
+  kind: 'comment';
+  postId: string;
+  commentId: string;
+  post: ModerationPostRow;
+  target: CommentModerationRow;
+  ticketEvent: { id: string } | null;
+};
+
+type ReplyModerationContext = ModerationSession & {
+  kind: 'reply';
+  postId: string;
+  commentId: string;
+  replyId: string;
+  post: ModerationPostRow;
+  target: ReplyModerationRow;
+  ticketEvent: null;
+};
+
+async function requireModerationSession(
+  c: Context<AppEnv>,
+): Promise<ModerationSession | Response> {
   const [user, isAdmin] = await Promise.all([
     getSessionUser(c),
     isConfiguredAdminSession(c),
@@ -5914,13 +5958,49 @@ postRoutes.post('/:id/comments/:commentId/hide', async (c) => {
     return c.json({ error: '请先登录' }, 401);
   }
 
-  const postId = c.req.param('id');
-  const commentId = c.req.param('commentId');
+  return { user, isAdmin };
+}
+
+function canAuthorOrAdminModerate(
+  session: ModerationSession,
+  postAuthorId: string,
+): boolean {
+  return (
+    session.isAdmin || Boolean(session.user && session.user.id === postAuthorId)
+  );
+}
+
+function canDeleteCommentOrReply(
+  session: ModerationSession,
+  postAuthorId: string,
+  targetAuthorId: string,
+): boolean {
+  return (
+    session.isAdmin ||
+    Boolean(
+      session.user &&
+        (session.user.id === targetAuthorId ||
+          session.user.id === postAuthorId),
+    )
+  );
+}
+
+async function loadCommentModerationContext(
+  c: Context<AppEnv>,
+  options?: { includeTicketEvent?: boolean },
+): Promise<CommentModerationContext | Response> {
+  const session = await requireModerationSession(c);
+  if (session instanceof Response) {
+    return session;
+  }
+
+  const postId = c.req.param('id') ?? '';
+  const commentId = c.req.param('commentId') ?? '';
 
   const [post, comment, ticketEvent] = await Promise.all([
     c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
       .bind(postId)
-      .first<{ id: string; author_id: string }>(),
+      .first<ModerationPostRow>(),
     c.env.DB.prepare(
       `SELECT id, post_id, author_id, COALESCE(hidden_by_author, 0) AS hidden_by_author, hidden_at
        FROM comments
@@ -5928,46 +6008,119 @@ postRoutes.post('/:id/comments/:commentId/hide', async (c) => {
        LIMIT 1`,
     )
       .bind(commentId, postId)
-      .first<{
-        id: string;
-        post_id: string;
-        author_id: string;
-        hidden_by_author: number;
-        hidden_at: string | null;
-      }>(),
-    c.env.DB.prepare(
-      'SELECT id FROM comment_ticket_events WHERE comment_id = ? LIMIT 1',
-    )
-      .bind(commentId)
-      .first<{ id: string }>(),
+      .first<CommentModerationRow>(),
+    options?.includeTicketEvent
+      ? c.env.DB.prepare(
+          'SELECT id FROM comment_ticket_events WHERE comment_id = ? LIMIT 1',
+        )
+          .bind(commentId)
+          .first<{ id: string }>()
+      : Promise.resolve(null),
   ]);
 
   if (!post || !comment) {
     return c.json({ error: '帖子或评论不存在' }, 404);
   }
 
-  const canHide = isAdmin || Boolean(user && user.id === post.author_id);
-  if (!canHide) {
-    return c.json({ error: '仅帖子作者或管理员可隐藏评论' }, 403);
+  return {
+    ...session,
+    kind: 'comment',
+    postId,
+    commentId,
+    post,
+    target: comment,
+    ticketEvent,
+  };
+}
+
+async function loadReplyModerationContext(
+  c: Context<AppEnv>,
+): Promise<ReplyModerationContext | Response> {
+  const session = await requireModerationSession(c);
+  if (session instanceof Response) {
+    return session;
   }
 
-  if (ticketEvent && !isAdmin) {
+  const postId = c.req.param('id') ?? '';
+  const commentId = c.req.param('commentId') ?? '';
+  const replyId = c.req.param('replyId') ?? '';
+
+  const [post, reply] = await Promise.all([
+    c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
+      .bind(postId)
+      .first<ModerationPostRow>(),
+    c.env.DB.prepare(
+      `SELECT id, comment_id, post_id, author_id, content, COALESCE(hidden_by_author, 0) AS hidden_by_author, hidden_at
+       FROM comment_replies
+       WHERE id = ? AND comment_id = ? AND post_id = ?
+       LIMIT 1`,
+    )
+      .bind(replyId, commentId, postId)
+      .first<ReplyModerationRow>(),
+  ]);
+
+  if (!post || !reply) {
+    return c.json({ error: '帖子或回复不存在' }, 404);
+  }
+
+  return {
+    ...session,
+    kind: 'reply',
+    postId,
+    commentId,
+    replyId,
+    post,
+    target: reply,
+    ticketEvent: null,
+  };
+}
+
+async function hideModerationTarget(
+  c: Context<AppEnv>,
+  kind: 'comment' | 'reply',
+): Promise<Response> {
+  const ctx =
+    kind === 'comment'
+      ? await loadCommentModerationContext(c, { includeTicketEvent: true })
+      : await loadReplyModerationContext(c);
+  if (ctx instanceof Response) {
+    return ctx;
+  }
+
+  if (!canAuthorOrAdminModerate(ctx, ctx.post.author_id)) {
+    return c.json(
+      {
+        error:
+          ctx.kind === 'comment'
+            ? '仅帖子作者或管理员可隐藏评论'
+            : '仅帖子作者或管理员可隐藏回复',
+      },
+      403,
+    );
+  }
+
+  if (ctx.kind === 'comment' && ctx.ticketEvent && !ctx.isAdmin) {
     return c.json(
       { error: '该评论关联了官方工单状态记录，仅管理员可隐藏' },
       403,
     );
   }
 
-  if (comment.hidden_by_author) {
+  const targetIds =
+    ctx.kind === 'reply'
+      ? { commentId: ctx.commentId, replyId: ctx.replyId }
+      : { commentId: ctx.commentId };
+
+  if (ctx.target.hidden_by_author) {
     return c.json({
       ok: true,
-      commentId,
+      ...targetIds,
       hiddenByAuthor: true,
-      hiddenAt: comment.hidden_at,
+      hiddenAt: ctx.target.hidden_at,
     });
   }
 
-  const hiddenCount = await countHiddenItemsForPost(c.env.DB, postId);
+  const hiddenCount = await countHiddenItemsForPost(c.env.DB, ctx.postId);
   if (hiddenCount >= MAX_HIDDEN_REPLIES_PER_POST) {
     return c.json(
       {
@@ -5978,326 +6131,152 @@ postRoutes.post('/:id/comments/:commentId/hide', async (c) => {
   }
 
   const nowIso = new Date().toISOString();
-  await c.env.DB.prepare(
-    `UPDATE comments
-     SET hidden_by_author = 1, hidden_at = ?
-     WHERE id = ? AND post_id = ?`,
-  )
-    .bind(nowIso, commentId, postId)
-    .run();
+  if (ctx.kind === 'comment') {
+    await c.env.DB.prepare(
+      `UPDATE comments
+       SET hidden_by_author = 1, hidden_at = ?
+       WHERE id = ? AND post_id = ?`,
+    )
+      .bind(nowIso, ctx.commentId, ctx.postId)
+      .run();
+  } else {
+    await c.env.DB.prepare(
+      `UPDATE comment_replies
+       SET hidden_by_author = 1, hidden_at = ?
+       WHERE id = ? AND comment_id = ? AND post_id = ?`,
+    )
+      .bind(nowIso, ctx.replyId, ctx.commentId, ctx.postId)
+      .run();
+  }
 
   return c.json({
     ok: true,
-    commentId,
+    ...targetIds,
     hiddenByAuthor: true,
     hiddenAt: nowIso,
   });
-});
+}
 
-postRoutes.delete('/:id/comments/:commentId/hide', async (c) => {
-  const [user, isAdmin] = await Promise.all([
-    getSessionUser(c),
-    isConfiguredAdminSession(c),
-  ]);
-
-  if (!user && !isAdmin) {
-    return c.json({ error: '请先登录' }, 401);
+async function unhideModerationTarget(
+  c: Context<AppEnv>,
+  kind: 'comment' | 'reply',
+): Promise<Response> {
+  const ctx =
+    kind === 'comment'
+      ? await loadCommentModerationContext(c)
+      : await loadReplyModerationContext(c);
+  if (ctx instanceof Response) {
+    return ctx;
   }
 
-  const postId = c.req.param('id');
-  const commentId = c.req.param('commentId');
-
-  const [post, comment] = await Promise.all([
-    c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
-      .bind(postId)
-      .first<{ id: string; author_id: string }>(),
-    c.env.DB.prepare(
-      'SELECT id, post_id FROM comments WHERE id = ? AND post_id = ? LIMIT 1',
-    )
-      .bind(commentId, postId)
-      .first<{ id: string; post_id: string }>(),
-  ]);
-
-  if (!post || !comment) {
-    return c.json({ error: '帖子或评论不存在' }, 404);
-  }
-
-  const canUnhide = isAdmin || Boolean(user && user.id === post.author_id);
-  if (!canUnhide) {
-    return c.json({ error: '仅帖子作者或管理员可取消隐藏评论' }, 403);
-  }
-
-  await c.env.DB.prepare(
-    `UPDATE comments
-     SET hidden_by_author = 0, hidden_at = NULL
-     WHERE id = ? AND post_id = ?`,
-  )
-    .bind(commentId, postId)
-    .run();
-
-  return c.json({
-    ok: true,
-    commentId,
-    hiddenByAuthor: false,
-    hiddenAt: null,
-  });
-});
-
-postRoutes.post('/:id/comments/:commentId/replies/:replyId/hide', async (c) => {
-  const [user, isAdmin] = await Promise.all([
-    getSessionUser(c),
-    isConfiguredAdminSession(c),
-  ]);
-
-  if (!user && !isAdmin) {
-    return c.json({ error: '请先登录' }, 401);
-  }
-
-  const postId = c.req.param('id');
-  const commentId = c.req.param('commentId');
-  const replyId = c.req.param('replyId');
-
-  const [post, reply] = await Promise.all([
-    c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
-      .bind(postId)
-      .first<{ id: string; author_id: string }>(),
-    c.env.DB.prepare(
-      `SELECT id, comment_id, post_id, author_id, COALESCE(hidden_by_author, 0) AS hidden_by_author, hidden_at
-       FROM comment_replies
-       WHERE id = ? AND comment_id = ? AND post_id = ?
-       LIMIT 1`,
-    )
-      .bind(replyId, commentId, postId)
-      .first<{
-        id: string;
-        comment_id: string;
-        post_id: string;
-        author_id: string;
-        hidden_by_author: number;
-        hidden_at: string | null;
-      }>(),
-  ]);
-
-  if (!post || !reply) {
-    return c.json({ error: '帖子或回复不存在' }, 404);
-  }
-
-  const canHide = isAdmin || Boolean(user && user.id === post.author_id);
-  if (!canHide) {
-    return c.json({ error: '仅帖子作者或管理员可隐藏回复' }, 403);
-  }
-
-  if (reply.hidden_by_author) {
-    return c.json({
-      ok: true,
-      commentId,
-      replyId,
-      hiddenByAuthor: true,
-      hiddenAt: reply.hidden_at,
-    });
-  }
-
-  const hiddenCount = await countHiddenItemsForPost(c.env.DB, postId);
-  if (hiddenCount >= MAX_HIDDEN_REPLIES_PER_POST) {
+  if (!canAuthorOrAdminModerate(ctx, ctx.post.author_id)) {
     return c.json(
       {
-        error: `单篇帖子最多可隐藏 ${MAX_HIDDEN_REPLIES_PER_POST} 条评论或回复`,
+        error:
+          ctx.kind === 'comment'
+            ? '仅帖子作者或管理员可取消隐藏评论'
+            : '仅帖子作者或管理员可取消隐藏回复',
       },
-      400,
+      403,
     );
   }
 
-  const nowIso = new Date().toISOString();
-  await c.env.DB.prepare(
-    `UPDATE comment_replies
-     SET hidden_by_author = 1, hidden_at = ?
-     WHERE id = ? AND comment_id = ? AND post_id = ?`,
-  )
-    .bind(nowIso, replyId, commentId, postId)
-    .run();
-
-  return c.json({
-    ok: true,
-    commentId,
-    replyId,
-    hiddenByAuthor: true,
-    hiddenAt: nowIso,
-  });
-});
-
-postRoutes.delete(
-  '/:id/comments/:commentId/replies/:replyId/hide',
-  async (c) => {
-    const [user, isAdmin] = await Promise.all([
-      getSessionUser(c),
-      isConfiguredAdminSession(c),
-    ]);
-
-    if (!user && !isAdmin) {
-      return c.json({ error: '请先登录' }, 401);
-    }
-
-    const postId = c.req.param('id');
-    const commentId = c.req.param('commentId');
-    const replyId = c.req.param('replyId');
-
-    const [post, reply] = await Promise.all([
-      c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
-        .bind(postId)
-        .first<{ id: string; author_id: string }>(),
-      c.env.DB.prepare(
-        `SELECT id, comment_id, post_id
-         FROM comment_replies
-         WHERE id = ? AND comment_id = ? AND post_id = ?
-         LIMIT 1`,
-      )
-        .bind(replyId, commentId, postId)
-        .first<{ id: string; comment_id: string; post_id: string }>(),
-    ]);
-
-    if (!post || !reply) {
-      return c.json({ error: '帖子或回复不存在' }, 404);
-    }
-
-    const canUnhide = isAdmin || Boolean(user && user.id === post.author_id);
-    if (!canUnhide) {
-      return c.json({ error: '仅帖子作者或管理员可取消隐藏回复' }, 403);
-    }
-
+  if (ctx.kind === 'comment') {
+    await c.env.DB.prepare(
+      `UPDATE comments
+       SET hidden_by_author = 0, hidden_at = NULL
+       WHERE id = ? AND post_id = ?`,
+    )
+      .bind(ctx.commentId, ctx.postId)
+      .run();
+  } else {
     await c.env.DB.prepare(
       `UPDATE comment_replies
        SET hidden_by_author = 0, hidden_at = NULL
        WHERE id = ? AND comment_id = ? AND post_id = ?`,
     )
-      .bind(replyId, commentId, postId)
+      .bind(ctx.replyId, ctx.commentId, ctx.postId)
       .run();
+  }
 
-    return c.json({
-      ok: true,
-      commentId,
-      replyId,
-      hiddenByAuthor: false,
-      hiddenAt: null,
-    });
-  },
+  const targetIds =
+    ctx.kind === 'reply'
+      ? { commentId: ctx.commentId, replyId: ctx.replyId }
+      : { commentId: ctx.commentId };
+
+  return c.json({
+    ok: true,
+    ...targetIds,
+    hiddenByAuthor: false,
+    hiddenAt: null,
+  });
+}
+
+postRoutes.post('/:id/comments/:commentId/hide', (c) =>
+  hideModerationTarget(c, 'comment'),
+);
+
+postRoutes.delete('/:id/comments/:commentId/hide', (c) =>
+  unhideModerationTarget(c, 'comment'),
+);
+
+postRoutes.post('/:id/comments/:commentId/replies/:replyId/hide', (c) =>
+  hideModerationTarget(c, 'reply'),
+);
+
+postRoutes.delete('/:id/comments/:commentId/replies/:replyId/hide', (c) =>
+  unhideModerationTarget(c, 'reply'),
 );
 
 postRoutes.delete('/:id/comments/:commentId', async (c) => {
-  const [user, isAdmin] = await Promise.all([
-    getSessionUser(c),
-    isConfiguredAdminSession(c),
-  ]);
-
-  if (!user && !isAdmin) {
-    return c.json({ error: '请先登录' }, 401);
+  const ctx = await loadCommentModerationContext(c, {
+    includeTicketEvent: true,
+  });
+  if (ctx instanceof Response) {
+    return ctx;
   }
 
-  const postId = c.req.param('id');
-  const commentId = c.req.param('commentId');
-
-  const [post, comment, ticketEvent] = await Promise.all([
-    c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
-      .bind(postId)
-      .first<{ id: string; author_id: string }>(),
-    c.env.DB.prepare(
-      'SELECT id, post_id, author_id FROM comments WHERE id = ? AND post_id = ? LIMIT 1',
-    )
-      .bind(commentId, postId)
-      .first<{ id: string; post_id: string; author_id: string }>(),
-    c.env.DB.prepare(
-      'SELECT id FROM comment_ticket_events WHERE comment_id = ? LIMIT 1',
-    )
-      .bind(commentId)
-      .first<{ id: string }>(),
-  ]);
-
-  if (!post || !comment) {
-    return c.json({ error: '帖子或评论不存在' }, 404);
-  }
-
-  if (ticketEvent && !isAdmin) {
+  if (ctx.ticketEvent && !ctx.isAdmin) {
     return c.json(
       { error: '该评论关联了官方工单状态记录，仅管理员可删除' },
       403,
     );
   }
 
-  const canDelete =
-    isAdmin ||
-    Boolean(
-      user && (user.id === comment.author_id || user.id === post.author_id),
-    );
-  if (!canDelete) {
+  if (!canDeleteCommentOrReply(ctx, ctx.post.author_id, ctx.target.author_id)) {
     return c.json({ error: '无权删除该评论' }, 403);
   }
 
   const { deletedCount, deletedRepliesCount, commentsCount } =
-    await deleteCommentCascade(c.env, postId, commentId, c);
+    await deleteCommentCascade(c.env, ctx.postId, ctx.commentId, c);
 
   return c.json({
     ok: true,
     deletedCount,
-    deletedCommentId: commentId,
+    deletedCommentId: ctx.commentId,
     deletedRepliesCount,
     commentsCount,
   });
 });
 
 postRoutes.delete('/:id/comments/:commentId/replies/:replyId', async (c) => {
-  const [user, isAdmin] = await Promise.all([
-    getSessionUser(c),
-    isConfiguredAdminSession(c),
-  ]);
-
-  if (!user && !isAdmin) {
-    return c.json({ error: '请先登录' }, 401);
+  const ctx = await loadReplyModerationContext(c);
+  if (ctx instanceof Response) {
+    return ctx;
   }
 
-  const postId = c.req.param('id');
-  const commentId = c.req.param('commentId');
-  const replyId = c.req.param('replyId');
-
-  const [post, reply] = await Promise.all([
-    c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
-      .bind(postId)
-      .first<{ id: string; author_id: string }>(),
-    c.env.DB.prepare(
-      `SELECT id, comment_id, post_id, author_id, content
-       FROM comment_replies
-       WHERE id = ? AND comment_id = ? AND post_id = ?
-       LIMIT 1`,
-    )
-      .bind(replyId, commentId, postId)
-      .first<{
-        id: string;
-        comment_id: string;
-        post_id: string;
-        author_id: string;
-        content: string;
-      }>(),
-  ]);
-
-  if (!post || !reply) {
-    return c.json({ error: '帖子或回复不存在' }, 404);
-  }
-
-  const canDelete =
-    isAdmin ||
-    Boolean(
-      user && (user.id === reply.author_id || user.id === post.author_id),
-    );
-  if (!canDelete) {
+  if (!canDeleteCommentOrReply(ctx, ctx.post.author_id, ctx.target.author_id)) {
     return c.json({ error: '无权删除该回复' }, 403);
   }
 
   const { deletedCount, commentsCount } = await deleteCommentReplyCascade(
     c.env,
     {
-      postId,
-      commentId,
-      replyId,
-      replyAuthorId: reply.author_id,
-      replyContent: reply.content,
+      postId: ctx.postId,
+      commentId: ctx.commentId,
+      replyId: ctx.replyId,
+      replyAuthorId: ctx.target.author_id,
+      replyContent: ctx.target.content,
     },
     c,
   );
@@ -6305,8 +6284,8 @@ postRoutes.delete('/:id/comments/:commentId/replies/:replyId', async (c) => {
   return c.json({
     ok: true,
     deletedCount,
-    deletedReplyId: replyId,
-    commentId,
+    deletedReplyId: ctx.replyId,
+    commentId: ctx.commentId,
     commentsCount,
   });
 });
