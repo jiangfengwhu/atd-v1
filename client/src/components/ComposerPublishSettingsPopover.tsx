@@ -340,7 +340,7 @@ export function ComposerPublishSettingsPopover({
                       onClick={onDisableSchedule}
                       className="text-[11px] font-medium text-ink-muted hover:text-ink-primary"
                     >
-                      改为立即发布
+                      {editingScheduledId ? '退出定时编辑' : '改为立即发布'}
                     </button>
                   </div>
                 </div>

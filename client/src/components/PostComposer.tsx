@@ -911,6 +911,16 @@ export function PostComposer({
   const [editingScheduledId, setEditingScheduledId] = React.useState<
     string | null
   >(null);
+  const [stashedDraftContext, setStashedDraftContext] = React.useState<
+    | { mode: 'multi'; draftId: string }
+    | { mode: 'single'; draftKey: string }
+    | null
+  >(null);
+  const stashedDraftContextRef = React.useRef<
+    | { mode: 'multi'; draftId: string }
+    | { mode: 'single'; draftKey: string }
+    | null
+  >(null);
   const [restoredQuotedPost, setRestoredQuotedPost] =
     React.useState<QuotedPostSummary | null>(null);
   const propQuotedPostSummary = React.useMemo(
@@ -1027,7 +1037,13 @@ export function PostComposer({
     }
   };
 
+  const exitScheduledEditSessionRef = React.useRef<() => void>(() => undefined);
+
   const handleDisableSchedule = () => {
+    if (draftStateRef.current.editingScheduledId) {
+      exitScheduledEditSessionRef.current();
+      return;
+    }
     setScheduleEnabled(false);
     setEditingScheduledId(null);
     setSuspendedSchedule(null);
@@ -1043,6 +1059,8 @@ export function PostComposer({
     setThreadPosts([primaryPost]);
     setActivePostIndex(0);
     setScheduledAtLocal(suspendedSchedule.scheduledAtLocal);
+    draftStateRef.current.editingScheduledId =
+      suspendedSchedule.editingScheduledId;
     setEditingScheduledId(suspendedSchedule.editingScheduledId);
     setScheduleEnabled(true);
     setSuspendedSchedule(null);
@@ -1079,6 +1097,7 @@ export function PostComposer({
     isMultiDraftMode,
     draftKey,
     activeDraftId,
+    editingScheduledId,
     threadPosts,
     activePostIndex: safeActiveIndex,
     visibility,
@@ -1091,6 +1110,7 @@ export function PostComposer({
     isMultiDraftMode,
     draftKey,
     activeDraftId,
+    editingScheduledId,
     threadPosts,
     activePostIndex: safeActiveIndex,
     visibility,
@@ -1315,69 +1335,17 @@ export function PostComposer({
   scheduleCloudDraftSyncRef.current = scheduleCloudDraftSync;
 
   const resetPostQueue = threadQueues.resetPost;
-
-  const handleEditScheduledItem = React.useCallback(
-    (item: ScheduledPostItem) => {
-      cancelPendingDraftSave();
-      skipNextPersistRef.current = true;
-      const pollOpts =
-        item.poll && item.poll.options.length >= MIN_POLL_OPTIONS
-          ? item.poll.options.map((label) => createPollOption(label))
-          : createInitialPollOptions();
-      const singlePost: ComposerPostItem = {
-        ...createComposerPostItem(item.content, []),
-        cwEnabled: Boolean(item.contentWarning),
-        contentWarning: item.contentWarning || '',
-        isSensitive: Boolean(item.isSensitive),
-        sensitiveManualOverride: Boolean(item.isSensitive),
-        pollEnabled: Boolean(item.poll),
-        pollOptions: pollOpts,
-        pollMultiple: Boolean(item.poll?.multiple),
-        pollDurationSeconds: item.poll?.durationSeconds ?? 86400,
-      };
-      const restoredImages: InitialMediaImage[] =
-        item.images.length > 0
-          ? item.images.map((img) => {
-              const focus = normalizeImageFocus(img.focus);
-              return {
-                url: img.url,
-                alt: img.alt || '',
-                ...(focus && !isDefaultImageFocus(focus) ? { focus } : {}),
-              };
-            })
-          : item.imageUrl
-            ? [{ url: item.imageUrl, alt: '' }]
-            : [];
-      disposeAllQueues();
-      if (restoredImages.length > 0) {
-        resetPostQueue(singlePost.id, restoredImages);
-      }
-      setThreadPosts([singlePost]);
-      setActivePostIndex(0);
-      setRestoredQuotedPost(item.quotedPost ?? null);
-      setVisibility(item.visibility);
-      setReplyPolicy(item.replyPolicy);
-      setQuotePolicy(item.quotePolicy ?? 'everyone');
-      setLanguage(item.language ?? '');
-      setEditingScheduledId(item.id);
-      setScheduleEnabled(true);
-      setSuspendedSchedule(null);
-      setPublishSettingsOpen(true);
-      const existingMs = Date.parse(item.scheduledAt);
-      const nextDate =
-        Number.isFinite(existingMs) && existingMs > Date.now() + 5 * 60 * 1000
-          ? new Date(existingMs)
-          : getDefaultScheduledDate();
-      setScheduledAtLocal(toDateTimeLocalValue(nextDate));
-      setError(null);
-      setScheduleSuccessNotice(null);
-      textareaRef.current?.focus();
-    },
-    [cancelPendingDraftSave, disposeAllQueues, resetPostQueue],
-  );
+  const getPostQueueItems = threadQueues.getItems;
 
   const persistDraftNow = React.useCallback(
     (forceEvenWithoutTimer = false): boolean => {
+      if (draftStateRef.current.editingScheduledId) {
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        return true;
+      }
       if (!forceEvenWithoutTimer && saveTimerRef.current === null) {
         return true;
       }
@@ -1474,6 +1442,219 @@ export function PostComposer({
     ],
   );
 
+  const restoreStashedDraftOrReset = React.useCallback(() => {
+    const stashed = stashedDraftContextRef.current;
+    stashedDraftContextRef.current = null;
+    setStashedDraftContext(null);
+    skipNextPersistRef.current = true;
+    autoPrefilledTextRef.current = null;
+    setLanguage(
+      resolveInitialComposerLanguage({
+        id: userId,
+        defaultPostLanguage,
+      }),
+    );
+
+    if (stashed?.mode === 'multi' && isMultiDraftMode && userId) {
+      const store = readPostDraftList(userId);
+      const target = store.drafts.find((d) => d.id === stashed.draftId) ?? null;
+      if (target) {
+        const res = switchActivePostDraft(userId, target.id, instanceId);
+        draftStateRef.current.activeDraftId = target.id;
+        setActiveDraftId(target.id);
+        setSavedDrafts(res.store.drafts);
+        applyDraftFields(res.draft ?? target);
+        setRestoredDraft(true);
+        setDraftSaveFailed(false);
+        setDraftActionNotice(null);
+        return;
+      }
+      setSavedDrafts(store.drafts);
+    } else if (
+      stashed?.mode === 'single' &&
+      !isMultiDraftMode &&
+      stashed.draftKey === draftKey
+    ) {
+      const saved = readPostDraft(draftKey);
+      if (saved) {
+        applyDraftFields(saved);
+        setRestoredDraft(true);
+        setDraftSaveFailed(false);
+        setDraftActionNotice(null);
+        return;
+      }
+    }
+
+    draftStateRef.current.activeDraftId = null;
+    setActiveDraftId(null);
+    applyDraftFields(null);
+    setRestoredDraft(false);
+    setDraftSaveFailed(false);
+    setDraftActionNotice(null);
+  }, [
+    userId,
+    defaultPostLanguage,
+    isMultiDraftMode,
+    draftKey,
+    instanceId,
+    applyDraftFields,
+  ]);
+
+  const exitScheduledEditSession = React.useCallback(() => {
+    cancelPendingDraftSave();
+    skipNextPersistRef.current = true;
+    draftStateRef.current.editingScheduledId = null;
+    setEditingScheduledId(null);
+    setScheduleEnabled(false);
+    setSuspendedSchedule(null);
+    setRestoredQuotedPost(null);
+    setPublishSettingsOpen(false);
+    setError(null);
+    setScheduleSuccessNotice(null);
+    restoreStashedDraftOrReset();
+    textareaRef.current?.focus();
+  }, [cancelPendingDraftSave, restoreStashedDraftOrReset]);
+
+  exitScheduledEditSessionRef.current = exitScheduledEditSession;
+
+  const handleEditScheduledItem = React.useCallback(
+    (item: ScheduledPostItem) => {
+      const hasInProgressUploads = threadPostsRef.current.some((postItem) =>
+        getPostQueueItems(postItem.id).some(
+          (img) =>
+            img.status === 'compressing' ||
+            img.status === 'queued' ||
+            img.status === 'uploading',
+        ),
+      );
+      if (hasInProgressUploads) {
+        setError(
+          '当前草稿有媒体正在上传，请等待上传完成或先取消上传后再编辑定时动态',
+        );
+        return;
+      }
+
+      if (!draftStateRef.current.editingScheduledId) {
+        const s = draftStateRef.current;
+        const payload = buildDraftPayloadFromRef();
+        const primary = s.threadPosts[0];
+        const hasExtraConfig = hasExtraComposerConfig(
+          s.threadPosts,
+          s.visibility,
+          s.defaultVisibility,
+          s.replyPolicy,
+          s.quotePolicy,
+        );
+        const isUnmodifiedPrefill =
+          s.threadPosts.length === 1 &&
+          autoPrefilledTextRef.current !== null &&
+          primary?.content === autoPrefilledTextRef.current &&
+          !hasExtraConfig;
+
+        if (
+          !isUnmodifiedPrefill &&
+          hasPostDraftContent(payload, s.defaultVisibility)
+        ) {
+          persistDraftNow(true);
+          const flushedDraftId = draftStateRef.current.activeDraftId;
+          if (s.isMultiDraftMode && s.userId && flushedDraftId) {
+            const nextStashed = {
+              mode: 'multi' as const,
+              draftId: flushedDraftId,
+            };
+            stashedDraftContextRef.current = nextStashed;
+            setStashedDraftContext(nextStashed);
+          } else if (!s.isMultiDraftMode && s.draftKey) {
+            const nextStashed = {
+              mode: 'single' as const,
+              draftKey: s.draftKey,
+            };
+            stashedDraftContextRef.current = nextStashed;
+            setStashedDraftContext(nextStashed);
+          } else {
+            stashedDraftContextRef.current = null;
+            setStashedDraftContext(null);
+          }
+        } else {
+          cancelPendingDraftSave();
+          stashedDraftContextRef.current = null;
+          setStashedDraftContext(null);
+        }
+
+        draftStateRef.current.activeDraftId = null;
+        setActiveDraftId(null);
+      } else {
+        cancelPendingDraftSave();
+      }
+
+      draftStateRef.current.editingScheduledId = item.id;
+      skipNextPersistRef.current = true;
+      autoPrefilledTextRef.current = null;
+      const pollOpts =
+        item.poll && item.poll.options.length >= MIN_POLL_OPTIONS
+          ? item.poll.options.map((label) => createPollOption(label))
+          : createInitialPollOptions();
+      const singlePost: ComposerPostItem = {
+        ...createComposerPostItem(item.content, []),
+        cwEnabled: Boolean(item.contentWarning),
+        contentWarning: item.contentWarning || '',
+        isSensitive: Boolean(item.isSensitive),
+        sensitiveManualOverride: Boolean(item.isSensitive),
+        pollEnabled: Boolean(item.poll),
+        pollOptions: pollOpts,
+        pollMultiple: Boolean(item.poll?.multiple),
+        pollDurationSeconds: item.poll?.durationSeconds ?? 86400,
+      };
+      const restoredImages: InitialMediaImage[] =
+        item.images.length > 0
+          ? item.images.map((img) => {
+              const focus = normalizeImageFocus(img.focus);
+              return {
+                url: img.url,
+                alt: img.alt || '',
+                ...(focus && !isDefaultImageFocus(focus) ? { focus } : {}),
+              };
+            })
+          : item.imageUrl
+            ? [{ url: item.imageUrl, alt: '' }]
+            : [];
+      disposeAllQueues();
+      if (restoredImages.length > 0) {
+        resetPostQueue(singlePost.id, restoredImages);
+      }
+      setThreadPosts([singlePost]);
+      setActivePostIndex(0);
+      setRestoredQuotedPost(item.quotedPost ?? null);
+      setVisibility(item.visibility);
+      setReplyPolicy(item.replyPolicy);
+      setQuotePolicy(item.quotePolicy ?? 'everyone');
+      setLanguage(item.language ?? '');
+      setEditingScheduledId(item.id);
+      setScheduleEnabled(true);
+      setSuspendedSchedule(null);
+      setRestoredDraft(false);
+      setDraftsPanelOpen(false);
+      setPublishSettingsOpen(true);
+      const existingMs = Date.parse(item.scheduledAt);
+      const nextDate =
+        Number.isFinite(existingMs) && existingMs > Date.now() + 5 * 60 * 1000
+          ? new Date(existingMs)
+          : getDefaultScheduledDate();
+      setScheduledAtLocal(toDateTimeLocalValue(nextDate));
+      setError(null);
+      setScheduleSuccessNotice(null);
+      textareaRef.current?.focus();
+    },
+    [
+      getPostQueueItems,
+      buildDraftPayloadFromRef,
+      persistDraftNow,
+      cancelPendingDraftSave,
+      disposeAllQueues,
+      resetPostQueue,
+    ],
+  );
+
   const flushPendingDraftSave = React.useCallback(() => {
     void persistDraftNow(false);
   }, [persistDraftNow]);
@@ -1495,6 +1676,13 @@ export function PostComposer({
     flushPendingDraftSave();
     prevDraftKeyRef.current = draftKey;
     skipNextPersistRef.current = true;
+    draftStateRef.current.editingScheduledId = null;
+    setEditingScheduledId(null);
+    setScheduleEnabled(false);
+    setSuspendedSchedule(null);
+    setRestoredQuotedPost(null);
+    stashedDraftContextRef.current = null;
+    setStashedDraftContext(null);
     setDraftsPanelOpen(false);
     setDraftSaveFailed(false);
     setDraftActionNotice(null);
@@ -1552,6 +1740,7 @@ export function PostComposer({
   React.useEffect(() => {
     if (prevInitialTagPrefixRef.current === initialTagPrefix) return;
     prevInitialTagPrefixRef.current = initialTagPrefix;
+    if (draftStateRef.current.editingScheduledId) return;
 
     const currentPosts = threadPostsRef.current;
     const hasExtraConfig = hasExtraComposerConfig(
@@ -1622,6 +1811,11 @@ export function PostComposer({
       isFirstPersistRenderRef.current = false;
       return;
     }
+    if (editingScheduledId || draftStateRef.current.editingScheduledId) {
+      cancelPendingDraftSave();
+      skipNextPersistRef.current = false;
+      return;
+    }
     if (skipNextPersistRef.current) {
       skipNextPersistRef.current = false;
       return;
@@ -1674,6 +1868,7 @@ export function PostComposer({
     cancelPendingDraftSave();
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
+      if (draftStateRef.current.editingScheduledId) return;
       const latestPayload = buildDraftPayloadFromRef();
       if (isMultiDraftMode && userId) {
         const res = savePostDraftToList(userId, latestPayload, {
@@ -1703,6 +1898,7 @@ export function PostComposer({
     userId,
     isMultiDraftMode,
     activeDraftId,
+    editingScheduledId,
     visibility,
     defaultVisibility,
     replyPolicy,
@@ -1852,6 +2048,12 @@ export function PostComposer({
       nextDraftId?: string | null,
       nextDrafts?: SavedPostDraft[],
     ) => {
+      if (draftStateRef.current.editingScheduledId) {
+        if (Array.isArray(nextDrafts)) {
+          setSavedDrafts(nextDrafts);
+        }
+        return;
+      }
       cancelPendingDraftSave();
       skipNextPersistRef.current = true;
       autoPrefilledTextRef.current = null;
@@ -2295,16 +2497,36 @@ export function PostComposer({
   ]);
 
   const resetForm = () => {
+    const wasEditingScheduled = Boolean(
+      draftStateRef.current.editingScheduledId,
+    );
     cancelPendingDraftSave();
     skipNextPersistRef.current = true;
     autoPrefilledTextRef.current = null;
-    applyDraftFields(null);
-    setRestoredDraft(false);
     setDraftSaveFailed(false);
     setDraftActionNotice(null);
     setDraftsPanelOpen(false);
     setImageNotice(null);
     setCropTargetId(null);
+    setRestoredQuotedPost(null);
+    setScheduleEnabled(false);
+    draftStateRef.current.editingScheduledId = null;
+    setEditingScheduledId(null);
+    setSuspendedSchedule(null);
+    setPublishSettingsOpen(false);
+    dragDepthRef.current = 0;
+    setIsDragging(false);
+    setError(null);
+    resetMentionState();
+    resetHashtagState();
+
+    if (wasEditingScheduled) {
+      restoreStashedDraftOrReset();
+      return;
+    }
+
+    applyDraftFields(null);
+    setRestoredDraft(false);
     setVisibility(
       quotedPost?.visibility === 'followers'
         ? 'followers'
@@ -2316,16 +2538,6 @@ export function PostComposer({
         defaultPostLanguage,
       }),
     );
-    setRestoredQuotedPost(null);
-    setScheduleEnabled(false);
-    setEditingScheduledId(null);
-    setSuspendedSchedule(null);
-    setPublishSettingsOpen(false);
-    dragDepthRef.current = 0;
-    setIsDragging(false);
-    setError(null);
-    resetMentionState();
-    resetHashtagState();
     if (isMultiDraftMode && userId) {
       const currentActiveId = draftStateRef.current.activeDraftId;
       if (currentActiveId) {
@@ -2336,6 +2548,7 @@ export function PostComposer({
           instanceId,
         );
         deleteCloudDraftFireAndForget(userId, currentActiveId);
+        draftStateRef.current.activeDraftId = null;
         setActiveDraftId(null);
         setSavedDrafts(res.store.drafts);
         clearConflictForDraftId(currentActiveId);
@@ -2348,6 +2561,10 @@ export function PostComposer({
   };
 
   const handleClearDraft = React.useCallback(() => {
+    if (draftStateRef.current.editingScheduledId) {
+      exitScheduledEditSession();
+      return;
+    }
     cancelPendingDraftSave();
     cancelPendingCloudSync();
     skipNextPersistRef.current = true;
@@ -2388,6 +2605,7 @@ export function PostComposer({
     pendingCaretRef.current = 0;
     textareaRef.current?.focus();
   }, [
+    exitScheduledEditSession,
     cancelPendingDraftSave,
     cancelPendingCloudSync,
     clearConflictForDraftId,
@@ -2415,7 +2633,14 @@ export function PostComposer({
   }, [draftActionsRef, persistDraftNow, handleClearDraft]);
 
   const handleSaveAsNewDraft = () => {
-    if (!isMultiDraftMode || !userId || !hasDraftChanges) return;
+    if (
+      !isMultiDraftMode ||
+      !userId ||
+      !hasDraftChanges ||
+      draftStateRef.current.editingScheduledId
+    ) {
+      return;
+    }
     cancelPendingDraftSave();
     cancelPendingCloudSync();
     const payload = buildDraftPayloadFromRef();
@@ -2438,12 +2663,25 @@ export function PostComposer({
 
   const handleSelectSavedDraft = (targetId: string) => {
     if (!isMultiDraftMode || !userId) return;
-    if (targetId === activeDraftId) {
+    if (
+      !draftStateRef.current.editingScheduledId &&
+      targetId === activeDraftId
+    ) {
       setDraftsPanelOpen(false);
       return;
     }
-    // Flush current draft before switching
-    if (hasDraftChanges) {
+    if (draftStateRef.current.editingScheduledId) {
+      cancelPendingDraftSave();
+      draftStateRef.current.editingScheduledId = null;
+      setEditingScheduledId(null);
+      setScheduleEnabled(false);
+      setSuspendedSchedule(null);
+      setRestoredQuotedPost(null);
+      setPublishSettingsOpen(false);
+      stashedDraftContextRef.current = null;
+      setStashedDraftContext(null);
+    } else if (hasDraftChanges) {
+      // Flush current draft before switching
       persistDraftNow(true);
     } else {
       cancelPendingDraftSave();
@@ -2465,7 +2703,17 @@ export function PostComposer({
 
   const handleCreateBlankDraft = () => {
     if (!isMultiDraftMode || !userId) return;
-    if (hasDraftChanges) {
+    if (draftStateRef.current.editingScheduledId) {
+      cancelPendingDraftSave();
+      draftStateRef.current.editingScheduledId = null;
+      setEditingScheduledId(null);
+      setScheduleEnabled(false);
+      setSuspendedSchedule(null);
+      setRestoredQuotedPost(null);
+      setPublishSettingsOpen(false);
+      stashedDraftContextRef.current = null;
+      setStashedDraftContext(null);
+    } else if (hasDraftChanges) {
       persistDraftNow(true);
     } else {
       cancelPendingDraftSave();
@@ -2487,6 +2735,13 @@ export function PostComposer({
 
   const handleDeleteSavedDraft = (targetId: string) => {
     if (!isMultiDraftMode || !userId) return;
+    if (
+      stashedDraftContextRef.current?.mode === 'multi' &&
+      stashedDraftContextRef.current.draftId === targetId
+    ) {
+      stashedDraftContextRef.current = null;
+      setStashedDraftContext(null);
+    }
     const isTargetActive = targetId === activeDraftId;
     if (isTargetActive) {
       cancelPendingDraftSave();
@@ -2702,6 +2957,10 @@ export function PostComposer({
       submitting ||
       compressingImage
     ) {
+      return;
+    }
+    if (editingScheduledId || draftStateRef.current.editingScheduledId) {
+      setError('编辑定时动态期间暂不支持添加串联动态');
       return;
     }
     if (scheduleEnabled) {
@@ -3536,6 +3795,34 @@ export function PostComposer({
           )}
 
           <div className="min-w-0 flex-1 space-y-2.5">
+            {editingScheduledId && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="composer-editing-scheduled-banner"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/40 bg-accent-soft/70 px-3 py-2 text-xs text-accent-text"
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+                  <span className="font-medium leading-relaxed">
+                    {stashedDraftContext
+                      ? '正在编辑定时动态，原草稿已暂存'
+                      : '正在编辑定时动态（不影响已保存草稿）'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="composer-exit-scheduled-edit-btn"
+                  disabled={submitting}
+                  onClick={handleDisableSchedule}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent/35 bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-accent-text transition hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
+                >
+                  <X className="h-3 w-3" />
+                  <span>退出定时编辑</span>
+                </button>
+              </div>
+            )}
+
             {(restoredDraft ||
               showTopicInsertHint ||
               Boolean(activeDraftConflict) ||
@@ -3598,10 +3885,12 @@ export function PostComposer({
                       <>
                         <FileText className="h-3.5 w-3.5 shrink-0 text-accent-text" />
                         <span className="truncate font-medium">
-                          {draftActionNotice ||
-                            (hasDraftChanges
-                              ? '草稿已自动保存'
-                              : '定时发布队列就绪')}
+                          {editingScheduledId
+                            ? '定时编辑不覆盖草稿'
+                            : draftActionNotice ||
+                              (hasDraftChanges
+                                ? '草稿已自动保存'
+                                : '定时发布队列就绪')}
                         </span>
                       </>
                     )}
@@ -3684,6 +3973,7 @@ export function PostComposer({
                       <button
                         type="button"
                         data-testid="composer-scheduled-queue-button"
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() => setScheduledQueueOpen(true)}
                         className={cn(
                           'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition',
@@ -3717,18 +4007,20 @@ export function PostComposer({
                         <span>插入 {normalizedInitialTag}</span>
                       </button>
                     )}
-                    {isMultiDraftMode && hasDraftChanges && (
-                      <button
-                        type="button"
-                        data-testid="composer-save-as-new-draft-btn"
-                        onClick={handleSaveAsNewDraft}
-                        disabled={submitting}
-                        className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:text-accent-text disabled:opacity-50"
-                      >
-                        <Save className="h-3 w-3" />
-                        <span>存为新草稿</span>
-                      </button>
-                    )}
+                    {isMultiDraftMode &&
+                      hasDraftChanges &&
+                      !editingScheduledId && (
+                        <button
+                          type="button"
+                          data-testid="composer-save-as-new-draft-btn"
+                          onClick={handleSaveAsNewDraft}
+                          disabled={submitting}
+                          className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:text-accent-text disabled:opacity-50"
+                        >
+                          <Save className="h-3 w-3" />
+                          <span>存为新草稿</span>
+                        </button>
+                      )}
                     {isMultiDraftMode && savedDrafts.length > 0 && (
                       <button
                         type="button"
@@ -3761,7 +4053,7 @@ export function PostComposer({
                         />
                       </button>
                     )}
-                    {restoredDraft && (
+                    {restoredDraft && !editingScheduledId && (
                       <button
                         type="button"
                         data-testid="composer-clear-draft-btn"
@@ -5053,12 +5345,15 @@ export function PostComposer({
                         disabled={
                           submitting ||
                           compressingImage ||
+                          Boolean(editingScheduledId) ||
                           threadPosts.length >= MAX_THREAD_POSTS
                         }
                         title={
-                          threadPosts.length >= MAX_THREAD_POSTS
-                            ? `单次串联最多支持 ${MAX_THREAD_POSTS} 条`
-                            : '添加下一条串联动态'
+                          editingScheduledId
+                            ? '编辑定时动态期间暂不支持串联动态'
+                            : threadPosts.length >= MAX_THREAD_POSTS
+                              ? `单次串联最多支持 ${MAX_THREAD_POSTS} 条`
+                              : '添加下一条串联动态'
                         }
                         data-testid="composer-add-thread-post-button"
                         aria-label="添加下一条串联"
