@@ -142,8 +142,11 @@ export function triggerBrowserDownload(blob: Blob, filename: string): void {
   }, 1500);
 }
 
-async function parseErrorResponse(res: Response): Promise<never> {
-  let message = `导出失败 (${res.status})`;
+async function parseErrorResponse(
+  res: Response,
+  fallbackPrefix = '导出失败',
+): Promise<never> {
+  let message = `${fallbackPrefix} (${res.status})`;
   let retryAfterSeconds = 0;
   let nextAvailableAt: string | null = null;
 
@@ -182,12 +185,11 @@ async function parseErrorResponse(res: Response): Promise<never> {
   throw new ApiError(res.status, message);
 }
 
-export async function getExportStatus(): Promise<ExportStatusResponse> {
-  return requestJson<ExportStatusResponse>('/api/exports/status');
-}
-
-export async function downloadFullArchive(): Promise<FullArchiveDownloadResult> {
-  const res = await fetch('/api/exports/archive', {
+async function fetchExportResponse(
+  url: string,
+  fallbackFilename: string,
+): Promise<{ res: Response; filename: string }> {
+  const res = await fetch(url, {
     method: 'GET',
     credentials: 'same-origin',
   });
@@ -196,11 +198,25 @@ export async function downloadFullArchive(): Promise<FullArchiveDownloadResult> 
     await parseErrorResponse(res);
   }
 
-  const text = await res.text();
   const filename = parseFilenameFromHeader(
     res.headers.get('Content-Disposition'),
+    fallbackFilename,
+  );
+
+  return { res, filename };
+}
+
+export async function getExportStatus(): Promise<ExportStatusResponse> {
+  return requestJson<ExportStatusResponse>('/api/exports/status');
+}
+
+export async function downloadFullArchive(): Promise<FullArchiveDownloadResult> {
+  const { res, filename } = await fetchExportResponse(
+    '/api/exports/archive',
     'atd-personal-archive.json',
   );
+
+  const text = await res.text();
   const blob = new Blob([text], { type: 'application/json; charset=utf-8' });
   triggerBrowserDownload(blob, filename);
 
@@ -237,20 +253,12 @@ export async function downloadFullArchive(): Promise<FullArchiveDownloadResult> 
 export async function downloadCategoryCsv(
   category: ExportCsvCategory,
 ): Promise<CsvDownloadResult> {
-  const res = await fetch(`/api/exports/csv/${encodeURIComponent(category)}`, {
-    method: 'GET',
-    credentials: 'same-origin',
-  });
-
-  if (!res.ok) {
-    await parseErrorResponse(res);
-  }
-
-  const blob = await res.blob();
-  const filename = parseFilenameFromHeader(
-    res.headers.get('Content-Disposition'),
+  const { res, filename } = await fetchExportResponse(
+    `/api/exports/csv/${encodeURIComponent(category)}`,
     `atd-${category}.csv`,
   );
+
+  const blob = await res.blob();
   triggerBrowserDownload(blob, filename);
 
   const countHeader = Number.parseInt(
@@ -310,44 +318,26 @@ export interface CsvImportExecuteResponse {
   importedAt: string;
 }
 
-async function parseImportErrorResponse(res: Response): Promise<never> {
-  let message = `导入失败 (${res.status})`;
-  let retryAfterSeconds = 0;
-  let nextAvailableAt: string | null = null;
+async function postCategoryCsvImport<T>(
+  url: string,
+  file: File,
+  mode: CsvImportMode,
+): Promise<T> {
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('mode', mode);
 
-  try {
-    const payload = (await res.json()) as {
-      error?: string;
-      retryAfterSeconds?: number;
-      nextAvailableAt?: string | null;
-    };
-    if (payload.error) {
-      message = payload.error;
-    }
-    if (typeof payload.retryAfterSeconds === 'number') {
-      retryAfterSeconds = payload.retryAfterSeconds;
-    }
-    if (typeof payload.nextAvailableAt === 'string') {
-      nextAvailableAt = payload.nextAvailableAt;
-    }
-  } catch {
-    // Fallback to HTTP status
+  const res = await fetch(url, {
+    method: 'POST',
+    credentials: 'same-origin',
+    body: formData,
+  });
+
+  if (!res.ok) {
+    await parseErrorResponse(res, '导入失败');
   }
 
-  if (res.status === 429) {
-    if (!retryAfterSeconds) {
-      const retryHeader = Number.parseInt(
-        res.headers.get('Retry-After') ?? '0',
-        10,
-      );
-      if (Number.isFinite(retryHeader) && retryHeader > 0) {
-        retryAfterSeconds = retryHeader;
-      }
-    }
-    throw new ExportRateLimitError(message, retryAfterSeconds, nextAvailableAt);
-  }
-
-  throw new ApiError(res.status, message);
+  return (await res.json()) as T;
 }
 
 export async function previewCategoryCsvImport(
@@ -355,24 +345,11 @@ export async function previewCategoryCsvImport(
   file: File,
   mode: CsvImportMode = 'merge',
 ): Promise<CsvImportPreviewResponse> {
-  const formData = new FormData();
-  formData.append('file', file);
-  formData.append('mode', mode);
-
-  const res = await fetch(
+  return postCategoryCsvImport<CsvImportPreviewResponse>(
     `/api/imports/csv/${encodeURIComponent(category)}/preview`,
-    {
-      method: 'POST',
-      credentials: 'same-origin',
-      body: formData,
-    },
+    file,
+    mode,
   );
-
-  if (!res.ok) {
-    await parseImportErrorResponse(res);
-  }
-
-  return (await res.json()) as CsvImportPreviewResponse;
 }
 
 export async function importCategoryCsv(
@@ -380,21 +357,11 @@ export async function importCategoryCsv(
   file: File,
   mode: CsvImportMode = 'merge',
 ): Promise<CsvImportExecuteResponse> {
-  const formData = new FormData();
-  formData.append('file', file);
-  formData.append('mode', mode);
-
-  const res = await fetch(`/api/imports/csv/${encodeURIComponent(category)}`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    body: formData,
-  });
-
-  if (!res.ok) {
-    await parseImportErrorResponse(res);
-  }
-
-  return (await res.json()) as CsvImportExecuteResponse;
+  return postCategoryCsvImport<CsvImportExecuteResponse>(
+    `/api/imports/csv/${encodeURIComponent(category)}`,
+    file,
+    mode,
+  );
 }
 
 function escapeClientCsvCell(raw: string | number): string {

@@ -38,6 +38,7 @@
     "tests/draft-cloud-sync.test.ts",
     "tests/draft-storage.test.ts",
     "tests/embed-post-dialog.test.ts",
+    "tests/export-api.test.ts",
     "tests/follow-action-button.test.ts",
     "tests/follow-toggle-helpers.test.ts",
     "tests/following-feed-preferences-ui.test.ts",
