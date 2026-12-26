@@ -1,0 +1,103 @@
+export interface CopyTextTextareaLike {
+  value: string;
+  readOnly?: boolean;
+  tabIndex?: number;
+  style: Partial<CSSStyleDeclaration>;
+  setAttribute?: (name: string, value: string) => void;
+  focus: (options?: FocusOptions) => void;
+  select: () => void;
+  setSelectionRange?: (start: number, end: number) => void;
+  parentNode?: {
+    removeChild: (child: CopyTextTextareaLike) => unknown;
+  } | null;
+}
+
+export interface CopyTextDocumentLike {
+  createElement: (tagName: 'textarea') => CopyTextTextareaLike;
+  body: {
+    appendChild: (node: CopyTextTextareaLike) => unknown;
+    removeChild: (node: CopyTextTextareaLike) => unknown;
+  } | null;
+  execCommand?: (commandId: string) => boolean;
+}
+
+export interface CopyTextToClipboardOptions {
+  clipboard?: Pick<Clipboard, 'writeText'> | null;
+  document?: CopyTextDocumentLike | null;
+  execCommand?: ((commandId: string) => boolean) | null;
+}
+
+export async function copyTextToClipboard(
+  text: string,
+  options: CopyTextToClipboardOptions = {},
+): Promise<boolean> {
+  const clipboard =
+    options.clipboard !== undefined
+      ? options.clipboard
+      : typeof navigator !== 'undefined'
+        ? navigator.clipboard
+        : null;
+
+  if (clipboard?.writeText) {
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch {
+      // 降级到临时只读隐藏 textarea + document.execCommand('copy')
+    }
+  }
+
+  const doc: CopyTextDocumentLike | null =
+    options.document !== undefined
+      ? options.document
+      : typeof document !== 'undefined'
+        ? (document as unknown as CopyTextDocumentLike)
+        : null;
+
+  const execCommand =
+    options.execCommand !== undefined
+      ? options.execCommand
+      : doc && typeof doc.execCommand === 'function'
+        ? (commandId: string) => doc.execCommand?.(commandId) ?? false
+        : null;
+
+  if (!doc?.body || !execCommand) {
+    return false;
+  }
+
+  let textarea: CopyTextTextareaLike | null = null;
+  try {
+    textarea = doc.createElement('textarea');
+    textarea.value = text;
+    textarea.readOnly = true;
+    textarea.tabIndex = -1;
+    textarea.setAttribute?.('readonly', '');
+    textarea.setAttribute?.('aria-hidden', 'true');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '0';
+    textarea.style.left = '-9999px';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+
+    doc.body.appendChild(textarea);
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange?.(0, text.length);
+
+    return Boolean(execCommand('copy'));
+  } catch {
+    return false;
+  } finally {
+    if (textarea) {
+      try {
+        if (textarea.parentNode) {
+          textarea.parentNode.removeChild(textarea);
+        } else {
+          doc.body.removeChild(textarea);
+        }
+      } catch {
+        // 忽略清理已移除节点时的异常
+      }
+    }
+  }
+}
