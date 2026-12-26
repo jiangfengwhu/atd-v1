@@ -64,6 +64,8 @@ describe('ActivePrivateListBanner exclusive & replies policy badges', () => {
     );
     assert.match(html, /data-testid="active-list-exclusive-badge"/);
     assert.match(html, /独占/);
+    assert.match(html, /text-warning-fg/);
+    assert.doesNotMatch(html, /amber-/);
     assert.match(html, /data-testid="active-list-replies-policy-badge"/);
     assert.match(html, /不显示回复/);
   });
@@ -121,6 +123,8 @@ describe('FollowingFeedFilterStatusBar exclusive lists indicator', () => {
     assert.match(html, /独占列表隐藏中/);
     assert.match(html, /data-testid="following-filter-manage-lists-btn"/);
     assert.match(html, /管理列表/);
+    assert.match(html, /text-warning-fg/);
+    assert.doesNotMatch(html, /amber-/);
   });
 });
 

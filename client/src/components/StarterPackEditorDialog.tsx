@@ -1,4 +1,3 @@
-import * as Dialog from '@radix-ui/react-dialog';
 import {
   AlertCircle,
   Loader2,
@@ -13,6 +12,12 @@ import { AvatarBadge } from '@/components/AvatarBadge';
 import { UserCandidateSearchPicker } from '@/components/UserCandidateSearchPicker';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogTitle,
+  SettingsDialogBody,
+  SettingsDialogContent,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { useUserCandidateSearch } from '@/hooks/useUserCandidateSearch';
 import {
@@ -249,259 +254,242 @@ export function StarterPackEditorDialog({
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-overlay/50 backdrop-blur-[2px]" />
-        <Dialog.Content
-          aria-describedby="starter-pack-editor-desc"
-          className="fixed left-1/2 top-1/2 z-50 flex max-h-[88vh] w-[min(92vw,34rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-3xl border border-line-subtle bg-surface shadow-2xl focus:outline-none"
-        >
-          <div className="flex items-center justify-between border-b border-line-subtle px-5 py-4">
-            <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent-soft text-accent">
-                <Sparkles className="h-4 w-4" />
-              </div>
-              <div>
-                <Dialog.Title className="text-base font-bold text-ink-primary">
-                  {isEdit ? '编辑关注包' : '新建关注包'}
-                </Dialog.Title>
-                <p
-                  id="starter-pack-editor-desc"
-                  className="text-xs text-ink-muted"
-                >
-                  整理你推荐的创作者列表，生成公开链接供他人一键全部关注
-                </p>
-              </div>
-            </div>
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                aria-label="关闭弹窗"
-                className="flex h-8 w-8 items-center justify-center rounded-full text-ink-muted transition hover:bg-surface-muted hover:text-ink-primary"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </Dialog.Close>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <SettingsDialogContent
+        aria-describedby="starter-pack-editor-desc"
+        className="sm:max-w-[34rem]"
+      >
+        <div className="flex shrink-0 items-center gap-2 border-b border-line-subtle pb-4 pr-8">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
+            <Sparkles className="h-4 w-4" />
           </div>
+          <div>
+            <DialogTitle className="text-base font-bold text-ink-primary">
+              {isEdit ? '编辑关注包' : '新建关注包'}
+            </DialogTitle>
+            <p id="starter-pack-editor-desc" className="text-xs text-ink-muted">
+              整理你推荐的创作者列表，生成公开链接供他人一键全部关注
+            </p>
+          </div>
+        </div>
 
-          <form
-            onSubmit={handleSubmit}
-            className="flex min-h-0 flex-1 flex-col overflow-hidden"
-          >
-            <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-              {error && <Banner variant="danger">{error}</Banner>}
+        <form
+          onSubmit={handleSubmit}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          <SettingsDialogBody className="space-y-4 py-4">
+            {error && <Banner variant="danger">{error}</Banner>}
 
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="starter-pack-title-input"
-                  className="flex items-center justify-between text-xs font-semibold text-ink-secondary"
-                >
-                  <span>关注包标题 *</span>
-                  <span className="font-normal text-ink-muted tabular-nums">
-                    {Array.from(title.trim()).length}/{MAX_TITLE_LENGTH}
-                  </span>
-                </label>
-                <Input
-                  id="starter-pack-title-input"
-                  data-testid="starter-pack-title-input"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="例如：独立开发者必关注清单"
-                  maxLength={MAX_TITLE_LENGTH + 10}
-                  required
-                />
+            <div className="space-y-1.5">
+              <label
+                htmlFor="starter-pack-title-input"
+                className="flex items-center justify-between text-xs font-semibold text-ink-secondary"
+              >
+                <span>关注包标题 *</span>
+                <span className="font-normal text-ink-muted tabular-nums">
+                  {Array.from(title.trim()).length}/{MAX_TITLE_LENGTH}
+                </span>
+              </label>
+              <Input
+                id="starter-pack-title-input"
+                data-testid="starter-pack-title-input"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="例如：独立开发者必关注清单"
+                maxLength={MAX_TITLE_LENGTH + 10}
+                required
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="starter-pack-desc-input"
+                className="flex items-center justify-between text-xs font-semibold text-ink-secondary"
+              >
+                <span>简介（可选）</span>
+                <span className="font-normal text-ink-muted tabular-nums">
+                  {Array.from(description.trim()).length}/
+                  {MAX_DESCRIPTION_LENGTH}
+                </span>
+              </label>
+              <textarea
+                id="starter-pack-desc-input"
+                data-testid="starter-pack-desc-input"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                rows={3}
+                placeholder="向访客介绍这个关注包的主题和推荐理由..."
+                className="w-full resize-none rounded-xl border border-line-subtle bg-surface px-3 py-2 text-sm text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-secondary">
+                  <Users className="h-3.5 w-3.5" />
+                  推荐成员
+                </span>
+                <span className="text-xs text-ink-muted tabular-nums">
+                  {hasMembersLoadError
+                    ? `--/${MAX_MEMBERS}`
+                    : `${selectedMembers.length}/${MAX_MEMBERS}`}
+                </span>
               </div>
 
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="starter-pack-desc-input"
-                  className="flex items-center justify-between text-xs font-semibold text-ink-secondary"
-                >
-                  <span>简介（可选）</span>
-                  <span className="font-normal text-ink-muted tabular-nums">
-                    {Array.from(description.trim()).length}/
-                    {MAX_DESCRIPTION_LENGTH}
-                  </span>
-                </label>
-                <textarea
-                  id="starter-pack-desc-input"
-                  data-testid="starter-pack-desc-input"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  rows={3}
-                  placeholder="向访客介绍这个关注包的主题和推荐理由..."
-                  className="w-full resize-none rounded-xl border border-line-subtle bg-surface px-3 py-2 text-sm text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-secondary">
-                    <Users className="h-3.5 w-3.5" />
-                    推荐成员
-                  </span>
-                  <span className="text-xs text-ink-muted tabular-nums">
-                    {hasMembersLoadError
-                      ? `--/${MAX_MEMBERS}`
-                      : `${selectedMembers.length}/${MAX_MEMBERS}`}
-                  </span>
-                </div>
-
-                {!hasMembersLoadError && (
-                  <UserCandidateSearchPicker
-                    query={searchQuery}
-                    onQueryChange={setSearchQuery}
-                    results={searchResults}
-                    searching={searching}
-                    error={searchError}
-                    placeholder="搜索用户昵称添加成员..."
-                    loadingText="搜索中..."
-                    emptyText="未找到匹配的用户"
-                    showBio
-                    showLoadingSpinner
-                    inputTestId="starter-pack-member-search"
-                    searchIconClassName="left-3 h-4 w-4"
-                    inputClassName="h-10 pl-9 text-sm"
-                    resultsContainerClassName="max-h-44 overflow-y-auto rounded-2xl border border-line-subtle bg-surface-subtle/60 p-1.5"
-                    rowClassName="rounded-xl border-transparent bg-transparent px-2.5 py-2 hover:bg-surface"
-                    nicknameClassName="text-sm"
-                    bioClassName="text-xs"
-                    stateTextClassName="py-4"
-                    onSelectCandidate={(candidate) => {
-                      if (
-                        loadingMembers ||
-                        hasMembersLoadError ||
-                        selectedIdSet.has(candidate.id) ||
-                        selectedMembers.length >= MAX_MEMBERS
-                      ) {
-                        return;
-                      }
-                      handleAddCandidate(candidate);
-                    }}
-                    renderAction={(candidate) => {
-                      const alreadyAdded = selectedIdSet.has(candidate.id);
-                      return (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant={alreadyAdded ? 'outline' : 'default'}
-                          disabled={
-                            loadingMembers ||
-                            hasMembersLoadError ||
-                            alreadyAdded ||
-                            selectedMembers.length >= MAX_MEMBERS
-                          }
-                          onClick={() => handleAddCandidate(candidate)}
-                          data-testid={`starter-pack-add-member-${candidate.id}`}
-                          className="shrink-0"
-                        >
-                          <UserPlus className="mr-1 h-3.5 w-3.5" />
-                          {alreadyAdded ? '已添加' : '添加'}
-                        </Button>
-                      );
-                    }}
-                  />
-                )}
-
-                {loadingMembers ? (
-                  <div className="flex items-center justify-center gap-2 rounded-2xl border border-line-subtle py-6 text-xs text-ink-muted">
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>加载已有成员...</span>
-                  </div>
-                ) : hasMembersLoadError ? (
-                  <div
-                    role="alert"
-                    data-testid="starter-pack-members-load-error"
-                    className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-danger-border/50 bg-danger-bg/60 px-4 py-5 text-center"
-                  >
-                    <div className="flex flex-col items-center gap-1">
-                      <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-danger-fg">
-                        <AlertCircle className="h-4 w-4 shrink-0" />
-                        <span>{membersLoadError}</span>
-                      </div>
-                      <p className="text-xs text-ink-secondary">
-                        为避免覆盖原有成员，请先重新加载成员列表后再保存修改。
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        if (editingPack) {
-                          loadExistingMembers(editingPack.id);
+              {!hasMembersLoadError && (
+                <UserCandidateSearchPicker
+                  query={searchQuery}
+                  onQueryChange={setSearchQuery}
+                  results={searchResults}
+                  searching={searching}
+                  error={searchError}
+                  placeholder="搜索用户昵称添加成员..."
+                  loadingText="搜索中..."
+                  emptyText="未找到匹配的用户"
+                  showBio
+                  showLoadingSpinner
+                  inputTestId="starter-pack-member-search"
+                  searchIconClassName="left-3 h-4 w-4"
+                  inputClassName="h-10 pl-9 text-sm"
+                  resultsContainerClassName="max-h-44 overflow-y-auto rounded-2xl border border-line-subtle bg-surface-subtle/60 p-1.5"
+                  rowClassName="rounded-xl border-transparent bg-transparent px-2.5 py-2 hover:bg-surface"
+                  nicknameClassName="text-sm"
+                  bioClassName="text-xs"
+                  stateTextClassName="py-4"
+                  onSelectCandidate={(candidate) => {
+                    if (
+                      loadingMembers ||
+                      hasMembersLoadError ||
+                      selectedIdSet.has(candidate.id) ||
+                      selectedMembers.length >= MAX_MEMBERS
+                    ) {
+                      return;
+                    }
+                    handleAddCandidate(candidate);
+                  }}
+                  renderAction={(candidate) => {
+                    const alreadyAdded = selectedIdSet.has(candidate.id);
+                    return (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={alreadyAdded ? 'outline' : 'default'}
+                        disabled={
+                          loadingMembers ||
+                          hasMembersLoadError ||
+                          alreadyAdded ||
+                          selectedMembers.length >= MAX_MEMBERS
                         }
-                      }}
-                      data-testid="starter-pack-members-retry-btn"
-                    >
-                      <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-                      重新加载成员
-                    </Button>
-                  </div>
-                ) : selectedMembers.length === 0 ? (
-                  <p className="rounded-2xl border border-dashed border-line-subtle px-4 py-5 text-center text-xs text-ink-muted">
-                    暂未添加成员，可在上方搜索昵称添加（最多 {MAX_MEMBERS} 人）
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-2 rounded-2xl border border-line-subtle bg-surface-subtle/40 p-2.5">
-                    {selectedMembers.map((member) => (
-                      <span
-                        key={member.id}
-                        data-testid={`starter-pack-selected-member-${member.id}`}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface py-1 pl-1.5 pr-2 text-xs font-medium text-ink-primary shadow-sm"
+                        onClick={() => handleAddCandidate(candidate)}
+                        data-testid={`starter-pack-add-member-${candidate.id}`}
+                        className="shrink-0"
                       >
-                        <AvatarBadge
-                          seed={member.avatarSeed}
-                          nickname={member.nickname}
-                          avatarUrl={member.avatarUrl}
-                          size="sm"
-                        />
-                        <span className="max-w-[10rem] truncate">
-                          {member.nickname}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label={`移除 ${member.nickname}`}
-                          onClick={() => handleRemoveMember(member.id)}
-                          className="ml-0.5 flex h-4 w-4 items-center justify-center rounded-full text-ink-muted transition hover:bg-surface-muted hover:text-danger-fg"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
+                        <UserPlus className="mr-1 h-3.5 w-3.5" />
+                        {alreadyAdded ? '已添加' : '添加'}
+                      </Button>
+                    );
+                  }}
+                />
+              )}
 
-            <div className="flex items-center justify-end gap-2 border-t border-line-subtle px-5 py-3.5">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => onOpenChange(false)}
-                disabled={submitting}
-              >
-                取消
-              </Button>
-              <Button
-                type="submit"
-                disabled={
-                  submitting ||
-                  loadingMembers ||
-                  hasMembersLoadError ||
-                  !title.trim()
-                }
-                data-testid="starter-pack-submit-btn"
-              >
-                {submitting && (
-                  <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-                )}
-                {isEdit ? '保存修改' : '创建关注包'}
-              </Button>
+              {loadingMembers ? (
+                <div className="flex items-center justify-center gap-2 rounded-2xl border border-line-subtle py-6 text-xs text-ink-muted">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>加载已有成员...</span>
+                </div>
+              ) : hasMembersLoadError ? (
+                <div
+                  role="alert"
+                  data-testid="starter-pack-members-load-error"
+                  className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-danger-border/50 bg-danger-bg/60 px-4 py-5 text-center"
+                >
+                  <div className="flex flex-col items-center gap-1">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-danger-fg">
+                      <AlertCircle className="h-4 w-4 shrink-0" />
+                      <span>{membersLoadError}</span>
+                    </div>
+                    <p className="text-xs text-ink-secondary">
+                      为避免覆盖原有成员，请先重新加载成员列表后再保存修改。
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      if (editingPack) {
+                        loadExistingMembers(editingPack.id);
+                      }
+                    }}
+                    data-testid="starter-pack-members-retry-btn"
+                  >
+                    <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                    重新加载成员
+                  </Button>
+                </div>
+              ) : selectedMembers.length === 0 ? (
+                <p className="rounded-2xl border border-dashed border-line-subtle px-4 py-5 text-center text-xs text-ink-muted">
+                  暂未添加成员，可在上方搜索昵称添加（最多 {MAX_MEMBERS} 人）
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-2 rounded-2xl border border-line-subtle bg-surface-subtle/40 p-2.5">
+                  {selectedMembers.map((member) => (
+                    <span
+                      key={member.id}
+                      data-testid={`starter-pack-selected-member-${member.id}`}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface py-1 pl-1.5 pr-2 text-xs font-medium text-ink-primary shadow-sm"
+                    >
+                      <AvatarBadge
+                        seed={member.avatarSeed}
+                        nickname={member.nickname}
+                        avatarUrl={member.avatarUrl}
+                        size="sm"
+                      />
+                      <span className="max-w-[10rem] truncate">
+                        {member.nickname}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`移除 ${member.nickname}`}
+                        onClick={() => handleRemoveMember(member.id)}
+                        className="ml-0.5 flex h-4 w-4 items-center justify-center rounded-full text-ink-muted transition hover:bg-surface-muted hover:text-danger-fg"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
-          </form>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+          </SettingsDialogBody>
+
+          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line-subtle pt-3.5">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+              disabled={submitting}
+            >
+              取消
+            </Button>
+            <Button
+              type="submit"
+              disabled={
+                submitting ||
+                loadingMembers ||
+                hasMembersLoadError ||
+                !title.trim()
+              }
+              data-testid="starter-pack-submit-btn"
+            >
+              {submitting && (
+                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+              )}
+              {isEdit ? '保存修改' : '创建关注包'}
+            </Button>
+          </div>
+        </form>
+      </SettingsDialogContent>
+    </Dialog>
   );
 }

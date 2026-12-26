@@ -1003,9 +1003,10 @@ export function NotificationPreferencesPanel({
                     {isPushServerReady &&
                       browserPushSupported &&
                       browserPushPermission === 'denied' && (
-                        <div
+                        <Banner
+                          variant="warning"
                           data-testid="web-push-permission-denied"
-                          className="space-y-2 rounded-xl border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs leading-relaxed text-ink-secondary"
+                          className="space-y-2 px-3 py-2 font-normal leading-relaxed"
                         >
                           <p>
                             通知权限已被浏览器拦截。请点击地址栏左侧的站点信息图标，将“通知”权限修改为“允许”，然后重新开启开关。
@@ -1023,7 +1024,7 @@ export function NotificationPreferencesPanel({
                               重新检测权限
                             </Button>
                           </div>
-                        </div>
+                        </Banner>
                       )}
                   </div>
 
