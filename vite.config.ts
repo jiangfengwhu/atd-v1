@@ -1,9 +1,129 @@
 import path from 'node:path';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+import {
+  PUBLIC_ROUTE_PRELOAD_MANIFEST_FILE,
+  sanitizePublicRouteModulePreloads,
+} from './shared/public-route-preload';
+
+const EXCLUDED_PUBLIC_PRELOAD_PREFIXES = [
+  'vendor-react-',
+  'vendor-radix-',
+  'AdminPage-',
+  'SettingsPage-',
+  'adminApi-',
+  'PostComposer-',
+  'useMentionAutocomplete-',
+  'userHoverCardCache-',
+  'DiscoverSidebar-',
+  'FeedFilterPanel-',
+  'TopicContextBanner-',
+  'MobileTopicsBar-',
+  'PostPollCard-',
+  'RepostMenu-',
+  'SafetyActionMenu-',
+  'SharePostMenu-',
+  'UserHoverCard-',
+  'ConfirmDialog-',
+  'MuteOptionsDialog-',
+  'PostEditHistoryDialog-',
+  'PostEditorForm-',
+  'PostInteractionsDialog-',
+  'ReportDialog-',
+  'AddToListDialog-',
+  'FeaturedTagsManager-',
+];
+
+function publicRoutePreloadManifestPlugin(): Plugin {
+  return {
+    name: 'public-route-preload-manifest',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      const chunksByFileName = new Map<
+        string,
+        { fileName: string; isEntry: boolean; imports: string[] }
+      >();
+
+      for (const output of Object.values(bundle)) {
+        if (output.type === 'chunk') {
+          chunksByFileName.set(output.fileName, {
+            fileName: output.fileName,
+            isEntry: output.isEntry,
+            imports: output.imports,
+          });
+        }
+      }
+
+      const initialPreloaded = new Set<string>();
+      const entryQueue: string[] = [];
+      for (const chunk of chunksByFileName.values()) {
+        if (chunk.isEntry) {
+          entryQueue.push(chunk.fileName);
+        }
+      }
+      while (entryQueue.length > 0) {
+        const current = entryQueue.shift();
+        if (!current || initialPreloaded.has(current)) continue;
+        initialPreloaded.add(current);
+        const chunk = chunksByFileName.get(current);
+        if (!chunk) continue;
+        for (const imported of chunk.imports) {
+          if (!initialPreloaded.has(imported)) {
+            entryQueue.push(imported);
+          }
+        }
+      }
+
+      const communityEntry = Array.from(chunksByFileName.values()).find(
+        (chunk) =>
+          chunk.fileName.startsWith('assets/CommunityPage-') &&
+          chunk.fileName.endsWith('.js'),
+      );
+      if (!communityEntry) {
+        return;
+      }
+
+      const visited = new Set<string>();
+      const queue = [communityEntry.fileName];
+      const rawPaths: string[] = [];
+
+      while (queue.length > 0) {
+        const current = queue.shift();
+        if (!current || visited.has(current)) continue;
+        visited.add(current);
+
+        const baseName = path.posix.basename(current);
+        const isExcluded =
+          initialPreloaded.has(current) ||
+          EXCLUDED_PUBLIC_PRELOAD_PREFIXES.some((prefix) =>
+            baseName.startsWith(prefix),
+          );
+
+        if (!isExcluded && current.endsWith('.js')) {
+          rawPaths.push(`/${current}`);
+        }
+
+        const chunk = chunksByFileName.get(current);
+        if (!chunk) continue;
+        for (const imported of chunk.imports) {
+          if (!visited.has(imported)) {
+            queue.push(imported);
+          }
+        }
+      }
+
+      const community = sanitizePublicRouteModulePreloads(rawPaths);
+      this.emitFile({
+        type: 'asset',
+        fileName: PUBLIC_ROUTE_PRELOAD_MANIFEST_FILE,
+        source: `${JSON.stringify({ community }, null, 2)}\n`,
+      });
+    },
+  };
+}
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), publicRoutePreloadManifestPlugin()],
   root: path.resolve(__dirname, 'client'),
   resolve: {
     alias: {

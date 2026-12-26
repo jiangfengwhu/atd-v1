@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { PostCard } from '@/components/PostCard';
+import { normalizePostImages } from '@/components/PostImagesGrid';
 import type { ShowToastFn } from '@/components/ui/toast';
 import type { PollSummary, PostItem, ShareChannel } from '@/lib/api';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
@@ -103,6 +104,20 @@ function areFeedPostListPropsEqual(
   );
 }
 
+export function findFirstPriorityLcpPostIndex(
+  posts: readonly PostItem[],
+): number {
+  return posts.findIndex(
+    (post) =>
+      !post.poll &&
+      !post.isSensitive &&
+      normalizePostImages({
+        images: post.images,
+        imageUrl: post.imageUrl,
+      }).length > 0,
+  );
+}
+
 export const FeedPostList = React.memo(function FeedPostList({
   posts,
   currentUserId,
@@ -152,6 +167,11 @@ export const FeedPostList = React.memo(function FeedPostList({
     onViewHistory,
   });
 
+  const firstImagePostIndex = React.useMemo(
+    () => findFirstPriorityLcpPostIndex(posts),
+    [posts],
+  );
+
   return (
     <div className="space-y-2.5">
       {posts.map((post, index) => (
@@ -161,7 +181,7 @@ export const FeedPostList = React.memo(function FeedPostList({
           currentUserId={currentUserId}
           currentUserPinnedCount={currentUserPinnedCount}
           isKeyboardFocused={focusedPostId === post.id}
-          isPriorityLcp={index === 0}
+          isPriorityLcp={index === firstImagePostIndex}
           onOpen={onOpen}
           onToggleLike={onToggleLike}
           onToggleBookmark={onToggleBookmark}
