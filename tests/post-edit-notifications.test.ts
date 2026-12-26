@@ -3,6 +3,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type {
   D1Database,
+  D1PreparedStatement,
   DurableObjectNamespace,
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
@@ -20,7 +21,10 @@ import {
 } from '../src/lib/notifications';
 import { buildNotificationWebPushPayload } from '../src/lib/web-push';
 import { notificationRoutes } from '../src/routes/notifications';
-import { postRoutes } from '../src/routes/posts';
+import {
+  POST_EDIT_NOTIFICATION_MAX_RECIPIENTS,
+  postRoutes,
+} from '../src/routes/posts';
 import type { AppEnv } from '../src/types';
 
 const app = new Hono<AppEnv>();
@@ -583,5 +587,105 @@ describe('Post edit notifications (post_edit), preferences & history current ver
       preferences: NotificationPreferences;
     };
     assert.equal(putPrefJson.preferences.postEdit, true);
+  });
+
+  it('bounds PATCH /api/posts/:id interactor query with explicit LIMIT', async () => {
+    const postId = `${prefix}_post_limit`;
+    await db
+      .prepare(
+        `INSERT INTO posts (id, author_id, content, created_at, updated_at)
+         VALUES (?, ?, '测试 LIMIT 初始内容', ?, ?)`,
+      )
+      .bind(postId, authorId, now, now)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO post_reposts (post_id, user_id, created_at) VALUES (?, ?, ?)`,
+      )
+      .bind(postId, reposterId, now)
+      .run();
+
+    const capturedInteractorQueries: Array<{ sql: string; params: unknown[] }> =
+      [];
+    const wrapStmt = (
+      stmt: D1PreparedStatement,
+      sql: string,
+      params: unknown[] = [],
+    ): D1PreparedStatement =>
+      new Proxy(stmt, {
+        get(target, prop, receiver) {
+          if (prop === 'bind') {
+            return (...values: unknown[]) =>
+              wrapStmt(target.bind(...values), sql, values);
+          }
+          if (prop === 'all') {
+            return (...args: unknown[]) => {
+              if (
+                /\bpost_reposts\b/i.test(sql) &&
+                /\bpost_bookmarks\b/i.test(sql)
+              ) {
+                capturedInteractorQueries.push({ sql, params });
+              }
+              return (target.all as (...a: unknown[]) => unknown)(...args);
+            };
+          }
+          if (prop === '__rawStmt') return target;
+          const val = Reflect.get(target, prop, receiver);
+          return typeof val === 'function' ? val.bind(target) : val;
+        },
+      });
+
+    const tracingDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === 'prepare') {
+          return (sql: string) => wrapStmt(target.prepare(sql), sql, []);
+        }
+        if (prop === 'batch') {
+          return (statements: D1PreparedStatement[]) =>
+            target.batch(
+              statements.map(
+                (s) =>
+                  (s as unknown as { __rawStmt?: D1PreparedStatement })
+                    .__rawStmt ?? s,
+              ),
+            );
+        }
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+
+    const pending: Promise<unknown>[] = [];
+    const execCtx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+
+    const editRes = await app.fetch(
+      new Request(`http://localhost/api/posts/${postId}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `${USER_SESSION_COOKIE}=${authorToken}`,
+        },
+        body: JSON.stringify({ content: '测试 LIMIT 更新后内容' }),
+      }),
+      {
+        DB: tracingDb,
+        USER_REALTIME: createMockRealtimeNamespace([]),
+      } as AppEnv['Bindings'],
+      execCtx,
+    );
+    assert.equal(editRes.status, 200);
+    await Promise.all(pending);
+
+    assert.equal(capturedInteractorQueries.length, 1);
+    assert.match(capturedInteractorQueries[0].sql, /\bLIMIT\s+\?/i);
+    assert.equal(
+      capturedInteractorQueries[0].params.at(-1),
+      POST_EDIT_NOTIFICATION_MAX_RECIPIENTS,
+    );
   });
 });

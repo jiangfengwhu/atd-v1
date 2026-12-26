@@ -3,6 +3,7 @@ import type { Context } from 'hono';
 import type { AppEnv } from '../types';
 import { runInBackground } from './background';
 import { createOrUpdateNotificationsBatch } from './notifications';
+import { createWebPushFanoutBudget, isWebPushConfigured } from './web-push';
 
 export interface BatchFollowResult {
   ok: true;
@@ -194,6 +195,9 @@ export async function executeBatchFollow(
     runInBackground(
       c,
       async () => {
+        const sharedWebPushBudget = isWebPushConfigured(c.env)
+          ? createWebPushFanoutBudget(c.env)
+          : undefined;
         if (notifyFollowedIds.length > 0) {
           try {
             await createOrUpdateNotificationsBatch(c.env, {
@@ -201,6 +205,7 @@ export async function executeBatchFollow(
               actorId: sessionUserId,
               type: 'follow',
               contentPreview: '关注了你',
+              webPushBudget: sharedWebPushBudget,
             });
           } catch (err) {
             console.error(
@@ -216,6 +221,7 @@ export async function executeBatchFollow(
               actorId: sessionUserId,
               type: 'follow_request',
               contentPreview: '申请关注你',
+              webPushBudget: sharedWebPushBudget,
             });
           } catch (err) {
             console.error(
