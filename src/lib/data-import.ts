@@ -1,6 +1,7 @@
 import type {
   D1Database,
   D1PreparedStatement,
+  D1Result,
 } from '@cloudflare/workers-types';
 import {
   MAX_LIST_DESCRIPTION_LENGTH,
@@ -40,6 +41,17 @@ export const MAX_IMPORT_CSV_ROWS = 2000;
 export const IMPORT_DB_BATCH_SIZE = 50;
 export const DEFAULT_IMPORT_WINDOW_SECONDS = 60;
 export const DEFAULT_IMPORT_MAX_PER_WINDOW = 5;
+
+// D1 enforces a hard cap of 100 bound parameters per SQL statement.
+// All chunk sizes below stay strictly within 90-92 bound parameters per statement.
+const D1_SAFE_BIND_PARAMS = 90;
+const D1_IN_CLAUSE_CHUNK_SIZE = D1_SAFE_BIND_PARAMS; // 90 params (or 91-92 with 1-2 leading scope params)
+const D1_BIDIRECTIONAL_IN_CHUNK_SIZE = 45; // 2 scope params + 45 * 2 = 92 <= 100
+const D1_THREE_COL_VALUES_CHUNK_SIZE = Math.floor(D1_SAFE_BIND_PARAMS / 3); // 30 rows = 90 params
+const D1_FIVE_COL_VALUES_CHUNK_SIZE = Math.floor(D1_SAFE_BIND_PARAMS / 5); // 18 rows = 90 params
+const D1_SIX_COL_VALUES_CHUNK_SIZE = Math.floor(D1_SAFE_BIND_PARAMS / 6); // 15 rows = 90 params
+const D1_TEN_COL_VALUES_CHUNK_SIZE = Math.floor(D1_SAFE_BIND_PARAMS / 10); // 9 rows = 90 params
+const D1_MAX_BATCH_STATEMENTS = 100;
 
 export const CSV_IMPORT_MODES = ['merge', 'overwrite'] as const;
 export type CsvImportMode = (typeof CSV_IMPORT_MODES)[number];
@@ -221,18 +233,26 @@ function chunkArray<T>(items: readonly T[], size: number): T[][] {
   return chunks;
 }
 
-async function runStatementsInBatches(
+async function runStatementsInBatches<T = Record<string, unknown>>(
   db: D1Database,
   statements: D1PreparedStatement[],
-  batchSize = IMPORT_DB_BATCH_SIZE,
-) {
-  const allResults: Array<{ meta?: { changes?: number } }> = [];
+  batchSize = D1_MAX_BATCH_STATEMENTS,
+): Promise<D1Result<T>[]> {
+  if (statements.length === 0) {
+    return [];
+  }
+  const allResults: D1Result<T>[] = [];
   for (const chunk of chunkArray(statements, batchSize)) {
     if (chunk.length === 0) continue;
-    const res = await db.batch(chunk);
+    const res = await db.batch<T>(chunk);
     allResults.push(...res);
   }
   return allResults;
+}
+
+function buildValuesPlaceholders(rowCount: number, colsPerRow: number): string {
+  const rowTuple = `(${Array.from({ length: colsPerRow }, () => '?').join(', ')})`;
+  return Array.from({ length: rowCount }, () => rowTuple).join(', ');
 }
 
 function charLength(value: string): number {
@@ -303,23 +323,33 @@ interface UserLookupRow {
   is_private: number;
 }
 
-async function queryUsersByIds(
+function buildUsersByIdsStatements(
   db: D1Database,
   ids: readonly string[],
-): Promise<Map<string, { active: boolean; isPrivate: boolean }>> {
-  const map = new Map<string, { active: boolean; isPrivate: boolean }>();
-  for (const chunk of chunkArray(ids, IMPORT_DB_BATCH_SIZE)) {
+): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = [];
+  for (const chunk of chunkArray(ids, D1_IN_CLAUSE_CHUNK_SIZE)) {
     if (chunk.length === 0) continue;
     const placeholders = chunk.map(() => '?').join(', ');
-    const res = await db
-      .prepare(
-        `SELECT id, status, COALESCE(is_private, 0) AS is_private
-         FROM users
-         WHERE id IN (${placeholders})`,
-      )
-      .bind(...chunk)
-      .all<UserLookupRow>();
-    for (const row of res.results ?? []) {
+    statements.push(
+      db
+        .prepare(
+          `SELECT id, status, COALESCE(is_private, 0) AS is_private
+           FROM users
+           WHERE id IN (${placeholders})`,
+        )
+        .bind(...chunk),
+    );
+  }
+  return statements;
+}
+
+function parseUsersByIdsResults(
+  results: readonly D1Result<unknown>[],
+): Map<string, { active: boolean; isPrivate: boolean }> {
+  const map = new Map<string, { active: boolean; isPrivate: boolean }>();
+  for (const res of results) {
+    for (const row of (res.results ?? []) as UserLookupRow[]) {
       map.set(row.id, {
         active: row.status === 'active',
         isPrivate: Boolean(row.is_private),
@@ -329,49 +359,73 @@ async function queryUsersByIds(
   return map;
 }
 
-async function queryOfficialUserIds(
+function buildOfficialUserIdsStatements(
   db: D1Database,
   ids: readonly string[],
-): Promise<Set<string>> {
-  const set = new Set<string>();
-  for (const chunk of chunkArray(ids, IMPORT_DB_BATCH_SIZE)) {
+): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = [];
+  for (const chunk of chunkArray(ids, D1_IN_CLAUSE_CHUNK_SIZE)) {
     if (chunk.length === 0) continue;
     const placeholders = chunk.map(() => '?').join(', ');
-    const res = await db
-      .prepare(
-        `SELECT user_id
-         FROM official_accounts
-         WHERE user_id IN (${placeholders})`,
-      )
-      .bind(...chunk)
-      .all<{ user_id: string }>();
-    for (const row of res.results ?? []) {
+    statements.push(
+      db
+        .prepare(
+          `SELECT user_id
+           FROM official_accounts
+           WHERE user_id IN (${placeholders})`,
+        )
+        .bind(...chunk),
+    );
+  }
+  return statements;
+}
+
+function parseOfficialUserIdsResults(
+  results: readonly D1Result<unknown>[],
+): Set<string> {
+  const set = new Set<string>();
+  for (const res of results) {
+    for (const row of (res.results ?? []) as Array<{ user_id: string }>) {
       set.add(row.user_id);
     }
   }
   return set;
 }
 
-async function queryBlockedBetweenSet(
+function buildBlockedBetweenStatements(
   db: D1Database,
   userId: string,
   targetIds: readonly string[],
-): Promise<Set<string>> {
-  const blocked = new Set<string>();
-  // 40 * 2 + 2 = 82 bind params (safely under D1's 100 bind cap)
-  for (const chunk of chunkArray(targetIds, 40)) {
+): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = [];
+  // 45 * 2 + 2 = 92 bind params (safely under D1's 100 bind cap)
+  for (const chunk of chunkArray(targetIds, D1_BIDIRECTIONAL_IN_CHUNK_SIZE)) {
     if (chunk.length === 0) continue;
     const placeholders = chunk.map(() => '?').join(', ');
-    const res = await db
-      .prepare(
-        `SELECT blocker_id, blocked_id
-         FROM user_blocks
-         WHERE (blocker_id = ? AND blocked_id IN (${placeholders}))
-            OR (blocked_id = ? AND blocker_id IN (${placeholders}))`,
-      )
-      .bind(userId, ...chunk, userId, ...chunk)
-      .all<{ blocker_id: string; blocked_id: string }>();
-    for (const row of res.results ?? []) {
+    statements.push(
+      db
+        .prepare(
+          `SELECT blocker_id, blocked_id
+           FROM user_blocks
+           WHERE (blocker_id = ? AND blocked_id IN (${placeholders}))
+              OR (blocked_id = ? AND blocker_id IN (${placeholders}))`,
+        )
+        .bind(userId, ...chunk, userId, ...chunk),
+    );
+  }
+  return statements;
+}
+
+function parseBlockedBetweenResults(
+  userId: string,
+  results: readonly D1Result<unknown>[],
+): Set<string> {
+  const blocked = new Set<string>();
+  for (const res of results) {
+    for (const row of (res.results ?? []) as Array<{
+      blocker_id: string;
+      blocked_id: string;
+    }>) {
       if (row.blocker_id === userId) {
         blocked.add(row.blocked_id);
       } else {
@@ -711,25 +765,45 @@ async function planFollowsImport(
     });
 
   const candidateIds = candidates.map((c) => c.targetId);
-  const [userMap, blockedSet, existingFollowsRes, existingRequestsRes] =
-    await Promise.all([
-      queryUsersByIds(db, candidateIds),
-      queryBlockedBetweenSet(db, userId, candidateIds),
-      db
-        .prepare('SELECT following_id FROM user_follows WHERE follower_id = ?')
-        .bind(userId)
-        .all<{ following_id: string }>(),
-      db
-        .prepare('SELECT target_id FROM follow_requests WHERE requester_id = ?')
-        .bind(userId)
-        .all<{ target_id: string }>(),
-    ]);
+  const userLookupStmts = buildUsersByIdsStatements(db, candidateIds);
+  const blockedLookupStmts = buildBlockedBetweenStatements(
+    db,
+    userId,
+    candidateIds,
+  );
+  const existingFollowsStmt = db
+    .prepare('SELECT following_id FROM user_follows WHERE follower_id = ?')
+    .bind(userId);
+  const existingRequestsStmt = db
+    .prepare('SELECT target_id FROM follow_requests WHERE requester_id = ?')
+    .bind(userId);
+
+  const batchResults = await runStatementsInBatches<unknown>(db, [
+    ...userLookupStmts,
+    ...blockedLookupStmts,
+    existingFollowsStmt,
+    existingRequestsStmt,
+  ]);
+
+  const userEnd = userLookupStmts.length;
+  const blockedEnd = userEnd + blockedLookupStmts.length;
+  const userMap = parseUsersByIdsResults(batchResults.slice(0, userEnd));
+  const blockedSet = parseBlockedBetweenResults(
+    userId,
+    batchResults.slice(userEnd, blockedEnd),
+  );
+  const existingFollowsRes = batchResults[blockedEnd] as
+    | D1Result<{ following_id: string }>
+    | undefined;
+  const existingRequestsRes = batchResults[blockedEnd + 1] as
+    | D1Result<{ target_id: string }>
+    | undefined;
 
   const existingFollows = new Set(
-    (existingFollowsRes.results ?? []).map((r) => r.following_id),
+    (existingFollowsRes?.results ?? []).map((r) => r.following_id),
   );
   const existingRequests = new Set(
-    (existingRequestsRes.results ?? []).map((r) => r.target_id),
+    (existingRequestsRes?.results ?? []).map((r) => r.target_id),
   );
 
   const publicToAdd: string[] = [];
@@ -821,17 +895,30 @@ async function planBlocksImport(
     });
 
   const candidateIds = candidates.map((c) => c.targetId);
-  const [userMap, officialSet, existingBlocksRes] = await Promise.all([
-    queryUsersByIds(db, candidateIds),
-    queryOfficialUserIds(db, candidateIds),
-    db
-      .prepare('SELECT blocked_id FROM user_blocks WHERE blocker_id = ?')
-      .bind(userId)
-      .all<{ blocked_id: string }>(),
+  const userLookupStmts = buildUsersByIdsStatements(db, candidateIds);
+  const officialLookupStmts = buildOfficialUserIdsStatements(db, candidateIds);
+  const existingBlocksStmt = db
+    .prepare('SELECT blocked_id FROM user_blocks WHERE blocker_id = ?')
+    .bind(userId);
+
+  const batchResults = await runStatementsInBatches<unknown>(db, [
+    ...userLookupStmts,
+    ...officialLookupStmts,
+    existingBlocksStmt,
   ]);
 
+  const userEnd = userLookupStmts.length;
+  const officialEnd = userEnd + officialLookupStmts.length;
+  const userMap = parseUsersByIdsResults(batchResults.slice(0, userEnd));
+  const officialSet = parseOfficialUserIdsResults(
+    batchResults.slice(userEnd, officialEnd),
+  );
+  const existingBlocksRes = batchResults[officialEnd] as
+    | D1Result<{ blocked_id: string }>
+    | undefined;
+
   const existingBlocks = new Set(
-    (existingBlocksRes.results ?? []).map((r) => r.blocked_id),
+    (existingBlocksRes?.results ?? []).map((r) => r.blocked_id),
   );
 
   const toAdd: string[] = [];
@@ -931,25 +1018,34 @@ async function planMutesImport(
 
   const candidateIds = candidates.map((c) => c.targetId);
   const nowIso = new Date(nowMs).toISOString();
-  const [userMap, existingMutesRes] = await Promise.all([
-    queryUsersByIds(db, candidateIds),
-    db
-      .prepare(
-        `SELECT muted_id, mute_notifications, expires_at
-         FROM user_mutes
-         WHERE muter_id = ?
-           AND (expires_at IS NULL OR expires_at > ?)`,
-      )
-      .bind(userId, nowIso)
-      .all<{
+  const userLookupStmts = buildUsersByIdsStatements(db, candidateIds);
+  const existingMutesStmt = db
+    .prepare(
+      `SELECT muted_id, mute_notifications, expires_at
+       FROM user_mutes
+       WHERE muter_id = ?
+         AND (expires_at IS NULL OR expires_at > ?)`,
+    )
+    .bind(userId, nowIso);
+
+  const batchResults = await runStatementsInBatches<unknown>(db, [
+    ...userLookupStmts,
+    existingMutesStmt,
+  ]);
+
+  const userMap = parseUsersByIdsResults(
+    batchResults.slice(0, userLookupStmts.length),
+  );
+  const existingMutesRes = batchResults[userLookupStmts.length] as
+    | D1Result<{
         muted_id: string;
         mute_notifications: number;
         expires_at: string | null;
-      }>(),
-  ]);
+      }>
+    | undefined;
 
   const existingMutes = new Map(
-    (existingMutesRes.results ?? []).map((r) => [
+    (existingMutesRes?.results ?? []).map((r) => [
       r.muted_id,
       {
         muteNotifications: Boolean(r.mute_notifications),
@@ -1443,21 +1539,38 @@ async function planListsImport(
     new Set(parsedRows.map((r) => r.memberUserId).filter(Boolean)),
   );
 
-  const [existingListsRes, userMap, blockedSet] = await Promise.all([
-    db
-      .prepare(
-        `SELECT id, name, description
-         FROM user_lists
-         WHERE owner_id = ?
-         ORDER BY created_at ASC`,
-      )
-      .bind(userId)
-      .all<{ id: string; name: string; description: string }>(),
-    queryUsersByIds(db, memberIds),
-    queryBlockedBetweenSet(db, userId, memberIds),
+  const existingListsStmt = db
+    .prepare(
+      `SELECT id, name, description
+       FROM user_lists
+       WHERE owner_id = ?
+       ORDER BY created_at ASC`,
+    )
+    .bind(userId);
+  const userLookupStmts = buildUsersByIdsStatements(db, memberIds);
+  const blockedLookupStmts = buildBlockedBetweenStatements(
+    db,
+    userId,
+    memberIds,
+  );
+
+  const preReadResults = await runStatementsInBatches<unknown>(db, [
+    existingListsStmt,
+    ...userLookupStmts,
+    ...blockedLookupStmts,
   ]);
 
-  const existingLists = existingListsRes.results ?? [];
+  const existingListsRes = preReadResults[0] as
+    | D1Result<{ id: string; name: string; description: string }>
+    | undefined;
+  const userEnd = 1 + userLookupStmts.length;
+  const userMap = parseUsersByIdsResults(preReadResults.slice(1, userEnd));
+  const blockedSet = parseBlockedBetweenResults(
+    userId,
+    preReadResults.slice(userEnd),
+  );
+
+  const existingLists = existingListsRes?.results ?? [];
   const existingByName = new Map<
     string,
     { id: string; name: string; description: string }
@@ -1469,24 +1582,35 @@ async function planListsImport(
   }
 
   const existingMembersByListId = new Map<string, Set<string>>();
-  for (const chunk of chunkArray(
-    existingLists.map((l) => l.id),
-    IMPORT_DB_BATCH_SIZE,
-  )) {
-    if (chunk.length === 0) continue;
-    const placeholders = chunk.map(() => '?').join(', ');
-    const res = await db
-      .prepare(
-        `SELECT list_id, member_user_id
-         FROM user_list_members
-         WHERE list_id IN (${placeholders})`,
-      )
-      .bind(...chunk)
-      .all<{ list_id: string; member_user_id: string }>();
-    for (const row of res.results ?? []) {
-      const set = existingMembersByListId.get(row.list_id) ?? new Set<string>();
-      set.add(row.member_user_id);
-      existingMembersByListId.set(row.list_id, set);
+  if (existingLists.length > 0) {
+    const memberQueryStmts: D1PreparedStatement[] = [];
+    for (const chunk of chunkArray(
+      existingLists.map((l) => l.id),
+      D1_IN_CLAUSE_CHUNK_SIZE,
+    )) {
+      if (chunk.length === 0) continue;
+      const placeholders = chunk.map(() => '?').join(', ');
+      memberQueryStmts.push(
+        db
+          .prepare(
+            `SELECT list_id, member_user_id
+             FROM user_list_members
+             WHERE list_id IN (${placeholders})`,
+          )
+          .bind(...chunk),
+      );
+    }
+    const memberQueryResults = await runStatementsInBatches<{
+      list_id: string;
+      member_user_id: string;
+    }>(db, memberQueryStmts);
+    for (const res of memberQueryResults) {
+      for (const row of res.results ?? []) {
+        const set =
+          existingMembersByListId.get(row.list_id) ?? new Set<string>();
+        set.add(row.member_user_id);
+        existingMembersByListId.set(row.list_id, set);
+      }
     }
   }
 
@@ -1785,240 +1909,367 @@ export async function executeCategoryCsvImport(
 
   switch (plan.kind) {
     case 'follows': {
-      if (plan.toRemove.length > 0) {
-        const deleteStatements = plan.toRemove.map((targetId) =>
+      const deleteStatements: D1PreparedStatement[] = [];
+      for (const chunk of chunkArray(plan.toRemove, D1_IN_CLAUSE_CHUNK_SIZE)) {
+        const placeholders = chunk.map(() => '?').join(', ');
+        deleteStatements.push(
           db
             .prepare(
-              'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+              `DELETE FROM user_follows
+               WHERE follower_id = ? AND following_id IN (${placeholders})
+               RETURNING following_id`,
             )
-            .bind(userId, targetId),
+            .bind(userId, ...chunk),
         );
-        const deleteResults = await runStatementsInBatches(
-          db,
-          deleteStatements,
-        );
-        const actuallyRemoved: string[] = [];
-        for (let i = 0; i < plan.toRemove.length; i += 1) {
-          if ((deleteResults[i]?.meta?.changes ?? 0) > 0) {
-            actuallyRemoved.push(plan.toRemove[i]);
-          }
+      }
+
+      const insertStatements: D1PreparedStatement[] = [];
+      for (const chunk of chunkArray(
+        plan.publicToAdd,
+        D1_THREE_COL_VALUES_CHUNK_SIZE,
+      )) {
+        const valuesSql = buildValuesPlaceholders(chunk.length, 3);
+        const bindings: unknown[] = [];
+        for (const targetId of chunk) {
+          bindings.push(userId, targetId, nowIso);
         }
-        removed = actuallyRemoved.length;
-        for (const chunk of chunkArray(actuallyRemoved, IMPORT_DB_BATCH_SIZE)) {
-          const placeholders = chunk.map(() => '?').join(', ');
-          await db
+        insertStatements.push(
+          db
+            .prepare(
+              `INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at)
+               VALUES ${valuesSql}
+               RETURNING following_id`,
+            )
+            .bind(...bindings),
+        );
+      }
+
+      const reqStatements: D1PreparedStatement[] = [];
+      for (const chunk of chunkArray(
+        plan.privateToRequest,
+        D1_THREE_COL_VALUES_CHUNK_SIZE,
+      )) {
+        const valuesSql = buildValuesPlaceholders(chunk.length, 3);
+        const bindings: unknown[] = [];
+        for (const targetId of chunk) {
+          bindings.push(userId, targetId, nowIso);
+        }
+        reqStatements.push(
+          db
+            .prepare(
+              `INSERT OR IGNORE INTO follow_requests (requester_id, target_id, created_at)
+               VALUES ${valuesSql}
+               RETURNING target_id`,
+            )
+            .bind(...bindings),
+        );
+      }
+
+      const mutationResults = await runStatementsInBatches<unknown>(db, [
+        ...deleteStatements,
+        ...insertStatements,
+        ...reqStatements,
+      ]);
+
+      const delEnd = deleteStatements.length;
+      const insEnd = delEnd + insertStatements.length;
+
+      const actuallyRemoved: string[] = [];
+      for (const res of mutationResults.slice(0, delEnd)) {
+        for (const row of (res.results ?? []) as Array<{
+          following_id: string;
+        }>) {
+          actuallyRemoved.push(row.following_id);
+        }
+      }
+      removed = actuallyRemoved.length;
+
+      const newlyFollowed: string[] = [];
+      for (const res of mutationResults.slice(delEnd, insEnd)) {
+        for (const row of (res.results ?? []) as Array<{
+          following_id: string;
+        }>) {
+          newlyFollowed.push(row.following_id);
+        }
+      }
+      imported = newlyFollowed.length;
+
+      for (const res of mutationResults.slice(insEnd)) {
+        requested += (res.results ?? []).length;
+      }
+
+      const counterStatements: D1PreparedStatement[] = [];
+      for (const chunk of chunkArray(
+        actuallyRemoved,
+        D1_IN_CLAUSE_CHUNK_SIZE,
+      )) {
+        const placeholders = chunk.map(() => '?').join(', ');
+        counterStatements.push(
+          db
             .prepare(
               `UPDATE users
                SET followers_count = MAX(0, followers_count - 1)
                WHERE id IN (${placeholders})`,
             )
-            .bind(...chunk)
-            .run();
-        }
+            .bind(...chunk),
+        );
       }
-
-      if (plan.publicToAdd.length > 0) {
-        const insertStatements = plan.publicToAdd.map((targetId) =>
+      for (const chunk of chunkArray(newlyFollowed, D1_IN_CLAUSE_CHUNK_SIZE)) {
+        const placeholders = chunk.map(() => '?').join(', ');
+        counterStatements.push(
           db
-            .prepare(
-              'INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
-            )
-            .bind(userId, targetId, nowIso),
-        );
-        const insertResults = await runStatementsInBatches(
-          db,
-          insertStatements,
-        );
-        const newlyFollowed: string[] = [];
-        for (let i = 0; i < plan.publicToAdd.length; i += 1) {
-          if ((insertResults[i]?.meta?.changes ?? 0) > 0) {
-            newlyFollowed.push(plan.publicToAdd[i]);
-          }
-        }
-        imported = newlyFollowed.length;
-        for (const chunk of chunkArray(newlyFollowed, IMPORT_DB_BATCH_SIZE)) {
-          const placeholders = chunk.map(() => '?').join(', ');
-          await db
             .prepare(
               `UPDATE users
                SET followers_count = followers_count + 1
                WHERE id IN (${placeholders})`,
             )
-            .bind(...chunk)
-            .run();
-        }
-      }
-
-      if (plan.privateToRequest.length > 0) {
-        const reqStatements = plan.privateToRequest.map((targetId) =>
-          db
-            .prepare(
-              'INSERT OR IGNORE INTO follow_requests (requester_id, target_id, created_at) VALUES (?, ?, ?)',
-            )
-            .bind(userId, targetId, nowIso),
+            .bind(...chunk),
         );
-        const reqResults = await runStatementsInBatches(db, reqStatements);
-        for (let i = 0; i < plan.privateToRequest.length; i += 1) {
-          if ((reqResults[i]?.meta?.changes ?? 0) > 0) {
-            requested += 1;
-          }
-        }
       }
+      await runStatementsInBatches(db, counterStatements);
       break;
     }
 
     case 'blocks': {
-      if (plan.toRemove.length > 0) {
-        const delStatements = plan.toRemove.map((targetId) =>
+      const delBlockStatements: D1PreparedStatement[] = [];
+      for (const chunk of chunkArray(plan.toRemove, D1_IN_CLAUSE_CHUNK_SIZE)) {
+        const placeholders = chunk.map(() => '?').join(', ');
+        delBlockStatements.push(
           db
             .prepare(
-              'DELETE FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?',
+              `DELETE FROM user_blocks
+               WHERE blocker_id = ? AND blocked_id IN (${placeholders})
+               RETURNING blocked_id`,
             )
-            .bind(userId, targetId),
+            .bind(userId, ...chunk),
         );
-        const delResults = await runStatementsInBatches(db, delStatements);
-        for (const r of delResults) {
-          if ((r.meta?.changes ?? 0) > 0) {
-            removed += 1;
+      }
+
+      const insBlockStatements: D1PreparedStatement[] = [];
+      for (const chunk of chunkArray(
+        plan.toAdd,
+        D1_THREE_COL_VALUES_CHUNK_SIZE,
+      )) {
+        const valuesSql = buildValuesPlaceholders(chunk.length, 3);
+        const bindings: unknown[] = [];
+        for (const targetId of chunk) {
+          bindings.push(userId, targetId, nowIso);
+        }
+        insBlockStatements.push(
+          db
+            .prepare(
+              `INSERT OR IGNORE INTO user_blocks (blocker_id, blocked_id, created_at)
+               VALUES ${valuesSql}
+               RETURNING blocked_id`,
+            )
+            .bind(...bindings),
+        );
+      }
+
+      const delFollowStatements: D1PreparedStatement[] = [];
+      const delRequestStatements: D1PreparedStatement[] = [];
+      for (const chunk of chunkArray(
+        plan.toAdd,
+        D1_BIDIRECTIONAL_IN_CHUNK_SIZE,
+      )) {
+        const placeholders = chunk.map(() => '?').join(', ');
+        delFollowStatements.push(
+          db
+            .prepare(
+              `DELETE FROM user_follows
+               WHERE (follower_id = ? AND following_id IN (${placeholders}))
+                  OR (following_id = ? AND follower_id IN (${placeholders}))
+               RETURNING follower_id, following_id`,
+            )
+            .bind(userId, ...chunk, userId, ...chunk),
+        );
+        delRequestStatements.push(
+          db
+            .prepare(
+              `DELETE FROM follow_requests
+               WHERE (requester_id = ? AND target_id IN (${placeholders}))
+                  OR (target_id = ? AND requester_id IN (${placeholders}))`,
+            )
+            .bind(userId, ...chunk, userId, ...chunk),
+        );
+      }
+
+      const mutationResults = await runStatementsInBatches<unknown>(db, [
+        ...delBlockStatements,
+        ...insBlockStatements,
+        ...delFollowStatements,
+        ...delRequestStatements,
+      ]);
+
+      const delBlockEnd = delBlockStatements.length;
+      const insBlockEnd = delBlockEnd + insBlockStatements.length;
+      const delFollowEnd = insBlockEnd + delFollowStatements.length;
+
+      for (const res of mutationResults.slice(0, delBlockEnd)) {
+        removed += (res.results ?? []).length;
+      }
+
+      for (const res of mutationResults.slice(delBlockEnd, insBlockEnd)) {
+        imported += (res.results ?? []).length;
+      }
+
+      const unfollowedTargetIds: string[] = [];
+      let removedOwnFollowers = 0;
+      for (const res of mutationResults.slice(insBlockEnd, delFollowEnd)) {
+        for (const row of (res.results ?? []) as Array<{
+          follower_id: string;
+          following_id: string;
+        }>) {
+          if (row.follower_id === userId) {
+            unfollowedTargetIds.push(row.following_id);
+          }
+          if (row.following_id === userId) {
+            removedOwnFollowers += 1;
           }
         }
       }
 
-      if (plan.toAdd.length > 0) {
-        // 10 targets * 5 atomic statements = 50 statements per D1 batch
-        for (const chunk of chunkArray(plan.toAdd, 10)) {
-          const stmts: D1PreparedStatement[] = [];
-          for (const targetId of chunk) {
-            stmts.push(
-              db
-                .prepare(
-                  'INSERT OR IGNORE INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
-                )
-                .bind(userId, targetId, nowIso),
-              db
-                .prepare(
-                  `UPDATE users
-                   SET followers_count = MAX(
-                     0,
-                     followers_count - (
-                       SELECT COUNT(*) FROM user_follows WHERE follower_id = ? AND following_id = ?
-                     )
-                   )
-                   WHERE id = ?`,
-                )
-                .bind(userId, targetId, targetId),
-              db
-                .prepare(
-                  `UPDATE users
-                   SET followers_count = MAX(
-                     0,
-                     followers_count - (
-                       SELECT COUNT(*) FROM user_follows WHERE follower_id = ? AND following_id = ?
-                     )
-                   )
-                   WHERE id = ?`,
-                )
-                .bind(targetId, userId, userId),
-              db
-                .prepare(
-                  `DELETE FROM user_follows
-                   WHERE (follower_id = ? AND following_id = ?)
-                      OR (follower_id = ? AND following_id = ?)`,
-                )
-                .bind(userId, targetId, targetId, userId),
-              db
-                .prepare(
-                  `DELETE FROM follow_requests
-                   WHERE (requester_id = ? AND target_id = ?)
-                      OR (requester_id = ? AND target_id = ?)`,
-                )
-                .bind(userId, targetId, targetId, userId),
-            );
-          }
-          const batchRes = await db.batch(stmts);
-          for (let i = 0; i < chunk.length; i += 1) {
-            if ((batchRes[i * 5]?.meta?.changes ?? 0) > 0) {
-              imported += 1;
-            }
-          }
-        }
+      const counterStatements: D1PreparedStatement[] = [];
+      for (const chunk of chunkArray(
+        unfollowedTargetIds,
+        D1_IN_CLAUSE_CHUNK_SIZE,
+      )) {
+        const placeholders = chunk.map(() => '?').join(', ');
+        counterStatements.push(
+          db
+            .prepare(
+              `UPDATE users
+               SET followers_count = MAX(0, followers_count - 1)
+               WHERE id IN (${placeholders})`,
+            )
+            .bind(...chunk),
+        );
       }
+      if (removedOwnFollowers > 0) {
+        counterStatements.push(
+          db
+            .prepare(
+              `UPDATE users
+               SET followers_count = MAX(0, followers_count - ?)
+               WHERE id = ?`,
+            )
+            .bind(removedOwnFollowers, userId),
+        );
+      }
+      await runStatementsInBatches(db, counterStatements);
       break;
     }
 
     case 'mutes': {
-      if (plan.toRemove.length > 0) {
-        const delStatements = plan.toRemove.map((targetId) =>
+      const delStatements: D1PreparedStatement[] = [];
+      for (const chunk of chunkArray(plan.toRemove, D1_IN_CLAUSE_CHUNK_SIZE)) {
+        const placeholders = chunk.map(() => '?').join(', ');
+        delStatements.push(
           db
             .prepare(
-              'DELETE FROM user_mutes WHERE muter_id = ? AND muted_id = ?',
+              `DELETE FROM user_mutes
+               WHERE muter_id = ? AND muted_id IN (${placeholders})
+               RETURNING muted_id`,
             )
-            .bind(userId, targetId),
+            .bind(userId, ...chunk),
         );
-        const delResults = await runStatementsInBatches(db, delStatements);
-        for (const r of delResults) {
-          if ((r.meta?.changes ?? 0) > 0) {
-            removed += 1;
-          }
-        }
       }
 
-      if (plan.toUpsert.length > 0) {
-        const upsertStatements = plan.toUpsert.map((item) =>
+      const upsertStatements: D1PreparedStatement[] = [];
+      for (const chunk of chunkArray(
+        plan.toUpsert,
+        D1_FIVE_COL_VALUES_CHUNK_SIZE,
+      )) {
+        const valuesSql = buildValuesPlaceholders(chunk.length, 5);
+        const bindings: unknown[] = [];
+        for (const item of chunk) {
+          bindings.push(
+            userId,
+            item.userId,
+            item.muteNotifications ? 1 : 0,
+            item.expiresAt,
+            nowIso,
+          );
+        }
+        upsertStatements.push(
           db
             .prepare(
               `INSERT INTO user_mutes (muter_id, muted_id, mute_notifications, expires_at, created_at)
-               VALUES (?, ?, ?, ?, ?)
+               VALUES ${valuesSql}
                ON CONFLICT(muter_id, muted_id) DO UPDATE SET
                  mute_notifications = excluded.mute_notifications,
                  expires_at = excluded.expires_at,
                  created_at = excluded.created_at`,
             )
-            .bind(
-              userId,
-              item.userId,
-              item.muteNotifications ? 1 : 0,
-              item.expiresAt,
-              nowIso,
-            ),
+            .bind(...bindings),
         );
-        await runStatementsInBatches(db, upsertStatements);
-        for (const item of plan.toUpsert) {
-          if (item.isUpdate) {
-            updated += 1;
-          } else {
-            imported += 1;
-          }
+      }
+
+      const mutationResults = await runStatementsInBatches<unknown>(db, [
+        ...delStatements,
+        ...upsertStatements,
+      ]);
+
+      for (const res of mutationResults.slice(0, delStatements.length)) {
+        removed += (res.results ?? []).length;
+      }
+
+      for (const item of plan.toUpsert) {
+        if (item.isUpdate) {
+          updated += 1;
+        } else {
+          imported += 1;
         }
       }
       break;
     }
 
     case 'muted_words': {
-      if (plan.toRemoveKeywords.length > 0) {
-        const delStatements = plan.toRemoveKeywords.map((keyword) =>
+      const delStatements: D1PreparedStatement[] = [];
+      for (const chunk of chunkArray(
+        plan.toRemoveKeywords,
+        D1_IN_CLAUSE_CHUNK_SIZE,
+      )) {
+        const placeholders = chunk.map(() => '?').join(', ');
+        delStatements.push(
           db
             .prepare(
-              'DELETE FROM user_muted_words WHERE user_id = ? AND keyword = ?',
+              `DELETE FROM user_muted_words
+               WHERE user_id = ? AND keyword IN (${placeholders})
+               RETURNING keyword`,
             )
-            .bind(userId, keyword),
+            .bind(userId, ...chunk),
         );
-        const delResults = await runStatementsInBatches(db, delStatements);
-        for (const r of delResults) {
-          if ((r.meta?.changes ?? 0) > 0) {
-            removed += 1;
-          }
-        }
       }
 
-      if (plan.toUpsert.length > 0) {
-        const upsertStatements = plan.toUpsert.map((item) =>
+      const upsertStatements: D1PreparedStatement[] = [];
+      for (const chunk of chunkArray(
+        plan.toUpsert,
+        D1_TEN_COL_VALUES_CHUNK_SIZE,
+      )) {
+        const valuesSql = buildValuesPlaceholders(chunk.length, 10);
+        const bindings: unknown[] = [];
+        for (const item of chunk) {
+          bindings.push(
+            crypto.randomUUID(),
+            userId,
+            item.keyword,
+            item.target,
+            item.actorScope,
+            item.action,
+            serializeMutedWordContexts(item.contexts),
+            item.muteNotifications ? 1 : 0,
+            item.expiresAt,
+            nowIso,
+          );
+        }
+        upsertStatements.push(
           db
             .prepare(
               `INSERT INTO user_muted_words (
                  id, user_id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
                )
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               VALUES ${valuesSql}
                ON CONFLICT(user_id, keyword) DO UPDATE SET
                  target = excluded.target,
                  actor_scope = excluded.actor_scope,
@@ -2028,95 +2279,142 @@ export async function executeCategoryCsvImport(
                  expires_at = excluded.expires_at,
                  created_at = excluded.created_at`,
             )
-            .bind(
-              crypto.randomUUID(),
-              userId,
-              item.keyword,
-              item.target,
-              item.actorScope,
-              item.action,
-              serializeMutedWordContexts(item.contexts),
-              item.muteNotifications ? 1 : 0,
-              item.expiresAt,
-              nowIso,
-            ),
+            .bind(...bindings),
         );
-        await runStatementsInBatches(db, upsertStatements);
-        for (const item of plan.toUpsert) {
-          if (item.isUpdate) {
-            updated += 1;
-          } else {
-            imported += 1;
-          }
+      }
+
+      const mutationResults = await runStatementsInBatches<unknown>(db, [
+        ...delStatements,
+        ...upsertStatements,
+      ]);
+
+      for (const res of mutationResults.slice(0, delStatements.length)) {
+        removed += (res.results ?? []).length;
+      }
+
+      for (const item of plan.toUpsert) {
+        if (item.isUpdate) {
+          updated += 1;
+        } else {
+          imported += 1;
         }
       }
       break;
     }
 
     case 'lists': {
+      const statements: D1PreparedStatement[] = [];
+      const removedResultIndices: number[] = [];
+      const importedResultIndices: number[] = [];
+
       if (plan.listIdsToDelete.length > 0) {
-        const delMemberStmts = plan.listIdsToDelete.map((listId) =>
-          db
-            .prepare('DELETE FROM user_list_members WHERE list_id = ?')
-            .bind(listId),
-        );
-        const delListStmts = plan.listIdsToDelete.map((listId) =>
-          db
-            .prepare('DELETE FROM user_lists WHERE id = ? AND owner_id = ?')
-            .bind(listId, userId),
-        );
-        await runStatementsInBatches(db, delMemberStmts);
-        const delListResults = await runStatementsInBatches(db, delListStmts);
-        for (const r of delListResults) {
-          if ((r.meta?.changes ?? 0) > 0) {
-            removed += 1;
-          }
+        for (const chunk of chunkArray(
+          plan.listIdsToDelete,
+          D1_IN_CLAUSE_CHUNK_SIZE,
+        )) {
+          const placeholders = chunk.map(() => '?').join(', ');
+          statements.push(
+            db
+              .prepare(
+                `DELETE FROM user_list_members
+                 WHERE list_id IN (${placeholders})`,
+              )
+              .bind(...chunk),
+          );
+        }
+        for (const chunk of chunkArray(
+          plan.listIdsToDelete,
+          D1_IN_CLAUSE_CHUNK_SIZE,
+        )) {
+          const placeholders = chunk.map(() => '?').join(', ');
+          removedResultIndices.push(statements.length);
+          statements.push(
+            db
+              .prepare(
+                `DELETE FROM user_lists
+                 WHERE owner_id = ? AND id IN (${placeholders})
+                 RETURNING id`,
+              )
+              .bind(userId, ...chunk),
+          );
         }
       }
 
       if (plan.membersToRemove.length > 0) {
-        const delMemStmts = plan.membersToRemove.map((item) =>
-          db
-            .prepare(
-              'DELETE FROM user_list_members WHERE list_id = ? AND member_user_id = ?',
-            )
-            .bind(item.listId, item.memberUserId),
-        );
-        const delMemResults = await runStatementsInBatches(db, delMemStmts);
-        for (const r of delMemResults) {
-          if ((r.meta?.changes ?? 0) > 0) {
-            removed += 1;
+        const membersByListId = new Map<string, string[]>();
+        for (const item of plan.membersToRemove) {
+          const arr = membersByListId.get(item.listId) ?? [];
+          arr.push(item.memberUserId);
+          membersByListId.set(item.listId, arr);
+        }
+        for (const [listId, memberUserIds] of membersByListId) {
+          for (const chunk of chunkArray(
+            memberUserIds,
+            D1_IN_CLAUSE_CHUNK_SIZE,
+          )) {
+            const placeholders = chunk.map(() => '?').join(', ');
+            removedResultIndices.push(statements.length);
+            statements.push(
+              db
+                .prepare(
+                  `DELETE FROM user_list_members
+                   WHERE list_id = ? AND member_user_id IN (${placeholders})
+                   RETURNING member_user_id`,
+                )
+                .bind(listId, ...chunk),
+            );
           }
         }
       }
 
       if (plan.listsToUpdate.length > 0) {
-        const updateStmts = plan.listsToUpdate.map((item) =>
-          db
-            .prepare(
-              `UPDATE user_lists
-               SET description = ?, updated_at = ?
-               WHERE id = ? AND owner_id = ?`,
-            )
-            .bind(item.description, nowIso, item.id, userId),
-        );
-        await runStatementsInBatches(db, updateStmts);
+        for (const item of plan.listsToUpdate) {
+          statements.push(
+            db
+              .prepare(
+                `UPDATE user_lists
+                 SET description = ?, updated_at = ?
+                 WHERE id = ? AND owner_id = ?`,
+              )
+              .bind(item.description, nowIso, item.id, userId),
+          );
+        }
         updated += plan.listsToUpdate.length;
       }
 
       const createdListIdsByName = new Map<string, string>();
       if (plan.listsToCreate.length > 0) {
-        const createStmts = plan.listsToCreate.map((item) => {
+        const listRowsToInsert = plan.listsToCreate.map((item) => {
           const id = crypto.randomUUID();
           createdListIdsByName.set(item.name, id);
-          return db
-            .prepare(
-              `INSERT INTO user_lists (id, owner_id, name, description, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?)`,
-            )
-            .bind(id, userId, item.name, item.description, nowIso, nowIso);
+          return { id, name: item.name, description: item.description };
         });
-        await runStatementsInBatches(db, createStmts);
+        for (const chunk of chunkArray(
+          listRowsToInsert,
+          D1_SIX_COL_VALUES_CHUNK_SIZE,
+        )) {
+          const valuesSql = buildValuesPlaceholders(chunk.length, 6);
+          const bindings: unknown[] = [];
+          for (const item of chunk) {
+            bindings.push(
+              item.id,
+              userId,
+              item.name,
+              item.description,
+              nowIso,
+              nowIso,
+            );
+          }
+          statements.push(
+            db
+              .prepare(
+                `INSERT INTO user_lists (id, owner_id, name, description, created_at, updated_at)
+                 VALUES ${valuesSql}`,
+              )
+              .bind(...bindings),
+          );
+        }
+
         const listNamesWithMembers = new Set(
           plan.membersToAdd.map((m) => m.listName),
         );
@@ -2129,38 +2427,65 @@ export async function executeCategoryCsvImport(
 
       if (plan.membersToAdd.length > 0) {
         const touchedListIds = new Set<string>();
-        const memberStmts: D1PreparedStatement[] = [];
+        const resolvedMembers: Array<{ listId: string; memberUserId: string }> =
+          [];
         for (const item of plan.membersToAdd) {
           const listId =
             item.existingListId ?? createdListIdsByName.get(item.listName);
           if (!listId) continue;
           touchedListIds.add(listId);
-          memberStmts.push(
+          resolvedMembers.push({ listId, memberUserId: item.memberUserId });
+        }
+
+        for (const chunk of chunkArray(
+          resolvedMembers,
+          D1_THREE_COL_VALUES_CHUNK_SIZE,
+        )) {
+          const valuesSql = buildValuesPlaceholders(chunk.length, 3);
+          const bindings: unknown[] = [];
+          for (const item of chunk) {
+            bindings.push(item.listId, item.memberUserId, nowIso);
+          }
+          importedResultIndices.push(statements.length);
+          statements.push(
             db
               .prepare(
                 `INSERT OR IGNORE INTO user_list_members (list_id, member_user_id, added_at)
-                 VALUES (?, ?, ?)`,
+                 VALUES ${valuesSql}
+                 RETURNING member_user_id`,
               )
-              .bind(listId, item.memberUserId, nowIso),
+              .bind(...bindings),
           );
-        }
-        const memberResults = await runStatementsInBatches(db, memberStmts);
-        for (const r of memberResults) {
-          if ((r.meta?.changes ?? 0) > 0) {
-            imported += 1;
-          }
         }
 
         if (touchedListIds.size > 0) {
-          const touchStmts = Array.from(touchedListIds).map((listId) =>
-            db
-              .prepare(
-                'UPDATE user_lists SET updated_at = ? WHERE id = ? AND owner_id = ?',
-              )
-              .bind(nowIso, listId, userId),
-          );
-          await runStatementsInBatches(db, touchStmts);
+          for (const chunk of chunkArray(
+            Array.from(touchedListIds),
+            D1_IN_CLAUSE_CHUNK_SIZE,
+          )) {
+            const placeholders = chunk.map(() => '?').join(', ');
+            statements.push(
+              db
+                .prepare(
+                  `UPDATE user_lists
+                   SET updated_at = ?
+                   WHERE owner_id = ? AND id IN (${placeholders})`,
+                )
+                .bind(nowIso, userId, ...chunk),
+            );
+          }
         }
+      }
+
+      const mutationResults = await runStatementsInBatches<unknown>(
+        db,
+        statements,
+      );
+      for (const idx of removedResultIndices) {
+        removed += (mutationResults[idx]?.results ?? []).length;
+      }
+      for (const idx of importedResultIndices) {
+        imported += (mutationResults[idx]?.results ?? []).length;
       }
       break;
     }
