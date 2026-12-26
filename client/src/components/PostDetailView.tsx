@@ -111,6 +111,10 @@ import {
   AUTH_PROMPT_CONTEXTS,
   type RequireAuthHandler,
 } from '@/lib/authPrompt';
+import {
+  isCommentSortRequestActive,
+  resolveCommentSortAction,
+} from '@/lib/commentSortState';
 import { getPerfHook } from '@/lib/perfHook';
 import {
   loadRelatedPostsParallel,
@@ -908,7 +912,13 @@ export function PostDetailView({
   const [commentSort, setCommentSort] = React.useState<CommentSortMode>(() =>
     normalizeCommentSort(currentUser?.defaultCommentSort),
   );
-  const [switchingCommentSort, setSwitchingCommentSort] = React.useState(false);
+  const [pendingCommentSort, setPendingCommentSort] =
+    React.useState<CommentSortMode | null>(null);
+  const switchingCommentSort = pendingCommentSort !== null;
+  const [commentSortError, setCommentSortError] = React.useState<{
+    targetSort: CommentSortMode;
+    message: string;
+  } | null>(null);
   const commentSortSeqRef = React.useRef(0);
   const [commentPagination, setCommentPagination] =
     React.useState<CommentPagination>(INITIAL_COMMENT_PAGINATION);
@@ -1133,7 +1143,9 @@ export function PostDetailView({
     setRelatedPosts([]);
     setThreadPosts([]);
     setExpandedSiblingCwIds(new Set());
-    setSwitchingCommentSort(false);
+    commentSortSeqRef.current += 1;
+    setPendingCommentSort(null);
+    setCommentSortError(null);
     setHiddenDrawerOpen(false);
     setHiddenComments([]);
     setHiddenPagination(INITIAL_COMMENT_PAGINATION);
@@ -1255,6 +1267,10 @@ export function PostDetailView({
           const resolvedSort = normalizeCommentSort(
             res.commentPagination?.sort,
           );
+          commentSortSeqRef.current += 1;
+          setPendingCommentSort(null);
+          setCommentSortError(null);
+          setLoadingMoreComments(false);
           setCommentSort(resolvedSort);
           setCommentPagination(
             res.commentPagination ?? {
@@ -1447,10 +1463,13 @@ export function PostDetailView({
       commentPagination.hasMore &&
       commentPagination.nextCursor &&
       !loadingMoreComments &&
+      !switchingCommentSort &&
       targetCommentAutoLoadCountRef.current < 5
     ) {
       targetCommentAutoLoadCountRef.current += 1;
       const requestPostId = post.id;
+      const requestSortSeq = commentSortSeqRef.current;
+      const activeSort = commentSort;
       const nextCursor = commentPagination.nextCursor;
       setLoadingMoreComments(true);
       setLoadMoreCommentsError(null);
@@ -1458,29 +1477,54 @@ export function PostDetailView({
         .getPostComments(requestPostId, {
           cursor: nextCursor,
           limit: COMMENT_PAGE_SIZE,
-          sort: commentSort,
+          sort: activeSort,
         })
         .then((res) => {
-          if (activePostIdRef.current !== requestPostId) return;
+          if (
+            !isCommentSortRequestActive(
+              activePostIdRef.current,
+              requestPostId,
+              commentSortSeqRef.current,
+              requestSortSeq,
+            )
+          ) {
+            return;
+          }
           setComments((prev) =>
-            mergeCommentsBySort(prev, res.comments, commentSort),
+            mergeCommentsBySort(prev, res.comments, activeSort),
           );
           setCommentPagination(res.commentPagination);
         })
         .catch(() => {
-          if (activePostIdRef.current !== requestPostId) return;
+          if (
+            !isCommentSortRequestActive(
+              activePostIdRef.current,
+              requestPostId,
+              commentSortSeqRef.current,
+              requestSortSeq,
+            )
+          ) {
+            return;
+          }
           handledTargetCommentKeyRef.current = targetKey;
           onToastRef.current?.('目标评论可能已被删除');
         })
         .finally(() => {
-          if (activePostIdRef.current === requestPostId) {
+          if (
+            isCommentSortRequestActive(
+              activePostIdRef.current,
+              requestPostId,
+              commentSortSeqRef.current,
+              requestSortSeq,
+            )
+          ) {
             setLoadingMoreComments(false);
           }
         });
       return;
     }
 
-    if (!loadingMoreComments) {
+    if (!loadingMoreComments && !switchingCommentSort) {
       handledTargetCommentKeyRef.current = targetKey;
       onToastRef.current?.('目标评论可能已被删除');
     }
@@ -1494,6 +1538,7 @@ export function PostDetailView({
     commentPagination.nextCursor,
     commentSort,
     loadingMoreComments,
+    switchingCommentSort,
   ]);
 
   const loadedPostId = post?.id ?? null;
@@ -1959,25 +2004,32 @@ export function PostDetailView({
   );
 
   const handleChangeCommentSort = async (nextSort: CommentSortMode) => {
-    if (!post || nextSort === commentSort) return;
-    if (nextSort === 'following_first' && !currentUser) {
+    const action = resolveCommentSortAction({
+      hasPost: Boolean(post),
+      isAuthenticated: Boolean(currentUser),
+      committedSort: commentSort,
+      pendingSort: pendingCommentSort,
+      nextSort,
+    });
+    if (action === 'noop') return;
+    if (action === 'require_auth') {
       onRequireAuth(undefined, AUTH_PROMPT_CONTEXTS.commentSortFollowing);
       return;
     }
+    if (action === 'cancel_pending') {
+      commentSortSeqRef.current += 1;
+      setPendingCommentSort(null);
+      setCommentSortError(null);
+      return;
+    }
+    if (!post) return;
 
     const requestPostId = post.id;
     const seq = ++commentSortSeqRef.current;
-    setCommentSort(nextSort);
-    setSwitchingCommentSort(true);
+    setPendingCommentSort(nextSort);
+    setCommentSortError(null);
     setLoadMoreCommentsError(null);
-
-    if (currentUser) {
-      api
-        .updateCommentPreferences({ defaultCommentSort: nextSort })
-        .catch(() => {
-          // Non-blocking preference sync
-        });
-    }
+    setLoadingMoreComments(false);
 
     try {
       const res = await api.getPostComments(requestPostId, {
@@ -1985,29 +2037,52 @@ export function PostDetailView({
         sort: nextSort,
       });
       if (
-        activePostIdRef.current !== requestPostId ||
-        commentSortSeqRef.current !== seq
+        !isCommentSortRequestActive(
+          activePostIdRef.current,
+          requestPostId,
+          commentSortSeqRef.current,
+          seq,
+        )
       ) {
         return;
       }
+      setCommentSort(nextSort);
       setComments(res.comments);
       setCommentPagination(res.commentPagination);
+      setCommentSortError(null);
+      if (currentUser) {
+        api
+          .updateCommentPreferences({ defaultCommentSort: nextSort })
+          .catch(() => {
+            // Non-blocking preference sync
+          });
+      }
     } catch (err) {
       if (
-        activePostIdRef.current !== requestPostId ||
-        commentSortSeqRef.current !== seq
+        !isCommentSortRequestActive(
+          activePostIdRef.current,
+          requestPostId,
+          commentSortSeqRef.current,
+          seq,
+        )
       ) {
         return;
       }
-      setLoadMoreCommentsError(
-        err instanceof ApiError ? err.message : '切换评论排序失败，请重试',
-      );
+      setCommentSortError({
+        targetSort: nextSort,
+        message:
+          err instanceof ApiError ? err.message : '切换评论排序失败，请重试',
+      });
     } finally {
       if (
-        activePostIdRef.current === requestPostId &&
-        commentSortSeqRef.current === seq
+        isCommentSortRequestActive(
+          activePostIdRef.current,
+          requestPostId,
+          commentSortSeqRef.current,
+          seq,
+        )
       ) {
-        setSwitchingCommentSort(false);
+        setPendingCommentSort(null);
       }
     }
   };
@@ -2024,6 +2099,7 @@ export function PostDetailView({
     }
 
     const requestPostId = post.id;
+    const requestSortSeq = commentSortSeqRef.current;
     const activeSort = commentSort;
     setLoadingMoreComments(true);
     setLoadMoreCommentsError(null);
@@ -2033,18 +2109,43 @@ export function PostDetailView({
         limit: COMMENT_PAGE_SIZE,
         sort: activeSort,
       });
-      if (activePostIdRef.current !== requestPostId) return;
+      if (
+        !isCommentSortRequestActive(
+          activePostIdRef.current,
+          requestPostId,
+          commentSortSeqRef.current,
+          requestSortSeq,
+        )
+      ) {
+        return;
+      }
       setComments((prev) =>
         mergeCommentsBySort(prev, res.comments, activeSort),
       );
       setCommentPagination(res.commentPagination);
     } catch (err) {
-      if (activePostIdRef.current !== requestPostId) return;
+      if (
+        !isCommentSortRequestActive(
+          activePostIdRef.current,
+          requestPostId,
+          commentSortSeqRef.current,
+          requestSortSeq,
+        )
+      ) {
+        return;
+      }
       setLoadMoreCommentsError(
         err instanceof ApiError ? err.message : '加载更多评论失败，请重试',
       );
     } finally {
-      if (activePostIdRef.current === requestPostId) {
+      if (
+        isCommentSortRequestActive(
+          activePostIdRef.current,
+          requestPostId,
+          commentSortSeqRef.current,
+          requestSortSeq,
+        )
+      ) {
         setLoadingMoreComments(false);
       }
     }
@@ -3785,7 +3886,8 @@ export function PostDetailView({
                 >
                   {COMMENT_SORT_OPTIONS.map((opt) => {
                     const isActive = commentSort === opt.value;
-                    const isDisabled =
+                    const isPending = pendingCommentSort === opt.value;
+                    const isGuestFollowingOnly =
                       opt.value === 'following_first' && !currentUser;
                     return (
                       <button
@@ -3793,9 +3895,9 @@ export function PostDetailView({
                         type="button"
                         data-testid={`comment-sort-${opt.value}`}
                         aria-pressed={isActive}
-                        disabled={isDisabled}
+                        aria-busy={isPending || undefined}
                         title={
-                          isDisabled
+                          isGuestFollowingOnly
                             ? '登录后可使用关注优先排序'
                             : `按${opt.label}排序`
                         }
@@ -3803,24 +3905,26 @@ export function PostDetailView({
                           void handleChangeCommentSort(opt.value);
                         }}
                         className={cn(
-                          'rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors',
+                          'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors',
                           isActive
                             ? 'bg-surface text-ink-primary shadow-sm'
-                            : isDisabled
-                              ? 'cursor-not-allowed text-ink-muted opacity-50'
-                              : 'text-ink-secondary hover:text-ink-primary',
+                            : isPending
+                              ? 'bg-surface/70 text-ink-primary'
+                              : isGuestFollowingOnly
+                                ? 'text-ink-muted opacity-60 hover:text-ink-secondary hover:opacity-80'
+                                : 'text-ink-secondary hover:text-ink-primary',
                         )}
                       >
-                        {opt.label}
+                        {isPending && (
+                          <Loader2
+                            aria-label="切换排序中"
+                            className="h-3 w-3 animate-spin text-ink-muted"
+                          />
+                        )}
+                        <span>{opt.label}</span>
                       </button>
                     );
                   })}
-                  {switchingCommentSort && (
-                    <Loader2
-                      aria-label="切换排序中"
-                      className="mx-1.5 h-3 w-3 animate-spin text-ink-muted"
-                    />
-                  )}
                 </fieldset>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -3874,6 +3978,34 @@ export function PostDetailView({
                 )}
               </div>
             </div>
+
+            {commentSortError && (
+              <Banner
+                variant="danger"
+                data-testid="comment-sort-error"
+                onDismiss={() => setCommentSortError(null)}
+                dismissLabel="关闭排序错误提示"
+                className="items-center px-3 py-2"
+                action={
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="comment-sort-retry-button"
+                    disabled={switchingCommentSort}
+                    onClick={() => {
+                      void handleChangeCommentSort(commentSortError.targetSort);
+                    }}
+                    className="h-7 rounded-full px-2.5 text-xs font-medium"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    <span>重试</span>
+                  </Button>
+                }
+              >
+                {commentSortError.message}
+              </Banner>
+            )}
 
             {actionError && (
               <Banner
@@ -4064,7 +4196,7 @@ export function PostDetailView({
                       size="sm"
                       variant="outline"
                       data-testid="load-more-comments-button"
-                      disabled={loadingMoreComments}
+                      disabled={loadingMoreComments || switchingCommentSort}
                       onClick={() => {
                         void handleLoadMoreComments();
                       }}
