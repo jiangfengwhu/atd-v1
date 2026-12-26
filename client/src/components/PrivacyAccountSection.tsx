@@ -1,4 +1,13 @@
-import { Bell, Check, Loader2, Lock, RefreshCw, UserCheck } from 'lucide-react';
+import {
+  Bell,
+  Check,
+  EyeOff,
+  Loader2,
+  Lock,
+  RefreshCw,
+  SearchX,
+  UserCheck,
+} from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { LazySectionBoundary } from '@/components/LazyBoundaries';
@@ -52,6 +61,8 @@ export interface PrivacyAccountSectionProps {
   active: boolean;
   user: UserProfile | null;
   onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
+  onHideCollectionsUpdated?: (hideCollections: boolean) => void;
+  onNoindexUpdated?: (noindex: boolean) => void;
   onPostSubscriptionPolicyUpdated?: (policy: PostSubscriptionPolicy) => void;
   onFollowRequestsCountChange?: (count: number) => void;
   onOpenUserProfile?: (userId: string) => void;
@@ -62,12 +73,25 @@ export function PrivacyAccountSection({
   active,
   user,
   onPrivacyUpdated,
+  onHideCollectionsUpdated,
+  onNoindexUpdated,
   onPostSubscriptionPolicyUpdated,
   onFollowRequestsCountChange,
   onOpenUserProfile,
   onNotify,
 }: PrivacyAccountSectionProps) {
   const [isPrivate, setIsPrivate] = React.useState(Boolean(user?.isPrivate));
+  const [hideCollections, setHideCollections] = React.useState(
+    Boolean(user?.hideCollections),
+  );
+  const [hideCollectionsSaving, setHideCollectionsSaving] =
+    React.useState(false);
+  const [hideCollectionsError, setHideCollectionsError] = React.useState<
+    string | null
+  >(null);
+  const [noindex, setNoindex] = React.useState(Boolean(user?.noindex));
+  const [noindexSaving, setNoindexSaving] = React.useState(false);
+  const [noindexError, setNoindexError] = React.useState<string | null>(null);
   const [postSubscriptionPolicy, setPostSubscriptionPolicy] =
     React.useState<PostSubscriptionPolicy>(
       user?.postSubscriptionPolicy ?? 'followers',
@@ -128,6 +152,10 @@ export function PrivacyAccountSection({
       return;
     }
     setIsPrivate(Boolean(user.isPrivate));
+    setHideCollections(Boolean(user.hideCollections));
+    setHideCollectionsError(null);
+    setNoindex(Boolean(user.noindex));
+    setNoindexError(null);
     setPostSubscriptionPolicy(user.postSubscriptionPolicy ?? 'followers');
     setSubscriptionPolicyError(null);
     setDefaultVisibilityState(
@@ -144,6 +172,8 @@ export function PrivacyAccountSection({
     active,
     user?.id,
     user?.isPrivate,
+    user?.hideCollections,
+    user?.noindex,
     user?.postSubscriptionPolicy,
     user?.defaultPostVisibility,
     loadFollowRequests,
@@ -245,6 +275,64 @@ export function PrivacyAccountSection({
       return;
     }
     void applyPrivacyChange(!isPrivate, 'keep');
+  };
+
+  const handleToggleHideCollections = async () => {
+    if (hideCollectionsSaving) return;
+    const prevValue = hideCollections;
+    const nextValue = !prevValue;
+    setHideCollectionsSaving(true);
+    setHideCollectionsError(null);
+    setHideCollections(nextValue);
+    try {
+      const res = await api.updateAccountPrivacy({
+        hideCollections: nextValue,
+      });
+      setHideCollections(res.hideCollections);
+      onHideCollectionsUpdated?.(res.hideCollections);
+      onNotify?.(
+        res.hideCollections
+          ? '已隐藏关注与粉丝列表，仅你本人可见'
+          : '已恢复公开显示关注与粉丝列表',
+        'success',
+      );
+    } catch (err) {
+      setHideCollections(prevValue);
+      setHideCollectionsError(
+        err instanceof ApiError ? err.message : '更新关注与粉丝隐藏设置失败',
+      );
+    } finally {
+      setHideCollectionsSaving(false);
+    }
+  };
+
+  const handleToggleNoindex = async () => {
+    if (noindexSaving) return;
+    const prevValue = noindex;
+    const nextValue = !prevValue;
+    setNoindexSaving(true);
+    setNoindexError(null);
+    setNoindex(nextValue);
+    try {
+      const res = await api.updateAccountPrivacy({
+        noindex: nextValue,
+      });
+      setNoindex(res.noindex);
+      onNoindexUpdated?.(res.noindex);
+      onNotify?.(
+        res.noindex
+          ? '已开启禁止搜索引擎收录，主页与公开动态将退出收录'
+          : '已恢复允许搜索引擎收录你的主页与公开动态',
+        'success',
+      );
+    } catch (err) {
+      setNoindex(prevValue);
+      setNoindexError(
+        err instanceof ApiError ? err.message : '更新搜索引擎收录设置失败',
+      );
+    } finally {
+      setNoindexSaving(false);
+    }
   };
 
   const handleAdoptFollowersDefaultVisibility = async () => {
@@ -555,6 +643,75 @@ export function PrivacyAccountSection({
             })}
           </div>
         )}
+      </div>
+
+      <div
+        data-testid="hide-collections-card"
+        className="space-y-3 rounded-2xl border border-line-subtle bg-surface p-4"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-text">
+              <EyeOff className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-ink-primary">
+                隐藏关注与粉丝列表
+              </h3>
+              <p className="text-xs text-ink-muted">
+                开启后，其他访客将无法查看你的关注列表、粉丝列表与共同关注，仅你本人可见
+              </p>
+            </div>
+          </div>
+          <Switch
+            checked={hideCollections}
+            disabled={hideCollectionsSaving}
+            saving={hideCollectionsSaving}
+            aria-label="隐藏关注与粉丝列表开关"
+            data-testid="hide-collections-switch"
+            onCheckedChange={() => {
+              void handleToggleHideCollections();
+            }}
+          />
+        </div>
+
+        {hideCollectionsError && (
+          <Banner variant="danger">{hideCollectionsError}</Banner>
+        )}
+      </div>
+
+      <div
+        data-testid="noindex-card"
+        className="space-y-3 rounded-2xl border border-line-subtle bg-surface p-4"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-text">
+              <SearchX className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-ink-primary">
+                禁止搜索引擎收录
+              </h3>
+              <p className="text-xs text-ink-muted">
+                开启后，你的个人主页与公开动态将输出 noindex
+                标记并从站点地图中排除，不影响站内浏览
+              </p>
+            </div>
+          </div>
+          <Switch
+            checked={noindex}
+            disabled={noindexSaving}
+            saving={noindexSaving}
+            aria-label="禁止搜索引擎收录开关"
+            data-testid="noindex-switch"
+            onCheckedChange={() => {
+              void handleToggleNoindex();
+            }}
+          />
+        </div>
+
+        {noindexError && <Banner variant="danger">{noindexError}</Banner>}
       </div>
 
       <div

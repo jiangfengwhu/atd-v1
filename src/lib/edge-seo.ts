@@ -186,6 +186,7 @@ interface SeoPostDetailRow {
   author_avatar_url: string;
   author_is_official: number;
   author_official_badge: string;
+  author_noindex?: number | null;
 }
 
 interface SeoPostCommentRow {
@@ -229,6 +230,7 @@ interface SeoUserProfileRow {
   links_json?: string;
   created_at: string;
   is_private?: number;
+  noindex?: number | null;
   is_official: number;
   official_badge: string;
 }
@@ -1276,7 +1278,8 @@ export async function buildPostSeoDocument(
                 u.nickname AS author_nickname,
                 COALESCE(up.avatar_url, '') AS author_avatar_url,
                 CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-                COALESCE(oa.badge_label, '') AS author_official_badge
+                COALESCE(oa.badge_label, '') AS author_official_badge,
+                COALESCE(u.noindex, 0) AS author_noindex
          FROM posts p
          JOIN users u ON u.id = p.author_id
          LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -1675,6 +1678,7 @@ export async function buildPostSeoDocument(
   }
 
   const isUnlisted = post.visibility === 'unlisted';
+  const isNoindex = isUnlisted || post.author_noindex === 1;
   const oembedUrl =
     post.visibility === 'public' && origin
       ? `${origin}/api/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`
@@ -1687,7 +1691,7 @@ export async function buildPostSeoDocument(
     canonicalUrl,
     rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
     oembedUrl,
-    robots: isUnlisted ? NOINDEX_ROBOTS : undefined,
+    robots: isNoindex ? NOINDEX_ROBOTS : undefined,
     ogType: 'article',
     ogSiteName: siteName,
     ogLocale,
@@ -1701,7 +1705,7 @@ export async function buildPostSeoDocument(
     jsonLd,
     extraJsonLd: [breadcrumbJsonLd],
     fallbackHtml,
-    cacheControl: isUnlisted ? PRIVATE_CACHE_CONTROL : PUBLIC_CACHE_CONTROL,
+    cacheControl: isNoindex ? PRIVATE_CACHE_CONTROL : PUBLIC_CACHE_CONTROL,
   };
 }
 
@@ -1746,6 +1750,7 @@ export async function buildUserSeoDocument(
     db
       .prepare(
         `SELECT u.id, u.nickname, u.created_at, u.is_private,
+                COALESCE(u.noindex, 0) AS noindex,
                 COALESCE(up.avatar_url, '') AS avatar_url,
                 COALESCE(up.bio, '') AS bio,
                 COALESCE(up.banner_url, '') AS banner_url,
@@ -2104,6 +2109,8 @@ export async function buildUserSeoDocument(
     ].join('');
   }
 
+  const isNoindexUser = profile.noindex === 1;
+
   return {
     status: 200,
     title,
@@ -2119,8 +2126,9 @@ export async function buildUserSeoDocument(
       profileLinks.length > 0
         ? profileLinks.map((link) => link.url)
         : undefined,
-    robots:
-      postsCount === 0 || isOutOfRange || hasFilterQuery
+    robots: isNoindexUser
+      ? NOINDEX_ROBOTS
+      : postsCount === 0 || isOutOfRange || hasFilterQuery
         ? NOINDEX_FOLLOW_ROBOTS
         : undefined,
     ogType: 'profile',
@@ -2131,7 +2139,7 @@ export async function buildUserSeoDocument(
     jsonLd,
     extraJsonLd: [breadcrumbJsonLd],
     fallbackHtml,
-    cacheControl: PUBLIC_CACHE_CONTROL,
+    cacheControl: isNoindexUser ? PRIVATE_CACHE_CONTROL : PUBLIC_CACHE_CONTROL,
   };
 }
 

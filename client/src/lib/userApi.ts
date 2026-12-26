@@ -142,10 +142,14 @@ export const updateAccountPrivacy = (payload: {
   isPrivate?: boolean;
   pendingAction?: 'keep' | 'approve_all';
   postSubscriptionPolicy?: PostSubscriptionPolicy;
+  hideCollections?: boolean;
+  noindex?: boolean;
 }) =>
   requestJson<{
     ok: true;
     isPrivate: boolean;
+    hideCollections: boolean;
+    noindex: boolean;
     postSubscriptionPolicy: PostSubscriptionPolicy;
     approvedCount: number;
     pendingFollowRequestsCount: number;
@@ -376,6 +380,7 @@ export const getFollows = (
     type: 'following' | 'followers';
     users: FollowUserItem[];
     total: number;
+    hideCollections?: boolean;
   }>(`/api/users/${encodeURIComponent(userId)}/follows?${params.toString()}`);
 };
 
@@ -383,6 +388,7 @@ export const getKnownFollowers = (userId: string, limit = 30, offset = 0) =>
   requestJson<{
     users: FollowUserItem[];
     total: number;
+    hideCollections?: boolean;
   }>(
     `/api/users/${encodeURIComponent(userId)}/known-followers?limit=${limit}&offset=${offset}`,
   );

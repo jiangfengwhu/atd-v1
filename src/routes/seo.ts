@@ -740,12 +740,13 @@ async function handleSitemapShard<TRow>(
 
 const INDEXABLE_POSTS_FROM_WHERE = `FROM posts p
 JOIN users u ON u.id = p.author_id
-WHERE p.visibility = 'public' AND u.status = 'active'`;
+WHERE p.visibility = 'public' AND u.status = 'active' AND u.noindex = 0`;
 
 const INDEXABLE_USERS_FROM_WHERE = `FROM users u
 WHERE u.status = 'active'
   AND u.posts_count > 0
   AND u.is_private = 0
+  AND u.noindex = 0
   AND EXISTS (
     SELECT 1
     FROM posts p
@@ -770,6 +771,7 @@ const INDEXABLE_STARTER_PACKS_FROM_WHERE = `FROM starter_packs sp
 CROSS JOIN users u ON u.id = sp.owner_id
 WHERE u.status = 'active'
   AND u.is_private = 0
+  AND u.noindex = 0
   AND EXISTS (
     SELECT 1
     FROM starter_pack_members spm

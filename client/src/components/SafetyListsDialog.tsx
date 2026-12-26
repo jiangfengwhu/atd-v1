@@ -645,6 +645,8 @@ interface SafetyListsSharedProps {
   onOpenModerationList?: (listId: string) => void;
   onOpenDataExport?: () => void;
   onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
+  onHideCollectionsUpdated?: (hideCollections: boolean) => void;
+  onNoindexUpdated?: (noindex: boolean) => void;
   onPostSubscriptionPolicyUpdated?: (policy: PostSubscriptionPolicy) => void;
   onChanged?: (message: string, tone?: ToastVariant) => void;
 }
@@ -669,6 +671,8 @@ export function SafetyListsPanel({
   onOpenModerationList,
   onOpenDataExport,
   onPrivacyUpdated,
+  onHideCollectionsUpdated,
+  onNoindexUpdated,
   onPostSubscriptionPolicyUpdated,
   onChanged,
 }: SafetyListsPanelProps) {
@@ -1954,6 +1958,8 @@ export function SafetyListsPanel({
                   active={active}
                   user={user}
                   onPrivacyUpdated={onPrivacyUpdated}
+                  onHideCollectionsUpdated={onHideCollectionsUpdated}
+                  onNoindexUpdated={onNoindexUpdated}
                   onPostSubscriptionPolicyUpdated={
                     onPostSubscriptionPolicyUpdated
                   }

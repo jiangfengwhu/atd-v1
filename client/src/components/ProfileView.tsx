@@ -1851,6 +1851,8 @@ function ProfileViewInner({
   const [followsModalType, setFollowsModalType] = React.useState<
     'following' | 'followers' | 'known-followers' | null
   >(null);
+  const [followsHiddenByServer, setFollowsHiddenByServer] =
+    React.useState(false);
   const [followsSearchInput, setFollowsSearchInput] = React.useState('');
   const [followsDebouncedQuery, setFollowsDebouncedQuery] = React.useState('');
   const [followsRelationFilter, setFollowsRelationFilter] = React.useState<
@@ -2050,6 +2052,7 @@ function ProfileViewInner({
               q: followsDebouncedQuery || undefined,
               relation: currentUser ? followsRelationFilter : 'all',
             });
+      setFollowsHiddenByServer(Boolean(res.hideCollections));
       return {
         items: res.users,
         total: res.total,
@@ -2100,6 +2103,7 @@ function ProfileViewInner({
                 relation: effectiveFollowsRelation,
               },
             );
+      setFollowsHiddenByServer(Boolean(res.hideCollections));
       return {
         items: res.users,
         total: res.total,
@@ -2764,6 +2768,7 @@ function ProfileViewInner({
     setFollowsModalType(null);
     setRemoveFollowerTarget(null);
     setRemoveFollowerError(null);
+    setFollowsHiddenByServer(false);
     resetFollowsModalFilters();
     follows.reset();
   }, [follows.reset, resetFollowsModalFilters]);
@@ -2771,7 +2776,8 @@ function ProfileViewInner({
   const handleOpenFollows = (
     type: 'following' | 'followers' | 'known-followers',
   ) => {
-    if (!profile) return;
+    if (!profile || isProfileCollectionsHiddenForViewer(profile)) return;
+    setFollowsHiddenByServer(false);
     resetFollowsModalFilters();
     setFollowsModalType(type);
   };
@@ -4194,40 +4200,85 @@ function ProfileViewInner({
             />
           )}
 
-          <div className="mt-5 flex flex-wrap items-center gap-6 border-t border-line-subtle pt-4 text-sm">
-            <div className="flex items-baseline gap-1.5">
-              <span className="font-bold text-ink-primary tabular-nums">
-                {profile.postsCount}
-              </span>
-              <span className="text-xs text-ink-secondary">发帖</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleOpenFollows('following')}
-              className="flex items-baseline gap-1.5 transition-colors hover:text-accent-text"
-            >
-              <span className="font-bold text-ink-primary tabular-nums">
-                {profile.followingCount}
-              </span>
-              <span className="text-xs text-ink-secondary">关注</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleOpenFollows('followers')}
-              className="flex items-baseline gap-1.5 transition-colors hover:text-accent-text"
-            >
-              <span className="font-bold text-ink-primary tabular-nums">
-                {profile.followersCount}
-              </span>
-              <span className="text-xs text-ink-secondary">粉丝</span>
-            </button>
-          </div>
+          {(() => {
+            const collectionsHidden =
+              isProfileCollectionsHiddenForViewer(profile);
+            return (
+              <div className="mt-5 flex flex-wrap items-center gap-6 border-t border-line-subtle pt-4 text-sm">
+                <div className="flex items-baseline gap-1.5">
+                  <span className="font-bold text-ink-primary tabular-nums">
+                    {profile.postsCount}
+                  </span>
+                  <span className="text-xs text-ink-secondary">发帖</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={collectionsHidden}
+                  data-testid="profile-following-btn"
+                  title={
+                    collectionsHidden ? '该用户已隐藏关注与粉丝列表' : undefined
+                  }
+                  aria-label={
+                    collectionsHidden
+                      ? '关注（该用户已隐藏关注与粉丝列表）'
+                      : undefined
+                  }
+                  onClick={() => handleOpenFollows('following')}
+                  className={cn(
+                    'flex items-baseline gap-1.5 transition-colors',
+                    collectionsHidden
+                      ? 'cursor-not-allowed opacity-75'
+                      : 'hover:text-accent-text',
+                  )}
+                >
+                  <span className="font-bold text-ink-primary tabular-nums">
+                    {profile.followingCount}
+                  </span>
+                  <span className="text-xs text-ink-secondary">关注</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={collectionsHidden}
+                  data-testid="profile-followers-btn"
+                  title={
+                    collectionsHidden ? '该用户已隐藏关注与粉丝列表' : undefined
+                  }
+                  aria-label={
+                    collectionsHidden
+                      ? '粉丝（该用户已隐藏关注与粉丝列表）'
+                      : undefined
+                  }
+                  onClick={() => handleOpenFollows('followers')}
+                  className={cn(
+                    'flex items-baseline gap-1.5 transition-colors',
+                    collectionsHidden
+                      ? 'cursor-not-allowed opacity-75'
+                      : 'hover:text-accent-text',
+                  )}
+                >
+                  <span className="font-bold text-ink-primary tabular-nums">
+                    {profile.followersCount}
+                  </span>
+                  <span className="text-xs text-ink-secondary">粉丝</span>
+                </button>
+                {collectionsHidden && (
+                  <span
+                    data-testid="profile-collections-hidden-hint"
+                    className="text-xs text-ink-muted"
+                  >
+                    该用户已隐藏关注与粉丝列表
+                  </span>
+                )}
+              </div>
+            );
+          })()}
 
           {(() => {
             if (
               profile.isSelf ||
               profile.isBlockedByMe ||
-              profile.hasBlockedMe
+              profile.hasBlockedMe ||
+              isProfileCollectionsHiddenForViewer(profile)
             ) {
               return null;
             }
@@ -4851,7 +4902,7 @@ function ProfileViewInner({
             </DialogDescription>
           </DialogHeader>
 
-          {isFollowsSearchableModal && (
+          {isFollowsSearchableModal && !followsHiddenByServer && (
             <div className="mt-3 space-y-2.5">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
@@ -4941,6 +4992,13 @@ function ProfileViewInner({
                 </Button>
               )}
             </div>
+          ) : followsHiddenByServer ? (
+            <p
+              data-testid="follows-modal-hidden-notice"
+              className="py-10 text-center text-sm text-ink-muted"
+            >
+              该用户已隐藏关注与粉丝列表
+            </p>
           ) : follows.items.length === 0 ? (
             hasActiveFollowsFilter ? (
               <div
@@ -5412,6 +5470,15 @@ function areProfileViewPropsEqual(
     }
   }
   return true;
+}
+
+export function isProfileCollectionsHiddenForViewer(
+  profile:
+    | Pick<PublicUserProfile, 'hideCollections' | 'isSelf'>
+    | null
+    | undefined,
+): boolean {
+  return Boolean(profile?.hideCollections && !profile.isSelf);
 }
 
 export const ProfileView = React.memo(

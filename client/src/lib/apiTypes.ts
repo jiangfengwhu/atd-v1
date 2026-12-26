@@ -65,6 +65,8 @@ export interface UserProfile {
   links?: ProfileLink[];
   dmPolicy?: DmPolicy;
   isPrivate?: boolean;
+  hideCollections?: boolean;
+  noindex?: boolean;
   requireAltText?: boolean;
   autoplayGifs?: boolean;
   reduceMotion?: ReduceMotionPreference;
@@ -556,6 +558,7 @@ export interface UserHoverCardProfile {
   officialBadge?: string;
   handle?: string;
   isPrivate?: boolean;
+  hideCollections?: boolean;
   postsCount: number;
   followingCount: number;
   followersCount: number;
@@ -610,6 +613,8 @@ export interface PublicUserProfile {
   postSubscriptionDisabledReason?: string | null;
   postSubscriptionPolicy?: PostSubscriptionPolicy;
   isPrivate?: boolean;
+  hideCollections?: boolean;
+  noindex?: boolean;
   hasRequestedFollow?: boolean;
   followRequestStatus?: 'none' | 'pending';
   pendingFollowRequestsCount?: number;

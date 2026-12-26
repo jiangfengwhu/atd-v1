@@ -609,6 +609,19 @@ export function CommunityDialogsHost({
                 onBumpProfileRefresh();
                 void onLoadUnreadSummary(user);
               }}
+              onHideCollectionsUpdated={(nextHideCollections) => {
+                onUserUpdated((prev) =>
+                  prev
+                    ? { ...prev, hideCollections: nextHideCollections }
+                    : prev,
+                );
+                onBumpProfileRefresh();
+              }}
+              onNoindexUpdated={(nextNoindex) => {
+                onUserUpdated((prev) =>
+                  prev ? { ...prev, noindex: nextNoindex } : prev,
+                );
+              }}
               onPostSubscriptionPolicyUpdated={(nextPolicy) => {
                 onUserUpdated((prev) =>
                   prev ? { ...prev, postSubscriptionPolicy: nextPolicy } : prev,
