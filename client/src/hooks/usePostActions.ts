@@ -1,16 +1,17 @@
 import * as React from 'react';
-import {
-  ApiError,
-  api,
-  type PostItem,
-  type ShareChannel,
-  type UserProfile,
-} from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import type { PostItem, ShareChannel, UserProfile } from '@/lib/apiTypes';
 import {
   AUTH_PROMPT_CONTEXTS,
   type AuthPromptContext,
   type RequireAuthHandler,
 } from '@/lib/authPrompt';
+import {
+  repostPost as apiRepostPost,
+  toggleBookmark as apiToggleBookmark,
+  toggleLike as apiToggleLike,
+  unrepostPost as apiUnrepostPost,
+} from '@/lib/feedApi';
 import {
   applyPostSyncToList,
   type PostSyncPatch,
@@ -324,8 +325,8 @@ export interface AuthGuardedRepostConfig {
 export function createAuthGuardedRepostHandler({
   inFlightRef,
   optionsRef,
-  repostPost = (postId) => api.repostPost(postId),
-  unrepostPost = (postId) => api.unrepostPost(postId),
+  repostPost = (postId) => apiRepostPost(postId),
+  unrepostPost = (postId) => apiUnrepostPost(postId),
 }: AuthGuardedRepostConfig): (
   postId: string,
   currentlyReposted: boolean,
@@ -413,7 +414,7 @@ export function usePostActions(
         inFlightRef: likeInFlightRef,
         optionsRef,
         onOptimistic: (opts, postId) => opts.onLikeOptimistic?.(postId),
-        request: (postId) => api.toggleLike(postId),
+        request: (postId) => apiToggleLike(postId),
         onSuccess: (opts, postId, res) => {
           opts.onLikeToggled?.(postId, {
             liked: res.liked,
@@ -432,7 +433,7 @@ export function usePostActions(
         inFlightRef: bookmarkInFlightRef,
         optionsRef,
         onOptimistic: (opts, postId) => opts.onBookmarkOptimistic?.(postId),
-        request: (postId) => api.toggleBookmark(postId),
+        request: (postId) => apiToggleBookmark(postId),
         onSuccess: (opts, postId, res) => {
           opts.onBookmarkToggled?.(postId, {
             bookmarked: res.bookmarked,

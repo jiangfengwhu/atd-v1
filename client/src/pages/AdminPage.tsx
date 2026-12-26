@@ -53,13 +53,15 @@ import {
 } from '@/lib/adminApi';
 import {
   ApiError,
-  type FeedbackTicketStatus,
-  type PostImageItem,
-  type ReportStatus,
-  type ReportTargetType,
   resetUnauthorizedThrottle,
   subscribeUnauthorized,
-} from '@/lib/api';
+} from '@/lib/apiClient';
+import type {
+  FeedbackTicketStatus,
+  PostImageItem,
+  ReportStatus,
+  ReportTargetType,
+} from '@/lib/apiTypes';
 import {
   ADMIN_TABS,
   type AdminTab,

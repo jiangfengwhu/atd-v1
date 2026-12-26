@@ -48,8 +48,8 @@ test.describe('Sync ToastProvider & Cold-Start Waterfall Elimination', () => {
       f.startsWith('CommunityPage-'),
     );
     expect(indexIdx).toBeGreaterThanOrEqual(0);
-    // CommunityPage is statically imported in App.tsx so / avoids a serial route-chunk waterfall
-    expect(communityIdx).toBe(-1);
+    // CommunityPage is route-lazy-loaded and prefetched on startup for community routes
+    expect(communityIdx).toBeGreaterThan(indexIdx);
 
     // Neither a legacy toast-* chunk nor lazy toast-viewport-* should block or load on cold start
     const toastChunksOnColdStart = communityAssets.filter((f) =>
@@ -61,7 +61,7 @@ test.describe('Sync ToastProvider & Cold-Start Waterfall Elimination', () => {
       await page.screenshot({ path: '/tmp/toast-sync-cold-start.png' });
     }
 
-    // Verify /admin cold start also directly loads AdminPage without waiting for any toast chunk
+    // Verify /admin cold start directly loads AdminPage without CommunityPage or toast chunks
     const adminAssets: string[] = [];
     const onAdminRequest = (req: import('@playwright/test').Request) => {
       const file = extractAssetFilename(req.url());
@@ -78,11 +78,49 @@ test.describe('Sync ToastProvider & Cold-Start Waterfall Elimination', () => {
     );
     expect(adminIndexIdx).toBeGreaterThanOrEqual(0);
     expect(adminPageIdx).toBeGreaterThan(adminIndexIdx);
+    expect(adminAssets.some((f) => f.startsWith('CommunityPage-'))).toBe(false);
+    expect(adminAssets.some((f) => f.startsWith('userHoverCardCache-'))).toBe(
+      false,
+    );
 
     const toastChunksOnAdminColdStart = adminAssets.filter((f) =>
       f.toLowerCase().includes('toast'),
     );
     expect(toastChunksOnAdminColdStart).toEqual([]);
+
+    if (shouldCapture) {
+      await page.screenshot({ path: '/tmp/admin-route-cold-start.png' });
+    }
+
+    // Verify /settings cold start loads SettingsPage without CommunityPage or userHoverCardCache
+    const settingsAssets: string[] = [];
+    const onSettingsRequest = (req: import('@playwright/test').Request) => {
+      const file = extractAssetFilename(req.url());
+      if (file) settingsAssets.push(file);
+    };
+
+    page.on('request', onSettingsRequest);
+    await page.goto('/settings', { waitUntil: 'networkidle' });
+    page.off('request', onSettingsRequest);
+
+    const settingsIndexIdx = settingsAssets.findIndex((f) =>
+      f.startsWith('index-'),
+    );
+    const settingsPageIdx = settingsAssets.findIndex((f) =>
+      f.startsWith('SettingsPage-'),
+    );
+    expect(settingsIndexIdx).toBeGreaterThanOrEqual(0);
+    expect(settingsPageIdx).toBeGreaterThan(settingsIndexIdx);
+    expect(settingsAssets.some((f) => f.startsWith('CommunityPage-'))).toBe(
+      false,
+    );
+    expect(
+      settingsAssets.some((f) => f.startsWith('userHoverCardCache-')),
+    ).toBe(false);
+
+    if (shouldCapture) {
+      await page.screenshot({ path: '/tmp/settings-route-cold-start.png' });
+    }
 
     expect(pageErrors).toEqual([]);
   });

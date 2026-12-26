@@ -1,5 +1,5 @@
+import path from 'node:path';
 import react from '@vitejs/plugin-react';
-import path from 'path';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
@@ -24,11 +24,6 @@ export default defineConfig({
           }
           if (/[\\/]node_modules[\\/]@radix-ui[\\/]/.test(id)) {
             return 'vendor-radix';
-          }
-          if (
-            /[\\/]client[\\/]src[\\/]lib[\\/]userHoverCardCache\.ts$/.test(id)
-          ) {
-            return 'userHoverCardCache';
           }
           return undefined;
         },

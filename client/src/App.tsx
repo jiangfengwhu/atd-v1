@@ -3,14 +3,6 @@ import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { NetworkStatusBanner } from '@/components/NetworkStatusBanner';
 import { ToastProvider } from '@/components/ui/toast-context';
 import { APP_NAVIGATE_EVENT } from '@/lib/navigation';
-import { CommunityPage } from '@/pages/CommunityPage';
-
-const AdminPage = React.lazy(() =>
-  import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })),
-);
-const SettingsPage = React.lazy(() =>
-  import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
-);
 
 function isAdminPath(pathname: string): boolean {
   return pathname === '/admin' || pathname === '/admin/';
@@ -19,6 +11,38 @@ function isAdminPath(pathname: string): boolean {
 function isSettingsPath(pathname: string): boolean {
   return pathname === '/settings' || pathname.startsWith('/settings/');
 }
+
+let communityPagePromise: Promise<{
+  default: typeof import('@/pages/CommunityPage').CommunityPage;
+}> | null = null;
+
+function loadCommunityPage() {
+  if (!communityPagePromise) {
+    communityPagePromise = import('@/pages/CommunityPage')
+      .then((m) => ({ default: m.CommunityPage }))
+      .catch((err) => {
+        communityPagePromise = null;
+        throw err;
+      });
+  }
+  return communityPagePromise;
+}
+
+if (
+  typeof window !== 'undefined' &&
+  !isAdminPath(window.location.pathname) &&
+  !isSettingsPath(window.location.pathname)
+) {
+  void loadCommunityPage().catch(() => {});
+}
+
+const CommunityPage = React.lazy(loadCommunityPage);
+const AdminPage = React.lazy(() =>
+  import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })),
+);
+const SettingsPage = React.lazy(() =>
+  import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
+);
 
 function RouteFallback() {
   return (

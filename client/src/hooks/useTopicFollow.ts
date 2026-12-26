@@ -1,15 +1,12 @@
 import * as React from 'react';
 import type { ShowToastFn } from '@/components/ui/toast';
-import {
-  ApiError,
-  api,
-  type FollowedTopicItem,
-  type UserProfile,
-} from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import type { FollowedTopicItem, UserProfile } from '@/lib/apiTypes';
 import {
   AUTH_PROMPT_CONTEXTS,
   type RequireAuthHandler,
 } from '@/lib/authPrompt';
+import { followTopic, getFollowedTopics, unfollowTopic } from '@/lib/feedApi';
 import {
   applyOptimisticTopicFollow,
   isTagFollowed,
@@ -81,7 +78,7 @@ export function useTopicFollow(
     setFollowedTopicsLoading(true);
     setFollowedTopicsError(null);
     try {
-      const res = await api.getFollowedTopics(100, 0);
+      const res = await getFollowedTopics(100, 0);
       if (requestIdRef.current !== requestId) return;
       setFollowedTopics(res.topics);
     } catch (err) {
@@ -155,8 +152,8 @@ export function useTopicFollow(
 
       try {
         const res = nextFollowing
-          ? await api.followTopic(cleanTag)
-          : await api.unfollowTopic(cleanTag);
+          ? await followTopic(cleanTag)
+          : await unfollowTopic(cleanTag);
 
         setFollowedTopics((prev) =>
           applyOptimisticTopicFollow(prev, res.tag || cleanTag, res.following, {

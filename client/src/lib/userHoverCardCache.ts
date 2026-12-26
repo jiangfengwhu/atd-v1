@@ -1,8 +1,9 @@
-import { api, type UserHoverCardProfile } from '@/lib/api';
+import type { UserHoverCardProfile } from '@/lib/apiTypes';
 import {
   isBulkSafetyImportAction,
   subscribeSafetySync,
 } from '@/lib/safetySync';
+import { getUserHoverCard } from '@/lib/userApi';
 
 const ANONYMOUS_VIEWER_SCOPE = '__anonymous__';
 let currentViewerId: string | null = null;
@@ -55,7 +56,7 @@ export function getCachedUserHoverCard(
 export function loadUserHoverCard(
   userId: string,
   fetcher: (id: string) => Promise<{ user: UserHoverCardProfile }> = (id) =>
-    api.getUserHoverCard(id),
+    getUserHoverCard(id),
 ): Promise<UserHoverCardProfile> {
   const cacheKey = makeHoverCardCacheKey(userId);
   const cached = profileCache.get(cacheKey);

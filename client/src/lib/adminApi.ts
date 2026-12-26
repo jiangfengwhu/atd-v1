@@ -1,13 +1,12 @@
-import {
-  type CommentItem,
-  type FeedbackTicketStatus,
-  type FeedbackTicketSummary,
-  type ReportReasonCategory,
-  type ReportStatus,
-  type ReportTargetType,
-  requestJson,
-  UPLOAD_REQUEST_TIMEOUT_MS,
-} from '@/lib/api';
+import { requestJson, UPLOAD_REQUEST_TIMEOUT_MS } from '@/lib/apiClient';
+import type {
+  CommentItem,
+  FeedbackTicketStatus,
+  FeedbackTicketSummary,
+  ReportReasonCategory,
+  ReportStatus,
+  ReportTargetType,
+} from '@/lib/apiTypes';
 
 export interface AdminReportItem {
   id: string;

@@ -9,8 +9,10 @@ const distClientDir = path.join(rootDir, 'dist', 'client');
 const assetsDir = path.join(distClientDir, 'assets');
 const indexHtmlPath = path.join(distClientDir, 'index.html');
 
-const ENTRY_MAX_RAW_BYTES = 270 * 1024;
-const ENTRY_MAX_GZIP_BYTES = 78 * 1024;
+const ENTRY_MAX_RAW_BYTES = 40 * 1024;
+const ENTRY_MAX_GZIP_BYTES = 16 * 1024;
+const INITIAL_PRELOAD_MAX_RAW_BYTES = 200 * 1024;
+const INITIAL_PRELOAD_MAX_GZIP_BYTES = 65 * 1024;
 
 const LAZY_COMMUNITY_CHUNK_PREFIXES = [
   'DiscoverSidebar-',
@@ -47,6 +49,19 @@ const LAZY_PROFILE_VIEW_CHUNK_PREFIXES = [
   'UserHoverCard-',
 ];
 
+const FORBIDDEN_NON_INITIAL_API_TOKENS = [
+  '/api/admin/settings',
+  '/api/admin/posts',
+  '/api/admin/reports',
+  '/api/admin/feedback-tickets',
+  '/api/admin/trends/',
+  '/api/messages',
+  '/api/drafts',
+  '/api/moderation-lists',
+  '/api/push/subscription',
+  '/api/scheduled-posts',
+];
+
 const FORBIDDEN_IN_ENTRY = [
   'react-easy-crop',
   'reactEasyCrop',
@@ -55,11 +70,7 @@ const FORBIDDEN_IN_ENTRY = [
   '管理后台',
   'getAdminSettings',
   'adminGetSettings',
-  '/api/admin/settings',
-  '/api/admin/posts',
-  '/api/admin/reports',
-  '/api/admin/feedback-tickets',
-  '/api/admin/trends/',
+  ...FORBIDDEN_NON_INITIAL_API_TOKENS,
   'app-toast',
   'WifiOff',
 ];
@@ -67,6 +78,7 @@ const FORBIDDEN_IN_ENTRY = [
 const REQUIRED_CHUNK_PREFIXES = [
   'vendor-react-',
   'vendor-radix-',
+  'CommunityPage-',
   'AdminPage-',
   'SettingsPage-',
   'toast-viewport-',
@@ -162,7 +174,56 @@ if (missingPrefixes.length > 0) {
   fail(`Missing expected split chunks: ${missingPrefixes.join(', ')}`);
 }
 
-// Verify static import graph starting from entry (which includes CommunityPage) never statically imports vendor-radix, adminApi, AdminPage, SettingsPage, or lazy Community chunks
+// Verify initial HTML preload scripts (<script type="module"> + <link rel="modulepreload">) stay within budget
+const preloadLinkRe =
+  /<link\b[^>]*rel="modulepreload"[^>]*href="\/assets\/([^"]+\.js)"/gi;
+const initialPreloadFiles = [entryFileName];
+for (const match of indexHtml.matchAll(preloadLinkRe)) {
+  const preloadedFile = match[1];
+  if (!initialPreloadFiles.includes(preloadedFile)) {
+    initialPreloadFiles.push(preloadedFile);
+  }
+}
+
+const forbiddenPreloadPrefixes = [
+  'CommunityPage-',
+  'AdminPage-',
+  'SettingsPage-',
+  'vendor-radix-',
+  'adminApi-',
+  'userHoverCardCache-',
+];
+let initialPreloadRawBytes = 0;
+let initialPreloadGzipBytes = 0;
+for (const file of initialPreloadFiles) {
+  const matchedForbidden = forbiddenPreloadPrefixes.find((prefix) =>
+    file.startsWith(prefix),
+  );
+  if (matchedForbidden) {
+    fail(
+      `dist/client/index.html must not preload ${file}. Keep route and domain chunks lazy-loaded.`,
+    );
+  }
+  const filePath = path.join(assetsDir, file);
+  if (!fs.existsSync(filePath)) {
+    fail(`Preloaded chunk ${file} referenced in index.html does not exist.`);
+  }
+  const stats = getChunkStats(filePath);
+  initialPreloadRawBytes += stats.rawBytes;
+  initialPreloadGzipBytes += stats.gzipBytes;
+}
+if (initialPreloadRawBytes > INITIAL_PRELOAD_MAX_RAW_BYTES) {
+  fail(
+    `Initial index.html preloaded JS raw size ${formatKb(initialPreloadRawBytes)} (${initialPreloadFiles.join(', ')}) exceeds budget ${formatKb(INITIAL_PRELOAD_MAX_RAW_BYTES)}.`,
+  );
+}
+if (initialPreloadGzipBytes > INITIAL_PRELOAD_MAX_GZIP_BYTES) {
+  fail(
+    `Initial index.html preloaded JS gzip size ${formatKb(initialPreloadGzipBytes)} (${initialPreloadFiles.join(', ')}) exceeds budget ${formatKb(INITIAL_PRELOAD_MAX_GZIP_BYTES)}.`,
+  );
+}
+
+// Verify static import graph starting from entry never statically imports CommunityPage, userHoverCardCache, vendor-radix, adminApi, AdminPage, SettingsPage, or lazy Community chunks
 const staticImportRe = /import\s*[^"']*from\s*["']\.\/([^"']+)["']/g;
 const visitedStaticChunks = new Set();
 const staticQueue = [entryFileName];
@@ -182,6 +243,14 @@ while (staticQueue.length > 0) {
   }
   for (const match of currentStats.content.matchAll(staticImportRe)) {
     const importedFile = match[1];
+    if (
+      importedFile.startsWith('CommunityPage-') ||
+      importedFile.startsWith('userHoverCardCache-')
+    ) {
+      fail(
+        `Initial load chunk ${current} statically imports ${importedFile}. CommunityPage and userHoverCardCache must not be statically bundled into the entry graph.`,
+      );
+    }
     if (importedFile.startsWith('vendor-radix-')) {
       fail(
         `Initial load chunk ${current} statically imports ${importedFile}. Radix UI must be lazy-loaded on demand.`,
@@ -214,6 +283,67 @@ while (staticQueue.length > 0) {
     }
     if (!visitedStaticChunks.has(importedFile)) {
       staticQueue.push(importedFile);
+    }
+  }
+}
+
+// Verify static import graph starting from CommunityPage never statically imports vendor-radix, adminApi, AdminPage, SettingsPage, PostComposer, lazy Community chunks, or non-initial domain APIs
+const communityPageFile = assetFiles.find((f) =>
+  f.startsWith('CommunityPage-'),
+);
+const communityPageStats = getChunkStats(
+  path.join(assetsDir, communityPageFile),
+);
+const visitedCommunityChunks = new Set();
+const communityQueue = [communityPageFile];
+while (communityQueue.length > 0) {
+  const current = communityQueue.shift();
+  if (!current || visitedCommunityChunks.has(current)) continue;
+  visitedCommunityChunks.add(current);
+  const currentPath = path.join(assetsDir, current);
+  if (!fs.existsSync(currentPath)) continue;
+  const currentStats = getChunkStats(currentPath);
+  for (const token of FORBIDDEN_NON_INITIAL_API_TOKENS) {
+    if (currentStats.content.includes(token)) {
+      fail(
+        `CommunityPage static graph chunk ${current} must not contain non-initial API marker "${token}".`,
+      );
+    }
+  }
+  for (const match of currentStats.content.matchAll(staticImportRe)) {
+    const importedFile = match[1];
+    if (importedFile.startsWith('vendor-radix-')) {
+      fail(
+        `CommunityPage static graph chunk ${current} statically imports ${importedFile}. Radix UI must be lazy-loaded on demand.`,
+      );
+    }
+    if (
+      importedFile.startsWith('adminApi-') ||
+      importedFile.startsWith('AdminPage-') ||
+      importedFile.startsWith('SettingsPage-')
+    ) {
+      fail(
+        `CommunityPage static graph chunk ${current} statically imports ${importedFile}. Admin/Settings routes and Admin API must remain lazy-loaded.`,
+      );
+    }
+    if (
+      importedFile.startsWith('PostComposer-') ||
+      importedFile.startsWith('useMentionAutocomplete-')
+    ) {
+      fail(
+        `CommunityPage static graph chunk ${current} statically imports ${importedFile}. PostComposer and useMentionAutocomplete must be lazy-loaded on demand.`,
+      );
+    }
+    const matchedLazyPrefix = LAZY_COMMUNITY_CHUNK_PREFIXES.find((prefix) =>
+      importedFile.startsWith(prefix),
+    );
+    if (matchedLazyPrefix) {
+      fail(
+        `CommunityPage static graph chunk ${current} statically imports ${importedFile}. ${matchedLazyPrefix.slice(0, -1)} must be lazy-loaded on demand.`,
+      );
+    }
+    if (!visitedCommunityChunks.has(importedFile)) {
+      communityQueue.push(importedFile);
     }
   }
 }
@@ -312,6 +442,12 @@ const cropStats = getChunkStats(path.join(assetsDir, cropFile));
 console.log('[verify-bundle] PASSED');
 console.log(
   `  entry (${entryFileName}): ${formatKb(entryStats.rawBytes)} raw | ${formatKb(entryStats.gzipBytes)} gzip (budget <= ${formatKb(ENTRY_MAX_RAW_BYTES)} raw / ${formatKb(ENTRY_MAX_GZIP_BYTES)} gzip)`,
+);
+console.log(
+  `  initial preload (${initialPreloadFiles.join(', ')}): ${formatKb(initialPreloadRawBytes)} raw | ${formatKb(initialPreloadGzipBytes)} gzip (budget <= ${formatKb(INITIAL_PRELOAD_MAX_RAW_BYTES)} raw / ${formatKb(INITIAL_PRELOAD_MAX_GZIP_BYTES)} gzip)`,
+);
+console.log(
+  `  CommunityPage (${communityPageFile}): ${formatKb(communityPageStats.rawBytes)} raw | ${formatKb(communityPageStats.gzipBytes)} gzip`,
 );
 console.log(
   `  vendor-react (${vendorReactFile}): ${formatKb(vendorReactStats.rawBytes)} raw | ${formatKb(vendorReactStats.gzipBytes)} gzip`,

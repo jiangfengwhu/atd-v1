@@ -1,0 +1,1091 @@
+import type { CommentSortMode } from '@shared/comments';
+import type { DmConversationBox, DmRequestStatus } from '@shared/dm';
+import type {
+  FeaturedTagItem,
+  FeaturedTagSuggestionItem,
+} from '@shared/featured-tags';
+import type { PostLanguageCode } from '@shared/languages';
+import type {
+  PostCleanupPolicy,
+  PostCleanupPolicyInput,
+  PostCleanupPolicyRules,
+  PostCleanupPreviewResult,
+} from '@shared/post-cleanup';
+import type { CloudPostDraftDto } from '@shared/post-drafts';
+import type {
+  ProfileLink,
+  ProfileLinkVerificationResult,
+  ProfileLinkVerificationSummary,
+  ProfileLinkVerifyFailureCode,
+} from '@shared/profile-links';
+import type {
+  PushAlertKey,
+  PushAlerts,
+  PushSubscriptionItem,
+  PushSubscriptionStatusResponse,
+} from '@shared/web-push';
+
+export type {
+  CloudPostDraftDto,
+  CommentSortMode,
+  DmConversationBox,
+  DmRequestStatus,
+  FeaturedTagItem,
+  FeaturedTagSuggestionItem,
+  PostCleanupPolicy,
+  PostCleanupPolicyInput,
+  PostCleanupPolicyRules,
+  PostCleanupPreviewResult,
+  ProfileLinkVerificationResult,
+  ProfileLinkVerificationSummary,
+  ProfileLinkVerifyFailureCode,
+  PushAlertKey,
+  PushAlerts,
+  PushSubscriptionItem,
+  PushSubscriptionStatusResponse,
+};
+
+export type DmPolicy = 'everyone' | 'following' | 'none';
+export type ReplyPolicy = 'everyone' | 'following' | 'mentioned' | 'none';
+export type QuotePolicy = 'everyone' | 'followers' | 'nobody';
+export type PostVisibility = 'public' | 'unlisted' | 'followers';
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl?: string;
+  bio?: string;
+  bannerUrl?: string;
+  links?: ProfileLink[];
+  dmPolicy?: DmPolicy;
+  isPrivate?: boolean;
+  requireAltText?: boolean;
+  postSubscriptionPolicy?: PostSubscriptionPolicy;
+  followingHideReposts?: boolean;
+  followingHideReplies?: boolean;
+  followingHideQuotes?: boolean;
+  preferredLanguages?: PostLanguageCode[];
+  defaultPostLanguage?: PostLanguageCode | null;
+  defaultCommentSort?: CommentSortMode;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  createdAt?: string;
+}
+
+export type PostSubscriptionPolicy = 'everyone' | 'followers' | 'none';
+
+export interface PostSubscribedAccountItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  followedAt: string;
+  postSubscriptionPolicy: PostSubscriptionPolicy;
+  isSubscriptionDisabled: boolean;
+}
+
+export type SessionClientType = 'desktop' | 'mobile' | 'tablet' | 'web';
+
+export interface ActiveSessionItem {
+  id: string;
+  deviceLabel: string;
+  clientType: SessionClientType;
+  createdAt: string;
+  lastActiveAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
+export interface OtpSendResponse {
+  ok: true;
+  expiresInSeconds: number;
+  deliveryMode: 'resend' | 'dev_fallback';
+  devCode?: string;
+}
+
+export interface AccountClosedResponse {
+  ok: true;
+  activeUser: UserProfile | null;
+  accounts: AccountSummary[];
+}
+
+export interface PostAuthor {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl?: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+}
+
+export interface PostMentionItem {
+  userId: string;
+  nickname: string;
+  matchedText: string;
+  isOfficial: boolean;
+  isFeedbackAccount?: boolean;
+  officialBadge?: string;
+}
+
+export type FeedbackTicketStatus =
+  'pending' | 'confirmed' | 'in_progress' | 'launched' | 'closed';
+
+export interface FeedbackTicketSummary {
+  id: string;
+  postId: string;
+  feedbackQueueId: string;
+  status: FeedbackTicketStatus;
+  statusLabel: string;
+  statusNote: string;
+  updatedByAdmin: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CommentTicketEvent {
+  ticketId: string;
+  fromStatus: FeedbackTicketStatus;
+  toStatus: FeedbackTicketStatus;
+  fromStatusLabel: string;
+  toStatusLabel: string;
+}
+
+export interface MentionCandidateItem {
+  id: string;
+  nickname: string;
+  handle?: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial: boolean;
+  officialBadge?: string;
+}
+
+export interface QuotedPostSummary {
+  id: string;
+  unavailable: boolean;
+  detached?: boolean;
+  canRestore?: boolean;
+  content: string;
+  imageUrl: string;
+  images: PostImageItem[];
+  tags?: string[];
+  contentWarning?: string;
+  isSensitive?: boolean;
+  filteredBy?: PostFilterMatch[];
+  visibility?: PostVisibility;
+  author: PostAuthor | null;
+  createdAt: string | null;
+  editedAt?: string | null;
+}
+
+export interface RepostedByMeta {
+  userId: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  repostedAt: string;
+}
+
+export interface PostImageFocus {
+  x: number;
+  y: number;
+}
+
+export interface PostImageItem {
+  url: string;
+  alt: string;
+  focus?: PostImageFocus;
+}
+
+export interface PollOptionItem {
+  id: string;
+  position: number;
+  label: string;
+  votesCount: number;
+}
+
+export interface PollSummary {
+  id: string;
+  multiple: boolean;
+  expiresAt: string;
+  expired: boolean;
+  votesCount: number;
+  votersCount: number;
+  voted: boolean;
+  ownOptionIds: string[];
+  options: PollOptionItem[];
+}
+
+export interface CreatePollPayload {
+  options: string[];
+  multiple: boolean;
+  durationSeconds: 3600 | 86400 | 259200 | 604800;
+}
+
+export interface PostItem {
+  id: string;
+  content: string;
+  contentTruncated?: boolean;
+  primaryPreviewUrl?: string;
+  imageUrl?: string;
+  images?: PostImageItem[];
+  tags: string[];
+  contentWarning?: string;
+  isSensitive?: boolean;
+  filteredBy?: PostFilterMatch[];
+  mentions?: PostMentionItem[];
+  feedbackTicket?: FeedbackTicketSummary | null;
+  poll?: PollSummary | null;
+  likesCount: number;
+  commentsCount: number;
+  viewsCount: number;
+  bookmarksCount: number;
+  sharesCount: number;
+  repostsCount?: number;
+  quotesCount?: number;
+  likedByMe: boolean;
+  bookmarkedByMe: boolean;
+  repostedByMe?: boolean;
+  isThreadMuted?: boolean;
+  isPinned?: boolean;
+  pinOrder?: number | null;
+  quotedPost?: QuotedPostSummary | null;
+  repostedBy?: RepostedByMeta;
+  matchedTopicTag?: string;
+  replyPolicy?: ReplyPolicy;
+  quotePolicy?: QuotePolicy;
+  visibility?: PostVisibility;
+  language?: PostLanguageCode | null;
+  canReply?: boolean;
+  replyDisabledReason?: string | null;
+  canQuote?: boolean;
+  quoteDisabledReason?: string | null;
+  threadRootId?: string | null;
+  parentPostId?: string | null;
+  threadPosition?: number;
+  threadCount?: number;
+  author: PostAuthor;
+  createdAt: string;
+  updatedAt?: string;
+  editedAt?: string | null;
+}
+
+export interface PostEditHistoryItem {
+  id: string;
+  postId: string;
+  editorId: string;
+  editor: PostAuthor;
+  previousContent: string;
+  previousImageUrl: string;
+  previousImages?: PostImageItem[];
+  previousTags: string[];
+  editedAt: string;
+}
+
+export type ScheduledPostStatus =
+  'pending' | 'publishing' | 'published' | 'failed' | 'cancelled';
+
+export interface ScheduledPostItem {
+  id: string;
+  content: string;
+  imageUrl: string;
+  images: PostImageItem[];
+  tags: string[];
+  contentWarning: string;
+  isSensitive: boolean;
+  quotedPostId: string | null;
+  quotedPost: QuotedPostSummary | null;
+  replyPolicy: ReplyPolicy;
+  quotePolicy: QuotePolicy;
+  visibility: PostVisibility;
+  language?: PostLanguageCode | null;
+  poll: CreatePollPayload | null;
+  scheduledAt: string;
+  status: ScheduledPostStatus;
+  publishedPostId: string | null;
+  errorMessage: string;
+  retryCount: number;
+  publishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduledPostsListResponse {
+  scheduledPosts: ScheduledPostItem[];
+  counts: {
+    pending: number;
+    failed: number;
+  };
+  pagination: {
+    limit: number;
+    offset: number;
+    total: number;
+    hasMore: boolean;
+  };
+}
+
+export interface TrendingTopicItem {
+  tag: string;
+  postsCount: number;
+  heatScore: number;
+  isFollowing?: boolean;
+}
+
+export interface RelatedTopicItem {
+  tag: string;
+  coOccurrenceCount: number;
+  postsCount: number;
+  heatScore: number;
+}
+
+export interface TopicsDirectoryResponse {
+  topics: TrendingTopicItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+    hasPrev: boolean;
+    hasNext: boolean;
+  };
+}
+
+export interface FollowedTopicItem {
+  tag: string;
+  postsCount: number;
+  heatScore: number;
+  followedAt: string;
+  isFollowing: true;
+}
+
+export interface TopicFollowResponse {
+  ok: true;
+  tag: string;
+  following: boolean;
+  alreadyFollowing?: boolean;
+  postsCount?: number;
+  heatScore?: number;
+  followedAt?: string;
+  followedCount: number;
+}
+
+export interface RecommendedUserItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  isPrivate?: boolean;
+  followersCount: number;
+  postsCount: number;
+  isFollowing: boolean;
+  hasRequestedFollow?: boolean;
+  followsYou?: boolean;
+}
+
+export interface StarterPackCreatorItem extends RecommendedUserItem {
+  topicPostsCount: number;
+}
+
+export interface StarterPackItem {
+  id: string;
+  tag: string;
+  title: string;
+  description: string;
+  postsCount: number;
+  heatScore: number;
+  users: StarterPackCreatorItem[];
+}
+
+export interface BatchFollowResponse {
+  ok: true;
+  followedCount: number;
+  followedUserIds: string[];
+  requestedCount?: number;
+  requestedUserIds?: string[];
+  alreadyFollowingUserIds?: string[];
+  skippedUserIds?: string[];
+  followingCount: number;
+}
+
+export interface AccountSummary extends UserProfile {
+  isActive: boolean;
+}
+
+export interface CommentReplyItem {
+  id: string;
+  commentId: string;
+  postId: string;
+  content: string;
+  mentions?: PostMentionItem[];
+  author: PostAuthor;
+  replyToUser: { id: string; nickname: string } | null;
+  hiddenByAuthor?: boolean;
+  hiddenAt?: string | null;
+  createdAt: string;
+}
+
+export interface CommentItem {
+  id: string;
+  content: string;
+  mentions?: PostMentionItem[];
+  author: PostAuthor;
+  ticketEvent?: CommentTicketEvent | null;
+  replies?: CommentReplyItem[];
+  hiddenByAuthor?: boolean;
+  hiddenAt?: string | null;
+  createdAt: string;
+}
+
+export interface CommentPagination {
+  totalTopLevel: number;
+  hiddenTopLevelCount?: number;
+  sort?: CommentSortMode;
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
+export interface KnownFollowerPreview {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+}
+
+export interface UserHoverCardProfile {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  handle?: string;
+  isPrivate?: boolean;
+  postsCount: number;
+  followingCount: number;
+  followersCount: number;
+  isFollowing: boolean;
+  hasRequestedFollow?: boolean;
+  followRequestStatus?: 'none' | 'pending';
+  followsYou?: boolean;
+  isMutualFollow?: boolean;
+  knownFollowersCount?: number;
+  knownFollowers?: KnownFollowerPreview[];
+  isBlockedByMe?: boolean;
+  hasBlockedMe?: boolean;
+  privateNote?: string;
+  isSelf: boolean;
+}
+
+export interface ModerationListSourceRef {
+  id: string;
+  name: string;
+}
+
+export interface PublicUserProfile {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  bannerUrl?: string;
+  links?: ProfileLink[];
+  pinnedPostId?: string | null;
+  pinnedPostIds?: string[];
+  email?: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  handle?: string;
+  createdAt: string;
+  postsCount: number;
+  mediaCount?: number;
+  followingCount: number;
+  followersCount: number;
+  likesCount: number;
+  commentsCount: number;
+  repliesCount: number;
+  bookmarksCount?: number;
+  starterPacksCount?: number;
+  featuredTags?: FeaturedTagItem[];
+  isFollowing: boolean;
+  hideReposts?: boolean;
+  notifyOnPost?: boolean;
+  canSubscribeToPosts?: boolean;
+  postSubscriptionDisabledReason?: string | null;
+  postSubscriptionPolicy?: PostSubscriptionPolicy;
+  isPrivate?: boolean;
+  hasRequestedFollow?: boolean;
+  followRequestStatus?: 'none' | 'pending';
+  pendingFollowRequestsCount?: number;
+  followsYou?: boolean;
+  isMutualFollow?: boolean;
+  knownFollowersCount?: number;
+  knownFollowers?: KnownFollowerPreview[];
+  isBlockedByMe?: boolean;
+  isDirectlyBlockedByMe?: boolean;
+  blockedByModerationLists?: ModerationListSourceRef[];
+  hasBlockedMe?: boolean;
+  isMutedByMe?: boolean;
+  isDirectlyMutedByMe?: boolean;
+  mutedByModerationLists?: ModerationListSourceRef[];
+  muteNotifications?: boolean;
+  muteExpiresAt?: string | null;
+  canMessage?: boolean;
+  dmBlockedReason?: string | null;
+  dmPolicy?: DmPolicy;
+  privateNote?: string;
+  isSelf: boolean;
+}
+
+export interface BlockedUserItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  blockedAt: string;
+}
+
+export interface MutedUserItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  muteNotifications: boolean;
+  expiresAt: string | null;
+  mutedAt: string;
+}
+
+export interface HiddenRepostAccountItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  followedAt: string;
+}
+
+export type UserListRepliesPolicy = 'followed' | 'list' | 'none';
+
+export interface UserListItem {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  isPinned: boolean;
+  pinOrder: number;
+  isExclusive: boolean;
+  repliesPolicy: UserListRepliesPolicy;
+  membersCount: number;
+  createdAt: string;
+  updatedAt: string;
+  isMember?: boolean;
+}
+
+export interface BookmarkCollectionItem {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  itemsCount: number;
+  createdAt: string;
+  updatedAt: string;
+  hasPost?: boolean;
+}
+
+export interface BookmarkActivityFilters {
+  q?: string;
+  tag?: string;
+  author?: string;
+  since?: string;
+  until?: string;
+  lang?: string;
+  collectionId?: string;
+}
+
+export interface SavedSearchItem {
+  id: string;
+  query: string;
+  author: string;
+  since: string;
+  until: string;
+  lang: string;
+  label: string;
+  normalizedKey: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SaveSearchPayload {
+  query?: string;
+  author?: string;
+  since?: string;
+  until?: string;
+  lang?: string;
+  label?: string;
+}
+
+export interface UserListMemberItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  addedAt: string;
+}
+
+export type MutedWordTarget = 'content' | 'tag' | 'both';
+export type MutedWordActorScope = 'all' | 'exclude_following';
+export type MutedWordAction = 'hide' | 'warn';
+export type MutedWordContext =
+  'home' | 'discover' | 'profile' | 'notifications';
+
+export interface PostFilterMatch {
+  ruleId: string;
+  keyword: string;
+  action: MutedWordAction;
+}
+
+export interface MutedWordItem {
+  id: string;
+  keyword: string;
+  target: MutedWordTarget;
+  actorScope: MutedWordActorScope;
+  action: MutedWordAction;
+  contexts: MutedWordContext[];
+  muteNotifications: boolean;
+  expiresAt: string | null;
+  createdAt: string;
+}
+
+export interface MessageBlockState {
+  isBlockedByMe: boolean;
+  hasBlockedMe: boolean;
+}
+
+export type ReportTargetType =
+  'post' | 'comment' | 'user' | 'message' | 'moderation_list';
+
+export type ModerationListActionMode = 'mute' | 'block';
+
+export interface ModerationListOwnerInfo {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial: boolean;
+  officialBadge: string;
+}
+
+export interface ModerationListSubscriptionState {
+  actionMode: ModerationListActionMode;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ModerationListItem {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  recommendedMode: ModerationListActionMode;
+  membersCount: number;
+  subscribersCount: number;
+  sharePath: string;
+  isOwner: boolean;
+  owner: ModerationListOwnerInfo;
+  subscription: ModerationListSubscriptionState | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ModerationListMemberItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial: boolean;
+  officialBadge: string;
+  addedAt: string;
+}
+
+export interface ModerationListLimits {
+  maxOwnedLists: number;
+  maxMembersPerList: number;
+  maxSubscriptions: number;
+}
+export type ReportStatus = 'pending' | 'resolved' | 'dismissed';
+export type ReportReasonCategory =
+  | 'spam'
+  | 'harassment'
+  | 'hate_speech'
+  | 'misinformation'
+  | 'inappropriate'
+  | 'impersonation'
+  | 'other';
+
+export interface FollowUserItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  isPrivate?: boolean;
+  isFollowing: boolean;
+  followsYou?: boolean;
+  hasRequestedFollow?: boolean;
+  followedAt: string;
+}
+
+export type PostInteractionTab = 'likes' | 'reposts' | 'quotes';
+
+export interface PostInteractionUserItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  isPrivate?: boolean;
+  isFollowing: boolean;
+  followsYou?: boolean;
+  hasRequestedFollow?: boolean;
+  interactedAt: string;
+}
+
+export interface PostQuoteInteractionItem extends PostItem {
+  isDetached: boolean;
+}
+
+export interface PaginatedInteractionResponse<T> {
+  items: T[];
+  total: number;
+  hasMore: boolean;
+}
+
+export interface CommentActivityItem {
+  id: string;
+  postId: string;
+  postContentPreview: string;
+  postContentWarning?: string;
+  postIsSensitive?: boolean;
+  content: string;
+  author: PostAuthor;
+  createdAt: string;
+}
+
+export interface ReplyActivityItem {
+  id: string;
+  commentId: string;
+  postId: string;
+  postContentPreview: string;
+  postContentWarning?: string;
+  postIsSensitive?: boolean;
+  parentCommentContent: string;
+  content: string;
+  direction: 'sent' | 'received';
+  author: PostAuthor;
+  replyToUser: { id: string; nickname: string } | null;
+  createdAt: string;
+}
+
+export type ShareChannel = 'copy_link' | 'copy_text' | 'external' | 'embed';
+
+export interface ShareRecipientItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial: boolean;
+  officialBadge?: string;
+  isFollowing: boolean;
+  isFollower: boolean;
+  isMutualFollow: boolean;
+  hasConversation: boolean;
+  canMessage?: boolean;
+  dmBlockedReason?: string | null;
+}
+
+export interface SharedPostSummary {
+  id: string;
+  unavailable: boolean;
+  contentPreview: string;
+  imageUrl: string;
+  contentWarning?: string;
+  isSensitive?: boolean;
+  author: PostAuthor | null;
+  createdAt: string | null;
+}
+
+export interface DmReactionItem {
+  emoji: string;
+  count: number;
+  reactedByMe: boolean;
+}
+
+export interface ConversationItem {
+  peer: {
+    id: string;
+    nickname: string;
+    avatarSeed: string;
+    avatarUrl: string;
+    bio: string;
+  };
+  lastMessage: {
+    id: string;
+    senderId: string;
+    content: string;
+    imagesCount?: number;
+    sharedPostId?: string | null;
+    recalledAt?: string | null;
+    createdAt: string;
+  };
+  unreadCount: number;
+  requestStatus?: DmRequestStatus;
+  muted?: boolean;
+}
+
+export interface DirectMessageItem {
+  id: string;
+  senderId: string;
+  receiverId: string;
+  content: string;
+  images?: string[];
+  sharedPost?: SharedPostSummary | null;
+  recalledAt?: string | null;
+  reactions?: DmReactionItem[];
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface DmSearchMessageItem {
+  id: string;
+  peer: {
+    id: string;
+    nickname: string;
+    avatarSeed: string;
+    avatarUrl: string;
+    bio: string;
+  };
+  senderId: string;
+  receiverId: string;
+  content: string;
+  imagesCount: number;
+  sharedPostId: string | null;
+  createdAt: string;
+  requestStatus?: DmRequestStatus;
+  muted?: boolean;
+}
+
+export interface DmSearchResponse {
+  query: string;
+  terms: string[];
+  box: DmConversationBox | null;
+  peerId: string | null;
+  conversations: ConversationItem[];
+  messages: DmSearchMessageItem[];
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
+export type NotificationType =
+  | 'comment'
+  | 'like'
+  | 'follow'
+  | 'follow_request'
+  | 'mention'
+  | 'repost'
+  | 'quote'
+  | 'new_post'
+  | 'poll'
+  | 'post_edit';
+
+export interface UnreadByType {
+  comment: number;
+  like: number;
+  follow: number;
+  follow_request: number;
+  mention: number;
+  repost: number;
+  quote: number;
+  new_post: number;
+  poll: number;
+  post_edit: number;
+}
+
+export type NotificationFilterAction = 'accept' | 'filter' | 'drop';
+
+export type NotificationFilteredReason =
+  'not_following' | 'not_follower' | 'new_account' | 'no_avatar';
+
+export interface NotificationPreferences {
+  like: boolean;
+  comment: boolean;
+  mention: boolean;
+  repost: boolean;
+  quote: boolean;
+  follow: boolean;
+  newPost: boolean;
+  poll: boolean;
+  postEdit: boolean;
+  onlyFromFollowing: boolean;
+  forNotFollowing: NotificationFilterAction;
+  forNotFollowers: NotificationFilterAction;
+  forNewAccounts: NotificationFilterAction;
+  forNoAvatar: NotificationFilterAction;
+}
+
+export type NotificationActorSummary = PostAuthor & {
+  bio?: string;
+  latestCreatedAt?: string;
+};
+
+export interface NotificationItem {
+  id: string;
+  groupKey?: string;
+  type: NotificationType;
+  isRead: boolean;
+  contentPreview: string;
+  createdAt: string;
+  latestCreatedAt?: string;
+  filteredReason?: NotificationFilteredReason | null;
+  followRequestStatus?: 'pending' | 'approved' | 'resolved';
+  actor: NotificationActorSummary;
+  actors?: NotificationActorSummary[];
+  actorCount?: number;
+  notificationCount?: number;
+  notificationIds?: string[];
+  hasMoreActors?: boolean;
+  post: {
+    id: string;
+    contentPreview: string;
+    imageUrl: string;
+    contentWarning?: string;
+    isSensitive?: boolean;
+    threadRootId?: string | null;
+    threadCount?: number;
+  } | null;
+  isThreadMuted?: boolean;
+  commentId: string | null;
+}
+
+export interface FollowRequestItem {
+  requesterId: string;
+  createdAt: string;
+  user: PostAuthor & { bio?: string };
+}
+
+export interface MutedThreadItem {
+  rootPostId: string;
+  mutedAt: string;
+  contentPreview: string;
+  imageUrl: string;
+  contentWarning?: string;
+  isSensitive?: boolean;
+  threadCount: number;
+  postCreatedAt: string;
+  author: PostAuthor;
+}
+
+export interface MuteThreadResponse {
+  ok: true;
+  rootPostId: string;
+  isThreadMuted: boolean;
+  unreadCount: number;
+  unreadByType: UnreadByType;
+}
+
+export interface MutedThreadsListResponse {
+  threads: MutedThreadItem[];
+  total: number;
+  hasMore: boolean;
+}
+
+export interface UserStarterPackCreator {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+}
+
+export interface UserStarterPackPreviewMember {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+}
+
+export interface UserStarterPackMember {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  followersCount: number;
+  isPrivate: boolean;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  addedAt: string;
+  isSelf: boolean;
+  isFollowing: boolean;
+  hasRequestedFollow: boolean;
+  followsYou: boolean;
+}
+
+export interface UserStarterPackItem {
+  id: string;
+  ownerId: string;
+  title: string;
+  description: string;
+  membersCount: number;
+  createdAt: string;
+  updatedAt: string;
+  isOwner: boolean;
+  creator: UserStarterPackCreator;
+  previewMembers?: UserStarterPackPreviewMember[];
+}
+
+export interface StarterPackFollowAllResponse extends BatchFollowResponse {
+  packId: string;
+  alreadyFollowingCount: number;
+  skippedCount: number;
+}
+
+export interface StarterPacksDirectoryResponse {
+  packs: UserStarterPackItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+    hasPrev: boolean;
+    hasNext: boolean;
+  };
+}

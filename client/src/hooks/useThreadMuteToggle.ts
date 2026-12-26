@@ -1,17 +1,13 @@
 import * as React from 'react';
 import type { ShowToastFn } from '@/components/ui/toast';
-import {
-  ApiError,
-  api,
-  type MuteThreadResponse,
-  type PostItem,
-  type UserProfile,
-} from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import type { MuteThreadResponse, PostItem, UserProfile } from '@/lib/apiTypes';
 import {
   AUTH_PROMPT_CONTEXTS,
   type AuthPromptContext,
   type RequireAuthHandler,
 } from '@/lib/authPrompt';
+import { muteThread, unmuteThread } from '@/lib/safetyApi';
 import { emitSafetySync } from '@/lib/safetySync';
 
 export type ThreadMuteTargetPost = Pick<
@@ -80,7 +76,7 @@ async function runThreadMuteToggleRequest<TPost extends ThreadMuteTargetPost>(
   ctx.onLockChange?.(lockKey, true);
 
   const currentlyMuted = Boolean(post.isThreadMuted);
-  const apiDeps = ctx.apiDeps ?? api;
+  const apiDeps = ctx.apiDeps ?? { muteThread, unmuteThread };
 
   try {
     const res = currentlyMuted
