@@ -1,6 +1,7 @@
 import {
   formatLanguageLabel,
   formatLanguageShortLabel,
+  type PostLanguageCode,
 } from '@shared/languages';
 import {
   formatPinnedBadgeLabel,
@@ -19,6 +20,7 @@ import {
   Hash,
   Heart,
   History,
+  Languages,
   Layers,
   Loader2,
   Lock,
@@ -57,6 +59,10 @@ import type { RequireAuthHandler } from '@/lib/authPrompt';
 import { getPerfHook } from '@/lib/perfHook';
 import type { PostCardAuthorAndSafetyCallbacks } from '@/lib/postCardActions';
 import { parsePostContent } from '@/lib/postTextParser';
+import {
+  type TranslatePostFn,
+  usePostTranslation,
+} from '@/lib/postTranslation';
 import { getPostVisibilityOption } from '@/lib/postVisibility';
 import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
@@ -77,6 +83,8 @@ const LazyPostPollCard = React.lazy(() =>
 interface PostCardProps extends PostCardAuthorAndSafetyCallbacks {
   post: PostItem;
   currentUserId?: string | null;
+  preferredLanguages?: readonly PostLanguageCode[];
+  translatePostFn?: TranslatePostFn;
   isKeyboardFocused?: boolean;
   isPriorityLcp?: boolean;
   onOpen: (postId: string) => void;
@@ -119,6 +127,8 @@ interface PostCardProps extends PostCardAuthorAndSafetyCallbacks {
 export const PostCard = React.memo(function PostCard({
   post,
   currentUserId,
+  preferredLanguages,
+  translatePostFn,
   isKeyboardFocused = false,
   isPriorityLcp = false,
   onOpen,
@@ -248,6 +258,18 @@ export const PostCard = React.memo(function PostCard({
     () => parsePostContent(post.content, post.mentions),
     [post.content, post.mentions],
   );
+
+  const postTranslation = usePostTranslation({
+    postId: post.id,
+    content: post.content,
+    language: post.language,
+    preferredLanguages,
+    translateFn: translatePostFn,
+  });
+  const isPostBodyVisible =
+    (!hasMutedWordWarning || mutedWordExpanded) &&
+    (!hasContentWarning || cwExpanded);
+  const showTranslateButton = isPostBodyVisible && postTranslation.canTranslate;
 
   const fallbackTags = React.useMemo(() => {
     if (!post.tags || post.tags.length === 0) return [];
@@ -631,17 +653,57 @@ export const PostCard = React.memo(function PostCard({
             (!hasContentWarning || cwExpanded) && (
               <>
                 {/* Post Body with inline clickable #hashtags and @mentions */}
-                <p className="line-clamp-5 whitespace-pre-wrap text-[14px] leading-relaxed text-ink-primary">
-                  <HashtagText
-                    content={post.content}
-                    mentions={post.mentions}
-                    parsedNodes={parsedContent.nodes}
-                    onSelectTag={onSelectTag}
-                    onSelectMention={
-                      onOpenAuthor ? handleSelectMention : undefined
-                    }
-                  />
+                <p
+                  lang={postTranslation.translatedLangAttr}
+                  data-testid={
+                    postTranslation.isShowingTranslation
+                      ? 'post-card-translated-content'
+                      : undefined
+                  }
+                  className="line-clamp-5 whitespace-pre-wrap text-[14px] leading-relaxed text-ink-primary"
+                >
+                  {postTranslation.isShowingTranslation &&
+                  postTranslation.translation ? (
+                    <HashtagText
+                      content={postTranslation.translation.translatedContent}
+                      mentions={post.mentions}
+                      onSelectTag={onSelectTag}
+                      onSelectMention={
+                        onOpenAuthor ? handleSelectMention : undefined
+                      }
+                    />
+                  ) : (
+                    <HashtagText
+                      content={post.content}
+                      mentions={post.mentions}
+                      parsedNodes={parsedContent.nodes}
+                      onSelectTag={onSelectTag}
+                      onSelectMention={
+                        onOpenAuthor ? handleSelectMention : undefined
+                      }
+                    />
+                  )}
                 </p>
+
+                {postTranslation.isShowingTranslation &&
+                  postTranslation.attributionText && (
+                    <p
+                      data-testid="post-translation-meta"
+                      className="text-[11px] text-ink-muted"
+                    >
+                      {postTranslation.attributionText}
+                    </p>
+                  )}
+
+                {postTranslation.errorMessage && (
+                  <p
+                    role="status"
+                    data-testid="post-translation-error"
+                    className="text-[11px] text-danger-fg"
+                  >
+                    {postTranslation.errorMessage}
+                  </p>
+                )}
 
                 {/* Fallback Tags (for legacy posts whose tags weren't written inline) */}
                 {fallbackTags.length > 0 && (
@@ -750,6 +812,33 @@ export const PostCard = React.memo(function PostCard({
                   <Globe className="h-3 w-3 shrink-0" />
                   <span>{formatLanguageShortLabel(post.language)}</span>
                 </span>
+              )}
+              {showTranslateButton && (
+                <button
+                  type="button"
+                  data-testid="post-translate-btn"
+                  disabled={postTranslation.isLoading}
+                  aria-pressed={postTranslation.isShowingTranslation}
+                  aria-busy={postTranslation.isLoading}
+                  aria-label={postTranslation.buttonAriaLabel}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void postTranslation.toggleTranslation(e);
+                  }}
+                  className={cn(
+                    'relative z-[1] inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60',
+                    postTranslation.isShowingTranslation
+                      ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
+                      : 'bg-surface-muted text-accent-text hover:bg-accent-soft/70',
+                  )}
+                >
+                  {postTranslation.isLoading ? (
+                    <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                  ) : (
+                    <Languages className="h-3 w-3 shrink-0" />
+                  )}
+                  <span>{postTranslation.buttonLabel}</span>
+                </button>
               )}
               {hasVisibilityBadge && post.visibility && (
                 <span

@@ -4631,6 +4631,7 @@ export function CommunityPage() {
                       <FeedPostList
                         posts={posts}
                         currentUserId={user?.id ?? null}
+                        preferredLanguages={activePreferredLanguages}
                         currentUserPinnedCount={
                           user ? myPinnedPostIds.length : undefined
                         }

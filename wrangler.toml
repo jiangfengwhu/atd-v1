@@ -52,3 +52,19 @@ new_sqlite_classes = ["UserRealtimeHub"]
 
 [triggers]
 crons = ["0 */4 * * *", "*/5 * * * *", "0 * * * *"]
+
+# Optional Cloudflare Workers AI binding for inline post translation
+# (default model: @cf/meta/m2m100-1.2b). Uncomment in environments with Workers AI enabled:
+# [ai]
+# binding = "AI"
+#
+# Optional custom HTTP translation service configuration (set API keys via `wrangler secret put`):
+# [vars]
+# TRANSLATION_PROVIDER = "workers-ai"
+# TRANSLATION_WORKERS_AI_MODEL = "@cf/meta/m2m100-1.2b"
+# TRANSLATION_API_URL = "https://translator.example.com/translate"
+# TRANSLATION_TIMEOUT_MS = "8000"
+# TRANSLATION_RATE_LIMIT_WINDOW_SECONDS = "60"
+# TRANSLATION_RATE_LIMIT_MAX_PER_WINDOW = "15"
+# Secret: TRANSLATION_API_KEY
+

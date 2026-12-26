@@ -877,6 +877,7 @@ export const BookmarksView = React.memo(function BookmarksView({
                 key={post.id}
                 post={post}
                 currentUserId={currentUser.id}
+                preferredLanguages={currentUser.preferredLanguages}
                 currentUserPinnedCount={
                   currentUserPinnedCount ?? currentUser.pinnedPostIds?.length
                 }
