@@ -98,6 +98,7 @@ function areFeedPostListPropsEqual(
     prev.onBlockAuthor === next.onBlockAuthor &&
     prev.onReportPost === next.onReportPost &&
     prev.onEditPost === next.onEditPost &&
+    prev.onDeleteAndRedraftPost === next.onDeleteAndRedraftPost &&
     prev.onDeletePost === next.onDeletePost &&
     prev.onTogglePin === next.onTogglePin &&
     prev.onViewHistory === next.onViewHistory
@@ -151,6 +152,7 @@ export const FeedPostList = React.memo(function FeedPostList({
   onBlockAuthor,
   onReportPost,
   onEditPost,
+  onDeleteAndRedraftPost,
   onDeletePost,
   onTogglePin,
   onViewHistory,
@@ -162,6 +164,7 @@ export const FeedPostList = React.memo(function FeedPostList({
     onBlockAuthor,
     onReportPost,
     onEditPost,
+    onDeleteAndRedraftPost,
     onDeletePost,
     onTogglePin,
     onViewHistory,

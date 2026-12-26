@@ -124,6 +124,7 @@ import { navigateToPath } from '@/lib/navigation';
 import { getUnreadCount } from '@/lib/notificationsApi';
 import { getPerfHook } from '@/lib/perfHook';
 import { getAdminSessionCacheKey } from '@/lib/postDetailOrchestration';
+import type { PostRedraftPayload } from '@/lib/postRedraft';
 import { realtimeClient } from '@/lib/realtime';
 import {
   createDebouncedTask,
@@ -355,6 +356,11 @@ export function CommunityPage() {
   const isDesktopDiscoverViewport = useMediaQuery('(min-width: 1024px)');
   const [editingPost, setEditingPost] = React.useState<PostItem | null>(null);
   const [deletingPost, setDeletingPost] = React.useState<PostItem | null>(null);
+  const [redraftingPost, setRedraftingPost] = React.useState<PostItem | null>(
+    null,
+  );
+  const [composeRedraftPayload, setComposeRedraftPayload] =
+    React.useState<PostRedraftPayload | null>(null);
   const [historyPostId, setHistoryPostId] = React.useState<string | null>(null);
   const [siteName, setSiteName] = React.useState('dev社区');
 
@@ -2845,6 +2851,13 @@ export function CommunityPage() {
     setEditingPost(targetPost);
   }, []);
 
+  const handleDeleteAndRedraftPost = React.useCallback(
+    (targetPost: PostItem) => {
+      setRedraftingPost(targetPost);
+    },
+    [],
+  );
+
   const handleDeletePost = React.useCallback((targetPost: PostItem) => {
     setDeletingPost(targetPost);
   }, []);
@@ -3553,6 +3566,7 @@ export function CommunityPage() {
       editingPost ||
       historyPostId ||
       deletingPost ||
+      redraftingPost ||
       (listsManagerOpen && user) ||
       (addToListTarget && user) ||
       (bookmarkCollectionTarget && user) ||
@@ -4652,6 +4666,7 @@ export function CommunityPage() {
                         onBlockAuthor={handleBlockAuthor}
                         onReportPost={handleReportPost}
                         onEditPost={handleEditPost}
+                        onDeleteAndRedraftPost={handleDeleteAndRedraftPost}
                         onDeletePost={handleDeletePost}
                         onTogglePin={handleTogglePin}
                         onViewHistory={handleViewHistory}
@@ -4741,6 +4756,7 @@ export function CommunityPage() {
                       onReportPost={handleReportPost}
                       onReportTarget={setFeedReportTarget}
                       onEditPost={handleEditPost}
+                      onDeleteAndRedraftPost={handleDeleteAndRedraftPost}
                       onDeletePost={handleDeletePost}
                       onTogglePin={handleTogglePin}
                       onViewHistory={handleViewHistory}
@@ -4800,6 +4816,7 @@ export function CommunityPage() {
                           onBlockAuthor={handleBlockAuthor}
                           onReportPost={handleReportPost}
                           onEditPost={handleEditPost}
+                          onDeleteAndRedraftPost={handleDeleteAndRedraftPost}
                           onDeletePost={handleDeletePost}
                           onViewHistory={handleViewHistory}
                           onUserListsChanged={handleProfileUserListsChanged}
@@ -4972,9 +4989,13 @@ export function CommunityPage() {
             }}
             composeOpen={composeOpen}
             quotingPost={quotingPost}
+            composeRedraftPayload={composeRedraftPayload}
             onComposeOpenChange={(open) => {
               setComposeOpen(open);
-              if (!open) setQuotingPost(null);
+              if (!open) {
+                setQuotingPost(null);
+                setComposeRedraftPayload(null);
+              }
             }}
             onPostCreated={handlePostCreated}
             shareDmPost={shareDmPost}
@@ -5016,7 +5037,25 @@ export function CommunityPage() {
             onCloseHistoryPostId={() => setHistoryPostId(null)}
             deletingPost={deletingPost}
             onCloseDeletingPost={() => setDeletingPost(null)}
+            redraftingPost={redraftingPost}
+            onCloseRedraftingPost={() => setRedraftingPost(null)}
+            onRedraftReady={(payload) => {
+              if (
+                activeNav === 'post' &&
+                detailPostId === payload.sourcePostId
+              ) {
+                closePostDetail();
+              }
+              setQuotingPost(null);
+              setComposeRedraftPayload(payload);
+              setComposeOpen(true);
+            }}
             onPostDeleted={(deletedId) => {
+              if (myPinnedPostIdsRef.current.includes(deletedId)) {
+                syncMyPinnedPostIds(
+                  myPinnedPostIdsRef.current.filter((id) => id !== deletedId),
+                );
+              }
               removePost(deletedId, true);
               setBookmarksRefreshKey((k) => k + 1);
               setProfileRefreshKey((k) => k + 1);

@@ -13,12 +13,15 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import type { PostItem, UserProfile } from '@/lib/api';
+import type { PostRedraftPayload } from '@/lib/postRedraft';
 
 interface ComposeDialogProps {
   open: boolean;
   currentUser?: UserProfile | null;
   quotedPost?: PostItem | null;
   initialTag?: string | null;
+  redraftPayload?: PostRedraftPayload | null;
+  onRedraftPayloadConsumed?: () => void;
   onOpenChange: (open: boolean) => void;
   onCreated: (post: PostItem) => void;
 }
@@ -55,6 +58,8 @@ export function ComposeDialog({
   currentUser,
   quotedPost = null,
   initialTag = null,
+  redraftPayload = null,
+  onRedraftPayloadConsumed,
   onOpenChange,
   onCreated,
 }: ComposeDialogProps) {
@@ -192,12 +197,18 @@ export function ComposeDialog({
         >
           <DialogHeader>
             <DialogTitle className="text-lg">
-              {quotedPost ? '引用转发' : '发布动态'}
+              {quotedPost
+                ? '引用转发'
+                : redraftPayload
+                  ? '重新编辑动态'
+                  : '发布动态'}
             </DialogTitle>
             <DialogDescription>
               {quotedPost
                 ? '写下你的观点或补充说明，原动态将以只读卡片内嵌在正文下方。'
-                : '输入正文即可发布，通过 #话题 自动标记主题，支持点击选择、拖拽或粘贴图片，粘贴外链自动识别。'}
+                : redraftPayload
+                  ? '已自动回填原动态的正文、配图、投票与发布设置，可修改可见范围或帖型后重新发布。'
+                  : '输入正文即可发布，通过 #话题 自动标记主题，支持点击选择、拖拽或粘贴图片，粘贴外链自动识别。'}
             </DialogDescription>
           </DialogHeader>
 
@@ -205,7 +216,9 @@ export function ComposeDialog({
             <PostComposer
               currentUser={currentUser}
               quotedPost={quotedPost}
-              initialTag={quotedPost ? undefined : initialTag}
+              initialTag={quotedPost || redraftPayload ? undefined : initialTag}
+              redraftPayload={redraftPayload}
+              onRedraftPayloadConsumed={onRedraftPayloadConsumed}
               autoFocus
               placeholder={
                 quotedPost

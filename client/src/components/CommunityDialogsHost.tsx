@@ -18,6 +18,10 @@ import {
 } from '@/lib/api';
 import type { AuthPromptContext } from '@/lib/authPrompt';
 import { navigateToPath } from '@/lib/navigation';
+import {
+  buildRedraftPayloadFromPost,
+  type PostRedraftPayload,
+} from '@/lib/postRedraft';
 import { realtimeClient } from '@/lib/realtime';
 import type { ActiveNav, FeedSort } from '@/lib/routes';
 import { emitSafetySync } from '@/lib/safetySync';
@@ -146,6 +150,7 @@ export interface CommunityDialogsHostProps {
 
   composeOpen: boolean;
   quotingPost: PostItem | null;
+  composeRedraftPayload: PostRedraftPayload | null;
   onComposeOpenChange: (open: boolean) => void;
   onPostCreated: (created: PostItem) => void;
 
@@ -202,6 +207,9 @@ export interface CommunityDialogsHostProps {
 
   deletingPost: PostItem | null;
   onCloseDeletingPost: () => void;
+  redraftingPost: PostItem | null;
+  onCloseRedraftingPost: () => void;
+  onRedraftReady: (payload: PostRedraftPayload) => void;
   onPostDeleted: (postId: string) => void;
 
   listsManagerOpen: boolean;
@@ -278,6 +286,7 @@ export function CommunityDialogsHost({
   onOpenOnboardingFromSignup,
   composeOpen,
   quotingPost,
+  composeRedraftPayload,
   onComposeOpenChange,
   onPostCreated,
   shareDmPost,
@@ -315,6 +324,9 @@ export function CommunityDialogsHost({
   onCloseHistoryPostId,
   deletingPost,
   onCloseDeletingPost,
+  redraftingPost,
+  onCloseRedraftingPost,
+  onRedraftReady,
   onPostDeleted,
   listsManagerOpen,
   listsManagerInitialId,
@@ -349,6 +361,10 @@ export function CommunityDialogsHost({
   );
   const [deletingPostBusy, setDeletingPostBusy] = React.useState(false);
   const [deletePostError, setDeletePostError] = React.useState<string | null>(
+    null,
+  );
+  const [redraftingPostBusy, setRedraftingPostBusy] = React.useState(false);
+  const [redraftPostError, setRedraftPostError] = React.useState<string | null>(
     null,
   );
 
@@ -467,7 +483,11 @@ export function CommunityDialogsHost({
       {composeOpen && (
         <ErrorBoundary
           variant="dialog"
-          resetKeys={[composeOpen, quotingPost?.id]}
+          resetKeys={[
+            composeOpen,
+            quotingPost?.id,
+            composeRedraftPayload?.sourcePostId,
+          ]}
           onClose={() => onComposeOpenChange(false)}
         >
           <React.Suspense fallback={<DialogLoadingFallback />}>
@@ -475,7 +495,12 @@ export function CommunityDialogsHost({
               open={composeOpen}
               currentUser={user}
               quotedPost={quotingPost}
-              initialTag={quotingPost ? undefined : activeTag || undefined}
+              initialTag={
+                quotingPost || composeRedraftPayload
+                  ? undefined
+                  : activeTag || undefined
+              }
+              redraftPayload={composeRedraftPayload}
               onOpenChange={onComposeOpenChange}
               onCreated={onPostCreated}
             />
@@ -871,6 +896,65 @@ export function CommunityDialogsHost({
                   );
                 } finally {
                   setDeletingPostBusy(false);
+                }
+              }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {redraftingPost && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[redraftingPost.id]}
+          onClose={() => {
+            onCloseRedraftingPost();
+            setRedraftPostError(null);
+          }}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <ConfirmDialog
+              open={Boolean(redraftingPost)}
+              onOpenChange={(open) => {
+                if (!redraftingPostBusy && !open) {
+                  onCloseRedraftingPost();
+                  setRedraftPostError(null);
+                }
+              }}
+              title="确认删除并重新编辑？"
+              description="确认后将永久删除原动态，该动态已获得的点赞、转发、评论与投票记录将全部丢失且无法撤销；原正文、已上传配图、投票选项与发布设置会自动回填到发布器，供你修改后重新发布。"
+              confirmLabel="删除并重新编辑"
+              cancelLabel="取消"
+              variant="destructive"
+              loading={redraftingPostBusy}
+              error={redraftPostError}
+              testId="delete-and-redraft-confirm-dialog"
+              onConfirm={async () => {
+                if (!redraftingPost || redraftingPostBusy) return;
+                setRedraftingPostBusy(true);
+                setRedraftPostError(null);
+                try {
+                  let fullPost = redraftingPost;
+                  if (redraftingPost.contentTruncated) {
+                    const detailRes = await api.getPost(redraftingPost.id, {
+                      commentLimit: 0,
+                    });
+                    fullPost = detailRes.post;
+                  }
+                  const payload = buildRedraftPayloadFromPost(fullPost);
+                  await api.deletePost(redraftingPost.id);
+                  onPostDeleted(redraftingPost.id);
+                  onCloseRedraftingPost();
+                  onRedraftReady(payload);
+                  onToast('原动态已删除，内容已回填至发布器', 'success');
+                } catch (err) {
+                  setRedraftPostError(
+                    err instanceof ApiError
+                      ? err.message
+                      : '删除并回填失败，原动态未受影响，请稍后重试',
+                  );
+                } finally {
+                  setRedraftingPostBusy(false);
                 }
               }}
             />

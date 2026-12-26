@@ -161,6 +161,7 @@ export interface CommunitySecondaryViewsProps {
   onReportPost: (post: PostItem) => void;
   onReportTarget: (target: ReportTarget) => void;
   onEditPost: (post: PostItem) => void;
+  onDeleteAndRedraftPost: (post: PostItem) => void;
   onDeletePost: (post: PostItem) => void;
   onTogglePin: (post: PostItem) => void;
   onViewHistory: (post: PostItem) => void;
@@ -239,6 +240,7 @@ export function CommunitySecondaryViews({
   onReportPost,
   onReportTarget,
   onEditPost,
+  onDeleteAndRedraftPost,
   onDeletePost,
   onTogglePin,
   onViewHistory,
@@ -288,6 +290,7 @@ export function CommunitySecondaryViews({
               });
             }}
             onPostDeleted={onPostDeleted}
+            onDeleteAndRedraftPost={onDeleteAndRedraftPost}
             onQuotePost={onQuotePost}
             onDetachQuote={onDetachQuote}
             onRestoreQuote={onRestoreQuote}
@@ -342,6 +345,7 @@ export function CommunitySecondaryViews({
                 onBlockAuthor={onBlockAuthor}
                 onReportPost={onReportPost}
                 onEditPost={onEditPost}
+                onDeleteAndRedraftPost={onDeleteAndRedraftPost}
                 onDeletePost={onDeletePost}
                 onTogglePin={onTogglePin}
                 onViewHistory={onViewHistory}
