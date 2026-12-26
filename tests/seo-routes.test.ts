@@ -1958,7 +1958,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       assert.ok(hashPrefixedXml.includes(postIdEn));
       assert.ok(!hashPrefixedXml.includes(postIdZh));
 
-      // 4. Valid but currently empty topic -> 200 valid empty RSS 2.0 XML with no-cache
+      // 4. Nonexistent or zero-public-post topic -> 404 no-store with X-Robots-Tag: noindex, nofollow
       const emptyTag = '暂无动态的新话题';
       const encodedEmptyTag = encodeURIComponent(emptyTag);
       const emptyTopicRes = await app.fetch(
@@ -1967,43 +1967,30 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
         ),
         { DB: rawDb } as never,
       );
-      assert.equal(emptyTopicRes.status, 200);
-      assert.equal(emptyTopicRes.headers.get('content-type'), RSS_CONTENT_TYPE);
+      assert.equal(emptyTopicRes.status, 404);
+      assert.equal(emptyTopicRes.headers.get('cache-control'), 'no-store');
       assert.equal(
-        emptyTopicRes.headers.get('cache-control'),
-        RSS_EMPTY_TOPIC_CACHE_CONTROL,
+        emptyTopicRes.headers.get('x-robots-tag'),
+        'noindex, nofollow',
       );
-      const emptyTopicEtag = emptyTopicRes.headers.get('etag');
-      assert.ok(emptyTopicEtag);
-      assert.ok(emptyTopicEtag.startsWith('W/"'));
-      const emptyTopicXml = await emptyTopicRes.text();
-      assert.equal(emptyTopicEtag, await computeWeakRssEtag(emptyTopicXml));
+      assert.equal(await emptyTopicRes.text(), 'Not Found');
 
-      const emptyTopic304Res = await app.fetch(
+      // Repeated request must remain 404 (not edge-cached as 200)
+      const emptyTopicRepeatRes = await app.fetch(
         new Request(
           `https://community.example.com/topics/${encodedEmptyTag}/rss.xml`,
-          { headers: { 'If-None-Match': emptyTopicEtag } },
         ),
         { DB: rawDb } as never,
       );
-      assert.equal(emptyTopic304Res.status, 304);
-      assert.equal(await emptyTopic304Res.text(), '');
-      assert.equal(emptyTopic304Res.headers.get('etag'), emptyTopicEtag);
+      assert.equal(emptyTopicRepeatRes.status, 404);
       assert.equal(
-        emptyTopic304Res.headers.get('cache-control'),
-        RSS_EMPTY_TOPIC_CACHE_CONTROL,
+        emptyTopicRepeatRes.headers.get('cache-control'),
+        'no-store',
       );
-      assert.ok(
-        emptyTopicXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'),
+      assert.equal(
+        emptyTopicRepeatRes.headers.get('x-robots-tag'),
+        'noindex, nofollow',
       );
-      assert.ok(emptyTopicXml.includes('<rss version="2.0"'));
-      assert.ok(emptyTopicXml.includes(`<title>#${emptyTag} - `));
-      assert.ok(
-        emptyTopicXml.includes(
-          `<atom:link href="https://community.example.com/topics/${encodedEmptyTag}/rss.xml" rel="self" type="application/rss+xml" />`,
-        ),
-      );
-      assert.equal((emptyTopicXml.match(/<item>/g) ?? []).length, 0);
 
       // 5. Malformed percent-encoding, empty/hash-only, or overlong tag -> 404 no-store
       const malformedRes = await app.fetch(
@@ -2012,6 +1999,10 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       );
       assert.equal(malformedRes.status, 404);
       assert.equal(malformedRes.headers.get('cache-control'), 'no-store');
+      assert.equal(
+        malformedRes.headers.get('x-robots-tag'),
+        'noindex, nofollow',
+      );
 
       const hashOnlyRes = await app.fetch(
         new Request('https://community.example.com/topics/%23%23%23/rss.xml'),
@@ -2019,6 +2010,10 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       );
       assert.equal(hashOnlyRes.status, 404);
       assert.equal(hashOnlyRes.headers.get('cache-control'), 'no-store');
+      assert.equal(
+        hashOnlyRes.headers.get('x-robots-tag'),
+        'noindex, nofollow',
+      );
 
       const overlongRes = await app.fetch(
         new Request(
@@ -2028,6 +2023,10 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       );
       assert.equal(overlongRes.status, 404);
       assert.equal(overlongRes.headers.get('cache-control'), 'no-store');
+      assert.equal(
+        overlongRes.headers.get('x-robots-tag'),
+        'noindex, nofollow',
+      );
     } finally {
       await rawDb.batch([
         rawDb
@@ -3447,9 +3446,12 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       assert.ok(!rssXml.includes(`/posts/${deactivatedPostId}`));
       assert.ok(!rssXml.includes(`/posts/${followersPostId}`));
 
-      assert.equal(topicRssRes.status, 200);
-      const topicRssXml = await topicRssRes.text();
-      assert.ok(!topicRssXml.includes('<item>'));
+      assert.equal(topicRssRes.status, 404);
+      assert.equal(topicRssRes.headers.get('cache-control'), 'no-store');
+      assert.equal(
+        topicRssRes.headers.get('x-robots-tag'),
+        'noindex, nofollow',
+      );
     } finally {
       await rawDb.batch([
         rawDb
@@ -4252,24 +4254,23 @@ describe('Public RSS edge cache & 304 fast path', () => {
       assert.equal(digestCalls, 2);
       assert.equal(await topicMismatch.text(), topicBody);
 
-      // 3. Empty topic RSS (Cache-Control: no-cache) must NOT be cached, but still supports ETag
+      // 3. Empty/nonexistent topic RSS -> 404 no-store with X-Robots-Tag, must NOT be cached or compute ETag
       const execEmpty = makeExecCtx();
       const emptyTopicRes = await app.fetch(
         new Request('https://edge.example.com/topics/EmptyTopic/rss.xml'),
         { DB: rssDb } as never,
         execEmpty.ctx as never,
       );
-      assert.equal(emptyTopicRes.status, 200);
+      assert.equal(emptyTopicRes.status, 404);
+      assert.equal(emptyTopicRes.headers.get('cache-control'), 'no-store');
       assert.equal(
-        emptyTopicRes.headers.get('cache-control'),
-        RSS_EMPTY_TOPIC_CACHE_CONTROL,
+        emptyTopicRes.headers.get('x-robots-tag'),
+        'noindex, nofollow',
       );
-      const emptyTopicEtag = emptyTopicRes.headers.get('etag');
-      assert.ok(emptyTopicEtag);
-      assert.ok(emptyTopicEtag.startsWith('W/"'));
-      assert.equal(digestCalls, 3);
+      assert.equal(emptyTopicRes.headers.get('etag'), null);
+      assert.equal(digestCalls, 2);
       await Promise.all(execEmpty.pending);
-      assert.equal(putCount, 2, 'no-cache empty topic RSS must not be cached');
+      assert.equal(putCount, 2, '404 empty topic RSS must not be cached');
 
       // 4. /users/:id/rss.xml miss -> put -> 200 hit & 304 fast path (0 D1, 0 SHA-256)
       const execUser1 = makeExecCtx();
@@ -4285,7 +4286,7 @@ describe('Public RSS edge cache & 304 fast path', () => {
       assert.ok(etag);
       assert.ok(etag.startsWith('W/"'));
       assert.equal(batchCalls, 4);
-      assert.equal(digestCalls, 4);
+      assert.equal(digestCalls, 3);
       await Promise.all(execUser1.pending);
       assert.equal(putCount, 3);
       assert.equal(
@@ -4303,7 +4304,7 @@ describe('Public RSS edge cache & 304 fast path', () => {
       assert.equal(batchCalls, 4, 'User RSS cache hit must not query D1');
       assert.equal(
         digestCalls,
-        4,
+        3,
         'User RSS cache hit must not recompute SHA-256 ETag',
       );
       assert.equal(userHit.headers.get('etag'), etag);
@@ -4324,7 +4325,7 @@ describe('Public RSS edge cache & 304 fast path', () => {
       assert.equal(batchCalls, 4, '304 fast path must not query D1');
       assert.equal(
         digestCalls,
-        4,
+        3,
         '304 fast path must not recompute SHA-256 ETag',
       );
 
@@ -4337,7 +4338,7 @@ describe('Public RSS edge cache & 304 fast path', () => {
       );
       assert.equal(userMismatch.status, 200);
       assert.equal(batchCalls, 4);
-      assert.equal(digestCalls, 4);
+      assert.equal(digestCalls, 3);
       assert.equal(await userMismatch.text(), userBody);
 
       // 5. 404 private/missing user RSS must NOT be cached
@@ -4348,6 +4349,10 @@ describe('Public RSS edge cache & 304 fast path', () => {
         exec404.ctx as never,
       );
       assert.equal(missingUserRes.status, 404);
+      assert.equal(
+        missingUserRes.headers.get('x-robots-tag'),
+        'noindex, nofollow',
+      );
       await Promise.all(exec404.pending);
       assert.equal(putCount, 3, '404 user RSS must never be cached');
     } finally {

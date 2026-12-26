@@ -8,7 +8,7 @@
  * preserving the site-wide `/rss.xml` and unrelated static `<link>` tags.
  */
 
-import { NOINDEX_ROBOTS } from './routes';
+import { type ActiveNav, buildTopicRssHref, NOINDEX_ROBOTS } from './routes';
 
 export const USER_SEO_PAGE_SIZE = 12;
 
@@ -344,6 +344,42 @@ function syncRelMeLinks(
     link.href = url;
     doc.head.appendChild(link);
   }
+}
+
+export interface TopicRssDescriptorOptions {
+  activeNav: ActiveNav;
+  detailPostId: string | null;
+  activeTag: string;
+  origin: string;
+  siteName: string;
+  isFeedPaginationReady: boolean;
+  total: number;
+  hasNonIndexableFeedFilter: boolean;
+}
+
+/**
+ * Resolves the 3-state topic RSS discovery link descriptor:
+ * - `null`: not on a topic feed, or unfiltered topic loaded with 0 public posts (remove stale link)
+ * - `undefined`: topic feed is still loading, or filtered search returned 0 results (preserve SSR/existing link)
+ * - `{ href, title }`: topic feed loaded with at least 1 public post (inject/upsert link)
+ */
+export function resolveTopicRssDescriptor(
+  options: TopicRssDescriptorOptions,
+): SeoFeedLinkDescriptor | null | undefined {
+  const trimmedTag = options.activeTag.trim();
+  if (options.activeNav !== 'feed' || options.detailPostId || !trimmedTag) {
+    return null;
+  }
+  if (!options.isFeedPaginationReady) {
+    return undefined;
+  }
+  if (options.total > 0) {
+    return {
+      href: `${options.origin}${buildTopicRssHref(trimmedTag)}`,
+      title: `#${trimmedTag} - ${options.siteName} RSS`,
+    };
+  }
+  return options.hasNonIndexableFeedFilter ? undefined : null;
 }
 
 export function syncSeoHead(

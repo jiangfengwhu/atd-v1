@@ -7895,27 +7895,44 @@ describe('Profile rel="me" head tags, official entity types, featured tags SSR l
     );
     assert.equal(filteredQDoc.robots, 'noindex, follow');
     assert.equal(
-      filteredQDoc.prevUrl,
+      filteredQDoc.canonicalUrl,
       'https://dev.example.com/users/official_trends',
     );
+    assert.equal(filteredQDoc.prevUrl, undefined);
+    assert.equal(filteredQDoc.nextUrl, undefined);
 
     const filteredTagDoc = await buildUserSeoDocument(
       makeProfileMock().db,
       'https://dev.example.com',
       'official_trends',
-      new URLSearchParams('tag=AI'),
+      new URLSearchParams('tag=AI&page=2'),
       { visitorMode: 'browser' },
     );
     assert.equal(filteredTagDoc.robots, 'noindex, follow');
+    assert.equal(
+      filteredTagDoc.canonicalUrl,
+      'https://dev.example.com/users/official_trends',
+    );
+    assert.equal(filteredTagDoc.prevUrl, undefined);
+    assert.equal(filteredTagDoc.nextUrl, undefined);
 
     const blankParamsDoc = await buildUserSeoDocument(
       makeProfileMock().db,
       'https://dev.example.com',
       'official_trends',
-      new URLSearchParams('q=&tag=%20'),
+      new URLSearchParams('q=&tag=%20&page=2'),
       { visitorMode: 'crawler' },
     );
     assert.equal(blankParamsDoc.robots, undefined);
+    assert.equal(
+      blankParamsDoc.canonicalUrl,
+      'https://dev.example.com/users/official_trends?page=2',
+    );
+    assert.equal(
+      blankParamsDoc.prevUrl,
+      'https://dev.example.com/users/official_trends',
+    );
+    assert.equal(blankParamsDoc.nextUrl, undefined);
 
     const cleanKey = buildEdgeSeoCacheKey(
       new URL('https://dev.example.com/users/official_trends'),

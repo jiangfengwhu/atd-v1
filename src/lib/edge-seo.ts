@@ -1884,15 +1884,16 @@ export async function buildUserSeoDocument(
     : `${profile.nickname}在${siteName}的个人主页，共发布 ${postsCount} 条动态，拥有 ${followersCount} 位关注者。`;
   const profileBasePath = buildUserSeoPath(profile.id, 1);
   const profileBaseUrl = buildUserSeoUrl(origin, profile.id, 1);
-  const canonicalUrl = isOutOfRange
+  const isNonCanonicalView = isOutOfRange || hasFilterQuery;
+  const canonicalUrl = isNonCanonicalView
     ? profileBaseUrl
     : buildUserSeoUrl(origin, profile.id, page);
   const prevUrl =
-    !isOutOfRange && page > 1
+    !isNonCanonicalView && page > 1
       ? buildUserSeoUrl(origin, profile.id, page - 1)
       : undefined;
   const nextUrl =
-    !isOutOfRange && page < totalPages
+    !isNonCanonicalView && page < totalPages
       ? buildUserSeoUrl(origin, profile.id, page + 1)
       : undefined;
   const normalizedOrigin = normalizeOrigin(origin);
