@@ -21,6 +21,40 @@ const ENTRY_MAX_RAW_BYTES = 40 * 1024;
 const ENTRY_MAX_GZIP_BYTES = 16 * 1024;
 const INITIAL_PRELOAD_MAX_RAW_BYTES = 200 * 1024;
 const INITIAL_PRELOAD_MAX_GZIP_BYTES = 65 * 1024;
+const POST_COMPOSER_MAX_RAW_BYTES = 80 * 1024;
+const POST_COMPOSER_MAX_GZIP_BYTES = 25 * 1024;
+const POST_COMPOSER_MAX_DIRECT_IMPORTS = 18;
+
+const LAZY_POST_COMPOSER_CHUNK_PREFIXES = [
+  'ComposerPollEditor-',
+  'ComposerDraftsPanel-',
+  'ComposerMediaSection-',
+  'ComposerAutocompleteController-',
+  'ComposerSecondaryPanels-',
+  'ComposerPublishSettingsPopover-',
+  'composerSubmit-',
+];
+
+const FORBIDDEN_POST_COMPOSER_STATIC_PREFIXES = [
+  'api-',
+  'adminApi-',
+  'draftCloudSync-',
+  'draftsApi-',
+  'scheduledPostsApi-',
+  'scheduledPosts-',
+  'ScheduledPostsDialog-',
+  'useMediaUploadQueue-',
+  'mediaUploadQueue-',
+  'PostImageQueueSection-',
+  'useDualAutocompleteTriggers-',
+  'useMentionAutocomplete-',
+  'ImageCropDialog-',
+  'ImageFocalPointDialog-',
+  'UserHoverCard-',
+  'userHoverCardCache-',
+  'vendor-radix-',
+  ...LAZY_POST_COMPOSER_CHUNK_PREFIXES,
+];
 
 const LAZY_COMMUNITY_CHUNK_PREFIXES = [
   'DiscoverSidebar-',
@@ -113,6 +147,7 @@ const REQUIRED_CHUNK_PREFIXES = [
   ...LAZY_COMMUNITY_CHUNK_PREFIXES,
   ...LAZY_POST_DETAIL_CHUNK_PREFIXES,
   ...LAZY_PROFILE_VIEW_CHUNK_PREFIXES,
+  ...LAZY_POST_COMPOSER_CHUNK_PREFIXES,
 ];
 
 function formatKb(bytes) {
@@ -424,6 +459,58 @@ while (profileViewQueue.length > 0) {
   }
 }
 
+const postComposerFile = assetFiles.find((f) => f.startsWith('PostComposer-'));
+const postComposerStats = getChunkStats(path.join(assetsDir, postComposerFile));
+if (postComposerStats.rawBytes > POST_COMPOSER_MAX_RAW_BYTES) {
+  fail(
+    `PostComposer chunk ${postComposerFile} raw size ${formatKb(postComposerStats.rawBytes)} exceeds budget ${formatKb(POST_COMPOSER_MAX_RAW_BYTES)}.`,
+  );
+}
+if (postComposerStats.gzipBytes > POST_COMPOSER_MAX_GZIP_BYTES) {
+  fail(
+    `PostComposer chunk ${postComposerFile} gzip size ${formatKb(postComposerStats.gzipBytes)} exceeds budget ${formatKb(POST_COMPOSER_MAX_GZIP_BYTES)}.`,
+  );
+}
+const postComposerDirectImports = [
+  ...postComposerStats.content.matchAll(staticImportRe),
+].map((m) => m[1]);
+if (postComposerDirectImports.length > POST_COMPOSER_MAX_DIRECT_IMPORTS) {
+  fail(
+    `PostComposer chunk ${postComposerFile} has ${postComposerDirectImports.length} direct static imports, exceeding budget ${POST_COMPOSER_MAX_DIRECT_IMPORTS}.`,
+  );
+}
+const visitedPostComposerChunks = new Set();
+const postComposerQueue = [postComposerFile];
+while (postComposerQueue.length > 0) {
+  const current = postComposerQueue.shift();
+  if (!current || visitedPostComposerChunks.has(current)) continue;
+  visitedPostComposerChunks.add(current);
+  const currentPath = path.join(assetsDir, current);
+  if (!fs.existsSync(currentPath)) continue;
+  const currentStats = getChunkStats(currentPath);
+  for (const token of FORBIDDEN_NON_INITIAL_API_TOKENS) {
+    if (currentStats.content.includes(token)) {
+      fail(
+        `PostComposer static graph chunk ${current} must not contain non-initial API marker "${token}".`,
+      );
+    }
+  }
+  for (const match of currentStats.content.matchAll(staticImportRe)) {
+    const importedFile = match[1];
+    const matchedForbidden = FORBIDDEN_POST_COMPOSER_STATIC_PREFIXES.find(
+      (prefix) => importedFile.startsWith(prefix),
+    );
+    if (matchedForbidden) {
+      fail(
+        `PostComposer static graph chunk ${current} statically imports ${importedFile}. ${matchedForbidden.slice(0, -1)} must remain lazy-loaded on demand.`,
+      );
+    }
+    if (!visitedPostComposerChunks.has(importedFile)) {
+      postComposerQueue.push(importedFile);
+    }
+  }
+}
+
 const postInteractionsFile = assetFiles.find((f) =>
   f.startsWith('PostInteractionsDialog-'),
 );
@@ -521,6 +608,7 @@ const forbiddenManifestPrefixes = [
   ...LAZY_COMMUNITY_CHUNK_PREFIXES,
   ...LAZY_POST_DETAIL_CHUNK_PREFIXES,
   ...LAZY_PROFILE_VIEW_CHUNK_PREFIXES,
+  ...LAZY_POST_COMPOSER_CHUNK_PREFIXES,
 ];
 const initialPreloadFileSet = new Set(initialPreloadFiles);
 const seenManifestHrefs = new Set();
@@ -598,6 +686,9 @@ console.log(
 );
 console.log(
   `  vendor-icons (${vendorIconsFile}): ${formatKb(vendorIconsStats.rawBytes)} raw | ${formatKb(vendorIconsStats.gzipBytes)} gzip`,
+);
+console.log(
+  `  PostComposer (${postComposerFile}): ${formatKb(postComposerStats.rawBytes)} raw | ${formatKb(postComposerStats.gzipBytes)} gzip | ${postComposerDirectImports.length} direct imports (budget <= ${formatKb(POST_COMPOSER_MAX_RAW_BYTES)} raw / ${formatKb(POST_COMPOSER_MAX_GZIP_BYTES)} gzip / ${POST_COMPOSER_MAX_DIRECT_IMPORTS} imports)`,
 );
 console.log(
   `  PostDetailView (${postDetailFile}): ${formatKb(postDetailStats.rawBytes)} raw | ${formatKb(postDetailStats.gzipBytes)} gzip`,

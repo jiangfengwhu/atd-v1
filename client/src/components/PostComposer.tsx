@@ -1,7 +1,5 @@
 import { extractHashtagsFromContent } from '@shared/hashtags';
 import {
-  hasCustomImageFocus,
-  imageFocusToObjectPosition,
   isDefaultImageFocus,
   normalizeImageFocus,
   type PostImageFocus,
@@ -13,88 +11,53 @@ import {
   SUPPORTED_LANGUAGES,
 } from '@shared/languages';
 import {
-  AlertCircle,
   AlertTriangle,
   ArrowUpRight,
-  AtSign,
   BarChart3,
-  CalendarClock,
-  Check,
-  ChevronDown,
-  Clock,
-  Cloud,
-  CloudOff,
-  Crop,
-  Crosshair,
-  EyeOff,
-  FileText,
-  FolderOpen,
   Globe,
   Hash,
   ImagePlus,
   Loader2,
-  Lock,
   Plus,
-  Quote,
   RefreshCw,
-  Save,
   SlidersHorizontal,
-  Trash2,
-  UserCheck,
-  Users,
   X,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { HashtagPopover } from '@/components/HashtagPopover';
+import type { ComposerAutocompleteBridge } from '@/components/ComposerAutocompleteController';
+import type { ComposerPollOptionItem } from '@/components/ComposerPollEditor';
 import {
   getLazyMenuErrorMessage,
   LazyMenuBoundary,
 } from '@/components/LazyBoundaries';
 import { LazyEmojiPickerPopover } from '@/components/LazyEmojiPickerPopover';
-import { MentionPopover } from '@/components/MentionPopover';
-import { OfficialBadge } from '@/components/OfficialBadge';
-import { PostImageAltEditor } from '@/components/PostImageAltEditor';
-import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
-import {
-  isMediaUploadItemUploading,
-  PostImageQueueSection,
-} from '@/components/PostImageQueueSection';
 import {
   QuotedPostCard,
   toQuotedPostSummary,
 } from '@/components/QuotedPostCard';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import { Input, Textarea } from '@/components/ui/input';
-import { useDualAutocompleteTriggers } from '@/hooks/useDualAutocompleteTriggers';
-import { useThreadMediaUploadQueues } from '@/hooks/useMediaUploadQueue';
+import { Textarea } from '@/components/ui/input';
+import type { ComboboxAriaProps } from '@/hooks/useDualAutocompleteTriggers';
+import { useLazyThreadMediaUploadQueues } from '@/hooks/useLazyThreadMediaUploadQueues';
 import { useRequireAltTextPreference } from '@/lib/accessibilityPreferences';
-import {
-  ApiError,
-  api,
-  type CreatePollPayload,
-  type MentionCandidateItem,
-  type PostItem,
-  type PostVisibility,
-  type QuotedPostSummary,
-  type QuotePolicy,
-  type ReplyPolicy,
-  type ScheduledPostItem,
-  type UserProfile,
-} from '@/lib/api';
-import {
-  bootstrapCloudDrafts,
-  CLOUD_DRAFT_SYNC_DEBOUNCE_MS,
-  createOfflineDraftSyncError,
-  type DraftCloudSyncStatus,
-  type DraftConflictInfo,
-  type DraftSyncError,
-  flushPendingCloudDeletes,
-  flushPendingLocalDraftsToCloud,
-  pushLocalDraftToCloud,
-  resolveDraftConflictSaveAsNew,
-  resolveDraftConflictWithCloud,
+import { ApiError } from '@/lib/apiClient';
+import type {
+  CreatePollPayload,
+  MentionCandidateItem,
+  PostItem,
+  PostVisibility,
+  QuotedPostSummary,
+  QuotePolicy,
+  ReplyPolicy,
+  ScheduledPostItem,
+  UserProfile,
+} from '@/lib/apiTypes';
+import type {
+  DraftCloudSyncStatus,
+  DraftConflictInfo,
+  DraftSyncError,
 } from '@/lib/draftCloudSync';
 import {
   addPendingCloudDeleteId,
@@ -106,7 +69,6 @@ import {
   getPostDraftsV2StorageKey,
   hasPostDraftContent,
   MAX_DRAFT_CONTENT_LENGTH,
-  MAX_SAVED_DRAFTS,
   MAX_THREAD_POSTS,
   normalizeInitialTag,
   POST_DRAFT_SYNC_EVENT,
@@ -123,37 +85,21 @@ import {
   type ThreadPostDraftItem,
   writePostDraft,
 } from '@/lib/draftStorage';
+import { createPost, createThread } from '@/lib/feedApi';
 import type { ComposerInitialHandoff } from '@/lib/inlineComposerDraftCheck';
 import {
   resolveInitialComposerLanguage,
   setLastPostLanguage,
   useDefaultPostLanguagePreference,
 } from '@/lib/languagePreferences';
-import {
-  type InitialMediaImage,
-  isSupportedImageFile,
-  MAX_POST_IMAGES,
-  MAX_UPLOAD_CONCURRENCY,
-} from '@/lib/mediaUploadQueue';
+import type { InitialMediaImage } from '@/lib/mediaUploadQueue';
 import {
   extractMentionTokens,
   OFFICIAL_MENTION_ALIASES,
   splitEditorTextByMentions,
 } from '@/lib/mentions';
 import { getPerfHook } from '@/lib/perfHook';
-import {
-  getDefaultPostVisibility,
-  getPostVisibilityOption,
-} from '@/lib/postVisibility';
-import { getQuotePolicyOption } from '@/lib/quotePolicy';
-import { getReplyPolicyOption } from '@/lib/replyPolicy';
-import {
-  formatScheduledLocalTime,
-  getDefaultScheduledDate,
-  getLocalTimeZoneLabel,
-  toDateTimeLocalValue,
-  validateClientScheduledAt,
-} from '@/lib/scheduledPosts';
+import { getDefaultPostVisibility } from '@/lib/postVisibility';
 import {
   extractUrlsFromContent,
   formatPastedTextWithUrls,
@@ -161,6 +107,198 @@ import {
   parseUrlMeta,
 } from '@/lib/urlParser';
 import { cn } from '@/lib/utils';
+
+const MAX_POST_IMAGES = 4;
+const MAX_UPLOAD_CONCURRENCY = 2;
+const CLOUD_DRAFT_SYNC_DEBOUNCE_MS = 1800;
+
+const ALLOWED_IMAGE_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+]);
+
+function isSupportedImageFile(file: File): boolean {
+  const mime = (file.type || '').trim().toLowerCase();
+  if (mime) {
+    return ALLOWED_IMAGE_TYPES.has(mime);
+  }
+  return /\.(png|jpe?g|webp|gif)$/i.test(file.name || '');
+}
+
+function createOfflineDraftSyncError(): DraftSyncError {
+  return {
+    code: 'offline',
+    message: '当前离线，已暂存本地',
+    retryable: true,
+  };
+}
+
+const IDLE_COMBOBOX_ARIA_PROPS: ComboboxAriaProps = {
+  role: 'combobox',
+  'aria-expanded': false,
+  'aria-controls': undefined,
+  'aria-autocomplete': 'list',
+  'aria-activedescendant': undefined,
+};
+
+let scheduledPostsApiPromise: Promise<
+  typeof import('@/lib/scheduledPostsApi')
+> | null = null;
+function loadScheduledPostsApi() {
+  if (!scheduledPostsApiPromise) {
+    scheduledPostsApiPromise = import('@/lib/scheduledPostsApi').catch(
+      (err) => {
+        scheduledPostsApiPromise = null;
+        throw err;
+      },
+    );
+  }
+  return scheduledPostsApiPromise;
+}
+
+let draftCloudSyncPromise: Promise<
+  typeof import('@/lib/draftCloudSync')
+> | null = null;
+function loadDraftCloudSync() {
+  if (!draftCloudSyncPromise) {
+    draftCloudSyncPromise = import('@/lib/draftCloudSync').catch((err) => {
+      draftCloudSyncPromise = null;
+      throw err;
+    });
+  }
+  return draftCloudSyncPromise;
+}
+
+let draftsApiPromise: Promise<typeof import('@/lib/draftsApi')> | null = null;
+function loadDraftsApi() {
+  if (!draftsApiPromise) {
+    draftsApiPromise = import('@/lib/draftsApi').catch((err) => {
+      draftsApiPromise = null;
+      throw err;
+    });
+  }
+  return draftsApiPromise;
+}
+
+const loadComposerPollEditor = () => import('@/components/ComposerPollEditor');
+const LazyComposerPollEditor = React.lazy(() =>
+  loadComposerPollEditor().then((m) => ({
+    default: m.ComposerPollEditor,
+  })),
+);
+
+const loadComposerDraftsPanel = () =>
+  import('@/components/ComposerDraftsPanel');
+const LazyComposerDraftStatusBar = React.lazy(() =>
+  loadComposerDraftsPanel().then((mod) => ({
+    default: mod.ComposerDraftStatusBar,
+  })),
+);
+const LazyComposerDraftConflictBanner = React.lazy(() =>
+  loadComposerDraftsPanel().then((m) => ({
+    default: m.ComposerDraftConflictBanner,
+  })),
+);
+const LazyComposerDraftsDrawer = React.lazy(() =>
+  loadComposerDraftsPanel().then((m) => ({
+    default: m.ComposerDraftsDrawer,
+  })),
+);
+
+const loadComposerMediaSection = () =>
+  import('@/components/ComposerMediaSection');
+const LazyComposerMediaSection = React.lazy(() =>
+  loadComposerMediaSection().then((m) => ({
+    default: m.ComposerMediaSection,
+  })),
+);
+
+let scheduledPostsUtilsPromise: Promise<
+  typeof import('@/lib/scheduledPosts')
+> | null = null;
+function loadScheduledPostsUtils() {
+  if (!scheduledPostsUtilsPromise) {
+    scheduledPostsUtilsPromise = import('@/lib/scheduledPosts').catch((err) => {
+      scheduledPostsUtilsPromise = null;
+      throw err;
+    });
+  }
+  return scheduledPostsUtilsPromise;
+}
+
+const loadComposerAutocompleteController = () =>
+  import('@/components/ComposerAutocompleteController');
+const LazyComposerAutocompleteController = React.lazy(() =>
+  loadComposerAutocompleteController().then((m) => ({
+    default: m.ComposerAutocompleteController,
+  })),
+);
+const LazyComposerMentionPreview = React.lazy(() =>
+  loadComposerAutocompleteController().then((m) => ({
+    default: m.ComposerMentionPreview,
+  })),
+);
+
+const loadComposerSecondaryPanels = () =>
+  import('@/components/ComposerSecondaryPanels');
+const LazyComposerCollapsedThreadCard = React.lazy(() =>
+  loadComposerSecondaryPanels().then((m) => ({
+    default: m.ComposerCollapsedThreadCard,
+  })),
+);
+const LazyComposerActiveThreadHeader = React.lazy(() =>
+  loadComposerSecondaryPanels().then((m) => ({
+    default: m.ComposerActiveThreadHeader,
+  })),
+);
+const LazyComposerSuspendedScheduleNotice = React.lazy(() =>
+  loadComposerSecondaryPanels().then((m) => ({
+    default: m.ComposerSuspendedScheduleNotice,
+  })),
+);
+const LazyComposerContentWarningPanel = React.lazy(() =>
+  loadComposerSecondaryPanels().then((m) => ({
+    default: m.ComposerContentWarningPanel,
+  })),
+);
+const LazyComposerActiveSettingsSummary = React.lazy(() =>
+  loadComposerSecondaryPanels().then((m) => ({
+    default: m.ComposerActiveSettingsSummary,
+  })),
+);
+
+function ComposerPanelFallback({
+  label,
+  onRetry,
+}: {
+  label: string;
+  onRetry?: () => void;
+}) {
+  return (
+    <div
+      role={onRetry ? 'alert' : 'status'}
+      className="flex items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/70 px-3 py-2 text-xs text-ink-muted"
+    >
+      <span className="inline-flex items-center gap-1.5">
+        {!onRetry && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+        <span>{label}</span>
+      </span>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-ink-primary transition hover:bg-surface-muted"
+        >
+          <RefreshCw className="h-3 w-3" />
+          <span>重试</span>
+        </button>
+      )}
+    </div>
+  );
+}
 
 const ImageCropDialog = React.lazy(() =>
   import('@/components/ImageCropDialog').then((m) => ({
@@ -189,98 +327,8 @@ const LazyComposerPublishSettingsPopover = React.lazy(() =>
   })),
 );
 
-const loadUserHoverCard = () => import('@/components/UserHoverCard');
-
-const LazyUserHoverCard = React.lazy(() =>
-  loadUserHoverCard().then((m) => ({
-    default: m.UserHoverCard,
-  })),
-);
-
-function LazyComposerUserHoverCard({
-  userId,
-  initialUser,
-  children,
-}: {
-  userId: string;
-  initialUser: MentionCandidateItem;
-  children: React.ReactNode;
-}) {
-  const [activated, setActivated] = React.useState(false);
-  const triggerRef = React.useRef<HTMLSpanElement | null>(null);
-  const pendingTriggerRef = React.useRef<'hover' | 'focus' | null>(null);
-
-  React.useEffect(() => {
-    const el = triggerRef.current;
-    if (!el || activated) return;
-
-    const handlePointerEnter = (e: PointerEvent) => {
-      if (e.pointerType !== 'mouse') return;
-      pendingTriggerRef.current = 'hover';
-      setActivated(true);
-    };
-
-    const handleFocusIn = () => {
-      pendingTriggerRef.current = 'focus';
-      setActivated(true);
-    };
-
-    el.addEventListener('pointerenter', handlePointerEnter);
-    el.addEventListener('focusin', handleFocusIn);
-    return () => {
-      el.removeEventListener('pointerenter', handlePointerEnter);
-      el.removeEventListener('focusin', handleFocusIn);
-    };
-  }, [activated]);
-
-  const idleSpan = (
-    <span ref={triggerRef} className="inline-flex items-center align-middle">
-      {children}
-    </span>
-  );
-
-  if (!activated) {
-    return idleSpan;
-  }
-
-  return (
-    <LazyMenuBoundary
-      fallback={idleSpan}
-      onError={() => {
-        setActivated(false);
-        pendingTriggerRef.current = null;
-      }}
-    >
-      <React.Suspense fallback={idleSpan}>
-        <LazyUserHoverCard
-          userId={userId}
-          initialUser={initialUser}
-          initialOpenTriggerRef={pendingTriggerRef}
-        >
-          {children}
-        </LazyUserHoverCard>
-      </React.Suspense>
-    </LazyMenuBoundary>
-  );
-}
-
 const MIN_POLL_OPTIONS = 2;
 const MAX_POLL_OPTIONS = 4;
-const MAX_POLL_OPTION_LENGTH = 50;
-const POLL_DURATION_OPTIONS: Array<{
-  label: string;
-  seconds: CreatePollPayload['durationSeconds'];
-}> = [
-  { label: '1 小时', seconds: 3600 },
-  { label: '24 小时', seconds: 86400 },
-  { label: '3 天', seconds: 259200 },
-  { label: '7 天', seconds: 604800 },
-];
-
-interface ComposerPollOptionItem {
-  id: string;
-  label: string;
-}
 
 let pollOptionSeq = 0;
 function createPollOption(label = ''): ComposerPollOptionItem {
@@ -455,39 +503,6 @@ function extractFilesFromTransfer(dt: DataTransfer | null | undefined): File[] {
   return [];
 }
 
-function formatDraftTimestamp(ts: number): string {
-  const diffMs = Date.now() - ts;
-  if (diffMs < 60_000) return '刚刚';
-  if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)} 分钟前`;
-  if (diffMs < 86_400_000) return `${Math.floor(diffMs / 3_600_000)} 小时前`;
-  const d = new Date(ts);
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  const hh = String(d.getHours()).padStart(2, '0');
-  const min = String(d.getMinutes()).padStart(2, '0');
-  return `${mm}-${dd} ${hh}:${min}`;
-}
-
-function formatDraftSummary(
-  draft:
-    | { content?: string; posts?: Array<{ content?: string }> }
-    | null
-    | undefined,
-  maxLength = 48,
-): string {
-  if (!draft) return '（无正文内容）';
-  const raw =
-    (draft.content ?? '').trim() ||
-    (
-      draft.posts?.find((p) => (p.content ?? '').trim().length > 0)?.content ??
-      ''
-    ).trim();
-  if (!raw) return '（无正文内容）';
-  const firstLine = raw.split(/\r?\n/, 1)[0]?.trim() || raw;
-  if (firstLine.length <= maxLength) return firstLine;
-  return `${firstLine.slice(0, maxLength)}…`;
-}
-
 function createPollOptionsFromDraft(
   draft: DraftItemConfig | null | undefined,
 ): ComposerPollOptionItem[] {
@@ -520,7 +535,7 @@ export interface ComposerDraftActions {
   discardDraft: () => void;
 }
 
-interface PostComposerProps {
+export interface PostComposerProps {
   currentUser?: UserProfile | null;
   quotedPost?: PostItem | null;
   initialTag?: string | null;
@@ -653,10 +668,14 @@ export function PostComposer({
   const activePost = threadPosts[safeActiveIndex] ?? threadPosts[0];
   const isThreadMode = threadPosts.length > 1;
 
-  const threadQueues = useThreadMediaUploadQueues({
+  const threadQueues = useLazyThreadMediaUploadQueues({
     maxImages: MAX_POST_IMAGES,
     maxConcurrency: MAX_UPLOAD_CONCURRENCY,
   });
+
+  const [pollRetryKey, setPollRetryKey] = React.useState(0);
+  const [draftsRetryKey, setDraftsRetryKey] = React.useState(0);
+  const [mediaRetryKey, setMediaRetryKey] = React.useState(0);
 
   const updatePostAtIndex = React.useCallback(
     (index: number, updater: (prev: ComposerPostItem) => ComposerPostItem) => {
@@ -970,9 +989,7 @@ export function PostComposer({
     null,
   );
   const [scheduleEnabled, setScheduleEnabled] = React.useState(false);
-  const [scheduledAtLocal, setScheduledAtLocal] = React.useState(() =>
-    toDateTimeLocalValue(getDefaultScheduledDate()),
-  );
+  const [scheduledAtLocal, setScheduledAtLocal] = React.useState('');
   const [suspendedSchedule, setSuspendedSchedule] = React.useState<{
     scheduledAtLocal: string;
     editingScheduledId: string | null;
@@ -985,8 +1002,41 @@ export function PostComposer({
   const [scheduleSuccessNotice, setScheduleSuccessNotice] = React.useState<
     string | null
   >(null);
-  const localTimeZoneLabel = React.useMemo(() => getLocalTimeZoneLabel(), []);
+  const [localTimeZoneLabel, setLocalTimeZoneLabel] = React.useState('');
   const scheduledTotalCount = scheduledCounts.pending + scheduledCounts.failed;
+
+  React.useEffect(() => {
+    if (
+      !publishSettingsOpen &&
+      !scheduleEnabled &&
+      !scheduledQueueOpen &&
+      !editingScheduledId
+    ) {
+      return;
+    }
+    if (localTimeZoneLabel && scheduledAtLocal) return;
+    let cancelled = false;
+    void loadScheduledPostsUtils()
+      .then((mod) => {
+        if (cancelled || !isMountedRef.current) return;
+        setLocalTimeZoneLabel((prev) => prev || mod.getLocalTimeZoneLabel());
+        setScheduledAtLocal(
+          (prev) =>
+            prev || mod.toDateTimeLocalValue(mod.getDefaultScheduledDate()),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    publishSettingsOpen,
+    scheduleEnabled,
+    scheduledQueueOpen,
+    editingScheduledId,
+    localTimeZoneLabel,
+    scheduledAtLocal,
+  ]);
 
   const refreshScheduledCounts = React.useCallback(async () => {
     if (!userId) {
@@ -994,7 +1044,9 @@ export function PostComposer({
       return;
     }
     try {
-      const res = await api.listScheduledPosts({ status: 'all', limit: 1 });
+      const { listScheduledPosts } = await loadScheduledPostsApi();
+      const res = await listScheduledPosts({ status: 'all', limit: 1 });
+      if (!isMountedRef.current || latestUserIdRef.current !== userId) return;
       setScheduledCounts(res.counts);
     } catch {
       // Non-blocking background count fetch
@@ -1004,6 +1056,12 @@ export function PostComposer({
   React.useEffect(() => {
     void refreshScheduledCounts();
   }, [refreshScheduledCounts]);
+
+  React.useEffect(() => {
+    if (scheduleEnabled || scheduledQueueOpen) {
+      void refreshScheduledCounts();
+    }
+  }, [scheduleEnabled, scheduledQueueOpen, refreshScheduledCounts]);
 
   // Defensive fallback: if thread mode is entered while schedule is active (e.g. draft restore),
   // preserve the previous schedule for one-click recovery instead of silently clearing it.
@@ -1030,8 +1088,16 @@ export function PostComposer({
     setScheduleSuccessNotice(null);
     setSuspendedSchedule(null);
     if (!scheduleEnabled) {
-      setScheduledAtLocal(toDateTimeLocalValue(getDefaultScheduledDate()));
       setScheduleEnabled(true);
+      void loadScheduledPostsUtils()
+        .then((mod) => {
+          if (!isMountedRef.current) return;
+          setScheduledAtLocal(
+            mod.toDateTimeLocalValue(mod.getDefaultScheduledDate()),
+          );
+          setLocalTimeZoneLabel((prev) => prev || mod.getLocalTimeZoneLabel());
+        })
+        .catch(() => {});
     } else {
       handleDisableSchedule();
     }
@@ -1239,8 +1305,8 @@ export function PostComposer({
         return;
       }
       pendingCloudDeletesRef.current.add(targetDraftId);
-      void api
-        .deleteDraft(targetDraftId)
+      void loadDraftsApi()
+        .then(({ deleteDraft }) => deleteDraft(targetDraftId))
         .then(() => {
           if (targetUserId) {
             removePendingCloudDeleteId(targetUserId, targetDraftId);
@@ -1281,6 +1347,7 @@ export function PostComposer({
       }
 
       try {
+        const { pushLocalDraftToCloud } = await loadDraftCloudSync();
         const res = await pushLocalDraftToCloud(targetUserId, targetDraftId, {
           sourceId: instanceId,
         });
@@ -1636,11 +1703,14 @@ export function PostComposer({
       setDraftsPanelOpen(false);
       setPublishSettingsOpen(true);
       const existingMs = Date.parse(item.scheduledAt);
-      const nextDate =
+      const fallbackDate =
         Number.isFinite(existingMs) && existingMs > Date.now() + 5 * 60 * 1000
           ? new Date(existingMs)
-          : getDefaultScheduledDate();
-      setScheduledAtLocal(toDateTimeLocalValue(nextDate));
+          : null;
+      void loadScheduledPostsUtils().then((mod) => {
+        const nextDate = fallbackDate ?? mod.getDefaultScheduledDate();
+        setScheduledAtLocal(mod.toDateTimeLocalValue(nextDate));
+      });
       setError(null);
       setScheduleSuccessNotice(null);
       textareaRef.current?.focus();
@@ -1946,7 +2016,14 @@ export function PostComposer({
     }
 
     void (async () => {
-      const boot = await bootstrapCloudDrafts(userId, {
+      let draftCloudSync: typeof import('@/lib/draftCloudSync');
+      try {
+        draftCloudSync = await loadDraftCloudSync();
+      } catch {
+        return;
+      }
+      if (cancelled || !isMountedRef.current) return;
+      const boot = await draftCloudSync.bootstrapCloudDrafts(userId, {
         sourceId: instanceId,
         deletedIds: pendingCloudDeletesRef.current,
       });
@@ -1956,9 +2033,12 @@ export function PostComposer({
       setCloudSyncError(boot.error ?? null);
 
       if (boot.ok) {
-        const flushed = await flushPendingLocalDraftsToCloud(userId, {
-          sourceId: instanceId,
-        });
+        const flushed = await draftCloudSync.flushPendingLocalDraftsToCloud(
+          userId,
+          {
+            sourceId: instanceId,
+          },
+        );
         if (cancelled || !isMountedRef.current) return;
         setSavedDrafts(flushed.store.drafts);
         mergeConflictsIntoMap(flushed.conflicts);
@@ -1999,12 +2079,22 @@ export function PostComposer({
         return;
       }
       void (async () => {
-        const deleted = await flushPendingCloudDeletes(userId);
+        let draftCloudSync: typeof import('@/lib/draftCloudSync');
+        try {
+          draftCloudSync = await loadDraftCloudSync();
+        } catch {
+          return;
+        }
+        if (!isMountedRef.current || latestUserIdRef.current !== userId) return;
+        const deleted = await draftCloudSync.flushPendingCloudDeletes(userId);
         if (!isMountedRef.current || latestUserIdRef.current !== userId) return;
 
-        const flushed = await flushPendingLocalDraftsToCloud(userId, {
-          sourceId: instanceId,
-        });
+        const flushed = await draftCloudSync.flushPendingLocalDraftsToCloud(
+          userId,
+          {
+            sourceId: instanceId,
+          },
+        );
         if (!isMountedRef.current || latestUserIdRef.current !== userId) return;
         setSavedDrafts(flushed.store.drafts);
         mergeConflictsIntoMap(flushed.conflicts);
@@ -2286,29 +2376,87 @@ export function PostComposer({
 
   const textareaId = compact ? 'inline-post-content' : 'dialog-post-content';
 
-  const {
-    syncTriggers: syncComposerAutocompleteTriggers,
-    comboboxAriaProps,
-    handleKeyDown: handleComposerKeyDown,
-    handleKeyUp: handleComposerKeyUp,
-    handleClick: handleComposerClick,
-    handleBlur: handleComposerAutocompleteBlur,
-    handleCompositionStart: handleComposerCompositionStart,
-    handleCompositionEnd: handleComposerCompositionEnd,
-    resetMentionState,
-    resetHashtagState,
-    mentionPopoverProps,
-    hashtagPopoverProps,
-  } = useDualAutocompleteTriggers({
-    value: content,
-    onChange: setContent,
-    textareaRef,
-    maxLength: 5000,
-    hashtagDisabled: submitting,
-    idPrefix: textareaId,
-    onMentionInserted: handleMentionInserted,
-    onSubmitShortcut: handleSubmitShortcut,
-  });
+  const [autocompleteActivated, setAutocompleteActivated] = React.useState(
+    () => content.includes('@') || content.includes('#'),
+  );
+  const autocompleteBridgeRef = React.useRef<ComposerAutocompleteBridge | null>(
+    null,
+  );
+  const [comboboxAriaProps, setComboboxAriaProps] =
+    React.useState<ComboboxAriaProps>(IDLE_COMBOBOX_ARIA_PROPS);
+
+  React.useEffect(() => {
+    if (
+      !autocompleteActivated &&
+      (content.includes('@') || content.includes('#'))
+    ) {
+      setAutocompleteActivated(true);
+    }
+  }, [autocompleteActivated, content]);
+
+  const syncComposerAutocompleteTriggers = React.useCallback(
+    (nextValue: string, caretPos: number | null) => {
+      if (
+        !autocompleteActivated &&
+        (nextValue.includes('@') || nextValue.includes('#'))
+      ) {
+        setAutocompleteActivated(true);
+      }
+      autocompleteBridgeRef.current?.syncTriggers(nextValue, caretPos);
+    },
+    [autocompleteActivated],
+  );
+
+  const handleComposerKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (autocompleteBridgeRef.current) {
+        autocompleteBridgeRef.current.handleKeyDown(e);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        handleSubmitShortcut();
+      }
+    },
+    [handleSubmitShortcut],
+  );
+
+  const handleComposerKeyUp = React.useCallback(
+    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      autocompleteBridgeRef.current?.handleKeyUp(e);
+    },
+    [],
+  );
+
+  const handleComposerClick = React.useCallback(
+    (e: React.MouseEvent<HTMLTextAreaElement>) => {
+      autocompleteBridgeRef.current?.handleClick(e);
+    },
+    [],
+  );
+
+  const handleComposerAutocompleteBlur = React.useCallback(() => {
+    autocompleteBridgeRef.current?.handleBlur();
+  }, []);
+
+  const handleComposerCompositionStart = React.useCallback(() => {
+    autocompleteBridgeRef.current?.handleCompositionStart();
+  }, []);
+
+  const handleComposerCompositionEnd = React.useCallback(
+    (e: React.CompositionEvent<HTMLTextAreaElement>) => {
+      autocompleteBridgeRef.current?.handleCompositionEnd(e);
+    },
+    [],
+  );
+
+  const resetMentionState = React.useCallback(() => {
+    autocompleteBridgeRef.current?.resetMentionState();
+  }, []);
+
+  const resetHashtagState = React.useCallback(() => {
+    autocompleteBridgeRef.current?.resetHashtagState();
+  }, []);
 
   const syncBackdropScroll = React.useCallback(() => {
     if (backdropRef.current && textareaRef.current) {
@@ -2322,58 +2470,19 @@ export function PostComposer({
     [content],
   );
 
-  React.useEffect(() => {
-    const missing = mentionTokensInContent.filter((tok) => {
-      const lower = tok.toLowerCase();
-      return (
-        !resolvedMentionLookup.has(lower) &&
-        !checkedMentionTokensRef.current.has(lower)
-      );
-    });
-    if (missing.length === 0) return;
-
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      Promise.all(
-        missing.map(async (tok) => {
-          const lower = tok.toLowerCase();
-          checkedMentionTokensRef.current.add(lower);
-          try {
-            const res = await api.searchMentionCandidates(tok, 8);
-            const exact =
-              res.users.find(
-                (u) =>
-                  u.nickname.toLowerCase() === lower ||
-                  (u.handle && u.handle.toLowerCase() === lower),
-              ) ?? null;
-            return { lower, candidate: exact };
-          } catch {
-            return { lower, candidate: null };
-          }
-        }),
-      ).then((results) => {
-        if (cancelled) return;
-        const found = results.filter(
-          (r): r is { lower: string; candidate: MentionCandidateItem } =>
-            Boolean(r.candidate),
-        );
-        if (found.length === 0) return;
-        setResolvedMentionLookup((prev) => {
-          const next = new Map(prev);
-          for (const item of found) {
-            next.set(item.lower, item.candidate);
-            next.set(item.candidate.nickname.toLowerCase(), item.candidate);
-          }
-          return next;
-        });
+  const handleResolvedMentions = React.useCallback(
+    (found: Array<{ lower: string; candidate: MentionCandidateItem }>) => {
+      setResolvedMentionLookup((prev) => {
+        const next = new Map(prev);
+        for (const item of found) {
+          next.set(item.lower, item.candidate);
+          next.set(item.candidate.nickname.toLowerCase(), item.candidate);
+        }
+        return next;
       });
-    }, 100);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [mentionTokensInContent, resolvedMentionLookup]);
+    },
+    [],
+  );
 
   const editorSegments = React.useMemo(
     () => splitEditorTextByMentions(content, resolvedMentionLookup),
@@ -2788,7 +2897,18 @@ export function PostComposer({
     setCloudSyncStatus('syncing');
     setCloudSyncError(null);
 
-    const deleted = await flushPendingCloudDeletes(userId);
+    let draftCloudSync: typeof import('@/lib/draftCloudSync');
+    try {
+      draftCloudSync = await loadDraftCloudSync();
+    } catch {
+      if (isMountedRef.current) {
+        setCloudSyncStatus('local_only');
+      }
+      return;
+    }
+    if (!isMountedRef.current || latestUserIdRef.current !== userId) return;
+
+    const deleted = await draftCloudSync.flushPendingCloudDeletes(userId);
     if (!isMountedRef.current || latestUserIdRef.current !== userId) return;
 
     if (saveTimerRef.current !== null && hasDraftChanges) {
@@ -2796,12 +2916,17 @@ export function PostComposer({
     }
 
     const currentActiveId = draftStateRef.current.activeDraftId;
-    let activeResult: Awaited<ReturnType<typeof pushLocalDraftToCloud>> | null =
-      null;
+    let activeResult: Awaited<
+      ReturnType<typeof draftCloudSync.pushLocalDraftToCloud>
+    > | null = null;
     if (currentActiveId) {
-      activeResult = await pushLocalDraftToCloud(userId, currentActiveId, {
-        sourceId: instanceId,
-      });
+      activeResult = await draftCloudSync.pushLocalDraftToCloud(
+        userId,
+        currentActiveId,
+        {
+          sourceId: instanceId,
+        },
+      );
       if (!isMountedRef.current || latestUserIdRef.current !== userId) return;
       setSavedDrafts(activeResult.store.drafts);
       if (activeResult.outcome === 'synced') {
@@ -2811,10 +2936,13 @@ export function PostComposer({
       }
     }
 
-    const flushed = await flushPendingLocalDraftsToCloud(userId, {
-      sourceId: instanceId,
-      excludeDraftId: currentActiveId,
-    });
+    const flushed = await draftCloudSync.flushPendingLocalDraftsToCloud(
+      userId,
+      {
+        sourceId: instanceId,
+        excludeDraftId: currentActiveId,
+      },
+    );
     if (!isMountedRef.current || latestUserIdRef.current !== userId) return;
     setSavedDrafts(flushed.store.drafts);
     mergeConflictsIntoMap(flushed.conflicts);
@@ -2841,7 +2969,7 @@ export function PostComposer({
     }
 
     if (!currentActiveId && flushed.syncedCount === 0) {
-      const boot = await bootstrapCloudDrafts(userId, {
+      const boot = await draftCloudSync.bootstrapCloudDrafts(userId, {
         sourceId: instanceId,
         deletedIds: pendingCloudDeletesRef.current,
       });
@@ -2856,7 +2984,9 @@ export function PostComposer({
     setCloudSyncError(null);
   };
 
-  const handleLoadCloudConflictDraft = (targetConflict?: DraftConflictInfo) => {
+  const handleLoadCloudConflictDraft = async (
+    targetConflict?: DraftConflictInfo,
+  ) => {
     const conflict = targetConflict ?? activeDraftConflict;
     if (!isMultiDraftMode || !userId || !conflict) return;
     const isConflictActive =
@@ -2865,6 +2995,8 @@ export function PostComposer({
       cancelPendingDraftSave();
       cancelPendingCloudSync();
     }
+    const { resolveDraftConflictWithCloud } = await loadDraftCloudSync();
+    if (!isMountedRef.current || latestUserIdRef.current !== userId) return;
     const res = resolveDraftConflictWithCloud(userId, conflict.serverDraft, {
       sourceId: instanceId,
       setActive: isConflictActive,
@@ -2902,6 +3034,7 @@ export function PostComposer({
       // Only read live editor content when resolving the currently active draft;
       // for background conflicts, let resolveDraftConflictSaveAsNew read the conflicted draftId from storage.
       const payload = isConflictActive ? buildDraftPayloadFromRef() : null;
+      const { resolveDraftConflictSaveAsNew } = await loadDraftCloudSync();
       const res = await resolveDraftConflictSaveAsNew(
         userId,
         conflict.serverDraft,
@@ -3032,7 +3165,7 @@ export function PostComposer({
       !contentContainsTag(content, normalizedInitialTag),
   );
 
-  const acceptImageFiles = (
+  const acceptImageFiles = async (
     incomingFiles: File[],
     source: 'select' | 'drop' | 'paste',
   ) => {
@@ -3074,11 +3207,19 @@ export function PostComposer({
       setImageNotice(null);
     }
 
-    const result = threadQueues.enqueueFiles(activePost.id, supportedFiles);
-    if (result.oversizedGifMessages.length > 0) {
-      setError(result.oversizedGifMessages[0]);
-    } else if (result.rejectedOversizedCount > 0) {
-      setError('原始图片过大，请选择 10MB 以内的图片');
+    void loadComposerMediaSection().catch(() => {});
+    try {
+      const result = await threadQueues.enqueueFiles(
+        activePost.id,
+        supportedFiles,
+      );
+      if (result.oversizedGifMessages.length > 0) {
+        setError(result.oversizedGifMessages[0]);
+      } else if (result.rejectedOversizedCount > 0) {
+        setError('原始图片过大，请选择 10MB 以内的图片');
+      }
+    } catch {
+      setError('图片上传模块加载失败，请重试');
     }
   };
 
@@ -3086,7 +3227,7 @@ export function PostComposer({
     const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
     if (files.length === 0) return;
-    acceptImageFiles(files, 'select');
+    void acceptImageFiles(files, 'select');
   };
 
   const handlePaste = (e: React.ClipboardEvent) => {
@@ -3330,170 +3471,22 @@ export function PostComposer({
     }
   };
 
-  const getAutoImageUrlForPost = (postItem: ComposerPostItem): string => {
-    if (threadQueues.getItems(postItem.id).length > 0) return '';
-    const urls = extractUrlsFromContent(postItem.content);
-    const candidate = urls.find(
-      (url) =>
-        isLikelyImageUrl(url) &&
-        !postItem.dismissedImageUrls.includes(url) &&
-        !postItem.failedImageUrls.includes(url),
-    );
-    return candidate ?? '';
-  };
-
-  const validateAndBuildPostPayload = (
-    postItem: ComposerPostItem,
-    index: number,
-    totalCount: number,
-  ):
-    | {
-        ok: true;
-        trimmedContent: string;
-        trimmedCw: string;
-        pollPayload?: CreatePollPayload;
-        autoUrl: string;
-      }
-    | { ok: false; error: string; missingAltTargetId?: string } => {
-    const prefix = totalCount > 1 ? `第 ${index + 1} 条动态：` : '';
-    const trimmedContent = postItem.content.trim();
-    if (!trimmedContent) {
-      return { ok: false, error: `${prefix}请填写动态正文内容` };
-    }
-    if (trimmedContent.length > 5000) {
-      return { ok: false, error: `${prefix}正文内容不能超过 5000 个字符` };
-    }
-
-    const postImages = threadQueues.getItems(postItem.id);
-    const postUploading = postImages.some(
-      (img) =>
-        img.status === 'queued' ||
-        img.status === 'compressing' ||
-        img.status === 'uploading',
-    );
-    if (postUploading) {
-      return {
-        ok: false,
-        error: `${prefix}图片仍在上传中，请稍候上传完成后再发布`,
-      };
-    }
-
-    const firstFailed = postImages.find(
-      (img) => img.status === 'error' || img.status === 'aborted',
-    );
-    if (firstFailed) {
-      return {
-        ok: false,
-        error:
-          firstFailed.oversizedGif && firstFailed.errorMessage
-            ? `${prefix}${firstFailed.errorMessage}`
-            : `${prefix}存在上传失败的图片，请先点击图片上的「重试」或移除后再发布`,
-      };
-    }
-
-    let pollPayload: CreatePollPayload | undefined;
-    if (postItem.pollEnabled) {
-      if (postImages.length > 0) {
-        return {
-          ok: false,
-          error: `${prefix}图片与投票不可同时添加，请仅选择其一`,
-        };
-      }
-      const trimmedOptions = postItem.pollOptions.map((opt) =>
-        opt.label.trim(),
-      );
-      if (
-        trimmedOptions.length < MIN_POLL_OPTIONS ||
-        trimmedOptions.length > MAX_POLL_OPTIONS
-      ) {
-        return {
-          ok: false,
-          error: `${prefix}投票选项数量需在 ${MIN_POLL_OPTIONS} 到 ${MAX_POLL_OPTIONS} 个之间`,
-        };
-      }
-      if (trimmedOptions.some((opt) => !opt)) {
-        return {
-          ok: false,
-          error: `${prefix}请填写完整所有投票选项，或删除空白选项`,
-        };
-      }
-      if (trimmedOptions.some((opt) => opt.length > MAX_POLL_OPTION_LENGTH)) {
-        return {
-          ok: false,
-          error: `${prefix}每个投票选项长度不能超过 ${MAX_POLL_OPTION_LENGTH} 个字符`,
-        };
-      }
-      if (new Set(trimmedOptions).size !== trimmedOptions.length) {
-        return { ok: false, error: `${prefix}投票选项不能重复` };
-      }
-      pollPayload = {
-        options: trimmedOptions,
-        multiple: postItem.pollMultiple,
-        durationSeconds: postItem.pollDurationSeconds,
-      };
-    }
-
-    const trimmedCw = postItem.cwEnabled ? postItem.contentWarning.trim() : '';
-    if (trimmedCw.length > 100) {
-      return {
-        ok: false,
-        error: `${prefix}内容警告长度不能超过 100 个字符`,
-      };
-    }
-
-    const autoUrl = getAutoImageUrlForPost(postItem);
-    if (requireAltText && !postItem.pollEnabled) {
-      if (postImages.length > 0) {
-        const missingIdx = postImages.findIndex(
-          (img) => img.alt.trim().length === 0,
-        );
-        if (missingIdx >= 0) {
-          const targetLabel =
-            postImages.length > 1 ? `第 ${missingIdx + 1} 张图片` : '配图';
-          return {
-            ok: false,
-            error: `${prefix}已开启「发布前强制填写图片 Alt 文本」，请先为${targetLabel}填写 Alt 描述后再发布`,
-            missingAltTargetId: postImages[missingIdx].id,
-          };
-        }
-      } else if (autoUrl && postItem.autoImageAlt.trim().length === 0) {
-        return {
-          ok: false,
-          error: `${prefix}已开启「发布前强制填写图片 Alt 文本」，请先为外链图片填写 Alt 描述后再发布`,
-          missingAltTargetId: '__auto__',
-        };
-      }
-    }
-
-    return {
-      ok: true,
-      trimmedContent,
-      trimmedCw,
-      pollPayload,
-      autoUrl,
-    };
-  };
-
   const submitPost = async () => {
     if (submitting || uploadingImages) return;
     setError(null);
     setAltValidationError(null);
 
-    const snapshotPosts = [...threadPostsRef.current];
-    const validatedMeta: Array<{
-      postItem: ComposerPostItem;
-      trimmedContent: string;
-      trimmedCw: string;
-      pollPayload?: CreatePollPayload;
-      autoUrl: string;
-    }> = [];
-
-    for (let i = 0; i < snapshotPosts.length; i += 1) {
-      const check = validateAndBuildPostPayload(
-        snapshotPosts[i],
-        i,
-        snapshotPosts.length,
-      );
+    setSubmitting(true);
+    try {
+      const { validateAndBuildComposerPayloads, submitScheduledComposerPost } =
+        await import('@/lib/composerSubmit');
+      const snapshotPosts = [...threadPostsRef.current];
+      const check = validateAndBuildComposerPayloads({
+        posts: snapshotPosts,
+        getPostImages: (postId) => threadQueues.getItems(postId),
+        requireAltText,
+        activeQuotedPostId: activeQuotedPost?.id ?? null,
+      });
       if (!check.ok) {
         if (check.missingAltTargetId) {
           const targetAltId = check.missingAltTargetId;
@@ -3501,144 +3494,42 @@ export function PostComposer({
           setAltValidationError(check.error);
           setThreadPosts((prev) =>
             prev.map((item, idx) =>
-              idx === i ? { ...item, editingAltId: targetAltId } : item,
+              idx === check.index
+                ? { ...item, editingAltId: targetAltId }
+                : item,
             ),
           );
         }
-        setActivePostIndex(i);
+        setActivePostIndex(check.index);
         setError(check.error);
         return;
       }
-      validatedMeta.push({
-        postItem: snapshotPosts[i],
-        trimmedContent: check.trimmedContent,
-        trimmedCw: check.trimmedCw,
-        pollPayload: check.pollPayload,
-        autoUrl: check.autoUrl,
-      });
-    }
-    setHighlightMissingAlt(false);
-
-    setSubmitting(true);
-    try {
-      const builtPayloads: Array<{
-        content: string;
-        imageUrl?: string;
-        images?: Array<{ url: string; alt?: string; focus?: PostImageFocus }>;
-        contentWarning?: string;
-        isSensitive?: boolean;
-        quotedPostId?: string;
-        poll?: CreatePollPayload;
-      }> = [];
-
-      for (let i = 0; i < validatedMeta.length; i += 1) {
-        const { postItem, trimmedContent, trimmedCw, pollPayload, autoUrl } =
-          validatedMeta[i];
-        const payloadImages: Array<{
-          url: string;
-          alt: string;
-          focus?: PostImageFocus;
-        }> = [];
-        const postImages = threadQueues.getItems(postItem.id);
-
-        if (!pollPayload && postImages.length > 0) {
-          for (const item of postImages) {
-            if (item.status !== 'uploaded' || !item.uploadedUrl) {
-              setActivePostIndex(i);
-              setError('部分图片尚未上传完成，请重试后再发布');
-              setSubmitting(false);
-              return;
-            }
-            const focus = normalizeImageFocus(item.focus);
-            payloadImages.push({
-              url: item.uploadedUrl,
-              alt: item.alt.trim(),
-              ...(focus && !isDefaultImageFocus(focus) ? { focus } : {}),
-            });
-          }
-        } else if (!pollPayload && autoUrl) {
-          const autoFocus = normalizeImageFocus(postItem.autoImageFocus);
-          payloadImages.push({
-            url: autoUrl,
-            alt: postItem.autoImageAlt.trim(),
-            ...(autoFocus && !isDefaultImageFocus(autoFocus)
-              ? { focus: autoFocus }
-              : {}),
-          });
-        }
-        builtPayloads.push({
-          content: trimmedContent,
-          ...(payloadImages.length > 0
-            ? {
-                images: payloadImages,
-                imageUrl: payloadImages[0].url,
-              }
-            : {}),
-          ...(trimmedCw ? { contentWarning: trimmedCw } : {}),
-          ...(payloadImages.length > 0 && postItem.isSensitive
-            ? { isSensitive: true }
-            : {}),
-          ...(pollPayload ? { poll: pollPayload } : {}),
-          ...(i === 0 && activeQuotedPost
-            ? { quotedPostId: activeQuotedPost.id }
-            : {}),
-        });
-      }
+      setHighlightMissingAlt(false);
+      const builtPayloads = check.payloads;
 
       const effectiveVisibility: PostVisibility = isQuotingFollowersOnly
         ? 'followers'
         : visibility;
 
       if (scheduleEnabled) {
-        if (builtPayloads.length > 1) {
-          setError('串联动态暂不支持定时发布，请切回单条动态后再预约');
-          setSubmitting(false);
+        const scheduledResult = await submitScheduledComposerPost({
+          payloads: builtPayloads,
+          scheduledAtLocal,
+          editingScheduledId,
+          effectiveVisibility,
+          replyPolicy,
+          quotePolicy,
+          language,
+        });
+        if (!scheduledResult.ok) {
+          setError(scheduledResult.error);
           return;
         }
-        const timeCheck = validateClientScheduledAt(scheduledAtLocal);
-        if (!timeCheck.ok) {
-          setError(timeCheck.error);
-          setSubmitting(false);
-          return;
-        }
-        const singlePayload = builtPayloads[0];
-        if (editingScheduledId) {
-          const res = await api.updateScheduledPost(editingScheduledId, {
-            ...singlePayload,
-            images: singlePayload.images ?? [],
-            imageUrl: singlePayload.imageUrl ?? '',
-            contentWarning: singlePayload.contentWarning ?? '',
-            isSensitive: Boolean(singlePayload.isSensitive),
-            scheduledAt: timeCheck.iso,
-            visibility: effectiveVisibility,
-            replyPolicy,
-            quotePolicy,
-            language: language || null,
-            quotedPostId: singlePayload.quotedPostId ?? null,
-            poll: singlePayload.poll ?? null,
-          });
-          resetForm();
-          setScheduleSuccessNotice(
-            `已更新预约时间：${formatScheduledLocalTime(res.scheduledPost.scheduledAt)}`,
-          );
-          void refreshScheduledCounts();
-        } else {
-          const res = await api.createScheduledPost({
-            ...singlePayload,
-            scheduledAt: timeCheck.iso,
-            visibility: effectiveVisibility,
-            replyPolicy,
-            quotePolicy,
-            language: language || null,
-          });
-          resetForm();
-          setScheduleSuccessNotice(
-            `已预约发布：${formatScheduledLocalTime(res.scheduledPost.scheduledAt)}`,
-          );
-          void refreshScheduledCounts();
-        }
+        resetForm();
+        setScheduleSuccessNotice(scheduledResult.notice);
+        void refreshScheduledCounts();
       } else if (builtPayloads.length === 1) {
-        const res = await api.createPost({
+        const res = await createPost({
           ...builtPayloads[0],
           visibility: effectiveVisibility,
           replyPolicy,
@@ -3649,7 +3540,7 @@ export function PostComposer({
         setScheduleSuccessNotice(null);
         onCreated(res.post);
       } else {
-        const res = await api.createThread({
+        const res = await createThread({
           posts: builtPayloads,
           visibility: effectiveVisibility,
           replyPolicy,
@@ -3683,79 +3574,22 @@ export function PostComposer({
     item: ComposerPostItem,
     index: number,
     hasNext: boolean,
-  ) => {
-    const itemImageCount = threadQueues.getItems(item.id).length;
-    return (
-      <div
-        key={item.id}
-        data-testid={`composer-thread-item-${index}`}
-        className="flex gap-2.5"
-      >
-        <div className="flex flex-col items-center pt-1">
-          <button
-            type="button"
-            onClick={() => handleFocusThreadPost(index)}
-            aria-label={`切换到第 ${index + 1} 条串联`}
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-line-strong bg-surface-subtle text-[11px] font-bold text-ink-secondary transition hover:border-accent hover:text-accent-text"
-          >
-            {index + 1}
-          </button>
-          {hasNext && <div className="mt-1 w-0.5 flex-1 bg-line-strong" />}
-        </div>
-        <div className="min-w-0 flex-1 pb-2.5">
-          <div className="group flex items-start justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/70 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-surface">
-            <button
-              type="button"
-              onClick={() => handleFocusThreadPost(index)}
-              className="min-w-0 flex-1 cursor-pointer space-y-1 text-left focus:outline-none"
-            >
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
-                <span className="font-semibold text-ink-secondary">
-                  串联 {index + 1}/{threadPosts.length}
-                </span>
-                {itemImageCount > 0 && (
-                  <span className="rounded-full bg-surface-muted px-1.5 py-0.5 text-[10px]">
-                    {itemImageCount} 张图
-                  </span>
-                )}
-                {item.pollEnabled && (
-                  <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] text-accent-text">
-                    含投票
-                  </span>
-                )}
-                {item.cwEnabled && item.contentWarning.trim() && (
-                  <span className="rounded-full bg-warning-bg px-1.5 py-0.5 text-[10px] text-warning-fg">
-                    CW
-                  </span>
-                )}
-                <span className="tabular-nums">{item.content.length}/5000</span>
-              </div>
-              <p
-                className={cn(
-                  'line-clamp-2 whitespace-pre-wrap break-words text-xs leading-relaxed',
-                  item.content.trim()
-                    ? 'text-ink-primary'
-                    : 'italic text-ink-muted',
-                )}
-              >
-                {item.content.trim() || '（待填写正文，点击编辑此条串联）'}
-              </p>
-            </button>
-            <button
-              type="button"
-              data-testid={`composer-remove-thread-post-${index}`}
-              aria-label={`删除第 ${index + 1} 条串联`}
-              disabled={submitting}
-              onClick={() => handleRemoveThreadPost(index)}
-              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg disabled:pointer-events-none disabled:opacity-50"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  };
+  ) => (
+    <LazyMenuBoundary key={item.id} fallback={null}>
+      <React.Suspense fallback={null}>
+        <LazyComposerCollapsedThreadCard
+          item={item}
+          index={index}
+          totalCount={threadPosts.length}
+          imageCount={threadQueues.getItems(item.id).length}
+          hasNext={hasNext}
+          submitting={submitting}
+          onFocus={handleFocusThreadPost}
+          onRemove={handleRemoveThreadPost}
+        />
+      </React.Suspense>
+    </LazyMenuBoundary>
+  );
 
   return (
     <>
@@ -3795,532 +3629,129 @@ export function PostComposer({
           )}
 
           <div className="min-w-0 flex-1 space-y-2.5">
-            {editingScheduledId && (
-              <div
-                role="status"
-                aria-live="polite"
-                data-testid="composer-editing-scheduled-banner"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/40 bg-accent-soft/70 px-3 py-2 text-xs text-accent-text"
-              >
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <CalendarClock className="h-3.5 w-3.5 shrink-0" />
-                  <span className="font-medium leading-relaxed">
-                    {stashedDraftContext
-                      ? '正在编辑定时动态，原草稿已暂存'
-                      : '正在编辑定时动态（不影响已保存草稿）'}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  data-testid="composer-exit-scheduled-edit-btn"
-                  disabled={submitting}
-                  onClick={handleDisableSchedule}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent/35 bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-accent-text transition hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
-                >
-                  <X className="h-3 w-3" />
-                  <span>退出定时编辑</span>
-                </button>
-              </div>
-            )}
+            {(() => {
+              const showStatusBar =
+                restoredDraft ||
+                showTopicInsertHint ||
+                Boolean(activeDraftConflict) ||
+                backgroundConflictCount > 0 ||
+                (isMultiDraftMode &&
+                  (savedDrafts.length > 0 || hasDraftChanges)) ||
+                (draftSaveFailed && hasDraftChanges) ||
+                (Boolean(userId) &&
+                  (scheduledTotalCount > 0 || Boolean(scheduleSuccessNotice)));
+              if (!editingScheduledId && !showStatusBar) return null;
+              return (
+                <div className="space-y-1.5">
+                  <LazyMenuBoundary fallback={null}>
+                    <React.Suspense fallback={null}>
+                      <LazyComposerDraftStatusBar
+                        editingScheduledId={editingScheduledId}
+                        hasStashedDraftContext={Boolean(stashedDraftContext)}
+                        submitting={submitting}
+                        onDisableSchedule={handleDisableSchedule}
+                        showStatusBar={showStatusBar}
+                        restoredDraft={restoredDraft}
+                        isThreadMode={isThreadMode}
+                        threadPostCount={threadPosts.length}
+                        showTopicInsertHint={showTopicInsertHint}
+                        normalizedInitialTag={normalizedInitialTag}
+                        draftSaveFailed={draftSaveFailed}
+                        hasDraftChanges={hasDraftChanges}
+                        scheduleSuccessNotice={scheduleSuccessNotice}
+                        draftActionNotice={draftActionNotice}
+                        isMultiDraftMode={isMultiDraftMode}
+                        effectiveCloudSyncStatus={effectiveCloudSyncStatus}
+                        cloudSyncError={cloudSyncError}
+                        savedDraftsCount={savedDrafts.length}
+                        backgroundConflictCount={backgroundConflictCount}
+                        draftsPanelOpen={draftsPanelOpen}
+                        userId={userId}
+                        scheduledCounts={scheduledCounts}
+                        scheduledTotalCount={scheduledTotalCount}
+                        onRetryCloudSync={() => void handleRetryCloudSync()}
+                        onPrefetchScheduledApi={() => {
+                          void loadScheduledPostsApi().catch(() => {});
+                        }}
+                        onOpenScheduledQueue={() => setScheduledQueueOpen(true)}
+                        onInsertInitialTag={handleInsertInitialTag}
+                        onSaveAsNewDraft={handleSaveAsNewDraft}
+                        onToggleDraftsPanel={() =>
+                          setDraftsPanelOpen((prev) => !prev)
+                        }
+                        onClearDraft={handleClearDraft}
+                      />
+                    </React.Suspense>
+                  </LazyMenuBoundary>
 
-            {(restoredDraft ||
-              showTopicInsertHint ||
-              Boolean(activeDraftConflict) ||
-              backgroundConflictCount > 0 ||
-              (isMultiDraftMode &&
-                (savedDrafts.length > 0 || hasDraftChanges)) ||
-              (draftSaveFailed && hasDraftChanges) ||
-              (Boolean(userId) &&
-                (scheduledTotalCount > 0 ||
-                  Boolean(scheduleSuccessNotice)))) && (
-              <div className="space-y-1.5">
-                <div
-                  data-testid={
-                    restoredDraft
-                      ? 'composer-draft-banner'
-                      : showTopicInsertHint
-                        ? 'composer-topic-hint-banner'
-                        : 'composer-drafts-bar'
-                  }
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/90 px-3 py-1.5 text-xs"
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-1.5 text-ink-secondary">
-                    {scheduleSuccessNotice ? (
-                      <>
-                        <CalendarClock className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                        <span
-                          data-testid="composer-schedule-success-notice"
-                          className="truncate font-medium text-accent-text"
-                        >
-                          {scheduleSuccessNotice}
-                        </span>
-                      </>
-                    ) : restoredDraft ? (
-                      <>
-                        <FileText className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                        <span className="truncate font-medium">
-                          {isThreadMode
-                            ? `已恢复未发布串联草稿（共 ${threadPosts.length} 条）`
-                            : '已恢复未发布草稿'}
-                        </span>
-                      </>
-                    ) : showTopicInsertHint ? (
-                      <>
-                        <Hash className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                        <span className="truncate font-medium">
-                          当前专题 #{normalizedInitialTag}（已保留原有草稿）
-                        </span>
-                      </>
-                    ) : draftSaveFailed && hasDraftChanges ? (
-                      <>
-                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning-fg" />
-                        <span
-                          data-testid="composer-draft-save-failed-notice"
-                          className="truncate font-medium text-warning-fg"
-                        >
-                          本地存储受限，草稿未自动保存
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <FileText className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                        <span className="truncate font-medium">
-                          {editingScheduledId
-                            ? '定时编辑不覆盖草稿'
-                            : draftActionNotice ||
-                              (hasDraftChanges
-                                ? '草稿已自动保存'
-                                : '定时发布队列就绪')}
-                        </span>
-                      </>
-                    )}
-                  </div>
-
-                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                    {isMultiDraftMode &&
-                      effectiveCloudSyncStatus !== 'idle' &&
-                      (hasDraftChanges ||
-                        savedDrafts.length > 0 ||
-                        effectiveCloudSyncStatus === 'conflict' ||
-                        Boolean(cloudSyncError)) &&
-                      (effectiveCloudSyncStatus === 'local_only' ? (
-                        <div
-                          data-testid="composer-draft-sync-status"
-                          data-sync-status={effectiveCloudSyncStatus}
-                          data-sync-error-code={cloudSyncError?.code ?? ''}
-                          className={cn(
-                            'inline-flex flex-wrap items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium',
-                            cloudSyncError?.code === 'payload_too_large' ||
-                              cloudSyncError?.code === 'unauthorized'
-                              ? 'border-warning-border bg-warning-bg/80 text-warning-fg'
-                              : 'border-line-subtle bg-surface-muted text-ink-secondary',
-                          )}
-                        >
-                          {cloudSyncError?.code === 'payload_too_large' ||
-                          cloudSyncError?.code === 'unauthorized' ? (
-                            <AlertTriangle className="h-3 w-3 shrink-0" />
-                          ) : (
-                            <CloudOff className="h-3 w-3 shrink-0" />
-                          )}
-                          <span data-testid="composer-draft-sync-error-reason">
-                            {cloudSyncError?.message || '仅本地保存'}
-                          </span>
-                          {cloudSyncError?.code !== 'unauthorized' && (
-                            <button
-                              type="button"
-                              data-testid="composer-draft-sync-retry-btn"
-                              onClick={() => void handleRetryCloudSync()}
-                              className="inline-flex items-center gap-0.5 rounded-full border border-current/25 bg-surface px-1.5 py-0.2 text-[10px] font-semibold text-ink-primary transition hover:bg-surface-subtle"
-                            >
-                              <RefreshCw className="h-2.5 w-2.5" />
-                              <span>重试同步</span>
-                            </button>
-                          )}
-                        </div>
-                      ) : (
-                        <span
-                          data-testid="composer-draft-sync-status"
-                          data-sync-status={effectiveCloudSyncStatus}
-                          data-sync-error-code=""
-                          className={cn(
-                            'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
-                            effectiveCloudSyncStatus === 'synced'
-                              ? 'bg-accent-soft/70 text-accent-text'
-                              : effectiveCloudSyncStatus === 'syncing'
-                                ? 'bg-surface-muted text-ink-secondary'
-                                : 'bg-warning-bg text-warning-fg',
-                          )}
-                        >
-                          {effectiveCloudSyncStatus === 'syncing' ? (
-                            <>
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                              <span>同步中</span>
-                            </>
-                          ) : effectiveCloudSyncStatus === 'synced' ? (
-                            <>
-                              <Cloud className="h-3 w-3" />
-                              <span>已同步云端</span>
-                            </>
-                          ) : (
-                            <>
-                              <AlertTriangle className="h-3 w-3" />
-                              <span>存在云端冲突</span>
-                            </>
-                          )}
-                        </span>
-                      ))}
-                    {userId && (
-                      <button
-                        type="button"
-                        data-testid="composer-scheduled-queue-button"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => setScheduledQueueOpen(true)}
-                        className={cn(
-                          'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition',
-                          scheduledCounts.failed > 0
-                            ? 'border-danger-border bg-danger-bg text-danger-fg hover:opacity-90'
-                            : scheduledCounts.pending > 0
-                              ? 'border-accent/30 bg-accent-soft text-accent-text hover:bg-accent hover:text-accent-foreground'
-                              : 'border-line-subtle bg-surface text-ink-secondary hover:bg-surface-muted',
-                        )}
-                      >
-                        <Clock className="h-3 w-3" />
-                        <span>定时队列</span>
-                        {scheduledTotalCount > 0 && (
-                          <span
-                            data-testid="composer-scheduled-queue-badge"
-                            className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-surface px-1 text-[10px] font-bold tabular-nums text-ink-primary"
-                          >
-                            {scheduledTotalCount}
-                          </span>
-                        )}
-                      </button>
-                    )}
-                    {showTopicInsertHint && (
-                      <button
-                        type="button"
-                        data-testid="composer-insert-topic-btn"
-                        onClick={handleInsertInitialTag}
-                        className="inline-flex items-center gap-0.5 rounded-full border border-accent/30 bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-text transition hover:bg-accent hover:text-accent-foreground"
-                      >
-                        <Hash className="h-2.5 w-2.5" />
-                        <span>插入 {normalizedInitialTag}</span>
-                      </button>
-                    )}
-                    {isMultiDraftMode &&
-                      hasDraftChanges &&
-                      !editingScheduledId && (
-                        <button
-                          type="button"
-                          data-testid="composer-save-as-new-draft-btn"
-                          onClick={handleSaveAsNewDraft}
-                          disabled={submitting}
-                          className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:text-accent-text disabled:opacity-50"
-                        >
-                          <Save className="h-3 w-3" />
-                          <span>存为新草稿</span>
-                        </button>
-                      )}
-                    {isMultiDraftMode && savedDrafts.length > 0 && (
-                      <button
-                        type="button"
-                        data-testid="composer-drafts-toggle-btn"
-                        aria-expanded={draftsPanelOpen}
-                        onClick={() => setDraftsPanelOpen((prev) => !prev)}
-                        className={cn(
-                          'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition',
-                          draftsPanelOpen
-                            ? 'border-accent bg-accent-soft text-accent-text'
-                            : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-muted',
-                        )}
-                      >
-                        <FolderOpen className="h-3 w-3" />
-                        <span>草稿箱 ({savedDrafts.length})</span>
-                        {backgroundConflictCount > 0 && (
-                          <span
-                            data-testid="composer-drafts-conflict-count"
-                            className="inline-flex items-center gap-0.5 rounded-full bg-warning-bg px-1.5 py-0.2 text-[10px] font-semibold text-warning-fg"
-                          >
-                            <AlertTriangle className="h-2.5 w-2.5" />
-                            <span>冲突 {backgroundConflictCount}</span>
-                          </span>
-                        )}
-                        <ChevronDown
-                          className={cn(
-                            'h-3 w-3 transition-transform',
-                            draftsPanelOpen && 'rotate-180',
-                          )}
+                  {isMultiDraftMode && activeDraftConflict && (
+                    <LazyMenuBoundary
+                      resetKeys={[draftsRetryKey, activeDraftConflict.draftId]}
+                      fallback={
+                        <ComposerPanelFallback
+                          label="云端冲突面板加载失败"
+                          onRetry={() => setDraftsRetryKey((k) => k + 1)}
                         />
-                      </button>
-                    )}
-                    {restoredDraft && !editingScheduledId && (
-                      <button
-                        type="button"
-                        data-testid="composer-clear-draft-btn"
-                        onClick={handleClearDraft}
-                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-surface-muted hover:text-danger-fg"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        <span>清空草稿</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {isMultiDraftMode &&
-                  activeDraftConflict &&
-                  (() => {
-                    const localConflictDraft =
-                      savedDrafts.find(
-                        (d) => d.id === activeDraftConflict.draftId,
-                      ) ?? null;
-                    const localDraftSummary = formatDraftSummary(
-                      localConflictDraft ?? {
-                        content: threadPosts[0]?.content ?? '',
-                        posts: threadPosts.map((p) => ({ content: p.content })),
-                      },
-                      36,
-                    );
-                    const cloudUpdatedMs = Date.parse(
-                      activeDraftConflict.serverDraft.updatedAt,
-                    );
-                    const cloudUpdatedText = Number.isFinite(cloudUpdatedMs)
-                      ? formatDraftTimestamp(cloudUpdatedMs)
-                      : '刚刚';
-                    const cloudPreview = formatDraftSummary(
-                      activeDraftConflict.serverDraft.payload,
-                      80,
-                    );
-                    return (
-                      <div
-                        data-testid="composer-draft-conflict-banner"
-                        data-conflict-draft-id={activeDraftConflict.draftId}
-                        className="flex flex-col gap-2 rounded-xl border border-warning-border bg-warning-bg/80 px-3 py-2 text-xs text-warning-fg"
-                      >
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                              <span
-                                data-testid="composer-draft-conflict-draft-title"
-                                className="font-semibold"
-                              >
-                                草稿「{localDraftSummary}」存在云端冲突
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-warning-fg/90">
-                              <span data-testid="composer-draft-conflict-device">
-                                云端设备：
-                                {activeDraftConflict.serverDraft.deviceLabel ||
-                                  '其他设备'}
-                              </span>
-                              <span data-testid="composer-draft-conflict-updated-at">
-                                云端更新：{cloudUpdatedText}
-                              </span>
-                            </div>
-                            <div
-                              data-testid="composer-draft-conflict-cloud-preview"
-                              className="rounded-lg bg-surface/70 px-2 py-1 text-[11px] text-ink-secondary"
-                            >
-                              云端内容预览：{cloudPreview}
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <button
-                              type="button"
-                              data-testid="composer-draft-conflict-load-cloud"
-                              disabled={resolvingConflict}
-                              onClick={() => handleLoadCloudConflictDraft()}
-                              className="inline-flex items-center gap-1 rounded-full border border-warning-border bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-ink-primary transition hover:bg-surface-muted disabled:opacity-50"
-                            >
-                              <span>加载云端版</span>
-                            </button>
-                            <button
-                              type="button"
-                              data-testid="composer-draft-conflict-save-as-new"
-                              disabled={resolvingConflict}
-                              onClick={() =>
-                                void handleSaveConflictAsNewDraft()
-                              }
-                              className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-0.5 text-[11px] font-semibold text-accent-foreground transition hover:opacity-90 disabled:opacity-50"
-                            >
-                              <span>另存为新草稿</span>
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })()}
-
-                {isMultiDraftMode &&
-                  draftsPanelOpen &&
-                  savedDrafts.length > 0 && (
-                    <div
-                      data-testid="composer-drafts-panel"
-                      className="rounded-xl border border-line-subtle bg-surface p-2.5 shadow-sm space-y-2"
+                      }
                     >
-                      <div className="flex items-center justify-between gap-2 px-1">
-                        <span className="text-[11px] font-semibold text-ink-muted">
-                          已保存草稿 ({savedDrafts.length}/{MAX_SAVED_DRAFTS})
-                        </span>
-                        <button
-                          type="button"
-                          data-testid="composer-new-draft-btn"
-                          onClick={handleCreateBlankDraft}
-                          className="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-text transition hover:bg-accent hover:text-accent-foreground"
-                        >
-                          <Plus className="h-3 w-3" />
-                          <span>新建空白草稿</span>
-                        </button>
-                      </div>
-
-                      <div className="max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
-                        {savedDrafts.map((item) => {
-                          const isCurrent = item.id === activeDraftId;
-                          const itemConflict =
-                            conflictsByDraftId[item.id] ?? null;
-                          const preview = item.content.trim();
-                          const draftPoll = item.poll?.enabled
-                            ? item.poll
-                            : item.posts?.find((p) => p.poll?.enabled)?.poll;
-                          const hasDraftCw =
-                            Boolean(item.cwEnabled) ||
-                            Boolean(item.posts?.some((p) => p.cwEnabled));
-                          const hasDraftSensitive =
-                            Boolean(item.isSensitive) ||
-                            Boolean(item.posts?.some((p) => p.isSensitive));
-                          const visibilityBadge =
-                            item.visibility && item.visibility !== 'public'
-                              ? getPostVisibilityOption(item.visibility)
-                                  .badgeLabel
-                              : null;
-                          const policyBadge =
-                            item.replyPolicy && item.replyPolicy !== 'everyone'
-                              ? getReplyPolicyOption(item.replyPolicy)
-                                  .badgeLabel
-                              : null;
-
-                          return (
-                            <div
-                              key={item.id}
-                              data-testid="composer-draft-item"
-                              data-draft-id={item.id}
-                              data-draft-active={isCurrent ? 'true' : 'false'}
-                              data-draft-conflict={
-                                itemConflict ? 'true' : 'false'
-                              }
-                              className={cn(
-                                'flex items-start justify-between gap-2 rounded-xl border px-2.5 py-2 transition',
-                                itemConflict
-                                  ? 'border-warning-border bg-warning-bg/30'
-                                  : isCurrent
-                                    ? 'border-accent/50 bg-accent-soft/50'
-                                    : 'border-line-subtle bg-surface-subtle/50 hover:border-line-strong hover:bg-surface-subtle',
-                              )}
-                            >
-                              <button
-                                type="button"
-                                data-testid="composer-draft-select-btn"
-                                onClick={() => handleSelectSavedDraft(item.id)}
-                                className="min-w-0 flex-1 text-left space-y-1"
-                              >
-                                <div className="flex items-center gap-1.5">
-                                  {isCurrent && (
-                                    <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.2 text-[10px] font-semibold text-accent-foreground">
-                                      当前
-                                    </span>
-                                  )}
-                                  {itemConflict && (
-                                    <span
-                                      data-testid="composer-draft-item-conflict-badge"
-                                      className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-warning-bg px-1.5 py-0.2 text-[10px] font-semibold text-warning-fg"
-                                    >
-                                      <AlertTriangle className="h-2.5 w-2.5" />
-                                      <span>云端冲突</span>
-                                    </span>
-                                  )}
-                                  <span className="truncate text-xs font-medium text-ink-primary">
-                                    {preview || '（无正文内容）'}
-                                  </span>
-                                </div>
-                                <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-ink-muted">
-                                  <span>
-                                    {formatDraftTimestamp(item.updatedAt)}
-                                  </span>
-                                  {item.deviceLabel && (
-                                    <span
-                                      data-testid="composer-draft-device-label"
-                                      className="truncate max-w-[140px]"
-                                    >
-                                      · {item.deviceLabel}
-                                    </span>
-                                  )}
-                                  {(item.cloudSynced === false ||
-                                    item.revision === undefined) && (
-                                    <span className="rounded-full bg-surface-muted px-1.5 py-0.5 font-medium text-ink-muted">
-                                      仅本地
-                                    </span>
-                                  )}
-                                  {visibilityBadge && (
-                                    <span className="rounded-full bg-accent-soft px-1.5 py-0.5 font-medium text-accent-text">
-                                      {visibilityBadge}
-                                    </span>
-                                  )}
-                                  {draftPoll?.enabled && (
-                                    <span className="rounded-full bg-accent-soft px-1.5 py-0.5 font-medium text-accent-text">
-                                      投票 · {draftPoll.options.length}项
-                                    </span>
-                                  )}
-                                  {hasDraftCw && (
-                                    <span className="rounded-full bg-warning-bg px-1.5 py-0.5 font-medium text-warning-fg">
-                                      内容警告
-                                    </span>
-                                  )}
-                                  {hasDraftSensitive && (
-                                    <span className="rounded-full bg-danger-bg px-1.5 py-0.5 font-medium text-danger-fg">
-                                      敏感图
-                                    </span>
-                                  )}
-                                  {policyBadge && (
-                                    <span className="rounded-full bg-surface-muted px-1.5 py-0.5 font-medium text-ink-secondary">
-                                      {policyBadge}
-                                    </span>
-                                  )}
-                                </div>
-                              </button>
-                              <div className="mt-0.5 flex shrink-0 items-center gap-1">
-                                {itemConflict && !isCurrent && (
-                                  <button
-                                    type="button"
-                                    data-testid="composer-draft-item-conflict-locate"
-                                    onClick={() =>
-                                      handleSelectSavedDraft(item.id)
-                                    }
-                                    className="rounded-full border border-warning-border bg-surface px-2 py-0.5 text-[10px] font-semibold text-warning-fg transition hover:bg-warning-bg"
-                                  >
-                                    定位冲突
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  data-testid="composer-draft-delete-btn"
-                                  aria-label="删除草稿"
-                                  onClick={() =>
-                                    handleDeleteSavedDraft(item.id)
-                                  }
-                                  className="rounded-full p-1 text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
+                      <React.Suspense
+                        fallback={
+                          <ComposerPanelFallback label="正在加载云端冲突详情..." />
+                        }
+                      >
+                        <LazyComposerDraftConflictBanner
+                          conflict={activeDraftConflict}
+                          localConflictDraft={
+                            savedDrafts.find(
+                              (d) => d.id === activeDraftConflict.draftId,
+                            ) ?? null
+                          }
+                          fallbackPosts={threadPosts.map((p) => ({
+                            content: p.content,
+                          }))}
+                          resolvingConflict={resolvingConflict}
+                          onLoadCloud={() =>
+                            void handleLoadCloudConflictDraft()
+                          }
+                          onSaveAsNew={() =>
+                            void handleSaveConflictAsNewDraft()
+                          }
+                        />
+                      </React.Suspense>
+                    </LazyMenuBoundary>
                   )}
-              </div>
-            )}
+
+                  {isMultiDraftMode &&
+                    draftsPanelOpen &&
+                    savedDrafts.length > 0 && (
+                      <LazyMenuBoundary
+                        resetKeys={[draftsRetryKey, draftsPanelOpen]}
+                        fallback={
+                          <ComposerPanelFallback
+                            label="草稿箱加载失败"
+                            onRetry={() => setDraftsRetryKey((k) => k + 1)}
+                          />
+                        }
+                      >
+                        <React.Suspense
+                          fallback={
+                            <ComposerPanelFallback label="正在加载草稿箱..." />
+                          }
+                        >
+                          <LazyComposerDraftsDrawer
+                            savedDrafts={savedDrafts}
+                            activeDraftId={activeDraftId}
+                            conflictsByDraftId={conflictsByDraftId}
+                            onCreateBlankDraft={handleCreateBlankDraft}
+                            onSelectDraft={handleSelectSavedDraft}
+                            onDeleteDraft={handleDeleteSavedDraft}
+                          />
+                        </React.Suspense>
+                      </LazyMenuBoundary>
+                    )}
+                </div>
+              );
+            })()}
 
             {isThreadMode &&
               threadPosts
@@ -4328,68 +3759,33 @@ export function PostComposer({
                 .map((item, idx) => renderCollapsedThreadCard(item, idx, true))}
 
             {isThreadMode && (
-              <div
-                data-testid={`composer-thread-item-${safeActiveIndex}`}
-                className="flex items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent-soft/40 px-3 py-1.5 text-xs"
-              >
-                <div className="flex items-center gap-2">
-                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-accent text-[11px] font-bold text-accent-foreground">
-                    {safeActiveIndex + 1}
-                  </span>
-                  <span className="font-semibold text-accent-text">
-                    正在编辑第 {safeActiveIndex + 1} / {threadPosts.length}{' '}
-                    条串联
-                    {safeActiveIndex === 0 ? '（首帖）' : ''}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  data-testid={`composer-remove-thread-post-${safeActiveIndex}`}
-                  aria-label={`删除第 ${safeActiveIndex + 1} 条串联`}
-                  disabled={submitting}
-                  onClick={() => handleRemoveThreadPost(safeActiveIndex)}
-                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg disabled:pointer-events-none disabled:opacity-50"
-                >
-                  <Trash2 className="h-3 w-3" />
-                  <span>移除此条</span>
-                </button>
-              </div>
+              <LazyMenuBoundary fallback={null}>
+                <React.Suspense fallback={null}>
+                  <LazyComposerActiveThreadHeader
+                    activeIndex={safeActiveIndex}
+                    totalCount={threadPosts.length}
+                    submitting={submitting}
+                    onRemove={handleRemoveThreadPost}
+                  />
+                </React.Suspense>
+              </LazyMenuBoundary>
             )}
 
             {cwEnabled && (
-              <div
-                data-testid="composer-cw-panel"
-                className="space-y-1 rounded-xl border border-warning-border bg-warning-bg px-3 py-2"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor={`composer-cw-input-${instanceId}`}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-warning-fg"
-                  >
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                    <span>内容警告（默认折叠正文）</span>
-                  </label>
-                  <span
-                    data-testid="composer-cw-counter"
-                    className="text-[11px] text-ink-muted tabular-nums"
-                  >
-                    {contentWarning.length}/100
-                  </span>
-                </div>
-                <Input
-                  id={`composer-cw-input-${instanceId}`}
-                  data-testid="composer-cw-input"
-                  type="text"
-                  maxLength={100}
-                  value={contentWarning}
-                  onChange={(e) =>
-                    setContentWarning(e.target.value.slice(0, 100))
+              <LazyMenuBoundary fallback={null}>
+                <React.Suspense
+                  fallback={
+                    <ComposerPanelFallback label="正在加载内容警告编辑器..." />
                   }
-                  disabled={submitting}
-                  placeholder="输入内容警告提示（如：电影剧透、长报错截图等，最多 100 字）..."
-                  className="h-8 border-warning-border/70 bg-surface text-xs"
-                />
-              </div>
+                >
+                  <LazyComposerContentWarningPanel
+                    inputId={`composer-cw-input-${instanceId}`}
+                    contentWarning={contentWarning}
+                    submitting={submitting}
+                    onChange={setContentWarning}
+                  />
+                </React.Suspense>
+              </LazyMenuBoundary>
             )}
 
             <div className="relative rounded-xl bg-surface-subtle transition-colors focus-within:bg-surface">
@@ -4486,59 +3882,45 @@ export function PostComposer({
                 )}
               />
 
-              <MentionPopover
-                {...mentionPopoverProps}
-                className="right-0 max-w-none"
-                emptyText="未找到匹配用户，可直接发布保留文本"
-              />
-
-              <HashtagPopover
-                {...hashtagPopoverProps}
-                className="right-0 max-w-none"
-              />
+              {autocompleteActivated && (
+                <LazyMenuBoundary
+                  fallback={null}
+                  onError={() => {
+                    setAutocompleteActivated(false);
+                    setComboboxAriaProps(IDLE_COMBOBOX_ARIA_PROPS);
+                  }}
+                >
+                  <React.Suspense fallback={null}>
+                    <LazyComposerAutocompleteController
+                      value={content}
+                      onChange={setContent}
+                      textareaRef={textareaRef}
+                      maxLength={5000}
+                      hashtagDisabled={submitting}
+                      idPrefix={textareaId}
+                      onMentionInserted={handleMentionInserted}
+                      onSubmitShortcut={handleSubmitShortcut}
+                      bridgeRef={autocompleteBridgeRef}
+                      onComboboxAriaPropsChange={setComboboxAriaProps}
+                      mentionTokensInContent={mentionTokensInContent}
+                      resolvedMentionLookup={resolvedMentionLookup}
+                      checkedMentionTokensRef={checkedMentionTokensRef}
+                      onResolvedMentions={handleResolvedMentions}
+                    />
+                  </React.Suspense>
+                </LazyMenuBoundary>
+              )}
             </div>
 
             {resolvedMentionsInEditor.length > 0 && (
-              <div
-                data-testid="composer-mention-preview"
-                className="flex flex-wrap items-center gap-1.5"
-              >
-                <span className="text-[11px] font-medium text-ink-muted">
-                  提及预览：
-                </span>
-                {resolvedMentionsInEditor.map((item) => (
-                  <LazyComposerUserHoverCard
-                    key={item.id}
-                    userId={item.id}
-                    initialUser={item}
-                  >
-                    <button
-                      type="button"
-                      data-testid="composer-mention-chip"
-                      data-mention-user-id={item.id}
-                      className={cn(
-                        'inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold transition',
-                        item.isOfficial
-                          ? 'border-mention-border bg-mention-bg text-mention-fg hover:opacity-90'
-                          : 'border-info-border bg-info-bg text-info-fg hover:opacity-90',
-                      )}
-                    >
-                      <span>@{item.nickname}</span>
-                      {item.isOfficial && (
-                        <OfficialBadge label={item.officialBadge} />
-                      )}
-                    </button>
-                  </LazyComposerUserHoverCard>
-                ))}
-                {hasOfficialMentionInEditor && (
-                  <span
-                    data-testid="composer-feedback-hint"
-                    className="inline-flex items-center rounded-full border border-success-border bg-success-bg px-2 py-0.5 text-[11px] font-semibold text-success-fg"
-                  >
-                    发布后将自动创建反馈工单
-                  </span>
-                )}
-              </div>
+              <LazyMenuBoundary fallback={null}>
+                <React.Suspense fallback={null}>
+                  <LazyComposerMentionPreview
+                    resolvedMentionsInEditor={resolvedMentionsInEditor}
+                    hasOfficialMentionInEditor={hasOfficialMentionInEditor}
+                  />
+                </React.Suspense>
+              </LazyMenuBoundary>
             )}
 
             {extractedTags.length > 0 && (
@@ -4582,362 +3964,136 @@ export function PostComposer({
               </div>
             )}
 
-            {compressingImage && (
-              <div
-                role="status"
-                aria-live="polite"
-                data-testid="image-compressing-indicator"
-                className="flex items-center gap-2 rounded-xl border border-info-border bg-info-bg px-3 py-2 text-xs font-medium text-info-fg"
-              >
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                <span>正在自动压缩图片至 2MB 以内...</span>
-              </div>
-            )}
-
-            {imageNotice && (
-              <PostImageNoticeBanner
-                notice={imageNotice}
-                onDismiss={() => setImageNotice(null)}
-                testId="composer-image-limit-notice"
-              />
-            )}
-
-            {/* Multi-Image Attachment Queue Preview */}
-            <PostImageQueueSection
-              items={images}
-              editingAltId={editingAltId}
-              testIdPrefix="composer"
-              requireAltText={requireAltText}
-              highlightMissingAlt={highlightMissingAlt}
-              altErrorMessage={altValidationError}
-              renderTopRightExtra={(item, idx) =>
-                item.file && !isMediaUploadItemUploading(item) ? (
-                  <button
-                    type="button"
-                    data-testid={`composer-image-crop-btn-${idx}`}
-                    onClick={() => setCropTargetId(item.id)}
-                    className="inline-flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur transition hover:bg-black"
-                  >
-                    <Crop className="h-3 w-3" />
-                    <span>裁剪编辑</span>
-                  </button>
-                ) : null
-              }
-              onRemove={removeImageById}
-              onRetry={(itemId) =>
-                threadQueues.retryItem(activePost.id, itemId)
-              }
-              onEditFocus={(id) => setFocusTarget({ type: 'queue', id })}
-              onToggleAlt={(id) =>
-                setEditingAltId((prev) => (prev === id ? null : id))
-              }
-              onChangeAlt={updateImageAlt}
-              onDoneAlt={() => setEditingAltId(null)}
-              onMove={moveImage}
-            />
-
-            {/* Auto-Detected External Image URL Preview (when no uploaded files and no poll) */}
-            {images.length === 0 && effectiveAutoImageUrl && (
-              <div className="space-y-2">
-                <div
-                  data-testid="composer-auto-image-item"
-                  data-alt-missing={
-                    requireAltText && !autoImageAlt.trim() ? 'true' : undefined
-                  }
-                  className={cn(
-                    'relative overflow-hidden rounded-2xl border bg-surface-subtle transition',
-                    highlightMissingAlt &&
-                      requireAltText &&
-                      !autoImageAlt.trim()
-                      ? 'border-warning-border ring-2 ring-warning/40'
-                      : editingAltId === '__auto__'
-                        ? 'border-accent ring-2 ring-accent/25'
-                        : 'border-line-subtle',
-                  )}
-                >
-                  <img
-                    src={effectiveAutoImageUrl}
-                    alt={autoImageAlt.trim() || '配图预览'}
-                    style={{
-                      objectPosition:
-                        imageFocusToObjectPosition(autoImageFocus),
-                    }}
-                    onError={() => {
-                      setFailedImageUrls((prev) =>
-                        prev.includes(effectiveAutoImageUrl)
-                          ? prev
-                          : [...prev, effectiveAutoImageUrl],
-                      );
-                    }}
-                    className="max-h-56 w-full object-cover"
+            {(compressingImage ||
+              Boolean(imageNotice) ||
+              images.length > 0 ||
+              Boolean(effectiveAutoImageUrl) ||
+              hasComposerImages ||
+              uploadingImages ||
+              (hasFailedImages && !oversizedGifItem)) && (
+              <LazyMenuBoundary
+                resetKeys={[mediaRetryKey]}
+                fallback={
+                  <ComposerPanelFallback
+                    label="图片工作区加载失败"
+                    onRetry={() => setMediaRetryKey((k) => k + 1)}
                   />
-                  <span className="absolute left-2.5 top-2.5 rounded-full bg-black/75 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur">
-                    已识别图片外链
-                  </span>
-                  <div className="absolute right-2.5 top-2.5 flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={clearAutoImage}
-                      aria-label="移除配图"
-                      className="rounded-full bg-black/75 p-1.5 text-white backdrop-blur transition hover:bg-black"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
-                  <div className="absolute bottom-2.5 left-2.5 flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="composer-auto-image-alt-btn"
-                      data-alt-missing={
-                        requireAltText && !autoImageAlt.trim()
-                          ? 'true'
-                          : undefined
-                      }
-                      onClick={() =>
-                        setEditingAltId((prev) =>
-                          prev === '__auto__' ? null : '__auto__',
-                        )
-                      }
-                      className={cn(
-                        'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
-                        autoImageAlt.trim()
-                          ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
-                          : requireAltText
-                            ? 'bg-warning text-white shadow-sm hover:opacity-95'
-                            : 'bg-black/80 text-white hover:bg-black',
-                      )}
-                    >
-                      {requireAltText && !autoImageAlt.trim() && (
-                        <AlertCircle className="h-3 w-3 shrink-0" />
-                      )}
-                      <span>
-                        {requireAltText && !autoImageAlt.trim()
-                          ? '缺少 ALT'
-                          : 'ALT'}
-                      </span>
-                      {autoImageAlt.trim() && <Check className="h-3 w-3" />}
-                    </button>
-
-                    <button
-                      type="button"
-                      data-testid="composer-auto-image-focus-btn"
-                      data-has-focus={
-                        hasCustomImageFocus(autoImageFocus) ? 'true' : undefined
-                      }
-                      aria-label="设置外链配图的缩略图焦点"
-                      onClick={() => setFocusTarget({ type: 'auto' })}
-                      className={cn(
-                        'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
-                        hasCustomImageFocus(autoImageFocus)
-                          ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
-                          : 'bg-black/80 text-white hover:bg-black',
-                      )}
-                    >
-                      <Crosshair
-                        className="h-3 w-3 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span>焦点</span>
-                      {hasCustomImageFocus(autoImageFocus) && (
-                        <Check className="h-3 w-3" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {editingAltId === '__auto__' && (
-                  <PostImageAltEditor
-                    inputId="composer-alt-input-auto"
-                    label="配图 Alt 描述"
-                    value={autoImageAlt}
-                    onChange={(next) => {
+                }
+              >
+                <React.Suspense
+                  fallback={
+                    <ComposerPanelFallback label="正在加载图片工作区..." />
+                  }
+                >
+                  <LazyComposerMediaSection
+                    compressingImage={compressingImage}
+                    imageNotice={imageNotice}
+                    onDismissImageNotice={() => setImageNotice(null)}
+                    images={images}
+                    editingAltId={editingAltId}
+                    requireAltText={requireAltText}
+                    highlightMissingAlt={highlightMissingAlt}
+                    altValidationError={altValidationError}
+                    onCropItem={setCropTargetId}
+                    onRemoveImage={removeImageById}
+                    onRetryImage={(itemId) =>
+                      threadQueues.retryItem(activePost.id, itemId)
+                    }
+                    onEditQueueFocus={(id) =>
+                      setFocusTarget({ type: 'queue', id })
+                    }
+                    onToggleAlt={(id) =>
+                      setEditingAltId((prev) => (prev === id ? null : id))
+                    }
+                    onChangeImageAlt={updateImageAlt}
+                    onDoneAlt={() => setEditingAltId(null)}
+                    onMoveImage={moveImage}
+                    effectiveAutoImageUrl={effectiveAutoImageUrl}
+                    autoImageAlt={autoImageAlt}
+                    autoImageFocus={autoImageFocus}
+                    onAutoImageError={(url) =>
+                      setFailedImageUrls((prev) =>
+                        prev.includes(url) ? prev : [...prev, url],
+                      )
+                    }
+                    onClearAutoImage={clearAutoImage}
+                    onEditAutoFocus={() => setFocusTarget({ type: 'auto' })}
+                    onChangeAutoImageAlt={(next) => {
                       setAutoImageAlt(next);
                       if (next.trim().length > 0 && altValidationError) {
                         setAltValidationError(null);
                       }
                     }}
-                    onDone={() => setEditingAltId(null)}
-                    required={requireAltText}
-                    errorMessage={
-                      requireAltText && !autoImageAlt.trim()
-                        ? altValidationError
-                        : null
-                    }
-                    editorTestId="composer-alt-editor"
-                    textareaTestId="composer-alt-textarea"
+                    hasComposerImages={hasComposerImages}
+                    isSensitive={isSensitive}
+                    submitting={submitting}
+                    onToggleSensitive={(checked) => {
+                      setSensitiveManualOverride(true);
+                      setIsSensitive(checked);
+                    }}
+                    uploadingImages={uploadingImages}
+                    hasFailedImages={hasFailedImages}
+                    hasOversizedGif={Boolean(oversizedGifItem)}
+                    activeFailedCount={activeFailedCount}
+                    activeUploadedCount={activeUploadedCount}
                   />
-                )}
-              </div>
+                </React.Suspense>
+              </LazyMenuBoundary>
             )}
 
             {pollEnabled && (
-              <div
-                data-testid="composer-poll-panel"
-                className="space-y-3 rounded-2xl border border-line-subtle bg-surface-subtle/70 p-3.5"
+              <LazyMenuBoundary
+                resetKeys={[pollRetryKey, pollEnabled]}
+                fallback={
+                  <ComposerPanelFallback
+                    label="投票编辑器加载失败"
+                    onRetry={() => setPollRetryKey((k) => k + 1)}
+                  />
+                }
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
-                    <BarChart3 className="h-3.5 w-3.5 text-accent" />
-                    <span>发起投票</span>
-                    <span className="font-normal text-ink-muted">
-                      ({pollOptions.length}/{MAX_POLL_OPTIONS} 项)
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="composer-poll-remove-button"
-                    onClick={() => {
+                <React.Suspense
+                  fallback={
+                    <ComposerPanelFallback label="正在加载投票编辑器..." />
+                  }
+                >
+                  <LazyComposerPollEditor
+                    pollOptions={pollOptions}
+                    pollMultiple={pollMultiple}
+                    pollDurationSeconds={pollDurationSeconds}
+                    autoImageUrl={autoImageUrl}
+                    submitting={submitting}
+                    onRemovePoll={() => {
                       setPollEnabled(false);
                       setPollOptions(createInitialPollOptions());
                       setPollMultiple(false);
                       setPollDurationSeconds(86400);
                       setError(null);
                     }}
-                    disabled={submitting}
-                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg disabled:opacity-50"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    <span>移除投票</span>
-                  </button>
-                </div>
-
-                {autoImageUrl && (
-                  <div
-                    role="status"
-                    aria-live="polite"
-                    data-testid="composer-poll-auto-image-notice"
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-fg"
-                  >
-                    <span className="leading-relaxed">
-                      自动识别的封面图片与投票互斥，已停用图片外链预览；发布时将仅创建投票，正文中的链接文本仍会保留。
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="composer-poll-restore-auto-image-btn"
-                      disabled={submitting}
-                      onClick={() => {
-                        setPollEnabled(false);
-                        setError(null);
-                      }}
-                      className="shrink-0 rounded-full border border-current/30 bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-warning-fg transition hover:bg-warning-bg disabled:opacity-50"
-                    >
-                      改为保留图片
-                    </button>
-                  </div>
-                )}
-
-                <div className="space-y-2">
-                  {pollOptions.map((opt, idx) => (
-                    <div key={opt.id} className="flex items-center gap-2">
-                      <div className="relative flex-1">
-                        <input
-                          type="text"
-                          value={opt.label}
-                          maxLength={MAX_POLL_OPTION_LENGTH}
-                          disabled={submitting}
-                          data-testid={`composer-poll-option-${idx}`}
-                          aria-label={`投票选项 ${idx + 1}`}
-                          placeholder={`选项 ${idx + 1}`}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setPollOptions((prev) =>
-                              prev.map((curr) =>
-                                curr.id === opt.id
-                                  ? { ...curr, label: val }
-                                  : curr,
-                              ),
-                            );
-                            if (error) setError(null);
-                          }}
-                          className="w-full rounded-xl border border-line-subtle bg-surface py-1.5 pl-3 pr-12 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none sm:text-[13px]"
-                        />
-                        <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] tabular-nums text-ink-muted">
-                          {opt.label.length}/{MAX_POLL_OPTION_LENGTH}
-                        </span>
-                      </div>
-                      {pollOptions.length > MIN_POLL_OPTIONS && (
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          aria-label={`删除选项 ${idx + 1}`}
-                          data-testid={`composer-poll-option-remove-${idx}`}
-                          onClick={() =>
-                            setPollOptions((prev) =>
-                              prev.filter((curr) => curr.id !== opt.id),
-                            )
-                          }
-                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line-subtle bg-surface text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg disabled:opacity-50"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {pollOptions.length < MAX_POLL_OPTIONS && (
-                      <button
-                        type="button"
-                        disabled={submitting}
-                        data-testid="composer-poll-add-option-button"
-                        onClick={() =>
-                          setPollOptions((prev) => [
-                            ...prev,
-                            createPollOption(''),
-                          ])
-                        }
-                        className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-primary transition hover:bg-surface-muted disabled:opacity-50"
-                      >
-                        <Plus className="h-3 w-3" />
-                        <span>添加选项</span>
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={pollMultiple}
-                      disabled={submitting}
-                      data-testid="composer-poll-multiple-toggle"
-                      onClick={() => setPollMultiple((prev) => !prev)}
-                      className={cn(
-                        'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-50',
-                        pollMultiple
-                          ? 'border-accent bg-accent-soft text-accent-text'
-                          : 'border-line-subtle bg-surface text-ink-secondary hover:bg-surface-muted',
-                      )}
-                    >
-                      <span>{pollMultiple ? '多选模式' : '单选模式'}</span>
-                    </button>
-                  </div>
-
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-muted">
-                    <span>截止时长</span>
-                    <select
-                      value={pollDurationSeconds}
-                      disabled={submitting}
-                      data-testid="composer-poll-duration-select"
-                      aria-label="投票截止时长"
-                      onChange={(e) =>
-                        setPollDurationSeconds(
-                          Number(
-                            e.target.value,
-                          ) as CreatePollPayload['durationSeconds'],
-                        )
-                      }
-                      className="rounded-lg border border-line-subtle bg-surface px-2 py-1 text-[11px] font-medium text-ink-primary focus:border-accent focus:outline-none"
-                    >
-                      {POLL_DURATION_OPTIONS.map((item) => (
-                        <option key={item.seconds} value={item.seconds}>
-                          {item.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-              </div>
+                    onRestoreAutoImage={() => {
+                      setPollEnabled(false);
+                      setError(null);
+                    }}
+                    onChangeOption={(optionId, val) => {
+                      setPollOptions((prev) =>
+                        prev.map((curr) =>
+                          curr.id === optionId ? { ...curr, label: val } : curr,
+                        ),
+                      );
+                      if (error) setError(null);
+                    }}
+                    onRemoveOption={(optionId) =>
+                      setPollOptions((prev) =>
+                        prev.filter((curr) => curr.id !== optionId),
+                      )
+                    }
+                    onAddOption={() =>
+                      setPollOptions((prev) => [...prev, createPollOption('')])
+                    }
+                    onToggleMultiple={() => setPollMultiple((prev) => !prev)}
+                    onChangeDuration={setPollDurationSeconds}
+                  />
+                </React.Suspense>
+              </LazyMenuBoundary>
             )}
 
             {activeQuotedPost && (
@@ -4989,47 +4145,6 @@ export function PostComposer({
               </Banner>
             )}
 
-            {hasComposerImages && (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/70 px-3 py-2">
-                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-ink-secondary select-none">
-                  <input
-                    type="checkbox"
-                    data-testid="composer-sensitive-checkbox"
-                    checked={isSensitive}
-                    disabled={submitting}
-                    onChange={(e) => {
-                      setSensitiveManualOverride(true);
-                      setIsSensitive(e.target.checked);
-                    }}
-                    className="h-3.5 w-3.5 rounded border-line-strong text-accent focus:ring-accent"
-                  />
-                  <span>标记为敏感图片（默认模糊遮罩）</span>
-                </label>
-              </div>
-            )}
-
-            {(uploadingImages || (hasFailedImages && !oversizedGifItem)) && (
-              <div
-                role="status"
-                aria-live="polite"
-                data-testid="composer-upload-status-hint"
-                className={cn(
-                  'rounded-xl border px-3 py-2 text-xs font-medium',
-                  hasFailedImages
-                    ? 'border-danger-border bg-danger-bg text-danger-fg'
-                    : 'border-info-border bg-info-bg text-info-fg',
-                )}
-              >
-                {hasFailedImages
-                  ? activeFailedCount > 0
-                    ? `有 ${activeFailedCount} 张图片上传失败，请点击卡片上的「重试」或移除后再发布`
-                    : '其他串联动态存在上传失败的图片，请切换处理后再发布'
-                  : images.length > 0
-                    ? `正在上传图片（已完成 ${activeUploadedCount}/${images.length}），上传完成后即可发布`
-                    : '其他串联动态的图片正在上传中，上传完成后即可发布'}
-              </div>
-            )}
-
             {isThreadMode &&
               threadPosts.slice(safeActiveIndex + 1).map((item, relIdx) => {
                 const realIdx = safeActiveIndex + 1 + relIdx;
@@ -5041,42 +4156,16 @@ export function PostComposer({
               })}
 
             {suspendedSchedule && isThreadMode && (
-              <div
-                role="status"
-                aria-live="polite"
-                data-testid="composer-thread-schedule-notice"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-fg"
-              >
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <CalendarClock className="h-3.5 w-3.5 shrink-0" />
-                  <span className="leading-relaxed">
-                    串联动态暂不支持定时发布，已自动取消定时（原预约：
-                    {formatScheduledLocalTime(
-                      suspendedSchedule.scheduledAtLocal,
-                    )}
-                    ）
-                  </span>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="composer-restore-schedule-button"
-                    disabled={submitting}
-                    onClick={handleRestoreSuspendedSchedule}
-                    className="rounded-full border border-current/30 bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-warning-fg transition hover:bg-warning-bg disabled:opacity-50"
-                  >
-                    切回单条并恢复定时
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="关闭定时取消提示"
-                    onClick={() => setSuspendedSchedule(null)}
-                    className="inline-flex h-5 w-5 items-center justify-center rounded-full text-warning-fg/80 transition hover:bg-warning-fg/10 hover:text-warning-fg"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              </div>
+              <LazyMenuBoundary fallback={null}>
+                <React.Suspense fallback={null}>
+                  <LazyComposerSuspendedScheduleNotice
+                    scheduledAtLocal={suspendedSchedule.scheduledAtLocal}
+                    submitting={submitting}
+                    onRestore={handleRestoreSuspendedSchedule}
+                    onDismiss={() => setSuspendedSchedule(null)}
+                  />
+                </React.Suspense>
+              </LazyMenuBoundary>
             )}
 
             {(() => {
@@ -5096,114 +4185,24 @@ export function PostComposer({
               return (
                 <div className="relative space-y-2 pt-0.5">
                   {activeSettingsCount > 0 && (
-                    <div
-                      data-testid="composer-active-settings-summary"
-                      className="flex flex-wrap items-center gap-1.5"
-                    >
-                      {isNonDefaultVisibility && (
-                        <button
-                          type="button"
-                          data-testid="composer-summary-visibility"
-                          onClick={() => setPublishSettingsOpen(true)}
-                          className={cn(
-                            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition hover:opacity-90',
-                            effectiveVisibility === 'followers'
-                              ? 'border-accent/40 bg-accent-soft/60 text-accent-text'
-                              : 'border-line-strong bg-surface-subtle text-ink-secondary',
-                          )}
-                        >
-                          {effectiveVisibility === 'unlisted' ? (
-                            <EyeOff className="h-3 w-3 shrink-0" />
-                          ) : (
-                            <Users className="h-3 w-3 shrink-0" />
-                          )}
-                          <span>
-                            {
-                              getPostVisibilityOption(effectiveVisibility)
-                                .badgeLabel
-                            }
-                          </span>
-                          {isQuotingFollowersOnly && (
-                            <Lock className="h-2.5 w-2.5 shrink-0 opacity-80" />
-                          )}
-                        </button>
-                      )}
-
-                      {isNonDefaultReply && (
-                        <button
-                          type="button"
-                          data-testid="composer-summary-reply-policy"
-                          onClick={() => setPublishSettingsOpen(true)}
-                          className={cn(
-                            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition hover:opacity-90',
-                            replyPolicy === 'none'
-                              ? 'border-warning-border bg-warning-bg/70 text-warning-fg'
-                              : 'border-accent/40 bg-accent-soft/60 text-accent-text',
-                          )}
-                        >
-                          {replyPolicy === 'following' ? (
-                            <UserCheck className="h-3 w-3 shrink-0" />
-                          ) : replyPolicy === 'mentioned' ? (
-                            <AtSign className="h-3 w-3 shrink-0" />
-                          ) : (
-                            <Lock className="h-3 w-3 shrink-0" />
-                          )}
-                          <span>
-                            {getReplyPolicyOption(replyPolicy).badgeLabel}
-                          </span>
-                        </button>
-                      )}
-
-                      {isNonDefaultQuote && (
-                        <button
-                          type="button"
-                          data-testid="composer-summary-quote-policy"
-                          onClick={() => setPublishSettingsOpen(true)}
-                          className={cn(
-                            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition hover:opacity-90',
-                            quotePolicy === 'nobody'
-                              ? 'border-warning-border bg-warning-bg/70 text-warning-fg'
-                              : 'border-accent/40 bg-accent-soft/60 text-accent-text',
-                          )}
-                        >
-                          {quotePolicy === 'followers' ? (
-                            <Quote className="h-3 w-3 shrink-0" />
-                          ) : (
-                            <Lock className="h-3 w-3 shrink-0" />
-                          )}
-                          <span>
-                            {getQuotePolicyOption(quotePolicy).badgeLabel}
-                          </span>
-                        </button>
-                      )}
-
-                      {isScheduleActive && (
-                        <span
-                          data-testid="composer-summary-schedule"
-                          className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent-soft/60 pl-2 pr-1 py-0.5 text-[11px] font-medium text-accent-text"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => setPublishSettingsOpen(true)}
-                            className="inline-flex items-center gap-1 hover:underline"
-                          >
-                            <CalendarClock className="h-3 w-3 shrink-0" />
-                            <span>
-                              {editingScheduledId ? '编辑预约：' : '定时：'}
-                              {formatScheduledLocalTime(scheduledAtLocal)}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            aria-label="取消定时发布"
-                            onClick={handleDisableSchedule}
-                            className="inline-flex h-4 w-4 items-center justify-center rounded-full text-accent-text/80 transition hover:bg-accent/15 hover:text-accent-text"
-                          >
-                            <X className="h-2.5 w-2.5" />
-                          </button>
-                        </span>
-                      )}
-                    </div>
+                    <LazyMenuBoundary fallback={null}>
+                      <React.Suspense fallback={null}>
+                        <LazyComposerActiveSettingsSummary
+                          effectiveVisibility={effectiveVisibility}
+                          isNonDefaultVisibility={isNonDefaultVisibility}
+                          isQuotingFollowersOnly={isQuotingFollowersOnly}
+                          replyPolicy={replyPolicy}
+                          isNonDefaultReply={isNonDefaultReply}
+                          quotePolicy={quotePolicy}
+                          isNonDefaultQuote={isNonDefaultQuote}
+                          isScheduleActive={isScheduleActive}
+                          editingScheduledId={editingScheduledId}
+                          scheduledAtLocal={scheduledAtLocal}
+                          onOpenSettings={() => setPublishSettingsOpen(true)}
+                          onDisableSchedule={handleDisableSchedule}
+                        />
+                      </React.Suspense>
+                    </LazyMenuBoundary>
                   )}
 
                   <div
@@ -5223,6 +4222,14 @@ export function PostComposer({
                       />
                       <button
                         type="button"
+                        onPointerEnter={() => {
+                          threadQueues.preload();
+                          void loadComposerMediaSection().catch(() => {});
+                        }}
+                        onFocus={() => {
+                          threadQueues.preload();
+                          void loadComposerMediaSection().catch(() => {});
+                        }}
                         onClick={() => fileInputRef.current?.click()}
                         disabled={submitting || isAtImageLimit || pollEnabled}
                         title={
@@ -5257,6 +4264,12 @@ export function PostComposer({
 
                       <button
                         type="button"
+                        onPointerEnter={() => {
+                          void loadComposerPollEditor().catch(() => {});
+                        }}
+                        onFocus={() => {
+                          void loadComposerPollEditor().catch(() => {});
+                        }}
                         onClick={() => {
                           if (images.length > 0) {
                             setError(
