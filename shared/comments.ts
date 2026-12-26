@@ -2,12 +2,6 @@ export type CommentSortMode = 'oldest' | 'newest' | 'following_first';
 
 export const DEFAULT_COMMENT_SORT: CommentSortMode = 'oldest';
 
-export const VALID_COMMENT_SORTS: readonly CommentSortMode[] = [
-  'oldest',
-  'newest',
-  'following_first',
-] as const;
-
 export const MAX_HIDDEN_REPLIES_PER_POST = 100;
 
 export function isValidCommentSort(value: unknown): value is CommentSortMode {

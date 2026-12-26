@@ -157,17 +157,6 @@ export const deleteUserStarterPack = (packId: string) =>
     { method: 'DELETE' },
   );
 
-export const addStarterPackMember = (packId: string, userId: string) =>
-  requestJson<{
-    ok: true;
-    added: boolean;
-    member: UserStarterPackMember | null;
-    membersCount: number;
-  }>(`/api/starter-packs/${encodeURIComponent(packId)}/members`, {
-    method: 'POST',
-    body: JSON.stringify({ userId }),
-  });
-
 export const removeStarterPackMember = (packId: string, userId: string) =>
   requestJson<{
     ok: true;

@@ -7,7 +7,6 @@ import type {
 import {
   decodeHtmlEntities,
   fetchSafeExternalHtml,
-  isAllowedPublicHttpUrl,
   parseMetaTagAttributes,
 } from './external-fetch';
 
@@ -45,15 +44,6 @@ export interface VerifyProfileLinksBatchResult {
   links: ProfileLink[];
   verificationResults: ProfileLinkVerificationResult[];
   summary: ProfileLinkVerificationSummary;
-}
-
-/**
- * Validates that a verification target URL uses http/https, contains no embedded
- * credentials, targets a standard HTTP/HTTPS port (80/443), and has a public
- * non-blocked hostname.
- */
-export function isAllowedProfileVerifyUrl(parsed: URL): boolean {
-  return isAllowedPublicHttpUrl(parsed);
 }
 
 function stripTrailingSlashes(pathname: string): string {

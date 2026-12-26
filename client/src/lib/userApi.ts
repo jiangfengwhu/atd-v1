@@ -133,15 +133,6 @@ export const toggleFollow = (userId: string) =>
     method: 'POST',
   });
 
-export const cancelFollowRequest = (userId: string) =>
-  requestJson<{
-    ok: true;
-    requested: false;
-    followRequestStatus: 'none';
-  }>(`/api/users/${encodeURIComponent(userId)}/follow-request`, {
-    method: 'DELETE',
-  });
-
 export const updateAccountPrivacy = (payload: {
   isPrivate?: boolean;
   pendingAction?: 'keep' | 'approve_all';

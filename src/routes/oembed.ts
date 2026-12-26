@@ -24,7 +24,6 @@ export type EmbedTheme = 'auto' | 'light' | 'dark';
 export const OEMBED_DEFAULT_WIDTH = 550;
 export const OEMBED_MIN_WIDTH = 280;
 export const OEMBED_MAX_WIDTH = 650;
-export const OEMBED_DEFAULT_HEIGHT = 360;
 export const OEMBED_MIN_HEIGHT = 180;
 export const OEMBED_MAX_HEIGHT = 1200;
 export const OEMBED_CACHE_AGE_SECONDS = 300;

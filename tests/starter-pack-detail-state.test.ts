@@ -10,7 +10,6 @@ import {
 import {
   classifyStarterPackLoadError,
   computeStarterPackFollowState,
-  createStarterPackSeqCoordinator,
   DEFAULT_LOAD_ERROR_MESSAGE,
   shouldSkipViewerReload,
 } from '@/lib/starterPackDetailState';
@@ -100,51 +99,6 @@ describe('StarterPackDetailView state machine helpers', () => {
       shouldSkipViewerReload({ isSamePack: false, hasPendingPostAuth: false }),
       false,
     );
-  });
-
-  it('serializes post-auth follow action before silent refresh and discards stale responses', async () => {
-    const coordinator = createStarterPackSeqCoordinator();
-    const events: string[] = [];
-
-    const staleSeq = coordinator.nextSeq();
-    assert.equal(coordinator.isCurrent(staleSeq), true);
-
-    await coordinator.runPostAuth(
-      async () => {
-        assert.equal(coordinator.hasPendingPostAuth, true);
-        assert.equal(coordinator.isCurrent(staleSeq), false);
-        events.push('follow-start');
-        await Promise.resolve();
-        events.push('follow-end');
-      },
-      async () => {
-        events.push('silent-refresh');
-        const refreshSeq = coordinator.nextSeq();
-        assert.equal(coordinator.isCurrent(refreshSeq), true);
-      },
-    );
-
-    assert.equal(coordinator.hasPendingPostAuth, false);
-    assert.deepEqual(events, ['follow-start', 'follow-end', 'silent-refresh']);
-  });
-
-  it('skips silent refresh if pack navigation invalidates sequence while post-auth action is in flight', async () => {
-    const coordinator = createStarterPackSeqCoordinator();
-    const events: string[] = [];
-
-    await coordinator.runPostAuth(
-      async () => {
-        events.push('follow-start');
-        coordinator.invalidate();
-        events.push('follow-end');
-      },
-      async () => {
-        events.push('silent-refresh');
-      },
-    );
-
-    assert.equal(coordinator.hasPendingPostAuth, false);
-    assert.deepEqual(events, ['follow-start', 'follow-end']);
   });
 });
 

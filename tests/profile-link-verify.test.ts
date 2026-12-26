@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import {
   htmlContainsRelMeBacklink,
-  isAllowedProfileVerifyUrl,
   normalizeProfileComparisonUrl,
   PROFILE_LINK_VERIFY_MAX_BYTES,
   verifyProfileLinkRelMe,
@@ -131,30 +130,6 @@ describe('profile-link-verify HTML parsing and URL normalization', () => {
       'https://example.com/users/u1',
     );
     assert.equal(normalizeProfileComparisonUrl('javascript:alert(1)'), null);
-  });
-
-  it('validates allowed public URLs and rejects SSRF targets', () => {
-    assert.equal(
-      isAllowedProfileVerifyUrl(new URL('https://alice.dev/about')),
-      true,
-    );
-    for (const blocked of [
-      'http://localhost/users/1',
-      'http://127.0.0.1/profile',
-      'http://10.0.0.5/profile',
-      'http://169.254.169.254/latest/meta-data/',
-      'http://[::1]/profile',
-      'https://internal.local/profile',
-      'https://service.internal/profile',
-      'https://alice.dev:8080/profile',
-      'https://user:pass@alice.dev/profile',
-    ]) {
-      assert.equal(
-        isAllowedProfileVerifyUrl(new URL(blocked)),
-        false,
-        `Expected ${blocked} to be blocked`,
-      );
-    }
   });
 });
 

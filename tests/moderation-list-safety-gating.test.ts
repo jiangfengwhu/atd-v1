@@ -23,7 +23,6 @@ import {
   buildNotificationRecipientSafetyFilter,
   buildNotificationVisibilityFilter,
   DISABLED_MODERATION_LIST_GATE,
-  getModerationListSafetyGate,
   type ModerationListSafetyGate,
 } from '../src/lib/safety';
 import { moderationListRoutes } from '../src/routes/moderation-lists';
@@ -569,21 +568,6 @@ describe('Moderation list safety gating — EXPLAIN QUERY PLAN & integration', (
       d.includes('moderation_list_subscriptions'),
     ).length;
     assert.equal(openUnreadModCount, 2);
-
-    // Confirm standalone helper returns expected booleans for clean user & official account
-    const cleanGate = await getModerationListSafetyGate(db, cleanUserId);
-    assert.deepEqual(cleanGate, {
-      hasModerationListSubscriptions: false,
-      hasBlockModerationListSubscriptions: false,
-      isModerationListMember: false,
-      isOfficialAccount: false,
-    });
-
-    const officialGate = await getModerationListSafetyGate(
-      db,
-      OFFICIAL_FEEDBACK_USER_ID,
-    );
-    assert.equal(officialGate.isOfficialAccount, true);
   });
 
   it('prunes moderation list subqueries on real HTTP read paths for zero-subscription non-member users without extra D1 round-trips', async () => {

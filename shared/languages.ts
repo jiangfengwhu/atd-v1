@@ -53,9 +53,6 @@ const LANGUAGE_BY_CODE = new Map<string, LanguageOption>(
   SUPPORTED_LANGUAGES.map((item) => [item.code, item]),
 );
 
-export const SUPPORTED_LANGUAGE_CODES: readonly PostLanguageCode[] =
-  SUPPORTED_LANGUAGES.map((item) => item.code);
-
 const BCP47_LANG_REGEX = /^([a-z]{2})(?:[-_][a-z0-9]{2,8})*$/;
 
 export function normalizeLanguageCode(raw: unknown): PostLanguageCode | null {
@@ -69,12 +66,6 @@ export function normalizeLanguageCode(raw: unknown): PostLanguageCode | null {
   if (!match) return null;
   const base = match[1];
   return LANGUAGE_BY_CODE.has(base) ? (base as PostLanguageCode) : null;
-}
-
-export function isSupportedLanguageCode(
-  value: unknown,
-): value is PostLanguageCode {
-  return normalizeLanguageCode(value) !== null;
 }
 
 export function getLanguageOption(

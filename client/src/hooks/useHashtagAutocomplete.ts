@@ -64,11 +64,6 @@ async function fetchTopicPool(): Promise<TopicPoolCache> {
   return inflightTopicPoolRequest;
 }
 
-export function clearHashtagTopicPoolCache(): void {
-  topicPoolCache = null;
-  inflightTopicPoolRequest = null;
-}
-
 export interface UseHashtagAutocompleteOptions {
   value: string;
   onChange: (nextValue: string) => void;

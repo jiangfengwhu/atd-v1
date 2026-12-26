@@ -29,15 +29,6 @@ export const USER_LIST_REPLIES_POLICY_OPTIONS: readonly UserListRepliesPolicyOpt
     },
   ];
 
-export function getUserListRepliesPolicyLabel(
-  policy: UserListRepliesPolicy | null | undefined,
-): string {
-  const matched = USER_LIST_REPLIES_POLICY_OPTIONS.find(
-    (item) => item.value === policy,
-  );
-  return matched?.label ?? USER_LIST_REPLIES_POLICY_OPTIONS[0].label;
-}
-
 export function getUserListRepliesPolicyShortLabel(
   policy: UserListRepliesPolicy | null | undefined,
 ): string {
