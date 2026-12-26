@@ -1,5 +1,6 @@
 import { CornerDownRight, Loader2 } from 'lucide-react';
 import * as React from 'react';
+import { EmojiPickerPopover } from '@/components/EmojiPickerPopover';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import { Button } from '@/components/ui/button';
 
@@ -17,6 +18,7 @@ export const InlineReplyComposer = React.memo(function InlineReplyComposer({
   onSubmitReply,
 }: InlineReplyComposerProps) {
   const [replyText, setReplyText] = React.useState('');
+  const replyTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
 
   const submitDraft = React.useCallback(async () => {
     if (submitting) return;
@@ -48,6 +50,7 @@ export const InlineReplyComposer = React.memo(function InlineReplyComposer({
       <CornerDownRight className="mt-2.5 h-3.5 w-3.5 shrink-0 text-ink-muted" />
       <div className="min-w-0 flex-1 rounded-xl border border-line-strong bg-surface p-2.5 transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
         <MentionTextarea
+          textareaRef={replyTextareaRef}
           testId="reply-mention-textarea"
           ariaLabel={`回复 @${replyToNickname}`}
           value={replyText}
@@ -64,9 +67,20 @@ export const InlineReplyComposer = React.memo(function InlineReplyComposer({
           popoverClassName="mt-12"
         />
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-2">
-          <span className="text-[11px] text-ink-muted">
-            支持 @提及 · Cmd+Enter 发送
-          </span>
+          <div className="flex items-center gap-2">
+            <EmojiPickerPopover
+              value={replyText}
+              onChange={setReplyText}
+              textareaRef={replyTextareaRef}
+              maxLength={1000}
+              disabled={submitting}
+              variant="compact"
+              testIdPrefix="reply-emoji"
+            />
+            <span className="text-[11px] text-ink-muted">
+              支持 @提及 / #话题 · Cmd+Enter 发送
+            </span>
+          </div>
           <div className="flex items-center gap-1.5">
             <Button
               type="button"

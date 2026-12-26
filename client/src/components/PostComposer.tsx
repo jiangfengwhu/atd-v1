@@ -38,6 +38,11 @@ import {
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ComposerPublishSettingsPopover } from '@/components/ComposerPublishSettingsPopover';
+import { EmojiPickerPopover } from '@/components/EmojiPickerPopover';
+import {
+  HashtagPopover,
+  useHashtagPopoverPlacement,
+} from '@/components/HashtagPopover';
 import {
   MentionPopover,
   useMentionPopoverPlacement,
@@ -57,6 +62,7 @@ import { UserHoverCard } from '@/components/UserHoverCard';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
+import { useHashtagAutocomplete } from '@/hooks/useHashtagAutocomplete';
 import { useThreadMediaUploadQueues } from '@/hooks/useMediaUploadQueue';
 import { useMentionAutocomplete } from '@/hooks/useMentionAutocomplete';
 import { useRequireAltTextPreference } from '@/lib/accessibilityPreferences';
@@ -1860,6 +1866,7 @@ export function PostComposer({
     activeMentionIndex,
     setActiveMentionIndex,
     syncMentionTrigger,
+    closeMentionPopover,
     resetMentionState,
     insertMention,
     handleKeyDown: handleMentionKeyDown,
@@ -1875,8 +1882,53 @@ export function PostComposer({
     onSubmitShortcut: handleSubmitShortcut,
   });
 
+  const {
+    hashtagTrigger,
+    hashtagCandidates,
+    hashtagLoading,
+    activeHashtagIndex,
+    setActiveHashtagIndex,
+    syncHashtagTrigger,
+    closeHashtagPopover,
+    resetHashtagState,
+    insertHashtag,
+    handleKeyDown: handleHashtagKeyDown,
+    handleKeyUp: handleHashtagKeyUp,
+    handleClick: handleHashtagClick,
+    handleBlur: handleHashtagBlur,
+    handleCompositionStart: handleHashtagCompositionStart,
+    handleCompositionEnd: handleHashtagCompositionEnd,
+  } = useHashtagAutocomplete({
+    value: content,
+    onChange: setContent,
+    textareaRef,
+    maxLength: 5000,
+    disabled: submitting,
+  });
+
+  const syncComposerAutocompleteTriggers = React.useCallback(
+    (nextValue: string, caretPos: number | null) => {
+      syncMentionTrigger(nextValue, caretPos);
+      const nextHashtag = syncHashtagTrigger(nextValue, caretPos);
+      if (nextHashtag) {
+        closeMentionPopover();
+      }
+    },
+    [syncMentionTrigger, syncHashtagTrigger, closeMentionPopover],
+  );
+
+  React.useEffect(() => {
+    if (mentionTrigger !== null && hashtagTrigger !== null) {
+      closeHashtagPopover();
+    }
+  }, [mentionTrigger, hashtagTrigger, closeHashtagPopover]);
+
   const textareaId = compact ? 'inline-post-content' : 'dialog-post-content';
   const isMentionPopoverOpen = mentionTrigger !== null;
+  const isHashtagPopoverOpen = !isMentionPopoverOpen && hashtagTrigger !== null;
+  const isAutocompletePopoverOpen =
+    isMentionPopoverOpen || isHashtagPopoverOpen;
+
   const {
     popoverRef: mentionPopoverRef,
     placement: mentionPopoverPlacement,
@@ -1890,6 +1942,54 @@ export function PostComposer({
     activeIndex: activeMentionIndex,
     idPrefix: textareaId,
   });
+
+  const {
+    popoverRef: hashtagPopoverRef,
+    placement: hashtagPopoverPlacement,
+    listboxId: hashtagListboxId,
+    getOptionId: getHashtagOptionId,
+    activeDescendantId: hashtagActiveDescendantId,
+  } = useHashtagPopoverPlacement({
+    anchorRef: textareaRef,
+    isOpen: isHashtagPopoverOpen,
+    candidates: hashtagCandidates,
+    activeIndex: activeHashtagIndex,
+    idPrefix: textareaId,
+  });
+
+  const handleComposerKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (isHashtagPopoverOpen && handleHashtagKeyDown(e)) {
+        return;
+      }
+      handleMentionKeyDown(e);
+    },
+    [isHashtagPopoverOpen, handleHashtagKeyDown, handleMentionKeyDown],
+  );
+
+  const handleComposerKeyUp = React.useCallback(
+    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      handleMentionKeyUp(e);
+      handleHashtagKeyUp(e);
+    },
+    [handleMentionKeyUp, handleHashtagKeyUp],
+  );
+
+  const handleComposerClick = React.useCallback(
+    (e: React.MouseEvent<HTMLTextAreaElement>) => {
+      handleMentionClick(e);
+      handleHashtagClick(e);
+    },
+    [handleMentionClick, handleHashtagClick],
+  );
+
+  const handleComposerCompositionEnd = React.useCallback(
+    (e: React.CompositionEvent<HTMLTextAreaElement>) => {
+      handleHashtagCompositionEnd(e);
+      syncMentionTrigger(e.currentTarget.value, e.currentTarget.selectionStart);
+    },
+    [handleHashtagCompositionEnd, syncMentionTrigger],
+  );
 
   const syncBackdropScroll = React.useCallback(() => {
     if (backdropRef.current && textareaRef.current) {
@@ -2080,6 +2180,7 @@ export function PostComposer({
     setIsDragging(false);
     setError(null);
     resetMentionState();
+    resetHashtagState();
     if (isMultiDraftMode && userId) {
       const currentActiveId = draftStateRef.current.activeDraftId;
       if (currentActiveId) {
@@ -2123,6 +2224,7 @@ export function PostComposer({
     );
     setError(null);
     resetMentionState();
+    resetHashtagState();
     if (isMultiDraftMode && userId) {
       const currentActiveId = draftStateRef.current.activeDraftId;
       if (currentActiveId) {
@@ -2148,6 +2250,7 @@ export function PostComposer({
     deleteCloudDraftFireAndForget,
     applyDraftFields,
     resetMentionState,
+    resetHashtagState,
     quotedPost?.visibility,
     isMultiDraftMode,
     userId,
@@ -2327,6 +2430,7 @@ export function PostComposer({
       return;
     }
     resetMentionState();
+    resetHashtagState();
     setCropTargetId(null);
     setImageNotice(null);
     setActivePostIndex(index);
@@ -2352,6 +2456,7 @@ export function PostComposer({
       setPublishSettingsOpen(false);
     }
     resetMentionState();
+    resetHashtagState();
     setCropTargetId(null);
     setImageNotice(null);
     setError(null);
@@ -2370,6 +2475,7 @@ export function PostComposer({
       threadQueues.disposePost(target.id);
     }
     resetMentionState();
+    resetHashtagState();
     setCropTargetId(null);
     setImageNotice(null);
     setError(null);
@@ -3649,22 +3755,35 @@ export function PostComposer({
                 ref={textareaRef}
                 id={textareaId}
                 role="combobox"
-                aria-expanded={isMentionPopoverOpen}
+                aria-expanded={isAutocompletePopoverOpen}
                 aria-controls={
-                  isMentionPopoverOpen ? mentionListboxId : undefined
+                  isMentionPopoverOpen
+                    ? mentionListboxId
+                    : isHashtagPopoverOpen
+                      ? hashtagListboxId
+                      : undefined
                 }
                 aria-autocomplete="list"
-                aria-activedescendant={mentionActiveDescendantId}
+                aria-activedescendant={
+                  isMentionPopoverOpen
+                    ? mentionActiveDescendantId
+                    : isHashtagPopoverOpen
+                      ? hashtagActiveDescendantId
+                      : undefined
+                }
                 aria-label="动态正文"
                 value={content}
                 onScroll={syncBackdropScroll}
                 onChange={(e) => {
                   const nextVal = e.target.value;
                   setContent(nextVal);
-                  syncMentionTrigger(nextVal, e.target.selectionStart);
+                  syncComposerAutocompleteTriggers(
+                    nextVal,
+                    e.target.selectionStart,
+                  );
                   syncBackdropScroll();
                 }}
-                onClick={handleMentionClick}
+                onClick={handleComposerClick}
                 onFocus={(e) => {
                   if (
                     autoPrefilledTextRef.current &&
@@ -3674,12 +3793,15 @@ export function PostComposer({
                     e.currentTarget.setSelectionRange(end, end);
                   }
                 }}
-                onKeyUp={handleMentionKeyUp}
+                onKeyUp={handleComposerKeyUp}
                 onBlur={() => {
                   handleMentionBlur();
+                  handleHashtagBlur();
                   flushPendingDraftSave();
                 }}
-                onKeyDown={handleMentionKeyDown}
+                onKeyDown={handleComposerKeyDown}
+                onCompositionStart={handleHashtagCompositionStart}
+                onCompositionEnd={handleComposerCompositionEnd}
                 maxLength={5000}
                 autoFocus={autoFocus}
                 placeholder={placeholder}
@@ -3706,6 +3828,20 @@ export function PostComposer({
                 onSelect={insertMention}
                 className="right-0 max-w-none"
                 emptyText="未找到匹配用户，可直接发布保留文本"
+              />
+
+              <HashtagPopover
+                open={isHashtagPopoverOpen}
+                popoverRef={hashtagPopoverRef}
+                listboxId={hashtagListboxId}
+                placement={hashtagPopoverPlacement}
+                candidates={hashtagCandidates}
+                loading={hashtagLoading}
+                activeIndex={activeHashtagIndex}
+                getOptionId={getHashtagOptionId}
+                onActiveIndexChange={setActiveHashtagIndex}
+                onSelect={insertHashtag}
+                className="right-0 max-w-none"
               />
             </div>
 
@@ -4389,9 +4525,9 @@ export function PostComposer({
 
                   <div
                     data-testid="composer-primary-toolbar"
-                    className="flex flex-nowrap items-center justify-between gap-1.5 sm:gap-2"
+                    className="flex flex-nowrap items-center justify-between gap-1 sm:flex-wrap sm:gap-2"
                   >
-                    <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
+                    <div className="flex min-w-0 items-center gap-0.5 sm:gap-1.5">
                       <input
                         ref={fileInputRef}
                         type="file"
@@ -4413,7 +4549,7 @@ export function PostComposer({
                         }
                         data-testid="composer-image-picker-button"
                         aria-label="添加图片"
-                        className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full border border-line-subtle bg-surface px-2 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:px-2.5"
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1 rounded-full border border-line-subtle bg-surface text-xs font-medium text-ink-primary transition hover:bg-surface-subtle active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:h-8 sm:w-auto sm:px-2.5"
                       >
                         {uploadingImages ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
@@ -4473,7 +4609,7 @@ export function PostComposer({
                         aria-label={pollEnabled ? '收起投票' : '添加投票'}
                         aria-pressed={pollEnabled}
                         className={cn(
-                          'inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full border px-2 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:px-2.5',
+                          'inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1 rounded-full border text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:h-8 sm:w-auto sm:px-2.5',
                           pollEnabled
                             ? 'border-accent bg-accent-soft text-accent-text'
                             : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
@@ -4503,7 +4639,7 @@ export function PostComposer({
                           });
                         }}
                         className={cn(
-                          'inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full border px-2 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:px-2.5',
+                          'inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1 rounded-full border text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:h-8 sm:w-auto sm:px-2.5',
                           cwEnabled
                             ? 'border-warning-border bg-warning-bg text-warning-fg'
                             : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
@@ -4536,7 +4672,7 @@ export function PostComposer({
                         data-testid="composer-add-thread-post-button"
                         aria-label="添加下一条串联"
                         className={cn(
-                          'inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full border px-2 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:px-2.5',
+                          'inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1 rounded-full border text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:h-8 sm:w-auto sm:px-2.5',
                           isThreadMode
                             ? 'border-accent/50 bg-accent-soft/60 text-accent-text'
                             : 'border-line-subtle bg-surface text-ink-primary hover:border-accent/50 hover:bg-accent-soft hover:text-accent-text',
@@ -4550,9 +4686,23 @@ export function PostComposer({
                           </span>
                         )}
                       </button>
+
+                      <EmojiPickerPopover
+                        value={content}
+                        onChange={setContent}
+                        textareaRef={textareaRef}
+                        maxLength={5000}
+                        disabled={submitting}
+                        variant="toolbar"
+                        align="right"
+                        testIdPrefix="composer-emoji"
+                        onEmojiInserted={() => {
+                          syncBackdropScroll();
+                        }}
+                      />
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+                    <div className="flex shrink-0 items-center gap-1 sm:gap-2">
                       <div
                         title={
                           language
@@ -4560,7 +4710,7 @@ export function PostComposer({
                             : '标记动态语言，用于语言筛选与按语言搜索'
                         }
                         className={cn(
-                          'relative inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full border px-2 text-xs font-medium transition focus-within:ring-2 focus-within:ring-accent/40 sm:px-2.5',
+                          'relative inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-full border px-1.5 text-xs font-medium transition focus-within:ring-2 focus-within:ring-accent/40 sm:h-8 sm:px-2.5',
                           submitting && 'pointer-events-none opacity-50',
                           language
                             ? 'border-accent/50 bg-accent-soft/70 text-accent-text'
@@ -4616,7 +4766,7 @@ export function PostComposer({
                         aria-expanded={publishSettingsOpen}
                         title="发布设置（可见范围、评论与引用权限、定时发布）"
                         className={cn(
-                          'inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full border px-2 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:px-2.5',
+                          'inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-full border px-1.5 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:h-8 sm:px-2.5',
                           publishSettingsOpen || activeSettingsCount > 0
                             ? 'border-accent/50 bg-accent-soft/70 text-accent-text'
                             : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
