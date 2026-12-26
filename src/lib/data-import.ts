@@ -12,13 +12,23 @@ import {
 import { CsvParseError, type ParsedCsvRow, parseCsv } from './csv';
 import type { ExportCsvCategory } from './data-export';
 import {
+  canonicalizeMutedWordContexts,
+  DEFAULT_MUTED_WORD_ACTION,
+  DEFAULT_MUTED_WORD_CONTEXTS,
+  isValidMutedWordAction,
   isValidMutedWordActorScope,
+  isValidMutedWordContext,
   isValidMutedWordTarget,
   MAX_MUTED_WORD_LENGTH,
   MAX_MUTED_WORDS_PER_USER,
+  type MutedWordAction,
   type MutedWordActorScope,
+  type MutedWordContext,
   type MutedWordTarget,
+  normalizeMutedWordAction,
   normalizeMutedWordKeyword,
+  parseMutedWordContexts,
+  serializeMutedWordContexts,
 } from './safety';
 import {
   computeWindowStartIso,
@@ -414,6 +424,8 @@ interface MutedWordsPlan {
     keyword: string;
     target: MutedWordTarget;
     actorScope: MutedWordActorScope;
+    action: MutedWordAction;
+    contexts: MutedWordContext[];
     muteNotifications: boolean;
     expiresAt: string | null;
     isUpdate: boolean;
@@ -1040,11 +1052,20 @@ async function planMutedWordsImport(
     'actor_scope',
     'actorscope',
   ]);
+  const actionIdx = findColumnIndex(parsed.normalizedHeaders, [
+    'action',
+    'filter_action',
+    'filteraction',
+  ]);
+  const contextsIdx = findColumnIndex(parsed.normalizedHeaders, [
+    'contexts',
+    'context',
+  ]);
 
   const nowIso = new Date(nowMs).toISOString();
   const existingRes = await db
     .prepare(
-      `SELECT keyword, target, actor_scope, mute_notifications, expires_at
+      `SELECT keyword, target, actor_scope, action, contexts, mute_notifications, expires_at
        FROM user_muted_words
        WHERE user_id = ?
          AND (expires_at IS NULL OR expires_at > ?)`,
@@ -1054,6 +1075,8 @@ async function planMutedWordsImport(
       keyword: string;
       target: MutedWordTarget;
       actor_scope: MutedWordActorScope;
+      action?: string | null;
+      contexts?: string | null;
       mute_notifications: number;
       expires_at: string | null;
     }>();
@@ -1064,6 +1087,10 @@ async function planMutedWordsImport(
       {
         target: r.target,
         actorScope: r.actor_scope,
+        action: normalizeMutedWordAction(r.action),
+        contextsJson: serializeMutedWordContexts(
+          parseMutedWordContexts(r.contexts),
+        ),
         muteNotifications: Boolean(r.mute_notifications),
         expiresAt: r.expires_at ?? null,
       },
@@ -1077,6 +1104,8 @@ async function planMutedWordsImport(
     keyword: string;
     target: MutedWordTarget;
     actorScope: MutedWordActorScope;
+    action: MutedWordAction;
+    contexts: MutedWordContext[];
     muteNotifications: boolean;
     expiresAt: string | null;
   }> = [];
@@ -1143,6 +1172,81 @@ async function planMutedWordsImport(
       actorScope = rawScope;
     }
 
+    const rawAction = readCell(row, actionIdx).trim().toLowerCase();
+    let action: MutedWordAction = DEFAULT_MUTED_WORD_ACTION;
+    if (rawAction) {
+      if (!isValidMutedWordAction(rawAction)) {
+        issues.push({
+          lineNumber: row.lineNumber,
+          kind: 'failed',
+          identifier: keyword,
+          reason: 'action 无效（支持 hide / warn）',
+        });
+        continue;
+      }
+      action = rawAction;
+    }
+
+    const rawContexts = readCell(row, contextsIdx).trim();
+    let hasExplicitContexts = false;
+    let contexts: MutedWordContext[] = [...DEFAULT_MUTED_WORD_CONTEXTS];
+    if (rawContexts) {
+      let rawTokens: unknown[] | null = null;
+      if (rawContexts.startsWith('[')) {
+        try {
+          const parsedJson: unknown = JSON.parse(rawContexts);
+          if (Array.isArray(parsedJson)) {
+            rawTokens = parsedJson;
+          }
+        } catch {
+          rawTokens = null;
+        }
+      } else {
+        rawTokens = rawContexts
+          .split(/[|,;]+/)
+          .map((item) => item.trim())
+          .filter(Boolean);
+      }
+
+      if (!rawTokens || rawTokens.length === 0) {
+        issues.push({
+          lineNumber: row.lineNumber,
+          kind: 'failed',
+          identifier: keyword,
+          reason:
+            'contexts 无效（支持 home / discover / profile / notifications）',
+        });
+        continue;
+      }
+
+      const validContexts: MutedWordContext[] = [];
+      let hasInvalidContext = false;
+      for (const token of rawTokens) {
+        if (typeof token !== 'string') {
+          hasInvalidContext = true;
+          break;
+        }
+        const normalizedToken = token.trim().toLowerCase();
+        if (!isValidMutedWordContext(normalizedToken)) {
+          hasInvalidContext = true;
+          break;
+        }
+        validContexts.push(normalizedToken);
+      }
+      if (hasInvalidContext || validContexts.length === 0) {
+        issues.push({
+          lineNumber: row.lineNumber,
+          kind: 'failed',
+          identifier: keyword,
+          reason:
+            'contexts 无效（支持 home / discover / profile / notifications）',
+        });
+        continue;
+      }
+      contexts = canonicalizeMutedWordContexts(validContexts);
+      hasExplicitContexts = true;
+    }
+
     const optionFields = parseMuteOptionFields({
       row,
       normalizedHeaders: parsed.normalizedHeaders,
@@ -1157,12 +1261,18 @@ async function planMutedWordsImport(
       continue;
     }
 
+    const muteNotifications = hasExplicitContexts
+      ? contexts.includes('notifications')
+      : optionFields.value.muteNotifications;
+
     validCandidates.push({
       lineNumber: row.lineNumber,
       keyword,
       target,
       actorScope,
-      muteNotifications: optionFields.value.muteNotifications,
+      action,
+      contexts,
+      muteNotifications,
       expiresAt: optionFields.value.expiresAt,
     });
   }
@@ -1191,10 +1301,13 @@ async function planMutedWordsImport(
     }
     desiredKeywords.add(item.keyword);
 
+    const itemContextsJson = serializeMutedWordContexts(item.contexts);
     if (existing) {
       if (
         existing.target === item.target &&
         existing.actorScope === item.actorScope &&
+        existing.action === item.action &&
+        existing.contextsJson === itemContextsJson &&
         existing.muteNotifications === item.muteNotifications &&
         existing.expiresAt === item.expiresAt
       ) {
@@ -1211,6 +1324,8 @@ async function planMutedWordsImport(
         keyword: item.keyword,
         target: item.target,
         actorScope: item.actorScope,
+        action: item.action,
+        contexts: item.contexts,
         muteNotifications: item.muteNotifications,
         expiresAt: item.expiresAt,
         isUpdate: true,
@@ -1221,6 +1336,8 @@ async function planMutedWordsImport(
         keyword: item.keyword,
         target: item.target,
         actorScope: item.actorScope,
+        action: item.action,
+        contexts: item.contexts,
         muteNotifications: item.muteNotifications,
         expiresAt: item.expiresAt,
         isUpdate: false,
@@ -1899,12 +2016,14 @@ export async function executeCategoryCsvImport(
           db
             .prepare(
               `INSERT INTO user_muted_words (
-                 id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at
+                 id, user_id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
                )
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(user_id, keyword) DO UPDATE SET
                  target = excluded.target,
                  actor_scope = excluded.actor_scope,
+                 action = excluded.action,
+                 contexts = excluded.contexts,
                  mute_notifications = excluded.mute_notifications,
                  expires_at = excluded.expires_at,
                  created_at = excluded.created_at`,
@@ -1915,6 +2034,8 @@ export async function executeCategoryCsvImport(
               item.keyword,
               item.target,
               item.actorScope,
+              item.action,
+              serializeMutedWordContexts(item.contexts),
               item.muteNotifications ? 1 : 0,
               item.expiresAt,
               nowIso,

@@ -324,6 +324,25 @@ export const PostCard = React.memo(function PostCard({
   }, [imagesKey]);
   const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
   const [cwExpandedKey, setCwExpandedKey] = React.useState<string | null>(null);
+  const [mutedWordExpandedKey, setMutedWordExpandedKey] = React.useState<
+    string | null
+  >(null);
+
+  const filteredBy = post.filteredBy ?? [];
+  const hasMutedWordWarning = filteredBy.length > 0;
+  const mutedWordKeywords = React.useMemo(
+    () => Array.from(new Set(filteredBy.map((item) => item.keyword))),
+    [filteredBy],
+  );
+  const mutedWordKey = `${post.id}:${filteredBy.map((item) => item.ruleId).join(',')}`;
+  const mutedWordExpanded = mutedWordExpandedKey === mutedWordKey;
+  const mutedWordWarningText = React.useMemo(
+    () =>
+      mutedWordKeywords.length > 0
+        ? `已命中屏蔽词「${mutedWordKeywords.join('、')}」`
+        : '已命中屏蔽词规则',
+    [mutedWordKeywords],
+  );
 
   const contentWarning = (post.contentWarning ?? '').trim();
   const hasContentWarning = contentWarning.length > 0;
@@ -687,7 +706,23 @@ export const PostCard = React.memo(function PostCard({
             </div>
           </div>
 
-          {hasContentWarning && (
+          {hasMutedWordWarning && (
+            <ContentWarningBanner
+              label="屏蔽词折叠："
+              warning={mutedWordWarningText}
+              expanded={mutedWordExpanded}
+              onToggle={() =>
+                setMutedWordExpandedKey((prev) =>
+                  prev === mutedWordKey ? null : mutedWordKey,
+                )
+              }
+              bannerTestId="muted-word-warning-banner"
+              textTestId="muted-word-warning-text"
+              toggleTestId="muted-word-warning-toggle"
+            />
+          )}
+
+          {(!hasMutedWordWarning || mutedWordExpanded) && hasContentWarning && (
             <ContentWarningBanner
               warning={contentWarning}
               expanded={cwExpanded}
@@ -697,93 +732,94 @@ export const PostCard = React.memo(function PostCard({
             />
           )}
 
-          {(!hasContentWarning || cwExpanded) && (
-            <>
-              {/* Post Body with inline clickable #hashtags and @mentions */}
-              <p className="line-clamp-5 whitespace-pre-wrap text-[14px] leading-relaxed text-ink-primary">
-                <HashtagText
-                  content={post.content}
-                  mentions={post.mentions}
-                  parsedNodes={parsedContent.nodes}
-                  onSelectTag={onSelectTag}
-                  onSelectMention={
-                    onOpenAuthor ? handleSelectMention : undefined
-                  }
-                />
-              </p>
-
-              {/* Fallback Tags (for legacy posts whose tags weren't written inline) */}
-              {fallbackTags.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {fallbackTags.slice(0, 4).map((tag) => (
-                    <a
-                      key={tag}
-                      href={buildTopicHref(tag)}
-                      onClick={(e) => {
-                        if (!onSelectTag) return;
-                        e.stopPropagation();
-                        handleClientNavigation(e, () => onSelectTag(tag, e));
-                      }}
-                      className="relative z-[1] inline-flex items-center gap-0.5 rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-medium text-accent-text transition hover:bg-accent-soft"
-                    >
-                      <Hash className="h-2.5 w-2.5" />
-                      {tag}
-                    </a>
-                  ))}
-                </div>
-              )}
-
-              {/* Media Images or Poll */}
-              {post.poll ? (
-                <React.Suspense
-                  fallback={
-                    <div
-                      aria-hidden="true"
-                      className="h-32 animate-pulse rounded-2xl border border-line-subtle bg-surface-subtle"
-                    />
-                  }
-                >
-                  <LazyPostPollCard
-                    postId={post.id}
-                    poll={post.poll}
-                    isAuthenticated={Boolean(currentUserId)}
-                    onRequireAuth={onRequireAuth}
-                    onPollUpdated={onPollUpdated}
-                    onToast={onToast}
+          {(!hasMutedWordWarning || mutedWordExpanded) &&
+            (!hasContentWarning || cwExpanded) && (
+              <>
+                {/* Post Body with inline clickable #hashtags and @mentions */}
+                <p className="line-clamp-5 whitespace-pre-wrap text-[14px] leading-relaxed text-ink-primary">
+                  <HashtagText
+                    content={post.content}
+                    mentions={post.mentions}
+                    parsedNodes={parsedContent.nodes}
+                    onSelectTag={onSelectTag}
+                    onSelectMention={
+                      onOpenAuthor ? handleSelectMention : undefined
+                    }
                   />
-                </React.Suspense>
-              ) : postImages.length > 0 && !shouldFallbackToLinkPreview ? (
-                <PostImagesGrid
-                  key={imagesKey || post.id}
-                  images={postImages}
-                  fallbackAlt={post.content.slice(0, 40) || '动态配图'}
-                  variant="card"
-                  isSensitive={Boolean(post.isSensitive)}
-                  isPriorityLcp={isPriorityLcp}
-                  onAllImagesError={handleAllImagesError}
-                />
-              ) : primaryPreviewUrl ? (
-                <LinkPreview
-                  url={primaryPreviewUrl}
-                  compact
-                  className="relative z-[1]"
-                />
-              ) : null}
+                </p>
 
-              {/* Embedded Quoted Post (Single-level) */}
-              {post.quotedPost && (
-                <QuotedPostCard
-                  quotedPost={post.quotedPost}
-                  onOpenPost={onOpen}
-                  quotingPostId={post.id}
-                  quotingPostAuthorId={post.author.id}
-                  currentUserId={currentUserId}
-                  onDetachQuote={onDetachQuote}
-                  onRestoreQuote={onRestoreQuote}
-                />
-              )}
-            </>
-          )}
+                {/* Fallback Tags (for legacy posts whose tags weren't written inline) */}
+                {fallbackTags.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {fallbackTags.slice(0, 4).map((tag) => (
+                      <a
+                        key={tag}
+                        href={buildTopicHref(tag)}
+                        onClick={(e) => {
+                          if (!onSelectTag) return;
+                          e.stopPropagation();
+                          handleClientNavigation(e, () => onSelectTag(tag, e));
+                        }}
+                        className="relative z-[1] inline-flex items-center gap-0.5 rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-medium text-accent-text transition hover:bg-accent-soft"
+                      >
+                        <Hash className="h-2.5 w-2.5" />
+                        {tag}
+                      </a>
+                    ))}
+                  </div>
+                )}
+
+                {/* Media Images or Poll */}
+                {post.poll ? (
+                  <React.Suspense
+                    fallback={
+                      <div
+                        aria-hidden="true"
+                        className="h-32 animate-pulse rounded-2xl border border-line-subtle bg-surface-subtle"
+                      />
+                    }
+                  >
+                    <LazyPostPollCard
+                      postId={post.id}
+                      poll={post.poll}
+                      isAuthenticated={Boolean(currentUserId)}
+                      onRequireAuth={onRequireAuth}
+                      onPollUpdated={onPollUpdated}
+                      onToast={onToast}
+                    />
+                  </React.Suspense>
+                ) : postImages.length > 0 && !shouldFallbackToLinkPreview ? (
+                  <PostImagesGrid
+                    key={imagesKey || post.id}
+                    images={postImages}
+                    fallbackAlt={post.content.slice(0, 40) || '动态配图'}
+                    variant="card"
+                    isSensitive={Boolean(post.isSensitive)}
+                    isPriorityLcp={isPriorityLcp}
+                    onAllImagesError={handleAllImagesError}
+                  />
+                ) : primaryPreviewUrl ? (
+                  <LinkPreview
+                    url={primaryPreviewUrl}
+                    compact
+                    className="relative z-[1]"
+                  />
+                ) : null}
+
+                {/* Embedded Quoted Post (Single-level) */}
+                {post.quotedPost && (
+                  <QuotedPostCard
+                    quotedPost={post.quotedPost}
+                    onOpenPost={onOpen}
+                    quotingPostId={post.id}
+                    quotingPostAuthorId={post.author.id}
+                    currentUserId={currentUserId}
+                    onDetachQuote={onDetachQuote}
+                    onRestoreQuote={onRestoreQuote}
+                  />
+                )}
+              </>
+            )}
 
           {hasThread && (
             <div className="pt-0.5">

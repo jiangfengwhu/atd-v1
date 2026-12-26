@@ -387,4 +387,135 @@ test.describe('Muted words & topics management UI and feed filtering', () => {
       await ctxAuthor.dispose();
     }
   });
+
+  test('Muted words warn action folds post with expand/collapse toggle and respects context scope', async ({
+    page,
+    playwright,
+    baseURL,
+  }) => {
+    const origin = baseURL || 'http://127.0.0.1:8787';
+    const ctxAuthor = await playwright.request.newContext({ baseURL: origin });
+
+    const uniq = `${Date.now().toString(36)}w`;
+    const warnWord = `剧透警告${uniq}`;
+    const warnPostText = `最新一集深度解析：${warnWord} 隐藏结局全流程复盘`;
+    const normalPostText = `普通日常动态 ${uniq}`;
+
+    try {
+      const author = await loginApiUser(
+        ctxAuthor,
+        makeEmail('mw-warn-author'),
+        `WarnAuthor_${uniq.slice(-4)}`,
+      );
+
+      for (const content of [warnPostText, normalPostText]) {
+        const res = await ctxAuthor.post('/api/posts', {
+          data: { content },
+        });
+        expect(res.status()).toBe(201);
+      }
+
+      await page.setViewportSize({ width: 1280, height: 840 });
+      await loginPageUser(
+        page,
+        makeEmail('mw-warn-viewer'),
+        `WarnViewer_${uniq.slice(-4)}`,
+      );
+
+      // Open SafetyListsDialog -> 屏蔽词 tab
+      await page.locator('nav[aria-label="主导航"] a[href="/profile"]').click();
+      await page.locator('[data-testid="profile-more-actions-btn"]').click();
+      await page.locator('[data-testid="profile-safety-lists-btn"]').click();
+
+      const dialog = page.locator('[data-testid="safety-lists-dialog"]');
+      await expect(dialog).toBeVisible();
+      await dialog.locator('[data-testid="safety-tab-words"]').click();
+
+      // Create warn rule scoped ONLY to discover (uncheck home & profile)
+      await dialog.locator('[data-testid="muted-word-input"]').fill(warnWord);
+      await dialog
+        .locator('[data-testid="muted-word-action-select"]')
+        .selectOption('warn');
+      await dialog.locator('[data-testid="muted-word-context-home"]').uncheck();
+      await dialog
+        .locator('[data-testid="muted-word-context-profile"]')
+        .uncheck();
+      await dialog.locator('[data-testid="muted-word-submit-btn"]').click();
+
+      const list = dialog.locator('[data-testid="muted-words-list"]');
+      await expect(list).toContainText(warnWord);
+      await expect(list).toContainText('折叠警告');
+      await expect(list).toContainText('发现');
+
+      // Capture screenshot of SafetyListsDialog with action selector, contexts checkboxes, and badges
+      await page.screenshot({
+        path: '/tmp/muted-words-dialog-v2.png',
+      });
+
+      // Verify edit backfill preserves action='warn' and contexts=['discover']
+      const warnItem = dialog
+        .locator('[data-testid="muted-word-item"]')
+        .filter({ hasText: warnWord });
+      await warnItem.locator('[data-testid="muted-word-edit-btn"]').click();
+      await expect(
+        dialog.locator('[data-testid="muted-word-action-select"]'),
+      ).toHaveValue('warn');
+      await expect(
+        dialog.locator('[data-testid="muted-word-context-discover"]'),
+      ).toBeChecked();
+      await expect(
+        dialog.locator('[data-testid="muted-word-context-home"]'),
+      ).not.toBeChecked();
+      await expect(
+        dialog.locator('[data-testid="muted-word-context-profile"]'),
+      ).not.toBeChecked();
+      await dialog
+        .locator('[data-testid="muted-word-cancel-edit-btn"]')
+        .click();
+
+      // Navigate to Discover feed -> post is folded behind muted-word-warning-banner
+      await page.goto('/', { waitUntil: 'networkidle' });
+      await expect(page.getByText(normalPostText)).toBeVisible({
+        timeout: 10000,
+      });
+
+      const warnBanner = page
+        .locator('[data-testid="muted-word-warning-banner"]')
+        .filter({ hasText: warnWord });
+      await expect(warnBanner).toBeVisible({ timeout: 10000 });
+      await expect(warnBanner).toContainText(`已命中屏蔽词「${warnWord}」`);
+      await expect(page.getByText(warnPostText)).toHaveCount(0);
+
+      await page.screenshot({
+        path: '/tmp/muted-words-warn-collapsed.png',
+      });
+
+      // Expand folded post -> body becomes visible
+      await warnBanner
+        .locator('[data-testid="muted-word-warning-toggle"]')
+        .click();
+      await expect(page.getByText(warnPostText)).toBeVisible();
+
+      await page.screenshot({
+        path: '/tmp/muted-words-warn-expanded.png',
+      });
+
+      // Collapse again -> body hidden
+      await warnBanner
+        .locator('[data-testid="muted-word-warning-toggle"]')
+        .click();
+      await expect(page.getByText(warnPostText)).toHaveCount(0);
+
+      // Visit Author's Profile -> context 'profile' was unchecked, so post is directly visible without banner
+      await page.goto(`/users/${author.id}`, { waitUntil: 'networkidle' });
+      await expect(page.getByText(warnPostText)).toBeVisible({
+        timeout: 10000,
+      });
+      await expect(
+        page.locator('[data-testid="muted-word-warning-banner"]'),
+      ).toHaveCount(0);
+    } finally {
+      await ctxAuthor.dispose();
+    }
+  });
 });

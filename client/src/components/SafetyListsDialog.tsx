@@ -47,7 +47,9 @@ import {
   type BlockedUserItem,
   type MutedThreadItem,
   type MutedUserItem,
+  type MutedWordAction,
   type MutedWordActorScope,
+  type MutedWordContext,
   type MutedWordItem,
   type MutedWordTarget,
   type PostSubscriptionPolicy,
@@ -79,6 +81,74 @@ const ACTOR_SCOPE_LABELS: Record<MutedWordActorScope, string> = {
   all: '全部用户',
   exclude_following: '排除已关注',
 };
+
+const ACTION_LABELS: Record<MutedWordAction, string> = {
+  warn: '折叠警告',
+  hide: '彻底隐藏',
+};
+
+const CONTEXT_OPTIONS: Array<{
+  value: MutedWordContext;
+  label: string;
+  shortLabel: string;
+  testId: string;
+}> = [
+  {
+    value: 'home',
+    label: '首页关注与列表',
+    shortLabel: '首页',
+    testId: 'muted-word-context-home',
+  },
+  {
+    value: 'discover',
+    label: '发现与搜索',
+    shortLabel: '发现',
+    testId: 'muted-word-context-discover',
+  },
+  {
+    value: 'profile',
+    label: '个人主页',
+    shortLabel: '主页',
+    testId: 'muted-word-context-profile',
+  },
+  {
+    value: 'notifications',
+    label: '通知',
+    shortLabel: '通知',
+    testId: 'muted-word-notifications-checkbox',
+  },
+];
+
+const DEFAULT_FORM_CONTEXTS: MutedWordContext[] = [
+  'home',
+  'discover',
+  'profile',
+];
+
+function getRuleContexts(rule: MutedWordItem): MutedWordContext[] {
+  const base =
+    Array.isArray(rule.contexts) && rule.contexts.length > 0
+      ? rule.contexts
+      : DEFAULT_FORM_CONTEXTS;
+  const set = new Set<MutedWordContext>(base);
+  if (rule.muteNotifications) {
+    set.add('notifications');
+  } else {
+    set.delete('notifications');
+  }
+  return CONTEXT_OPTIONS.map((opt) => opt.value).filter((ctx) => set.has(ctx));
+}
+
+function formatRuleFeedContextsSummary(rule: MutedWordItem): string {
+  const activeFeedContexts = CONTEXT_OPTIONS.filter(
+    (opt) =>
+      opt.value !== 'notifications' &&
+      (rule.contexts?.includes(opt.value) ?? true),
+  );
+  if (activeFeedContexts.length === 0) return '';
+  if (activeFeedContexts.length === 3) return '全信息流';
+  return activeFeedContexts.map((opt) => opt.shortLabel).join(' / ');
+}
 
 function formatRemainingExpiry(expiresAt: string | null): string {
   if (!expiresAt) return '永久';
@@ -263,8 +333,10 @@ export function SafetyListsPanel({
   const [wordTarget, setWordTarget] = React.useState<MutedWordTarget>('both');
   const [wordActorScope, setWordActorScope] =
     React.useState<MutedWordActorScope>('all');
-  const [wordMuteNotifications, setWordMuteNotifications] =
-    React.useState(false);
+  const [wordAction, setWordAction] = React.useState<MutedWordAction>('hide');
+  const [wordContexts, setWordContexts] = React.useState<MutedWordContext[]>(
+    DEFAULT_FORM_CONTEXTS,
+  );
   const [wordDurationHours, setWordDurationHours] = React.useState<
     number | null
   >(null);
@@ -277,11 +349,30 @@ export function SafetyListsPanel({
     setWordInput('');
     setWordTarget('both');
     setWordActorScope('all');
-    setWordMuteNotifications(false);
+    setWordAction('hide');
+    setWordContexts(DEFAULT_FORM_CONTEXTS);
     setWordDurationHours(null);
     setEditingRuleId(null);
     setWordFormError(null);
   }, []);
+
+  const handleToggleWordContext = React.useCallback(
+    (ctx: MutedWordContext, checked: boolean) => {
+      setWordContexts((prev) => {
+        const next = new Set(prev);
+        if (checked) {
+          next.add(ctx);
+        } else {
+          next.delete(ctx);
+        }
+        return CONTEXT_OPTIONS.map((opt) => opt.value).filter((item) =>
+          next.has(item),
+        );
+      });
+      if (wordFormError) setWordFormError(null);
+    },
+    [wordFormError],
+  );
 
   const normalizedWordInput = React.useMemo(
     () => wordInput.trim().replace(/^#+/, '').trim().toLowerCase(),
@@ -398,7 +489,13 @@ export function SafetyListsPanel({
     setWordInput(rule.target === 'tag' ? `#${rule.keyword}` : rule.keyword);
     setWordTarget(rule.target);
     setWordActorScope(rule.actorScope);
-    setWordMuteNotifications(rule.muteNotifications);
+    setWordAction(rule.action ?? 'hide');
+    const backfilledContexts = getRuleContexts(rule);
+    setWordContexts(
+      backfilledContexts.length > 0
+        ? backfilledContexts
+        : DEFAULT_FORM_CONTEXTS,
+    );
     setWordDurationHours(inferDurationHours(rule.expiresAt));
     setWordFormError(null);
     setError(null);
@@ -424,6 +521,10 @@ export function SafetyListsPanel({
       setWordFormError(`屏蔽词长度不能超过 ${MAX_MUTED_WORD_LENGTH} 个字符`);
       return;
     }
+    if (wordContexts.length === 0) {
+      setWordFormError('请至少选择一个生效场景');
+      return;
+    }
     const alreadyExists = mutedWords.some(
       (item) => item.keyword === normalized,
     );
@@ -436,11 +537,14 @@ export function SafetyListsPanel({
 
     setWordSubmitting(true);
     try {
+      const muteNotifications = wordContexts.includes('notifications');
       const res = await api.createMutedWord({
         keyword: wordInput,
         target: wordTarget,
         actorScope: wordActorScope,
-        muteNotifications: wordMuteNotifications,
+        action: wordAction,
+        contexts: wordContexts,
+        muteNotifications,
         durationHours: wordDurationHours,
       });
       setMutedWords((prev) => [
@@ -846,7 +950,20 @@ export function SafetyListsPanel({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  <select
+                    value={wordAction}
+                    onChange={(e) =>
+                      setWordAction(e.target.value as MutedWordAction)
+                    }
+                    data-testid="muted-word-action-select"
+                    aria-label="处理方式"
+                    className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                  >
+                    <option value="hide">彻底隐藏</option>
+                    <option value="warn">折叠并提示</option>
+                  </select>
+
                   <select
                     value={wordTarget}
                     onChange={(e) =>
@@ -904,22 +1021,37 @@ export function SafetyListsPanel({
                   </select>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-ink-secondary">
-                    <input
-                      type="checkbox"
-                      checked={wordMuteNotifications}
-                      onChange={(e) =>
-                        setWordMuteNotifications(e.target.checked)
-                      }
-                      data-testid="muted-word-notifications-checkbox"
-                      className="h-3.5 w-3.5 rounded border-line-strong accent-accent"
-                    />
-                    同时静音相关通知
-                  </label>
-                  <span className="text-[11px] text-ink-muted">
-                    已生效 {mutedWords.length} / {maxMutedWords}
-                  </span>
+                <div className="space-y-1.5 pt-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-ink-secondary">
+                      生效场景
+                    </span>
+                    <span className="text-[11px] text-ink-muted">
+                      已生效 {mutedWords.length} / {maxMutedWords}
+                    </span>
+                  </div>
+                  <div
+                    data-testid="muted-word-contexts-group"
+                    className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5"
+                  >
+                    {CONTEXT_OPTIONS.map((opt) => (
+                      <label
+                        key={opt.value}
+                        className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-secondary"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={wordContexts.includes(opt.value)}
+                          onChange={(e) =>
+                            handleToggleWordContext(opt.value, e.target.checked)
+                          }
+                          data-testid={opt.testId}
+                          className="h-3.5 w-3.5 rounded border-line-strong accent-accent"
+                        />
+                        {opt.label}
+                      </label>
+                    ))}
+                  </div>
                 </div>
 
                 {wordFormError && (
@@ -958,12 +1090,31 @@ export function SafetyListsPanel({
                               : rule.keyword}
                           </p>
                           <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+                            <span
+                              data-testid="muted-word-action-badge"
+                              className={cn(
+                                'rounded-md px-1.5 py-0.5 font-medium',
+                                rule.action === 'warn'
+                                  ? 'bg-warning-bg text-warning-fg'
+                                  : 'bg-surface text-ink-secondary',
+                              )}
+                            >
+                              {ACTION_LABELS[rule.action ?? 'hide']}
+                            </span>
                             <span className="rounded-md bg-surface px-1.5 py-0.5 text-ink-secondary">
                               {TARGET_LABELS[rule.target]}
                             </span>
                             <span className="rounded-md bg-surface px-1.5 py-0.5 text-ink-secondary">
                               {ACTOR_SCOPE_LABELS[rule.actorScope]}
                             </span>
+                            {formatRuleFeedContextsSummary(rule) && (
+                              <span
+                                data-testid="muted-word-contexts-badge"
+                                className="rounded-md bg-surface px-1.5 py-0.5 text-ink-secondary"
+                              >
+                                {formatRuleFeedContextsSummary(rule)}
+                              </span>
+                            )}
                             {rule.muteNotifications && (
                               <span className="rounded-md bg-warning-bg px-1.5 py-0.5 text-warning-fg">
                                 静音通知

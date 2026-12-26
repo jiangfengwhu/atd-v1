@@ -83,6 +83,9 @@ export interface BlockState {
 
 export type MutedWordTarget = 'content' | 'tag' | 'both';
 export type MutedWordActorScope = 'all' | 'exclude_following';
+export type MutedWordAction = 'hide' | 'warn';
+export type MutedWordContext =
+  'home' | 'discover' | 'profile' | 'notifications';
 
 export const MUTED_WORD_TARGETS = new Set<MutedWordTarget>([
   'content',
@@ -95,6 +98,27 @@ export const MUTED_WORD_ACTOR_SCOPES = new Set<MutedWordActorScope>([
   'exclude_following',
 ]);
 
+export const MUTED_WORD_ACTIONS = new Set<MutedWordAction>(['hide', 'warn']);
+
+export const MUTED_WORD_CONTEXTS = [
+  'home',
+  'discover',
+  'profile',
+  'notifications',
+] as const satisfies readonly MutedWordContext[];
+
+export const MUTED_WORD_CONTEXT_SET = new Set<MutedWordContext>(
+  MUTED_WORD_CONTEXTS,
+);
+
+export const DEFAULT_MUTED_WORD_ACTION: MutedWordAction = 'hide';
+export const DEFAULT_MUTED_WORD_CONTEXTS: MutedWordContext[] = [
+  ...MUTED_WORD_CONTEXTS,
+];
+export const DEFAULT_MUTED_WORD_CONTEXTS_JSON = JSON.stringify(
+  DEFAULT_MUTED_WORD_CONTEXTS,
+);
+
 export const MAX_MUTED_WORDS_PER_USER = 50;
 export const MAX_MUTED_WORD_LENGTH = 64;
 
@@ -103,16 +127,26 @@ export interface MutedWordRule {
   keyword: string;
   target: MutedWordTarget;
   actorScope: MutedWordActorScope;
+  action: MutedWordAction;
+  contexts: MutedWordContext[];
   muteNotifications: boolean;
   expiresAt: string | null;
   createdAt: string;
 }
 
-interface MutedWordRow {
+export interface PostFilterMatch {
+  ruleId: string;
+  keyword: string;
+  action: MutedWordAction;
+}
+
+export interface MutedWordRow {
   id: string;
   keyword: string;
   target: MutedWordTarget;
   actor_scope: MutedWordActorScope;
+  action?: string | null;
+  contexts?: string | null;
   mute_notifications: number;
   expires_at: string | null;
   created_at: string;
@@ -130,6 +164,69 @@ export function isValidMutedWordActorScope(
   return MUTED_WORD_ACTOR_SCOPES.has(value as MutedWordActorScope);
 }
 
+export function isValidMutedWordAction(
+  value: string,
+): value is MutedWordAction {
+  return MUTED_WORD_ACTIONS.has(value as MutedWordAction);
+}
+
+export function isValidMutedWordContext(
+  value: string,
+): value is MutedWordContext {
+  return MUTED_WORD_CONTEXT_SET.has(value as MutedWordContext);
+}
+
+export function normalizeMutedWordAction(raw: unknown): MutedWordAction {
+  return raw === 'warn' ? 'warn' : DEFAULT_MUTED_WORD_ACTION;
+}
+
+export function canonicalizeMutedWordContexts(
+  contexts: readonly MutedWordContext[],
+): MutedWordContext[] {
+  const unique = new Set<MutedWordContext>(contexts);
+  return MUTED_WORD_CONTEXTS.filter((ctx) => unique.has(ctx));
+}
+
+export function parseMutedWordContexts(raw: unknown): MutedWordContext[] {
+  if (Array.isArray(raw)) {
+    const valid = raw.filter(
+      (item): item is MutedWordContext =>
+        typeof item === 'string' && isValidMutedWordContext(item),
+    );
+    return valid.length > 0
+      ? canonicalizeMutedWordContexts(valid)
+      : [...DEFAULT_MUTED_WORD_CONTEXTS];
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [...DEFAULT_MUTED_WORD_CONTEXTS];
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        const valid = parsed.filter(
+          (item): item is MutedWordContext =>
+            typeof item === 'string' && isValidMutedWordContext(item),
+        );
+        if (valid.length > 0) {
+          return canonicalizeMutedWordContexts(valid);
+        }
+      }
+    } catch {
+      // Fallback to default contexts on malformed JSON
+    }
+  }
+  return [...DEFAULT_MUTED_WORD_CONTEXTS];
+}
+
+export function serializeMutedWordContexts(
+  contexts: readonly MutedWordContext[],
+): string {
+  const canonical = canonicalizeMutedWordContexts(contexts);
+  return JSON.stringify(
+    canonical.length > 0 ? canonical : DEFAULT_MUTED_WORD_CONTEXTS,
+  );
+}
+
 export function normalizeMutedWordKeyword(raw: string): string {
   return raw.trim().replace(/^#+/, '').trim().toLowerCase();
 }
@@ -140,10 +237,56 @@ export function serializeMutedWordRow(row: MutedWordRow): MutedWordRule {
     keyword: row.keyword,
     target: row.target,
     actorScope: row.actor_scope,
+    action: normalizeMutedWordAction(row.action),
+    contexts: parseMutedWordContexts(row.contexts),
     muteNotifications: Boolean(row.mute_notifications),
     expiresAt: row.expires_at ?? null,
     createdAt: row.created_at,
   };
+}
+
+/**
+ * Builds a prepared statement for active (non-expired) muted word rules of a user.
+ */
+export function buildActiveMutedWordsStatement(
+  db: D1Database,
+  userId: string,
+  options?: {
+    nowIso?: string;
+    onlyMuteNotifications?: boolean;
+    action?: MutedWordAction;
+    context?: MutedWordContext;
+  },
+): D1PreparedStatement {
+  const nowIso = options?.nowIso ?? new Date().toISOString();
+  const extraClauses: string[] = [];
+  const params: (string | number)[] = [userId];
+
+  if (options?.onlyMuteNotifications) {
+    extraClauses.push('AND mute_notifications = 1');
+  }
+  if (options?.action) {
+    extraClauses.push('AND action = ?');
+    params.push(options.action);
+  }
+  if (options?.context) {
+    extraClauses.push('AND INSTR(contexts, ?) > 0');
+    params.push(`"${options.context}"`);
+  }
+
+  params.push(nowIso, MAX_MUTED_WORDS_PER_USER);
+
+  return db
+    .prepare(
+      `SELECT id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
+       FROM user_muted_words
+       WHERE user_id = ?
+         ${extraClauses.join('\n         ')}
+         AND (expires_at IS NULL OR expires_at > ?)
+       ORDER BY created_at DESC
+       LIMIT ?`,
+    )
+    .bind(...params);
 }
 
 /**
@@ -152,26 +295,84 @@ export function serializeMutedWordRow(row: MutedWordRow): MutedWordRule {
 export async function getActiveMutedWords(
   db: D1Database,
   userId: string,
-  options?: { nowIso?: string; onlyMuteNotifications?: boolean },
+  options?: {
+    nowIso?: string;
+    onlyMuteNotifications?: boolean;
+    action?: MutedWordAction;
+    context?: MutedWordContext;
+  },
 ): Promise<MutedWordRule[]> {
   if (!userId) return [];
-  const nowIso = options?.nowIso ?? new Date().toISOString();
-  const notifClause = options?.onlyMuteNotifications
-    ? 'AND mute_notifications = 1'
-    : '';
-  const rows = await db
-    .prepare(
-      `SELECT id, keyword, target, actor_scope, mute_notifications, expires_at, created_at
-       FROM user_muted_words
-       WHERE user_id = ?
-         ${notifClause}
-         AND (expires_at IS NULL OR expires_at > ?)
-       ORDER BY created_at DESC
-       LIMIT ?`,
-    )
-    .bind(userId, nowIso, MAX_MUTED_WORDS_PER_USER)
-    .all<MutedWordRow>();
+  const rows = await buildActiveMutedWordsStatement(
+    db,
+    userId,
+    options,
+  ).all<MutedWordRow>();
   return (rows.results ?? []).map(serializeMutedWordRow);
+}
+
+/**
+ * Matches a post in memory against active muted word rules (e.g. action = 'warn').
+ * - Self-authored posts are always exempt.
+ * - Rules with actorScope = 'exclude_following' skip authors in followedAuthorIds.
+ */
+export function matchPostMutedWordRules(params: {
+  rules: readonly MutedWordRule[];
+  viewerId: string;
+  authorId: string;
+  content: string;
+  tags: readonly string[];
+  followedAuthorIds: ReadonlySet<string>;
+  context?: MutedWordContext;
+  action?: MutedWordAction;
+}): PostFilterMatch[] {
+  const {
+    rules,
+    viewerId,
+    authorId,
+    content,
+    tags,
+    followedAuthorIds,
+    context,
+    action,
+  } = params;
+  if (!viewerId || !authorId || viewerId === authorId || rules.length === 0) {
+    return [];
+  }
+
+  const lowerContent = content.toLowerCase();
+  const lowerTags =
+    tags.length > 0 ? new Set(tags.map((tag) => tag.toLowerCase())) : null;
+  const matches: PostFilterMatch[] = [];
+
+  for (const rule of rules) {
+    if (action && rule.action !== action) continue;
+    if (context && !rule.contexts.includes(context)) continue;
+    if (
+      rule.actorScope === 'exclude_following' &&
+      followedAuthorIds.has(authorId)
+    ) {
+      continue;
+    }
+
+    const contentMatched =
+      (rule.target === 'content' || rule.target === 'both') &&
+      lowerContent.includes(rule.keyword);
+    const tagMatched =
+      !contentMatched &&
+      (rule.target === 'tag' || rule.target === 'both') &&
+      Boolean(lowerTags?.has(rule.keyword));
+
+    if (contentMatched || tagMatched) {
+      matches.push({
+        ruleId: rule.id,
+        keyword: rule.keyword,
+        action: rule.action,
+      });
+    }
+  }
+
+  return matches;
 }
 
 /**
@@ -217,7 +418,9 @@ export async function hasActiveMutedWords(
 }
 
 /**
- * Builds a constant-parameter SQL clause hiding posts matching any active muted word rule.
+ * Builds a constant-parameter SQL clause hiding posts matching any active 'hide' muted word rule
+ * for the given browsing context.
+ * - Only rules with action = 'hide' (and matching context when provided) are excluded at SQL level.
  * - Self-authored posts are always preserved.
  * - Rules with actor_scope = 'exclude_following' skip authors followed by viewerId.
  * - Uses INSTR(LOWER(...), mw.keyword) > 0 for literal case-insensitive substring matching
@@ -227,13 +430,21 @@ export function buildPostMutedWordsFilter(
   postAlias: string,
   viewerId: string,
   nowIso: string = new Date().toISOString(),
+  context?: MutedWordContext,
 ): { clauses: string[]; params: string[] } {
+  const contextClause = context
+    ? '\n          AND INSTR(mw.contexts, ?) > 0'
+    : '';
+  const params = context
+    ? [viewerId, viewerId, `"${context}"`, nowIso, viewerId]
+    : [viewerId, viewerId, nowIso, viewerId];
   return {
     clauses: [
       `(${postAlias}.author_id = ? OR NOT EXISTS (
         SELECT 1
         FROM user_muted_words mw
         WHERE mw.user_id = ?
+          AND mw.action = 'hide'${contextClause}
           AND (mw.expires_at IS NULL OR mw.expires_at > ?)
           AND (
             mw.actor_scope = 'all'
@@ -261,12 +472,12 @@ export function buildPostMutedWordsFilter(
           )
       ))`,
     ],
-    params: [viewerId, viewerId, nowIso, viewerId],
+    params,
   };
 }
 
 /**
- * Builds a constant-parameter SQL clause hiding comments or replies matching any active muted word rule.
+ * Builds a constant-parameter SQL clause hiding comments or replies matching any active 'hide' muted word rule.
  * - Self-authored comments/replies are always preserved.
  * - Rules with actor_scope = 'exclude_following' skip authors followed by viewerId.
  * - Uses INSTR(LOWER(...), mw.keyword) > 0 for content/both rules and '#' || mw.keyword for tag rules.
@@ -275,13 +486,21 @@ export function buildCommentMutedWordsFilter(
   commentAlias: string,
   viewerId: string,
   nowIso: string = new Date().toISOString(),
+  context?: MutedWordContext,
 ): { clauses: string[]; params: string[] } {
+  const contextClause = context
+    ? '\n          AND INSTR(mw.contexts, ?) > 0'
+    : '';
+  const params = context
+    ? [viewerId, viewerId, `"${context}"`, nowIso, viewerId]
+    : [viewerId, viewerId, nowIso, viewerId];
   return {
     clauses: [
       `(${commentAlias}.author_id = ? OR NOT EXISTS (
         SELECT 1
         FROM user_muted_words mw
         WHERE mw.user_id = ?
+          AND mw.action = 'hide'${contextClause}
           AND (mw.expires_at IS NULL OR mw.expires_at > ?)
           AND (
             mw.actor_scope = 'all'
@@ -304,7 +523,7 @@ export function buildCommentMutedWordsFilter(
           )
       ))`,
     ],
-    params: [viewerId, viewerId, nowIso, viewerId],
+    params,
   };
 }
 
@@ -366,7 +585,9 @@ export async function shouldSuppressNotificationByMutedWords(
        FROM user_muted_words mw
        LEFT JOIN posts p ON p.id = ?
        WHERE mw.user_id = ?
+         AND mw.action = 'hide'
          AND mw.mute_notifications = 1
+         AND INSTR(mw.contexts, '"notifications"') > 0
          AND (mw.expires_at IS NULL OR mw.expires_at > ?)
          AND ${actorScopeClause}
          AND (
@@ -406,7 +627,7 @@ export async function shouldSuppressNotificationByMutedWords(
 
 /**
  * Builds a constant-parameter SQL clause hiding notifications whose preview or associated post
- * matches any active muted word rule with mute_notifications = 1.
+ * matches any active 'hide' muted word rule with mute_notifications = 1 and matching context.
  * Expects postAlias to be LEFT JOINed on notifications.post_id.
  */
 export function buildNotificationMutedWordsFilter(
@@ -414,6 +635,7 @@ export function buildNotificationMutedWordsFilter(
   postAlias: string,
   recipientId: string,
   nowIso: string = new Date().toISOString(),
+  context: MutedWordContext = 'notifications',
 ): { clauses: string[]; params: string[] } {
   return {
     clauses: [
@@ -421,7 +643,9 @@ export function buildNotificationMutedWordsFilter(
         SELECT 1
         FROM user_muted_words mw
         WHERE mw.user_id = ?
+          AND mw.action = 'hide'
           AND mw.mute_notifications = 1
+          AND INSTR(mw.contexts, ?) > 0
           AND (mw.expires_at IS NULL OR mw.expires_at > ?)
           AND (
             mw.actor_scope = 'all'
@@ -453,7 +677,7 @@ export function buildNotificationMutedWordsFilter(
           )
       )`,
     ],
-    params: [recipientId, nowIso, recipientId],
+    params: [recipientId, `"${context}"`, nowIso, recipientId],
   };
 }
 

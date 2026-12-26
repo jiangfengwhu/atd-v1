@@ -51,9 +51,15 @@ import {
 } from './quote-policy';
 import { normalizeReplyPolicy, type ReplyPolicy } from './reply-policy';
 import {
+  buildActiveMutedWordsStatement,
   buildAuthorVisibilityFilter,
   buildPostMutedWordsFilter,
   type ModerationListSafetyGate,
+  type MutedWordContext,
+  type MutedWordRow,
+  matchPostMutedWordRules,
+  type PostFilterMatch,
+  serializeMutedWordRow,
 } from './safety';
 import { MAX_POST_IMAGES, type PostImageItem } from './validation';
 
@@ -72,6 +78,7 @@ export interface QuotedPostSummary {
   tags?: string[];
   contentWarning: string;
   isSensitive: boolean;
+  filteredBy?: PostFilterMatch[];
   visibility?: PostVisibility;
   author: {
     id: string;
@@ -174,6 +181,7 @@ export interface SerializedPost {
   tags: string[];
   contentWarning: string;
   isSensitive: boolean;
+  filteredBy?: PostFilterMatch[];
   mentions: ResolvedMention[];
   feedbackTicket: FeedbackTicketSummary | null;
   poll?: PollSummary | null;
@@ -228,6 +236,7 @@ export interface LeanSerializedPost {
   tags: string[];
   contentWarning?: string;
   isSensitive?: boolean;
+  filteredBy?: PostFilterMatch[];
   mentions?: ResolvedMention[];
   feedbackTicket?: FeedbackTicketSummary | null;
   poll?: PollSummary | null;
@@ -277,6 +286,7 @@ export type PostSerializationMode = 'full' | 'list';
 export interface SerializePostOptions {
   mode?: PostSerializationMode;
   maxContentChars?: number;
+  filteredBy?: PostFilterMatch[];
 }
 
 export const LIST_POST_CONTENT_MAX_CHARS = 300;
@@ -542,7 +552,7 @@ function truncateQuotedContentSafely(
 
 export function serializeQuotedPost(
   row: QuotedPostRow,
-  options?: { mode?: PostSerializationMode },
+  options?: { mode?: PostSerializationMode; filteredBy?: PostFilterMatch[] },
 ): QuotedPostSummary {
   const isOfficial = Boolean(row.author_is_official);
   const images = parsePostImages(row.images_json, row.image_url);
@@ -567,6 +577,9 @@ export function serializeQuotedPost(
       images,
       contentWarning: row.content_warning ?? '',
       isSensitive: Boolean(row.is_sensitive),
+      ...(options?.filteredBy && options.filteredBy.length > 0
+        ? { filteredBy: options.filteredBy }
+        : {}),
       author,
       createdAt: row.created_at,
     };
@@ -581,6 +594,9 @@ export function serializeQuotedPost(
     tags: parseTagsJson(row.tags_json ?? '[]'),
     contentWarning: row.content_warning ?? '',
     isSensitive: Boolean(row.is_sensitive),
+    ...(options?.filteredBy && options.filteredBy.length > 0
+      ? { filteredBy: options.filteredBy }
+      : {}),
     visibility: normalizePostVisibility(row.visibility),
     author,
     createdAt: row.created_at,
@@ -638,7 +654,11 @@ export function serializePost(
   poll?: PollSummary | null,
   replyPermission?: { canReply: boolean; replyDisabledReason: string | null },
   quotePermission?: { canQuote: boolean; quoteDisabledReason: string | null },
-  options?: { mode?: 'full'; maxContentChars?: number },
+  options?: {
+    mode?: 'full';
+    maxContentChars?: number;
+    filteredBy?: PostFilterMatch[];
+  },
 ): SerializedPost;
 export function serializePost(
   row: PostRow,
@@ -653,7 +673,11 @@ export function serializePost(
   quotePermission:
     | { canQuote: boolean; quoteDisabledReason: string | null }
     | undefined,
-  options: { mode: 'list'; maxContentChars?: number },
+  options: {
+    mode: 'list';
+    maxContentChars?: number;
+    filteredBy?: PostFilterMatch[];
+  },
 ): LeanSerializedPost;
 export function serializePost(
   row: PostRow,
@@ -757,6 +781,9 @@ export function serializePost(
       tags,
       ...(contentWarning ? { contentWarning } : {}),
       ...(isSensitive ? { isSensitive: true } : {}),
+      ...(options.filteredBy && options.filteredBy.length > 0
+        ? { filteredBy: options.filteredBy }
+        : {}),
       ...(mentions.length > 0 ? { mentions } : {}),
       ...(feedbackTicket ? { feedbackTicket } : {}),
       ...(poll ? { poll } : {}),
@@ -819,6 +846,9 @@ export function serializePost(
     tags,
     contentWarning,
     isSensitive,
+    ...(options?.filteredBy && options.filteredBy.length > 0
+      ? { filteredBy: options.filteredBy }
+      : {}),
     mentions,
     feedbackTicket,
     ...(poll ? { poll } : {}),
@@ -991,6 +1021,7 @@ export interface BuildQuotedPostsStatementsOptions {
   viewerId?: string | null;
   nowIso?: string;
   includeMutedWordsFilter?: boolean;
+  mutedWordsContext?: MutedWordContext;
   moderationListGate?: ModerationListSafetyGate;
   mode?: PostSerializationMode;
 }
@@ -1024,7 +1055,12 @@ export function buildQuotedPostsStatementsForIds(
     extraParams.push(...authorSafety.params);
 
     if (options?.includeMutedWordsFilter !== false) {
-      const mutedWords = buildPostMutedWordsFilter('p', viewerId, nowIso);
+      const mutedWords = buildPostMutedWordsFilter(
+        'p',
+        viewerId,
+        nowIso,
+        options?.mutedWordsContext,
+      );
       extraClauses.push(...mutedWords.clauses);
       extraParams.push(...mutedWords.params);
     }
@@ -1081,6 +1117,14 @@ export async function fetchPostEnrichments(
     viewerId?: string | null;
     nowIso?: string;
     viewerHasActiveMutedWords?: boolean;
+    mutedWordsContext?: MutedWordContext;
+    warnMatchPosts?: Array<{
+      id: string;
+      author_id: string;
+      content: string;
+      content_pre_truncated?: number | null;
+      tags_json: string;
+    }>;
     moderationListGate?: ModerationListSafetyGate;
     mode?: PostSerializationMode;
   },
@@ -1095,6 +1139,7 @@ export async function fetchPostEnrichments(
     { canQuote: boolean; quoteDisabledReason: string | null }
   >;
   pollsMap: Map<string, PollSummary>;
+  filteredByMap: Map<string, PostFilterMatch[]>;
 }> {
   const quotePermissionPosts = options?.quotePermissionPosts ?? [];
   const buildQuotePermissionsMap = (
@@ -1130,6 +1175,7 @@ export async function fetchPostEnrichments(
       detachedQuoteKeys: new Set(),
       quotePermissionsMap: new Map(),
       pollsMap: new Map(),
+      filteredByMap: new Map(),
     };
   }
 
@@ -1149,6 +1195,7 @@ export async function fetchPostEnrichments(
       viewerId: options?.viewerId,
       nowIso: options?.nowIso,
       includeMutedWordsFilter: options?.viewerHasActiveMutedWords,
+      mutedWordsContext: options?.mutedWordsContext,
       moderationListGate: options?.moderationListGate,
       mode: options?.mode,
     },
@@ -1168,6 +1215,21 @@ export async function fetchPostEnrichments(
     pollTargetIds,
     options?.viewerId,
   );
+  const warnMutedWordsViewerId =
+    options?.viewerId &&
+    options?.viewerHasActiveMutedWords &&
+    options?.mutedWordsContext
+      ? options.viewerId
+      : null;
+  const warnMutedWordsStmts = warnMutedWordsViewerId
+    ? [
+        buildActiveMutedWordsStatement(db, warnMutedWordsViewerId, {
+          nowIso: options?.nowIso,
+          action: 'warn',
+          context: options?.mutedWordsContext,
+        }),
+      ]
+    : [];
 
   const allStmts = [
     ...mentionStmts,
@@ -1180,6 +1242,7 @@ export async function fetchPostEnrichments(
     ...pollStmts,
     ...optionStmts,
     ...voteStmts,
+    ...warnMutedWordsStmts,
   ];
 
   if (allStmts.length === 0) {
@@ -1191,6 +1254,7 @@ export async function fetchPostEnrichments(
       detachedQuoteKeys: new Set(),
       quotePermissionsMap: buildQuotePermissionsMap(new Set(), new Set()),
       pollsMap: new Map(),
+      filteredByMap: new Map(),
     };
   }
 
@@ -1309,6 +1373,175 @@ export async function fetchPostEnrichments(
     if (rows) pollVoteRows.push(...rows);
   }
 
+  const warnRules = [];
+  for (let i = 0; i < warnMutedWordsStmts.length; i += 1, cursor += 1) {
+    const rows = batchResults[cursor]?.results as MutedWordRow[] | undefined;
+    if (rows) {
+      for (const row of rows) {
+        warnRules.push(serializeMutedWordRow(row));
+      }
+    }
+  }
+
+  const filteredByMap = new Map<string, PostFilterMatch[]>();
+  const viewerIdForWarn = options?.viewerId ?? null;
+  if (viewerIdForWarn && warnRules.length > 0 && options?.mutedWordsContext) {
+    const warnMatchPosts = options?.warnMatchPosts ?? [];
+    const hasExcludeFollowingRule = warnRules.some(
+      (rule) => rule.actorScope === 'exclude_following',
+    );
+    const nonSelfPreTruncatedPostIds = Array.from(
+      new Set(
+        warnMatchPosts
+          .filter(
+            (p) =>
+              p.author_id !== viewerIdForWarn &&
+              Boolean(p.content_pre_truncated),
+          )
+          .map((p) => p.id),
+      ),
+    );
+    const nonSelfQuotedListIds =
+      options?.mode === 'list'
+        ? Array.from(
+            new Set(
+              rawQuotedRows
+                .filter(
+                  (qRow) =>
+                    qRow.author_id !== viewerIdForWarn &&
+                    quotedPostsMap.has(qRow.id),
+                )
+                .map((qRow) => qRow.id),
+            ),
+          )
+        : [];
+    const followCheckAuthorIds = hasExcludeFollowingRule
+      ? Array.from(
+          new Set([
+            ...warnMatchPosts
+              .filter((p) => p.author_id !== viewerIdForWarn)
+              .map((p) => p.author_id),
+            ...rawQuotedRows
+              .filter(
+                (qRow) =>
+                  qRow.author_id !== viewerIdForWarn &&
+                  quotedPostsMap.has(qRow.id),
+              )
+              .map((qRow) => qRow.author_id),
+          ]),
+        )
+      : [];
+
+    const fullContentIds = Array.from(
+      new Set([...nonSelfPreTruncatedPostIds, ...nonSelfQuotedListIds]),
+    );
+    const warnFollowUpStmts: D1PreparedStatement[] = [];
+    const fullContentStmtCount = Math.ceil(
+      fullContentIds.length / QUERY_CHUNK_SIZE,
+    );
+    for (let i = 0; i < fullContentIds.length; i += QUERY_CHUNK_SIZE) {
+      const chunk = fullContentIds.slice(i, i + QUERY_CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(', ');
+      warnFollowUpStmts.push(
+        db
+          .prepare(
+            `SELECT id, content, tags_json FROM posts WHERE id IN (${placeholders})`,
+          )
+          .bind(...chunk),
+      );
+    }
+
+    const followCheckStmtCount = Math.ceil(
+      followCheckAuthorIds.length / QUERY_CHUNK_SIZE,
+    );
+    for (let i = 0; i < followCheckAuthorIds.length; i += QUERY_CHUNK_SIZE) {
+      const chunk = followCheckAuthorIds.slice(i, i + QUERY_CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(', ');
+      warnFollowUpStmts.push(
+        db
+          .prepare(
+            `SELECT following_id AS author_id FROM user_follows WHERE follower_id = ? AND following_id IN (${placeholders})`,
+          )
+          .bind(viewerIdForWarn, ...chunk),
+      );
+    }
+
+    const fullContentByPostId = new Map<
+      string,
+      { content: string; tagsJson: string }
+    >();
+    const warnFollowedAuthorIds = new Set<string>(followedAuthorIds);
+
+    if (warnFollowUpStmts.length > 0) {
+      const warnFollowUpResults = await db.batch(warnFollowUpStmts);
+      let warnCursor = 0;
+      for (let i = 0; i < fullContentStmtCount; i += 1, warnCursor += 1) {
+        const rows = warnFollowUpResults[warnCursor]?.results as
+          | Array<{ id: string; content: string; tags_json: string }>
+          | undefined;
+        if (rows) {
+          for (const row of rows) {
+            fullContentByPostId.set(row.id, {
+              content: row.content ?? '',
+              tagsJson: row.tags_json ?? '[]',
+            });
+          }
+        }
+      }
+      for (let i = 0; i < followCheckStmtCount; i += 1, warnCursor += 1) {
+        const rows = warnFollowUpResults[warnCursor]?.results as
+          | Array<{ author_id: string }>
+          | undefined;
+        if (rows) {
+          for (const row of rows) {
+            warnFollowedAuthorIds.add(row.author_id);
+          }
+        }
+      }
+    }
+
+    for (const post of warnMatchPosts) {
+      const fullRecord = fullContentByPostId.get(post.id);
+      const matches = matchPostMutedWordRules({
+        rules: warnRules,
+        viewerId: viewerIdForWarn,
+        authorId: post.author_id,
+        content: fullRecord ? fullRecord.content : post.content,
+        tags: parseTagsJson(fullRecord ? fullRecord.tagsJson : post.tags_json),
+        followedAuthorIds: warnFollowedAuthorIds,
+        context: options.mutedWordsContext,
+        action: 'warn',
+      });
+      if (matches.length > 0) {
+        filteredByMap.set(post.id, matches);
+      }
+    }
+
+    for (const qRow of rawQuotedRows) {
+      const serializedQuoted = quotedPostsMap.get(qRow.id);
+      if (!serializedQuoted) continue;
+      const fullRecord = fullContentByPostId.get(qRow.id);
+      const matches = matchPostMutedWordRules({
+        rules: warnRules,
+        viewerId: viewerIdForWarn,
+        authorId: qRow.author_id,
+        content: fullRecord ? fullRecord.content : qRow.content,
+        tags: parseTagsJson(
+          fullRecord ? fullRecord.tagsJson : (qRow.tags_json ?? '[]'),
+        ),
+        followedAuthorIds: warnFollowedAuthorIds,
+        context: options.mutedWordsContext,
+        action: 'warn',
+      });
+      if (matches.length > 0) {
+        quotedPostsMap.set(qRow.id, {
+          ...serializedQuoted,
+          filteredBy: matches,
+        });
+      }
+    }
+  }
+
   return {
     mentionsMap: mapMentionRows(mentionRows),
     ticketsMap: mapFeedbackTicketRows(ticketRows),
@@ -1320,12 +1553,14 @@ export async function fetchPostEnrichments(
       followedAuthorIds,
     ),
     pollsMap: mapPollRows(pollRows, pollOptionRows, pollVoteRows),
+    filteredByMap,
   };
 }
 
 export interface HydratePostsOptions extends SerializePostOptions {
   nowIso?: string;
   viewerHasActiveMutedWords?: boolean;
+  mutedWordsContext?: MutedWordContext;
   moderationListGate?: ModerationListSafetyGate;
 }
 
@@ -1395,6 +1630,7 @@ export async function hydratePosts(
     detachedQuoteKeys,
     quotePermissionsMap,
     pollsMap,
+    filteredByMap,
   } = needsEnrichment
     ? await fetchPostEnrichments(db, postIds, {
         quotedPostIds,
@@ -1406,6 +1642,8 @@ export async function hydratePosts(
         viewerId,
         nowIso: options?.nowIso,
         viewerHasActiveMutedWords: options?.viewerHasActiveMutedWords,
+        mutedWordsContext: options?.mutedWordsContext,
+        warnMatchPosts: rows,
         moderationListGate: options?.moderationListGate,
         mode: options?.mode,
       })
@@ -1430,6 +1668,7 @@ export async function hydratePosts(
           }),
         ),
         pollsMap: new Map<string, PollSummary>(),
+        filteredByMap: new Map<string, PostFilterMatch[]>(),
       };
 
   return rows.map((row) => {
@@ -1449,6 +1688,7 @@ export async function hydratePosts(
           }))
       : null;
     const repostedByMe = Boolean(row.reposted_by_me);
+    const filteredBy = filteredByMap.get(row.id);
     return options?.mode === 'list'
       ? serializePost(
           row,
@@ -1459,7 +1699,11 @@ export async function hydratePosts(
           pollsMap.get(row.id) ?? null,
           undefined,
           quotePermissionsMap.get(row.id),
-          { mode: 'list', maxContentChars: options.maxContentChars },
+          {
+            mode: 'list',
+            maxContentChars: options.maxContentChars,
+            filteredBy,
+          },
         )
       : serializePost(
           row,
@@ -1470,6 +1714,7 @@ export async function hydratePosts(
           pollsMap.get(row.id) ?? null,
           undefined,
           quotePermissionsMap.get(row.id),
+          filteredBy ? { filteredBy } : undefined,
         );
   });
 }

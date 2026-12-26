@@ -61,16 +61,25 @@ import {
   buildCommentMutedWordsFilter,
   buildNotOfficialUserSql,
   buildPostMutedWordsFilter,
+  canonicalizeMutedWordContexts,
+  DEFAULT_MUTED_WORD_ACTION,
+  DEFAULT_MUTED_WORD_CONTEXTS,
   getActiveMutedWords,
   hasBlockBetween,
+  isValidMutedWordAction,
   isValidMutedWordActorScope,
+  isValidMutedWordContext,
   isValidMutedWordTarget,
   MAX_MUTED_WORD_LENGTH,
   MAX_MUTED_WORDS_PER_USER,
   type ModerationListSafetyGate,
+  type MutedWordAction,
   type MutedWordActorScope,
+  type MutedWordContext,
+  type MutedWordRow,
   type MutedWordTarget,
   normalizeMutedWordKeyword,
+  serializeMutedWordContexts,
   serializeMutedWordRow,
 } from '../lib/safety';
 import {
@@ -688,7 +697,12 @@ function parseProfileActivitySearch(options: {
   );
   const mutedWords =
     options.viewerHasActiveMutedWords && options.viewerId
-      ? buildPostMutedWordsFilter('p', options.viewerId, options.nowIso)
+      ? buildPostMutedWordsFilter(
+          'p',
+          options.viewerId,
+          options.nowIso,
+          'profile',
+        )
       : null;
 
   return {
@@ -1378,6 +1392,8 @@ userRoutes.post('/me/muted-words', async (c) => {
       keyword?: unknown;
       target?: unknown;
       actorScope?: unknown;
+      action?: unknown;
+      contexts?: unknown;
       muteNotifications?: unknown;
       durationHours?: unknown;
     }>()
@@ -1424,6 +1440,34 @@ userRoutes.post('/me/muted-words', async (c) => {
     actorScope = body.actorScope;
   }
 
+  let action: MutedWordAction = DEFAULT_MUTED_WORD_ACTION;
+  if (body.action !== undefined) {
+    if (
+      typeof body.action !== 'string' ||
+      !isValidMutedWordAction(body.action)
+    ) {
+      return c.json({ error: '处理方式参数无效' }, 400);
+    }
+    action = body.action;
+  }
+
+  let hasExplicitContexts = false;
+  let contexts: MutedWordContext[] = [...DEFAULT_MUTED_WORD_CONTEXTS];
+  if (body.contexts !== undefined) {
+    if (!Array.isArray(body.contexts) || body.contexts.length === 0) {
+      return c.json({ error: '请至少选择一个生效场景' }, 400);
+    }
+    const validContexts: MutedWordContext[] = [];
+    for (const item of body.contexts) {
+      if (typeof item !== 'string' || !isValidMutedWordContext(item)) {
+        return c.json({ error: '生效场景参数无效' }, 400);
+      }
+      validContexts.push(item);
+    }
+    contexts = canonicalizeMutedWordContexts(validContexts);
+    hasExplicitContexts = true;
+  }
+
   let muteNotifications = false;
   if (body.muteNotifications !== undefined) {
     if (typeof body.muteNotifications !== 'boolean') {
@@ -1431,6 +1475,16 @@ userRoutes.post('/me/muted-words', async (c) => {
     }
     muteNotifications = body.muteNotifications;
   }
+
+  if (hasExplicitContexts) {
+    muteNotifications = contexts.includes('notifications');
+  } else if (body.muteNotifications === true) {
+    contexts = [...DEFAULT_MUTED_WORD_CONTEXTS];
+  } else if (body.muteNotifications === false) {
+    contexts = ['home', 'discover', 'profile'];
+  }
+
+  const contextsJson = serializeMutedWordContexts(contexts);
 
   let expiresAt: string | null = null;
   if (body.durationHours !== undefined && body.durationHours !== null) {
@@ -1474,11 +1528,13 @@ userRoutes.post('/me/muted-words', async (c) => {
 
   const newId = crypto.randomUUID();
   await c.env.DB.prepare(
-    `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(user_id, keyword) DO UPDATE SET
        target = excluded.target,
        actor_scope = excluded.actor_scope,
+       action = excluded.action,
+       contexts = excluded.contexts,
        mute_notifications = excluded.mute_notifications,
        expires_at = excluded.expires_at,
        created_at = excluded.created_at`,
@@ -1489,6 +1545,8 @@ userRoutes.post('/me/muted-words', async (c) => {
       keyword,
       target,
       actorScope,
+      action,
+      contextsJson,
       muteNotifications ? 1 : 0,
       expiresAt,
       nowIso,
@@ -1496,21 +1554,13 @@ userRoutes.post('/me/muted-words', async (c) => {
     .run();
 
   const savedRow = await c.env.DB.prepare(
-    `SELECT id, keyword, target, actor_scope, mute_notifications, expires_at, created_at
+    `SELECT id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
      FROM user_muted_words
      WHERE user_id = ? AND keyword = ?
      LIMIT 1`,
   )
     .bind(sessionUser.id, keyword)
-    .first<{
-      id: string;
-      keyword: string;
-      target: MutedWordTarget;
-      actor_scope: MutedWordActorScope;
-      mute_notifications: number;
-      expires_at: string | null;
-      created_at: string;
-    }>();
+    .first<MutedWordRow>();
 
   if (!savedRow) {
     return c.json({ error: '保存屏蔽词失败，请稍后重试' }, 500);
@@ -4501,6 +4551,7 @@ async function runUserActivityPostsBatch(
     mode: 'list',
     nowIso: hydrationOptions?.nowIso,
     viewerHasActiveMutedWords: hydrationOptions?.viewerHasActiveMutedWords,
+    mutedWordsContext: 'profile',
     moderationListGate: hydrationOptions?.moderationListGate,
   });
   return { items, total: batch.total };
@@ -4662,7 +4713,12 @@ userRoutes.get('/:id/activity', async (c) => {
     filterParams.push(...authorSafety.params);
 
     if (viewerHasActiveMutedWords) {
-      const mutedWords = buildPostMutedWordsFilter('p', viewerId, nowIso);
+      const mutedWords = buildPostMutedWordsFilter(
+        'p',
+        viewerId,
+        nowIso,
+        'profile',
+      );
       conditions.push(...mutedWords.clauses);
       filterParams.push(...mutedWords.params);
     }
@@ -4956,7 +5012,7 @@ ${buildPostSelectQuery({
   if (tab === 'likes') {
     const mutedWords =
       viewerHasActiveMutedWords && sessionUser
-        ? buildPostMutedWordsFilter('p', sessionUser.id, nowIso)
+        ? buildPostMutedWordsFilter('p', sessionUser.id, nowIso, 'profile')
         : null;
     const likesWhereConditions = ['pl.user_id = ?', visFilter.clause];
     const likesFilterParams: (string | number)[] = [
@@ -5015,7 +5071,7 @@ ${buildPostSelectQuery({
   if (tab === 'comments') {
     const mutedWords =
       viewerHasActiveMutedWords && sessionUser
-        ? buildCommentMutedWordsFilter('cm', sessionUser.id, nowIso)
+        ? buildCommentMutedWordsFilter('cm', sessionUser.id, nowIso, 'profile')
         : null;
     const commentsWhereConditions = ['cm.author_id = ?', visFilter.clause];
     const commentsFilterParams: (string | number)[] = [
@@ -5089,7 +5145,7 @@ ${buildPostSelectQuery({
   // tab === 'replies'
   const mutedWords =
     viewerHasActiveMutedWords && sessionUser
-      ? buildCommentMutedWordsFilter('cr', sessionUser.id, nowIso)
+      ? buildCommentMutedWordsFilter('cr', sessionUser.id, nowIso, 'profile')
       : null;
   const repliesWhereConditions = [visFilter.clause];
   const repliesFilterParams: (string | number)[] = [...visFilter.params];
