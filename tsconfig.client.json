@@ -50,6 +50,7 @@
     "tests/post-sync-patch.test.ts",
     "tests/profile-link-diagnostics.test.ts",
     "tests/profile-media.test.ts",
+    "tests/push-alerts-queue.test.ts",
     "tests/quote-inline-restore-ui.test.ts",
     "tests/realtime-client.test.ts",
     "tests/reply-policy-labels.test.ts",
@@ -62,6 +63,7 @@
     "tests/user-candidate-search.test.ts",
     "tests/user-hover-card-client.test.ts",
     "tests/user-lists-exclusive-ui.test.ts",
+    "tests/web-push-client.test.ts",
     "tests/e2e/**/*.ts",
     "playwright.config.ts",
     "vite.config.ts"
