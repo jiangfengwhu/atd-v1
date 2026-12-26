@@ -1,4 +1,9 @@
-import { type APIRequestContext, expect, test } from '@playwright/test';
+import {
+  type APIRequestContext,
+  expect,
+  type Page,
+  test,
+} from '@playwright/test';
 
 const DESKTOP_CHROME_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -337,6 +342,295 @@ test.describe
       } finally {
         await ctxOwner.close();
         await ctxVisitor.close();
+      }
+    });
+
+    test('公开主页 RSS 入口收纳至更多菜单并支持一键复制，私密与拉黑状态隐藏', async ({
+      browser,
+      baseURL,
+    }) => {
+      const origin = baseURL || 'http://127.0.0.1:8787';
+      const suffix = makeSuffix();
+
+      const ctxOwner = await browser.newContext({
+        baseURL: origin,
+        userAgent: DESKTOP_CHROME_UA,
+        viewport: { width: 1280, height: 860 },
+      });
+      const ctxVisitor = await browser.newContext({
+        baseURL: origin,
+        userAgent: DESKTOP_CHROME_UA,
+        viewport: { width: 1280, height: 860 },
+      });
+      const ctxAnon = await browser.newContext({
+        baseURL: origin,
+        userAgent: DESKTOP_CHROME_UA,
+        viewport: { width: 1280, height: 860 },
+      });
+
+      const installClipboardSpy = async (page: Page) => {
+        await page.addInitScript(() => {
+          const w = window as unknown as { __copiedTexts?: string[] };
+          w.__copiedTexts = [];
+          Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: {
+              writeText: async (text: string) => {
+                w.__copiedTexts?.push(text);
+              },
+            },
+          });
+        });
+      };
+
+      try {
+        const owner = await loginApiUser(
+          ctxOwner.request,
+          makeEmail('rss-owner'),
+          `RSS作者_${suffix}`,
+        );
+        const visitor = await loginApiUser(
+          ctxVisitor.request,
+          makeEmail('rss-visitor'),
+          `RSS访客_${suffix}`,
+        );
+
+        const postRes = await ctxOwner.request.post('/api/posts', {
+          data: { content: `RSS 菜单测试动态_${suffix}` },
+        });
+        expect(postRes.status()).toBe(201);
+
+        // 访客先关注作者，构造已关注他人公开主页场景
+        const followRes = await ctxVisitor.request.post(
+          `/api/users/${encodeURIComponent(owner.id)}/follow`,
+        );
+        expect(followRes.status()).toBe(200);
+
+        const expectedRssPath = `/users/${encodeURIComponent(owner.id)}/rss.xml`;
+        const expectedRssUrl = `${origin}${expectedRssPath}`;
+
+        // 1. 本人公开主页：主操作栏不渲染 profile-rss-control，更多菜单中可一键复制且不弹出新标签页
+        const ownerPage = await ctxOwner.newPage();
+        await installClipboardSpy(ownerPage);
+        let ownerPopups = 0;
+        ctxOwner.on('page', () => {
+          ownerPopups += 1;
+        });
+
+        await ownerPage.goto('/profile', { waitUntil: 'domcontentloaded' });
+        await expect(
+          ownerPage.getByTestId('profile-more-actions-btn'),
+        ).toBeVisible({ timeout: 15000 });
+        await expect(ownerPage.getByTestId('profile-rss-control')).toHaveCount(
+          0,
+        );
+
+        await ownerPage.getByTestId('profile-more-actions-btn').click();
+        const ownerMenu = ownerPage.getByTestId('profile-more-actions-menu');
+        await expect(ownerMenu).toBeVisible();
+        await expect(
+          ownerMenu.getByTestId('profile-rss-copy-btn'),
+        ).toBeVisible();
+        await expect(ownerMenu.getByTestId('profile-rss-link')).toHaveAttribute(
+          'href',
+          expectedRssPath,
+        );
+
+        await ownerPage.screenshot({
+          path: '/tmp/profile-rss-self-menu-desktop.png',
+          fullPage: false,
+        });
+
+        await ownerMenu.getByTestId('profile-rss-copy-btn').click();
+        await expect(ownerMenu).toBeHidden();
+        await expect(
+          ownerPage.getByText('已复制个人 RSS 订阅链接'),
+        ).toBeVisible({ timeout: 5000 });
+        const ownerCopied = await ownerPage.evaluate(
+          () =>
+            (window as unknown as { __copiedTexts?: string[] }).__copiedTexts ??
+            [],
+        );
+        expect(ownerCopied).toEqual([expectedRssUrl]);
+        expect(ownerPopups).toBe(0);
+
+        // 2. 未登录访客访问他人公开主页：主操作栏无 profile-rss-control，点击菜单复制不触发登录弹窗且不弹出新标签页
+        const anonPage = await ctxAnon.newPage();
+        await installClipboardSpy(anonPage);
+        let anonPopups = 0;
+        ctxAnon.on('page', () => {
+          anonPopups += 1;
+        });
+
+        await anonPage.goto(`/users/${encodeURIComponent(owner.id)}`, {
+          waitUntil: 'domcontentloaded',
+        });
+        await expect(anonPage.getByTestId('profile-safety-menu')).toBeVisible({
+          timeout: 15000,
+        });
+        await expect(anonPage.getByTestId('profile-rss-control')).toHaveCount(
+          0,
+        );
+
+        await anonPage.getByTestId('profile-safety-menu').click();
+        const anonCopyBtn = anonPage.getByTestId('profile-rss-copy-btn');
+        await expect(anonCopyBtn).toBeVisible({ timeout: 5000 });
+        await expect(anonPage.getByTestId('profile-rss-link')).toHaveAttribute(
+          'href',
+          expectedRssPath,
+        );
+
+        await anonCopyBtn.click();
+        await expect(anonPage.getByText('已复制个人 RSS 订阅链接')).toBeVisible(
+          { timeout: 5000 },
+        );
+        // 确认未触发登录弹窗
+        await expect(anonPage.getByRole('dialog')).toHaveCount(0);
+        const anonCopied = await anonPage.evaluate(
+          () =>
+            (window as unknown as { __copiedTexts?: string[] }).__copiedTexts ??
+            [],
+        );
+        expect(anonCopied).toEqual([expectedRssUrl]);
+        expect(anonPopups).toBe(0);
+
+        // 3. 已登录关注者访问他人公开主页：主操作栏无 profile-rss-control，菜单可复制并验证移动端无溢出
+        const visitorPage = await ctxVisitor.newPage();
+        await installClipboardSpy(visitorPage);
+        let visitorPopups = 0;
+        ctxVisitor.on('page', () => {
+          visitorPopups += 1;
+        });
+
+        await visitorPage.goto(`/users/${encodeURIComponent(owner.id)}`, {
+          waitUntil: 'domcontentloaded',
+        });
+        await expect(
+          visitorPage.getByTestId('profile-safety-menu'),
+        ).toBeVisible({ timeout: 15000 });
+        await expect(
+          visitorPage.getByTestId('profile-rss-control'),
+        ).toHaveCount(0);
+
+        await visitorPage.getByTestId('profile-safety-menu').click();
+        await expect(
+          visitorPage.getByTestId('profile-rss-copy-btn'),
+        ).toBeVisible({ timeout: 5000 });
+
+        await visitorPage.screenshot({
+          path: '/tmp/profile-rss-other-menu-desktop.png',
+          fullPage: false,
+        });
+
+        await visitorPage.getByTestId('profile-rss-copy-btn').click();
+        await expect(
+          visitorPage.getByText('已复制个人 RSS 订阅链接'),
+        ).toBeVisible({ timeout: 5000 });
+        const visitorCopied = await visitorPage.evaluate(
+          () =>
+            (window as unknown as { __copiedTexts?: string[] }).__copiedTexts ??
+            [],
+        );
+        expect(visitorCopied).toEqual([expectedRssUrl]);
+        expect(visitorPopups).toBe(0);
+
+        // 移动端（390px）检查他人公开主页头部与菜单展开无水平溢出
+        await visitorPage.setViewportSize({ width: 390, height: 844 });
+        await visitorPage.getByTestId('profile-safety-menu').click();
+        await expect(
+          visitorPage.getByTestId('profile-rss-copy-btn'),
+        ).toBeVisible({ timeout: 5000 });
+        await visitorPage.screenshot({
+          path: '/tmp/profile-rss-other-menu-mobile.png',
+          fullPage: false,
+        });
+        const mobileOverflow = await visitorPage.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth,
+        );
+        expect(mobileOverflow).toBeLessThanOrEqual(1);
+        await visitorPage.keyboard.press('Escape');
+        await visitorPage.setViewportSize({ width: 1280, height: 860 });
+
+        // 4. 私密账号状态：本人菜单与访客菜单均不展示 RSS 项
+        const privOnRes = await ctxOwner.request.put('/api/users/me/privacy', {
+          data: { isPrivate: true },
+        });
+        expect(privOnRes.status()).toBe(200);
+
+        await ownerPage.reload({ waitUntil: 'domcontentloaded' });
+        await expect(
+          ownerPage.getByTestId('profile-more-actions-btn'),
+        ).toBeVisible({ timeout: 15000 });
+        await ownerPage.getByTestId('profile-more-actions-btn').click();
+        await expect(
+          ownerPage.getByTestId('profile-more-actions-menu'),
+        ).toBeVisible();
+        await expect(ownerPage.getByTestId('profile-rss-copy-btn')).toHaveCount(
+          0,
+        );
+        await expect(ownerPage.getByTestId('profile-rss-link')).toHaveCount(0);
+
+        await visitorPage.reload({ waitUntil: 'domcontentloaded' });
+        await expect(
+          visitorPage.getByTestId('profile-safety-menu'),
+        ).toBeVisible({ timeout: 15000 });
+        await visitorPage.getByTestId('profile-safety-menu').click();
+        await expect(
+          visitorPage.getByTestId('profile-add-to-list-btn'),
+        ).toBeVisible({ timeout: 5000 });
+        await expect(
+          visitorPage.getByTestId('profile-rss-copy-btn'),
+        ).toHaveCount(0);
+        await expect(visitorPage.getByTestId('profile-rss-link')).toHaveCount(
+          0,
+        );
+
+        // 5. 拉黑状态（isBlockedByMe 与 hasBlockedMe）：双方访问对方主页均不展示 RSS 项
+        const privOffRes = await ctxOwner.request.put('/api/users/me/privacy', {
+          data: { isPrivate: false },
+        });
+        expect(privOffRes.status()).toBe(200);
+
+        const blockRes = await ctxVisitor.request.post(
+          `/api/users/${encodeURIComponent(owner.id)}/block`,
+        );
+        expect(blockRes.status()).toBe(200);
+
+        // 访客看作者（isBlockedByMe: true）
+        await visitorPage.reload({ waitUntil: 'domcontentloaded' });
+        await expect(
+          visitorPage.getByTestId('profile-safety-menu'),
+        ).toBeVisible({ timeout: 15000 });
+        await visitorPage.getByTestId('profile-safety-menu').click();
+        await expect(
+          visitorPage.getByTestId('safety-menu-unblock'),
+        ).toBeVisible({ timeout: 5000 });
+        await expect(
+          visitorPage.getByTestId('profile-rss-copy-btn'),
+        ).toHaveCount(0);
+        await expect(visitorPage.getByTestId('profile-rss-link')).toHaveCount(
+          0,
+        );
+
+        // 作者看访客（hasBlockedMe: true）
+        await ownerPage.goto(`/users/${encodeURIComponent(visitor.id)}`, {
+          waitUntil: 'domcontentloaded',
+        });
+        await expect(ownerPage.getByTestId('profile-safety-menu')).toBeVisible({
+          timeout: 15000,
+        });
+        await ownerPage.getByTestId('profile-safety-menu').click();
+        await expect(ownerPage.getByTestId('safety-menu-report')).toBeVisible({
+          timeout: 5000,
+        });
+        await expect(ownerPage.getByTestId('profile-rss-copy-btn')).toHaveCount(
+          0,
+        );
+        await expect(ownerPage.getByTestId('profile-rss-link')).toHaveCount(0);
+      } finally {
+        await ctxOwner.close();
+        await ctxVisitor.close();
+        await ctxAnon.close();
       }
     });
   });

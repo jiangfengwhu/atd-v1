@@ -7,10 +7,8 @@ import {
   BellRing,
   Bookmark,
   Camera,
-  Check,
   CheckCircle2,
   ChevronRight,
-  Copy,
   CornerDownRight,
   Download,
   Edit3,
@@ -274,6 +272,8 @@ interface ProfileSelfActionsMenuProps {
   onOpenFollowRequests?: () => void;
   onOpenSafetyLists?: () => void;
   onOpenDataExport?: () => void;
+  onCopyRss?: () => void;
+  rssHref?: string;
 }
 
 const ProfileSelfActionsMenu = React.memo(function ProfileSelfActionsMenu({
@@ -282,6 +282,8 @@ const ProfileSelfActionsMenu = React.memo(function ProfileSelfActionsMenu({
   onOpenFollowRequests,
   onOpenSafetyLists,
   onOpenDataExport,
+  onCopyRss,
+  rssHref,
 }: ProfileSelfActionsMenuProps) {
   const [open, setOpen] = React.useState(false);
   const containerRef = React.useRef<HTMLDivElement | null>(null);
@@ -390,6 +392,43 @@ const ProfileSelfActionsMenu = React.memo(function ProfileSelfActionsMenu({
             <Download className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
             <span>数据导出</span>
           </button>
+
+          {onCopyRss && (
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="profile-rss-copy-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpen(false);
+                  onCopyRss();
+                }}
+                className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl py-2 pl-3 pr-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+              >
+                <Rss className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                <span className="truncate">复制 RSS 链接</span>
+              </button>
+              {rssHref && (
+                <a
+                  href={rssHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  role="menuitem"
+                  data-testid="profile-rss-link"
+                  aria-label="在新标签页打开 RSS"
+                  title="在新标签页打开 RSS"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpen(false);
+                  }}
+                  className="inline-flex h-8 w-7 shrink-0 items-center justify-center rounded-xl text-ink-muted transition hover:bg-surface-muted hover:text-ink-primary"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -424,82 +463,6 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
   return false;
 }
-
-const ProfileRssAction = React.memo(function ProfileRssAction({
-  userId,
-  nickname,
-  onToast,
-}: {
-  userId: string;
-  nickname: string;
-  onToast?: ShowToastFn;
-}) {
-  const [copied, setCopied] = React.useState(false);
-  const timerRef = React.useRef<number | null>(null);
-  const rssHref = buildUserRssHref(userId);
-
-  React.useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
-      }
-    };
-  }, []);
-
-  const handleCopy = React.useCallback(async () => {
-    const fullUrl =
-      typeof window !== 'undefined'
-        ? `${window.location.origin}${rssHref}`
-        : rssHref;
-    const ok = await copyTextToClipboard(fullUrl);
-    if (ok) {
-      setCopied(true);
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
-      }
-      timerRef.current = window.setTimeout(() => {
-        setCopied(false);
-        timerRef.current = null;
-      }, 2000);
-      onToast?.('已复制个人 RSS 订阅链接', 'success');
-    } else {
-      onToast?.('复制失败，请手动打开 RSS 链接后复制地址', 'error');
-    }
-  }, [onToast, rssHref]);
-
-  return (
-    <div
-      data-testid="profile-rss-control"
-      className="inline-flex h-9 shrink-0 items-center overflow-hidden rounded-xl border border-line-subtle bg-surface"
-    >
-      <a
-        href={rssHref}
-        target="_blank"
-        rel="noopener noreferrer"
-        data-testid="profile-rss-link"
-        title={`订阅 ${nickname} 的 RSS`}
-        className="inline-flex h-full items-center gap-1.5 px-3 text-xs font-semibold text-ink-secondary transition-colors hover:bg-surface-subtle hover:text-accent-text"
-      >
-        <Rss className="h-3.5 w-3.5" />
-        <span>RSS 订阅</span>
-      </a>
-      <button
-        type="button"
-        data-testid="profile-rss-copy-btn"
-        aria-label={`复制 ${nickname} 的 RSS 订阅链接`}
-        title="复制 RSS 订阅链接"
-        onClick={() => void handleCopy()}
-        className="inline-flex h-full items-center justify-center border-l border-line-subtle px-2.5 text-ink-muted transition-colors hover:bg-surface-subtle hover:text-accent-text"
-      >
-        {copied ? (
-          <Check className="h-3.5 w-3.5 text-accent-text" />
-        ) : (
-          <Copy className="h-3.5 w-3.5" />
-        )}
-      </button>
-    </div>
-  );
-});
 
 type ActivityTab =
   | 'posts'
@@ -2145,6 +2108,23 @@ function ProfileViewInner({
     }
   }, [currentUser, onToast, profile, safetyBusy]);
 
+  const profileRssHref = profile ? buildUserRssHref(profile.id) : undefined;
+
+  const handleCopyProfileRss = React.useCallback(() => {
+    if (!profileRssHref) return;
+    const fullUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${profileRssHref}`
+        : profileRssHref;
+    void copyTextToClipboard(fullUrl).then((ok) => {
+      if (ok) {
+        onToast?.('已复制个人 RSS 订阅链接', 'success');
+      } else {
+        onToast?.('复制失败，请手动打开 RSS 链接后复制地址', 'error');
+      }
+    });
+  }, [onToast, profileRssHref]);
+
   const handleToggleHideReposts = React.useCallback(
     async (nextHideReposts: boolean) => {
       if (!profile || !currentUser || safetyBusy) return;
@@ -3105,10 +3085,10 @@ function ProfileViewInner({
   return (
     <div className="space-y-6">
       {/* Profile Header Card */}
-      <section className="overflow-hidden rounded-2xl border border-line-subtle bg-surface shadow-card">
+      <section className="rounded-2xl border border-line-subtle bg-surface shadow-card">
         <div
           data-testid="profile-banner"
-          className="relative aspect-[3/1] max-h-56 w-full overflow-hidden bg-gradient-to-r from-surface-muted via-accent-soft to-surface-muted"
+          className="relative aspect-[3/1] max-h-56 w-full overflow-hidden rounded-t-2xl bg-gradient-to-r from-surface-muted via-accent-soft to-surface-muted"
         >
           {profile.bannerUrl && !bannerLoadFailed && (
             <>
@@ -3232,14 +3212,13 @@ function ProfileViewInner({
                         }
                         onOpenSafetyLists={() => onOpenSafetyLists?.('blocks')}
                         onOpenDataExport={() => onOpenDataExport?.()}
+                        onCopyRss={
+                          !profile.isPrivate ? handleCopyProfileRss : undefined
+                        }
+                        rssHref={
+                          !profile.isPrivate ? profileRssHref : undefined
+                        }
                       />
-                      {!profile.isPrivate && (
-                        <ProfileRssAction
-                          userId={profile.id}
-                          nickname={profile.nickname}
-                          onToast={onToast}
-                        />
-                      )}
                     </>
                   );
                 })()
@@ -3363,21 +3342,28 @@ function ProfileViewInner({
                       </Button>
                     );
                   })()}
-                  {!profile.isPrivate &&
-                    !profile.isBlockedByMe &&
-                    !profile.hasBlockedMe && (
-                      <ProfileRssAction
-                        userId={profile.id}
-                        nickname={profile.nickname}
-                        onToast={onToast}
-                      />
-                    )}
                   <LazyProfileSafetyActionMenu
                     ariaLabel="用户安全操作"
                     triggerTestId="profile-safety-menu"
                     addToListTestId="profile-add-to-list-btn"
+                    copyRssTestId="profile-rss-copy-btn"
+                    openRssTestId="profile-rss-link"
+                    rssHref={
+                      !profile.isPrivate &&
+                      !profile.isBlockedByMe &&
+                      !profile.hasBlockedMe
+                        ? profileRssHref
+                        : undefined
+                    }
                     triggerClassName="h-9 w-9 border border-line-strong bg-surface"
                     onToast={onToast}
+                    onCopyRss={
+                      !profile.isPrivate &&
+                      !profile.isBlockedByMe &&
+                      !profile.hasBlockedMe
+                        ? handleCopyProfileRss
+                        : undefined
+                    }
                     onAddToList={
                       !profile.isBlockedByMe && !profile.hasBlockedMe
                         ? () => {
