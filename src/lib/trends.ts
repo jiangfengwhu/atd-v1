@@ -1242,11 +1242,7 @@ export function buildTrendPostDraft(
       ? sanitizeHttpsUrl(imageUrlOverride, MAX_TREND_IMAGE_URL_LENGTH)
       : resolveTrendImageUrl(item);
   const imageUrl =
-    imageUrlOverride === undefined &&
-    rawImageUrl &&
-    isLowResTrendThumbnailUrl(rawImageUrl)
-      ? ''
-      : rawImageUrl;
+    rawImageUrl && isLowResTrendThumbnailUrl(rawImageUrl) ? '' : rawImageUrl;
 
   const headline = formatTrendHeadline(item.title);
   const safeTrendLink = sanitizeHttpsUrl(
@@ -1638,6 +1634,7 @@ export async function runTrendsSync(
             trendKey: string;
             topicId: string;
             postId: string | null;
+            currentImage: string;
             isCurrentEmpty: boolean;
             isCurrentLowRes: boolean;
             needsCoverFetch: boolean;
@@ -1661,6 +1658,7 @@ export async function runTrendsSync(
       for (const entry of candidateEntries) {
         const matched = matchedTopicByKey.get(entry.trendKey);
         if (matched) {
+          let currentImage = '';
           let isCurrentEmpty = false;
           let isCurrentLowRes = false;
           let needsCoverFetch = false;
@@ -1670,12 +1668,13 @@ export async function runTrendsSync(
             matched.post_id &&
             existingPostImageMap.has(matched.post_id)
           ) {
-            const currentImage = (
-              existingPostImageMap.get(matched.post_id) ?? ''
-            ).trim();
-            isCurrentEmpty = currentImage === '';
+            const rawCurrentImage =
+              existingPostImageMap.get(matched.post_id) ?? '';
+            const trimmedCurrentImage = rawCurrentImage.trim();
+            currentImage = rawCurrentImage;
+            isCurrentEmpty = trimmedCurrentImage === '';
             isCurrentLowRes =
-              !isCurrentEmpty && isLowResTrendThumbnailUrl(currentImage);
+              !isCurrentEmpty && isLowResTrendThumbnailUrl(trimmedCurrentImage);
             needsCoverFetch = isCurrentEmpty || isCurrentLowRes;
           }
 
@@ -1685,6 +1684,7 @@ export async function runTrendsSync(
             trendKey: entry.trendKey,
             topicId: matched.id,
             postId: matched.post_id,
+            currentImage,
             isCurrentEmpty,
             isCurrentLowRes,
             needsCoverFetch,
@@ -1794,7 +1794,10 @@ export async function runTrendsSync(
 
           if (plan.needsCoverFetch && plan.postId) {
             const resolved = resolvedCovers.get(plan.trendKey);
-            if (resolved?.imageUrl) {
+            if (
+              resolved?.imageUrl &&
+              !isLowResTrendThumbnailUrl(resolved.imageUrl)
+            ) {
               const nextImagesJson = buildTrendImagesJson(
                 resolved.imageUrl,
                 plan.item,
@@ -1824,7 +1827,7 @@ export async function runTrendsSync(
                          AND (
                            image_url IS NULL
                            OR trim(image_url) = ''
-                           OR lower(image_url) LIKE '%encrypted-tbn%'
+                           OR image_url = ?
                          )`,
                     )
                     .bind(
@@ -1832,6 +1835,7 @@ export async function runTrendsSync(
                       nextImagesJson,
                       itemNowIso,
                       plan.postId,
+                      plan.currentImage,
                     ),
                 );
               }
@@ -1870,6 +1874,33 @@ export async function runTrendsSync(
           geo,
           resolvedCover?.imageUrl ?? '',
         );
+        const hasApprovedHdCover = Boolean(
+          resolvedCover?.imageUrl &&
+            resolvedCover.isHdCover &&
+            draft.imageUrl &&
+            !isLowResTrendThumbnailUrl(draft.imageUrl),
+        );
+        if (!hasApprovedHdCover) {
+          const topicId = `tt_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+          writeGroups.push({
+            kind: 'observed',
+            statements: [
+              buildInsertTrendTopicStatement(
+                db,
+                {
+                  topicId,
+                  trendKey: plan.trendKey,
+                  geo,
+                  item: plan.item,
+                  newsJson,
+                  itemNowIso,
+                },
+                { status: 'observed' },
+              ),
+            ],
+          });
+          continue;
+        }
         const postId = crypto.randomUUID();
         const topicId = `tt_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
 

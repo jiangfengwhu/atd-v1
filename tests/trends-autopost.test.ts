@@ -78,6 +78,7 @@ function makeSampleRssXml(trafficBoost = false): string {
       <ht:approx_traffic>${cfTraffic}</ht:approx_traffic>
       <pubDate>Tue, 22 Dec 2026 08:00:00 GMT</pubDate>
       <link>https://trends.google.com/trending/rss?geo=US</link>
+      <ht:picture>https://cdn.example.com/images/cloudflare-d1-hero.jpg</ht:picture>
       <ht:news_item>
         <ht:news_item_title><![CDATA[Cloudflare announces faster edge SQLite &amp; Cron triggers]]></ht:news_item_title>
         <ht:news_item_url>https://example.com/cf-d1</ht:news_item_url>
@@ -89,6 +90,7 @@ function makeSampleRssXml(trafficBoost = false): string {
       <title>OpenAI Agent SDK</title>
       <ht:approx_traffic>${aiTraffic}</ht:approx_traffic>
       <pubDate>Tue, 22 Dec 2026 07:30:00 GMT</pubDate>
+      <ht:picture>https://cdn.example.com/images/openai-agent-sdk-hero.jpg</ht:picture>
       <ht:news_item>
         <ht:news_item_title>OpenAI releases open source TypeScript Agent SDK for developers</ht:news_item_title>
         <ht:news_item_url>https://example.com/openai-sdk</ht:news_item_url>
@@ -100,6 +102,7 @@ function makeSampleRssXml(trafficBoost = false): string {
       <title>Rust WebAssembly Runtime</title>
       <ht:approx_traffic>20,000+</ht:approx_traffic>
       <pubDate>Tue, 22 Dec 2026 07:00:00 GMT</pubDate>
+      <ht:picture>https://cdn.example.com/images/rust-wasm-hero.jpg</ht:picture>
       <ht:news_item>
         <ht:news_item_title>Rust WASM tooling improves server-side performance</ht:news_item_title>
         <ht:news_item_url>https://example.com/rust-wasm</ht:news_item_url>
@@ -983,30 +986,28 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     });
 
     assert.equal(first.run.status, 'success');
-    assert.equal(first.run.publishedCount, 2);
+    // Only TypeScript 6 Compiler has an approved HD cover; coverless Kubernetes Edge Gateway downgrades to observed
+    assert.equal(first.run.publishedCount, 1);
     createdPostIds.push(...first.publishedPostIds);
 
     const tsTopic = await db
       .prepare(
-        `SELECT post_id FROM trend_topics WHERE normalized_slug = 'typescript-6-compiler' LIMIT 1`,
-      )
-      .first<{ post_id: string | null }>();
-    const k8sTopic = await db
-      .prepare(
-        `SELECT id, post_id FROM trend_topics WHERE normalized_slug = 'kubernetes-edge-gateway' LIMIT 1`,
+        `SELECT id, post_id FROM trend_topics WHERE normalized_slug = 'typescript-6-compiler' LIMIT 1`,
       )
       .first<{ id: string; post_id: string | null }>();
+    const k8sTopic = await db
+      .prepare(
+        `SELECT id, status, post_id FROM trend_topics WHERE normalized_slug = 'kubernetes-edge-gateway' LIMIT 1`,
+      )
+      .first<{ id: string; status: string; post_id: string | null }>();
 
     assert.ok(tsTopic?.post_id);
-    assert.ok(k8sTopic?.post_id);
+    assert.equal(k8sTopic?.status, 'observed');
+    assert.equal(k8sTopic?.post_id, null);
 
     const tsPost1 = await db
       .prepare('SELECT content, image_url FROM posts WHERE id = ?')
       .bind(tsTopic.post_id)
-      .first<{ content: string; image_url: string }>();
-    const k8sPost1 = await db
-      .prepare('SELECT content, image_url FROM posts WHERE id = ?')
-      .bind(k8sTopic.post_id)
       .first<{ content: string; image_url: string }>();
 
     assert.equal(
@@ -1014,11 +1015,8 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       'https://cdn.example.com/images/ts6-main.jpg',
     );
     assert.ok(tsPost1?.content.includes('https://example.com/ts6-preview'));
-    assert.equal(k8sPost1?.image_url, '');
-    assert.ok(k8sPost1?.content.includes('https://example.com/k8s-gateway'));
 
-    // Second run: TS loses its picture (must NOT clear existing image_url),
-    // K8s gains a <ht:news_item_picture> (must backfill empty image_url).
+    // Second run: TS loses its picture (must NOT clear existing image_url)
     const secondRss = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:ht="https://trends.google.com/trending/rss">
   <channel>
@@ -1063,34 +1061,25 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       .prepare('SELECT image_url FROM posts WHERE id = ?')
       .bind(tsTopic.post_id)
       .first<{ image_url: string }>();
-    const k8sPost2 = await db
-      .prepare('SELECT image_url FROM posts WHERE id = ?')
-      .bind(k8sTopic.post_id)
-      .first<{ image_url: string }>();
 
     assert.equal(
       tsPost2?.image_url,
       'https://cdn.example.com/images/ts6-main.jpg',
       'Existing image_url must not be cleared when upstream RSS loses picture',
     );
-    assert.equal(
-      k8sPost2?.image_url,
-      'https://cdn.example.com/images/k8s-backfill.jpg',
-      'Empty image_url must be backfilled on idempotent update',
-    );
 
-    // Third run: K8s has a different picture -> must NOT overwrite already populated image_url
+    // Third run: TS has a different picture -> must NOT overwrite already populated HD image_url
     const thirdRss = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:ht="https://trends.google.com/trending/rss">
   <channel>
     <item>
-      <title>Kubernetes Edge Gateway</title>
-      <ht:approx_traffic>180,000+</ht:approx_traffic>
-      <ht:picture>https://cdn.example.com/images/k8s-new-pic.jpg</ht:picture>
+      <title>TypeScript 6 Compiler</title>
+      <ht:approx_traffic>220,000+</ht:approx_traffic>
+      <ht:picture>https://cdn.example.com/images/ts6-new-pic.jpg</ht:picture>
       <ht:news_item>
-        <ht:news_item_title>Kubernetes gateway API reaches GA</ht:news_item_title>
-        <ht:news_item_url>https://example.com/k8s-gateway</ht:news_item_url>
-        <ht:news_item_source>CNCF</ht:news_item_source>
+        <ht:news_item_title>TypeScript 6 preview released</ht:news_item_title>
+        <ht:news_item_url>https://example.com/ts6-preview</ht:news_item_url>
+        <ht:news_item_source>InfoQ</ht:news_item_source>
       </ht:news_item>
     </item>
   </channel>
@@ -1110,26 +1099,26 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     assert.equal(third.run.publishedCount, 0);
     assert.equal(third.run.updatedCount, 1);
 
-    const k8sPost3 = await db
+    const tsPost3 = await db
       .prepare('SELECT image_url FROM posts WHERE id = ?')
-      .bind(k8sTopic.post_id)
+      .bind(tsTopic.post_id)
       .first<{ image_url: string }>();
     assert.equal(
-      k8sPost3?.image_url,
-      'https://cdn.example.com/images/k8s-backfill.jpg',
-      'Non-empty image_url must not be overwritten by subsequent updates',
+      tsPost3?.image_url,
+      'https://cdn.example.com/images/ts6-main.jpg',
+      'Non-empty HD image_url must not be overwritten by subsequent updates',
     );
 
     // Verify existingByKey backfill branch (last_seen_at older than windowCutoffIso, same trend_key bucket)
     await db.batch([
       db
         .prepare("UPDATE posts SET image_url = '' WHERE id = ?")
-        .bind(k8sTopic.post_id),
+        .bind(tsTopic.post_id),
       db
         .prepare(
           "UPDATE trend_topics SET last_seen_at = '2020-01-01T00:00:00.000Z' WHERE id = ?",
         )
-        .bind(k8sTopic.id),
+        .bind(tsTopic.id),
     ]);
 
     const fourth = await runTrendsSync(db, {
@@ -1146,14 +1135,14 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     assert.equal(fourth.run.publishedCount, 0);
     assert.equal(fourth.run.updatedCount, 1);
 
-    const k8sPost4 = await db
+    const tsPost4 = await db
       .prepare('SELECT image_url FROM posts WHERE id = ?')
-      .bind(k8sTopic.post_id)
+      .bind(tsTopic.post_id)
       .first<{ image_url: string }>();
     assert.equal(
-      k8sPost4?.image_url,
-      'https://cdn.example.com/images/k8s-new-pic.jpg',
-      'existingByKey idempotent update must also backfill empty image_url',
+      tsPost4?.image_url,
+      'https://cdn.example.com/images/ts6-new-pic.jpg',
+      'existingByKey idempotent update must backfill empty image_url',
     );
   });
 
@@ -1583,7 +1572,8 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     });
 
     assert.equal(run1.run.status, 'success');
-    assert.equal(run1.run.publishedCount, 2);
+    // cf-ai-gateway has HD og:image -> published; pg-vector fails with 500 & only has encrypted-tbn -> downgraded to observed
+    assert.equal(run1.run.publishedCount, 1);
     createdPostIds.push(...run1.publishedPostIds);
 
     const cfTopic = await db
@@ -1593,19 +1583,16 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       .first<{ post_id: string | null }>();
     const pgTopic = await db
       .prepare(
-        `SELECT post_id FROM trend_topics WHERE normalized_slug = 'postgresql-vector-engine' LIMIT 1`,
+        `SELECT id, status, post_id FROM trend_topics WHERE normalized_slug = 'postgresql-vector-engine' LIMIT 1`,
       )
-      .first<{ post_id: string | null }>();
+      .first<{ id: string; status: string; post_id: string | null }>();
     assert.ok(cfTopic?.post_id);
-    assert.ok(pgTopic?.post_id);
+    assert.equal(pgTopic?.status, 'observed');
+    assert.equal(pgTopic?.post_id, null);
 
     const cfPost1 = await db
       .prepare('SELECT image_url FROM posts WHERE id = ?')
       .bind(cfTopic.post_id)
-      .first<{ image_url: string }>();
-    const pgPost1 = await db
-      .prepare('SELECT image_url FROM posts WHERE id = ?')
-      .bind(pgTopic.post_id)
       .first<{ image_url: string }>();
 
     assert.equal(
@@ -1613,13 +1600,25 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       'https://cdn.example.com/cf-ai-hd.jpg?w=1920&q=90',
       'New post must prefer HD og:image over encrypted-tbn RSS thumbnail',
     );
-    assert.equal(
-      pgPost1?.image_url,
-      '',
-      'Article fetch failure must not fall back to low-res encrypted-tbn RSS thumbnail',
-    );
 
-    // Run 2: pg-vector now returns HD twitter:image -> upgrades empty cover to HD;
+    // Seed an existing legacy post with encrypted-tbn linked to pgTopic to test HD upgrade on Run 2
+    const legacyPgPostId = crypto.randomUUID();
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, language, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, 'Legacy PG Vector Post', 'https://encrypted-tbn1.gstatic.com/images?q=tbn:pg-fallback', '[]', '["AI"]', 'zh', 0, 0, '2026-12-22T15:00:00.000Z', '2026-12-22T15:00:00.000Z')`,
+        )
+        .bind(legacyPgPostId, OFFICIAL_TRENDS_USER_ID),
+      db
+        .prepare(
+          `UPDATE trend_topics SET status = 'published', post_id = ? WHERE id = ?`,
+        )
+        .bind(legacyPgPostId, pgTopic.id),
+    ]);
+    createdPostIds.push(legacyPgPostId);
+
+    // Run 2: pg-vector now returns HD twitter:image -> upgrades encrypted-tbn cover to HD;
     // cf-ai-gateway already has HD image -> must NOT be overwritten even if upstream changes.
     let cfFetchedOnRun2 = false;
     const mockFetchRun2 = withDohMock(async (input) => {
@@ -1667,7 +1666,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       .first<{ image_url: string; images_json: string }>();
     const pgPost2 = await db
       .prepare('SELECT image_url, images_json FROM posts WHERE id = ?')
-      .bind(pgTopic.post_id)
+      .bind(legacyPgPostId)
       .first<{ image_url: string; images_json: string }>();
 
     assert.equal(
@@ -2380,8 +2379,9 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     const elapsedMs = performance.now() - t0;
 
     assert.equal(res.run.status, 'success');
-    assert.equal(res.run.publishedCount, 6);
-    createdPostIds.push(...res.publishedPostIds);
+    // All 6 hanging items only have low-res encrypted-tbn fallback -> must downgrade to observed instead of publishing coverless posts
+    assert.equal(res.run.publishedCount, 0);
+    assert.equal(res.publishedPostIds.length, 0);
     assert.ok(
       elapsedMs < 1500,
       `Expected sync budget (250ms) to cap hanging fetches well under 1500ms, got ${Math.round(elapsedMs)}ms`,
@@ -2391,19 +2391,13 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       `Expected hanging fetches to be aborted by sync budget, got ${abortCount}`,
     );
 
-    const posts = await db
-      .prepare(
-        `SELECT image_url FROM posts WHERE id IN (${res.publishedPostIds.map(() => '?').join(', ')})`,
-      )
-      .bind(...res.publishedPostIds)
-      .all<{ image_url: string }>();
-    assert.equal(posts.results?.length, 6);
-    for (const row of posts.results ?? []) {
-      assert.equal(
-        row.image_url,
-        '',
-        `Expected empty cover instead of low-res encrypted-tbn thumbnail after budget abort, got ${row.image_url}`,
-      );
+    const observedTopics = await db
+      .prepare('SELECT status, post_id FROM trend_topics')
+      .all<{ status: string; post_id: string | null }>();
+    assert.equal(observedTopics.results?.length, 6);
+    for (const row of observedTopics.results ?? []) {
+      assert.equal(row.status, 'observed');
+      assert.equal(row.post_id, null);
     }
   });
 
@@ -2941,5 +2935,239 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     });
     assert.equal(staleStatus.pipelineHealth.latestPublishedAt, latestIso);
     assert.equal(staleStatus.pipelineHealth.isStaleOver6h, true);
+  });
+
+  it('22. Upgrades non-encrypted-tbn low-res covers with optimistic concurrency guard, filters low-res imageUrlOverride, and downgrades coverless trends to observed', async () => {
+    // 1. buildTrendPostDraft() must reject low-res URLs even when passed via imageUrlOverride
+    const baseItem = scoreTrendItem(
+      {
+        title: 'TypeScript WebGPU Compiler',
+        approxTraffic: '80,000+',
+        approxTrafficNum: 80_000,
+        pubDate: 'Tue, 22 Dec 2026 08:00:00 GMT',
+        link: 'https://trends.google.com/trending/rss?geo=US',
+        description: '',
+        picture: '',
+        newsItems: [
+          {
+            title: 'TypeScript WebGPU compute benchmarks',
+            url: 'https://news.example.com/webgpu',
+            source: 'Chrome Developers',
+            snippet: 'Fast GPU compute in browsers.',
+            picture: '',
+          },
+        ],
+      },
+      'tech_only',
+    );
+    assert.ok(baseItem);
+
+    for (const lowResOverride of [
+      'https://cdn.example.com/uploads/thumb/webgpu.jpg',
+      'https://cdn.example.com/assets/logo.png',
+      'https://cdn.example.com/hero.jpg?w=600',
+      'https://encrypted-tbn0.gstatic.com/images?q=tbn:webgpu',
+    ]) {
+      const draft = buildTrendPostDraft(baseItem, 'US', lowResOverride);
+      assert.equal(
+        draft.imageUrl,
+        '',
+        `Expected imageUrlOverride "${lowResOverride}" to be cleared`,
+      );
+      assert.equal(draft.imagesJson, '[]');
+    }
+
+    const hdDraft = buildTrendPostDraft(
+      baseItem,
+      'US',
+      'https://cdn.example.com/hero-hd.jpg?w=1600',
+    );
+    assert.equal(
+      hdDraft.imageUrl,
+      'https://cdn.example.com/hero-hd.jpg?w=1600',
+    );
+
+    // 2. Non-encrypted-tbn low-res covers (thumb, logo, ?w=600) must upgrade via optimistic concurrency guard,
+    // while a concurrent manual edit during cover fetch must NOT be overwritten.
+    await db.batch([
+      db.prepare('DELETE FROM trend_topics'),
+      db.prepare('DELETE FROM trend_runs'),
+    ]);
+
+    const thumbPostId = crypto.randomUUID();
+    const widthPostId = crypto.randomUUID();
+    const concurrentPostId = crypto.randomUUID();
+    const nowIso = '2026-12-26T10:00:00.000Z';
+    const manualEditedCover =
+      'https://cdn.example.com/manual-editor-choice.jpg';
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, language, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, 'Thumb LowRes Post', 'https://cdn.example.com/thumb/rust-lowres.jpg', '[]', '["AI"]', 'zh', 0, 0, ?, ?)`,
+        )
+        .bind(thumbPostId, OFFICIAL_TRENDS_USER_ID, nowIso, nowIso),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, language, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, 'Width LowRes Post', 'https://cdn.example.com/k8s-cover.jpg?w=600', '[]', '["AI"]', 'zh', 0, 0, ?, ?)`,
+        )
+        .bind(widthPostId, OFFICIAL_TRENDS_USER_ID, nowIso, nowIso),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, language, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, 'Concurrent Edit Post', 'https://cdn.example.com/logo/openai-badge.png', '[]', '["AI"]', 'zh', 0, 0, ?, ?)`,
+        )
+        .bind(concurrentPostId, OFFICIAL_TRENDS_USER_ID, nowIso, nowIso),
+      db
+        .prepare(
+          `INSERT INTO trend_topics (id, trend_key, geo, normalized_slug, raw_title, normalized_tag, approx_traffic, approx_traffic_num, relevance_score, news_items_json, source_attribution, status, post_id, first_seen_at, last_seen_at, updated_at)
+           VALUES ('tt_thumb_upgrade', 'US:rust-compiler-thumb:2026-12-26', 'US', 'rust-compiler-thumb', 'Rust Compiler Thumb', 'AI', '50,000+', 50000, 60, '[]', 'Google Trends RSS', 'published', ?, ?, ?, ?)`,
+        )
+        .bind(thumbPostId, nowIso, nowIso, nowIso),
+      db
+        .prepare(
+          `INSERT INTO trend_topics (id, trend_key, geo, normalized_slug, raw_title, normalized_tag, approx_traffic, approx_traffic_num, relevance_score, news_items_json, source_attribution, status, post_id, first_seen_at, last_seen_at, updated_at)
+           VALUES ('tt_width_upgrade', 'US:kubernetes-width-param:2026-12-26', 'US', 'kubernetes-width-param', 'Kubernetes Width Param', 'AI', '50,000+', 50000, 60, '[]', 'Google Trends RSS', 'published', ?, ?, ?, ?)`,
+        )
+        .bind(widthPostId, nowIso, nowIso, nowIso),
+      db
+        .prepare(
+          `INSERT INTO trend_topics (id, trend_key, geo, normalized_slug, raw_title, normalized_tag, approx_traffic, approx_traffic_num, relevance_score, news_items_json, source_attribution, status, post_id, first_seen_at, last_seen_at, updated_at)
+           VALUES ('tt_concurrent_guard', 'US:openai-concurrent-edit:2026-12-26', 'US', 'openai-concurrent-edit', 'OpenAI Concurrent Edit', 'AI', '50,000+', 50000, 60, '[]', 'Google Trends RSS', 'published', ?, ?, ?, ?)`,
+        )
+        .bind(concurrentPostId, nowIso, nowIso, nowIso),
+    ]);
+    createdPostIds.push(thumbPostId, widthPostId, concurrentPostId);
+
+    const upgradeRss = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:ht="https://trends.google.com/trending/rss">
+  <channel>
+    <item>
+      <title>Rust Compiler Thumb</title>
+      <ht:approx_traffic>120,000+</ht:approx_traffic>
+      <ht:news_item>
+        <ht:news_item_title>Rust compiler update</ht:news_item_title>
+        <ht:news_item_url>https://news.example.com/rust-thumb</ht:news_item_url>
+        <ht:news_item_source>InfoQ</ht:news_item_source>
+      </ht:news_item>
+    </item>
+    <item>
+      <title>Kubernetes Width Param</title>
+      <ht:approx_traffic>110,000+</ht:approx_traffic>
+      <ht:news_item>
+        <ht:news_item_title>Kubernetes release notes</ht:news_item_title>
+        <ht:news_item_url>https://news.example.com/k8s-width</ht:news_item_url>
+        <ht:news_item_source>CNCF</ht:news_item_source>
+      </ht:news_item>
+    </item>
+    <item>
+      <title>OpenAI Concurrent Edit</title>
+      <ht:approx_traffic>105,000+</ht:approx_traffic>
+      <ht:news_item>
+        <ht:news_item_title>OpenAI release</ht:news_item_title>
+        <ht:news_item_url>https://news.example.com/openai-concurrent</ht:news_item_url>
+        <ht:news_item_source>TechCrunch</ht:news_item_source>
+      </ht:news_item>
+    </item>
+    <item>
+      <title>Cloudflare Coverless New Topic</title>
+      <ht:approx_traffic>95,000+</ht:approx_traffic>
+      <ht:news_item>
+        <ht:news_item_title>Cloudflare update without og:image</ht:news_item_title>
+        <ht:news_item_url>https://news.example.com/cf-no-cover</ht:news_item_url>
+        <ht:news_item_source>Blog</ht:news_item_source>
+      </ht:news_item>
+    </item>
+  </channel>
+</rss>`;
+
+    const upgradeFetch = withDohMock(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'https://news.example.com/rust-thumb') {
+        return new Response(
+          '<html><head><meta property="og:image" content="https://cdn.example.com/rust-hd-1600.jpg"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      if (url === 'https://news.example.com/k8s-width') {
+        return new Response(
+          '<html><head><meta property="og:image" content="https://cdn.example.com/k8s-hd-1920.jpg?w=1920"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      if (url === 'https://news.example.com/openai-concurrent') {
+        // Simulate a human editor replacing the cover concurrently before db.batch runs
+        await db
+          .prepare('UPDATE posts SET image_url = ? WHERE id = ?')
+          .bind(manualEditedCover, concurrentPostId)
+          .run();
+        return new Response(
+          '<html><head><meta property="og:image" content="https://cdn.example.com/openai-auto-hd.jpg"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      return new Response('<html><head><title>No image</title></head></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    });
+
+    const syncRes = await runTrendsSync(db, {
+      triggerSource: 'manual',
+      force: true,
+      publishPosts: true,
+      geo: 'US',
+      maxPostsPerRun: 4,
+      filterMode: 'tech_only',
+      now: new Date('2026-12-26T11:00:00.000Z'),
+      rssXmlOverride: upgradeRss,
+      fetchImpl: upgradeFetch,
+    });
+
+    assert.equal(syncRes.run.status, 'success');
+    assert.equal(syncRes.run.publishedCount, 0);
+    assert.equal(syncRes.run.updatedCount, 3);
+
+    const thumbAfter = await db
+      .prepare('SELECT image_url FROM posts WHERE id = ?')
+      .bind(thumbPostId)
+      .first<{ image_url: string }>();
+    const widthAfter = await db
+      .prepare('SELECT image_url FROM posts WHERE id = ?')
+      .bind(widthPostId)
+      .first<{ image_url: string }>();
+    const concurrentAfter = await db
+      .prepare('SELECT image_url FROM posts WHERE id = ?')
+      .bind(concurrentPostId)
+      .first<{ image_url: string }>();
+    const coverlessTopic = await db
+      .prepare(
+        `SELECT status, post_id FROM trend_topics WHERE normalized_slug = 'cloudflare-coverless-new-topic' LIMIT 1`,
+      )
+      .first<{ status: string; post_id: string | null }>();
+
+    assert.equal(
+      thumbAfter?.image_url,
+      'https://cdn.example.com/rust-hd-1600.jpg',
+      'Non-encrypted-tbn thumb cover must upgrade to HD',
+    );
+    assert.equal(
+      widthAfter?.image_url,
+      'https://cdn.example.com/k8s-hd-1920.jpg?w=1920',
+      'Narrow ?w=600 cover must upgrade to HD',
+    );
+    assert.equal(
+      concurrentAfter?.image_url,
+      manualEditedCover,
+      'Optimistic concurrency guard must preserve concurrent manual cover edits',
+    );
+    assert.equal(
+      coverlessTopic?.status,
+      'observed',
+      'Coverless new trend must downgrade to observed',
+    );
+    assert.equal(coverlessTopic?.post_id, null);
   });
 });

@@ -56,6 +56,10 @@ export const DEFAULT_LIVE_COVER_CONCURRENCY = 4;
 export const DEFAULT_LIVE_COVER_RETRIES = 2;
 export const DEFAULT_PROD_REFERER =
   'https://atd-v1-community.809740942.workers.dev/';
+export const DEFAULT_LIVE_COVER_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+export const DEFAULT_LIVE_COVER_ACCEPT =
+  'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8';
 
 const LIVE_COVER_RANGE_BYTES = 65_535;
 const LIVE_COVER_FALLBACK_MAX_BYTES = 2 * 1024 * 1024;
@@ -1767,12 +1771,14 @@ export async function probeLiveCoverUrl(url, options = {}) {
     minWidth = MIN_COVER_WIDTH,
     prodReferer = process.env.PROD_REFERER?.trim() || DEFAULT_PROD_REFERER,
     checkReferer = true,
+    userAgent = DEFAULT_LIVE_COVER_USER_AGENT,
+    accept = DEFAULT_LIVE_COVER_ACCEPT,
   } = options;
 
   const warnings = [];
   const baseHeaders = {
-    Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-    'User-Agent': 'Mozilla/5.0 (compatible; ATD-TrendCoverValidator/1.0)',
+    Accept: accept,
+    'User-Agent': userAgent,
   };
 
   // Primary probe: no Referer, ranged request to minimize bandwidth
@@ -2047,7 +2053,7 @@ export async function validateLiveTrendCovers(options = {}) {
     ? new Set(
         targetFiles
           .map((f) => path.basename(String(f).trim()))
-          .filter((f) => f && TREND_MIGRATION_RE.test(f)),
+          .filter((f) => f && f.endsWith('.sql')),
       )
     : null;
 
@@ -2071,25 +2077,48 @@ export async function validateLiveTrendCovers(options = {}) {
 
   const db = new DatabaseSync(':memory:');
   const postToFile = new Map();
+  const postModifiedByFiles = new Map(); // postId -> Set<file>
   const urlTargets = new Map(); // url -> Array<{ file, postId, field }>
   let allowlistedUrls = 0;
 
   try {
+    const hasColumn = (table, col) =>
+      db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all()
+        .some((c) => c.name === col);
+
+    const readPostsSnapshot = () => {
+      const snapshot = new Map();
+      if (!tableExists(db, 'posts')) return snapshot;
+      const selectCols = hasColumn('posts', 'images_json')
+        ? 'id, image_url, images_json'
+        : "id, image_url, '' AS images_json";
+      for (const row of db.prepare(`SELECT ${selectCols} FROM posts`).all()) {
+        snapshot.set(row.id, {
+          image_url: row.image_url ?? '',
+          images_json: row.images_json ?? '',
+        });
+      }
+      return snapshot;
+    };
+
     for (const file of allFiles) {
-      const beforePosts = tableExists(db, 'posts')
-        ? new Set(
-            db
-              .prepare('SELECT id FROM posts')
-              .all()
-              .map((r) => r.id),
-          )
-        : new Set();
+      const beforePosts = readPostsSnapshot();
       db.exec(sqlByFile.get(file));
-      if (tableExists(db, 'posts')) {
-        for (const row of db.prepare('SELECT id FROM posts').all()) {
-          if (!beforePosts.has(row.id)) {
-            postToFile.set(row.id, file);
+      const afterPosts = readPostsSnapshot();
+      for (const [postId, cur] of afterPosts.entries()) {
+        const prev = beforePosts.get(postId);
+        if (!prev) {
+          postToFile.set(postId, file);
+        } else if (
+          prev.image_url !== cur.image_url ||
+          prev.images_json !== cur.images_json
+        ) {
+          if (!postModifiedByFiles.has(postId)) {
+            postModifiedByFiles.set(postId, new Set());
           }
+          postModifiedByFiles.get(postId).add(file);
         }
       }
     }
@@ -2101,10 +2130,26 @@ export async function validateLiveTrendCovers(options = {}) {
     for (const post of posts) {
       const originFile = postToFile.get(post.id);
       if (!originFile || !TREND_MIGRATION_RE.test(originFile)) continue;
-      if (normalizedTargets && !normalizedTargets.has(originFile)) continue;
+      const modifiedFiles = postModifiedByFiles.get(post.id);
+      const matchedTargetFile = normalizedTargets
+        ? normalizedTargets.has(originFile)
+          ? originFile
+          : modifiedFiles
+            ? [...modifiedFiles].find((f) => normalizedTargets.has(f))
+            : null
+        : originFile;
+      if (normalizedTargets && !matchedTargetFile) continue;
 
-      const allowedCoverUrls =
-        allowedCoverUrlsByFile.get(originFile) ?? new Set();
+      const allowedCoverUrls = new Set(
+        allowedCoverUrlsByFile.get(originFile) ?? [],
+      );
+      if (modifiedFiles) {
+        for (const mf of modifiedFiles) {
+          for (const allowed of allowedCoverUrlsByFile.get(mf) ?? []) {
+            allowedCoverUrls.add(allowed);
+          }
+        }
+      }
 
       const candidateEntries = [];
       if (typeof post.image_url === 'string' && post.image_url.trim()) {
@@ -2306,8 +2351,15 @@ async function runCli() {
     }
 
     if (!liveResult.ok) {
+      const ruleCounts = new Map();
+      for (const err of liveResult.errors) {
+        ruleCounts.set(err.rule, (ruleCounts.get(err.rule) ?? 0) + 1);
+      }
+      const breakdown = [...ruleCounts.entries()]
+        .map(([rule, count]) => `${rule}=${count}`)
+        .join(', ');
       console.error(
-        `[validate-trend-migrations] LIVE COVER CHECK FAILED with ${liveResult.errors.length} violation(s):`,
+        `[validate-trend-migrations] LIVE COVER CHECK FAILED with ${liveResult.errors.length} violation(s) (checked=${liveResult.checkedUrls}, warnings=${liveResult.warnings.length}, ${breakdown}):`,
       );
       for (const err of liveResult.errors) {
         const postTag = err.postId ? ` [post=${err.postId}]` : '';

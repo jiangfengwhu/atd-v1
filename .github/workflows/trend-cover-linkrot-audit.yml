@@ -1,0 +1,101 @@
+name: Trend Cover Linkrot Audit
+
+on:
+  schedule:
+    # Weekly audit every Monday at 03:00 UTC
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      concurrency:
+        description: "Maximum concurrent live cover probes"
+        required: false
+        default: "8"
+        type: string
+      timeout_ms:
+        description: "Per-request timeout in milliseconds"
+        required: false
+        default: "10000"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  audit-live-covers:
+    name: audit-live-covers
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run full live trend cover linkrot audit
+        id: audit
+        env:
+          AUDIT_CONCURRENCY: ${{ inputs.concurrency || '8' }}
+          AUDIT_TIMEOUT_MS: ${{ inputs.timeout_ms || '10000' }}
+        run: |
+          set +e
+          node scripts/validate-trend-migrations.mjs \
+            --check-live-covers \
+            --concurrency "$AUDIT_CONCURRENCY" \
+            --timeout-ms "$AUDIT_TIMEOUT_MS" \
+            --retries 2 \
+            > /tmp/trend-cover-linkrot-audit.log 2>&1
+          EXIT_CODE=$?
+          set -e
+
+          cat /tmp/trend-cover-linkrot-audit.log
+
+          UNREACHABLE_COUNT=$(grep -c '\[live-cover-unreachable\]' /tmp/trend-cover-linkrot-audit.log || true)
+          CONTENT_TYPE_COUNT=$(grep -c '\[live-cover-content-type\]' /tmp/trend-cover-linkrot-audit.log || true)
+          LOW_WIDTH_COUNT=$(grep -c '\[live-cover-width\]' /tmp/trend-cover-linkrot-audit.log || true)
+          WARNING_COUNT=$(grep -c '\[WARN\]' /tmp/trend-cover-linkrot-audit.log || true)
+
+          {
+            echo "## Trend Cover Linkrot Audit Summary"
+            echo ""
+            echo "| Metric | Count |"
+            echo "| --- | ---: |"
+            echo "| Unreachable (HTTP 4xx/other) | ${UNREACHABLE_COUNT} |"
+            echo "| Non-image Content-Type | ${CONTENT_TYPE_COUNT} |"
+            echo "| Width < 1200px | ${LOW_WIDTH_COUNT} |"
+            echo "| Warnings (transient / hotlink) | ${WARNING_COUNT} |"
+            echo ""
+            if [ "$UNREACHABLE_COUNT" -gt 0 ]; then
+              echo "### Unreachable Covers"
+              echo '```'
+              grep '\[live-cover-unreachable\]' /tmp/trend-cover-linkrot-audit.log || true
+              echo '```'
+              echo ""
+            fi
+            if [ "$CONTENT_TYPE_COUNT" -gt 0 ]; then
+              echo "### Non-Image Content-Type Covers"
+              echo '```'
+              grep '\[live-cover-content-type\]' /tmp/trend-cover-linkrot-audit.log || true
+              echo '```'
+              echo ""
+            fi
+            if [ "$LOW_WIDTH_COUNT" -gt 0 ]; then
+              echo "### Width < 1200px Covers (first 50)"
+              echo '```'
+              grep '\[live-cover-width\]' /tmp/trend-cover-linkrot-audit.log | head -n 50 || true
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          exit "$EXIT_CODE"

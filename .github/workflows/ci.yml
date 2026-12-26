@@ -53,12 +53,12 @@ jobs:
       - name: Validate live trend cover images on PR
         if: github.event_name == 'pull_request'
         run: |
-          CHANGED_FILES=$(git diff --name-only --diff-filter=ACMR "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" -- 'migrations/*seed_trends*.sql' | tr '\n' ',' | sed 's/,$//')
+          CHANGED_FILES=$(git diff --name-only --diff-filter=ACMR "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" -- 'migrations/*seed_trends*.sql' 'migrations/*trend_covers*.sql' | tr '\n' ',' | sed 's/,$//')
           if [ -n "$CHANGED_FILES" ]; then
             echo "Checking live cover images for changed trend migrations: $CHANGED_FILES"
             node scripts/validate-trend-migrations.mjs --check-live-covers --files "$CHANGED_FILES"
           else
-            echo "No changed migrations/*seed_trends*.sql files in this PR; skipping live cover check."
+            echo "No changed trend cover migrations in this PR; skipping live cover check."
           fi
 
   e2e:

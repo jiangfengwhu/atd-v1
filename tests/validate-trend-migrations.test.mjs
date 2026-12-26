@@ -6,6 +6,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_LIVE_COVER_ACCEPT,
+  DEFAULT_LIVE_COVER_USER_AGENT,
   DEFAULT_PROD_REFERER,
   extractExplicitWidthParam,
   isLowQualityCoverUrl,
@@ -1924,5 +1926,164 @@ FROM post_tags pt JOIN posts p ON p.id = pt.post_id GROUP BY pt.tag;
       ),
       `Expected orphan-topic-tag error, got: ${JSON.stringify(res.errors)}`,
     );
+  });
+});
+
+describe('0097 trend cover remediation and browser-like probe headers', () => {
+  test('probeLiveCoverUrl sends standard desktop browser User-Agent and Accept headers instead of bot UA', async () => {
+    const observedHeaders = [];
+    const png1200 = makePngBytes(1200, 630);
+    const mockFetch = async (_url, init) => {
+      observedHeaders.push(init?.headers ?? {});
+      return new Response(png1200, {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    };
+
+    const res = await probeLiveCoverUrl(
+      'https://cdn.example.com/browser-ua.png',
+      {
+        fetchImpl: mockFetch,
+        retryDelayMs: 0,
+        checkReferer: false,
+      },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(observedHeaders.length, 1);
+    assert.equal(
+      observedHeaders[0]['User-Agent'],
+      DEFAULT_LIVE_COVER_USER_AGENT,
+    );
+    assert.equal(observedHeaders[0].Accept, DEFAULT_LIVE_COVER_ACCEPT);
+    assert.equal(
+      observedHeaders[0]['User-Agent'].includes('ATD-TrendCoverValidator'),
+      false,
+    );
+    assert.match(observedHeaders[0]['User-Agent'], /Chrome\/\d+/);
+  });
+
+  test('validateLiveTrendCovers --files targets posts modified by non-seed cover-fix migrations', async () => {
+    const dir = createFixtureDir({
+      '0001_schema.sql': BASE_SCHEMA_SQL,
+      '0038_seed_trends_initial.sql': buildTrendSeedSql({
+        postId: 'post_fix_target',
+        topicId: 'tt_fix_target',
+        refUrl: 'https://example.com/fix-target',
+        imageUrl: 'https://cdn.example.com/old-broken.jpg',
+        tag: 'AI',
+      }),
+      '0097_fix_broken_and_lowres_trend_covers.sql': `
+UPDATE posts
+SET
+  image_url = 'https://cdn.example.com/new-hd-1600.png',
+  images_json = '[{"url":"https://cdn.example.com/new-hd-1600.png","alt":"修复后高清配图"}]',
+  updated_at = '2026-12-26T14:00:00.000Z'
+WHERE id = 'post_fix_target'
+  AND image_url = 'https://cdn.example.com/old-broken.jpg';
+`,
+    });
+
+    const probedUrls = [];
+    const png1600 = makePngBytes(1600, 900);
+    const mockFetch = async (url) => {
+      probedUrls.push(String(url));
+      return new Response(png1600, {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    };
+
+    const res = await validateLiveTrendCovers({
+      migrationsDir: dir,
+      files: ['migrations/0097_fix_broken_and_lowres_trend_covers.sql'],
+      fetchImpl: mockFetch,
+      retryDelayMs: 0,
+      checkReferer: false,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.checkedUrls, 1);
+    assert.deepEqual(probedUrls, ['https://cdn.example.com/new-hd-1600.png']);
+  });
+
+  test('0097 fixes 404 cover, backfills 5 coverless 0054 posts, preserves manual edits, and is two-pass idempotent', () => {
+    const files = fs
+      .readdirSync(REPO_MIGRATIONS_DIR)
+      .filter((name) => name.endsWith('.sql'))
+      .sort();
+    const fixFile = '0097_fix_broken_and_lowres_trend_covers.sql';
+    assert.ok(files.includes(fixFile), `Expected ${fixFile} in migrations/`);
+
+    const db = new DatabaseSync(':memory:');
+    try {
+      const manualId = 'trend_20261222_redmi_note18_promax';
+      const manualUrl = 'https://cdn.example.com/manual-curated-redmi.jpg';
+
+      for (const file of files) {
+        const sql = fs.readFileSync(
+          path.join(REPO_MIGRATIONS_DIR, file),
+          'utf8',
+        );
+        if (file === fixFile) {
+          // Simulate a manual edit on one targeted post before 0097 runs
+          db.prepare('UPDATE posts SET image_url = ? WHERE id = ?').run(
+            manualUrl,
+            manualId,
+          );
+        }
+        db.exec(sql);
+      }
+
+      const snapshotPass1 = db
+        .prepare('SELECT id, image_url, images_json FROM posts ORDER BY id')
+        .all();
+
+      // Re-run 0097 to confirm strict idempotency
+      db.exec(fs.readFileSync(path.join(REPO_MIGRATIONS_DIR, fixFile), 'utf8'));
+      const snapshotPass2 = db
+        .prepare('SELECT id, image_url, images_json FROM posts ORDER BY id')
+        .all();
+      assert.deepEqual(snapshotPass2, snapshotPass1);
+
+      // Manual edit must remain untouched
+      const manualRow = db
+        .prepare('SELECT image_url FROM posts WHERE id = ?')
+        .get(manualId);
+      assert.equal(manualRow?.image_url, manualUrl);
+
+      // 404 post must no longer point to the broken URL
+      const emtechRow = db
+        .prepare('SELECT image_url, images_json FROM posts WHERE id = ?')
+        .get('trend_20261222_2000_emtech_predics_rcs_stealth_sim');
+      assert.ok(emtechRow?.image_url?.startsWith('https://'));
+      assert.equal(
+        emtechRow.image_url.includes('ssbulten.com.tr/gundem/kart/33809.jpg'),
+        false,
+      );
+
+      // All 5 posts emptied by 0054 must now have non-empty HTTPS covers + Chinese alt
+      const five0054Ids = [
+        'trend_20261222_2300_zcash_jumps_22pct_anthropic_privacy_catalyst',
+        'trend_20261223_0100_keisei_oshiage_line_train_derailment_halt',
+        'trend_20261223_0800_nexus_mods_warns_unofficial_gta6_pc_malware',
+        'trend_20261223_1600_mainly_miles_singapore_airlines_lounge_eligibility_finder',
+        'trend_20261224_0000_samsung_display_ces_2027_5200_nit_qd_oled',
+      ];
+      for (const id of five0054Ids) {
+        const row = db
+          .prepare('SELECT image_url, images_json FROM posts WHERE id = ?')
+          .get(id);
+        assert.ok(
+          row?.image_url?.startsWith('https://'),
+          `Expected ${id} to have non-empty HTTPS cover`,
+        );
+        const imgs = JSON.parse(row.images_json);
+        assert.equal(imgs.length, 1);
+        assert.equal(imgs[0].url, row.image_url);
+        assert.match(imgs[0].alt, /[\u4e00-\u9fff]/);
+      }
+    } finally {
+      db.close();
+    }
   });
 });
