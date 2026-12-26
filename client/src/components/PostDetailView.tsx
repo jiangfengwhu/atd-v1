@@ -579,6 +579,9 @@ export function PostDetailView({
   const [cwExpandedPostId, setCwExpandedPostId] = React.useState<string | null>(
     null,
   );
+  const [mutedWordExpandedKey, setMutedWordExpandedKey] = React.useState<
+    string | null
+  >(null);
   const [editingBusy, setEditingBusy] = React.useState(false);
   const [editingDirty, setEditingDirty] = React.useState(false);
   const [pendingEditDiscard, setPendingEditDiscard] = React.useState<{
@@ -2957,108 +2960,162 @@ export function PostDetailView({
                             </div>
                           </>
                         ) : (
-                          <>
-                            <h1 className="sr-only">
-                              {(post.contentWarning ?? '').trim().length > 0 &&
-                              cwExpandedPostId !== post.id
-                                ? `内容警告：${(post.contentWarning ?? '').trim()}`
-                                : headingTitle}
-                            </h1>
+                          (() => {
+                            const filteredBy = post.filteredBy ?? [];
+                            const hasMutedWordWarning = filteredBy.length > 0;
+                            const mutedWordKeywords = Array.from(
+                              new Set(filteredBy.map((item) => item.keyword)),
+                            );
+                            const mutedWordKey = `${post.id}:${filteredBy.map((item) => item.ruleId).join(',')}`;
+                            const mutedWordExpanded =
+                              mutedWordExpandedKey === mutedWordKey;
+                            const mutedWordWarningText =
+                              mutedWordKeywords.length > 0
+                                ? `已命中屏蔽词「${mutedWordKeywords.join('、')}」`
+                                : '已命中屏蔽词规则';
+                            const contentWarning = (
+                              post.contentWarning ?? ''
+                            ).trim();
+                            const hasContentWarning = contentWarning.length > 0;
+                            const cwExpanded = cwExpandedPostId === post.id;
 
-                            {(post.contentWarning ?? '').trim().length > 0 && (
-                              <ContentWarningBanner
-                                warning={(post.contentWarning ?? '').trim()}
-                                expanded={cwExpandedPostId === post.id}
-                                onToggle={() =>
-                                  setCwExpandedPostId((prev) =>
-                                    prev === post.id ? null : post.id,
-                                  )
-                                }
-                              />
-                            )}
-
-                            {((post.contentWarning ?? '').trim().length === 0 ||
-                              cwExpandedPostId === post.id) && (
+                            return (
                               <>
-                                {post.content.trim().length > 0 && (
-                                  <p className="whitespace-pre-wrap text-[15px] sm:text-base leading-relaxed text-ink-primary break-words">
-                                    <HashtagText
-                                      content={post.content}
-                                      mentions={post.mentions}
-                                      onSelectTag={handleSelectTag}
-                                      onSelectMention={handleSelectMention}
-                                    />
-                                  </p>
-                                )}
+                                <h1 className="sr-only">
+                                  {hasMutedWordWarning && !mutedWordExpanded
+                                    ? `屏蔽词折叠：${mutedWordWarningText}`
+                                    : hasContentWarning && !cwExpanded
+                                      ? `内容警告：${contentWarning}`
+                                      : headingTitle}
+                                </h1>
 
-                                {post.poll ? (
-                                  <LazySectionBoundary
-                                    resetKeys={[post.id, post.poll.id]}
-                                    title="投票卡片加载失败"
-                                    description="该投票模块暂时无法加载，帖子正文与评论区仍可正常浏览。"
-                                    fallback={
-                                      <div
-                                        aria-hidden="true"
-                                        className="h-32 animate-pulse rounded-2xl border border-line-subtle bg-surface-subtle"
-                                      />
+                                {hasMutedWordWarning && (
+                                  <ContentWarningBanner
+                                    label="屏蔽词折叠："
+                                    warning={mutedWordWarningText}
+                                    expanded={mutedWordExpanded}
+                                    onToggle={() =>
+                                      setMutedWordExpandedKey((prev) =>
+                                        prev === mutedWordKey
+                                          ? null
+                                          : mutedWordKey,
+                                      )
                                     }
-                                  >
-                                    <LazyPostPollCard
-                                      postId={post.id}
-                                      poll={post.poll}
-                                      isAuthenticated={Boolean(currentUser)}
-                                      onRequireAuth={onRequireAuth}
-                                      onPollUpdated={handlePollUpdated}
-                                      onToast={onToast}
+                                    bannerTestId="muted-word-warning-banner"
+                                    textTestId="muted-word-warning-text"
+                                    toggleTestId="muted-word-warning-toggle"
+                                  />
+                                )}
+
+                                {(!hasMutedWordWarning || mutedWordExpanded) &&
+                                  hasContentWarning && (
+                                    <ContentWarningBanner
+                                      warning={contentWarning}
+                                      expanded={cwExpanded}
+                                      onToggle={() =>
+                                        setCwExpandedPostId((prev) =>
+                                          prev === post.id ? null : post.id,
+                                        )
+                                      }
                                     />
-                                  </LazySectionBoundary>
-                                ) : postImages.length > 0 &&
-                                  !shouldFallbackToLinkPreview ? (
-                                  <PostImagesGrid
-                                    key={imagesKey || post.id}
-                                    images={postImages}
-                                    fallbackAlt={headingTitle || '动态配图'}
-                                    variant="detail"
-                                    isSensitive={Boolean(post.isSensitive)}
-                                    onAllImagesError={handleAllImagesError}
-                                  />
-                                ) : primaryPreviewUrl ? (
-                                  <LinkPreview url={primaryPreviewUrl} />
-                                ) : null}
+                                  )}
 
-                                {post.quotedPost && (
-                                  <QuotedPostCard
-                                    quotedPost={post.quotedPost}
-                                    onOpenPost={handleOpenPost}
-                                    quotingPostId={post.id}
-                                    quotingPostAuthorId={post.author.id}
-                                    currentUserId={currentUser?.id ?? null}
-                                    onDetachQuote={onDetachQuote}
-                                    onRestoreQuote={onRestoreQuote}
-                                  />
-                                )}
+                                {(!hasMutedWordWarning || mutedWordExpanded) &&
+                                  (!hasContentWarning || cwExpanded) && (
+                                    <>
+                                      {post.content.trim().length > 0 && (
+                                        <p className="whitespace-pre-wrap text-[15px] sm:text-base leading-relaxed text-ink-primary break-words">
+                                          <HashtagText
+                                            content={post.content}
+                                            mentions={post.mentions}
+                                            onSelectTag={handleSelectTag}
+                                            onSelectMention={
+                                              handleSelectMention
+                                            }
+                                          />
+                                        </p>
+                                      )}
 
-                                {(post.tags.length > 0 ||
-                                  fallbackTags.length > 0) && (
-                                  <div className="flex flex-wrap gap-1.5 pt-1">
-                                    {post.tags.map((tag) => (
-                                      <a
-                                        key={tag}
-                                        href={buildTopicHref(tag)}
-                                        onClick={(e) =>
-                                          handleTagLinkClick(tag, e)
-                                        }
-                                        className="inline-flex items-center gap-0.5 rounded-full border border-line-subtle bg-surface-subtle px-2.5 py-1 text-xs font-medium text-accent-text transition-colors hover:bg-accent-soft"
-                                      >
-                                        <Hash className="h-3 w-3" />
-                                        {tag}
-                                      </a>
-                                    ))}
-                                  </div>
-                                )}
+                                      {post.poll ? (
+                                        <LazySectionBoundary
+                                          resetKeys={[post.id, post.poll.id]}
+                                          title="投票卡片加载失败"
+                                          description="该投票模块暂时无法加载，帖子正文与评论区仍可正常浏览。"
+                                          fallback={
+                                            <div
+                                              aria-hidden="true"
+                                              className="h-32 animate-pulse rounded-2xl border border-line-subtle bg-surface-subtle"
+                                            />
+                                          }
+                                        >
+                                          <LazyPostPollCard
+                                            postId={post.id}
+                                            poll={post.poll}
+                                            isAuthenticated={Boolean(
+                                              currentUser,
+                                            )}
+                                            onRequireAuth={onRequireAuth}
+                                            onPollUpdated={handlePollUpdated}
+                                            onToast={onToast}
+                                          />
+                                        </LazySectionBoundary>
+                                      ) : postImages.length > 0 &&
+                                        !shouldFallbackToLinkPreview ? (
+                                        <PostImagesGrid
+                                          key={imagesKey || post.id}
+                                          images={postImages}
+                                          fallbackAlt={
+                                            headingTitle || '动态配图'
+                                          }
+                                          variant="detail"
+                                          isSensitive={Boolean(
+                                            post.isSensitive,
+                                          )}
+                                          onAllImagesError={
+                                            handleAllImagesError
+                                          }
+                                        />
+                                      ) : primaryPreviewUrl ? (
+                                        <LinkPreview url={primaryPreviewUrl} />
+                                      ) : null}
+
+                                      {post.quotedPost && (
+                                        <QuotedPostCard
+                                          quotedPost={post.quotedPost}
+                                          onOpenPost={handleOpenPost}
+                                          quotingPostId={post.id}
+                                          quotingPostAuthorId={post.author.id}
+                                          currentUserId={
+                                            currentUser?.id ?? null
+                                          }
+                                          onDetachQuote={onDetachQuote}
+                                          onRestoreQuote={onRestoreQuote}
+                                        />
+                                      )}
+
+                                      {(post.tags.length > 0 ||
+                                        fallbackTags.length > 0) && (
+                                        <div className="flex flex-wrap gap-1.5 pt-1">
+                                          {post.tags.map((tag) => (
+                                            <a
+                                              key={tag}
+                                              href={buildTopicHref(tag)}
+                                              onClick={(e) =>
+                                                handleTagLinkClick(tag, e)
+                                              }
+                                              className="inline-flex items-center gap-0.5 rounded-full border border-line-subtle bg-surface-subtle px-2.5 py-1 text-xs font-medium text-accent-text transition-colors hover:bg-accent-soft"
+                                            >
+                                              <Hash className="h-3 w-3" />
+                                              {tag}
+                                            </a>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </>
+                                  )}
                               </>
-                            )}
-                          </>
+                            );
+                          })()
                         )}
                       </div>
 

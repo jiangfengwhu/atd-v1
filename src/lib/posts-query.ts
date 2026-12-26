@@ -485,7 +485,7 @@ export interface BuildPostSelectQueryOptions {
   limitClause?: string;
 }
 
-function parseTagsJson(raw: string): string[] {
+export function parseTagsJson(raw: string): string[] {
   try {
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed)

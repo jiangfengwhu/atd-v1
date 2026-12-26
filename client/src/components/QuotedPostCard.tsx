@@ -1,5 +1,12 @@
 import { imageFocusToObjectPosition } from '@shared/image-focus';
-import { AlertCircle, AlertTriangle, ImageOff, Link2Off } from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Eye,
+  EyeOff,
+  ImageOff,
+  Link2Off,
+} from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
@@ -63,6 +70,9 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [detaching, setDetaching] = React.useState(false);
   const [restoring, setRestoring] = React.useState(false);
+  const [mutedWordExpandedKey, setMutedWordExpandedKey] = React.useState<
+    string | null
+  >(null);
   const confirmContainerRef = React.useRef<HTMLDivElement | null>(null);
 
   const mediaImages = React.useMemo(
@@ -186,10 +196,14 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
   const href = buildPostHref(quotedPost.id);
   const author = quotedPost.author;
   const quotedWarning = (quotedPost.contentWarning ?? '').trim();
+  const quotedFilteredBy = quotedPost.filteredBy ?? [];
   const quotedFilteredKeywords = Array.from(
-    new Set((quotedPost.filteredBy ?? []).map((item) => item.keyword)),
+    new Set(quotedFilteredBy.map((item) => item.keyword)),
   );
   const hasQuotedMutedWordWarning = quotedFilteredKeywords.length > 0;
+  const quotedMutedWordKey = `${quotedPost.id}:${quotedFilteredBy.map((item) => item.ruleId).join(',')}`;
+  const mutedWordExpanded =
+    hasQuotedMutedWordWarning && mutedWordExpandedKey === quotedMutedWordKey;
   const thumbnailAlt =
     firstImage?.alt.trim() || quotedPost.content.slice(0, 30) || '引用配图';
 
@@ -216,22 +230,8 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
     }
   };
 
-  const renderBody = () =>
-    hasQuotedMutedWordWarning ? (
-      <div
-        data-testid="quoted-post-muted-word-warning"
-        className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs"
-      >
-        <AlertTriangle
-          aria-hidden="true"
-          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-fg"
-        />
-        <p className="min-w-0 flex-1 line-clamp-2 text-ink-primary">
-          <span className="font-semibold text-warning-fg">屏蔽词折叠：</span>
-          已命中屏蔽词「{quotedFilteredKeywords.join('、')}」
-        </p>
-      </div>
-    ) : quotedWarning ? (
+  const renderContentBody = () =>
+    quotedWarning ? (
       <div
         data-testid="quoted-post-cw"
         className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs"
@@ -298,6 +298,65 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
           </div>
         )}
       </div>
+    );
+
+  const renderBody = () =>
+    hasQuotedMutedWordWarning ? (
+      <div className="space-y-1.5">
+        <div
+          data-testid="quoted-post-muted-word-warning"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-1.5">
+            <AlertTriangle
+              aria-hidden="true"
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-fg"
+            />
+            <p className="min-w-0 flex-1 line-clamp-2 text-ink-primary">
+              <span className="font-semibold text-warning-fg">
+                屏蔽词折叠：
+              </span>
+              已命中屏蔽词「{quotedFilteredKeywords.join('、')}」
+            </p>
+          </div>
+          {interactive && (
+            <button
+              type="button"
+              data-testid="quoted-post-muted-word-toggle"
+              aria-expanded={mutedWordExpanded}
+              aria-label={mutedWordExpanded ? '收起引用内容' : '展开引用内容'}
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                setMutedWordExpandedKey((prev) =>
+                  prev === quotedMutedWordKey ? null : quotedMutedWordKey,
+                );
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.stopPropagation();
+                }
+              }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning-border bg-surface px-2 py-0.5 text-[11px] font-semibold text-ink-primary shadow-sm transition-colors hover:bg-surface-muted focus:outline-none focus:ring-2 focus:ring-accent"
+            >
+              {mutedWordExpanded ? (
+                <>
+                  <EyeOff className="h-3 w-3 text-ink-secondary" />
+                  <span>收起</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3 w-3 text-warning-fg" />
+                  <span>展开</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
+        {mutedWordExpanded && renderContentBody()}
+      </div>
+    ) : (
+      renderContentBody()
     );
 
   const authorMeta = (

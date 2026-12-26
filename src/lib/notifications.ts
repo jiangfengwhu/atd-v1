@@ -1801,7 +1801,6 @@ export async function createOrUpdateNotificationsBatch(
            FROM user_muted_words mw
            LEFT JOIN posts p ON p.id = ?
            WHERE mw.user_id IN (${mwPlaceholders})
-             AND mw.action = 'hide'
              AND mw.mute_notifications = 1
              AND INSTR(mw.contexts, '"notifications"') > 0
              AND (mw.expires_at IS NULL OR mw.expires_at > ?)
