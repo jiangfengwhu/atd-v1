@@ -1052,7 +1052,7 @@ export async function buildHomeSeoDocument(
     const sectionAriaLabel = sort === 'hot' ? '最热公开帖子' : '最新公开帖子';
     fallbackHtml = [
       '<main data-edge-seo="home" class="mx-auto max-w-3xl px-4 py-8">',
-      `<header class="mb-6"><h1 class="text-2xl font-bold">${escapeHtml(siteName)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400"><a href="/topics">热门话题目录</a> · <a href="/rss.xml" type="application/rss+xml">RSS 订阅</a></p></header>`,
+      `<header class="mb-6"><h1 class="text-2xl font-bold">${escapeHtml(siteName)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400"><a href="/topics">热门话题目录</a> · <a href="/starter-packs">推荐关注包</a> · <a href="/rss.xml" type="application/rss+xml">RSS 订阅</a></p></header>`,
       renderFeedSortNavHtml('/', sort, '动态流排序'),
       renderFeedSectionHtml(posts, sort, isOutOfRange, sectionAriaLabel),
       renderFeedPaginationNavHtml(

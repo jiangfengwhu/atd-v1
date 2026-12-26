@@ -9,7 +9,7 @@ import {
 } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 
-interface MobileTopicsBarProps {
+export interface MobileTopicsBarProps {
   topics: TrendingTopicItem[];
   loading: boolean;
   error?: string | null;
@@ -18,6 +18,7 @@ interface MobileTopicsBarProps {
   sort: FeedSort;
   onSelectTag: (tag: string) => void;
   onOpenTopicsIndex?: () => void;
+  onOpenStarterPacks?: () => void;
   onOpenDiscover: () => void;
 }
 
@@ -30,6 +31,7 @@ export function MobileTopicsBar({
   sort,
   onSelectTag,
   onOpenTopicsIndex,
+  onOpenStarterPacks,
   onOpenDiscover,
 }: MobileTopicsBarProps) {
   const displayTopics = React.useMemo(() => {
@@ -110,6 +112,17 @@ export function MobileTopicsBar({
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
+        <a
+          href="/starter-packs"
+          data-testid="mobile-starter-packs-link"
+          onClick={(e) => {
+            if (!onOpenStarterPacks) return;
+            handleClientNavigation(e, onOpenStarterPacks);
+          }}
+          className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-line-subtle bg-surface px-2.5 py-1.5 text-xs font-semibold text-ink-secondary shadow-sm transition hover:border-accent/50 hover:text-accent-text"
+        >
+          关注包
+        </a>
         <a
           href="/topics"
           data-testid="mobile-topics-directory-link"

@@ -1,3 +1,4 @@
+import { buildPaginationWindow } from '@shared/pagination';
 import {
   ArrowLeft,
   ChevronLeft,
@@ -24,6 +25,117 @@ import {
 } from '@/lib/routes';
 
 const SKELETON_KEYS = ['sp1', 'sp2', 'sp3', 'sp4', 'sp5', 'sp6'] as const;
+
+export interface StarterPacksPaginationNavProps {
+  currentPage: number;
+  totalPages: number;
+  onChangePage: (page: number) => void;
+}
+
+export function StarterPacksPaginationNav({
+  currentPage,
+  totalPages,
+  onChangePage,
+}: StarterPacksPaginationNavProps) {
+  const paginationWindow = buildPaginationWindow(currentPage, totalPages);
+  if (paginationWindow.items.length === 0) {
+    return null;
+  }
+
+  return (
+    <nav
+      aria-label="分页导航"
+      data-testid="starter-packs-pagination"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-line-subtle bg-surface px-4 py-3 text-sm shadow-card"
+    >
+      {paginationWindow.prevPage !== null ? (
+        <a
+          href={buildStarterPacksIndexHref(paginationWindow.prevPage)}
+          rel="prev"
+          onClick={(e) => {
+            const target = paginationWindow.prevPage;
+            if (target !== null) {
+              handleClientNavigation(e, () => onChangePage(target));
+            }
+          }}
+          className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 font-semibold text-ink-primary transition hover:bg-surface-subtle"
+        >
+          <ChevronLeft className="h-4 w-4" />
+          上一页
+        </a>
+      ) : (
+        <span className="inline-flex items-center gap-1 px-3 py-1.5 text-ink-muted opacity-50">
+          <ChevronLeft className="h-4 w-4" />
+          上一页
+        </span>
+      )}
+
+      <div className="flex flex-wrap items-center justify-center gap-1">
+        {paginationWindow.items.map((item) => {
+          if (item.type === 'ellipsis') {
+            return (
+              <span
+                key={`ellipsis-${item.id}`}
+                aria-hidden="true"
+                className="inline-flex h-8 min-w-6 items-center justify-center px-1 text-xs font-medium text-ink-muted"
+              >
+                …
+              </span>
+            );
+          }
+
+          if (item.isCurrent) {
+            return (
+              <span
+                key={item.page}
+                aria-current="page"
+                className="inline-flex h-8 min-w-8 items-center justify-center rounded-xl bg-accent px-2.5 text-xs font-bold tabular-nums text-white"
+              >
+                {item.page}
+              </span>
+            );
+          }
+
+          return (
+            <a
+              key={item.page}
+              href={buildStarterPacksIndexHref(item.page)}
+              aria-label={`第 ${item.page} 页`}
+              onClick={(e) =>
+                handleClientNavigation(e, () => onChangePage(item.page))
+              }
+              className="inline-flex h-8 min-w-8 items-center justify-center rounded-xl px-2.5 text-xs font-semibold tabular-nums text-ink-primary transition hover:bg-surface-subtle"
+            >
+              {item.page}
+            </a>
+          );
+        })}
+      </div>
+
+      {paginationWindow.nextPage !== null ? (
+        <a
+          href={buildStarterPacksIndexHref(paginationWindow.nextPage)}
+          rel="next"
+          onClick={(e) => {
+            const target = paginationWindow.nextPage;
+            if (target !== null) {
+              handleClientNavigation(e, () => onChangePage(target));
+            }
+          }}
+          className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 font-semibold text-ink-primary transition hover:bg-surface-subtle"
+        >
+          下一页
+          <ChevronRight className="h-4 w-4" />
+        </a>
+      ) : (
+        <span className="inline-flex items-center gap-1 px-3 py-1.5 text-ink-muted opacity-50">
+          下一页
+          <ChevronRight className="h-4 w-4" />
+        </span>
+      )}
+    </nav>
+  );
+}
 
 export interface StarterPacksDirectoryViewProps {
   page: number;
@@ -297,52 +409,11 @@ export function StarterPacksDirectoryView({
       )}
 
       {!loading && !error && pagination.totalPages > 1 && !isOutOfRange && (
-        <nav
-          aria-label="分页导航"
-          className="flex items-center justify-between rounded-2xl border border-line-subtle bg-surface px-4 py-3 text-sm shadow-card"
-        >
-          {pagination.hasPrev ? (
-            <a
-              href={buildStarterPacksIndexHref(page - 1)}
-              rel="prev"
-              onClick={(e) =>
-                handleClientNavigation(e, () => onChangePage(page - 1))
-              }
-              className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 font-semibold text-ink-primary transition hover:bg-surface-subtle"
-            >
-              <ChevronLeft className="h-4 w-4" />
-              上一页
-            </a>
-          ) : (
-            <span className="inline-flex items-center gap-1 px-3 py-1.5 text-ink-muted opacity-50">
-              <ChevronLeft className="h-4 w-4" />
-              上一页
-            </span>
-          )}
-
-          <span className="text-xs font-semibold tabular-nums text-ink-secondary">
-            第 {pagination.page} / {pagination.totalPages} 页
-          </span>
-
-          {pagination.hasNext ? (
-            <a
-              href={buildStarterPacksIndexHref(page + 1)}
-              rel="next"
-              onClick={(e) =>
-                handleClientNavigation(e, () => onChangePage(page + 1))
-              }
-              className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 font-semibold text-ink-primary transition hover:bg-surface-subtle"
-            >
-              下一页
-              <ChevronRight className="h-4 w-4" />
-            </a>
-          ) : (
-            <span className="inline-flex items-center gap-1 px-3 py-1.5 text-ink-muted opacity-50">
-              下一页
-              <ChevronRight className="h-4 w-4" />
-            </span>
-          )}
-        </nav>
+        <StarterPacksPaginationNav
+          currentPage={pagination.page}
+          totalPages={pagination.totalPages}
+          onChangePage={onChangePage}
+        />
       )}
     </section>
   );

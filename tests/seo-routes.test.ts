@@ -107,9 +107,11 @@ function createMockD1(options: {
   postsTotal?: number;
   usersTotal?: number;
   topicsTotal?: number;
+  starterPacksTotal?: number;
   postsLatest?: string | null;
   usersLatest?: string | null;
   topicsLatest?: string | null;
+  starterPacksLatest?: string | null;
   shouldFail?: boolean;
 }): {
   db: D1Database;
@@ -146,6 +148,7 @@ function createMockD1(options: {
   };
 
   const getPrimaryTable = (sql: string): string | null => {
+    if (/\bFROM\s+starter_packs\b/i.test(sql)) return 'starter_packs';
     if (/\bFROM\s+topic_stats\b/i.test(sql)) return 'topic_stats';
     if (/\bFROM\s+users\b/i.test(sql)) return 'users';
     if (/\bFROM\s+posts\b/i.test(sql)) return 'posts';
@@ -195,6 +198,14 @@ function createMockD1(options: {
           {
             total: options.topicsTotal ?? matchedTopics.length,
             latest_lastmod: latest,
+          },
+        ];
+      }
+      if (primaryTable === 'starter_packs') {
+        return [
+          {
+            total: options.starterPacksTotal ?? 0,
+            latest_lastmod: options.starterPacksLatest ?? null,
           },
         ];
       }
@@ -960,8 +971,96 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       );
       assert.equal(staticRes.status, 503);
       assert.equal(staticRes.headers.get('cache-control'), 'no-store');
+      const staticXml = await staticRes.text();
+      assert.ok(staticXml.includes('<loc>https://degraded.example.com/</loc>'));
+      assert.ok(
+        staticXml.includes('<loc>https://degraded.example.com/topics</loc>'),
+      );
+      assert.ok(
+        !staticXml.includes(
+          '<loc>https://degraded.example.com/starter-packs</loc>',
+        ),
+      );
 
       assert.equal(errorLogs, 3);
+    } finally {
+      console.error = originalConsoleError;
+    }
+  });
+
+  it('conditionally includes /starter-packs in /sitemap-static.xml based on indexable pack count and omits it on 503 degradation', async () => {
+    // 1. 0 indexable starter packs -> 200 OK without /starter-packs
+    const { db: emptyPacksDb } = createMockD1({
+      posts: [
+        {
+          id: 'p1',
+          updated_at: '2026-08-01T10:00:00.000Z',
+          created_at: '2026-08-01T09:00:00.000Z',
+        },
+      ],
+      topics: [{ tag: 'Rust', updated_at: '2026-08-02T10:00:00.000Z' }],
+      starterPacksTotal: 0,
+      starterPacksLatest: null,
+    });
+    const emptyRes = await app.fetch(
+      new Request('https://empty-sp.example.com/sitemap-static.xml'),
+      { DB: emptyPacksDb } as never,
+    );
+    assert.equal(emptyRes.status, 200);
+    assert.equal(
+      emptyRes.headers.get('cache-control'),
+      SITEMAP_LATEST_CACHE_CONTROL,
+    );
+    const emptyXml = await emptyRes.text();
+    assert.ok(emptyXml.includes('<loc>https://empty-sp.example.com/</loc>'));
+    assert.ok(
+      emptyXml.includes('<loc>https://empty-sp.example.com/topics</loc>'),
+    );
+    assert.ok(!emptyXml.includes('/starter-packs'));
+
+    // 2. >= 1 indexable starter packs -> 200 OK with /starter-packs and lastmod
+    const { db: nonEmptyPacksDb } = createMockD1({
+      posts: [
+        {
+          id: 'p1',
+          updated_at: '2026-08-01T10:00:00.000Z',
+          created_at: '2026-08-01T09:00:00.000Z',
+        },
+      ],
+      topics: [{ tag: 'Rust', updated_at: '2026-08-02T10:00:00.000Z' }],
+      starterPacksTotal: 2,
+      starterPacksLatest: '2026-08-03T12:30:00.000Z',
+    });
+    const nonEmptyRes = await app.fetch(
+      new Request('https://nonempty-sp.example.com/sitemap-static.xml'),
+      { DB: nonEmptyPacksDb } as never,
+    );
+    assert.equal(nonEmptyRes.status, 200);
+    const nonEmptyXml = await nonEmptyRes.text();
+    assert.match(
+      nonEmptyXml,
+      /<url>\s*<loc>https:\/\/nonempty-sp\.example\.com\/starter-packs<\/loc>\s*<lastmod>2026-08-03T12:30:00\.000Z<\/lastmod>\s*<\/url>/,
+    );
+
+    // 3. DB failure -> 503 degraded response with only / and /topics
+    const { db: failingDb } = createMockD1({ shouldFail: true });
+    const originalConsoleError = console.error;
+    console.error = () => {};
+    try {
+      const degradedRes = await app.fetch(
+        new Request('https://fail-sp.example.com/sitemap-static.xml'),
+        { DB: failingDb } as never,
+      );
+      assert.equal(degradedRes.status, 503);
+      assert.equal(degradedRes.headers.get('cache-control'), 'no-store');
+      const degradedXml = await degradedRes.text();
+      assert.ok(
+        degradedXml.includes('<loc>https://fail-sp.example.com/</loc>'),
+      );
+      assert.ok(
+        degradedXml.includes('<loc>https://fail-sp.example.com/topics</loc>'),
+      );
+      assert.ok(!degradedXml.includes('/starter-packs'));
     } finally {
       console.error = originalConsoleError;
     }

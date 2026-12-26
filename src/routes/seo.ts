@@ -1242,25 +1242,42 @@ seoRoutes.get('/sitemap-static.xml', async (c) => {
     );
 
     try {
-      const lastmodResults = await c.env.DB.batch([
-        ...buildSitemapLastmodStatements(c.env.DB, minTopicPosts),
-      ]);
+      const [starterPacksCountResult, ...lastmodResults] = await c.env.DB.batch(
+        [
+          c.env.DB.prepare(
+            `SELECT COUNT(*) AS total
+             ${INDEXABLE_STARTER_PACKS_FROM_WHERE}`,
+          ),
+          ...buildSitemapLastmodStatements(c.env.DB, minTopicPosts),
+        ],
+      );
+      const starterPacksTotal = Math.max(
+        0,
+        Number(
+          (starterPacksCountResult?.results?.[0] as SitemapCountRow | undefined)
+            ?.total ?? 0,
+        ),
+      );
       const { latestTimestamp, topicsLastmod, starterPacksLastmod } =
         reduceSitemapLastmodResults(lastmodResults);
 
+      const entries: SitemapUrlEntry[] = [
+        { loc: `${origin}/`, lastmod: latestTimestamp },
+        {
+          loc: `${origin}/topics`,
+          lastmod: topicsLastmod ?? latestTimestamp,
+        },
+      ];
+      if (starterPacksTotal > 0) {
+        entries.push({
+          loc: `${origin}/starter-packs`,
+          lastmod: starterPacksLastmod ?? latestTimestamp,
+        });
+      }
+
       return sitemapXmlResponse(
         c,
-        buildSitemapXml([
-          { loc: `${origin}/`, lastmod: latestTimestamp },
-          {
-            loc: `${origin}/topics`,
-            lastmod: topicsLastmod ?? latestTimestamp,
-          },
-          {
-            loc: `${origin}/starter-packs`,
-            lastmod: starterPacksLastmod ?? latestTimestamp,
-          },
-        ]),
+        buildSitemapXml(entries),
         200,
         SITEMAP_LATEST_CACHE_CONTROL,
       );
@@ -1268,11 +1285,7 @@ seoRoutes.get('/sitemap-static.xml', async (c) => {
       console.error('Failed to generate sitemap-static.xml:', err);
       return sitemapXmlResponse(
         c,
-        buildSitemapXml([
-          { loc: `${origin}/` },
-          { loc: `${origin}/topics` },
-          { loc: `${origin}/starter-packs` },
-        ]),
+        buildSitemapXml([{ loc: `${origin}/` }, { loc: `${origin}/topics` }]),
         503,
         SITEMAP_NO_STORE_CACHE_CONTROL,
       );
