@@ -19,6 +19,7 @@ export {
   type SessionScope,
   subscribeUnauthorized,
   type UnauthorizedEvent,
+  UPLOAD_PROGRESS_THROTTLE_MS,
   UPLOAD_REQUEST_TIMEOUT_MS,
   type UploadedImageResponse,
   type UploadImageOptions,

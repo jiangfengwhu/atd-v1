@@ -9,6 +9,56 @@ import {
   MediaUploadQueueController,
 } from '@/lib/mediaUploadQueue';
 
+export interface FrameCoalescedScheduler {
+  schedule: () => void;
+  cancel: () => void;
+}
+
+export function createFrameCoalescedScheduler(
+  callback: () => void,
+): FrameCoalescedScheduler {
+  let rafId: number | null = null;
+  let microtaskScheduled = false;
+  let generation = 0;
+
+  const flush = (scheduledGen: number) => {
+    if (scheduledGen !== generation) return;
+    rafId = null;
+    microtaskScheduled = false;
+    callback();
+  };
+
+  return {
+    schedule() {
+      if (rafId !== null || microtaskScheduled) {
+        return;
+      }
+      const scheduledGen = generation;
+      if (typeof globalThis.requestAnimationFrame === 'function') {
+        rafId = globalThis.requestAnimationFrame(() => {
+          flush(scheduledGen);
+        });
+      } else {
+        microtaskScheduled = true;
+        queueMicrotask(() => {
+          flush(scheduledGen);
+        });
+      }
+    },
+    cancel() {
+      generation += 1;
+      if (
+        rafId !== null &&
+        typeof globalThis.cancelAnimationFrame === 'function'
+      ) {
+        globalThis.cancelAnimationFrame(rafId);
+      }
+      rafId = null;
+      microtaskScheduled = false;
+    },
+  };
+}
+
 export interface UseMediaUploadQueueOptions {
   initialImages?: InitialMediaImage[];
   maxImages?: number;
@@ -49,8 +99,22 @@ export function useMediaUploadQueue(
   }
   const controller = controllerRef.current;
 
+  const subscribe = React.useCallback(
+    (onStoreChange: () => void) => {
+      const scheduler = createFrameCoalescedScheduler(onStoreChange);
+      const unsubscribe = controller.subscribe(() => {
+        scheduler.schedule();
+      });
+      return () => {
+        unsubscribe();
+        scheduler.cancel();
+      };
+    },
+    [controller],
+  );
+
   const items = React.useSyncExternalStore(
-    controller.subscribe,
+    subscribe,
     controller.getSnapshot,
     controller.getSnapshot,
   );
@@ -182,6 +246,12 @@ export function useThreadMediaUploadQueues(
     >
   >(new Map());
   const [, forceUpdate] = React.useReducer((c: number) => c + 1, 0);
+  const schedulerRef = React.useRef<FrameCoalescedScheduler | null>(null);
+  if (!schedulerRef.current) {
+    schedulerRef.current = createFrameCoalescedScheduler(() => {
+      forceUpdate();
+    });
+  }
 
   const getOrCreateController = React.useCallback(
     (postId: string): MediaUploadQueueController => {
@@ -194,7 +264,7 @@ export function useThreadMediaUploadQueues(
         maxConcurrency,
       });
       const unsubscribe = controller.subscribe(() => {
-        forceUpdate();
+        schedulerRef.current?.schedule();
       });
       controllersRef.current.set(postId, { controller, unsubscribe });
       return controller;
@@ -204,7 +274,9 @@ export function useThreadMediaUploadQueues(
 
   React.useEffect(() => {
     const map = controllersRef.current;
+    const scheduler = schedulerRef.current;
     return () => {
+      scheduler?.cancel();
       for (const entry of map.values()) {
         entry.unsubscribe();
         entry.controller.dispose();

@@ -12,6 +12,7 @@ export interface AtdPerfHook {
   onRelatedPostsListRender?: () => void;
   onMessagesViewRender?: () => void;
   onMessageComposerRender?: () => void;
+  onPostComposerRender?: () => void;
   onDmSidebarSearchRender?: () => void;
   onDmThreadSearchRender?: () => void;
   onConversationListRender?: () => void;
