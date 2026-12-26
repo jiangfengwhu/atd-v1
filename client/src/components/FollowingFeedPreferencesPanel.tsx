@@ -10,6 +10,7 @@ import {
 import * as React from 'react';
 import { AccessibilityPreferencesCard } from '@/components/AccessibilityPreferencesCard';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { DisplayPreferencesCard } from '@/components/DisplayPreferencesCard';
 import { LanguagePreferencesCard } from '@/components/LanguagePreferencesCard';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostingDefaultsCard } from '@/components/PostingDefaultsCard';
@@ -23,6 +24,7 @@ import {
   type HiddenRepostAccountItem,
   type UserProfile,
 } from '@/lib/api';
+import type { DisplayPreferences } from '@/lib/displayPreferences';
 import type { PostingDefaults } from '@/lib/postingDefaults';
 import { emitSafetySync } from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
@@ -76,6 +78,7 @@ export interface FollowingFeedPreferencesPanelProps {
     defaultPostLanguage: PostLanguageCode | null;
   }) => void;
   onPostingDefaultsUpdated?: (defaults: PostingDefaults) => void;
+  onDisplayPreferencesUpdated?: (prefs: DisplayPreferences) => void;
   onAccessibilityUpdated?: (requireAltText: boolean) => void;
   onOpenUser: (userId: string) => void;
   onToast?: ShowToastFn;
@@ -87,6 +90,7 @@ export function FollowingFeedPreferencesPanel({
   onPreferencesUpdated,
   onLanguagePreferencesUpdated,
   onPostingDefaultsUpdated,
+  onDisplayPreferencesUpdated,
   onAccessibilityUpdated,
   onOpenUser,
   onToast,
@@ -369,6 +373,14 @@ export function FollowingFeedPreferencesPanel({
         <LanguagePreferencesCard
           user={user}
           onLanguagePreferencesUpdated={onLanguagePreferencesUpdated}
+          onNotify={(msg, tone = 'info') => onToast?.(msg, tone)}
+        />
+      </section>
+
+      <section className="space-y-3">
+        <DisplayPreferencesCard
+          user={user}
+          onDisplayPreferencesUpdated={onDisplayPreferencesUpdated}
           onNotify={(msg, tone = 'info') => onToast?.(msg, tone)}
         />
       </section>

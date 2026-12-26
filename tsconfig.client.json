@@ -37,6 +37,7 @@
     "tests/dm-realtime-read-and-guards.test.ts",
     "tests/dm-recipient-search.test.ts",
     "tests/dm-search-client.test.ts",
+    "tests/display-preferences-ui.test.ts",
     "tests/draft-cloud-sync.test.ts",
     "tests/draft-storage.test.ts",
     "tests/embed-post-dialog.test.ts",

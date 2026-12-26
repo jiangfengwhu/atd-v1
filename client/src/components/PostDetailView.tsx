@@ -117,6 +117,7 @@ import {
   isCommentSortRequestActive,
   resolveCommentSortAction,
 } from '@/lib/commentSortState';
+import { useDisplayPreferences } from '@/lib/displayPreferences';
 import { getPerfHook } from '@/lib/perfHook';
 import {
   loadRelatedPostsParallel,
@@ -916,9 +917,11 @@ export function PostDetailView({
     preferredLanguages: currentUser?.preferredLanguages,
   });
   const [threadPosts, setThreadPosts] = React.useState<PostItem[]>([]);
-  const [expandedSiblingCwIds, setExpandedSiblingCwIds] = React.useState<
-    Set<string>
-  >(() => new Set());
+  const { alwaysExpandCw, mediaDisplayMode } =
+    useDisplayPreferences(currentUser);
+  const [siblingCwOverrides, setSiblingCwOverrides] = React.useState<
+    Record<string, boolean>
+  >({});
   const [comments, setComments] = React.useState<CommentItem[]>([]);
   const [commentSort, setCommentSort] = React.useState<CommentSortMode>(() =>
     normalizeCommentSort(currentUser?.defaultCommentSort),
@@ -967,9 +970,16 @@ export function PostDetailView({
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
   const [isEditingPost, setIsEditingPost] = React.useState(false);
-  const [cwExpandedPostId, setCwExpandedPostId] = React.useState<string | null>(
-    null,
-  );
+  const [cwOverride, setCwOverride] = React.useState<{
+    postId: string;
+    expanded: boolean;
+  } | null>(null);
+
+  React.useEffect(() => {
+    void alwaysExpandCw;
+    setCwOverride(null);
+    setSiblingCwOverrides({});
+  }, [alwaysExpandCw]);
   const [mutedWordExpandedKey, setMutedWordExpandedKey] = React.useState<
     string | null
   >(null);
@@ -1153,7 +1163,7 @@ export function PostDetailView({
     setSelectedTicketStatus('');
     setRelatedPosts([]);
     setThreadPosts([]);
-    setExpandedSiblingCwIds(new Set());
+    setSiblingCwOverrides({});
     commentSortSeqRef.current += 1;
     setPendingCommentSort(null);
     setCommentSortError(null);
@@ -2748,7 +2758,10 @@ export function PostDetailView({
               hasConnectorBelow: boolean,
             ) => {
               const itemCw = (item.contentWarning ?? '').trim();
-              const itemCwExpanded = expandedSiblingCwIds.has(item.id);
+              const itemCwExpanded =
+                item.id in siblingCwOverrides
+                  ? siblingCwOverrides[item.id]
+                  : alwaysExpandCw;
               const itemImages = normalizePostImages({
                 images: item.images,
                 imageUrl: item.imageUrl,
@@ -2836,15 +2849,10 @@ export function PostDetailView({
                             warning={itemCw}
                             expanded={itemCwExpanded}
                             onToggle={() =>
-                              setExpandedSiblingCwIds((prev) => {
-                                const next = new Set(prev);
-                                if (next.has(item.id)) {
-                                  next.delete(item.id);
-                                } else {
-                                  next.add(item.id);
-                                }
-                                return next;
-                              })
+                              setSiblingCwOverrides((prev) => ({
+                                ...prev,
+                                [item.id]: !itemCwExpanded,
+                              }))
                             }
                           />
                         )}
@@ -2887,6 +2895,7 @@ export function PostDetailView({
                                 }
                                 variant="card"
                                 isSensitive={Boolean(item.isSensitive)}
+                                mediaDisplayMode={mediaDisplayMode}
                               />
                             ) : itemPreviewUrl ? (
                               <LinkPreview url={itemPreviewUrl} compact />
@@ -2900,6 +2909,8 @@ export function PostDetailView({
                                 currentUserId={currentUser?.id ?? null}
                                 onDetachQuote={onDetachQuote}
                                 onRestoreQuote={onRestoreQuote}
+                                alwaysExpandCw={alwaysExpandCw}
+                                mediaDisplayMode={mediaDisplayMode}
                               />
                             )}
                           </>
@@ -3577,7 +3588,10 @@ export function PostDetailView({
                               post.contentWarning ?? ''
                             ).trim();
                             const hasContentWarning = contentWarning.length > 0;
-                            const cwExpanded = cwExpandedPostId === post.id;
+                            const cwExpanded =
+                              cwOverride?.postId === post.id
+                                ? cwOverride.expanded
+                                : alwaysExpandCw;
 
                             return (
                               <>
@@ -3613,9 +3627,10 @@ export function PostDetailView({
                                       warning={contentWarning}
                                       expanded={cwExpanded}
                                       onToggle={() =>
-                                        setCwExpandedPostId((prev) =>
-                                          prev === post.id ? null : post.id,
-                                        )
+                                        setCwOverride({
+                                          postId: post.id,
+                                          expanded: !cwExpanded,
+                                        })
                                       }
                                     />
                                   )}
@@ -3709,6 +3724,7 @@ export function PostDetailView({
                                           isSensitive={Boolean(
                                             post.isSensitive,
                                           )}
+                                          mediaDisplayMode={mediaDisplayMode}
                                           onAllImagesError={
                                             handleAllImagesError
                                           }
@@ -3728,6 +3744,8 @@ export function PostDetailView({
                                           }
                                           onDetachQuote={onDetachQuote}
                                           onRestoreQuote={onRestoreQuote}
+                                          alwaysExpandCw={alwaysExpandCw}
+                                          mediaDisplayMode={mediaDisplayMode}
                                         />
                                       )}
 

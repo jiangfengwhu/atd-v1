@@ -1,0 +1,521 @@
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import {
+  DEFAULT_MEDIA_DISPLAY_MODE,
+  isValidMediaDisplayMode,
+  normalizeMediaDisplayMode,
+  shouldBlurMediaByDisplayMode,
+} from '@shared/display-preferences';
+import * as React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import {
+  getProtectedThumbnailViewState,
+  ProtectedThumbnail,
+} from '@/components/ContentProtectionPrimitives';
+import { DisplayPreferencesCard } from '@/components/DisplayPreferencesCard';
+import { PostCard } from '@/components/PostCard';
+import { PostImagesGrid } from '@/components/PostImagesGrid';
+import { QuotedPostCard } from '@/components/QuotedPostCard';
+import type { PostItem, QuotedPostSummary, UserProfile } from '@/lib/api';
+import {
+  DEFAULT_DISPLAY_PREFERENCES,
+  DISPLAY_PREFERENCES_SYNC_EVENT,
+  type DisplayPreferencesSyncDetail,
+  getActiveDisplayPreferences,
+  getCachedDisplayPreferences,
+  getDisplayPreferencesStorageKey,
+  parseCachedDisplayPreferences,
+  resolveDisplayPreferences,
+  setCachedDisplayPreferences,
+  syncActiveDisplayPreferencesUser,
+} from '@/lib/displayPreferences';
+import { resolveProfileMediaTile } from '@/lib/profile-media';
+
+class MemoryStorage implements Storage {
+  private store = new Map<string, string>();
+  get length(): number {
+    return this.store.size;
+  }
+  clear(): void {
+    this.store.clear();
+  }
+  getItem(key: string): string | null {
+    return this.store.has(key) ? (this.store.get(key) ?? null) : null;
+  }
+  key(index: number): string | null {
+    return Array.from(this.store.keys())[index] ?? null;
+  }
+  removeItem(key: string): void {
+    this.store.delete(key);
+  }
+  setItem(key: string, value: string): void {
+    this.store.set(key, String(value));
+  }
+}
+
+let storage: MemoryStorage;
+let dispatchedEvents: CustomEvent<DisplayPreferencesSyncDetail>[];
+const originalWindow = globalThis.window;
+
+beforeEach(() => {
+  storage = new MemoryStorage();
+  dispatchedEvents = [];
+  const listeners = new Map<string, Set<EventListener>>();
+
+  const mockWindow = {
+    localStorage: storage,
+    addEventListener(type: string, listener: EventListener) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(listener);
+    },
+    removeEventListener(type: string, listener: EventListener) {
+      listeners.get(type)?.delete(listener);
+    },
+    dispatchEvent(event: Event) {
+      dispatchedEvents.push(event as CustomEvent<DisplayPreferencesSyncDetail>);
+      const set = listeners.get(event.type);
+      if (set) {
+        for (const fn of set) {
+          fn(event);
+        }
+      }
+      return true;
+    },
+  };
+
+  Object.defineProperty(globalThis, 'window', {
+    value: mockWindow,
+    configurable: true,
+    writable: true,
+  });
+  syncActiveDisplayPreferencesUser(null);
+});
+
+afterEach(() => {
+  syncActiveDisplayPreferencesUser(null);
+  Object.defineProperty(globalThis, 'window', {
+    value: originalWindow,
+    configurable: true,
+    writable: true,
+  });
+});
+
+function makePost(overrides: Partial<PostItem> = {}): PostItem {
+  return {
+    id: 'post-disp-1',
+    content: '这是一条带有内容警告与图片的测试动态正文',
+    imageUrl: 'https://example.com/photo.jpg',
+    images: [{ url: 'https://example.com/photo.jpg', alt: '测试图片' }],
+    tags: [],
+    mentions: [],
+    createdAt: '2026-12-25T10:00:00.000Z',
+    updatedAt: '2026-12-25T10:00:00.000Z',
+    editedAt: null,
+    replyPolicy: 'everyone',
+    canReply: true,
+    viewsCount: 0,
+    likesCount: 0,
+    bookmarksCount: 0,
+    commentsCount: 0,
+    sharesCount: 0,
+    repostsCount: 0,
+    quotesCount: 0,
+    likedByMe: false,
+    bookmarkedByMe: false,
+    repostedByMe: false,
+    quotedPost: null,
+    isPinned: false,
+    isSensitive: false,
+    contentWarning: '剧透预警',
+    poll: null,
+    author: {
+      id: 'author-1',
+      nickname: '测试作者',
+      avatarSeed: 'seed-1',
+      avatarUrl: '',
+      isOfficial: false,
+    },
+    ...overrides,
+  };
+}
+
+function makeQuotedPost(
+  overrides: Partial<QuotedPostSummary> = {},
+): QuotedPostSummary {
+  return {
+    id: 'quoted-disp-1',
+    unavailable: false,
+    content: '这是被引用动态的正文内容',
+    imageUrl: 'https://example.com/quoted.jpg',
+    images: [{ url: 'https://example.com/quoted.jpg', alt: '引用配图' }],
+    tags: [],
+    contentWarning: '',
+    isSensitive: false,
+    visibility: 'public',
+    author: {
+      id: 'author-quoted',
+      nickname: '被引用作者',
+      avatarSeed: 'seed-quoted',
+      avatarUrl: '',
+      isOfficial: false,
+    },
+    createdAt: '2026-12-25T08:00:00.000Z',
+    editedAt: null,
+    ...overrides,
+  };
+}
+
+function makeUser(overrides: Partial<UserProfile> = {}): UserProfile {
+  return {
+    id: 'user-1',
+    email: 'user1@example.com',
+    nickname: '测试用户',
+    avatarSeed: 'seed-u1',
+    alwaysExpandCw: false,
+    mediaDisplayMode: 'hide_sensitive',
+    ...overrides,
+  };
+}
+
+describe('Shared display preferences helpers', () => {
+  it('validates and normalizes mediaDisplayMode values safely', () => {
+    assert.equal(DEFAULT_MEDIA_DISPLAY_MODE, 'hide_sensitive');
+    assert.equal(isValidMediaDisplayMode('hide_sensitive'), true);
+    assert.equal(isValidMediaDisplayMode('show_all'), true);
+    assert.equal(isValidMediaDisplayMode('hide_all'), true);
+    assert.equal(isValidMediaDisplayMode('unknown'), false);
+    assert.equal(isValidMediaDisplayMode(null), false);
+
+    assert.equal(normalizeMediaDisplayMode('show_all'), 'show_all');
+    assert.equal(normalizeMediaDisplayMode('hide_all'), 'hide_all');
+    assert.equal(normalizeMediaDisplayMode('bad'), 'hide_sensitive');
+    assert.equal(normalizeMediaDisplayMode(undefined), 'hide_sensitive');
+  });
+
+  it('computes media blur across all three display modes', () => {
+    assert.equal(shouldBlurMediaByDisplayMode(true, 'hide_sensitive'), true);
+    assert.equal(shouldBlurMediaByDisplayMode(false, 'hide_sensitive'), false);
+    assert.equal(shouldBlurMediaByDisplayMode(true, 'show_all'), false);
+    assert.equal(shouldBlurMediaByDisplayMode(false, 'show_all'), false);
+    assert.equal(shouldBlurMediaByDisplayMode(true, 'hide_all'), true);
+    assert.equal(shouldBlurMediaByDisplayMode(false, 'hide_all'), true);
+  });
+});
+
+describe('Frontend displayPreferences cache, isolation, and sync', () => {
+  it('falls back to guest defaults when unauthenticated and isolates cache per userId', () => {
+    assert.deepEqual(
+      resolveDisplayPreferences(null),
+      DEFAULT_DISPLAY_PREFERENCES,
+    );
+    assert.deepEqual(getActiveDisplayPreferences(), {
+      alwaysExpandCw: false,
+      mediaDisplayMode: 'hide_sensitive',
+    });
+
+    setCachedDisplayPreferences(
+      { alwaysExpandCw: true, mediaDisplayMode: 'hide_all' },
+      'user-a',
+    );
+    assert.deepEqual(getCachedDisplayPreferences('user-a'), {
+      alwaysExpandCw: true,
+      mediaDisplayMode: 'hide_all',
+    });
+    assert.equal(getCachedDisplayPreferences('user-b'), null);
+    assert.equal(dispatchedEvents.length, 1);
+    assert.equal(dispatchedEvents[0]?.type, DISPLAY_PREFERENCES_SYNC_EVENT);
+    assert.deepEqual(dispatchedEvents[0]?.detail, {
+      userId: 'user-a',
+      alwaysExpandCw: true,
+      mediaDisplayMode: 'hide_all',
+    });
+
+    // Switching active user to user-b or guest must not leak user-a cache
+    syncActiveDisplayPreferencesUser({
+      id: 'user-a',
+      alwaysExpandCw: true,
+      mediaDisplayMode: 'hide_all',
+    });
+    assert.deepEqual(getActiveDisplayPreferences(), {
+      alwaysExpandCw: true,
+      mediaDisplayMode: 'hide_all',
+    });
+
+    syncActiveDisplayPreferencesUser({ id: 'user-b' });
+    assert.deepEqual(
+      getActiveDisplayPreferences(),
+      DEFAULT_DISPLAY_PREFERENCES,
+    );
+
+    syncActiveDisplayPreferencesUser(null);
+    assert.deepEqual(
+      getActiveDisplayPreferences(),
+      DEFAULT_DISPLAY_PREFERENCES,
+    );
+  });
+
+  it('normalizes corrupted localStorage payloads safely', () => {
+    storage.setItem(
+      getDisplayPreferencesStorageKey('user-corrupt'),
+      JSON.stringify({
+        alwaysExpandCw: 'not-a-bool',
+        mediaDisplayMode: 'legacy_invalid',
+      }),
+    );
+    assert.deepEqual(getCachedDisplayPreferences('user-corrupt'), {
+      alwaysExpandCw: false,
+      mediaDisplayMode: 'hide_sensitive',
+    });
+    assert.equal(parseCachedDisplayPreferences('{invalid-json'), null);
+  });
+});
+
+describe('DisplayPreferencesCard rendering', () => {
+  it('renders selected media display mode and alwaysExpandCw switch state', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(DisplayPreferencesCard, {
+        user: makeUser({
+          alwaysExpandCw: true,
+          mediaDisplayMode: 'hide_all',
+        }),
+      }),
+    );
+
+    assert.ok(html.includes('data-testid="display-preferences-card"'));
+    assert.ok(
+      html.includes('aria-pressed="true"') &&
+        html.includes('data-testid="media-display-mode-hide_all"'),
+    );
+    assert.ok(html.includes('data-testid="always-expand-cw-switch"'));
+    assert.ok(html.includes('始终展开内容警告（CW）'));
+  });
+});
+
+describe('Content rendering components respect display preferences', () => {
+  it('PostCard collapses CW by default, expands CW when alwaysExpandCw is true, and keeps muted words collapsed', () => {
+    // Guest / default: CW collapsed
+    const defaultHtml = renderToStaticMarkup(
+      React.createElement(PostCard, {
+        post: makePost(),
+        onOpen: () => {},
+        onToggleLike: () => {},
+      }),
+    );
+    assert.ok(defaultHtml.includes('剧透预警'));
+    assert.equal(
+      defaultHtml.includes('这是一条带有内容警告与图片的测试动态正文'),
+      false,
+    );
+
+    // alwaysExpandCw = true: CW expanded by default
+    syncActiveDisplayPreferencesUser(
+      makeUser({ alwaysExpandCw: true, mediaDisplayMode: 'hide_sensitive' }),
+    );
+    const expandedHtml = renderToStaticMarkup(
+      React.createElement(PostCard, {
+        post: makePost(),
+        onOpen: () => {},
+        onToggleLike: () => {},
+      }),
+    );
+    assert.ok(expandedHtml.includes('剧透预警'));
+    assert.ok(
+      expandedHtml.includes('这是一条带有内容警告与图片的测试动态正文'),
+    );
+
+    // Muted-word post remains collapsed even when alwaysExpandCw is true
+    const mutedHtml = renderToStaticMarkup(
+      React.createElement(PostCard, {
+        post: makePost({
+          contentWarning: '',
+          filteredBy: [{ ruleId: 'rule-1', keyword: '剧透', action: 'warn' }],
+        }),
+        onOpen: () => {},
+        onToggleLike: () => {},
+      }),
+    );
+    assert.ok(mutedHtml.includes('data-testid="muted-word-warning-banner"'));
+    assert.equal(
+      mutedHtml.includes('这是一条带有内容警告与图片的测试动态正文'),
+      false,
+    );
+  });
+
+  it('PostImagesGrid applies hide_sensitive, show_all, and hide_all with distinct prompt text', () => {
+    const images = [{ url: 'https://example.com/a.jpg', alt: '风景图' }];
+
+    // hide_sensitive: sensitive blurred, non-sensitive clear
+    const sensitiveHideHtml = renderToStaticMarkup(
+      React.createElement(PostImagesGrid, {
+        images,
+        fallbackAlt: '配图',
+        variant: 'card',
+        isSensitive: true,
+        mediaDisplayMode: 'hide_sensitive',
+      }),
+    );
+    assert.ok(
+      sensitiveHideHtml.includes('data-testid="sensitive-media-overlay"'),
+    );
+    assert.ok(sensitiveHideHtml.includes('敏感内容，点击查看'));
+
+    const normalHideSensHtml = renderToStaticMarkup(
+      React.createElement(PostImagesGrid, {
+        images,
+        fallbackAlt: '配图',
+        variant: 'card',
+        isSensitive: false,
+        mediaDisplayMode: 'hide_sensitive',
+      }),
+    );
+    assert.equal(
+      normalHideSensHtml.includes('data-testid="sensitive-media-overlay"'),
+      false,
+    );
+
+    // show_all: sensitive NOT blurred
+    const showAllHtml = renderToStaticMarkup(
+      React.createElement(PostImagesGrid, {
+        images,
+        fallbackAlt: '配图',
+        variant: 'card',
+        isSensitive: true,
+        mediaDisplayMode: 'show_all',
+      }),
+    );
+    assert.equal(
+      showAllHtml.includes('data-testid="sensitive-media-overlay"'),
+      false,
+    );
+
+    // hide_all: non-sensitive blurred with preference-hidden prompt
+    const hideAllNormalHtml = renderToStaticMarkup(
+      React.createElement(PostImagesGrid, {
+        images,
+        fallbackAlt: '配图',
+        variant: 'card',
+        isSensitive: false,
+        mediaDisplayMode: 'hide_all',
+      }),
+    );
+    assert.ok(
+      hideAllNormalHtml.includes('data-testid="sensitive-media-overlay"'),
+    );
+    assert.ok(hideAllNormalHtml.includes('已按偏好隐藏媒体，点击查看'));
+  });
+
+  it('QuotedPostCard shows CW + body when alwaysExpandCw is true and blurs thumbnails by mediaDisplayMode', () => {
+    const cwQuote = makeQuotedPost({
+      contentWarning: '引用剧透',
+      isSensitive: false,
+    });
+
+    const collapsedHtml = renderToStaticMarkup(
+      React.createElement(QuotedPostCard, {
+        quotedPost: cwQuote,
+        alwaysExpandCw: false,
+        mediaDisplayMode: 'hide_sensitive',
+      }),
+    );
+    assert.ok(collapsedHtml.includes('data-testid="quoted-post-cw"'));
+    assert.equal(collapsedHtml.includes('这是被引用动态的正文内容'), false);
+
+    const expandedHideAllHtml = renderToStaticMarkup(
+      React.createElement(QuotedPostCard, {
+        quotedPost: cwQuote,
+        alwaysExpandCw: true,
+        mediaDisplayMode: 'hide_all',
+      }),
+    );
+    assert.ok(expandedHideAllHtml.includes('data-testid="quoted-post-cw"'));
+    assert.ok(expandedHideAllHtml.includes('这是被引用动态的正文内容'));
+    assert.ok(expandedHideAllHtml.includes('data-sensitive-blurred="true"'));
+
+    const sensitiveShowAllHtml = renderToStaticMarkup(
+      React.createElement(QuotedPostCard, {
+        quotedPost: makeQuotedPost({ isSensitive: true }),
+        alwaysExpandCw: false,
+        mediaDisplayMode: 'show_all',
+      }),
+    );
+    assert.ok(sensitiveShowAllHtml.includes('data-sensitive-blurred="false"'));
+  });
+
+  it('resolveProfileMediaTile and ProtectedThumbnail honor mediaDisplayMode and alwaysExpandCw', () => {
+    const sensitivePost = makePost({ isSensitive: true, contentWarning: '' });
+    const cwOnlyPost = makePost({
+      isSensitive: false,
+      contentWarning: '剧透警告',
+    });
+    const normalPost = makePost({ isSensitive: false, contentWarning: '' });
+
+    assert.equal(
+      resolveProfileMediaTile(sensitivePost, { mediaDisplayMode: 'show_all' })
+        .isProtected,
+      false,
+    );
+    assert.equal(
+      resolveProfileMediaTile(normalPost, { mediaDisplayMode: 'hide_all' })
+        .isProtected,
+      true,
+    );
+    assert.equal(
+      resolveProfileMediaTile(normalPost, { mediaDisplayMode: 'hide_all' })
+        .warningLabel,
+      '已按偏好隐藏媒体',
+    );
+    assert.equal(
+      resolveProfileMediaTile(cwOnlyPost, {
+        mediaDisplayMode: 'hide_sensitive',
+        alwaysExpandCw: true,
+      }).isProtected,
+      false,
+    );
+    assert.equal(
+      resolveProfileMediaTile(cwOnlyPost, {
+        mediaDisplayMode: 'hide_sensitive',
+        alwaysExpandCw: false,
+      }).isProtected,
+      true,
+    );
+
+    assert.equal(
+      getProtectedThumbnailViewState({
+        src: 'https://example.com/t.jpg',
+        alt: '缩略图',
+        isSensitive: true,
+        hasContentWarning: false,
+        mediaDisplayMode: 'show_all',
+        failedSrc: null,
+      }).shouldBlur,
+      false,
+    );
+    assert.equal(
+      getProtectedThumbnailViewState({
+        src: 'https://example.com/t.jpg',
+        alt: '缩略图',
+        isSensitive: false,
+        hasContentWarning: false,
+        mediaDisplayMode: 'hide_all',
+        failedSrc: null,
+      }).shouldBlur,
+      true,
+    );
+
+    const thumbHtml = renderToStaticMarkup(
+      React.createElement(ProtectedThumbnail, {
+        src: 'https://example.com/t.jpg',
+        alt: '缩略图',
+        isSensitive: false,
+        hasContentWarning: true,
+        mediaDisplayMode: 'hide_sensitive',
+        alwaysExpandCw: true,
+      }),
+    );
+    assert.ok(thumbHtml.includes('data-sensitive-blurred="false"'));
+  });
+});

@@ -1,3 +1,8 @@
+import {
+  type MediaDisplayMode,
+  normalizeMediaDisplayMode,
+  shouldBlurMediaByDisplayMode,
+} from '@shared/display-preferences';
 import type { PostImageItem, PostItem } from '@/lib/api';
 
 export interface ProfileMediaTileMeta {
@@ -9,6 +14,11 @@ export interface ProfileMediaTileMeta {
   isProtected: boolean;
   warningLabel: string;
   fallbackAlt: string;
+}
+
+export interface ProfileMediaDisplayOptions {
+  mediaDisplayMode?: MediaDisplayMode;
+  alwaysExpandCw?: boolean;
 }
 
 export function extractProfileMediaImages(post: {
@@ -36,13 +46,27 @@ export function resolveProfileMediaTile(
     PostItem,
     'id' | 'content' | 'imageUrl' | 'images' | 'isSensitive' | 'contentWarning'
   >,
+  options?: ProfileMediaDisplayOptions,
 ): ProfileMediaTileMeta {
   const images = extractProfileMediaImages(post);
   const coverImage = images[0] ?? null;
   const imageCount = images.length;
   const contentWarning = (post.contentWarning ?? '').trim();
-  const isProtected = Boolean(post.isSensitive || contentWarning);
-  const warningLabel = contentWarning || '敏感内容';
+  const mode = normalizeMediaDisplayMode(options?.mediaDisplayMode);
+  const alwaysExpandCw = Boolean(options?.alwaysExpandCw);
+  const hasCwProtection = Boolean(contentWarning) && !alwaysExpandCw;
+  const hasMediaProtection = shouldBlurMediaByDisplayMode(
+    Boolean(post.isSensitive),
+    mode,
+  );
+  const isProtected = hasMediaProtection || hasCwProtection;
+  const warningLabel = hasCwProtection
+    ? contentWarning
+    : post.isSensitive
+      ? '敏感内容'
+      : mode === 'hide_all'
+        ? '已按偏好隐藏媒体'
+        : contentWarning || '敏感内容';
   const fallbackAlt = post.content?.trim().slice(0, 60) || '动态配图';
 
   return {

@@ -110,6 +110,7 @@ import {
   formatRestoreBookmarkToastMessage,
   formatUnbookmarkToastMessage,
 } from '@/lib/bookmarkUndo';
+import { useDisplayPreferences } from '@/lib/displayPreferences';
 import {
   executeUnblockAndRefreshProfile,
   getProfileDmActionState,
@@ -831,6 +832,7 @@ const ProfilePostListTab = React.memo(function ProfilePostListTab({
 
 interface ProfileMediaGridTabProps {
   userId: string;
+  currentUser?: UserProfile | null;
   posts: PostItem[];
   emptyText?: string;
   emptyAction?: React.ReactNode;
@@ -840,12 +842,15 @@ interface ProfileMediaGridTabProps {
 
 const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
   userId,
+  currentUser,
   posts,
   emptyText = '还没有发布过含图动态',
   emptyAction,
   onOpenPost,
   pagination,
 }: ProfileMediaGridTabProps) {
+  const { mediaDisplayMode, alwaysExpandCw } =
+    useDisplayPreferences(currentUser);
   const [revealedPostIds, setRevealedPostIds] = React.useState<Set<string>>(
     () => new Set(),
   );
@@ -864,6 +869,12 @@ const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
     setFailedPostIds(new Set());
     setLightboxTarget(null);
   }, [userId]);
+
+  React.useEffect(() => {
+    void mediaDisplayMode;
+    void alwaysExpandCw;
+    setRevealedPostIds(new Set());
+  }, [mediaDisplayMode, alwaysExpandCw]);
 
   const markFailed = React.useCallback((postId: string) => {
     setFailedPostIds((prev) => {
@@ -900,7 +911,10 @@ const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
             className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3"
           >
             {posts.map((post) => {
-              const tile = resolveProfileMediaTile(post);
+              const tile = resolveProfileMediaTile(post, {
+                mediaDisplayMode,
+                alwaysExpandCw,
+              });
               const coverImage = tile.coverImage;
               const isRevealed = revealedPostIds.has(post.id);
               const isBlurred = tile.isProtected && !isRevealed;
@@ -940,7 +954,9 @@ const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
                         alt={
                           post.isSensitive
                             ? '敏感内容配图（已模糊）'
-                            : '内容警告配图（已模糊）'
+                            : post.contentWarning?.trim() && !alwaysExpandCw
+                              ? '内容警告配图（已模糊）'
+                              : '已按偏好隐藏的配图（已模糊）'
                         }
                         loading="lazy"
                         referrerPolicy="no-referrer"
@@ -4697,6 +4713,7 @@ function ProfileViewInner({
               {effectiveTab === 'media' && (
                 <ProfileMediaGridTab
                   userId={profile.id}
+                  currentUser={currentUser}
                   posts={activity.items as PostItem[]}
                   emptyText={
                     isFilteringActive

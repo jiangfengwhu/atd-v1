@@ -1,6 +1,7 @@
 import { type Context, Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { normalizeCommentSort } from '../../shared/comments';
+import { normalizeMediaDisplayMode } from '../../shared/display-preferences';
 import {
   normalizeLanguageCode,
   parsePreferredLanguagesJson,
@@ -109,6 +110,8 @@ const AUTH_USER_SELECT_COLUMNS = `u.id, u.email, u.nickname, u.avatar_seed, u.cr
   COALESCE(u.default_quote_policy, 'everyone') AS default_quote_policy,
   COALESCE(u.default_sensitive_media, 0) AS default_sensitive_media,
   COALESCE(u.default_comment_sort, 'oldest') AS default_comment_sort,
+  COALESCE(u.always_expand_cw, 0) AS always_expand_cw,
+  COALESCE(u.media_display_mode, 'hide_sensitive') AS media_display_mode,
   COALESCE(up.avatar_url, '') AS avatar_url,
   COALESCE(up.bio, '') AS bio,
   COALESCE(up.banner_url, '') AS banner_url,
@@ -147,6 +150,8 @@ interface UserRow {
   default_quote_policy?: string | null;
   default_sensitive_media?: number | null;
   default_comment_sort?: string | null;
+  always_expand_cw?: number | null;
+  media_display_mode?: string | null;
   status?: string | null;
   created_at: string;
 }
@@ -205,6 +210,8 @@ function mapUserRow(row: UserRow): AuthUser {
     defaultQuotePolicy: normalizeQuotePolicy(row.default_quote_policy),
     defaultSensitiveMedia: Boolean(row.default_sensitive_media),
     defaultCommentSort: normalizeCommentSort(row.default_comment_sort),
+    alwaysExpandCw: Boolean(row.always_expand_cw),
+    mediaDisplayMode: normalizeMediaDisplayMode(row.media_display_mode),
     createdAt: row.created_at,
   };
 }
@@ -239,6 +246,8 @@ function serializeAuthUser(
     defaultQuotePolicy: normalizeQuotePolicy(merged.defaultQuotePolicy),
     defaultSensitiveMedia: Boolean(merged.defaultSensitiveMedia),
     defaultCommentSort: normalizeCommentSort(merged.defaultCommentSort),
+    alwaysExpandCw: Boolean(merged.alwaysExpandCw),
+    mediaDisplayMode: normalizeMediaDisplayMode(merged.mediaDisplayMode),
     ...(Array.isArray(merged.pinnedPostIds)
       ? { pinnedPostIds: merged.pinnedPostIds }
       : {}),

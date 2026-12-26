@@ -1,3 +1,7 @@
+import {
+  type MediaDisplayMode,
+  shouldBlurMediaByDisplayMode,
+} from '@shared/display-preferences';
 import { imageFocusToObjectPosition } from '@shared/image-focus';
 import {
   AlertCircle,
@@ -12,6 +16,7 @@ import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { normalizePostImages } from '@/components/PostImagesGrid';
 import type { PostItem, QuotedPostSummary } from '@/lib/api';
+import { useDisplayPreferences } from '@/lib/displayPreferences';
 import {
   buildPostHref,
   handleClientNavigation,
@@ -52,6 +57,8 @@ interface QuotedPostCardProps {
     quotedPostId: string,
     quotingPostId: string,
   ) => Promise<void> | void;
+  alwaysExpandCw?: boolean;
+  mediaDisplayMode?: MediaDisplayMode;
   className?: string;
 }
 
@@ -64,8 +71,14 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
   currentUserId,
   onDetachQuote,
   onRestoreQuote,
+  alwaysExpandCw,
+  mediaDisplayMode,
   className,
 }: QuotedPostCardProps) {
+  const displayPrefs = useDisplayPreferences();
+  const effectiveAlwaysExpandCw = alwaysExpandCw ?? displayPrefs.alwaysExpandCw;
+  const effectiveMediaDisplayMode =
+    mediaDisplayMode ?? displayPrefs.mediaDisplayMode;
   const [imgError, setImgError] = React.useState(false);
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [detaching, setDetaching] = React.useState(false);
@@ -230,75 +243,90 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
     }
   };
 
+  const shouldBlurThumbnail = shouldBlurMediaByDisplayMode(
+    Boolean(quotedPost.isSensitive),
+    effectiveMediaDisplayMode,
+  );
+
+  const renderQuotedTextAndThumb = () => (
+    <div className="flex items-start gap-2.5">
+      <p className="min-w-0 flex-1 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-ink-secondary">
+        {quotedPost.content}
+      </p>
+      {firstImageUrl && (
+        <div
+          data-sensitive-blurred={shouldBlurThumbnail ? 'true' : 'false'}
+          className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-line-subtle bg-surface-muted"
+        >
+          {!imgError ? (
+            <img
+              src={firstImageUrl}
+              alt={thumbnailAlt}
+              loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              onError={() => setImgError(true)}
+              style={{
+                objectPosition: imageFocusToObjectPosition(firstImage?.focus),
+              }}
+              className={cn(
+                'h-full w-full object-cover',
+                shouldBlurThumbnail && 'scale-110 blur-md',
+              )}
+            />
+          ) : (
+            <div
+              data-testid="quoted-post-image-fallback"
+              role="img"
+              aria-label={
+                mediaImages.length > 1
+                  ? `图片加载失败（共 ${mediaImages.length} 张图片）`
+                  : '图片加载失败'
+              }
+              className={cn(
+                'flex h-full w-full flex-col items-center justify-center gap-0.5 bg-surface-muted px-1 text-ink-muted',
+                extraImagesCount > 0 && 'pb-3',
+              )}
+            >
+              <ImageOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="text-[10px] leading-none">图片失效</span>
+            </div>
+          )}
+          {extraImagesCount > 0 && (
+            <span
+              data-testid="quoted-post-image-count"
+              title={`共 ${mediaImages.length} 张图片`}
+              className="pointer-events-none absolute bottom-0.5 right-0.5 rounded bg-black/75 px-1 py-0.5 text-[10px] font-semibold leading-none text-white"
+            >
+              <span aria-hidden="true">+{extraImagesCount}</span>
+              <span className="sr-only">共 {mediaImages.length} 张图片</span>
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
   const renderContentBody = () =>
     quotedWarning ? (
-      <div
-        data-testid="quoted-post-cw"
-        className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs"
-      >
-        <AlertTriangle
-          aria-hidden="true"
-          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-fg"
-        />
-        <p className="min-w-0 flex-1 line-clamp-2 text-ink-primary">
-          <span className="font-semibold text-warning-fg">内容警告：</span>
-          {quotedWarning}
-        </p>
+      <div className="space-y-1.5">
+        <div
+          data-testid="quoted-post-cw"
+          className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs"
+        >
+          <AlertTriangle
+            aria-hidden="true"
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-fg"
+          />
+          <p className="min-w-0 flex-1 line-clamp-2 text-ink-primary">
+            <span className="font-semibold text-warning-fg">内容警告：</span>
+            {quotedWarning}
+          </p>
+        </div>
+        {effectiveAlwaysExpandCw && renderQuotedTextAndThumb()}
       </div>
     ) : (
-      <div className="flex items-start gap-2.5">
-        <p className="min-w-0 flex-1 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-ink-secondary">
-          {quotedPost.content}
-        </p>
-        {firstImageUrl && (
-          <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-line-subtle bg-surface-muted">
-            {!imgError ? (
-              <img
-                src={firstImageUrl}
-                alt={thumbnailAlt}
-                loading="lazy"
-                decoding="async"
-                referrerPolicy="no-referrer"
-                onError={() => setImgError(true)}
-                style={{
-                  objectPosition: imageFocusToObjectPosition(firstImage?.focus),
-                }}
-                className={cn(
-                  'h-full w-full object-cover',
-                  quotedPost.isSensitive && 'scale-110 blur-md',
-                )}
-              />
-            ) : (
-              <div
-                data-testid="quoted-post-image-fallback"
-                role="img"
-                aria-label={
-                  mediaImages.length > 1
-                    ? `图片加载失败（共 ${mediaImages.length} 张图片）`
-                    : '图片加载失败'
-                }
-                className={cn(
-                  'flex h-full w-full flex-col items-center justify-center gap-0.5 bg-surface-muted px-1 text-ink-muted',
-                  extraImagesCount > 0 && 'pb-3',
-                )}
-              >
-                <ImageOff className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="text-[10px] leading-none">图片失效</span>
-              </div>
-            )}
-            {extraImagesCount > 0 && (
-              <span
-                data-testid="quoted-post-image-count"
-                title={`共 ${mediaImages.length} 张图片`}
-                className="pointer-events-none absolute bottom-0.5 right-0.5 rounded bg-black/75 px-1 py-0.5 text-[10px] font-semibold leading-none text-white"
-              >
-                <span aria-hidden="true">+{extraImagesCount}</span>
-                <span className="sr-only">共 {mediaImages.length} 张图片</span>
-              </span>
-            )}
-          </div>
-        )}
-      </div>
+      renderQuotedTextAndThumb()
     );
 
   const renderBody = () =>
