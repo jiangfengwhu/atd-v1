@@ -737,6 +737,45 @@ async function handleSitemapShard<TRow>(
   }
 }
 
+const INDEXABLE_POSTS_FROM_WHERE = `FROM posts p
+JOIN users u ON u.id = p.author_id
+WHERE p.visibility = 'public' AND u.status = 'active'`;
+
+const INDEXABLE_USERS_FROM_WHERE = `FROM users u
+WHERE u.status = 'active'
+  AND u.posts_count > 0
+  AND u.is_private = 0
+  AND EXISTS (
+    SELECT 1
+    FROM posts p
+    WHERE p.author_id = u.id AND p.visibility = 'public'
+  )`;
+
+const INDEXABLE_TOPICS_FROM_WHERE = `FROM topic_stats ts
+WHERE ts.posts_count > 0
+  AND ts.posts_count >= ?
+  AND TRIM(ts.tag) != ''
+  AND EXISTS (
+    SELECT 1
+    FROM post_tags pt
+    JOIN posts p ON p.id = pt.post_id
+    JOIN users u ON u.id = p.author_id
+    WHERE pt.tag = ts.tag
+      AND p.visibility = 'public'
+      AND u.status = 'active'
+  )`;
+
+const INDEXABLE_STARTER_PACKS_FROM_WHERE = `FROM starter_packs sp
+JOIN users u ON u.id = sp.owner_id
+WHERE u.status = 'active'
+  AND u.is_private = 0
+  AND EXISTS (
+    SELECT 1
+    FROM starter_pack_members spm
+    JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+    WHERE spm.pack_id = sp.id
+  )`;
+
 async function handleTopicsShard(
   c: Context<AppEnv>,
   page: number,
@@ -748,19 +787,7 @@ async function handleTopicsShard(
     page,
     label: 'topics',
     sql: `SELECT ts.tag, ts.updated_at
-          FROM topic_stats ts
-          WHERE ts.posts_count > 0
-            AND ts.posts_count >= ?
-            AND TRIM(ts.tag) != ''
-            AND EXISTS (
-              SELECT 1
-              FROM post_tags pt
-              JOIN posts p ON p.id = pt.post_id
-              JOIN users u ON u.id = p.author_id
-              WHERE pt.tag = ts.tag
-                AND p.visibility = 'public'
-                AND u.status = 'active'
-            )
+          ${INDEXABLE_TOPICS_FROM_WHERE}
           ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC
           LIMIT ? OFFSET ?`,
     params: [minTopicPosts],
@@ -792,15 +819,7 @@ async function handleUsersShard(
                    FROM posts p
                    WHERE p.author_id = u.id AND p.visibility = 'public'
                  ) AS latest_post_at
-          FROM users u
-          WHERE u.status = 'active'
-            AND u.posts_count > 0
-            AND u.is_private = 0
-            AND EXISTS (
-              SELECT 1
-              FROM posts p
-              WHERE p.author_id = u.id AND p.visibility = 'public'
-            )
+          ${INDEXABLE_USERS_FROM_WHERE}
           ORDER BY u.created_at DESC, u.id DESC
           LIMIT ? OFFSET ?`,
     mapRow(user, origin) {
@@ -837,9 +856,7 @@ async function handlePostsShard(
                  p.images_json,
                  p.updated_at,
                  p.created_at
-          FROM posts p
-          JOIN users u ON u.id = p.author_id
-          WHERE p.visibility = 'public' AND u.status = 'active'
+          ${INDEXABLE_POSTS_FROM_WHERE}
           ORDER BY p.created_at DESC, p.id DESC
           LIMIT ? OFFSET ?`,
     mapRow(post, origin) {
@@ -880,16 +897,7 @@ async function handleStarterPacksShard(
     page,
     label: 'starter-packs',
     sql: `SELECT sp.id, sp.updated_at, sp.created_at
-          FROM starter_packs sp
-          JOIN users u ON u.id = sp.owner_id
-          WHERE u.status = 'active'
-            AND u.is_private = 0
-            AND EXISTS (
-              SELECT 1
-              FROM starter_pack_members spm
-              JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
-              WHERE spm.pack_id = sp.id
-            )
+          ${INDEXABLE_STARTER_PACKS_FROM_WHERE}
           ORDER BY sp.updated_at DESC, sp.created_at DESC, sp.id DESC
           LIMIT ? OFFSET ?`,
     mapRow(pack, origin) {
@@ -921,83 +929,33 @@ function buildSitemapLastmodStatements(
   return [
     db.prepare(
       `SELECT MAX(p.updated_at) AS latest_lastmod
-       FROM posts p
-       JOIN users u ON u.id = p.author_id
-       WHERE p.visibility = 'public' AND u.status = 'active'`,
+       ${INDEXABLE_POSTS_FROM_WHERE}`,
     ),
     db.prepare(
       `SELECT MAX(p.created_at) AS latest_lastmod
-       FROM posts p
-       JOIN users u ON u.id = p.author_id
-       WHERE p.visibility = 'public' AND u.status = 'active'`,
+       ${INDEXABLE_POSTS_FROM_WHERE}`,
     ),
     db.prepare(
       `SELECT MAX(u.updated_at) AS latest_lastmod
-       FROM users u
-       WHERE u.status = 'active'
-         AND u.posts_count > 0
-         AND u.is_private = 0
-         AND EXISTS (
-           SELECT 1
-           FROM posts p
-           WHERE p.author_id = u.id AND p.visibility = 'public'
-         )`,
+       ${INDEXABLE_USERS_FROM_WHERE}`,
     ),
     db.prepare(
       `SELECT MAX(u.created_at) AS latest_lastmod
-       FROM users u
-       WHERE u.status = 'active'
-         AND u.posts_count > 0
-         AND u.is_private = 0
-         AND EXISTS (
-           SELECT 1
-           FROM posts p
-           WHERE p.author_id = u.id AND p.visibility = 'public'
-         )`,
+       ${INDEXABLE_USERS_FROM_WHERE}`,
     ),
     db
       .prepare(
         `SELECT MAX(ts.updated_at) AS latest_lastmod
-         FROM topic_stats ts
-         WHERE ts.posts_count > 0
-           AND ts.posts_count >= ?
-           AND TRIM(ts.tag) != ''
-           AND EXISTS (
-             SELECT 1
-             FROM post_tags pt
-             JOIN posts p ON p.id = pt.post_id
-             JOIN users u ON u.id = p.author_id
-             WHERE pt.tag = ts.tag
-               AND p.visibility = 'public'
-               AND u.status = 'active'
-           )`,
+         ${INDEXABLE_TOPICS_FROM_WHERE}`,
       )
       .bind(minTopicPosts),
     db.prepare(
       `SELECT MAX(sp.updated_at) AS latest_lastmod
-       FROM starter_packs sp
-       JOIN users u ON u.id = sp.owner_id
-       WHERE u.status = 'active'
-         AND u.is_private = 0
-         AND EXISTS (
-           SELECT 1
-           FROM starter_pack_members spm
-           JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
-           WHERE spm.pack_id = sp.id
-         )`,
+       ${INDEXABLE_STARTER_PACKS_FROM_WHERE}`,
     ),
     db.prepare(
       `SELECT MAX(sp.created_at) AS latest_lastmod
-       FROM starter_packs sp
-       JOIN users u ON u.id = sp.owner_id
-       WHERE u.status = 'active'
-         AND u.is_private = 0
-         AND EXISTS (
-           SELECT 1
-           FROM starter_pack_members spm
-           JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
-           WHERE spm.pack_id = sp.id
-         )`,
+       ${INDEXABLE_STARTER_PACKS_FROM_WHERE}`,
     ),
   ] as const;
 }
@@ -1147,50 +1105,19 @@ seoRoutes.get('/sitemap.xml', async (c) => {
       ] = await c.env.DB.batch([
         c.env.DB.prepare(
           `SELECT COUNT(*) AS total
-           FROM posts p
-           JOIN users u ON u.id = p.author_id
-           WHERE p.visibility = 'public' AND u.status = 'active'`,
+           ${INDEXABLE_POSTS_FROM_WHERE}`,
         ),
         c.env.DB.prepare(
           `SELECT COUNT(*) AS total
-           FROM users u
-           WHERE u.status = 'active'
-             AND u.posts_count > 0
-             AND u.is_private = 0
-             AND EXISTS (
-               SELECT 1
-               FROM posts p
-               WHERE p.author_id = u.id AND p.visibility = 'public'
-             )`,
+           ${INDEXABLE_USERS_FROM_WHERE}`,
         ),
         c.env.DB.prepare(
           `SELECT COUNT(*) AS total
-           FROM topic_stats ts
-           WHERE ts.posts_count > 0
-             AND ts.posts_count >= ?
-             AND TRIM(ts.tag) != ''
-             AND EXISTS (
-               SELECT 1
-               FROM post_tags pt
-               JOIN posts p ON p.id = pt.post_id
-               JOIN users u ON u.id = p.author_id
-               WHERE pt.tag = ts.tag
-                 AND p.visibility = 'public'
-                 AND u.status = 'active'
-             )`,
+           ${INDEXABLE_TOPICS_FROM_WHERE}`,
         ).bind(minTopicPosts),
         c.env.DB.prepare(
           `SELECT COUNT(*) AS total
-           FROM starter_packs sp
-           JOIN users u ON u.id = sp.owner_id
-           WHERE u.status = 'active'
-             AND u.is_private = 0
-             AND EXISTS (
-               SELECT 1
-               FROM starter_pack_members spm
-               JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
-               WHERE spm.pack_id = sp.id
-             )`,
+           ${INDEXABLE_STARTER_PACKS_FROM_WHERE}`,
         ),
         ...buildSitemapLastmodStatements(c.env.DB, minTopicPosts),
       ]);
@@ -1405,9 +1332,7 @@ seoRoutes.get('/rss.xml', async (c) => {
               `SELECT p.id, p.content, p.image_url, p.images_json, p.tags_json,
                       p.created_at, p.updated_at,
                       u.nickname AS author_nickname
-               FROM posts p
-               JOIN users u ON u.id = p.author_id
-               WHERE p.visibility = 'public' AND u.status = 'active'
+               ${INDEXABLE_POSTS_FROM_WHERE}
                ORDER BY p.created_at DESC, p.id DESC
                LIMIT ?`,
             )
