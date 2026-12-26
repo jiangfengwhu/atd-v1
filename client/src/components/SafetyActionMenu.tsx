@@ -2,6 +2,7 @@ import {
   Ban,
   Bell,
   BellOff,
+  ExternalLink,
   Flag,
   ListPlus,
   MoreHorizontal,
@@ -9,6 +10,7 @@ import {
   Pin,
   PinOff,
   Repeat2,
+  Rss,
   Trash2,
   Volume2,
   VolumeX,
@@ -22,6 +24,9 @@ export interface SafetyActionMenuProps {
   triggerTestId?: string;
   menuTestId?: string;
   addToListTestId?: string;
+  copyRssTestId?: string;
+  openRssTestId?: string;
+  rssHref?: string;
   threadMuteTestId?: string;
   triggerClassName?: string;
   align?: 'left' | 'right';
@@ -36,6 +41,7 @@ export interface SafetyActionMenuProps {
   threadMuteLabel?: string;
   threadUnmuteLabel?: string;
   onAddToList?: () => void;
+  onCopyRss?: () => void;
   onHideReposts?: () => void;
   onShowReposts?: () => void;
   onMuteThread?: () => void;
@@ -55,6 +61,9 @@ export function SafetyActionMenu({
   triggerTestId,
   menuTestId,
   addToListTestId = 'safety-menu-add-to-list',
+  copyRssTestId = 'safety-menu-copy-rss',
+  openRssTestId = 'safety-menu-open-rss',
+  rssHref,
   threadMuteTestId,
   triggerClassName,
   align = 'right',
@@ -69,6 +78,7 @@ export function SafetyActionMenu({
   threadMuteLabel = '静音此对话',
   threadUnmuteLabel = '取消静音对话',
   onAddToList,
+  onCopyRss,
   onHideReposts,
   onShowReposts,
   onMuteThread,
@@ -110,6 +120,7 @@ export function SafetyActionMenu({
     !hideBlock && (isBlocked ? Boolean(onUnblock) : Boolean(onBlock));
   const hasAnyAction =
     Boolean(onAddToList) ||
+    Boolean(onCopyRss) ||
     hasHideRepostsAction ||
     hasThreadMuteAction ||
     Boolean(onTogglePin) ||
@@ -270,6 +281,43 @@ export function SafetyActionMenu({
               <ListPlus className="h-3.5 w-3.5 shrink-0 text-accent-text" />
               <span>加入列表</span>
             </button>
+          )}
+
+          {onCopyRss && (
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                role="menuitem"
+                data-testid={copyRssTestId}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpen(false);
+                  onCopyRss();
+                }}
+                className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl py-2 pl-3 pr-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+              >
+                <Rss className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                <span className="truncate">复制 RSS 链接</span>
+              </button>
+              {rssHref && (
+                <a
+                  href={rssHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  role="menuitem"
+                  data-testid={openRssTestId}
+                  aria-label="在新标签页打开 RSS"
+                  title="在新标签页打开 RSS"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpen(false);
+                  }}
+                  className="inline-flex h-8 w-7 shrink-0 items-center justify-center rounded-xl text-ink-muted transition hover:bg-surface-muted hover:text-ink-primary"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              )}
+            </div>
           )}
 
           {hasHideRepostsAction && (
