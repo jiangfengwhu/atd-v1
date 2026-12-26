@@ -1,3 +1,9 @@
+import {
+  areImageFocusEqual,
+  normalizeImageFocus,
+  type PostImageFocus,
+} from '@shared/image-focus';
+
 export type DiffSegmentKind = 'equal' | 'insert' | 'delete';
 
 export interface DiffSegment {
@@ -17,6 +23,42 @@ export interface TagDiffResult {
   unchanged: string[];
   added: string[];
   removed: string[];
+  hasChanges: boolean;
+}
+
+export interface DiffablePostImage {
+  url: string;
+  alt?: string;
+  focus?: PostImageFocus | null;
+}
+
+export interface NormalizedDiffImage {
+  url: string;
+  alt: string;
+  focus?: PostImageFocus;
+  index: number;
+}
+
+export type ImageDiffStatus =
+  'added' | 'removed' | 'metadataChanged' | 'reordered' | 'unchanged';
+
+export interface ImageDiffEntry {
+  url: string;
+  status: ImageDiffStatus;
+  previous?: NormalizedDiffImage;
+  next?: NormalizedDiffImage;
+  altChanged: boolean;
+  focusChanged: boolean;
+  reordered: boolean;
+}
+
+export interface ImageDiffResult {
+  added: ImageDiffEntry[];
+  removed: ImageDiffEntry[];
+  metadataChanged: ImageDiffEntry[];
+  reordered: ImageDiffEntry[];
+  unchanged: ImageDiffEntry[];
+  entries: ImageDiffEntry[];
   hasChanges: boolean;
 }
 
@@ -251,5 +293,161 @@ export function computeTagDiff(
     added,
     removed,
     hasChanges: added.length > 0 || removed.length > 0,
+  };
+}
+
+function normalizeDiffImages(
+  images: readonly DiffablePostImage[],
+): NormalizedDiffImage[] {
+  const result: NormalizedDiffImage[] = [];
+  for (const img of images) {
+    const url = img?.url?.trim() ?? '';
+    if (!url) continue;
+    const focus = normalizeImageFocus(img.focus);
+    result.push({
+      url,
+      alt: (img.alt ?? '').trim(),
+      ...(focus ? { focus } : {}),
+      index: result.length,
+    });
+  }
+  return result;
+}
+
+/**
+ * Computes structured image diffs between adjacent post versions by normalized URL,
+ * detecting added, removed, metadata-changed (ALT / focus), reordered, and unchanged items.
+ */
+export function computeImageDiff(
+  previousImages: readonly DiffablePostImage[],
+  nextImages: readonly DiffablePostImage[],
+): ImageDiffResult {
+  const prevList = normalizeDiffImages(previousImages);
+  const nextList = normalizeDiffImages(nextImages);
+
+  const prevQueues = new Map<string, NormalizedDiffImage[]>();
+  for (const prev of prevList) {
+    const queue = prevQueues.get(prev.url);
+    if (queue) {
+      queue.push(prev);
+    } else {
+      prevQueues.set(prev.url, [prev]);
+    }
+  }
+
+  const matchedPairs: Array<{
+    prev: NormalizedDiffImage;
+    next: NormalizedDiffImage;
+  }> = [];
+  const nextMatches = new Map<number, NormalizedDiffImage>();
+  const matchedPrevIndices = new Set<number>();
+
+  for (const next of nextList) {
+    const queue = prevQueues.get(next.url);
+    const matchedPrev = queue?.shift();
+    if (matchedPrev) {
+      matchedPairs.push({ prev: matchedPrev, next });
+      nextMatches.set(next.index, matchedPrev);
+      matchedPrevIndices.add(matchedPrev.index);
+    }
+  }
+
+  // Determine relative order among surviving (common) images to avoid false positives
+  // when an earlier image is simply added or removed.
+  const prevCommonOrder = [...matchedPairs]
+    .sort((a, b) => a.prev.index - b.prev.index)
+    .map((pair) => pair.prev.index);
+  const prevCommonRankByPrevIndex = new Map<number, number>();
+  prevCommonOrder.forEach((prevIdx, rank) => {
+    prevCommonRankByPrevIndex.set(prevIdx, rank);
+  });
+
+  const nextCommonRankByNextIndex = new Map<number, number>();
+  matchedPairs.forEach((pair, rank) => {
+    nextCommonRankByNextIndex.set(pair.next.index, rank);
+  });
+
+  const added: ImageDiffEntry[] = [];
+  const removed: ImageDiffEntry[] = [];
+  const metadataChanged: ImageDiffEntry[] = [];
+  const reordered: ImageDiffEntry[] = [];
+  const unchanged: ImageDiffEntry[] = [];
+  const entries: ImageDiffEntry[] = [];
+
+  for (const next of nextList) {
+    const prev = nextMatches.get(next.index);
+    if (!prev) {
+      const entry: ImageDiffEntry = {
+        url: next.url,
+        status: 'added',
+        next,
+        altChanged: false,
+        focusChanged: false,
+        reordered: false,
+      };
+      added.push(entry);
+      entries.push(entry);
+      continue;
+    }
+
+    const altChanged = prev.alt !== next.alt;
+    const focusChanged = !areImageFocusEqual(prev.focus, next.focus);
+    const prevRank = prevCommonRankByPrevIndex.get(prev.index) ?? 0;
+    const nextRank = nextCommonRankByNextIndex.get(next.index) ?? 0;
+    const isReordered = prevRank !== nextRank;
+
+    let status: ImageDiffStatus = 'unchanged';
+    if (altChanged || focusChanged) {
+      status = 'metadataChanged';
+    } else if (isReordered) {
+      status = 'reordered';
+    }
+
+    const entry: ImageDiffEntry = {
+      url: next.url,
+      status,
+      previous: prev,
+      next,
+      altChanged,
+      focusChanged,
+      reordered: isReordered,
+    };
+
+    if (status === 'metadataChanged') {
+      metadataChanged.push(entry);
+    } else if (status === 'reordered') {
+      reordered.push(entry);
+    } else {
+      unchanged.push(entry);
+    }
+    entries.push(entry);
+  }
+
+  for (const prev of prevList) {
+    if (matchedPrevIndices.has(prev.index)) continue;
+    const entry: ImageDiffEntry = {
+      url: prev.url,
+      status: 'removed',
+      previous: prev,
+      altChanged: false,
+      focusChanged: false,
+      reordered: false,
+    };
+    removed.push(entry);
+    entries.push(entry);
+  }
+
+  return {
+    added,
+    removed,
+    metadataChanged,
+    reordered,
+    unchanged,
+    entries,
+    hasChanges:
+      added.length > 0 ||
+      removed.length > 0 ||
+      metadataChanged.length > 0 ||
+      reordered.length > 0,
   };
 }

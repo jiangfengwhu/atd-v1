@@ -1,9 +1,17 @@
 import {
+  imageFocusToObjectPosition,
+  imageFocusToPercent,
+  type PostImageFocus,
+} from '@shared/image-focus';
+import {
   Clock,
+  Eye,
+  EyeOff,
   FileDiff,
   FileText,
   Hash,
   History,
+  Image as ImageIcon,
   Loader2,
   RefreshCw,
 } from 'lucide-react';
@@ -23,9 +31,26 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { ApiError, api, type PostEditHistoryItem } from '@/lib/api';
-import { computeTagDiff, computeTextDiff } from '@/lib/textDiff';
+import {
+  ApiError,
+  api,
+  type PostEditHistoryItem,
+  type PostImageItem,
+} from '@/lib/api';
+import {
+  computeImageDiff,
+  computeTagDiff,
+  computeTextDiff,
+  type ImageDiffEntry,
+  type ImageDiffResult,
+} from '@/lib/textDiff';
 import { cn, formatRelativeTime } from '@/lib/utils';
+
+const ImageLightboxDialog = React.lazy(() =>
+  import('@/components/ImageLightboxDialog').then((m) => ({
+    default: m.ImageLightboxDialog,
+  })),
+);
 
 export interface PostEditHistoryDialogProps {
   open: boolean;
@@ -47,6 +72,354 @@ function formatFullTimestamp(iso: string): string {
   });
 }
 
+function formatFocusPercent(focus?: PostImageFocus | null): string {
+  const { xPercent, yPercent } = imageFocusToPercent(focus);
+  return `${Math.round(xPercent)}%, ${Math.round(yPercent)}%`;
+}
+
+export function formatImageDiffSummary(imageDiff: ImageDiffResult): string {
+  if (!imageDiff.hasChanges) {
+    return `配图无变化（共 ${imageDiff.entries.length} 张）`;
+  }
+  const parts: string[] = [];
+  if (imageDiff.added.length > 0) {
+    parts.push(`新增 ${imageDiff.added.length} 张`);
+  }
+  if (imageDiff.removed.length > 0) {
+    parts.push(`移除 ${imageDiff.removed.length} 张`);
+  }
+  if (imageDiff.metadataChanged.length > 0) {
+    const anyAlt = imageDiff.metadataChanged.some((item) => item.altChanged);
+    const anyFocus = imageDiff.metadataChanged.some(
+      (item) => item.focusChanged,
+    );
+    if (anyAlt && anyFocus) {
+      parts.push(`更新 ${imageDiff.metadataChanged.length} 张图片说明/焦点`);
+    } else if (anyAlt) {
+      parts.push(`更新 ${imageDiff.metadataChanged.length} 张图片说明`);
+    } else {
+      parts.push(`调整 ${imageDiff.metadataChanged.length} 张裁剪焦点`);
+    }
+  }
+  if (imageDiff.reordered.length > 0) {
+    parts.push('调整配图顺序');
+  }
+  return `配图变更：${parts.join('、')}`;
+}
+
+export function getNoTextChangeNotice(options: {
+  hasImageChanges: boolean;
+  hasTagChanges: boolean;
+}): string {
+  if (options.hasImageChanges && options.hasTagChanges) {
+    return '本次修订正文内容无变化，已修改配图和话题标签';
+  }
+  if (options.hasImageChanges) {
+    return '本次修订正文内容无变化，已修改配图';
+  }
+  if (options.hasTagChanges) {
+    return '本次修订正文内容无变化，已修改话题标签';
+  }
+  return '本次修订正文内容无变化';
+}
+
+function getImageDiffBadgeMeta(entry: ImageDiffEntry): {
+  label: string;
+  badgeClass: string;
+  cardClass: string;
+} {
+  switch (entry.status) {
+    case 'added':
+      return {
+        label: '新增',
+        badgeClass: 'border-success-border bg-success-bg text-success-fg',
+        cardClass: 'border-success-border bg-success-bg/20',
+      };
+    case 'removed':
+      return {
+        label: '移除',
+        badgeClass: 'border-danger-border bg-danger-bg text-danger-fg',
+        cardClass: 'border-danger-border bg-danger-bg/20',
+      };
+    case 'metadataChanged': {
+      const label =
+        entry.altChanged && entry.focusChanged
+          ? '说明与焦点已改'
+          : entry.altChanged
+            ? '说明已改'
+            : '焦点已改';
+      return {
+        label,
+        badgeClass: 'border-accent/40 bg-accent-soft text-accent-text',
+        cardClass: 'border-accent/40 bg-accent-soft/20',
+      };
+    }
+    case 'reordered':
+      return {
+        label: '顺位调整',
+        badgeClass: 'border-accent/35 bg-accent-soft/70 text-accent-text',
+        cardClass: 'border-accent/35 bg-surface',
+      };
+    default:
+      return {
+        label: '未变',
+        badgeClass: 'border-line-subtle bg-surface-subtle text-ink-muted',
+        cardClass: 'border-line-subtle bg-surface',
+      };
+  }
+}
+
+export interface PostEditHistoryImageDiffProps {
+  imageDiff: ImageDiffResult;
+  isSensitive?: boolean;
+  sensitiveRevealed?: boolean;
+  onRevealSensitive?: () => void;
+  onHideSensitive?: () => void;
+  onOpenLightbox?: (
+    images: PostImageItem[],
+    index: number,
+    triggerEl: HTMLElement | null,
+  ) => void;
+}
+
+export function PostEditHistoryImageDiff({
+  imageDiff,
+  isSensitive = false,
+  sensitiveRevealed = false,
+  onRevealSensitive,
+  onHideSensitive,
+  onOpenLightbox,
+}: PostEditHistoryImageDiffProps) {
+  if (imageDiff.entries.length === 0) {
+    return null;
+  }
+
+  const isBlurred = Boolean(isSensitive) && !sensitiveRevealed;
+  const lightboxImages: PostImageItem[] = imageDiff.entries.map((entry) => {
+    const img = entry.next ?? entry.previous;
+    return {
+      url: entry.url,
+      alt: img?.alt ?? '',
+      ...(img?.focus ? { focus: img.focus } : {}),
+    };
+  });
+
+  return (
+    <div
+      data-testid="post-edit-history-image-diff"
+      className="space-y-2 rounded-xl border border-line-subtle bg-surface p-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span
+          data-testid="post-edit-history-image-diff-summary"
+          className={cn(
+            'inline-flex items-center gap-1.5 font-medium',
+            imageDiff.hasChanges ? 'text-ink-primary' : 'text-ink-muted',
+          )}
+        >
+          <ImageIcon className="h-3.5 w-3.5 text-accent-text" />
+          <span>{formatImageDiffSummary(imageDiff)}</span>
+        </span>
+        {isSensitive && sensitiveRevealed && onHideSensitive && (
+          <button
+            type="button"
+            data-testid="sensitive-media-hide-btn"
+            onClick={onHideSensitive}
+            className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+          >
+            <Eye className="h-3 w-3" />
+            <span>重新隐藏</span>
+          </button>
+        )}
+      </div>
+
+      <div className="relative">
+        <div
+          className={cn(
+            'grid gap-2',
+            imageDiff.entries.length === 1
+              ? 'grid-cols-1'
+              : 'grid-cols-1 sm:grid-cols-2',
+          )}
+        >
+          {imageDiff.entries.map((entry, entryIdx) => {
+            const displayImage = entry.next ?? entry.previous;
+            if (!displayImage) return null;
+            const meta = getImageDiffBadgeMeta(entry);
+            const altAttr = displayImage.alt || '历史配图差异';
+            const isRemoved = entry.status === 'removed';
+
+            return (
+              <div
+                key={`${entry.url}-${entry.status}-${entry.next?.index ?? 'none'}-${entry.previous?.index ?? 'none'}`}
+                data-testid="post-edit-history-image-diff-item"
+                data-diff-status={entry.status}
+                className={cn(
+                  'overflow-hidden rounded-xl border transition-colors',
+                  meta.cardClass,
+                )}
+              >
+                <div className="relative aspect-[16/10] w-full overflow-hidden bg-surface-muted">
+                  <button
+                    type="button"
+                    tabIndex={isBlurred ? -1 : undefined}
+                    aria-hidden={isBlurred || undefined}
+                    aria-label={`放大查看第 ${entryIdx + 1} 张配图（${meta.label}）`}
+                    onClick={(e) => {
+                      if (isBlurred) return;
+                      onOpenLightbox?.(
+                        lightboxImages,
+                        entryIdx,
+                        e.currentTarget,
+                      );
+                    }}
+                    className={cn(
+                      'block h-full w-full text-left focus:outline-none focus:ring-2 focus:ring-inset focus:ring-accent',
+                      isBlurred ? 'pointer-events-none' : 'cursor-zoom-in',
+                    )}
+                  >
+                    <img
+                      src={entry.url}
+                      alt={altAttr}
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      style={{
+                        objectPosition: imageFocusToObjectPosition(
+                          displayImage.focus,
+                        ),
+                      }}
+                      className={cn(
+                        'h-full w-full object-cover transition-all duration-200',
+                        isBlurred
+                          ? 'scale-105 blur-2xl'
+                          : isRemoved
+                            ? 'opacity-65 grayscale-[40%]'
+                            : 'hover:scale-[1.01]',
+                      )}
+                    />
+                  </button>
+
+                  {!isBlurred && (
+                    <div className="pointer-events-none absolute left-2 top-2 flex flex-wrap items-center gap-1">
+                      <span
+                        data-testid="post-edit-history-image-diff-badge"
+                        className={cn(
+                          'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold shadow-sm backdrop-blur-sm',
+                          meta.badgeClass,
+                          isRemoved && 'line-through',
+                        )}
+                      >
+                        {meta.label}
+                      </span>
+                      {entry.status === 'metadataChanged' &&
+                        entry.reordered && (
+                          <span className="inline-flex items-center rounded-full border border-accent/35 bg-surface/90 px-2 py-0.5 text-[11px] font-medium text-accent-text shadow-sm backdrop-blur-sm">
+                            顺位调整
+                          </span>
+                        )}
+                    </div>
+                  )}
+                </div>
+
+                {!isBlurred &&
+                  (entry.altChanged ||
+                    entry.focusChanged ||
+                    entry.reordered ||
+                    ((entry.status === 'added' || entry.status === 'removed') &&
+                      Boolean(displayImage.alt))) && (
+                    <div className="space-y-1 border-t border-line-subtle/70 px-2.5 py-2 text-[11px] leading-snug">
+                      {entry.altChanged && (
+                        <div
+                          data-testid="post-edit-history-image-alt-diff"
+                          className="space-y-0.5"
+                        >
+                          <p className="text-danger-fg break-words">
+                            <span className="font-medium">原说明：</span>
+                            <span
+                              className={cn(
+                                entry.previous?.alt ? 'line-through' : '',
+                              )}
+                            >
+                              {entry.previous?.alt || '（无）'}
+                            </span>
+                          </p>
+                          <p className="text-success-fg break-words">
+                            <span className="font-medium">新说明：</span>
+                            <span>{entry.next?.alt || '（已清空）'}</span>
+                          </p>
+                        </div>
+                      )}
+                      {entry.focusChanged && (
+                        <p
+                          data-testid="post-edit-history-image-focus-diff"
+                          className="text-ink-secondary"
+                        >
+                          <span className="font-medium text-ink-primary">
+                            裁剪焦点：
+                          </span>
+                          <span>
+                            {formatFocusPercent(entry.previous?.focus)} →{' '}
+                            {formatFocusPercent(entry.next?.focus)}
+                          </span>
+                        </p>
+                      )}
+                      {entry.reordered &&
+                        entry.previous !== undefined &&
+                        entry.next !== undefined && (
+                          <p
+                            data-testid="post-edit-history-image-order-diff"
+                            className="text-ink-secondary"
+                          >
+                            <span className="font-medium text-ink-primary">
+                              顺位：
+                            </span>
+                            <span>
+                              第 {entry.previous.index + 1} 张 → 第{' '}
+                              {entry.next.index + 1} 张
+                            </span>
+                          </p>
+                        )}
+                      {!entry.altChanged &&
+                        (entry.status === 'added' ||
+                          entry.status === 'removed') &&
+                        displayImage.alt && (
+                          <p className="truncate text-ink-muted">
+                            说明：{displayImage.alt}
+                          </p>
+                        )}
+                    </div>
+                  )}
+              </div>
+            );
+          })}
+        </div>
+
+        {isBlurred && (
+          <div
+            data-testid="sensitive-media-overlay"
+            className="absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-black/55 backdrop-blur-xl"
+          >
+            <button
+              type="button"
+              data-testid="sensitive-media-reveal-btn"
+              aria-expanded={false}
+              aria-label="敏感内容，点击查看图片差异"
+              onClick={onRevealSensitive}
+              className="flex h-full w-full items-center justify-center p-4 text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/80"
+            >
+              <span className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-black/75 px-4 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur-md transition hover:bg-black/90">
+                <EyeOff className="h-4 w-4 shrink-0" />
+                <span>敏感内容，点击查看</span>
+              </span>
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function PostEditHistoryDialog({
   open,
   postId,
@@ -59,24 +432,38 @@ export function PostEditHistoryDialog({
     null,
   );
   const [currentTags, setCurrentTags] = React.useState<string[]>([]);
+  const [currentImages, setCurrentImages] = React.useState<
+    PostImageItem[] | null
+  >(null);
   const [contentWarning, setContentWarning] = React.useState('');
   const [isSensitive, setIsSensitive] = React.useState(false);
   const [viewMode, setViewMode] = React.useState<HistoryViewMode>('diff');
   const [expandedHistoryIds, setExpandedHistoryIds] = React.useState<
     Set<string>
   >(() => new Set());
+  const [revealedSensitiveHistoryIds, setRevealedSensitiveHistoryIds] =
+    React.useState<Set<string>>(() => new Set());
+  const [lightboxState, setLightboxState] = React.useState<{
+    images: PostImageItem[];
+    index: number;
+  } | null>(null);
+  const lightboxTriggerRef = React.useRef<HTMLElement | null>(null);
   const [retryCount, setRetryCount] = React.useState(0);
 
   React.useEffect(() => {
     void retryCount;
     if (!open || !postId) {
       setExpandedHistoryIds(new Set());
+      setRevealedSensitiveHistoryIds(new Set());
+      setLightboxState(null);
       return;
     }
     let cancelled = false;
     setLoading(true);
     setError(null);
     setExpandedHistoryIds(new Set());
+    setRevealedSensitiveHistoryIds(new Set());
+    setLightboxState(null);
 
     api
       .getPostHistory(postId)
@@ -87,6 +474,11 @@ export function PostEditHistoryDialog({
             typeof res.currentContent === 'string' ? res.currentContent : null,
           );
           setCurrentTags(Array.isArray(res.currentTags) ? res.currentTags : []);
+          setCurrentImages(
+            Array.isArray(res.currentImages)
+              ? normalizePostImages({ images: res.currentImages })
+              : null,
+          );
           setContentWarning((res.contentWarning ?? '').trim());
           setIsSensitive(Boolean(res.isSensitive));
         }
@@ -162,7 +554,7 @@ export function PostEditHistoryDialog({
             </div>
             <DialogDescription>
               {viewMode === 'diff'
-                ? '按时间倒序对比相邻版本与当前版本的文字增删和话题标签变化。'
+                ? '按时间倒序对比相邻版本与当前版本的文字增删、配图变更和话题标签变化。'
                 : '按时间倒序展示历次修订前的正文、配图与话题标签快照。'}
             </DialogDescription>
           </DialogHeader>
@@ -209,6 +601,13 @@ export function PostEditHistoryDialog({
                   idx === 0 ? currentContent : history[idx - 1].previousContent;
                 const nextTags =
                   idx === 0 ? currentTags : history[idx - 1].previousTags;
+                const nextImages =
+                  idx === 0
+                    ? currentImages
+                    : normalizePostImages({
+                        images: history[idx - 1].previousImages,
+                        imageUrl: history[idx - 1].previousImageUrl,
+                      });
                 const canCompare = viewMode === 'diff' && nextContent !== null;
                 const textDiff = canCompare
                   ? computeTextDiff(item.previousContent, nextContent)
@@ -216,6 +615,10 @@ export function PostEditHistoryDialog({
                 const tagDiff = canCompare
                   ? computeTagDiff(item.previousTags, nextTags)
                   : null;
+                const imageDiff =
+                  canCompare && nextImages !== null
+                    ? computeImageDiff(previousImages, nextImages)
+                    : null;
                 const compareTargetLabel =
                   idx === 0 ? '对比当前版本' : `对比版本 #${versionNumber + 1}`;
 
@@ -322,8 +725,16 @@ export function PostEditHistoryDialog({
                                   })}
                             </p>
                             {!textDiff.hasChanges && (
-                              <p className="text-[11px] text-ink-muted">
-                                本次修订正文内容无变化
+                              <p
+                                data-testid="post-edit-history-no-text-change"
+                                className="text-[11px] text-ink-muted"
+                              >
+                                {getNoTextChangeNotice({
+                                  hasImageChanges: Boolean(
+                                    imageDiff?.hasChanges,
+                                  ),
+                                  hasTagChanges: Boolean(tagDiff?.hasChanges),
+                                })}
                               </p>
                             )}
                           </div>
@@ -336,14 +747,42 @@ export function PostEditHistoryDialog({
                           </p>
                         )}
 
-                        {previousImages.length > 0 && (
-                          <PostImagesGrid
-                            images={previousImages}
-                            fallbackAlt="历史版本配图"
-                            variant="card"
-                            isSensitive={isSensitive}
-                          />
-                        )}
+                        {canCompare && imageDiff
+                          ? imageDiff.entries.length > 0 && (
+                              <PostEditHistoryImageDiff
+                                imageDiff={imageDiff}
+                                isSensitive={isSensitive}
+                                sensitiveRevealed={revealedSensitiveHistoryIds.has(
+                                  item.id,
+                                )}
+                                onRevealSensitive={() =>
+                                  setRevealedSensitiveHistoryIds((prev) => {
+                                    const next = new Set(prev);
+                                    next.add(item.id);
+                                    return next;
+                                  })
+                                }
+                                onHideSensitive={() =>
+                                  setRevealedSensitiveHistoryIds((prev) => {
+                                    const next = new Set(prev);
+                                    next.delete(item.id);
+                                    return next;
+                                  })
+                                }
+                                onOpenLightbox={(images, index, triggerEl) => {
+                                  lightboxTriggerRef.current = triggerEl;
+                                  setLightboxState({ images, index });
+                                }}
+                              />
+                            )
+                          : previousImages.length > 0 && (
+                              <PostImagesGrid
+                                images={previousImages}
+                                fallbackAlt="历史版本配图"
+                                variant="card"
+                                isSensitive={isSensitive}
+                              />
+                            )}
 
                         {canCompare && tagDiff
                           ? (tagDiff.unchanged.length > 0 ||
@@ -408,6 +847,23 @@ export function PostEditHistoryDialog({
           )}
         </div>
       </DialogContent>
+
+      {lightboxState && (
+        <React.Suspense fallback={null}>
+          <ImageLightboxDialog
+            open={true}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) {
+                setLightboxState(null);
+              }
+            }}
+            images={lightboxState.images}
+            initialIndex={lightboxState.index}
+            fallbackAlt="历史配图预览"
+            returnFocusRef={lightboxTriggerRef}
+          />
+        </React.Suspense>
+      )}
     </Dialog>
   );
 }

@@ -85,6 +85,7 @@ export interface CommunitySecondaryViewsProps {
   detailCommentId: string | null;
   detailInitialEditMode: boolean;
   detailInitialFocusReply: boolean;
+  detailInitialOpenHistory: boolean;
   shareSync: ShareSyncState | null;
   postSync: PostSyncState | null;
   discoverTopics: TrendingTopicItem[];
@@ -97,6 +98,7 @@ export interface CommunitySecondaryViewsProps {
 
   onEditModeConsumed: () => void;
   onFocusReplyConsumed: () => void;
+  onOpenHistoryConsumed: () => void;
   onClosePostDetail: () => void;
   onGoFeed: () => void;
   onOpenPost: (
@@ -105,6 +107,7 @@ export interface CommunitySecondaryViewsProps {
       commentId?: string | null;
       initialEditMode?: boolean;
       focusReply?: boolean;
+      openHistory?: boolean;
     },
   ) => void;
   onRequireAuth: RequireAuthHandler;
@@ -182,6 +185,7 @@ export function CommunitySecondaryViews({
   detailCommentId,
   detailInitialEditMode,
   detailInitialFocusReply,
+  detailInitialOpenHistory,
   shareSync,
   postSync,
   discoverTopics,
@@ -193,6 +197,7 @@ export function CommunitySecondaryViews({
   messagePeerId,
   onEditModeConsumed,
   onFocusReplyConsumed,
+  onOpenHistoryConsumed,
   onClosePostDetail,
   onGoFeed,
   onOpenPost,
@@ -247,6 +252,8 @@ export function CommunitySecondaryViews({
             onEditModeConsumed={onEditModeConsumed}
             initialFocusReply={detailInitialFocusReply}
             onFocusReplyConsumed={onFocusReplyConsumed}
+            initialOpenHistory={detailInitialOpenHistory}
+            onOpenHistoryConsumed={onOpenHistoryConsumed}
             shareSync={shareSync}
             postSync={postSync}
             topics={discoverTopics}

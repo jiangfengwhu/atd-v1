@@ -9,6 +9,7 @@ import {
   ChevronUp,
   Filter,
   Heart,
+  History,
   Layers,
   Loader2,
   MessageCircle,
@@ -76,7 +77,10 @@ type FilterType = 'all' | 'filtered' | NotificationType;
 interface NotificationsViewProps {
   currentUserId?: string | null;
   onUnreadUpdated: (unreadCount: number) => void;
-  onOpenPost: (postId: string, options?: { commentId?: string | null }) => void;
+  onOpenPost: (
+    postId: string,
+    options?: { commentId?: string | null; openHistory?: boolean },
+  ) => void;
   onOpenUserProfile: (userId: string) => void;
   onToast?: ShowToastFn;
 }
@@ -1193,9 +1197,17 @@ export function NotificationsView({
     if (item.type === 'follow' || item.type === 'follow_request') {
       onOpenUserProfile(item.actor.id);
     } else if (item.post?.id) {
+      const openOptions: { commentId?: string | null; openHistory?: boolean } =
+        {};
+      if (item.commentId) {
+        openOptions.commentId = item.commentId;
+      }
+      if (item.type === 'post_edit') {
+        openOptions.openHistory = true;
+      }
       onOpenPost(
         item.post.id,
-        item.commentId ? { commentId: item.commentId } : undefined,
+        Object.keys(openOptions).length > 0 ? openOptions : undefined,
       );
     }
   };
@@ -1924,6 +1936,29 @@ export function NotificationsView({
                         )}
                       </div>
                     )}
+
+                    {!isFilteredItem &&
+                      item.type === 'post_edit' &&
+                      !isDeletedPost &&
+                      item.post?.id && (
+                        <div className="flex shrink-0 items-center self-center">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            data-testid="notification-view-edit-diff-btn"
+                            data-notification-id={item.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleOpenNotification(item);
+                            }}
+                            className="h-8 gap-1.5 rounded-full px-3 text-xs font-medium text-accent-text hover:border-accent/50 hover:bg-accent-soft/40"
+                          >
+                            <History className="h-3.5 w-3.5" />
+                            查看改动
+                          </Button>
+                        </div>
+                      )}
 
                     {item.post?.imageUrl && (
                       <ProtectedThumbnail

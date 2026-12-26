@@ -597,9 +597,18 @@ export function buildNotificationWebPushPayload(notification: {
     notification.type !== 'follow_request'
   ) {
     const encodedPostId = encodeURIComponent(resolvedPostId);
-    url = resolvedCommentId
-      ? `/posts/${encodedPostId}?commentId=${encodeURIComponent(resolvedCommentId)}`
-      : `/posts/${encodedPostId}`;
+    if (notification.type === 'post_edit') {
+      const params = new URLSearchParams();
+      if (resolvedCommentId) {
+        params.set('commentId', resolvedCommentId);
+      }
+      params.set('history', '1');
+      url = `/posts/${encodedPostId}?${params.toString()}`;
+    } else {
+      url = resolvedCommentId
+        ? `/posts/${encodedPostId}?commentId=${encodeURIComponent(resolvedCommentId)}`
+        : `/posts/${encodedPostId}`;
+    }
   }
 
   return {

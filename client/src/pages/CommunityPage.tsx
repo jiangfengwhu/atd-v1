@@ -377,6 +377,8 @@ export function CommunityPage() {
     React.useState(false);
   const [detailInitialFocusReply, setDetailInitialFocusReply] =
     React.useState(false);
+  const [detailInitialOpenHistory, setDetailInitialOpenHistory] =
+    React.useState(initialRoute.detailOpenHistory);
   const [focusedPostId, setFocusedPostId] = React.useState<string | null>(null);
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = React.useState(false);
   const desktopSearchInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -620,6 +622,7 @@ export function CommunityPage() {
       setViewingStarterPackId(parsed.starterPackId);
       setDetailPostId(parsed.detailPostId);
       setDetailCommentId(parsed.detailCommentId);
+      setDetailInitialOpenHistory(parsed.detailOpenHistory);
       if (parsed.view === 'feed' && !parsed.detailPostId) {
         searchDraftStore.setDraft(parsed.query);
         setActiveQuery(parsed.query);
@@ -1399,6 +1402,7 @@ export function CommunityPage() {
         editMode?: boolean;
         commentId?: string | null;
         focusReply?: boolean;
+        openHistory?: boolean;
       },
     ) => {
       if (activeNavRef.current !== 'post') {
@@ -1416,14 +1420,21 @@ export function CommunityPage() {
         };
       }
       const normalizedCommentId = options?.commentId?.trim() || null;
+      const openHistory = Boolean(options?.openHistory);
       pendingScrollRestoreRef.current = null;
       setDetailInitialEditMode(Boolean(options?.editMode));
       setDetailInitialFocusReply(Boolean(options?.focusReply));
+      setDetailInitialOpenHistory(openHistory);
       setDetailPostId(postId);
       setDetailCommentId(normalizedCommentId);
       setActiveNav('post');
       setAccountMenuOpen(false);
-      syncUrl(buildPostHref(postId, { commentId: normalizedCommentId }));
+      syncUrl(
+        buildPostHref(postId, {
+          commentId: normalizedCommentId,
+          history: openHistory,
+        }),
+      );
       if (!normalizedCommentId) {
         if (mainRef.current) {
           mainRef.current.scrollTo({ top: 0 });
@@ -1454,6 +1465,7 @@ export function CommunityPage() {
     }
     setDetailPostId(null);
     setDetailCommentId(null);
+    setDetailInitialOpenHistory(false);
     setActiveNav(target.view);
     setViewingUserId(target.profileUserId);
     if (window.location.pathname.startsWith('/posts/')) {
@@ -4396,6 +4408,7 @@ export function CommunityPage() {
                       detailCommentId={detailCommentId}
                       detailInitialEditMode={detailInitialEditMode}
                       detailInitialFocusReply={detailInitialFocusReply}
+                      detailInitialOpenHistory={detailInitialOpenHistory}
                       shareSync={shareSync}
                       postSync={postSync}
                       discoverTopics={discoverTopics}
@@ -4408,6 +4421,9 @@ export function CommunityPage() {
                       onEditModeConsumed={() => setDetailInitialEditMode(false)}
                       onFocusReplyConsumed={() =>
                         setDetailInitialFocusReply(false)
+                      }
+                      onOpenHistoryConsumed={() =>
+                        setDetailInitialOpenHistory(false)
                       }
                       onClosePostDetail={closePostDetail}
                       onGoFeed={handleGoFeed}

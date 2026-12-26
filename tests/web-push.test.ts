@@ -921,4 +921,29 @@ describe('Web Push crypto, validation, CRUD API, offline fallback, and cleanup',
       .all<{ id: string }>();
     assert.equal(remaining.results?.length ?? 0, 0);
   });
+
+  it('builds post_edit web-push payload with /posts/:id?history=1 deep-link URL', () => {
+    const editPayload = buildNotificationWebPushPayload({
+      id: 'n_post_edit',
+      type: 'post_edit',
+      postId: 'post/123',
+      contentPreview: '作者更新了配图',
+      actor: { id: aliceId, nickname: 'Alice' },
+    });
+    assert.equal(editPayload.url, '/posts/post%2F123?history=1');
+    assert.equal(editPayload.title, 'Alice 编辑了动态');
+
+    const editWithCommentPayload = buildNotificationWebPushPayload({
+      id: 'n_post_edit_cmt',
+      type: 'post_edit',
+      postId: 'post_456',
+      commentId: 'cmt_7',
+      contentPreview: '作者更新了正文',
+      actor: { id: aliceId, nickname: 'Alice' },
+    });
+    assert.equal(
+      editWithCommentPayload.url,
+      '/posts/post_456?commentId=cmt_7&history=1',
+    );
+  });
 });

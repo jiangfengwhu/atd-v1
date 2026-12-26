@@ -198,11 +198,20 @@ test.describe('Unified multi-image post editing & history E2E', () => {
       .first();
     await expect(firstHistoryItem).toBeVisible({ timeout: 10000 });
     await expect(
+      firstHistoryItem.getByTestId('post-edit-history-image-diff'),
+    ).toBeVisible();
+    await expect(
+      firstHistoryItem.getByTestId('post-edit-history-image-diff-summary'),
+    ).toContainText('新增 1 张');
+
+    await historyDialog.getByTestId('post-edit-history-mode-plain').click();
+    await expect(
       firstHistoryItem.getByTestId('post-images-grid'),
     ).toHaveAttribute('data-image-count', '3');
     await expect(
       firstHistoryItem.getByTestId('image-alt-badge').first(),
     ).toBeVisible();
+    await historyDialog.getByTestId('post-edit-history-mode-diff').click();
 
     await page.screenshot({
       path: '/tmp/pr-multi-image-edit-history.png',
