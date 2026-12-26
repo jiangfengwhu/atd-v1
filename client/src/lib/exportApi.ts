@@ -1,4 +1,4 @@
-import { ApiError, requestJson } from '@/lib/api';
+import { ApiError, requestJson } from '@/lib/apiClient';
 
 export type ExportCsvCategory =
   'follows' | 'blocks' | 'mutes' | 'muted_words' | 'lists';

@@ -1,10 +1,12 @@
 import * as React from 'react';
 import type { ShowToastFn } from '@/components/ui/toast';
-import { ApiError, api, type UserProfile } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import type { UserProfile } from '@/lib/apiTypes';
 import {
   AUTH_PROMPT_CONTEXTS,
   type RequireAuthHandler,
 } from '@/lib/authPrompt';
+import { toggleFollow } from '@/lib/userApi';
 import { invalidateUserHoverCardCache } from '@/lib/userHoverCardCache';
 
 export interface FollowToggleResult {
@@ -155,7 +157,7 @@ async function runFollowToggleRequest(
     onSuccess,
     onRollback,
   } = params;
-  const toggleFollowApi = deps.toggleFollowApi ?? api.toggleFollow;
+  const toggleFollowApi = deps.toggleFollowApi ?? toggleFollow;
   const invalidateHoverCardCache =
     deps.invalidateHoverCardCache ?? invalidateUserHoverCardCache;
 

@@ -5,10 +5,10 @@ import {
 } from '@shared/image-focus';
 import {
   ApiError,
-  api,
   type UploadedImageResponse,
   type UploadImageOptions,
-} from '@/lib/api';
+  uploadImage,
+} from '@/lib/apiClient';
 import {
   compressImageFile,
   formatImageSize,
@@ -152,7 +152,7 @@ export class MediaUploadQueueController {
       1,
       options.maxConcurrency ?? MAX_UPLOAD_CONCURRENCY,
     );
-    this.uploadFn = options.uploadFn ?? api.uploadImage;
+    this.uploadFn = options.uploadFn ?? uploadImage;
     this.compressFn = options.compressFn ?? compressImageFile;
     this.createObjectUrl =
       options.createObjectUrl ?? ((file: File) => URL.createObjectURL(file));

@@ -1,4 +1,4 @@
-import { api } from '@/lib/api';
+import { deletePushSubscription } from '@/lib/webPushApi';
 
 export type BrowserPushPermission = NotificationPermission | 'unsupported';
 
@@ -324,7 +324,7 @@ export async function cleanupPushSubscriptionOnLogout(
     return;
   }
   const task = unsubscribeBrowserPushAndSync((endpoint) =>
-    api.deletePushSubscription(endpoint),
+    deletePushSubscription(endpoint),
   ).catch(() => undefined);
 
   await Promise.race([

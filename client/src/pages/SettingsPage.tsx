@@ -19,7 +19,8 @@ import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/components/ui/toast';
 import { useTheme } from '@/hooks/useTheme';
-import { type AccountSummary, api, type UserProfile } from '@/lib/api';
+import type { AccountSummary, UserProfile } from '@/lib/apiTypes';
+import { listAccounts, me } from '@/lib/authApi';
 import { navigateToPath } from '@/lib/navigation';
 import {
   getSettingsSectionMeta,
@@ -124,10 +125,10 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
   const loadSession = React.useCallback(async () => {
     setAuthLoading(true);
     try {
-      const meRes = await api.me();
+      const meRes = await me();
       setUser(meRes.authenticated ? meRes.user : null);
       if (meRes.authenticated && meRes.user) {
-        const accRes = await api.listAccounts().catch(() => ({ accounts: [] }));
+        const accRes = await listAccounts().catch(() => ({ accounts: [] }));
         setAccounts(accRes.accounts);
       } else {
         setAccounts([]);
@@ -570,8 +571,7 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
             onSuccess={(authedUser) => {
               setUser(authedUser);
               setAuthDialogOpen(false);
-              void api
-                .listAccounts()
+              void listAccounts()
                 .then((res) => setAccounts(res.accounts))
                 .catch(() => {});
             }}

@@ -75,27 +75,46 @@ import {
   getAccountMenuItemTestId,
   SHARED_ACCOUNT_MENU_ITEMS,
 } from '@/lib/accountMenu';
+import { ApiError, subscribeUnauthorized } from '@/lib/apiClient';
+import type {
+  AccountSummary,
+  PollSummary,
+  PostItem,
+  PublicUserProfile,
+  QuotedPostSummary,
+  RecommendedUserItem,
+  SavedSearchItem,
+  TrendingTopicItem,
+  UserListItem,
+  UserProfile,
+} from '@/lib/apiTypes';
 import {
-  type AccountSummary,
-  ApiError,
-  api,
-  type PollSummary,
-  type PostItem,
-  type PublicUserProfile,
-  type QuotedPostSummary,
-  type RecommendedUserItem,
-  type SavedSearchItem,
-  subscribeUnauthorized,
-  type TrendingTopicItem,
-  type UserListItem,
-  type UserProfile,
-} from '@/lib/api';
+  me as fetchCurrentUser,
+  listAccounts,
+  logout,
+  switchAccount,
+} from '@/lib/authApi';
 import type { AuthPromptContext } from '@/lib/authPrompt';
+import {
+  deleteSavedSearch,
+  detachQuote,
+  getDiscoverTopics,
+  getRecommendedUsers,
+  listPosts,
+  listSavedSearches,
+  listUserLists,
+  pinMyPost,
+  restoreQuote,
+  saveSearch,
+  unpinMyPost,
+  updateUserList,
+} from '@/lib/feedApi';
 import {
   type ComposerInitialHandoff,
   hasLocalInlineComposerDraft,
 } from '@/lib/inlineComposerDraftCheck';
 import { navigateToPath } from '@/lib/navigation';
+import { getUnreadCount } from '@/lib/notificationsApi';
 import { getPerfHook } from '@/lib/perfHook';
 import { getAdminSessionCacheKey } from '@/lib/postDetailOrchestration';
 import { realtimeClient } from '@/lib/realtime';
@@ -664,7 +683,7 @@ export function CommunityPage() {
     setDiscoverTopicsLoading(true);
     setDiscoverTopicsError(null);
     try {
-      const res = await api.getDiscoverTopics(8);
+      const res = await getDiscoverTopics(8);
       setDiscoverTopics(res.topics);
     } catch (err) {
       setDiscoverTopicsError(
@@ -680,7 +699,7 @@ export function CommunityPage() {
     setDiscoverUsersLoading(true);
     setDiscoverUsersError(null);
     try {
-      const res = await api.getRecommendedUsers(5);
+      const res = await getRecommendedUsers(5);
       if (discoverUsersRequestIdRef.current !== requestId) return;
       setDiscoverUsers(res.users);
     } catch (err) {
@@ -773,7 +792,7 @@ export function CommunityPage() {
     }
     setUserListsLoading(true);
     try {
-      const res = await api.listUserLists();
+      const res = await listUserLists();
       setUserLists(res.lists);
     } catch {
       // Ignore transient list fetch errors
@@ -823,7 +842,7 @@ export function CommunityPage() {
       if (pinningListId) return;
       setPinningListId(item.id);
       try {
-        const res = await api.updateUserList(item.id, {
+        const res = await updateUserList(item.id, {
           isPinned: !item.isPinned,
         });
         setUserLists((prev) =>
@@ -869,7 +888,7 @@ export function CommunityPage() {
         return;
       }
       try {
-        const res = await api.getUnreadCount();
+        const res = await getUnreadCount();
         if (seq !== unreadSummarySeqRef.current) return;
         setNotificationsUnread(res.notificationsUnread);
         setMessagesUnread(res.messagesUnread);
@@ -895,9 +914,9 @@ export function CommunityPage() {
         return;
       }
       const [unreadRes, listsRes, savedRes] = await Promise.allSettled([
-        api.getUnreadCount(),
-        api.listUserLists(),
-        api.listSavedSearches(),
+        getUnreadCount(),
+        listUserLists(),
+        listSavedSearches(),
       ]);
       if (seq !== userHydrationSeqRef.current) return;
       if (unreadRes.status === 'fulfilled') {
@@ -926,7 +945,7 @@ export function CommunityPage() {
 
   const refreshAccounts = React.useCallback(async () => {
     try {
-      const res = await api.listAccounts();
+      const res = await listAccounts();
       setAccounts(res.accounts);
     } catch {
       setAccounts([]);
@@ -938,8 +957,8 @@ export function CommunityPage() {
     unreadSummarySeqRef.current += 1;
     try {
       const [me, accountsRes] = await Promise.all([
-        api.me(),
-        api.listAccounts().catch(() => ({
+        fetchCurrentUser(),
+        listAccounts().catch(() => ({
           activeUserId: null,
           accounts: [] as AccountSummary[],
         })),
@@ -989,7 +1008,7 @@ export function CommunityPage() {
     getId: (post) => post.id,
     defaultErrorMessage: '加载社区内容失败，请稍后重试',
     fetchPage: async (offset, limit) => {
-      const res = await api.listPosts({
+      const res = await listPosts({
         q: activeQuery || undefined,
         tag: activeTag || undefined,
         author: authorFilter || undefined,
@@ -1876,7 +1895,7 @@ export function CommunityPage() {
     setSavedSearchesLoading(true);
     setSavedSearchesError(null);
     try {
-      const data = await api.listSavedSearches();
+      const data = await listSavedSearches();
       setSavedSearches(data.savedSearches);
     } catch (err) {
       setSavedSearchesError(
@@ -1925,7 +1944,7 @@ export function CommunityPage() {
       if (!hasSearchCriteria(criteria)) return;
       setSaveSearchPending(true);
       try {
-        const res = await api.saveSearch(criteria);
+        const res = await saveSearch(criteria);
         setSavedSearches((prev) => [
           res.savedSearch,
           ...prev.filter((item) => item.id !== res.savedSearch.id),
@@ -1950,7 +1969,7 @@ export function CommunityPage() {
     async (item: SavedSearchItem) => {
       setDeletingSavedSearchId(item.id);
       try {
-        await api.deleteSavedSearch(item.id);
+        await deleteSavedSearch(item.id);
         setSavedSearches((prev) => prev.filter((s) => s.id !== item.id));
         showToast('已取消保存该搜索', 'info');
       } catch (err) {
@@ -2459,8 +2478,8 @@ export function CommunityPage() {
       pinningPostRef.current = true;
       try {
         const res = nextPinned
-          ? await api.pinMyPost(targetPost.id)
-          : await api.unpinMyPost(targetPost.id);
+          ? await pinMyPost(targetPost.id)
+          : await unpinMyPost(targetPost.id);
         handleProfilePinChanged(
           targetPost.id,
           nextPinned,
@@ -2717,7 +2736,7 @@ export function CommunityPage() {
       }
       restoringQuotesRef.current.add(key);
       try {
-        const res = await api.restoreQuote(quotedPostId, quotingPostId);
+        const res = await restoreQuote(quotedPostId, quotingPostId);
         if (res.quotedPost) {
           setPosts((prev) =>
             patchPostInList(prev, quotingPostId, {
@@ -2746,7 +2765,7 @@ export function CommunityPage() {
         return;
       }
       try {
-        await api.detachQuote(quotedPostId, quotingPostId);
+        await detachQuote(quotedPostId, quotingPostId);
         const detachedSummary: QuotedPostSummary = {
           id: quotedPostId,
           unavailable: true,
@@ -2876,7 +2895,7 @@ export function CommunityPage() {
     const previousUserId = user.id;
     try {
       realtimeClient.disconnect();
-      const res = await api.switchAccount(targetUserId);
+      const res = await switchAccount(targetUserId);
       applyAccountTransition(res.user, res.accounts, previousUserId);
       showToast(`已切换至账号：${res.user.nickname}`, 'success');
     } catch (err) {
@@ -2908,7 +2927,7 @@ export function CommunityPage() {
       }
     }
     try {
-      const res = await api.logout(options);
+      const res = await logout(options);
       applyAccountTransition(res.activeUser, res.accounts, previousUserId);
       if (res.activeUser) {
         showToast(`已切换至剩余账号：${res.activeUser.nickname}`);

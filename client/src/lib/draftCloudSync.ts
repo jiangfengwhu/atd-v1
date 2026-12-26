@@ -1,4 +1,5 @@
-import { ApiError, api, type CloudPostDraftDto } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import type { CloudPostDraftDto } from '@/lib/apiTypes';
 import {
   applyCloudDraftSnapshotToLocalStore,
   hasMigratedPostDraftsToCloud,
@@ -12,6 +13,13 @@ import {
   type SavedPostDraft,
   savePostDraftToList,
 } from '@/lib/draftStorage';
+import {
+  createDraft,
+  deleteDraft,
+  listDrafts,
+  migrateDrafts,
+  updateDraft,
+} from '@/lib/draftsApi';
 
 export const CLOUD_DRAFT_SYNC_DEBOUNCE_MS = 1800;
 
@@ -39,12 +47,20 @@ export interface DraftConflictInfo {
 }
 
 export interface DraftsApiClient {
-  listDrafts: typeof api.listDrafts;
-  createDraft: typeof api.createDraft;
-  updateDraft: typeof api.updateDraft;
-  migrateDrafts: typeof api.migrateDrafts;
-  deleteDraft: typeof api.deleteDraft;
+  listDrafts: typeof listDrafts;
+  createDraft: typeof createDraft;
+  updateDraft: typeof updateDraft;
+  migrateDrafts: typeof migrateDrafts;
+  deleteDraft: typeof deleteDraft;
 }
+
+const defaultDraftsApiClient: DraftsApiClient = {
+  listDrafts,
+  createDraft,
+  updateDraft,
+  migrateDrafts,
+  deleteDraft,
+};
 
 function isBrowserOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -166,7 +182,7 @@ export async function flushPendingCloudDeletes(
     };
   }
 
-  const client = options.apiClient ?? api;
+  const client = options.apiClient ?? defaultDraftsApiClient;
   const deletedIds: string[] = [];
   const failedIds: string[] = [];
   let lastError: DraftSyncError | null = null;
@@ -254,7 +270,7 @@ export async function bootstrapCloudDrafts(
     };
   }
 
-  const client = options.apiClient ?? api;
+  const client = options.apiClient ?? defaultDraftsApiClient;
   const alreadyMigrated = hasMigratedPostDraftsToCloud(userId);
 
   try {
@@ -363,7 +379,7 @@ export async function pushLocalDraftToCloud(
     };
   }
 
-  const client = options.apiClient ?? api;
+  const client = options.apiClient ?? defaultDraftsApiClient;
   const payload = extractDraftPayload(localDraft);
   const pushedUpdatedAt = localDraft.updatedAt;
 
