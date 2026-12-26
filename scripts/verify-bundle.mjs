@@ -12,8 +12,10 @@ const publicRoutePreloadManifestPath = path.join(
   distClientDir,
   'public-route-preload.json',
 );
-const MAX_PUBLIC_ROUTE_MODULEPRELOADS = 64;
+const MAX_PUBLIC_ROUTE_MODULEPRELOADS = 24;
 const PUBLIC_ROUTE_PRELOAD_HREF_RE = /^\/assets\/[A-Za-z0-9._-]+\.js$/;
+const LUCIDE_MICRO_CHUNK_MAX_RAW_BYTES = 1.2 * 1024;
+const LUCIDE_LICENSE_MARKER = '@license lucide-react';
 
 const ENTRY_MAX_RAW_BYTES = 40 * 1024;
 const ENTRY_MAX_GZIP_BYTES = 16 * 1024;
@@ -84,6 +86,7 @@ const FORBIDDEN_IN_ENTRY = [
 const REQUIRED_CHUNK_PREFIXES = [
   'vendor-react-',
   'vendor-radix-',
+  'vendor-icons-',
   'CommunityPage-',
   'AdminPage-',
   'SettingsPage-',
@@ -196,6 +199,7 @@ const forbiddenPreloadPrefixes = [
   'AdminPage-',
   'SettingsPage-',
   'vendor-radix-',
+  'vendor-icons-',
   'adminApi-',
   'userHoverCardCache-',
 ];
@@ -260,6 +264,11 @@ while (staticQueue.length > 0) {
     if (importedFile.startsWith('vendor-radix-')) {
       fail(
         `Initial load chunk ${current} statically imports ${importedFile}. Radix UI must be lazy-loaded on demand.`,
+      );
+    }
+    if (importedFile.startsWith('vendor-icons-')) {
+      fail(
+        `Initial load chunk ${current} statically imports ${importedFile}. lucide-react icons must not be statically bundled into the entry graph.`,
       );
     }
     if (
@@ -436,6 +445,25 @@ if (
 const vendorRadixFile = assetFiles.find((f) => f.startsWith('vendor-radix-'));
 const vendorRadixStats = getChunkStats(path.join(assetsDir, vendorRadixFile));
 
+const vendorIconsFile = assetFiles.find((f) => f.startsWith('vendor-icons-'));
+const vendorIconsStats = getChunkStats(path.join(assetsDir, vendorIconsFile));
+
+const lucideMicroChunks = [];
+for (const file of assetFiles) {
+  const stats = getChunkStats(path.join(assetsDir, file));
+  if (
+    stats.rawBytes < LUCIDE_MICRO_CHUNK_MAX_RAW_BYTES &&
+    stats.content.includes(LUCIDE_LICENSE_MARKER)
+  ) {
+    lucideMicroChunks.push(`${file} (${formatKb(stats.rawBytes)})`);
+  }
+}
+if (lucideMicroChunks.length > 0) {
+  fail(
+    `Found ${lucideMicroChunks.length} lucide-react micro-chunk(s) smaller than ${formatKb(LUCIDE_MICRO_CHUNK_MAX_RAW_BYTES)}: ${lucideMicroChunks.slice(0, 10).join(', ')}`,
+  );
+}
+
 const adminFile = assetFiles.find((f) => f.startsWith('AdminPage-'));
 const adminStats = getChunkStats(path.join(assetsDir, adminFile));
 
@@ -497,6 +525,7 @@ const forbiddenManifestPrefixes = [
 const initialPreloadFileSet = new Set(initialPreloadFiles);
 const seenManifestHrefs = new Set();
 let hasCommunityEntryInManifest = false;
+let hasVendorIconsInManifest = false;
 
 for (const href of preloadManifest.community) {
   if (
@@ -516,6 +545,9 @@ for (const href of preloadManifest.community) {
   const fileName = href.slice('/assets/'.length);
   if (fileName === communityPageFile) {
     hasCommunityEntryInManifest = true;
+  }
+  if (fileName === vendorIconsFile) {
+    hasVendorIconsInManifest = true;
   }
   if (initialPreloadFileSet.has(fileName)) {
     fail(
@@ -542,6 +574,11 @@ if (!hasCommunityEntryInManifest) {
     `Public route preload manifest must include current CommunityPage chunk "/assets/${communityPageFile}".`,
   );
 }
+if (!hasVendorIconsInManifest) {
+  fail(
+    `Public route preload manifest must include current vendor-icons chunk "/assets/${vendorIconsFile}".`,
+  );
+}
 
 console.log('[verify-bundle] PASSED');
 console.log(
@@ -558,6 +595,9 @@ console.log(
 );
 console.log(
   `  vendor-radix (${vendorRadixFile}): ${formatKb(vendorRadixStats.rawBytes)} raw | ${formatKb(vendorRadixStats.gzipBytes)} gzip`,
+);
+console.log(
+  `  vendor-icons (${vendorIconsFile}): ${formatKb(vendorIconsStats.rawBytes)} raw | ${formatKb(vendorIconsStats.gzipBytes)} gzip`,
 );
 console.log(
   `  PostDetailView (${postDetailFile}): ${formatKb(postDetailStats.rawBytes)} raw | ${formatKb(postDetailStats.gzipBytes)} gzip`,

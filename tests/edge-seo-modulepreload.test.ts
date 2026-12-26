@@ -592,6 +592,7 @@ describe('Edge SEO public route modulepreload injection', () => {
       const injected = extractModulePreloadHrefs(html).filter(
         (href) => href !== '/assets/vendor-react-abc.js',
       );
+      assert.equal(MAX_PUBLIC_ROUTE_MODULEPRELOADS, 24);
       assert.equal(injected.length, MAX_PUBLIC_ROUTE_MODULEPRELOADS);
       assert.equal(new Set(injected).size, MAX_PUBLIC_ROUTE_MODULEPRELOADS);
       assert.equal(injected[0], '/assets/chunk-0.js');
@@ -600,6 +601,83 @@ describe('Edge SEO public route modulepreload injection', () => {
         delete globalObj.HTMLRewriter;
       } else {
         globalObj.HTMLRewriter = originalHtmlRewriter;
+      }
+    }
+  });
+
+  it('keeps tightened preload cap at 24 and emits a single vendor-icons modulepreload link', async () => {
+    const globalObj = globalThis as unknown as {
+      HTMLRewriter?: unknown;
+      caches?: unknown;
+    };
+    const originalHtmlRewriter = globalObj.HTMLRewriter;
+    const originalCaches = globalObj.caches;
+    globalObj.HTMLRewriter = MockHTMLRewriter;
+    globalObj.caches = undefined;
+
+    const manifestEntries = [
+      '/assets/CommunityPage-abc123.js',
+      '/assets/vendor-icons-icon123.js',
+      ...Array.from(
+        { length: MAX_PUBLIC_ROUTE_MODULEPRELOADS + 12 },
+        (_, idx) => `/assets/shared-${idx}.js`,
+      ),
+    ];
+
+    const mockAssets = {
+      async fetch(input: Request | string) {
+        const req = typeof input === 'string' ? new Request(input) : input;
+        const url = new URL(req.url);
+        if (url.pathname === PUBLIC_ROUTE_PRELOAD_MANIFEST_PATH) {
+          return new Response(JSON.stringify({ community: manifestEntries }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          });
+        }
+        return new Response(BASE_INDEX_HTML, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      },
+    } as unknown as Fetcher;
+
+    const app = new Hono<AppEnv>();
+    app.all('*', (c) => handleEdgeSeoRequest(c));
+    const db = createMockDb();
+
+    try {
+      const res = await app.fetch(
+        new Request('https://community.example.com/', {
+          headers: { 'User-Agent': BROWSER_UA },
+        }),
+        { DB: db, ASSETS: mockAssets } as never,
+      );
+      assert.equal(res.status, 200);
+      const html = await res.text();
+      const injected = extractModulePreloadHrefs(html).filter(
+        (href) => href !== '/assets/vendor-react-abc.js',
+      );
+      assert.equal(MAX_PUBLIC_ROUTE_MODULEPRELOADS, 24);
+      assert.equal(injected.length, 24);
+      assert.deepEqual(
+        injected.filter((href) => href.startsWith('/assets/vendor-icons-')),
+        ['/assets/vendor-icons-icon123.js'],
+      );
+      assert.ok(
+        html.includes(
+          '<link rel="modulepreload" crossorigin href="/assets/vendor-icons-icon123.js" />',
+        ),
+      );
+    } finally {
+      if (originalHtmlRewriter === undefined) {
+        delete globalObj.HTMLRewriter;
+      } else {
+        globalObj.HTMLRewriter = originalHtmlRewriter;
+      }
+      if (originalCaches === undefined) {
+        delete globalObj.caches;
+      } else {
+        globalObj.caches = originalCaches;
       }
     }
   });

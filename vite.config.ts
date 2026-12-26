@@ -145,6 +145,9 @@ export default defineConfig({
           if (/[\\/]node_modules[\\/]@radix-ui[\\/]/.test(id)) {
             return 'vendor-radix';
           }
+          if (/[\\/]node_modules[\\/]lucide-react[\\/]/.test(id)) {
+            return 'vendor-icons';
+          }
           return undefined;
         },
       },
