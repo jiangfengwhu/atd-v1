@@ -149,6 +149,11 @@ export interface TopicsHubViewProps {
   onChangePage: (page: number) => void;
   onSelectTag: (tag: string) => void;
   onGoFeed: () => void;
+  onPaginationMetaChange?: (meta: {
+    page: number;
+    totalPages: number;
+    isOutOfRange: boolean;
+  }) => void;
 }
 
 export function TopicsHubView({
@@ -156,6 +161,7 @@ export function TopicsHubView({
   onChangePage,
   onSelectTag,
   onGoFeed,
+  onPaginationMetaChange,
 }: TopicsHubViewProps) {
   const [topics, setTopics] = React.useState<TrendingTopicItem[]>([]);
   const [pagination, setPagination] = React.useState<
@@ -171,6 +177,8 @@ export function TopicsHubView({
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const requestIdRef = React.useRef(0);
+  const onPaginationMetaChangeRef = React.useRef(onPaginationMetaChange);
+  onPaginationMetaChangeRef.current = onPaginationMetaChange;
 
   const loadDirectory = React.useCallback(async (targetPage: number) => {
     const reqId = ++requestIdRef.current;
@@ -181,6 +189,11 @@ export function TopicsHubView({
       if (reqId !== requestIdRef.current) return;
       setTopics(res.topics);
       setPagination(res.pagination);
+      onPaginationMetaChangeRef.current?.({
+        page: targetPage,
+        totalPages: res.pagination.totalPages,
+        isOutOfRange: targetPage > 1 && targetPage > res.pagination.totalPages,
+      });
     } catch (err) {
       if (reqId !== requestIdRef.current) return;
       setError(err instanceof ApiError ? err.message : '加载热门话题目录失败');
