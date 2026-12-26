@@ -317,7 +317,6 @@ export async function fanOutNewPostNotifications(
          AND NOT EXISTS (
            SELECT 1 FROM user_muted_words mw
            WHERE mw.user_id = uf.follower_id
-             AND mw.action = 'hide'
              AND mw.mute_notifications = 1
              AND INSTR(mw.contexts, '"notifications"') > 0
              AND (mw.expires_at IS NULL OR mw.expires_at > ?)

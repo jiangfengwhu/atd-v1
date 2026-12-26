@@ -117,6 +117,7 @@ import {
   type PostImageItem,
   type PostRow,
   parsePostImages,
+  parseTagsJson,
   type QuotedPostRow,
   type QuotedPostSummary,
   type SerializedPost,
@@ -148,12 +149,18 @@ import {
   resolveReplyPermissionResults,
 } from '../lib/reply-policy';
 import {
+  buildActiveMutedWordsStatement,
   buildAuthorVisibilityFilter,
   buildCommentMutedWordsFilter,
   buildPostMutedWordsFilter,
   DISABLED_MODERATION_LIST_GATE,
   hasBlockBetween,
   type ModerationListSafetyGate,
+  type MutedWordRow,
+  type MutedWordRule,
+  matchPostMutedWordRules,
+  type PostFilterMatch,
+  serializeMutedWordRow,
 } from '../lib/safety';
 import { parsePostSearchQuery } from '../lib/search-query';
 import {
@@ -2904,6 +2911,14 @@ postRoutes.get('/:id', async (c) => {
     user?.id,
   );
 
+  const warnMutedWordsStmt =
+    user && viewerHasActiveMutedWords
+      ? buildActiveMutedWordsStatement(c.env.DB, user.id, {
+          nowIso,
+          action: 'warn',
+        })
+      : null;
+
   const batchStmts = [
     postStmt,
     commentsStmt,
@@ -2913,6 +2928,7 @@ postRoutes.get('/:id', async (c) => {
     ...pollStmts,
     ...optionStmts,
     ...voteStmts,
+    ...(warnMutedWordsStmt ? [warnMutedWordsStmt] : []),
   ];
 
   const batchRes = await c.env.DB.batch(batchStmts);
@@ -2934,6 +2950,16 @@ postRoutes.get('/:id', async (c) => {
   for (let i = 0; i < voteStmts.length; i += 1, pollCursor += 1) {
     const rows = batchRes[pollCursor]?.results as PostPollVoteRow[] | undefined;
     if (rows) pollVoteRows.push(...rows);
+  }
+
+  const warnRules: MutedWordRule[] = [];
+  if (warnMutedWordsStmt) {
+    const rows = batchRes[pollCursor]?.results as MutedWordRow[] | undefined;
+    if (rows) {
+      for (const mwRow of rows) {
+        warnRules.push(serializeMutedWordRow(mwRow));
+      }
+    }
   }
 
   const row = (postRes.results?.[0] as PostRow | undefined) ?? null;
@@ -3076,6 +3102,7 @@ postRoutes.get('/:id', async (c) => {
     followUpStmts.length > 0 ? await c.env.DB.batch(followUpStmts) : [];
 
   let quotedPost: QuotedPostSummary | null = null;
+  let viewableQuotedRow: QuotedPostRow | null = null;
   if (row.quoted_post_id) {
     const quotedRes = quotedStmt ? followUpResults[quotedStart] : null;
     const quotedRow = quotedRes?.results?.[0] as QuotedPostRow | undefined;
@@ -3101,15 +3128,82 @@ postRoutes.get('/:id', async (c) => {
           visibility: quotedVisibility,
           viewerId: user?.id ?? null,
         });
-        quotedPost = canViewQuoted
-          ? serializeQuotedPost(quotedRow)
-          : buildUnavailableQuotedPost(row.quoted_post_id);
+        if (canViewQuoted) {
+          viewableQuotedRow = quotedRow;
+        } else {
+          quotedPost = buildUnavailableQuotedPost(row.quoted_post_id);
+        }
       } else {
-        quotedPost = serializeQuotedPost(quotedRow);
+        viewableQuotedRow = quotedRow;
       }
     } else {
       quotedPost = buildUnavailableQuotedPost(row.quoted_post_id);
     }
+  }
+
+  let mainPostFilteredBy: PostFilterMatch[] = [];
+  let quotedPostFilteredBy: PostFilterMatch[] = [];
+  if (user && warnRules.length > 0) {
+    const warnFollowedAuthorIds = new Set<string>();
+    const hasExcludeFollowingRule = warnRules.some(
+      (rule) => rule.actorScope === 'exclude_following',
+    );
+    if (hasExcludeFollowingRule) {
+      const candidateAuthorIds = Array.from(
+        new Set(
+          [row.author_id, viewableQuotedRow?.author_id].filter(
+            (id): id is string => Boolean(id && id !== user.id),
+          ),
+        ),
+      );
+      if (candidateAuthorIds.length > 0) {
+        const placeholders = candidateAuthorIds.map(() => '?').join(', ');
+        const followRows = await c.env.DB.prepare(
+          `SELECT following_id AS author_id FROM user_follows WHERE follower_id = ? AND following_id IN (${placeholders})`,
+        )
+          .bind(user.id, ...candidateAuthorIds)
+          .all<{ author_id: string }>();
+        for (const fRow of followRows.results ?? []) {
+          warnFollowedAuthorIds.add(fRow.author_id);
+        }
+      }
+    }
+
+    mainPostFilteredBy = matchPostMutedWordRules({
+      rules: warnRules,
+      viewerId: user.id,
+      authorId: row.author_id,
+      content: row.content,
+      tags: parseTagsJson(row.tags_json),
+      followedAuthorIds: warnFollowedAuthorIds,
+      action: 'warn',
+    });
+
+    if (viewableQuotedRow) {
+      quotedPostFilteredBy = matchPostMutedWordRules({
+        rules: warnRules,
+        viewerId: user.id,
+        authorId: viewableQuotedRow.author_id,
+        content: viewableQuotedRow.content,
+        tags: parseTagsJson(viewableQuotedRow.tags_json ?? '[]'),
+        followedAuthorIds: warnFollowedAuthorIds,
+        action: 'warn',
+      });
+    }
+  }
+
+  if (viewableQuotedRow) {
+    quotedPost = serializeQuotedPost(
+      viewableQuotedRow,
+      quotedPostFilteredBy.length > 0
+        ? { filteredBy: quotedPostFilteredBy }
+        : undefined,
+    );
+  }
+
+  if (mainPostFilteredBy.length > 0 || quotedPostFilteredBy.length > 0) {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
   }
 
   const hydratedComments = assembleHydratedComments(
@@ -3161,6 +3255,9 @@ postRoutes.get('/:id', async (c) => {
       canQuote: quotePermission.canQuote,
       quoteDisabledReason: quotePermission.reason,
     },
+    mainPostFilteredBy.length > 0
+      ? { filteredBy: mainPostFilteredBy }
+      : undefined,
   );
 
   let threadPosts: SerializedPost[] = [];

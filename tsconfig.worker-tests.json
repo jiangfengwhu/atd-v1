@@ -41,6 +41,7 @@
     "tests/list-filter-reset-and-race-guards.test.ts",
     "tests/media-upload-queue.test.ts",
     "tests/mobile-lcp-and-route-static-import.test.ts",
+    "tests/muted-words-detail-and-quote-ui.test.ts",
     "tests/notification-preferences-queue.test.ts",
     "tests/poll-timer.test.ts",
     "tests/post-actions-optimistic.test.ts",

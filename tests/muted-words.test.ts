@@ -1715,7 +1715,8 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
       assert.equal(followedInDiscover?.filteredBy, undefined);
       assert.equal(selfInDiscover?.filteredBy, undefined);
 
-      // 4. Warn rule with notifications context does NOT hard-hide notifications
+      // 4. Warn rule with notifications context mutes unread count, notification list, and realtime push,
+      //    and restores notifications immediately once deleted or expired.
       const notifBaselineRes = await req('/api/notifications/unread-count', {
         token: viewerToken,
       });
@@ -1724,7 +1725,7 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
       };
       assert.ok(notifBaselineData.notificationsUnread >= 4);
 
-      await req('/api/users/me/muted-words', {
+      const warnNotifRuleRes = await req('/api/users/me/muted-words', {
         method: 'POST',
         token: viewerToken,
         body: {
@@ -1735,17 +1736,254 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
           contexts: ['notifications'],
         },
       });
+      assert.equal(warnNotifRuleRes.status, 200);
+      const warnNotifRule = (await warnNotifRuleRes.json()) as {
+        rule: { id: string };
+      };
+
       const notifWarnRes = await req('/api/notifications/unread-count', {
         token: viewerToken,
       });
       const notifWarnData = (await notifWarnRes.json()) as {
         notificationsUnread: number;
       };
-      assert.equal(
-        notifWarnData.notificationsUnread,
-        notifBaselineData.notificationsUnread,
-        'warn action rule should not hard-hide notifications',
+      assert.ok(
+        notifWarnData.notificationsUnread <
+          notifBaselineData.notificationsUnread,
+        'warn action rule with notifications context must reduce unread count',
       );
+
+      const notifListWarnRes = await req('/api/notifications', {
+        token: viewerToken,
+      });
+      assert.equal(notifListWarnRes.status, 200);
+      const notifListWarn = (await notifListWarnRes.json()) as {
+        notifications: Array<{ id: string }>;
+      };
+      assert.ok(
+        !notifListWarn.notifications.some(
+          (n) => n.id === `${prefix}_n_stranger_spoiler`,
+        ),
+        'warn action rule with notifications context must filter matching notifications from list',
+      );
+
+      // Realtime notification:new push is also suppressed by warn rule
+      const warnPushedEvents: Array<{ userId: string; payload: unknown }> = [];
+      const mockWarnRealtime = {
+        idFromName(name: string) {
+          return name as unknown as ReturnType<
+            DurableObjectNamespace['idFromName']
+          >;
+        },
+        get(id: unknown) {
+          return {
+            async fetch(_url: string, init?: RequestInit) {
+              const payload = init?.body ? JSON.parse(String(init.body)) : null;
+              warnPushedEvents.push({ userId: String(id), payload });
+              return new Response('ok', { status: 200 });
+            },
+          };
+        },
+      } as unknown as DurableObjectNamespace;
+
+      await createOrUpdateNotification(
+        { DB: db, USER_REALTIME: mockWarnRealtime },
+        {
+          recipientId: viewerId,
+          actorId: strangerId,
+          type: 'comment',
+          postId: `${prefix}_p_wildcard_nonmatch`,
+          contentPreview: `warn 规则静音实时推送 ${spoilerWord}`,
+        },
+      );
+      assert.equal(
+        warnPushedEvents.length,
+        0,
+        'warn action rule with notifications context must suppress realtime push',
+      );
+
+      // Delete warn rule -> filtered notifications immediately recover
+      const delWarnNotifRes = await req(
+        `/api/users/me/muted-words/${warnNotifRule.rule.id}`,
+        { method: 'DELETE', token: viewerToken },
+      );
+      assert.equal(delWarnNotifRes.status, 200);
+
+      const notifAfterDelRes = await req('/api/notifications', {
+        token: viewerToken,
+      });
+      assert.equal(notifAfterDelRes.status, 200);
+      const notifAfterDel = (await notifAfterDelRes.json()) as {
+        notifications: Array<{ id: string }>;
+      };
+      assert.ok(
+        notifAfterDel.notifications.some(
+          (n) => n.id === `${prefix}_n_stranger_spoiler`,
+        ),
+        'deleting warn rule must immediately restore filtered notifications',
+      );
+
+      // Clean up the extra realtime test notification so subsequent tests stay isolated
+      await db
+        .prepare(
+          'DELETE FROM notifications WHERE recipient_id = ? AND content_preview LIKE ?',
+        )
+        .bind(viewerId, `%warn 规则静音实时推送%`)
+        .run();
+    } finally {
+      await db
+        .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+        .bind(viewerId)
+        .run();
+    }
+  });
+
+  it('computes filteredBy for main and quoted posts in GET /api/posts/:id with private cache headers and exemptions', async () => {
+    const detailKeyword = `detwarn${Date.now().toString(36)}`;
+    const strangerMainId = `${prefix}_p_detail_stranger_main`;
+    const followedMainId = `${prefix}_p_detail_followed_main`;
+    const selfMainId = `${prefix}_p_detail_self_main`;
+    const quotingDetailId = `${prefix}_p_detail_quoting_clean`;
+
+    await seedPost({
+      id: strangerMainId,
+      authorId: strangerId,
+      content: `${scopeMarker} 详情页主贴命中 ${detailKeyword} 关键词`,
+      tags: ['normal'],
+      createdAt: '2026-06-01T12:30:00.000Z',
+    });
+    await seedPost({
+      id: followedMainId,
+      authorId: followedId,
+      content: `${scopeMarker} 已关注作者详情页 ${detailKeyword}`,
+      tags: [],
+      createdAt: '2026-06-01T12:31:00.000Z',
+    });
+    await seedPost({
+      id: selfMainId,
+      authorId: viewerId,
+      content: `${scopeMarker} 本人发的详情页 ${detailKeyword}`,
+      tags: [],
+      createdAt: '2026-06-01T12:32:00.000Z',
+    });
+
+    postIds.push(quotingDetailId);
+    await db
+      .prepare(
+        `INSERT INTO posts (id, author_id, content, image_url, tags_json, quoted_post_id, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, ?, '', '[]', ?, 0, 0, ?, ?)`,
+      )
+      .bind(
+        quotingDetailId,
+        followedId,
+        `${scopeMarker} 干净主贴引用命中屏蔽词的动态`,
+        strangerMainId,
+        '2026-06-01T12:33:00.000Z',
+        '2026-06-01T12:33:00.000Z',
+      )
+      .run();
+
+    const ruleRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: detailKeyword,
+        target: 'content',
+        actorScope: 'exclude_following',
+        action: 'warn',
+        contexts: ['home', 'discover'],
+      },
+    });
+    assert.equal(ruleRes.status, 200);
+    const { rule } = (await ruleRes.json()) as { rule: { id: string } };
+
+    try {
+      // 1. Stranger main post matches warn rule -> filteredBy returned + private cache headers
+      const mainRes = await req(`/api/posts/${strangerMainId}`, {
+        token: viewerToken,
+      });
+      assert.equal(mainRes.status, 200);
+      assert.equal(mainRes.headers.get('Vary'), 'Cookie');
+      assert.equal(mainRes.headers.get('Cache-Control'), 'private, no-store');
+      const mainData = (await mainRes.json()) as {
+        post: {
+          id: string;
+          filteredBy?: Array<{
+            ruleId: string;
+            keyword: string;
+            action: string;
+          }>;
+        };
+      };
+      assert.deepEqual(mainData.post.filteredBy, [
+        { ruleId: rule.id, keyword: detailKeyword, action: 'warn' },
+      ]);
+
+      // 2. Clean quoting post referencing strangerMainId -> post.filteredBy undefined, quotedPost.filteredBy populated + private cache headers
+      const quoteRes = await req(`/api/posts/${quotingDetailId}`, {
+        token: viewerToken,
+      });
+      assert.equal(quoteRes.status, 200);
+      assert.equal(quoteRes.headers.get('Vary'), 'Cookie');
+      assert.equal(quoteRes.headers.get('Cache-Control'), 'private, no-store');
+      const quoteData = (await quoteRes.json()) as {
+        post: {
+          filteredBy?: Array<{
+            ruleId: string;
+            keyword: string;
+            action: string;
+          }>;
+          quotedPost?: {
+            id: string;
+            filteredBy?: Array<{
+              ruleId: string;
+              keyword: string;
+              action: string;
+            }>;
+          } | null;
+        };
+      };
+      assert.equal(quoteData.post.filteredBy, undefined);
+      assert.deepEqual(quoteData.post.quotedPost?.filteredBy, [
+        { ruleId: rule.id, keyword: detailKeyword, action: 'warn' },
+      ]);
+
+      // 3. Followed author is exempted by exclude_following
+      const followedRes = await req(`/api/posts/${followedMainId}`, {
+        token: viewerToken,
+      });
+      assert.equal(followedRes.status, 200);
+      const followedData = (await followedRes.json()) as {
+        post: { filteredBy?: unknown };
+      };
+      assert.equal(followedData.post.filteredBy, undefined);
+
+      // 4. Author's own post is always exempt
+      const selfRes = await req(`/api/posts/${selfMainId}`, {
+        token: viewerToken,
+      });
+      assert.equal(selfRes.status, 200);
+      const selfData = (await selfRes.json()) as {
+        post: { filteredBy?: unknown };
+      };
+      assert.equal(selfData.post.filteredBy, undefined);
+
+      // 5. Guest and user without muted words get no filteredBy
+      const guestRes = await req(`/api/posts/${strangerMainId}`);
+      assert.equal(guestRes.status, 200);
+      const guestData = (await guestRes.json()) as {
+        post: { filteredBy?: unknown };
+      };
+      assert.equal(guestData.post.filteredBy, undefined);
+
+      const cleanUserRes = await req(`/api/posts/${strangerMainId}`, {
+        token: limitToken,
+      });
+      assert.equal(cleanUserRes.status, 200);
+      const cleanUserData = (await cleanUserRes.json()) as {
+        post: { filteredBy?: unknown };
+      };
+      assert.equal(cleanUserData.post.filteredBy, undefined);
     } finally {
       await db
         .prepare('DELETE FROM user_muted_words WHERE user_id = ?')

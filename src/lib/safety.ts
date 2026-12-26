@@ -585,7 +585,6 @@ export async function shouldSuppressNotificationByMutedWords(
        FROM user_muted_words mw
        LEFT JOIN posts p ON p.id = ?
        WHERE mw.user_id = ?
-         AND mw.action = 'hide'
          AND mw.mute_notifications = 1
          AND INSTR(mw.contexts, '"notifications"') > 0
          AND (mw.expires_at IS NULL OR mw.expires_at > ?)
@@ -627,7 +626,7 @@ export async function shouldSuppressNotificationByMutedWords(
 
 /**
  * Builds a constant-parameter SQL clause hiding notifications whose preview or associated post
- * matches any active 'hide' muted word rule with mute_notifications = 1 and matching context.
+ * matches any active muted word rule with mute_notifications = 1 and matching context.
  * Expects postAlias to be LEFT JOINed on notifications.post_id.
  */
 export function buildNotificationMutedWordsFilter(
@@ -643,7 +642,6 @@ export function buildNotificationMutedWordsFilter(
         SELECT 1
         FROM user_muted_words mw
         WHERE mw.user_id = ?
-          AND mw.action = 'hide'
           AND mw.mute_notifications = 1
           AND INSTR(mw.contexts, ?) > 0
           AND (mw.expires_at IS NULL OR mw.expires_at > ?)
