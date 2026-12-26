@@ -477,6 +477,117 @@ export function buildPostMutedWordsFilter(
 }
 
 /**
+ * Row shape returned by buildPostWarnMutedWordMatchesStatements.
+ */
+export interface PostWarnMutedWordMatchRow {
+  post_id: string;
+  rule_id: string;
+  keyword: string;
+  action: MutedWordAction;
+}
+
+const DEFAULT_WARN_MUTED_WORDS_CHUNK_SIZE = 50;
+
+/**
+ * Builds chunked SQL statements that match target posts against a viewer's active 'warn'
+ * muted word rules directly inside D1, avoiding full posts.content / tags_json re-fetches.
+ *
+ * Semantics strictly mirror buildPostMutedWordsFilter:
+ * - Self-authored posts (p.author_id = viewerId) are always exempt.
+ * - Rules with actor_scope = 'exclude_following' skip authors followed by viewerId.
+ * - Uses INSTR(LOWER(COALESCE(p.content, '')), mw.keyword) > 0 for literal case-insensitive
+ *   substring matching (safe against LIKE wildcards %, _, \) and post_tags
+ *   (idx_post_tags_post_lower_tag) for normalized tag matching.
+ * - Returns only (post_id, rule_id, keyword, action), ordered by mw.created_at DESC.
+ */
+export function buildPostWarnMutedWordMatchesStatements(
+  db: D1Database,
+  postIds: readonly string[],
+  viewerId: string,
+  options?: {
+    nowIso?: string;
+    context?: MutedWordContext;
+    chunkSize?: number;
+  },
+): D1PreparedStatement[] {
+  const normalizedViewerId = viewerId.trim();
+  if (!normalizedViewerId) return [];
+
+  const uniquePostIds = Array.from(
+    new Set(
+      postIds
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter((id) => id.length > 0),
+    ),
+  );
+  if (uniquePostIds.length === 0) return [];
+
+  const nowIso = options?.nowIso ?? new Date().toISOString();
+  const context = options?.context;
+  const chunkSize = Math.max(
+    1,
+    options?.chunkSize ?? DEFAULT_WARN_MUTED_WORDS_CHUNK_SIZE,
+  );
+  const contextClause = context
+    ? '\n         AND INSTR(mw.contexts, ?) > 0'
+    : '';
+
+  const statements: D1PreparedStatement[] = [];
+  for (let i = 0; i < uniquePostIds.length; i += chunkSize) {
+    const chunk = uniquePostIds.slice(i, i + chunkSize);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const params: string[] = [
+      ...chunk,
+      normalizedViewerId,
+      ...(context ? [`"${context}"`] : []),
+      nowIso,
+      normalizedViewerId,
+      normalizedViewerId,
+    ];
+    statements.push(
+      db
+        .prepare(
+          `SELECT p.id AS post_id, mw.id AS rule_id, mw.keyword, mw.action
+           FROM user_muted_words mw
+           JOIN posts p ON p.id IN (${placeholders})
+           WHERE mw.user_id = ?
+             AND mw.action = 'warn'${contextClause}
+             AND (mw.expires_at IS NULL OR mw.expires_at > ?)
+             AND p.author_id != ?
+             AND (
+               mw.actor_scope = 'all'
+               OR NOT EXISTS (
+                 SELECT 1
+                 FROM user_follows uf_mw
+                 WHERE uf_mw.follower_id = ?
+                   AND uf_mw.following_id = p.author_id
+               )
+             )
+             AND (
+               (
+                 mw.target IN ('content', 'both')
+                 AND INSTR(LOWER(COALESCE(p.content, '')), mw.keyword) > 0
+               )
+               OR (
+                 mw.target IN ('tag', 'both')
+                 AND EXISTS (
+                   SELECT 1
+                   FROM post_tags pt_mw
+                   WHERE pt_mw.post_id = p.id
+                     AND LOWER(pt_mw.tag) = mw.keyword
+                 )
+               )
+             )
+           ORDER BY mw.created_at DESC`,
+        )
+        .bind(...params),
+    );
+  }
+
+  return statements;
+}
+
+/**
  * Builds a constant-parameter SQL clause hiding comments or replies matching any active 'hide' muted word rule.
  * - Self-authored comments/replies are always preserved.
  * - Rules with actor_scope = 'exclude_following' skip authors followed by viewerId.
