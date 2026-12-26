@@ -1761,11 +1761,12 @@ describe('0096 historical trend topic normalization and orphan cleanup', () => {
     const db = new DatabaseSync(':memory:');
     try {
       let contentBefore0096 = null;
+      let contentAfter0096 = null;
       for (const file of files) {
-        if (
+        const is0096 =
           file ===
-          '0096_normalize_historical_trend_topics_and_cleanup_orphans.sql'
-        ) {
+          '0096_normalize_historical_trend_topics_and_cleanup_orphans.sql';
+        if (is0096) {
           contentBefore0096 = db
             .prepare('SELECT id, content FROM posts ORDER BY id')
             .all();
@@ -1779,11 +1780,13 @@ describe('0096 historical trend topic normalization and orphan cleanup', () => {
           `);
         }
         db.exec(fs.readFileSync(path.join(REPO_MIGRATIONS_DIR, file), 'utf8'));
+        if (is0096) {
+          contentAfter0096 = db
+            .prepare('SELECT id, content FROM posts ORDER BY id')
+            .all();
+        }
       }
 
-      const contentAfter0096 = db
-        .prepare('SELECT id, content FROM posts ORDER BY id')
-        .all();
       assert.deepEqual(contentAfter0096, contentBefore0096);
 
       const readSnapshot = () => ({
