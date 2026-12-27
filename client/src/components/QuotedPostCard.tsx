@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { GifAwareImage } from '@/components/GifAwareImage';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { normalizePostImages } from '@/components/PostImagesGrid';
 import type { PostItem, QuotedPostSummary } from '@/lib/api';
@@ -259,20 +260,26 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
           className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-line-subtle bg-surface-muted"
         >
           {!imgError ? (
-            <img
+            <GifAwareImage
               src={firstImageUrl}
               alt={thumbnailAlt}
               loading="lazy"
               decoding="async"
               referrerPolicy="no-referrer"
+              isBlurred={shouldBlurThumbnail}
+              blurClassName="scale-110 blur-md"
+              showGifBadge
+              gifBadgeTestId="quoted-post-gif-badge"
+              gifBadgeClassName={
+                extraImagesCount > 0
+                  ? 'left-0.5 top-0.5 px-1 py-0.5 text-[9px] leading-none'
+                  : 'bottom-0.5 right-0.5 px-1 py-0.5 text-[9px] leading-none'
+              }
               onError={() => setImgError(true)}
               style={{
                 objectPosition: imageFocusToObjectPosition(firstImage?.focus),
               }}
-              className={cn(
-                'h-full w-full object-cover',
-                shouldBlurThumbnail && 'scale-110 blur-md',
-              )}
+              className="h-full w-full object-cover"
             />
           ) : (
             <div

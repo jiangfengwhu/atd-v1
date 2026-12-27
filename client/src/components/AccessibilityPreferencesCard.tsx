@@ -182,8 +182,9 @@ export function AccessibilityPreferencesCard({
               自动播放 GIF 动图
             </h3>
             <p className="text-xs text-ink-muted">
-              关闭后，信息流与大图预览中的 GIF
-              动图将默认停留在静态首帧，点击角落 GIF 按钮即可按需播放或暂停
+              关闭后，全站图片与缩略图中的 GIF
+              动图将默认停留在静态首帧，点击角落 GIF
+              按钮或查看大图即可按需播放或暂停
             </p>
           </div>
         </div>
