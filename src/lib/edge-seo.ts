@@ -70,6 +70,8 @@ export {
   resolveTopicIndexabilityThresholds,
 };
 export const DEFAULT_OG_IMAGE_PATH = '/og-default.png';
+export const DEFAULT_OG_IMAGE_WIDTH = 1200;
+export const DEFAULT_OG_IMAGE_HEIGHT = 630;
 const CITATION_SECTION_MARKER_PATTERN = /参考出处[：:]/;
 
 export type HomeSeoSort = 'latest' | 'hot';
@@ -125,6 +127,8 @@ export interface SeoDocument {
   contentLanguage?: string;
   ogImage?: string | null;
   ogImageAlt?: string;
+  ogImageWidth?: number;
+  ogImageHeight?: number;
   articlePublishedTime?: string;
   articleModifiedTime?: string;
   twitterCard?: 'summary' | 'summary_large_image';
@@ -195,6 +199,7 @@ interface SeoPostCommentRow {
   created_at: string;
   author_id: string;
   author_nickname: string;
+  author_is_official?: number | null;
 }
 
 interface SeoPostTagStatRow {
@@ -1037,13 +1042,13 @@ function findFirstPublicOgImage(
     images_json?: string | null;
   }>,
   origin: string,
-): string | null {
+): { url: string; alt: string } | null {
   for (const row of rows) {
     const resolved = resolvePublicPostImages(
       row.images_json,
       row.image_url,
       origin,
-    )[0]?.url;
+    )[0];
     if (resolved) {
       return resolved;
     }
@@ -1170,9 +1175,11 @@ export async function buildHomeSeoDocument(
 
   const normalizedOrigin = normalizeOrigin(origin);
   let fallbackHtml = '';
-  const homeOgImage =
-    findFirstPublicOgImage(posts, origin) ??
-    `${normalizedOrigin}${DEFAULT_OG_IMAGE_PATH}`;
+  const defaultHomeOgImage = `${normalizedOrigin}${DEFAULT_OG_IMAGE_PATH}`;
+  const firstHomeOgImage = findFirstPublicOgImage(posts, origin);
+  const homeOgImage = firstHomeOgImage?.url ?? defaultHomeOgImage;
+  const homeOgImageAlt =
+    firstHomeOgImage?.alt.trim() || `${siteName} - 开发者技术社区`;
 
   if (includeFallbackHtml) {
     const indexableTags = await fetchIndexableTagsForPosts(
@@ -1216,6 +1223,7 @@ export async function buildHomeSeoDocument(
     ogType: 'website',
     ogSiteName: siteName,
     ogImage: homeOgImage,
+    ogImageAlt: homeOgImageAlt,
     twitterCard: homeOgImage ? 'summary_large_image' : 'summary',
     jsonLd: {
       '@context': 'https://schema.org',
@@ -1229,6 +1237,20 @@ export async function buildHomeSeoDocument(
         'query-input': 'required name=search_term_string',
       },
     },
+    extraJsonLd: [
+      {
+        '@context': 'https://schema.org',
+        '@type': 'Organization',
+        name: siteName,
+        url: `${normalizedOrigin}/`,
+        logo: {
+          '@type': 'ImageObject',
+          url: defaultHomeOgImage,
+          width: DEFAULT_OG_IMAGE_WIDTH,
+          height: DEFAULT_OG_IMAGE_HEIGHT,
+        },
+      },
+    ],
     fallbackHtml,
     cacheControl: PUBLIC_CACHE_CONTROL,
   };
@@ -1332,9 +1354,11 @@ export async function buildPostSeoDocument(
     db
       .prepare(
         `SELECT c.id, c.content, c.created_at,
-                u.id AS author_id, u.nickname AS author_nickname
+                u.id AS author_id, u.nickname AS author_nickname,
+                CASE WHEN coa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official
          FROM comments c
          JOIN users u ON u.id = c.author_id
+         LEFT JOIN official_accounts coa ON coa.user_id = u.id
          WHERE c.post_id = ?
            AND c.hidden_by_author = 0
            AND u.status = 'active'
@@ -1566,7 +1590,7 @@ export async function buildPostSeoDocument(
       datePublished: comment.created_at,
       url: `${canonicalUrl}?commentId=${encodeURIComponent(comment.id)}`,
       author: {
-        '@type': 'Person',
+        '@type': comment.author_is_official === 1 ? 'Organization' : 'Person',
         name: comment.author_nickname,
         url: `${origin}/users/${encodeURIComponent(comment.author_id)}`,
       },
@@ -3168,9 +3192,9 @@ export async function buildTopicSeoDocument(
     ? ((postsResult?.results ?? []) as SeoTopicPostRow[])
     : [];
 
-  let ogImage = findFirstPublicOgImage(posts, origin);
+  let firstOgImage = findFirstPublicOgImage(posts, origin);
 
-  if (!ogImage && !isOutOfRange && posts.length < totalPosts) {
+  if (!firstOgImage && !isOutOfRange && posts.length < totalPosts) {
     const fallbackImageResult = await db
       .prepare(
         `SELECT p.image_url, p.images_json
@@ -3190,7 +3214,7 @@ export async function buildTopicSeoDocument(
       )
       .bind(normalizedTag)
       .all<SeoTopicImageRow>();
-    ogImage = findFirstPublicOgImage(
+    firstOgImage = findFirstPublicOgImage(
       fallbackImageResult?.results ?? [],
       origin,
     );
@@ -3229,7 +3253,9 @@ export async function buildTopicSeoDocument(
 
   const normalizedOrigin = normalizeOrigin(origin);
   const resolvedOgImage =
-    ogImage ?? `${normalizedOrigin}${DEFAULT_OG_IMAGE_PATH}`;
+    firstOgImage?.url ?? `${normalizedOrigin}${DEFAULT_OG_IMAGE_PATH}`;
+  const resolvedOgImageAlt =
+    firstOgImage?.alt.trim() || `#${normalizedTag} - ${siteName}`;
   const topicBaseUrl = buildTopicSeoUrl(
     normalizedOrigin,
     normalizedTag,
@@ -3364,6 +3390,7 @@ export async function buildTopicSeoDocument(
     ogType: 'website',
     ogSiteName: siteName,
     ogImage: resolvedOgImage,
+    ogImageAlt: resolvedOgImageAlt,
     twitterCard: resolvedOgImage ? 'summary_large_image' : 'summary',
     jsonLd,
     extraJsonLd: [breadcrumbJsonLd],
@@ -3500,6 +3527,31 @@ function resolveEffectiveRobots(
   return doc.status === 200 ? DEFAULT_INDEX_ROBOTS : undefined;
 }
 
+function normalizePositiveInt(value: number | undefined): number | undefined {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    return undefined;
+  }
+  return value;
+}
+
+function isDefaultOgImageUrl(ogImage: string, canonicalUrl?: string): boolean {
+  if (ogImage === DEFAULT_OG_IMAGE_PATH) {
+    return true;
+  }
+  try {
+    const imageUrl = new URL(ogImage);
+    if (imageUrl.pathname !== DEFAULT_OG_IMAGE_PATH) {
+      return false;
+    }
+    if (!canonicalUrl) {
+      return true;
+    }
+    return imageUrl.origin === new URL(canonicalUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
 export function buildHeadTagsHtml(doc: SeoDocument): string {
   const tags: string[] = [];
 
@@ -3575,6 +3627,23 @@ export function buildHeadTagsHtml(doc: SeoDocument): string {
       tags.push(
         `<meta property="og:image" content="${escapeHtml(doc.ogImage)}" />`,
       );
+      const isDefaultOg = isDefaultOgImageUrl(doc.ogImage, doc.canonicalUrl);
+      const ogImageWidth =
+        normalizePositiveInt(doc.ogImageWidth) ??
+        (isDefaultOg ? DEFAULT_OG_IMAGE_WIDTH : undefined);
+      const ogImageHeight =
+        normalizePositiveInt(doc.ogImageHeight) ??
+        (isDefaultOg ? DEFAULT_OG_IMAGE_HEIGHT : undefined);
+      if (ogImageWidth) {
+        tags.push(
+          `<meta property="og:image:width" content="${ogImageWidth}" />`,
+        );
+      }
+      if (ogImageHeight) {
+        tags.push(
+          `<meta property="og:image:height" content="${ogImageHeight}" />`,
+        );
+      }
       if (doc.ogImageAlt?.trim()) {
         tags.push(
           `<meta property="og:image:alt" content="${escapeHtml(doc.ogImageAlt)}" />`,

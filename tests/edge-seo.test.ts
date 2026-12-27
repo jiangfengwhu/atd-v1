@@ -28,7 +28,9 @@ import {
   buildUserSeoUrl,
   classifySeoRoute,
   DEFAULT_INDEX_ROBOTS,
+  DEFAULT_OG_IMAGE_HEIGHT,
   DEFAULT_OG_IMAGE_PATH,
+  DEFAULT_OG_IMAGE_WIDTH,
   escapeHtml,
   extractCitationUrlsFromContent,
   extractPostHeadline,
@@ -1993,6 +1995,7 @@ function createPostMockD1(options: {
     created_at: string;
     author_id: string;
     author_nickname: string;
+    author_is_official?: number | null;
     hidden_by_author?: number;
   }>;
   topicStats?: Array<{
@@ -8815,5 +8818,403 @@ describe('buildPostSeoDocument hidden comments filtering and visible comment cou
     );
     assert.equal(nullDoc.fallbackHtml.includes('<h2>评论（4）</h2>'), true);
     assert.equal(nullDoc.fallbackHtml.includes('<p>6 赞 · 4 评论</p>'), true);
+  });
+});
+
+describe('edge SEO metadata, Organization JSON-LD, and official comment author compliance', () => {
+  it('emits og:image:width and og:image:height for /og-default.png and explicit positive integers, while omitting for unknown images or invalid dimensions', () => {
+    const defaultHtml = buildHeadTagsHtml({
+      status: 200,
+      title: '默认图测试',
+      description: '描述',
+      canonicalUrl: 'https://dev.example.com/',
+      ogType: 'website',
+      ogSiteName: 'dev社区',
+      ogImage: `https://dev.example.com${DEFAULT_OG_IMAGE_PATH}`,
+      ogImageAlt: '默认封面',
+      fallbackHtml: '',
+      cacheControl: 'public, max-age=60',
+    });
+    assert.equal(
+      defaultHtml.includes(
+        `<meta property="og:image:width" content="${DEFAULT_OG_IMAGE_WIDTH}" />`,
+      ),
+      true,
+    );
+    assert.equal(
+      defaultHtml.includes(
+        `<meta property="og:image:height" content="${DEFAULT_OG_IMAGE_HEIGHT}" />`,
+      ),
+      true,
+    );
+    assert.equal(
+      defaultHtml.includes(
+        '<meta property="og:image:alt" content="默认封面" />',
+      ),
+      true,
+    );
+    assert.equal(
+      defaultHtml.includes(
+        '<meta name="twitter:image:alt" content="默认封面" />',
+      ),
+      true,
+    );
+
+    const explicitHtml = buildHeadTagsHtml({
+      status: 200,
+      title: '显式尺寸测试',
+      description: '描述',
+      canonicalUrl: 'https://dev.example.com/posts/1',
+      ogType: 'article',
+      ogSiteName: 'dev社区',
+      ogImage: 'https://cdn.example.com/custom-cover.webp',
+      ogImageWidth: 1600,
+      ogImageHeight: 900,
+      fallbackHtml: '',
+      cacheControl: 'public, max-age=60',
+    });
+    assert.equal(
+      explicitHtml.includes(
+        '<meta property="og:image:width" content="1600" />',
+      ),
+      true,
+    );
+    assert.equal(
+      explicitHtml.includes(
+        '<meta property="og:image:height" content="900" />',
+      ),
+      true,
+    );
+
+    const unknownExternalHtml = buildHeadTagsHtml({
+      status: 200,
+      title: '未知外链图测试',
+      description: '描述',
+      canonicalUrl: 'https://dev.example.com/posts/2',
+      ogType: 'article',
+      ogSiteName: 'dev社区',
+      ogImage: 'https://cdn.external.example/og-default.png',
+      fallbackHtml: '',
+      cacheControl: 'public, max-age=60',
+    });
+    assert.equal(unknownExternalHtml.includes('og:image:width'), false);
+    assert.equal(unknownExternalHtml.includes('og:image:height'), false);
+
+    const invalidDimsHtml = buildHeadTagsHtml({
+      status: 200,
+      title: '非法尺寸测试',
+      description: '描述',
+      canonicalUrl: 'https://dev.example.com/posts/3',
+      ogType: 'article',
+      ogSiteName: 'dev社区',
+      ogImage: 'https://dev.example.com/api/uploads/user-img-1',
+      ogImageWidth: 0,
+      ogImageHeight: -630,
+      fallbackHtml: '',
+      cacheControl: 'public, max-age=60',
+    });
+    assert.equal(invalidDimsHtml.includes('og:image:width'), false);
+    assert.equal(invalidDimsHtml.includes('og:image:height'), false);
+
+    const floatDimsHtml = buildHeadTagsHtml({
+      status: 200,
+      title: '小数尺寸测试',
+      description: '描述',
+      canonicalUrl: 'https://dev.example.com/posts/4',
+      ogType: 'article',
+      ogSiteName: 'dev社区',
+      ogImage: 'https://dev.example.com/api/uploads/user-img-2',
+      ogImageWidth: 1200.5,
+      ogImageHeight: Number.NaN,
+      fallbackHtml: '',
+      cacheControl: 'public, max-age=60',
+    });
+    assert.equal(floatDimsHtml.includes('og:image:width'), false);
+    assert.equal(floatDimsHtml.includes('og:image:height'), false);
+  });
+
+  it('populates home ogImageAlt and Organization JSON-LD, emitting default dimensions only for /og-default.png', async () => {
+    const withAltMock = createMockHomeDb({
+      siteName: '极客社区',
+      totalPosts: 1,
+      posts: [
+        {
+          id: 'p-home-alt',
+          author_id: 'u-1',
+          content: '首页带图动态',
+          images_json: JSON.stringify([
+            { url: '/api/uploads/home-hero', alt: '首页架构配图' },
+          ]),
+          tags_json: '[]',
+          likes_count: 10,
+          comments_count: 1,
+          created_at: '2026-05-01T00:00:00.000Z',
+          author_nickname: 'Alice',
+        },
+      ],
+    });
+    const withAltDoc = await buildHomeSeoDocument(
+      withAltMock.db,
+      'https://dev.example.com',
+    );
+    assert.equal(
+      withAltDoc.ogImage,
+      'https://dev.example.com/api/uploads/home-hero',
+    );
+    assert.equal(withAltDoc.ogImageAlt, '首页架构配图');
+    assert.deepEqual(withAltDoc.extraJsonLd, [
+      {
+        '@context': 'https://schema.org',
+        '@type': 'Organization',
+        name: '极客社区',
+        url: 'https://dev.example.com/',
+        logo: {
+          '@type': 'ImageObject',
+          url: `https://dev.example.com${DEFAULT_OG_IMAGE_PATH}`,
+          width: DEFAULT_OG_IMAGE_WIDTH,
+          height: DEFAULT_OG_IMAGE_HEIGHT,
+        },
+      },
+    ]);
+    const withAltHead = buildHeadTagsHtml(withAltDoc);
+    assert.equal(
+      withAltHead.includes(
+        '<meta property="og:image:alt" content="首页架构配图" />',
+      ),
+      true,
+    );
+    assert.equal(
+      withAltHead.includes(
+        '<meta name="twitter:image:alt" content="首页架构配图" />',
+      ),
+      true,
+    );
+    assert.equal(withAltHead.includes('og:image:width'), false);
+    assert.equal(withAltHead.includes('og:image:height'), false);
+    assert.equal(withAltHead.includes('"@type":"Organization"'), true);
+
+    const fallbackMock = createMockHomeDb({
+      siteName: '极客社区',
+      totalPosts: 1,
+      posts: [
+        {
+          id: 'p-home-no-img',
+          author_id: 'u-1',
+          content: '无图首页动态',
+          tags_json: '[]',
+          likes_count: 2,
+          comments_count: 0,
+          created_at: '2026-05-01T00:00:00.000Z',
+          author_nickname: 'Bob',
+        },
+      ],
+    });
+    const fallbackDoc = await buildHomeSeoDocument(
+      fallbackMock.db,
+      'https://dev.example.com',
+    );
+    assert.equal(
+      fallbackDoc.ogImage,
+      `https://dev.example.com${DEFAULT_OG_IMAGE_PATH}`,
+    );
+    assert.equal(fallbackDoc.ogImageAlt, '极客社区 - 开发者技术社区');
+    const fallbackHead = buildHeadTagsHtml(fallbackDoc);
+    assert.equal(
+      fallbackHead.includes(
+        '<meta property="og:image:width" content="1200" />',
+      ),
+      true,
+    );
+    assert.equal(
+      fallbackHead.includes(
+        '<meta property="og:image:height" content="630" />',
+      ),
+      true,
+    );
+    assert.equal(
+      fallbackHead.includes(
+        '<meta property="og:image:alt" content="极客社区 - 开发者技术社区" />',
+      ),
+      true,
+    );
+  });
+
+  it('populates topic ogImageAlt (preferring primary image alt with topic fallback) while preserving tiered topic indexability', async () => {
+    const withAltMock = createTopicMockD1({
+      siteName: '极客社区',
+      totalPosts: 4,
+      posts: [
+        {
+          id: 'p-topic-img',
+          author_id: 'u-1',
+          content: 'Rust 内存模型详解',
+          image_url: '/api/uploads/rust-cover',
+          images_json: JSON.stringify([
+            { url: '/api/uploads/rust-cover', alt: 'Rust 所有权示意图' },
+          ]),
+          tags_json: JSON.stringify(['Rust']),
+          likes_count: 12,
+          comments_count: 3,
+          created_at: '2026-05-01T00:00:00.000Z',
+          author_nickname: 'Alice',
+        },
+      ],
+    });
+    const withAltDoc = await buildTopicSeoDocument(
+      withAltMock.db,
+      'https://dev.example.com',
+      'Rust',
+    );
+    assert.equal(withAltDoc.ogImageAlt, 'Rust 所有权示意图');
+    const withAltHead = buildHeadTagsHtml(withAltDoc);
+    assert.equal(
+      withAltHead.includes(
+        '<meta property="og:image:alt" content="Rust 所有权示意图" />',
+      ),
+      true,
+    );
+    assert.equal(
+      withAltHead.includes(
+        '<meta name="twitter:image:alt" content="Rust 所有权示意图" />',
+      ),
+      true,
+    );
+    assert.equal(withAltHead.includes('og:image:width'), false);
+
+    const fallbackMock = createTopicMockD1({
+      siteName: '极客社区',
+      totalPosts: 2,
+      posts: [
+        {
+          id: 'p-topic-plain',
+          author_id: 'u-2',
+          content: '小众话题无图讨论',
+          image_url: '',
+          tags_json: JSON.stringify(['冷门标签']),
+          likes_count: 1,
+          comments_count: 0,
+          created_at: '2026-05-01T00:00:00.000Z',
+          author_nickname: 'Bob',
+        },
+      ],
+    });
+    const fallbackDoc = await buildTopicSeoDocument(
+      fallbackMock.db,
+      'https://dev.example.com',
+      '冷门标签',
+    );
+    assert.equal(
+      fallbackDoc.ogImage,
+      `https://dev.example.com${DEFAULT_OG_IMAGE_PATH}`,
+    );
+    assert.equal(fallbackDoc.ogImageAlt, '#冷门标签 - 极客社区');
+    // Non-pillar topic with 2 posts remains noindex, follow under tiered thresholds
+    assert.equal(fallbackDoc.robots, 'noindex, follow');
+    const fallbackHead = buildHeadTagsHtml(fallbackDoc);
+    assert.equal(
+      fallbackHead.includes(
+        '<meta property="og:image:width" content="1200" />',
+      ),
+      true,
+    );
+    assert.equal(
+      fallbackHead.includes(
+        '<meta property="og:image:height" content="630" />',
+      ),
+      true,
+    );
+    assert.equal(
+      fallbackHead.includes(
+        '<meta property="og:image:alt" content="#冷门标签 - 极客社区" />',
+      ),
+      true,
+    );
+  });
+
+  it('sets post comment author @type to Organization for official accounts and Person for regular users while preserving hidden comment filtering', async () => {
+    const mock = createPostMockD1({
+      siteName: 'dev社区',
+      post: {
+        id: 'post-official-comment',
+        author_id: 'author-1',
+        content: '官方评论实体类型验证帖子',
+        image_url: '',
+        tags_json: '[]',
+        likes_count: 8,
+        comments_count: 3,
+        visible_comments_count: 2,
+        created_at: '2026-05-02T10:00:00.000Z',
+        updated_at: null,
+        edited_at: null,
+        quoted_post_id: null,
+        quoted_id: null,
+        quoted_content: null,
+        quoted_created_at: null,
+        quoted_author_id: null,
+        quoted_author_nickname: null,
+        author_nickname: '社区成员',
+        author_avatar_url: '',
+        author_is_official: 0,
+        author_official_badge: '',
+      },
+      comments: [
+        {
+          id: 'c-official',
+          content: '官方账号回复说明',
+          created_at: '2026-05-02T10:05:00.000Z',
+          author_id: 'official-1',
+          author_nickname: 'dev社区官方',
+          author_is_official: 1,
+          hidden_by_author: 0,
+        },
+        {
+          id: 'c-hidden',
+          content: '被隐藏的评论不应出现',
+          created_at: '2026-05-02T10:06:00.000Z',
+          author_id: 'official-2',
+          author_nickname: '隐藏评论者',
+          author_is_official: 1,
+          hidden_by_author: 1,
+        },
+        {
+          id: 'c-person',
+          content: '普通开发者评论',
+          created_at: '2026-05-02T10:10:00.000Z',
+          author_id: 'user-2',
+          author_nickname: '普通用户',
+          author_is_official: 0,
+          hidden_by_author: 0,
+        },
+      ],
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-official-comment',
+    );
+    const commentsSql = mock.queries.find((q) => q.includes('FROM comments c'));
+    assert.ok(commentsSql, 'expected comments SQL query');
+    assert.equal(
+      commentsSql.includes(
+        'LEFT JOIN official_accounts coa ON coa.user_id = u.id',
+      ),
+      true,
+    );
+    assert.equal(commentsSql.includes('AND c.hidden_by_author = 0'), true);
+    assert.equal(
+      commentsSql.includes('ORDER BY c.created_at ASC, c.id ASC'),
+      true,
+    );
+
+    const jsonLdComments = doc.jsonLd?.comment as Array<{
+      text: string;
+      author: { '@type': string; name: string; url: string };
+    }>;
+    assert.equal(jsonLdComments.length, 2);
+    assert.equal(jsonLdComments[0].author['@type'], 'Organization');
+    assert.equal(jsonLdComments[0].author.name, 'dev社区官方');
+    assert.equal(jsonLdComments[1].author['@type'], 'Person');
+    assert.equal(jsonLdComments[1].author.name, '普通用户');
   });
 });
