@@ -94,6 +94,7 @@ import {
   buildAuthorVisibilityFilter,
   buildBidirectionalBlockFilter,
   buildCommentMutedWordsFilter,
+  buildHasBlockBetweenStatement,
   buildNotOfficialUserSql,
   buildPostMutedWordsFilter,
   canonicalizeMutedWordContexts,
@@ -5031,25 +5032,41 @@ userRoutes.post('/:id/follow', async (c) => {
     return c.json({ error: '不能关注自己' }, 400);
   }
 
-  if (await hasBlockBetween(c.env.DB, sessionUser.id, targetId)) {
+  const [blockRes, targetUserRes] = await c.env.DB.batch([
+    buildHasBlockBetweenStatement(c.env.DB, sessionUser.id, targetId),
+    c.env.DB.prepare(
+      `SELECT
+         u.id,
+         COALESCE(u.is_private, 0) AS is_private,
+         COALESCE(u.followers_count, 0) AS followers_count,
+         EXISTS (
+           SELECT 1 FROM user_follows
+           WHERE follower_id = ? AND following_id = u.id
+         ) AS is_following,
+         EXISTS (
+           SELECT 1 FROM follow_requests
+           WHERE requester_id = ? AND target_id = u.id
+         ) AS has_pending_request
+       FROM users u
+       WHERE u.id = ? AND u.status = 'active'
+       LIMIT 1`,
+    ).bind(sessionUser.id, sessionUser.id, targetId),
+  ]);
+
+  const blockRow = blockRes.results?.[0] as { ok?: number } | undefined;
+  if (blockRow?.ok) {
     return c.json({ error: '由于隐私或安全限制，暂时无法关注该用户' }, 403);
   }
 
-  const [targetUserRes, delRes] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      `SELECT id, COALESCE(is_private, 0) AS is_private
-       FROM users
-       WHERE id = ? AND status = 'active'
-       LIMIT 1`,
-    ).bind(targetId),
-    c.env.DB.prepare(
-      'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
-    ).bind(sessionUser.id, targetId),
-  ]);
-
   const targetUser =
     (targetUserRes.results?.[0] as
-      | { id: string; is_private: number }
+      | {
+          id: string;
+          is_private: number;
+          followers_count: number;
+          is_following: number;
+          has_pending_request: number;
+        }
       | undefined) ?? null;
   if (!targetUser) {
     return c.json({ error: '目标用户不存在' }, 404);
@@ -5057,38 +5074,84 @@ userRoutes.post('/:id/follow', async (c) => {
 
   let following = false;
   let requested = false;
+  let followersCount = Number(targetUser.followers_count ?? 0);
+  let followingCount = 0;
   let backgroundAction:
     | 'follow'
     | 'unfollow'
     | 'follow_request'
     | 'cancel_request'
     | null = null;
-  if (delRes.meta.changes && delRes.meta.changes > 0) {
-    await c.env.DB.batch([
+
+  if (targetUser.is_following) {
+    const [updateRes, delRes, , myFollowingRes] = await c.env.DB.batch([
       c.env.DB.prepare(
-        'UPDATE users SET followers_count = MAX(0, followers_count - 1) WHERE id = ?',
-      ).bind(targetId),
+        `UPDATE users
+         SET followers_count = MAX(
+           0,
+           followers_count - (
+             SELECT COUNT(*) FROM user_follows
+             WHERE follower_id = ? AND following_id = ?
+           )
+         )
+         WHERE id = ?
+         RETURNING followers_count`,
+      ).bind(sessionUser.id, targetId, targetId),
+      c.env.DB.prepare(
+        'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+      ).bind(sessionUser.id, targetId),
       c.env.DB.prepare(
         'DELETE FROM user_endorsed_accounts WHERE user_id = ? AND target_user_id = ?',
       ).bind(sessionUser.id, targetId),
+      c.env.DB.prepare(
+        'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+      ).bind(sessionUser.id),
     ]);
-    backgroundAction = 'unfollow';
+    const updatedRow = updateRes.results?.[0] as
+      | { followers_count: number }
+      | undefined;
+    const myFollowingRow = myFollowingRes.results?.[0] as
+      | { cnt: number }
+      | undefined;
+    followersCount = Number(
+      updatedRow?.followers_count ?? Math.max(0, followersCount - 1),
+    );
+    followingCount = Number(myFollowingRow?.cnt ?? 0);
+    if (delRes.meta.changes && delRes.meta.changes > 0) {
+      backgroundAction = 'unfollow';
+    }
     following = false;
   } else if (targetUser.is_private) {
-    const cancelRes = await c.env.DB.prepare(
-      'DELETE FROM follow_requests WHERE requester_id = ? AND target_id = ?',
-    )
-      .bind(sessionUser.id, targetId)
-      .run();
-    if (cancelRes.meta.changes && cancelRes.meta.changes > 0) {
+    if (targetUser.has_pending_request) {
+      const [cancelRes, myFollowingRes] = await c.env.DB.batch([
+        c.env.DB.prepare(
+          'DELETE FROM follow_requests WHERE requester_id = ? AND target_id = ?',
+        ).bind(sessionUser.id, targetId),
+        c.env.DB.prepare(
+          'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+        ).bind(sessionUser.id),
+      ]);
+      const myFollowingRow = myFollowingRes.results?.[0] as
+        | { cnt: number }
+        | undefined;
+      followingCount = Number(myFollowingRow?.cnt ?? 0);
       requested = false;
-      backgroundAction = 'cancel_request';
+      if (cancelRes.meta.changes && cancelRes.meta.changes > 0) {
+        backgroundAction = 'cancel_request';
+      }
     } else {
-      const reqIns = await c.env.DB.prepare(
-        'INSERT OR IGNORE INTO follow_requests (requester_id, target_id, created_at) VALUES (?, ?, ?)',
-      )
-        .bind(sessionUser.id, targetId, new Date().toISOString())
-        .run();
+      const [reqIns, myFollowingRes] = await c.env.DB.batch([
+        c.env.DB.prepare(
+          'INSERT OR IGNORE INTO follow_requests (requester_id, target_id, created_at) VALUES (?, ?, ?)',
+        ).bind(sessionUser.id, targetId, new Date().toISOString()),
+        c.env.DB.prepare(
+          'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+        ).bind(sessionUser.id),
+      ]);
+      const myFollowingRow = myFollowingRes.results?.[0] as
+        | { cnt: number }
+        | undefined;
+      followingCount = Number(myFollowingRow?.cnt ?? 0);
       requested = true;
       if (reqIns.meta.changes && reqIns.meta.changes > 0) {
         backgroundAction = 'follow_request';
@@ -5096,35 +5159,44 @@ userRoutes.post('/:id/follow', async (c) => {
     }
     following = false;
   } else {
-    const insRes = await c.env.DB.prepare(
-      'INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
-    )
-      .bind(sessionUser.id, targetId, new Date().toISOString())
-      .run();
-    if (insRes.meta.changes && insRes.meta.changes > 0) {
-      await c.env.DB.prepare(
-        'UPDATE users SET followers_count = followers_count + 1 WHERE id = ?',
-      )
-        .bind(targetId)
-        .run();
+    const [updateRes, insRes, myFollowingRes] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE users
+         SET followers_count = followers_count + (
+           CASE
+             WHEN EXISTS (
+               SELECT 1 FROM user_follows
+               WHERE follower_id = ? AND following_id = ?
+             ) THEN 0
+             ELSE 1
+           END
+         )
+         WHERE id = ?
+         RETURNING followers_count`,
+      ).bind(sessionUser.id, targetId, targetId),
+      c.env.DB.prepare(
+        'INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
+      ).bind(sessionUser.id, targetId, new Date().toISOString()),
+      c.env.DB.prepare(
+        'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+      ).bind(sessionUser.id),
+    ]);
+    const updatedRow = updateRes.results?.[0] as
+      | { followers_count: number }
+      | undefined;
+    const myFollowingRow = myFollowingRes.results?.[0] as
+      | { cnt: number }
+      | undefined;
+    const inserted = Boolean(insRes.meta.changes && insRes.meta.changes > 0);
+    followersCount = Number(
+      updatedRow?.followers_count ?? followersCount + (inserted ? 1 : 0),
+    );
+    followingCount = Number(myFollowingRow?.cnt ?? 0);
+    if (inserted) {
       backgroundAction = 'follow';
     }
     following = true;
   }
-
-  const [followersRes, myFollowingRes] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
-    ).bind(targetId),
-    c.env.DB.prepare(
-      'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
-    ).bind(sessionUser.id),
-  ]);
-
-  const followersRow = followersRes.results?.[0] as { cnt: number } | undefined;
-  const myFollowingRow = myFollowingRes.results?.[0] as
-    | { cnt: number }
-    | undefined;
 
   if (backgroundAction === 'unfollow') {
     runInBackground(
@@ -5178,8 +5250,8 @@ userRoutes.post('/:id/follow', async (c) => {
     notifyOnPost: false,
     requested,
     followRequestStatus: requested ? 'pending' : 'none',
-    followersCount: Number(followersRow?.cnt ?? 0),
-    followingCount: Number(myFollowingRow?.cnt ?? 0),
+    followersCount,
+    followingCount,
   });
 });
 
