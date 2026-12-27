@@ -696,4 +696,91 @@ describe('Comment reversible hide & multi-dimensional persistent sorting', () =>
       ['b', 'a'],
     );
   });
+
+  it('returns exact hidden_reply and hidden_top_level status from GET /:id/comments/:commentId/context', async () => {
+    interface CommentContextRes {
+      status: 'visible' | 'hidden_reply' | 'hidden_top_level' | 'not_found';
+      comment: CommentItemRes | null;
+      targetCommentId: string;
+      parentCommentId: string | null;
+    }
+
+    try {
+      // Hide reply1 under c1
+      const hideReplyRes = await req(
+        `/api/posts/${postId}/comments/${c1Id}/replies/${reply1Id}/hide`,
+        { method: 'POST' },
+        authorCookie,
+      );
+      assert.equal(hideReplyRes.status, 200);
+
+      // Context lookup for hidden second-level reply -> status: 'hidden_reply'
+      const hiddenReplyCtxRes = await req(
+        `/api/posts/${postId}/comments/${reply1Id}/context`,
+        {},
+        readerCookie,
+      );
+      assert.equal(hiddenReplyCtxRes.status, 200);
+      const hiddenReplyCtx =
+        (await hiddenReplyCtxRes.json()) as CommentContextRes;
+      assert.equal(hiddenReplyCtx.status, 'hidden_reply');
+      assert.equal(hiddenReplyCtx.targetCommentId, reply1Id);
+      assert.equal(hiddenReplyCtx.parentCommentId, c1Id);
+      assert.equal(hiddenReplyCtx.comment?.id, c1Id);
+      assert.equal(hiddenReplyCtx.comment?.hiddenByAuthor, false);
+      const matchedReply = hiddenReplyCtx.comment?.replies.find(
+        (rp) => rp.id === reply1Id,
+      );
+      assert.ok(matchedReply);
+      assert.equal(matchedReply.hiddenByAuthor, true);
+
+      // Hide top-level comment c1
+      const hideTopRes = await req(
+        `/api/posts/${postId}/comments/${c1Id}/hide`,
+        { method: 'POST' },
+        authorCookie,
+      );
+      assert.equal(hideTopRes.status, 200);
+
+      // Context lookup for hidden top-level comment -> status: 'hidden_top_level'
+      const hiddenTopCtxRes = await req(
+        `/api/posts/${postId}/comments/${c1Id}/context`,
+        {},
+        readerCookie,
+      );
+      assert.equal(hiddenTopCtxRes.status, 200);
+      const hiddenTopCtx = (await hiddenTopCtxRes.json()) as CommentContextRes;
+      assert.equal(hiddenTopCtx.status, 'hidden_top_level');
+      assert.equal(hiddenTopCtx.targetCommentId, c1Id);
+      assert.equal(hiddenTopCtx.parentCommentId, null);
+      assert.equal(hiddenTopCtx.comment?.id, c1Id);
+      assert.equal(hiddenTopCtx.comment?.hiddenByAuthor, true);
+
+      // Context lookup for a reply under a hidden top-level comment -> status: 'hidden_top_level'
+      const replyUnderHiddenTopRes = await req(
+        `/api/posts/${postId}/comments/${reply2Id}/context`,
+        {},
+        readerCookie,
+      );
+      assert.equal(replyUnderHiddenTopRes.status, 200);
+      const replyUnderHiddenTopCtx =
+        (await replyUnderHiddenTopRes.json()) as CommentContextRes;
+      assert.equal(replyUnderHiddenTopCtx.status, 'hidden_top_level');
+      assert.equal(replyUnderHiddenTopCtx.targetCommentId, reply2Id);
+      assert.equal(replyUnderHiddenTopCtx.parentCommentId, c1Id);
+      assert.equal(replyUnderHiddenTopCtx.comment?.id, c1Id);
+      assert.equal(replyUnderHiddenTopCtx.comment?.hiddenByAuthor, true);
+    } finally {
+      await req(
+        `/api/posts/${postId}/comments/${c1Id}/hide`,
+        { method: 'DELETE' },
+        authorCookie,
+      );
+      await req(
+        `/api/posts/${postId}/comments/${c1Id}/replies/${reply1Id}/hide`,
+        { method: 'DELETE' },
+        authorCookie,
+      );
+    }
+  });
 });

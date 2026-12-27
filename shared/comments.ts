@@ -1,5 +1,8 @@
 export type CommentSortMode = 'oldest' | 'newest' | 'following_first';
 
+export type CommentContextStatus =
+  'visible' | 'hidden_reply' | 'hidden_top_level' | 'not_found';
+
 export const DEFAULT_COMMENT_SORT: CommentSortMode = 'oldest';
 
 export const MAX_HIDDEN_REPLIES_PER_POST = 100;
