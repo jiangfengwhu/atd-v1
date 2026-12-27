@@ -43,6 +43,7 @@ export interface SafetyActionMenuProps {
   rssHref?: string;
   threadMuteTestId?: string;
   hidePostTestId?: string;
+  deleteTestId?: string;
   triggerClassName?: string;
   align?: 'left' | 'right';
   defaultOpen?: boolean;
@@ -61,6 +62,7 @@ export interface SafetyActionMenuProps {
   threadUnmuteLabel?: string;
   hidePostLabel?: string;
   unhidePostLabel?: string;
+  deleteLabel?: string;
   onAddToList?: () => void;
   onEndorse?: () => void;
   onUnendorse?: () => void;
@@ -96,6 +98,7 @@ export function SafetyActionMenu({
   rssHref,
   threadMuteTestId,
   hidePostTestId,
+  deleteTestId = 'post-card-delete-action',
   triggerClassName,
   align = 'right',
   defaultOpen = false,
@@ -114,6 +117,7 @@ export function SafetyActionMenu({
   threadUnmuteLabel = '取消静音对话',
   hidePostLabel = '隐藏此动态',
   unhidePostLabel = '取消隐藏此动态',
+  deleteLabel = '删除',
   onAddToList,
   onEndorse,
   onUnendorse,
@@ -390,7 +394,7 @@ export function SafetyActionMenu({
             <button
               type="button"
               role="menuitem"
-              data-testid="post-card-delete-action"
+              data-testid={deleteTestId}
               onClick={(e) => {
                 e.stopPropagation();
                 setOpen(false);
@@ -399,7 +403,7 @@ export function SafetyActionMenu({
               className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-danger-fg transition hover:bg-danger-bg"
             >
               <Trash2 className="h-3.5 w-3.5 shrink-0" />
-              <span>删除</span>
+              <span>{deleteLabel}</span>
             </button>
           )}
 

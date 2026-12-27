@@ -13,6 +13,7 @@ export interface DmConversationStateRecord {
   requestStatus: DmRequestStatus;
   muted: boolean;
   mutedAt: string | null;
+  clearedAt: string | null;
   exists: boolean;
 }
 
@@ -115,28 +116,35 @@ export async function getDmConversationState(
 ): Promise<DmConversationStateRecord> {
   const row = await db
     .prepare(
-      `SELECT request_status, muted_at
+      `SELECT request_status, muted_at, cleared_at
        FROM dm_conversation_states
        WHERE user_id = ? AND peer_id = ?
        LIMIT 1`,
     )
     .bind(userId, peerId)
-    .first<{ request_status?: string | null; muted_at?: string | null }>();
+    .first<{
+      request_status?: string | null;
+      muted_at?: string | null;
+      cleared_at?: string | null;
+    }>();
 
   if (!row) {
     return {
       requestStatus: 'accepted',
       muted: false,
       mutedAt: null,
+      clearedAt: null,
       exists: false,
     };
   }
 
   const mutedAt = row.muted_at ?? null;
+  const clearedAt = row.cleared_at ?? null;
   return {
     requestStatus: normalizeDmRequestStatus(row.request_status),
     muted: Boolean(mutedAt),
     mutedAt,
+    clearedAt,
     exists: true,
   };
 }

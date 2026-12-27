@@ -891,3 +891,13 @@ export function areSearchTermsEqual(
   }
   return true;
 }
+
+export function removeConversationByPeerId(
+  conversations: readonly ConversationItem[],
+  peerId: string,
+): ConversationItem[] {
+  if (!conversations.some((conv) => conv.peer.id === peerId)) {
+    return conversations as ConversationItem[];
+  }
+  return conversations.filter((conv) => conv.peer.id !== peerId);
+}

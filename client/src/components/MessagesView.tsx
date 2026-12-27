@@ -78,6 +78,7 @@ import {
   markConversationReadLocally,
   markPeerMessagesReadLocally,
   mergeConversationsByPeerId,
+  removeConversationByPeerId,
   resolveConversationsRefresh,
   resolveDmJumpAction,
   resolveIncomingMessagesScrollState,
@@ -94,6 +95,7 @@ import {
   deleteMessageForSelf,
   getDmPrivacy,
   getMessagesWith,
+  leaveConversation,
   listConversations,
   markConversationRead,
   muteConversation,
@@ -393,6 +395,14 @@ export function MessagesView({
   const [deleteMsgError, setDeleteMsgError] = React.useState<string | null>(
     null,
   );
+  const [leaveTargetPeer, setLeaveTargetPeer] = React.useState<{
+    id: string;
+    nickname: string;
+  } | null>(null);
+  const [leavingConversation, setLeavingConversation] = React.useState(false);
+  const [leaveConversationError, setLeaveConversationError] = React.useState<
+    string | null
+  >(null);
   const [recallClockNowMs, setRecallClockNowMs] = React.useState(() =>
     Date.now(),
   );
@@ -1551,45 +1561,57 @@ export function MessagesView({
       } else if (event.type === 'dm:state_updated') {
         setRequestCount(event.requestCount);
         onUnreadUpdated(event.totalUnread);
-        if (activePeerIdRef.current === event.peerId) {
-          activeRequestStatusRef.current = event.requestStatus;
-          setActiveRequestStatus(event.requestStatus);
-          setActiveConversationMuted(event.muted);
-          if (event.requestStatus === 'declined') {
-            setActivePeerId(null);
-          }
-        }
-        const belongsToCurrentBox =
-          activeBoxRef.current === 'requests'
-            ? event.requestStatus === 'request'
-            : event.requestStatus === 'accepted';
-        const existingInList = conversationsRef.current.some(
-          (c) => c.peer.id === event.peerId,
-        );
-        if (!belongsToCurrentBox) {
-          if (existingInList) {
-            setConversations((prev) => {
-              const next = prev.filter((c) => c.peer.id !== event.peerId);
-              conversationsRef.current = next;
-              return next;
-            });
-          }
-        } else if (existingInList) {
+        if (event.left) {
           setConversations((prev) => {
-            const next = prev.map((c) =>
-              c.peer.id === event.peerId
-                ? {
-                    ...c,
-                    requestStatus: event.requestStatus,
-                    muted: event.muted,
-                  }
-                : c,
-            );
+            const next = removeConversationByPeerId(prev, event.peerId);
             conversationsRef.current = next;
             return next;
           });
+          sidebarPaneRef.current?.removeConversationByPeerId(event.peerId);
+          if (activePeerIdRef.current === event.peerId) {
+            setActivePeerId(null);
+          }
         } else {
-          void loadConversations(true);
+          if (activePeerIdRef.current === event.peerId) {
+            activeRequestStatusRef.current = event.requestStatus;
+            setActiveRequestStatus(event.requestStatus);
+            setActiveConversationMuted(event.muted);
+            if (event.requestStatus === 'declined') {
+              setActivePeerId(null);
+            }
+          }
+          const belongsToCurrentBox =
+            activeBoxRef.current === 'requests'
+              ? event.requestStatus === 'request'
+              : event.requestStatus === 'accepted';
+          const existingInList = conversationsRef.current.some(
+            (c) => c.peer.id === event.peerId,
+          );
+          if (!belongsToCurrentBox) {
+            if (existingInList) {
+              setConversations((prev) => {
+                const next = removeConversationByPeerId(prev, event.peerId);
+                conversationsRef.current = next;
+                return next;
+              });
+            }
+          } else if (existingInList) {
+            setConversations((prev) => {
+              const next = prev.map((c) =>
+                c.peer.id === event.peerId
+                  ? {
+                      ...c,
+                      requestStatus: event.requestStatus,
+                      muted: event.muted,
+                    }
+                  : c,
+              );
+              conversationsRef.current = next;
+              return next;
+            });
+          } else {
+            void loadConversations(true);
+          }
         }
       } else if (event.type === 'dm:read') {
         setConversations((prev) => {
@@ -1955,6 +1977,59 @@ export function MessagesView({
       }
     }
   }, [activeConversationMuted, muteSaving, onUnreadUpdated, showToast]);
+
+  const handleRequestLeaveConversation = React.useCallback(
+    (peer: { id: string; nickname: string }) => {
+      setLeaveConversationError(null);
+      setLeaveTargetPeer(peer);
+    },
+    [],
+  );
+
+  const handleLeaveConversationFromList = React.useCallback(
+    (conversation: ConversationItem) => {
+      handleRequestLeaveConversation({
+        id: conversation.peer.id,
+        nickname: conversation.peer.nickname,
+      });
+    },
+    [handleRequestLeaveConversation],
+  );
+
+  const handleConfirmLeaveConversation = React.useCallback(async () => {
+    if (!leaveTargetPeer || leavingConversation) return;
+    const target = leaveTargetPeer;
+    setLeavingConversation(true);
+    setLeaveConversationError(null);
+    try {
+      const res = await leaveConversation(target.id);
+      if (!isMountedRef.current) return;
+      setLeaveTargetPeer(null);
+      setLeaveConversationError(null);
+      setRequestCount(res.requestCount);
+      onUnreadUpdated(res.totalUnread);
+      setConversations((prev) => {
+        const next = removeConversationByPeerId(prev, target.id);
+        conversationsRef.current = next;
+        return next;
+      });
+      sidebarPaneRef.current?.removeConversationByPeerId(target.id);
+      if (activePeerIdRef.current === target.id) {
+        setActivePeerId(null);
+      }
+      showToast(`已删除与 ${target.nickname} 的会话`, { variant: 'success' });
+    } catch (err) {
+      if (isMountedRef.current) {
+        setLeaveConversationError(
+          err instanceof ApiError ? err.message : '删除会话失败，请稍后重试',
+        );
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setLeavingConversation(false);
+      }
+    }
+  }, [leaveTargetPeer, leavingConversation, onUnreadUpdated, showToast]);
 
   const isThreadReady = Boolean(
     activePeerId &&
@@ -2556,6 +2631,7 @@ export function MessagesView({
           loadMoreError={loadMoreError}
           onSwitchBox={handleSwitchBox}
           onSelectPeer={handleSelectPeer}
+          onLeaveConversation={handleLeaveConversationFromList}
           onJumpToMessage={jumpToMessage}
           onReloadList={handleReloadList}
           onLoadMoreConversations={handleLoadMoreConversations}
@@ -2682,6 +2758,14 @@ export function MessagesView({
                       }}
                       onUnmuteThread={() => {
                         void handleToggleMuteConversation();
+                      }}
+                      deleteLabel="删除会话"
+                      deleteTestId="dm-safety-menu-leave"
+                      onDelete={() => {
+                        handleRequestLeaveConversation({
+                          id: activePeer.id,
+                          nickname: activePeer.nickname,
+                        });
                       }}
                       isBlocked={blockState.isBlockedByMe}
                       hideBlock={Boolean(activePeer.isOfficial)}
@@ -3221,6 +3305,28 @@ export function MessagesView({
           </div>
         )}
       </ConfirmDialog>
+
+      <ConfirmDialog
+        open={Boolean(leaveTargetPeer)}
+        onOpenChange={(open) => {
+          if (!canChangeConfirmDialogOpen(open, leavingConversation)) {
+            return;
+          }
+          if (!open) {
+            setLeaveTargetPeer(null);
+            setLeaveConversationError(null);
+          }
+        }}
+        title={`确认删除与 ${leaveTargetPeer?.nickname || '该用户'} 的会话？`}
+        description="删除后将清空当前账号中该会话的历史消息并将其移出收件箱，对方聊天记录不受影响。双方后续互发新消息时，会话会重新出现。"
+        confirmLabel="确认删除"
+        cancelLabel="取消"
+        variant="destructive"
+        loading={leavingConversation}
+        error={leaveConversationError}
+        testId="dm-leave-conversation-confirm-dialog"
+        onConfirm={handleConfirmLeaveConversation}
+      />
 
       {Boolean(reportTarget) && (
         <LazyDialogBoundary
