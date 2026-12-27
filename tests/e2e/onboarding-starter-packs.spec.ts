@@ -2,6 +2,10 @@ import { type APIRequestContext, expect, test } from '@playwright/test';
 
 const RUN_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 const shouldCapture = process.env.CAPTURE_SCREENSHOTS === '1';
+const TINY_PNG_BUFFER = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
 
 function makeEmail(prefix: string): string {
   return `${prefix}-${RUN_ID}-${Math.random().toString(36).slice(2, 6)}@example.com`;
@@ -31,7 +35,7 @@ async function loginViaApi(
 }
 
 test.describe('Post-signup onboarding wizard & starter packs batch follow', () => {
-  test('new user signup opens 2-step onboarding wizard, updates profile, batch-follows starter pack, and lands on populated following feed; returning user skips wizard', async ({
+  test('new user signup opens 3-step onboarding wizard, uploads cropped avatar & updates profile, follows interest topics, batch-follows starter pack, and lands on populated following feed; returning user skips wizard', async ({
     page,
     browser,
   }) => {
@@ -74,7 +78,28 @@ test.describe('Post-signup onboarding wizard & starter packs batch follow', () =
     // Onboarding wizard Step 1 opens automatically
     const wizard = page.getByTestId('onboarding-wizard-dialog');
     await expect(wizard).toBeVisible({ timeout: 10000 });
-    await expect(wizard.getByText('新用户引导 · 第 1/2 步')).toBeVisible();
+    await expect(wizard.getByText('新用户引导 · 第 1/3 步')).toBeVisible();
+    await expect(wizard.getByText(/无头像通知过滤/)).toBeVisible();
+
+    // Upload and crop avatar in Step 1
+    const uploadResPromise = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/uploads') && res.request().method() === 'POST',
+    );
+    await wizard.getByTestId('onboarding-avatar-input').setInputFiles({
+      name: 'avatar.png',
+      mimeType: 'image/png',
+      buffer: TINY_PNG_BUFFER,
+    });
+    const cropDialog = page.getByRole('dialog', { name: '裁剪个人头像' });
+    await expect(cropDialog).toBeVisible({ timeout: 10000 });
+    await cropDialog.getByRole('button', { name: '确认裁剪' }).click();
+    const uploadRes = await uploadResPromise;
+    expect(uploadRes.status()).toBe(201);
+    await expect(cropDialog).toBeHidden({ timeout: 10000 });
+    await expect(
+      wizard.getByTestId('onboarding-avatar-upload-btn'),
+    ).toContainText('更换头像');
 
     await wizard.locator('#onboarding-nickname').fill(updatedNick);
     await wizard.locator('#onboarding-bio').fill(updatedBio);
@@ -83,10 +108,58 @@ test.describe('Post-signup onboarding wizard & starter packs batch follow', () =
       await page.screenshot({ path: '/tmp/onboarding-step1-desktop.png' });
     }
 
+    const profilePatchPromise = page.waitForRequest(
+      (req) =>
+        req.url().includes('/api/auth/profile') && req.method() === 'PATCH',
+    );
     await wizard.getByTestId('onboarding-step1-next-btn').click();
+    const profilePatchReq = await profilePatchPromise;
+    const profilePatchPayload = profilePatchReq.postDataJSON() as {
+      nickname: string;
+      bio: string;
+      avatarUrl?: string;
+    };
+    expect(profilePatchPayload.nickname).toBe(updatedNick);
+    expect(profilePatchPayload.bio).toBe(updatedBio);
+    expect(profilePatchPayload.avatarUrl).toMatch(/^\/api\/uploads\//);
 
-    // Step 2: Topic Starter Packs
-    await expect(wizard.getByText('新用户引导 · 第 2/2 步')).toBeVisible({
+    // Step 2: Multi-select interest topics
+    await expect(wizard.getByText('新用户引导 · 第 2/3 步')).toBeVisible({
+      timeout: 10000,
+    });
+    const topicsGrid = wizard.getByTestId('onboarding-topics-grid');
+    await expect(topicsGrid).toBeVisible({ timeout: 10000 });
+    const topicChips = topicsGrid.locator(
+      'button[data-testid^="onboarding-topic-chip-"]',
+    );
+    expect(await topicChips.count()).toBeGreaterThanOrEqual(6);
+
+    const firstChip = topicChips.nth(0);
+    const secondChip = topicChips.nth(1);
+    const firstTag = (
+      (await firstChip.getAttribute('data-testid')) ?? ''
+    ).replace('onboarding-topic-chip-', '');
+    const secondTag = (
+      (await secondChip.getAttribute('data-testid')) ?? ''
+    ).replace('onboarding-topic-chip-', '');
+
+    await firstChip.click();
+    await secondChip.click();
+    await expect(firstChip).toHaveAttribute('aria-pressed', 'true');
+    await expect(secondChip).toHaveAttribute('aria-pressed', 'true');
+    await expect(wizard.getByTestId('onboarding-step2-next-btn')).toContainText(
+      '关注所选并下一步 (2)',
+    );
+
+    if (shouldCapture) {
+      await page.waitForTimeout(200);
+      await page.screenshot({ path: '/tmp/onboarding-step2-desktop.png' });
+    }
+
+    await wizard.getByTestId('onboarding-step2-next-btn').click();
+
+    // Step 3: Topic Starter Packs
+    await expect(wizard.getByText('新用户引导 · 第 3/3 步')).toBeVisible({
       timeout: 10000,
     });
     const selector = wizard.getByTestId('starter-packs-wizard');
@@ -94,12 +167,24 @@ test.describe('Post-signup onboarding wizard & starter packs batch follow', () =
 
     if (shouldCapture) {
       await page.waitForTimeout(200);
-      await page.screenshot({ path: '/tmp/onboarding-step2-desktop.png' });
+      await page.screenshot({ path: '/tmp/onboarding-step3-desktop.png' });
     }
 
     // Batch-follow selected creators
     await wizard.getByTestId('starter-packs-submit-wizard').click();
     await expect(wizard).toBeHidden({ timeout: 10000 });
+
+    // Verify followed topics persisted on backend
+    const followedTopicsRes = await page.request.get('/api/topics/following');
+    expect(followedTopicsRes.status()).toBe(200);
+    const followedTopicsData = (await followedTopicsRes.json()) as {
+      topics: Array<{ tag: string }>;
+    };
+    const followedTagNames = followedTopicsData.topics.map((t) =>
+      t.tag.toLowerCase(),
+    );
+    expect(followedTagNames).toContain(firstTag.toLowerCase());
+    expect(followedTagNames).toContain(secondTag.toLowerCase());
 
     // Should land on Following tab with updated nickname visible
     await expect(
@@ -344,10 +429,26 @@ test.describe('Post-signup onboarding wizard & starter packs batch follow', () =
     await page.locator('#auth-nickname').fill(customNick);
     await page.getByRole('button', { name: '验证并登录' }).click();
 
-    // Wizard opens directly on Step 2 (starter packs), NOT Step 1
+    // Wizard opens directly on Step 2 (interest topics), NOT Step 1
     const wizard = page.getByTestId('onboarding-wizard-dialog');
     await expect(wizard).toBeVisible({ timeout: 10000 });
-    await expect(wizard.getByText('新用户引导 · 第 2/2 步')).toBeVisible();
+    await expect(wizard.getByText('新用户引导 · 第 2/3 步')).toBeVisible();
+    await expect(wizard.getByTestId('onboarding-topics-grid')).toBeVisible({
+      timeout: 10000,
+    });
+
+    // Secondary button still allows switching back to Step 1 profile card
+    await wizard.getByTestId('onboarding-step2-back-btn').click();
+    await expect(wizard.getByText('新用户引导 · 第 1/3 步')).toBeVisible();
+    await expect(wizard.locator('#onboarding-nickname')).toHaveValue(
+      customNick,
+    );
+    await wizard.getByTestId('onboarding-step1-skip-btn').click();
+    await expect(wizard.getByText('新用户引导 · 第 2/3 步')).toBeVisible();
+
+    // Skip Step 2 to reach Step 3 (starter packs)
+    await wizard.getByTestId('onboarding-step2-skip-btn').click();
+    await expect(wizard.getByText('新用户引导 · 第 3/3 步')).toBeVisible();
     await expect(wizard.getByTestId('starter-packs-wizard')).toBeVisible({
       timeout: 10000,
     });
@@ -356,15 +457,6 @@ test.describe('Post-signup onboarding wizard & starter packs batch follow', () =
     await expect(
       wizard.getByTestId('starter-pack-follow-pack-btn'),
     ).toHaveCount(0);
-
-    // Secondary button still allows switching back to Step 1 profile card
-    await wizard.getByTestId('onboarding-step2-back-btn').click();
-    await expect(wizard.getByText('新用户引导 · 第 1/2 步')).toBeVisible();
-    await expect(wizard.locator('#onboarding-nickname')).toHaveValue(
-      customNick,
-    );
-    await wizard.getByTestId('onboarding-step1-skip-btn').click();
-    await expect(wizard.getByText('新用户引导 · 第 2/2 步')).toBeVisible();
 
     // Select creator in Topic B in addition to default-selected creator in Topic A
     await wizard.getByTestId(`starter-pack-tab-${topicB}`).click();
@@ -664,6 +756,115 @@ test.describe('Post-signup onboarding wizard & starter packs batch follow', () =
     await wizard.getByTestId('starter-packs-submit-wizard').click();
     await expect(wizard).toBeHidden({ timeout: 10000 });
     await expect(page).toHaveURL(/\/\?sort=following$/);
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('handles avatar upload failure without blocking skip, falls back to canonical pillar topics on discover error, and summarizes partial topic follow failures', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.route('**/api/uploads', async (route) => {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: '模拟上传服务暂不可用' }),
+      });
+    });
+
+    await page.route('**/api/discover/topics*', async (route) => {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'topics unavailable' }),
+      });
+    });
+
+    let followCallCount = 0;
+    await page.route('**/api/topics/*/follow', async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.continue();
+        return;
+      }
+      followCallCount += 1;
+      if (followCallCount === 1) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: true,
+            tag: '网络安全',
+            following: true,
+          }),
+        });
+      } else {
+        await route.fulfill({
+          status: 400,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: '已达话题关注上限' }),
+        });
+      }
+    });
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/');
+
+    await page.getByRole('button', { name: '登录 / 注册' }).click();
+    await page.locator('#auth-email').fill(makeEmail('ob-fallback-user'));
+    await page.getByRole('button', { name: '获取验证码' }).click();
+    await page.getByRole('button', { name: '一键填入' }).click();
+    await page.getByRole('button', { name: '验证并登录' }).click();
+
+    const wizard = page.getByTestId('onboarding-wizard-dialog');
+    await expect(wizard).toBeVisible({ timeout: 10000 });
+    await expect(wizard.getByText('新用户引导 · 第 1/3 步')).toBeVisible();
+
+    // Trigger avatar upload failure -> shows error banner, does NOT block skipping
+    await wizard.getByTestId('onboarding-avatar-input').setInputFiles({
+      name: 'avatar-fail.png',
+      mimeType: 'image/png',
+      buffer: TINY_PNG_BUFFER,
+    });
+    const cropDialog = page.getByRole('dialog', { name: '裁剪个人头像' });
+    await expect(cropDialog).toBeVisible({ timeout: 10000 });
+    await cropDialog.getByRole('button', { name: '确认裁剪' }).click();
+    await expect(wizard.getByText('模拟上传服务暂不可用')).toBeVisible({
+      timeout: 10000,
+    });
+
+    // Skip Step 1 despite upload failure
+    await wizard.getByTestId('onboarding-step1-skip-btn').click();
+
+    // Step 2 falls back to CANONICAL_PILLAR_TOPICS
+    await expect(wizard.getByText('新用户引导 · 第 2/3 步')).toBeVisible({
+      timeout: 10000,
+    });
+    const chip1 = wizard.getByTestId('onboarding-topic-chip-网络安全');
+    const chip2 = wizard.getByTestId('onboarding-topic-chip-AI安全');
+    await expect(chip1).toBeVisible({ timeout: 10000 });
+    await expect(chip2).toBeVisible();
+
+    await chip1.click();
+    await chip2.click();
+    await wizard.getByTestId('onboarding-step2-next-btn').click();
+
+    // Summarizes partial success and still advances to Step 3
+    await expect(
+      page.getByText('已关注 1 个话题，1 个话题关注失败'),
+    ).toBeVisible({ timeout: 10000 });
+    await expect(wizard.getByText('新用户引导 · 第 3/3 步')).toBeVisible({
+      timeout: 10000,
+    });
+
+    // Can navigate back to Step 2 and close via Step 3 skip
+    await wizard.getByTestId('onboarding-step3-back-btn').click();
+    await expect(wizard.getByText('新用户引导 · 第 2/3 步')).toBeVisible();
+    await wizard.getByTestId('onboarding-step2-skip-btn').click();
+    await expect(wizard.getByText('新用户引导 · 第 3/3 步')).toBeVisible();
+    await wizard.getByTestId('onboarding-step3-skip-btn').click();
+    await expect(wizard).toBeHidden({ timeout: 10000 });
 
     expect(pageErrors).toEqual([]);
   });

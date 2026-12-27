@@ -143,10 +143,11 @@ export interface CommunityDialogsHostProps {
   onClearPendingAction: () => void;
 
   onboardingOpen: boolean;
-  onboardingInitialStep: 1 | 2;
+  onboardingInitialStep: 1 | 2 | 3;
   onboardingEntrySource: 'signup' | 'discover';
   onOnboardingOpenChange: (open: boolean) => void;
-  onOpenOnboardingFromSignup: (initialStep: 1 | 2) => void;
+  onOpenOnboardingFromSignup: (initialStep: 1 | 2 | 3) => void;
+  onReloadFollowedTopics: () => Promise<void>;
 
   composeOpen: boolean;
   quotingPost: PostItem | null;
@@ -286,6 +287,7 @@ export function CommunityDialogsHost({
   onboardingEntrySource,
   onOnboardingOpenChange,
   onOpenOnboardingFromSignup,
+  onReloadFollowedTopics,
   composeOpen,
   quotingPost,
   composeRedraftPayload,
@@ -435,6 +437,10 @@ export function CommunityDialogsHost({
                 onUserUpdated(updated);
                 onRefreshAccounts();
                 onBumpProfileRefresh();
+                onBumpDiscoverRefresh();
+              }}
+              onTopicsFollowed={() => {
+                void onReloadFollowedTopics();
                 onBumpDiscoverRefresh();
               }}
               onCompleted={({
