@@ -206,6 +206,29 @@ test('applyPostSyncToList: syncs contentWarning and isSensitive patches includin
   assert.equal(cleared[0].isSensitive, false);
 });
 
+test('applyPostSyncToList: syncs hideLinkPreview and primaryPreviewUrl patches across views', () => {
+  const post = makePost({
+    id: 'link-post',
+    content: '查看 https://example.com/blog',
+    primaryPreviewUrl: 'https://example.com/blog',
+    hideLinkPreview: false,
+  });
+
+  const hidden = applyPostSyncToList([post], 'link-post', {
+    hideLinkPreview: true,
+    primaryPreviewUrl: undefined,
+  });
+  assert.equal(hidden[0].hideLinkPreview, true);
+  assert.equal(hidden[0].primaryPreviewUrl, undefined);
+
+  const restored = applyPostSyncToList(hidden, 'link-post', {
+    hideLinkPreview: false,
+    primaryPreviewUrl: 'https://example.com/blog',
+  });
+  assert.equal(restored[0].hideLinkPreview, false);
+  assert.equal(restored[0].primaryPreviewUrl, 'https://example.com/blog');
+});
+
 test('sortProfilePostsWithPinned: places pinned post first and restores chronological order on unpin', () => {
   const oldest = makePost({
     id: 'p-1',

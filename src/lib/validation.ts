@@ -73,6 +73,21 @@ export function sanitizeIsSensitive(raw: unknown): SanitizeIsSensitiveResult {
   return { ok: true, value: raw };
 }
 
+export type SanitizeHideLinkPreviewResult =
+  { ok: true; value: boolean } | { ok: false; error: string };
+
+export function sanitizeHideLinkPreview(
+  raw: unknown,
+): SanitizeHideLinkPreviewResult {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: false };
+  }
+  if (typeof raw !== 'boolean') {
+    return { ok: false, error: '隐藏链接预览标记格式无效' };
+  }
+  return { ok: true, value: raw };
+}
+
 export interface PostImageItem {
   url: string;
   alt: string;

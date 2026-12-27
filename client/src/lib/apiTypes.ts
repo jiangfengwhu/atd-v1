@@ -325,6 +325,7 @@ export interface PostItem {
   tags: string[];
   contentWarning?: string;
   isSensitive?: boolean;
+  hideLinkPreview?: boolean;
   filteredBy?: PostFilterMatch[];
   mentions?: PostMentionItem[];
   feedbackTicket?: FeedbackTicketSummary | null;

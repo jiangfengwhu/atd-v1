@@ -338,4 +338,73 @@ describe('D1 multi-post threads (atomic batch create, validation rollback, feed 
     assert.equal(afterCountRow?.cnt, beforeCountRow?.cnt);
     assert.equal(afterUserRow?.posts_count, beforeUserRow?.posts_count);
   });
+
+  it('POST /api/posts/threads persists per-item hideLinkPreview and omits primaryPreviewUrl in list mode when hidden', async () => {
+    const createRes = await app.request(
+      'http://localhost/api/posts/threads',
+      {
+        method: 'POST',
+        headers: authedHeaders(authorToken),
+        body: JSON.stringify({
+          posts: [
+            {
+              content: '首帖隐藏链接卡片 https://example.com/thread-root',
+              hideLinkPreview: true,
+            },
+            {
+              content: '次帖保留链接卡片 https://example.com/thread-child',
+              hideLinkPreview: false,
+            },
+          ],
+        }),
+      },
+      makeEnv(),
+    );
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()) as {
+      ok: boolean;
+      threadRootId: string;
+      post: SerializedPost;
+      posts: SerializedPost[];
+    };
+    assert.equal(created.posts.length, 2);
+    assert.equal(created.posts[0].hideLinkPreview, true);
+    assert.equal(created.posts[1].hideLinkPreview, false);
+
+    // Detail endpoint returns hideLinkPreview per thread post
+    const detailRes = await app.request(
+      `http://localhost/api/posts/${created.threadRootId}`,
+      { headers: authedHeaders(authorToken) },
+      makeEnv(),
+    );
+    assert.equal(detailRes.status, 200);
+    const detail = (await detailRes.json()) as {
+      post: SerializedPost;
+      threadPosts: SerializedPost[];
+    };
+    assert.equal(detail.post.hideLinkPreview, true);
+    assert.equal(detail.threadPosts[0].hideLinkPreview, true);
+    assert.equal(Boolean(detail.threadPosts[1].hideLinkPreview), false);
+
+    // Feed list returns hideLinkPreview: true and omits primaryPreviewUrl for root post
+    const listRes = await app.request(
+      'http://localhost/api/posts?sort=latest&limit=20&offset=0',
+      { headers: authedHeaders(authorToken) },
+      makeEnv(),
+    );
+    assert.equal(listRes.status, 200);
+    const listBody = (await listRes.json()) as {
+      posts: Array<{
+        id: string;
+        hideLinkPreview?: boolean;
+        primaryPreviewUrl?: string;
+      }>;
+    };
+    const rootInList = listBody.posts.find(
+      (p) => p.id === created.threadRootId,
+    );
+    assert.ok(rootInList, 'expected thread root post in feed list');
+    assert.equal(rootInList.hideLinkPreview, true);
+    assert.equal(rootInList.primaryPreviewUrl, undefined);
+  });
 });

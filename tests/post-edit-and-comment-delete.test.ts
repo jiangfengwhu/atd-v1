@@ -820,4 +820,133 @@ describe('Post inline edit and comment/reply deletion routes', () => {
     assert.equal(adminDelBJson.deletedCount, 1);
     assert.equal(adminDelBJson.commentsCount, 1);
   });
+
+  it('POST /api/posts and PATCH /api/posts/:id persist and toggle hideLinkPreview without requiring content edits', async () => {
+    const env = { DB: db } as unknown as AppEnv['Bindings'];
+    const cookieHeader = {
+      Cookie: `${USER_SESSION_COOKIE}=${authorToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // Create post with hideLinkPreview: true
+    const createRes = await app.request(
+      '/api/posts',
+      {
+        method: 'POST',
+        headers: cookieHeader,
+        body: JSON.stringify({
+          content: '测试外链隐藏 https://example.com/docs/guide',
+          hideLinkPreview: true,
+        }),
+      },
+      env,
+    );
+    assert.equal(createRes.status, 201);
+    const createdJson = (await createRes.json()) as {
+      ok: boolean;
+      post: { id: string; hideLinkPreview: boolean };
+    };
+    assert.equal(createdJson.post.hideLinkPreview, true);
+    const postId = createdJson.post.id;
+
+    try {
+      // Invalid hideLinkPreview type on PATCH -> 400
+      const badPatchRes = await app.request(
+        `/api/posts/${postId}`,
+        {
+          method: 'PATCH',
+          headers: cookieHeader,
+          body: JSON.stringify({ hideLinkPreview: 'nope' }),
+        },
+        env,
+      );
+      assert.equal(badPatchRes.status, 400);
+
+      // Toggle hideLinkPreview to false without providing content
+      const showRes = await app.request(
+        `/api/posts/${postId}`,
+        {
+          method: 'PATCH',
+          headers: cookieHeader,
+          body: JSON.stringify({ hideLinkPreview: false }),
+        },
+        env,
+      );
+      assert.equal(showRes.status, 200);
+      const showJson = (await showRes.json()) as {
+        ok: boolean;
+        post: {
+          id: string;
+          content: string;
+          hideLinkPreview: boolean;
+          editedAt: string | null;
+        };
+      };
+      assert.equal(Boolean(showJson.post.hideLinkPreview), false);
+      assert.equal(
+        showJson.post.content,
+        '测试外链隐藏 https://example.com/docs/guide',
+      );
+      assert.equal(showJson.post.editedAt, null);
+
+      // Verify list endpoint includes primaryPreviewUrl now
+      const listVisibleRes = await app.request(
+        '/api/posts?sort=latest&limit=20&offset=0',
+        { headers: { Cookie: `${USER_SESSION_COOKIE}=${authorToken}` } },
+        env,
+      );
+      assert.equal(listVisibleRes.status, 200);
+      const listVisible = (await listVisibleRes.json()) as {
+        posts: Array<{
+          id: string;
+          hideLinkPreview?: boolean;
+          primaryPreviewUrl?: string;
+        }>;
+      };
+      const visibleItem = listVisible.posts.find((p) => p.id === postId);
+      assert.ok(visibleItem);
+      assert.equal(visibleItem.hideLinkPreview, undefined);
+      assert.equal(
+        visibleItem.primaryPreviewUrl,
+        'https://example.com/docs/guide',
+      );
+
+      // Toggle hideLinkPreview back to true without content
+      const hideAgainRes = await app.request(
+        `/api/posts/${postId}`,
+        {
+          method: 'PATCH',
+          headers: cookieHeader,
+          body: JSON.stringify({ hideLinkPreview: true }),
+        },
+        env,
+      );
+      assert.equal(hideAgainRes.status, 200);
+      const hideAgainJson = (await hideAgainRes.json()) as {
+        ok: boolean;
+        post: { hideLinkPreview: boolean };
+      };
+      assert.equal(hideAgainJson.post.hideLinkPreview, true);
+
+      const listHiddenRes = await app.request(
+        '/api/posts?sort=latest&limit=20&offset=0',
+        { headers: { Cookie: `${USER_SESSION_COOKIE}=${authorToken}` } },
+        env,
+      );
+      assert.equal(listHiddenRes.status, 200);
+      const listHidden = (await listHiddenRes.json()) as {
+        posts: Array<{
+          id: string;
+          hideLinkPreview?: boolean;
+          primaryPreviewUrl?: string;
+        }>;
+      };
+      const hiddenItem = listHidden.posts.find((p) => p.id === postId);
+      assert.ok(hiddenItem);
+      assert.equal(hiddenItem.hideLinkPreview, true);
+      assert.equal(hiddenItem.primaryPreviewUrl, undefined);
+    } finally {
+      await db.prepare('DELETE FROM posts WHERE id = ?').bind(postId).run();
+    }
+  });
 });

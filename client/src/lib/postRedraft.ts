@@ -27,6 +27,7 @@ export interface PostRedraftPayload {
   poll: CreatePollPayload | null;
   contentWarning: string;
   isSensitive: boolean;
+  hideLinkPreview: boolean;
   visibility: PostVisibility;
   replyPolicy: ReplyPolicy;
   quotePolicy: QuotePolicy;
@@ -127,6 +128,7 @@ export function buildRedraftPayloadFromPost(
     poll,
     contentWarning,
     isSensitive: Boolean(post.isSensitive),
+    hideLinkPreview: Boolean(post.hideLinkPreview),
     visibility,
     replyPolicy,
     quotePolicy,

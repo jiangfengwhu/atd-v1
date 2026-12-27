@@ -1496,4 +1496,63 @@ describe('Comment pagination indexes, EXPLAIN QUERY PLAN, and per-comment reply 
     assert.equal('editedAt' in detailBody.post, true);
     assert.equal('threadCount' in detailBody.post, true);
   });
+
+  it('serializePost exposes hideLinkPreview and omits primaryPreviewUrl when hide_link_preview = 1', () => {
+    const baseRow: PostRow = {
+      id: 'post-hide-link-1',
+      author_id: 'author-1',
+      content: '阅读文档 https://example.com/handbook',
+      image_url: '',
+      images_json: '[]',
+      tags_json: '[]',
+      content_warning: '',
+      is_sensitive: 0,
+      hide_link_preview: 1,
+      likes_count: 0,
+      comments_count: 0,
+      created_at: '2026-12-26T00:00:00.000Z',
+      updated_at: '2026-12-26T00:00:00.000Z',
+      edited_at: null,
+      author_nickname: 'Tester',
+      author_avatar_seed: 'seed-1',
+    };
+
+    const hiddenList = serializePost(
+      baseRow,
+      [],
+      null,
+      null,
+      undefined,
+      null,
+      undefined,
+      undefined,
+      { mode: 'list' },
+    );
+    assert.equal(hiddenList.hideLinkPreview, true);
+    assert.equal(hiddenList.primaryPreviewUrl, undefined);
+
+    const hiddenDetail = serializePost(baseRow);
+    assert.equal(hiddenDetail.hideLinkPreview, true);
+    assert.equal(hiddenDetail.primaryPreviewUrl, undefined);
+
+    const visibleList = serializePost(
+      { ...baseRow, hide_link_preview: 0 },
+      [],
+      null,
+      null,
+      undefined,
+      null,
+      undefined,
+      undefined,
+      { mode: 'list' },
+    );
+    assert.equal(visibleList.hideLinkPreview, undefined);
+    assert.equal(visibleList.primaryPreviewUrl, 'https://example.com/handbook');
+
+    const visibleDetail = serializePost({
+      ...baseRow,
+      hide_link_preview: 0,
+    });
+    assert.equal(visibleDetail.hideLinkPreview, undefined);
+  });
 });

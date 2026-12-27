@@ -33,6 +33,7 @@ export interface ComposerSubmitPostItem {
   cwEnabled: boolean;
   contentWarning: string;
   isSensitive: boolean;
+  hideLinkPreview?: boolean;
 }
 
 export interface BuiltComposerPostPayload {
@@ -41,6 +42,7 @@ export interface BuiltComposerPostPayload {
   images?: Array<{ url: string; alt?: string; focus?: PostImageFocus }>;
   contentWarning?: string;
   isSensitive?: boolean;
+  hideLinkPreview?: boolean;
   quotedPostId?: string;
   poll?: CreatePollPayload;
 }
@@ -289,6 +291,7 @@ export function validateAndBuildComposerPayloads(params: {
       ...(payloadImages.length > 0 && postItem.isSensitive
         ? { isSensitive: true }
         : {}),
+      ...(postItem.hideLinkPreview ? { hideLinkPreview: true } : {}),
       ...(pollPayload ? { poll: pollPayload } : {}),
       ...(i === 0 && activeQuotedPostId
         ? { quotedPostId: activeQuotedPostId }

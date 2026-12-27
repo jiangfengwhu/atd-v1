@@ -128,6 +128,7 @@ export interface PostRow {
   tags_json: string;
   content_warning?: string | null;
   is_sensitive?: number | null;
+  hide_link_preview?: number | null;
   quoted_post_id?: string | null;
   reply_policy?: string | null;
   quote_policy?: string | null;
@@ -180,6 +181,7 @@ export interface SerializedPost {
   tags: string[];
   contentWarning: string;
   isSensitive: boolean;
+  hideLinkPreview?: boolean;
   filteredBy?: PostFilterMatch[];
   mentions: ResolvedMention[];
   feedbackTicket: FeedbackTicketSummary | null;
@@ -236,6 +238,7 @@ export interface LeanSerializedPost {
   tags: string[];
   contentWarning?: string;
   isSensitive?: boolean;
+  hideLinkPreview?: boolean;
   filteredBy?: PostFilterMatch[];
   mentions?: ResolvedMention[];
   feedbackTicket?: FeedbackTicketSummary | null;
@@ -708,6 +711,7 @@ export function serializePost(
   const tags = parseTagsJson(row.tags_json);
   const contentWarning = row.content_warning ?? '';
   const isSensitive = Boolean(row.is_sensitive);
+  const hideLinkPreview = Boolean(row.hide_link_preview);
   const repostsCount = Number(row.reposts_count ?? 0);
   const quotesCount = Number(row.quotes_count ?? 0);
   const repostedByMe =
@@ -748,7 +752,9 @@ export function serializePost(
         ? row.content.slice(0, previewWindowLimit)
         : row.content;
     const candidatePreviewUrl =
-      images.length === 0 ? getPrimaryPreviewUrl(previewWindow) : null;
+      !hideLinkPreview && images.length === 0
+        ? getPrimaryPreviewUrl(previewWindow)
+        : null;
     const primaryPreviewUrl =
       candidatePreviewUrl &&
       previewWindowClipped &&
@@ -783,6 +789,7 @@ export function serializePost(
       tags,
       ...(contentWarning ? { contentWarning } : {}),
       ...(isSensitive ? { isSensitive: true } : {}),
+      ...(hideLinkPreview ? { hideLinkPreview: true } : {}),
       ...(options.filteredBy && options.filteredBy.length > 0
         ? { filteredBy: options.filteredBy }
         : {}),
@@ -849,6 +856,7 @@ export function serializePost(
     tags,
     contentWarning,
     isSensitive,
+    ...(hideLinkPreview ? { hideLinkPreview: true } : {}),
     ...(options?.filteredBy && options.filteredBy.length > 0
       ? { filteredBy: options.filteredBy }
       : {}),
@@ -966,7 +974,7 @@ export function buildPostSelectQuery(
       : `${alias}.content`;
 
   const lines = [
-    `SELECT ${alias}.id, ${alias}.author_id, ${contentSelectExpr}, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.quoted_post_id, ${alias}.reply_policy, ${alias}.quote_policy, ${alias}.visibility, ${alias}.language, ${alias}.thread_root_id, ${alias}.parent_post_id, ${alias}.thread_position,`,
+    `SELECT ${alias}.id, ${alias}.author_id, ${contentSelectExpr}, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.hide_link_preview, ${alias}.quoted_post_id, ${alias}.reply_policy, ${alias}.quote_policy, ${alias}.visibility, ${alias}.language, ${alias}.thread_root_id, ${alias}.parent_post_id, ${alias}.thread_position,`,
     `       CASE WHEN ${alias}.thread_root_id IS NOT NULL THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = ${alias}.thread_root_id) ELSE 1 END AS thread_count,`,
     `       ${alias}.likes_count, ${alias}.comments_count, ${alias}.created_at, ${alias}.updated_at, ${alias}.edited_at,`,
     '       COALESCE(pm.views_count, 0) AS views_count,',

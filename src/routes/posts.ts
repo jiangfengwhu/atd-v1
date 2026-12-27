@@ -187,6 +187,7 @@ import {
   isValidImageUrl,
   mergePostTags,
   sanitizeContentWarning,
+  sanitizeHideLinkPreview,
   sanitizeIsSensitive,
   sanitizePostImages,
   sanitizeTags,
@@ -2952,6 +2953,7 @@ postRoutes.post('/', async (c) => {
       tags?: unknown;
       contentWarning?: unknown;
       isSensitive?: unknown;
+      hideLinkPreview?: unknown;
       quotedPostId?: unknown;
       replyPolicy?: unknown;
       quotePolicy?: unknown;
@@ -2981,6 +2983,7 @@ postRoutes.post('/', async (c) => {
     tags,
     contentWarning,
     isSensitive,
+    hideLinkPreview,
     quotedPostId,
     poll: pollInput,
     language,
@@ -3018,8 +3021,8 @@ postRoutes.post('/', async (c) => {
 
   const statements = [
     c.env.DB.prepare(
-      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, quote_policy, visibility, language, likes_count, comments_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, quoted_post_id, reply_policy, quote_policy, visibility, language, likes_count, comments_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
     ).bind(
       postId,
       user.id,
@@ -3029,6 +3032,7 @@ postRoutes.post('/', async (c) => {
       JSON.stringify(tags),
       contentWarning,
       isSensitive ? 1 : 0,
+      hideLinkPreview ? 1 : 0,
       quotedPostId,
       replyPolicy,
       quotePolicy,
@@ -3114,6 +3118,7 @@ postRoutes.post('/', async (c) => {
         tags,
         contentWarning,
         isSensitive,
+        hideLinkPreview,
         mentions,
         feedbackTicket: createdTicket,
         poll: createdPoll,
@@ -3211,6 +3216,7 @@ postRoutes.post('/threads', async (c) => {
     tags: string[];
     contentWarning: string;
     isSensitive: boolean;
+    hideLinkPreview: boolean;
     quotedPostId: string | null;
     pollInput: SanitizedPollInput | null;
     language: PostLanguageCode | null;
@@ -3230,6 +3236,7 @@ postRoutes.post('/threads', async (c) => {
       tags?: unknown;
       contentWarning?: unknown;
       isSensitive?: unknown;
+      hideLinkPreview?: unknown;
       quotedPostId?: unknown;
       poll?: unknown;
       language?: unknown;
@@ -3257,6 +3264,7 @@ postRoutes.post('/threads', async (c) => {
       tags,
       contentWarning,
       isSensitive,
+      hideLinkPreview,
       quotedPostId,
       poll: pollInput,
       language,
@@ -3270,6 +3278,7 @@ postRoutes.post('/threads', async (c) => {
       tags,
       contentWarning,
       isSensitive,
+      hideLinkPreview,
       quotedPostId,
       pollInput,
       language,
@@ -3335,8 +3344,8 @@ postRoutes.post('/threads', async (c) => {
 
     statements.push(
       c.env.DB.prepare(
-        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, quote_policy, visibility, language, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, quoted_post_id, reply_policy, quote_policy, visibility, language, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
       ).bind(
         postId,
         user.id,
@@ -3346,6 +3355,7 @@ postRoutes.post('/threads', async (c) => {
         JSON.stringify(item.tags),
         item.contentWarning,
         item.isSensitive ? 1 : 0,
+        item.hideLinkPreview ? 1 : 0,
         item.quotedPostId,
         replyPolicy,
         quotePolicy,
@@ -3428,6 +3438,7 @@ postRoutes.post('/threads', async (c) => {
       tags: item.tags,
       contentWarning: item.contentWarning,
       isSensitive: item.isSensitive,
+      hideLinkPreview: item.hideLinkPreview,
       mentions: itemMentions,
       feedbackTicket: createdTicket,
       ...(createdPoll ? { poll: createdPoll } : {}),
@@ -4252,7 +4263,7 @@ postRoutes.patch('/:id', async (c) => {
 
   const postId = c.req.param('id');
   const existing = await c.env.DB.prepare(
-    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, reply_policy, quote_policy, visibility, language, created_at, updated_at, edited_at
+    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, reply_policy, quote_policy, visibility, language, created_at, updated_at, edited_at
      FROM posts
      WHERE id = ?
      LIMIT 1`,
@@ -4267,6 +4278,7 @@ postRoutes.patch('/:id', async (c) => {
       tags_json: string;
       content_warning?: string | null;
       is_sensitive?: number | null;
+      hide_link_preview?: number | null;
       reply_policy?: string | null;
       quote_policy?: string | null;
       visibility?: string | null;
@@ -4291,6 +4303,7 @@ postRoutes.patch('/:id', async (c) => {
       tags?: unknown;
       contentWarning?: unknown;
       isSensitive?: unknown;
+      hideLinkPreview?: unknown;
       replyPolicy?: unknown;
       quotePolicy?: unknown;
       language?: unknown;
@@ -4304,7 +4317,8 @@ postRoutes.patch('/:id', async (c) => {
     body.content === undefined &&
     (body.replyPolicy !== undefined ||
       body.quotePolicy !== undefined ||
-      body.language !== undefined);
+      body.language !== undefined ||
+      body.hideLinkPreview !== undefined);
   const content =
     typeof body.content === 'string'
       ? body.content.trim()
@@ -4384,6 +4398,16 @@ postRoutes.patch('/:id', async (c) => {
     isSensitive = sensitiveResult.value;
   }
 
+  const existingHideLinkPreview = Boolean(existing.hide_link_preview);
+  let hideLinkPreview = existingHideLinkPreview;
+  if (body.hideLinkPreview !== undefined) {
+    const hideLinkPreviewResult = sanitizeHideLinkPreview(body.hideLinkPreview);
+    if (!hideLinkPreviewResult.ok) {
+      return c.json({ error: hideLinkPreviewResult.error }, 400);
+    }
+    hideLinkPreview = hideLinkPreviewResult.value;
+  }
+
   const existingReplyPolicy = normalizeReplyPolicy(existing.reply_policy);
   let replyPolicy: ReplyPolicy = existingReplyPolicy;
   if (
@@ -4444,6 +4468,7 @@ postRoutes.patch('/:id', async (c) => {
   const hasReplyPolicyChanged = replyPolicy !== existingReplyPolicy;
   const hasQuotePolicyChanged = quotePolicy !== existingQuotePolicy;
   const hasLanguageChanged = language !== existingLanguage;
+  const hasHideLinkPreviewChanged = hideLinkPreview !== existingHideLinkPreview;
 
   if (hasContentChanged) {
     const mentionTokens = extractMentionTokens(content);
@@ -4491,7 +4516,7 @@ postRoutes.patch('/:id', async (c) => {
       ),
       c.env.DB.prepare(
         `UPDATE posts
-         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, content_warning = ?, is_sensitive = ?, reply_policy = ?, quote_policy = ?, language = ?, updated_at = ?, edited_at = ?
+         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, content_warning = ?, is_sensitive = ?, hide_link_preview = ?, reply_policy = ?, quote_policy = ?, language = ?, updated_at = ?, edited_at = ?
          WHERE id = ?`,
       ).bind(
         content,
@@ -4500,6 +4525,7 @@ postRoutes.patch('/:id', async (c) => {
         JSON.stringify(nextTags),
         contentWarning,
         isSensitive ? 1 : 0,
+        hideLinkPreview ? 1 : 0,
         replyPolicy,
         quotePolicy,
         language,
@@ -4616,7 +4642,8 @@ postRoutes.patch('/:id', async (c) => {
   } else if (
     hasReplyPolicyChanged ||
     hasQuotePolicyChanged ||
-    hasLanguageChanged
+    hasLanguageChanged ||
+    hasHideLinkPreviewChanged
   ) {
     const createdAtMs = Date.parse(existing.created_at);
     const nowMs = Date.now();
@@ -4626,10 +4653,17 @@ postRoutes.patch('/:id', async (c) => {
 
     await c.env.DB.prepare(
       `UPDATE posts
-       SET reply_policy = ?, quote_policy = ?, language = ?, updated_at = ?
+       SET reply_policy = ?, quote_policy = ?, language = ?, hide_link_preview = ?, updated_at = ?
        WHERE id = ?`,
     )
-      .bind(replyPolicy, quotePolicy, language, updatedAtIso, postId)
+      .bind(
+        replyPolicy,
+        quotePolicy,
+        language,
+        hideLinkPreview ? 1 : 0,
+        updatedAtIso,
+        postId,
+      )
       .run();
   }
 

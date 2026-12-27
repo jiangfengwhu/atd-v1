@@ -3287,6 +3287,7 @@ export function CommunityPage() {
         mentions: updated.mentions,
         contentWarning: updated.contentWarning,
         isSensitive: updated.isSensitive,
+        hideLinkPreview: updated.hideLinkPreview,
         poll: updated.poll,
         isPinned: updated.isPinned,
         replyPolicy: updated.replyPolicy,

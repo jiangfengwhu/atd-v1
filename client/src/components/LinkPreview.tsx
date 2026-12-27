@@ -1,4 +1,4 @@
-import { ArrowUpRight, Globe, Link2 } from 'lucide-react';
+import { ArrowUpRight, Globe, Link2, X } from 'lucide-react';
 import * as React from 'react';
 import { buildUrlPreviewSummary } from '@/lib/urlParser';
 import { cn } from '@/lib/utils';
@@ -231,12 +231,16 @@ interface LinkPreviewProps {
   url: string;
   className?: string;
   compact?: boolean;
+  onDismiss?: () => void;
+  dismissLabel?: string;
 }
 
 export function LinkPreview({
   url,
   className,
   compact = false,
+  onDismiss,
+  dismissLabel = '关闭链接预览卡片',
 }: LinkPreviewProps) {
   const anchorRef = React.useRef<HTMLAnchorElement | null>(null);
   const summary = React.useMemo(() => buildUrlPreviewSummary(url), [url]);
@@ -327,7 +331,7 @@ export function LinkPreview({
       ? remoteMeta.description
       : summary.subtitle;
 
-  return (
+  const cardElement = (
     <a
       ref={anchorRef}
       href={url}
@@ -339,7 +343,7 @@ export function LinkPreview({
       className={cn(
         'group/link block w-full overflow-hidden rounded-xl border border-line-subtle bg-surface-subtle text-left transition-colors duration-150 hover:border-accent/50 hover:bg-accent-soft/40',
         compact ? 'h-[96px]' : 'h-[112px]',
-        className,
+        !onDismiss && className,
       )}
     >
       <div className="flex h-full items-stretch">
@@ -395,7 +399,12 @@ export function LinkPreview({
           )}
         </div>
 
-        <div className="flex min-w-0 flex-1 items-center justify-between gap-2.5 px-3.5 py-2.5">
+        <div
+          className={cn(
+            'flex min-w-0 flex-1 items-center justify-between gap-2.5 px-3.5 py-2.5',
+            onDismiss && 'pr-11',
+          )}
+        >
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex items-center gap-1.5 text-[11px] font-medium text-ink-muted">
               <Globe className="h-3 w-3 shrink-0 text-accent-text" />
@@ -408,11 +417,40 @@ export function LinkPreview({
               {displayDescription}
             </p>
           </div>
-          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line-subtle bg-surface text-ink-muted transition-colors group-hover/link:border-accent/40 group-hover/link:bg-accent-soft group-hover/link:text-accent-text">
-            <ArrowUpRight className="h-4 w-4" />
-          </span>
+          {!onDismiss && (
+            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line-subtle bg-surface text-ink-muted transition-colors group-hover/link:border-accent/40 group-hover/link:bg-accent-soft group-hover/link:text-accent-text">
+              <ArrowUpRight className="h-4 w-4" />
+            </span>
+          )}
         </div>
       </div>
     </a>
+  );
+
+  if (!onDismiss) {
+    return cardElement;
+  }
+
+  return (
+    <div
+      data-testid="link-preview-wrapper"
+      className={cn('relative w-full', className)}
+    >
+      {cardElement}
+      <button
+        type="button"
+        data-testid="link-preview-dismiss-button"
+        aria-label={dismissLabel}
+        title={dismissLabel}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onDismiss();
+        }}
+        className="absolute right-2 top-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-full border border-line-subtle bg-surface/95 text-ink-muted shadow-sm transition-colors hover:border-line-strong hover:bg-surface-muted hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
+    </div>
   );
 }
