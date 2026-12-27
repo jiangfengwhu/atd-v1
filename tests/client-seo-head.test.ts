@@ -1665,6 +1665,34 @@ describe('filtered profile canonical/pagination/robots and topic RSS gating', ()
         },
         expectedRobots: NOINDEX_FOLLOW_ROBOTS,
       },
+      {
+        label: 'empty public curated list',
+        options: {
+          activeNav: 'curated_list' as const,
+          detailPostId: null,
+          viewingUserId: null,
+          curatedListId: 'list_empty',
+          curatedListVisibility: 'public' as const,
+          curatedListMembersCount: 0,
+          curatedListCreatorIsPrivate: false,
+          curatedListCreatorNoindex: false,
+        },
+        expectedRobots: NOINDEX_FOLLOW_ROBOTS,
+      },
+      {
+        label: 'indexable public curated list with members',
+        options: {
+          activeNav: 'curated_list' as const,
+          detailPostId: null,
+          viewingUserId: null,
+          curatedListId: 'list_public_ok',
+          curatedListVisibility: 'public' as const,
+          curatedListMembersCount: 4,
+          curatedListCreatorIsPrivate: false,
+          curatedListCreatorNoindex: false,
+        },
+        expectedRobots: DEFAULT_INDEX_ROBOTS,
+      },
     ];
 
     for (const testCase of cases) {

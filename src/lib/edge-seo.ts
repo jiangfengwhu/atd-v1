@@ -255,6 +255,23 @@ interface SeoUserStarterPackRow {
   members_count: number;
 }
 
+interface SeoUserCuratedListRow {
+  id: string;
+  name: string;
+  description: string;
+  members_count: number;
+}
+
+interface SeoCuratedListPostRow {
+  id: string;
+  author_id: string;
+  content: string;
+  likes_count: number;
+  comments_count: number;
+  created_at: string;
+  author_nickname: string;
+}
+
 interface SeoStarterPackRow {
   id: string;
   owner_id: string;
@@ -1823,6 +1840,26 @@ export async function buildUserSeoDocument(
            ORDER BY position ASC, created_at ASC, tag ASC`,
         )
         .bind(userId),
+      db
+        .prepare(
+          `SELECT ul.id, ul.name, COALESCE(ul.description, '') AS description,
+                  (SELECT COUNT(*)
+                   FROM user_list_members ulm
+                   JOIN users mu ON mu.id = ulm.member_user_id AND mu.status = 'active'
+                   WHERE ulm.list_id = ul.id) AS members_count
+           FROM user_lists ul
+           WHERE ul.owner_id = ?
+             AND ul.visibility = 'public'
+             AND EXISTS (
+               SELECT 1
+               FROM user_list_members ulm
+               JOIN users mu ON mu.id = ulm.member_user_id AND mu.status = 'active'
+               WHERE ulm.list_id = ul.id
+             )
+           ORDER BY ul.updated_at DESC, ul.created_at DESC, ul.id DESC
+           LIMIT 6`,
+        )
+        .bind(userId),
     );
   }
 
@@ -1835,6 +1872,7 @@ export async function buildUserSeoDocument(
     recentPostsResult,
     userStarterPacksResult,
     userFeaturedTagsResult,
+    userCuratedListsResult,
   ] = await db.batch(statements);
 
   const siteName = normalizeSiteName(
@@ -2062,6 +2100,36 @@ export async function buildUserSeoDocument(
           ].join('')
         : '';
 
+    const userCuratedLists =
+      profile.noindex === 1
+        ? []
+        : (
+            (userCuratedListsResult?.results ?? []) as SeoUserCuratedListRow[]
+          ).filter(
+            (list) => Boolean(list.id) && Number(list.members_count ?? 0) > 0,
+          );
+
+    const curatedListsHtml =
+      userCuratedLists.length > 0
+        ? [
+            '<section aria-label="公开策展列表">',
+            '<h2>公开策展列表</h2>',
+            '<ul>',
+            userCuratedLists
+              .map((list) => {
+                const listPath = `/lists/${encodeURIComponent(list.id)}`;
+                const count = Number(list.members_count ?? 0);
+                const descPart = list.description?.trim()
+                  ? ` — ${escapeHtml(makeContentPreview(list.description.trim(), 80))}`
+                  : '';
+                return `<li><a href="${escapeHtml(listPath)}">${escapeHtml(list.name)}</a>（${count} 位成员）${descPart}</li>`;
+              })
+              .join(''),
+            '</ul>',
+            '</section>',
+          ].join('')
+        : '';
+
     const featuredTags = (
       (userFeaturedTagsResult?.results ?? []) as SeoUserFeaturedTagRow[]
     )
@@ -2107,6 +2175,7 @@ export async function buildUserSeoDocument(
       '</header>',
       featuredTagsHtml,
       starterPacksHtml,
+      curatedListsHtml,
       '<section aria-label="近期动态">',
       '<h2>近期动态</h2>',
       recentPostsHtml || `<p>${emptyText}</p>`,
@@ -2711,39 +2780,78 @@ export async function buildCuratedListSeoDocument(
     );
   }
 
-  const [siteResult, listResult, membersCountResult, subscribersCountResult] =
-    await db.batch([
-      db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+  const statements = [
+    db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+    db
+      .prepare(
+        `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.visibility, ul.created_at, ul.updated_at,
+                u.nickname AS creator_nickname,
+                u.is_private AS creator_is_private,
+                u.noindex AS creator_noindex,
+                COALESCE(up.avatar_url, '') AS creator_avatar_url
+         FROM user_lists ul
+         JOIN users u ON u.id = ul.owner_id AND u.status = 'active'
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         WHERE ul.id = ? AND ul.visibility IN ('public', 'unlisted')
+         LIMIT 1`,
+      )
+      .bind(trimmedId),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM user_list_members ulm
+         JOIN users u ON u.id = ulm.member_user_id AND u.status = 'active'
+         WHERE ulm.list_id = ?`,
+      )
+      .bind(trimmedId),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM user_list_subscriptions uls
+         WHERE uls.list_id = ?`,
+      )
+      .bind(trimmedId),
+    db
+      .prepare(
+        `SELECT u.id, u.nickname, COALESCE(up.bio, '') AS bio
+         FROM user_list_members ulm
+         JOIN users u ON u.id = ulm.member_user_id AND u.status = 'active'
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         WHERE ulm.list_id = ?
+         ORDER BY ulm.added_at ASC, u.id ASC
+         LIMIT 12`,
+      )
+      .bind(trimmedId),
+  ];
+
+  if (includeFallbackHtml) {
+    statements.push(
       db
         .prepare(
-          `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.visibility, ul.created_at, ul.updated_at,
-                  u.nickname AS creator_nickname,
-                  u.is_private AS creator_is_private,
-                  u.noindex AS creator_noindex,
-                  COALESCE(up.avatar_url, '') AS creator_avatar_url
-           FROM user_lists ul
-           JOIN users u ON u.id = ul.owner_id AND u.status = 'active'
-           LEFT JOIN user_profiles up ON up.user_id = u.id
-           WHERE ul.id = ? AND ul.visibility IN ('public', 'unlisted')
-           LIMIT 1`,
-        )
-        .bind(trimmedId),
-      db
-        .prepare(
-          `SELECT COUNT(*) AS cnt
+          `SELECT p.id, p.author_id, p.content, p.likes_count, p.comments_count, p.created_at,
+                  u.nickname AS author_nickname
            FROM user_list_members ulm
-           JOIN users u ON u.id = ulm.member_user_id AND u.status = 'active'
-           WHERE ulm.list_id = ?`,
+           JOIN users u ON u.id = ulm.member_user_id
+             AND u.status = 'active'
+             AND u.is_private = 0
+             AND u.noindex = 0
+           JOIN posts p ON p.author_id = u.id AND p.visibility = 'public'
+           WHERE ulm.list_id = ?
+           ORDER BY p.created_at DESC, p.id DESC
+           LIMIT 10`,
         )
         .bind(trimmedId),
-      db
-        .prepare(
-          `SELECT COUNT(*) AS cnt
-           FROM user_list_subscriptions uls
-           WHERE uls.list_id = ?`,
-        )
-        .bind(trimmedId),
-    ]);
+    );
+  }
+
+  const [
+    siteResult,
+    listResult,
+    membersCountResult,
+    subscribersCountResult,
+    previewMembersResult,
+    recentPostsResult,
+  ] = await db.batch(statements);
 
   const siteName = normalizeSiteName(
     siteResult?.results?.[0] as SiteNameRow | undefined,
@@ -2779,8 +2887,14 @@ export async function buildCuratedListSeoDocument(
   const subscribersCount = Number(
     (subscribersCountResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0,
   );
+  const previewMembers = (previewMembersResult?.results ??
+    []) as SeoStarterPackMemberRow[];
+  const recentPosts = includeFallbackHtml
+    ? ((recentPostsResult?.results ?? []) as SeoCuratedListPostRow[])
+    : [];
   const normalizedOrigin = normalizeOrigin(origin);
   const canonicalUrl = `${normalizedOrigin}/lists/${encodeURIComponent(listRow.id)}`;
+  const creatorUrl = buildUserSeoUrl(origin, listRow.owner_id);
   const isUnlisted = listRow.visibility === 'unlisted';
   const isCreatorNoindex = listRow.creator_noindex === 1;
   const isIndexable =
@@ -2803,18 +2917,109 @@ export async function buildCuratedListSeoDocument(
     ? creatorAvatarUrl
     : defaultOgImage;
 
-  const fallbackHtml = includeFallbackHtml
-    ? [
-        '<main data-edge-seo="curated-list">',
-        '<header>',
-        `<h1>${escapeHtml(listRow.name)}</h1>`,
-        `<p>策展人：<a href="/users/${encodeURIComponent(listRow.owner_id)}">${escapeHtml(listRow.creator_nickname)}</a> · ${membersCount} 位成员 · ${subscribersCount} 人订阅</p>`,
-        `<p>${escapeHtml(description)}</p>`,
-        '</header>',
-        '<p><a href="/">返回社区首页</a></p>',
-        '</main>',
-      ].join('')
-    : '';
+  const jsonLd: Record<string, unknown> | undefined = isUnlisted
+    ? undefined
+    : {
+        '@context': 'https://schema.org',
+        '@type': 'CollectionPage',
+        name: listRow.name,
+        description,
+        url: canonicalUrl,
+        dateCreated: listRow.created_at,
+        dateModified: listRow.updated_at,
+        author: {
+          '@type': 'Person',
+          name: listRow.creator_nickname,
+          url: creatorUrl,
+        },
+        mainEntity: {
+          '@type': 'ItemList',
+          numberOfItems: membersCount,
+          itemListElement: previewMembers.map((member, index) => ({
+            '@type': 'ListItem',
+            position: index + 1,
+            url: buildUserSeoUrl(origin, member.id),
+            name: member.nickname,
+          })),
+        },
+      };
+
+  const breadcrumbJsonLd: Record<string, unknown> | undefined = isUnlisted
+    ? undefined
+    : {
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          {
+            '@type': 'ListItem',
+            position: 1,
+            name: '首页',
+            item: `${normalizedOrigin}/`,
+          },
+          {
+            '@type': 'ListItem',
+            position: 2,
+            name: listRow.creator_nickname,
+            item: creatorUrl,
+          },
+          {
+            '@type': 'ListItem',
+            position: 3,
+            name: listRow.name,
+            item: canonicalUrl,
+          },
+        ],
+      };
+
+  let fallbackHtml = '';
+  if (includeFallbackHtml) {
+    const membersHtml = previewMembers
+      .map((member) => {
+        const bioPart = member.bio.trim()
+          ? ` — ${escapeHtml(makeContentPreview(member.bio.trim(), 80))}`
+          : '';
+        return `<li><a href="/users/${encodeURIComponent(member.id)}">${escapeHtml(member.nickname)}</a>${bioPart}</li>`;
+      })
+      .join('');
+
+    const recentPostsHtml = recentPosts
+      .map((post) => {
+        const postPath = `/posts/${encodeURIComponent(post.id)}`;
+        const authorPath = `/users/${encodeURIComponent(post.author_id)}`;
+        const headline = extractPostHeadline(post.content, 60);
+        const excerpt = makeContentPreview(post.content, 140);
+        return [
+          '<article>',
+          `<h3><a href="${escapeHtml(postPath)}">${escapeHtml(headline)}</a></h3>`,
+          `<p>${escapeHtml(excerpt)}</p>`,
+          `<p><a href="${escapeHtml(authorPath)}">${escapeHtml(post.author_nickname)}</a> · <time datetime="${escapeHtml(post.created_at)}">${escapeHtml(post.created_at)}</time> · ${post.likes_count} 赞 · ${post.comments_count} 评论</p>`,
+          '</article>',
+        ].join('');
+      })
+      .join('');
+
+    fallbackHtml = [
+      '<main data-edge-seo="curated-list">',
+      `<nav aria-label="面包屑"><ol><li><a href="/">首页</a></li><li><a href="/users/${encodeURIComponent(listRow.owner_id)}">${escapeHtml(listRow.creator_nickname)}</a></li>`,
+      `<li aria-current="page">${escapeHtml(listRow.name)}</li>`,
+      '</ol></nav>',
+      '<header>',
+      `<h1>${escapeHtml(listRow.name)}</h1>`,
+      `<p>策展人：<a href="/users/${encodeURIComponent(listRow.owner_id)}">${escapeHtml(listRow.creator_nickname)}</a> · ${membersCount} 位成员 · ${subscribersCount} 人订阅</p>`,
+      `<p>${escapeHtml(description)}</p>`,
+      '</header>',
+      '<section aria-label="列表成员">',
+      '<h2>列表成员</h2>',
+      membersHtml ? `<ul>${membersHtml}</ul>` : '<p>暂无成员</p>',
+      '</section>',
+      '<section aria-label="近期公开动态">',
+      '<h2>近期公开动态</h2>',
+      recentPostsHtml || '<p>暂无公开动态</p>',
+      '</section>',
+      '<p><a href="/">返回社区首页</a></p>',
+      '</main>',
+    ].join('');
+  }
 
   return {
     status: 200,
@@ -2832,6 +3037,8 @@ export async function buildCuratedListSeoDocument(
     ogImage,
     ogImageAlt: `${listRow.name} - ${listRow.creator_nickname}的策展列表`,
     twitterCard: 'summary',
+    jsonLd,
+    extraJsonLd: breadcrumbJsonLd ? [breadcrumbJsonLd] : undefined,
     fallbackHtml,
     cacheControl:
       isUnlisted || isCreatorNoindex
