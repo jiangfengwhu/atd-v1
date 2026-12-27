@@ -268,11 +268,6 @@ export const PostCard = React.memo(function PostCard({
     post.replyPolicy && post.replyPolicy !== 'everyone',
   );
   const hasLanguageBadge = Boolean(post.language);
-  const hasMetaBar =
-    hasVisibilityBadge ||
-    hasReplyPolicyBadge ||
-    hasLanguageBadge ||
-    Boolean(onManageBookmarkCollections);
 
   const handleSelectMention = React.useCallback(
     (mention: PostMentionItem) => {
@@ -297,6 +292,12 @@ export const PostCard = React.memo(function PostCard({
     (!hasMutedWordWarning || mutedWordExpanded) &&
     (!hasContentWarning || cwExpanded);
   const showTranslateButton = isPostBodyVisible && postTranslation.canTranslate;
+  const hasMetaBar =
+    hasVisibilityBadge ||
+    hasReplyPolicyBadge ||
+    hasLanguageBadge ||
+    showTranslateButton ||
+    Boolean(onManageBookmarkCollections);
 
   const fallbackTags = React.useMemo(() => {
     if (!post.tags || post.tags.length === 0) return [];
@@ -730,7 +731,10 @@ export const PostCard = React.memo(function PostCard({
                       ? 'post-card-translated-content'
                       : undefined
                   }
-                  className="line-clamp-5 whitespace-pre-wrap text-[14px] leading-relaxed text-ink-primary"
+                  className={cn(
+                    'whitespace-pre-wrap text-[14px] leading-relaxed text-ink-primary',
+                    !postTranslation.isShowingTranslation && 'line-clamp-5',
+                  )}
                 >
                   {postTranslation.isShowingTranslation &&
                   postTranslation.translation ? (
@@ -766,13 +770,25 @@ export const PostCard = React.memo(function PostCard({
                   )}
 
                 {postTranslation.errorMessage && (
-                  <p
+                  <div
                     role="status"
                     data-testid="post-translation-error"
-                    className="text-[11px] text-danger-fg"
+                    className="flex flex-wrap items-center gap-2 text-[11px] text-danger-fg"
                   >
-                    {postTranslation.errorMessage}
-                  </p>
+                    <span>{postTranslation.errorMessage}</span>
+                    <button
+                      type="button"
+                      data-testid="post-translation-retry-btn"
+                      disabled={postTranslation.isLoading}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void postTranslation.toggleTranslation(e);
+                      }}
+                      className="relative z-[1] inline-flex shrink-0 items-center font-medium underline underline-offset-2 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      重试
+                    </button>
+                  </div>
                 )}
 
                 {/* Fallback Tags (for legacy posts whose tags weren't written inline) */}

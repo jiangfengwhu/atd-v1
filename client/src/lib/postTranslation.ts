@@ -58,21 +58,138 @@ export function normalizePreferredLanguagesList(
   return normalized;
 }
 
+export type TextScript =
+  'han' | 'kana' | 'hangul' | 'latin' | 'cyrillic' | 'arabic';
+
+const LANGUAGE_TO_SCRIPT: Record<PostLanguageCode, TextScript> = {
+  zh: 'han',
+  ja: 'kana',
+  ko: 'hangul',
+  en: 'latin',
+  fr: 'latin',
+  de: 'latin',
+  es: 'latin',
+  pt: 'latin',
+  it: 'latin',
+  vi: 'latin',
+  ru: 'cyrillic',
+  ar: 'arabic',
+};
+
+const URL_ENTITY_RE = /https?:\/\/\S+|www\.\S+/gi;
+const TAG_OR_MENTION_RE =
+  /(^|[\s\u3000])(?:#[^\s#.,!?;:，。！？；：()[\]{}"'「」【】（）]+|@[^\s@.,!?;:，。！？；：()[\]{}"'「」【】（）]+)/g;
+const HAN_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/g;
+const KANA_RE = /[\u3040-\u309F\u30A0-\u30FF\u31F0-\u31FF\uFF66-\uFF9F]/g;
+const HANGUL_RE = /[\u1100-\u11FF\u3130-\u318F\uAC00-\uD7AF]/g;
+const LATIN_RE = /[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]/g;
+const CYRILLIC_RE = /[\u0400-\u04FF]/g;
+const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/g;
+
+function countMatches(text: string, regex: RegExp): number {
+  return text.match(regex)?.length ?? 0;
+}
+
+function getWeightedScriptScores(
+  content: string,
+): Record<TextScript, number> | null {
+  const cleaned = content
+    .replace(URL_ENTITY_RE, ' ')
+    .replace(TAG_OR_MENTION_RE, '$1 ')
+    .trim();
+  if (!cleaned) {
+    return null;
+  }
+
+  const han = countMatches(cleaned, HAN_RE);
+  const kana = countMatches(cleaned, KANA_RE);
+  const hangul = countMatches(cleaned, HANGUL_RE);
+  const latin = countMatches(cleaned, LATIN_RE);
+  const cyrillic = countMatches(cleaned, CYRILLIC_RE);
+  const arabic = countMatches(cleaned, ARABIC_RE);
+
+  const isJapaneseCjk = kana > 0 && (kana >= 2 || kana / (kana + han) >= 0.15);
+
+  return {
+    han: isJapaneseCjk ? 0 : han * 2.5,
+    kana: isJapaneseCjk ? (kana + han) * 2.5 : kana * 2,
+    hangul: hangul * 2,
+    latin,
+    cyrillic,
+    arabic,
+  };
+}
+
+export function detectDominantTextScript(
+  content: string | null | undefined,
+): TextScript | null {
+  if (!content) {
+    return null;
+  }
+  const scores = getWeightedScriptScores(content);
+  if (!scores) {
+    return null;
+  }
+
+  let bestScript: TextScript | null = null;
+  let bestScore = 0;
+  for (const script of Object.keys(scores) as TextScript[]) {
+    if (scores[script] > bestScore) {
+      bestScore = scores[script];
+      bestScript = script;
+    }
+  }
+  return bestScore >= 3 ? bestScript : null;
+}
+
 export function shouldOfferPostTranslation(
   postLanguage: string | null | undefined,
   preferredLanguages?: readonly PostLanguageCode[] | null,
   uiLanguage?: string | null,
+  content?: string | null,
 ): boolean {
+  const normalizedPrefs = normalizePreferredLanguagesList(preferredLanguages);
   const normalizedPostLang = normalizeLanguageCode(postLanguage);
-  if (!normalizedPostLang) {
+  if (normalizedPostLang) {
+    if (normalizedPrefs.length > 0) {
+      return !normalizedPrefs.includes(normalizedPostLang);
+    }
+    const currentUiLang = detectCurrentUiLanguage(uiLanguage);
+    return normalizedPostLang !== currentUiLang;
+  }
+
+  if (!content) {
     return false;
   }
-  const normalizedPrefs = normalizePreferredLanguagesList(preferredLanguages);
-  if (normalizedPrefs.length > 0) {
-    return !normalizedPrefs.includes(normalizedPostLang);
+  const scores = getWeightedScriptScores(content);
+  if (!scores) {
+    return false;
   }
-  const currentUiLang = detectCurrentUiLanguage(uiLanguage);
-  return normalizedPostLang !== currentUiLang;
+
+  let maxScore = 0;
+  for (const score of Object.values(scores)) {
+    if (score > maxScore) {
+      maxScore = score;
+    }
+  }
+  if (maxScore < 3) {
+    return false;
+  }
+
+  const effectiveLangs =
+    normalizedPrefs.length > 0
+      ? normalizedPrefs
+      : [detectCurrentUiLanguage(uiLanguage)];
+  const preferredScripts = new Set<TextScript>(
+    effectiveLangs.map((lang) => LANGUAGE_TO_SCRIPT[lang]),
+  );
+
+  for (const script of preferredScripts) {
+    if (scores[script] >= maxScore) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function resolveClientTranslationTargetLang(
@@ -169,7 +286,12 @@ export function usePostTranslation({
   const canTranslate = React.useMemo(
     () =>
       content.trim().length > 0 &&
-      shouldOfferPostTranslation(language, preferredLanguages, uiLanguage),
+      shouldOfferPostTranslation(
+        language,
+        preferredLanguages,
+        uiLanguage,
+        content,
+      ),
     [content, language, preferredLanguages, uiLanguage],
   );
 

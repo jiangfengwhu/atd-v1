@@ -116,6 +116,7 @@ describe('POST /api/posts/:id/translate D1 cache, providers, permissions, rate l
   const blockedToken = `${prefix}_blocked_token`;
 
   const publicPostId = `${prefix}_public_post`;
+  const unlabeledPostId = `${prefix}_unlabeled_post`;
   const followersPostId = `${prefix}_followers_post`;
   const deletePostId = `${prefix}_delete_post`;
   const now = '2026-06-15T10:00:00.000Z';
@@ -224,6 +225,22 @@ describe('POST /api/posts/:id/translate D1 cache, providers, permissions, rate l
         `INSERT INTO posts (
            id, author_id, content, image_url, tags_json, language, visibility,
            likes_count, comments_count, created_at, updated_at
+         ) VALUES (?, ?, ?, '', '[]', NULL, 'public', 0, 0, ?, ?)`,
+      )
+      .bind(
+        unlabeledPostId,
+        authorId,
+        'Unlabeled English post with #AutoDetect',
+        now,
+        now,
+      )
+      .run();
+
+    await db
+      .prepare(
+        `INSERT INTO posts (
+           id, author_id, content, image_url, tags_json, language, visibility,
+           likes_count, comments_count, created_at, updated_at
          ) VALUES (?, ?, ?, '', '[]', 'en', 'public', 0, 0, ?, ?)`,
       )
       .bind(deletePostId, authorId, 'Post to be deleted soon', now, now)
@@ -233,8 +250,8 @@ describe('POST /api/posts/:id/translate D1 cache, providers, permissions, rate l
   after(async () => {
     try {
       await db
-        .prepare('DELETE FROM post_translations WHERE post_id IN (?, ?, ?)')
-        .bind(publicPostId, followersPostId, deletePostId)
+        .prepare('DELETE FROM post_translations WHERE post_id IN (?, ?, ?, ?)')
+        .bind(publicPostId, unlabeledPostId, followersPostId, deletePostId)
         .run();
       await db
         .prepare(
@@ -243,8 +260,8 @@ describe('POST /api/posts/:id/translate D1 cache, providers, permissions, rate l
         .bind(`%${prefix}%`)
         .run();
       await db
-        .prepare('DELETE FROM posts WHERE id IN (?, ?, ?)')
-        .bind(publicPostId, followersPostId, deletePostId)
+        .prepare('DELETE FROM posts WHERE id IN (?, ?, ?, ?)')
+        .bind(publicPostId, unlabeledPostId, followersPostId, deletePostId)
         .run();
       await db
         .prepare(
@@ -545,6 +562,51 @@ describe('POST /api/posts/:id/translate D1 cache, providers, permissions, rate l
       assert.equal(rateLimited.status, 429);
     }
     assert.equal(httpCalls.length, 1);
+  });
+
+  it('auto-detects source language for unlabeled posts (language: null) via Workers AI', async () => {
+    const aiInputs: Array<Record<string, unknown>> = [];
+    const mockAi: WorkersAiBinding = {
+      async run(_model, inputs) {
+        aiInputs.push(inputs);
+        const text = String(inputs.text ?? '');
+        return {
+          translated_text: text.replace(
+            'Unlabeled English post with',
+            '未标注语言的英文帖子，含',
+          ),
+        };
+      },
+    };
+
+    const res = await app.fetch(
+      new Request(`http://localhost/api/posts/${unlabeledPostId}/translate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `${USER_SESSION_COOKIE}=${followerToken}`,
+        },
+        body: JSON.stringify({ targetLang: 'zh' }),
+      }),
+      makeEnv({ AI: mockAi }),
+    );
+
+    assert.equal(res.status, 200);
+    const data = (await res.json()) as {
+      postId: string;
+      sourceLang: string | null;
+      targetLang: string;
+      translatedContent: string;
+      cached: boolean;
+    };
+    assert.equal(data.postId, unlabeledPostId);
+    assert.equal(data.sourceLang, null);
+    assert.equal(data.targetLang, 'zh');
+    assert.equal(data.cached, false);
+    assert.match(data.translatedContent, /未标注语言的英文帖子/);
+    assert.match(data.translatedContent, /#AutoDetect/);
+    assert.equal(aiInputs.length, 1);
+    assert.equal('source_lang' in (aiInputs[0] ?? {}), false);
   });
 
   it('cascades deletion of post_translations when deleting a post', async () => {

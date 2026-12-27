@@ -8,6 +8,7 @@ import { extractHashtagsFromContent } from '@shared/hashtags';
 import {
   formatLanguageLabel,
   formatLanguageShortLabel,
+  type PostLanguageCode,
 } from '@shared/languages';
 import {
   formatPinActionLabel,
@@ -106,6 +107,7 @@ import {
   type PostAuthor,
   type PostInteractionTab,
   type PostItem,
+  type PostMentionItem,
   type QuotedPostSummary,
   type ShareChannel,
   type TrendingTopicItem,
@@ -133,7 +135,10 @@ import {
   type PostDetailUpdateMeta,
 } from '@/lib/postDetailOrchestration';
 import { resolvePinnedPostIds } from '@/lib/postSync';
-import { usePostTranslation } from '@/lib/postTranslation';
+import {
+  type TranslatePostFn,
+  usePostTranslation,
+} from '@/lib/postTranslation';
 import { getPostVisibilityOption } from '@/lib/postVisibility';
 import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
@@ -881,6 +886,131 @@ function CommentItemRow({
         </LazySectionBoundary>
       )}
     </li>
+  );
+}
+
+export interface ThreadSiblingPostBodyProps {
+  item: PostItem;
+  preferredLanguages?: readonly PostLanguageCode[] | null;
+  onSelectTag?: (tag: string, e: React.MouseEvent) => void;
+  onSelectMention?: (mention: PostMentionItem) => void;
+  translatePostFn?: TranslatePostFn;
+}
+
+export function ThreadSiblingPostBody({
+  item,
+  preferredLanguages,
+  onSelectTag,
+  onSelectMention,
+  translatePostFn,
+}: ThreadSiblingPostBodyProps) {
+  const postTranslation = usePostTranslation({
+    postId: item.id,
+    content: item.content,
+    language: item.language ?? null,
+    preferredLanguages,
+    translateFn: translatePostFn,
+  });
+
+  const showControls = Boolean(item.language) || postTranslation.canTranslate;
+
+  return (
+    <div className="space-y-2">
+      <p
+        lang={postTranslation.translatedLangAttr}
+        data-testid={
+          postTranslation.isShowingTranslation
+            ? 'thread-sibling-translated-content'
+            : undefined
+        }
+        className="whitespace-pre-wrap break-words text-sm leading-relaxed text-ink-primary"
+      >
+        <HashtagText
+          content={
+            postTranslation.isShowingTranslation && postTranslation.translation
+              ? postTranslation.translation.translatedContent
+              : item.content
+          }
+          mentions={item.mentions}
+          onSelectTag={onSelectTag}
+          onSelectMention={onSelectMention}
+        />
+      </p>
+
+      {postTranslation.isShowingTranslation &&
+        postTranslation.attributionText && (
+          <p
+            data-testid="thread-sibling-translation-meta"
+            className="text-[11px] text-ink-muted"
+          >
+            {postTranslation.attributionText}
+          </p>
+        )}
+
+      {postTranslation.errorMessage && (
+        <div
+          role="status"
+          data-testid="thread-sibling-translation-error"
+          className="flex flex-wrap items-center gap-2 text-[11px] text-danger-fg"
+        >
+          <span>{postTranslation.errorMessage}</span>
+          <button
+            type="button"
+            data-testid="thread-sibling-translation-retry-btn"
+            disabled={postTranslation.isLoading}
+            onClick={(e) => {
+              e.stopPropagation();
+              void postTranslation.toggleTranslation(e);
+            }}
+            className="inline-flex shrink-0 items-center font-medium underline underline-offset-2 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            重试
+          </button>
+        </div>
+      )}
+
+      {showControls && (
+        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          {item.language && (
+            <span
+              data-testid="thread-sibling-language-badge"
+              title={`动态语言：${formatLanguageLabel(item.language)}`}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+            >
+              <Globe className="h-3 w-3 shrink-0" />
+              <span>{formatLanguageShortLabel(item.language)}</span>
+            </span>
+          )}
+          {postTranslation.canTranslate && (
+            <button
+              type="button"
+              data-testid="thread-sibling-translate-btn"
+              disabled={postTranslation.isLoading}
+              aria-pressed={postTranslation.isShowingTranslation}
+              aria-busy={postTranslation.isLoading}
+              aria-label={postTranslation.buttonAriaLabel}
+              onClick={(e) => {
+                e.stopPropagation();
+                void postTranslation.toggleTranslation(e);
+              }}
+              className={cn(
+                'inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60',
+                postTranslation.isShowingTranslation
+                  ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
+                  : 'bg-surface-muted text-accent-text hover:bg-accent-soft/70',
+              )}
+            >
+              {postTranslation.isLoading ? (
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+              ) : (
+                <Languages className="h-3 w-3 shrink-0" />
+              )}
+              <span>{postTranslation.buttonLabel}</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -3027,14 +3157,14 @@ export function PostDetailView({
                         )}
                         {(itemCw.length === 0 || itemCwExpanded) && (
                           <>
-                            <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-ink-primary">
-                              <HashtagText
-                                content={item.content}
-                                mentions={item.mentions}
-                                onSelectTag={handleSelectTag}
-                                onSelectMention={handleSelectMention}
-                              />
-                            </p>
+                            <ThreadSiblingPostBody
+                              item={item}
+                              preferredLanguages={
+                                currentUser?.preferredLanguages
+                              }
+                              onSelectTag={handleSelectTag}
+                              onSelectMention={handleSelectMention}
+                            />
                             {item.poll ? (
                               <LazySectionBoundary
                                 resetKeys={[item.id, item.poll.id]}
@@ -3878,13 +4008,31 @@ export function PostDetailView({
                                               </p>
                                             )}
                                           {postTranslation.errorMessage && (
-                                            <p
+                                            <div
                                               role="status"
                                               data-testid="detail-translation-error"
-                                              className="text-xs text-danger-fg"
+                                              className="flex flex-wrap items-center gap-2 text-xs text-danger-fg"
                                             >
-                                              {postTranslation.errorMessage}
-                                            </p>
+                                              <span>
+                                                {postTranslation.errorMessage}
+                                              </span>
+                                              <button
+                                                type="button"
+                                                data-testid="detail-translation-retry-btn"
+                                                disabled={
+                                                  postTranslation.isLoading
+                                                }
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  void postTranslation.toggleTranslation(
+                                                    e,
+                                                  );
+                                                }}
+                                                className="inline-flex shrink-0 items-center font-medium underline underline-offset-2 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
+                                              >
+                                                重试
+                                              </button>
+                                            </div>
                                           )}
                                         </>
                                       )}
@@ -4222,8 +4370,7 @@ export function PostDetailView({
                     <span>{formatLanguageShortLabel(post.language)}</span>
                   </span>
                 )}
-                {post.language &&
-                  !authorBlocked &&
+                {!authorBlocked &&
                   !authorMuted &&
                   postTranslation.canTranslate && (
                     <button
