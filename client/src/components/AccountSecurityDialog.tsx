@@ -103,6 +103,7 @@ export interface AccountSecurityPanelProps {
   onOpenDataExport?: () => void;
   onNotify?: (message: string, tone?: 'info' | 'success' | 'error') => void;
   onSessionRevokeLoadingChange?: (loading: boolean) => void;
+  onUnsavedRecoveryCodesChange?: (hasUnsaved: boolean) => void;
   onClose?: () => void;
 }
 
@@ -132,6 +133,7 @@ export function AccountSecurityPanel({
   onOpenDataExport,
   onNotify,
   onSessionRevokeLoadingChange,
+  onUnsavedRecoveryCodesChange,
   onClose,
 }: AccountSecurityPanelProps) {
   const [tab, setTab] = React.useState<AccountSecurityTab>(initialTab);
@@ -210,6 +212,10 @@ export function AccountSecurityPanel({
     string[] | null
   >(null);
   const [copiedRecoveryCodes, setCopiedRecoveryCodes] = React.useState(false);
+  const [downloadedRecoveryCodes, setDownloadedRecoveryCodes] =
+    React.useState(false);
+  const [confirmingDismissRecoveryCodes, setConfirmingDismissRecoveryCodes] =
+    React.useState(false);
   const [regenCode, setRegenCode] = React.useState('');
   const [regeneratingCodes, setRegeneratingCodes] = React.useState(false);
   const [disableMethod, setDisableMethod] = React.useState<
@@ -311,6 +317,8 @@ export function AccountSecurityPanel({
       setCopiedSecret(false);
       setOneTimeRecoveryCodes(null);
       setCopiedRecoveryCodes(false);
+      setDownloadedRecoveryCodes(false);
+      setConfirmingDismissRecoveryCodes(false);
       setRegenCode('');
       setDisableMethod('totp');
       setDisableCode('');
@@ -374,6 +382,23 @@ export function AccountSecurityPanel({
     onSessionRevokeLoadingChange?.(sessionRevokeLoading);
   }, [sessionRevokeLoading, onSessionRevokeLoadingChange]);
 
+  const hasUnsavedRecoveryCodes = Boolean(
+    oneTimeRecoveryCodes &&
+      oneTimeRecoveryCodes.length > 0 &&
+      !copiedRecoveryCodes &&
+      !downloadedRecoveryCodes,
+  );
+
+  React.useEffect(() => {
+    onUnsavedRecoveryCodesChange?.(hasUnsavedRecoveryCodes);
+  }, [hasUnsavedRecoveryCodes, onUnsavedRecoveryCodesChange]);
+
+  React.useEffect(() => {
+    return () => {
+      onUnsavedRecoveryCodesChange?.(false);
+    };
+  }, [onUnsavedRecoveryCodesChange]);
+
   const qrSvgData = React.useMemo(() => {
     if (!totpSetup?.otpauthUri) return null;
     try {
@@ -392,6 +417,9 @@ export function AccountSecurityPanel({
   const handleStartTotpSetup = async () => {
     setTwoFactorError(null);
     setOneTimeRecoveryCodes(null);
+    setCopiedRecoveryCodes(false);
+    setDownloadedRecoveryCodes(false);
+    setConfirmingDismissRecoveryCodes(false);
     setStartingTotpSetup(true);
     try {
       const res = await api.setupTotp();
@@ -412,7 +440,7 @@ export function AccountSecurityPanel({
     try {
       await navigator.clipboard.writeText(totpSetup.secret);
       setCopiedSecret(true);
-      onNotify?.('已复制 Base32 手动密钥', 'success');
+      onNotify?.('已复制手动配置密钥', 'success');
       window.setTimeout(() => setCopiedSecret(false), 2000);
     } catch {
       onNotify?.('复制失败，请手动选中密钥复制', 'error');
@@ -434,6 +462,8 @@ export function AccountSecurityPanel({
       setTotpEnableCode('');
       setOneTimeRecoveryCodes(res.recoveryCodes);
       setCopiedRecoveryCodes(false);
+      setDownloadedRecoveryCodes(false);
+      setConfirmingDismissRecoveryCodes(false);
       setTwoFactorStatus((prev) => ({
         enabled: true,
         enabledAt: res.enabledAt,
@@ -456,8 +486,8 @@ export function AccountSecurityPanel({
     try {
       await navigator.clipboard.writeText(oneTimeRecoveryCodes.join('\n'));
       setCopiedRecoveryCodes(true);
+      setConfirmingDismissRecoveryCodes(false);
       onNotify?.('已复制全部 10 个备用恢复码', 'success');
-      window.setTimeout(() => setCopiedRecoveryCodes(false), 2000);
     } catch {
       onNotify?.('复制失败，请手动复制或下载恢复码文件', 'error');
     }
@@ -482,7 +512,27 @@ export function AccountSecurityPanel({
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
+    setDownloadedRecoveryCodes(true);
+    setConfirmingDismissRecoveryCodes(false);
     onNotify?.('已下载备用恢复码文本文件', 'success');
+  };
+
+  const handleDismissRecoveryCodes = () => {
+    if (hasUnsavedRecoveryCodes) {
+      setConfirmingDismissRecoveryCodes(true);
+      return;
+    }
+    setOneTimeRecoveryCodes(null);
+    setCopiedRecoveryCodes(false);
+    setDownloadedRecoveryCodes(false);
+    setConfirmingDismissRecoveryCodes(false);
+  };
+
+  const handleConfirmDismissRecoveryCodes = () => {
+    setOneTimeRecoveryCodes(null);
+    setCopiedRecoveryCodes(false);
+    setDownloadedRecoveryCodes(false);
+    setConfirmingDismissRecoveryCodes(false);
   };
 
   const handleRegenerateRecoveryCodes = async (e: React.FormEvent) => {
@@ -499,6 +549,8 @@ export function AccountSecurityPanel({
       setRegenCode('');
       setOneTimeRecoveryCodes(res.recoveryCodes);
       setCopiedRecoveryCodes(false);
+      setDownloadedRecoveryCodes(false);
+      setConfirmingDismissRecoveryCodes(false);
       setTwoFactorStatus((prev) =>
         prev
           ? { ...prev, recoveryCodesRemaining: res.recoveryCodesRemaining }
@@ -538,6 +590,9 @@ export function AccountSecurityPanel({
       setDisableCode('');
       setDisableMethod('totp');
       setOneTimeRecoveryCodes(null);
+      setCopiedRecoveryCodes(false);
+      setDownloadedRecoveryCodes(false);
+      setConfirmingDismissRecoveryCodes(false);
       setTotpSetup(null);
       setTwoFactorStatus((prev) => ({
         enabled: false,
@@ -1111,8 +1166,11 @@ export function AccountSecurityPanel({
               </div>
 
               {twoFactorStatus?.configured === false && !twoFactorEnabled && (
-                <Banner variant="warning">
-                  站点尚未配置双因素认证加密密钥（TOTP_ENCRYPTION_KEY），暂不可开启双重验证。
+                <Banner
+                  variant="warning"
+                  data-testid="two-factor-unconfigured-banner"
+                >
+                  当前站点暂未开放双重验证功能，请联系站点管理员完成配置。
                 </Banner>
               )}
 
@@ -1177,20 +1235,69 @@ export function AccountSecurityPanel({
                         onClick={handleDownloadRecoveryCodes}
                         className="h-8 text-xs"
                       >
-                        <Download className="h-3.5 w-3.5" />
-                        下载 .txt 文件
+                        {downloadedRecoveryCodes ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                        {downloadedRecoveryCodes
+                          ? '已下载 .txt 文件'
+                          : '下载 .txt 文件'}
                       </Button>
                     </div>
                     <Button
                       type="button"
                       size="sm"
                       data-testid="dismiss-recovery-codes-btn"
-                      onClick={() => setOneTimeRecoveryCodes(null)}
+                      onClick={handleDismissRecoveryCodes}
                       className="h-8 text-xs"
                     >
                       我已妥善保存
                     </Button>
                   </div>
+
+                  {confirmingDismissRecoveryCodes &&
+                    hasUnsavedRecoveryCodes && (
+                      <div
+                        data-testid="recovery-codes-dismiss-confirm"
+                        role="alert"
+                        className="space-y-2.5 rounded-xl border border-danger-border bg-danger-bg/60 p-3 text-xs text-danger-fg"
+                      >
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle
+                            className="mt-0.5 h-4 w-4 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <p className="leading-relaxed">
+                            尚未复制或下载恢复码，关闭后将无法再次查看。建议先点击上方按钮备份，或确认已通过其他方式妥善记录。
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            data-testid="cancel-dismiss-recovery-codes-btn"
+                            onClick={() =>
+                              setConfirmingDismissRecoveryCodes(false)
+                            }
+                            className="h-7 text-xs"
+                          >
+                            返回备份
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            size="sm"
+                            data-testid="confirm-dismiss-recovery-codes-btn"
+                            onClick={handleConfirmDismissRecoveryCodes}
+                            className="h-7 text-xs"
+                          >
+                            确认已记录，关闭卡片
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                 </div>
               )}
 
@@ -1206,8 +1313,8 @@ export function AccountSecurityPanel({
                       第 1 步：使用验证器扫描二维码或手动输入密钥
                     </h3>
                     <p className="text-xs text-ink-secondary">
-                      打开 1Password、Google Authenticator、Aegis 或其他支持 RFC
-                      6238 的验证器应用扫描下方二维码。
+                      打开常见的身份验证器应用（如 1Password、Google
+                      Authenticator、Aegis）扫描下方二维码。
                     </p>
                   </div>
 
@@ -1236,7 +1343,7 @@ export function AccountSecurityPanel({
                     <div className="min-w-0 flex-1 space-y-2.5">
                       <div className="space-y-1">
                         <p className="text-[11px] font-semibold text-ink-muted">
-                          手动输入密钥（Base32）
+                          无法扫码？手动输入配置密钥
                         </p>
                         <div className="flex items-center gap-2 rounded-xl border border-line-subtle bg-surface-muted/60 px-3 py-2">
                           <code
@@ -1262,10 +1369,18 @@ export function AccountSecurityPanel({
                           </Button>
                         </div>
                       </div>
-                      <p className="text-[11px] text-ink-muted">
-                        账号标识：{totpSetup.accountName} · 算法：SHA1 ·
-                        周期：30 秒 · 位数：6 位
-                      </p>
+                      <details
+                        data-testid="totp-advanced-params"
+                        className="rounded-xl border border-line-subtle bg-surface-muted/40 px-3 py-2 text-[11px] text-ink-muted"
+                      >
+                        <summary className="cursor-pointer select-none font-medium text-ink-secondary hover:text-ink-primary">
+                          手动配置高级参数
+                        </summary>
+                        <p className="mt-1.5 leading-relaxed">
+                          账号标识：{totpSetup.accountName} · 算法：SHA1 ·
+                          周期：30 秒 · 位数：6 位
+                        </p>
+                      </details>
                     </div>
                   </div>
 
@@ -2110,45 +2225,79 @@ export function AccountSecurityDialog({
   onNotify,
 }: AccountSecurityDialogProps) {
   const [sessionRevokeLoading, setSessionRevokeLoading] = React.useState(false);
+  const [hasUnsavedRecoveryCodes, setHasUnsavedRecoveryCodes] =
+    React.useState(false);
+  const [closeConfirmOpen, setCloseConfirmOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!open) {
+      setCloseConfirmOpen(false);
+      setHasUnsavedRecoveryCodes(false);
+    }
+  }, [open]);
 
   if (!user) return null;
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen && sessionRevokeLoading) return;
-        onOpenChange(nextOpen);
-      }}
-    >
-      <SettingsDialogContent
-        data-testid="account-security-dialog"
-        className="sm:max-w-xl"
+    <>
+      <Dialog
+        open={open}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            if (sessionRevokeLoading) return;
+            if (hasUnsavedRecoveryCodes) {
+              setCloseConfirmOpen(true);
+              return;
+            }
+          }
+          onOpenChange(nextOpen);
+        }}
       >
-        <DialogHeader className="shrink-0 pr-8">
-          <div className="mb-1 inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-accent text-accent-foreground">
-            <ShieldCheck className="h-5 w-5" />
-          </div>
-          <DialogTitle>账号与安全中心</DialogTitle>
-          <DialogDescription>
-            管理当前账号的活跃登录设备、双重验证、绑定邮箱，或执行临时停用与永久注销。
-          </DialogDescription>
-        </DialogHeader>
+        <SettingsDialogContent
+          data-testid="account-security-dialog"
+          className="sm:max-w-xl"
+        >
+          <DialogHeader className="shrink-0 pr-8">
+            <div className="mb-1 inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-accent text-accent-foreground">
+              <ShieldCheck className="h-5 w-5" />
+            </div>
+            <DialogTitle>账号与安全中心</DialogTitle>
+            <DialogDescription>
+              管理当前账号的活跃登录设备、双重验证、绑定邮箱，或执行临时停用与永久注销。
+            </DialogDescription>
+          </DialogHeader>
 
-        <SettingsDialogBody className="mt-4">
-          <AccountSecurityPanel
-            active={open}
-            user={user}
-            initialTab={initialTab}
-            onEmailUpdated={onEmailUpdated}
-            onAccountClosed={onAccountClosed}
-            onOpenDataExport={onOpenDataExport}
-            onNotify={onNotify}
-            onSessionRevokeLoadingChange={setSessionRevokeLoading}
-            onClose={() => onOpenChange(false)}
-          />
-        </SettingsDialogBody>
-      </SettingsDialogContent>
-    </Dialog>
+          <SettingsDialogBody className="mt-4">
+            <AccountSecurityPanel
+              active={open}
+              user={user}
+              initialTab={initialTab}
+              onEmailUpdated={onEmailUpdated}
+              onAccountClosed={onAccountClosed}
+              onOpenDataExport={onOpenDataExport}
+              onNotify={onNotify}
+              onSessionRevokeLoadingChange={setSessionRevokeLoading}
+              onUnsavedRecoveryCodesChange={setHasUnsavedRecoveryCodes}
+              onClose={() => onOpenChange(false)}
+            />
+          </SettingsDialogBody>
+        </SettingsDialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={closeConfirmOpen}
+        onOpenChange={setCloseConfirmOpen}
+        testId="recovery-codes-close-confirm-dialog"
+        title="尚未备份一次性备用恢复码"
+        description="尚未复制或下载恢复码，关闭后将无法再次查看。当手机丢失或验证器不可用时，备用恢复码是找回账号的重要凭据。"
+        cancelLabel="返回保存"
+        confirmLabel="仍要关闭并放弃查看"
+        variant="destructive"
+        onConfirm={() => {
+          setCloseConfirmOpen(false);
+          onOpenChange(false);
+        }}
+      />
+    </>
   );
 }

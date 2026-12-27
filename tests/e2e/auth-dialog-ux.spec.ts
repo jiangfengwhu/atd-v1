@@ -138,4 +138,76 @@ test.describe('AuthDialog copy, per-email cooldown, validation, and OTP UX', () 
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('shows live 2FA countdown, urgent state under 60s, disables submit on expiry, and preserves email on return', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.route('**/api/auth/send-code', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          expiresInSeconds: 600,
+          deliveryMode: 'dev_fallback',
+          devCode: '123456',
+        }),
+      });
+    });
+
+    await page.route('**/api/auth/verify-code', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          requiresTwoFactor: true,
+          challengeToken: 'mock-2fa-token',
+          expiresInSeconds: 3,
+        }),
+      });
+    });
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+
+    await page.getByRole('button', { name: '登录 / 注册' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+
+    const targetEmail = makeEmail('mfa-countdown');
+    await dialog.locator('#auth-email').fill(targetEmail);
+    await dialog.getByRole('button', { name: '获取验证码' }).click();
+    await dialog.getByRole('button', { name: '一键填入' }).click();
+    await dialog.getByRole('button', { name: '验证并登录' }).click();
+
+    await expect(dialog.getByTestId('auth-2fa-form')).toBeVisible();
+    const countdown = dialog.getByTestId('auth-2fa-countdown');
+    await expect(countdown).toBeVisible();
+    // Under 60s -> urgent warning styling
+    await expect(countdown).toHaveAttribute('data-urgent', 'true');
+    await expect(countdown).toContainText(/00:0[1-3]/);
+    await expect(dialog.getByTestId('auth-2fa-submit-btn')).toBeEnabled();
+
+    // Wait for challenge to expire (3s + buffer)
+    await expect(dialog.getByTestId('auth-2fa-expired-banner')).toBeVisible({
+      timeout: 7000,
+    });
+    await expect(countdown).toHaveAttribute('data-expired', 'true');
+    await expect(countdown).toContainText('00:00');
+    await expect(dialog.getByTestId('auth-2fa-submit-btn')).toBeDisabled();
+
+    if (shouldCapture) {
+      await page.screenshot({ path: '/tmp/auth-2fa-expired.png' });
+    }
+
+    // One-click return preserves the entered email address
+    await dialog.getByTestId('auth-2fa-expired-retry-btn').click();
+    await expect(dialog.getByTestId('auth-2fa-form')).toBeHidden();
+    await expect(dialog.locator('#auth-email')).toHaveValue(targetEmail);
+
+    expect(pageErrors).toEqual([]);
+  });
 });

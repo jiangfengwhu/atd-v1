@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Clock,
   KeyRound,
   Loader2,
   Mail,
@@ -35,6 +36,13 @@ function isValidEmail(email: string): boolean {
   return (
     trimmed.length >= 3 && trimmed.length <= 254 && EMAIL_REGEX.test(trimmed)
   );
+}
+
+function formatCountdownMmSs(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const minutes = Math.floor(safe / 60);
+  const seconds = safe % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
 export interface AuthDialogProps {
@@ -101,9 +109,18 @@ export function AuthDialog({
   const hasAnyActiveCooldown = Object.values(cooldownUntilByEmail).some(
     (until) => until > nowMs,
   );
+  const mfaRemainingSec = mfaChallenge
+    ? Math.max(0, Math.ceil((mfaChallenge.expiresAtMs - nowMs) / 1000))
+    : 0;
+  const isMfaExpired = Boolean(mfaChallenge && mfaRemainingSec === 0);
+  const isMfaExpiringSoon = Boolean(
+    mfaChallenge && mfaRemainingSec > 0 && mfaRemainingSec < 60,
+  );
+  const hasActiveMfaChallenge = Boolean(mfaChallenge && mfaRemainingSec > 0);
+  const hasActiveTimer = hasAnyActiveCooldown || hasActiveMfaChallenge;
 
   React.useEffect(() => {
-    if (!hasAnyActiveCooldown) return;
+    if (!hasActiveTimer) return;
     const timer = window.setInterval(() => {
       const now = Date.now();
       setNowMs(now);
@@ -121,7 +138,7 @@ export function AuthDialog({
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [hasAnyActiveCooldown]);
+  }, [hasActiveTimer]);
 
   React.useEffect(() => {
     if (!open) {
@@ -248,6 +265,8 @@ export function AuthDialog({
         nickname: trimmedNickname || undefined,
       });
       if ('requiresTwoFactor' in res && res.requiresTwoFactor) {
+        const now = Date.now();
+        setNowMs(now);
         setCode('');
         setDevCode(null);
         setDeliveryHint(null);
@@ -257,7 +276,7 @@ export function AuthDialog({
         setMfaChallenge({
           challengeToken: res.challengeToken,
           email: trimmedEmail,
-          expiresAtMs: Date.now() + res.expiresInSeconds * 1000,
+          expiresAtMs: now + res.expiresInSeconds * 1000,
         });
         return;
       }
@@ -282,9 +301,19 @@ export function AuthDialog({
     }
   };
 
+  const handleReturnToEmailStep = () => {
+    if (mfaChallenge?.email) {
+      setEmail(mfaChallenge.email);
+    }
+    setMfaChallenge(null);
+    setMfaCode('');
+    setMfaMethod('totp');
+    setError(null);
+  };
+
   const handleVerifyMfa = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!mfaChallenge) return;
+    if (!mfaChallenge || isMfaExpired) return;
     setError(null);
     const trimmed = mfaCode.trim();
     if (mfaMethod === 'totp') {
@@ -361,6 +390,54 @@ export function AuthDialog({
             className="mt-4 space-y-4"
             data-testid="auth-2fa-form"
           >
+            <div
+              data-testid="auth-2fa-countdown"
+              data-urgent={isMfaExpiringSoon ? 'true' : 'false'}
+              data-expired={isMfaExpired ? 'true' : 'false'}
+              role="status"
+              aria-live="polite"
+              className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs font-medium transition ${
+                isMfaExpired
+                  ? 'border-danger-border bg-danger-bg/60 text-danger-fg'
+                  : isMfaExpiringSoon
+                    ? 'border-warning-border bg-warning-bg/80 text-warning-fg'
+                    : 'border-line-subtle bg-surface-muted/60 text-ink-secondary'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                {isMfaExpired
+                  ? '本次双重验证已超时'
+                  : isMfaExpiringSoon
+                    ? '验证即将过期，请尽快完成'
+                    : '本次验证剩余有效时间'}
+              </span>
+              <span className="font-mono font-bold tabular-nums">
+                {formatCountdownMmSs(mfaRemainingSec)}
+              </span>
+            </div>
+
+            {isMfaExpired && (
+              <Banner
+                variant="danger"
+                data-testid="auth-2fa-expired-banner"
+                className="space-y-2"
+              >
+                <p>本次双重验证已过期，请重新验证邮箱。</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="auth-2fa-expired-retry-btn"
+                  onClick={handleReturnToEmailStep}
+                  className="h-8 text-xs"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  重新获取邮箱验证码
+                </Button>
+              </Banner>
+            )}
+
             <div className="grid grid-cols-2 gap-1 rounded-xl border border-line-subtle bg-surface-muted p-1">
               <button
                 type="button"
@@ -457,7 +534,7 @@ export function AuthDialog({
                 variant="gradient"
                 data-testid="auth-2fa-submit-btn"
                 className="h-11 w-full rounded-xl text-sm"
-                disabled={verifyingMfa}
+                disabled={verifyingMfa || isMfaExpired}
               >
                 {verifyingMfa ? (
                   <>
@@ -474,12 +551,7 @@ export function AuthDialog({
                 data-testid="auth-2fa-back-btn"
                 className="h-9 w-full rounded-xl text-xs text-ink-secondary"
                 disabled={verifyingMfa}
-                onClick={() => {
-                  setMfaChallenge(null);
-                  setMfaCode('');
-                  setMfaMethod('totp');
-                  setError(null);
-                }}
+                onClick={handleReturnToEmailStep}
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 返回重新获取邮箱验证码
