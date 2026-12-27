@@ -916,6 +916,7 @@ function buildDedupedRepostFeedQuery(options: {
   fromClause: string;
   whereClause: string;
   useWindowCount: boolean;
+  includeViewerState: boolean;
   includeBranchCounts?: boolean;
 }): string {
   const {
@@ -923,11 +924,12 @@ function buildDedupedRepostFeedQuery(options: {
     fromClause,
     whereClause,
     useWindowCount,
+    includeViewerState,
     includeBranchCounts = false,
   } = options;
   return `${cteSql}\n${buildPostSelectQuery({
     fromClause,
-    includeViewerState: true,
+    includeViewerState,
     contentMode: 'list',
     extraSelectSql: [
       'de.repost_user_id AS reposted_by_id,',
@@ -1038,14 +1040,12 @@ function buildDedupedFeedQueryPlan(
   } = options;
 
   const canBoundBranches =
-    !tag &&
-    !parsedSearch.hasFilters &&
-    !parsedSearch.requireCurrentUser &&
-    viewerSafety !== null;
+    !tag && !parsedSearch.hasFilters && !parsedSearch.requireCurrentUser;
+  const includeViewerState = Boolean(userId);
 
   const fromSql = tag
-    ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
-    : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
+    ? 'FROM deduped_events de CROSS JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
+    : 'FROM deduped_events de CROSS JOIN posts p ON p.id = de.post_id';
 
   const { cteSql: unboundedCte, cteBindings: unboundedCteBindings } =
     buildUnboundedCte();
@@ -1054,8 +1054,11 @@ function buildDedupedFeedQueryPlan(
     fromClause: fromSql,
     whereClause: whereSql,
     useWindowCount,
+    includeViewerState,
   });
-  const viewerStateBindings = [userId, userId, userId, userId];
+  const viewerStateBindings = includeViewerState
+    ? [userId, userId, userId, userId]
+    : [];
   const unboundedBindings: (string | number)[] = [
     ...unboundedCteBindings,
     ...viewerStateBindings,
@@ -1067,13 +1070,13 @@ function buildDedupedFeedQueryPlan(
   if (canBoundBranches) {
     const commonPostBranchClauses = [
       ...(excludeReplies ? ['p.parent_post_id IS NULL'] : []),
-      ...viewerSafety.clauses,
+      ...(viewerSafety ? viewerSafety.clauses : []),
       ...(viewerHiddenPosts ? viewerHiddenPosts.clauses : []),
       ...(viewerMutedWords ? viewerMutedWords.clauses : []),
       ...(viewerLanguageFilter ? viewerLanguageFilter.clauses : []),
     ];
     const commonPostBranchParams = [
-      ...viewerSafety.params,
+      ...(viewerSafety ? viewerSafety.params : []),
       ...(viewerHiddenPosts ? viewerHiddenPosts.params : []),
       ...(viewerMutedWords ? viewerMutedWords.params : []),
       ...(viewerLanguageFilter ? viewerLanguageFilter.params : []),
@@ -1100,6 +1103,7 @@ function buildDedupedFeedQueryPlan(
         fromClause: fromSql,
         whereClause: '',
         useWindowCount,
+        includeViewerState,
         includeBranchCounts: true,
       }),
       listBindings: [
@@ -1544,7 +1548,7 @@ postRoutes.get('/', async (c) => {
     let listBindings: (string | number)[];
 
     if (listId) {
-      const effectiveRepliesPolicy = listRepliesPolicy ?? 'list';
+      const effectiveRepliesPolicy = listRepliesPolicy ?? 'none';
       const listRepliesFilterClause =
         effectiveRepliesPolicy === 'none'
           ? 'p.parent_post_id IS NULL'
@@ -1688,15 +1692,15 @@ postRoutes.get('/', async (c) => {
         buildUnboundedCte: () => ({
           cteSql: `WITH list_events AS (
       SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
-      FROM posts p
-      JOIN user_list_members ulm ON ulm.member_user_id = p.author_id AND ulm.list_id = ?
-      WHERE ${listPostVisibilityClause} AND ${listRepliesFilterClause}
+      FROM user_list_members ulm
+      CROSS JOIN posts p ON p.author_id = ulm.member_user_id
+      WHERE ulm.list_id = ? AND ${listPostVisibilityClause} AND ${listRepliesFilterClause}
       UNION ALL
       SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost, 1 AS branch_type, NULL AS matched_topic_tag
-      FROM post_reposts pr
-      JOIN user_list_members ulm ON ulm.member_user_id = pr.user_id AND ulm.list_id = ?
+      FROM user_list_members ulm
+      CROSS JOIN post_reposts pr ON pr.user_id = ulm.member_user_id
       JOIN posts p ON p.id = pr.post_id
-      WHERE ${unboundedRepostSafetyClauses.join(' AND ')}
+      WHERE ulm.list_id = ? AND ${unboundedRepostSafetyClauses.join(' AND ')}
     ),
     ${buildDedupedEventsCteSuffix('list_events')}`,
           cteBindings: [
@@ -1758,7 +1762,7 @@ postRoutes.get('/', async (c) => {
       FROM (
         SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost, 1 AS branch_type, NULL AS matched_topic_tag
         FROM user_list_members ulm
-        JOIN post_reposts pr ON pr.user_id = ulm.member_user_id
+        CROSS JOIN post_reposts pr ON pr.user_id = ulm.member_user_id
         JOIN posts p ON p.id = pr.post_id
         WHERE ulm.list_id = ? AND ${repostBranchClauses.join(' AND ')}
         ORDER BY pr.created_at DESC, pr.post_id DESC
