@@ -600,4 +600,210 @@ describe('GET /api/posts/:id and GET /api/posts/:id/comments pagination helpers'
       assert.equal(res.status, 400, `Expected 400 for ${url}`);
     }
   });
+
+  it('locates deep-page comments/replies via GET /:id/comments/:commentId/context while enforcing safety filters and private post access', async () => {
+    interface CommentContextResponse {
+      status: 'visible' | 'hidden_reply' | 'hidden_top_level' | 'not_found';
+      comment: CommentItem | null;
+      targetCommentId: string;
+      parentCommentId: string | null;
+    }
+
+    // 1. Missing post short-circuits with 404 in 1 D1 batch round-trip
+    const missingCounter: QueryCounter = {
+      batchCalls: 0,
+      singleCalls: 0,
+      roundTrips: 0,
+    };
+    const missingPostRes = await app.fetch(
+      new Request(
+        `http://127.0.0.1/api/posts/${missingPostId}/comments/${commentDefs[0].id}/context`,
+      ),
+      { DB: createCountingD1(rawDb, missingCounter) } as never,
+    );
+    assert.equal(missingPostRes.status, 404);
+    assert.deepEqual(await missingPostRes.json(), { error: '帖子不存在' });
+    assert.equal(missingCounter.batchCalls, 1);
+    assert.equal(missingCounter.singleCalls, 0);
+
+    // 2. Deep-page visible top-level comment (c5, beyond page 1)
+    const deepRes = await app.fetch(
+      new Request(
+        `http://127.0.0.1/api/posts/${postWithCommentsId}/comments/${commentDefs[5].id}/context`,
+        { headers: { cookie: viewerCookie } },
+      ),
+      { DB: rawDb } as never,
+    );
+    assert.equal(deepRes.status, 200);
+    const deepBody = (await deepRes.json()) as CommentContextResponse;
+    assert.equal(deepBody.status, 'visible');
+    assert.equal(deepBody.targetCommentId, commentDefs[5].id);
+    assert.equal(deepBody.parentCommentId, null);
+    assert.equal(deepBody.comment?.id, commentDefs[5].id);
+
+    // 3. Visible reply returns parent comment with blocked replies stripped for viewer
+    const replyRes = await app.fetch(
+      new Request(
+        `http://127.0.0.1/api/posts/${postWithCommentsId}/comments/${prefix}_r1/context`,
+        { headers: { cookie: viewerCookie } },
+      ),
+      { DB: rawDb } as never,
+    );
+    assert.equal(replyRes.status, 200);
+    const replyBody = (await replyRes.json()) as CommentContextResponse;
+    assert.equal(replyBody.status, 'visible');
+    assert.equal(replyBody.targetCommentId, `${prefix}_r1`);
+    assert.equal(replyBody.parentCommentId, commentDefs[0].id);
+    assert.equal(replyBody.comment?.id, commentDefs[0].id);
+    assert.deepEqual(
+      replyBody.comment?.replies.map((rp) => rp.id),
+      [`${prefix}_r1`],
+    );
+
+    // 4. Deleted / nonexistent comment returns 200 status='not_found'
+    const deletedRes = await app.fetch(
+      new Request(
+        `http://127.0.0.1/api/posts/${postWithCommentsId}/comments/${prefix}_deleted/context`,
+        { headers: { cookie: viewerCookie } },
+      ),
+      { DB: rawDb } as never,
+    );
+    assert.equal(deletedRes.status, 200);
+    assert.deepEqual(await deletedRes.json(), {
+      status: 'not_found',
+      comment: null,
+      targetCommentId: `${prefix}_deleted`,
+      parentCommentId: null,
+    });
+
+    // 5. Blocked/muted author comments & blocked reply return not_found for viewer (visible to guest)
+    for (const filteredId of [
+      commentDefs[1].id,
+      commentDefs[3].id,
+      `${prefix}_r2`,
+    ]) {
+      const viewerFilteredRes = await app.fetch(
+        new Request(
+          `http://127.0.0.1/api/posts/${postWithCommentsId}/comments/${filteredId}/context`,
+          { headers: { cookie: viewerCookie } },
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(viewerFilteredRes.status, 200);
+      const viewerFilteredBody =
+        (await viewerFilteredRes.json()) as CommentContextResponse;
+      assert.equal(viewerFilteredBody.status, 'not_found');
+      assert.equal(viewerFilteredBody.comment, null);
+
+      const guestRes = await app.fetch(
+        new Request(
+          `http://127.0.0.1/api/posts/${postWithCommentsId}/comments/${filteredId}/context`,
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(guestRes.status, 200);
+      const guestBody = (await guestRes.json()) as CommentContextResponse;
+      assert.equal(guestBody.status, 'visible');
+      assert.ok(guestBody.comment);
+    }
+
+    // 6. Muted-word filtering hides matching comment from viewer
+    const mutedWordId = `${prefix}_mw_1`;
+    await rawDb
+      .prepare(
+        `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at)
+         VALUES (?, ?, 'comment 5', 'both', 'all', 'hide', '["home","discover","profile"]', 0, NULL, '2026-03-01T00:00:00.000Z')`,
+      )
+      .bind(mutedWordId, viewerId)
+      .run();
+    try {
+      const mutedWordRes = await app.fetch(
+        new Request(
+          `http://127.0.0.1/api/posts/${postWithCommentsId}/comments/${commentDefs[5].id}/context`,
+          { headers: { cookie: viewerCookie } },
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(mutedWordRes.status, 200);
+      const mutedWordBody =
+        (await mutedWordRes.json()) as CommentContextResponse;
+      assert.equal(mutedWordBody.status, 'not_found');
+      assert.equal(mutedWordBody.comment, null);
+    } finally {
+      await rawDb
+        .prepare('DELETE FROM user_muted_words WHERE id = ?')
+        .bind(mutedWordId)
+        .run();
+    }
+
+    // 7. Followers-only private post enforces checkPostViewAccess (404 when unauthorized)
+    const privatePostId = `${prefix}_private_post`;
+    const privateCommentId = `${prefix}_private_c1`;
+    await rawDb.batch([
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, 'Followers only post', '', '[]', 'followers', 0, 1, '2026-03-01T00:00:00.000Z', '2026-03-01T00:00:00.000Z')`,
+        )
+        .bind(privatePostId, authorId),
+      rawDb
+        .prepare(
+          `INSERT INTO comments (id, post_id, author_id, content, created_at)
+           VALUES (?, ?, ?, 'Private post comment', '2026-03-01T00:01:00.000Z')`,
+        )
+        .bind(privateCommentId, privatePostId, authorId),
+    ]);
+    try {
+      const unauthPrivateRes = await app.fetch(
+        new Request(
+          `http://127.0.0.1/api/posts/${privatePostId}/comments/${privateCommentId}/context`,
+          { headers: { cookie: viewerCookie } },
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(unauthPrivateRes.status, 404);
+      assert.equal(
+        unauthPrivateRes.headers.get('cache-control'),
+        'private, no-store',
+      );
+      assert.deepEqual(await unauthPrivateRes.json(), { error: '帖子不存在' });
+
+      // After viewer follows author, context is accessible with private cache headers
+      await rawDb
+        .prepare(
+          `INSERT INTO user_follows (follower_id, following_id, created_at)
+           VALUES (?, ?, '2026-03-01T00:00:00.000Z')`,
+        )
+        .bind(viewerId, authorId)
+        .run();
+      const authPrivateRes = await app.fetch(
+        new Request(
+          `http://127.0.0.1/api/posts/${privatePostId}/comments/${privateCommentId}/context`,
+          { headers: { cookie: viewerCookie } },
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(authPrivateRes.status, 200);
+      assert.equal(
+        authPrivateRes.headers.get('cache-control'),
+        'private, no-store',
+      );
+      const authPrivateBody =
+        (await authPrivateRes.json()) as CommentContextResponse;
+      assert.equal(authPrivateBody.status, 'visible');
+      assert.equal(authPrivateBody.comment?.id, privateCommentId);
+    } finally {
+      await rawDb.batch([
+        rawDb
+          .prepare(
+            'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+          )
+          .bind(viewerId, authorId),
+        rawDb
+          .prepare('DELETE FROM comments WHERE post_id = ?')
+          .bind(privatePostId),
+        rawDb.prepare('DELETE FROM posts WHERE id = ?').bind(privatePostId),
+      ]);
+    }
+  });
 });

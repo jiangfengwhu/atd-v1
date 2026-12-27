@@ -6,6 +6,7 @@ import type {
 import { type Context, Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import {
+  type CommentContextStatus,
   type CommentSortMode,
   DEFAULT_COMMENT_SORT,
   isValidCommentSort,
@@ -3635,6 +3636,196 @@ postRoutes.get('/:id/comments', async (c) => {
   });
 
   return c.json(commentPage);
+});
+
+postRoutes.get('/:id/comments/:commentId/context', async (c) => {
+  const postId = c.req.param('id');
+  const commentId = c.req.param('commentId');
+
+  const nowIso = new Date().toISOString();
+  const {
+    user,
+    hasActiveHideMutedWords: viewerHasActiveMutedWords,
+    moderationListGate,
+  } = await getSessionUserForFeed(c, nowIso);
+
+  const commentSafety = user
+    ? buildAuthorVisibilityFilter(
+        'c.author_id',
+        user.id,
+        nowIso,
+        moderationListGate,
+      )
+    : null;
+  if (commentSafety && user && viewerHasActiveMutedWords) {
+    const mutedWords = buildCommentMutedWordsFilter('c', user.id, nowIso);
+    commentSafety.clauses.push(...mutedWords.clauses);
+    commentSafety.params.push(...mutedWords.params);
+  }
+  const commentSafetySql = commentSafety
+    ? ` AND ${commentSafety.clauses.join(' AND ')}`
+    : '';
+  const commentSafetyParams = commentSafety ? commentSafety.params : [];
+
+  const replySafety = user
+    ? buildAuthorVisibilityFilter(
+        'r.author_id',
+        user.id,
+        nowIso,
+        moderationListGate,
+      )
+    : null;
+  if (replySafety && user && viewerHasActiveMutedWords) {
+    const mutedWords = buildCommentMutedWordsFilter('r', user.id, nowIso);
+    replySafety.clauses.push(...mutedWords.clauses);
+    replySafety.params.push(...mutedWords.params);
+  }
+  const replySafetySql = replySafety
+    ? ` AND ${replySafety.clauses.join(' AND ')}`
+    : '';
+  const replySafetyParams = replySafety ? replySafety.params : [];
+
+  const postExistsStmt = c.env.DB.prepare(
+    'SELECT id, author_id, visibility FROM posts WHERE id = ? LIMIT 1',
+  ).bind(postId);
+
+  const topCommentStmt = c.env.DB.prepare(
+    `SELECT c.id, c.post_id, c.content, c.created_at,
+            COALESCE(c.hidden_by_author, 0) AS hidden_by_author,
+            c.hidden_at,
+            u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+            COALESCE(up.avatar_url, '') AS author_avatar_url,
+            CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+            COALESCE(oa.badge_label, '') AS author_official_badge
+     FROM comments c
+     JOIN users u ON u.id = c.author_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN official_accounts oa ON oa.user_id = u.id
+     WHERE c.post_id = ? AND c.id = ?${commentSafetySql}
+     LIMIT 1`,
+  ).bind(postId, commentId, ...commentSafetyParams);
+
+  const replyParentStmt = c.env.DB.prepare(
+    `SELECT c.id, c.post_id, c.content, c.created_at,
+            COALESCE(c.hidden_by_author, 0) AS hidden_by_author,
+            c.hidden_at,
+            u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+            COALESCE(up.avatar_url, '') AS author_avatar_url,
+            CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+            COALESCE(oa.badge_label, '') AS author_official_badge,
+            COALESCE(r.hidden_by_author, 0) AS target_reply_hidden_by_author
+     FROM comment_replies r
+     JOIN comments c ON c.id = r.comment_id AND c.post_id = r.post_id
+     JOIN users u ON u.id = c.author_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN official_accounts oa ON oa.user_id = u.id
+     WHERE r.post_id = ? AND r.id = ?${replySafetySql}${commentSafetySql}
+     LIMIT 1`,
+  ).bind(postId, commentId, ...replySafetyParams, ...commentSafetyParams);
+
+  const [postExistsRes, topCommentRes, replyParentRes] = await c.env.DB.batch([
+    postExistsStmt,
+    topCommentStmt,
+    replyParentStmt,
+  ]);
+
+  const postExistsRow = postExistsRes.results?.[0] as
+    | { id: string; author_id: string; visibility?: string | null }
+    | undefined;
+  if (!postExistsRow) {
+    return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  const postVisibility = normalizePostVisibility(postExistsRow.visibility);
+  if (postVisibility === 'followers') {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: postExistsRow.author_id,
+      visibility: postVisibility,
+      viewerId: user?.id ?? null,
+    });
+    if (!canView) {
+      c.header('Vary', 'Cookie');
+      c.header('Cache-Control', 'private, no-store');
+      return c.json({ error: '帖子不存在' }, 404);
+    }
+  }
+  if (postVisibility !== 'public') {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
+  }
+
+  const topCommentRow = topCommentRes.results?.[0] as CommentRow | undefined;
+  const replyParentRow = replyParentRes.results?.[0] as
+    | (CommentRow & { target_reply_hidden_by_author?: number | null })
+    | undefined;
+
+  const matchedTopLevelRow = topCommentRow ?? replyParentRow ?? null;
+  if (!matchedTopLevelRow) {
+    return c.json({
+      status: 'not_found' satisfies CommentContextStatus,
+      comment: null,
+      targetCommentId: commentId,
+      parentCommentId: null,
+    });
+  }
+
+  const [hydratedComment] = await hydrateCommentPage(
+    c.env.DB,
+    postId,
+    [matchedTopLevelRow],
+    user?.id,
+    {
+      viewerHasActiveMutedWords,
+      moderationListGate,
+      nowIso,
+    },
+  );
+
+  if (!hydratedComment) {
+    return c.json({
+      status: 'not_found' satisfies CommentContextStatus,
+      comment: null,
+      targetCommentId: commentId,
+      parentCommentId: null,
+    });
+  }
+
+  let status: CommentContextStatus;
+  let parentCommentId: string | null = null;
+  if (topCommentRow) {
+    status = hydratedComment.hiddenByAuthor ? 'hidden_top_level' : 'visible';
+  } else {
+    parentCommentId = hydratedComment.id;
+    const matchedReply = hydratedComment.replies.find(
+      (rp) => rp.id === commentId,
+    );
+    if (!matchedReply) {
+      return c.json({
+        status: 'not_found' satisfies CommentContextStatus,
+        comment: null,
+        targetCommentId: commentId,
+        parentCommentId: null,
+      });
+    }
+    if (hydratedComment.hiddenByAuthor) {
+      status = 'hidden_top_level';
+    } else if (
+      matchedReply.hiddenByAuthor ||
+      replyParentRow?.target_reply_hidden_by_author
+    ) {
+      status = 'hidden_reply';
+    } else {
+      status = 'visible';
+    }
+  }
+
+  return c.json({
+    status,
+    comment: hydratedComment,
+    targetCommentId: commentId,
+    parentCommentId,
+  });
 });
 
 postRoutes.get('/:id', async (c) => {

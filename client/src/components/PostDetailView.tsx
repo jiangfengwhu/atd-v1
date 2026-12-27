@@ -116,6 +116,13 @@ import {
   type RequireAuthHandler,
 } from '@/lib/authPrompt';
 import {
+  applyCommentContextResult,
+  findTargetCommentInLists,
+  HIDDEN_REPLY_AUTO_EXPAND_TOAST,
+  HIDDEN_TOP_LEVEL_AUTO_EXPAND_TOAST,
+  TARGET_COMMENT_LOCATE_ERROR_MESSAGE,
+} from '@/lib/commentDeepLink';
+import {
   isCommentSortRequestActive,
   resolveCommentSortAction,
 } from '@/lib/commentSortState';
@@ -1106,9 +1113,18 @@ export function PostDetailView({
   const [highlightedCommentId, setHighlightedCommentId] = React.useState<
     string | null
   >(null);
+  const [locatingTargetComment, setLocatingTargetComment] =
+    React.useState(false);
+  const [targetCommentError, setTargetCommentError] = React.useState<
+    string | null
+  >(null);
+  const [targetCommentRetryNonce, setTargetCommentRetryNonce] =
+    React.useState(0);
 
   const activePostIdRef = React.useRef(postId);
   activePostIdRef.current = postId;
+  const activeTargetCommentIdRef = React.useRef(targetCommentId);
+  activeTargetCommentIdRef.current = targetCommentId;
   const onPostUpdatedRef = React.useRef(onPostUpdated);
   onPostUpdatedRef.current = onPostUpdated;
   const onPostLoadedRef = React.useRef(onPostLoaded);
@@ -1117,7 +1133,7 @@ export function PostDetailView({
   onToastRef.current = onToast;
   const viewedPostIdRef = React.useRef<string | null>(null);
   const handledTargetCommentKeyRef = React.useRef<string | null>(null);
-  const targetCommentAutoLoadCountRef = React.useRef(0);
+  const notifiedHiddenTargetKeyRef = React.useRef<string | null>(null);
   const highlightTimerRef = React.useRef<number | null>(null);
 
   const currentUserId = currentUser?.id ?? null;
@@ -1484,7 +1500,9 @@ export function PostDetailView({
     void postId;
     void targetCommentId;
     handledTargetCommentKeyRef.current = null;
-    targetCommentAutoLoadCountRef.current = 0;
+    notifiedHiddenTargetKeyRef.current = null;
+    setLocatingTargetComment(false);
+    setTargetCommentError(null);
     setHighlightedCommentId(null);
     if (highlightTimerRef.current !== null) {
       window.clearTimeout(highlightTimerRef.current);
@@ -1501,7 +1519,14 @@ export function PostDetailView({
     };
   }, []);
 
+  const handleRetryTargetComment = React.useCallback(() => {
+    handledTargetCommentKeyRef.current = null;
+    setTargetCommentError(null);
+    setTargetCommentRetryNonce((prev) => prev + 1);
+  }, []);
+
   React.useEffect(() => {
+    void targetCommentRetryNonce;
     if (!targetCommentId || loading || !post || post.id !== postId) {
       return;
     }
@@ -1511,18 +1536,49 @@ export function PostDetailView({
       return;
     }
 
-    const existsInComments = comments.some(
-      (cm) =>
-        cm.id === targetCommentId ||
-        (cm.replies ?? []).some((rp) => rp.id === targetCommentId),
+    const localMatch = findTargetCommentInLists(
+      comments,
+      hiddenComments,
+      targetCommentId,
     );
 
-    if (existsInComments) {
+    if (localMatch) {
+      if (
+        localMatch.location === 'comments_reply' &&
+        localMatch.isHiddenReply &&
+        localMatch.parentCommentId &&
+        !expandedHiddenReplyCommentIds.has(localMatch.parentCommentId)
+      ) {
+        const parentId = localMatch.parentCommentId;
+        setExpandedHiddenReplyCommentIds((prev) => {
+          if (prev.has(parentId)) return prev;
+          const next = new Set(prev);
+          next.add(parentId);
+          return next;
+        });
+        if (notifiedHiddenTargetKeyRef.current !== targetKey) {
+          notifiedHiddenTargetKeyRef.current = targetKey;
+          onToastRef.current?.(HIDDEN_REPLY_AUTO_EXPAND_TOAST);
+        }
+        return;
+      }
+
+      if (localMatch.location === 'hidden_top_level' && !hiddenDrawerOpen) {
+        setHiddenDrawerOpen(true);
+        if (notifiedHiddenTargetKeyRef.current !== targetKey) {
+          notifiedHiddenTargetKeyRef.current = targetKey;
+          onToastRef.current?.(HIDDEN_TOP_LEVEL_AUTO_EXPAND_TOAST);
+        }
+        return;
+      }
+
+      const highlightId = localMatch.highlightCommentId;
       handledTargetCommentKeyRef.current = targetKey;
+      setTargetCommentError(null);
       const prefersReducedMotion = isReduceMotionEnabled();
 
       window.requestAnimationFrame(() => {
-        const el = document.getElementById(`comment-${targetCommentId}`);
+        const el = document.getElementById(`comment-${highlightId}`);
         if (el) {
           el.scrollIntoView({
             behavior: prefersReducedMotion ? 'auto' : 'smooth',
@@ -1531,99 +1587,146 @@ export function PostDetailView({
         }
       });
 
-      setHighlightedCommentId(targetCommentId);
+      setHighlightedCommentId(highlightId);
       if (highlightTimerRef.current !== null) {
         window.clearTimeout(highlightTimerRef.current);
       }
       highlightTimerRef.current = window.setTimeout(() => {
-        setHighlightedCommentId((curr) =>
-          curr === targetCommentId ? null : curr,
-        );
+        setHighlightedCommentId((curr) => (curr === highlightId ? null : curr));
         highlightTimerRef.current = null;
       }, 3600);
       return;
     }
 
     if (
-      commentPagination.hasMore &&
-      commentPagination.nextCursor &&
-      !loadingMoreComments &&
-      !switchingCommentSort &&
-      targetCommentAutoLoadCountRef.current < 5
+      switchingCommentSort ||
+      locatingTargetComment ||
+      targetCommentError !== null
     ) {
-      targetCommentAutoLoadCountRef.current += 1;
-      const requestPostId = post.id;
-      const requestSortSeq = commentSortSeqRef.current;
-      const activeSort = commentSort;
-      const nextCursor = commentPagination.nextCursor;
-      setLoadingMoreComments(true);
-      setLoadMoreCommentsError(null);
-      api
-        .getPostComments(requestPostId, {
-          cursor: nextCursor,
-          limit: COMMENT_PAGE_SIZE,
-          sort: activeSort,
-        })
-        .then((res) => {
-          if (
-            !isCommentSortRequestActive(
-              activePostIdRef.current,
-              requestPostId,
-              commentSortSeqRef.current,
-              requestSortSeq,
-            )
-          ) {
-            return;
-          }
-          setComments((prev) =>
-            mergeCommentsBySort(prev, res.comments, activeSort),
-          );
-          setCommentPagination(res.commentPagination);
-        })
-        .catch(() => {
-          if (
-            !isCommentSortRequestActive(
-              activePostIdRef.current,
-              requestPostId,
-              commentSortSeqRef.current,
-              requestSortSeq,
-            )
-          ) {
-            return;
-          }
-          handledTargetCommentKeyRef.current = targetKey;
-          onToastRef.current?.('目标评论可能已被删除');
-        })
-        .finally(() => {
-          if (
-            isCommentSortRequestActive(
-              activePostIdRef.current,
-              requestPostId,
-              commentSortSeqRef.current,
-              requestSortSeq,
-            )
-          ) {
-            setLoadingMoreComments(false);
-          }
-        });
       return;
     }
 
-    if (!loadingMoreComments && !switchingCommentSort) {
-      handledTargetCommentKeyRef.current = targetKey;
-      onToastRef.current?.('目标评论可能已被删除');
-    }
+    const requestPostId = post.id;
+    const requestTargetCommentId = targetCommentId;
+    const requestSortSeq = commentSortSeqRef.current;
+    const activeSort = commentSort;
+    setLocatingTargetComment(true);
+    setTargetCommentError(null);
+
+    api
+      .getPostCommentContext(requestPostId, requestTargetCommentId)
+      .then((res) => {
+        if (
+          !isCommentSortRequestActive(
+            activePostIdRef.current,
+            requestPostId,
+            commentSortSeqRef.current,
+            requestSortSeq,
+          ) ||
+          activeTargetCommentIdRef.current !== requestTargetCommentId
+        ) {
+          return;
+        }
+
+        const outcome = applyCommentContextResult({
+          response: res,
+          comments: [],
+          hiddenComments: [],
+          commentSort: activeSort,
+        });
+
+        if (outcome.action === 'not_found') {
+          handledTargetCommentKeyRef.current = targetKey;
+          if (outcome.toastMessage) {
+            onToastRef.current?.(outcome.toastMessage);
+          }
+          return;
+        }
+
+        if (outcome.action === 'merged_hidden_top_level' && res.comment) {
+          const injectedHidden = res.comment;
+          setHiddenComments((prev) =>
+            mergeCommentsBySort(prev, [injectedHidden], 'newest'),
+          );
+          setCommentPagination((prev) => ({
+            ...prev,
+            hiddenTopLevelCount: Math.max(prev.hiddenTopLevelCount ?? 0, 1),
+          }));
+          setHiddenDrawerOpen(true);
+          if (
+            outcome.toastMessage &&
+            notifiedHiddenTargetKeyRef.current !== targetKey
+          ) {
+            notifiedHiddenTargetKeyRef.current = targetKey;
+            onToastRef.current?.(outcome.toastMessage);
+          }
+          return;
+        }
+
+        if (res.comment) {
+          const injectedComment = res.comment;
+          setComments((prev) =>
+            mergeCommentsBySort(prev, [injectedComment], activeSort),
+          );
+          if (outcome.expandHiddenRepliesParentId) {
+            const parentId = outcome.expandHiddenRepliesParentId;
+            setExpandedHiddenReplyCommentIds((prev) => {
+              if (prev.has(parentId)) return prev;
+              const next = new Set(prev);
+              next.add(parentId);
+              return next;
+            });
+          }
+          if (
+            outcome.toastMessage &&
+            notifiedHiddenTargetKeyRef.current !== targetKey
+          ) {
+            notifiedHiddenTargetKeyRef.current = targetKey;
+            onToastRef.current?.(outcome.toastMessage);
+          }
+        }
+      })
+      .catch(() => {
+        if (
+          !isCommentSortRequestActive(
+            activePostIdRef.current,
+            requestPostId,
+            commentSortSeqRef.current,
+            requestSortSeq,
+          ) ||
+          activeTargetCommentIdRef.current !== requestTargetCommentId
+        ) {
+          return;
+        }
+        setTargetCommentError(TARGET_COMMENT_LOCATE_ERROR_MESSAGE);
+      })
+      .finally(() => {
+        if (
+          isCommentSortRequestActive(
+            activePostIdRef.current,
+            requestPostId,
+            commentSortSeqRef.current,
+            requestSortSeq,
+          ) &&
+          activeTargetCommentIdRef.current === requestTargetCommentId
+        ) {
+          setLocatingTargetComment(false);
+        }
+      });
   }, [
     targetCommentId,
+    targetCommentRetryNonce,
     loading,
     post,
     postId,
     comments,
-    commentPagination.hasMore,
-    commentPagination.nextCursor,
+    hiddenComments,
+    hiddenDrawerOpen,
+    expandedHiddenReplyCommentIds,
     commentSort,
-    loadingMoreComments,
     switchingCommentSort,
+    locatingTargetComment,
+    targetCommentError,
   ]);
 
   const loadedPostId = post?.id ?? null;
@@ -2105,6 +2208,7 @@ export function PostDetailView({
       commentSortSeqRef.current += 1;
       setPendingCommentSort(null);
       setCommentSortError(null);
+      setLocatingTargetComment(false);
       return;
     }
     if (!post) return;
@@ -2115,6 +2219,7 @@ export function PostDetailView({
     setCommentSortError(null);
     setLoadMoreCommentsError(null);
     setLoadingMoreComments(false);
+    setLocatingTargetComment(false);
 
     try {
       const res = await api.getPostComments(requestPostId, {
@@ -2257,9 +2362,7 @@ export function PostDetailView({
       });
       if (activePostIdRef.current !== requestPostId) return;
       setHiddenComments((prev) =>
-        append
-          ? mergeCommentsBySort(prev, res.comments, 'newest')
-          : res.comments,
+        mergeCommentsBySort(prev, res.comments, 'newest'),
       );
       setHiddenPagination(res.commentPagination);
       setHiddenCommentsLoaded(true);
@@ -4218,6 +4321,32 @@ export function PostDetailView({
               </Banner>
             )}
 
+            {targetCommentError && (
+              <Banner
+                variant="danger"
+                data-testid="comment-deep-link-error"
+                onDismiss={() => setTargetCommentError(null)}
+                dismissLabel="关闭定位错误提示"
+                className="items-center px-3 py-2"
+                action={
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="comment-deep-link-retry-button"
+                    disabled={locatingTargetComment || switchingCommentSort}
+                    onClick={handleRetryTargetComment}
+                    className="h-7 rounded-full px-2.5 text-xs font-medium"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    <span>重试定位</span>
+                  </Button>
+                }
+              >
+                {targetCommentError}
+              </Banner>
+            )}
+
             {actionError && (
               <Banner
                 variant="danger"
@@ -4521,7 +4650,9 @@ export function PostDetailView({
                           })}
                         </ul>
 
-                        {hiddenPagination.hasMore && (
+                        {!hiddenCommentsLoaded &&
+                        (commentPagination.hiddenTopLevelCount ?? 0) >
+                          hiddenComments.length ? (
                           <div className="flex justify-center pt-1">
                             <Button
                               type="button"
@@ -4529,7 +4660,7 @@ export function PostDetailView({
                               variant="outline"
                               disabled={loadingHiddenComments}
                               onClick={() => {
-                                void handleLoadHiddenComments({ append: true });
+                                void handleLoadHiddenComments();
                               }}
                               className="h-8 rounded-full px-4 text-xs font-medium"
                             >
@@ -4539,10 +4670,36 @@ export function PostDetailView({
                                   <span>加载中...</span>
                                 </>
                               ) : (
-                                <span>加载更多已隐藏评论</span>
+                                <span>查看全部已隐藏评论</span>
                               )}
                             </Button>
                           </div>
+                        ) : (
+                          hiddenPagination.hasMore && (
+                            <div className="flex justify-center pt-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={loadingHiddenComments}
+                                onClick={() => {
+                                  void handleLoadHiddenComments({
+                                    append: true,
+                                  });
+                                }}
+                                className="h-8 rounded-full px-4 text-xs font-medium"
+                              >
+                                {loadingHiddenComments ? (
+                                  <>
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    <span>加载中...</span>
+                                  </>
+                                ) : (
+                                  <span>加载更多已隐藏评论</span>
+                                )}
+                              </Button>
+                            </div>
+                          )
                         )}
                       </>
                     )}

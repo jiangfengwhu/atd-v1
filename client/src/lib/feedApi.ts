@@ -12,6 +12,7 @@ import type {
   FollowedTopicItem,
   PaginatedInteractionResponse,
   PollSummary,
+  PostCommentContextResponse,
   PostEditHistoryItem,
   PostImageFocus,
   PostImageItem,
@@ -303,6 +304,11 @@ export const getPostComments = (
     commentPagination: CommentPagination;
   }>(`/api/posts/${encodeURIComponent(id)}/comments${qs ? `?${qs}` : ''}`);
 };
+
+export const getPostCommentContext = (postId: string, commentId: string) =>
+  requestJson<PostCommentContextResponse>(
+    `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/context`,
+  );
 
 export const createPost = (payload: {
   content: string;

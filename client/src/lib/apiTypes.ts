@@ -542,6 +542,16 @@ export interface CommentPagination {
   nextCursor: string | null;
 }
 
+export type CommentContextStatus =
+  'visible' | 'hidden_reply' | 'hidden_top_level' | 'not_found';
+
+export interface PostCommentContextResponse {
+  status: CommentContextStatus;
+  comment: CommentItem | null;
+  targetCommentId: string;
+  parentCommentId: string | null;
+}
+
 export interface KnownFollowerPreview {
   id: string;
   nickname: string;
