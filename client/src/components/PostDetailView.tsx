@@ -292,6 +292,9 @@ interface ReportableCommentItem {
   content: string;
 }
 
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const EMPTY_REPLIES: CommentReplyItem[] = [];
+
 interface CommentMetaHeaderProps {
   author: PostAuthor;
   createdAt: string;
@@ -304,7 +307,7 @@ interface CommentMetaHeaderProps {
   actions?: React.ReactNode;
 }
 
-function CommentMetaHeader({
+const CommentMetaHeader = React.memo(function CommentMetaHeader({
   author,
   createdAt,
   isHidden,
@@ -372,7 +375,7 @@ function CommentMetaHeader({
       </div>
     </div>
   );
-}
+});
 
 interface ReplyItemRowProps {
   commentId: string;
@@ -388,18 +391,18 @@ interface ReplyItemRowProps {
   onAuthorLinkClick: (userId: string, e?: React.MouseEvent) => void;
   onSelectTag: (tag: string) => void;
   onSelectMention: (mention: { userId: string }) => void;
-  onOpenReply: (
+  onOpenReply?: (
     commentId: string,
     replyToNickname: string,
     replyToUserId?: string,
   ) => void;
-  onReport: (item: ReportableCommentItem) => void;
-  onHideReply: (commentId: string, replyId: string) => void;
-  onUnhideReply: (commentId: string, replyId: string) => void;
-  onRequestDeleteReply: (commentId: string, replyId: string) => void;
+  onReport?: (item: ReportableCommentItem) => void;
+  onHideReply?: (commentId: string, replyId: string) => void | Promise<void>;
+  onUnhideReply?: (commentId: string, replyId: string) => void | Promise<void>;
+  onRequestDeleteReply?: (commentId: string, replyId: string) => void;
 }
 
-function ReplyItemRow({
+const ReplyItemRow = React.memo(function ReplyItemRow({
   commentId,
   reply,
   isHidden,
@@ -419,6 +422,7 @@ function ReplyItemRow({
   onUnhideReply,
   onRequestDeleteReply,
 }: ReplyItemRowProps) {
+  getPerfHook()?.onReplyItemRender?.(reply.id, commentId);
   const actions = isHidden ? (
     canModerateHidden ? (
       <button
@@ -426,7 +430,7 @@ function ReplyItemRow({
         data-testid={`unhide-reply-btn-${reply.id}`}
         disabled={isTogglingHidden}
         onClick={() => {
-          onUnhideReply(commentId, reply.id);
+          void onUnhideReply?.(commentId, reply.id);
         }}
         className="inline-flex items-center gap-0.5 text-[11px] font-medium text-accent-text transition-colors hover:underline disabled:opacity-50"
       >
@@ -441,7 +445,7 @@ function ReplyItemRow({
         disabled={!canReply}
         title={replyDisabledTitle}
         onClick={() =>
-          onOpenReply(commentId, reply.author.nickname, reply.author.id)
+          onOpenReply?.(commentId, reply.author.nickname, reply.author.id)
         }
         className={cn(
           'text-[11px] font-medium',
@@ -455,7 +459,7 @@ function ReplyItemRow({
       {currentUserId !== reply.author.id && (
         <button
           type="button"
-          onClick={() => onReport(reply)}
+          onClick={() => onReport?.(reply)}
           className="text-[11px] font-medium text-ink-muted hover:text-danger-fg"
         >
           举报
@@ -467,7 +471,7 @@ function ReplyItemRow({
           data-testid={`hide-reply-btn-${reply.id}`}
           disabled={isTogglingHidden}
           onClick={() => {
-            onHideReply(commentId, reply.id);
+            void onHideReply?.(commentId, reply.id);
           }}
           className="inline-flex items-center gap-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink-primary disabled:opacity-50"
           aria-label="隐藏回复"
@@ -480,7 +484,7 @@ function ReplyItemRow({
         <button
           type="button"
           data-testid={`delete-reply-btn-${reply.id}`}
-          onClick={() => onRequestDeleteReply(commentId, reply.id)}
+          onClick={() => onRequestDeleteReply?.(commentId, reply.id)}
           className="text-[11px] font-medium text-ink-muted transition-colors hover:text-danger-fg"
         >
           删除
@@ -540,12 +544,13 @@ function ReplyItemRow({
       </div>
     </li>
   );
-}
+});
 
 interface CommentItemRowProps {
   comment: CommentItem;
   isHidden: boolean;
-  highlightedCommentId: string | null;
+  isHighlighted: boolean;
+  highlightedReplyId?: string | null;
   currentUserId?: string;
   postAuthorId: string;
   isAdmin: boolean;
@@ -553,9 +558,9 @@ interface CommentItemRowProps {
   replyDisabledTitle?: string;
   canModerateHidden: boolean;
   isTogglingHidden: boolean;
-  togglingHiddenReplyIds?: Set<string>;
+  togglingHiddenReplyIds?: ReadonlySet<string>;
   hiddenRepliesExpanded?: boolean;
-  replyTarget?: CommentReplyTarget | null;
+  activeReplyTarget?: CommentReplyTarget | null;
   submittingReply?: boolean;
   onAuthorLinkClick: (userId: string, e?: React.MouseEvent) => void;
   onSelectTag: (tag: string) => void;
@@ -566,21 +571,22 @@ interface CommentItemRowProps {
     replyToUserId?: string,
   ) => void;
   onReport?: (item: ReportableCommentItem) => void;
-  onHideComment?: (comment: CommentItem) => void;
-  onUnhideComment?: (comment: CommentItem) => void;
+  onHideComment?: (comment: CommentItem) => void | Promise<void>;
+  onUnhideComment?: (comment: CommentItem) => void | Promise<void>;
   onRequestDeleteComment?: (commentId: string, repliesCount: number) => void;
   onToggleHiddenReplies?: (commentId: string) => void;
-  onHideReply?: (commentId: string, replyId: string) => void;
-  onUnhideReply?: (commentId: string, replyId: string) => void;
+  onHideReply?: (commentId: string, replyId: string) => void | Promise<void>;
+  onUnhideReply?: (commentId: string, replyId: string) => void | Promise<void>;
   onRequestDeleteReply?: (commentId: string, replyId: string) => void;
   onCancelReply?: () => void;
   onSubmitReply?: (rawText: string) => Promise<boolean>;
 }
 
-function CommentItemRow({
+const CommentItemRow = React.memo(function CommentItemRow({
   comment,
   isHidden,
-  highlightedCommentId,
+  isHighlighted,
+  highlightedReplyId = null,
   currentUserId,
   postAuthorId,
   isAdmin,
@@ -588,9 +594,9 @@ function CommentItemRow({
   replyDisabledTitle,
   canModerateHidden,
   isTogglingHidden,
-  togglingHiddenReplyIds,
+  togglingHiddenReplyIds = EMPTY_STRING_SET,
   hiddenRepliesExpanded = false,
-  replyTarget = null,
+  activeReplyTarget = null,
   submittingReply = false,
   onAuthorLinkClick,
   onSelectTag,
@@ -607,15 +613,33 @@ function CommentItemRow({
   onCancelReply,
   onSubmitReply,
 }: CommentItemRowProps) {
-  const isHighlighted = highlightedCommentId === comment.id;
-  const replies = isHidden ? [] : (comment.replies ?? []);
-  const visibleReplies = isHidden
-    ? []
-    : replies.filter((rp) => !rp.hiddenByAuthor);
-  const hiddenReplies = isHidden
-    ? []
-    : replies.filter((rp) => Boolean(rp.hiddenByAuthor));
-  const isReplyingHere = !isHidden && replyTarget?.commentId === comment.id;
+  getPerfHook()?.onCommentItemRender?.(comment.id);
+  const { visibleReplies, hiddenReplies, totalRepliesCount } =
+    React.useMemo(() => {
+      if (isHidden || !comment.replies || comment.replies.length === 0) {
+        return {
+          visibleReplies: EMPTY_REPLIES,
+          hiddenReplies: EMPTY_REPLIES,
+          totalRepliesCount: 0,
+        };
+      }
+      const visible: CommentReplyItem[] = [];
+      const hidden: CommentReplyItem[] = [];
+      for (const rp of comment.replies) {
+        if (rp.hiddenByAuthor) {
+          hidden.push(rp);
+        } else {
+          visible.push(rp);
+        }
+      }
+      return {
+        visibleReplies: visible,
+        hiddenReplies: hidden,
+        totalRepliesCount: comment.replies.length,
+      };
+    }, [isHidden, comment.replies]);
+  const isReplyingHere =
+    !isHidden && activeReplyTarget?.commentId === comment.id;
   const canHideComment = canModerateHidden && (isAdmin || !comment.ticketEvent);
   const canDeleteComment =
     isAdmin ||
@@ -630,7 +654,7 @@ function CommentItemRow({
         data-testid={`unhide-comment-btn-${comment.id}`}
         disabled={isTogglingHidden}
         onClick={() => {
-          onUnhideComment(comment);
+          void onUnhideComment(comment);
         }}
         className="inline-flex items-center gap-0.5 text-xs font-medium text-accent-text transition-colors hover:underline disabled:opacity-50"
       >
@@ -674,7 +698,7 @@ function CommentItemRow({
           data-testid={`hide-comment-btn-${comment.id}`}
           disabled={isTogglingHidden}
           onClick={() => {
-            onHideComment(comment);
+            void onHideComment(comment);
           }}
           className="inline-flex items-center gap-0.5 text-xs font-medium text-ink-muted transition-colors hover:text-ink-primary disabled:opacity-50"
           aria-label="隐藏评论"
@@ -687,7 +711,7 @@ function CommentItemRow({
         <button
           type="button"
           data-testid={`delete-comment-btn-${comment.id}`}
-          onClick={() => onRequestDeleteComment(comment.id, replies.length)}
+          onClick={() => onRequestDeleteComment(comment.id, totalRepliesCount)}
           className="text-xs font-medium text-ink-muted transition-colors hover:text-danger-fg"
         >
           删除
@@ -779,27 +803,21 @@ function CommentItemRow({
                     commentId={comment.id}
                     reply={rp}
                     isHidden={false}
-                    isHighlighted={highlightedCommentId === rp.id}
+                    isHighlighted={highlightedReplyId === rp.id}
                     currentUserId={currentUserId}
                     canReply={canReply}
                     replyDisabledTitle={replyDisabledTitle}
                     canModerateHidden={canModerateHidden}
                     canDelete={canDeleteReply}
-                    isTogglingHidden={Boolean(
-                      togglingHiddenReplyIds?.has(rp.id),
-                    )}
+                    isTogglingHidden={togglingHiddenReplyIds.has(rp.id)}
                     onAuthorLinkClick={onAuthorLinkClick}
                     onSelectTag={onSelectTag}
                     onSelectMention={onSelectMention}
-                    onOpenReply={(cId, nick, uId) =>
-                      onOpenReply?.(cId, nick, uId)
-                    }
-                    onReport={(item) => onReport?.(item)}
-                    onHideReply={(cId, rId) => onHideReply?.(cId, rId)}
-                    onUnhideReply={(cId, rId) => onUnhideReply?.(cId, rId)}
-                    onRequestDeleteReply={(cId, rId) =>
-                      onRequestDeleteReply?.(cId, rId)
-                    }
+                    onOpenReply={onOpenReply}
+                    onReport={onReport}
+                    onHideReply={onHideReply}
+                    onUnhideReply={onUnhideReply}
+                    onRequestDeleteReply={onRequestDeleteReply}
                   />
                 );
               })}
@@ -836,27 +854,21 @@ function CommentItemRow({
                       commentId={comment.id}
                       reply={rp}
                       isHidden
-                      isHighlighted={highlightedCommentId === rp.id}
+                      isHighlighted={highlightedReplyId === rp.id}
                       currentUserId={currentUserId}
                       canReply={canReply}
                       replyDisabledTitle={replyDisabledTitle}
                       canModerateHidden={canModerateHidden}
                       canDelete={false}
-                      isTogglingHidden={Boolean(
-                        togglingHiddenReplyIds?.has(rp.id),
-                      )}
+                      isTogglingHidden={togglingHiddenReplyIds.has(rp.id)}
                       onAuthorLinkClick={onAuthorLinkClick}
                       onSelectTag={onSelectTag}
                       onSelectMention={onSelectMention}
-                      onOpenReply={(cId, nick, uId) =>
-                        onOpenReply?.(cId, nick, uId)
-                      }
-                      onReport={(item) => onReport?.(item)}
-                      onHideReply={(cId, rId) => onHideReply?.(cId, rId)}
-                      onUnhideReply={(cId, rId) => onUnhideReply?.(cId, rId)}
-                      onRequestDeleteReply={(cId, rId) =>
-                        onRequestDeleteReply?.(cId, rId)
-                      }
+                      onOpenReply={onOpenReply}
+                      onReport={onReport}
+                      onHideReply={onHideReply}
+                      onUnhideReply={onUnhideReply}
+                      onRequestDeleteReply={onRequestDeleteReply}
                     />
                   ))}
                 </ul>
@@ -866,28 +878,34 @@ function CommentItemRow({
         </div>
       )}
 
-      {isReplyingHere && replyTarget && onCancelReply && onSubmitReply && (
-        <LazySectionBoundary
-          resetKeys={[replyTarget.commentId, replyTarget.replyToUserId ?? '']}
-          title="回复输入框加载失败"
-          fallback={
-            <div className="ml-6 sm:ml-8 flex items-center justify-center rounded-xl border border-line-strong bg-surface py-6">
-              <Loader2 className="h-4 w-4 animate-spin text-ink-muted" />
-            </div>
-          }
-        >
-          <LazyInlineReplyComposer
-            key={`${replyTarget.commentId}:${replyTarget.replyToUserId ?? ''}`}
-            replyToNickname={replyTarget.replyToNickname}
-            submitting={submittingReply}
-            onCancel={onCancelReply}
-            onSubmitReply={onSubmitReply}
-          />
-        </LazySectionBoundary>
-      )}
+      {isReplyingHere &&
+        activeReplyTarget &&
+        onCancelReply &&
+        onSubmitReply && (
+          <LazySectionBoundary
+            resetKeys={[
+              activeReplyTarget.commentId,
+              activeReplyTarget.replyToUserId ?? '',
+            ]}
+            title="回复输入框加载失败"
+            fallback={
+              <div className="ml-6 sm:ml-8 flex items-center justify-center rounded-xl border border-line-strong bg-surface py-6">
+                <Loader2 className="h-4 w-4 animate-spin text-ink-muted" />
+              </div>
+            }
+          >
+            <LazyInlineReplyComposer
+              key={`${activeReplyTarget.commentId}:${activeReplyTarget.replyToUserId ?? ''}`}
+              replyToNickname={activeReplyTarget.replyToNickname}
+              submitting={submittingReply}
+              onCancel={onCancelReply}
+              onSubmitReply={onSubmitReply}
+            />
+          </LazySectionBoundary>
+        )}
     </li>
   );
-}
+});
 
 export interface ThreadSiblingPostBodyProps {
   item: PostItem;
@@ -897,13 +915,14 @@ export interface ThreadSiblingPostBodyProps {
   translatePostFn?: TranslatePostFn;
 }
 
-export function ThreadSiblingPostBody({
+export const ThreadSiblingPostBody = React.memo(function ThreadSiblingPostBody({
   item,
   preferredLanguages,
   onSelectTag,
   onSelectMention,
   translatePostFn,
 }: ThreadSiblingPostBodyProps) {
+  getPerfHook()?.onThreadSiblingPostBodyRender?.(item.id);
   const postTranslation = usePostTranslation({
     postId: item.id,
     content: item.content,
@@ -1012,7 +1031,7 @@ export function ThreadSiblingPostBody({
       )}
     </div>
   );
-}
+});
 
 export function PostDetailView({
   postId,
@@ -2522,9 +2541,33 @@ export function PostDetailView({
     }
   };
 
-  const handleHideComment = async (target: CommentItem) => {
-    if (!post || togglingHiddenCommentIds.has(target.id)) return;
-    const requestPostId = post.id;
+  const postRef = React.useRef(post);
+  postRef.current = post;
+  const currentUserRef = React.useRef(currentUser);
+  currentUserRef.current = currentUser;
+  const onRequireAuthRef = React.useRef(onRequireAuth);
+  onRequireAuthRef.current = onRequireAuth;
+  const replyTargetRef = React.useRef(replyTarget);
+  replyTargetRef.current = replyTarget;
+  const submittingReplyRef = React.useRef(submittingReply);
+  submittingReplyRef.current = submittingReply;
+  const togglingHiddenCommentIdsRef = React.useRef(togglingHiddenCommentIds);
+  togglingHiddenCommentIdsRef.current = togglingHiddenCommentIds;
+  const togglingHiddenReplyIdsRef = React.useRef(togglingHiddenReplyIds);
+  togglingHiddenReplyIdsRef.current = togglingHiddenReplyIds;
+  const hiddenCommentsLoadedRef = React.useRef(hiddenCommentsLoaded);
+  hiddenCommentsLoadedRef.current = hiddenCommentsLoaded;
+  const hiddenDrawerOpenRef = React.useRef(hiddenDrawerOpen);
+  hiddenDrawerOpenRef.current = hiddenDrawerOpen;
+  const commentSortRef = React.useRef(commentSort);
+  commentSortRef.current = commentSort;
+
+  const handleHideComment = React.useCallback(async (target: CommentItem) => {
+    const currentPost = postRef.current;
+    if (!currentPost || togglingHiddenCommentIdsRef.current.has(target.id)) {
+      return;
+    }
+    const requestPostId = currentPost.id;
     setTogglingHiddenCommentIds((prev) => new Set(prev).add(target.id));
     setActionError(null);
     try {
@@ -2541,7 +2584,7 @@ export function PostDetailView({
         totalTopLevel: Math.max(0, prev.totalTopLevel - 1),
         hiddenTopLevelCount: (prev.hiddenTopLevelCount ?? 0) + 1,
       }));
-      if (hiddenCommentsLoaded || hiddenDrawerOpen) {
+      if (hiddenCommentsLoadedRef.current || hiddenDrawerOpenRef.current) {
         setHiddenComments((prev) =>
           mergeCommentsBySort(prev, [hiddenItem], 'newest'),
         );
@@ -2557,11 +2600,14 @@ export function PostDetailView({
         return next;
       });
     }
-  };
+  }, []);
 
-  const handleUnhideComment = async (target: CommentItem) => {
-    if (!post || togglingHiddenCommentIds.has(target.id)) return;
-    const requestPostId = post.id;
+  const handleUnhideComment = React.useCallback(async (target: CommentItem) => {
+    const currentPost = postRef.current;
+    if (!currentPost || togglingHiddenCommentIdsRef.current.has(target.id)) {
+      return;
+    }
+    const requestPostId = currentPost.id;
     setTogglingHiddenCommentIds((prev) => new Set(prev).add(target.id));
     setActionError(null);
     try {
@@ -2574,7 +2620,7 @@ export function PostDetailView({
       };
       setHiddenComments((prev) => prev.filter((item) => item.id !== target.id));
       setComments((prev) =>
-        mergeCommentsBySort(prev, [restoredItem], commentSort, {
+        mergeCommentsBySort(prev, [restoredItem], commentSortRef.current, {
           prependForCustomSort: true,
         }),
       );
@@ -2596,127 +2642,164 @@ export function PostDetailView({
         return next;
       });
     }
-  };
+  }, []);
 
-  const handleHideReply = async (commentId: string, replyId: string) => {
-    if (!post || togglingHiddenReplyIds.has(replyId)) return;
-    const requestPostId = post.id;
-    setTogglingHiddenReplyIds((prev) => new Set(prev).add(replyId));
-    setActionError(null);
-    try {
-      const res = await api.hideCommentReply(requestPostId, commentId, replyId);
-      if (activePostIdRef.current !== requestPostId) return;
-      const patchReplies = (list: CommentItem[]) =>
-        list.map((cm) =>
-          cm.id === commentId
-            ? {
-                ...cm,
-                replies: (cm.replies ?? []).map((rp) =>
-                  rp.id === replyId
-                    ? { ...rp, hiddenByAuthor: true, hiddenAt: res.hiddenAt }
-                    : rp,
-                ),
-              }
-            : cm,
-        );
-      setComments(patchReplies);
-      setHiddenComments(patchReplies);
-      onToastRef.current?.('已隐藏该回复，可随时展开取消隐藏');
-    } catch (err) {
-      if (activePostIdRef.current !== requestPostId) return;
-      setActionError(err instanceof ApiError ? err.message : '隐藏回复失败');
-    } finally {
-      setTogglingHiddenReplyIds((prev) => {
-        const next = new Set(prev);
-        next.delete(replyId);
-        return next;
-      });
-    }
-  };
-
-  const handleUnhideReply = async (commentId: string, replyId: string) => {
-    if (!post || togglingHiddenReplyIds.has(replyId)) return;
-    const requestPostId = post.id;
-    setTogglingHiddenReplyIds((prev) => new Set(prev).add(replyId));
-    setActionError(null);
-    try {
-      await api.unhideCommentReply(requestPostId, commentId, replyId);
-      if (activePostIdRef.current !== requestPostId) return;
-      const patchReplies = (list: CommentItem[]) =>
-        list.map((cm) =>
-          cm.id === commentId
-            ? {
-                ...cm,
-                replies: (cm.replies ?? []).map((rp) =>
-                  rp.id === replyId
-                    ? { ...rp, hiddenByAuthor: false, hiddenAt: null }
-                    : rp,
-                ),
-              }
-            : cm,
-        );
-      setComments(patchReplies);
-      setHiddenComments(patchReplies);
-      onToastRef.current?.('已取消隐藏，回复已恢复显示');
-    } catch (err) {
-      if (activePostIdRef.current !== requestPostId) return;
-      setActionError(
-        err instanceof ApiError ? err.message : '取消隐藏回复失败',
-      );
-    } finally {
-      setTogglingHiddenReplyIds((prev) => {
-        const next = new Set(prev);
-        next.delete(replyId);
-        return next;
-      });
-    }
-  };
-
-  const toggleHiddenRepliesForComment = (commentId: string) => {
-    setExpandedHiddenReplyCommentIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(commentId)) {
-        next.delete(commentId);
-      } else {
-        next.add(commentId);
+  const handleHideReply = React.useCallback(
+    async (commentId: string, replyId: string) => {
+      const currentPost = postRef.current;
+      if (!currentPost || togglingHiddenReplyIdsRef.current.has(replyId)) {
+        return;
       }
-      return next;
-    });
-  };
+      const requestPostId = currentPost.id;
+      setTogglingHiddenReplyIds((prev) => new Set(prev).add(replyId));
+      setActionError(null);
+      try {
+        const res = await api.hideCommentReply(
+          requestPostId,
+          commentId,
+          replyId,
+        );
+        if (activePostIdRef.current !== requestPostId) return;
+        const patchReplies = (list: CommentItem[]) =>
+          list.map((cm) =>
+            cm.id === commentId
+              ? {
+                  ...cm,
+                  replies: (cm.replies ?? []).map((rp) =>
+                    rp.id === replyId
+                      ? { ...rp, hiddenByAuthor: true, hiddenAt: res.hiddenAt }
+                      : rp,
+                  ),
+                }
+              : cm,
+          );
+        setComments(patchReplies);
+        setHiddenComments(patchReplies);
+        onToastRef.current?.('已隐藏该回复，可随时展开取消隐藏');
+      } catch (err) {
+        if (activePostIdRef.current !== requestPostId) return;
+        setActionError(err instanceof ApiError ? err.message : '隐藏回复失败');
+      } finally {
+        setTogglingHiddenReplyIds((prev) => {
+          const next = new Set(prev);
+          next.delete(replyId);
+          return next;
+        });
+      }
+    },
+    [],
+  );
 
-  const handleReportCommentItem = (item: ReportableCommentItem) => {
-    const openReport = () =>
-      setReportTarget({
-        targetType: 'comment',
-        targetId: item.id,
-        targetAuthorId: item.author.id,
-        targetAuthorNickname: item.author.nickname,
-        targetAuthorIsOfficial: item.author.isOfficial,
-        previewText: item.content,
+  const handleUnhideReply = React.useCallback(
+    async (commentId: string, replyId: string) => {
+      const currentPost = postRef.current;
+      if (!currentPost || togglingHiddenReplyIdsRef.current.has(replyId)) {
+        return;
+      }
+      const requestPostId = currentPost.id;
+      setTogglingHiddenReplyIds((prev) => new Set(prev).add(replyId));
+      setActionError(null);
+      try {
+        await api.unhideCommentReply(requestPostId, commentId, replyId);
+        if (activePostIdRef.current !== requestPostId) return;
+        const patchReplies = (list: CommentItem[]) =>
+          list.map((cm) =>
+            cm.id === commentId
+              ? {
+                  ...cm,
+                  replies: (cm.replies ?? []).map((rp) =>
+                    rp.id === replyId
+                      ? { ...rp, hiddenByAuthor: false, hiddenAt: null }
+                      : rp,
+                  ),
+                }
+              : cm,
+          );
+        setComments(patchReplies);
+        setHiddenComments(patchReplies);
+        onToastRef.current?.('已取消隐藏，回复已恢复显示');
+      } catch (err) {
+        if (activePostIdRef.current !== requestPostId) return;
+        setActionError(
+          err instanceof ApiError ? err.message : '取消隐藏回复失败',
+        );
+      } finally {
+        setTogglingHiddenReplyIds((prev) => {
+          const next = new Set(prev);
+          next.delete(replyId);
+          return next;
+        });
+      }
+    },
+    [],
+  );
+
+  const toggleHiddenRepliesForComment = React.useCallback(
+    (commentId: string) => {
+      setExpandedHiddenReplyCommentIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(commentId)) {
+          next.delete(commentId);
+        } else {
+          next.add(commentId);
+        }
+        return next;
       });
-    if (!currentUser) {
-      onRequireAuth(openReport, AUTH_PROMPT_CONTEXTS.safetyAction);
-      return;
-    }
-    openReport();
-  };
+    },
+    [],
+  );
 
-  const handleOpenReply = (
-    commentId: string,
-    replyToNickname: string,
-    replyToUserId?: string,
-  ) => {
-    if (post?.canReply === false) {
-      return;
-    }
-    if (!currentUser) {
-      onRequireAuth(() => {
-        setReplyTarget({ commentId, replyToNickname, replyToUserId });
-      }, AUTH_PROMPT_CONTEXTS.reply);
-      return;
-    }
-    setReplyTarget({ commentId, replyToNickname, replyToUserId });
-  };
+  const handleReportCommentItem = React.useCallback(
+    (item: ReportableCommentItem) => {
+      const openReport = () =>
+        setReportTarget({
+          targetType: 'comment',
+          targetId: item.id,
+          targetAuthorId: item.author.id,
+          targetAuthorNickname: item.author.nickname,
+          targetAuthorIsOfficial: item.author.isOfficial,
+          previewText: item.content,
+        });
+      if (!currentUserRef.current) {
+        onRequireAuthRef.current(openReport, AUTH_PROMPT_CONTEXTS.safetyAction);
+        return;
+      }
+      openReport();
+    },
+    [],
+  );
+
+  const handleOpenReply = React.useCallback(
+    (commentId: string, replyToNickname: string, replyToUserId?: string) => {
+      if (postRef.current?.canReply === false) {
+        return;
+      }
+      if (!currentUserRef.current) {
+        onRequireAuthRef.current(() => {
+          setReplyTarget({ commentId, replyToNickname, replyToUserId });
+        }, AUTH_PROMPT_CONTEXTS.reply);
+        return;
+      }
+      setReplyTarget({ commentId, replyToNickname, replyToUserId });
+    },
+    [],
+  );
+
+  const handleRequestDeleteComment = React.useCallback(
+    (id: string, repliesCount: number) => {
+      setDeleteCommentError(null);
+      setDeleteCommentTarget({ id, repliesCount });
+    },
+    [],
+  );
+
+  const handleRequestDeleteReply = React.useCallback(
+    (commentId: string, replyId: string) => {
+      setDeleteReplyError(null);
+      setDeleteReplyTarget({ commentId, replyId });
+    },
+    [],
+  );
 
   const handleCancelReply = React.useCallback(() => {
     setReplyTarget(null);
@@ -2724,43 +2807,57 @@ export function PostDetailView({
 
   const submitReply = React.useCallback(
     async (rawText: string): Promise<boolean> => {
-      if (!post || !replyTarget || submittingReply) return false;
-      if (!currentUser) {
-        onRequireAuth(undefined, AUTH_PROMPT_CONTEXTS.reply);
+      const currentPost = postRef.current;
+      const currentReplyTarget = replyTargetRef.current;
+      if (!currentPost || !currentReplyTarget || submittingReplyRef.current) {
+        return false;
+      }
+      if (!currentUserRef.current) {
+        onRequireAuthRef.current(undefined, AUTH_PROMPT_CONTEXTS.reply);
         return false;
       }
       const text = rawText.trim();
       if (!text) return false;
 
+      const requestPostId = currentPost.id;
       setSubmittingReply(true);
       setActionError(null);
       try {
         const res = await api.addReply(
-          post.id,
-          replyTarget.commentId,
+          requestPostId,
+          currentReplyTarget.commentId,
           text,
-          replyTarget.replyToUserId,
+          currentReplyTarget.replyToUserId,
         );
+        if (activePostIdRef.current !== requestPostId) return false;
         setComments((prev) =>
           prev.map((cm) =>
-            cm.id === replyTarget.commentId
+            cm.id === currentReplyTarget.commentId
               ? { ...cm, replies: [...(cm.replies ?? []), res.reply] }
               : cm,
           ),
         );
-        const updated = { ...post, commentsCount: post.commentsCount + 1 };
+        const basePost =
+          postRef.current && postRef.current.id === requestPostId
+            ? postRef.current
+            : currentPost;
+        const updated = {
+          ...basePost,
+          commentsCount: basePost.commentsCount + 1,
+        };
         setPost(updated);
         onPostUpdatedRef.current(updated, { kind: 'engagement' });
         setReplyTarget(null);
         return true;
       } catch (err) {
+        if (activePostIdRef.current !== requestPostId) return false;
         setActionError(err instanceof ApiError ? err.message : '发表回复失败');
         return false;
       } finally {
         setSubmittingReply(false);
       }
     },
-    [currentUser, onRequireAuth, post, replyTarget, submittingReply],
+    [],
   );
 
   const openEditMode = React.useCallback(() => {
@@ -2959,6 +3056,16 @@ export function PostDetailView({
       setDeletingReply(false);
     }
   };
+
+  const canModerateHidden =
+    isAdmin ||
+    Boolean(currentUser && post && currentUser.id === post.author.id);
+  const replyDisabledTitle =
+    post && post.canReply === false
+      ? post.replyDisabledReason ||
+        getReplyPolicyOption(post.replyPolicy).disabledReason ||
+        '当前无法回复'
+      : undefined;
 
   return (
     <div data-testid="post-detail-view" className="pt-3 pb-6 md:pt-5 space-y-4">
@@ -4599,21 +4706,25 @@ export function PostDetailView({
             ) : (
               <ul className="space-y-3">
                 {comments.map((cm) => {
-                  const canModerateHidden =
-                    isAdmin ||
-                    Boolean(currentUser && currentUser.id === post.author.id);
-                  const replyDisabledTitle =
-                    post.canReply === false
-                      ? post.replyDisabledReason ||
-                        getReplyPolicyOption(post.replyPolicy).disabledReason ||
-                        '当前无法回复'
-                      : undefined;
+                  const isReplyingThisComment =
+                    replyTarget?.commentId === cm.id;
+                  const highlightedReplyIdForComment =
+                    highlightedCommentId !== null &&
+                    cm.replies?.some((rp) => rp.id === highlightedCommentId)
+                      ? highlightedCommentId
+                      : null;
+                  const commentTogglingHiddenReplyIds =
+                    togglingHiddenReplyIds.size > 0 &&
+                    cm.replies?.some((rp) => togglingHiddenReplyIds.has(rp.id))
+                      ? togglingHiddenReplyIds
+                      : EMPTY_STRING_SET;
                   return (
                     <CommentItemRow
                       key={cm.id}
                       comment={cm}
                       isHidden={false}
-                      highlightedCommentId={highlightedCommentId}
+                      isHighlighted={highlightedCommentId === cm.id}
+                      highlightedReplyId={highlightedReplyIdForComment}
                       currentUserId={currentUser?.id}
                       postAuthorId={post.author.id}
                       isAdmin={isAdmin}
@@ -4621,35 +4732,27 @@ export function PostDetailView({
                       replyDisabledTitle={replyDisabledTitle}
                       canModerateHidden={canModerateHidden}
                       isTogglingHidden={togglingHiddenCommentIds.has(cm.id)}
-                      togglingHiddenReplyIds={togglingHiddenReplyIds}
+                      togglingHiddenReplyIds={commentTogglingHiddenReplyIds}
                       hiddenRepliesExpanded={expandedHiddenReplyCommentIds.has(
                         cm.id,
                       )}
-                      replyTarget={replyTarget}
-                      submittingReply={submittingReply}
+                      activeReplyTarget={
+                        isReplyingThisComment ? replyTarget : null
+                      }
+                      submittingReply={
+                        isReplyingThisComment ? submittingReply : false
+                      }
                       onAuthorLinkClick={handleAuthorLinkClick}
                       onSelectTag={handleSelectTag}
                       onSelectMention={handleSelectMention}
                       onOpenReply={handleOpenReply}
                       onReport={handleReportCommentItem}
-                      onHideComment={(target) => {
-                        void handleHideComment(target);
-                      }}
-                      onRequestDeleteComment={(id, repliesCount) => {
-                        setDeleteCommentError(null);
-                        setDeleteCommentTarget({ id, repliesCount });
-                      }}
+                      onHideComment={handleHideComment}
+                      onRequestDeleteComment={handleRequestDeleteComment}
                       onToggleHiddenReplies={toggleHiddenRepliesForComment}
-                      onHideReply={(commentId, replyId) => {
-                        void handleHideReply(commentId, replyId);
-                      }}
-                      onUnhideReply={(commentId, replyId) => {
-                        void handleUnhideReply(commentId, replyId);
-                      }}
-                      onRequestDeleteReply={(commentId, replyId) => {
-                        setDeleteReplyError(null);
-                        setDeleteReplyTarget({ commentId, replyId });
-                      }}
+                      onHideReply={handleHideReply}
+                      onUnhideReply={handleUnhideReply}
+                      onRequestDeleteReply={handleRequestDeleteReply}
                       onCancelReply={handleCancelReply}
                       onSubmitReply={submitReply}
                     />
@@ -4766,35 +4869,25 @@ export function PostDetailView({
                     ) : (
                       <>
                         <ul className="space-y-2.5">
-                          {hiddenComments.map((cm) => {
-                            const canModerateHidden =
-                              isAdmin ||
-                              Boolean(
-                                currentUser &&
-                                  currentUser.id === post.author.id,
-                              );
-                            return (
-                              <CommentItemRow
-                                key={cm.id}
-                                comment={cm}
-                                isHidden
-                                highlightedCommentId={highlightedCommentId}
-                                currentUserId={currentUser?.id}
-                                postAuthorId={post.author.id}
-                                isAdmin={isAdmin}
-                                canModerateHidden={canModerateHidden}
-                                isTogglingHidden={togglingHiddenCommentIds.has(
-                                  cm.id,
-                                )}
-                                onAuthorLinkClick={handleAuthorLinkClick}
-                                onSelectTag={handleSelectTag}
-                                onSelectMention={handleSelectMention}
-                                onUnhideComment={(target) => {
-                                  void handleUnhideComment(target);
-                                }}
-                              />
-                            );
-                          })}
+                          {hiddenComments.map((cm) => (
+                            <CommentItemRow
+                              key={cm.id}
+                              comment={cm}
+                              isHidden
+                              isHighlighted={highlightedCommentId === cm.id}
+                              currentUserId={currentUser?.id}
+                              postAuthorId={post.author.id}
+                              isAdmin={isAdmin}
+                              canModerateHidden={canModerateHidden}
+                              isTogglingHidden={togglingHiddenCommentIds.has(
+                                cm.id,
+                              )}
+                              onAuthorLinkClick={handleAuthorLinkClick}
+                              onSelectTag={handleSelectTag}
+                              onSelectMention={handleSelectMention}
+                              onUnhideComment={handleUnhideComment}
+                            />
+                          ))}
                         </ul>
 
                         {!hiddenCommentsLoaded &&
