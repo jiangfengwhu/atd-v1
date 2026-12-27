@@ -229,6 +229,7 @@ interface CommentRow {
   post_id: string;
   content: string;
   created_at: string;
+  edited_at?: string | null;
   hidden_by_author?: number | null;
   hidden_at?: string | null;
   is_followed?: number | null;
@@ -246,6 +247,7 @@ interface CommentReplyRow {
   post_id: string;
   content: string;
   created_at: string;
+  edited_at?: string | null;
   hidden_by_author?: number | null;
   hidden_at?: string | null;
   author_id: string;
@@ -392,13 +394,13 @@ function buildRepliesStatementsForCommentIds(
     statements.push(
       db
         .prepare(
-          `SELECT id, comment_id, post_id, content, created_at,
+          `SELECT id, comment_id, post_id, content, created_at, edited_at,
                   hidden_by_author, hidden_at,
                   author_id, author_nickname, author_avatar_seed, author_avatar_url,
                   author_is_official, author_official_badge,
                   reply_to_user_id, reply_to_nickname
            FROM (
-             SELECT r.id, r.comment_id, r.post_id, r.content, r.created_at,
+             SELECT r.id, r.comment_id, r.post_id, r.content, r.created_at, r.edited_at,
                     COALESCE(r.hidden_by_author, 0) AS hidden_by_author,
                     r.hidden_at,
                     u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
@@ -550,6 +552,7 @@ function assembleHydratedComments(
       replyToUser: { id: string; nickname: string } | null;
       hiddenByAuthor: boolean;
       hiddenAt: string | null;
+      editedAt: string | null;
       createdAt: string;
     }>
   >();
@@ -579,6 +582,7 @@ function assembleHydratedComments(
           : null,
       hiddenByAuthor: Boolean(r.hidden_by_author),
       hiddenAt: r.hidden_at ?? null,
+      editedAt: r.edited_at ?? null,
       createdAt: r.created_at,
     });
     repliesByComment.set(r.comment_id, list);
@@ -604,6 +608,7 @@ function assembleHydratedComments(
       replies: repliesByComment.get(cm.id) ?? [],
       hiddenByAuthor: Boolean(cm.hidden_by_author),
       hiddenAt: cm.hidden_at ?? null,
+      editedAt: cm.edited_at ?? null,
       createdAt: cm.created_at,
     };
   });
@@ -689,7 +694,7 @@ function buildTopLevelCommentStatements({
     : '';
   const commentSafetyParams = commentSafety ? commentSafety.params : [];
 
-  const baseCommentSelectSql = `SELECT c.id, c.post_id, c.content, c.created_at,
+  const baseCommentSelectSql = `SELECT c.id, c.post_id, c.content, c.created_at, c.edited_at,
               COALESCE(c.hidden_by_author, 0) AS hidden_by_author,
               c.hidden_at,
               u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
@@ -4184,7 +4189,7 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
   ).bind(postId);
 
   const topCommentStmt = c.env.DB.prepare(
-    `SELECT c.id, c.post_id, c.content, c.created_at,
+    `SELECT c.id, c.post_id, c.content, c.created_at, c.edited_at,
             COALESCE(c.hidden_by_author, 0) AS hidden_by_author,
             c.hidden_at,
             u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
@@ -4200,7 +4205,7 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
   ).bind(postId, commentId, ...commentSafetyParams);
 
   const replyParentStmt = c.env.DB.prepare(
-    `SELECT c.id, c.post_id, c.content, c.created_at,
+    `SELECT c.id, c.post_id, c.content, c.created_at, c.edited_at,
             COALESCE(c.hidden_by_author, 0) AS hidden_by_author,
             c.hidden_at,
             u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
@@ -7503,6 +7508,7 @@ postRoutes.post('/:id/comments', async (c) => {
           author: transition.author,
           ticketEvent: transition.ticketEvent,
           replies: [],
+          editedAt: null,
           createdAt: transition.nowIso,
         },
         feedbackTicket: transition.ticket,
@@ -7558,6 +7564,7 @@ postRoutes.post('/:id/comments', async (c) => {
         author: commentAuthor,
         ticketEvent: null,
         replies: [],
+        editedAt: null,
         createdAt: nowIso,
       },
     },
@@ -7893,6 +7900,7 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
         replyToUser,
         hiddenByAuthor: false,
         hiddenAt: null,
+        editedAt: null,
         createdAt: nowIso,
       },
     },
@@ -8238,6 +8246,364 @@ postRoutes.post('/:id/comments/:commentId/replies/:replyId/hide', (c) =>
 postRoutes.delete('/:id/comments/:commentId/replies/:replyId/hide', (c) =>
   unhideModerationTarget(c, 'reply'),
 );
+
+async function loadExistingCommentTargetMentions(
+  db: D1Database,
+  targetType: 'comment' | 'reply',
+  targetId: string,
+): Promise<ResolvedMention[]> {
+  const rows = await db
+    .prepare(
+      `SELECT cm.target_type, cm.target_id, cm.mentioned_user_id, cm.matched_text,
+              u.nickname,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+              COALESCE(oa.is_feedback_account, 0) AS is_feedback_account,
+              COALESCE(oa.badge_label, '') AS official_badge
+       FROM comment_mentions cm
+       JOIN users u ON u.id = cm.mentioned_user_id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE cm.target_type = ? AND cm.target_id = ?
+       ORDER BY is_official DESC, cm.created_at ASC`,
+    )
+    .bind(targetType, targetId)
+    .all<CommentMentionRow>();
+  const { commentMentions, replyMentions } = mapCommentMentionRows(
+    rows.results ?? [],
+  );
+  return (
+    (targetType === 'comment'
+      ? commentMentions.get(targetId)
+      : replyMentions.get(targetId)) ?? []
+  );
+}
+
+function computeNextEditedAtIso(
+  createdAt: string,
+  previousEditedAt: string | null,
+): string {
+  const createdAtMs = Date.parse(createdAt);
+  const prevEditedAtMs = previousEditedAt
+    ? Date.parse(previousEditedAt)
+    : Number.NaN;
+  const minAnchorMs = Math.max(
+    Number.isFinite(createdAtMs) ? createdAtMs : 0,
+    Number.isFinite(prevEditedAtMs) ? prevEditedAtMs : 0,
+  );
+  const nowMs = Date.now();
+  return minAnchorMs > 0
+    ? new Date(Math.max(nowMs, minAnchorMs + 1)).toISOString()
+    : new Date(nowMs).toISOString();
+}
+
+postRoutes.patch('/:id/comments/:commentId', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再编辑评论' }, 401);
+  }
+
+  const postId = c.req.param('id');
+  const commentId = c.req.param('commentId');
+
+  const [post, existing, ticketEvent] = await Promise.all([
+    c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
+      .bind(postId)
+      .first<{ id: string; author_id: string }>(),
+    c.env.DB.prepare(
+      `SELECT id, post_id, author_id, content, created_at, edited_at
+       FROM comments
+       WHERE id = ? AND post_id = ?
+       LIMIT 1`,
+    )
+      .bind(commentId, postId)
+      .first<{
+        id: string;
+        post_id: string;
+        author_id: string;
+        content: string;
+        created_at: string;
+        edited_at: string | null;
+      }>(),
+    c.env.DB.prepare(
+      'SELECT id FROM comment_ticket_events WHERE comment_id = ? LIMIT 1',
+    )
+      .bind(commentId)
+      .first<{ id: string }>(),
+  ]);
+
+  if (!post || !existing) {
+    return c.json({ error: '帖子或评论不存在' }, 404);
+  }
+  if (ticketEvent) {
+    return c.json({ error: '该评论关联了官方工单状态记录，暂不支持编辑' }, 403);
+  }
+  if (existing.author_id !== user.id) {
+    return c.json({ error: '仅评论作者本人可编辑' }, 403);
+  }
+
+  const body = await c.req.json<{ content?: unknown }>().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  const content = typeof body.content === 'string' ? body.content.trim() : '';
+  if (content.length < 1 || content.length > 1000) {
+    return c.json({ error: '评论内容需在 1 到 1000 字之间' }, 400);
+  }
+
+  if (content === existing.content) {
+    const currentMentions = await loadExistingCommentTargetMentions(
+      c.env.DB,
+      'comment',
+      commentId,
+    );
+    return c.json({
+      ok: true,
+      comment: {
+        id: existing.id,
+        postId: existing.post_id,
+        content: existing.content,
+        mentions: currentMentions,
+        editedAt: existing.edited_at ?? null,
+        createdAt: existing.created_at,
+      },
+    });
+  }
+
+  const mentionTokens = extractMentionTokens(content);
+  const [mentions, existingMentionRows] = await Promise.all([
+    resolveMentionedUsers(c.env.DB, mentionTokens),
+    c.env.DB.prepare(
+      `SELECT mentioned_user_id
+       FROM comment_mentions
+       WHERE target_type = 'comment' AND target_id = ?`,
+    )
+      .bind(commentId)
+      .all<{ mentioned_user_id: string }>(),
+  ]);
+
+  const existingMentionIds = new Set(
+    (existingMentionRows.results ?? []).map((r) => r.mentioned_user_id),
+  );
+  const editedAtIso = computeNextEditedAtIso(
+    existing.created_at,
+    existing.edited_at,
+  );
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE comments
+       SET content = ?, edited_at = ?
+       WHERE id = ? AND post_id = ?`,
+    ).bind(content, editedAtIso, commentId, postId),
+    c.env.DB.prepare(
+      `DELETE FROM comment_mentions
+       WHERE target_type = 'comment' AND target_id = ?`,
+    ).bind(commentId),
+    ...buildInsertCommentMentionsStatements(
+      c.env.DB,
+      'comment',
+      commentId,
+      postId,
+      mentions,
+      editedAtIso,
+    ),
+  ]);
+
+  invalidatePublicApiCache('posts:');
+
+  const newMentionRecipients = mentions.filter(
+    (m) =>
+      !existingMentionIds.has(m.userId) &&
+      m.userId !== user.id &&
+      !m.isOfficial &&
+      !m.isFeedbackAccount,
+  );
+  if (newMentionRecipients.length > 0) {
+    runInBackground(
+      c,
+      async () => {
+        await Promise.all(
+          newMentionRecipients.map((m) =>
+            createOrUpdateNotification(c.env, {
+              recipientId: m.userId,
+              actorId: user.id,
+              type: 'mention',
+              postId,
+              commentId,
+              contentPreview: content,
+            }),
+          ),
+        );
+      },
+      'comment-edit-mention-notifications',
+    );
+  }
+
+  return c.json({
+    ok: true,
+    comment: {
+      id: existing.id,
+      postId: existing.post_id,
+      content,
+      mentions,
+      editedAt: editedAtIso,
+      createdAt: existing.created_at,
+    },
+  });
+});
+
+postRoutes.patch('/:id/comments/:commentId/replies/:replyId', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再编辑回复' }, 401);
+  }
+
+  const postId = c.req.param('id');
+  const commentId = c.req.param('commentId');
+  const replyId = c.req.param('replyId');
+
+  const [post, existing] = await Promise.all([
+    c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
+      .bind(postId)
+      .first<{ id: string; author_id: string }>(),
+    c.env.DB.prepare(
+      `SELECT id, comment_id, post_id, author_id, content, created_at, edited_at
+       FROM comment_replies
+       WHERE id = ? AND comment_id = ? AND post_id = ?
+       LIMIT 1`,
+    )
+      .bind(replyId, commentId, postId)
+      .first<{
+        id: string;
+        comment_id: string;
+        post_id: string;
+        author_id: string;
+        content: string;
+        created_at: string;
+        edited_at: string | null;
+      }>(),
+  ]);
+
+  if (!post || !existing) {
+    return c.json({ error: '帖子或回复不存在' }, 404);
+  }
+  if (existing.author_id !== user.id) {
+    return c.json({ error: '仅回复作者本人可编辑' }, 403);
+  }
+
+  const body = await c.req.json<{ content?: unknown }>().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  const content = typeof body.content === 'string' ? body.content.trim() : '';
+  if (content.length < 1 || content.length > 1000) {
+    return c.json({ error: '回复内容需在 1 到 1000 字之间' }, 400);
+  }
+
+  if (content === existing.content) {
+    const currentMentions = await loadExistingCommentTargetMentions(
+      c.env.DB,
+      'reply',
+      replyId,
+    );
+    return c.json({
+      ok: true,
+      reply: {
+        id: existing.id,
+        commentId: existing.comment_id,
+        postId: existing.post_id,
+        content: existing.content,
+        mentions: currentMentions,
+        editedAt: existing.edited_at ?? null,
+        createdAt: existing.created_at,
+      },
+    });
+  }
+
+  const mentionTokens = extractMentionTokens(content);
+  const [mentions, existingMentionRows] = await Promise.all([
+    resolveMentionedUsers(c.env.DB, mentionTokens),
+    c.env.DB.prepare(
+      `SELECT mentioned_user_id
+       FROM comment_mentions
+       WHERE target_type = 'reply' AND target_id = ?`,
+    )
+      .bind(replyId)
+      .all<{ mentioned_user_id: string }>(),
+  ]);
+
+  const existingMentionIds = new Set(
+    (existingMentionRows.results ?? []).map((r) => r.mentioned_user_id),
+  );
+  const editedAtIso = computeNextEditedAtIso(
+    existing.created_at,
+    existing.edited_at,
+  );
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE comment_replies
+       SET content = ?, edited_at = ?
+       WHERE id = ? AND comment_id = ? AND post_id = ?`,
+    ).bind(content, editedAtIso, replyId, commentId, postId),
+    c.env.DB.prepare(
+      `DELETE FROM comment_mentions
+       WHERE target_type = 'reply' AND target_id = ?`,
+    ).bind(replyId),
+    ...buildInsertCommentMentionsStatements(
+      c.env.DB,
+      'reply',
+      replyId,
+      postId,
+      mentions,
+      editedAtIso,
+    ),
+  ]);
+
+  invalidatePublicApiCache('posts:');
+
+  const newMentionRecipients = mentions.filter(
+    (m) =>
+      !existingMentionIds.has(m.userId) &&
+      m.userId !== user.id &&
+      !m.isOfficial &&
+      !m.isFeedbackAccount,
+  );
+  if (newMentionRecipients.length > 0) {
+    runInBackground(
+      c,
+      async () => {
+        await Promise.all(
+          newMentionRecipients.map((m) =>
+            createOrUpdateNotification(c.env, {
+              recipientId: m.userId,
+              actorId: user.id,
+              type: 'mention',
+              postId,
+              commentId,
+              contentPreview: content,
+            }),
+          ),
+        );
+      },
+      'reply-edit-mention-notifications',
+    );
+  }
+
+  return c.json({
+    ok: true,
+    reply: {
+      id: existing.id,
+      commentId: existing.comment_id,
+      postId: existing.post_id,
+      content,
+      mentions,
+      editedAt: editedAtIso,
+      createdAt: existing.created_at,
+    },
+  });
+});
 
 postRoutes.delete('/:id/comments/:commentId', async (c) => {
   const ctx = await loadCommentModerationContext(c, {

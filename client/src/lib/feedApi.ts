@@ -18,6 +18,7 @@ import type {
   PostImageItem,
   PostInteractionUserItem,
   PostItem,
+  PostMentionItem,
   PostQuoteInteractionItem,
   PostTranslationResponse,
   PostVisibility,
@@ -607,6 +608,54 @@ export const addReply = (
         content,
         ...(replyToUserId ? { replyToUserId } : {}),
       }),
+    },
+  );
+
+export const updateComment = (
+  postId: string,
+  commentId: string,
+  content: string,
+) =>
+  requestJson<{
+    ok: true;
+    comment: {
+      id: string;
+      postId: string;
+      content: string;
+      mentions: PostMentionItem[];
+      editedAt: string | null;
+      createdAt: string;
+    };
+  }>(
+    `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ content }),
+    },
+  );
+
+export const updateReply = (
+  postId: string,
+  commentId: string,
+  replyId: string,
+  content: string,
+) =>
+  requestJson<{
+    ok: true;
+    reply: {
+      id: string;
+      commentId: string;
+      postId: string;
+      content: string;
+      mentions: PostMentionItem[];
+      editedAt: string | null;
+      createdAt: string;
+    };
+  }>(
+    `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/replies/${encodeURIComponent(replyId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ content }),
     },
   );
 
