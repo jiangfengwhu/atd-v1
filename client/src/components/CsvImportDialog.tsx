@@ -20,7 +20,7 @@ import {
   SettingsDialogContent,
 } from '@/components/ui/dialog';
 import type { ToastVariant } from '@/components/ui/toast';
-import { ApiError } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
   getEffectivePreviewChanges,
   resolveCsvImportFeedback,

@@ -766,3 +766,119 @@ describe('ProfileView build artifact static dependency regression guard', () => 
     }
   });
 });
+
+describe('API domain module tree-shaking boundaries', () => {
+  it('keeps client/src/lib/api.ts purely type-only without runtime api aggregate or namespace imports', () => {
+    const apiEntrySource = fs.readFileSync(
+      path.join(repoRoot, 'client/src/lib/api.ts'),
+      'utf8',
+    );
+    assert.doesNotMatch(apiEntrySource, /\bexport\s+const\s+api\b/);
+    assert.doesNotMatch(apiEntrySource, /\bimport\s+\*\s+as\b/);
+    assert.doesNotMatch(apiEntrySource, /\bimport\s+\{/);
+    assert.match(
+      apiEntrySource,
+      /export\s+type\s+\*\s+from\s+['"]@\/lib\/apiTypes['"]/,
+    );
+  });
+
+  it('has zero runtime value imports from @/lib/api across client/src and tests', () => {
+    const collectFiles = (dir: string, out: string[] = []): string[] => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          collectFiles(fullPath, out);
+        } else if (/\.(ts|tsx|js|jsx|mjs)$/.test(entry.name)) {
+          out.push(fullPath);
+        }
+      }
+      return out;
+    };
+
+    const filesToCheck = [
+      ...collectFiles(path.join(repoRoot, 'client/src')),
+      ...collectFiles(path.join(repoRoot, 'tests')),
+    ];
+    const importDeclRe =
+      /import\s+(type\s+)?(\{[^}]*\}|\*\s+as\s+\w+|\w+)\s+from\s+['"](@\/lib\/api|\.\.?\/[^'"]*\/lib\/api)['"]/g;
+    const violations: string[] = [];
+
+    for (const filePath of filesToCheck) {
+      const content = fs.readFileSync(filePath, 'utf8');
+      for (const match of content.matchAll(importDeclRe)) {
+        const isTypeOnlyDecl = Boolean(match[1]);
+        if (isTypeOnlyDecl) continue;
+        const clause = match[2].trim();
+        if (clause.startsWith('{') && clause.endsWith('}')) {
+          const specifiers = clause
+            .slice(1, -1)
+            .split(',')
+            .map((part) => part.trim())
+            .filter(Boolean);
+          const runtimeSpecs = specifiers.filter(
+            (part) => !part.startsWith('type '),
+          );
+          if (runtimeSpecs.length > 0) {
+            violations.push(
+              `${path.relative(repoRoot, filePath)}: ${runtimeSpecs.join(', ')}`,
+            );
+          }
+        } else {
+          violations.push(`${path.relative(repoRoot, filePath)}: ${clause}`);
+        }
+      }
+    }
+
+    assert.deepEqual(
+      violations,
+      [],
+      `Found runtime value imports from @/lib/api: ${violations.join('; ')}`,
+    );
+  });
+
+  it('verifies built route chunks omit api-*.js and unrelated domain API chunks', () => {
+    const assetsDir = path.join(repoRoot, 'dist', 'client', 'assets');
+    if (!fs.existsSync(assetsDir)) {
+      return;
+    }
+    const assetFiles = fs
+      .readdirSync(assetsDir)
+      .filter((name) => name.endsWith('.js'));
+
+    const aggregateApiChunks = assetFiles.filter((name) =>
+      name.startsWith('api-'),
+    );
+    assert.deepEqual(
+      aggregateApiChunks,
+      [],
+      `Expected no aggregate api-*.js chunk, found: ${aggregateApiChunks.join(', ')}`,
+    );
+
+    const forbiddenApiPrefixes = [
+      'api-',
+      'draftsApi-',
+      'scheduledPostsApi-',
+      'webPushApi-',
+    ];
+    for (const routePrefix of [
+      'PostDetailView-',
+      'ProfileView-',
+      'MessagesView-',
+    ]) {
+      const routeChunk = assetFiles.find((name) =>
+        name.startsWith(routePrefix),
+      );
+      assert.ok(routeChunk, `Expected built ${routePrefix}*.js chunk`);
+      const violations = findForbiddenProfileViewStaticDeps(
+        assetsDir,
+        routeChunk,
+        forbiddenApiPrefixes,
+      );
+      assert.deepEqual(
+        violations,
+        [],
+        `${routePrefix} static dependency graph must not pull aggregate or unrelated domain APIs, found: ${JSON.stringify(violations)}`,
+      );
+    }
+  });
+});

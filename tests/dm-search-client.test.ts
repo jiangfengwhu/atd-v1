@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { api } from '../client/src/lib/api';
 import {
   areSearchTermsEqual,
   buildSearchSnippet,
@@ -11,6 +10,7 @@ import {
   resolveSidebarPanelMode,
   splitTextByKeywords,
 } from '../client/src/lib/dm-state';
+import { getMessagesWith, searchMessages } from '../client/src/lib/dmApi';
 import { DM_SEARCH_MAX_TERMS, parseDmSearchTerms } from '../shared/dm';
 
 describe('DM history search client helpers & API contract', () => {
@@ -360,24 +360,24 @@ describe('DM history search client helpers & API contract', () => {
       }) as typeof fetch;
 
       try {
-        await api.searchMessages({
+        await searchMessages({
           q: '火星 计划',
           box: 'inbox',
           limit: 20,
           cursor: '2026-06-01T10:00:00.000Z|m1',
         });
-        await api.searchMessages({
+        await searchMessages({
           q: '会议',
           peerId: 'peer-1',
         });
-        await api.getMessagesWith('peer-1', 50, 0);
-        await api.getMessagesWith('peer-1', 50, 0, {
+        await getMessagesWith('peer-1', 50, 0);
+        await getMessagesWith('peer-1', 50, 0, {
           aroundMessageId: 'msg-42',
         });
-        await api.getMessagesWith('peer-1', 50, 0, {
+        await getMessagesWith('peer-1', 50, 0, {
           beforeMessageId: 'msg-10',
         });
-        await api.getMessagesWith('peer-1', 50, 0, {
+        await getMessagesWith('peer-1', 50, 0, {
           afterMessageId: 'msg-90',
         });
 

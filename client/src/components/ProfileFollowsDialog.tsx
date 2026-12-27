@@ -21,13 +21,10 @@ import {
   useFollowToggle,
 } from '@/hooks/useFollowToggle';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
-import {
-  ApiError,
-  api,
-  type FollowUserItem,
-  type UserProfile,
-} from '@/lib/api';
+import type { FollowUserItem, UserProfile } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
+import { getFollows, getKnownFollowers, removeFollower } from '@/lib/userApi';
 import { invalidateUserHoverCardCache } from '@/lib/userHoverCardCache';
 import { cn } from '@/lib/utils';
 
@@ -102,8 +99,8 @@ export function ProfileFollowsDialog({
       }
       const res =
         type === 'known-followers'
-          ? await api.getKnownFollowers(profileId, limit, offset)
-          : await api.getFollows(profileId, type, limit, offset, {
+          ? await getKnownFollowers(profileId, limit, offset)
+          : await getFollows(profileId, type, limit, offset, {
               q: followsDebouncedQuery || undefined,
               relation: currentUser ? followsRelationFilter : 'all',
             });
@@ -139,8 +136,8 @@ export function ProfileFollowsDialog({
     void follows.loadInitial(async (offset, limit) => {
       const res =
         type === 'known-followers'
-          ? await api.getKnownFollowers(profileId, limit, offset)
-          : await api.getFollows(profileId, type, limit, offset, {
+          ? await getKnownFollowers(profileId, limit, offset)
+          : await getFollows(profileId, type, limit, offset, {
               q: followsDebouncedQuery || undefined,
               relation: effectiveFollowsRelation,
             });
@@ -564,7 +561,7 @@ export function ProfileFollowsDialog({
             setRemovingFollowerId(target.id);
             setRemoveFollowerError(null);
             try {
-              const res = await api.removeFollower(target.id);
+              const res = await removeFollower(target.id);
               invalidateUserHoverCardCache(target.id);
               follows.removeItem(target.id, true);
               onSelfFollowersCountChange(res.followersCount);

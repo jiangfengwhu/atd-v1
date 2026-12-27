@@ -8,11 +8,11 @@ import {
   setUserHoverCardViewer,
 } from '../client/src/components/UserHoverCard';
 import { executeFollowToggle } from '../client/src/hooks/useFollowToggle';
+import type { UserHoverCardProfile, UserProfile } from '../client/src/lib/api';
 import {
-  api,
-  type UserHoverCardProfile,
-  type UserProfile,
-} from '../client/src/lib/api';
+  getUserHoverCard,
+  updateUserPrivateNote,
+} from '../client/src/lib/userApi';
 
 function makeCard(
   overrides: Partial<UserHoverCardProfile> = {},
@@ -81,7 +81,7 @@ describe('UserHoverCard client API, cache, and concurrency deduplication', () =>
       });
     }) as typeof fetch;
 
-    const res = await api.getUserHoverCard('user/with space');
+    const res = await getUserHoverCard('user/with space');
     assert.deepEqual(requestedUrls, ['/api/users/user%2Fwith%20space/card']);
     assert.deepEqual(res.user, expected);
   });
@@ -211,10 +211,7 @@ describe('UserHoverCard client API, cache, and concurrency deduplication', () =>
     const initialCard = await loadUserHoverCard('u/note');
     assert.equal(initialCard.privateNote, '旧备注');
 
-    const updateRes = await api.updateUserPrivateNote(
-      'u/note',
-      '  新私密备注  ',
-    );
+    const updateRes = await updateUserPrivateNote('u/note', '  新私密备注  ');
     assert.equal(updateRes.ok, true);
     assert.equal(updateRes.privateNote, '新私密备注');
     assert.deepEqual(requests[1], {

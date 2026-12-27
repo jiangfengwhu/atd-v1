@@ -1,11 +1,11 @@
 import * as React from 'react';
-import {
-  ApiError,
-  api,
-  type ModerationListActionMode,
-  type ModerationListItem,
-} from '@/lib/api';
+import type { ModerationListActionMode, ModerationListItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
+import {
+  subscribeModerationList,
+  unsubscribeModerationList,
+} from '@/lib/moderationListsApi';
 import { buildModerationListHref } from '@/lib/routes';
 import { emitSafetySync } from '@/lib/safetySync';
 
@@ -130,10 +130,10 @@ export function useModerationListShareLink({
 }
 
 export type ModerationListSubscribeResult = Awaited<
-  ReturnType<typeof api.subscribeModerationList>
+  ReturnType<typeof subscribeModerationList>
 >;
 export type ModerationListUnsubscribeResult = Awaited<
-  ReturnType<typeof api.unsubscribeModerationList>
+  ReturnType<typeof unsubscribeModerationList>
 >;
 
 export interface ModerationListSubscriptionPatch {
@@ -189,7 +189,7 @@ export interface ExecuteModerationListSubscribeParams {
   mode: ModerationListActionMode;
   isAuthenticated?: boolean;
   onRequireAuth?: RequireAuthHandler;
-  subscribeFn?: typeof api.subscribeModerationList;
+  subscribeFn?: typeof subscribeModerationList;
   emitSync?: typeof emitSafetySync;
   onBeforeRequest?: () => void;
   onSuccess?: (res: ModerationListSubscribeResult) => void;
@@ -207,7 +207,7 @@ export async function executeModerationListSubscribe(
     mode,
     isAuthenticated = true,
     onRequireAuth,
-    subscribeFn = api.subscribeModerationList,
+    subscribeFn = subscribeModerationList,
     emitSync = emitSafetySync,
     onBeforeRequest,
     onSuccess,
@@ -248,7 +248,7 @@ export async function executeModerationListSubscribe(
 export interface ExecuteModerationListUnsubscribeParams {
   list: Pick<ModerationListItem, 'id' | 'name'>;
   isAuthenticated?: boolean;
-  unsubscribeFn?: typeof api.unsubscribeModerationList;
+  unsubscribeFn?: typeof unsubscribeModerationList;
   emitSync?: typeof emitSafetySync;
   onBeforeRequest?: () => void;
   onSuccess?: (res: ModerationListUnsubscribeResult) => void;
@@ -260,7 +260,7 @@ export interface ExecuteModerationListUnsubscribeParams {
 export async function executeModerationListUnsubscribe({
   list,
   isAuthenticated = true,
-  unsubscribeFn = api.unsubscribeModerationList,
+  unsubscribeFn = unsubscribeModerationList,
   emitSync = emitSafetySync,
   onBeforeRequest,
   onSuccess,

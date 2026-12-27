@@ -12,8 +12,10 @@ import * as React from 'react';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import type { ShowToastFn } from '@/components/ui/toast';
-import { ApiError, api, type UserListItem } from '@/lib/api';
+import type { UserListItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import { copyTextToClipboard } from '@/lib/clipboard';
+import { listPublicUserLists } from '@/lib/feedApi';
 import { buildCuratedListHref, handleClientNavigation } from '@/lib/routes';
 
 export interface ProfileListsTabProps {
@@ -47,7 +49,7 @@ export function ProfileListsTab({
     setLoading(true);
     setError(null);
     try {
-      const res = await api.listPublicUserLists(profileUserId);
+      const res = await listPublicUserLists(profileUserId);
       setLists(res.lists);
       onCountChangedRef.current?.(res.lists.length);
     } catch (err) {

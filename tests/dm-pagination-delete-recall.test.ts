@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import {
-  api,
-  type ConversationItem,
-  type DirectMessageItem,
+import type {
+  ConversationItem,
+  DirectMessageItem,
 } from '../client/src/lib/api';
 import {
   applyPendingReadPeers,
@@ -14,6 +13,7 @@ import {
   mergeConversationsByPeerId,
   resolveConversationsRefresh,
 } from '../client/src/lib/dm-state';
+import { listConversations } from '../client/src/lib/dmApi';
 import { DM_RECALL_WINDOW_MS, isWithinDmRecallWindow } from '../shared/dm';
 
 function makeConversation(
@@ -80,15 +80,15 @@ describe('DM conversation pagination, delete confirmation & recall expiry timer'
       }) as typeof fetch;
 
       try {
-        const defaultRes = await api.listConversations();
+        const defaultRes = await listConversations();
         assert.equal(defaultRes.hasMore, true);
         assert.equal(defaultRes.totalUnread, 2);
         assert.equal(defaultRes.conversations.length, 1);
 
-        const page2Res = await api.listConversations(50, 50);
+        const page2Res = await listConversations(50, 50);
         assert.equal(page2Res.hasMore, true);
 
-        const customLimitRes = await api.listConversations(20);
+        const customLimitRes = await listConversations(20);
         assert.equal(customLimitRes.hasMore, true);
 
         assert.deepEqual(requestedUrls, [

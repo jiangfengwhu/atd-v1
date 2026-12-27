@@ -7,12 +7,13 @@ import {
   PreferenceSwitchRow,
 } from '@/components/PreferenceCardPrimitives';
 import { useOptimisticPreferences } from '@/hooks/useOptimisticPreferences';
-import { api, type UserProfile } from '@/lib/api';
+import type { UserProfile } from '@/lib/api';
 import {
   type DisplayPreferences,
   setCachedDisplayPreferences,
   useDisplayPreferences,
 } from '@/lib/displayPreferences';
+import { updateDisplayPreferences } from '@/lib/userApi';
 
 export interface DisplayPreferencesCardProps {
   user: UserProfile | null;
@@ -59,7 +60,7 @@ export function DisplayPreferencesCard({
     useOptimisticPreferences<DisplayPreferences>({
       syncedPrefs,
       save: async (payload) => {
-        const res = await api.updateDisplayPreferences(payload);
+        const res = await updateDisplayPreferences(payload);
         return {
           alwaysExpandCw: res.alwaysExpandCw,
           mediaDisplayMode: res.mediaDisplayMode,

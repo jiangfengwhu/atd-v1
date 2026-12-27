@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ApiError } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 
 export interface PaginatedPageResult<T> {
   items: T[];

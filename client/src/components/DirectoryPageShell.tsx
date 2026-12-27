@@ -2,7 +2,7 @@ import { buildPaginationWindow } from '@shared/pagination';
 import { ArrowLeft, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import * as React from 'react';
 import { Button } from '@/components/ui/button';
-import { ApiError } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import { handleClientNavigation } from '@/lib/routes';
 
 export interface DirectoryPaginationNavProps {

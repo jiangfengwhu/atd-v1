@@ -95,6 +95,25 @@ const LAZY_PROFILE_VIEW_CHUNK_PREFIXES = [
   'UserHoverCard-',
 ];
 
+const FORBIDDEN_ROUTE_DOMAIN_API_PREFIXES = [
+  'api-',
+  'draftsApi-',
+  'scheduledPostsApi-',
+  'webPushApi-',
+];
+
+const FORBIDDEN_ROUTE_DOMAIN_API_TOKENS = [
+  '/api/drafts',
+  '/api/scheduled-posts',
+  '/api/push/subscription',
+  '/api/moderation-lists',
+];
+
+const FORBIDDEN_NON_DM_ROUTE_API_TOKENS = [
+  ...FORBIDDEN_ROUTE_DOMAIN_API_TOKENS,
+  '/api/messages',
+];
+
 const FORBIDDEN_NON_INITIAL_API_TOKENS = [
   '/api/admin/settings',
   '/api/admin/posts',
@@ -220,6 +239,15 @@ const missingPrefixes = REQUIRED_CHUNK_PREFIXES.filter(
 );
 if (missingPrefixes.length > 0) {
   fail(`Missing expected split chunks: ${missingPrefixes.join(', ')}`);
+}
+
+const forbiddenAggregateApiChunks = assetFiles.filter((file) =>
+  file.startsWith('api-'),
+);
+if (forbiddenAggregateApiChunks.length > 0) {
+  fail(
+    `Aggregate runtime API barrel chunk(s) must not be emitted: ${forbiddenAggregateApiChunks.join(', ')}. Import directly from domain API modules instead.`,
+  );
 }
 
 // Verify initial HTML preload scripts (<script type="module"> + <link rel="modulepreload">) stay within budget
@@ -402,7 +430,7 @@ while (communityQueue.length > 0) {
   }
 }
 
-// Verify static import graph starting from PostDetailView never statically imports its 10 lazy-loaded dialogs/menus or vendor-radix
+// Verify static import graph starting from PostDetailView never statically imports its 10 lazy-loaded dialogs/menus, vendor-radix, or unrelated domain APIs
 const postDetailFile = assetFiles.find((f) => f.startsWith('PostDetailView-'));
 const postDetailStats = getChunkStats(path.join(assetsDir, postDetailFile));
 const visitedPostDetailChunks = new Set();
@@ -414,11 +442,26 @@ while (postDetailQueue.length > 0) {
   const currentPath = path.join(assetsDir, current);
   if (!fs.existsSync(currentPath)) continue;
   const currentStats = getChunkStats(currentPath);
+  for (const token of FORBIDDEN_NON_DM_ROUTE_API_TOKENS) {
+    if (currentStats.content.includes(token)) {
+      fail(
+        `PostDetailView static graph chunk ${current} must not contain unrelated domain API marker "${token}".`,
+      );
+    }
+  }
   for (const match of currentStats.content.matchAll(staticImportRe)) {
     const importedFile = match[1];
     if (importedFile.startsWith('vendor-radix-')) {
       fail(
         `PostDetailView static graph chunk ${current} statically imports ${importedFile}. Radix UI dialogs must be lazy-loaded on demand.`,
+      );
+    }
+    const matchedForbiddenApi = FORBIDDEN_ROUTE_DOMAIN_API_PREFIXES.find(
+      (prefix) => importedFile.startsWith(prefix),
+    );
+    if (matchedForbiddenApi) {
+      fail(
+        `PostDetailView static graph chunk ${current} statically imports ${importedFile}. Unrelated domain API ${matchedForbiddenApi.slice(0, -1)} must not be statically imported.`,
       );
     }
     const matchedLazyPrefix = LAZY_POST_DETAIL_CHUNK_PREFIXES.find((prefix) =>
@@ -435,7 +478,7 @@ while (postDetailQueue.length > 0) {
   }
 }
 
-// Verify static import graph starting from ProfileView never statically imports vendor-radix, dialog, UserHoverCard, or its lazy-loaded dialogs/menus
+// Verify static import graph starting from ProfileView never statically imports vendor-radix, dialog, UserHoverCard, its lazy-loaded dialogs/menus, or unrelated domain APIs
 const profileViewFile = assetFiles.find((f) => f.startsWith('ProfileView-'));
 const profileViewStats = getChunkStats(path.join(assetsDir, profileViewFile));
 const visitedProfileViewChunks = new Set();
@@ -447,6 +490,13 @@ while (profileViewQueue.length > 0) {
   const currentPath = path.join(assetsDir, current);
   if (!fs.existsSync(currentPath)) continue;
   const currentStats = getChunkStats(currentPath);
+  for (const token of FORBIDDEN_NON_DM_ROUTE_API_TOKENS) {
+    if (currentStats.content.includes(token)) {
+      fail(
+        `ProfileView static graph chunk ${current} must not contain unrelated domain API marker "${token}".`,
+      );
+    }
+  }
   for (const match of currentStats.content.matchAll(staticImportRe)) {
     const importedFile = match[1];
     if (importedFile.startsWith('vendor-radix-')) {
@@ -459,6 +509,14 @@ while (profileViewQueue.length > 0) {
         `ProfileView static graph chunk ${current} statically imports ${importedFile}. Dialog shell must be lazy-loaded on demand.`,
       );
     }
+    const matchedForbiddenApi = FORBIDDEN_ROUTE_DOMAIN_API_PREFIXES.find(
+      (prefix) => importedFile.startsWith(prefix),
+    );
+    if (matchedForbiddenApi) {
+      fail(
+        `ProfileView static graph chunk ${current} statically imports ${importedFile}. Unrelated domain API ${matchedForbiddenApi.slice(0, -1)} must not be statically imported.`,
+      );
+    }
     const matchedLazyPrefix = LAZY_PROFILE_VIEW_CHUNK_PREFIXES.find((prefix) =>
       importedFile.startsWith(prefix),
     );
@@ -469,6 +527,41 @@ while (profileViewQueue.length > 0) {
     }
     if (!visitedProfileViewChunks.has(importedFile)) {
       profileViewQueue.push(importedFile);
+    }
+  }
+}
+
+// Verify static import graph starting from MessagesView never statically imports aggregate api or unrelated domain APIs
+const messagesViewFile = assetFiles.find((f) => f.startsWith('MessagesView-'));
+const messagesViewStats = getChunkStats(path.join(assetsDir, messagesViewFile));
+const visitedMessagesViewChunks = new Set();
+const messagesViewQueue = [messagesViewFile];
+while (messagesViewQueue.length > 0) {
+  const current = messagesViewQueue.shift();
+  if (!current || visitedMessagesViewChunks.has(current)) continue;
+  visitedMessagesViewChunks.add(current);
+  const currentPath = path.join(assetsDir, current);
+  if (!fs.existsSync(currentPath)) continue;
+  const currentStats = getChunkStats(currentPath);
+  for (const token of FORBIDDEN_ROUTE_DOMAIN_API_TOKENS) {
+    if (currentStats.content.includes(token)) {
+      fail(
+        `MessagesView static graph chunk ${current} must not contain unrelated domain API marker "${token}".`,
+      );
+    }
+  }
+  for (const match of currentStats.content.matchAll(staticImportRe)) {
+    const importedFile = match[1];
+    const matchedForbiddenApi = FORBIDDEN_ROUTE_DOMAIN_API_PREFIXES.find(
+      (prefix) => importedFile.startsWith(prefix),
+    );
+    if (matchedForbiddenApi) {
+      fail(
+        `MessagesView static graph chunk ${current} statically imports ${importedFile}. Unrelated domain API ${matchedForbiddenApi.slice(0, -1)} must not be statically imported.`,
+      );
+    }
+    if (!visitedMessagesViewChunks.has(importedFile)) {
+      messagesViewQueue.push(importedFile);
     }
   }
 }
@@ -705,10 +798,13 @@ console.log(
   `  PostComposer (${postComposerFile}): ${formatKb(postComposerStats.rawBytes)} raw | ${formatKb(postComposerStats.gzipBytes)} gzip | ${postComposerDirectImports.length} direct imports (budget <= ${formatKb(POST_COMPOSER_MAX_RAW_BYTES)} raw / ${formatKb(POST_COMPOSER_MAX_GZIP_BYTES)} gzip / ${POST_COMPOSER_MAX_DIRECT_IMPORTS} imports)`,
 );
 console.log(
-  `  PostDetailView (${postDetailFile}): ${formatKb(postDetailStats.rawBytes)} raw | ${formatKb(postDetailStats.gzipBytes)} gzip`,
+  `  PostDetailView (${postDetailFile}): ${formatKb(postDetailStats.rawBytes)} raw | ${formatKb(postDetailStats.gzipBytes)} gzip | ${visitedPostDetailChunks.size - 1} static deps`,
 );
 console.log(
-  `  ProfileView (${profileViewFile}): ${formatKb(profileViewStats.rawBytes)} raw | ${formatKb(profileViewStats.gzipBytes)} gzip`,
+  `  ProfileView (${profileViewFile}): ${formatKb(profileViewStats.rawBytes)} raw | ${formatKb(profileViewStats.gzipBytes)} gzip | ${visitedProfileViewChunks.size - 1} static deps`,
+);
+console.log(
+  `  MessagesView (${messagesViewFile}): ${formatKb(messagesViewStats.rawBytes)} raw | ${formatKb(messagesViewStats.gzipBytes)} gzip | ${visitedMessagesViewChunks.size - 1} static deps`,
 );
 console.log(
   `  PostInteractionsDialog (${postInteractionsFile}): ${formatKb(postInteractionsStats.rawBytes)} raw | ${formatKb(postInteractionsStats.gzipBytes)} gzip`,

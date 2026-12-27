@@ -8,11 +8,13 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import * as React from 'react';
-import { ApiError, api, type PollSummary } from '@/lib/api';
+import type { PollSummary } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
   AUTH_PROMPT_CONTEXTS,
   type RequireAuthHandler,
 } from '@/lib/authPrompt';
+import { getPost, votePostPoll } from '@/lib/feedApi';
 import { getPerfHook } from '@/lib/perfHook';
 import {
   formatPollRemaining,
@@ -121,7 +123,7 @@ export const PostPollCard = React.memo(function PostPollCard({
     async (notifyOnError: boolean) => {
       setRefreshingResults(true);
       try {
-        const res = await api.getPost(postId, { commentLimit: 0 });
+        const res = await getPost(postId, { commentLimit: 0 });
         if (res.post?.poll) {
           setPoll(res.post.poll);
           setNowMs(Date.now());
@@ -195,7 +197,7 @@ export const PostPollCard = React.memo(function PostPollCard({
       }
 
       try {
-        const res = await api.votePostPoll(postId, optionIds);
+        const res = await votePostPoll(postId, optionIds);
         setPoll(res.poll);
         setSelectedIds([]);
         onPollUpdatedRef.current?.(postId, res.poll);

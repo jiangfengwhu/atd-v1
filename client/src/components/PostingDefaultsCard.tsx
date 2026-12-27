@@ -3,14 +3,13 @@ import * as React from 'react';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/Switch';
-import {
-  ApiError,
-  api,
-  type PostVisibility,
-  type QuotePolicy,
-  type ReplyPolicy,
-  type UserProfile,
+import type {
+  PostVisibility,
+  QuotePolicy,
+  ReplyPolicy,
+  UserProfile,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
   broadcastPostingDefaultsUpdated,
   type PostingDefaults,
@@ -19,6 +18,7 @@ import {
 import { POST_VISIBILITY_OPTIONS } from '@/lib/postVisibility';
 import { QUOTE_POLICY_OPTIONS } from '@/lib/quotePolicy';
 import { REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
+import { updatePostingDefaults } from '@/lib/userApi';
 
 export interface PostingDefaultsCardProps {
   user: UserProfile | null;
@@ -73,7 +73,7 @@ export function PostingDefaultsCard({
     setSaving(true);
     setError(null);
     try {
-      const res = await api.updatePostingDefaults({
+      const res = await updatePostingDefaults({
         defaultPostVisibility,
         defaultReplyPolicy,
         defaultQuotePolicy,

@@ -14,17 +14,20 @@ import {
 import * as React from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import {
-  ApiError,
-  api,
-  type FeaturedTagItem,
-  type FeaturedTagSuggestionItem,
-} from '@/lib/api';
+import type { FeaturedTagItem, FeaturedTagSuggestionItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
   emitFeaturedTagsUpdated,
   FEATURED_TAGS_UPDATED_EVENT,
   type FeaturedTagsUpdatedEventDetail,
 } from '@/lib/featuredTagsEvents';
+import {
+  addFeaturedTag,
+  getFeaturedTagSuggestions,
+  getMyFeaturedTags,
+  removeFeaturedTag,
+  reorderFeaturedTags,
+} from '@/lib/userApi';
 
 export {
   emitFeaturedTagsUpdated,
@@ -70,8 +73,8 @@ export function FeaturedTagsManager({
     setError(null);
     try {
       const [tagsRes, suggestionsRes] = await Promise.all([
-        api.getMyFeaturedTags(),
-        api.getFeaturedTagSuggestions(12),
+        getMyFeaturedTags(),
+        getFeaturedTagSuggestions(12),
       ]);
       if (!isMountedRef.current) return;
       setTags(tagsRes.featuredTags);
@@ -104,7 +107,7 @@ export function FeaturedTagsManager({
 
   const refreshSuggestionsSilent = React.useCallback(async () => {
     try {
-      const res = await api.getFeaturedTagSuggestions(12);
+      const res = await getFeaturedTagSuggestions(12);
       if (isMountedRef.current) {
         setSuggestions(res.suggestions);
       }
@@ -133,7 +136,7 @@ export function FeaturedTagsManager({
     setBusyTag(normalized.tag);
     setError(null);
     try {
-      const res = await api.addFeaturedTag(normalized.tag);
+      const res = await addFeaturedTag(normalized.tag);
       if (!isMountedRef.current) return;
       syncUpdatedTags(res.featuredTags);
       if (clearInput) {
@@ -165,7 +168,7 @@ export function FeaturedTagsManager({
     setBusyTag(tag);
     setError(null);
     try {
-      const res = await api.removeFeaturedTag(tag);
+      const res = await removeFeaturedTag(tag);
       if (!isMountedRef.current) return;
       syncUpdatedTags(res.featuredTags);
       onToast?.(`已移除精选话题 #${tag}`, 'success');
@@ -201,7 +204,7 @@ export function FeaturedTagsManager({
     setError(null);
     setTags(nextOrder);
     try {
-      const res = await api.reorderFeaturedTags(nextOrder.map((t) => t.tag));
+      const res = await reorderFeaturedTags(nextOrder.map((t) => t.tag));
       if (!isMountedRef.current) return;
       syncUpdatedTags(res.featuredTags);
     } catch (err) {

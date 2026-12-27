@@ -44,18 +44,17 @@ import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/components/ui/toast-context';
 import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
-import {
-  ApiError,
-  api,
-  type ConversationItem,
-  type DirectMessageItem,
-  type DmConversationBox,
-  type DmPolicy,
-  type DmReactionItem,
-  type DmRequestStatus,
-  type MessageBlockState,
-  type UserProfile,
+import type {
+  ConversationItem,
+  DirectMessageItem,
+  DmConversationBox,
+  DmPolicy,
+  DmReactionItem,
+  DmRequestStatus,
+  MessageBlockState,
+  UserProfile,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
   clearPendingImagesByPeer,
   type DmPendingImagesMap,
@@ -88,8 +87,26 @@ import {
   shouldMarkThreadRead,
   shouldRefreshConversationsAfterThreadLoad,
 } from '@/lib/dm-state';
+import {
+  acceptConversationRequest,
+  addMessageReaction,
+  declineConversationRequest,
+  deleteMessageForSelf,
+  getDmPrivacy,
+  getMessagesWith,
+  listConversations,
+  markConversationRead,
+  muteConversation,
+  recallMessage,
+  removeMessageReaction,
+  restoreConversationRequest,
+  sendMessage,
+  unmuteConversation,
+  updateDmPrivacy,
+} from '@/lib/dmApi';
 import { getPerfHook } from '@/lib/perfHook';
 import { type RealtimeConnectionStatus, realtimeClient } from '@/lib/realtime';
+import { blockUser, unblockUser } from '@/lib/safetyApi';
 import {
   emitSafetySync,
   isBulkSafetyImportAction,
@@ -403,7 +420,7 @@ export function MessagesView({
   activeRequestStatusRef.current = activeRequestStatus;
   const conversationsDeduperRef = React.useRef(
     createConversationsFetchDeduper<
-      Awaited<ReturnType<typeof api.listConversations>>
+      Awaited<ReturnType<typeof listConversations>>
     >(),
   );
   const privacyFetchedForUserRef = React.useRef<string | null>(null);
@@ -516,7 +533,7 @@ export function MessagesView({
     setPrivacyLoadError(null);
     setPrivacyError(null);
     try {
-      const res = await api.getDmPrivacy();
+      const res = await getDmPrivacy();
       if (
         !isMountedRef.current ||
         seq !== privacyFetchSeqRef.current ||
@@ -601,7 +618,7 @@ export function MessagesView({
     setPrivacyError(null);
     setPrivacyStatus(null);
     try {
-      const res = await api.updateDmPrivacy(nextPolicy);
+      const res = await updateDmPrivacy(nextPolicy);
       setDmPolicy(res.dmPolicy);
       privacyFetchedForUserRef.current = currentUser.id;
       setPrivacyStatus('已保存');
@@ -628,7 +645,7 @@ export function MessagesView({
       }
       const deduper = conversationsDeduperRef.current;
       const { seq, promise, isOwner } = deduper.acquire(() =>
-        api.listConversations(undefined, undefined, targetBox),
+        listConversations(undefined, undefined, targetBox),
       );
       try {
         const res = await promise;
@@ -720,7 +737,7 @@ export function MessagesView({
     setLoadMoreError(null);
 
     try {
-      const res = await api.listConversations(
+      const res = await listConversations(
         CONVERSATIONS_PAGE_SIZE,
         offset,
         targetBox,
@@ -837,8 +854,7 @@ export function MessagesView({
       }
 
       const requestUserId = currentUser.id;
-      void api
-        .markConversationRead(peerId)
+      void markConversationRead(peerId)
         .then((readRes) => {
           if (
             !isMountedRef.current ||
@@ -882,7 +898,7 @@ export function MessagesView({
         setPendingNewMessagesCount(0);
       }
       try {
-        const res = await api.getMessagesWith(peerId, 50, 0);
+        const res = await getMessagesWith(peerId, 50, 0);
         if (!isMountedRef.current || seq !== threadSeqRef.current) return;
         setThreadRetryTarget(null);
         setActivePeer(res.peer);
@@ -1059,7 +1075,7 @@ export function MessagesView({
       setPendingNewMessagesCount(0);
 
       try {
-        const res = await api.getMessagesWith(peerId, 50, 0, {
+        const res = await getMessagesWith(peerId, 50, 0, {
           aroundMessageId: messageId,
         });
         if (!isMountedRef.current || seq !== threadSeqRef.current) return;
@@ -1164,10 +1180,10 @@ export function MessagesView({
 
     try {
       const res = useBeforeAnchor
-        ? await api.getMessagesWith(activePeerId, 50, 0, {
+        ? await getMessagesWith(activePeerId, 50, 0, {
             beforeMessageId: oldestMsgId,
           })
-        : await api.getMessagesWith(activePeerId, 50, offset);
+        : await getMessagesWith(activePeerId, 50, offset);
       if (!isMountedRef.current || seq !== threadSeqRef.current) return;
 
       const existingIds = new Set(messagesRef.current.map((m) => m.id));
@@ -1226,7 +1242,7 @@ export function MessagesView({
     setLoadNewerError(null);
 
     try {
-      const res = await api.getMessagesWith(activePeerId, 50, 0, {
+      const res = await getMessagesWith(activePeerId, 50, 0, {
         afterMessageId: newestMsgId,
       });
       if (!isMountedRef.current || seq !== threadSeqRef.current) return;
@@ -1754,7 +1770,7 @@ export function MessagesView({
       await executeUnblockAndRefreshThread({
         peerId: peer.id,
         unblockUser: async (id) => {
-          const res = await api.unblockUser(id);
+          const res = await unblockUser(id);
           emitSafetySync({
             userId: id,
             action: 'unblock',
@@ -1784,7 +1800,7 @@ export function MessagesView({
     setRequestActionBusy('accept');
     setThreadError(null);
     try {
-      const res = await api.acceptConversationRequest(peer.id);
+      const res = await acceptConversationRequest(peer.id);
       if (!isMountedRef.current) return;
       activeRequestStatusRef.current = 'accepted';
       setActiveRequestStatus('accepted');
@@ -1796,8 +1812,7 @@ export function MessagesView({
       } else {
         void loadConversations(true, 'inbox');
       }
-      void api
-        .markConversationRead(peer.id)
+      void markConversationRead(peer.id)
         .then((readRes) => {
           if (!isMountedRef.current) return;
           onUnreadUpdated(readRes.totalUnread);
@@ -1833,7 +1848,7 @@ export function MessagesView({
     setDeclineError(null);
     setThreadError(null);
     try {
-      const res = await api.declineConversationRequest(peerId);
+      const res = await declineConversationRequest(peerId);
       if (!isMountedRef.current) return;
       setConfirmDeclineOpen(false);
       setDeclineError(null);
@@ -1854,7 +1869,7 @@ export function MessagesView({
           label: '撤销',
           onClick: async () => {
             try {
-              const restored = await api.restoreConversationRequest(peerId);
+              const restored = await restoreConversationRequest(peerId);
               if (isMountedRef.current) {
                 setRequestCount(restored.requestCount);
                 onUnreadUpdated(restored.totalUnread);
@@ -1909,8 +1924,8 @@ export function MessagesView({
     setThreadError(null);
     try {
       const res = nextMuted
-        ? await api.muteConversation(peer.id)
-        : await api.unmuteConversation(peer.id);
+        ? await muteConversation(peer.id)
+        : await unmuteConversation(peer.id);
       if (!isMountedRef.current) return;
       setActiveConversationMuted(res.muted);
       setRequestCount(res.requestCount);
@@ -1987,8 +2002,8 @@ export function MessagesView({
       setThreadError(null);
       try {
         const res = alreadyReacted
-          ? await api.removeMessageReaction(msg.id, emoji)
-          : await api.addMessageReaction(msg.id, emoji);
+          ? await removeMessageReaction(msg.id, emoji)
+          : await addMessageReaction(msg.id, emoji);
         if (!isMountedRef.current) return;
         setMessages((prev) => {
           const next = prev.map((m) =>
@@ -2062,7 +2077,7 @@ export function MessagesView({
       setBusyActionMsgId(msg.id);
       setThreadError(null);
       try {
-        const res = await api.recallMessage(msg.id);
+        const res = await recallMessage(msg.id);
         if (!isMountedRef.current) return;
         setMessages((prev) => {
           const next = prev.map((m) =>
@@ -2105,7 +2120,7 @@ export function MessagesView({
     setDeleteMsgError(null);
     setThreadError(null);
     try {
-      const res = await api.deleteMessageForSelf(msg.id);
+      const res = await deleteMessageForSelf(msg.id);
       if (!isMountedRef.current) return;
       setMessages((prev) => {
         const next = prev.filter((m) => m.id !== msg.id);
@@ -2190,7 +2205,7 @@ export function MessagesView({
       setSending(true);
       setThreadError(null);
       try {
-        const res = await api.sendMessage(targetPeerId, text, imagesToSend);
+        const res = await sendMessage(targetPeerId, text, imagesToSend);
         if (!isMountedRef.current) return false;
         if (activePeerIdRef.current === targetPeerId) {
           if (hasNewerMessagesRef.current) {
@@ -3161,7 +3176,7 @@ export function MessagesView({
           setBlocking(true);
           setBlockError(null);
           try {
-            await api.blockUser(activePeer.id);
+            await blockUser(activePeer.id);
             emitSafetySync({
               userId: activePeer.id,
               action: 'block',

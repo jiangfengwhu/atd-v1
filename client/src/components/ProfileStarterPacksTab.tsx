@@ -15,12 +15,9 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import type { ShowToastFn } from '@/components/ui/toast';
-import {
-  ApiError,
-  api,
-  type UserStarterPackItem,
-  type UserStarterPackMember,
-} from '@/lib/api';
+import type { UserStarterPackItem, UserStarterPackMember } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import { deleteUserStarterPack, listUserStarterPacks } from '@/lib/feedApi';
 import { buildStarterPackHref, handleClientNavigation } from '@/lib/routes';
 
 const StarterPackEditorDialog = React.lazy(() =>
@@ -97,7 +94,7 @@ export function ProfileStarterPacksTab({
     setLoading(true);
     setError(null);
     try {
-      const res = await api.listUserStarterPacks(profileUserId);
+      const res = await listUserStarterPacks(profileUserId);
       setPacks(res.packs);
       setMaxPacksPerUser(res.maxPacksPerUser);
       onCountChangedRef.current?.(res.packs.length);
@@ -151,7 +148,7 @@ export function ProfileStarterPacksTab({
     setDeletingId(target.id);
     setDeleteError(null);
     try {
-      await api.deleteUserStarterPack(target.id);
+      await deleteUserStarterPack(target.id);
       setPacks((prev) => {
         const next = prev.filter((p) => p.id !== target.id);
         onCountChanged?.(next.length);

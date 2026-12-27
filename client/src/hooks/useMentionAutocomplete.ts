@@ -1,9 +1,10 @@
 import * as React from 'react';
-import { api, type MentionCandidateItem } from '@/lib/api';
+import type { MentionCandidateItem } from '@/lib/api';
 import {
   extractMentionTriggerBeforeCaret,
   type MentionTrigger,
 } from '@/lib/mentions';
+import { searchMentionCandidates } from '@/lib/userApi';
 
 export interface UseMentionAutocompleteOptions {
   value: string;
@@ -77,8 +78,7 @@ export function useMentionAutocomplete({
     setMentionLoading(true);
     const delay = mentionTriggerQuery === '' ? 0 : 80;
     const timer = window.setTimeout(() => {
-      api
-        .searchMentionCandidates(mentionTriggerQuery, limit)
+      searchMentionCandidates(mentionTriggerQuery, limit)
         .then((res) => {
           if (seq !== mentionSeqRef.current) return;
           setMentionCandidates(res.users);

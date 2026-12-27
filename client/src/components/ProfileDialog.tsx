@@ -40,12 +40,8 @@ import {
   SettingsDialogContent,
 } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/input';
-import {
-  ApiError,
-  api,
-  type ProfileLinkVerificationResult,
-  type UserProfile,
-} from '@/lib/api';
+import type { ProfileLinkVerificationResult, UserProfile } from '@/lib/api';
+import { ApiError, uploadImage } from '@/lib/apiClient';
 import { getProfileEditorDirtyState } from '@/lib/profileEditorState';
 import {
   buildPostSaveUnverifiedNotice,
@@ -60,6 +56,7 @@ import {
   type ProfileLinkNoticeState,
   syncSavedLinksPreservingKeys,
 } from '@/lib/profileLinkDiagnostics';
+import { updateProfile, verifyProfileLinks } from '@/lib/userApi';
 
 const ImageCropDialog = React.lazy(() =>
   import('@/components/ImageCropDialog').then((m) => ({
@@ -229,7 +226,7 @@ export function ProfileSettingsPanel({
     }
     setError(null);
     try {
-      const uploaded = await api.uploadImage(croppedFile);
+      const uploaded = await uploadImage(croppedFile);
       if (target === 'banner') {
         setBannerUrl(uploaded.url);
         setBannerLoadFailed(false);
@@ -316,7 +313,7 @@ export function ProfileSettingsPanel({
     setSaving(true);
     setError(null);
     try {
-      const res = await api.updateProfile({
+      const res = await updateProfile({
         nickname: trimmedNick,
         bio: trimmedBio,
         avatarUrl,
@@ -377,7 +374,7 @@ export function ProfileSettingsPanel({
     setError(null);
     setVerifyNotice(null);
     try {
-      const res = await api.verifyProfileLinks();
+      const res = await verifyProfileLinks();
       (onLinksVerified ?? onUpdated)(res.user);
       setLinks((prev) =>
         mergeVerifiedLinksIntoDraft(prev, res.user.links ?? []),

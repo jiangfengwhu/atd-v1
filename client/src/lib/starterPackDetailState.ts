@@ -1,8 +1,5 @@
-import {
-  ApiError,
-  type UserProfile,
-  type UserStarterPackMember,
-} from '@/lib/api';
+import type { UserProfile, UserStarterPackMember } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 
 export type StarterPackLoadStatus = 'loading' | 'ready' | 'not_found' | 'error';
 

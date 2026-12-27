@@ -7,7 +7,8 @@ import {
   type ThreadMuteTargetPost,
   type UseThreadMuteToggleOptions,
 } from '@/hooks/useThreadMuteToggle';
-import { ApiError, type MuteThreadResponse, type UserProfile } from '@/lib/api';
+import type { MuteThreadResponse, UserProfile } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import { type SafetySyncEvent, subscribeSafetySync } from '@/lib/safetySync';
 
 const MOCK_USER: UserProfile = {

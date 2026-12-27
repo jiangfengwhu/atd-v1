@@ -11,7 +11,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { api, type PostItem, type UserProfile } from '@/lib/api';
+import type { PostItem, UserProfile } from '@/lib/api';
+import { getPost } from '@/lib/feedApi';
 
 export interface EditPostDialogProps {
   open: boolean;
@@ -46,8 +47,7 @@ export function EditPostDialog({
     setLoadingFull(true);
     setLoadError(null);
 
-    api
-      .getPost(postId)
+    getPost(postId)
       .then((res) => {
         if (requestIdRef.current !== reqId) return;
         loadedFullPostIdRef.current = res.post.id;

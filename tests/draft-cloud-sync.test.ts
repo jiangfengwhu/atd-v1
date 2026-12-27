@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ApiError, type CloudPostDraftDto } from '@/lib/api';
+import type { CloudPostDraftDto } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
   bootstrapCloudDrafts,
   classifyDraftSyncError,

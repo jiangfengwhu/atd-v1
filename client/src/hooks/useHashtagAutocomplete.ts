@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { api, type TrendingTopicItem } from '@/lib/api';
+import type { TrendingTopicItem } from '@/lib/api';
+import { getDiscoverTopics, getTopicsDirectory } from '@/lib/feedApi';
 import {
   extractHashtagTriggerBeforeCaret,
   type HashtagCandidateItem,
@@ -30,8 +31,8 @@ async function fetchTopicPool(): Promise<TopicPoolCache> {
   }
 
   inflightTopicPoolRequest = Promise.allSettled([
-    api.getDiscoverTopics(12),
-    api.getTopicsDirectory(1, 50),
+    getDiscoverTopics(12),
+    getTopicsDirectory(1, 50),
   ])
     .then(([discoverRes, directoryRes]) => {
       const discoverTopics =
