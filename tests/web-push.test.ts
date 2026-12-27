@@ -612,6 +612,66 @@ describe('Web Push crypto, validation, CRUD API, offline fallback, and cleanup',
     assert.equal(delData.deleted, true);
   });
 
+  it('reuses existing alerts or falls back to DEFAULT_PUSH_ALERTS when POST /push-subscription omits alerts', async () => {
+    const subscriber = await generateSubscriberKeys();
+    const endpoint = `https://fcm.googleapis.com/fcm/send/corrupt-alerts-${prefix}`;
+
+    const firstRes = await req('/api/notifications/push-subscription', {
+      method: 'POST',
+      token: aliceToken,
+      body: {
+        endpoint,
+        keys: { p256dh: subscriber.p256dh, auth: subscriber.auth },
+        alerts: { like: true, comment: false },
+      },
+    });
+    assert.equal(firstRes.status, 201);
+
+    // Re-register without alerts -> preserves existing customized alerts
+    const refreshRes = await req('/api/notifications/push-subscription', {
+      method: 'POST',
+      token: aliceToken,
+      body: {
+        endpoint,
+        keys: { p256dh: subscriber.p256dh, auth: subscriber.auth },
+      },
+    });
+    assert.equal(refreshRes.status, 200);
+    const refreshed = (await refreshRes.json()) as {
+      subscription: { alerts: typeof DEFAULT_PUSH_ALERTS };
+    };
+    assert.equal(refreshed.subscription.alerts.like, true);
+    assert.equal(refreshed.subscription.alerts.comment, false);
+
+    // Corrupt stored alerts_json directly in DB -> POST without alerts falls back to DEFAULT_PUSH_ALERTS
+    await db
+      .prepare(
+        'UPDATE push_subscriptions SET alerts_json = ? WHERE user_id = ? AND endpoint = ?',
+      )
+      .bind('{corrupted-json', aliceId, endpoint)
+      .run();
+
+    const fallbackRes = await req('/api/notifications/push-subscription', {
+      method: 'POST',
+      token: aliceToken,
+      body: {
+        endpoint,
+        keys: { p256dh: subscriber.p256dh, auth: subscriber.auth },
+      },
+    });
+    assert.equal(fallbackRes.status, 200);
+    const fallbackData = (await fallbackRes.json()) as {
+      subscription: { alerts: typeof DEFAULT_PUSH_ALERTS };
+    };
+    assert.deepEqual(fallbackData.subscription.alerts, DEFAULT_PUSH_ALERTS);
+
+    await req('/api/notifications/push-subscription', {
+      method: 'DELETE',
+      token: aliceToken,
+      body: { endpoint },
+    });
+  });
+
   it('triggers offline Web Push when delivered === 0 and respects alert toggles, filters, and online status', async () => {
     const subscriber = await generateSubscriberKeys();
     const endpoint = `https://updates.push.services.mozilla.com/wpush/v2/${prefix}_offline`;
