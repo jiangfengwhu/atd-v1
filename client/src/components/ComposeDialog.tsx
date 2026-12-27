@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import {
+  type AppendToThreadContext,
   type ComposerCloseGuardState,
   type ComposerDraftActions,
   PostComposer,
+  type ThreadAppendResult,
 } from '@/components/PostComposer';
 import {
   Dialog,
@@ -19,11 +21,13 @@ interface ComposeDialogProps {
   open: boolean;
   currentUser?: UserProfile | null;
   quotedPost?: PostItem | null;
+  appendToThread?: AppendToThreadContext | null;
   initialTag?: string | null;
   redraftPayload?: PostRedraftPayload | null;
   onRedraftPayloadConsumed?: () => void;
   onOpenChange: (open: boolean) => void;
   onCreated: (post: PostItem) => void;
+  onThreadAppended?: (result: ThreadAppendResult) => void;
 }
 
 const INITIAL_GUARD_STATE: ComposerCloseGuardState = {
@@ -57,11 +61,13 @@ export function ComposeDialog({
   open,
   currentUser,
   quotedPost = null,
+  appendToThread = null,
   initialTag = null,
   redraftPayload = null,
   onRedraftPayloadConsumed,
   onOpenChange,
   onCreated,
+  onThreadAppended,
 }: ComposeDialogProps) {
   const [guardState, setGuardState] =
     React.useState<ComposerCloseGuardState>(INITIAL_GUARD_STATE);
@@ -197,38 +203,56 @@ export function ComposeDialog({
         >
           <DialogHeader>
             <DialogTitle className="text-lg">
-              {quotedPost
-                ? '引用转发'
-                : redraftPayload
-                  ? '重新编辑动态'
-                  : '发布动态'}
+              {appendToThread
+                ? '续写串联动态'
+                : quotedPost
+                  ? '引用转发'
+                  : redraftPayload
+                    ? '重新编辑动态'
+                    : '发布动态'}
             </DialogTitle>
             <DialogDescription>
-              {quotedPost
-                ? '写下你的观点或补充说明，原动态将以只读卡片内嵌在正文下方。'
-                : redraftPayload
-                  ? '已自动回填原动态的正文、配图、投票与发布设置，可修改可见范围或帖型后重新发布。'
-                  : '输入正文即可发布，通过 #话题 自动标记主题，支持点击选择、拖拽或粘贴图片，粘贴外链自动识别。'}
+              {appendToThread
+                ? '将新动态按序追加到当前串联末尾，自动继承原主帖的可见范围与互动权限。'
+                : quotedPost
+                  ? '写下你的观点或补充说明，原动态将以只读卡片内嵌在正文下方。'
+                  : redraftPayload
+                    ? '已自动回填原动态的正文、配图、投票与发布设置，可修改可见范围或帖型后重新发布。'
+                    : '输入正文即可发布，通过 #话题 自动标记主题，支持点击选择、拖拽或粘贴图片，粘贴外链自动识别。'}
             </DialogDescription>
           </DialogHeader>
 
           <div className="mt-3">
             <PostComposer
               currentUser={currentUser}
-              quotedPost={quotedPost}
-              initialTag={quotedPost || redraftPayload ? undefined : initialTag}
-              redraftPayload={redraftPayload}
+              quotedPost={appendToThread ? null : quotedPost}
+              appendToThread={appendToThread}
+              initialTag={
+                appendToThread || quotedPost || redraftPayload
+                  ? undefined
+                  : initialTag
+              }
+              redraftPayload={appendToThread ? null : redraftPayload}
               onRedraftPayloadConsumed={onRedraftPayloadConsumed}
               autoFocus
               placeholder={
-                quotedPost
-                  ? '写下你对这条动态的看法或补充，支持 #话题 和 @提及...'
-                  : undefined
+                appendToThread
+                  ? '续写下一条串联动态，可点击「串联」一次追加多条，或开启「自动编号」...'
+                  : quotedPost
+                    ? '写下你对这条动态的看法或补充，支持 #话题 和 @提及...'
+                    : undefined
               }
-              submitLabel={quotedPost ? '发布引用' : '立即发布'}
+              submitLabel={
+                appendToThread
+                  ? '追加到串联'
+                  : quotedPost
+                    ? '发布引用'
+                    : '立即发布'
+              }
               onCancel={requestClose}
               onUnsavedMediaChange={setGuardState}
               draftActionsRef={draftActionsRef}
+              onThreadAppended={onThreadAppended}
               onCreated={(post) => {
                 setDiscardConfirmOpen(false);
                 setFlushFailedOnClose(false);
