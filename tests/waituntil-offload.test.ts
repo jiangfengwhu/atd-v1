@@ -569,7 +569,7 @@ describe('waitUntil notification & realtime push offloading', () => {
     assert.equal(realtime.pushes[0].event.type, 'notification:read');
   });
 
-  it('POST /api/users/:id/follow skips pre-check SELECT, offloads notifications, and delivers DB + WS updates', async () => {
+  it('POST /api/users/:id/follow uses two-phase D1 batching (3 RTTs), skips blind DELETE and full followers COUNT(*), offloads notifications, and delivers DB + WS updates', async () => {
     const realtime = createMockRealtimeNamespace();
     const exec = createMockExecutionCtx();
 
@@ -590,22 +590,40 @@ describe('waitUntil notification & realtime push offloading', () => {
     const followJson = (await followRes.json()) as {
       ok: boolean;
       following: boolean;
+      notifyOnPost: boolean;
+      requested: boolean;
+      followRequestStatus: string;
       followersCount: number;
       followingCount: number;
     };
     assert.deepEqual(followJson, {
       ok: true,
       following: true,
+      notifyOnPost: false,
+      requested: false,
+      followRequestStatus: 'none',
       followersCount: 1,
       followingCount: 1,
     });
+    assert.equal(
+      followStats.roundTrips,
+      3,
+      `Expected 3 D1 round-trips for public follow, got ${followStats.roundTrips}`,
+    );
     assert.equal(realtime.getResponsePathFetchCalls(), 0);
     assert.equal(
+      followStats.sqls.some((s) => /DELETE\s+FROM\s+user_follows/i.test(s)),
+      false,
+      'First follow must not execute blind DELETE FROM user_follows',
+    );
+    assert.equal(
       followStats.sqls.some((s) =>
-        /SELECT\s+1\s+AS\s+ok\s+FROM\s+user_follows/i.test(s),
+        /SELECT\s+COUNT\(\*\)\s+AS\s+cnt\s+FROM\s+user_follows\s+WHERE\s+following_id\s*=/i.test(
+          s,
+        ),
       ),
       false,
-      'Must not execute pre-check SELECT 1 FROM user_follows',
+      'Must not execute full COUNT(*) scan by following_id',
     );
     assert.equal(
       followStats.sqls.some((s) => /notifications/i.test(s)),
@@ -645,21 +663,40 @@ describe('waitUntil notification & realtime push offloading', () => {
     const unfollowJson = (await unfollowRes.json()) as {
       ok: boolean;
       following: boolean;
+      notifyOnPost: boolean;
+      requested: boolean;
+      followRequestStatus: string;
       followersCount: number;
       followingCount: number;
     };
     assert.deepEqual(unfollowJson, {
       ok: true,
       following: false,
+      notifyOnPost: false,
+      requested: false,
+      followRequestStatus: 'none',
       followersCount: 0,
       followingCount: 0,
     });
+    assert.equal(
+      unfollowStats.roundTrips,
+      3,
+      `Expected 3 D1 round-trips for unfollow, got ${unfollowStats.roundTrips}`,
+    );
     assert.equal(realtime.getResponsePathFetchCalls(), 0);
     assert.equal(
       unfollowStats.sqls.some((s) =>
-        /SELECT\s+1\s+AS\s+ok\s+FROM\s+user_follows/i.test(s),
+        /SELECT\s+COUNT\(\*\)\s+AS\s+cnt\s+FROM\s+user_follows\s+WHERE\s+following_id\s*=/i.test(
+          s,
+        ),
       ),
       false,
+      'Must not execute full COUNT(*) scan by following_id on unfollow',
+    );
+    assert.equal(
+      unfollowStats.sqls.some((s) => /notifications/i.test(s)),
+      false,
+      'Must not execute notification queries before HTTP response on unfollow',
     );
 
     await exec.flush();
