@@ -10,10 +10,16 @@ import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { EndorsedAccountsManager } from '@/components/EndorsedAccountsManager';
 import { SafetyActionMenu } from '@/components/SafetyActionMenu';
+import type { FollowUserItem } from '@/lib/api';
 import {
+  dismissEndorsedGuide,
   ENDORSED_ACCOUNTS_UPDATED_EVENT,
   type EndorsedAccountsUpdatedEventDetail,
   emitEndorsedAccountsUpdated,
+  filterEndorseCandidates,
+  formatUnfollowEndorsedRemovalMessage,
+  getEndorsedGuideDismissedStorageKey,
+  isEndorsedGuideDismissed,
 } from '@/lib/endorsedAccountsEvents';
 
 function makeEndorsedAccount(
@@ -33,6 +39,25 @@ function makeEndorsedAccount(
     isFollowing: true,
     position,
     createdAt: '2026-12-26T10:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makeFollowUser(
+  id: string,
+  nickname: string,
+  overrides: Partial<FollowUserItem> = {},
+): FollowUserItem {
+  return {
+    id,
+    nickname,
+    avatarSeed: id,
+    avatarUrl: '',
+    bio: `${nickname}的个人简介`,
+    isOfficial: false,
+    isPrivate: false,
+    isFollowing: true,
+    followedAt: '2026-12-26T09:00:00.000Z',
     ...overrides,
   };
 }
@@ -73,6 +98,74 @@ describe('Endorsed accounts shared helpers, events, SafetyActionMenu, and Endors
         (globalThis as Record<string, unknown>).window = prevWindow;
       }
     }
+  });
+
+  it('persists empty guide dismissal per user in localStorage and degrades gracefully on storage errors', () => {
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    const store = new Map<string, string>();
+    (globalThis as Record<string, unknown>).window = {
+      localStorage: {
+        getItem(key: string) {
+          return store.get(key) ?? null;
+        },
+        setItem(key: string, value: string) {
+          store.set(key, value);
+        },
+      },
+    };
+    try {
+      assert.equal(
+        getEndorsedGuideDismissedStorageKey('u-self'),
+        'atd:dismissed-endorsed-guide:u-self',
+      );
+      assert.equal(isEndorsedGuideDismissed('u-self'), false);
+      assert.equal(isEndorsedGuideDismissed('u-other'), false);
+
+      dismissEndorsedGuide('u-self');
+      assert.equal(isEndorsedGuideDismissed('u-self'), true);
+      assert.equal(isEndorsedGuideDismissed('u-other'), false);
+      assert.equal(store.get('atd:dismissed-endorsed-guide:u-self'), '1');
+
+      // Storage failure should not throw and should fall back cleanly
+      (globalThis as Record<string, unknown>).window = {
+        localStorage: {
+          getItem() {
+            throw new Error('SecurityError');
+          },
+          setItem() {
+            throw new Error('QuotaExceededError');
+          },
+        },
+      };
+      assert.equal(isEndorsedGuideDismissed('u-self'), false);
+      assert.doesNotThrow(() => dismissEndorsedGuide('u-self'));
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = prevWindow;
+      }
+    }
+  });
+
+  it('filters already endorsed users and self out of follow candidates', () => {
+    const candidates = [
+      makeFollowUser('u-owner', '我自己'),
+      makeFollowUser('u-alpha', '创作者Alpha'),
+      makeFollowUser('u-beta', '创作者Beta'),
+      makeFollowUser('u-gamma', '创作者Gamma'),
+    ];
+    const endorsed = [makeEndorsedAccount('u-alpha', '创作者Alpha', 0)];
+    const filtered = filterEndorseCandidates(candidates, endorsed, 'u-owner');
+    assert.deepEqual(
+      filtered.map((item) => item.id),
+      ['u-beta', 'u-gamma'],
+    );
+  });
+
+  it('formats explicit toast message when unfollowing removes an endorsed account', () => {
+    const msg = formatUnfollowEndorsedRemovalMessage('创作者Alpha');
+    assert.equal(msg, '已取消关注 创作者Alpha，并已同步移出主页精选推荐');
   });
 
   it('renders endorse and unendorse menu items in SafetyActionMenu with proper data-testid', () => {
@@ -121,6 +214,11 @@ describe('Endorsed accounts shared helpers, events, SafetyActionMenu, and Endors
     assert.match(emptyHtml, /data-testid="endorsed-accounts-count-badge"/);
     assert.match(emptyHtml, /0\/10/);
     assert.match(emptyHtml, /data-testid="endorsed-accounts-empty"/);
+    // Gracefully hides candidate search section when userId is omitted
+    assert.doesNotMatch(
+      emptyHtml,
+      /data-testid="endorsed-accounts-add-section"/,
+    );
 
     const accounts = [
       makeEndorsedAccount('u-alpha', '创作者Alpha', 0, {
@@ -147,5 +245,58 @@ describe('Endorsed accounts shared helpers, events, SafetyActionMenu, and Endors
     assert.match(listHtml, /data-testid="endorsed-account-remove-u-alpha"/);
     assert.match(listHtml, /创作者Alpha/);
     assert.match(listHtml, /创作者Beta/);
+  });
+
+  it('renders in-dialog candidate search section when userId is provided and filters endorsed accounts', () => {
+    const accounts = [makeEndorsedAccount('u-alpha', '创作者Alpha', 0)];
+    const candidates = [
+      makeFollowUser('u-alpha', '创作者Alpha'),
+      makeFollowUser('u-gamma', '创作者Gamma', {
+        isOfficial: true,
+        officialBadge: '认证',
+      }),
+    ];
+    const html = renderToStaticMarkup(
+      React.createElement(EndorsedAccountsManager, {
+        active: false,
+        userId: 'u-owner',
+        initialAccounts: accounts,
+        initialCandidates: candidates,
+      }),
+    );
+    assert.match(html, /data-testid="endorsed-accounts-add-section"/);
+    assert.match(html, /data-testid="endorsed-accounts-candidate-search"/);
+    assert.match(html, /data-testid="endorsed-accounts-candidate-list"/);
+    assert.doesNotMatch(
+      html,
+      /data-testid="endorsed-account-candidate-item-u-alpha"/,
+    );
+    assert.match(html, /data-testid="endorsed-account-candidate-item-u-gamma"/);
+    assert.match(html, /data-testid="endorsed-account-add-u-gamma"/);
+    assert.doesNotMatch(
+      html,
+      /data-testid="endorsed-accounts-quota-full-notice"/,
+    );
+  });
+
+  it('disables candidate add button and shows quota full notice at MAX_ENDORSED_ACCOUNTS', () => {
+    const fullAccounts = Array.from({ length: MAX_ENDORSED_ACCOUNTS }, (_, i) =>
+      makeEndorsedAccount(`u-${i}`, `推荐账号${i}`, i),
+    );
+    const candidates = [makeFollowUser('u-extra', '候选创作者')];
+    const html = renderToStaticMarkup(
+      React.createElement(EndorsedAccountsManager, {
+        active: false,
+        userId: 'u-owner',
+        initialAccounts: fullAccounts,
+        initialCandidates: candidates,
+      }),
+    );
+    assert.match(html, /10\/10/);
+    assert.match(html, /data-testid="endorsed-accounts-quota-full-notice"/);
+    assert.match(
+      html,
+      /data-testid="endorsed-account-add-u-extra"[^>]*disabled=""/,
+    );
   });
 });
