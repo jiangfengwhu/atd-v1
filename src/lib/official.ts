@@ -97,6 +97,14 @@ export async function isOfficialAccountEmail(
 }
 
 /**
+ * Check whether a user ID is one of the built-in reserved official account IDs.
+ */
+export function isReservedOfficialUserId(userId: string): boolean {
+  if (!userId) return false;
+  return RESERVED_OFFICIAL_USER_IDS.has(userId);
+}
+
+/**
  * Check whether a user ID belongs to an official system account.
  */
 export async function isOfficialUserId(
@@ -104,7 +112,7 @@ export async function isOfficialUserId(
   userId: string,
 ): Promise<boolean> {
   if (!userId) return false;
-  if (RESERVED_OFFICIAL_USER_IDS.has(userId)) return true;
+  if (isReservedOfficialUserId(userId)) return true;
   const row = await db
     .prepare('SELECT 1 AS ok FROM official_accounts WHERE user_id = ? LIMIT 1')
     .bind(userId)

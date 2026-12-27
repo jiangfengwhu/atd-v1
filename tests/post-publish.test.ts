@@ -6,6 +6,10 @@ import type {
 } from '@cloudflare/workers-types';
 import type { ResolvedMention } from '../src/lib/mentions';
 import {
+  OFFICIAL_FEEDBACK_USER_ID,
+  OFFICIAL_TRENDS_USER_ID,
+} from '../src/lib/official';
+import {
   buildOfficialFeedbackTicketStatements,
   buildQuoteMetricsAndHeatStatements,
   dispatchPostPublishSideEffects,
@@ -14,11 +18,17 @@ import {
   loadAndValidateQuotedPost,
   loadQuotedPostRow,
   QUOTED_POST_SELECT_BASE_SQL,
+  runPostPublishPreflight,
   validatePostContentPayload,
   validatePostPolicies,
 } from '../src/lib/post-publish';
 import { POST_QUOTE_VISIBILITY_ERROR } from '../src/lib/post-visibility';
 import type { QuotedPostRow } from '../src/lib/posts-query';
+import {
+  QUOTE_BLOCKED_REASON,
+  QUOTE_POLICY_FOLLOWERS_REASON,
+  QUOTE_POLICY_NOBODY_REASON,
+} from '../src/lib/quote-policy';
 import type { Bindings } from '../src/types';
 
 interface RecordedStatement {
@@ -32,6 +42,7 @@ function createMockDb(options?: {
   onRun?: (record: RecordedStatement) => unknown;
 }) {
   const prepared: RecordedStatement[] = [];
+  const batchCalls: RecordedStatement[][] = [];
 
   const db = {
     prepare(sql: string) {
@@ -58,9 +69,11 @@ function createMockDb(options?: {
       return stmt as unknown as D1PreparedStatement;
     },
     async batch(statements: D1PreparedStatement[]) {
-      return statements.map((stmt) => {
-        const record = (stmt as unknown as { __record: RecordedStatement })
-          .__record;
+      const records = statements.map(
+        (stmt) => (stmt as unknown as { __record: RecordedStatement }).__record,
+      );
+      batchCalls.push(records);
+      return records.map((record) => {
         if (options?.onAll) {
           return options.onAll(record);
         }
@@ -69,7 +82,7 @@ function createMockDb(options?: {
     },
   } as unknown as D1Database;
 
-  return { db, prepared };
+  return { db, prepared, batchCalls };
 }
 
 function makeQuotedPostRow(
@@ -660,5 +673,346 @@ describe('post-publish side effects dispatcher', () => {
         backgroundContext: throwingBgContext,
       }),
     );
+  });
+});
+
+describe('post-publish runPostPublishPreflight & batched quote validation', () => {
+  it('skips db.batch completely for reserved official authors without quote or mentions', async () => {
+    for (const officialId of [
+      OFFICIAL_FEEDBACK_USER_ID,
+      OFFICIAL_TRENDS_USER_ID,
+    ]) {
+      const { db, prepared, batchCalls } = createMockDb();
+      const result = await runPostPublishPreflight(db, {
+        authorId: officialId,
+        quotedPostId: null,
+        visibility: 'public',
+        mentionTokens: [],
+      });
+      assert.deepEqual(result, {
+        ok: true,
+        quotedPostRow: null,
+        quotedPostSummary: null,
+        mentions: [],
+        authorIsOfficial: true,
+      });
+      assert.equal(prepared.length, 0);
+      assert.equal(batchCalls.length, 0);
+    }
+  });
+
+  it('batches mention candidates and official account lookup into a single db.batch when no quote is present', async () => {
+    const { db, batchCalls } = createMockDb({
+      onAll: (record) => {
+        if (record.sql.includes('FROM users u')) {
+          return {
+            results: [
+              {
+                id: 'user-bob',
+                nickname: 'Bob',
+                created_at: '2026-01-01T00:00:00.000Z',
+                is_official: 0,
+                is_feedback_account: 0,
+                official_badge: '',
+                official_handle: '',
+              },
+            ],
+          };
+        }
+        if (record.sql.includes('FROM official_accounts WHERE user_id = ?')) {
+          return { results: [{ ok: 1 }] };
+        }
+        return { results: [] };
+      },
+    });
+
+    const result = await runPostPublishPreflight(db, {
+      authorId: 'custom-official-user',
+      quotedPostId: null,
+      visibility: 'public',
+      mentionTokens: ['Bob'],
+    });
+
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(batchCalls.length, 1);
+    assert.equal(result.authorIsOfficial, true);
+    assert.equal(result.quotedPostRow, null);
+    assert.equal(result.mentions.length, 1);
+    assert.equal(result.mentions[0]?.userId, 'user-bob');
+  });
+
+  it('uses at most 2 db.batch calls in worst-case followers visibility + followers quote policy + mentions and queries user_follows only once', async () => {
+    const quotedRow = makeQuotedPostRow({
+      id: 'q-worst',
+      author_id: 'author-2',
+      visibility: 'followers',
+      quote_policy: 'followers',
+    });
+    const { db, prepared, batchCalls } = createMockDb({
+      onAll: (record) => {
+        if (record.sql.includes('FROM posts p')) {
+          return { results: [quotedRow] };
+        }
+        if (record.sql.includes('FROM users u')) {
+          return {
+            results: [
+              {
+                id: 'user-bob',
+                nickname: 'Bob',
+                created_at: '2026-01-01T00:00:00.000Z',
+                is_official: 0,
+                is_feedback_account: 0,
+                official_badge: '',
+                official_handle: '',
+              },
+            ],
+          };
+        }
+        if (record.sql.includes('FROM user_follows')) {
+          return { results: [{ ok: 1 }] };
+        }
+        return { results: [] };
+      },
+    });
+
+    const result = await runPostPublishPreflight(db, {
+      authorId: 'viewer-1',
+      quotedPostId: 'q-worst',
+      visibility: 'followers',
+      mentionTokens: ['Bob'],
+    });
+
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(batchCalls.length, 2);
+    assert.equal(result.quotedPostRow?.id, 'q-worst');
+    assert.equal(result.mentions.length, 1);
+    assert.equal(result.authorIsOfficial, false);
+
+    const followQueries = prepared.filter((s) =>
+      s.sql.includes('FROM user_follows'),
+    );
+    assert.equal(followQueries.length, 1);
+  });
+
+  it('skips Batch 2 when quoting own post or quoting public post with enforceQuotePolicy disabled', async () => {
+    const ownQuotedRow = makeQuotedPostRow({
+      id: 'q-own',
+      author_id: 'viewer-1',
+      visibility: 'followers',
+      quote_policy: 'nobody',
+    });
+    const { db: ownDb, batchCalls: ownBatches } = createMockDb({
+      onAll: (record) => {
+        if (record.sql.includes('FROM posts p')) {
+          return { results: [ownQuotedRow] };
+        }
+        return { results: [] };
+      },
+    });
+
+    const ownRes = await runPostPublishPreflight(ownDb, {
+      authorId: 'viewer-1',
+      quotedPostId: 'q-own',
+      visibility: 'followers',
+      mentionTokens: [],
+    });
+    assert.equal(ownRes.ok, true);
+    assert.equal(ownBatches.length, 1);
+
+    const publicRow = makeQuotedPostRow({
+      id: 'q-pub',
+      author_id: 'author-2',
+      visibility: 'public',
+      quote_policy: 'nobody',
+    });
+    const { db: pubDb, batchCalls: pubBatches } = createMockDb({
+      onAll: (record) => {
+        if (record.sql.includes('FROM posts p')) {
+          return { results: [publicRow] };
+        }
+        return { results: [] };
+      },
+    });
+
+    const pubRes = await runPostPublishPreflight(pubDb, {
+      authorId: 'viewer-1',
+      quotedPostId: 'q-pub',
+      visibility: 'public',
+      mentionTokens: [],
+      enforceQuotePolicy: false,
+    });
+    assert.equal(pubRes.ok, true);
+    assert.equal(pubBatches.length, 1);
+  });
+
+  it('enforces exact error precedence: 404 missing -> 404 visibility -> 403 block -> 403 policy -> 403 visibility downgrade', async () => {
+    // 1. Missing quoted post -> 404 without Batch 2
+    const { db: missingDb, batchCalls: missingBatches } = createMockDb();
+    const missingRes = await runPostPublishPreflight(missingDb, {
+      authorId: 'viewer-1',
+      quotedPostId: 'does-not-exist',
+      visibility: 'public',
+      mentionTokens: [],
+    });
+    assert.deepEqual(missingRes, {
+      ok: false,
+      status: 404,
+      error: '被引用的原动态不存在或已删除',
+    });
+    assert.equal(missingBatches.length, 1);
+
+    // 2. Followers-only post where viewer does not follow and is not mentioned -> 404 even if blocked & nobody
+    const hiddenBlockedRow = makeQuotedPostRow({
+      id: 'q-hidden-blocked',
+      author_id: 'author-2',
+      visibility: 'followers',
+      quote_policy: 'nobody',
+    });
+    const { db: hiddenBlockedDb } = createMockDb({
+      onAll: (record) => {
+        if (record.sql.includes('FROM posts p')) {
+          return { results: [hiddenBlockedRow] };
+        }
+        if (record.sql.includes('FROM user_blocks')) {
+          return { results: [{ ok: 1 }] };
+        }
+        return { results: [] };
+      },
+    });
+    const hiddenRes = await runPostPublishPreflight(hiddenBlockedDb, {
+      authorId: 'viewer-1',
+      quotedPostId: 'q-hidden-blocked',
+      visibility: 'public',
+      mentionTokens: [],
+    });
+    assert.deepEqual(hiddenRes, {
+      ok: false,
+      status: 404,
+      error: '被引用的原动态不存在或已删除',
+    });
+
+    // 3. Bidirectional block takes precedence over policy_nobody and policy_followers
+    for (const quotePolicy of ['nobody', 'followers'] as const) {
+      const blockedRow = makeQuotedPostRow({
+        id: `q-blocked-${quotePolicy}`,
+        author_id: 'author-2',
+        visibility: 'public',
+        quote_policy: quotePolicy,
+      });
+      const { db: blockedDb } = createMockDb({
+        onAll: (record) => {
+          if (record.sql.includes('FROM posts p')) {
+            return { results: [blockedRow] };
+          }
+          if (record.sql.includes('FROM user_blocks')) {
+            return { results: [{ ok: 1 }] };
+          }
+          return { results: [] };
+        },
+      });
+      const blockedRes = await runPostPublishPreflight(blockedDb, {
+        authorId: 'viewer-1',
+        quotedPostId: blockedRow.id,
+        visibility: 'public',
+        mentionTokens: [],
+      });
+      assert.deepEqual(blockedRes, {
+        ok: false,
+        status: 403,
+        error: QUOTE_BLOCKED_REASON,
+      });
+    }
+
+    // 4. quote_policy = 'nobody' -> 403
+    const nobodyRow = makeQuotedPostRow({
+      id: 'q-nobody',
+      author_id: 'author-2',
+      visibility: 'public',
+      quote_policy: 'nobody',
+    });
+    const { db: nobodyDb } = createMockDb({
+      onAll: (record) => {
+        if (record.sql.includes('FROM posts p')) {
+          return { results: [nobodyRow] };
+        }
+        return { results: [] };
+      },
+    });
+    const nobodyRes = await runPostPublishPreflight(nobodyDb, {
+      authorId: 'viewer-1',
+      quotedPostId: 'q-nobody',
+      visibility: 'public',
+      mentionTokens: [],
+    });
+    assert.deepEqual(nobodyRes, {
+      ok: false,
+      status: 403,
+      error: QUOTE_POLICY_NOBODY_REASON,
+    });
+
+    // 5. quote_policy = 'followers' (viewable via mention, but not following) -> 403
+    const followersPolicyRow = makeQuotedPostRow({
+      id: 'q-followers-policy',
+      author_id: 'author-2',
+      visibility: 'followers',
+      quote_policy: 'followers',
+    });
+    const { db: followersPolicyDb } = createMockDb({
+      onAll: (record) => {
+        if (record.sql.includes('FROM posts p')) {
+          return { results: [followersPolicyRow] };
+        }
+        if (record.sql.includes('FROM post_mentions')) {
+          return { results: [{ ok: 1 }] };
+        }
+        return { results: [] };
+      },
+    });
+    const followersPolicyRes = await runPostPublishPreflight(
+      followersPolicyDb,
+      {
+        authorId: 'viewer-1',
+        quotedPostId: 'q-followers-policy',
+        visibility: 'followers',
+        mentionTokens: [],
+      },
+    );
+    assert.deepEqual(followersPolicyRes, {
+      ok: false,
+      status: 403,
+      error: QUOTE_POLICY_FOLLOWERS_REASON,
+    });
+
+    // 6. Public post quoting followers-only post -> 403 visibility mismatch
+    const followersVisRow = makeQuotedPostRow({
+      id: 'q-followers-vis',
+      author_id: 'author-2',
+      visibility: 'followers',
+      quote_policy: 'everyone',
+    });
+    const { db: visMismatchDb } = createMockDb({
+      onAll: (record) => {
+        if (record.sql.includes('FROM posts p')) {
+          return { results: [followersVisRow] };
+        }
+        if (record.sql.includes('FROM user_follows')) {
+          return { results: [{ ok: 1 }] };
+        }
+        return { results: [] };
+      },
+    });
+    const visMismatchRes = await runPostPublishPreflight(visMismatchDb, {
+      authorId: 'viewer-1',
+      quotedPostId: 'q-followers-vis',
+      visibility: 'public',
+      mentionTokens: [],
+    });
+    assert.deepEqual(visMismatchRes, {
+      ok: false,
+      status: 403,
+      error: POST_QUOTE_VISIBILITY_ERROR,
+    });
   });
 });

@@ -102,6 +102,12 @@ export interface QuotePermissionCheckParams {
    * the resolved flag to resolveQuotePermissionResults via options.isBlocked.
    */
   skipBlockQuery?: boolean;
+  /**
+   * When true, omits the user_follows statement from the plan because the
+   * caller already queries it in the same batch and will supply the resolved
+   * flag to resolveQuotePermissionResults via options.viewerFollowsAuthor.
+   */
+  skipFollowQuery?: boolean;
 }
 
 /**
@@ -224,7 +230,7 @@ export function buildQuotePermissionStatements(
     );
   }
 
-  const needFollow = quotePolicy === 'followers';
+  const needFollow = quotePolicy === 'followers' && !params.skipFollowQuery;
   if (needFollow) {
     statements.push(
       db
@@ -247,7 +253,7 @@ export function buildQuotePermissionStatements(
 export function resolveQuotePermissionResults(
   plan: QuotePermissionStatementsPlan,
   results: D1Result[],
-  options?: { isBlocked?: boolean },
+  options?: { isBlocked?: boolean; viewerFollowsAuthor?: boolean },
 ): QuotePermissionResult {
   if (plan.immediateResult) {
     return plan.immediateResult;
@@ -259,15 +265,17 @@ export function resolveQuotePermissionResults(
         (results[cursor++]?.results?.[0] as { ok: number } | undefined)?.ok,
       )
     : Boolean(options?.isBlocked);
-  const followRow = plan.needFollow
-    ? (results[cursor++]?.results?.[0] as { ok: number } | undefined)
-    : undefined;
+  const viewerFollowsAuthor = plan.needFollow
+    ? Boolean(
+        (results[cursor++]?.results?.[0] as { ok: number } | undefined)?.ok,
+      )
+    : Boolean(options?.viewerFollowsAuthor);
 
   return evaluateQuotePermission({
     quotePolicy: plan.quotePolicy,
     isAuthor: false,
     isBlocked,
-    viewerFollowsAuthor: Boolean(followRow?.ok),
+    viewerFollowsAuthor,
   });
 }
 
