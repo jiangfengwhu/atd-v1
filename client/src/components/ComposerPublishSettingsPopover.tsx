@@ -358,7 +358,7 @@ export function ComposerPublishSettingsPopover({
                 className={cn(
                   'text-[11px]',
                   saveDefaultsNotice.tone === 'error'
-                    ? 'text-danger-text'
+                    ? 'text-danger-fg'
                     : 'text-accent-text',
                 )}
               >

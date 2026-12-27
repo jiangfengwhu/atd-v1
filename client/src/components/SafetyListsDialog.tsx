@@ -457,13 +457,14 @@ function MyReportsTabSection({
             <button
               key={opt.value}
               type="button"
+              aria-pressed={selected}
               data-testid={`safety-reports-filter-${opt.value}`}
               onClick={() => setStatusFilter(opt.value)}
               className={cn(
                 'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition',
                 selected
                   ? 'border-accent bg-accent-soft text-accent-text'
-                  : 'border-line-subtle bg-surface-card text-ink-secondary hover:bg-surface-hover',
+                  : 'border-line-subtle bg-surface text-ink-secondary hover:bg-surface-muted',
               )}
             >
               <span>{opt.label}</span>
@@ -480,9 +481,9 @@ function MyReportsTabSection({
       ) : error && reports.length === 0 ? (
         <div
           data-testid="safety-reports-error-state"
-          className="rounded-xl border border-danger-border bg-danger-soft/40 p-5 text-center"
+          className="rounded-xl border border-danger-border bg-danger-bg/40 p-5 text-center"
         >
-          <p className="text-xs text-danger-text">{error}</p>
+          <p className="text-xs text-danger-fg">{error}</p>
           <Button
             type="button"
             size="sm"
@@ -500,7 +501,7 @@ function MyReportsTabSection({
       ) : reports.length === 0 ? (
         <div
           data-testid="safety-reports-empty-state"
-          className="rounded-xl border border-dashed border-line-default bg-surface-subtle/60 px-4 py-8 text-center"
+          className="rounded-xl border border-dashed border-line-strong bg-surface-subtle/60 px-4 py-8 text-center"
         >
           <Flag className="mx-auto mb-2 h-6 w-6 text-ink-muted" />
           <p className="text-sm font-medium text-ink-primary">
@@ -543,7 +544,7 @@ function MyReportsTabSection({
               <div
                 key={report.id}
                 data-testid={`safety-report-item-${report.id}`}
-                className="rounded-xl border border-line-subtle bg-surface-card p-3 space-y-2"
+                className="rounded-xl border border-line-subtle bg-surface p-3 space-y-2"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
