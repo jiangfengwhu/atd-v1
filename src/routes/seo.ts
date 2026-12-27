@@ -814,17 +814,23 @@ async function handleUsersShard(
   return await handleSitemapShard<SitemapUserRow>(c, {
     page,
     label: 'users',
-    sql: `SELECT u.id,
-                 u.updated_at,
-                 u.created_at,
+    sql: `WITH paged_users AS (
+            SELECT u.id,
+                   u.updated_at,
+                   u.created_at
+            ${INDEXABLE_USERS_FROM_WHERE}
+            ORDER BY u.created_at DESC, u.id DESC
+            LIMIT ? OFFSET ?
+          )
+          SELECT pu.id,
+                 pu.updated_at,
+                 pu.created_at,
                  (
                    SELECT MAX(p.created_at)
                    FROM posts p
-                   WHERE p.author_id = u.id AND p.visibility = 'public'
+                   WHERE p.author_id = pu.id AND p.visibility = 'public'
                  ) AS latest_post_at
-          ${INDEXABLE_USERS_FROM_WHERE}
-          ORDER BY u.created_at DESC, u.id DESC
-          LIMIT ? OFFSET ?`,
+          FROM paged_users pu`,
     mapRow(user, origin) {
       if (!user.id) {
         return null;

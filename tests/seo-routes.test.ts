@@ -3891,6 +3891,588 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       ]);
     }
   });
+
+  it('EXPLAIN QUERY PLAN: /sitemap-users-1.xml and /sitemap.xml hit noindex partial indexes with zero temp B-tree sort and deferred latest_post_at subquery', async () => {
+    // 1. Verify migration 0116 partial composite indexes exist with expected definition
+    const indexRows = await rawDb
+      .prepare(
+        `SELECT name, sql
+         FROM sqlite_master
+         WHERE type = 'index'
+           AND tbl_name = 'users'
+           AND name IN (
+             'idx_users_sitemap_indexable_created_at',
+             'idx_users_sitemap_indexable_updated_at'
+           )`,
+      )
+      .all<{ name: string; sql: string }>();
+    const indexMap = new Map(
+      (indexRows.results ?? []).map((row) => [row.name, row.sql]),
+    );
+    const createdAtIdxSql = indexMap.get(
+      'idx_users_sitemap_indexable_created_at',
+    );
+    const updatedAtIdxSql = indexMap.get(
+      'idx_users_sitemap_indexable_updated_at',
+    );
+    assert.ok(
+      createdAtIdxSql,
+      'idx_users_sitemap_indexable_created_at must exist on users',
+    );
+    assert.match(
+      createdAtIdxSql,
+      /\(status,\s*is_private,\s*noindex,\s*created_at DESC,\s*id DESC,\s*updated_at\)\s*WHERE\s+posts_count\s*>\s*0/i,
+    );
+    assert.ok(
+      updatedAtIdxSql,
+      'idx_users_sitemap_indexable_updated_at must exist on users',
+    );
+    assert.match(
+      updatedAtIdxSql,
+      /\(status,\s*is_private,\s*noindex,\s*updated_at DESC\)\s*WHERE\s+posts_count\s*>\s*0/i,
+    );
+
+    // 2. Capture actual SQL executed by /sitemap-users-1.xml and /sitemap.xml
+    const capturedQueries: Array<{ sql: string; params: unknown[] }> = [];
+    const wrapStmt = (
+      stmt: D1PreparedStatement,
+      sql: string,
+      params: unknown[] = [],
+    ): D1PreparedStatement =>
+      new Proxy(stmt, {
+        get(target, prop, receiver) {
+          if (prop === '__rawStmt') return target;
+          if (prop === '__sql') return sql;
+          if (prop === '__params') return params;
+          if (prop === 'bind') {
+            return (...values: unknown[]) =>
+              wrapStmt(target.bind(...values), sql, values);
+          }
+          if (prop === 'all') {
+            return async <T = unknown>() => {
+              capturedQueries.push({ sql, params });
+              return await target.all<T>();
+            };
+          }
+          const val = Reflect.get(target, prop, receiver);
+          return typeof val === 'function' ? val.bind(target) : val;
+        },
+      });
+
+    const capturingDb = new Proxy(rawDb, {
+      get(target, prop, receiver) {
+        if (prop === 'prepare') {
+          return (sql: string) => wrapStmt(target.prepare(sql), sql, []);
+        }
+        if (prop === 'batch') {
+          return async <T = unknown>(
+            statements: D1PreparedStatement[],
+          ): Promise<D1Result<T>[]> => {
+            const meta = statements.map((s) => {
+              const ws = s as unknown as {
+                __rawStmt?: D1PreparedStatement;
+                __sql?: string;
+                __params?: unknown[];
+              };
+              return {
+                raw: ws.__rawStmt ?? s,
+                sql: ws.__sql ?? '',
+                params: ws.__params ?? [],
+              };
+            });
+            for (const m of meta) {
+              capturedQueries.push({ sql: m.sql, params: m.params });
+            }
+            return await target.batch<T>(meta.map((m) => m.raw));
+          };
+        }
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+
+    const shardRes = await app.fetch(
+      new Request('https://eqp.example.com/sitemap-users-1.xml'),
+      { DB: capturingDb } as never,
+    );
+    assert.equal(shardRes.status, 200);
+
+    const shardQuery = capturedQueries.find(
+      (q) =>
+        q.sql.includes('paged_users') && q.sql.includes('AS latest_post_at'),
+    );
+    assert.ok(
+      shardQuery,
+      'Expected handleUsersShard to execute paginated CTE query with deferred latest_post_at',
+    );
+
+    const shardPlanRows =
+      (
+        await rawDb
+          .prepare(`EXPLAIN QUERY PLAN ${shardQuery.sql}`)
+          .bind(...shardQuery.params)
+          .all<{ id: number; parent: number; detail: string }>()
+      ).results ?? [];
+    const shardPlanText = shardPlanRows
+      .map((r) => `[${r.id}/${r.parent}] ${r.detail}`)
+      .join('\n');
+
+    const pagedUsersNode = shardPlanRows.find((r) =>
+      /(CO-ROUTINE|MATERIALIZE)\s+paged_users/i.test(r.detail),
+    );
+    assert.ok(
+      pagedUsersNode,
+      `Expected paged_users CTE node in EXPLAIN QUERY PLAN, got:\n${shardPlanText}`,
+    );
+
+    const usersIndexNode = shardPlanRows.find(
+      (r) =>
+        r.parent === pagedUsersNode.id &&
+        /SEARCH u USING (?:COVERING )?INDEX idx_users_sitemap_indexable_created_at \(status=\? AND is_private=\? AND noindex=\?\)/i.test(
+          r.detail,
+        ),
+    );
+    assert.ok(
+      usersIndexNode,
+      `Expected paged_users to search idx_users_sitemap_indexable_created_at (status=? AND is_private=? AND noindex=?), got:\n${shardPlanText}`,
+    );
+
+    assert.ok(
+      !shardPlanRows.some((r) =>
+        /USE TEMP B-TREE FOR ORDER BY/i.test(r.detail),
+      ),
+      `Expected no USE TEMP B-TREE FOR ORDER BY in handleUsersShard plan, got:\n${shardPlanText}`,
+    );
+
+    const outerScanIndex = shardPlanRows.findIndex(
+      (r) => r.parent === 0 && /^SCAN pu\b/i.test(r.detail),
+    );
+    assert.ok(
+      outerScanIndex >= 0,
+      `Expected outer SCAN pu after paged_users pagination, got:\n${shardPlanText}`,
+    );
+
+    const outerCorrelatedSubqueryIndex = shardPlanRows.findIndex(
+      (r, idx) =>
+        idx > outerScanIndex &&
+        r.parent === 0 &&
+        /CORRELATED SCALAR SUBQUERY/i.test(r.detail),
+    );
+    assert.ok(
+      outerCorrelatedSubqueryIndex > outerScanIndex,
+      `Expected latest_post_at correlated scalar subquery in outer SCAN stage after pagination, got:\n${shardPlanText}`,
+    );
+
+    const outerSubqueryId = shardPlanRows[outerCorrelatedSubqueryIndex].id;
+    assert.ok(
+      shardPlanRows.some(
+        (r) =>
+          r.parent === outerSubqueryId &&
+          /SEARCH p USING COVERING INDEX idx_posts_author_visibility_created_at \(author_id=\? AND visibility=\?\)/i.test(
+            r.detail,
+          ),
+      ),
+      `Expected deferred latest_post_at subquery to use covering index idx_posts_author_visibility_created_at, got:\n${shardPlanText}`,
+    );
+
+    // 3. Verify /sitemap.xml usersLastmod MAX queries hit the new partial indexes
+    const beforeIndexCount = capturedQueries.length;
+    const indexRes = await app.fetch(
+      new Request('https://eqp.example.com/sitemap.xml'),
+      { DB: capturingDb } as never,
+    );
+    assert.equal(indexRes.status, 200);
+
+    const indexQueries = capturedQueries.slice(beforeIndexCount);
+    const maxUpdatedQuery = indexQueries.find(
+      (q) =>
+        q.sql.includes('MAX(u.updated_at)') && q.sql.includes('u.noindex = 0'),
+    );
+    const maxCreatedQuery = indexQueries.find(
+      (q) =>
+        q.sql.includes('MAX(u.created_at)') && q.sql.includes('u.noindex = 0'),
+    );
+    assert.ok(
+      maxUpdatedQuery,
+      'Expected MAX(u.updated_at) query in /sitemap.xml',
+    );
+    assert.ok(
+      maxCreatedQuery,
+      'Expected MAX(u.created_at) query in /sitemap.xml',
+    );
+
+    const maxUpdatedPlan = (
+      (
+        await rawDb
+          .prepare(`EXPLAIN QUERY PLAN ${maxUpdatedQuery.sql}`)
+          .bind(...maxUpdatedQuery.params)
+          .all<{ detail: string }>()
+      ).results ?? []
+    )
+      .map((r) => r.detail)
+      .join(' | ');
+    assert.match(
+      maxUpdatedPlan,
+      /idx_users_sitemap_indexable_updated_at \(status=\? AND is_private=\? AND noindex=\?\)/i,
+    );
+
+    const maxCreatedPlan = (
+      (
+        await rawDb
+          .prepare(`EXPLAIN QUERY PLAN ${maxCreatedQuery.sql}`)
+          .bind(...maxCreatedQuery.params)
+          .all<{ detail: string }>()
+      ).results ?? []
+    )
+      .map((r) => r.detail)
+      .join(' | ');
+    assert.match(
+      maxCreatedPlan,
+      /idx_users_sitemap_indexable_created_at \(status=\? AND is_private=\? AND noindex=\?\)/i,
+    );
+  });
+
+  it('keeps /sitemap-users-:page.xml functionally equivalent to legacy SQL across active, private, noindex, non-public-only users and multi-page boundaries', async () => {
+    const tag = `user_shard_eq_${Date.now()}`;
+    const uActive1 = `${tag}_active_1`;
+    const uActive2B = `${tag}_active_2_b`;
+    const uActive2A = `${tag}_active_2_a`;
+    const uActive3 = `${tag}_active_3`;
+    const uPrivate = `${tag}_private`;
+    const uNoindex = `${tag}_noindex`;
+    const uNonPublicOnly = `${tag}_nonpublic`;
+    const uZeroPosts = `${tag}_zero_posts`;
+    const uDeactivated = `${tag}_deactivated`;
+
+    const allUserIds = [
+      uActive1,
+      uActive2B,
+      uActive2A,
+      uActive3,
+      uPrivate,
+      uNoindex,
+      uNonPublicOnly,
+      uZeroPosts,
+      uDeactivated,
+    ];
+    const allPostIds = [
+      `${tag}_p_a1_pub`,
+      `${tag}_p_a1_unlisted_newer`,
+      `${tag}_p_a2b_pub`,
+      `${tag}_p_a2a_pub`,
+      `${tag}_p_a3_pub`,
+      `${tag}_p_priv_pub`,
+      `${tag}_p_noidx_pub`,
+      `${tag}_p_nonpub_unlisted`,
+      `${tag}_p_nonpub_followers`,
+      `${tag}_p_zero_pub`,
+      `${tag}_p_deact_pub`,
+    ];
+
+    try {
+      await rawDb.batch([
+        // Active indexable users (future timestamps so they sort at top of page 1)
+        rawDb
+          .prepare(
+            `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, noindex, posts_count, created_at, updated_at)
+             VALUES (?, ?, 'Active1', 's1', 'active', 0, 0, 2, '2099-01-10T10:00:00.000Z', '2099-01-11T00:00:00.000Z')`,
+          )
+          .bind(uActive1, `${uActive1}@example.com`),
+        // Same created_at to verify id DESC deterministic tie-breaking
+        rawDb
+          .prepare(
+            `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, noindex, posts_count, created_at, updated_at)
+             VALUES (?, ?, 'Active2B', 's2b', 'active', 0, 0, 1, '2099-01-09T10:00:00.000Z', '2099-01-09T11:00:00.000Z')`,
+          )
+          .bind(uActive2B, `${uActive2B}@example.com`),
+        rawDb
+          .prepare(
+            `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, noindex, posts_count, created_at, updated_at)
+             VALUES (?, ?, 'Active2A', 's2a', 'active', 0, 0, 1, '2099-01-09T10:00:00.000Z', '2099-01-12T08:00:00.000Z')`,
+          )
+          .bind(uActive2A, `${uActive2A}@example.com`),
+        rawDb
+          .prepare(
+            `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, noindex, posts_count, created_at, updated_at)
+             VALUES (?, ?, 'Active3', 's3', 'active', 0, 0, 1, '2099-01-08T10:00:00.000Z', '2099-01-08T10:00:00.000Z')`,
+          )
+          .bind(uActive3, `${uActive3}@example.com`),
+        // Excluded users
+        rawDb
+          .prepare(
+            `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, noindex, posts_count, created_at, updated_at)
+             VALUES (?, ?, 'PrivateU', 'sp', 'active', 1, 0, 1, '2099-01-10T12:00:00.000Z', '2099-01-10T12:00:00.000Z')`,
+          )
+          .bind(uPrivate, `${uPrivate}@example.com`),
+        rawDb
+          .prepare(
+            `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, noindex, posts_count, created_at, updated_at)
+             VALUES (?, ?, 'NoindexU', 'sn', 'active', 0, 1, 1, '2099-01-10T13:00:00.000Z', '2099-01-10T13:00:00.000Z')`,
+          )
+          .bind(uNoindex, `${uNoindex}@example.com`),
+        rawDb
+          .prepare(
+            `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, noindex, posts_count, created_at, updated_at)
+             VALUES (?, ?, 'NonPubU', 'snp', 'active', 0, 0, 2, '2099-01-10T14:00:00.000Z', '2099-01-10T14:00:00.000Z')`,
+          )
+          .bind(uNonPublicOnly, `${uNonPublicOnly}@example.com`),
+        rawDb
+          .prepare(
+            `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, noindex, posts_count, created_at, updated_at)
+             VALUES (?, ?, 'ZeroPostU', 'sz', 'active', 0, 0, 0, '2099-01-10T15:00:00.000Z', '2099-01-10T15:00:00.000Z')`,
+          )
+          .bind(uZeroPosts, `${uZeroPosts}@example.com`),
+        rawDb
+          .prepare(
+            `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, noindex, posts_count, created_at, updated_at)
+             VALUES (?, ?, 'DeactU', 'sd', 'deactivated', 0, 0, 1, '2099-01-10T16:00:00.000Z', '2099-01-10T16:00:00.000Z')`,
+          )
+          .bind(uDeactivated, `${uDeactivated}@example.com`),
+        // Posts
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, visibility, tags_json, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, 'Active1 public post', 'public', '[]', 0, 0, '2099-01-15T12:00:00.000Z', '2099-01-15T12:00:00.000Z')`,
+          )
+          .bind(allPostIds[0], uActive1),
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, visibility, tags_json, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, 'Active1 newer unlisted post', 'unlisted', '[]', 0, 0, '2099-01-20T00:00:00.000Z', '2099-01-20T00:00:00.000Z')`,
+          )
+          .bind(allPostIds[1], uActive1),
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, visibility, tags_json, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, 'Active2B public post', 'public', '[]', 0, 0, '2099-01-09T12:00:00.000Z', '2099-01-09T12:00:00.000Z')`,
+          )
+          .bind(allPostIds[2], uActive2B),
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, visibility, tags_json, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, 'Active2A older public post', 'public', '[]', 0, 0, '2099-01-09T10:30:00.000Z', '2099-01-09T10:30:00.000Z')`,
+          )
+          .bind(allPostIds[3], uActive2A),
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, visibility, tags_json, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, 'Active3 public post', 'public', '[]', 0, 0, '2099-01-08T09:00:00.000Z', '2099-01-08T09:00:00.000Z')`,
+          )
+          .bind(allPostIds[4], uActive3),
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, visibility, tags_json, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, 'Private public post', 'public', '[]', 0, 0, '2099-01-10T12:00:00.000Z', '2099-01-10T12:00:00.000Z')`,
+          )
+          .bind(allPostIds[5], uPrivate),
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, visibility, tags_json, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, 'Noindex public post', 'public', '[]', 0, 0, '2099-01-10T13:00:00.000Z', '2099-01-10T13:00:00.000Z')`,
+          )
+          .bind(allPostIds[6], uNoindex),
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, visibility, tags_json, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, 'NonPub unlisted', 'unlisted', '[]', 0, 0, '2099-01-10T14:00:00.000Z', '2099-01-10T14:00:00.000Z')`,
+          )
+          .bind(allPostIds[7], uNonPublicOnly),
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, visibility, tags_json, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, 'NonPub followers', 'followers', '[]', 0, 0, '2099-01-10T14:30:00.000Z', '2099-01-10T14:30:00.000Z')`,
+          )
+          .bind(allPostIds[8], uNonPublicOnly),
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, visibility, tags_json, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, 'ZeroPosts public post', 'public', '[]', 0, 0, '2099-01-10T15:00:00.000Z', '2099-01-10T15:00:00.000Z')`,
+          )
+          .bind(allPostIds[9], uZeroPosts),
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, visibility, tags_json, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, 'Deactivated public post', 'public', '[]', 0, 0, '2099-01-10T16:00:00.000Z', '2099-01-10T16:00:00.000Z')`,
+          )
+          .bind(allPostIds[10], uDeactivated),
+      ]);
+
+      // 1. Verify HTTP /sitemap-users-1.xml filtering, ordering, and lastmod semantics
+      let capturedShardSql = '';
+      const capturingDb = new Proxy(rawDb, {
+        get(target, prop, receiver) {
+          if (prop === 'prepare') {
+            return (sql: string) => {
+              if (sql.includes('AS latest_post_at')) {
+                capturedShardSql = sql;
+              }
+              return target.prepare(sql);
+            };
+          }
+          const val = Reflect.get(target, prop, receiver);
+          return typeof val === 'function' ? val.bind(target) : val;
+        },
+      });
+
+      const res = await app.fetch(
+        new Request('https://equiv.example.com/sitemap-users-1.xml'),
+        { DB: capturingDb } as never,
+      );
+      assert.equal(res.status, 200);
+      const xml = await res.text();
+
+      // Included users in exact (created_at DESC, id DESC) order
+      const idxA1 = xml.indexOf(
+        `<loc>https://equiv.example.com/users/${uActive1}</loc>`,
+      );
+      const idxA2B = xml.indexOf(
+        `<loc>https://equiv.example.com/users/${uActive2B}</loc>`,
+      );
+      const idxA2A = xml.indexOf(
+        `<loc>https://equiv.example.com/users/${uActive2A}</loc>`,
+      );
+      const idxA3 = xml.indexOf(
+        `<loc>https://equiv.example.com/users/${uActive3}</loc>`,
+      );
+      assert.ok(idxA1 >= 0, 'uActive1 must be included');
+      assert.ok(idxA2B > idxA1, 'uActive2B must follow uActive1');
+      assert.ok(
+        idxA2A > idxA2B,
+        'uActive2A must follow uActive2B via id DESC tie-break',
+      );
+      assert.ok(idxA3 > idxA2A, 'uActive3 must follow uActive2A');
+
+      // Verify lastmod picks max(updated_at, created_at, latest public post created_at)
+      assert.match(
+        xml,
+        new RegExp(
+          `<loc>https://equiv\\.example\\.com/users/${uActive1}</loc>\\s*<lastmod>2099-01-15T12:00:00\\.000Z</lastmod>`,
+        ),
+        'uActive1 lastmod must use latest public post and ignore newer unlisted post',
+      );
+      assert.match(
+        xml,
+        new RegExp(
+          `<loc>https://equiv\\.example\\.com/users/${uActive2B}</loc>\\s*<lastmod>2099-01-09T12:00:00\\.000Z</lastmod>`,
+        ),
+      );
+      assert.match(
+        xml,
+        new RegExp(
+          `<loc>https://equiv\\.example\\.com/users/${uActive2A}</loc>\\s*<lastmod>2099-01-12T08:00:00\\.000Z</lastmod>`,
+        ),
+      );
+      assert.match(
+        xml,
+        new RegExp(
+          `<loc>https://equiv\\.example\\.com/users/${uActive3}</loc>\\s*<lastmod>2099-01-08T10:00:00\\.000Z</lastmod>`,
+        ),
+      );
+
+      // Excluded users must not appear
+      for (const excludedId of [
+        uPrivate,
+        uNoindex,
+        uNonPublicOnly,
+        uZeroPosts,
+        uDeactivated,
+      ]) {
+        assert.ok(
+          !xml.includes(`/users/${excludedId}</loc>`),
+          `Excluded user ${excludedId} must not appear in /sitemap-users-1.xml`,
+        );
+      }
+
+      // 2. Compare refactored SQL vs legacy SQL across multi-page boundaries (LIMIT 2 OFFSET 0/2/4)
+      assert.ok(
+        capturedShardSql,
+        'Expected handleUsersShard SQL to be captured',
+      );
+      const legacySql = `SELECT u.id,
+                                u.updated_at,
+                                u.created_at,
+                                (
+                                  SELECT MAX(p.created_at)
+                                  FROM posts p
+                                  WHERE p.author_id = u.id AND p.visibility = 'public'
+                                ) AS latest_post_at
+                         FROM users u
+                         WHERE u.status = 'active'
+                           AND u.posts_count > 0
+                           AND u.is_private = 0
+                           AND u.noindex = 0
+                           AND EXISTS (
+                             SELECT 1
+                             FROM posts p
+                             WHERE p.author_id = u.id AND p.visibility = 'public'
+                           )
+                         ORDER BY u.created_at DESC, u.id DESC
+                         LIMIT ? OFFSET ?`;
+
+      type UserShardRow = {
+        id: string;
+        updated_at: string | null;
+        created_at: string | null;
+        latest_post_at: string | null;
+      };
+      const toXml = (rows: UserShardRow[]) =>
+        buildSitemapXml(
+          rows.map((u) => ({
+            loc: `https://equiv.example.com/users/${encodeURIComponent(u.id)}`,
+            lastmod:
+              computeLatest([
+                normalizeIsoDate(u.updated_at),
+                normalizeIsoDate(u.created_at),
+                normalizeIsoDate(u.latest_post_at),
+              ]) ?? undefined,
+          })),
+        );
+
+      for (const [limit, offset] of [
+        [2, 0],
+        [2, 2],
+        [2, 4],
+      ] as const) {
+        const refactoredRows =
+          (
+            await rawDb
+              .prepare(capturedShardSql)
+              .bind(limit, offset)
+              .all<UserShardRow>()
+          ).results ?? [];
+        const legacyRows =
+          (
+            await rawDb
+              .prepare(legacySql)
+              .bind(limit, offset)
+              .all<UserShardRow>()
+          ).results ?? [];
+        assert.deepEqual(
+          refactoredRows,
+          legacyRows,
+          `Refactored and legacy SQL must return identical rows for LIMIT ${limit} OFFSET ${offset}`,
+        );
+        assert.equal(
+          toXml(refactoredRows),
+          toXml(legacyRows),
+          `Refactored and legacy XML must be byte-for-byte identical for LIMIT ${limit} OFFSET ${offset}`,
+        );
+      }
+    } finally {
+      await rawDb.batch([
+        rawDb
+          .prepare(
+            `DELETE FROM posts WHERE id IN (${allPostIds.map(() => '?').join(', ')})`,
+          )
+          .bind(...allPostIds),
+        rawDb
+          .prepare(
+            `DELETE FROM users WHERE id IN (${allUserIds.map(() => '?').join(', ')})`,
+          )
+          .bind(...allUserIds),
+      ]);
+    }
+  });
 });
 
 describe('Public RSS edge cache & 304 fast path', () => {
