@@ -7,6 +7,7 @@ import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { CANONICAL_PILLAR_TOPICS } from '../shared/topic-taxonomy';
 import { sha256Hex } from '../src/lib/crypto';
+import { parseImageDimensions } from '../src/lib/image-dimensions';
 import { resolveMentionedUsers } from '../src/lib/mentions';
 import {
   isOfficialAccountEmail,
@@ -22,6 +23,7 @@ import {
   buildTrendImagesJson,
   buildTrendPostDraft,
   extractCoverImageFromHtml,
+  extractExplicitCoverWidth,
   fetchArticleCoverImage,
   fetchGoogleTrendsRss,
   getTrendsAdminStatus,
@@ -31,6 +33,7 @@ import {
   MAX_TREND_IMAGE_URL_LENGTH,
   MAX_TREND_NEWS_URL_LENGTH,
   parseGoogleTrendsRss,
+  probeTrendCoverImage,
   resolveTrendCoverImage,
   resolveTrendImageUrl,
   runTrendsSync,
@@ -130,6 +133,19 @@ function makeSampleRssXml(trafficBoost = false): string {
 </rss>`;
 }
 
+function makeMockPngBytes(width: number, height: number): Uint8Array {
+  const bytes = new Uint8Array(24);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  // IHDR chunk length (13) and type
+  bytes.set([0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52], 8);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(16, width, false);
+  view.setUint32(20, height, false);
+  return bytes;
+}
+
+const DEFAULT_MOCK_HD_PNG = makeMockPngBytes(1600, 900);
+
 function withDohMock(
   handler: typeof fetch,
   dohOverrides?: Record<
@@ -141,7 +157,9 @@ function withDohMock(
       httpStatus?: number;
     }
   >,
+  options?: { mockHdCdnImages?: boolean },
 ): typeof fetch {
+  const mockHdCdnImages = options?.mockHdCdnImages ?? true;
   return async (input, init) => {
     const urlStr =
       typeof input === 'string'
@@ -180,9 +198,19 @@ function withDohMock(
         },
       );
     }
+    if (mockHdCdnImages && parsed.hostname === 'cdn.example.com') {
+      return new Response(DEFAULT_MOCK_HD_PNG, {
+        status: 206,
+        headers: { 'content-type': 'image/png' },
+      });
+    }
     return handler(input, init);
   };
 }
+
+const mockHdCdnImageFetch = withDohMock(
+  async () => new Response('Not Found', { status: 404 }),
+);
 
 describe('Google Trends RSS cron & auto-post loop', () => {
   let disposeProxy: () => Promise<void>;
@@ -446,6 +474,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       filterMode: 'tech_only',
       now: fixedNow,
       rssXmlOverride: makeSampleRssXml(false),
+      fetchImpl: mockHdCdnImageFetch,
     });
 
     assert.equal(first.run.status, 'success');
@@ -491,6 +520,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       filterMode: 'tech_only',
       now: new Date('2026-12-22T11:00:00.000Z'),
       rssXmlOverride: makeSampleRssXml(true),
+      fetchImpl: mockHdCdnImageFetch,
     });
 
     assert.equal(second.run.status, 'success');
@@ -983,6 +1013,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       filterMode: 'tech_only',
       now: baseNow,
       rssXmlOverride: initialRss,
+      fetchImpl: mockHdCdnImageFetch,
     });
 
     assert.equal(first.run.status, 'success');
@@ -1051,6 +1082,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       filterMode: 'tech_only',
       now: new Date('2026-12-22T13:00:00.000Z'),
       rssXmlOverride: secondRss,
+      fetchImpl: mockHdCdnImageFetch,
     });
 
     assert.equal(second.run.status, 'success');
@@ -1094,6 +1126,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       filterMode: 'tech_only',
       now: new Date('2026-12-22T14:00:00.000Z'),
       rssXmlOverride: thirdRss,
+      fetchImpl: mockHdCdnImageFetch,
     });
     assert.equal(third.run.status, 'success');
     assert.equal(third.run.publishedCount, 0);
@@ -1130,6 +1163,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       filterMode: 'tech_only',
       now: new Date('2026-12-22T14:30:00.000Z'),
       rssXmlOverride: thirdRss,
+      fetchImpl: mockHdCdnImageFetch,
     });
     assert.equal(fourth.run.status, 'success');
     assert.equal(fourth.run.publishedCount, 0);
@@ -1727,7 +1761,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     assert.equal(fallbackResult.imageUrl, '');
     assert.equal(fallbackResult.isHdCover, false);
 
-    // Non-low-res HTTPS RSS fallback is still accepted as HD cover
+    // Non-low-res HTTPS RSS fallback is still accepted as HD cover once live probe verifies >= 1200px
     const hdRssFallbackResult = await resolveTrendCoverImage(
       {
         picture: 'https://cdn.example.com/rss-hd-cover-1600x900.jpg',
@@ -1742,7 +1776,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
         ],
       },
       {
-        fetchImpl: async () => new Response('Not Found', { status: 404 }),
+        fetchImpl: mockHdCdnImageFetch,
       },
     );
     assert.equal(
@@ -2750,11 +2784,13 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       )?.c ?? 0;
 
     const originalFetch = globalThis.fetch;
-    globalThis.fetch = (async () =>
-      new Response(makeSampleRssXml(false), {
-        status: 200,
-        headers: { 'content-type': 'application/rss+xml; charset=utf-8' },
-      })) as typeof fetch;
+    globalThis.fetch = withDohMock(
+      async () =>
+        new Response(makeSampleRssXml(false), {
+          status: 200,
+          headers: { 'content-type': 'application/rss+xml; charset=utf-8' },
+        }),
+    );
 
     try {
       // 1. Default empty/standard payload -> observe-only, 0 posts published
@@ -3169,5 +3205,370 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       'Coverless new trend must downgrade to observed',
     );
     assert.equal(coverlessTopic?.post_id, null);
+  });
+
+  it('23. extractCoverImageFromHtml filters narrow og:image:width metadata and isLowResTrendThumbnailUrl detects CDN narrow-URL patterns', () => {
+    const baseUrl = 'https://news.example.com/story/2026';
+
+    // 1. Grouped og:image:width < 1200 is skipped in favor of next >= 1200 candidate
+    const multiOgHtml = `
+      <html><head>
+        <meta property="og:image" content="https://cdn.example.com/narrow-og.jpg">
+        <meta property="og:image:width" content="800">
+        <meta property="og:image:height" content="450">
+        <meta property="og:image" content="https://cdn.example.com/wide-og.jpg">
+        <meta property="og:image:width" content="1600">
+        <meta property="og:image:height" content="900">
+      </head></html>`;
+    assert.equal(
+      extractCoverImageFromHtml(multiOgHtml, baseUrl),
+      'https://cdn.example.com/wide-og.jpg',
+    );
+
+    // 2. og:image:secure_url paired with narrow og:image:width < 1200 is also skipped, falling back to twitter:image
+    const narrowSecureFallbackHtml = `
+      <html><head>
+        <meta property="og:image" content="http://cdn.example.com/card.jpg">
+        <meta property="og:image:secure_url" content="https://cdn.example.com/card.jpg">
+        <meta property="og:image:width" content="1024">
+        <meta property="og:image:height" content="576">
+        <meta name="twitter:image" content="https://cdn.example.com/twitter-hd.jpg">
+      </head></html>`;
+    assert.equal(
+      extractCoverImageFromHtml(narrowSecureFallbackHtml, baseUrl),
+      'https://cdn.example.com/twitter-hd.jpg',
+    );
+
+    // 3. Explicit >= 1200px og:image is preferred over an earlier unknown-width og:image
+    const preferExplicitHdHtml = `
+      <html><head>
+        <meta property="og:image" content="https://cdn.example.com/unknown-width.jpg">
+        <meta property="og:image" content="https://cdn.example.com/explicit-hd.jpg">
+        <meta property="og:image:width" content="1200">
+        <meta property="og:image:height" content="630">
+      </head></html>`;
+    assert.equal(
+      extractCoverImageFromHtml(preferExplicitHdHtml, baseUrl),
+      'https://cdn.example.com/explicit-hd.jpg',
+    );
+
+    // 4. CDN narrow-URL patterns: WordPress -WxH, Cloudinary/CNN w_NNN, path segments
+    const narrowUrls = [
+      'https://cdn.arstechnica.net/wp-content/uploads/2026/12/GettyImages-2298538510-1024x648.jpg',
+      'https://cdn.arstechnica.net/wp-content/uploads/2023/09/code-vulnerability-security-1000x648.jpg',
+      'https://media.cnn.com/api/v1/images/stellar/prod/pia17462.jpg?c=16x9&q=w_800,c_fill',
+      'https://res.cloudinary.com/tikr/images/w_600,h_400,c_scale/f_webp/sample.png',
+      'https://ichef.bbci.co.uk/news/1024/branded_news/3e46/live/example.jpg',
+      'https://cdn.decrypt.co/resize/1024/height/512/wp-content/uploads/2025/06/btc.png',
+      'https://www.srf.ch/static/cms/images/960w/9df44db.jpg',
+      'https://img.ltn.com.tw/Upload/business/page/800/2026/12/23/phpcQhMYB.jpg',
+      'https://imgcdn.cna.com.tw/www/webphotos/WebCover/800/20261223/853x639.jpg',
+      'https://fdn.gsmarena.com/imgroot/news/26/12/samsung-exynos/-952x498w6/gsmarena_001.jpg',
+      'https://i.pcmag.com/imagery/articles/sample.fit_lim.size_1000x562.webp',
+    ];
+    for (const url of narrowUrls) {
+      assert.equal(
+        isLowResTrendThumbnailUrl(url),
+        true,
+        `Expected narrow URL to be rejected: ${url}`,
+      );
+      const w = extractExplicitCoverWidth(new URL(url));
+      assert.ok(
+        w !== null && w < 1200,
+        `Expected extracted width < 1200 for ${url}, got ${w}`,
+      );
+    }
+
+    // 5. >= 1200px upgraded variants must NOT be rejected
+    const hdUrls = [
+      'https://cdn.example.com/hero-1600x900.jpg',
+      'https://media.cnn.com/api/v1/images/stellar/prod/pia17462.jpg?c=16x9&q=w_1600,c_fill',
+      'https://res.cloudinary.com/globes/image/upload/w_1280,c_scale/v1797857279/800_azfu3u.jpg',
+      'https://ichef.bbci.co.uk/news/1536/branded_news/3e46/live/example.jpg',
+      'https://cdn.decrypt.co/resize/1600/height/800/wp-content/uploads/2025/06/btc.png',
+      'https://www.srf.ch/static/cms/images/1280w/9df44db.jpg',
+      'https://fdn.gsmarena.com/imgroot/news/26/12/samsung-exynos/-1220x526/gsmarena_001.jpg',
+      'https://i.pcmag.com/imagery/articles/sample.fit_lim.size_1600x900.webp',
+    ];
+    for (const url of hdUrls) {
+      assert.equal(
+        isLowResTrendThumbnailUrl(url),
+        false,
+        `Expected HD URL to be accepted: ${url}`,
+      );
+    }
+  });
+
+  it('24. parseImageDimensions decodes PNG, JPEG, WebP (VP8/VP8L/VP8X), and AVIF headers', () => {
+    // PNG 1920x1080
+    const png = makeMockPngBytes(1920, 1080);
+    assert.deepEqual(parseImageDimensions(png), {
+      width: 1920,
+      height: 1080,
+      format: 'png',
+    });
+
+    // JPEG SOF0 1600x900
+    const jpeg = new Uint8Array([
+      0xff,
+      0xd8, // SOI
+      0xff,
+      0xe0,
+      0x00,
+      0x04,
+      0x00,
+      0x00, // APP0 (len 4)
+      0xff,
+      0xc0,
+      0x00,
+      0x0b,
+      0x08, // SOF0
+      0x03,
+      0x84, // height 900
+      0x06,
+      0x40, // width 1600
+      0x03,
+      0x01,
+      0x11,
+      0x00,
+    ]);
+    assert.deepEqual(parseImageDimensions(jpeg), {
+      width: 1600,
+      height: 900,
+      format: 'jpeg',
+    });
+
+    // WebP VP8X 1280x720
+    const webp = new Uint8Array(30);
+    webp.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+    webp.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+    webp.set([0x56, 0x50, 0x38, 0x58], 12); // VP8X
+    const wMinus1 = 1280 - 1;
+    const hMinus1 = 720 - 1;
+    webp[24] = wMinus1 & 0xff;
+    webp[25] = (wMinus1 >> 8) & 0xff;
+    webp[26] = (wMinus1 >> 16) & 0xff;
+    webp[27] = hMinus1 & 0xff;
+    webp[28] = (hMinus1 >> 8) & 0xff;
+    webp[29] = (hMinus1 >> 16) & 0xff;
+    assert.deepEqual(parseImageDimensions(webp), {
+      width: 1280,
+      height: 720,
+      format: 'webp',
+    });
+
+    // AVIF ftyp + meta(4-byte fullbox) -> iprp -> ipco -> ispe (1440x810)
+    const ispe = new Uint8Array(20);
+    new DataView(ispe.buffer).setUint32(0, 20, false);
+    ispe.set([0x69, 0x73, 0x70, 0x65], 4); // 'ispe'
+    new DataView(ispe.buffer).setUint32(12, 1440, false);
+    new DataView(ispe.buffer).setUint32(16, 810, false);
+
+    const ipco = new Uint8Array(8 + ispe.length);
+    new DataView(ipco.buffer).setUint32(0, ipco.length, false);
+    ipco.set([0x69, 0x70, 0x63, 0x6f], 4);
+    ipco.set(ispe, 8);
+
+    const iprp = new Uint8Array(8 + ipco.length);
+    new DataView(iprp.buffer).setUint32(0, iprp.length, false);
+    iprp.set([0x69, 0x70, 0x72, 0x70], 4);
+    iprp.set(ipco, 8);
+
+    const meta = new Uint8Array(12 + iprp.length);
+    new DataView(meta.buffer).setUint32(0, meta.length, false);
+    meta.set([0x6d, 0x65, 0x74, 0x61], 4);
+    meta.set(iprp, 12);
+
+    const ftyp = new Uint8Array(16);
+    new DataView(ftyp.buffer).setUint32(0, 16, false);
+    ftyp.set([0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66], 4); // 'ftypavif'
+
+    const avif = new Uint8Array(ftyp.length + meta.length);
+    avif.set(ftyp, 0);
+    avif.set(meta, ftyp.length);
+    assert.deepEqual(parseImageDimensions(avif), {
+      width: 1440,
+      height: 810,
+      format: 'avif',
+    });
+
+    // Unrecognized bytes -> null
+    assert.equal(
+      parseImageDimensions(
+        new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]),
+      ),
+      null,
+    );
+  });
+
+  it('25. probeTrendCoverImage & resolveTrendCoverImage enforce Range probe, 416 fallback, narrow rejection, conservative degradation, and SSRF guard', async () => {
+    const hdPng = makeMockPngBytes(1600, 900);
+    const narrowPng = makeMockPngBytes(800, 450);
+
+    // 1. 416 Range Not Satisfiable degrades cleanly to truncated GET without Range header
+    const rangeHeadersSeen: Array<string | null> = [];
+    const fetch416Fallback = withDohMock(
+      async (_input, init) => {
+        const range = new Headers(init?.headers).get('range');
+        rangeHeadersSeen.push(range);
+        if (range) {
+          return new Response('Range Not Satisfiable', { status: 416 });
+        }
+        return new Response(hdPng, {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      },
+      undefined,
+      { mockHdCdnImages: false },
+    );
+    const res416 = await probeTrendCoverImage(
+      'https://images.example.org/416-fallback.png',
+      { fetchImpl: fetch416Fallback },
+    );
+    assert.equal(res416.ok, true);
+    assert.equal(res416.isHdCover, true);
+    assert.equal(res416.width, 1600);
+    assert.equal(res416.reason, 'hd_verified');
+    assert.equal(rangeHeadersSeen.length, 2);
+    assert.equal(rangeHeadersSeen[0], 'bytes=0-65535');
+    assert.equal(rangeHeadersSeen[1], null);
+
+    // 2. First candidate returns real width 800px (<1200) -> rejected; second candidate returns 1600px -> wins
+    const fetchNarrowThenHd = withDohMock(
+      async (input) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === 'https://news.example.org/a') {
+          return new Response(
+            '<html><head><meta property="og:image" content="https://img.example.org/small.png"></head></html>',
+            { status: 200, headers: { 'content-type': 'text/html' } },
+          );
+        }
+        if (url === 'https://news.example.org/b') {
+          return new Response(
+            '<html><head><meta property="og:image" content="https://img.example.org/big.png"></head></html>',
+            { status: 200, headers: { 'content-type': 'text/html' } },
+          );
+        }
+        if (url === 'https://img.example.org/small.png') {
+          return new Response(narrowPng, {
+            status: 206,
+            headers: { 'content-type': 'image/png' },
+          });
+        }
+        if (url === 'https://img.example.org/big.png') {
+          return new Response(hdPng, {
+            status: 206,
+            headers: { 'content-type': 'image/png' },
+          });
+        }
+        return new Response('Not Found', { status: 404 });
+      },
+      undefined,
+      { mockHdCdnImages: false },
+    );
+    const resolvedFallback = await resolveTrendCoverImage(
+      {
+        picture: '',
+        newsItems: [
+          {
+            title: 'A',
+            url: 'https://news.example.org/a',
+            source: 'A',
+            snippet: '',
+            picture: '',
+          },
+          {
+            title: 'B',
+            url: 'https://news.example.org/b',
+            source: 'B',
+            snippet: '',
+            picture: '',
+          },
+        ],
+      },
+      { fetchImpl: fetchNarrowThenHd },
+    );
+    assert.equal(resolvedFallback.imageUrl, 'https://img.example.org/big.png');
+    assert.equal(resolvedFallback.isHdCover, true);
+
+    // 3. Non-image Content-Type (text/html) -> rejected
+    const fetchNonImage = withDohMock(
+      async () =>
+        new Response('<html>blocked</html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        }),
+      undefined,
+      { mockHdCdnImages: false },
+    );
+    const nonImgRes = await probeTrendCoverImage(
+      'https://img.example.org/not-an-image.jpg',
+      { fetchImpl: fetchNonImage },
+    );
+    assert.equal(nonImgRes.ok, false);
+    assert.equal(nonImgRes.isHdCover, false);
+    assert.equal(nonImgRes.reason, 'invalid_content_type');
+
+    // 4. Unsupported binary format (GIF) -> conservative degradation (isHdCover: false)
+    const fetchGif = withDohMock(
+      async () =>
+        new Response(new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]), {
+          status: 200,
+          headers: { 'content-type': 'image/gif' },
+        }),
+      undefined,
+      { mockHdCdnImages: false },
+    );
+    const gifRes = await probeTrendCoverImage(
+      'https://img.example.org/anim.gif',
+      { fetchImpl: fetchGif },
+    );
+    assert.equal(gifRes.ok, false);
+    assert.equal(gifRes.isHdCover, false);
+    assert.equal(gifRes.reason, 'unparseable_dimensions');
+
+    // 5. Short timeout -> conservative degradation without throwing or falsely marking HD
+    const fetchHang = withDohMock(
+      async (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              const err = new Error('Aborted');
+              err.name = 'AbortError';
+              reject(err);
+            },
+            { once: true },
+          );
+        }),
+      undefined,
+      { mockHdCdnImages: false },
+    );
+    const timeoutRes = await probeTrendCoverImage(
+      'https://img.example.org/hang.png',
+      { fetchImpl: fetchHang, timeoutMs: 80 },
+    );
+    assert.equal(timeoutRes.ok, false);
+    assert.equal(timeoutRes.isHdCover, false);
+    assert.equal(timeoutRes.reason, 'timeout_or_network');
+
+    // 6. Anti-SSRF: private IP redirect target is blocked
+    const fetchSsrfRedirect = withDohMock(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://127.0.0.1/secret.png' },
+        }),
+      undefined,
+      { mockHdCdnImages: false },
+    );
+    const ssrfRes = await probeTrendCoverImage(
+      'https://img.example.org/redirect-private.png',
+      { fetchImpl: fetchSsrfRedirect },
+    );
+    assert.equal(ssrfRes.ok, false);
+    assert.equal(ssrfRes.isHdCover, false);
+    assert.equal(ssrfRes.reason, 'invalid_url');
   });
 });
