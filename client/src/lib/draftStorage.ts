@@ -3,8 +3,13 @@ import {
   MAX_HASHTAG_LENGTH,
 } from '@shared/hashtags';
 import {
+  type AppliedThreadAutoNumber,
+  applyThreadAutoNumber,
   type CloudPostDraftDto,
+  computeThreadPostEffectiveLength,
   DEFAULT_DRAFT_POLL_DURATION_SECONDS,
+  formatThreadNumberSuffix,
+  hasExplicitThreadNumberSuffix,
   hasPostDraftContent,
   MAX_DRAFT_CONTENT_LENGTH,
   MAX_DRAFT_CONTENT_WARNING_LENGTH,
@@ -14,6 +19,7 @@ import {
   MAX_DRAFT_POLL_OPTIONS,
   MAX_SAVED_DRAFTS,
   MAX_THREAD_POSTS,
+  MAX_TOTAL_THREAD_POSTS,
   MIN_DRAFT_POLL_OPTIONS,
   type PostDraft,
   type PostDraftInput,
@@ -22,11 +28,17 @@ import {
   sanitizePostDraft,
   type ThreadPostDraftItem,
   type ThreadPostDraftItemInput,
+  type ThreadPostEffectiveLengthInfo,
 } from '@shared/post-drafts';
 
 export {
+  type AppliedThreadAutoNumber,
+  applyThreadAutoNumber,
   type CloudPostDraftDto,
+  computeThreadPostEffectiveLength,
   DEFAULT_DRAFT_POLL_DURATION_SECONDS,
+  formatThreadNumberSuffix,
+  hasExplicitThreadNumberSuffix,
   hasPostDraftContent,
   MAX_DRAFT_CONTENT_LENGTH,
   MAX_DRAFT_CONTENT_WARNING_LENGTH,
@@ -36,6 +48,7 @@ export {
   MAX_DRAFT_POLL_OPTIONS,
   MAX_SAVED_DRAFTS,
   MAX_THREAD_POSTS,
+  MAX_TOTAL_THREAD_POSTS,
   MIN_DRAFT_POLL_OPTIONS,
   type PostDraft,
   type PostDraftInput,
@@ -43,6 +56,7 @@ export {
   sanitizePostDraft,
   type ThreadPostDraftItem,
   type ThreadPostDraftItemInput,
+  type ThreadPostEffectiveLengthInfo,
 };
 
 export const POST_DRAFT_STORAGE_PREFIX = 'dev-community:post-draft:v1';
@@ -107,15 +121,20 @@ function generateDraftId(): string {
 }
 
 /**
- * Build a localStorage key scoped by user ID and composer context (default vs quote).
+ * Build a localStorage key scoped by user ID and composer context (default, quote, or thread-append).
  * Returns null when userId is missing so unauthenticated sessions never leak drafts.
  */
 export function getPostDraftStorageKey(
   userId?: string | null,
   quotedPostId?: string | null,
+  appendThreadRootId?: string | null,
 ): string | null {
   const cleanUserId = (userId ?? '').trim();
   if (!cleanUserId) return null;
+  const cleanAppendRootId = (appendThreadRootId ?? '').trim();
+  if (cleanAppendRootId) {
+    return `${POST_DRAFT_STORAGE_PREFIX}:${cleanUserId}:thread-append:${cleanAppendRootId}`;
+  }
   const cleanQuotedId = (quotedPostId ?? '').trim();
   const scope = cleanQuotedId ? `quote:${cleanQuotedId}` : 'default';
   return `${POST_DRAFT_STORAGE_PREFIX}:${cleanUserId}:${scope}`;

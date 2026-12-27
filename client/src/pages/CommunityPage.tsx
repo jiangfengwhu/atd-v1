@@ -4246,7 +4246,7 @@ export function CommunityPage() {
             className="min-h-0 flex-1 overflow-y-auto space-y-5 pr-1"
           >
             {/* Brand + Theme Toggle */}
-            <div className="flex items-center justify-between gap-2 px-2 py-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1">
               <a
                 href="/"
                 onClick={(e) =>
@@ -4254,12 +4254,12 @@ export function CommunityPage() {
                     goFeed({ resetFilters: true }),
                   )
                 }
-                className="flex min-w-0 items-center gap-2.5 px-1 text-left transition-opacity hover:opacity-85"
+                className="flex shrink-0 items-center gap-2.5 px-1 text-left transition-opacity hover:opacity-85"
               >
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-foreground shadow-sm">
                   <Terminal className="h-4 w-4" />
                 </span>
-                <span className="truncate text-base font-extrabold tracking-tight text-ink-primary">
+                <span className="whitespace-nowrap text-base font-extrabold tracking-tight text-ink-primary">
                   {siteName}
                 </span>
               </a>
@@ -4624,7 +4624,7 @@ export function CommunityPage() {
                             'min-w-0 flex-1 rounded-2xl border border-line-subtle bg-surface p-1 shadow-card',
                             pinnedLists.length > 0
                               ? 'scrollbar-none flex items-center gap-1 overflow-x-auto scroll-smooth'
-                              : 'grid grid-cols-3',
+                              : 'scrollbar-none flex items-center gap-1 overflow-x-auto scroll-smooth sm:grid sm:grid-cols-3',
                           )}
                         >
                           {FEED_SORT_LINKS.map(
@@ -4650,9 +4650,8 @@ export function CommunityPage() {
                                     )
                                   }
                                   className={cn(
-                                    'relative inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
-                                    pinnedLists.length > 0 &&
-                                      'shrink-0 px-3 sm:px-3.5',
+                                    'relative inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs sm:px-3 sm:text-sm font-semibold transition',
+                                    pinnedLists.length > 0 && 'sm:px-3.5',
                                     isActive
                                       ? 'bg-accent text-accent-foreground shadow-sm'
                                       : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
@@ -4669,9 +4668,8 @@ export function CommunityPage() {
                             aria-pressed={!activeListId && sort === 'following'}
                             onClick={() => changeFeedSort('following')}
                             className={cn(
-                              'relative inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
-                              pinnedLists.length > 0 &&
-                                'shrink-0 px-3 sm:px-3.5',
+                              'relative inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs sm:px-3 sm:text-sm font-semibold transition',
+                              pinnedLists.length > 0 && 'sm:px-3.5',
                               !activeListId && sort === 'following'
                                 ? 'bg-accent text-accent-foreground shadow-sm'
                                 : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',

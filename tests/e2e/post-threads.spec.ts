@@ -43,6 +43,7 @@ test.describe('Multi-post thread composer and atomic publishing E2E', () => {
 
     // 1. Compose 3-post thread in inline composer
     await composerForm.locator('textarea').fill(p1Text);
+    await composerForm.locator('textarea').press('Escape');
     await composerForm.getByTestId('composer-add-thread-post-button').click();
     await composerForm.locator('textarea').fill(p2Text);
     await composerForm.getByTestId('composer-add-thread-post-button').click();
@@ -154,5 +155,145 @@ test.describe('Multi-post thread composer and atomic publishing E2E', () => {
     await expect(
       afterDelThreadList.getByTestId('thread-post-item').first(),
     ).toContainText(p1Text);
+  });
+
+  test('append posts to standalone post from detail view with auto-numbering, merge in-place, and hide entry from non-authors', async ({
+    page,
+    browser,
+  }) => {
+    const captureScreens = process.env.CAPTURE_THREAD_SCREENSHOTS === '1';
+    const stamp = Date.now();
+    const authorEmail = `thread-append-author-${stamp}@example.com`;
+    const readerEmail = `thread-append-reader-${stamp}@example.com`;
+
+    await loginViaApi(page, authorEmail, `AppendAuthor${stamp % 1000}`);
+    await page.setViewportSize({ width: 1280, height: 900 });
+
+    // Create a standalone post via API
+    const createRes = await page.request.post('/api/posts', {
+      data: {
+        content: `单帖首条 (${stamp})：发布后发现还需要补充两段后续说明`,
+        replyPolicy: 'following',
+        quotePolicy: 'followers',
+      },
+    });
+    expect(createRes.status()).toBe(201);
+    const createdJson = (await createRes.json()) as {
+      ok: boolean;
+      post: { id: string };
+    };
+    const rootPostId = createdJson.post.id;
+
+    // Open detail page as author
+    await page.goto(`/posts/${rootPostId}`);
+    const appendBar = page.getByTestId('post-detail-thread-append-bar');
+    await expect(appendBar).toBeVisible();
+    const appendBtn = page.getByTestId('post-detail-thread-append-btn');
+    await expect(appendBtn).toBeVisible();
+
+    // Click "继续串联" to open append composer dialog
+    await appendBtn.click();
+    const contextBanner = page.getByTestId('composer-append-thread-context');
+    await expect(contextBanner).toBeVisible();
+    await expect(contextBanner).toContainText('当前已有 1 条');
+    await expect(contextBanner).toContainText('接续前序尾帖');
+    await expect(contextBanner).toContainText('继承主帖策略');
+
+    const dialog = page.getByRole('dialog');
+    // Editable publish settings button is hidden in append mode
+    await expect(
+      dialog.getByTestId('composer-publish-settings-button'),
+    ).toHaveCount(0);
+
+    // Enable auto-numbering and compose 2 continuation posts
+    const autoNumberToggle = dialog.getByTestId(
+      'composer-thread-auto-number-toggle',
+    );
+    await expect(autoNumberToggle).toBeVisible();
+    await autoNumberToggle.click();
+    await expect(autoNumberToggle).toHaveAttribute('aria-pressed', 'true');
+
+    const appendText1 = `续写第二条 (${stamp})：补充详细排查过程`;
+    const appendText2 = `续写第三条 (${stamp})：给出最终修复结论`;
+    await dialog.locator('textarea').fill(appendText1);
+    await dialog.getByTestId('composer-add-thread-post-button').click();
+    await dialog.locator('textarea').fill(appendText2);
+
+    await expect(
+      dialog.getByTestId('composer-auto-number-preview'),
+    ).toContainText('发布时自动附带 3/3');
+    await expect(dialog.getByTestId('composer-char-count')).toContainText(
+      '含编号',
+    );
+    await expect(dialog.locator('button[type="submit"]')).toContainText(
+      '追加到串联（2 条）',
+    );
+
+    if (captureScreens) {
+      await dialog.screenshot({ path: '/tmp/thread-append-dialog.png' });
+    }
+
+    // Submit continuation via POST /api/posts/:id/thread
+    const appendRespPromise = page.waitForResponse(
+      (res) =>
+        res.url().endsWith(`/api/posts/${rootPostId}/thread`) &&
+        res.request().method() === 'POST',
+    );
+    await dialog.locator('button[type="submit"]').click();
+    const appendResp = await appendRespPromise;
+    expect(appendResp.status()).toBe(201);
+
+    // Verify in-place merge without full page reload
+    const threadList = page.getByTestId('post-detail-thread-list');
+    await expect(threadList).toBeVisible();
+    await expect(threadList).toContainText('串联动态 · 共 3 条（当前第 1 条）');
+    await expect(
+      threadList.getByTestId('post-detail-thread-banner-append-btn'),
+    ).toBeVisible();
+
+    const siblingItems = threadList.getByTestId('thread-post-item');
+    await expect(siblingItems).toHaveCount(2);
+    await expect(siblingItems.nth(0)).toContainText(`${appendText1} 2/3`);
+    await expect(siblingItems.nth(1)).toContainText(`${appendText2} 3/3`);
+
+    if (captureScreens) {
+      await threadList.screenshot({
+        path: '/tmp/thread-append-detail-merged.png',
+      });
+    }
+
+    // Reload page and confirm persisted thread order
+    await page.reload();
+    const reloadedList = page.getByTestId('post-detail-thread-list');
+    await expect(reloadedList).toContainText(
+      '串联动态 · 共 3 条（当前第 1 条）',
+    );
+    await expect(
+      reloadedList.getByTestId('thread-post-item').nth(0),
+    ).toContainText(`${appendText1} 2/3`);
+    await expect(
+      reloadedList.getByTestId('thread-post-item').nth(1),
+    ).toContainText(`${appendText2} 3/3`);
+
+    // Verify non-author cannot see continuation entry buttons
+    const readerContext = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+    });
+    const readerPage = await readerContext.newPage();
+    try {
+      await loginViaApi(readerPage, readerEmail, `Reader${stamp % 1000}`);
+      await readerPage.goto(`/posts/${rootPostId}`);
+      await expect(
+        readerPage.getByTestId('post-detail-thread-list'),
+      ).toContainText('串联动态 · 共 3 条（当前第 1 条）');
+      await expect(
+        readerPage.getByTestId('post-detail-thread-append-btn'),
+      ).toHaveCount(0);
+      await expect(
+        readerPage.getByTestId('post-detail-thread-banner-append-btn'),
+      ).toHaveCount(0);
+    } finally {
+      await readerContext.close();
+    }
   });
 });

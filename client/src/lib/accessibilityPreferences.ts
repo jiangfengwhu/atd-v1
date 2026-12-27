@@ -1,8 +1,20 @@
 import {
+  type ContrastModePreference,
   DEFAULT_AUTOPLAY_GIFS,
+  DEFAULT_CONTRAST_MODE,
+  DEFAULT_FONT_FAMILY,
+  DEFAULT_FONT_SCALE,
   DEFAULT_REDUCE_MOTION,
+  type FontFamilyPreference,
+  type FontScalePreference,
+  isValidContrastModePreference,
+  isValidFontFamilyPreference,
+  isValidFontScalePreference,
   isValidReduceMotionPreference,
   normalizeAutoplayGifs,
+  normalizeContrastModePreference,
+  normalizeFontFamilyPreference,
+  normalizeFontScalePreference,
   normalizeReduceMotionPreference,
   type ReduceMotionPreference,
 } from '@shared/accessibility-preferences';
@@ -20,6 +32,9 @@ export interface AccessibilityPreferences {
   requireAltText: boolean;
   autoplayGifs: boolean;
   reduceMotion: ReduceMotionPreference;
+  fontScale: FontScalePreference;
+  fontFamily: FontFamilyPreference;
+  contrastMode: ContrastModePreference;
 }
 
 export interface AccessibilityPreferencesUserLike {
@@ -27,6 +42,9 @@ export interface AccessibilityPreferencesUserLike {
   requireAltText?: boolean;
   autoplayGifs?: boolean;
   reduceMotion?: ReduceMotionPreference;
+  fontScale?: FontScalePreference;
+  fontFamily?: FontFamilyPreference;
+  contrastMode?: ContrastModePreference;
 }
 
 export interface AccessibilityPreferencesSyncDetail
@@ -39,6 +57,9 @@ export const DEFAULT_ACCESSIBILITY_PREFERENCES: AccessibilityPreferences = {
   requireAltText: false,
   autoplayGifs: DEFAULT_AUTOPLAY_GIFS,
   reduceMotion: DEFAULT_REDUCE_MOTION,
+  fontScale: DEFAULT_FONT_SCALE,
+  fontFamily: DEFAULT_FONT_FAMILY,
+  contrastMode: DEFAULT_CONTRAST_MODE,
 };
 
 let activeUserId: string | null = null;
@@ -69,6 +90,9 @@ export function parseCachedAccessibilityPreferences(
       requireAltText?: unknown;
       autoplayGifs?: unknown;
       reduceMotion?: unknown;
+      fontScale?: unknown;
+      fontFamily?: unknown;
+      contrastMode?: unknown;
     } | null;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return null;
@@ -83,6 +107,9 @@ export function parseCachedAccessibilityPreferences(
           ? parsed.autoplayGifs
           : DEFAULT_AUTOPLAY_GIFS,
       reduceMotion: normalizeReduceMotionPreference(parsed.reduceMotion),
+      fontScale: normalizeFontScalePreference(parsed.fontScale),
+      fontFamily: normalizeFontFamilyPreference(parsed.fontFamily),
+      contrastMode: normalizeContrastModePreference(parsed.contrastMode),
     };
   } catch {
     return null;
@@ -187,6 +214,9 @@ export function setCachedAccessibilityPreferences(
     requireAltText: Boolean(prefs.requireAltText),
     autoplayGifs: normalizeAutoplayGifs(prefs.autoplayGifs),
     reduceMotion: normalizeReduceMotionPreference(prefs.reduceMotion),
+    fontScale: normalizeFontScalePreference(prefs.fontScale),
+    fontFamily: normalizeFontFamilyPreference(prefs.fontFamily),
+    contrastMode: normalizeContrastModePreference(prefs.contrastMode),
   };
   const targetUserId = userId ?? null;
   if (targetUserId === activeUserId) {
@@ -243,6 +273,15 @@ export function resolveAccessibilityPreferences(
     reduceMotion: isValidReduceMotionPreference(user?.reduceMotion)
       ? user.reduceMotion
       : (cached?.reduceMotion ?? DEFAULT_REDUCE_MOTION),
+    fontScale: isValidFontScalePreference(user?.fontScale)
+      ? user.fontScale
+      : (cached?.fontScale ?? DEFAULT_FONT_SCALE),
+    fontFamily: isValidFontFamilyPreference(user?.fontFamily)
+      ? user.fontFamily
+      : (cached?.fontFamily ?? DEFAULT_FONT_FAMILY),
+    contrastMode: isValidContrastModePreference(user?.contrastMode)
+      ? user.contrastMode
+      : (cached?.contrastMode ?? DEFAULT_CONTRAST_MODE),
   };
 }
 
@@ -263,7 +302,10 @@ export function syncActiveAccessibilityPreferencesUser(
     activeUserId !== nextUserId ||
     activePreferences.requireAltText !== nextPrefs.requireAltText ||
     activePreferences.autoplayGifs !== nextPrefs.autoplayGifs ||
-    activePreferences.reduceMotion !== nextPrefs.reduceMotion;
+    activePreferences.reduceMotion !== nextPrefs.reduceMotion ||
+    activePreferences.fontScale !== nextPrefs.fontScale ||
+    activePreferences.fontFamily !== nextPrefs.fontFamily ||
+    activePreferences.contrastMode !== nextPrefs.contrastMode;
 
   activeUserId = nextUserId;
   activePreferences = nextPrefs;
@@ -273,7 +315,10 @@ export function syncActiveAccessibilityPreferencesUser(
     nextUserId &&
     (typeof user?.requireAltText === 'boolean' ||
       typeof user?.autoplayGifs === 'boolean' ||
-      isValidReduceMotionPreference(user?.reduceMotion))
+      isValidReduceMotionPreference(user?.reduceMotion) ||
+      isValidFontScalePreference(user?.fontScale) ||
+      isValidFontFamilyPreference(user?.fontFamily) ||
+      isValidContrastModePreference(user?.contrastMode))
   ) {
     setCachedAccessibilityPreferences(nextPrefs, nextUserId, {
       emitEvent: false,
@@ -329,6 +374,47 @@ export function applyReduceMotionAttribute(effective: boolean): void {
   document.documentElement.dataset.reduceMotion = effective ? 'true' : 'false';
 }
 
+export function getSystemPrefersHighContrast(): boolean {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.matchMedia !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    return window.matchMedia('(prefers-contrast: more)').matches;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveEffectiveHighContrast(
+  contrastMode: ContrastModePreference,
+  systemPrefersHighContrast?: boolean,
+): boolean {
+  if (contrastMode === 'high') return true;
+  if (contrastMode === 'normal') return false;
+  return systemPrefersHighContrast !== undefined
+    ? systemPrefersHighContrast
+    : getSystemPrefersHighContrast();
+}
+
+export function applyReadingAccessibilityAttributes(options: {
+  fontScale: FontScalePreference;
+  fontFamily: FontFamilyPreference;
+  highContrast: boolean;
+}): void {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  const root = document.documentElement;
+  root.dataset.fontScale = normalizeFontScalePreference(options.fontScale);
+  root.dataset.fontFamily = normalizeFontFamilyPreference(options.fontFamily);
+  if (options.highContrast) {
+    root.dataset.contrast = 'high';
+  } else {
+    delete root.dataset.contrast;
+  }
+}
+
 export function isReduceMotionEnabled(
   reduceMotion?: ReduceMotionPreference,
 ): boolean {
@@ -355,6 +441,9 @@ export function useAccessibilityPreferences(
     : undefined;
   const serverAutoplayGifs = hasExplicitUser ? user?.autoplayGifs : undefined;
   const serverReduceMotion = hasExplicitUser ? user?.reduceMotion : undefined;
+  const serverFontScale = hasExplicitUser ? user?.fontScale : undefined;
+  const serverFontFamily = hasExplicitUser ? user?.fontFamily : undefined;
+  const serverContrastMode = hasExplicitUser ? user?.contrastMode : undefined;
 
   const [prefs, setPrefs] = React.useState<AccessibilityPreferences>(() =>
     hasExplicitUser
@@ -372,13 +461,19 @@ export function useAccessibilityPreferences(
       requireAltText: serverRequireAltText,
       autoplayGifs: serverAutoplayGifs,
       reduceMotion: serverReduceMotion,
+      fontScale: serverFontScale,
+      fontFamily: serverFontFamily,
+      contrastMode: serverContrastMode,
     });
     setPrefs(resolved);
     if (
       explicitUserId &&
       (typeof serverRequireAltText === 'boolean' ||
         typeof serverAutoplayGifs === 'boolean' ||
-        isValidReduceMotionPreference(serverReduceMotion))
+        isValidReduceMotionPreference(serverReduceMotion) ||
+        isValidFontScalePreference(serverFontScale) ||
+        isValidFontFamilyPreference(serverFontFamily) ||
+        isValidContrastModePreference(serverContrastMode))
     ) {
       setCachedAccessibilityPreferences(resolved, explicitUserId, {
         emitEvent: false,
@@ -390,6 +485,9 @@ export function useAccessibilityPreferences(
     serverRequireAltText,
     serverAutoplayGifs,
     serverReduceMotion,
+    serverFontScale,
+    serverFontFamily,
+    serverContrastMode,
   ]);
 
   React.useEffect(() => {
@@ -403,6 +501,9 @@ export function useAccessibilityPreferences(
         requireAltText: Boolean(detail.requireAltText),
         autoplayGifs: normalizeAutoplayGifs(detail.autoplayGifs),
         reduceMotion: normalizeReduceMotionPreference(detail.reduceMotion),
+        fontScale: normalizeFontScalePreference(detail.fontScale),
+        fontFamily: normalizeFontFamilyPreference(detail.fontFamily),
+        contrastMode: normalizeContrastModePreference(detail.contrastMode),
       };
       if (hasExplicitUser) {
         if (detail.userId !== explicitUserId) return;
@@ -483,6 +584,36 @@ export function useEffectiveReduceMotion(
   }, []);
 
   return resolveEffectiveReduceMotion(reduceMotion, systemPrefersReducedMotion);
+}
+
+export function useEffectiveHighContrast(
+  user?: AccessibilityPreferencesUserLike | null,
+): boolean {
+  const { contrastMode } = useAccessibilityPreferences(user);
+  const [systemPrefersHighContrast, setSystemPrefersHighContrast] =
+    React.useState<boolean>(() => getSystemPrefersHighContrast());
+
+  React.useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return;
+    }
+    const mediaQuery = window.matchMedia('(prefers-contrast: more)');
+    setSystemPrefersHighContrast(mediaQuery.matches);
+    const handleChange = (event: MediaQueryListEvent) => {
+      setSystemPrefersHighContrast(event.matches);
+    };
+    if (typeof mediaQuery.addEventListener === 'function') {
+      mediaQuery.addEventListener('change', handleChange);
+      return () => mediaQuery.removeEventListener('change', handleChange);
+    }
+    mediaQuery.addListener(handleChange);
+    return () => mediaQuery.removeListener(handleChange);
+  }, []);
+
+  return resolveEffectiveHighContrast(contrastMode, systemPrefersHighContrast);
 }
 
 export function useRequireAltTextPreference(

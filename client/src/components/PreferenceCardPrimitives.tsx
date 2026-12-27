@@ -52,8 +52,15 @@ export interface PreferenceOptionCardGroupProps<T extends string> {
   value: T;
   disabled?: boolean;
   withTopDivider?: boolean;
+  columns?: 2 | 3 | 4;
   onChange: (nextValue: T) => void;
 }
+
+const OPTION_GROUP_GRID_CLASSES: Record<2 | 3 | 4, string> = {
+  2: 'grid-cols-1 sm:grid-cols-2',
+  3: 'grid-cols-1 sm:grid-cols-3',
+  4: 'grid-cols-2 sm:grid-cols-4',
+};
 
 export function PreferenceOptionCardGroup<T extends string>({
   title,
@@ -65,6 +72,7 @@ export function PreferenceOptionCardGroup<T extends string>({
   value,
   disabled = false,
   withTopDivider = false,
+  columns = 3,
   onChange,
 }: PreferenceOptionCardGroupProps<T>) {
   return (
@@ -82,7 +90,7 @@ export function PreferenceOptionCardGroup<T extends string>({
       <fieldset
         aria-label={ariaLabel ?? title}
         data-testid={groupTestId}
-        className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+        className={cn('grid gap-2', OPTION_GROUP_GRID_CLASSES[columns])}
       >
         {options.map((option) => {
           const Icon = option.icon;

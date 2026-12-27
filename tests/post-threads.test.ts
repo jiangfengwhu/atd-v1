@@ -406,5 +406,306 @@ describe('D1 multi-post threads (atomic batch create, validation rollback, feed 
     assert.ok(rootInList, 'expected thread root post in feed list');
     assert.equal(rootInList.hideLinkPreview, true);
     assert.equal(rootInList.primaryPreviewUrl, undefined);
+
+    for (const p of created.posts) {
+      createdPostIds.push(p.id);
+    }
+  });
+
+  it('POST /api/posts/:id/thread upgrades standalone post to thread, appends from middle node to tail, enforces 403/400 & inherits policies', async () => {
+    const otherUserId = `${prefix}_other`;
+    const otherToken = `${prefix}_other_tok`;
+    const now = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 86400_000).toISOString();
+    const otherHash = await sha256Hex(otherToken);
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, posts_count, created_at, updated_at)
+           VALUES (?, ?, 'OtherReader', 'seed_other', 0, ?, ?)`,
+        )
+        .bind(otherUserId, `${otherUserId}@example.com`, now, now),
+      db
+        .prepare(
+          `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .bind(`${prefix}_other_sess`, otherUserId, otherHash, expiresAt, now),
+    ]);
+
+    try {
+      // 1. Create a standalone post with non-default visibility & policies
+      const singleRes = await app.request(
+        'http://localhost/api/posts',
+        {
+          method: 'POST',
+          headers: authedHeaders(authorToken),
+          body: JSON.stringify({
+            content: '原始单条动态：准备后续连载',
+            visibility: 'followers',
+            replyPolicy: 'following',
+            quotePolicy: 'nobody',
+          }),
+        },
+        makeEnv(),
+      );
+      assert.equal(singleRes.status, 201);
+      const singleBody = (await singleRes.json()) as {
+        ok: boolean;
+        post: SerializedPost;
+      };
+      const rootPost = singleBody.post;
+      createdPostIds.push(rootPost.id);
+      assert.equal(rootPost.threadRootId, null);
+      assert.equal(rootPost.threadCount, 1);
+
+      const userBefore = await db
+        .prepare('SELECT posts_count FROM users WHERE id = ?')
+        .bind(authorId)
+        .first<{ posts_count: number }>();
+
+      // 2. Non-author attempting to append gets 403
+      const forbiddenRes = await app.request(
+        `http://localhost/api/posts/${encodeURIComponent(rootPost.id)}/thread`,
+        {
+          method: 'POST',
+          headers: authedHeaders(otherToken),
+          body: JSON.stringify({
+            posts: [{ content: '非作者非法续写' }],
+          }),
+        },
+        makeEnv(),
+      );
+      assert.equal(forbiddenRes.status, 403);
+
+      // 3. Author appends 2 items to standalone post (trying to override policies, which must be ignored)
+      const append1Res = await app.request(
+        `http://localhost/api/posts/${encodeURIComponent(rootPost.id)}/thread`,
+        {
+          method: 'POST',
+          headers: authedHeaders(authorToken),
+          body: JSON.stringify({
+            visibility: 'public',
+            replyPolicy: 'everyone',
+            quotePolicy: 'everyone',
+            posts: [
+              { content: '续写第 2 条：第一阶段进展' },
+              {
+                content: '续写第 3 条：附带投票',
+                poll: {
+                  options: ['继续连载', '先整理文档'],
+                  multiple: false,
+                  durationSeconds: 86400,
+                },
+              },
+            ],
+          }),
+        },
+        makeEnv(),
+      );
+      assert.equal(append1Res.status, 201);
+      const append1Body = (await append1Res.json()) as {
+        ok: boolean;
+        threadRootId: string;
+        threadCount: number;
+        post: SerializedPost;
+        posts: SerializedPost[];
+      };
+      assert.equal(append1Body.ok, true);
+      assert.equal(append1Body.threadRootId, rootPost.id);
+      assert.equal(append1Body.threadCount, 3);
+      assert.equal(append1Body.posts.length, 2);
+
+      const [a1, a2] = append1Body.posts;
+      createdPostIds.push(a1.id, a2.id);
+      assert.equal(a1.threadRootId, rootPost.id);
+      assert.equal(a1.parentPostId, rootPost.id);
+      assert.equal(a1.threadPosition, 1);
+      assert.equal(a1.visibility, 'followers');
+      assert.equal(a1.replyPolicy, 'following');
+      assert.equal(a1.quotePolicy, 'nobody');
+
+      assert.equal(a2.threadRootId, rootPost.id);
+      assert.equal(a2.parentPostId, a1.id);
+      assert.equal(a2.threadPosition, 2);
+      assert.equal(a2.visibility, 'followers');
+      assert.ok(a2.poll);
+
+      // Verify root post thread_root_id was backfilled
+      const rootDbRow = await db
+        .prepare('SELECT thread_root_id FROM posts WHERE id = ?')
+        .bind(rootPost.id)
+        .first<{ thread_root_id: string | null }>();
+      assert.equal(rootDbRow?.thread_root_id, rootPost.id);
+
+      // Verify users.posts_count incremented by 2
+      const userAfter1 = await db
+        .prepare('SELECT posts_count FROM users WHERE id = ?')
+        .bind(authorId)
+        .first<{ posts_count: number }>();
+      assert.equal(userAfter1?.posts_count, (userBefore?.posts_count ?? 0) + 2);
+
+      // 4. Append from middle node (a1) -> must attach to tail (a2), NOT a1
+      const append2Res = await app.request(
+        `http://localhost/api/posts/${encodeURIComponent(a1.id)}/thread`,
+        {
+          method: 'POST',
+          headers: authedHeaders(authorToken),
+          body: JSON.stringify({
+            posts: [{ content: '从中间节点续写，应自动挂载到尾节点之后' }],
+          }),
+        },
+        makeEnv(),
+      );
+      assert.equal(append2Res.status, 201);
+      const append2Body = (await append2Res.json()) as {
+        ok: boolean;
+        threadRootId: string;
+        threadCount: number;
+        posts: SerializedPost[];
+      };
+      assert.equal(append2Body.threadRootId, rootPost.id);
+      assert.equal(append2Body.threadCount, 4);
+      const a3 = append2Body.posts[0];
+      createdPostIds.push(a3.id);
+      assert.equal(a3.parentPostId, a2.id);
+      assert.equal(a3.threadPosition, 3);
+
+      // Verify GET /api/posts/:id returns all 4 items in order
+      const detailRes = await app.request(
+        `http://localhost/api/posts/${encodeURIComponent(rootPost.id)}`,
+        { headers: authedHeaders(authorToken) },
+        makeEnv(),
+      );
+      assert.equal(detailRes.status, 200);
+      const detailBody = (await detailRes.json()) as {
+        post: SerializedPost;
+        threadPosts: SerializedPost[];
+      };
+      assert.equal(detailBody.post.threadCount, 4);
+      assert.deepEqual(
+        detailBody.threadPosts.map((p) => p.id),
+        [rootPost.id, a1.id, a2.id, a3.id],
+      );
+
+      // 5. Validation errors: 0 items, 11 items, quotedPostId -> 400
+      const emptyPostsRes = await app.request(
+        `http://localhost/api/posts/${encodeURIComponent(rootPost.id)}/thread`,
+        {
+          method: 'POST',
+          headers: authedHeaders(authorToken),
+          body: JSON.stringify({ posts: [] }),
+        },
+        makeEnv(),
+      );
+      assert.equal(emptyPostsRes.status, 400);
+
+      const tooManyBatchRes = await app.request(
+        `http://localhost/api/posts/${encodeURIComponent(rootPost.id)}/thread`,
+        {
+          method: 'POST',
+          headers: authedHeaders(authorToken),
+          body: JSON.stringify({
+            posts: Array.from({ length: 11 }, (_, idx) => ({
+              content: `超批次第 ${idx + 1} 条`,
+            })),
+          }),
+        },
+        makeEnv(),
+      );
+      assert.equal(tooManyBatchRes.status, 400);
+
+      const quoteNotAllowedRes = await app.request(
+        `http://localhost/api/posts/${encodeURIComponent(rootPost.id)}/thread`,
+        {
+          method: 'POST',
+          headers: authedHeaders(authorToken),
+          body: JSON.stringify({
+            posts: [{ content: '续写不允许引用', quotedPostId: rootPost.id }],
+          }),
+        },
+        makeEnv(),
+      );
+      assert.equal(quoteNotAllowedRes.status, 400);
+
+      // 6. Total limit guard (50 posts max): seed 45 extra rows so total = 49, then test appending 2 (400) vs 1 (201) vs 1 more (400)
+      const seedStmts = [];
+      for (let pos = 4; pos <= 48; pos += 1) {
+        const seedId = `${prefix}_seed_${pos}`;
+        createdPostIds.push(seedId);
+        seedStmts.push(
+          db
+            .prepare(
+              `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, quoted_post_id, reply_policy, quote_policy, visibility, language, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
+               VALUES (?, ?, ?, '', '[]', '[]', '', 0, 0, NULL, 'following', 'nobody', 'followers', NULL, ?, ?, ?, 0, 0, ?, ?)`,
+            )
+            .bind(
+              seedId,
+              authorId,
+              `填充节点 ${pos}`,
+              rootPost.id,
+              a3.id,
+              pos,
+              now,
+              now,
+            ),
+        );
+      }
+      await db.batch(seedStmts);
+
+      // Now thread has 49 posts; appending 2 must return 400
+      const overTotalRes = await app.request(
+        `http://localhost/api/posts/${encodeURIComponent(rootPost.id)}/thread`,
+        {
+          method: 'POST',
+          headers: authedHeaders(authorToken),
+          body: JSON.stringify({
+            posts: [{ content: '第 50 条' }, { content: '第 51 条超限' }],
+          }),
+        },
+        makeEnv(),
+      );
+      assert.equal(overTotalRes.status, 400);
+
+      // Appending 1 reaches exactly 50 -> 201
+      const exactLimitRes = await app.request(
+        `http://localhost/api/posts/${encodeURIComponent(rootPost.id)}/thread`,
+        {
+          method: 'POST',
+          headers: authedHeaders(authorToken),
+          body: JSON.stringify({
+            posts: [{ content: '刚好第 50 条' }],
+          }),
+        },
+        makeEnv(),
+      );
+      assert.equal(exactLimitRes.status, 201);
+      const exactBody = (await exactLimitRes.json()) as {
+        threadCount: number;
+        posts: SerializedPost[];
+      };
+      assert.equal(exactBody.threadCount, 50);
+      createdPostIds.push(exactBody.posts[0].id);
+
+      // Appending 1 more at 50 -> 400
+      const atLimitRes = await app.request(
+        `http://localhost/api/posts/${encodeURIComponent(rootPost.id)}/thread`,
+        {
+          method: 'POST',
+          headers: authedHeaders(authorToken),
+          body: JSON.stringify({
+            posts: [{ content: '已满 50 条再追加' }],
+          }),
+        },
+        makeEnv(),
+      );
+      assert.equal(atLimitRes.status, 400);
+    } finally {
+      await db.batch([
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(otherUserId),
+        db.prepare('DELETE FROM users WHERE id = ?').bind(otherUserId),
+      ]);
+    }
   });
 });

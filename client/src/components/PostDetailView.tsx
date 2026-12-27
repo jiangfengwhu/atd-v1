@@ -16,6 +16,7 @@ import {
   isPinnedQuotaFull,
   MAX_PINNED_POSTS,
 } from '@shared/pinned-posts';
+import { MAX_TOTAL_THREAD_POSTS } from '@shared/post-drafts';
 import {
   ArrowLeft,
   AtSign,
@@ -42,6 +43,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Plus,
   RefreshCw,
   RotateCcw,
   Trash2,
@@ -65,6 +67,10 @@ import {
 import { LinkPreview } from '@/components/LinkPreview';
 import type { MuteTarget } from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import type {
+  AppendToThreadContext,
+  ThreadAppendResult,
+} from '@/components/PostComposer';
 import {
   normalizePostImages,
   PostImagesGrid,
@@ -192,6 +198,7 @@ const loadCommentComposer = () =>
 const loadInlineReplyComposer = () =>
   import('@/components/post-detail/InlineReplyComposer');
 const loadConfirmDialog = () => import('@/components/ConfirmDialog');
+const loadComposeDialog = () => import('@/components/ComposeDialog');
 const loadMuteOptionsDialog = () => import('@/components/MuteOptionsDialog');
 const loadPostEditHistoryDialog = () =>
   import('@/components/PostEditHistoryDialog');
@@ -209,6 +216,9 @@ const LazyInlineReplyComposer = React.lazy(() =>
 );
 const LazyConfirmDialog = React.lazy(() =>
   loadConfirmDialog().then((m) => ({ default: m.ConfirmDialog })),
+);
+const LazyComposeDialog = React.lazy(() =>
+  loadComposeDialog().then((m) => ({ default: m.ComposeDialog })),
 );
 const LazyMuteOptionsDialog = React.lazy(() =>
   loadMuteOptionsDialog().then((m) => ({ default: m.MuteOptionsDialog })),
@@ -1104,6 +1114,8 @@ export function PostDetailView({
     preferredLanguages: currentUser?.preferredLanguages,
   });
   const [threadPosts, setThreadPosts] = React.useState<PostItem[]>([]);
+  const [appendThreadDialogOpen, setAppendThreadDialogOpen] =
+    React.useState(false);
   const { alwaysExpandCw, mediaDisplayMode } =
     useDisplayPreferences(currentUser);
   const [siblingCwOverrides, setSiblingCwOverrides] = React.useState<
@@ -3083,6 +3095,68 @@ export function PostDetailView({
         '当前无法回复'
       : undefined;
 
+  const handleThreadAppended = React.useCallback(
+    (result: ThreadAppendResult) => {
+      const { threadRootId, threadCount, posts: appendedPosts } = result;
+      setThreadPosts((prev) => {
+        const base = prev.length > 0 ? prev : post ? [post] : [];
+        const existingIds = new Set(base.map((item) => item.id));
+        const updatedBase = base.map((item) => ({
+          ...item,
+          threadRootId: item.threadRootId ?? threadRootId,
+          threadCount,
+        }));
+        const newItems = appendedPosts.filter(
+          (item) => !existingIds.has(item.id),
+        );
+        return [...updatedBase, ...newItems].sort(
+          (a, b) => (a.threadPosition ?? 0) - (b.threadPosition ?? 0),
+        );
+      });
+      setPost((prev) => {
+        if (!prev) return prev;
+        const nextPost: PostItem = {
+          ...prev,
+          threadRootId: prev.threadRootId ?? threadRootId,
+          threadCount,
+        };
+        onPostUpdatedRef.current(nextPost, { kind: 'content' });
+        return nextPost;
+      });
+      onToast?.(`已成功续写 ${appendedPosts.length} 条串联动态`);
+    },
+    [onToast, post],
+  );
+
+  const appendToThreadContext =
+    React.useMemo<AppendToThreadContext | null>(() => {
+      if (!post || !currentUser || currentUser.id !== post.author.id) {
+        return null;
+      }
+      const effectiveList = threadPosts.length > 0 ? threadPosts : [post];
+      const rootPost = effectiveList[0] ?? post;
+      const tailPost = effectiveList[effectiveList.length - 1] ?? post;
+      const existingCount = Math.max(
+        effectiveList.length,
+        post.threadCount ?? 1,
+      );
+      return {
+        targetPostId: post.id,
+        threadRootId: post.threadRootId ?? post.id,
+        existingCount,
+        tailPost: {
+          id: tailPost.id,
+          content: tailPost.content,
+          authorNickname: tailPost.author.nickname,
+          createdAt: tailPost.createdAt,
+        },
+        visibility: rootPost.visibility ?? post.visibility ?? 'public',
+        replyPolicy: rootPost.replyPolicy ?? post.replyPolicy ?? 'everyone',
+        quotePolicy: rootPost.quotePolicy ?? post.quotePolicy ?? 'everyone',
+        language: rootPost.language ?? post.language ?? null,
+      };
+    }, [currentUser, post, threadPosts]);
+
   return (
     <div data-testid="post-detail-view" className="pt-3 pb-6 md:pt-5 space-y-4">
       {/* Top Back Button + Semantic Breadcrumb */}
@@ -3159,6 +3233,15 @@ export function PostDetailView({
         <>
           {(() => {
             const hasMultiPostThread = threadPosts.length > 1;
+            const isThreadAuthor = Boolean(
+              currentUser && post && currentUser.id === post.author.id,
+            );
+            const currentThreadCount = Math.max(
+              threadPosts.length,
+              post.threadCount ?? 1,
+            );
+            const isThreadAtLimit =
+              currentThreadCount >= MAX_TOTAL_THREAD_POSTS;
             const activeThreadIdx = hasMultiPostThread
               ? threadPosts.findIndex((item) => item.id === post.id)
               : -1;
@@ -3455,7 +3538,7 @@ export function PostDetailView({
                 className="space-y-0"
               >
                 {hasMultiPostThread && (
-                  <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-accent/25 bg-accent-soft/50 px-3.5 py-2 text-xs">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/25 bg-accent-soft/50 px-3.5 py-2 text-xs">
                     <div className="flex items-center gap-1.5 font-semibold text-accent-text">
                       <Layers className="h-3.5 w-3.5 shrink-0" />
                       <span>
@@ -3463,6 +3546,28 @@ export function PostDetailView({
                         {activeThreadIdx + 1} 条）
                       </span>
                     </div>
+                    {isThreadAuthor && (
+                      <button
+                        type="button"
+                        data-testid="post-detail-thread-banner-append-btn"
+                        disabled={isThreadAtLimit}
+                        onPointerEnter={() => {
+                          if (!isThreadAtLimit) {
+                            void loadComposeDialog().catch(() => {});
+                          }
+                        }}
+                        onClick={() => setAppendThreadDialogOpen(true)}
+                        title={
+                          isThreadAtLimit
+                            ? `已达到单条串联上限（${MAX_TOTAL_THREAD_POSTS} 条）`
+                            : '在当前串联末尾继续追加新动态'
+                        }
+                        className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-surface px-2.5 py-1 text-[11px] font-semibold text-accent-text transition hover:bg-accent hover:text-accent-foreground disabled:pointer-events-none disabled:opacity-50"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>{isThreadAtLimit ? '已达上限' : '继续串联'}</span>
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -3484,7 +3589,7 @@ export function PostDetailView({
                       <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent text-[11px] font-bold text-accent-foreground shadow-sm">
                         {activeThreadIdx + 1}
                       </span>
-                      {followingThreadPosts.length > 0 && (
+                      {(followingThreadPosts.length > 0 || isThreadAuthor) && (
                         <div className="w-0.5 flex-1 bg-line-strong" />
                       )}
                     </div>
@@ -3493,7 +3598,7 @@ export function PostDetailView({
                     className={cn(
                       'min-w-0 flex-1',
                       hasMultiPostThread &&
-                        followingThreadPosts.length > 0 &&
+                        (followingThreadPosts.length > 0 || isThreadAuthor) &&
                         'pb-3',
                     )}
                   >
@@ -4416,9 +4521,58 @@ export function PostDetailView({
                     item,
                     orderIdx,
                     true,
-                    orderIdx < threadPosts.length - 1,
+                    orderIdx < threadPosts.length - 1 || isThreadAuthor,
                   );
                 })}
+
+                {isThreadAuthor && (
+                  <div
+                    data-testid="post-detail-thread-append-bar"
+                    className={cn(hasMultiPostThread ? 'flex gap-3' : 'mt-3')}
+                  >
+                    {hasMultiPostThread && (
+                      <div className="flex w-7 shrink-0 flex-col items-center">
+                        <div className="h-3 w-0.5 bg-line-strong" />
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-dashed border-accent/60 bg-accent-soft/50 text-accent-text">
+                          <Plus className="h-3.5 w-3.5" />
+                        </span>
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-dashed border-accent/35 bg-accent-soft/25 px-4 py-3 text-xs">
+                        <div className="flex min-w-0 items-center gap-2 text-ink-secondary">
+                          <Layers className="h-4 w-4 shrink-0 text-accent-text" />
+                          <span className="leading-relaxed">
+                            {isThreadAtLimit
+                              ? `当前串联已达上限（${MAX_TOTAL_THREAD_POSTS} 条），无法继续追加`
+                              : hasMultiPostThread
+                                ? `在当前串联末尾继续追加新动态（已有 ${currentThreadCount}/${MAX_TOTAL_THREAD_POSTS} 条）`
+                                : '继续在下方追加新动态，将此动态扩展为连续串联'}
+                          </span>
+                        </div>
+                        <Button
+                          type="button"
+                          variant={isThreadAtLimit ? 'outline' : 'default'}
+                          size="sm"
+                          data-testid="post-detail-thread-append-btn"
+                          disabled={isThreadAtLimit}
+                          onPointerEnter={() => {
+                            if (!isThreadAtLimit) {
+                              void loadComposeDialog().catch(() => {});
+                            }
+                          }}
+                          onClick={() => setAppendThreadDialogOpen(true)}
+                          className="h-8 shrink-0 gap-1 rounded-full px-3.5 text-xs font-semibold"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>
+                            {isThreadAtLimit ? '已达串联上限' : '继续串联'}
+                          </span>
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })()}
@@ -5296,6 +5450,29 @@ export function PostDetailView({
               }
             }}
             onToast={onToast}
+          />
+        </LazyDialogBoundary>
+      )}
+
+      {appendThreadDialogOpen && appendToThreadContext && (
+        <LazyDialogBoundary
+          resetKeys={[
+            appendThreadDialogOpen,
+            appendToThreadContext.threadRootId,
+          ]}
+          onClose={() => setAppendThreadDialogOpen(false)}
+          title="续写串联弹窗加载失败"
+          description="续写编辑器暂时无法加载，请稍后重试。"
+        >
+          <LazyComposeDialog
+            open={appendThreadDialogOpen}
+            currentUser={currentUser}
+            appendToThread={appendToThreadContext}
+            onOpenChange={setAppendThreadDialogOpen}
+            onThreadAppended={handleThreadAppended}
+            onCreated={() => {
+              setAppendThreadDialogOpen(false);
+            }}
           />
         </LazyDialogBoundary>
       )}

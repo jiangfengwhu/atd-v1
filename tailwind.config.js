@@ -7,14 +7,7 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: [
-          '"Plus Jakarta Sans"',
-          '"PingFang SC"',
-          '"Hiragino Sans GB"',
-          '"Microsoft YaHei"',
-          'system-ui',
-          'sans-serif',
-        ],
+        sans: ['var(--font-family-sans)', 'system-ui', 'sans-serif'],
       },
       colors: {
         canvas: withOpacity('--bg-canvas'),

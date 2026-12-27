@@ -90,6 +90,7 @@
     "tests/shared-parsing.test.ts",
     "tests/starter-pack-detail-state.test.ts",
     "tests/text-diff.test.ts",
+    "tests/thread-auto-number-and-submit.test.ts",
     "tests/unified-search-client.test.ts",
     "tests/use-thread-mute-toggle.test.ts",
     "tests/user-candidate-search.test.ts",

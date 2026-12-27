@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
   DEFAULT_AUTOPLAY_GIFS,
+  DEFAULT_CONTRAST_MODE,
+  DEFAULT_FONT_FAMILY,
+  DEFAULT_FONT_SCALE,
   DEFAULT_REDUCE_MOTION,
+  isValidContrastModePreference,
+  isValidFontFamilyPreference,
+  isValidFontScalePreference,
   isValidReduceMotionPreference,
   normalizeAutoplayGifs,
+  normalizeContrastModePreference,
+  normalizeFontFamilyPreference,
+  normalizeFontScalePreference,
   normalizeReduceMotionPreference,
 } from '@shared/accessibility-preferences';
 import * as React from 'react';
@@ -16,6 +27,7 @@ import { QuotedPostCard } from '@/components/QuotedPostCard';
 import {
   ACCESSIBILITY_PREFERENCES_SYNC_EVENT,
   type AccessibilityPreferencesSyncDetail,
+  applyReadingAccessibilityAttributes,
   applyReduceMotionAttribute,
   DEFAULT_ACCESSIBILITY_PREFERENCES,
   getActiveAccessibilityPreferences,
@@ -24,6 +36,7 @@ import {
   isReduceMotionEnabled,
   resetAccessibilityPreferencesStateForTests,
   resolveAccessibilityPreferences,
+  resolveEffectiveHighContrast,
   resolveEffectiveReduceMotion,
   setCachedAccessibilityPreferences,
   syncActiveAccessibilityPreferencesUser,
@@ -63,6 +76,7 @@ class MemoryStorage implements Storage {
 let storage: MemoryStorage;
 let dispatchedEvents: CustomEvent<AccessibilityPreferencesSyncDetail>[];
 let mockSystemReducedMotion = false;
+let mockSystemHighContrast = false;
 let mockDataset: Record<string, string | undefined>;
 const originalWindow = globalThis.window;
 const originalDocument = globalThis.document;
@@ -71,6 +85,7 @@ beforeEach(() => {
   storage = new MemoryStorage();
   dispatchedEvents = [];
   mockSystemReducedMotion = false;
+  mockSystemHighContrast = false;
   mockDataset = {};
   const listeners = new Map<string, Set<EventListener>>();
 
@@ -82,7 +97,9 @@ beforeEach(() => {
         matches:
           query === '(prefers-reduced-motion: reduce)'
             ? mockSystemReducedMotion
-            : false,
+            : query === '(prefers-contrast: more)'
+              ? mockSystemHighContrast
+              : false,
         media: query,
         addEventListener() {},
         removeEventListener() {},
@@ -158,14 +175,20 @@ function makeUser(overrides: Partial<UserProfile> = {}): UserProfile {
     requireAltText: false,
     autoplayGifs: true,
     reduceMotion: 'system',
+    fontScale: 'md',
+    fontFamily: 'default',
+    contrastMode: 'system',
     ...overrides,
   };
 }
 
 describe('Shared accessibility preference helpers', () => {
-  it('validates and normalizes reduceMotion and autoplayGifs', () => {
+  it('validates and normalizes reduceMotion, autoplayGifs, fontScale, fontFamily, and contrastMode', () => {
     assert.equal(DEFAULT_AUTOPLAY_GIFS, true);
     assert.equal(DEFAULT_REDUCE_MOTION, 'system');
+    assert.equal(DEFAULT_FONT_SCALE, 'md');
+    assert.equal(DEFAULT_FONT_FAMILY, 'default');
+    assert.equal(DEFAULT_CONTRAST_MODE, 'system');
 
     assert.equal(isValidReduceMotionPreference('system'), true);
     assert.equal(isValidReduceMotionPreference('on'), true);
@@ -178,6 +201,29 @@ describe('Shared accessibility preference helpers', () => {
     assert.equal(normalizeReduceMotionPreference('other'), 'system');
     assert.equal(normalizeReduceMotionPreference(undefined), 'system');
 
+    assert.equal(isValidFontScalePreference('sm'), true);
+    assert.equal(isValidFontScalePreference('md'), true);
+    assert.equal(isValidFontScalePreference('lg'), true);
+    assert.equal(isValidFontScalePreference('xl'), true);
+    assert.equal(isValidFontScalePreference('xxl'), false);
+    assert.equal(isValidFontScalePreference(null), false);
+    assert.equal(normalizeFontScalePreference('xl'), 'xl');
+    assert.equal(normalizeFontScalePreference('bad'), 'md');
+
+    assert.equal(isValidFontFamilyPreference('default'), true);
+    assert.equal(isValidFontFamilyPreference('system'), true);
+    assert.equal(isValidFontFamilyPreference('mono'), false);
+    assert.equal(normalizeFontFamilyPreference('system'), 'system');
+    assert.equal(normalizeFontFamilyPreference(undefined), 'default');
+
+    assert.equal(isValidContrastModePreference('system'), true);
+    assert.equal(isValidContrastModePreference('high'), true);
+    assert.equal(isValidContrastModePreference('normal'), true);
+    assert.equal(isValidContrastModePreference('low'), false);
+    assert.equal(normalizeContrastModePreference('high'), 'high');
+    assert.equal(normalizeContrastModePreference('normal'), 'normal');
+    assert.equal(normalizeContrastModePreference('unknown'), 'system');
+
     assert.equal(normalizeAutoplayGifs(undefined), true);
     assert.equal(normalizeAutoplayGifs(null), true);
     assert.equal(normalizeAutoplayGifs(1), true);
@@ -186,8 +232,8 @@ describe('Shared accessibility preference helpers', () => {
   });
 });
 
-describe('Frontend accessibility preferences sync & reduced motion resolution', () => {
-  it('resolves effective reduced motion for system, on, and off', () => {
+describe('Frontend accessibility preferences sync, reduced motion & reading contrast resolution', () => {
+  it('resolves effective reduced motion and effective high contrast for all modes', () => {
     assert.equal(resolveEffectiveReduceMotion('on', false), true);
     assert.equal(resolveEffectiveReduceMotion('on', true), true);
     assert.equal(resolveEffectiveReduceMotion('off', false), false);
@@ -198,9 +244,20 @@ describe('Frontend accessibility preferences sync & reduced motion resolution', 
     mockSystemReducedMotion = true;
     assert.equal(resolveEffectiveReduceMotion('system'), true);
     assert.equal(resolveEffectiveReduceMotion('off'), false);
+
+    assert.equal(resolveEffectiveHighContrast('high', false), true);
+    assert.equal(resolveEffectiveHighContrast('high', true), true);
+    assert.equal(resolveEffectiveHighContrast('normal', false), false);
+    assert.equal(resolveEffectiveHighContrast('normal', true), false);
+    assert.equal(resolveEffectiveHighContrast('system', false), false);
+    assert.equal(resolveEffectiveHighContrast('system', true), true);
+
+    mockSystemHighContrast = true;
+    assert.equal(resolveEffectiveHighContrast('system'), true);
+    assert.equal(resolveEffectiveHighContrast('normal'), false);
   });
 
-  it('persists preferences to localStorage, syncs active user, and updates data-reduce-motion', () => {
+  it('persists preferences to localStorage, syncs active user, and updates data-* attributes', () => {
     assert.deepEqual(
       getActiveAccessibilityPreferences(),
       DEFAULT_ACCESSIBILITY_PREFERENCES,
@@ -210,12 +267,18 @@ describe('Frontend accessibility preferences sync & reduced motion resolution', 
       requireAltText: true,
       autoplayGifs: false,
       reduceMotion: 'on',
+      fontScale: 'xl',
+      fontFamily: 'system',
+      contrastMode: 'high',
     });
     const synced = syncActiveAccessibilityPreferencesUser(user);
     assert.deepEqual(synced, {
       requireAltText: true,
       autoplayGifs: false,
       reduceMotion: 'on',
+      fontScale: 'xl',
+      fontFamily: 'system',
+      contrastMode: 'high',
     });
     assert.deepEqual(getCachedAccessibilityPreferences(user.id), synced);
     assert.deepEqual(getBootCachedAccessibilityPreferences(), synced);
@@ -234,6 +297,24 @@ describe('Frontend accessibility preferences sync & reduced motion resolution', 
     assert.equal(mockDataset.reduceMotion, 'false');
     assert.equal(isReduceMotionEnabled(), false);
 
+    applyReadingAccessibilityAttributes({
+      fontScale: 'xl',
+      fontFamily: 'system',
+      highContrast: true,
+    });
+    assert.equal(mockDataset.fontScale, 'xl');
+    assert.equal(mockDataset.fontFamily, 'system');
+    assert.equal(mockDataset.contrast, 'high');
+
+    applyReadingAccessibilityAttributes({
+      fontScale: 'sm',
+      fontFamily: 'default',
+      highContrast: false,
+    });
+    assert.equal(mockDataset.fontScale, 'sm');
+    assert.equal(mockDataset.fontFamily, 'default');
+    assert.equal(mockDataset.contrast, undefined);
+
     // Explicit argument overrides DOM attribute
     assert.equal(isReduceMotionEnabled('on'), true);
     assert.equal(isReduceMotionEnabled('off'), false);
@@ -245,6 +326,9 @@ describe('Frontend accessibility preferences sync & reduced motion resolution', 
         requireAltText: false,
         autoplayGifs: false,
         reduceMotion: 'on',
+        fontScale: 'lg',
+        fontFamily: 'system',
+        contrastMode: 'high',
       },
       null,
     );
@@ -252,29 +336,155 @@ describe('Frontend accessibility preferences sync & reduced motion resolution', 
       requireAltText: false,
       autoplayGifs: false,
       reduceMotion: 'on',
+      fontScale: 'lg',
+      fontFamily: 'system',
+      contrastMode: 'high',
     });
   });
 
-  it('renders all three preference controls in AccessibilityPreferencesCard', () => {
+  it('renders all accessibility, typography, contrast controls, and live preview in AccessibilityPreferencesCard', () => {
     const html = renderToStaticMarkup(
       React.createElement(AccessibilityPreferencesCard, {
         user: makeUser({
           requireAltText: true,
           autoplayGifs: false,
           reduceMotion: 'on',
+          fontScale: 'lg',
+          fontFamily: 'system',
+          contrastMode: 'high',
         }),
       }),
     );
 
+    assert.match(html, /data-testid="font-scale-group"/);
+    assert.match(html, /data-testid="font-scale-sm"/);
+    assert.match(html, /data-testid="font-scale-md"/);
+    assert.match(html, /data-testid="font-scale-lg"/);
+    assert.match(html, /data-testid="font-scale-xl"/);
+    assert.match(html, /data-testid="font-family-group"/);
+    assert.match(html, /data-testid="font-family-default"/);
+    assert.match(html, /data-testid="font-family-system"/);
+    assert.match(html, /data-testid="contrast-mode-group"/);
+    assert.match(html, /data-testid="contrast-mode-system"/);
+    assert.match(html, /data-testid="contrast-mode-high"/);
+    assert.match(html, /data-testid="contrast-mode-normal"/);
+    assert.match(html, /data-testid="accessibility-live-preview"/);
+    assert.match(html, /WCAG AAA 高对比度生效中/);
     assert.match(html, /data-testid="require-alt-text-switch"/);
     assert.match(html, /data-testid="autoplay-gifs-switch"/);
     assert.match(html, /data-testid="reduce-motion-group"/);
     assert.match(html, /data-testid="reduce-motion-system"/);
     assert.match(html, /data-testid="reduce-motion-on"/);
     assert.match(html, /data-testid="reduce-motion-off"/);
+    assert.match(html, /全局字号缩放/);
+    assert.match(html, /阅读字体/);
+    assert.match(html, /高对比度模式/);
     assert.match(html, /自动播放 GIF 动图/);
     assert.match(html, /全站图片与缩略图中的 GIF/);
     assert.match(html, /减弱界面动画/);
+  });
+
+  it('meets WCAG AAA contrast ratios in both light and dark high-contrast CSS token sets', () => {
+    const themeCss = fs.readFileSync(
+      path.resolve(process.cwd(), 'client/src/styles/theme.css'),
+      'utf8',
+    );
+
+    const parseBlockTokens = (
+      selector: string,
+    ): Record<string, [number, number, number]> => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const match = themeCss.match(
+        new RegExp(`${escaped}\\s*\\{([\\s\\S]*?)\\}`),
+      );
+      assert.ok(match, `Missing CSS block for ${selector}`);
+      const tokens: Record<string, [number, number, number]> = {};
+      for (const line of match[1].split('\n')) {
+        const tokenMatch = line.match(
+          /(--[a-z-]+):\s*(\d+)\s+(\d+)\s+(\d+)\s*;/,
+        );
+        if (tokenMatch) {
+          tokens[tokenMatch[1]] = [
+            Number(tokenMatch[2]),
+            Number(tokenMatch[3]),
+            Number(tokenMatch[4]),
+          ];
+        }
+      }
+      return tokens;
+    };
+
+    const relativeLuminance = ([r, g, b]: [number, number, number]): number => {
+      const toLinear = (c: number) => {
+        const s = c / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    };
+
+    const contrastRatio = (
+      a: [number, number, number],
+      b: [number, number, number],
+    ): number => {
+      const l1 = relativeLuminance(a);
+      const l2 = relativeLuminance(b);
+      const lighter = Math.max(l1, l2);
+      const darker = Math.min(l1, l2);
+      return (lighter + 0.05) / (darker + 0.05);
+    };
+
+    for (const selector of [
+      'html[data-contrast="high"]',
+      'html.dark[data-contrast="high"]',
+    ]) {
+      const t = parseBlockTokens(selector);
+      for (const bgKey of [
+        '--bg-canvas',
+        '--bg-surface',
+        '--bg-surface-subtle',
+      ]) {
+        for (const textKey of [
+          '--text-primary',
+          '--text-secondary',
+          '--text-muted',
+          '--accent-text',
+        ]) {
+          const ratio = contrastRatio(t[textKey], t[bgKey]);
+          assert.ok(
+            ratio >= 7.0,
+            `${selector} ${textKey} on ${bgKey} ratio ${ratio.toFixed(2)} < 7.0`,
+          );
+        }
+      }
+      assert.ok(
+        contrastRatio(t['--accent-foreground'], t['--accent-primary']) >= 7.0,
+        `${selector} --accent-foreground on --accent-primary < 7.0`,
+      );
+      assert.ok(
+        contrastRatio(t['--border-subtle'], t['--bg-surface']) >= 4.5,
+        `${selector} --border-subtle on --bg-surface < 4.5`,
+      );
+      assert.ok(
+        contrastRatio(t['--border-strong'], t['--bg-surface']) >= 4.5,
+        `${selector} --border-strong on --bg-surface < 4.5`,
+      );
+      for (const status of [
+        'info',
+        'success',
+        'warning',
+        'danger',
+        'mention',
+      ]) {
+        const ratio = contrastRatio(
+          t[`--status-${status}-fg`],
+          t[`--status-${status}-bg`],
+        );
+        assert.ok(
+          ratio >= 7.0,
+          `${selector} --status-${status}-fg on --status-${status}-bg ratio ${ratio.toFixed(2)} < 7.0`,
+        );
+      }
+    }
   });
 });
 

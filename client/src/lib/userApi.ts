@@ -6,11 +6,14 @@ import type {
   BookmarkActivityFilters,
   CommentActivityItem,
   CommentSortMode,
+  ContrastModePreference,
   EndorsedAccountItem,
   FeaturedTagItem,
   FeaturedTagSuggestionItem,
   FollowRequestItem,
   FollowUserItem,
+  FontFamilyPreference,
+  FontScalePreference,
   HiddenRepostAccountItem,
   MediaDisplayMode,
   MentionCandidateItem,
@@ -233,12 +236,18 @@ export const updateAccessibilityPreferences = (payload: {
   requireAltText?: boolean;
   autoplayGifs?: boolean;
   reduceMotion?: ReduceMotionPreference;
+  fontScale?: FontScalePreference;
+  fontFamily?: FontFamilyPreference;
+  contrastMode?: ContrastModePreference;
 }) =>
   requestJson<{
     ok: true;
     requireAltText: boolean;
     autoplayGifs: boolean;
     reduceMotion: ReduceMotionPreference;
+    fontScale: FontScalePreference;
+    fontFamily: FontFamilyPreference;
+    contrastMode: ContrastModePreference;
   }>('/api/users/me/accessibility', {
     method: 'PUT',
     body: JSON.stringify(payload),

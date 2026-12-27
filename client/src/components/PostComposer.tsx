@@ -14,6 +14,7 @@ import {
   BarChart3,
   Globe,
   ImagePlus,
+  Layers,
   Loader2,
   Plus,
   RefreshCw,
@@ -60,6 +61,7 @@ import type {
 import {
   addPendingCloudDeleteId,
   clearPostDraft,
+  computeThreadPostEffectiveLength,
   contentContainsTag,
   deletePostDraftFromList,
   formatInitialTagPrefix,
@@ -68,6 +70,7 @@ import {
   hasPostDraftContent,
   MAX_DRAFT_CONTENT_LENGTH,
   MAX_THREAD_POSTS,
+  MAX_TOTAL_THREAD_POSTS,
   normalizeInitialTag,
   POST_DRAFT_SYNC_EVENT,
   type PostDraft,
@@ -83,7 +86,11 @@ import {
   type ThreadPostDraftItem,
   writePostDraft,
 } from '@/lib/draftStorage';
-import { createPost, createThread } from '@/lib/feedApi';
+import {
+  appendToThread as appendToThreadApi,
+  createPost,
+  createThread,
+} from '@/lib/feedApi';
 import type { ComposerInitialHandoff } from '@/lib/inlineComposerDraftCheck';
 import {
   resolveInitialComposerLanguage,
@@ -104,6 +111,9 @@ import {
   usePostingDefaultsPreference,
 } from '@/lib/postingDefaults';
 import type { PostRedraftPayload } from '@/lib/postRedraft';
+import { getPostVisibilityOption } from '@/lib/postVisibility';
+import { getQuotePolicyOption } from '@/lib/quotePolicy';
+import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
   extractUrlsFromContent,
   formatPastedTextWithUrls,
@@ -533,9 +543,32 @@ export interface ComposerDraftActions {
   discardDraft: () => void;
 }
 
+export interface AppendToThreadContext {
+  targetPostId: string;
+  threadRootId: string;
+  existingCount: number;
+  tailPost: {
+    id: string;
+    content: string;
+    authorNickname: string;
+    createdAt: string;
+  };
+  visibility: PostVisibility;
+  replyPolicy: ReplyPolicy;
+  quotePolicy: QuotePolicy;
+  language?: PostLanguageCode | null;
+}
+
+export interface ThreadAppendResult {
+  threadRootId: string;
+  threadCount: number;
+  posts: PostItem[];
+}
+
 export interface PostComposerProps {
   currentUser?: UserProfile | null;
   quotedPost?: PostItem | null;
+  appendToThread?: AppendToThreadContext | null;
   initialTag?: string | null;
   compact?: boolean;
   placeholder?: string;
@@ -546,6 +579,7 @@ export interface PostComposerProps {
   redraftPayload?: PostRedraftPayload | null;
   onRedraftPayloadConsumed?: () => void;
   onCreated: (post: PostItem) => void;
+  onThreadAppended?: (result: ThreadAppendResult) => void;
   onCancel?: () => void;
   onUnsavedMediaChange?: (state: ComposerUnsavedMediaState) => void;
   draftActionsRef?: React.MutableRefObject<ComposerDraftActions | null>;
@@ -556,6 +590,7 @@ const DRAFT_SAVE_DEBOUNCE_MS = 250;
 export function PostComposer({
   currentUser,
   quotedPost = null,
+  appendToThread = null,
   initialTag = null,
   compact = false,
   placeholder = '有什么技术灵感或开发日常？#话题 自动打标，点击选择、拖拽或粘贴图片，粘贴外链自动识别...',
@@ -566,6 +601,7 @@ export function PostComposer({
   redraftPayload = null,
   onRedraftPayloadConsumed,
   onCreated,
+  onThreadAppended,
   onCancel,
   onUnsavedMediaChange,
   draftActionsRef,
@@ -573,11 +609,27 @@ export function PostComposer({
   getPerfHook()?.onPostComposerRender?.();
   const instanceId = React.useId();
   const userId = currentUser?.id ?? null;
-  const isMultiDraftMode = Boolean(userId && !quotedPost);
+  const isAppendThreadMode = Boolean(appendToThread);
+  const isMultiDraftMode = Boolean(userId && !quotedPost && !appendToThread);
   const draftKey = React.useMemo(
-    () => getPostDraftStorageKey(currentUser?.id, quotedPost?.id),
-    [currentUser?.id, quotedPost?.id],
+    () =>
+      getPostDraftStorageKey(
+        currentUser?.id,
+        quotedPost?.id,
+        appendToThread?.threadRootId,
+      ),
+    [currentUser?.id, quotedPost?.id, appendToThread?.threadRootId],
   );
+  const maxBatchThreadPosts = React.useMemo(() => {
+    if (!appendToThread) return MAX_THREAD_POSTS;
+    return Math.max(
+      1,
+      Math.min(
+        MAX_THREAD_POSTS,
+        MAX_TOTAL_THREAD_POSTS - appendToThread.existingCount,
+      ),
+    );
+  }, [appendToThread]);
   const normalizedInitialTag = React.useMemo(
     () => normalizeInitialTag(initialTag),
     [initialTag],
@@ -592,7 +644,8 @@ export function PostComposer({
     let activeDraftId: string | null = null;
     let savedDrafts: SavedPostDraft[] = [];
     const initDefaults = resolvePostingDefaults(currentUser);
-    const isQuotedFollowers = quotedPost?.visibility === 'followers';
+    const isQuotedFollowers =
+      !appendToThread && quotedPost?.visibility === 'followers';
 
     if (isMultiDraftMode && userId) {
       const store = readPostDraftList(userId);
@@ -606,18 +659,28 @@ export function PostComposer({
       saved = readPostDraft(draftKey);
     }
 
-    const policies = resolveComposerDraftPolicies({
-      defaults: initDefaults,
-      draft: saved,
-      isQuotingFollowersOnly: isQuotedFollowers,
-    });
+    const policies = appendToThread
+      ? {
+          visibility: appendToThread.visibility,
+          replyPolicy: appendToThread.replyPolicy,
+          quotePolicy: appendToThread.quotePolicy,
+        }
+      : resolveComposerDraftPolicies({
+          defaults: initDefaults,
+          draft: saved,
+          isQuotingFollowersOnly: isQuotedFollowers,
+        });
 
     if (saved) {
       const { posts: savedPosts, activeIndex: savedActiveIdx } =
         createComposerPostsFromDraft(saved);
+      const clampedPosts = appendToThread
+        ? savedPosts.slice(0, maxBatchThreadPosts)
+        : savedPosts;
       return {
-        posts: savedPosts,
-        activeIndex: savedActiveIdx,
+        posts: clampedPosts,
+        activeIndex: Math.min(savedActiveIdx, clampedPosts.length - 1),
+        threadAutoNumber: Boolean(saved.threadAutoNumber),
         ...policies,
         restored: true,
         autoPrefilledText: null as string | null,
@@ -625,10 +688,11 @@ export function PostComposer({
         savedDrafts,
       };
     }
-    if (initialTagPrefix) {
+    if (initialTagPrefix && !appendToThread) {
       return {
         posts: [createComposerPostItem(initialTagPrefix, [])],
         activeIndex: 0,
+        threadAutoNumber: false,
         ...policies,
         restored: false,
         autoPrefilledText: initialTagPrefix,
@@ -639,6 +703,7 @@ export function PostComposer({
     return {
       posts: [createComposerPostItem('', [])],
       activeIndex: 0,
+      threadAutoNumber: false,
       ...policies,
       restored: false,
       autoPrefilledText: null as string | null,
@@ -653,6 +718,9 @@ export function PostComposer({
   const [activePostIndex, setActivePostIndex] = React.useState<number>(
     initialDraftBootstrap.activeIndex,
   );
+  const [threadAutoNumber, setThreadAutoNumber] = React.useState<boolean>(
+    initialDraftBootstrap.threadAutoNumber,
+  );
   const threadPostsRef = React.useRef<ComposerPostItem[]>(threadPosts);
   threadPostsRef.current = threadPosts;
   const activePostIndexRef = React.useRef<number>(activePostIndex);
@@ -664,6 +732,9 @@ export function PostComposer({
   );
   const activePost = threadPosts[safeActiveIndex] ?? threadPosts[0];
   const isThreadMode = threadPosts.length > 1;
+  const showThreadControls = isThreadMode || isAppendThreadMode;
+  const threadNumberOffset = appendToThread ? appendToThread.existingCount : 0;
+  const displayThreadTotal = threadNumberOffset + threadPosts.length;
 
   const threadQueues = useLazyThreadMediaUploadQueues({
     maxImages: MAX_POST_IMAGES,
@@ -925,9 +996,11 @@ export function PostComposer({
     () => (quotedPost ? toQuotedPostSummary(quotedPost) : null),
     [quotedPost],
   );
-  const activeQuotedPost = editingScheduledId
-    ? restoredQuotedPost
-    : (propQuotedPostSummary ?? restoredQuotedPost);
+  const activeQuotedPost = isAppendThreadMode
+    ? null
+    : editingScheduledId
+      ? restoredQuotedPost
+      : (propQuotedPostSummary ?? restoredQuotedPost);
   const isQuotingFollowersOnly = activeQuotedPost?.visibility === 'followers';
   const postingDefaults = usePostingDefaultsPreference(currentUser);
   const defaultVisibility: PostVisibility = isQuotingFollowersOnly
@@ -952,17 +1025,28 @@ export function PostComposer({
   const defaultPostLanguage = useDefaultPostLanguagePreference(currentUser);
   const redraftLanguageAppliedRef = React.useRef(false);
   const [language, setLanguage] = React.useState<PostLanguageCode | ''>(() =>
-    resolveInitialComposerLanguage(currentUser),
+    appendToThread?.language
+      ? appendToThread.language
+      : resolveInitialComposerLanguage(currentUser),
   );
   React.useEffect(() => {
     if (editingScheduledId || redraftLanguageAppliedRef.current) return;
+    if (appendToThread?.language) {
+      setLanguage(appendToThread.language);
+      return;
+    }
     setLanguage(
       resolveInitialComposerLanguage({
         id: userId,
         defaultPostLanguage,
       }),
     );
-  }, [defaultPostLanguage, editingScheduledId, userId]);
+  }, [
+    appendToThread?.language,
+    defaultPostLanguage,
+    editingScheduledId,
+    userId,
+  ]);
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [publishSettingsOpen, setPublishSettingsOpen] = React.useState(false);
@@ -1147,6 +1231,7 @@ export function PostComposer({
     editingScheduledId,
     threadPosts,
     activePostIndex: safeActiveIndex,
+    threadAutoNumber,
     visibility,
     defaultVisibility,
     replyPolicy,
@@ -1162,6 +1247,7 @@ export function PostComposer({
     editingScheduledId,
     threadPosts,
     activePostIndex: safeActiveIndex,
+    threadAutoNumber,
     visibility,
     defaultVisibility,
     replyPolicy,
@@ -1175,24 +1261,41 @@ export function PostComposer({
   const applyDraftFields = React.useCallback(
     (draft: PostDraft | null) => {
       disposeAllQueues();
-      const policies = resolveComposerDraftPolicies({
-        defaults: postingDefaults,
-        draft,
-        isQuotingFollowersOnly,
-      });
+      const policies = appendToThread
+        ? {
+            visibility: appendToThread.visibility,
+            replyPolicy: appendToThread.replyPolicy,
+            quotePolicy: appendToThread.quotePolicy,
+          }
+        : resolveComposerDraftPolicies({
+            defaults: postingDefaults,
+            draft,
+            isQuotingFollowersOnly,
+          });
       if (!draft) {
         setThreadPosts([createComposerPostItem('', [])]);
         setActivePostIndex(0);
+        setThreadAutoNumber(false);
       } else {
         const { posts, activeIndex } = createComposerPostsFromDraft(draft);
-        setThreadPosts(posts);
-        setActivePostIndex(activeIndex);
+        const clamped = appendToThread
+          ? posts.slice(0, maxBatchThreadPosts)
+          : posts;
+        setThreadPosts(clamped);
+        setActivePostIndex(Math.min(activeIndex, clamped.length - 1));
+        setThreadAutoNumber(Boolean(draft.threadAutoNumber));
       }
       setVisibility(policies.visibility);
       setReplyPolicy(policies.replyPolicy);
       setQuotePolicy(policies.quotePolicy);
     },
-    [disposeAllQueues, isQuotingFollowersOnly, postingDefaults],
+    [
+      appendToThread,
+      disposeAllQueues,
+      isQuotingFollowersOnly,
+      maxBatchThreadPosts,
+      postingDefaults,
+    ],
   );
 
   const buildDraftPayloadFromRef = React.useCallback((): PostDraftInput => {
@@ -1221,6 +1324,7 @@ export function PostComposer({
         ...(p.hideLinkPreview ? { hideLinkPreview: true } : {}),
       })),
       activeIndex: s.activePostIndex,
+      ...(s.threadAutoNumber ? { threadAutoNumber: true } : {}),
       poll: toDraftPoll(primary),
       cwEnabled: primary.cwEnabled,
       contentWarning: primary.cwEnabled ? primary.contentWarning : '',
@@ -1843,6 +1947,7 @@ export function PostComposer({
     () =>
       JSON.stringify({
         activeIndex: safeActiveIndex,
+        threadAutoNumber,
         visibility,
         replyPolicy,
         quotePolicy,
@@ -1860,7 +1965,14 @@ export function PostComposer({
           hideLinkPreview: p.hideLinkPreview,
         })),
       }),
-    [threadPosts, safeActiveIndex, visibility, replyPolicy, quotePolicy],
+    [
+      threadPosts,
+      safeActiveIndex,
+      threadAutoNumber,
+      visibility,
+      replyPolicy,
+      quotePolicy,
+    ],
   );
 
   // Debounced autosave to localStorage
@@ -3081,7 +3193,7 @@ export function PostComposer({
 
   const handleAddThreadPost = () => {
     if (
-      threadPosts.length >= MAX_THREAD_POSTS ||
+      threadPosts.length >= maxBatchThreadPosts ||
       submitting ||
       compressingImage
     ) {
@@ -3599,11 +3711,18 @@ export function PostComposer({
       const { validateAndBuildComposerPayloads, submitScheduledComposerPost } =
         await import('@/lib/composerSubmit');
       const snapshotPosts = [...threadPostsRef.current];
+      const autoNumberActive =
+        threadAutoNumber && (isAppendThreadMode || snapshotPosts.length > 1);
       const check = validateAndBuildComposerPayloads({
         posts: snapshotPosts,
         getPostImages: (postId) => threadQueues.getItems(postId),
         requireAltText,
-        activeQuotedPostId: activeQuotedPost?.id ?? null,
+        activeQuotedPostId: isAppendThreadMode
+          ? null
+          : (activeQuotedPost?.id ?? null),
+        threadAutoNumber: autoNumberActive,
+        threadNumberStart: threadNumberOffset + 1,
+        threadTotalCount: threadNumberOffset + snapshotPosts.length,
       });
       if (!check.ok) {
         if (check.missingAltTargetId) {
@@ -3629,7 +3748,20 @@ export function PostComposer({
         ? 'followers'
         : visibility;
 
-      if (scheduleEnabled) {
+      if (appendToThread) {
+        const res = await appendToThreadApi(appendToThread.targetPostId, {
+          posts: builtPayloads,
+          language: language || null,
+        });
+        resetForm();
+        setScheduleSuccessNotice(null);
+        onThreadAppended?.({
+          threadRootId: res.threadRootId,
+          threadCount: res.threadCount,
+          posts: res.posts,
+        });
+        onCreated(res.post);
+      } else if (scheduleEnabled) {
         const scheduledResult = await submitScheduledComposerPost({
           payloads: builtPayloads,
           scheduledAtLocal,
@@ -3687,27 +3819,49 @@ export function PostComposer({
 
   const isAtImageLimit = images.length >= MAX_POST_IMAGES;
   const hasAnyEmptyThreadPost = threadPosts.some((p) => !p.content.trim());
+  const activeLengthInfo = computeThreadPostEffectiveLength(
+    content,
+    threadNumberOffset + safeActiveIndex + 1,
+    displayThreadTotal,
+    threadAutoNumber && showThreadControls,
+  );
 
   const renderCollapsedThreadCard = (
     item: ComposerPostItem,
     index: number,
     hasNext: boolean,
-  ) => (
-    <LazyMenuBoundary key={item.id} fallback={null}>
-      <React.Suspense fallback={null}>
-        <LazyComposerCollapsedThreadCard
-          item={item}
-          index={index}
-          totalCount={threadPosts.length}
-          imageCount={threadQueues.getItems(item.id).length}
-          hasNext={hasNext}
-          submitting={submitting}
-          onFocus={handleFocusThreadPost}
-          onRemove={handleRemoveThreadPost}
-        />
-      </React.Suspense>
-    </LazyMenuBoundary>
-  );
+  ) => {
+    const displayNumber = threadNumberOffset + index + 1;
+    const itemLengthInfo = computeThreadPostEffectiveLength(
+      item.content,
+      displayNumber,
+      displayThreadTotal,
+      threadAutoNumber && showThreadControls,
+    );
+    return (
+      <LazyMenuBoundary key={item.id} fallback={null}>
+        <React.Suspense fallback={null}>
+          <LazyComposerCollapsedThreadCard
+            item={item}
+            index={index}
+            totalCount={threadPosts.length}
+            displayNumber={displayNumber}
+            displayTotal={displayThreadTotal}
+            effectiveLength={itemLengthInfo.effectiveLength}
+            autoNumberSuffix={
+              itemLengthInfo.applied ? itemLengthInfo.suffix : ''
+            }
+            exceedsLimit={itemLengthInfo.exceedsLimit}
+            imageCount={threadQueues.getItems(item.id).length}
+            hasNext={hasNext}
+            submitting={submitting}
+            onFocus={handleFocusThreadPost}
+            onRemove={handleRemoveThreadPost}
+          />
+        </React.Suspense>
+      </LazyMenuBoundary>
+    );
+  };
 
   return (
     <>
@@ -3871,17 +4025,67 @@ export function PostComposer({
               );
             })()}
 
-            {isThreadMode &&
+            {appendToThread && (
+              <div
+                data-testid="composer-append-thread-context"
+                className="space-y-2 rounded-xl border border-accent/25 bg-accent-soft/35 p-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-accent-text">
+                    <Layers className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      续写串联 · 当前已有 {appendToThread.existingCount}{' '}
+                      条，本次追加 {threadPosts.length} 条（共{' '}
+                      {displayThreadTotal}/{MAX_TOTAL_THREAD_POSTS} 条）
+                    </span>
+                  </div>
+                </div>
+                <div className="rounded-lg border border-line-subtle/80 bg-surface/80 px-2.5 py-2">
+                  <div className="mb-0.5 text-[11px] font-medium text-ink-muted">
+                    接续前序尾帖（第 {appendToThread.existingCount} 条）
+                  </div>
+                  <p className="line-clamp-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-ink-secondary">
+                    {appendToThread.tailPost.content.trim() || '（无正文内容）'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+                  <span>继承主帖策略：</span>
+                  <span className="rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-secondary">
+                    {getPostVisibilityOption(appendToThread.visibility).label}
+                  </span>
+                  <span className="rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-secondary">
+                    评论：
+                    {getReplyPolicyOption(appendToThread.replyPolicy).label}
+                  </span>
+                  <span className="rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-secondary">
+                    引用：
+                    {getQuotePolicyOption(appendToThread.quotePolicy).label}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {showThreadControls &&
               threadPosts
                 .slice(0, safeActiveIndex)
                 .map((item, idx) => renderCollapsedThreadCard(item, idx, true))}
 
-            {isThreadMode && (
+            {showThreadControls && (
               <LazyMenuBoundary fallback={null}>
                 <React.Suspense fallback={null}>
                   <LazyComposerActiveThreadHeader
                     activeIndex={safeActiveIndex}
                     totalCount={threadPosts.length}
+                    displayNumber={threadNumberOffset + safeActiveIndex + 1}
+                    displayTotal={displayThreadTotal}
+                    canRemove={threadPosts.length > 1}
+                    isAppendMode={isAppendThreadMode}
+                    autoNumberEnabled={threadAutoNumber}
+                    onToggleAutoNumber={() =>
+                      setThreadAutoNumber((prev) => !prev)
+                    }
+                    autoNumberSuffix={activeLengthInfo.suffix}
+                    autoNumberSkippedExisting={activeLengthInfo.skippedExisting}
                     submitting={submitting}
                     onRemove={handleRemoveThreadPost}
                   />
@@ -4268,7 +4472,7 @@ export function PostComposer({
               </Banner>
             )}
 
-            {isThreadMode &&
+            {showThreadControls &&
               threadPosts.slice(safeActiveIndex + 1).map((item, relIdx) => {
                 const realIdx = safeActiveIndex + 1 + relIdx;
                 return renderCollapsedThreadCard(
@@ -4307,7 +4511,7 @@ export function PostComposer({
 
               return (
                 <div className="relative space-y-2 pt-0.5">
-                  {activeSettingsCount > 0 && (
+                  {!isAppendThreadMode && activeSettingsCount > 0 && (
                     <LazyMenuBoundary fallback={null}>
                       <React.Suspense fallback={null}>
                         <LazyComposerActiveSettingsSummary
@@ -4482,27 +4686,29 @@ export function PostComposer({
                           submitting ||
                           compressingImage ||
                           Boolean(editingScheduledId) ||
-                          threadPosts.length >= MAX_THREAD_POSTS
+                          threadPosts.length >= maxBatchThreadPosts
                         }
                         title={
                           editingScheduledId
                             ? '编辑定时动态期间暂不支持串联动态'
-                            : threadPosts.length >= MAX_THREAD_POSTS
-                              ? `单次串联最多支持 ${MAX_THREAD_POSTS} 条`
+                            : threadPosts.length >= maxBatchThreadPosts
+                              ? isAppendThreadMode
+                                ? `本次最多还可续写 ${maxBatchThreadPosts} 条（单条串联上限 ${MAX_TOTAL_THREAD_POSTS} 条）`
+                                : `单次串联最多支持 ${MAX_THREAD_POSTS} 条`
                               : '添加下一条串联动态'
                         }
                         data-testid="composer-add-thread-post-button"
                         aria-label="添加下一条串联"
                         className={cn(
                           'inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1 rounded-full border text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:h-8 sm:w-auto sm:px-2.5',
-                          isThreadMode
+                          showThreadControls
                             ? 'border-accent/50 bg-accent-soft/60 text-accent-text'
                             : 'border-line-subtle bg-surface text-ink-primary hover:border-accent/50 hover:bg-accent-soft hover:text-accent-text',
                         )}
                       >
                         <Plus className="h-3.5 w-3.5" />
                         <span className="sr-only sm:not-sr-only">串联</span>
-                        {isThreadMode && (
+                        {showThreadControls && (
                           <span className="text-[10px] font-semibold tabular-nums">
                             {threadPosts.length}
                           </span>
@@ -4577,50 +4783,71 @@ export function PostComposer({
                           ))}
                         </select>
                       </div>
-                      <button
-                        ref={publishSettingsTriggerRef}
-                        type="button"
-                        onPointerEnter={() => {
-                          void loadComposerPublishSettingsPopover().catch(
-                            () => {},
-                          );
-                        }}
-                        onFocus={() => {
-                          void loadComposerPublishSettingsPopover().catch(
-                            () => {},
-                          );
-                        }}
-                        onClick={() => setPublishSettingsOpen((prev) => !prev)}
-                        disabled={submitting}
-                        data-testid="composer-publish-settings-button"
-                        aria-label="发帖设置"
-                        aria-haspopup="dialog"
-                        aria-expanded={publishSettingsOpen}
-                        title="发布设置（可见范围、评论与引用权限、定时发布）"
-                        className={cn(
-                          'inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-full border px-1.5 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:h-8 sm:px-2.5',
-                          publishSettingsOpen || activeSettingsCount > 0
-                            ? 'border-accent/50 bg-accent-soft/70 text-accent-text'
-                            : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
-                        )}
-                      >
-                        <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-                        <span className="sr-only sm:not-sr-only">
-                          <span className="sr-only">发帖</span>设置
-                        </span>
-                        {activeSettingsCount > 0 && (
-                          <span
-                            data-testid="composer-publish-settings-count"
-                            className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold tabular-nums text-accent-foreground"
-                          >
-                            {activeSettingsCount}
+                      {!isAppendThreadMode && (
+                        <button
+                          ref={publishSettingsTriggerRef}
+                          type="button"
+                          onPointerEnter={() => {
+                            void loadComposerPublishSettingsPopover().catch(
+                              () => {},
+                            );
+                          }}
+                          onFocus={() => {
+                            void loadComposerPublishSettingsPopover().catch(
+                              () => {},
+                            );
+                          }}
+                          onClick={() =>
+                            setPublishSettingsOpen((prev) => !prev)
+                          }
+                          disabled={submitting}
+                          data-testid="composer-publish-settings-button"
+                          aria-label="发帖设置"
+                          aria-haspopup="dialog"
+                          aria-expanded={publishSettingsOpen}
+                          title="发布设置（可见范围、评论与引用权限、定时发布）"
+                          className={cn(
+                            'inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-full border px-1.5 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:h-8 sm:px-2.5',
+                            publishSettingsOpen || activeSettingsCount > 0
+                              ? 'border-accent/50 bg-accent-soft/70 text-accent-text'
+                              : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
+                          )}
+                        >
+                          <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                          <span className="sr-only sm:not-sr-only">
+                            <span className="sr-only">发帖</span>设置
                           </span>
-                        )}
-                      </button>
+                          {activeSettingsCount > 0 && (
+                            <span
+                              data-testid="composer-publish-settings-count"
+                              className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold tabular-nums text-accent-foreground"
+                            >
+                              {activeSettingsCount}
+                            </span>
+                          )}
+                        </button>
+                      )}
 
-                      {(!isThreadMode || content.length > 0) && (
-                        <span className="hidden text-[11px] text-ink-muted tabular-nums sm:inline">
-                          {content.length}/5000
+                      {(!showThreadControls ||
+                        content.length > 0 ||
+                        activeLengthInfo.exceedsLimit) && (
+                        <span
+                          data-testid="composer-char-count"
+                          className={cn(
+                            'hidden text-[11px] tabular-nums sm:inline',
+                            activeLengthInfo.exceedsLimit
+                              ? 'font-semibold text-danger-fg'
+                              : 'text-ink-muted',
+                          )}
+                          title={
+                            activeLengthInfo.applied
+                              ? `含自动编号「${activeLengthInfo.suffix}」共 ${activeLengthInfo.effectiveLength} 字`
+                              : undefined
+                          }
+                        >
+                          {activeLengthInfo.effectiveLength}/
+                          {MAX_DRAFT_CONTENT_LENGTH}
+                          {activeLengthInfo.applied ? '（含编号）' : ''}
                         </span>
                       )}
                       {onCancel && (
@@ -4669,6 +4896,8 @@ export function PostComposer({
                           ) : (
                             '预约发布'
                           )
+                        ) : isAppendThreadMode ? (
+                          `追加到串联（${threadPosts.length} 条）`
                         ) : isThreadMode ? (
                           `发布串联（${threadPosts.length} 条）`
                         ) : (
