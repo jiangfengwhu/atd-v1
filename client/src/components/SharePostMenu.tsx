@@ -2,8 +2,9 @@ import { Check, Code2, Copy, Link2, Send, Share, Share2 } from 'lucide-react';
 import * as React from 'react';
 import type { ShowToastFn } from '@/components/ui/toast';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
-import { api, type PostItem, type ShareChannel } from '@/lib/api';
+import type { PostItem, ShareChannel } from '@/lib/api';
 import { copyTextToClipboard } from '@/lib/clipboard';
+import { sharePost } from '@/lib/feedApi';
 import { cn } from '@/lib/utils';
 
 const LazyEmbedPostDialog = React.lazy(() =>
@@ -226,8 +227,7 @@ export function SharePostMenu({
         origin,
         copyText: (text) => copyTextToClipboard(text),
         nativeShare,
-        sharePost: (postId, shareChannel) =>
-          api.sharePost(postId, shareChannel),
+        sharePost: (postId, shareChannel) => sharePost(postId, shareChannel),
         onCopied: markCopied,
         onShareSuccess,
         onToast,

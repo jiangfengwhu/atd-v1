@@ -1,5 +1,7 @@
 import * as React from 'react';
-import { ApiError, api, type ShareRecipientItem } from '@/lib/api';
+import type { ShareRecipientItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import { listShareRecipients } from '@/lib/dmApi';
 
 export const DM_RECIPIENT_SEARCH_DEBOUNCE_MS = 160;
 export const DM_RECIPIENT_SEARCH_LIMIT = 15;
@@ -97,7 +99,7 @@ export function useDmRecipientSearch({
   limit = DM_RECIPIENT_SEARCH_LIMIT,
   debounceMs = DM_RECIPIENT_SEARCH_DEBOUNCE_MS,
   defaultErrorMessage = DEFAULT_DM_RECIPIENT_LOAD_ERROR,
-  fetcher = api.listShareRecipients,
+  fetcher = listShareRecipients,
 }: UseDmRecipientSearchOptions): UseDmRecipientSearchReturn {
   const [searchQuery, setSearchQuery] = React.useState('');
   const [recipients, setRecipients] = React.useState<ShareRecipientItem[]>([]);

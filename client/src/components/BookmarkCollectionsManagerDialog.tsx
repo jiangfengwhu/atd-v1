@@ -11,7 +11,13 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { ApiError, api, type BookmarkCollectionItem } from '@/lib/api';
+import type { BookmarkCollectionItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import {
+  createBookmarkCollection,
+  deleteBookmarkCollection,
+  updateBookmarkCollection,
+} from '@/lib/feedApi';
 
 const MAX_COLLECTIONS_PER_USER = 20;
 const MAX_COLLECTION_NAME_LENGTH = 30;
@@ -67,7 +73,7 @@ export function BookmarkCollectionsManagerDialog({
     setCreating(true);
     setError(null);
     try {
-      const res = await api.createBookmarkCollection({
+      const res = await createBookmarkCollection({
         name: trimmed,
         description: description.trim(),
       });
@@ -100,7 +106,7 @@ export function BookmarkCollectionsManagerDialog({
     setSavingEdit(true);
     setError(null);
     try {
-      const res = await api.updateBookmarkCollection(editingId, {
+      const res = await updateBookmarkCollection(editingId, {
         name: trimmed,
         description: editDescription.trim(),
       });
@@ -122,7 +128,7 @@ export function BookmarkCollectionsManagerDialog({
     setDeleting(true);
     setError(null);
     try {
-      await api.deleteBookmarkCollection(deleteTarget.id);
+      await deleteBookmarkCollection(deleteTarget.id);
       const next = collections.filter((c) => c.id !== deleteTarget.id);
       onCollectionsChanged(next, deleteTarget.id);
       onToast?.(`已删除收藏夹「${deleteTarget.name}」`);

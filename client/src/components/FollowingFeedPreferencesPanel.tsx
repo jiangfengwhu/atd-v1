@@ -19,15 +19,16 @@ import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/Switch';
 import type { ShowToastFn } from '@/components/ui/toast';
 import type { AccessibilityPreferences } from '@/lib/accessibilityPreferences';
-import {
-  ApiError,
-  api,
-  type HiddenRepostAccountItem,
-  type UserProfile,
-} from '@/lib/api';
+import type { HiddenRepostAccountItem, UserProfile } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import type { DisplayPreferences } from '@/lib/displayPreferences';
 import type { PostingDefaults } from '@/lib/postingDefaults';
 import { emitSafetySync } from '@/lib/safetySync';
+import {
+  listHiddenRepostAccounts,
+  updateFeedPreferences,
+  updateFollowPreferences,
+} from '@/lib/userApi';
 import { cn } from '@/lib/utils';
 
 type FeedPreferenceKey =
@@ -130,7 +131,7 @@ export function FollowingFeedPreferencesPanel({
     setAccountsLoading(true);
     setAccountsError(null);
     try {
-      const res = await api.listHiddenRepostAccounts(50, 0);
+      const res = await listHiddenRepostAccounts(50, 0);
       setAccounts(res.accounts);
       setAccountsTotal(res.total);
     } catch (err) {
@@ -160,7 +161,7 @@ export function FollowingFeedPreferencesPanel({
     setPrefError(null);
 
     try {
-      const res = await api.updateFeedPreferences({ [key]: nextValue });
+      const res = await updateFeedPreferences({ [key]: nextValue });
       const committed: FeedPreferenceState = {
         followingHideReposts: res.followingHideReposts,
         followingHideReplies: res.followingHideReplies,
@@ -184,7 +185,7 @@ export function FollowingFeedPreferencesPanel({
     setRestoringUserId(account.id);
     setAccountsError(null);
     try {
-      await api.updateFollowPreferences(account.id, { hideReposts: false });
+      await updateFollowPreferences(account.id, { hideReposts: false });
       emitSafetySync({
         userId: account.id,
         action: 'follow_show_reposts',

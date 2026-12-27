@@ -15,13 +15,11 @@ import { OfficialBadge } from '@/components/OfficialBadge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import type { ShowToastFn } from '@/components/ui/toast';
-import {
-  ApiError,
-  api,
-  type BatchFollowResponse,
-  type StarterPackItem,
-} from '@/lib/api';
+import type { BatchFollowResponse, StarterPackItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import { getStarterPacks } from '@/lib/feedApi';
 import { buildUserHref, handleClientNavigation } from '@/lib/routes';
+import { followUsersBatch } from '@/lib/userApi';
 import { cn } from '@/lib/utils';
 
 const MAX_BATCH_SELECTION = 30;
@@ -58,7 +56,7 @@ export function StarterPackSelector({
     setActionError(null);
     setActionNotice(null);
     try {
-      const res = await api.getStarterPacks({
+      const res = await getStarterPacks({
         limit: 4,
         usersPerPack: mode === 'wizard' ? 6 : 6,
       });
@@ -151,7 +149,7 @@ export function StarterPackSelector({
     setActionError(null);
     setActionNotice(null);
     try {
-      const res = await api.followUsersBatch(uniqueIds);
+      const res = await followUsersBatch(uniqueIds);
       const followedSet = new Set(res.followedUserIds);
       const requestedSet = new Set(res.requestedUserIds ?? []);
       const alreadyFollowingSet = new Set(res.alreadyFollowingUserIds ?? []);

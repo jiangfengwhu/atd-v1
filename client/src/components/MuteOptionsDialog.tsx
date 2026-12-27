@@ -9,8 +9,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { ApiError, api } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import { MUTE_DURATION_OPTIONS } from '@/lib/muteOptions';
+import { muteUser } from '@/lib/safetyApi';
 import { emitSafetySync } from '@/lib/safetySync';
 
 export { MUTE_DURATION_OPTIONS };
@@ -60,7 +61,7 @@ export function MuteOptionsDialog({
     setError(null);
     setSubmitting(true);
     try {
-      const res = await api.muteUser(target.userId, {
+      const res = await muteUser(target.userId, {
         muteNotifications,
         durationHours,
       });

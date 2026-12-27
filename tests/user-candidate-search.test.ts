@@ -6,7 +6,8 @@ import {
   resolveUserCandidateSearchError,
   USER_CANDIDATE_SEARCH_LIMIT,
 } from '@/hooks/useUserCandidateSearch';
-import { ApiError, type MentionCandidateItem } from '@/lib/api';
+import type { MentionCandidateItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 
 function makeCandidate(
   overrides: Partial<MentionCandidateItem> = {},

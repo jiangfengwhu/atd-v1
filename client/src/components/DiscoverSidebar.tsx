@@ -23,19 +23,19 @@ import {
   resolveFollowToggleResponse,
   useFollowToggle,
 } from '@/hooks/useFollowToggle';
-import {
-  ApiError,
-  api,
-  type FollowedTopicItem,
-  type RecommendedUserItem,
-  type SavedSearchItem,
-  type TrendingTopicItem,
-  type UserProfile,
+import type {
+  FollowedTopicItem,
+  RecommendedUserItem,
+  SavedSearchItem,
+  TrendingTopicItem,
+  UserProfile,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
   AUTH_PROMPT_CONTEXTS,
   type RequireAuthHandler,
 } from '@/lib/authPrompt';
+import { getDiscoverTopics, getRecommendedUsers } from '@/lib/feedApi';
 import { getPerfHook } from '@/lib/perfHook';
 import {
   buildFeedHref,
@@ -46,6 +46,7 @@ import {
 } from '@/lib/routes';
 import type { SearchDraftStore } from '@/lib/searchDraftStore';
 import type { RecentSearchItem } from '@/lib/searchHistoryStorage';
+import { followUsersBatch } from '@/lib/userApi';
 import { cn } from '@/lib/utils';
 
 export interface DiscoverCardsProps {
@@ -143,7 +144,7 @@ function DiscoverCardsInner({
     setLocalTopicsLoading(true);
     setLocalTopicsError(null);
     try {
-      const res = await api.getDiscoverTopics(8);
+      const res = await getDiscoverTopics(8);
       setLocalTopics(res.topics);
     } catch (err) {
       setLocalTopicsError(
@@ -158,7 +159,7 @@ function DiscoverCardsInner({
     setLocalUsersLoading(true);
     setLocalUsersError(null);
     try {
-      const res = await api.getRecommendedUsers(5);
+      const res = await getRecommendedUsers(5);
       setLocalUsers(res.users);
     } catch (err) {
       setLocalUsersError(
@@ -295,7 +296,7 @@ function DiscoverCardsInner({
 
     setBatchFollowing(true);
     try {
-      const res = await api.followUsersBatch(targetIds);
+      const res = await followUsersBatch(targetIds);
       const followedSet = new Set(res.followedUserIds);
       const requestedSet = new Set(res.requestedUserIds ?? []);
       const alreadyFollowingSet = new Set(res.alreadyFollowingUserIds ?? []);

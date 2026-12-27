@@ -32,12 +32,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import {
-  ApiError,
-  api,
-  type PostEditHistoryItem,
-  type PostImageItem,
-} from '@/lib/api';
+import type { PostEditHistoryItem, PostImageItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import { getPostHistory } from '@/lib/feedApi';
 import {
   computeImageDiff,
   computeTagDiff,
@@ -466,8 +463,7 @@ export function PostEditHistoryDialog({
     setRevealedSensitiveHistoryIds(new Set());
     setLightboxState(null);
 
-    api
-      .getPostHistory(postId)
+    getPostHistory(postId)
       .then((res) => {
         if (!cancelled) {
           setHistory(res.history);

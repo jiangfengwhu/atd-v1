@@ -17,7 +17,8 @@ import {
   SettingsDialogBody,
   SettingsDialogContent,
 } from '@/components/ui/dialog';
-import { ApiError, api, type ScheduledPostItem } from '@/lib/api';
+import type { ScheduledPostItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import { getPostVisibilityOption } from '@/lib/postVisibility';
 import {
   formatScheduledLocalTime,
@@ -28,6 +29,12 @@ import {
   toDateTimeLocalValue,
   validateClientScheduledAt,
 } from '@/lib/scheduledPosts';
+import {
+  deleteScheduledPost,
+  listScheduledPosts,
+  publishScheduledPostNow,
+  updateScheduledPost,
+} from '@/lib/scheduledPostsApi';
 import { cn } from '@/lib/utils';
 
 export interface ScheduledPostsPanelProps {
@@ -77,7 +84,7 @@ export function ScheduledPostsPanel({
     setLoading(true);
     setError(null);
     try {
-      const res = await api.listScheduledPosts({ status: 'all', limit: 50 });
+      const res = await listScheduledPosts({ status: 'all', limit: 50 });
       setItems(res.scheduledPosts);
       setCounts(res.counts);
       onQueueChanged?.(res.counts);
@@ -134,7 +141,7 @@ export function ScheduledPostsPanel({
     setBusyId(id);
     setRescheduleError(null);
     try {
-      await api.updateScheduledPost(id, { scheduledAt: check.iso });
+      await updateScheduledPost(id, { scheduledAt: check.iso });
       setRescheduleId(null);
       await loadQueue();
     } catch (err) {
@@ -150,7 +157,7 @@ export function ScheduledPostsPanel({
     setBusyId(id);
     setError(null);
     try {
-      await api.deleteScheduledPost(id);
+      await deleteScheduledPost(id);
       if (rescheduleId === id) {
         setRescheduleId(null);
       }
@@ -168,7 +175,7 @@ export function ScheduledPostsPanel({
     setBusyId(id);
     setError(null);
     try {
-      const res = await api.publishScheduledPostNow(id);
+      const res = await publishScheduledPostNow(id);
       await loadQueue();
       onPublishedNow?.(res.postId);
     } catch (err) {

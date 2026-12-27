@@ -28,13 +28,12 @@ import {
   usePostActions,
 } from '@/hooks/usePostActions';
 import { useThreadMuteToggle } from '@/hooks/useThreadMuteToggle';
-import {
-  api,
-  type BookmarkCollectionItem,
-  type PollSummary,
-  type PostItem,
-  type ShareChannel,
-  type UserProfile,
+import type {
+  BookmarkCollectionItem,
+  PollSummary,
+  PostItem,
+  ShareChannel,
+  UserProfile,
 } from '@/lib/api';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
 import {
@@ -43,6 +42,7 @@ import {
   formatUnbookmarkToastMessage,
   shouldRestorePostIntoCollectionFilter,
 } from '@/lib/bookmarkUndo';
+import { listBookmarkCollections, toggleBookmark } from '@/lib/feedApi';
 import {
   buildPostCardAuthorAndSafetyProps,
   type PostCardAuthorAndSafetyCallbacks,
@@ -56,6 +56,7 @@ import {
   shouldHidePostForSafetyUser,
   useSafetySync,
 } from '@/lib/safetySync';
+import { getUserActivity } from '@/lib/userApi';
 import { cn } from '@/lib/utils';
 
 interface BookmarksViewProps extends PostCardAuthorAndSafetyCallbacks {
@@ -171,7 +172,7 @@ export const BookmarksView = React.memo(function BookmarksView({
 
   const loadCollections = React.useCallback(async () => {
     try {
-      const res = await api.listBookmarkCollections();
+      const res = await listBookmarkCollections();
       setCollections(res.collections);
       setTotalBookmarks(res.totalBookmarks);
       setUncategorizedCount(res.uncategorizedCount);
@@ -214,7 +215,7 @@ export const BookmarksView = React.memo(function BookmarksView({
     getId: (post) => post.id,
     defaultErrorMessage: '加载收藏列表失败',
     fetchPage: async (offset, limit) => {
-      const res = await api.getUserActivity<PostItem>(
+      const res = await getUserActivity<PostItem>(
         'me',
         'bookmarks',
         limit,
@@ -447,7 +448,7 @@ export const BookmarksView = React.memo(function BookmarksView({
             postId,
             removedCollectionIds,
             inFlightIds: undoBookmarkInFlightRef.current,
-            restoreBookmark: api.toggleBookmark,
+            restoreBookmark: toggleBookmark,
             onRestored: (restored, restoredIds) => {
               if (isMountedRef.current) {
                 setCollectionIdsByPost((prev) => ({

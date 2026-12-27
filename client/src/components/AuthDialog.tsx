@@ -18,7 +18,9 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { ApiError, api, type UserProfile } from '@/lib/api';
+import type { UserProfile } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import { sendCode, verifyCode, verifyTwoFactor } from '@/lib/authApi';
 import {
   type AuthPromptContext,
   resolveAuthDialogCopy,
@@ -212,7 +214,7 @@ export function AuthDialog({
     const normalized = trimmed.toLowerCase();
     setSending(true);
     try {
-      const res = await api.sendCode(trimmed);
+      const res = await sendCode(trimmed);
       const now = Date.now();
       setNowMs(now);
       setSentEmail(normalized);
@@ -259,7 +261,7 @@ export function AuthDialog({
     const trimmedNickname = nickname.trim();
     setVerifying(true);
     try {
-      const res = await api.verifyCode({
+      const res = await verifyCode({
         email: trimmedEmail,
         code: trimmedCode,
         nickname: trimmedNickname || undefined,
@@ -331,7 +333,7 @@ export function AuthDialog({
 
     setVerifyingMfa(true);
     try {
-      const res = await api.verifyTwoFactor({
+      const res = await verifyTwoFactor({
         challengeToken: mfaChallenge.challengeToken,
         ...(mfaMethod === 'totp'
           ? { code: trimmed }

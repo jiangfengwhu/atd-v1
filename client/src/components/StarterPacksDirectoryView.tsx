@@ -6,7 +6,8 @@ import {
   useDirectoryPagination,
 } from '@/components/DirectoryPageShell';
 import { OfficialBadge } from '@/components/OfficialBadge';
-import { api, type UserStarterPackItem } from '@/lib/api';
+import type { UserStarterPackItem } from '@/lib/api';
+import { getStarterPacksDirectory } from '@/lib/feedApi';
 import {
   buildStarterPackHref,
   buildStarterPacksIndexHref,
@@ -37,7 +38,7 @@ export function StarterPacksPaginationNav({
 }
 
 async function fetchStarterPacksPage(page: number, limit: number) {
-  const res = await api.getStarterPacksDirectory(page, limit);
+  const res = await getStarterPacksDirectory(page, limit);
   return {
     items: res.packs,
     pagination: res.pagination,

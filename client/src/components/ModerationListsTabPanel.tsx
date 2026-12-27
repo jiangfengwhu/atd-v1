@@ -26,13 +26,18 @@ import {
   executeModerationListUnsubscribe,
   useModerationListShareLink,
 } from '@/hooks/useModerationListShareLink';
-import {
-  ApiError,
-  api,
-  type ModerationListActionMode,
-  type ModerationListItem,
-  type ModerationListLimits,
+import type {
+  ModerationListActionMode,
+  ModerationListItem,
+  ModerationListLimits,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import {
+  createModerationList,
+  deleteModerationList,
+  listMyModerationLists,
+  updateModerationList,
+} from '@/lib/moderationListsApi';
 import { emitSafetySync } from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
 
@@ -136,7 +141,7 @@ export function ModerationListsTabPanel({
     setLoading(true);
     setError(null);
     try {
-      const res = await api.listMyModerationLists();
+      const res = await listMyModerationLists();
       setOwnedLists(res.ownedLists);
       setSubscriptions(res.subscriptions);
       setLimits(res.limits ?? DEFAULT_LIMITS);
@@ -191,7 +196,7 @@ export function ModerationListsTabPanel({
     setFormError(null);
     try {
       if (editingListId) {
-        const res = await api.updateModerationList(editingListId, {
+        const res = await updateModerationList(editingListId, {
           name: trimmedName,
           description: descInput.trim(),
           recommendedMode,
@@ -201,7 +206,7 @@ export function ModerationListsTabPanel({
         );
         onChanged?.(`已更新治理名单「${res.list.name}」`, 'success');
       } else {
-        const res = await api.createModerationList({
+        const res = await createModerationList({
           name: trimmedName,
           description: descInput.trim(),
           recommendedMode,
@@ -233,7 +238,7 @@ export function ModerationListsTabPanel({
     setError(null);
     setDeleteError(null);
     try {
-      await api.deleteModerationList(list.id);
+      await deleteModerationList(list.id);
       const nextOwned = ownedLists.filter((item) => item.id !== list.id);
       const nextSubs = subscriptions.filter((item) => item.id !== list.id);
       setOwnedLists(nextOwned);

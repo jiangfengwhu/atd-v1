@@ -80,7 +80,6 @@ import {
 import {
   buildIsOfficialUserIdStatement,
   getOfficialFeedbackAuthor,
-  isOfficialUserId,
   resolveIsOfficialUserIdResult,
 } from '../lib/official';
 import {
@@ -100,8 +99,8 @@ import {
   dispatchPostPublishSideEffects,
   type FeedbackQueuePushItem,
   findOfficialFeedbackMention,
-  loadAndValidateQuotedPost,
   type PostPublishNotificationItem,
+  runPostPublishPreflight,
   validatePostContentPayload,
   validatePostPolicies,
 } from '../lib/post-publish';
@@ -689,77 +688,142 @@ function buildTopLevelCommentStatements({
     : '';
   const commentSafetyParams = commentSafety ? commentSafety.params : [];
 
-  const useFollowJoin = sort === 'following_first' && Boolean(viewerId);
-  const followSelectSql = useFollowJoin
-    ? ', CASE WHEN uf.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_followed'
-    : sort === 'following_first'
-      ? ', 0 AS is_followed'
-      : '';
-  const followJoinSql = useFollowJoin
-    ? '\n       LEFT JOIN user_follows uf ON uf.follower_id = ? AND uf.following_id = c.author_id'
-    : '';
-
-  let cursorSql = '';
-  const cursorParams: unknown[] = [];
-  if (cursor) {
-    if (sort === 'newest') {
-      cursorSql = '\n           AND (c.created_at, c.id) < (?, ?)';
-      cursorParams.push(cursor.createdAt, cursor.id);
-    } else if (sort === 'following_first') {
-      const isFollowedExpr = useFollowJoin
-        ? 'CASE WHEN uf.following_id IS NOT NULL THEN 1 ELSE 0 END'
-        : '0';
-      const cursorFollowed = cursor.isFollowed === 1 ? 1 : 0;
-      cursorSql = `\n           AND (${isFollowedExpr} < ? OR (${isFollowedExpr} = ? AND (c.created_at, c.id) < (?, ?)))`;
-      cursorParams.push(
-        cursorFollowed,
-        cursorFollowed,
-        cursor.createdAt,
-        cursor.id,
-      );
-    } else {
-      cursorSql = '\n           AND (c.created_at, c.id) > (?, ?)';
-      cursorParams.push(cursor.createdAt, cursor.id);
-    }
-  }
-
-  const orderBySql =
-    sort === 'newest'
-      ? 'ORDER BY c.created_at DESC, c.id DESC'
-      : sort === 'following_first'
-        ? 'ORDER BY is_followed DESC, c.created_at DESC, c.id DESC'
-        : 'ORDER BY c.created_at ASC, c.id ASC';
-
-  const paginationSql = offset !== undefined ? 'LIMIT ? OFFSET ?' : 'LIMIT ?';
-  const commentsParams: unknown[] = [];
-  if (useFollowJoin && viewerId) {
-    commentsParams.push(viewerId);
-  }
-  commentsParams.push(postId, hiddenOnly ? 1 : 0, ...commentSafetyParams);
-  commentsParams.push(...cursorParams);
-  commentsParams.push(limit + 1);
-  if (offset !== undefined) {
-    commentsParams.push(offset);
-  }
-
-  const commentsStmt = db
-    .prepare(
-      `SELECT c.id, c.post_id, c.content, c.created_at,
+  const baseCommentSelectSql = `SELECT c.id, c.post_id, c.content, c.created_at,
               COALESCE(c.hidden_by_author, 0) AS hidden_by_author,
               c.hidden_at,
               u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-              COALESCE(oa.badge_label, '') AS author_official_badge${followSelectSql}
-       FROM comments c
+              COALESCE(oa.badge_label, '') AS author_official_badge`;
+  const baseCommentFromSql = `FROM comments c
        JOIN users u ON u.id = c.author_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id${followJoinSql}
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id`;
+
+  const hiddenFlag = hiddenOnly ? 1 : 0;
+  const paginationSql = offset !== undefined ? 'LIMIT ? OFFSET ?' : 'LIMIT ?';
+  const paginationParams: unknown[] =
+    offset !== undefined ? [limit + 1, offset] : [limit + 1];
+
+  let commentsSql: string;
+  const commentsParams: unknown[] = [];
+
+  if (sort === 'following_first' && viewerId) {
+    const followExistsSql =
+      '\n         AND EXISTS (SELECT 1 FROM user_follows uf WHERE uf.follower_id = ? AND uf.following_id = c.author_id)';
+    const followNotExistsSql =
+      '\n         AND NOT EXISTS (SELECT 1 FROM user_follows uf WHERE uf.follower_id = ? AND uf.following_id = c.author_id)';
+
+    if (cursor && cursor.isFollowed !== 1) {
+      // Stage 2 only: cursor is already inside the unfollowed bucket (isFollowed === 0).
+      commentsSql = `${baseCommentSelectSql},
+              0 AS is_followed
+       ${baseCommentFromSql}
+       WHERE c.post_id = ? AND c.hidden_by_author = ?${commentSafetySql}${followNotExistsSql}
+         AND (c.created_at, c.id) < (?, ?)
+       ORDER BY c.created_at DESC, c.id DESC
+       ${paginationSql}`;
+      commentsParams.push(
+        postId,
+        hiddenFlag,
+        ...commentSafetyParams,
+        viewerId,
+        cursor.createdAt,
+        cursor.id,
+        ...paginationParams,
+      );
+    } else {
+      // Two-stage ordered UNION ALL: followed bucket first, then unfollowed bucket.
+      // SQLite evaluates compound UNION ALL subqueries lazily via CO-ROUTINE, so
+      // when the followed bucket satisfies the outer LIMIT, the second bucket is skipped.
+      const innerLimit =
+        limit + 1 + (offset !== undefined && offset > 0 ? offset : 0);
+      const followedCursorSql = cursor
+        ? '\n         AND (c.created_at, c.id) < (?, ?)'
+        : '';
+
+      commentsSql = `SELECT * FROM (
+         ${baseCommentSelectSql},
+                 1 AS is_followed
+         ${baseCommentFromSql}
+         WHERE c.post_id = ? AND c.hidden_by_author = ?${commentSafetySql}${followExistsSql}${followedCursorSql}
+         ORDER BY c.created_at DESC, c.id DESC
+         LIMIT ?
+       )
+       UNION ALL
+       SELECT * FROM (
+         ${baseCommentSelectSql},
+                 0 AS is_followed
+         ${baseCommentFromSql}
+         WHERE c.post_id = ? AND c.hidden_by_author = ?${commentSafetySql}${followNotExistsSql}
+         ORDER BY c.created_at DESC, c.id DESC
+         LIMIT ?
+       )
+       ${paginationSql}`;
+
+      // Arm 1 params (followed bucket)
+      commentsParams.push(postId, hiddenFlag, ...commentSafetyParams, viewerId);
+      if (cursor) {
+        commentsParams.push(cursor.createdAt, cursor.id);
+      }
+      commentsParams.push(innerLimit);
+
+      // Arm 2 params (unfollowed bucket)
+      commentsParams.push(
+        postId,
+        hiddenFlag,
+        ...commentSafetyParams,
+        viewerId,
+        innerLimit,
+      );
+
+      // Outer pagination params
+      commentsParams.push(...paginationParams);
+    }
+  } else {
+    const followSelectSql =
+      sort === 'following_first' ? ', 0 AS is_followed' : '';
+
+    let cursorSql = '';
+    const cursorParams: unknown[] = [];
+    if (cursor) {
+      if (sort === 'newest') {
+        cursorSql = '\n           AND (c.created_at, c.id) < (?, ?)';
+        cursorParams.push(cursor.createdAt, cursor.id);
+      } else if (sort === 'following_first') {
+        // Unauthenticated following_first degrades to newest (all rows have is_followed = 0).
+        // When cursor.isFollowed === 1, 0 < 1 is always true so all rows follow the cursor.
+        if (cursor.isFollowed !== 1) {
+          cursorSql = '\n           AND (c.created_at, c.id) < (?, ?)';
+          cursorParams.push(cursor.createdAt, cursor.id);
+        }
+      } else {
+        cursorSql = '\n           AND (c.created_at, c.id) > (?, ?)';
+        cursorParams.push(cursor.createdAt, cursor.id);
+      }
+    }
+
+    const orderBySql =
+      sort === 'newest' || sort === 'following_first'
+        ? 'ORDER BY c.created_at DESC, c.id DESC'
+        : 'ORDER BY c.created_at ASC, c.id ASC';
+
+    commentsSql = `${baseCommentSelectSql}${followSelectSql}
+       ${baseCommentFromSql}
        WHERE c.post_id = ? AND c.hidden_by_author = ?${commentSafetySql}${cursorSql}
        ${orderBySql}
-       ${paginationSql}`,
-    )
-    .bind(...commentsParams);
+       ${paginationSql}`;
+
+    commentsParams.push(
+      postId,
+      hiddenFlag,
+      ...commentSafetyParams,
+      ...cursorParams,
+      ...paginationParams,
+    );
+  }
+
+  const commentsStmt = db.prepare(commentsSql).bind(...commentsParams);
 
   const totalCommentsStmt = db
     .prepare(
@@ -3004,24 +3068,18 @@ postRoutes.post('/', async (c) => {
     language,
   } = contentResult.value;
 
-  let quotedPostRow: QuotedPostRow | null = null;
-  let quotedPostSummary: QuotedPostSummary | null = null;
-  if (quotedPostId) {
-    const quotedResult = await loadAndValidateQuotedPost(c.env.DB, {
-      quotedPostId,
-      viewerId: user.id,
-      visibility,
-    });
-    if (!quotedResult.ok) {
-      return c.json({ error: quotedResult.error }, quotedResult.status);
-    }
-    quotedPostRow = quotedResult.quotedPostRow;
-    quotedPostSummary = quotedResult.quotedPostSummary;
-  }
-
   const mentionTokens = extractMentionTokens(content);
-  const mentions = await resolveMentionedUsers(c.env.DB, mentionTokens);
-  const authorIsOfficial = await isOfficialUserId(c.env.DB, user.id);
+  const preflightResult = await runPostPublishPreflight(c.env.DB, {
+    authorId: user.id,
+    quotedPostId,
+    visibility,
+    mentionTokens,
+  });
+  if (!preflightResult.ok) {
+    return c.json({ error: preflightResult.error }, preflightResult.status);
+  }
+  const { quotedPostRow, quotedPostSummary, mentions, authorIsOfficial } =
+    preflightResult;
   const postId = crypto.randomUUID();
   const nowIso = new Date().toISOString();
 
@@ -3303,35 +3361,29 @@ postRoutes.post('/threads', async (c) => {
   }
 
   const rootQuotedPostId = validatedItems[0]?.quotedPostId ?? null;
-  let quotedPostRow: QuotedPostRow | null = null;
-  let quotedPostSummary: QuotedPostSummary | null = null;
-  if (rootQuotedPostId) {
-    const quotedResult = await loadAndValidateQuotedPost(c.env.DB, {
-      quotedPostId: rootQuotedPostId,
-      viewerId: user.id,
-      visibility,
-    });
-    if (!quotedResult.ok) {
-      return c.json({ error: quotedResult.error }, quotedResult.status);
-    }
-    quotedPostRow = quotedResult.quotedPostRow;
-    quotedPostSummary = quotedResult.quotedPostSummary;
-  }
-
   const allMentionTokens = Array.from(
     new Set(validatedItems.flatMap((item) => item.mentionTokens)),
   );
-  const allResolvedMentions =
-    allMentionTokens.length > 0
-      ? await resolveMentionedUsers(c.env.DB, allMentionTokens)
-      : [];
+  const preflightResult = await runPostPublishPreflight(c.env.DB, {
+    authorId: user.id,
+    quotedPostId: rootQuotedPostId,
+    visibility,
+    mentionTokens: allMentionTokens,
+  });
+  if (!preflightResult.ok) {
+    return c.json({ error: preflightResult.error }, preflightResult.status);
+  }
+  const {
+    quotedPostRow,
+    quotedPostSummary,
+    mentions: allResolvedMentions,
+    authorIsOfficial,
+  } = preflightResult;
   const mentionByMatchedLower = new Map<string, ResolvedMention>();
   for (const m of allResolvedMentions) {
     mentionByMatchedLower.set(m.matchedText.toLowerCase(), m);
     mentionByMatchedLower.set(m.nickname.toLowerCase(), m);
   }
-
-  const authorIsOfficial = await isOfficialUserId(c.env.DB, user.id);
   const postIds = validatedItems.map(() => crypto.randomUUID());
   const rootId = postIds[0];
   const nowIso = new Date().toISOString();

@@ -82,20 +82,19 @@ import {
   usePostActions,
 } from '@/hooks/usePostActions';
 import { useThreadMuteToggle } from '@/hooks/useThreadMuteToggle';
-import {
-  ApiError,
-  api,
-  type CommentActivityItem,
-  type EndorsedAccountItem,
-  type ModerationListSourceRef,
-  type PollSummary,
-  type PostImageItem,
-  type PostItem,
-  type PublicUserProfile,
-  type ReplyActivityItem,
-  type ShareChannel,
-  type UserProfile,
+import type {
+  CommentActivityItem,
+  EndorsedAccountItem,
+  ModerationListSourceRef,
+  PollSummary,
+  PostImageItem,
+  PostItem,
+  PublicUserProfile,
+  ReplyActivityItem,
+  ShareChannel,
+  UserProfile,
 } from '@/lib/api';
+import { ApiError, uploadImage } from '@/lib/apiClient';
 import {
   AUTH_PROMPT_CONTEXTS,
   type RequireAuthHandler,
@@ -122,6 +121,12 @@ import {
   FEATURED_TAGS_UPDATED_EVENT,
   type FeaturedTagsUpdatedEventDetail,
 } from '@/lib/featuredTagsEvents';
+import {
+  pinMyPost,
+  reorderMyPinnedPosts,
+  toggleBookmark,
+  unpinMyPost,
+} from '@/lib/feedApi';
 import { getKnownFollowersSummaryParts } from '@/lib/known-followers';
 import { getPerfHook } from '@/lib/perfHook';
 import {
@@ -144,6 +149,7 @@ import {
   buildUserRssHref,
   handleClientNavigation,
 } from '@/lib/routes';
+import { blockUser, unblockUser, unmuteUser } from '@/lib/safetyApi';
 import {
   applyThreadMuteStateToPosts,
   emitSafetySync,
@@ -153,6 +159,16 @@ import {
   isThreadMuteSafetyAction,
   useSafetySync,
 } from '@/lib/safetySync';
+import {
+  endorseUser,
+  getUserActivity,
+  getUserProfile,
+  unendorseUser,
+  updateFollowPreferences,
+  updatePostSubscription,
+  updateProfile,
+  updateUserPrivateNote,
+} from '@/lib/userApi';
 import { invalidateUserHoverCardCache } from '@/lib/userHoverCardCache';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
@@ -1270,10 +1286,7 @@ const ProfilePrivateNoteEditor = React.memo(function ProfilePrivateNoteEditor({
       setNoteSaving(true);
       setNoteError(null);
       try {
-        const res = await api.updateUserPrivateNote(
-          targetProfileId,
-          normalized,
-        );
+        const res = await updateUserPrivateNote(targetProfileId, normalized);
         invalidateUserHoverCardCache(targetProfileId);
         if (!isStillActiveProfile()) {
           return false;
@@ -2114,7 +2127,7 @@ function ProfileViewInner({
       if (effectiveTab === 'starter-packs' || effectiveTab === 'lists') {
         return { items: [], total: 0 };
       }
-      const res = await api.getUserActivity(
+      const res = await getUserActivity(
         userId,
         effectiveTab,
         limit,
@@ -2156,7 +2169,7 @@ function ProfileViewInner({
     setProfileError(null);
     setFailedProfileKey(null);
     try {
-      const res = await api.getUserProfile(userId);
+      const res = await getUserProfile(userId);
       if (!isMountedRef.current || profileRequestSeqRef.current !== seq) {
         return;
       }
@@ -2194,7 +2207,7 @@ function ProfileViewInner({
       return;
     }
     void activity.refreshSilent(async (offset, limit) => {
-      const res = await api.getUserActivity(
+      const res = await getUserActivity(
         userId,
         effectiveTab,
         limit,
@@ -2315,7 +2328,7 @@ function ProfileViewInner({
       );
       await activity.loadInitial(async (offset, limit, isCurrent) => {
         try {
-          const res = await api.getUserActivity(
+          const res = await getUserActivity(
             userId,
             tab,
             limit,
@@ -2405,7 +2418,7 @@ function ProfileViewInner({
       await executeUnblockAndRefreshProfile({
         userId: targetId,
         unblockUser: async (id) => {
-          const res = await api.unblockUser(id);
+          const res = await unblockUser(id);
           invalidateUserHoverCardCache(id);
           emitSafetySync({
             userId: id,
@@ -2414,7 +2427,7 @@ function ProfileViewInner({
           });
           return res;
         },
-        fetchUserProfile: (id) => api.getUserProfile(id),
+        fetchUserProfile: (id) => getUserProfile(id),
         isStillViewingUser: (id) =>
           isMountedRef.current && activeUserIdRef.current === id,
         onProfileRefreshed: (user) => {
@@ -2441,7 +2454,7 @@ function ProfileViewInner({
     const targetNickname = profile.nickname;
     setSafetyBusy(true);
     try {
-      await api.unmuteUser(targetId);
+      await unmuteUser(targetId);
       emitSafetySync({
         userId: targetId,
         action: 'unmute',
@@ -2487,7 +2500,7 @@ function ProfileViewInner({
           : prev,
       );
       try {
-        const res = await api.updateFollowPreferences(targetId, {
+        const res = await updateFollowPreferences(targetId, {
           hideReposts: nextHideReposts,
         });
         emitSafetySync({
@@ -2544,8 +2557,8 @@ function ProfileViewInner({
       );
       try {
         const res = nextEndorsed
-          ? await api.endorseUser(targetId)
-          : await api.unendorseUser(targetId);
+          ? await endorseUser(targetId)
+          : await unendorseUser(targetId);
         emitEndorsedAccountsUpdated(res.endorsedAccounts, currentUser.id);
         if (!isMountedRef.current) return;
         setProfile((prev) =>
@@ -2713,7 +2726,7 @@ function ProfileViewInner({
         : prev,
     );
     try {
-      const res = await api.updatePostSubscription(targetId, nextNotifyOnPost);
+      const res = await updatePostSubscription(targetId, nextNotifyOnPost);
       if (!isMountedRef.current) return;
       setProfile((prev) =>
         prev && prev.id === targetId
@@ -2865,11 +2878,11 @@ function ProfileViewInner({
       setUploadingAvatar(true);
     }
     try {
-      const uploaded = await api.uploadImage(croppedFile);
+      const uploaded = await uploadImage(croppedFile);
       const updated =
         target === 'banner'
-          ? await api.updateProfile({ bannerUrl: uploaded.url })
-          : await api.updateProfile({ avatarUrl: uploaded.url });
+          ? await updateProfile({ bannerUrl: uploaded.url })
+          : await updateProfile({ avatarUrl: uploaded.url });
       setProfile((prev) =>
         prev
           ? target === 'banner'
@@ -3082,7 +3095,7 @@ function ProfileViewInner({
             postId,
             removedCollectionIds,
             inFlightIds: undoBookmarkInFlightRef.current,
-            restoreBookmark: api.toggleBookmark,
+            restoreBookmark: toggleBookmark,
             onRestored: (restored, restoredIds) => {
               if (isMountedRef.current) {
                 if (
@@ -3267,8 +3280,8 @@ function ProfileViewInner({
       pinningPostRef.current = true;
       try {
         const res = nextPinned
-          ? await api.pinMyPost(targetPost.id)
-          : await api.unpinMyPost(targetPost.id);
+          ? await pinMyPost(targetPost.id)
+          : await unpinMyPost(targetPost.id);
         setProfile((prev) =>
           prev?.isSelf
             ? {
@@ -3404,7 +3417,7 @@ function ProfileViewInner({
       }
 
       try {
-        const res = await api.reorderMyPinnedPosts(nextOrder);
+        const res = await reorderMyPinnedPosts(nextOrder);
         if (seq !== reorderSeqRef.current) return;
         setProfile((prev) =>
           prev?.isSelf
@@ -5273,7 +5286,7 @@ function ProfileViewInner({
               setSafetyBusy(true);
               setSafetyError(null);
               try {
-                const res = await api.blockUser(profile.id);
+                const res = await blockUser(profile.id);
                 invalidateUserHoverCardCache(profile.id);
                 setProfile((prev) =>
                   prev

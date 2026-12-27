@@ -116,7 +116,7 @@ export function buildIsOfficialUserIdStatement(
   if (!userId) {
     return { statement: null, immediateResult: false };
   }
-  if (RESERVED_OFFICIAL_USER_IDS.has(userId)) {
+  if (isReservedOfficialUserId(userId)) {
     return { statement: null, immediateResult: true };
   }
   return {
@@ -141,6 +141,14 @@ export function resolveIsOfficialUserIdResult(
   }
   const row = result?.results?.[0] as { ok: number } | undefined;
   return Boolean(row?.ok);
+}
+
+/**
+ * Check whether a user ID is one of the built-in reserved official account IDs.
+ */
+export function isReservedOfficialUserId(userId: string): boolean {
+  if (!userId) return false;
+  return RESERVED_OFFICIAL_USER_IDS.has(userId);
 }
 
 /**

@@ -3,8 +3,10 @@ import { Check, Globe, Loader2 } from 'lucide-react';
 import * as React from 'react';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import { ApiError, api, type UserProfile } from '@/lib/api';
+import type { UserProfile } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import { broadcastLanguagePreferencesUpdated } from '@/lib/languagePreferences';
+import { updateLanguagePreferences } from '@/lib/userApi';
 import { cn } from '@/lib/utils';
 
 export interface LanguagePreferencesCardProps {
@@ -64,7 +66,7 @@ export function LanguagePreferencesCard({
     setSaving(true);
     setError(null);
     try {
-      const res = await api.updateLanguagePreferences({
+      const res = await updateLanguagePreferences({
         preferredLanguages,
         defaultPostLanguage: defaultPostLanguage || null,
       });

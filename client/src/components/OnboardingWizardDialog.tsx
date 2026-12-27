@@ -20,7 +20,9 @@ import {
 } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/input';
 import type { ShowToastFn } from '@/components/ui/toast';
-import { ApiError, api, type UserProfile } from '@/lib/api';
+import type { UserProfile } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import { updateProfile } from '@/lib/userApi';
 import { cn } from '@/lib/utils';
 
 interface OnboardingWizardDialogProps {
@@ -92,7 +94,7 @@ export function OnboardingWizardDialog({
     setSavingProfile(true);
     setProfileError(null);
     try {
-      const res = await api.updateProfile({
+      const res = await updateProfile({
         nickname: trimmedNick,
         bio: trimmedBio,
       });

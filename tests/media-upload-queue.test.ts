@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { createFrameCoalescedScheduler } from '../client/src/hooks/useMediaUploadQueue';
+import type {
+  UnauthorizedEvent,
+  UploadedImageResponse,
+  UploadImageOptions,
+} from '../client/src/lib/api';
 import {
   ApiError,
-  api,
   resetUnauthorizedThrottle,
   subscribeUnauthorized,
-  type UnauthorizedEvent,
   UPLOAD_PROGRESS_THROTTLE_MS,
-  type UploadedImageResponse,
-  type UploadImageOptions,
-} from '../client/src/lib/api';
+  uploadImage,
+} from '../client/src/lib/apiClient';
 import { MAX_IMAGE_EXPORT_BYTES } from '../client/src/lib/image-crop';
 import { MediaUploadQueueController } from '../client/src/lib/mediaUploadQueue';
 
@@ -130,7 +132,7 @@ describe('api.uploadImage (XMLHttpRequest progress, abort, timeout, error handli
     Date.now = () => fakeNow;
 
     try {
-      const promise = api.uploadImage(file, {
+      const promise = uploadImage(file, {
         onProgress: (pct) => progressEvents.push(pct),
       });
 
@@ -190,7 +192,7 @@ describe('api.uploadImage (XMLHttpRequest progress, abort, timeout, error handli
     Date.now = () => fakeNow;
 
     try {
-      const promise = api.uploadImage(file, {
+      const promise = uploadImage(file, {
         onProgress: (pct) => progressEvents.push(pct),
       });
       const xhr = xhrInstances[0];
@@ -250,7 +252,7 @@ describe('api.uploadImage (XMLHttpRequest progress, abort, timeout, error handli
 
     try {
       const fastEvents: number[] = [];
-      const p1 = api.uploadImage(makeFile('fast.png', 'image/png', 1000), {
+      const p1 = uploadImage(makeFile('fast.png', 'image/png', 1000), {
         onProgress: (pct) => fastEvents.push(pct),
       });
       const xhr1 = xhrInstances[0];
@@ -285,7 +287,7 @@ describe('api.uploadImage (XMLHttpRequest progress, abort, timeout, error handli
 
       // Second upload immediately at the same timestamp must not be throttled by first upload
       const secondEvents: number[] = [];
-      const p2 = api.uploadImage(makeFile('second.png', 'image/png', 1000), {
+      const p2 = uploadImage(makeFile('second.png', 'image/png', 1000), {
         onProgress: (pct) => secondEvents.push(pct),
       });
       const xhr2 = xhrInstances[1];
@@ -336,7 +338,7 @@ describe('api.uploadImage (XMLHttpRequest progress, abort, timeout, error handli
     ];
 
     for (const [index, testCase] of cases.entries()) {
-      const promise = api.uploadImage(makeFile(`malformed-${index}.png`));
+      const promise = uploadImage(makeFile(`malformed-${index}.png`));
       const xhr = xhrInstances[xhrInstances.length - 1];
       xhr.status = 200;
       xhr.responseText = testCase.responseText;
@@ -362,7 +364,7 @@ describe('api.uploadImage (XMLHttpRequest progress, abort, timeout, error handli
     const file = makeFile('cancel-me.png');
     const controller = new AbortController();
 
-    const promise = api.uploadImage(file, { signal: controller.signal });
+    const promise = uploadImage(file, { signal: controller.signal });
     assert.equal(xhrInstances.length, 1);
     const xhr = xhrInstances[0];
 
@@ -385,7 +387,7 @@ describe('api.uploadImage (XMLHttpRequest progress, abort, timeout, error handli
     const file = makeFile('offline.png');
 
     await assert.rejects(
-      () => api.uploadImage(file),
+      () => uploadImage(file),
       (err: unknown) => {
         assert.ok(err instanceof ApiError);
         assert.equal(err.kind, 'offline');
@@ -397,7 +399,7 @@ describe('api.uploadImage (XMLHttpRequest progress, abort, timeout, error handli
 
   it('rejects with timeout and aborts XHR when exceeding timeoutMs', async () => {
     const file = makeFile('slow.png');
-    const promise = api.uploadImage(file, { timeoutMs: 20 });
+    const promise = uploadImage(file, { timeoutMs: 20 });
     assert.equal(xhrInstances.length, 1);
     const xhr = xhrInstances[0];
 
@@ -417,7 +419,7 @@ describe('api.uploadImage (XMLHttpRequest progress, abort, timeout, error handli
     const unsub = subscribeUnauthorized('community', (ev) => events.push(ev));
 
     try {
-      const p401 = api.uploadImage(makeFile('unauth.png'));
+      const p401 = uploadImage(makeFile('unauth.png'));
       const xhr1 = xhrInstances[0];
       xhr1.status = 401;
       xhr1.responseText = JSON.stringify({ error: '请先登录后再上传图片' });
@@ -435,7 +437,7 @@ describe('api.uploadImage (XMLHttpRequest progress, abort, timeout, error handli
       );
       assert.equal(events.length, 1);
 
-      const p500 = api.uploadImage(makeFile('boom.png'));
+      const p500 = uploadImage(makeFile('boom.png'));
       const xhr2 = xhrInstances[1];
       xhr2.status = 500;
       xhr2.responseText = JSON.stringify({ error: '存储写入失败' });

@@ -3,7 +3,7 @@ import { ImagePlus, Loader2, RotateCw, Send, X } from 'lucide-react';
 import * as React from 'react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
-import { api } from '@/lib/api';
+import { uploadImage } from '@/lib/apiClient';
 import {
   clearPendingImagesByPeer,
   type DmPendingImageItem,
@@ -200,7 +200,7 @@ export const MessageComposer = React.memo(function MessageComposer({
         isActiveSession: () =>
           isMountedRef.current &&
           userGenerationRef.current === uploadGeneration,
-        uploadImage: (file) => api.uploadImage(file),
+        uploadImage: (file) => uploadImage(file),
         onError,
       });
     },
@@ -226,7 +226,7 @@ export const MessageComposer = React.memo(function MessageComposer({
         isActiveSession: () =>
           isMountedRef.current &&
           userGenerationRef.current === uploadGeneration,
-        uploadImage: (file) => api.uploadImage(file),
+        uploadImage: (file) => uploadImage(file),
         onError,
       });
     },

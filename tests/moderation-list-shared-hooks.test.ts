@@ -19,12 +19,12 @@ import {
   executeModerationListSubscribe,
   executeModerationListUnsubscribe,
 } from '@/hooks/useModerationListShareLink';
-import {
-  ApiError,
-  type MentionCandidateItem,
-  type ModerationListItem,
-  type ModerationListMemberItem,
+import type {
+  MentionCandidateItem,
+  ModerationListItem,
+  ModerationListMemberItem,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import { type SafetySyncEvent, subscribeSafetySync } from '@/lib/safetySync';
 
 function createDeferred<T>() {

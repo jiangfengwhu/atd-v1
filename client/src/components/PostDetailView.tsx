@@ -96,23 +96,22 @@ import {
 import { useThreadMuteToggle } from '@/hooks/useThreadMuteToggle';
 import { isReduceMotionEnabled } from '@/lib/accessibilityPreferences';
 import { adminMe } from '@/lib/adminApi';
-import {
-  ApiError,
-  api,
-  type CommentItem,
-  type CommentPagination,
-  type CommentReplyItem,
-  type FeedbackTicketStatus,
-  type PollSummary,
-  type PostAuthor,
-  type PostInteractionTab,
-  type PostItem,
-  type PostMentionItem,
-  type QuotedPostSummary,
-  type ShareChannel,
-  type TrendingTopicItem,
-  type UserProfile,
+import type {
+  CommentItem,
+  CommentPagination,
+  CommentReplyItem,
+  FeedbackTicketStatus,
+  PollSummary,
+  PostAuthor,
+  PostInteractionTab,
+  PostItem,
+  PostMentionItem,
+  QuotedPostSummary,
+  ShareChannel,
+  TrendingTopicItem,
+  UserProfile,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
   AUTH_PROMPT_CONTEXTS,
   type RequireAuthHandler,
@@ -129,6 +128,25 @@ import {
   resolveCommentSortAction,
 } from '@/lib/commentSortState';
 import { useDisplayPreferences } from '@/lib/displayPreferences';
+import {
+  addComment,
+  addReply,
+  deleteComment,
+  deletePost,
+  deleteReply,
+  getDiscoverTopics,
+  getPost,
+  getPostCommentContext,
+  getPostComments,
+  hideComment,
+  hideCommentReply,
+  listPosts,
+  pinMyPost,
+  recordPostView,
+  unhideComment,
+  unhideCommentReply,
+  unpinMyPost,
+} from '@/lib/feedApi';
 import { getPerfHook } from '@/lib/perfHook';
 import {
   loadRelatedPostsParallel,
@@ -148,6 +166,13 @@ import {
   handleClientNavigation,
 } from '@/lib/routes';
 import {
+  blockUser,
+  hidePost,
+  unblockUser,
+  unhidePost,
+  unmuteUser,
+} from '@/lib/safetyApi';
+import {
   applyThreadMuteStateToPosts,
   emitSafetySync,
   isBulkSafetyImportAction,
@@ -157,6 +182,7 @@ import {
   useSafetySync,
 } from '@/lib/safetySync';
 import { getPrimaryPreviewUrl } from '@/lib/urlParser';
+import { getUserActivity, updateCommentPreferences } from '@/lib/userApi';
 import { cn, formatRelativeTime, isPostEdited } from '@/lib/utils';
 
 const COMMENT_PAGE_SIZE = 30;
@@ -1347,8 +1373,7 @@ export function PostDetailView({
     setTogglingHiddenReplyIds(new Set());
     setExpandedHiddenReplyCommentIds(new Set());
 
-    api
-      .getPost(postId)
+    getPost(postId)
       .then((res) => {
         if (cancelled) return;
         const resolvedSort = normalizeCommentSort(res.commentPagination?.sort);
@@ -1371,8 +1396,7 @@ export function PostDetailView({
 
         if (viewedPostIdRef.current !== postId) {
           viewedPostIdRef.current = postId;
-          api
-            .recordPostView(postId)
+          recordPostView(postId)
             .then((viewRes) => {
               if (cancelled) return;
               const nextPost = { ...res.post, viewsCount: viewRes.viewsCount };
@@ -1454,8 +1478,7 @@ export function PostDetailView({
     ) {
       const targetPostId = activePostIdRef.current;
       const seq = ++silentRefreshSeqRef.current;
-      api
-        .getPost(targetPostId)
+      getPost(targetPostId)
         .then((res) => {
           if (
             silentRefreshSeqRef.current !== seq ||
@@ -1564,9 +1587,9 @@ export function PostDetailView({
       setTogglingHidePost(true);
       try {
         if (nextHidden) {
-          await api.hidePost(post.id);
+          await hidePost(post.id);
         } else {
-          await api.unhidePost(post.id);
+          await unhidePost(post.id);
         }
         setPost((prev) =>
           prev && prev.id === post.id
@@ -1609,7 +1632,7 @@ export function PostDetailView({
     if (!currentUser || !post || authorSafetyBusy) return;
     setAuthorSafetyBusy(true);
     try {
-      await api.unmuteUser(post.author.id);
+      await unmuteUser(post.author.id);
       emitSafetySync({
         userId: post.author.id,
         action: 'unmute',
@@ -1629,7 +1652,7 @@ export function PostDetailView({
     if (!currentUser || !post || authorSafetyBusy) return;
     setAuthorSafetyBusy(true);
     try {
-      await api.unblockUser(post.author.id);
+      await unblockUser(post.author.id);
       emitSafetySync({
         userId: post.author.id,
         action: 'unblock',
@@ -1762,8 +1785,7 @@ export function PostDetailView({
     setLocatingTargetComment(true);
     setTargetCommentError(null);
 
-    api
-      .getPostCommentContext(requestPostId, requestTargetCommentId)
+    getPostCommentContext(requestPostId, requestTargetCommentId)
       .then((res) => {
         if (
           !isCommentSortRequestActive(
@@ -1898,11 +1920,11 @@ export function PostDetailView({
           loadedAuthorNickname,
           loadedPrimaryTag,
           fetchTagPosts: async (tag) => {
-            const res = await api.listPosts({ tag, limit: 5 });
+            const res = await listPosts({ tag, limit: 5 });
             return res.posts;
           },
           fetchAuthorPosts: async (authorId) => {
-            const res = await api.getUserActivity<PostItem>(
+            const res = await getUserActivity<PostItem>(
               authorId,
               'posts',
               5,
@@ -1924,7 +1946,7 @@ export function PostDetailView({
     const loadTopics = async () => {
       if (hasSharedTopics) return;
       try {
-        const res = await api.getDiscoverTopics(6);
+        const res = await getDiscoverTopics(6);
         if (!cancelled) {
           setRelatedTopics(res.topics);
         }
@@ -2291,7 +2313,7 @@ export function PostDetailView({
       setSubmittingComment(true);
       setActionError(null);
       try {
-        const res = await api.addComment(
+        const res = await addComment(
           post.id,
           text,
           canAdminUpdate && selectedTicketStatus
@@ -2371,7 +2393,7 @@ export function PostDetailView({
     setLocatingTargetComment(false);
 
     try {
-      const res = await api.getPostComments(requestPostId, {
+      const res = await getPostComments(requestPostId, {
         limit: COMMENT_PAGE_SIZE,
         sort: nextSort,
       });
@@ -2390,11 +2412,9 @@ export function PostDetailView({
       setCommentPagination(res.commentPagination);
       setCommentSortError(null);
       if (currentUser) {
-        api
-          .updateCommentPreferences({ defaultCommentSort: nextSort })
-          .catch(() => {
-            // Non-blocking preference sync
-          });
+        updateCommentPreferences({ defaultCommentSort: nextSort }).catch(() => {
+          // Non-blocking preference sync
+        });
       }
     } catch (err) {
       if (
@@ -2443,7 +2463,7 @@ export function PostDetailView({
     setLoadingMoreComments(true);
     setLoadMoreCommentsError(null);
     try {
-      const res = await api.getPostComments(requestPostId, {
+      const res = await getPostComments(requestPostId, {
         cursor: commentPagination.nextCursor,
         limit: COMMENT_PAGE_SIZE,
         sort: activeSort,
@@ -2501,7 +2521,7 @@ export function PostDetailView({
     setLoadingHiddenComments(true);
     setHiddenCommentsError(null);
     try {
-      const res = await api.getPostComments(requestPostId, {
+      const res = await getPostComments(requestPostId, {
         limit: COMMENT_PAGE_SIZE,
         sort: 'newest',
         hiddenOnly: true,
@@ -2571,7 +2591,7 @@ export function PostDetailView({
     setTogglingHiddenCommentIds((prev) => new Set(prev).add(target.id));
     setActionError(null);
     try {
-      const res = await api.hideComment(requestPostId, target.id);
+      const res = await hideComment(requestPostId, target.id);
       if (activePostIdRef.current !== requestPostId) return;
       const hiddenItem: CommentItem = {
         ...target,
@@ -2611,7 +2631,7 @@ export function PostDetailView({
     setTogglingHiddenCommentIds((prev) => new Set(prev).add(target.id));
     setActionError(null);
     try {
-      await api.unhideComment(requestPostId, target.id);
+      await unhideComment(requestPostId, target.id);
       if (activePostIdRef.current !== requestPostId) return;
       const restoredItem: CommentItem = {
         ...target,
@@ -2654,11 +2674,7 @@ export function PostDetailView({
       setTogglingHiddenReplyIds((prev) => new Set(prev).add(replyId));
       setActionError(null);
       try {
-        const res = await api.hideCommentReply(
-          requestPostId,
-          commentId,
-          replyId,
-        );
+        const res = await hideCommentReply(requestPostId, commentId, replyId);
         if (activePostIdRef.current !== requestPostId) return;
         const patchReplies = (list: CommentItem[]) =>
           list.map((cm) =>
@@ -2700,7 +2716,7 @@ export function PostDetailView({
       setTogglingHiddenReplyIds((prev) => new Set(prev).add(replyId));
       setActionError(null);
       try {
-        await api.unhideCommentReply(requestPostId, commentId, replyId);
+        await unhideCommentReply(requestPostId, commentId, replyId);
         if (activePostIdRef.current !== requestPostId) return;
         const patchReplies = (list: CommentItem[]) =>
           list.map((cm) =>
@@ -2823,7 +2839,7 @@ export function PostDetailView({
       setSubmittingReply(true);
       setActionError(null);
       try {
-        const res = await api.addReply(
+        const res = await addReply(
           requestPostId,
           currentReplyTarget.commentId,
           text,
@@ -2978,7 +2994,7 @@ export function PostDetailView({
     setDeleting(true);
     setDeleteError(null);
     try {
-      await api.deletePost(post.id);
+      await deletePost(post.id);
       setConfirmDeleteOpen(false);
       onPostDeleted(post.id);
       onBack();
@@ -2996,7 +3012,7 @@ export function PostDetailView({
     setDeletingComment(true);
     setDeleteCommentError(null);
     try {
-      const res = await api.deleteComment(post.id, deleteCommentTarget.id);
+      const res = await deleteComment(post.id, deleteCommentTarget.id);
       setComments((prev) =>
         prev.filter((cm) => cm.id !== deleteCommentTarget.id),
       );
@@ -3026,7 +3042,7 @@ export function PostDetailView({
     setDeletingReply(true);
     setDeleteReplyError(null);
     try {
-      const res = await api.deleteReply(
+      const res = await deleteReply(
         post.id,
         deleteReplyTarget.commentId,
         deleteReplyTarget.replyId,
@@ -3606,8 +3622,8 @@ export function PostDetailView({
                                     setTogglingPin(true);
                                     try {
                                       const res = nextPinned
-                                        ? await api.pinMyPost(post.id)
-                                        : await api.unpinMyPost(post.id);
+                                        ? await pinMyPost(post.id)
+                                        : await unpinMyPost(post.id);
                                       const nextOrderIdx =
                                         res.pinnedPostIds.indexOf(post.id);
                                       const updatedPost: PostItem = {
@@ -5092,7 +5108,7 @@ export function PostDetailView({
               setBlocking(true);
               setBlockError(null);
               try {
-                await api.blockUser(blockTarget.userId);
+                await blockUser(blockTarget.userId);
                 const blockedId = blockTarget.userId;
                 const nickname = blockTarget.nickname;
                 emitSafetySync({

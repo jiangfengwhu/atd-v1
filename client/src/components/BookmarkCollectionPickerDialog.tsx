@@ -10,7 +10,14 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { ApiError, api, type BookmarkCollectionItem } from '@/lib/api';
+import type { BookmarkCollectionItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import {
+  addPostToBookmarkCollection,
+  createBookmarkCollection,
+  getBookmarkCollectionMemberships,
+  removePostFromBookmarkCollection,
+} from '@/lib/feedApi';
 import { isLatestActiveRequest } from '@/lib/requestSeqGuard';
 import { cn } from '@/lib/utils';
 
@@ -60,7 +67,7 @@ export function BookmarkCollectionPickerDialog({
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getBookmarkCollectionMemberships(targetPostId);
+      const res = await getBookmarkCollectionMemberships(targetPostId);
       if (
         !isLatestActiveRequest(
           loadRequestSeqRef.current,
@@ -120,7 +127,7 @@ export function BookmarkCollectionPickerDialog({
     setError(null);
     try {
       if (item.hasPost) {
-        const res = await api.removePostFromBookmarkCollection(item.id, postId);
+        const res = await removePostFromBookmarkCollection(item.id, postId);
         const nextCollections = collections.map((c) =>
           c.id === item.id
             ? { ...c, hasPost: false, itemsCount: res.itemsCount }
@@ -133,7 +140,7 @@ export function BookmarkCollectionPickerDialog({
         );
         onToast?.(`已移出收藏夹「${item.name}」`);
       } else {
-        const res = await api.addPostToBookmarkCollection(item.id, postId);
+        const res = await addPostToBookmarkCollection(item.id, postId);
         const nextCollections = collections.map((c) =>
           c.id === item.id
             ? { ...c, hasPost: true, itemsCount: res.itemsCount }
@@ -162,8 +169,8 @@ export function BookmarkCollectionPickerDialog({
     setCreating(true);
     setError(null);
     try {
-      const created = await api.createBookmarkCollection({ name: trimmed });
-      const added = await api.addPostToBookmarkCollection(
+      const created = await createBookmarkCollection({ name: trimmed });
+      const added = await addPostToBookmarkCollection(
         created.collection.id,
         postId,
       );

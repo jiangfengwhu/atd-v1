@@ -12,7 +12,8 @@ import {
   setCachedAccessibilityPreferences,
   useAccessibilityPreferences,
 } from '@/lib/accessibilityPreferences';
-import { api, type UserProfile } from '@/lib/api';
+import type { UserProfile } from '@/lib/api';
+import { updateAccessibilityPreferences } from '@/lib/userApi';
 
 export interface AccessibilityPreferencesCardProps {
   user: UserProfile | null;
@@ -59,7 +60,7 @@ export function AccessibilityPreferencesCard({
     useOptimisticPreferences<AccessibilityPreferences>({
       syncedPrefs,
       save: async (payload) => {
-        const res = await api.updateAccessibilityPreferences(payload);
+        const res = await updateAccessibilityPreferences(payload);
         return {
           requireAltText: res.requireAltText,
           autoplayGifs: res.autoplayGifs,

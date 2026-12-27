@@ -58,25 +58,24 @@ import {
   SettingsDialogContent,
 } from '@/components/ui/dialog';
 import type { ToastVariant } from '@/components/ui/toast';
-import {
-  ApiError,
-  api,
-  type BlockedUserItem,
-  type HiddenPostItem,
-  type MutedThreadItem,
-  type MutedUserItem,
-  type MutedWordAction,
-  type MutedWordActorScope,
-  type MutedWordContext,
-  type MutedWordItem,
-  type MutedWordTarget,
-  type MyReportCounts,
-  type MyReportItem,
-  type PostSubscriptionPolicy,
-  type ReportStatus,
-  type ReportTargetType,
-  type UserProfile,
+import type {
+  BlockedUserItem,
+  HiddenPostItem,
+  MutedThreadItem,
+  MutedUserItem,
+  MutedWordAction,
+  MutedWordActorScope,
+  MutedWordContext,
+  MutedWordItem,
+  MutedWordTarget,
+  MyReportCounts,
+  MyReportItem,
+  PostSubscriptionPolicy,
+  ReportStatus,
+  ReportTargetType,
+  UserProfile,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
   emitSafetySyncForCsvImport,
   getEffectiveImportChanges,
@@ -88,6 +87,21 @@ import {
   formatExportCooldown,
 } from '@/lib/exportApi';
 import { MUTE_DURATION_OPTIONS } from '@/lib/muteOptions';
+import {
+  createMutedWord,
+  deleteMutedWord,
+  listBlockedUsers,
+  listHiddenPosts,
+  listMutedThreads,
+  listMutedUsers,
+  listMutedWords,
+  listMyReports,
+  unblockUser,
+  unhidePost,
+  unmuteThread,
+  unmuteUser,
+  updateMutedWord,
+} from '@/lib/safetyApi';
 import {
   createInitialLazySafetyListStates,
   DEFAULT_TAB_BY_SAFETY_GROUP,
@@ -420,7 +434,7 @@ function MyReportsTabSection({
       }
       setError(null);
       try {
-        const res = await api.listMyReports({
+        const res = await listMyReports({
           status: nextStatus,
           limit: MY_REPORTS_PAGE_SIZE,
           offset,
@@ -839,7 +853,7 @@ export function SafetyListsPanel({
       try {
         switch (key) {
           case 'blocks': {
-            const blocksRes = await api.listBlockedUsers();
+            const blocksRes = await listBlockedUsers();
             if (
               sessionVersionRef.current !== sessionVersion ||
               requestSeqRef.current[key] !== seq
@@ -850,7 +864,7 @@ export function SafetyListsPanel({
             break;
           }
           case 'mutes': {
-            const mutesRes = await api.listMutedUsers();
+            const mutesRes = await listMutedUsers();
             if (
               sessionVersionRef.current !== sessionVersion ||
               requestSeqRef.current[key] !== seq
@@ -861,7 +875,7 @@ export function SafetyListsPanel({
             break;
           }
           case 'words': {
-            const wordsRes = await api.listMutedWords();
+            const wordsRes = await listMutedWords();
             if (
               sessionVersionRef.current !== sessionVersion ||
               requestSeqRef.current[key] !== seq
@@ -878,7 +892,7 @@ export function SafetyListsPanel({
             break;
           }
           case 'threads': {
-            const threadsRes = await api.listMutedThreads({
+            const threadsRes = await listMutedThreads({
               limit: 20,
               offset: 0,
             });
@@ -894,7 +908,7 @@ export function SafetyListsPanel({
             break;
           }
           case 'hidden_posts': {
-            const hiddenPostsRes = await api.listHiddenPosts({
+            const hiddenPostsRes = await listHiddenPosts({
               limit: 20,
               offset: 0,
             });
@@ -1045,7 +1059,7 @@ export function SafetyListsPanel({
   const handleUnblock = (targetUser: BlockedUserItem) =>
     handleRemoveSafetyUser({
       targetUser,
-      removeRequest: (userId) => api.unblockUser(userId),
+      removeRequest: (userId) => unblockUser(userId),
       removeFromList: (userId) =>
         setBlocks((prev) => prev.filter((item) => item.id !== userId)),
       syncAction: 'unblock',
@@ -1056,7 +1070,7 @@ export function SafetyListsPanel({
   const handleUnmute = (targetUser: MutedUserItem) =>
     handleRemoveSafetyUser({
       targetUser,
-      removeRequest: (userId) => api.unmuteUser(userId),
+      removeRequest: (userId) => unmuteUser(userId),
       removeFromList: (userId) =>
         setMutes((prev) => prev.filter((item) => item.id !== userId)),
       syncAction: 'unmute',
@@ -1119,8 +1133,8 @@ export function SafetyListsPanel({
         durationHours: wordDurationHours,
       };
       const res = editingRule
-        ? await api.updateMutedWord(editingRule.id, payload)
-        : await api.createMutedWord(payload);
+        ? await updateMutedWord(editingRule.id, payload)
+        : await createMutedWord(payload);
 
       setMutedWords((prev) => [
         res.rule,
@@ -1168,7 +1182,7 @@ export function SafetyListsPanel({
     setWordFormError(null);
     setConfirmError(null);
     try {
-      await api.deleteMutedWord(rule.id);
+      await deleteMutedWord(rule.id);
       setMutedWords((prev) => prev.filter((item) => item.id !== rule.id));
       if (editingRuleId === rule.id) {
         resetWordForm();
@@ -1224,7 +1238,7 @@ export function SafetyListsPanel({
     setBusyId(thread.rootPostId);
     setError(null);
     try {
-      const res = await api.unmuteThread(thread.rootPostId);
+      const res = await unmuteThread(thread.rootPostId);
       setMutedThreads((prev) =>
         prev.filter((item) => item.rootPostId !== thread.rootPostId),
       );
@@ -1250,7 +1264,7 @@ export function SafetyListsPanel({
     setLoadingMoreThreads(true);
     setError(null);
     try {
-      const res = await api.listMutedThreads({
+      const res = await listMutedThreads({
         limit: 20,
         offset: mutedThreads.length,
       });
@@ -1275,7 +1289,7 @@ export function SafetyListsPanel({
     setBusyId(item.postId);
     setError(null);
     try {
-      await api.unhidePost(item.postId);
+      await unhidePost(item.postId);
       setHiddenPosts((prev) =>
         prev.filter((entry) => entry.postId !== item.postId),
       );
@@ -1298,7 +1312,7 @@ export function SafetyListsPanel({
     setLoadingMoreHiddenPosts(true);
     setError(null);
     try {
-      const res = await api.listHiddenPosts({
+      const res = await listHiddenPosts({
         limit: 20,
         offset: hiddenPosts.length,
       });

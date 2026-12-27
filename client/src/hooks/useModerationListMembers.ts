@@ -4,12 +4,15 @@ import type {
   ModerationListToastTone,
 } from '@/hooks/useModerationListShareLink';
 import { useUserCandidateSearch } from '@/hooks/useUserCandidateSearch';
+import type { MentionCandidateItem, ModerationListMemberItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
-  ApiError,
-  api,
-  type MentionCandidateItem,
-  type ModerationListMemberItem,
-} from '@/lib/api';
+  addModerationListMember,
+  checkModerationListMembers,
+  listModerationListMembers,
+  removeModerationListMember,
+} from '@/lib/moderationListsApi';
+import { searchMentionCandidates } from '@/lib/userApi';
 
 export interface ModerationListMembersCopy {
   loadError?: string;
@@ -23,19 +26,19 @@ export interface ModerationListMembersCopy {
 }
 
 export interface ModerationListMembersApiDeps {
-  listMembers: typeof api.listModerationListMembers;
-  checkMembers: typeof api.checkModerationListMembers;
-  searchCandidates: typeof api.searchMentionCandidates;
-  addMember: typeof api.addModerationListMember;
-  removeMember: typeof api.removeModerationListMember;
+  listMembers: typeof listModerationListMembers;
+  checkMembers: typeof checkModerationListMembers;
+  searchCandidates: typeof searchMentionCandidates;
+  addMember: typeof addModerationListMember;
+  removeMember: typeof removeModerationListMember;
 }
 
 const DEFAULT_API_DEPS: ModerationListMembersApiDeps = {
-  listMembers: api.listModerationListMembers,
-  checkMembers: api.checkModerationListMembers,
-  searchCandidates: api.searchMentionCandidates,
-  addMember: api.addModerationListMember,
-  removeMember: api.removeModerationListMember,
+  listMembers: listModerationListMembers,
+  checkMembers: checkModerationListMembers,
+  searchCandidates: searchMentionCandidates,
+  addMember: addModerationListMember,
+  removeMember: removeModerationListMember,
 };
 
 export interface ModerationListMembersSnapshot {
@@ -473,7 +476,7 @@ export function useModerationListMembers({
     (query: string, limit: number) =>
       controllerRef.current
         ? controllerRef.current.fetchCandidatesWithMembership(query, limit)
-        : api.searchMentionCandidates(query, limit),
+        : searchMentionCandidates(query, limit),
     [],
   );
 

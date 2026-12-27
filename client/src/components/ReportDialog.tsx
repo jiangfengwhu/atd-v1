@@ -10,12 +10,9 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/input';
-import {
-  ApiError,
-  api,
-  type ReportReasonCategory,
-  type ReportTargetType,
-} from '@/lib/api';
+import type { ReportReasonCategory, ReportTargetType } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import { blockUser, muteUser, submitReport } from '@/lib/safetyApi';
 import { emitSafetySync } from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
 
@@ -96,7 +93,7 @@ export function ReportDialog({
     setError(null);
     setSubmitting(true);
     try {
-      const res = await api.submitReport({
+      const res = await submitReport({
         targetType: target.targetType,
         targetId: target.targetId,
         reasonCategory: reason,
@@ -118,7 +115,7 @@ export function ReportDialog({
     setActionBusy('mute');
     setError(null);
     try {
-      await api.muteUser(target.targetAuthorId, { muteNotifications: true });
+      await muteUser(target.targetAuthorId, { muteNotifications: true });
       emitSafetySync({
         userId: target.targetAuthorId,
         action: 'mute',
@@ -142,7 +139,7 @@ export function ReportDialog({
     setActionBusy('block');
     setError(null);
     try {
-      await api.blockUser(target.targetAuthorId);
+      await blockUser(target.targetAuthorId);
       emitSafetySync({
         userId: target.targetAuthorId,
         action: 'block',

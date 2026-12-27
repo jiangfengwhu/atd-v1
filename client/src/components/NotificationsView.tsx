@@ -41,15 +41,14 @@ import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import type { ShowToastFn } from '@/components/ui/toast';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
-import {
-  ApiError,
-  api,
-  type NotificationActorSummary,
-  type NotificationFilteredReason,
-  type NotificationItem,
-  type NotificationType,
-  type UnreadByType,
+import type {
+  NotificationActorSummary,
+  NotificationFilteredReason,
+  NotificationItem,
+  NotificationType,
+  UnreadByType,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
   applyNotificationReadEvent,
   formatGroupedActorsHeadline,
@@ -58,12 +57,21 @@ import {
   isGroupedNotificationCard,
   mergeIncomingNotification,
 } from '@/lib/notificationGrouping';
+import {
+  approveFilteredNotification,
+  clearFilteredNotifications,
+  dismissFilteredNotification,
+  listNotificationGroupActors,
+  listNotifications,
+  markNotificationsRead,
+} from '@/lib/notificationsApi';
 import { realtimeClient } from '@/lib/realtime';
 import {
   createDebouncedTask,
   resolveIncomingNotificationUnreadCount,
   shouldSyncNotificationUnread,
 } from '@/lib/realtime-unread-sync';
+import { muteThread, unmuteThread } from '@/lib/safetyApi';
 import {
   emitSafetySync,
   isBulkSafetyImportAction,
@@ -72,6 +80,7 @@ import {
   isThreadMuteSafetyAction,
   useSafetySync,
 } from '@/lib/safetySync';
+import { approveFollowRequest, rejectFollowRequest } from '@/lib/userApi';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 type FilterType = 'all' | 'filtered' | NotificationType;
@@ -482,7 +491,7 @@ export function NotificationsView({
   const createNotificationsPageFetcher = React.useCallback(
     (selectedFilter: FilterType) =>
       async (offset: number, limit: number, isCurrent: () => boolean) => {
-        const res = await api.listNotifications({
+        const res = await listNotifications({
           type: selectedFilter,
           limit,
           offset,
@@ -692,7 +701,7 @@ export function NotificationsView({
     setMutingThreadId(item.id);
     setActionError(null);
     try {
-      const res = await api.muteThread(targetPostId);
+      const res = await muteThread(targetPostId);
       if (!isMountedRef.current) return;
       setNotifications((prev) =>
         prev.filter((n) => {
@@ -732,7 +741,7 @@ export function NotificationsView({
     setUndoingThreadMute(true);
     setActionError(null);
     try {
-      const res = await api.unmuteThread(targetRootId);
+      const res = await unmuteThread(targetRootId);
       if (!isMountedRef.current) return;
       setLastMutedThread(null);
       setUnreadCount(res.unreadCount);
@@ -780,7 +789,7 @@ export function NotificationsView({
     setMarkingCategory(true);
     setActionError(null);
     try {
-      const res = await api.markNotificationsRead({ type: targetCategory });
+      const res = await markNotificationsRead({ type: targetCategory });
       if (!isMountedRef.current) return;
       categoryReadVersionRef.current[targetCategory] =
         (categoryReadVersionRef.current[targetCategory] ?? 0) + 1;
@@ -807,7 +816,7 @@ export function NotificationsView({
     setMarkingAll(true);
     setActionError(null);
     try {
-      const res = await api.markNotificationsRead({ all: true });
+      const res = await markNotificationsRead({ all: true });
       if (!isMountedRef.current) return;
       allReadVersionRef.current += 1;
       setNotifications((prev) =>
@@ -854,7 +863,7 @@ export function NotificationsView({
         (isGroupedNotificationCard(item) || (item.notificationCount ?? 1) > 1);
 
       try {
-        const res = await api.markNotificationsRead(
+        const res = await markNotificationsRead(
           useGroupRead && item.groupKey
             ? { groupKey: item.groupKey }
             : { ids: [item.id] },
@@ -907,7 +916,7 @@ export function NotificationsView({
       });
 
       try {
-        const res = await api.listNotificationGroupActors(groupKey, {
+        const res = await listNotificationGroupActors(groupKey, {
           limit: EXPANDED_ACTORS_PAGE_SIZE,
           offset,
         });
@@ -1024,8 +1033,8 @@ export function NotificationsView({
     try {
       const res =
         decision === 'approve'
-          ? await api.approveFollowRequest(requesterId)
-          : await api.rejectFollowRequest(requesterId);
+          ? await approveFollowRequest(requesterId)
+          : await rejectFollowRequest(requesterId);
       if (!isMountedRef.current) return;
 
       const nextStatus = decision === 'approve' ? 'approved' : 'rejected';
@@ -1125,7 +1134,7 @@ export function NotificationsView({
 
   const handleApproveFilteredNotification = (item: NotificationItem) =>
     runFilteredNotificationAction(item, 'approve', {
-      execute: (id) => api.approveFilteredNotification(id),
+      execute: (id) => approveFilteredNotification(id),
       onSuccess: (res) => {
         setUnreadCount(res.unreadCount);
         setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
@@ -1137,7 +1146,7 @@ export function NotificationsView({
 
   const handleDismissFilteredNotification = (item: NotificationItem) =>
     runFilteredNotificationAction(item, 'dismiss', {
-      execute: (id) => api.dismissFilteredNotification(id),
+      execute: (id) => dismissFilteredNotification(id),
       onSuccess: () => {
         onToast?.('已忽略该通知', 'info');
       },
@@ -1166,7 +1175,7 @@ export function NotificationsView({
     setClearFilteredError(null);
     setActionError(null);
     try {
-      await api.clearFilteredNotifications();
+      await clearFilteredNotifications();
       if (!isMountedRef.current) return;
       setNotifications([]);
       setNotificationsTotal(0);

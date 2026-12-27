@@ -16,18 +16,21 @@ import {
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
-import {
-  ApiError,
-  api,
-  type EndorsedAccountItem,
-  type FollowUserItem,
-} from '@/lib/api';
+import type { EndorsedAccountItem, FollowUserItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
   ENDORSED_ACCOUNTS_UPDATED_EVENT,
   type EndorsedAccountsUpdatedEventDetail,
   emitEndorsedAccountsUpdated,
   filterEndorseCandidates,
 } from '@/lib/endorsedAccountsEvents';
+import {
+  endorseUser,
+  getFollows,
+  getMyEndorsements,
+  reorderEndorsedAccounts,
+  unendorseUser,
+} from '@/lib/userApi';
 
 export {
   ENDORSED_ACCOUNTS_UPDATED_EVENT,
@@ -88,7 +91,7 @@ export function EndorsedAccountsManager({
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getMyEndorsements();
+      const res = await getMyEndorsements();
       if (!isMountedRef.current) return;
       setAccounts(res.endorsedAccounts);
     } catch (err) {
@@ -112,7 +115,7 @@ export function EndorsedAccountsManager({
       setCandidatesLoading(true);
       setCandidatesError(null);
       try {
-        const res = await api.getFollows(
+        const res = await getFollows(
           userId,
           'following',
           CANDIDATE_FETCH_LIMIT,
@@ -195,7 +198,7 @@ export function EndorsedAccountsManager({
     setBusyUserId(candidate.id);
     setError(null);
     try {
-      const res = await api.endorseUser(candidate.id);
+      const res = await endorseUser(candidate.id);
       if (!isMountedRef.current) return;
       syncUpdatedAccounts(res.endorsedAccounts);
       onToast?.(`已推荐 ${candidate.nickname} 到个人主页`, 'success');
@@ -217,7 +220,7 @@ export function EndorsedAccountsManager({
     setBusyUserId(target.id);
     setError(null);
     try {
-      const res = await api.unendorseUser(target.id);
+      const res = await unendorseUser(target.id);
       if (!isMountedRef.current) return;
       syncUpdatedAccounts(res.endorsedAccounts);
       onToast?.(`已取消推荐 ${target.nickname}`, 'success');
@@ -253,7 +256,7 @@ export function EndorsedAccountsManager({
     setError(null);
     setAccounts(nextOrder);
     try {
-      const res = await api.reorderEndorsedAccounts(
+      const res = await reorderEndorsedAccounts(
         nextOrder.map((item) => item.id),
       );
       if (!isMountedRef.current) return;

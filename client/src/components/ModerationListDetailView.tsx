@@ -29,14 +29,17 @@ import {
   executeModerationListUnsubscribe,
   useModerationListShareLink,
 } from '@/hooks/useModerationListShareLink';
-import {
-  ApiError,
-  api,
-  type ModerationListActionMode,
-  type ModerationListItem,
-  type UserProfile,
+import type {
+  ModerationListActionMode,
+  ModerationListItem,
+  UserProfile,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
+import {
+  getModerationList,
+  listModerationListMembers,
+} from '@/lib/moderationListsApi';
 import { cn } from '@/lib/utils';
 
 const MEMBERS_PAGE_SIZE = 20;
@@ -123,8 +126,8 @@ export function ModerationListDetailView({
     setError(null);
     try {
       const [detailRes, membersRes] = await Promise.all([
-        api.getModerationList(listId),
-        api.listModerationListMembers(listId, {
+        getModerationList(listId),
+        listModerationListMembers(listId, {
           limit: MEMBERS_PAGE_SIZE,
           offset: 0,
         }),

@@ -31,17 +31,23 @@ import {
   useFollowToggle,
 } from '@/hooks/useFollowToggle';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
-import {
-  ApiError,
-  api,
-  type PostInteractionTab,
-  type PostInteractionUserItem,
-  type PostItem,
-  type PostQuoteInteractionItem,
-  type QuotedPostSummary,
-  type UserProfile,
+import type {
+  PostInteractionTab,
+  PostInteractionUserItem,
+  PostItem,
+  PostQuoteInteractionItem,
+  QuotedPostSummary,
+  UserProfile,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
+import {
+  detachQuote,
+  getPostLikes,
+  getPostQuotes,
+  getPostReposts,
+  restoreQuote,
+} from '@/lib/feedApi';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 const INTERACTIONS_PAGE_SIZE = 20;
@@ -96,7 +102,7 @@ export function PostInteractionsDialog({
     getId: (item) => item.id,
     fetchPage: async (offset, limit) => {
       if (!postId) return { items: [], total: 0, hasMore: false };
-      return api.getPostLikes(postId, { limit, offset });
+      return getPostLikes(postId, { limit, offset });
     },
     defaultErrorMessage: '加载点赞列表失败，请稍后重试',
   });
@@ -106,7 +112,7 @@ export function PostInteractionsDialog({
     getId: (item) => item.id,
     fetchPage: async (offset, limit) => {
       if (!postId) return { items: [], total: 0, hasMore: false };
-      return api.getPostReposts(postId, { limit, offset });
+      return getPostReposts(postId, { limit, offset });
     },
     defaultErrorMessage: '加载转发列表失败，请稍后重试',
   });
@@ -116,7 +122,7 @@ export function PostInteractionsDialog({
     getId: (item) => item.id,
     fetchPage: async (offset, limit) => {
       if (!postId) return { items: [], total: 0, hasMore: false };
-      return api.getPostQuotes(postId, { limit, offset });
+      return getPostQuotes(postId, { limit, offset });
     },
     defaultErrorMessage: '加载引用列表失败，请稍后重试',
   });
@@ -274,9 +280,9 @@ export function PostInteractionsDialog({
       try {
         let restoredQuotedPost: QuotedPostSummary | undefined;
         if (nextDetached) {
-          await api.detachQuote(postId, quote.id);
+          await detachQuote(postId, quote.id);
         } else {
-          const res = await api.restoreQuote(postId, quote.id);
+          const res = await restoreQuote(postId, quote.id);
           restoredQuotedPost = res.quotedPost;
         }
         quotesList.setItems((prev) =>
