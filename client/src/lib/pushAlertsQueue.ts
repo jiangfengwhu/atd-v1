@@ -1,15 +1,14 @@
 import type { PushAlertKey, PushAlerts } from '@/lib/api';
+import {
+  createSerialOptimisticQueue,
+  type SerialOptimisticQueueState,
+} from '@/lib/serialOptimisticQueue';
 
 export type SavingPushAlertKeys = Partial<Record<PushAlertKey, boolean>>;
 
 export interface PushAlertsControllerState {
   alerts: PushAlerts;
   savingKeys: SavingPushAlertKeys;
-}
-
-interface PendingPushAlertTask {
-  key: PushAlertKey;
-  targetValue: boolean;
 }
 
 export interface PushAlertsControllerOptions {
@@ -32,106 +31,44 @@ export interface PushAlertsController {
   getState: () => PushAlertsControllerState;
 }
 
+function toPushAlertsState(
+  state: SerialOptimisticQueueState<PushAlerts>,
+): PushAlertsControllerState {
+  return {
+    alerts: state.value,
+    savingKeys: state.savingKeys,
+  };
+}
+
 export function createPushAlertsController(
   options: PushAlertsControllerOptions,
 ): PushAlertsController {
-  let committed: PushAlerts = { ...options.initialAlerts };
-  let inFlight: PendingPushAlertTask | null = null;
-  const queue: PendingPushAlertTask[] = [];
-  let sessionId = 0;
-
-  const computeState = (): PushAlertsControllerState => {
-    const alerts: PushAlerts = { ...committed };
-    const savingKeys: SavingPushAlertKeys = {};
-
-    if (inFlight) {
-      alerts[inFlight.key] = inFlight.targetValue;
-      savingKeys[inFlight.key] = true;
-    }
-
-    for (const task of queue) {
-      alerts[task.key] = task.targetValue;
-      savingKeys[task.key] = true;
-    }
-
-    return { alerts, savingKeys };
-  };
-
-  const emit = () => {
-    options.onStateChange(computeState());
-  };
-
-  const drain = async () => {
-    if (inFlight) return;
-
-    while (queue.length > 0) {
-      const task = queue.shift();
-      if (!task) break;
-
-      inFlight = task;
-      const activeSessionId = sessionId;
-      const patch: Partial<PushAlerts> = { [task.key]: task.targetValue };
-
-      try {
-        const saved = await options.saveAlert(
-          patch,
-          task.key,
-          task.targetValue,
-        );
-        if (activeSessionId !== sessionId) {
-          return;
-        }
-        committed = { ...saved };
-        inFlight = null;
-        options.onCommitted?.({ ...committed });
-        emit();
-      } catch (error) {
-        if (activeSessionId !== sessionId) {
-          return;
-        }
-        inFlight = null;
-        emit();
-        options.onError?.(error, task.key);
-      }
-    }
-  };
-
-  const enqueueValue = (key: PushAlertKey, value: boolean): boolean => {
-    if (options.canEnqueue && !options.canEnqueue()) {
-      return false;
-    }
-    if (inFlight?.key === key || queue.some((item) => item.key === key)) {
-      return false;
-    }
-    const currentValue = computeState().alerts[key];
-    if (currentValue === value) {
-      return false;
-    }
-
-    queue.push({ key, targetValue: value });
-    emit();
-    void drain();
-    return true;
-  };
+  const queue = createSerialOptimisticQueue<PushAlerts, Partial<PushAlerts>>({
+    initialValue: options.initialAlerts,
+    buildPayload: (_committed, key, targetValue) => ({
+      [key]: targetValue,
+    }),
+    save: options.saveAlert,
+    onStateChange: (state) => {
+      options.onStateChange(toPushAlertsState(state));
+    },
+    canEnqueue: options.canEnqueue,
+    onCommitted: options.onCommitted,
+    onError: options.onError,
+  });
 
   return {
     toggle(key: PushAlertKey): boolean {
-      const currentValue = computeState().alerts[key];
-      return enqueueValue(key, !currentValue);
+      const currentValue = queue.getState().value[key];
+      return queue.setValue(key, !currentValue);
     },
 
-    setValue: enqueueValue,
+    setValue: queue.setValue,
 
     reset(nextAlerts?: PushAlerts) {
-      sessionId += 1;
-      if (nextAlerts) {
-        committed = { ...nextAlerts };
-      }
-      inFlight = null;
-      queue.length = 0;
-      emit();
+      queue.reset(nextAlerts);
     },
 
-    getState: computeState,
+    getState: () => toPushAlertsState(queue.getState()),
   };
 }
