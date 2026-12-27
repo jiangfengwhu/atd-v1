@@ -903,6 +903,10 @@ function DiscoverSidebarInner({
         onSelectRecentSearch={onSelectRecentSearch}
         onRemoveRecentSearch={onRemoveRecentSearch}
         onClearRecentSearches={onClearRecentSearches}
+        onSelectSuggestedUser={(suggestedUser) =>
+          cardProps.onOpenUserProfile(suggestedUser.id)
+        }
+        onSelectSuggestedTopic={(tag) => cardProps.onSelectTag(tag)}
         canSaveCurrentSearch={canSaveCurrentSearch}
         isCurrentSearchSaved={isCurrentSearchSaved}
         saveCurrentSearchPending={saveCurrentSearchPending}

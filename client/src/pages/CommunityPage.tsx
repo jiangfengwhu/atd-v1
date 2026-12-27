@@ -152,6 +152,7 @@ import {
   buildFeedHref,
   buildModerationListHref,
   buildPostHref,
+  buildSearchBrowserUrl,
   buildStarterPackHref,
   buildStarterPacksIndexHref,
   buildTopicsIndexHref,
@@ -166,6 +167,7 @@ import {
   resolveCommunityPageTitle,
   resolvePaginationLinks,
   resolveRobotsDirective,
+  type SearchTab,
 } from '@/lib/routes';
 import { hidePost, unhidePost } from '@/lib/safetyApi';
 import {
@@ -253,6 +255,11 @@ const ActiveFeedFilterBar = React.lazy(() =>
 const FeedEmptyState = React.lazy(() =>
   import('@/components/FeedEmptyState').then((m) => ({
     default: m.FeedEmptyState,
+  })),
+);
+const SearchResultsView = React.lazy(() =>
+  import('@/components/SearchResultsView').then((m) => ({
+    default: m.SearchResultsView,
   })),
 );
 const CommunitySecondaryViews = React.lazy(() =>
@@ -424,6 +431,9 @@ export function CommunityPage() {
     [initialRoute.query],
   );
   const [activeQuery, setActiveQuery] = React.useState(initialRoute.query);
+  const [searchTab, setSearchTab] = React.useState<SearchTab>(
+    initialRoute.searchTab,
+  );
   const [authorFilter, setAuthorFilter] = React.useState(initialRoute.author);
   const [sinceFilter, setSinceFilter] = React.useState(initialRoute.since);
   const [untilFilter, setUntilFilter] = React.useState(initialRoute.until);
@@ -686,6 +696,8 @@ export function CommunityPage() {
   activeListIdRef.current = activeListId;
   const activeQueryRef = React.useRef<string>(activeQuery);
   activeQueryRef.current = activeQuery;
+  const searchTabRef = React.useRef<SearchTab>(searchTab);
+  searchTabRef.current = searchTab;
   const authorFilterRef = React.useRef<string>(authorFilter);
   authorFilterRef.current = authorFilter;
   const sinceFilterRef = React.useRef<string>(sinceFilter);
@@ -801,6 +813,18 @@ export function CommunityPage() {
         setActiveListId(parsed.listId);
         setSort(parsed.sort);
         setPage(parsed.page);
+      } else if (parsed.view === 'search') {
+        searchDraftStore.setDraft(parsed.query);
+        setActiveQuery(parsed.query);
+        setSearchTab(parsed.searchTab);
+        setAuthorFilter(parsed.author);
+        setSinceFilter(parsed.since);
+        setUntilFilter(parsed.until);
+        setLangFilter(parsed.lang);
+        setActiveTag('');
+        setActiveListId('');
+        setSort(parsed.sort);
+        setPage(parsed.page);
       } else if (parsed.view === 'topics') {
         setTopicsPage(parsed.page);
       } else if (parsed.view === 'starter_packs') {
@@ -867,9 +891,12 @@ export function CommunityPage() {
     }
   }, []);
 
-  const isDiscoverVisible = activeNav === 'feed' || discoverDrawerOpen;
+  const isDiscoverVisible =
+    activeNav === 'feed' || activeNav === 'search' || discoverDrawerOpen;
   const isDiscoverUsersVisible =
-    (isDesktopDiscoverViewport && activeNav === 'feed') || discoverDrawerOpen;
+    (isDesktopDiscoverViewport &&
+      (activeNav === 'feed' || activeNav === 'search')) ||
+    discoverDrawerOpen;
 
   React.useEffect(() => {
     if (!isDiscoverVisible) return;
@@ -1490,6 +1517,7 @@ export function CommunityPage() {
       activeNav,
       siteName,
       activeTag,
+      activeQuery,
       sort,
       page,
       topicsPage,
@@ -2614,6 +2642,78 @@ export function CommunityPage() {
     handleDeleteSavedSearch,
   ]);
 
+  const navigateToSearchView = React.useCallback(
+    (overrides?: {
+      query?: string;
+      tab?: SearchTab;
+      author?: string;
+      since?: string;
+      until?: string;
+      lang?: string;
+      sort?: FeedSort;
+    }) => {
+      const nextQuery =
+        overrides && 'query' in overrides
+          ? (overrides.query ?? '')
+          : activeQueryRef.current;
+      const nextTab = overrides?.tab ?? searchTabRef.current ?? 'all';
+      const nextAuthor =
+        overrides && 'author' in overrides
+          ? (overrides.author ?? '')
+          : authorFilterRef.current;
+      const nextSince =
+        overrides && 'since' in overrides
+          ? (overrides.since ?? '')
+          : sinceFilterRef.current;
+      const nextUntil =
+        overrides && 'until' in overrides
+          ? (overrides.until ?? '')
+          : untilFilterRef.current;
+      const nextLang =
+        overrides && 'lang' in overrides
+          ? (overrides.lang ?? '')
+          : langFilterRef.current;
+      const nextSort = overrides?.sort ?? sortRef.current;
+
+      setPage(1);
+      setActiveNav('search');
+      setSearchTab(nextTab);
+      setViewingUserId(null);
+      setDetailPostId(null);
+      setAccountMenuOpen(false);
+      setActiveTag('');
+      setActiveListId('');
+      resetScrollPositionAndSnapshot();
+      syncUrl(
+        buildSearchBrowserUrl({
+          query: nextQuery,
+          tab: nextTab,
+          author: nextAuthor,
+          since: nextSince,
+          until: nextUntil,
+          lang: nextLang,
+          sort: nextSort,
+        }),
+      );
+    },
+    [resetScrollPositionAndSnapshot, syncUrl],
+  );
+
+  const handleSelectSearchTab = React.useCallback(
+    (nextTab: SearchTab) => {
+      navigateToSearchView({ tab: nextTab });
+    },
+    [navigateToSearchView],
+  );
+
+  const handleChangeSearchSort = React.useCallback(
+    (nextSort: FeedSort) => {
+      setSort(nextSort);
+      navigateToSearchView({ sort: nextSort });
+    },
+    [navigateToSearchView],
+  );
+
   const handleApplySearchSuggestion = React.useCallback(
     (item: SearchCriteria) => {
       const nextQuery = item.query.trim();
@@ -2639,19 +2739,23 @@ export function CommunityPage() {
       });
       setRecentSearches(updated);
 
-      navigateToFeedWithReset({
-        switchToFeed: true,
-        urlOverrides: {
-          tag: '',
-          query: nextQuery,
-          author: nextAuthor,
-          since: nextSince,
-          until: nextUntil,
-          lang: nextLang,
-        },
+      const hasPostSpecificCriteria = Boolean(
+        nextAuthor ||
+          nextSince ||
+          nextUntil ||
+          nextLang ||
+          /(?:^|\s)(?:from|since|until|lang|in):/i.test(nextQuery),
+      );
+      navigateToSearchView({
+        query: nextQuery,
+        tab: hasPostSpecificCriteria ? 'posts' : 'all',
+        author: nextAuthor,
+        since: nextSince,
+        until: nextUntil,
+        lang: nextLang,
       });
     },
-    [user?.id, navigateToFeedWithReset, searchDraftStore],
+    [user?.id, navigateToSearchView, searchDraftStore],
   );
 
   const handleRemoveRecentSearch = React.useCallback(
@@ -2668,23 +2772,27 @@ export function CommunityPage() {
   const handleClearActiveQueryOnEmpty = React.useCallback(() => {
     if (!activeQueryRef.current) return;
     setActiveQuery('');
+    if (activeNavRef.current === 'search') {
+      navigateToSearchView({ query: '' });
+      return;
+    }
     navigateToFeedWithReset({
       skipUrlSync: activeNavRef.current !== 'feed',
       urlOverrides: { query: '' },
     });
-  }, [navigateToFeedWithReset]);
+  }, [navigateToFeedWithReset, navigateToSearchView]);
 
   const handleSearchSubmit = React.useCallback(
     (nextQuery: string) => {
       const trimmed = nextQuery.trim();
       setActiveQuery(trimmed);
-      if (
-        trimmed ||
+      const hasStructured = Boolean(
         authorFilterRef.current ||
-        sinceFilterRef.current ||
-        untilFilterRef.current ||
-        langFilterRef.current
-      ) {
+          sinceFilterRef.current ||
+          untilFilterRef.current ||
+          langFilterRef.current,
+      );
+      if (trimmed || hasStructured) {
         setRecentSearches(
           recordRecentSearch(userRef.current?.id, {
             query: trimmed,
@@ -2695,37 +2803,97 @@ export function CommunityPage() {
           }),
         );
       }
-      navigateToFeedWithReset({
-        switchToFeed: true,
-        urlOverrides: { query: trimmed },
+      // Preserve scoped search when browsing a specific topic or custom list on feed
+      if (
+        activeNavRef.current === 'feed' &&
+        (activeTagRef.current || activeListIdRef.current)
+      ) {
+        navigateToFeedWithReset({
+          switchToFeed: true,
+          urlOverrides: { query: trimmed },
+        });
+        return;
+      }
+      if (!trimmed && !hasStructured) {
+        navigateToFeedWithReset({
+          switchToFeed: true,
+          urlOverrides: { query: '' },
+        });
+        return;
+      }
+      const hasPostOperator = /(?:^|\s)(?:from|since|until|lang|in):/i.test(
+        trimmed,
+      );
+      const targetTab: SearchTab =
+        hasStructured || hasPostOperator
+          ? 'posts'
+          : activeNavRef.current === 'search'
+            ? searchTabRef.current
+            : 'all';
+      navigateToSearchView({
+        query: trimmed,
+        tab: targetTab,
       });
     },
-    [navigateToFeedWithReset],
+    [navigateToFeedWithReset, navigateToSearchView],
   );
 
   const handleClearSearch = React.useCallback(() => {
     searchDraftStore.setDraft('');
     setActiveQuery('');
+    if (activeNavRef.current === 'search') {
+      const hasStructured = Boolean(
+        authorFilterRef.current ||
+          sinceFilterRef.current ||
+          untilFilterRef.current ||
+          langFilterRef.current,
+      );
+      if (hasStructured) {
+        navigateToSearchView({ query: '' });
+      } else {
+        navigateToFeedWithReset({
+          switchToFeed: true,
+          urlOverrides: { query: '' },
+        });
+      }
+      return;
+    }
     navigateToFeedWithReset({ urlOverrides: { query: '' } });
-  }, [navigateToFeedWithReset, searchDraftStore]);
+  }, [navigateToFeedWithReset, navigateToSearchView, searchDraftStore]);
 
   const handleClearAuthorFilter = () => {
     setAuthorFilter('');
+    if (activeNavRef.current === 'search') {
+      navigateToSearchView({ author: '' });
+      return;
+    }
     navigateToFeedWithReset({ urlOverrides: { author: '' } });
   };
 
   const handleClearSinceFilter = () => {
     setSinceFilter('');
+    if (activeNavRef.current === 'search') {
+      navigateToSearchView({ since: '' });
+      return;
+    }
     navigateToFeedWithReset({ urlOverrides: { since: '' } });
   };
 
   const handleClearUntilFilter = () => {
     setUntilFilter('');
+    if (activeNavRef.current === 'search') {
+      navigateToSearchView({ until: '' });
+      return;
+    }
     navigateToFeedWithReset({ urlOverrides: { until: '' } });
   };
 
   const handleClearLangFilter = () => {
     setLangFilter('');
+    if (activeNavRef.current === 'search') {
+      navigateToSearchView({ lang: '' });
+      return;
+    }
     navigateToFeedWithReset({ urlOverrides: { lang: '' } });
   };
 
@@ -2751,6 +2919,16 @@ export function CommunityPage() {
           }),
         );
       }
+      if (activeNavRef.current === 'search') {
+        navigateToSearchView({
+          tab: 'posts',
+          author: nextAuthor,
+          since: nextSince,
+          until: nextUntil,
+          lang: nextLang,
+        });
+        return;
+      }
       navigateToFeedWithReset({
         switchToFeed: true,
         urlOverrides: {
@@ -2761,7 +2939,7 @@ export function CommunityPage() {
         },
       });
     },
-    [navigateToFeedWithReset],
+    [navigateToFeedWithReset, navigateToSearchView],
   );
 
   const hasNonTagFilters = Boolean(
@@ -3756,7 +3934,9 @@ export function CommunityPage() {
   const isDiscoverSidebarMounted =
     isDesktopDiscoverViewport &&
     (activeNav === 'feed' ||
-      (activeNav === 'post' && returnRoute.view === 'feed'));
+      activeNav === 'search' ||
+      (activeNav === 'post' &&
+        (returnRoute.view === 'feed' || returnRoute.view === 'search')));
 
   const nextPageHref = React.useMemo(() => {
     if (
@@ -4954,6 +5134,10 @@ export function CommunityPage() {
                       onSelectRecentSearch={handleApplySearchSuggestion}
                       onRemoveRecentSearch={handleRemoveRecentSearch}
                       onClearRecentSearches={handleClearRecentSearches}
+                      onSelectSuggestedUser={(suggestedUser) =>
+                        goUserProfile(suggestedUser.id)
+                      }
+                      onSelectSuggestedTopic={selectTopicTag}
                       canSaveCurrentSearch={hasNonTagFilters}
                       isCurrentSearchSaved={Boolean(matchedSavedSearch)}
                       saveCurrentSearchPending={
@@ -5289,6 +5473,101 @@ export function CommunityPage() {
                   </div>
                 )}
 
+                {activeNav === 'search' && (
+                  <React.Suspense fallback={<ViewFallback />}>
+                    <SearchResultsView
+                      query={activeQuery}
+                      activeTab={searchTab}
+                      authorFilter={authorFilter}
+                      sinceFilter={sinceFilter}
+                      untilFilter={untilFilter}
+                      langFilter={langFilter}
+                      sort={sort}
+                      isAuthenticated={Boolean(user)}
+                      currentUserId={user?.id ?? null}
+                      authRevision={authRevision}
+                      isCurrentSearchSaved={Boolean(matchedSavedSearch)}
+                      saveCurrentSearchDisabled={
+                        saveSearchPending ||
+                        Boolean(
+                          matchedSavedSearch &&
+                            deletingSavedSearchId === matchedSavedSearch.id,
+                        )
+                      }
+                      mobileSearchBoxProps={{
+                        draftStore: searchDraftStore,
+                        inputRef: mobileSearchInputRef,
+                        activeQuery,
+                        authorFilter,
+                        sinceFilter,
+                        untilFilter,
+                        langFilter,
+                        isAuthenticated: Boolean(user),
+                        savedSearches,
+                        savedSearchesLoading,
+                        savedSearchesError,
+                        onRetrySavedSearches: loadSavedSearches,
+                        recentSearches,
+                        onSelectSavedSearch: handleApplySearchSuggestion,
+                        onDeleteSavedSearch: handleDeleteSavedSearch,
+                        deletingSavedSearchId,
+                        onSelectRecentSearch: handleApplySearchSuggestion,
+                        onRemoveRecentSearch: handleRemoveRecentSearch,
+                        onClearRecentSearches: handleClearRecentSearches,
+                        onSelectSuggestedUser: (suggestedUser) =>
+                          goUserProfile(suggestedUser.id),
+                        onSelectSuggestedTopic: selectTopicTag,
+                        canSaveCurrentSearch: hasNonTagFilters,
+                        isCurrentSearchSaved: Boolean(matchedSavedSearch),
+                        saveCurrentSearchPending:
+                          saveSearchPending ||
+                          Boolean(
+                            matchedSavedSearch &&
+                              deletingSavedSearchId === matchedSavedSearch.id,
+                          ),
+                        onToggleSaveCurrentSearch:
+                          handleToggleSaveCurrentSearch,
+                        onSearchSubmit: handleSearchSubmit,
+                        onClearSearch: handleClearSearch,
+                        onClearActiveQueryOnEmpty:
+                          handleClearActiveQueryOnEmpty,
+                        onApplyStructuredFilters: applyStructuredFilters,
+                      }}
+                      isTopicFollowed={isTopicFollowed}
+                      isTopicFollowPending={isTopicFollowPending}
+                      onToggleTopicFollow={(tag, meta) => {
+                        void toggleTopicFollow(tag, meta);
+                      }}
+                      onSelectTab={handleSelectSearchTab}
+                      onChangeSort={handleChangeSearchSort}
+                      onClearSearch={handleClearSearch}
+                      onClearAuthorFilter={handleClearAuthorFilter}
+                      onClearSinceFilter={handleClearSinceFilter}
+                      onClearUntilFilter={handleClearUntilFilter}
+                      onClearLangFilter={handleClearLangFilter}
+                      onToggleSaveCurrentSearch={handleToggleSaveCurrentSearch}
+                      onResetAllFilters={resetAllFilters}
+                      onBackToFeed={handleGoFeed}
+                      onOpenPost={openPostDetail}
+                      onOpenUserProfile={goUserProfile}
+                      onOpenTopic={selectTopicTag}
+                      onOpenCuratedList={goCuratedList}
+                      onOpenStarterPack={goStarterPack}
+                      onListSubscriptionChanged={(list, subscribed) => {
+                        setSubscribedLists((prev) =>
+                          subscribed
+                            ? prev.some((item) => item.id === list.id)
+                              ? prev
+                              : [{ ...list, isSubscribed: true }, ...prev]
+                            : prev.filter((item) => item.id !== list.id),
+                        );
+                      }}
+                      onRequireAuth={requireAuthThen}
+                      onToast={showToast}
+                    />
+                  </React.Suspense>
+                )}
+
                 {hasAnySecondaryViewMounted && (
                   <React.Suspense fallback={<ViewFallback />}>
                     <CommunitySecondaryViews
@@ -5517,7 +5796,8 @@ export function CommunityPage() {
                 ref={rightSidebarRef}
                 className={cn(
                   'hidden lg:h-full lg:shrink-0 lg:pl-6 lg:pr-8',
-                  activeNav === 'feed' && 'lg:block',
+                  (activeNav === 'feed' || activeNav === 'search') &&
+                    'lg:block',
                 )}
               >
                 <ErrorBoundary
@@ -5534,7 +5814,7 @@ export function CommunityPage() {
                   >
                     <DiscoverSidebar
                       {...sharedDiscoverCardProps}
-                      hidden={activeNav !== 'feed'}
+                      hidden={activeNav !== 'feed' && activeNav !== 'search'}
                       searchDraftStore={searchDraftStore}
                       searchInputRef={desktopSearchInputRef}
                       activeQuery={activeQuery}
