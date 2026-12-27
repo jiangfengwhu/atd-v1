@@ -358,6 +358,34 @@ export const createThread = (payload: {
     body: JSON.stringify(payload),
   });
 
+export const appendToThread = (
+  postId: string,
+  payload: {
+    posts: Array<{
+      content: string;
+      imageUrl?: string;
+      images?: Array<{ url: string; alt?: string; focus?: PostImageFocus }>;
+      tags?: string[];
+      contentWarning?: string;
+      isSensitive?: boolean;
+      hideLinkPreview?: boolean;
+      language?: PostLanguageCode | null;
+      poll?: CreatePollPayload;
+    }>;
+    language?: PostLanguageCode | null;
+  },
+) =>
+  requestJson<{
+    ok: true;
+    threadRootId: string;
+    threadCount: number;
+    post: PostItem;
+    posts: PostItem[];
+  }>(`/api/posts/${encodeURIComponent(postId)}/thread`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
 export const votePostPoll = (id: string, optionIds: string[]) =>
   requestJson<{ ok: true; poll: PollSummary }>(
     `/api/posts/${encodeURIComponent(id)}/poll/vote`,

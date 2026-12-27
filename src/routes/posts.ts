@@ -19,6 +19,7 @@ import {
   type PostLanguageCode,
   sanitizePostLanguage,
 } from '../../shared/languages';
+import { MAX_TOTAL_THREAD_POSTS } from '../../shared/post-drafts';
 import {
   ensureAdminConfig,
   getCachedSiteName,
@@ -3237,6 +3238,7 @@ postRoutes.post('/', async (c) => {
 });
 
 const MIN_THREAD_POSTS = 2;
+const MIN_THREAD_APPEND_POSTS = 1;
 const MAX_THREAD_POSTS = 10;
 
 postRoutes.post('/threads', async (c) => {
@@ -3571,6 +3573,430 @@ postRoutes.post('/threads', async (c) => {
     {
       ok: true,
       threadRootId: rootId,
+      post: createdPosts[0],
+      posts: createdPosts,
+    },
+    201,
+  );
+});
+
+postRoutes.post('/:id/thread', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再续写串联动态' }, 401);
+  }
+
+  const targetPostId = c.req.param('id');
+  const body = await c.req
+    .json<{
+      posts?: unknown;
+      language?: unknown;
+    }>()
+    .catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  const hasRequestLanguage = body.language !== undefined;
+  const threadLanguageResult = sanitizePostLanguage(body.language);
+  if (!threadLanguageResult.ok) {
+    return c.json({ error: threadLanguageResult.error }, 400);
+  }
+
+  if (
+    !Array.isArray(body.posts) ||
+    body.posts.length < MIN_THREAD_APPEND_POSTS ||
+    body.posts.length > MAX_THREAD_POSTS
+  ) {
+    return c.json(
+      {
+        error: `续写串联动态条数需在 ${MIN_THREAD_APPEND_POSTS} 到 ${MAX_THREAD_POSTS} 条之间`,
+      },
+      400,
+    );
+  }
+
+  type ThreadTargetRow = {
+    id: string;
+    author_id: string;
+    thread_root_id: string | null;
+    thread_position: number | null;
+    visibility: string | null;
+    reply_policy: string | null;
+    quote_policy: string | null;
+    language: string | null;
+  };
+
+  const targetRow = await c.env.DB.prepare(
+    `SELECT id, author_id, thread_root_id, thread_position, visibility, reply_policy, quote_policy, language
+     FROM posts
+     WHERE id = ?
+     LIMIT 1`,
+  )
+    .bind(targetPostId)
+    .first<ThreadTargetRow>();
+
+  if (!targetRow) {
+    return c.json({ error: '动态不存在' }, 404);
+  }
+
+  if (targetRow.author_id !== user.id) {
+    return c.json({ error: '仅原作者可以续写此串联动态' }, 403);
+  }
+
+  const rootId = targetRow.thread_root_id ?? targetRow.id;
+  let effectiveRoot: ThreadTargetRow = targetRow;
+  let needsRootBackfill = false;
+  let existingCount = 1;
+  let tailPostId = rootId;
+  let basePosition = targetRow.thread_position ?? 0;
+
+  if (targetRow.thread_root_id === null) {
+    needsRootBackfill = true;
+  } else {
+    const lookupStmts: D1PreparedStatement[] = [
+      c.env.DB.prepare(
+        'SELECT COUNT(*) AS cnt FROM posts WHERE thread_root_id = ?',
+      ).bind(rootId),
+      c.env.DB.prepare(
+        `SELECT id, thread_position
+         FROM posts
+         WHERE thread_root_id = ?
+         ORDER BY thread_position DESC, created_at DESC
+         LIMIT 1`,
+      ).bind(rootId),
+    ];
+    if (rootId !== targetRow.id) {
+      lookupStmts.push(
+        c.env.DB.prepare(
+          `SELECT id, author_id, thread_root_id, thread_position, visibility, reply_policy, quote_policy, language
+           FROM posts
+           WHERE id = ?
+           LIMIT 1`,
+        ).bind(rootId),
+      );
+    }
+
+    const lookupResults = await c.env.DB.batch(lookupStmts);
+    const countRow = lookupResults[0]?.results?.[0] as
+      | { cnt?: number }
+      | undefined;
+    const tailRow = lookupResults[1]?.results?.[0] as
+      | { id: string; thread_position: number | null }
+      | undefined;
+    const rootRow =
+      rootId !== targetRow.id
+        ? (lookupResults[2]?.results?.[0] as ThreadTargetRow | undefined)
+        : targetRow;
+
+    effectiveRoot = rootRow ?? targetRow;
+    if (effectiveRoot.author_id !== user.id) {
+      return c.json({ error: '仅原作者可以续写此串联动态' }, 403);
+    }
+
+    existingCount = Math.max(1, Number(countRow?.cnt ?? 1));
+    tailPostId = tailRow?.id ?? targetRow.id;
+    basePosition = tailRow?.thread_position ?? targetRow.thread_position ?? 0;
+  }
+
+  if (existingCount + body.posts.length > MAX_TOTAL_THREAD_POSTS) {
+    const remaining = Math.max(0, MAX_TOTAL_THREAD_POSTS - existingCount);
+    return c.json(
+      {
+        error:
+          remaining > 0
+            ? `单条串联最多支持 ${MAX_TOTAL_THREAD_POSTS} 条动态，当前已有 ${existingCount} 条，最多还可续写 ${remaining} 条`
+            : `单条串联已达到 ${MAX_TOTAL_THREAD_POSTS} 条上限，无法继续追加`,
+      },
+      400,
+    );
+  }
+
+  const visibility = normalizePostVisibility(effectiveRoot.visibility);
+  const replyPolicy = normalizeReplyPolicy(effectiveRoot.reply_policy);
+  const quotePolicy = normalizeQuotePolicy(effectiveRoot.quote_policy);
+  const fallbackLanguage = hasRequestLanguage
+    ? threadLanguageResult.value
+    : normalizeLanguageCode(effectiveRoot.language);
+
+  type ValidatedAppendItem = {
+    content: string;
+    images: PostImageItem[];
+    imageUrl: string;
+    tags: string[];
+    contentWarning: string;
+    isSensitive: boolean;
+    hideLinkPreview: boolean;
+    pollInput: SanitizedPollInput | null;
+    language: PostLanguageCode | null;
+    mentionTokens: string[];
+  };
+
+  const validatedItems: ValidatedAppendItem[] = [];
+  for (let i = 0; i < body.posts.length; i += 1) {
+    const rawItem = body.posts[i];
+    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+      return c.json({ error: `第 ${i + 1} 条动态格式无效` }, 400);
+    }
+    const item = rawItem as {
+      content?: unknown;
+      imageUrl?: unknown;
+      images?: unknown;
+      tags?: unknown;
+      contentWarning?: unknown;
+      isSensitive?: unknown;
+      hideLinkPreview?: unknown;
+      quotedPostId?: unknown;
+      poll?: unknown;
+      language?: unknown;
+    };
+
+    const itemResult = validatePostContentPayload(
+      {
+        ...item,
+        language:
+          item.language !== undefined ? item.language : fallbackLanguage,
+      },
+      {
+        itemNumber: i + 1,
+        allowQuote: false,
+      },
+    );
+    if (!itemResult.ok) {
+      return c.json({ error: itemResult.error }, itemResult.status);
+    }
+
+    const {
+      content,
+      images,
+      imageUrl,
+      tags,
+      contentWarning,
+      isSensitive,
+      hideLinkPreview,
+      poll: pollInput,
+      language,
+    } = itemResult.value;
+    const mentionTokens = extractMentionTokens(content);
+
+    validatedItems.push({
+      content,
+      images,
+      imageUrl,
+      tags,
+      contentWarning,
+      isSensitive,
+      hideLinkPreview,
+      pollInput,
+      language,
+      mentionTokens,
+    });
+  }
+
+  const allMentionTokens = Array.from(
+    new Set(validatedItems.flatMap((item) => item.mentionTokens)),
+  );
+  const preflightResult = await runPostPublishPreflight(c.env.DB, {
+    authorId: user.id,
+    quotedPostId: null,
+    visibility,
+    mentionTokens: allMentionTokens,
+  });
+  if (!preflightResult.ok) {
+    return c.json({ error: preflightResult.error }, preflightResult.status);
+  }
+  const { mentions: allResolvedMentions, authorIsOfficial } = preflightResult;
+  const mentionByMatchedLower = new Map<string, ResolvedMention>();
+  for (const m of allResolvedMentions) {
+    mentionByMatchedLower.set(m.matchedText.toLowerCase(), m);
+    mentionByMatchedLower.set(m.nickname.toLowerCase(), m);
+  }
+
+  const postIds = validatedItems.map(() => crypto.randomUUID());
+  const nowIso = new Date().toISOString();
+  const newThreadCount = existingCount + validatedItems.length;
+
+  let cachedUserHash: string | null = null;
+  const statements: D1PreparedStatement[] = [];
+  const createdPosts: SerializedPost[] = [];
+  const feedbackQueuePushes: FeedbackQueuePushItem[] = [];
+  const notificationItems: PostPublishNotificationItem[] = [];
+
+  if (needsRootBackfill) {
+    statements.push(
+      c.env.DB.prepare(
+        'UPDATE posts SET thread_root_id = ? WHERE id = ? AND thread_root_id IS NULL',
+      ).bind(rootId, rootId),
+    );
+  }
+
+  for (let i = 0; i < validatedItems.length; i += 1) {
+    const item = validatedItems[i];
+    const postId = postIds[i];
+    const parentPostId = i === 0 ? tailPostId : postIds[i - 1];
+    const threadPosition = basePosition + 1 + i;
+
+    const seenMentionUserIds = new Set<string>();
+    const itemMentions: ResolvedMention[] = [];
+    for (const token of item.mentionTokens) {
+      const resolved = mentionByMatchedLower.get(token.toLowerCase());
+      if (resolved && !seenMentionUserIds.has(resolved.userId)) {
+        seenMentionUserIds.add(resolved.userId);
+        itemMentions.push({ ...resolved, matchedText: token });
+      }
+    }
+
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, quoted_post_id, reply_policy, quote_policy, visibility, language, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      ).bind(
+        postId,
+        user.id,
+        item.content,
+        item.imageUrl,
+        JSON.stringify(item.images),
+        JSON.stringify(item.tags),
+        item.contentWarning,
+        item.isSensitive ? 1 : 0,
+        item.hideLinkPreview ? 1 : 0,
+        replyPolicy,
+        quotePolicy,
+        visibility,
+        item.language,
+        rootId,
+        parentPostId,
+        threadPosition,
+        nowIso,
+        nowIso,
+      ),
+      ...buildInsertPostTagsStatements(c.env.DB, postId, item.tags, nowIso, {
+        visibility,
+        authorId: user.id,
+      }),
+      ...itemMentions.map((m) =>
+        c.env.DB.prepare(
+          `INSERT OR IGNORE INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
+           VALUES (?, ?, ?, ?)`,
+        ).bind(postId, m.userId, m.matchedText, nowIso),
+      ),
+    );
+
+    let createdPoll: PollSummary | null = null;
+    if (item.pollInput) {
+      const builtPoll = buildCreatePollStatements(
+        c.env.DB,
+        postId,
+        item.pollInput,
+        nowIso,
+      );
+      createdPoll = builtPoll.summary;
+      statements.push(...builtPoll.statements);
+    }
+
+    let createdTicket: FeedbackTicketSummary | null = null;
+    const officialFeedbackMention = findOfficialFeedbackMention(
+      itemMentions,
+      user.id,
+    );
+    if (officialFeedbackMention) {
+      const builtFeedback = await buildOfficialFeedbackTicketStatements({
+        db: c.env.DB,
+        postId,
+        authorId: user.id,
+        authorNickname: user.nickname,
+        officialUserId: officialFeedbackMention.userId,
+        content: item.content,
+        nowIso,
+        cachedUserHash,
+      });
+      cachedUserHash = builtFeedback.userHash;
+      statements.push(...builtFeedback.statements);
+      createdTicket = builtFeedback.ticket;
+      feedbackQueuePushes.push(builtFeedback.feedbackQueuePush);
+    }
+
+    notificationItems.push({
+      postId,
+      content: item.content,
+      contentWarning: item.contentWarning,
+      mentions: itemMentions,
+      quotedAuthorId: null,
+    });
+
+    createdPosts.push({
+      id: postId,
+      content: item.content,
+      imageUrl: item.imageUrl,
+      images: item.images,
+      tags: item.tags,
+      contentWarning: item.contentWarning,
+      isSensitive: item.isSensitive,
+      hideLinkPreview: item.hideLinkPreview,
+      mentions: itemMentions,
+      feedbackTicket: createdTicket,
+      ...(createdPoll ? { poll: createdPoll } : {}),
+      likesCount: 0,
+      commentsCount: 0,
+      viewsCount: 0,
+      bookmarksCount: 0,
+      sharesCount: 0,
+      repostsCount: 0,
+      quotesCount: 0,
+      likedByMe: false,
+      bookmarkedByMe: false,
+      repostedByMe: false,
+      isThreadMuted: false,
+      isPinned: false,
+      quotedPost: null,
+      replyPolicy,
+      quotePolicy,
+      visibility,
+      language: item.language,
+      canReply: true,
+      replyDisabledReason: null,
+      canQuote: true,
+      quoteDisabledReason: null,
+      threadRootId: rootId,
+      parentPostId,
+      threadPosition,
+      threadCount: newThreadCount,
+      author: {
+        id: user.id,
+        nickname: user.nickname,
+        avatarSeed: user.avatarSeed,
+        avatarUrl: user.avatarUrl,
+        isOfficial: authorIsOfficial,
+      },
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      editedAt: null,
+    });
+  }
+
+  statements.push(
+    c.env.DB.prepare(
+      'UPDATE users SET posts_count = posts_count + ? WHERE id = ?',
+    ).bind(validatedItems.length, user.id),
+  );
+
+  await c.env.DB.batch(statements);
+  invalidatePublicPostCountCache();
+
+  await dispatchPostPublishSideEffects({
+    env: c.env,
+    authorId: user.id,
+    notifications: notificationItems,
+    feedbackQueuePushes,
+    backgroundContext: c,
+    notificationLabel: 'thread-append-notifications',
+  });
+
+  return c.json(
+    {
+      ok: true,
+      threadRootId: rootId,
+      threadCount: newThreadCount,
       post: createdPosts[0],
       posts: createdPosts,
     },

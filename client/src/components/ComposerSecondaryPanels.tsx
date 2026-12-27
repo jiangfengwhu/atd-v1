@@ -3,6 +3,7 @@ import {
   AtSign,
   CalendarClock,
   EyeOff,
+  Hash,
   Lock,
   Quote,
   Trash2,
@@ -30,6 +31,11 @@ export function ComposerCollapsedThreadCard({
   item,
   index,
   totalCount,
+  displayNumber,
+  displayTotal,
+  effectiveLength,
+  autoNumberSuffix,
+  exceedsLimit = false,
   imageCount,
   hasNext,
   submitting,
@@ -39,27 +45,43 @@ export function ComposerCollapsedThreadCard({
   item: ComposerThreadItemSummary;
   index: number;
   totalCount: number;
+  displayNumber?: number;
+  displayTotal?: number;
+  effectiveLength?: number;
+  autoNumberSuffix?: string;
+  exceedsLimit?: boolean;
   imageCount: number;
   hasNext: boolean;
   submitting: boolean;
   onFocus: (index: number) => void;
   onRemove: (index: number) => void;
 }) {
+  const shownNumber = displayNumber ?? index + 1;
+  const shownTotal = displayTotal ?? totalCount;
+  const shownLength = effectiveLength ?? item.content.length;
+
   return (
     <div data-testid={`composer-thread-item-${index}`} className="flex gap-2.5">
       <div className="flex flex-col items-center pt-1">
         <button
           type="button"
           onClick={() => onFocus(index)}
-          aria-label={`切换到第 ${index + 1} 条串联`}
+          aria-label={`切换到第 ${shownNumber} 条串联`}
           className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-line-strong bg-surface-subtle text-[11px] font-bold text-ink-secondary transition hover:border-accent hover:text-accent-text"
         >
-          {index + 1}
+          {shownNumber}
         </button>
         {hasNext && <div className="mt-1 w-0.5 flex-1 bg-line-strong" />}
       </div>
       <div className="min-w-0 flex-1 pb-2.5">
-        <div className="group flex items-start justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/70 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-surface">
+        <div
+          className={cn(
+            'group flex items-start justify-between gap-2 rounded-xl border px-3 py-2 text-left transition hover:border-accent/50 hover:bg-surface',
+            exceedsLimit
+              ? 'border-danger-border bg-danger-bg/40'
+              : 'border-line-subtle bg-surface-subtle/70',
+          )}
+        >
           <button
             type="button"
             onClick={() => onFocus(index)}
@@ -67,8 +89,13 @@ export function ComposerCollapsedThreadCard({
           >
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
               <span className="font-semibold text-ink-secondary">
-                串联 {index + 1}/{totalCount}
+                串联 {shownNumber}/{shownTotal}
               </span>
+              {autoNumberSuffix && (
+                <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent-text tabular-nums">
+                  +{autoNumberSuffix}
+                </span>
+              )}
               {imageCount > 0 && (
                 <span className="rounded-full bg-surface-muted px-1.5 py-0.5 text-[10px]">
                   {imageCount} 张图
@@ -84,7 +111,14 @@ export function ComposerCollapsedThreadCard({
                   CW
                 </span>
               )}
-              <span className="tabular-nums">{item.content.length}/5000</span>
+              <span
+                className={cn(
+                  'tabular-nums',
+                  exceedsLimit && 'font-semibold text-danger-fg',
+                )}
+              >
+                {shownLength}/5000
+              </span>
             </div>
             <p
               className={cn(
@@ -100,7 +134,7 @@ export function ComposerCollapsedThreadCard({
           <button
             type="button"
             data-testid={`composer-remove-thread-post-${index}`}
-            aria-label={`删除第 ${index + 1} 条串联`}
+            aria-label={`删除第 ${shownNumber} 条串联`}
             disabled={submitting}
             onClick={() => onRemove(index)}
             className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg disabled:pointer-events-none disabled:opacity-50"
@@ -116,39 +150,96 @@ export function ComposerCollapsedThreadCard({
 export function ComposerActiveThreadHeader({
   activeIndex,
   totalCount,
+  displayNumber,
+  displayTotal,
+  canRemove = true,
+  isAppendMode = false,
+  autoNumberEnabled = false,
+  onToggleAutoNumber,
+  autoNumberSuffix = '',
+  autoNumberSkippedExisting = false,
   submitting,
   onRemove,
 }: {
   activeIndex: number;
   totalCount: number;
+  displayNumber?: number;
+  displayTotal?: number;
+  canRemove?: boolean;
+  isAppendMode?: boolean;
+  autoNumberEnabled?: boolean;
+  onToggleAutoNumber?: () => void;
+  autoNumberSuffix?: string;
+  autoNumberSkippedExisting?: boolean;
   submitting: boolean;
   onRemove: (index: number) => void;
 }) {
+  const shownNumber = displayNumber ?? activeIndex + 1;
+  const shownTotal = displayTotal ?? totalCount;
+
   return (
     <div
       data-testid={`composer-thread-item-${activeIndex}`}
-      className="flex items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent-soft/40 px-3 py-1.5 text-xs"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent-soft/40 px-3 py-1.5 text-xs"
     >
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <span className="flex h-5 w-5 items-center justify-center rounded-full bg-accent text-[11px] font-bold text-accent-foreground">
-          {activeIndex + 1}
+          {shownNumber}
         </span>
         <span className="font-semibold text-accent-text">
-          正在编辑第 {activeIndex + 1} / {totalCount} 条串联
-          {activeIndex === 0 ? '（首帖）' : ''}
+          正在编辑第 {shownNumber} / {shownTotal} 条串联
+          {!isAppendMode && activeIndex === 0 ? '（首帖）' : ''}
         </span>
+        {autoNumberEnabled && autoNumberSuffix && (
+          <span
+            data-testid="composer-auto-number-preview"
+            className={cn(
+              'rounded-full px-2 py-0.5 text-[10px] font-medium tabular-nums',
+              autoNumberSkippedExisting
+                ? 'bg-surface text-ink-muted'
+                : 'bg-accent/15 text-accent-text',
+            )}
+          >
+            {autoNumberSkippedExisting
+              ? '已含显式编号，不重复追加'
+              : `发布时自动附带 ${autoNumberSuffix}`}
+          </span>
+        )}
       </div>
-      <button
-        type="button"
-        data-testid={`composer-remove-thread-post-${activeIndex}`}
-        aria-label={`删除第 ${activeIndex + 1} 条串联`}
-        disabled={submitting}
-        onClick={() => onRemove(activeIndex)}
-        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg disabled:pointer-events-none disabled:opacity-50"
-      >
-        <Trash2 className="h-3 w-3" />
-        <span>移除此条</span>
-      </button>
+      <div className="flex items-center gap-1.5">
+        {onToggleAutoNumber && (
+          <button
+            type="button"
+            data-testid="composer-thread-auto-number-toggle"
+            aria-pressed={autoNumberEnabled}
+            disabled={submitting}
+            onClick={onToggleAutoNumber}
+            title="开启后将在每条串联正文末尾自动附加「序号/总数」，已有编号时自动跳过"
+            className={cn(
+              'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition disabled:pointer-events-none disabled:opacity-50',
+              autoNumberEnabled
+                ? 'border-accent bg-accent text-accent-foreground'
+                : 'border-line-subtle bg-surface text-ink-secondary hover:border-accent/50 hover:text-accent-text',
+            )}
+          >
+            <Hash className="h-3 w-3" />
+            <span>自动编号</span>
+          </button>
+        )}
+        {canRemove && (
+          <button
+            type="button"
+            data-testid={`composer-remove-thread-post-${activeIndex}`}
+            aria-label={`删除第 ${shownNumber} 条串联`}
+            disabled={submitting}
+            onClick={() => onRemove(activeIndex)}
+            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg disabled:pointer-events-none disabled:opacity-50"
+          >
+            <Trash2 className="h-3 w-3" />
+            <span>移除此条</span>
+          </button>
+        )}
+      </div>
     </div>
   );
 }

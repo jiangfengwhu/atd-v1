@@ -4,6 +4,10 @@ import {
   type PostImageFocus,
 } from '@shared/image-focus';
 import type { PostLanguageCode } from '@shared/languages';
+import {
+  applyThreadAutoNumber,
+  MAX_DRAFT_CONTENT_LENGTH,
+} from '@shared/post-drafts';
 import type { ComposerPollOptionItem } from '@/components/ComposerPollEditor';
 import type {
   CreatePollPayload,
@@ -68,6 +72,11 @@ function validatePostItem(
   index: number,
   totalCount: number,
   requireAltText: boolean,
+  autoNumber?: {
+    enabled: boolean;
+    position: number;
+    total: number;
+  },
 ):
   | {
       ok: true;
@@ -78,12 +87,38 @@ function validatePostItem(
     }
   | { ok: false; error: string; missingAltTargetId?: string } {
   const prefix = totalCount > 1 ? `第 ${index + 1} 条动态：` : '';
-  const trimmedContent = postItem.content.trim();
-  if (!trimmedContent) {
+  const rawTrimmedContent = postItem.content.trim();
+  if (!rawTrimmedContent) {
     return { ok: false, error: `${prefix}请填写动态正文内容` };
   }
-  if (trimmedContent.length > 5000) {
-    return { ok: false, error: `${prefix}正文内容不能超过 5000 个字符` };
+  const numbered = autoNumber?.enabled
+    ? applyThreadAutoNumber(
+        rawTrimmedContent,
+        autoNumber.position,
+        autoNumber.total,
+        true,
+      )
+    : {
+        content: rawTrimmedContent,
+        suffix: '',
+        applied: false,
+        skippedExisting: false,
+      };
+  const trimmedContent = numbered.content;
+  if (trimmedContent.length > MAX_DRAFT_CONTENT_LENGTH) {
+    if (
+      numbered.applied &&
+      rawTrimmedContent.length <= MAX_DRAFT_CONTENT_LENGTH
+    ) {
+      return {
+        ok: false,
+        error: `${prefix}附加自动编号「${numbered.suffix}」后正文超过 ${MAX_DRAFT_CONTENT_LENGTH} 个字符（当前 ${trimmedContent.length}/${MAX_DRAFT_CONTENT_LENGTH}），请精简正文或关闭自动编号`,
+      };
+    }
+    return {
+      ok: false,
+      error: `${prefix}正文内容不能超过 ${MAX_DRAFT_CONTENT_LENGTH} 个字符`,
+    };
   }
 
   const postUploading = postImages.some(
@@ -199,6 +234,9 @@ export function validateAndBuildComposerPayloads(params: {
   getPostImages: (postId: string) => MediaUploadItem[];
   requireAltText: boolean;
   activeQuotedPostId: string | null;
+  threadAutoNumber?: boolean;
+  threadNumberStart?: number;
+  threadTotalCount?: number;
 }):
   | { ok: true; payloads: BuiltComposerPostPayload[] }
   | {
@@ -207,7 +245,15 @@ export function validateAndBuildComposerPayloads(params: {
       error: string;
       missingAltTargetId?: string;
     } {
-  const { posts, getPostImages, requireAltText, activeQuotedPostId } = params;
+  const {
+    posts,
+    getPostImages,
+    requireAltText,
+    activeQuotedPostId,
+    threadAutoNumber = false,
+    threadNumberStart = 1,
+    threadTotalCount = posts.length,
+  } = params;
   const validatedMeta: Array<{
     postItem: ComposerSubmitPostItem;
     trimmedContent: string;
@@ -216,6 +262,12 @@ export function validateAndBuildComposerPayloads(params: {
     autoUrl: string;
   }> = [];
 
+  const effectiveTotal = Math.max(
+    threadTotalCount,
+    threadNumberStart + posts.length - 1,
+  );
+  const autoNumberActive = Boolean(threadAutoNumber) && effectiveTotal > 1;
+
   for (let i = 0; i < posts.length; i += 1) {
     const check = validatePostItem(
       posts[i],
@@ -223,6 +275,13 @@ export function validateAndBuildComposerPayloads(params: {
       i,
       posts.length,
       requireAltText,
+      autoNumberActive
+        ? {
+            enabled: true,
+            position: threadNumberStart + i,
+            total: effectiveTotal,
+          }
+        : undefined,
     );
     if (!check.ok) {
       return {

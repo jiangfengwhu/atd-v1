@@ -12,6 +12,7 @@ export const MAX_DRAFT_POLL_OPTION_LENGTH = 50;
 export const DEFAULT_DRAFT_POLL_DURATION_SECONDS: PostDraftPollDurationSeconds = 86400;
 export const MAX_SAVED_DRAFTS = 20;
 export const MAX_THREAD_POSTS = 10;
+export const MAX_TOTAL_THREAD_POSTS = 50;
 export const MAX_DRAFT_DISMISSED_IMAGE_URLS = 20;
 export const MAX_DRAFT_PAYLOAD_BYTES = 64 * 1024;
 export const MAX_DRAFT_ID_LENGTH = 128;
@@ -81,6 +82,7 @@ export interface PostDraft {
   dismissedImageUrls: string[];
   posts?: ThreadPostDraftItem[];
   activeIndex?: number;
+  threadAutoNumber?: boolean;
   poll?: PostDraftPoll;
   cwEnabled?: boolean;
   contentWarning?: string;
@@ -97,6 +99,7 @@ export interface PostDraftInput {
   dismissedImageUrls?: string[];
   posts?: ThreadPostDraftItemInput[];
   activeIndex?: number;
+  threadAutoNumber?: boolean;
   poll?: {
     enabled?: boolean;
     options?: string[];
@@ -391,6 +394,7 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
   const visibility = sanitizeVisibility(record.visibility);
   const replyPolicy = sanitizeReplyPolicy(record.replyPolicy);
   const quotePolicy = sanitizeQuotePolicy(record.quotePolicy);
+  const threadAutoNumber = Boolean(record.threadAutoNumber);
   const updatedAt =
     typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt)
       ? record.updatedAt
@@ -401,6 +405,7 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
     dismissedImageUrls,
     posts,
     activeIndex,
+    ...(threadAutoNumber ? { threadAutoNumber: true } : {}),
     ...(poll ? { poll } : {}),
     ...(cwEnabled ? { cwEnabled: true, contentWarning } : {}),
     ...(isSensitive ? { isSensitive: true } : {}),
@@ -477,5 +482,152 @@ export function validateDraftPayloadForCloud(
     payload: sanitized,
     payloadJson,
     sizeBytes,
+  };
+}
+
+const EXPLICIT_THREAD_NUMBER_SUFFIX_RE =
+  /(?:^|\s)(?:[(（[【#])?\d{1,2}\s*\/\s*\d{1,2}[)）\]】]?$/;
+
+/**
+ * Detect whether a post already ends with an explicit thread number suffix
+ * such as `1/5`, `(2/5)`, `（2/5）`, `[2/5]`, `【2/5】`, or `#2/5`.
+ * Avoids false positives on URLs (e.g. `https://example.com/1/2`) or years (`2026/12`).
+ */
+export function hasExplicitThreadNumberSuffix(content: string): boolean {
+  const trimmedEnd = content.trimEnd();
+  if (!trimmedEnd) return false;
+  return EXPLICIT_THREAD_NUMBER_SUFFIX_RE.test(trimmedEnd);
+}
+
+/**
+ * Format a 1-based thread position and total count into `position/total`.
+ */
+export function formatThreadNumberSuffix(
+  position: number,
+  total: number,
+): string {
+  const safePos = Math.max(1, Math.floor(position));
+  const safeTotal = Math.max(safePos, Math.floor(total));
+  return `${safePos}/${safeTotal}`;
+}
+
+export interface AppliedThreadAutoNumber {
+  content: string;
+  suffix: string;
+  applied: boolean;
+  skippedExisting: boolean;
+}
+
+/**
+ * Append a thread number suffix (`N/M`) to trimmed post content when enabled.
+ * Skips appending if the content already ends with an explicit number suffix.
+ */
+export function applyThreadAutoNumber(
+  content: string,
+  position: number,
+  total: number,
+  enabled: boolean,
+): AppliedThreadAutoNumber {
+  const trimmed = content.trim();
+  if (!enabled || total <= 1) {
+    return {
+      content: trimmed,
+      suffix: '',
+      applied: false,
+      skippedExisting: false,
+    };
+  }
+  const suffix = formatThreadNumberSuffix(position, total);
+  if (!trimmed) {
+    return {
+      content: '',
+      suffix,
+      applied: false,
+      skippedExisting: false,
+    };
+  }
+  if (hasExplicitThreadNumberSuffix(trimmed)) {
+    return {
+      content: trimmed,
+      suffix,
+      applied: false,
+      skippedExisting: true,
+    };
+  }
+  return {
+    content: `${trimmed} ${suffix}`,
+    suffix,
+    applied: true,
+    skippedExisting: false,
+  };
+}
+
+export interface ThreadPostEffectiveLengthInfo {
+  rawLength: number;
+  effectiveLength: number;
+  suffix: string;
+  suffixLength: number;
+  applied: boolean;
+  skippedExisting: boolean;
+  exceedsLimit: boolean;
+}
+
+/**
+ * Compute live effective character count for a thread post, including any
+ * auto-number suffix that will be appended on submission.
+ */
+export function computeThreadPostEffectiveLength(
+  content: string,
+  position: number,
+  total: number,
+  enabled: boolean,
+  maxLength: number = MAX_DRAFT_CONTENT_LENGTH,
+): ThreadPostEffectiveLengthInfo {
+  const rawLength = content.length;
+  if (!enabled || total <= 1) {
+    return {
+      rawLength,
+      effectiveLength: rawLength,
+      suffix: '',
+      suffixLength: 0,
+      applied: false,
+      skippedExisting: false,
+      exceedsLimit: rawLength > maxLength,
+    };
+  }
+  const suffix = formatThreadNumberSuffix(position, total);
+  const trimmed = content.trim();
+  if (!trimmed) {
+    return {
+      rawLength,
+      effectiveLength: rawLength,
+      suffix,
+      suffixLength: 0,
+      applied: false,
+      skippedExisting: false,
+      exceedsLimit: rawLength > maxLength,
+    };
+  }
+  if (hasExplicitThreadNumberSuffix(trimmed)) {
+    return {
+      rawLength,
+      effectiveLength: rawLength,
+      suffix,
+      suffixLength: 0,
+      applied: false,
+      skippedExisting: true,
+      exceedsLimit: rawLength > maxLength,
+    };
+  }
+  const addedChars = 1 + suffix.length;
+  const effectiveLength = trimmed.length + addedChars;
+  return {
+    rawLength,
+    effectiveLength,
+    suffix,
+    suffixLength: addedChars,
+    applied: true,
+    skippedExisting: false,
+    exceedsLimit: effectiveLength > maxLength,
   };
 }
