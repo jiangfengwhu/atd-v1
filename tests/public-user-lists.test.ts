@@ -567,11 +567,87 @@ describe('public user lists, subscriptions, isolation & edge SEO', () => {
       publicId,
     );
     assert.equal(publicSeo.status, 200);
+    assert.equal(publicSeo.robots, 'index, follow, max-image-preview:large');
     assert.ok(publicSeo.title.includes(`Public_${runId}`));
     assert.equal(
       publicSeo.canonicalUrl,
       `https://example.com/lists/${publicId}`,
     );
+    // CollectionPage + ItemList JSON-LD
+    assert.equal(publicSeo.jsonLd?.['@type'], 'CollectionPage');
+    assert.equal(publicSeo.jsonLd?.name, `Public_${runId}`);
+    assert.equal(
+      publicSeo.jsonLd?.url,
+      `https://example.com/lists/${publicId}`,
+    );
+    const listAuthor = publicSeo.jsonLd?.author as Record<string, unknown>;
+    assert.equal(listAuthor?.['@type'], 'Person');
+    assert.equal(listAuthor?.url, `https://example.com/users/${ownerId}`);
+    const mainEntity = publicSeo.jsonLd?.mainEntity as Record<string, unknown>;
+    assert.equal(mainEntity?.['@type'], 'ItemList');
+    assert.equal(mainEntity?.numberOfItems, 3);
+    const itemListElements = mainEntity?.itemListElement as Array<
+      Record<string, unknown>
+    >;
+    assert.equal(itemListElements.length, 3);
+    assert.ok(
+      itemListElements.some(
+        (item) => item.url === `https://example.com/users/${publicMemberId}`,
+      ),
+    );
+    // BreadcrumbList in extraJsonLd
+    assert.equal(publicSeo.extraJsonLd?.length, 1);
+    const breadcrumb = publicSeo.extraJsonLd?.[0] as Record<string, unknown>;
+    assert.equal(breadcrumb?.['@type'], 'BreadcrumbList');
+    const breadcrumbItems = breadcrumb?.itemListElement as Array<
+      Record<string, unknown>
+    >;
+    assert.equal(breadcrumbItems.length, 3);
+    assert.equal(breadcrumbItems[0]?.item, 'https://example.com/');
+    assert.equal(
+      breadcrumbItems[1]?.item,
+      `https://example.com/users/${ownerId}`,
+    );
+    assert.equal(
+      breadcrumbItems[2]?.item,
+      `https://example.com/lists/${publicId}`,
+    );
+    // Crawler fallbackHtml: breadcrumbs, members, and recent public posts (excluding private/followers-only)
+    assert.ok(publicSeo.fallbackHtml.includes('<nav aria-label="面包屑">'));
+    assert.ok(
+      publicSeo.fallbackHtml.includes('<section aria-label="列表成员">'),
+    );
+    assert.ok(
+      publicSeo.fallbackHtml.includes(
+        `<a href="/users/${encodeURIComponent(publicMemberId)}">`,
+      ),
+    );
+    assert.ok(
+      publicSeo.fallbackHtml.includes('<section aria-label="近期公开动态">'),
+    );
+    assert.ok(
+      publicSeo.fallbackHtml.includes(
+        `<a href="/posts/${encodeURIComponent(`p_pub_${runId}`)}">`,
+      ),
+    );
+    assert.ok(
+      !publicSeo.fallbackHtml.includes(`p_pub_followers_${runId}`),
+      'followers-only posts must not appear in curated list SSR fallbackHtml',
+    );
+    assert.ok(
+      !publicSeo.fallbackHtml.includes(`p_priv_${runId}`),
+      'posts from private members must not appear in curated list SSR fallbackHtml',
+    );
+
+    // Browser mode omits fallbackHtml while keeping CollectionPage JSON-LD
+    const publicSeoBrowser = await buildCuratedListSeoDocument(
+      db,
+      'https://example.com',
+      publicId,
+      { visitorMode: 'browser' },
+    );
+    assert.equal(publicSeoBrowser.fallbackHtml, '');
+    assert.equal(publicSeoBrowser.jsonLd?.['@type'], 'CollectionPage');
 
     const unlistedSeo = await buildCuratedListSeoDocument(
       db,
@@ -581,6 +657,9 @@ describe('public user lists, subscriptions, isolation & edge SEO', () => {
     assert.equal(unlistedSeo.status, 200);
     assert.equal(unlistedSeo.robots, 'noindex, nofollow');
     assert.equal(unlistedSeo.cacheControl, 'private, no-store');
+    assert.equal(unlistedSeo.canonicalUrl, undefined);
+    assert.equal(unlistedSeo.jsonLd, undefined);
+    assert.equal(unlistedSeo.extraJsonLd, undefined);
 
     const privateSeo = await buildCuratedListSeoDocument(
       db,

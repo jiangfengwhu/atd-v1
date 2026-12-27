@@ -11,7 +11,7 @@ import type {
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { parseRouteLocation } from '../client/src/lib/routes';
-import { classifySeoRoute } from '../src/lib/edge-seo';
+import { buildUserSeoDocument, classifySeoRoute } from '../src/lib/edge-seo';
 import {
   buildNormalizedEdgeCacheKey,
   isPublicCacheableResponse,
@@ -109,10 +109,12 @@ function createMockD1(options: {
   usersTotal?: number;
   topicsTotal?: number;
   starterPacksTotal?: number;
+  listsTotal?: number;
   postsLatest?: string | null;
   usersLatest?: string | null;
   topicsLatest?: string | null;
   starterPacksLatest?: string | null;
+  listsLatest?: string | null;
   shouldFail?: boolean;
 }): {
   db: D1Database;
@@ -149,6 +151,7 @@ function createMockD1(options: {
   };
 
   const getPrimaryTable = (sql: string): string | null => {
+    if (/\bFROM\s+user_lists\b/i.test(sql)) return 'user_lists';
     if (/\bFROM\s+starter_packs\b/i.test(sql)) return 'starter_packs';
     if (/\bFROM\s+topic_stats\b/i.test(sql)) return 'topic_stats';
     if (/\bFROM\s+users\b/i.test(sql)) return 'users';
@@ -207,6 +210,14 @@ function createMockD1(options: {
           {
             total: options.starterPacksTotal ?? 0,
             latest_lastmod: options.starterPacksLatest ?? null,
+          },
+        ];
+      }
+      if (primaryTable === 'user_lists') {
+        return [
+          {
+            total: options.listsTotal ?? 0,
+            latest_lastmod: options.listsLatest ?? null,
           },
         ];
       }
@@ -3888,6 +3899,281 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
             activeMemberId,
             deactMemberId,
           ),
+      ]);
+    }
+  });
+
+  it('includes sitemap-lists-:page.xml in sitemap.xml, serves filtered curated lists shards, outputs user profile SSR list links, and declares /lists/* in wrangler.toml', async () => {
+    const wranglerToml = readFileSync(
+      path.join(process.cwd(), 'wrangler.toml'),
+      'utf8',
+    );
+    assert.ok(
+      wranglerToml.includes('"/lists/*"'),
+      'wrangler.toml run_worker_first must include "/lists/*"',
+    );
+
+    const listPrefix = `seo_list_${Date.now()}`;
+    const pubOwnerId = `${listPrefix}_pub_owner`;
+    const privOwnerId = `${listPrefix}_priv_owner`;
+    const noindexOwnerId = `${listPrefix}_noindex_owner`;
+    const deactOwnerId = `${listPrefix}_deact_owner`;
+    const activeMemberId = `${listPrefix}_active_member`;
+    const deactMemberId = `${listPrefix}_deact_member`;
+
+    const validListId = `${listPrefix}_valid_public`;
+    const emptyListId = `${listPrefix}_empty_public`;
+    const unlistedListId = `${listPrefix}_unlisted`;
+    const privateListId = `${listPrefix}_private`;
+    const privOwnerListId = `${listPrefix}_priv_owner_list`;
+    const noindexOwnerListId = `${listPrefix}_noindex_owner_list`;
+    const deactOwnerListId = `${listPrefix}_deact_owner_list`;
+    const deactMemberOnlyListId = `${listPrefix}_deact_member_list`;
+    const ts = '2026-12-26T08:00:00.000Z';
+
+    const allListIds = [
+      validListId,
+      emptyListId,
+      unlistedListId,
+      privateListId,
+      privOwnerListId,
+      noindexOwnerListId,
+      deactOwnerListId,
+      deactMemberOnlyListId,
+    ];
+    const allUserIds = [
+      pubOwnerId,
+      privOwnerId,
+      noindexOwnerId,
+      deactOwnerId,
+      activeMemberId,
+      deactMemberId,
+    ];
+
+    await rawDb.batch([
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, is_private, noindex, status, created_at, updated_at)
+           VALUES (?, ?, 'ListPubOwner', 'l1', 0, 0, 'active', ?, ?)`,
+        )
+        .bind(pubOwnerId, `${pubOwnerId}@example.com`, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, is_private, noindex, status, created_at, updated_at)
+           VALUES (?, ?, 'ListPrivOwner', 'l2', 1, 0, 'active', ?, ?)`,
+        )
+        .bind(privOwnerId, `${privOwnerId}@example.com`, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, is_private, noindex, status, created_at, updated_at)
+           VALUES (?, ?, 'ListNoindexOwner', 'l3', 0, 1, 'active', ?, ?)`,
+        )
+        .bind(noindexOwnerId, `${noindexOwnerId}@example.com`, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, is_private, noindex, status, created_at, updated_at)
+           VALUES (?, ?, 'ListDeactOwner', 'l4', 0, 0, 'deactivated', ?, ?)`,
+        )
+        .bind(deactOwnerId, `${deactOwnerId}@example.com`, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, is_private, noindex, status, created_at, updated_at)
+           VALUES (?, ?, 'ListActiveMember', 'l5', 0, 0, 'active', ?, ?)`,
+        )
+        .bind(activeMemberId, `${activeMemberId}@example.com`, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, is_private, noindex, status, created_at, updated_at)
+           VALUES (?, ?, 'ListDeactMember', 'l6', 0, 0, 'deactivated', ?, ?)`,
+        )
+        .bind(deactMemberId, `${deactMemberId}@example.com`, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO user_lists (id, owner_id, name, description, visibility, created_at, updated_at)
+           VALUES (?, ?, '有效公开策展列表', '精选前端工程作者', 'public', ?, ?)`,
+        )
+        .bind(validListId, pubOwnerId, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO user_lists (id, owner_id, name, description, visibility, created_at, updated_at)
+           VALUES (?, ?, '零成员公开列表', '空列表描述', 'public', ?, ?)`,
+        )
+        .bind(emptyListId, pubOwnerId, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO user_lists (id, owner_id, name, description, visibility, created_at, updated_at)
+           VALUES (?, ?, '未列出策展列表', '仅链接访问', 'unlisted', ?, ?)`,
+        )
+        .bind(unlistedListId, pubOwnerId, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO user_lists (id, owner_id, name, description, visibility, created_at, updated_at)
+           VALUES (?, ?, '私密策展列表', '仅自己可见', 'private', ?, ?)`,
+        )
+        .bind(privateListId, pubOwnerId, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO user_lists (id, owner_id, name, description, visibility, created_at, updated_at)
+           VALUES (?, ?, '私密创建者列表', 'desc', 'public', ?, ?)`,
+        )
+        .bind(privOwnerListId, privOwnerId, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO user_lists (id, owner_id, name, description, visibility, created_at, updated_at)
+           VALUES (?, ?, 'Noindex创建者列表', 'desc', 'public', ?, ?)`,
+        )
+        .bind(noindexOwnerListId, noindexOwnerId, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO user_lists (id, owner_id, name, description, visibility, created_at, updated_at)
+           VALUES (?, ?, '停用创建者列表', 'desc', 'public', ?, ?)`,
+        )
+        .bind(deactOwnerListId, deactOwnerId, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO user_lists (id, owner_id, name, description, visibility, created_at, updated_at)
+           VALUES (?, ?, '仅停用成员列表', 'desc', 'public', ?, ?)`,
+        )
+        .bind(deactMemberOnlyListId, pubOwnerId, ts, ts),
+      rawDb
+        .prepare(
+          'INSERT INTO user_list_members (list_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(validListId, activeMemberId, ts),
+      rawDb
+        .prepare(
+          'INSERT INTO user_list_members (list_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(unlistedListId, activeMemberId, ts),
+      rawDb
+        .prepare(
+          'INSERT INTO user_list_members (list_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(privateListId, activeMemberId, ts),
+      rawDb
+        .prepare(
+          'INSERT INTO user_list_members (list_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(privOwnerListId, activeMemberId, ts),
+      rawDb
+        .prepare(
+          'INSERT INTO user_list_members (list_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(noindexOwnerListId, activeMemberId, ts),
+      rawDb
+        .prepare(
+          'INSERT INTO user_list_members (list_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(deactOwnerListId, activeMemberId, ts),
+      rawDb
+        .prepare(
+          'INSERT INTO user_list_members (list_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(deactMemberOnlyListId, deactMemberId, ts),
+    ]);
+
+    try {
+      const indexRes = await app.fetch(
+        new Request('https://community.example.com/sitemap.xml'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(indexRes.status, 200);
+      const indexXml = await indexRes.text();
+      assert.ok(
+        indexXml.includes(
+          '<loc>https://community.example.com/sitemap-lists-1.xml</loc>',
+        ),
+        'sitemap.xml must include sitemap-lists-1.xml when indexable public lists exist',
+      );
+
+      const shardRes = await app.fetch(
+        new Request('https://community.example.com/sitemap-lists-1.xml'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(shardRes.status, 200);
+      assert.equal(
+        shardRes.headers.get('cache-control'),
+        SITEMAP_LATEST_CACHE_CONTROL,
+      );
+      const shardXml = await shardRes.text();
+      assert.ok(
+        shardXml.includes(
+          `<loc>https://community.example.com/lists/${validListId}</loc>`,
+        ),
+        'sitemap-lists-1.xml must include valid public list with active member',
+      );
+      assert.ok(!shardXml.includes(emptyListId));
+      assert.ok(!shardXml.includes(unlistedListId));
+      assert.ok(!shardXml.includes(privateListId));
+      assert.ok(!shardXml.includes(privOwnerListId));
+      assert.ok(!shardXml.includes(noindexOwnerListId));
+      assert.ok(!shardXml.includes(deactOwnerListId));
+      assert.ok(!shardXml.includes(deactMemberOnlyListId));
+
+      const invalidShardRes = await app.fetch(
+        new Request('https://community.example.com/sitemap-lists-0.xml'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(invalidShardRes.status, 404);
+      assert.equal(invalidShardRes.headers.get('cache-control'), 'no-store');
+
+      const outOfRangeShardRes = await app.fetch(
+        new Request('https://community.example.com/sitemap-lists-9999.xml'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(outOfRangeShardRes.status, 404);
+      assert.equal(outOfRangeShardRes.headers.get('cache-control'), 'no-store');
+
+      // User profile SSR in crawler mode outputs public curated lists with active members only
+      const userSeo = await buildUserSeoDocument(
+        rawDb,
+        'https://community.example.com',
+        pubOwnerId,
+        undefined,
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(userSeo.status, 200);
+      assert.ok(
+        userSeo.fallbackHtml.includes('<section aria-label="公开策展列表">'),
+      );
+      assert.ok(
+        userSeo.fallbackHtml.includes(
+          `<a href="/lists/${validListId}">有效公开策展列表</a>（1 位成员） — 精选前端工程作者`,
+        ),
+      );
+      assert.ok(!userSeo.fallbackHtml.includes(emptyListId));
+      assert.ok(!userSeo.fallbackHtml.includes(unlistedListId));
+      assert.ok(!userSeo.fallbackHtml.includes(privateListId));
+      assert.ok(!userSeo.fallbackHtml.includes(deactMemberOnlyListId));
+
+      // Noindex owner profile must not output public curated lists internal link block
+      const noindexUserSeo = await buildUserSeoDocument(
+        rawDb,
+        'https://community.example.com',
+        noindexOwnerId,
+        undefined,
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(noindexUserSeo.status, 200);
+      assert.equal(noindexUserSeo.robots, 'noindex, nofollow');
+      assert.ok(!noindexUserSeo.fallbackHtml.includes(noindexOwnerListId));
+    } finally {
+      await rawDb.batch([
+        rawDb
+          .prepare(
+            `DELETE FROM user_list_members WHERE list_id IN (${allListIds.map(() => '?').join(', ')})`,
+          )
+          .bind(...allListIds),
+        rawDb
+          .prepare(
+            `DELETE FROM user_lists WHERE id IN (${allListIds.map(() => '?').join(', ')})`,
+          )
+          .bind(...allListIds),
+        rawDb
+          .prepare(
+            `DELETE FROM users WHERE id IN (${allUserIds.map(() => '?').join(', ')})`,
+          )
+          .bind(...allUserIds),
       ]);
     }
   });

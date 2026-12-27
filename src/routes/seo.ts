@@ -76,6 +76,12 @@ interface SitemapStarterPackRow {
   created_at: string | null;
 }
 
+interface SitemapCuratedListRow {
+  id: string;
+  updated_at: string | null;
+  created_at: string | null;
+}
+
 interface RssSiteNameRow {
   site_name: string | null;
 }
@@ -781,6 +787,19 @@ WHERE u.status = 'active'
     WHERE spm.pack_id = sp.id
   )`;
 
+const INDEXABLE_CURATED_LISTS_FROM_WHERE = `FROM user_lists ul
+JOIN users u ON u.id = ul.owner_id
+WHERE ul.visibility = 'public'
+  AND u.status = 'active'
+  AND u.is_private = 0
+  AND u.noindex = 0
+  AND EXISTS (
+    SELECT 1
+    FROM user_list_members ulm
+    JOIN users mu ON mu.id = ulm.member_user_id AND mu.status = 'active'
+    WHERE ulm.list_id = ul.id
+  )`;
+
 async function handleTopicsShard(
   c: Context<AppEnv>,
   page: number,
@@ -925,11 +944,37 @@ async function handleStarterPacksShard(
   });
 }
 
+async function handleListsShard(
+  c: Context<AppEnv>,
+  page: number,
+): Promise<Response> {
+  return await handleSitemapShard<SitemapCuratedListRow>(c, {
+    page,
+    label: 'lists',
+    sql: `SELECT ul.id, ul.updated_at, ul.created_at
+          ${INDEXABLE_CURATED_LISTS_FROM_WHERE}
+          ORDER BY ul.updated_at DESC, ul.created_at DESC, ul.id DESC
+          LIMIT ? OFFSET ?`,
+    mapRow(list, origin) {
+      if (!list.id) {
+        return null;
+      }
+      const lastmod =
+        normalizeIsoDate(list.updated_at) ?? normalizeIsoDate(list.created_at);
+      return {
+        loc: `${origin}/lists/${encodeURIComponent(list.id)}`,
+        lastmod,
+      };
+    },
+  });
+}
+
 interface SitemapLastmodSummary {
   postsLastmod: string | null;
   usersLastmod: string | null;
   topicsLastmod: string | null;
   starterPacksLastmod: string | null;
+  listsLastmod: string | null;
   latestTimestamp: string | null;
 }
 
@@ -968,6 +1013,14 @@ function buildSitemapLastmodStatements(
       `SELECT MAX(sp.created_at) AS latest_lastmod
        ${INDEXABLE_STARTER_PACKS_FROM_WHERE}`,
     ),
+    db.prepare(
+      `SELECT MAX(ul.updated_at) AS latest_lastmod
+       ${INDEXABLE_CURATED_LISTS_FROM_WHERE}`,
+    ),
+    db.prepare(
+      `SELECT MAX(ul.created_at) AS latest_lastmod
+       ${INDEXABLE_CURATED_LISTS_FROM_WHERE}`,
+    ),
   ] as const;
 }
 
@@ -990,6 +1043,8 @@ function reduceSitemapLastmodResults(
     topicsMaxUpdatedResult,
     starterPacksMaxUpdatedResult,
     starterPacksMaxCreatedResult,
+    listsMaxUpdatedResult,
+    listsMaxCreatedResult,
   ] = results;
 
   const postsLastmod = maxIsoDate(
@@ -1006,11 +1061,16 @@ function reduceSitemapLastmodResults(
     extractLastmodValue(starterPacksMaxUpdatedResult),
     extractLastmodValue(starterPacksMaxCreatedResult),
   );
+  const listsLastmod = maxIsoDate(
+    extractLastmodValue(listsMaxUpdatedResult),
+    extractLastmodValue(listsMaxCreatedResult),
+  );
   const latestTimestamp = maxIsoDate(
     postsLastmod,
     usersLastmod,
     topicsLastmod,
     starterPacksLastmod,
+    listsLastmod,
   );
 
   return {
@@ -1018,6 +1078,7 @@ function reduceSitemapLastmodResults(
     usersLastmod,
     topicsLastmod,
     starterPacksLastmod,
+    listsLastmod,
     latestTimestamp,
   };
 }
@@ -1129,6 +1190,7 @@ seoRoutes.get('/sitemap.xml', async (c) => {
         usersCountResult,
         topicsCountResult,
         starterPacksCountResult,
+        listsCountResult,
         ...lastmodResults
       ] = await c.env.DB.batch([
         c.env.DB.prepare(
@@ -1146,6 +1208,10 @@ seoRoutes.get('/sitemap.xml', async (c) => {
         c.env.DB.prepare(
           `SELECT COUNT(*) AS total
            ${INDEXABLE_STARTER_PACKS_FROM_WHERE}`,
+        ),
+        c.env.DB.prepare(
+          `SELECT COUNT(*) AS total
+           ${INDEXABLE_CURATED_LISTS_FROM_WHERE}`,
         ),
         ...buildSitemapLastmodStatements(c.env.DB, minTopicPosts),
       ]);
@@ -1178,12 +1244,20 @@ seoRoutes.get('/sitemap.xml', async (c) => {
             ?.total ?? 0,
         ),
       );
+      const listsTotal = Math.max(
+        0,
+        Number(
+          (listsCountResult?.results?.[0] as SitemapCountRow | undefined)
+            ?.total ?? 0,
+        ),
+      );
 
       const {
         postsLastmod,
         usersLastmod,
         topicsLastmod,
         starterPacksLastmod,
+        listsLastmod,
         latestTimestamp,
       } = reduceSitemapLastmodResults(lastmodResults);
 
@@ -1219,6 +1293,16 @@ seoRoutes.get('/sitemap.xml', async (c) => {
           indexEntries.push({
             loc: `${origin}/sitemap-starter-packs-${page}.xml`,
             lastmod: starterPacksLastmod,
+          });
+        }
+      }
+
+      if (listsTotal > 0) {
+        const listPages = Math.ceil(listsTotal / SITEMAP_PAGE_SIZE);
+        for (let page = 1; page <= listPages; page += 1) {
+          indexEntries.push({
+            loc: `${origin}/sitemap-lists-${page}.xml`,
+            lastmod: listsLastmod,
           });
         }
       }
@@ -1327,7 +1411,7 @@ seoRoutes.get('/sitemap-topics.xml', async (c) => {
 seoRoutes.get('/:shard{sitemap-.+\\.xml}', async (c) => {
   const shard = c.req.param('shard');
   const match = shard.match(
-    /^sitemap-(posts|users|topics|starter-packs)-(.+)\.xml$/,
+    /^sitemap-(posts|users|topics|starter-packs|lists)-(.+)\.xml$/,
   );
   if (!match) {
     return sitemapNotFoundResponse(c);
@@ -1349,6 +1433,9 @@ seoRoutes.get('/:shard{sitemap-.+\\.xml}', async (c) => {
     return await withSitemapEdgeCache(c, () =>
       handleStarterPacksShard(c, page),
     );
+  }
+  if (kind === 'lists') {
+    return await withSitemapEdgeCache(c, () => handleListsShard(c, page));
   }
   return await withSitemapEdgeCache(c, () => handleTopicsShard(c, page));
 });
