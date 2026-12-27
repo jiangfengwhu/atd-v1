@@ -2090,3 +2090,418 @@ WHERE id = 'post_fix_target'
     }
   });
 });
+
+describe('user_tag_stats triggers and reconciliation gate', () => {
+  test('0119 installs triggers, eliminates 0118 drift on official_trends, and is two-pass idempotent', () => {
+    const files = fs
+      .readdirSync(REPO_MIGRATIONS_DIR)
+      .filter((name) => name.endsWith('.sql'))
+      .sort();
+    const triggerMigration = '0119_user_tag_stats_triggers_and_backfill.sql';
+    const latestSeedMigration = '0118_seed_trends_20261227_1200.sql';
+    assert.ok(
+      files.includes(triggerMigration),
+      `Expected ${triggerMigration} in migrations/`,
+    );
+
+    const db = new DatabaseSync(':memory:');
+    try {
+      for (const file of files) {
+        db.exec(fs.readFileSync(path.join(REPO_MIGRATIONS_DIR, file), 'utf8'));
+      }
+
+      const officialStatsSum = db
+        .prepare(
+          `SELECT
+             COALESCE(SUM(total_posts_count), 0) AS total_sum,
+             COALESCE(SUM(public_unlisted_posts_count), 0) AS public_sum,
+             MAX(last_used_at) AS max_last_used_at
+           FROM user_tag_stats
+           WHERE author_id = 'official_trends'`,
+        )
+        .get();
+      const officialActual = db
+        .prepare(
+          `SELECT
+             COUNT(*) AS total_cnt,
+             SUM(CASE WHEN p.visibility IN ('public', 'unlisted') THEN 1 ELSE 0 END) AS public_cnt,
+             MAX(pt.post_created_at) AS max_created_at
+           FROM post_tags pt
+           JOIN posts p ON p.id = pt.post_id
+           WHERE p.author_id = 'official_trends'
+             AND TRIM(pt.tag) != ''`,
+        )
+        .get();
+
+      assert.equal(
+        Number(officialStatsSum.total_sum),
+        Number(officialActual.total_cnt),
+      );
+      assert.equal(
+        Number(officialStatsSum.public_sum),
+        Number(officialActual.public_cnt),
+      );
+      assert.equal(
+        officialStatsSum.max_last_used_at,
+        officialActual.max_created_at,
+      );
+
+      const snapshotPass1 = db
+        .prepare(
+          `SELECT author_id, tag, public_unlisted_posts_count, total_posts_count, last_used_at
+           FROM user_tag_stats
+           ORDER BY author_id, tag`,
+        )
+        .all();
+
+      // Re-run both 0119 and 0118 twice to confirm strict idempotency
+      const triggerSql = fs.readFileSync(
+        path.join(REPO_MIGRATIONS_DIR, triggerMigration),
+        'utf8',
+      );
+      const seedSql = fs.readFileSync(
+        path.join(REPO_MIGRATIONS_DIR, latestSeedMigration),
+        'utf8',
+      );
+      db.exec(triggerSql);
+      db.exec(seedSql);
+      db.exec(triggerSql);
+      db.exec(seedSql);
+
+      const snapshotPass2 = db
+        .prepare(
+          `SELECT author_id, tag, public_unlisted_posts_count, total_posts_count, last_used_at
+           FROM user_tag_stats
+           ORDER BY author_id, tag`,
+        )
+        .all();
+      assert.deepEqual(snapshotPass2, snapshotPass1);
+
+      // Verify triggers keep user_tag_stats accurate across insert, visibility toggle, and delete
+      db.exec(`
+        INSERT INTO posts (
+          id, author_id, content, image_url, images_json, tags_json, visibility, created_at, updated_at
+        ) VALUES
+          ('test_uts_p1', 'official_trends', 'p1', '', '[]', '["TriggerTestTag"]', 'public', '2026-12-28T01:00:00.000Z', '2026-12-28T01:00:00.000Z'),
+          ('test_uts_p2', 'official_trends', 'p2', '', '[]', '["TriggerTestTag"]', 'followers', '2026-12-28T02:00:00.000Z', '2026-12-28T02:00:00.000Z');
+        INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at) VALUES
+          ('test_uts_p1', 'TriggerTestTag', '2026-12-28T01:00:00.000Z'),
+          ('test_uts_p2', 'TriggerTestTag', '2026-12-28T02:00:00.000Z');
+      `);
+
+      const afterInsert = db
+        .prepare(
+          `SELECT public_unlisted_posts_count, total_posts_count, last_used_at
+           FROM user_tag_stats
+           WHERE author_id = 'official_trends' AND tag = 'TriggerTestTag'`,
+        )
+        .get();
+      assert.equal(Number(afterInsert.total_posts_count), 2);
+      assert.equal(Number(afterInsert.public_unlisted_posts_count), 1);
+      assert.equal(afterInsert.last_used_at, '2026-12-28T02:00:00.000Z');
+
+      // Duplicate INSERT OR IGNORE must not double-count
+      db.exec(`
+        INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at)
+        VALUES ('test_uts_p2', 'TriggerTestTag', '2026-12-28T02:00:00.000Z');
+      `);
+      const afterIgnore = db
+        .prepare(
+          `SELECT public_unlisted_posts_count, total_posts_count, last_used_at
+           FROM user_tag_stats
+           WHERE author_id = 'official_trends' AND tag = 'TriggerTestTag'`,
+        )
+        .get();
+      assert.equal(Number(afterIgnore.total_posts_count), 2);
+      assert.equal(Number(afterIgnore.public_unlisted_posts_count), 1);
+
+      // Visibility update followers -> unlisted increments public_unlisted_posts_count
+      db.exec(`
+        UPDATE posts SET visibility = 'unlisted' WHERE id = 'test_uts_p2';
+      `);
+      const afterVisUp = db
+        .prepare(
+          `SELECT public_unlisted_posts_count, total_posts_count
+           FROM user_tag_stats
+           WHERE author_id = 'official_trends' AND tag = 'TriggerTestTag'`,
+        )
+        .get();
+      assert.equal(Number(afterVisUp.total_posts_count), 2);
+      assert.equal(Number(afterVisUp.public_unlisted_posts_count), 2);
+
+      // Deleting newer post rolls back last_used_at and decrements counts
+      db.exec(`
+        DELETE FROM post_tags WHERE post_id = 'test_uts_p2';
+        DELETE FROM posts WHERE id = 'test_uts_p2';
+      `);
+      const afterDeleteNewer = db
+        .prepare(
+          `SELECT public_unlisted_posts_count, total_posts_count, last_used_at
+           FROM user_tag_stats
+           WHERE author_id = 'official_trends' AND tag = 'TriggerTestTag'`,
+        )
+        .get();
+      assert.equal(Number(afterDeleteNewer.total_posts_count), 1);
+      assert.equal(Number(afterDeleteNewer.public_unlisted_posts_count), 1);
+      assert.equal(afterDeleteNewer.last_used_at, '2026-12-28T01:00:00.000Z');
+
+      // Deleting last post prunes user_tag_stats row
+      db.exec(`
+        DELETE FROM post_tags WHERE post_id = 'test_uts_p1';
+        DELETE FROM posts WHERE id = 'test_uts_p1';
+      `);
+      const afterDeleteAll = db
+        .prepare(
+          `SELECT total_posts_count
+           FROM user_tag_stats
+           WHERE author_id = 'official_trends' AND tag = 'TriggerTestTag'`,
+        )
+        .get();
+      assert.equal(afterDeleteAll, undefined);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('new trend seed migration without manual user_tag_stats SQL passes via triggers and two-pass idempotency', () => {
+    const schemaWithUserTagStats = `
+CREATE TABLE users (
+  id TEXT PRIMARY KEY,
+  posts_count INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO users (id, posts_count) VALUES ('official_trends', 0);
+
+CREATE TABLE posts (
+  id TEXT PRIMARY KEY,
+  author_id TEXT NOT NULL,
+  content TEXT NOT NULL,
+  image_url TEXT NOT NULL DEFAULT '',
+  images_json TEXT NOT NULL DEFAULT '[]',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  visibility TEXT NOT NULL DEFAULT 'public',
+  likes_count INTEGER NOT NULL DEFAULT 0,
+  comments_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE post_tags (
+  post_id TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  post_created_at TEXT NOT NULL,
+  PRIMARY KEY (post_id, tag)
+);
+
+CREATE TABLE topic_stats (
+  tag TEXT PRIMARY KEY,
+  posts_count INTEGER NOT NULL DEFAULT 0,
+  heat_score INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT
+);
+
+CREATE TABLE trend_topics (
+  id TEXT PRIMARY KEY,
+  post_id TEXT,
+  news_items_json TEXT NOT NULL DEFAULT '[]'
+);
+`;
+    const migration0117 = fs.readFileSync(
+      path.join(REPO_MIGRATIONS_DIR, '0117_user_tag_stats.sql'),
+      'utf8',
+    );
+    const migration0119 = fs.readFileSync(
+      path.join(
+        REPO_MIGRATIONS_DIR,
+        '0119_user_tag_stats_triggers_and_backfill.sql',
+      ),
+      'utf8',
+    );
+    const futureSeedSql = `
+INSERT OR IGNORE INTO posts (
+  id, author_id, content, image_url, images_json, tags_json, visibility, likes_count, comments_count, created_at, updated_at
+) VALUES (
+  'trend_future_auto_sync_1',
+  'official_trends',
+  '未来热点自动同步测试' || char(10) || char(10) || '参考出处：' || char(10) || '- Example: https://example.com/future-sync-1',
+  'https://cdn.example.com/future-sync-1-1600x900.jpg',
+  '[{"url":"https://cdn.example.com/future-sync-1-1600x900.jpg","alt":"未来热点配图"}]',
+  '["AI安全"]',
+  'public',
+  0,
+  0,
+  '2026-12-27T18:00:00.000Z',
+  '2026-12-27T18:00:00.000Z'
+);
+
+INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at)
+VALUES ('trend_future_auto_sync_1', 'AI安全', '2026-12-27T18:00:00.000Z');
+
+INSERT OR IGNORE INTO trend_topics (id, post_id, news_items_json)
+VALUES ('tt_future_auto_sync_1', 'trend_future_auto_sync_1', '[{"title":"Future","url":"https://example.com/future-sync-1","source":"Example"}]');
+
+DELETE FROM topic_stats;
+INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+SELECT pt.tag, COUNT(DISTINCT pt.post_id), COUNT(DISTINCT pt.post_id) * 10, MAX(p.updated_at)
+FROM post_tags pt
+JOIN posts p ON p.id = pt.post_id
+GROUP BY pt.tag;
+
+UPDATE users SET posts_count = (SELECT COUNT(*) FROM posts WHERE author_id = users.id) WHERE id = 'official_trends';
+`;
+
+    const dir = createFixtureDir({
+      '0001_schema.sql': schemaWithUserTagStats,
+      '0117_user_tag_stats.sql': migration0117,
+      '0119_user_tag_stats_triggers_and_backfill.sql': migration0119,
+      '0120_seed_trends_20261227_1800.sql': futureSeedSql,
+    });
+
+    const result = validateTrendMigrations({
+      migrationsDir: dir,
+      legacyBaselinePrefix: 0,
+      languageRequiredAfterPrefix: 9999,
+      taxonomyRequiredAfterPrefix: 9999,
+      strictTrendContentAfterPrefix: 9999,
+    });
+    assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
+  });
+
+  test('user-tag-stats-reconciliation blocks missing triggers and tampered counts or timestamps', () => {
+    const schemaWithUserTagStats = `
+CREATE TABLE users (
+  id TEXT PRIMARY KEY,
+  posts_count INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO users (id, posts_count) VALUES ('official_trends', 0);
+
+CREATE TABLE posts (
+  id TEXT PRIMARY KEY,
+  author_id TEXT NOT NULL,
+  content TEXT NOT NULL,
+  image_url TEXT NOT NULL DEFAULT '',
+  images_json TEXT NOT NULL DEFAULT '[]',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  visibility TEXT NOT NULL DEFAULT 'public',
+  likes_count INTEGER NOT NULL DEFAULT 0,
+  comments_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE post_tags (
+  post_id TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  post_created_at TEXT NOT NULL,
+  PRIMARY KEY (post_id, tag)
+);
+
+CREATE TABLE topic_stats (
+  tag TEXT PRIMARY KEY,
+  posts_count INTEGER NOT NULL DEFAULT 0,
+  heat_score INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT
+);
+
+CREATE TABLE trend_topics (
+  id TEXT PRIMARY KEY,
+  post_id TEXT,
+  news_items_json TEXT NOT NULL DEFAULT '[]'
+);
+`;
+    const migration0117 = fs.readFileSync(
+      path.join(REPO_MIGRATIONS_DIR, '0117_user_tag_stats.sql'),
+      'utf8',
+    );
+    const migration0119 = fs.readFileSync(
+      path.join(
+        REPO_MIGRATIONS_DIR,
+        '0119_user_tag_stats_triggers_and_backfill.sql',
+      ),
+      'utf8',
+    );
+    const seedWithoutUserTagStats = `
+INSERT OR IGNORE INTO posts (
+  id, author_id, content, image_url, images_json, tags_json, visibility, likes_count, comments_count, created_at, updated_at
+) VALUES (
+  'trend_drift_test_1',
+  'official_trends',
+  '漂移拦截测试' || char(10) || char(10) || '参考出处：' || char(10) || '- Example: https://example.com/drift-1',
+  'https://cdn.example.com/drift-1-1600x900.jpg',
+  '[{"url":"https://cdn.example.com/drift-1-1600x900.jpg","alt":"漂移拦截配图"}]',
+  '["漂移标签"]',
+  'public',
+  0,
+  0,
+  '2026-12-27T18:00:00.000Z',
+  '2026-12-27T18:00:00.000Z'
+);
+
+INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at)
+VALUES ('trend_drift_test_1', '漂移标签', '2026-12-27T18:00:00.000Z');
+
+INSERT OR IGNORE INTO trend_topics (id, post_id, news_items_json)
+VALUES ('tt_drift_test_1', 'trend_drift_test_1', '[{"title":"Drift","url":"https://example.com/drift-1","source":"Example"}]');
+
+DELETE FROM topic_stats;
+INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+SELECT pt.tag, COUNT(DISTINCT pt.post_id), COUNT(DISTINCT pt.post_id) * 10, MAX(p.updated_at)
+FROM post_tags pt
+JOIN posts p ON p.id = pt.post_id
+GROUP BY pt.tag;
+
+UPDATE users SET posts_count = (SELECT COUNT(*) FROM posts WHERE author_id = users.id) WHERE id = 'official_trends';
+`;
+
+    // Case 1: Missing trigger migration causes drift on new seed batch
+    const dirMissingTrigger = createFixtureDir({
+      '0001_schema.sql': schemaWithUserTagStats,
+      '0117_user_tag_stats.sql': migration0117,
+      '0118_seed_trends_20261227_1200.sql': seedWithoutUserTagStats,
+    });
+    const missingTriggerRes = validateTrendMigrations({
+      migrationsDir: dirMissingTrigger,
+      legacyBaselinePrefix: 120,
+      languageRequiredAfterPrefix: 9999,
+      taxonomyRequiredAfterPrefix: 9999,
+    });
+    assert.equal(missingTriggerRes.ok, false);
+    assert.ok(
+      missingTriggerRes.errors.some(
+        (e) =>
+          e.rule === 'user-tag-stats-reconciliation' &&
+          e.message.includes('漂移标签'),
+      ),
+      `Expected user-tag-stats-reconciliation error, got: ${JSON.stringify(missingTriggerRes.errors)}`,
+    );
+
+    // Case 2: Tampered count and last_used_at in user_tag_stats is caught
+    const dirTampered = createFixtureDir({
+      '0001_schema.sql': schemaWithUserTagStats,
+      '0117_user_tag_stats.sql': migration0117,
+      '0119_user_tag_stats_triggers_and_backfill.sql': migration0119,
+      '0120_seed_trends_20261227_1800.sql': seedWithoutUserTagStats,
+      '0121_tamper_user_tag_stats.sql': `
+UPDATE user_tag_stats
+SET total_posts_count = total_posts_count + 1,
+    last_used_at = '2026-12-20T00:00:00.000Z'
+WHERE author_id = 'official_trends' AND tag = '漂移标签';
+`,
+    });
+    const tamperedRes = validateTrendMigrations({
+      migrationsDir: dirTampered,
+      legacyBaselinePrefix: 121,
+      languageRequiredAfterPrefix: 9999,
+      taxonomyRequiredAfterPrefix: 9999,
+    });
+    assert.equal(tamperedRes.ok, false);
+    assert.ok(
+      tamperedRes.errors.some(
+        (e) =>
+          e.rule === 'user-tag-stats-reconciliation' &&
+          e.message.includes('漂移标签') &&
+          e.message.includes('2026-12-20T00:00:00.000Z'),
+      ),
+      `Expected user-tag-stats-reconciliation error for tampered stats, got: ${JSON.stringify(tamperedRes.errors)}`,
+    );
+  });
+});

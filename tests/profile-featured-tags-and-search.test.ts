@@ -248,33 +248,21 @@ describe('Profile featured tags CRUD, visibility isolation, and in-profile searc
       .bind(userCreator, postOtherAuthor, t5)
       .run();
 
-    // Sync post_tags and user_tag_stats
-    for (const [postId, authorId, tag, visibility, createdAt] of [
-      [postPubPhoto, userCreator, '摄影', 'public', t1],
-      [postPubPhoto, userCreator, '旅行', 'public', t1],
-      [postPubTech, userCreator, 'TypeScript', 'public', t2],
-      [postFolPhoto, userCreator, '摄影', 'followers', t3],
-      [postPubMuted, userCreator, '摄影', 'public', t4],
-      [postOtherAuthor, userOther, '摄影', 'public', t5],
+    // Sync post_tags (user_tag_stats is maintained automatically by triggers)
+    for (const [postId, tag, createdAt] of [
+      [postPubPhoto, '摄影', t1],
+      [postPubPhoto, '旅行', t1],
+      [postPubTech, 'TypeScript', t2],
+      [postFolPhoto, '摄影', t3],
+      [postPubMuted, '摄影', t4],
+      [postOtherAuthor, '摄影', t5],
     ] as const) {
-      const publicUnlistedDelta = visibility === 'followers' ? 0 : 1;
       await db
         .prepare(
           `INSERT INTO post_tags (post_id, tag, post_created_at)
            VALUES (?, ?, ?)`,
         )
         .bind(postId, tag, createdAt)
-        .run();
-      await db
-        .prepare(
-          `INSERT INTO user_tag_stats (author_id, tag, public_unlisted_posts_count, total_posts_count, last_used_at)
-           VALUES (?, ?, ?, 1, ?)
-           ON CONFLICT(author_id, tag) DO UPDATE SET
-             public_unlisted_posts_count = user_tag_stats.public_unlisted_posts_count + excluded.public_unlisted_posts_count,
-             total_posts_count = user_tag_stats.total_posts_count + 1,
-             last_used_at = MAX(user_tag_stats.last_used_at, excluded.last_used_at)`,
-        )
-        .bind(authorId, tag, publicUnlistedDelta, createdAt)
         .run();
     }
 

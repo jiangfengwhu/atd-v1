@@ -151,9 +151,6 @@ describe('Featured tags single-pass aggregation & related topics recent window C
       )
       .run();
 
-    const visibility = opts.visibility ?? 'public';
-    const publicUnlistedDelta =
-      visibility === 'public' || visibility === 'unlisted' ? 1 : 0;
     for (const tag of opts.tags) {
       await db
         .prepare(
@@ -161,17 +158,6 @@ describe('Featured tags single-pass aggregation & related topics recent window C
            VALUES (?, ?, ?)`,
         )
         .bind(opts.id, tag, opts.createdAt)
-        .run();
-      await db
-        .prepare(
-          `INSERT INTO user_tag_stats (author_id, tag, public_unlisted_posts_count, total_posts_count, last_used_at)
-           VALUES (?, ?, ?, 1, ?)
-           ON CONFLICT(author_id, tag) DO UPDATE SET
-             public_unlisted_posts_count = user_tag_stats.public_unlisted_posts_count + excluded.public_unlisted_posts_count,
-             total_posts_count = user_tag_stats.total_posts_count + 1,
-             last_used_at = MAX(user_tag_stats.last_used_at, excluded.last_used_at)`,
-        )
-        .bind(opts.authorId, tag, publicUnlistedDelta, opts.createdAt)
         .run();
     }
   }

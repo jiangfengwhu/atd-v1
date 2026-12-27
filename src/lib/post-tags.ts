@@ -27,10 +27,6 @@ export interface SyncPostTagsOptions {
   authorId?: string;
 }
 
-function isPublicOrUnlistedVisibility(visibility: PostVisibility): boolean {
-  return visibility === 'public' || visibility === 'unlisted';
-}
-
 export function buildInsertPostTagsStatements(
   db: D1Database,
   postId: string,
@@ -49,8 +45,6 @@ export function buildInsertPostTagsStatements(
 
   const visibility = options?.visibility ?? 'public';
   const isPublic = visibility === 'public';
-  const publicUnlistedDelta = isPublicOrUnlistedVisibility(visibility) ? 1 : 0;
-  const authorId = options?.authorId?.trim() || '';
   const statements: D1PreparedStatement[] = [];
   for (const tag of uniqueTags) {
     statements.push(
@@ -61,47 +55,6 @@ export function buildInsertPostTagsStatements(
         )
         .bind(postId, tag, createdAt),
     );
-    if (authorId) {
-      statements.push(
-        db
-          .prepare(
-            `INSERT INTO user_tag_stats (
-               author_id,
-               tag,
-               public_unlisted_posts_count,
-               total_posts_count,
-               last_used_at
-             )
-             VALUES (?, ?, ?, 1, ?)
-             ON CONFLICT(author_id, tag) DO UPDATE SET
-               public_unlisted_posts_count = user_tag_stats.public_unlisted_posts_count + excluded.public_unlisted_posts_count,
-               total_posts_count = user_tag_stats.total_posts_count + 1,
-               last_used_at = MAX(user_tag_stats.last_used_at, excluded.last_used_at)`,
-          )
-          .bind(authorId, tag, publicUnlistedDelta, createdAt),
-      );
-    } else {
-      statements.push(
-        db
-          .prepare(
-            `INSERT INTO user_tag_stats (
-               author_id,
-               tag,
-               public_unlisted_posts_count,
-               total_posts_count,
-               last_used_at
-             )
-             SELECT p.author_id, ?, ?, 1, ?
-             FROM posts p
-             WHERE p.id = ?
-             ON CONFLICT(author_id, tag) DO UPDATE SET
-               public_unlisted_posts_count = user_tag_stats.public_unlisted_posts_count + excluded.public_unlisted_posts_count,
-               total_posts_count = user_tag_stats.total_posts_count + 1,
-               last_used_at = MAX(user_tag_stats.last_used_at, excluded.last_used_at)`,
-          )
-          .bind(tag, publicUnlistedDelta, createdAt, postId),
-      );
-    }
     if (isPublic) {
       statements.push(
         db
@@ -144,9 +97,8 @@ export function buildTopicHeatDeltaStatement(
 
 /**
  * Returns statements that atomically subtract deleted posts' counts from topic_stats
- * (public posts only, with heat_score) and user_tag_stats (all visibilities, tracking
- * public_unlisted_posts_count and total_posts_count per author+tag), prune zero-post rows,
- * and remove post_tags rows.
+ * (public posts only, with heat_score), prune zero-post rows, and remove post_tags rows
+ * (which automatically updates user_tag_stats via trg_user_tag_stats_ad).
  * Must be placed BEFORE deleting from posts / post_metrics in the same D1 batch.
  */
 export function buildDeletePostsTagsStatements(
@@ -211,38 +163,6 @@ export function buildDeletePostsTagsStatements(
       )
       .bind(...uniqueIds),
     db
-      .prepare(
-        `UPDATE user_tag_stats
-         SET public_unlisted_posts_count = MAX(0, user_tag_stats.public_unlisted_posts_count - agg.deleted_public_unlisted_count),
-             total_posts_count = MAX(0, user_tag_stats.total_posts_count - agg.deleted_total_count)
-         FROM (
-           SELECT
-             p.author_id AS author_id,
-             pt.tag AS tag,
-             SUM(CASE WHEN p.visibility IN ('public', 'unlisted') THEN 1 ELSE 0 END) AS deleted_public_unlisted_count,
-             COUNT(*) AS deleted_total_count
-           FROM post_tags pt
-           JOIN posts p ON p.id = pt.post_id
-           WHERE pt.post_id IN (${placeholders})
-           GROUP BY p.author_id, pt.tag
-         ) AS agg
-         WHERE user_tag_stats.author_id = agg.author_id
-           AND user_tag_stats.tag = agg.tag`,
-      )
-      .bind(...uniqueIds),
-    db
-      .prepare(
-        `DELETE FROM user_tag_stats
-         WHERE total_posts_count <= 0
-           AND (author_id, tag) IN (
-             SELECT p.author_id, pt.tag
-             FROM post_tags pt
-             JOIN posts p ON p.id = pt.post_id
-             WHERE pt.post_id IN (${placeholders})
-           )`,
-      )
-      .bind(...uniqueIds),
-    db
       .prepare(`DELETE FROM post_tags WHERE post_id IN (${placeholders})`)
       .bind(...uniqueIds),
   ];
@@ -298,15 +218,11 @@ export function buildSyncPostTagsStatements(
 
   const removedTags = prevList.filter((t) => !nextSet.has(t));
   const addedTags = nextList.filter((t) => !prevSet.has(t));
-  const retainedTags = prevList.filter((t) => nextSet.has(t));
 
   const prevVisibility = options?.previousVisibility ?? 'public';
   const nextVisibility = options?.nextVisibility ?? 'public';
   const wasPublic = prevVisibility === 'public';
   const isPublic = nextVisibility === 'public';
-  const wasPublicOrUnlisted = isPublicOrUnlistedVisibility(prevVisibility);
-  const isPublicOrUnlisted = isPublicOrUnlistedVisibility(nextVisibility);
-  const authorId = options?.authorId?.trim() || '';
 
   const statsRemovedTags = wasPublic ? (isPublic ? removedTags : prevList) : [];
   const statsAddedTags = isPublic ? (wasPublic ? addedTags : nextList) : [];
@@ -337,84 +253,6 @@ export function buildSyncPostTagsStatements(
     );
   }
 
-  const removedPublicUnlistedDelta = wasPublicOrUnlisted ? 1 : 0;
-  for (const tag of removedTags) {
-    if (authorId) {
-      statements.push(
-        db
-          .prepare(
-            `UPDATE user_tag_stats
-             SET public_unlisted_posts_count = MAX(0, public_unlisted_posts_count - ?),
-                 total_posts_count = MAX(0, total_posts_count - 1)
-             WHERE author_id = ?
-               AND tag = ?
-               AND EXISTS (SELECT 1 FROM post_tags WHERE post_id = ? AND tag = ?)`,
-          )
-          .bind(removedPublicUnlistedDelta, authorId, tag, postId, tag),
-        db
-          .prepare(
-            `DELETE FROM user_tag_stats
-             WHERE author_id = ? AND tag = ? AND total_posts_count <= 0`,
-          )
-          .bind(authorId, tag),
-      );
-    } else {
-      statements.push(
-        db
-          .prepare(
-            `UPDATE user_tag_stats
-             SET public_unlisted_posts_count = MAX(0, public_unlisted_posts_count - ?),
-                 total_posts_count = MAX(0, total_posts_count - 1)
-             WHERE author_id = (SELECT author_id FROM posts WHERE id = ?)
-               AND tag = ?
-               AND EXISTS (SELECT 1 FROM post_tags WHERE post_id = ? AND tag = ?)`,
-          )
-          .bind(removedPublicUnlistedDelta, postId, tag, postId, tag),
-        db
-          .prepare(
-            `DELETE FROM user_tag_stats
-             WHERE author_id = (SELECT author_id FROM posts WHERE id = ?)
-               AND tag = ?
-               AND total_posts_count <= 0`,
-          )
-          .bind(postId, tag),
-      );
-    }
-  }
-
-  if (wasPublicOrUnlisted !== isPublicOrUnlisted) {
-    for (const tag of retainedTags) {
-      const updateExpr = isPublicOrUnlisted
-        ? 'MIN(total_posts_count, public_unlisted_posts_count + 1)'
-        : 'MAX(0, public_unlisted_posts_count - 1)';
-      if (authorId) {
-        statements.push(
-          db
-            .prepare(
-              `UPDATE user_tag_stats
-               SET public_unlisted_posts_count = ${updateExpr}
-               WHERE author_id = ?
-                 AND tag = ?
-                 AND EXISTS (SELECT 1 FROM post_tags WHERE post_id = ? AND tag = ?)`,
-            )
-            .bind(authorId, tag, postId, tag),
-        );
-      } else {
-        statements.push(
-          db
-            .prepare(
-              `UPDATE user_tag_stats
-               SET public_unlisted_posts_count = ${updateExpr}
-               WHERE author_id = (SELECT author_id FROM posts WHERE id = ?)
-                 AND tag = ?
-                 AND EXISTS (SELECT 1 FROM post_tags WHERE post_id = ? AND tag = ?)`,
-            )
-            .bind(postId, tag, postId, tag),
-        );
-      }
-    }
-  }
-
   for (const tag of removedTags) {
     statements.push(
       db
@@ -432,51 +270,6 @@ export function buildSyncPostTagsStatements(
         )
         .bind(postId, tag, postCreatedAt),
     );
-  }
-
-  const addedPublicUnlistedDelta = isPublicOrUnlisted ? 1 : 0;
-  for (const tag of addedTags) {
-    if (authorId) {
-      statements.push(
-        db
-          .prepare(
-            `INSERT INTO user_tag_stats (
-               author_id,
-               tag,
-               public_unlisted_posts_count,
-               total_posts_count,
-               last_used_at
-             )
-             VALUES (?, ?, ?, 1, ?)
-             ON CONFLICT(author_id, tag) DO UPDATE SET
-               public_unlisted_posts_count = user_tag_stats.public_unlisted_posts_count + excluded.public_unlisted_posts_count,
-               total_posts_count = user_tag_stats.total_posts_count + 1,
-               last_used_at = MAX(user_tag_stats.last_used_at, excluded.last_used_at)`,
-          )
-          .bind(authorId, tag, addedPublicUnlistedDelta, postCreatedAt),
-      );
-    } else {
-      statements.push(
-        db
-          .prepare(
-            `INSERT INTO user_tag_stats (
-               author_id,
-               tag,
-               public_unlisted_posts_count,
-               total_posts_count,
-               last_used_at
-             )
-             SELECT p.author_id, ?, ?, 1, ?
-             FROM posts p
-             WHERE p.id = ?
-             ON CONFLICT(author_id, tag) DO UPDATE SET
-               public_unlisted_posts_count = user_tag_stats.public_unlisted_posts_count + excluded.public_unlisted_posts_count,
-               total_posts_count = user_tag_stats.total_posts_count + 1,
-               last_used_at = MAX(user_tag_stats.last_used_at, excluded.last_used_at)`,
-          )
-          .bind(tag, addedPublicUnlistedDelta, postCreatedAt, postId),
-      );
-    }
   }
 
   for (const tag of statsAddedTags) {
