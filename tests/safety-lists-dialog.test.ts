@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -7,11 +9,21 @@ import type {
   BlockedUserItem,
   MutedUserItem,
   MutedWordItem,
+  UserProfile,
 } from '@/lib/apiTypes';
 import { updateMutedWord } from '@/lib/safetyApi';
 import {
+  createInitialLazySafetyListStates,
+  getCsvImportRefreshTarget,
+  getDefaultTabForSafetyGroup,
+  getSafetyGroupForTab,
   getSafetyRemovalConfirmCopy,
+  getVisibleSafetyGroups,
+  isLazySafetyListTab,
+  resolveInitialSafetyTab,
   resolveMutedWordEditState,
+  setLazySafetyListState,
+  shouldFetchLazySafetyList,
   validateMutedWordSubmission,
 } from '@/lib/safetyListsHelpers';
 
@@ -234,16 +246,215 @@ describe('safetyApi.updateMutedWord', () => {
 });
 
 describe('SafetyListsPanel SSR smoke test', () => {
-  it('renders tabs cleanly without throwing', () => {
+  it('renders filtering tabs cleanly without throwing and omits premature (0) count badges', () => {
     const html = renderToStaticMarkup(
       React.createElement(SafetyListsPanel, {
         active: false,
         initialTab: 'words',
       }),
     );
+    assert.ok(html.includes('data-testid="safety-group-nav"'));
+    assert.ok(html.includes('data-testid="safety-group-filtering"'));
+    assert.ok(html.includes('data-testid="safety-group-governance"'));
+    assert.ok(!html.includes('data-testid="safety-group-account-privacy"'));
     assert.ok(html.includes('data-testid="safety-tab-blocks"'));
     assert.ok(html.includes('data-testid="safety-tab-mutes"'));
     assert.ok(html.includes('data-testid="safety-tab-words"'));
     assert.ok(html.includes('data-testid="safety-tab-threads"'));
+    assert.ok(html.includes('data-testid="safety-tab-hidden-posts"'));
+    assert.ok(!html.includes('拉黑 (0)'));
+    assert.ok(!html.includes('屏蔽名单 (0)'));
+    assert.ok(!html.includes('屏蔽词 (0)'));
+    assert.ok(!html.includes('已静音对话 (0)'));
+    assert.ok(!html.includes('已隐藏动态 (0)'));
+  });
+
+  it('activates account_privacy group with privacy tab when user is provided and initialTab is privacy', () => {
+    const mockUser = {
+      id: 'user-1',
+      nickname: '测试用户',
+      avatarSeed: 'seed-1',
+      avatarUrl: '',
+      bio: '',
+      isPrivate: false,
+    } as UserProfile;
+
+    const html = renderToStaticMarkup(
+      React.createElement(SafetyListsPanel, {
+        active: false,
+        user: mockUser,
+        initialTab: 'privacy',
+      }),
+    );
+    assert.ok(html.includes('data-testid="safety-group-account-privacy"'));
+    assert.match(
+      html,
+      /aria-selected="true"[^>]*data-testid="safety-group-account-privacy"/,
+    );
+    assert.ok(html.includes('data-testid="safety-tab-privacy"'));
+    assert.ok(!html.includes('data-testid="safety-tab-blocks"'));
+  });
+
+  it('activates governance group when initialTab is reports or moderation_lists', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(SafetyListsPanel, {
+        active: false,
+        initialTab: 'reports',
+      }),
+    );
+    assert.match(
+      html,
+      /aria-selected="true"[^>]*data-testid="safety-group-governance"/,
+    );
+    assert.ok(html.includes('data-testid="safety-tab-moderation-lists"'));
+    assert.ok(html.includes('data-testid="safety-tab-reports"'));
+    assert.ok(!html.includes('data-testid="safety-tab-blocks"'));
+  });
+
+  it('includes 已隐藏动态 in SafetyListsDialog DialogDescription copy', () => {
+    const source = readFileSync(
+      resolve(process.cwd(), 'client/src/components/SafetyListsDialog.tsx'),
+      'utf8',
+    );
+    const descriptionMatch = source.match(
+      /<DialogDescription>([\s\S]*?)<\/DialogDescription>/,
+    );
+    assert.ok(
+      descriptionMatch,
+      'Expected DialogDescription in SafetyListsDialog',
+    );
+    assert.ok(
+      descriptionMatch[1].includes('已隐藏动态'),
+      'Expected DialogDescription to mention 已隐藏动态',
+    );
+  });
+});
+
+describe('SafetyListsDialog grouped navigation & lazy-load state helpers', () => {
+  it('maps all 8 SafetyListsTab entries to the 3 functional domain groups', () => {
+    assert.equal(getSafetyGroupForTab('privacy'), 'account_privacy');
+    assert.equal(getSafetyGroupForTab('blocks'), 'filtering');
+    assert.equal(getSafetyGroupForTab('mutes'), 'filtering');
+    assert.equal(getSafetyGroupForTab('words'), 'filtering');
+    assert.equal(getSafetyGroupForTab('threads'), 'filtering');
+    assert.equal(getSafetyGroupForTab('hidden_posts'), 'filtering');
+    assert.equal(getSafetyGroupForTab('moderation_lists'), 'governance');
+    assert.equal(getSafetyGroupForTab('reports'), 'governance');
+
+    assert.equal(getDefaultTabForSafetyGroup('account_privacy'), 'privacy');
+    assert.equal(getDefaultTabForSafetyGroup('filtering'), 'blocks');
+    assert.equal(getDefaultTabForSafetyGroup('governance'), 'moderation_lists');
+
+    assert.equal(getVisibleSafetyGroups(true).length, 3);
+    assert.equal(getVisibleSafetyGroups(false).length, 2);
+    assert.equal(resolveInitialSafetyTab('privacy', true), 'privacy');
+    assert.equal(resolveInitialSafetyTab('privacy', false), 'blocks');
+    assert.equal(resolveInitialSafetyTab('reports', false), 'reports');
+  });
+
+  it('only fetches on-demand for active lazy tabs, skips privacy/reports, and caches loaded tabs', () => {
+    let states = createInitialLazySafetyListStates();
+
+    // Opening on reports or privacy never triggers any of the 5 list endpoints
+    assert.equal(shouldFetchLazySafetyList(true, 'reports', states), false);
+    assert.equal(shouldFetchLazySafetyList(true, 'privacy', states), false);
+    assert.equal(
+      shouldFetchLazySafetyList(true, 'moderation_lists', states),
+      false,
+    );
+    assert.equal(isLazySafetyListTab('reports'), false);
+    assert.equal(isLazySafetyListTab('privacy'), false);
+
+    // Inactive panel never fetches
+    assert.equal(shouldFetchLazySafetyList(false, 'blocks', states), false);
+
+    // First visit to blocks fetches blocks only
+    assert.equal(shouldFetchLazySafetyList(true, 'blocks', states), true);
+    states = setLazySafetyListState(states, 'blocks', {
+      loading: true,
+      loaded: false,
+      error: null,
+    });
+    assert.equal(shouldFetchLazySafetyList(true, 'blocks', states), false);
+
+    // Once loaded, revisiting blocks reuses cached memory data without refetching
+    states = setLazySafetyListState(states, 'blocks', {
+      loading: false,
+      loaded: true,
+      error: null,
+    });
+    assert.equal(shouldFetchLazySafetyList(true, 'blocks', states), false);
+
+    // Switching to hidden_posts triggers load for hidden_posts
+    assert.equal(shouldFetchLazySafetyList(true, 'hidden_posts', states), true);
+
+    // Closing dialog resets all states so reopening refreshes
+    const resetStates = createInitialLazySafetyListStates();
+    assert.equal(shouldFetchLazySafetyList(true, 'blocks', resetStates), true);
+  });
+
+  it('isolates single-endpoint failure (e.g. hidden_posts) without affecting the other 4 lists', () => {
+    let states = createInitialLazySafetyListStates();
+
+    // blocks and mutes load successfully
+    states = setLazySafetyListState(states, 'blocks', {
+      loading: false,
+      loaded: true,
+      error: null,
+    });
+    states = setLazySafetyListState(states, 'mutes', {
+      loading: false,
+      loaded: true,
+      error: null,
+    });
+
+    // hidden_posts fails
+    states = setLazySafetyListState(states, 'hidden_posts', {
+      loading: false,
+      loaded: false,
+      error: '加载已隐藏动态失败，请重试',
+    });
+
+    // Only hidden_posts has error; blocks, mutes, words, threads remain healthy
+    assert.equal(states.hidden_posts.error, '加载已隐藏动态失败，请重试');
+    assert.equal(states.blocks.error, null);
+    assert.equal(states.blocks.loaded, true);
+    assert.equal(states.mutes.error, null);
+    assert.equal(states.mutes.loaded, true);
+    assert.equal(states.words.error, null);
+    assert.equal(states.threads.error, null);
+
+    // Failed hidden_posts does not auto-loop refetch on tab switch (requires explicit retry)
+    assert.equal(
+      shouldFetchLazySafetyList(true, 'hidden_posts', states),
+      false,
+    );
+    // Unloaded healthy tabs (words, threads) can still fetch normally
+    assert.equal(shouldFetchLazySafetyList(true, 'words', states), true);
+    assert.equal(shouldFetchLazySafetyList(true, 'threads', states), true);
+  });
+
+  it('targets only the affected loaded or active list on CSV import refresh', () => {
+    let states = createInitialLazySafetyListStates();
+    states = setLazySafetyListState(states, 'words', {
+      loading: false,
+      loaded: true,
+      error: null,
+    });
+
+    // Importing muted_words refreshes words (loaded), not blocks/mutes
+    assert.equal(
+      getCsvImportRefreshTarget('muted_words', 'words', states),
+      'words',
+    );
+    // Importing blocks when blocks is neither loaded nor active triggers no refresh
+    assert.equal(getCsvImportRefreshTarget('blocks', 'words', states), null);
+    // Importing blocks when blocks is the active tab refreshes blocks
+    assert.equal(
+      getCsvImportRefreshTarget('blocks', 'blocks', states),
+      'blocks',
+    );
+    // Unrelated CSV categories do not refresh any safety list
+    assert.equal(getCsvImportRefreshTarget('follows', 'blocks', states), null);
   });
 });

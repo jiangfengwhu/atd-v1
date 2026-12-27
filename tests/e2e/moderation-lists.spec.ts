@@ -140,6 +140,7 @@ test.describe('Subscribable Moderation Lists', () => {
 
       // 5. Open /settings/privacy -> switch to 「治理名单」 tab, verify subscribed list, switch mode to block, then unsubscribe
       await page.goto('/settings/privacy', { waitUntil: 'networkidle' });
+      await page.getByTestId('safety-group-governance').click();
       await page.getByTestId('safety-tab-moderation-lists').click();
       await expect(page.getByTestId('moderation-lists-panel')).toBeVisible();
       await expect(
@@ -286,6 +287,7 @@ test.describe('Subscribable Moderation Lists', () => {
       const curatorCookies = await curatorCtx.storageState();
       await page.context().addCookies(curatorCookies.cookies);
       await page.goto('/settings/privacy', { waitUntil: 'networkidle' });
+      await page.getByTestId('safety-group-governance').click();
       await page.getByTestId('safety-tab-moderation-lists').click();
       await expect(
         page.getByTestId(`moderation-owned-item-${listId}`),

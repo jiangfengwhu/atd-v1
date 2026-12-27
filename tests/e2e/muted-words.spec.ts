@@ -619,7 +619,7 @@ test.describe('Muted words & topics management UI and feed filtering', () => {
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
 
-    // 4. Simulate 500 error on safety lists API -> top banner + all 4 tabs show error recovery & retry, NEVER empty-list text
+    // 4. Simulate 500 error on safety lists API -> each tab shows independent error recovery & retry, NEVER empty-list text
     const failRoute = (route: import('@playwright/test').Route) =>
       route.fulfill({
         status: 500,
@@ -635,14 +635,7 @@ test.describe('Muted words & topics management UI and feed filtering', () => {
     await page.locator('[data-testid="profile-safety-lists-btn"]').click();
     await expect(dialog).toBeVisible();
 
-    await expect(
-      dialog.locator('[data-testid="safety-lists-error-banner"]'),
-    ).toBeVisible();
-    await expect(
-      dialog.locator('[data-testid="safety-lists-banner-retry-btn"]'),
-    ).toBeVisible();
-
-    // Blocks tab shows error state, not empty message
+    // Blocks tab shows independent error state, not empty message
     await dialog.locator('[data-testid="safety-tab-blocks"]').click();
     await expect(
       dialog.locator('[data-testid="safety-list-error-blocks"]'),
@@ -671,7 +664,7 @@ test.describe('Muted words & topics management UI and feed filtering', () => {
     ).toBeVisible();
     await expect(dialog).not.toContainText('当前没有静音任何对话');
 
-    // Unroute and click 「重新加载」 to verify recovery
+    // Unroute and click 「重新加载」 to verify independent recovery
     await page.unroute('**/api/users/me/blocks', failRoute);
     await page.unroute('**/api/users/me/mutes', failRoute);
     await page.unroute('**/api/users/me/muted-words', failRoute);
@@ -681,7 +674,7 @@ test.describe('Muted words & topics management UI and feed filtering', () => {
       .locator('[data-testid="safety-list-retry-btn-threads"]')
       .click();
     await expect(
-      dialog.locator('[data-testid="safety-lists-error-banner"]'),
+      dialog.locator('[data-testid="safety-list-error-threads"]'),
     ).toBeHidden();
     await expect(dialog).toContainText('当前没有静音任何对话');
   });
