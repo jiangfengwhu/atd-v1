@@ -4054,6 +4054,7 @@ export function PostComposer({
                       !effectiveAutoImageUrl
                     }
                     hidden={hideLinkPreview}
+                    disabled={submitting}
                     onHideChange={(next) =>
                       updateActivePost((p) => ({
                         ...p,
