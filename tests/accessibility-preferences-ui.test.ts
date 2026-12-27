@@ -294,8 +294,25 @@ describe('GIF detection, Canvas first-frame drawing & PostImagesGrid controls', 
 
     assert.equal(shouldProbeGifContentType('/api/uploads/abc123'), true);
     assert.equal(
+      shouldProbeGifContentType('/api/uploads/abc123?_retry=1'),
+      true,
+    );
+    assert.equal(
       shouldProbeGifContentType('http://localhost:8787/api/uploads/abc123'),
       true,
+    );
+    assert.equal(shouldProbeGifContentType('/api/uploads/abc123.png'), false);
+    assert.equal(shouldProbeGifContentType('/api/uploads/abc123.jpg'), false);
+    assert.equal(shouldProbeGifContentType('/api/uploads/abc123.jpeg'), false);
+    assert.equal(shouldProbeGifContentType('/api/uploads/abc123.webp'), false);
+    assert.equal(shouldProbeGifContentType('/api/uploads/abc123.gif'), false);
+    assert.equal(
+      shouldProbeGifContentType('/api/uploads/abc123.png?_retry=1'),
+      false,
+    );
+    assert.equal(
+      shouldProbeGifContentType('http://localhost:8787/api/uploads/abc123.jpg'),
+      false,
     );
     assert.equal(
       shouldProbeGifContentType('https://external.example.com/api/uploads/1'),
@@ -310,6 +327,25 @@ describe('GIF detection, Canvas first-frame drawing & PostImagesGrid controls', 
         headers: { 'Content-Type': 'image/gif' },
       });
     }) as unknown as typeof fetch;
+
+    // Extensioned upload paths must never trigger HEAD fetch
+    assert.equal(
+      await detectGifUrl('/api/uploads/pic001.png', mockFetch),
+      false,
+    );
+    assert.equal(
+      await detectGifUrl('/api/uploads/pic002.jpg', mockFetch),
+      false,
+    );
+    assert.equal(
+      await detectGifUrl('/api/uploads/pic003.webp', mockFetch),
+      false,
+    );
+    assert.equal(
+      await detectGifUrl('/api/uploads/anim004.gif', mockFetch),
+      true,
+    );
+    assert.equal(headCalls, 0);
 
     const first = await detectGifUrl('/api/uploads/gif123', mockFetch);
     const second = await detectGifUrl(

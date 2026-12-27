@@ -22,7 +22,8 @@ export {
 };
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const UPLOAD_PATH_REGEX = /^\/api\/uploads\/[a-zA-Z0-9_-]{6,80}$/;
+export const UPLOAD_PATH_REGEX =
+  /^\/api\/uploads\/[a-zA-Z0-9_-]{6,80}(?:\.(?:png|jpg|jpeg|webp|gif))?$/;
 const STATIC_AVATAR_PATH_REGEX =
   /^\/avatars\/[a-zA-Z0-9_-]{1,80}\.(?:svg|png|webp|jpg|jpeg)$/;
 
