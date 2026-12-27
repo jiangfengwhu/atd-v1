@@ -1775,6 +1775,8 @@ interface DmPeerStateMutationOptions {
     requestStatus: DmRequestStatus;
     muted: boolean;
     mutedAt?: string | null;
+    clearedAt?: string | null;
+    left?: boolean;
   };
 }
 
@@ -1828,6 +1830,7 @@ async function handleDmPeerStateMutation(
         peerId,
         requestStatus: outcome.requestStatus,
         muted: outcome.muted,
+        ...(outcome.left ? { left: true } : {}),
         totalUnread,
         requestCount,
       });
@@ -1841,6 +1844,8 @@ async function handleDmPeerStateMutation(
     requestStatus: outcome.requestStatus,
     muted: outcome.muted,
     ...('mutedAt' in outcome ? { mutedAt: outcome.mutedAt } : {}),
+    ...('clearedAt' in outcome ? { clearedAt: outcome.clearedAt } : {}),
+    ...(outcome.left ? { left: true } : {}),
     totalUnread,
     requestCount,
   });
@@ -1971,6 +1976,51 @@ messageRoutes.delete('/with/:peerId/mute', (c) =>
       requestStatus: state.requestStatus,
       muted: false,
       mutedAt: null,
+    }),
+  }),
+);
+
+messageRoutes.delete('/with/:peerId', (c) =>
+  handleDmPeerStateMutation(c, {
+    pushTaskName: 'dm-leave-conversation-push',
+    applyMutation: async ({ db, userId, peerId, nowIso }) => {
+      const convKey = buildConversationKey(userId, peerId);
+      await db.batch([
+        db
+          .prepare(
+            `UPDATE direct_messages
+             SET deleted_by_sender = 1
+             WHERE sender_id = ?
+               AND conversation_key = ?
+               AND deleted_by_sender = 0`,
+          )
+          .bind(userId, convKey),
+        db
+          .prepare(
+            `UPDATE direct_messages
+             SET deleted_by_receiver = 1,
+                 is_read = 1
+             WHERE receiver_id = ?
+               AND conversation_key = ?
+               AND deleted_by_receiver = 0`,
+          )
+          .bind(userId, convKey),
+        db
+          .prepare(
+            `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, cleared_at, updated_at)
+             VALUES (?, ?, 'accepted', NULL, ?, ?)
+             ON CONFLICT(user_id, peer_id) DO UPDATE SET
+               cleared_at = excluded.cleared_at,
+               updated_at = excluded.updated_at`,
+          )
+          .bind(userId, peerId, nowIso, nowIso),
+      ]);
+    },
+    resolveOutcome: (state) => ({
+      requestStatus: state.requestStatus,
+      muted: state.muted,
+      clearedAt: state.clearedAt,
+      left: true,
     }),
   }),
 );

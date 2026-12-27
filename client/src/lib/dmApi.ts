@@ -186,6 +186,20 @@ export const unmuteConversation = (peerId: string) =>
     method: 'DELETE',
   });
 
+export const leaveConversation = (peerId: string) =>
+  requestJson<{
+    ok: true;
+    peerId: string;
+    requestStatus: DmRequestStatus;
+    muted: boolean;
+    clearedAt: string | null;
+    left: true;
+    totalUnread: number;
+    requestCount: number;
+  }>(`/api/messages/with/${encodeURIComponent(peerId)}`, {
+    method: 'DELETE',
+  });
+
 export const sendMessage = (
   peerId: string,
   content: string,

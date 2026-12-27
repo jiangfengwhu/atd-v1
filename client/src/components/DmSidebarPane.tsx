@@ -33,6 +33,7 @@ import { cn, formatRelativeTime } from '@/lib/utils';
 
 export interface DmSidebarPaneHandle {
   removeMessageById: (messageId: string) => void;
+  removeConversationByPeerId: (peerId: string) => void;
 }
 
 export interface DmSidebarPaneProps {
@@ -49,6 +50,7 @@ export interface DmSidebarPaneProps {
   loadMoreError: string | null;
   onSwitchBox: (box: DmConversationBox) => void;
   onSelectPeer: (peerId: string) => void;
+  onLeaveConversation?: (conversation: ConversationItem) => void;
   onJumpToMessage: (
     peerId: string,
     messageId: string,
@@ -76,6 +78,7 @@ export const DmSidebarPane = React.memo(
         loadMoreError,
         onSwitchBox,
         onSelectPeer,
+        onLeaveConversation,
         onJumpToMessage,
         onReloadList,
         onLoadMoreConversations,
@@ -130,6 +133,16 @@ export const DmSidebarPane = React.memo(
             setSidebarSearchMessages((prev) => {
               if (!prev.some((m) => m.id === messageId)) return prev;
               return prev.filter((m) => m.id !== messageId);
+            });
+          },
+          removeConversationByPeerId(peerId: string) {
+            setSidebarSearchConversations((prev) => {
+              if (!prev.some((c) => c.peer.id === peerId)) return prev;
+              return prev.filter((c) => c.peer.id !== peerId);
+            });
+            setSidebarSearchMessages((prev) => {
+              if (!prev.some((m) => m.peer.id === peerId)) return prev;
+              return prev.filter((m) => m.peer.id !== peerId);
             });
           },
         }),
@@ -635,6 +648,7 @@ export const DmSidebarPane = React.memo(
               loadingMoreConversations={loadingMoreConversations}
               loadMoreError={loadMoreError}
               onSelectPeer={onSelectPeer}
+              onLeaveConversation={onLeaveConversation}
               onLoadMoreConversations={onLoadMoreConversations}
             />
           )}

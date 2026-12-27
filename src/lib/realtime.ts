@@ -107,6 +107,7 @@ export type RealtimeServerEvent =
       peerId: string;
       requestStatus: DmRequestStatus;
       muted: boolean;
+      left?: boolean;
       totalUnread: number;
       requestCount: number;
     }

@@ -8,6 +8,7 @@ import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
+import { getDmConversationState } from '../src/lib/dm-conversation-state';
 import type { RealtimeServerEvent } from '../src/lib/realtime';
 import { buildConversationKey, messageRoutes } from '../src/routes/messages';
 import { notificationRoutes } from '../src/routes/notifications';
@@ -80,6 +81,8 @@ describe('DM conversation states: requests inbox, read receipt guard, and per-co
   const friendId = `${tag}_friend`;
   const legacyPeerId = `${tag}_legacy`;
   const restoreStrangerId = `${tag}_restore_stranger`;
+  const leavePeerId = `${tag}_leave_peer`;
+  const emptyPeerId = `${tag}_empty_peer`;
   const allUserIds = [
     recipientId,
     strangerId,
@@ -87,6 +90,8 @@ describe('DM conversation states: requests inbox, read receipt guard, and per-co
     friendId,
     legacyPeerId,
     restoreStrangerId,
+    leavePeerId,
+    emptyPeerId,
   ];
 
   const tokens = new Map<string, string>();
@@ -928,5 +933,294 @@ describe('DM conversation states: requests inbox, read receipt guard, and per-co
       },
     );
     assert.equal(missingPeerRestore.status, 404);
+  });
+
+  it('DELETE /with/:peerId soft-deletes one-sided history, clears unread, preserves peer view, is idempotent, and restores on new message', async () => {
+    const keyword = `leavekw_${tag}`;
+
+    // 1. Establish an accepted conversation between recipientId and leavePeerId (without following)
+    const firstSend = await req(`/api/messages/with/${leavePeerId}`, {
+      method: 'POST',
+      userId: recipientId,
+      body: { content: `hello from recipient ${keyword}` },
+    });
+    assert.equal(firstSend.status, 201);
+
+    // leavePeerId accepts and replies with two unread messages to recipientId
+    const acceptByPeer = await req(`/api/messages/with/${recipientId}/accept`, {
+      method: 'POST',
+      userId: leavePeerId,
+    });
+    assert.equal(acceptByPeer.status, 200);
+
+    const peerReply1 = await req(`/api/messages/with/${recipientId}`, {
+      method: 'POST',
+      userId: leavePeerId,
+      body: { content: `peer reply 1 ${keyword}` },
+    });
+    assert.equal(peerReply1.status, 201);
+
+    const peerReply2 = await req(`/api/messages/with/${recipientId}`, {
+      method: 'POST',
+      userId: leavePeerId,
+      body: { content: `peer reply 2 ${keyword}` },
+    });
+    assert.equal(peerReply2.status, 201);
+
+    // Verify unread count includes the 2 unread messages from leavePeerId before leaving
+    const beforeInbox = (await (
+      await req('/api/messages/conversations?box=inbox', {
+        userId: recipientId,
+      })
+    ).json()) as {
+      conversations: Array<{ peer: { id: string }; unreadCount: number }>;
+      totalUnread: number;
+    };
+    const beforeConv = beforeInbox.conversations.find(
+      (c) => c.peer.id === leavePeerId,
+    );
+    assert.ok(beforeConv);
+    assert.equal(beforeConv.unreadCount, 2);
+    const unreadBeforeLeave = beforeInbox.totalUnread;
+    assert.ok(unreadBeforeLeave >= 2);
+
+    // 2. recipientId leaves the conversation
+    rt.clear();
+    const leaveRes = await req(`/api/messages/with/${leavePeerId}`, {
+      method: 'DELETE',
+      userId: recipientId,
+    });
+    assert.equal(leaveRes.status, 200);
+    const leaveData = (await leaveRes.json()) as {
+      ok: boolean;
+      peerId: string;
+      requestStatus: string;
+      muted: boolean;
+      clearedAt: string | null;
+      left: boolean;
+      totalUnread: number;
+      requestCount: number;
+    };
+    assert.equal(leaveData.ok, true);
+    assert.equal(leaveData.peerId, leavePeerId);
+    assert.equal(leaveData.requestStatus, 'accepted');
+    assert.equal(leaveData.muted, false);
+    assert.equal(leaveData.left, true);
+    assert.ok(leaveData.clearedAt);
+    assert.equal(leaveData.totalUnread, unreadBeforeLeave - 2);
+
+    // Verify getDmConversationState returns clearedAt and preserves accepted status
+    const stateAfterLeave = await getDmConversationState(
+      db,
+      recipientId,
+      leavePeerId,
+    );
+    assert.equal(stateAfterLeave.exists, true);
+    assert.equal(stateAfterLeave.requestStatus, 'accepted');
+    assert.equal(stateAfterLeave.muted, false);
+    assert.equal(stateAfterLeave.clearedAt, leaveData.clearedAt);
+
+    // Verify dm:state_updated with left: true pushed ONLY to recipientId
+    const leavePush = rt.pushes.find(
+      (p) =>
+        p.userId === recipientId &&
+        p.event.type === 'dm:state_updated' &&
+        p.event.peerId === leavePeerId,
+    );
+    assert.ok(leavePush && leavePush.event.type === 'dm:state_updated');
+    assert.equal(leavePush.event.left, true);
+    assert.equal(leavePush.event.totalUnread, unreadBeforeLeave - 2);
+    assert.equal(
+      rt.pushes.some((p) => p.userId === leavePeerId),
+      false,
+    );
+
+    // 3. Conversation disappears from recipientId's inbox, thread history, and search
+    const afterInbox = (await (
+      await req('/api/messages/conversations?box=inbox', {
+        userId: recipientId,
+      })
+    ).json()) as {
+      conversations: Array<{ peer: { id: string } }>;
+      totalUnread: number;
+    };
+    assert.equal(
+      afterInbox.conversations.some((c) => c.peer.id === leavePeerId),
+      false,
+    );
+    assert.equal(afterInbox.totalUnread, unreadBeforeLeave - 2);
+
+    const recipientThread = (await (
+      await req(`/api/messages/with/${leavePeerId}`, {
+        userId: recipientId,
+      })
+    ).json()) as {
+      messages: Array<{ id: string }>;
+      total: number;
+    };
+    assert.equal(recipientThread.messages.length, 0);
+    assert.equal(recipientThread.total, 0);
+
+    const recipientSearch = (await (
+      await req(
+        `/api/messages/search?q=${encodeURIComponent(keyword)}&box=inbox`,
+        {
+          userId: recipientId,
+        },
+      )
+    ).json()) as {
+      conversations: Array<{ peer: { id: string } }>;
+      messages: Array<{ id: string }>;
+    };
+    assert.equal(recipientSearch.messages.length, 0);
+    assert.equal(
+      recipientSearch.conversations.some((c) => c.peer.id === leavePeerId),
+      false,
+    );
+
+    // 4. Peer's view remains completely intact (inbox, messages, search)
+    const peerInbox = (await (
+      await req('/api/messages/conversations?box=inbox', {
+        userId: leavePeerId,
+      })
+    ).json()) as {
+      conversations: Array<{ peer: { id: string } }>;
+    };
+    assert.equal(
+      peerInbox.conversations.some((c) => c.peer.id === recipientId),
+      true,
+    );
+
+    const peerThread = (await (
+      await req(`/api/messages/with/${recipientId}`, {
+        userId: leavePeerId,
+      })
+    ).json()) as {
+      messages: Array<{ id: string }>;
+      total: number;
+    };
+    assert.equal(peerThread.messages.length, 3);
+    assert.equal(peerThread.total, 3);
+
+    const peerSearch = (await (
+      await req(
+        `/api/messages/search?q=${encodeURIComponent(keyword)}&box=inbox`,
+        {
+          userId: leavePeerId,
+        },
+      )
+    ).json()) as {
+      messages: Array<{ id: string }>;
+    };
+    assert.equal(peerSearch.messages.length, 3);
+
+    // 5. Idempotency: leaving again or leaving an empty conversation returns 200
+    const repeatLeave = await req(`/api/messages/with/${leavePeerId}`, {
+      method: 'DELETE',
+      userId: recipientId,
+    });
+    assert.equal(repeatLeave.status, 200);
+    const repeatData = (await repeatLeave.json()) as {
+      ok: boolean;
+      left: boolean;
+      totalUnread: number;
+    };
+    assert.equal(repeatData.ok, true);
+    assert.equal(repeatData.left, true);
+    assert.equal(repeatData.totalUnread, unreadBeforeLeave - 2);
+
+    const emptyLeave = await req(`/api/messages/with/${emptyPeerId}`, {
+      method: 'DELETE',
+      userId: recipientId,
+    });
+    assert.equal(emptyLeave.status, 200);
+
+    // 6. Leaving preserves muted_at when conversation is muted
+    const muteBeforeLeave = await req(
+      `/api/messages/with/${leavePeerId}/mute`,
+      {
+        method: 'PUT',
+        userId: recipientId,
+      },
+    );
+    assert.equal(muteBeforeLeave.status, 200);
+    const leaveWhileMuted = await req(`/api/messages/with/${leavePeerId}`, {
+      method: 'DELETE',
+      userId: recipientId,
+    });
+    assert.equal(leaveWhileMuted.status, 200);
+    const leaveMutedData = (await leaveWhileMuted.json()) as {
+      muted: boolean;
+      requestStatus: string;
+    };
+    assert.equal(leaveMutedData.muted, true);
+    assert.equal(leaveMutedData.requestStatus, 'accepted');
+    // Unmute for subsequent new-message check
+    await req(`/api/messages/with/${leavePeerId}/mute`, {
+      method: 'DELETE',
+      userId: recipientId,
+    });
+
+    // 7. When peer sends a new message, conversation reappears in inbox (NOT requests) with only the new message
+    const peerNewMsg = await req(`/api/messages/with/${recipientId}`, {
+      method: 'POST',
+      userId: leavePeerId,
+      body: { content: 'fresh message after leave' },
+    });
+    assert.equal(peerNewMsg.status, 201);
+
+    const restoredInbox = (await (
+      await req('/api/messages/conversations?box=inbox', {
+        userId: recipientId,
+      })
+    ).json()) as {
+      conversations: Array<{
+        peer: { id: string };
+        requestStatus: string;
+        unreadCount: number;
+        lastMessage: { content: string };
+      }>;
+    };
+    const restoredConv = restoredInbox.conversations.find(
+      (c) => c.peer.id === leavePeerId,
+    );
+    assert.ok(restoredConv);
+    assert.equal(restoredConv.requestStatus, 'accepted');
+    assert.equal(restoredConv.unreadCount, 1);
+    assert.equal(restoredConv.lastMessage.content, 'fresh message after leave');
+
+    const restoredThread = (await (
+      await req(`/api/messages/with/${leavePeerId}`, {
+        userId: recipientId,
+      })
+    ).json()) as {
+      messages: Array<{ content: string }>;
+    };
+    assert.equal(restoredThread.messages.length, 1);
+    assert.equal(
+      restoredThread.messages[0].content,
+      'fresh message after leave',
+    );
+
+    // 8. Auth & validation guards
+    const unauthLeave = await req(`/api/messages/with/${leavePeerId}`, {
+      method: 'DELETE',
+    });
+    assert.equal(unauthLeave.status, 401);
+
+    const selfLeave = await req(`/api/messages/with/${recipientId}`, {
+      method: 'DELETE',
+      userId: recipientId,
+    });
+    assert.equal(selfLeave.status, 400);
+
+    const missingPeerLeave = await req(
+      '/api/messages/with/nonexistent_user_xyz',
+      {
+        method: 'DELETE',
+        userId: recipientId,
+      },
+    );
+    assert.equal(missingPeerLeave.status, 404);
   });
 });
