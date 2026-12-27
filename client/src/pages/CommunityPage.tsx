@@ -1,4 +1,5 @@
 import { FEED_PAGE_SIZE } from '@shared/feed';
+import type { PostLanguageCode } from '@shared/languages';
 import {
   formatPinnedQuotaFullMessage,
   isPinnedQuotaFull,
@@ -198,6 +199,10 @@ import {
 } from '@/lib/seo-head';
 import { setUserHoverCardViewer } from '@/lib/userHoverCardCache';
 import { cn } from '@/lib/utils';
+
+const EMPTY_PREFERRED_LANGUAGES: readonly PostLanguageCode[] = Object.freeze(
+  [],
+);
 
 const FEED_SORT_LINKS: ReadonlyArray<{
   sort: Extract<FeedSort, 'latest' | 'hot'>;
@@ -2663,7 +2668,9 @@ export function CommunityPage() {
     activeQuery || authorFilter || sinceFilter || untilFilter || langFilter,
   );
   const hasActiveFilters = Boolean(activeTag || hasNonTagFilters);
-  const activePreferredLanguages = user?.preferredLanguages ?? [];
+  const activePreferredLanguages = user?.preferredLanguages?.length
+    ? user.preferredLanguages
+    : EMPTY_PREFERRED_LANGUAGES;
   const isPreferredLanguagesActiveOnHomeFeed = Boolean(
     user &&
       !activeListId &&
