@@ -11,7 +11,8 @@ export type ActiveNav =
   | 'profile'
   | 'moderation_list'
   | 'starter_pack'
-  | 'curated_list';
+  | 'curated_list'
+  | 'not_found';
 
 export type FeedSort = 'latest' | 'hot' | 'following';
 
@@ -85,6 +86,14 @@ function createRouteState(overrides?: Partial<RouteState>): RouteState {
   };
 }
 
+function parseSingleSegment(normalized: string, prefix: string): string | null {
+  if (!normalized.startsWith(prefix)) return null;
+  const rest = normalized.slice(prefix.length);
+  if (!rest || rest.includes('/')) return null;
+  const decoded = safeDecodeURIComponent(rest)?.trim();
+  return decoded || null;
+}
+
 export function parseRouteLocation(pathname: string, search = ''): RouteState {
   const params = new URLSearchParams(search);
   const sort = parseFeedSort(params.get('sort'));
@@ -97,113 +106,107 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
   const until = params.get('until')?.trim() ?? '';
   const lang = params.get('lang')?.trim().toLowerCase() ?? '';
 
-  if (pathname === '/bookmarks') {
-    return createRouteState({ view: 'bookmarks' });
-  }
-  if (pathname === '/notifications') {
-    return createRouteState({ view: 'notifications' });
-  }
-  if (pathname === '/messages') {
-    return createRouteState({ view: 'messages' });
-  }
-  if (pathname === '/profile') {
-    return createRouteState({ view: 'profile', profileUserId: 'me' });
-  }
-  if (pathname.startsWith('/users/')) {
-    const rawSegment = pathname.slice('/users/'.length).split('/')[0] ?? '';
-    const decoded = safeDecodeURIComponent(rawSegment)?.trim();
-    if (decoded) {
-      return createRouteState({
-        view: 'profile',
-        profileUserId: decoded,
-        page,
-      });
-    }
-  }
-  if (pathname.startsWith('/posts/')) {
-    const rawSegment = pathname.slice('/posts/'.length).split('/')[0] ?? '';
-    const decoded = safeDecodeURIComponent(rawSegment)?.trim();
-    if (decoded) {
-      const commentId = params.get('commentId')?.trim() || null;
-      const historyRaw = params.get('history')?.trim().toLowerCase() ?? '';
-      const detailOpenHistory = historyRaw === '1' || historyRaw === 'true';
-      return createRouteState({
-        view: 'post',
-        detailPostId: decoded,
-        detailCommentId: commentId,
-        detailOpenHistory,
-      });
-    }
-  }
-  if (pathname.startsWith('/moderation-lists/')) {
-    const rawSegment =
-      pathname.slice('/moderation-lists/'.length).split('/')[0] ?? '';
-    const decoded = safeDecodeURIComponent(rawSegment)?.trim();
-    if (decoded) {
-      return createRouteState({
-        view: 'moderation_list',
-        moderationListId: decoded,
-      });
-    }
-  }
-  if (pathname === '/starter-packs' || pathname === '/starter-packs/') {
-    return createRouteState({ view: 'starter_packs', page });
-  }
-  if (pathname.startsWith('/starter-packs/')) {
-    const rawSegment =
-      pathname.slice('/starter-packs/'.length).split('/')[0] ?? '';
-    const decoded = safeDecodeURIComponent(rawSegment)?.trim();
-    if (decoded) {
-      return createRouteState({
-        view: 'starter_pack',
-        starterPackId: decoded,
-      });
-    }
-  }
-  if (pathname.startsWith('/lists/')) {
-    const rawSegment = pathname.slice('/lists/'.length).split('/')[0] ?? '';
-    const decoded = safeDecodeURIComponent(rawSegment)?.trim();
-    if (decoded) {
-      return createRouteState({
-        view: 'curated_list',
-        curatedListId: decoded,
-      });
-    }
-  }
-  if (pathname === '/topics' || pathname === '/topics/') {
-    return createRouteState({ view: 'topics', page });
-  }
-  if (pathname.startsWith('/topics/')) {
-    const rawSegment = pathname.slice('/topics/'.length).split('/')[0] ?? '';
-    const decoded = safeDecodeURIComponent(rawSegment)?.trim();
-    if (decoded) {
-      return createRouteState({
-        activeTag: decoded,
-        listId,
-        query,
-        author,
-        since,
-        until,
-        lang,
-        sort,
-        page,
-      });
-    }
-    return createRouteState();
+  if (pathname === '/') {
+    const legacyTag = params.get('tag')?.trim() ?? '';
+    return createRouteState({
+      activeTag: legacyTag,
+      listId,
+      query,
+      author,
+      since,
+      until,
+      lang,
+      sort,
+      page,
+    });
   }
 
-  const legacyTag = params.get('tag')?.trim() ?? '';
-  return createRouteState({
-    activeTag: legacyTag,
-    listId,
-    query,
-    author,
-    since,
-    until,
-    lang,
-    sort,
-    page,
-  });
+  const normalized =
+    pathname.length > 1 && pathname.endsWith('/')
+      ? pathname.slice(0, -1)
+      : pathname;
+
+  if (normalized === '/bookmarks') {
+    return createRouteState({ view: 'bookmarks' });
+  }
+  if (normalized === '/notifications') {
+    return createRouteState({ view: 'notifications' });
+  }
+  if (normalized === '/messages') {
+    return createRouteState({ view: 'messages' });
+  }
+  if (normalized === '/profile') {
+    return createRouteState({ view: 'profile', profileUserId: 'me' });
+  }
+
+  const userId = parseSingleSegment(normalized, '/users/');
+  if (userId) {
+    return createRouteState({
+      view: 'profile',
+      profileUserId: userId,
+      page,
+    });
+  }
+
+  const postId = parseSingleSegment(normalized, '/posts/');
+  if (postId) {
+    const commentId = params.get('commentId')?.trim() || null;
+    const historyRaw = params.get('history')?.trim().toLowerCase() ?? '';
+    const detailOpenHistory = historyRaw === '1' || historyRaw === 'true';
+    return createRouteState({
+      view: 'post',
+      detailPostId: postId,
+      detailCommentId: commentId,
+      detailOpenHistory,
+    });
+  }
+
+  const moderationListId = parseSingleSegment(normalized, '/moderation-lists/');
+  if (moderationListId) {
+    return createRouteState({
+      view: 'moderation_list',
+      moderationListId,
+    });
+  }
+
+  if (normalized === '/starter-packs') {
+    return createRouteState({ view: 'starter_packs', page });
+  }
+  const starterPackId = parseSingleSegment(normalized, '/starter-packs/');
+  if (starterPackId) {
+    return createRouteState({
+      view: 'starter_pack',
+      starterPackId,
+    });
+  }
+
+  const curatedListId = parseSingleSegment(normalized, '/lists/');
+  if (curatedListId) {
+    return createRouteState({
+      view: 'curated_list',
+      curatedListId,
+    });
+  }
+
+  if (normalized === '/topics') {
+    return createRouteState({ view: 'topics', page });
+  }
+  const topicTag = parseSingleSegment(normalized, '/topics/');
+  if (topicTag) {
+    return createRouteState({
+      activeTag: topicTag,
+      listId,
+      query,
+      author,
+      since,
+      until,
+      lang,
+      sort,
+      page,
+    });
+  }
+
+  return createRouteState({ view: 'not_found' });
 }
 
 interface SerializeFeedUrlOptions {
@@ -516,7 +519,8 @@ export function resolveCanonicalPath(
     options.activeNav === 'bookmarks' ||
     options.activeNav === 'notifications' ||
     options.activeNav === 'messages' ||
-    options.activeNav === 'moderation_list'
+    options.activeNav === 'moderation_list' ||
+    options.activeNav === 'not_found'
   ) {
     return null;
   }
@@ -615,7 +619,8 @@ export function resolveRobotsDirective(
     options.activeNav === 'bookmarks' ||
     options.activeNav === 'notifications' ||
     options.activeNav === 'messages' ||
-    options.activeNav === 'moderation_list'
+    options.activeNav === 'moderation_list' ||
+    options.activeNav === 'not_found'
   ) {
     return NOINDEX_ROBOTS;
   }
@@ -730,7 +735,8 @@ export function resolvePaginationLinks(
     options.activeNav === 'bookmarks' ||
     options.activeNav === 'notifications' ||
     options.activeNav === 'messages' ||
-    options.activeNav === 'moderation_list'
+    options.activeNav === 'moderation_list' ||
+    options.activeNav === 'not_found'
   ) {
     return { prevPath: null, nextPath: null };
   }
@@ -899,6 +905,7 @@ export function resolveCommunityPageTitle(options: {
   if (activeNav === 'notifications') return `消息通知 - ${siteName}`;
   if (activeNav === 'messages') return `站内私信 - ${siteName}`;
   if (activeNav === 'moderation_list') return `公开治理名单 - ${siteName}`;
+  if (activeNav === 'not_found') return `页面未找到 - ${siteName}`;
   if (activeNav === 'starter_pack') {
     if (starterPackMeta?.title && starterPackMeta.creatorNickname) {
       return `${starterPackMeta.title} - ${starterPackMeta.creatorNickname}的关注包 - ${siteName}`;

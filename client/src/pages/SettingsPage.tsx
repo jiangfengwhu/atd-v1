@@ -32,9 +32,10 @@ import {
 import { buildFeedHref } from '@/lib/routes';
 import { syncPrivatePageSeoHead } from '@/lib/seo-head';
 import {
+  DEFAULT_SETTINGS_SECTION,
   getSettingsSectionMeta,
   getSettingsSectionPath,
-  parseSettingsSection,
+  matchSettingsSection,
   SETTINGS_SECTIONS,
   type SettingsSectionId,
 } from '@/lib/settingsRoutes';
@@ -81,6 +82,11 @@ const UserListsManagerPanel = React.lazy(() =>
 const ScheduledPostsPanel = React.lazy(() =>
   import('@/components/ScheduledPostsDialog').then((m) => ({
     default: m.ScheduledPostsPanel,
+  })),
+);
+const NotFoundView = React.lazy(() =>
+  import('@/components/NotFoundView').then((m) => ({
+    default: m.NotFoundView,
   })),
 );
 
@@ -131,14 +137,14 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
   >({});
 
   const activeSection = React.useMemo(
-    () => parseSettingsSection(pathname),
+    () => matchSettingsSection(pathname),
     [pathname],
   );
   const activeMeta = React.useMemo(
-    () => getSettingsSectionMeta(activeSection),
+    () => (activeSection ? getSettingsSectionMeta(activeSection) : null),
     [activeSection],
   );
-  const ActiveIcon = SECTION_ICONS[activeSection];
+  const ActiveIcon = activeSection ? SECTION_ICONS[activeSection] : null;
 
   const loadSession = React.useCallback(async () => {
     setAuthLoading(true);
@@ -197,17 +203,21 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
   }, []);
 
   React.useEffect(() => {
-    syncPrivatePageSeoHead();
-  }, []);
+    if (pathname) {
+      syncPrivatePageSeoHead();
+    }
+  }, [pathname]);
 
   React.useEffect(() => {
-    document.title = `${activeMeta.label} · 设置中心`;
-  }, [activeMeta.label]);
+    document.title = activeMeta
+      ? `${activeMeta.label} · 设置中心`
+      : '页面未找到 · 设置中心';
+  }, [activeMeta]);
 
   const hasAuthenticatedUser = Boolean(user);
 
   React.useEffect(() => {
-    if (authLoading || !hasAuthenticatedUser) return;
+    if (authLoading || !hasAuthenticatedUser || !activeSection) return;
     const activeEl = mobileNavRefs.current[activeSection];
     if (activeEl && typeof activeEl.scrollIntoView === 'function') {
       activeEl.scrollIntoView({
@@ -469,262 +479,308 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
             </aside>
 
             {/* Active Settings Section Content */}
-            <section
-              data-testid={`settings-section-${activeSection}`}
-              className="min-w-0 rounded-2xl border border-line-subtle bg-surface p-5 shadow-card sm:p-6"
-            >
-              <div className="mb-5 flex items-start gap-3 border-b border-line-subtle pb-4">
-                <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
-                  <ActiveIcon className="h-5 w-5" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h2
-                    data-testid="settings-section-title"
-                    className="text-lg font-bold text-ink-primary"
-                  >
-                    {activeMeta.label}
-                  </h2>
-                  <p className="mt-0.5 text-xs leading-relaxed text-ink-muted">
-                    {activeMeta.description}
-                  </p>
-                </div>
-              </div>
-
-              <ErrorBoundary
-                variant="section"
-                resetKeys={[activeSection, user.id]}
+            {!activeSection || !activeMeta || !ActiveIcon ? (
+              <section
+                data-testid="settings-section-not-found"
+                className="min-w-0 rounded-2xl border border-line-subtle bg-surface p-5 shadow-card sm:p-6"
               >
                 <React.Suspense fallback={<PanelLoadingFallback />}>
-                  {activeSection === 'profile' && (
-                    <ProfileSettingsPanel
-                      active
-                      user={user}
-                      onDirtyChange={setProfileDirty}
-                      onBusyChange={setProfileBusy}
-                      onUpdated={(updated) => {
-                        setUser(updated);
-                        showToast('个人资料已保存', 'success');
-                      }}
-                      onLinksVerified={(updated) => {
-                        setUser(updated);
-                      }}
-                    />
-                  )}
-
-                  {activeSection === 'security' && (
-                    <AccountSecurityPanel
-                      active
-                      user={user}
-                      initialTab="sessions"
-                      onEmailUpdated={(updated, revokedCount) => {
-                        setUser(updated);
-                        showToast(
-                          revokedCount > 0
-                            ? `绑定邮箱已更新为 ${updated.email}，已下线其他 ${revokedCount} 台设备`
-                            : `绑定邮箱已更新为 ${updated.email}`,
-                          'success',
-                        );
-                      }}
-                      onAccountClosed={(res, reason) => {
-                        setUser(res.activeUser);
-                        if (reason === 'deactivated') {
-                          showToast(
-                            res.activeUser
-                              ? `账号已临时停用，已切换至 ${res.activeUser.nickname}`
-                              : '账号已临时停用，随时可通过原邮箱重新登录恢复',
-                            'info',
-                          );
-                        } else {
-                          showToast(
-                            res.activeUser
-                              ? `账号已永久注销，已切换至 ${res.activeUser.nickname}`
-                              : '账号已永久注销，感谢你的使用',
-                            'info',
-                          );
-                        }
-                        if (!res.activeUser) {
-                          navigateToPath('/');
-                        }
-                      }}
-                      onOpenDataExport={() => handleSelectSection('export')}
-                      onUnsavedRecoveryCodesChange={
-                        setSecurityUnsavedRecoveryCodes
-                      }
-                      onNotify={(msg, tone = 'info') => showToast(msg, tone)}
-                    />
-                  )}
-
-                  {activeSection === 'privacy' && (
-                    <SafetyListsPanel
-                      active
-                      user={user}
-                      initialTab="privacy"
-                      onOpenUser={(targetUserId) =>
-                        navigateToPath(
-                          `/users/${encodeURIComponent(targetUserId)}`,
-                        )
-                      }
-                      onOpenPost={(postId) =>
-                        navigateToPath(`/posts/${encodeURIComponent(postId)}`)
-                      }
-                      onOpenModerationList={(listId) =>
-                        navigateToPath(
-                          `/moderation-lists/${encodeURIComponent(listId)}`,
-                        )
-                      }
-                      onOpenDataExport={() => handleSelectSection('export')}
-                      onPrivacyUpdated={(nextPrivate) => {
-                        setUser((prev) =>
-                          prev ? { ...prev, isPrivate: nextPrivate } : prev,
-                        );
-                      }}
-                      onHideCollectionsUpdated={(nextHideCollections) => {
-                        setUser((prev) =>
-                          prev
-                            ? { ...prev, hideCollections: nextHideCollections }
-                            : prev,
-                        );
-                      }}
-                      onNoindexUpdated={(nextNoindex) => {
-                        setUser((prev) =>
-                          prev ? { ...prev, noindex: nextNoindex } : prev,
-                        );
-                      }}
-                      onPostSubscriptionPolicyUpdated={(nextPolicy) => {
-                        setUser((prev) =>
-                          prev
-                            ? { ...prev, postSubscriptionPolicy: nextPolicy }
-                            : prev,
-                        );
-                      }}
-                      onChanged={(msg, tone = 'info') => showToast(msg, tone)}
-                    />
-                  )}
-
-                  {activeSection === 'feed' && (
-                    <FollowingFeedPreferencesPanel
-                      active
-                      user={user}
-                      onPreferencesUpdated={(next) => {
-                        setUser((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                followingHideReposts: next.followingHideReposts,
-                                followingHideReplies: next.followingHideReplies,
-                                followingHideQuotes: next.followingHideQuotes,
-                              }
-                            : prev,
-                        );
-                      }}
-                      onLanguagePreferencesUpdated={(prefs) => {
-                        setUser((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                preferredLanguages: prefs.preferredLanguages,
-                                defaultPostLanguage: prefs.defaultPostLanguage,
-                              }
-                            : prev,
-                        );
-                      }}
-                      onPostingDefaultsUpdated={(defaults) => {
-                        setUser((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                defaultPostVisibility:
-                                  defaults.defaultPostVisibility,
-                                defaultReplyPolicy: defaults.defaultReplyPolicy,
-                                defaultQuotePolicy: defaults.defaultQuotePolicy,
-                                defaultSensitiveMedia:
-                                  defaults.defaultSensitiveMedia,
-                              }
-                            : prev,
-                        );
-                      }}
-                      onDisplayPreferencesUpdated={(prefs) => {
-                        setUser((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                alwaysExpandCw: prefs.alwaysExpandCw,
-                                mediaDisplayMode: prefs.mediaDisplayMode,
-                              }
-                            : prev,
-                        );
-                      }}
-                      onAccessibilityUpdated={(prefs) => {
-                        setUser((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                requireAltText: prefs.requireAltText,
-                                autoplayGifs: prefs.autoplayGifs,
-                                reduceMotion: prefs.reduceMotion,
-                              }
-                            : prev,
-                        );
-                      }}
-                      onOpenUser={(targetUserId) =>
-                        navigateToPath(
-                          `/users/${encodeURIComponent(targetUserId)}`,
-                        )
-                      }
-                      onToast={showToast}
-                    />
-                  )}
-
-                  {activeSection === 'notifications' && (
-                    <NotificationPreferencesPanel
-                      active
-                      onOpenUser={(targetUserId) =>
-                        navigateToPath(
-                          `/users/${encodeURIComponent(targetUserId)}`,
-                        )
-                      }
-                      onToast={showToast}
-                    />
-                  )}
-
-                  {activeSection === 'export' && (
-                    <DataExportPanel
-                      active
-                      onToast={(msg, variant = 'success') =>
-                        showToast(msg, variant)
-                      }
-                    />
-                  )}
-
-                  {activeSection === 'lists' && (
-                    <UserListsManagerPanel
-                      active
-                      embedded
-                      onSelectListTimeline={(listId) =>
-                        navigateToPath(buildFeedHref({ listId }))
-                      }
-                      onOpenUser={(targetUserId) =>
-                        navigateToPath(
-                          `/users/${encodeURIComponent(targetUserId)}`,
-                        )
-                      }
-                      onToast={(msg) => showToast(msg, 'success')}
-                    />
-                  )}
-
-                  {activeSection === 'scheduled' && (
-                    <ScheduledPostsPanel
-                      active
-                      embedded
-                      onPublishedNow={(postId) => {
-                        showToast('定时动态已立即发布', 'success');
-                        navigateToPath(`/posts/${encodeURIComponent(postId)}`);
-                      }}
-                    />
-                  )}
+                  <NotFoundView
+                    density="panel"
+                    testId="settings-not-found-view"
+                    title="设置页面未找到"
+                    description="你访问的设置子页面不存在或路径有误，可从左侧导航切换设置分组，或前往个人资料设置。"
+                    currentPath={pathname}
+                    primaryAction={{
+                      label: '前往个人资料设置',
+                      href: getSettingsSectionPath(DEFAULT_SETTINGS_SECTION),
+                      onClick: () =>
+                        requestNavigate(
+                          getSettingsSectionPath(DEFAULT_SETTINGS_SECTION),
+                        ),
+                      variant: 'gradient',
+                      testId: 'settings-not-found-profile-btn',
+                    }}
+                    secondaryActions={[
+                      {
+                        label: '返回社区首页',
+                        href: '/',
+                        onClick: handleGoHome,
+                        variant: 'outline',
+                        testId: 'settings-not-found-home-btn',
+                      },
+                    ]}
+                  />
                 </React.Suspense>
-              </ErrorBoundary>
-            </section>
+              </section>
+            ) : (
+              <section
+                data-testid={`settings-section-${activeSection}`}
+                className="min-w-0 rounded-2xl border border-line-subtle bg-surface p-5 shadow-card sm:p-6"
+              >
+                <div className="mb-5 flex items-start gap-3 border-b border-line-subtle pb-4">
+                  <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
+                    <ActiveIcon className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <h2
+                      data-testid="settings-section-title"
+                      className="text-lg font-bold text-ink-primary"
+                    >
+                      {activeMeta.label}
+                    </h2>
+                    <p className="mt-0.5 text-xs leading-relaxed text-ink-muted">
+                      {activeMeta.description}
+                    </p>
+                  </div>
+                </div>
+
+                <ErrorBoundary
+                  variant="section"
+                  resetKeys={[activeSection, user.id]}
+                >
+                  <React.Suspense fallback={<PanelLoadingFallback />}>
+                    {activeSection === 'profile' && (
+                      <ProfileSettingsPanel
+                        active
+                        user={user}
+                        onDirtyChange={setProfileDirty}
+                        onBusyChange={setProfileBusy}
+                        onUpdated={(updated) => {
+                          setUser(updated);
+                          showToast('个人资料已保存', 'success');
+                        }}
+                        onLinksVerified={(updated) => {
+                          setUser(updated);
+                        }}
+                      />
+                    )}
+
+                    {activeSection === 'security' && (
+                      <AccountSecurityPanel
+                        active
+                        user={user}
+                        initialTab="sessions"
+                        onEmailUpdated={(updated, revokedCount) => {
+                          setUser(updated);
+                          showToast(
+                            revokedCount > 0
+                              ? `绑定邮箱已更新为 ${updated.email}，已下线其他 ${revokedCount} 台设备`
+                              : `绑定邮箱已更新为 ${updated.email}`,
+                            'success',
+                          );
+                        }}
+                        onAccountClosed={(res, reason) => {
+                          setUser(res.activeUser);
+                          if (reason === 'deactivated') {
+                            showToast(
+                              res.activeUser
+                                ? `账号已临时停用，已切换至 ${res.activeUser.nickname}`
+                                : '账号已临时停用，随时可通过原邮箱重新登录恢复',
+                              'info',
+                            );
+                          } else {
+                            showToast(
+                              res.activeUser
+                                ? `账号已永久注销，已切换至 ${res.activeUser.nickname}`
+                                : '账号已永久注销，感谢你的使用',
+                              'info',
+                            );
+                          }
+                          if (!res.activeUser) {
+                            navigateToPath('/');
+                          }
+                        }}
+                        onOpenDataExport={() => handleSelectSection('export')}
+                        onUnsavedRecoveryCodesChange={
+                          setSecurityUnsavedRecoveryCodes
+                        }
+                        onNotify={(msg, tone = 'info') => showToast(msg, tone)}
+                      />
+                    )}
+
+                    {activeSection === 'privacy' && (
+                      <SafetyListsPanel
+                        active
+                        user={user}
+                        initialTab="privacy"
+                        onOpenUser={(targetUserId) =>
+                          navigateToPath(
+                            `/users/${encodeURIComponent(targetUserId)}`,
+                          )
+                        }
+                        onOpenPost={(postId) =>
+                          navigateToPath(`/posts/${encodeURIComponent(postId)}`)
+                        }
+                        onOpenModerationList={(listId) =>
+                          navigateToPath(
+                            `/moderation-lists/${encodeURIComponent(listId)}`,
+                          )
+                        }
+                        onOpenDataExport={() => handleSelectSection('export')}
+                        onPrivacyUpdated={(nextPrivate) => {
+                          setUser((prev) =>
+                            prev ? { ...prev, isPrivate: nextPrivate } : prev,
+                          );
+                        }}
+                        onHideCollectionsUpdated={(nextHideCollections) => {
+                          setUser((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  hideCollections: nextHideCollections,
+                                }
+                              : prev,
+                          );
+                        }}
+                        onNoindexUpdated={(nextNoindex) => {
+                          setUser((prev) =>
+                            prev ? { ...prev, noindex: nextNoindex } : prev,
+                          );
+                        }}
+                        onPostSubscriptionPolicyUpdated={(nextPolicy) => {
+                          setUser((prev) =>
+                            prev
+                              ? { ...prev, postSubscriptionPolicy: nextPolicy }
+                              : prev,
+                          );
+                        }}
+                        onChanged={(msg, tone = 'info') => showToast(msg, tone)}
+                      />
+                    )}
+
+                    {activeSection === 'feed' && (
+                      <FollowingFeedPreferencesPanel
+                        active
+                        user={user}
+                        onPreferencesUpdated={(next) => {
+                          setUser((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  followingHideReposts:
+                                    next.followingHideReposts,
+                                  followingHideReplies:
+                                    next.followingHideReplies,
+                                  followingHideQuotes: next.followingHideQuotes,
+                                }
+                              : prev,
+                          );
+                        }}
+                        onLanguagePreferencesUpdated={(prefs) => {
+                          setUser((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  preferredLanguages: prefs.preferredLanguages,
+                                  defaultPostLanguage:
+                                    prefs.defaultPostLanguage,
+                                }
+                              : prev,
+                          );
+                        }}
+                        onPostingDefaultsUpdated={(defaults) => {
+                          setUser((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  defaultPostVisibility:
+                                    defaults.defaultPostVisibility,
+                                  defaultReplyPolicy:
+                                    defaults.defaultReplyPolicy,
+                                  defaultQuotePolicy:
+                                    defaults.defaultQuotePolicy,
+                                  defaultSensitiveMedia:
+                                    defaults.defaultSensitiveMedia,
+                                }
+                              : prev,
+                          );
+                        }}
+                        onDisplayPreferencesUpdated={(prefs) => {
+                          setUser((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  alwaysExpandCw: prefs.alwaysExpandCw,
+                                  mediaDisplayMode: prefs.mediaDisplayMode,
+                                }
+                              : prev,
+                          );
+                        }}
+                        onAccessibilityUpdated={(prefs) => {
+                          setUser((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  requireAltText: prefs.requireAltText,
+                                  autoplayGifs: prefs.autoplayGifs,
+                                  reduceMotion: prefs.reduceMotion,
+                                }
+                              : prev,
+                          );
+                        }}
+                        onOpenUser={(targetUserId) =>
+                          navigateToPath(
+                            `/users/${encodeURIComponent(targetUserId)}`,
+                          )
+                        }
+                        onToast={showToast}
+                      />
+                    )}
+
+                    {activeSection === 'notifications' && (
+                      <NotificationPreferencesPanel
+                        active
+                        onOpenUser={(targetUserId) =>
+                          navigateToPath(
+                            `/users/${encodeURIComponent(targetUserId)}`,
+                          )
+                        }
+                        onToast={showToast}
+                      />
+                    )}
+
+                    {activeSection === 'export' && (
+                      <DataExportPanel
+                        active
+                        onToast={(msg, variant = 'success') =>
+                          showToast(msg, variant)
+                        }
+                      />
+                    )}
+
+                    {activeSection === 'lists' && (
+                      <UserListsManagerPanel
+                        active
+                        embedded
+                        onSelectListTimeline={(listId) =>
+                          navigateToPath(buildFeedHref({ listId }))
+                        }
+                        onOpenUser={(targetUserId) =>
+                          navigateToPath(
+                            `/users/${encodeURIComponent(targetUserId)}`,
+                          )
+                        }
+                        onToast={(msg) => showToast(msg, 'success')}
+                      />
+                    )}
+
+                    {activeSection === 'scheduled' && (
+                      <ScheduledPostsPanel
+                        active
+                        embedded
+                        onPublishedNow={(postId) => {
+                          showToast('定时动态已立即发布', 'success');
+                          navigateToPath(
+                            `/posts/${encodeURIComponent(postId)}`,
+                          );
+                        }}
+                      />
+                    )}
+                  </React.Suspense>
+                </ErrorBoundary>
+              </section>
+            )}
           </div>
         )}
       </main>

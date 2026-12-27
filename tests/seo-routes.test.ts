@@ -10,6 +10,7 @@ import type {
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
+import { parseRouteLocation } from '../client/src/lib/routes';
 import { classifySeoRoute } from '../src/lib/edge-seo';
 import {
   buildNormalizedEdgeCacheKey,
@@ -4363,5 +4364,42 @@ describe('Public RSS edge cache & 304 fast path', () => {
         globalRef.caches = originalCaches;
       }
     }
+  });
+
+  it('keeps client parseRouteLocation 404 classification aligned with server classifySeoRoute', () => {
+    for (const badPath of [
+      '/unknown',
+      '/non-existent-page',
+      '/posts',
+      '/posts/',
+      '/posts/123/extra',
+      '/users',
+      '/users/',
+      '/users/u1/extra',
+      '/lists',
+      '/lists/',
+      '/lists/l1/extra',
+      '/moderation-lists',
+      '/moderation-lists/',
+      '/moderation-lists/m1/extra',
+      '/starter-packs/a/b',
+      '/topics/rust/extra',
+      '/foo/bar',
+    ]) {
+      assert.equal(
+        classifySeoRoute(badPath).kind,
+        'not_found',
+        `server classifySeoRoute(${badPath}) must return not_found`,
+      );
+      assert.equal(
+        parseRouteLocation(badPath).view,
+        'not_found',
+        `client parseRouteLocation(${badPath}) must return not_found`,
+      );
+    }
+
+    assert.equal(classifySeoRoute('/').kind, 'home');
+    assert.equal(parseRouteLocation('/').view, 'feed');
+    assert.equal(parseRouteLocation('/', '?tag=react').view, 'feed');
   });
 });

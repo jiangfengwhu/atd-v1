@@ -5,6 +5,11 @@ import {
   buildFeedHref,
   parseRouteLocation,
 } from '../client/src/lib/routes';
+import {
+  matchSettingsSection,
+  parseSettingsSection,
+  SETTINGS_SECTIONS,
+} from '../client/src/lib/settingsRoutes';
 
 describe('settings list deep-link route compatibility', () => {
   it('parses canonical listId and falls back to legacy list query param when listId is absent or blank', () => {
@@ -51,5 +56,43 @@ describe('settings list deep-link route compatibility', () => {
       buildFeedBrowserUrl({ listId: 'list-legacy-42' }),
       '/?listId=list-legacy-42',
     );
+  });
+
+  it('matches /settings and all 8 valid settings sections while returning null for unknown or extra-segment subpaths', () => {
+    assert.equal(matchSettingsSection('/settings'), 'profile');
+    assert.equal(matchSettingsSection('/settings/'), 'profile');
+    assert.equal(SETTINGS_SECTIONS.length, 8);
+
+    for (const section of SETTINGS_SECTIONS) {
+      assert.equal(
+        matchSettingsSection(`/settings/${section.id}`),
+        section.id,
+        `expected ${section.id} for /settings/${section.id}`,
+      );
+      assert.equal(
+        matchSettingsSection(`/settings/${section.id}/`),
+        section.id,
+        `expected ${section.id} for /settings/${section.id}/`,
+      );
+    }
+
+    for (const invalidPath of [
+      '/settings/unknown',
+      '/settings/unknown-tab',
+      '/settings/profile/extra',
+      '/settings/security/extra/',
+      '/settings//',
+      '/other',
+      '/',
+    ]) {
+      assert.equal(
+        matchSettingsSection(invalidPath),
+        null,
+        `expected null for ${invalidPath}`,
+      );
+    }
+
+    // Legacy parseSettingsSection continues to default to profile
+    assert.equal(parseSettingsSection('/settings/unknown'), 'profile');
   });
 });

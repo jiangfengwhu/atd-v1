@@ -1505,4 +1505,85 @@ describe('filtered profile canonical/pagination/robots and topic RSS gating', ()
       null,
     );
   });
+
+  it('syncs noindex, clears canonical/pagination/feed links, and resolves 404 title for not_found view', () => {
+    const seoRouteOptions = {
+      activeNav: 'not_found' as const,
+      detailPostId: null,
+      viewingUserId: null,
+    };
+
+    assert.equal(resolveCanonicalPath(seoRouteOptions), null);
+    assert.equal(resolveRobotsDirective(seoRouteOptions), NOINDEX_ROBOTS);
+    assert.deepEqual(resolvePaginationLinks(seoRouteOptions), {
+      prevPath: null,
+      nextPath: null,
+    });
+    assert.equal(
+      resolveCommunityPageTitle({
+        activeNav: 'not_found',
+        siteName: 'dev社区',
+        activeTag: '',
+        sort: 'latest',
+        page: 1,
+        topicsPage: 1,
+      }),
+      '页面未找到 - dev社区',
+    );
+
+    const { doc, links, metas } = createMockDocument(
+      [
+        { rel: 'canonical', href: 'https://community.example.com/' },
+        { rel: 'next', href: 'https://community.example.com/?page=2' },
+        {
+          rel: 'alternate',
+          type: 'application/rss+xml',
+          title: 'dev社区 RSS',
+          href: 'https://community.example.com/rss.xml',
+          dataset: { rssFeed: 'site' },
+        },
+        {
+          rel: 'alternate',
+          type: 'application/rss+xml',
+          title: '#Rust - dev社区 RSS',
+          href: 'https://community.example.com/topics/Rust/rss.xml',
+          dataset: { rssFeed: 'topic' },
+        },
+      ],
+      [{ name: 'robots', content: DEFAULT_INDEX_ROBOTS }],
+    );
+
+    syncSeoHead(
+      {
+        robots: resolveRobotsDirective(seoRouteOptions),
+        canonicalHref: resolveCanonicalPath(seoRouteOptions),
+        prevHref: null,
+        nextHref: null,
+        topicRss: null,
+        userRss: null,
+        oembed: null,
+        relMeUrls: null,
+      },
+      doc,
+    );
+
+    assert.equal(metas.length, 1);
+    assert.equal(metas[0]?.content, NOINDEX_ROBOTS);
+    assert.equal(
+      links.filter((l) => l.rel === 'canonical').length,
+      0,
+      'canonical link must be removed on 404 route',
+    );
+    assert.equal(
+      links.filter((l) => l.rel === 'next' || l.rel === 'prev').length,
+      0,
+    );
+    assert.equal(links.filter((l) => l.href.includes('/topics/')).length, 0);
+    assert.equal(
+      links.filter((l) => l.href === 'https://community.example.com/rss.xml')
+        .length,
+      1,
+      'site-wide RSS link must remain intact',
+    );
+  });
 });
