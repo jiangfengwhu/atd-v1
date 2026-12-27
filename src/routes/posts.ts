@@ -3051,6 +3051,7 @@ postRoutes.post('/', async (c) => {
     ).bind(user.id),
     ...buildInsertPostTagsStatements(c.env.DB, postId, tags, nowIso, {
       visibility,
+      authorId: user.id,
     }),
     ...mentions.map((m) =>
       c.env.DB.prepare(
@@ -3374,6 +3375,7 @@ postRoutes.post('/threads', async (c) => {
       ),
       ...buildInsertPostTagsStatements(c.env.DB, postId, item.tags, nowIso, {
         visibility,
+        authorId: user.id,
       }),
       ...itemMentions.map((m) =>
         c.env.DB.prepare(
@@ -4738,6 +4740,7 @@ postRoutes.patch('/:id', async (c) => {
         {
           previousVisibility: normalizePostVisibility(existing.visibility),
           nextVisibility: normalizePostVisibility(existing.visibility),
+          authorId: existing.author_id,
         },
       ),
       c.env.DB.prepare('DELETE FROM post_mentions WHERE post_id = ?').bind(
