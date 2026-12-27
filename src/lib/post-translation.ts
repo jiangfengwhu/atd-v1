@@ -628,14 +628,6 @@ function buildTranslationRateLimitInsertStatement(
     .bind(`tr_rl_${crypto.randomUUID()}`, actorKey, nowIso);
 }
 
-export async function recordTranslationRateLimitEvent(
-  db: D1Database,
-  actorKey: string,
-  nowIso: string = new Date().toISOString(),
-): Promise<void> {
-  await buildTranslationRateLimitInsertStatement(db, actorKey, nowIso).run();
-}
-
 export async function buildTranslationRateLimitActorKey(params: {
   viewerId: string | null;
   clientIp?: string | null;

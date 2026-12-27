@@ -220,34 +220,6 @@ export function setCachedAccessibilityPreferences(
   }
 }
 
-export function getCachedRequireAltText(
-  userId?: string | null,
-): boolean | null {
-  if (typeof window === 'undefined' || !userId) return null;
-  const cached = getCachedAccessibilityPreferences(userId);
-  if (cached) return cached.requireAltText;
-  return getLegacyRequireAltText(userId);
-}
-
-export function setCachedRequireAltText(
-  requireAltText: boolean,
-  userId?: string | null,
-  options?: { emitEvent?: boolean },
-): void {
-  if (typeof window === 'undefined' || !userId) return;
-  const existing =
-    getCachedAccessibilityPreferences(userId) ??
-    DEFAULT_ACCESSIBILITY_PREFERENCES;
-  setCachedAccessibilityPreferences(
-    {
-      ...existing,
-      requireAltText: Boolean(requireAltText),
-    },
-    userId,
-    options,
-  );
-}
-
 export function resolveAccessibilityPreferences(
   user?: AccessibilityPreferencesUserLike | null,
 ): AccessibilityPreferences {
@@ -272,17 +244,6 @@ export function resolveAccessibilityPreferences(
       ? user.reduceMotion
       : (cached?.reduceMotion ?? DEFAULT_REDUCE_MOTION),
   };
-}
-
-export function resolveRequireAltTextPreference(
-  user?: { id?: string | null; requireAltText?: boolean } | null,
-): boolean {
-  const userId = user?.id ?? null;
-  if (!userId) return false;
-  if (typeof user?.requireAltText === 'boolean') {
-    return user.requireAltText;
-  }
-  return getCachedRequireAltText(userId) ?? false;
 }
 
 export function getActiveAccessibilityPreferences(): AccessibilityPreferences {

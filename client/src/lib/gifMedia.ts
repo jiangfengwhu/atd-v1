@@ -69,16 +69,6 @@ export function getCachedGifDetection(url: string): boolean | undefined {
   return gifDetectionCache.get(key);
 }
 
-export function setCachedGifDetectionForTests(
-  url: string,
-  isGif: boolean,
-): void {
-  const key = normalizeGifCacheKey(url);
-  if (key) {
-    gifDetectionCache.set(key, isGif);
-  }
-}
-
 export function resetGifDetectionCacheForTests(): void {
   gifDetectionCache.clear();
   gifDetectionInFlight.clear();
