@@ -591,7 +591,7 @@ export function CommunityPage() {
   const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
   const [onboardingOpen, setOnboardingOpen] = React.useState(false);
   const [onboardingInitialStep, setOnboardingInitialStep] = React.useState<
-    1 | 2
+    1 | 2 | 3
   >(1);
   const [onboardingEntrySource, setOnboardingEntrySource] = React.useState<
     'signup' | 'discover'
@@ -5655,6 +5655,7 @@ export function CommunityPage() {
               setOnboardingEntrySource('signup');
               setOnboardingOpen(true);
             }}
+            onReloadFollowedTopics={reloadFollowedTopics}
             composeOpen={composeOpen}
             quotingPost={quotingPost}
             composeRedraftPayload={composeRedraftPayload}
