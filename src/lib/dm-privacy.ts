@@ -253,19 +253,3 @@ export function parseDmPermissionsBatchResults(
 
   return { permissions, policyMap, followsSenderSet, blockedSet };
 }
-
-/**
- * Batch-checks DM permission from senderId to multiple recipientIds in a single D1 batch.
- */
-export async function checkDmPermissionsBatch(
-  db: D1Database,
-  senderId: string,
-  recipientIds: string[],
-): Promise<Map<string, DmPermissionResult>> {
-  if (recipientIds.length === 0) return new Map<string, DmPermissionResult>();
-  const results = await db.batch(
-    buildDmPermissionsBatchStatements(db, senderId, recipientIds),
-  );
-  return parseDmPermissionsBatchResults(senderId, recipientIds, results)
-    .permissions;
-}
