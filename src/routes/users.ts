@@ -3484,6 +3484,28 @@ export interface UserFeaturedTagsVisibilityOptions {
   isFollowing?: boolean;
 }
 
+export const USER_FEATURED_TAG_SUGGESTIONS_SQL = `SELECT uts.tag,
+            uts.total_posts_count AS posts_count,
+            uts.last_used_at
+     FROM user_tag_stats uts
+     WHERE uts.author_id = ?
+       AND uts.total_posts_count > 0
+       AND NOT EXISTS (
+         SELECT 1 FROM user_featured_tags uft
+         WHERE uft.user_id = uts.author_id
+           AND LOWER(uft.tag) = LOWER(uts.tag)
+       )
+     ORDER BY uts.total_posts_count DESC, uts.last_used_at DESC, uts.tag ASC
+     LIMIT ?`;
+
+export const USER_CANONICAL_TAG_SQL = `SELECT uts.tag
+       FROM user_tag_stats uts
+       WHERE uts.author_id = ?
+         AND LOWER(uts.tag) = LOWER(?)
+         AND uts.total_posts_count > 0
+       ORDER BY uts.total_posts_count DESC, uts.last_used_at DESC, uts.tag ASC
+       LIMIT 1`;
+
 export function buildUserFeaturedTagsQuery(
   targetId: string,
   viewerId: string | null,
@@ -3494,67 +3516,99 @@ export function buildUserFeaturedTagsQuery(
   );
   const isFollowing = options?.isFollowing;
 
-  let mentionJoinClause = '';
-  let visibilityWhereClause = '';
-  const innerParams: string[] = [targetId];
-
   if (isSelf || isFollowing === true) {
-    // Author or confirmed follower can see all posts by targetId.
-    innerParams.push(targetId, targetId);
-  } else if (!viewerId) {
-    visibilityWhereClause =
-      "\n         AND p.visibility IN ('public', 'unlisted')";
-    innerParams.push(targetId, targetId);
-  } else if (isFollowing === false) {
-    mentionJoinClause = `\n       LEFT JOIN post_mentions pm_vis
-         ON p.visibility NOT IN ('public', 'unlisted')
-        AND pm_vis.post_id = p.id
-        AND pm_vis.mentioned_user_id = ?`;
-    visibilityWhereClause = `\n         AND (p.visibility IN ('public', 'unlisted') OR pm_vis.post_id IS NOT NULL)`;
-    innerParams.push(viewerId, targetId, targetId);
-  } else {
-    mentionJoinClause = `\n       LEFT JOIN post_mentions pm_vis
-         ON p.visibility NOT IN ('public', 'unlisted')
-        AND pm_vis.post_id = p.id
-        AND pm_vis.mentioned_user_id = ?`;
-    visibilityWhereClause = `\n         AND (
-           p.visibility IN ('public', 'unlisted')
-           OR EXISTS (
-             SELECT 1
-             FROM user_follows uf_vis
-             WHERE uf_vis.follower_id = ? AND uf_vis.following_id = ?
-           )
-           OR pm_vis.post_id IS NOT NULL
-         )`;
-    innerParams.push(viewerId, targetId, targetId, viewerId, targetId);
+    // Author or confirmed follower sees all posts by targetId via pre-aggregated total_posts_count.
+    return {
+      sql: `SELECT uft.tag,
+                   uft.position,
+                   uft.created_at,
+                   COALESCE(uts.total_posts_count, 0) AS posts_count
+            FROM user_featured_tags uft
+            LEFT JOIN user_tag_stats uts
+              ON uts.author_id = uft.user_id
+             AND uts.tag = uft.tag
+            WHERE uft.user_id = ?
+            ORDER BY uft.position ASC, uft.created_at ASC, uft.tag ASC`,
+      params: [targetId],
+    };
   }
 
-  const sql = `SELECT uft.tag,
-              uft.position,
-              uft.created_at,
-              COALESCE(tc.posts_count, 0) AS posts_count
-       FROM user_featured_tags uft
-       LEFT JOIN (
-         SELECT pt.tag AS tag, COUNT(p.id) AS posts_count
-         FROM posts p
-         JOIN post_tags pt ON pt.post_id = p.id
-         JOIN user_featured_tags uft_filter
-           ON uft_filter.user_id = ?
-          AND uft_filter.tag = pt.tag${mentionJoinClause}
-         WHERE p.author_id = ?
-           AND EXISTS (
-             SELECT 1
-             FROM user_featured_tags uft_any
-             WHERE uft_any.user_id = ?
-           )${visibilityWhereClause}
-         GROUP BY pt.tag
-       ) tc ON tc.tag = uft.tag
-       WHERE uft.user_id = ?
-       ORDER BY uft.position ASC, uft.created_at ASC, uft.tag ASC`;
+  if (!viewerId) {
+    // Anonymous visitors see public and unlisted posts via pre-aggregated public_unlisted_posts_count.
+    return {
+      sql: `SELECT uft.tag,
+                   uft.position,
+                   uft.created_at,
+                   COALESCE(uts.public_unlisted_posts_count, 0) AS posts_count
+            FROM user_featured_tags uft
+            LEFT JOIN user_tag_stats uts
+              ON uts.author_id = uft.user_id
+             AND uts.tag = uft.tag
+            WHERE uft.user_id = ?
+            ORDER BY uft.position ASC, uft.created_at ASC, uft.tag ASC`,
+      params: [targetId],
+    };
+  }
 
+  if (isFollowing === false) {
+    // Confirmed non-follower: baseline public+unlisted count plus targeted followers-only mentions
+    // driven by post_mentions (idx_post_mentions_user_created) -> posts PK -> post_tags PK.
+    return {
+      sql: `SELECT uft.tag,
+                   uft.position,
+                   uft.created_at,
+                   COALESCE(uts.public_unlisted_posts_count, 0) + COUNT(pt_m.post_id) AS posts_count
+            FROM user_featured_tags uft
+            LEFT JOIN user_tag_stats uts
+              ON uts.author_id = uft.user_id
+             AND uts.tag = uft.tag
+            LEFT JOIN post_mentions pm_vis
+              ON pm_vis.mentioned_user_id = ?
+            LEFT JOIN posts p_vis
+              ON p_vis.id = pm_vis.post_id
+             AND p_vis.author_id = ?
+             AND p_vis.visibility = 'followers'
+            LEFT JOIN post_tags pt_m
+              ON pt_m.post_id = p_vis.id
+             AND pt_m.tag = uft.tag
+            WHERE uft.user_id = ?
+            GROUP BY uft.position, uft.created_at, uft.tag
+            ORDER BY uft.position ASC, uft.created_at ASC, uft.tag ASC`,
+      params: [viewerId, targetId, targetId],
+    };
+  }
+
+  // Logged-in viewer with unknown follow state: if following, use total_posts_count;
+  // otherwise use public_unlisted_posts_count plus targeted followers-only mentions.
   return {
-    sql,
-    params: [...innerParams, targetId],
+    sql: `SELECT uft.tag,
+                 uft.position,
+                 uft.created_at,
+                 CASE
+                   WHEN uf_vis.follower_id IS NOT NULL THEN COALESCE(uts.total_posts_count, 0)
+                   ELSE COALESCE(uts.public_unlisted_posts_count, 0) + COUNT(pt_m.post_id)
+                 END AS posts_count
+          FROM user_featured_tags uft
+          LEFT JOIN user_tag_stats uts
+            ON uts.author_id = uft.user_id
+           AND uts.tag = uft.tag
+          LEFT JOIN user_follows uf_vis
+            ON uf_vis.follower_id = ?
+           AND uf_vis.following_id = uft.user_id
+          LEFT JOIN post_mentions pm_vis
+            ON uf_vis.follower_id IS NULL
+           AND pm_vis.mentioned_user_id = ?
+          LEFT JOIN posts p_vis
+            ON p_vis.id = pm_vis.post_id
+           AND p_vis.author_id = ?
+           AND p_vis.visibility = 'followers'
+          LEFT JOIN post_tags pt_m
+            ON pt_m.post_id = p_vis.id
+           AND pt_m.tag = uft.tag
+          WHERE uft.user_id = ?
+          GROUP BY uft.position, uft.created_at, uft.tag
+          ORDER BY uft.position ASC, uft.created_at ASC, uft.tag ASC`,
+    params: [viewerId, viewerId, targetId, targetId],
   };
 }
 
@@ -3618,22 +3672,7 @@ userRoutes.get('/me/featured-tags/suggestions', async (c) => {
     return c.json({ error: '查询参数无效' }, 400);
   }
 
-  const res = await c.env.DB.prepare(
-    `SELECT pt.tag,
-            COUNT(DISTINCT p.id) AS posts_count,
-            MAX(pt.post_created_at) AS last_used_at
-     FROM post_tags pt
-     JOIN posts p ON p.id = pt.post_id
-     WHERE p.author_id = ?
-       AND NOT EXISTS (
-         SELECT 1 FROM user_featured_tags uft
-         WHERE uft.user_id = p.author_id
-           AND LOWER(uft.tag) = LOWER(pt.tag)
-       )
-     GROUP BY pt.tag
-     ORDER BY posts_count DESC, last_used_at DESC, pt.tag ASC
-     LIMIT ?`,
-  )
+  const res = await c.env.DB.prepare(USER_FEATURED_TAG_SUGGESTIONS_SQL)
     .bind(sessionUser.id, limit)
     .all<{ tag: string; posts_count: number }>();
 
@@ -3672,16 +3711,10 @@ userRoutes.post('/me/featured-tags', async (c) => {
        WHERE user_id = ?
        ORDER BY position ASC, created_at ASC, tag ASC`,
     ).bind(sessionUser.id),
-    c.env.DB.prepare(
-      `SELECT pt.tag
-       FROM post_tags pt
-       JOIN posts p ON p.id = pt.post_id
-       WHERE p.author_id = ?
-         AND LOWER(pt.tag) = LOWER(?)
-       GROUP BY pt.tag
-       ORDER BY COUNT(*) DESC, MAX(pt.post_created_at) DESC
-       LIMIT 1`,
-    ).bind(sessionUser.id, normalized.tag),
+    c.env.DB.prepare(USER_CANONICAL_TAG_SQL).bind(
+      sessionUser.id,
+      normalized.tag,
+    ),
   ]);
 
   const existingRows = (existingRes.results ?? []) as Array<{

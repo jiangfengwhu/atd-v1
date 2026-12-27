@@ -483,6 +483,7 @@ export async function publishScheduledPostRecord(
         .bind(author.id),
       ...buildInsertPostTagsStatements(db, postId, tags, nowIso, {
         visibility,
+        authorId: author.id,
       }),
       ...mentions.map((m) =>
         db

@@ -538,6 +538,7 @@ export function buildDeleteUserAccountStatements(
         'DELETE FROM post_tags WHERE post_id IN (SELECT id FROM posts WHERE author_id = ?)',
       )
       .bind(userId),
+    db.prepare('DELETE FROM user_tag_stats WHERE author_id = ?').bind(userId),
     db
       .prepare(
         'DELETE FROM notifications WHERE post_id IN (SELECT id FROM posts WHERE author_id = ?)',

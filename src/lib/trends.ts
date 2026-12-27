@@ -1933,6 +1933,7 @@ export async function runTrendsSync(
               postId,
               draft.tags,
               itemNowIso,
+              { authorId: OFFICIAL_TRENDS_USER_ID },
             ),
             buildInsertTrendTopicStatement(
               db,
