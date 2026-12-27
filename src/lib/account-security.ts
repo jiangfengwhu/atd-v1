@@ -571,6 +571,11 @@ export function buildDeleteUserAccountStatements(
       .bind(userId),
     db
       .prepare(
+        'DELETE FROM post_links WHERE post_id IN (SELECT id FROM posts WHERE author_id = ?)',
+      )
+      .bind(userId),
+    db
+      .prepare(
         'DELETE FROM post_bookmarks WHERE post_id IN (SELECT id FROM posts WHERE author_id = ?)',
       )
       .bind(userId),

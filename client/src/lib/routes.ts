@@ -60,6 +60,10 @@ export interface RouteState {
   since: string;
   until: string;
   lang: string;
+  has: string;
+  exclude: string;
+  mentions: string;
+  domain: string;
   sort: FeedSort;
   page: number;
 }
@@ -93,6 +97,10 @@ const EMPTY_SEARCH_FILTERS = {
   since: '',
   until: '',
   lang: '',
+  has: '',
+  exclude: '',
+  mentions: '',
+  domain: '',
 };
 
 function createRouteState(overrides?: Partial<RouteState>): RouteState {
@@ -134,6 +142,10 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
   const since = params.get('since')?.trim() ?? '';
   const until = params.get('until')?.trim() ?? '';
   const lang = params.get('lang')?.trim().toLowerCase() ?? '';
+  const has = params.get('has')?.trim().toLowerCase() ?? '';
+  const exclude = params.get('exclude')?.trim() ?? '';
+  const mentions = params.get('mentions')?.trim() ?? '';
+  const domain = params.get('domain')?.trim().toLowerCase() ?? '';
 
   if (pathname === '/') {
     const legacyTag = params.get('tag')?.trim() ?? '';
@@ -145,6 +157,10 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       since,
       until,
       lang,
+      has,
+      exclude,
+      mentions,
+      domain,
       sort,
       page,
     });
@@ -164,6 +180,10 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       since,
       until,
       lang,
+      has,
+      exclude,
+      mentions,
+      domain,
       sort,
       page,
     });
@@ -244,6 +264,10 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       since,
       until,
       lang,
+      has,
+      exclude,
+      mentions,
+      domain,
       sort,
       page,
     });
@@ -261,6 +285,10 @@ interface SerializeFeedUrlOptions {
   since?: string;
   until?: string;
   lang?: string;
+  has?: string;
+  exclude?: string;
+  mentions?: string;
+  domain?: string;
   page?: number;
   includeFollowingSort: boolean;
 }
@@ -274,6 +302,10 @@ function serializeFeedUrl(options: SerializeFeedUrlOptions): string {
   const since = options.since?.trim() ?? '';
   const until = options.until?.trim() ?? '';
   const lang = options.lang?.trim().toLowerCase() ?? '';
+  const has = options.has?.trim().toLowerCase() ?? '';
+  const exclude = options.exclude?.trim() ?? '';
+  const mentions = options.mentions?.trim() ?? '';
+  const domain = options.domain?.trim().toLowerCase() ?? '';
   const page = options.page ?? 1;
 
   const basePath = tag ? `/topics/${encodeURIComponent(tag)}` : '/';
@@ -301,6 +333,18 @@ function serializeFeedUrl(options: SerializeFeedUrlOptions): string {
   if (lang) {
     params.set('lang', lang);
   }
+  if (has) {
+    params.set('has', has);
+  }
+  if (exclude) {
+    params.set('exclude', exclude);
+  }
+  if (mentions) {
+    params.set('mentions', mentions);
+  }
+  if (domain) {
+    params.set('domain', domain);
+  }
   if (Number.isInteger(page) && page > 1) {
     params.set('page', String(page));
   }
@@ -318,6 +362,10 @@ export interface FeedHrefOptions {
   since?: string;
   until?: string;
   lang?: string;
+  has?: string;
+  exclude?: string;
+  mentions?: string;
+  domain?: string;
 }
 
 export function buildFeedHref(options?: FeedHrefOptions): string {
@@ -330,6 +378,10 @@ export function buildFeedHref(options?: FeedHrefOptions): string {
     since: options?.since,
     until: options?.until,
     lang: options?.lang,
+    has: options?.has,
+    exclude: options?.exclude,
+    mentions: options?.mentions,
+    domain: options?.domain,
     page: options?.page,
     includeFollowingSort: false,
   });
@@ -344,6 +396,10 @@ export interface FeedBrowserUrlOptions {
   since?: string;
   until?: string;
   lang?: string;
+  has?: string;
+  exclude?: string;
+  mentions?: string;
+  domain?: string;
   page?: number;
   searchTab?: SearchTab;
 }
@@ -355,6 +411,10 @@ export interface SearchBrowserUrlOptions {
   since?: string;
   until?: string;
   lang?: string;
+  has?: string;
+  exclude?: string;
+  mentions?: string;
+  domain?: string;
   sort?: FeedSort;
   page?: number;
 }
@@ -368,6 +428,10 @@ export function buildSearchBrowserUrl(
   const since = options?.since?.trim() ?? '';
   const until = options?.until?.trim() ?? '';
   const lang = options?.lang?.trim().toLowerCase() ?? '';
+  const has = options?.has?.trim().toLowerCase() ?? '';
+  const exclude = options?.exclude?.trim() ?? '';
+  const mentions = options?.mentions?.trim() ?? '';
+  const domain = options?.domain?.trim().toLowerCase() ?? '';
   const sort = options?.sort ?? 'latest';
   const page = options?.page ?? 1;
 
@@ -387,6 +451,18 @@ export function buildSearchBrowserUrl(
   }
   if (lang) {
     params.set('lang', lang);
+  }
+  if (has) {
+    params.set('has', has);
+  }
+  if (exclude) {
+    params.set('exclude', exclude);
+  }
+  if (mentions) {
+    params.set('mentions', mentions);
+  }
+  if (domain) {
+    params.set('domain', domain);
   }
   if (sort === 'hot' || sort === 'following') {
     params.set('sort', sort);
@@ -412,6 +488,10 @@ export function buildFeedBrowserUrl(options?: FeedBrowserUrlOptions): string {
     since: options?.since,
     until: options?.until,
     lang: options?.lang,
+    has: options?.has,
+    exclude: options?.exclude,
+    mentions: options?.mentions,
+    domain: options?.domain,
     page: options?.page,
     includeFollowingSort: true,
   });
@@ -430,6 +510,10 @@ export function buildTopicHref(
     since: options?.since,
     until: options?.until,
     lang: options?.lang,
+    has: options?.has,
+    exclude: options?.exclude,
+    mentions: options?.mentions,
+    domain: options?.domain,
   });
 }
 

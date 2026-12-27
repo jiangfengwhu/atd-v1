@@ -438,6 +438,14 @@ export function CommunityPage() {
   const [sinceFilter, setSinceFilter] = React.useState(initialRoute.since);
   const [untilFilter, setUntilFilter] = React.useState(initialRoute.until);
   const [langFilter, setLangFilter] = React.useState(initialRoute.lang);
+  const [hasFilter, setHasFilter] = React.useState(initialRoute.has);
+  const [excludeFilter, setExcludeFilter] = React.useState(
+    initialRoute.exclude,
+  );
+  const [mentionsFilter, setMentionsFilter] = React.useState(
+    initialRoute.mentions,
+  );
+  const [domainFilter, setDomainFilter] = React.useState(initialRoute.domain);
   const [activeTag, setActiveTag] = React.useState(initialRoute.activeTag);
   const [activeListId, setActiveListId] = React.useState(initialRoute.listId);
   const [sort, setSort] = React.useState<FeedSort>(initialRoute.sort);
@@ -706,6 +714,14 @@ export function CommunityPage() {
   untilFilterRef.current = untilFilter;
   const langFilterRef = React.useRef<string>(langFilter);
   langFilterRef.current = langFilter;
+  const hasFilterRef = React.useRef<string>(hasFilter);
+  hasFilterRef.current = hasFilter;
+  const excludeFilterRef = React.useRef<string>(excludeFilter);
+  excludeFilterRef.current = excludeFilter;
+  const mentionsFilterRef = React.useRef<string>(mentionsFilter);
+  mentionsFilterRef.current = mentionsFilter;
+  const domainFilterRef = React.useRef<string>(domainFilter);
+  domainFilterRef.current = domainFilter;
 
   const emitPostSync = React.useCallback(
     (postId: string, patch: PostSyncPatch, pinContext?: PostSyncPinContext) => {
@@ -809,6 +825,10 @@ export function CommunityPage() {
         setSinceFilter(parsed.since);
         setUntilFilter(parsed.until);
         setLangFilter(parsed.lang);
+        setHasFilter(parsed.has);
+        setExcludeFilter(parsed.exclude);
+        setMentionsFilter(parsed.mentions);
+        setDomainFilter(parsed.domain);
         setActiveTag(parsed.activeTag);
         setActiveListId(parsed.listId);
         setSort(parsed.sort);
@@ -821,6 +841,10 @@ export function CommunityPage() {
         setSinceFilter(parsed.since);
         setUntilFilter(parsed.until);
         setLangFilter(parsed.lang);
+        setHasFilter(parsed.has);
+        setExcludeFilter(parsed.exclude);
+        setMentionsFilter(parsed.mentions);
+        setDomainFilter(parsed.domain);
         setActiveTag('');
         setActiveListId('');
         setSort(parsed.sort);
@@ -1242,6 +1266,10 @@ export function CommunityPage() {
         since: sinceFilter || undefined,
         until: untilFilter || undefined,
         lang: langFilter || undefined,
+        has: hasFilter || undefined,
+        exclude: excludeFilter || undefined,
+        mentions: mentionsFilter || undefined,
+        domain: domainFilter || undefined,
         listId: activeListId || undefined,
         sort: activeListId ? 'latest' : sort,
         limit,
@@ -1265,7 +1293,7 @@ export function CommunityPage() {
         : 'loading'
       : '';
 
-  const currentFeedKey = `${sort}|${activeListId}|${activeQuery}|${authorFilter}|${sinceFilter}|${untilFilter}|${langFilter}|${activeTag}|${page}|${authRevision}|${authRequiredFeedKey}`;
+  const currentFeedKey = `${sort}|${activeListId}|${activeQuery}|${authorFilter}|${sinceFilter}|${untilFilter}|${langFilter}|${hasFilter}|${excludeFilter}|${mentionsFilter}|${domainFilter}|${activeTag}|${page}|${authRevision}|${authRequiredFeedKey}`;
 
   const loadPosts = React.useCallback(async () => {
     if (sort === 'following' || activeListId) {
@@ -1331,6 +1359,10 @@ export function CommunityPage() {
     activeQuery,
     authorFilter,
     untilFilter,
+    hasFilter,
+    excludeFilter,
+    mentionsFilter,
+    domainFilter,
     authLoaded,
     isAuthenticated: Boolean(user),
     posts,
@@ -1549,6 +1581,10 @@ export function CommunityPage() {
         sinceFilter.trim() ||
         untilFilter.trim() ||
         langFilter.trim() ||
+        hasFilter.trim() ||
+        excludeFilter.trim() ||
+        mentionsFilter.trim() ||
+        domainFilter.trim() ||
         sort === 'following' ||
         sort === 'hot',
     );
@@ -1640,6 +1676,10 @@ export function CommunityPage() {
       since: sinceFilter,
       until: untilFilter,
       lang: langFilter,
+      has: hasFilter,
+      exclude: excludeFilter,
+      mentions: mentionsFilter,
+      domain: domainFilter,
       sort,
       page:
         activeNav === 'topics'
@@ -1790,6 +1830,10 @@ export function CommunityPage() {
       sinceFilter,
       untilFilter,
       langFilter,
+      hasFilter,
+      excludeFilter,
+      mentionsFilter,
+      domainFilter,
       sort,
       page,
       topicsPage,
@@ -1866,6 +1910,10 @@ export function CommunityPage() {
     sinceFilter,
     untilFilter,
     langFilter,
+    hasFilter,
+    excludeFilter,
+    mentionsFilter,
+    domainFilter,
     sort,
     page,
     topicsPage,
@@ -2091,6 +2139,10 @@ export function CommunityPage() {
           since: sinceFilter,
           until: untilFilter,
           lang: langFilter,
+          has: hasFilter,
+          exclude: excludeFilter,
+          mentions: mentionsFilter,
+          domain: domainFilter,
           page:
             target.view === 'topics'
               ? topicsPage
@@ -2116,6 +2168,10 @@ export function CommunityPage() {
       setSinceFilter('');
       setUntilFilter('');
       setLangFilter('');
+      setHasFilter('');
+      setExcludeFilter('');
+      setMentionsFilter('');
+      setDomainFilter('');
       setActiveTag('');
       setActiveListId('');
       setSort('latest');
@@ -2135,6 +2191,10 @@ export function CommunityPage() {
         since: sinceFilter,
         until: untilFilter,
         lang: langFilter,
+        has: hasFilter,
+        exclude: excludeFilter,
+        mentions: mentionsFilter,
+        domain: domainFilter,
         page,
       }),
     );
@@ -2173,6 +2233,17 @@ export function CommunityPage() {
           until:
             'until' in overrides ? overrides.until : untilFilterRef.current,
           lang: 'lang' in overrides ? overrides.lang : langFilterRef.current,
+          has: 'has' in overrides ? overrides.has : hasFilterRef.current,
+          exclude:
+            'exclude' in overrides
+              ? overrides.exclude
+              : excludeFilterRef.current,
+          mentions:
+            'mentions' in overrides
+              ? overrides.mentions
+              : mentionsFilterRef.current,
+          domain:
+            'domain' in overrides ? overrides.domain : domainFilterRef.current,
           page: overrides.page,
         }),
       );
@@ -2305,6 +2376,10 @@ export function CommunityPage() {
       setSinceFilter('');
       setUntilFilter('');
       setLangFilter('');
+      setHasFilter('');
+      setExcludeFilter('');
+      setMentionsFilter('');
+      setDomainFilter('');
       setActiveTag('');
       navigateToFeedWithReset({
         switchToFeed: true,
@@ -2318,6 +2393,10 @@ export function CommunityPage() {
           since: '',
           until: '',
           lang: '',
+          has: '',
+          exclude: '',
+          mentions: '',
+          domain: '',
         },
       });
       return;
@@ -2336,6 +2415,10 @@ export function CommunityPage() {
     setSinceFilter('');
     setUntilFilter('');
     setLangFilter('');
+    setHasFilter('');
+    setExcludeFilter('');
+    setMentionsFilter('');
+    setDomainFilter('');
     setActiveTag('');
     setActiveListId('');
     navigateToFeedWithReset({
@@ -2347,6 +2430,10 @@ export function CommunityPage() {
         since: '',
         until: '',
         lang: '',
+        has: '',
+        exclude: '',
+        mentions: '',
+        domain: '',
       },
     });
   };
@@ -2358,6 +2445,10 @@ export function CommunityPage() {
     setSinceFilter('');
     setUntilFilter('');
     setLangFilter('');
+    setHasFilter('');
+    setExcludeFilter('');
+    setMentionsFilter('');
+    setDomainFilter('');
     setActiveTag('');
     setPage(1);
     resetScrollPositionAndSnapshot();
@@ -2556,8 +2647,22 @@ export function CommunityPage() {
       since: sinceFilter,
       until: untilFilter,
       lang: langFilter,
+      has: hasFilter,
+      exclude: excludeFilter,
+      mentions: mentionsFilter,
+      domain: domainFilter,
     }),
-    [activeQuery, authorFilter, sinceFilter, untilFilter, langFilter],
+    [
+      activeQuery,
+      authorFilter,
+      sinceFilter,
+      untilFilter,
+      langFilter,
+      hasFilter,
+      excludeFilter,
+      mentionsFilter,
+      domainFilter,
+    ],
   );
 
   const currentSearchKey = React.useMemo(
@@ -2650,6 +2755,10 @@ export function CommunityPage() {
       since?: string;
       until?: string;
       lang?: string;
+      has?: string;
+      exclude?: string;
+      mentions?: string;
+      domain?: string;
       sort?: FeedSort;
     }) => {
       const nextQuery =
@@ -2673,6 +2782,22 @@ export function CommunityPage() {
         overrides && 'lang' in overrides
           ? (overrides.lang ?? '')
           : langFilterRef.current;
+      const nextHas =
+        overrides && 'has' in overrides
+          ? (overrides.has ?? '')
+          : hasFilterRef.current;
+      const nextExclude =
+        overrides && 'exclude' in overrides
+          ? (overrides.exclude ?? '')
+          : excludeFilterRef.current;
+      const nextMentions =
+        overrides && 'mentions' in overrides
+          ? (overrides.mentions ?? '')
+          : mentionsFilterRef.current;
+      const nextDomain =
+        overrides && 'domain' in overrides
+          ? (overrides.domain ?? '')
+          : domainFilterRef.current;
       const nextSort = overrides?.sort ?? sortRef.current;
 
       setPage(1);
@@ -2692,6 +2817,10 @@ export function CommunityPage() {
           since: nextSince,
           until: nextUntil,
           lang: nextLang,
+          has: nextHas,
+          exclude: nextExclude,
+          mentions: nextMentions,
+          domain: nextDomain,
           sort: nextSort,
         }),
       );
@@ -2721,6 +2850,10 @@ export function CommunityPage() {
       const nextSince = item.since.trim();
       const nextUntil = item.until.trim();
       const nextLang = item.lang.trim();
+      const nextHas = (item.has ?? '').trim();
+      const nextExclude = (item.exclude ?? '').trim();
+      const nextMentions = (item.mentions ?? '').trim();
+      const nextDomain = (item.domain ?? '').trim();
 
       setActiveTag('');
       searchDraftStore.setDraft(nextQuery);
@@ -2729,6 +2862,10 @@ export function CommunityPage() {
       setSinceFilter(nextSince);
       setUntilFilter(nextUntil);
       setLangFilter(nextLang);
+      setHasFilter(nextHas);
+      setExcludeFilter(nextExclude);
+      setMentionsFilter(nextMentions);
+      setDomainFilter(nextDomain);
 
       const updated = recordRecentSearch(user?.id, {
         query: nextQuery,
@@ -2736,6 +2873,10 @@ export function CommunityPage() {
         since: nextSince,
         until: nextUntil,
         lang: nextLang,
+        has: nextHas,
+        exclude: nextExclude,
+        mentions: nextMentions,
+        domain: nextDomain,
       });
       setRecentSearches(updated);
 
@@ -2744,7 +2885,13 @@ export function CommunityPage() {
           nextSince ||
           nextUntil ||
           nextLang ||
-          /(?:^|\s)(?:from|since|until|lang|in):/i.test(nextQuery),
+          nextHas ||
+          nextExclude ||
+          nextMentions ||
+          nextDomain ||
+          /(?:^|\s)(?:-?(?:from|has|mentions|domain):|(?:since|until|lang|in):|-(?:#|"|\S))/i.test(
+            nextQuery,
+          ),
       );
       navigateToSearchView({
         query: nextQuery,
@@ -2753,6 +2900,10 @@ export function CommunityPage() {
         since: nextSince,
         until: nextUntil,
         lang: nextLang,
+        has: nextHas,
+        exclude: nextExclude,
+        mentions: nextMentions,
+        domain: nextDomain,
       });
     },
     [user?.id, navigateToSearchView, searchDraftStore],
@@ -2790,7 +2941,11 @@ export function CommunityPage() {
         authorFilterRef.current ||
           sinceFilterRef.current ||
           untilFilterRef.current ||
-          langFilterRef.current,
+          langFilterRef.current ||
+          hasFilterRef.current ||
+          excludeFilterRef.current ||
+          mentionsFilterRef.current ||
+          domainFilterRef.current,
       );
       if (trimmed || hasStructured) {
         setRecentSearches(
@@ -2800,6 +2955,10 @@ export function CommunityPage() {
             since: sinceFilterRef.current,
             until: untilFilterRef.current,
             lang: langFilterRef.current,
+            has: hasFilterRef.current,
+            exclude: excludeFilterRef.current,
+            mentions: mentionsFilterRef.current,
+            domain: domainFilterRef.current,
           }),
         );
       }
@@ -2821,9 +2980,10 @@ export function CommunityPage() {
         });
         return;
       }
-      const hasPostOperator = /(?:^|\s)(?:from|since|until|lang|in):/i.test(
-        trimmed,
-      );
+      const hasPostOperator =
+        /(?:^|\s)(?:-?(?:from|has|mentions|domain):|(?:since|until|lang|in):|-(?:#|"|\S))/i.test(
+          trimmed,
+        );
       const targetTab: SearchTab =
         hasStructured || hasPostOperator
           ? 'posts'
@@ -2846,7 +3006,11 @@ export function CommunityPage() {
         authorFilterRef.current ||
           sinceFilterRef.current ||
           untilFilterRef.current ||
-          langFilterRef.current,
+          langFilterRef.current ||
+          hasFilterRef.current ||
+          excludeFilterRef.current ||
+          mentionsFilterRef.current ||
+          domainFilterRef.current,
       );
       if (hasStructured) {
         navigateToSearchView({ query: '' });
@@ -2897,18 +3061,87 @@ export function CommunityPage() {
     navigateToFeedWithReset({ urlOverrides: { lang: '' } });
   };
 
+  const handleRemoveHasFilterItem = (value: string) => {
+    const target = value.trim().toLowerCase();
+    const nextTokens = hasFilterRef.current
+      .split(',')
+      .map((item) => item.trim().toLowerCase())
+      .filter((item) => Boolean(item) && item !== target);
+    const nextHas = nextTokens.join(',');
+    setHasFilter(nextHas);
+    if (activeNavRef.current === 'search') {
+      navigateToSearchView({ has: nextHas });
+      return;
+    }
+    navigateToFeedWithReset({ urlOverrides: { has: nextHas } });
+  };
+
+  const handleClearExcludeFilter = () => {
+    setExcludeFilter('');
+    if (activeNavRef.current === 'search') {
+      navigateToSearchView({ exclude: '' });
+      return;
+    }
+    navigateToFeedWithReset({ urlOverrides: { exclude: '' } });
+  };
+
+  const handleClearMentionsFilter = () => {
+    setMentionsFilter('');
+    if (activeNavRef.current === 'search') {
+      navigateToSearchView({ mentions: '' });
+      return;
+    }
+    navigateToFeedWithReset({ urlOverrides: { mentions: '' } });
+  };
+
+  const handleClearDomainFilter = () => {
+    setDomainFilter('');
+    if (activeNavRef.current === 'search') {
+      navigateToSearchView({ domain: '' });
+      return;
+    }
+    navigateToFeedWithReset({ urlOverrides: { domain: '' } });
+  };
+
   const applyStructuredFilters = React.useCallback(
-    ({ author, since, until, lang }: StructuredFilterValues) => {
+    ({
+      author,
+      since,
+      until,
+      lang,
+      has = '',
+      exclude = '',
+      mentions = '',
+      domain = '',
+    }: StructuredFilterValues) => {
       const nextAuthor = author.trim();
       const nextSince = since.trim();
       const nextUntil = until.trim();
       const nextLang = lang.trim();
+      const nextHas = has.trim();
+      const nextExclude = exclude.trim();
+      const nextMentions = mentions.trim();
+      const nextDomain = domain.trim();
       setAuthorFilter(nextAuthor);
       setSinceFilter(nextSince);
       setUntilFilter(nextUntil);
       setLangFilter(nextLang);
+      setHasFilter(nextHas);
+      setExcludeFilter(nextExclude);
+      setMentionsFilter(nextMentions);
+      setDomainFilter(nextDomain);
       const currentQuery = activeQueryRef.current;
-      if (currentQuery || nextAuthor || nextSince || nextUntil || nextLang) {
+      if (
+        currentQuery ||
+        nextAuthor ||
+        nextSince ||
+        nextUntil ||
+        nextLang ||
+        nextHas ||
+        nextExclude ||
+        nextMentions ||
+        nextDomain
+      ) {
         setRecentSearches(
           recordRecentSearch(userRef.current?.id, {
             query: currentQuery,
@@ -2916,6 +3149,10 @@ export function CommunityPage() {
             since: nextSince,
             until: nextUntil,
             lang: nextLang,
+            has: nextHas,
+            exclude: nextExclude,
+            mentions: nextMentions,
+            domain: nextDomain,
           }),
         );
       }
@@ -2926,6 +3163,10 @@ export function CommunityPage() {
           since: nextSince,
           until: nextUntil,
           lang: nextLang,
+          has: nextHas,
+          exclude: nextExclude,
+          mentions: nextMentions,
+          domain: nextDomain,
         });
         return;
       }
@@ -2936,6 +3177,10 @@ export function CommunityPage() {
           since: nextSince,
           until: nextUntil,
           lang: nextLang,
+          has: nextHas,
+          exclude: nextExclude,
+          mentions: nextMentions,
+          domain: nextDomain,
         },
       });
     },
@@ -2943,7 +3188,15 @@ export function CommunityPage() {
   );
 
   const hasNonTagFilters = Boolean(
-    activeQuery || authorFilter || sinceFilter || untilFilter || langFilter,
+    activeQuery ||
+      authorFilter ||
+      sinceFilter ||
+      untilFilter ||
+      langFilter ||
+      hasFilter ||
+      excludeFilter ||
+      mentionsFilter ||
+      domainFilter,
   );
   const hasActiveFilters = Boolean(activeTag || hasNonTagFilters);
   const activePreferredLanguages = user?.preferredLanguages?.length
@@ -3772,6 +4025,10 @@ export function CommunityPage() {
               since: sinceFilter,
               until: untilFilter,
               lang: langFilter,
+              has: hasFilter,
+              exclude: excludeFilter,
+              mentions: mentionsFilter,
+              domain: domainFilter,
             }),
           );
         }
@@ -3947,6 +4204,10 @@ export function CommunityPage() {
       sinceFilter ||
       untilFilter ||
       langFilter ||
+      hasFilter ||
+      excludeFilter ||
+      mentionsFilter ||
+      domainFilter ||
       !hasMore
     ) {
       return null;
@@ -3968,6 +4229,10 @@ export function CommunityPage() {
     sinceFilter,
     untilFilter,
     langFilter,
+    hasFilter,
+    excludeFilter,
+    mentionsFilter,
+    domainFilter,
     hasMore,
     baseOffset,
     posts.length,
@@ -4642,6 +4907,10 @@ export function CommunityPage() {
                                     since: sinceFilter,
                                     until: untilFilter,
                                     lang: langFilter,
+                                    has: hasFilter,
+                                    exclude: excludeFilter,
+                                    mentions: mentionsFilter,
+                                    domain: domainFilter,
                                   })}
                                   aria-current={isActive ? 'page' : undefined}
                                   onClick={(e) =>
@@ -5122,6 +5391,10 @@ export function CommunityPage() {
                       sinceFilter={sinceFilter}
                       untilFilter={untilFilter}
                       langFilter={langFilter}
+                      hasFilter={hasFilter}
+                      excludeFilter={excludeFilter}
+                      mentionsFilter={mentionsFilter}
+                      domainFilter={domainFilter}
                       isAuthenticated={Boolean(user)}
                       savedSearches={savedSearches}
                       savedSearchesLoading={savedSearchesLoading}
@@ -5227,6 +5500,10 @@ export function CommunityPage() {
                           sinceFilter={sinceFilter}
                           untilFilter={untilFilter}
                           langFilter={langFilter}
+                          hasFilter={hasFilter}
+                          excludeFilter={excludeFilter}
+                          mentionsFilter={mentionsFilter}
+                          domainFilter={domainFilter}
                           loading={loading}
                           error={error}
                           total={total}
@@ -5243,6 +5520,10 @@ export function CommunityPage() {
                           onClearSinceFilter={handleClearSinceFilter}
                           onClearUntilFilter={handleClearUntilFilter}
                           onClearLangFilter={handleClearLangFilter}
+                          onRemoveHasFilterItem={handleRemoveHasFilterItem}
+                          onClearExcludeFilter={handleClearExcludeFilter}
+                          onClearMentionsFilter={handleClearMentionsFilter}
+                          onClearDomainFilter={handleClearDomainFilter}
                           onToggleSaveCurrentSearch={
                             handleToggleSaveCurrentSearch
                           }
@@ -5482,6 +5763,10 @@ export function CommunityPage() {
                       sinceFilter={sinceFilter}
                       untilFilter={untilFilter}
                       langFilter={langFilter}
+                      hasFilter={hasFilter}
+                      excludeFilter={excludeFilter}
+                      mentionsFilter={mentionsFilter}
+                      domainFilter={domainFilter}
                       sort={sort}
                       isAuthenticated={Boolean(user)}
                       currentUserId={user?.id ?? null}
@@ -5502,6 +5787,10 @@ export function CommunityPage() {
                         sinceFilter,
                         untilFilter,
                         langFilter,
+                        hasFilter,
+                        excludeFilter,
+                        mentionsFilter,
+                        domainFilter,
                         isAuthenticated: Boolean(user),
                         savedSearches,
                         savedSearchesLoading,
@@ -5545,6 +5834,10 @@ export function CommunityPage() {
                       onClearSinceFilter={handleClearSinceFilter}
                       onClearUntilFilter={handleClearUntilFilter}
                       onClearLangFilter={handleClearLangFilter}
+                      onRemoveHasFilterItem={handleRemoveHasFilterItem}
+                      onClearExcludeFilter={handleClearExcludeFilter}
+                      onClearMentionsFilter={handleClearMentionsFilter}
+                      onClearDomainFilter={handleClearDomainFilter}
                       onToggleSaveCurrentSearch={handleToggleSaveCurrentSearch}
                       onResetAllFilters={resetAllFilters}
                       onBackToFeed={handleGoFeed}
@@ -5822,6 +6115,10 @@ export function CommunityPage() {
                       sinceFilter={sinceFilter}
                       untilFilter={untilFilter}
                       langFilter={langFilter}
+                      hasFilter={hasFilter}
+                      excludeFilter={excludeFilter}
+                      mentionsFilter={mentionsFilter}
+                      domainFilter={domainFilter}
                       savedSearches={savedSearches}
                       savedSearchesLoading={savedSearchesLoading}
                       savedSearchesError={savedSearchesError}
@@ -5916,6 +6213,10 @@ export function CommunityPage() {
             sinceFilter={sinceFilter}
             untilFilter={untilFilter}
             langFilter={langFilter}
+            hasFilter={hasFilter}
+            excludeFilter={excludeFilter}
+            mentionsFilter={mentionsFilter}
+            domainFilter={domainFilter}
             activeListId={activeListId}
             sharedDiscoverCardProps={sharedDiscoverCardProps}
             authOpen={authOpen}

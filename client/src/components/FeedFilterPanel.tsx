@@ -1,5 +1,14 @@
 import { SUPPORTED_LANGUAGES } from '@shared/languages';
-import { Calendar, Globe, User as UserIcon } from 'lucide-react';
+import {
+  AtSign,
+  Ban,
+  BarChart2,
+  Calendar,
+  Globe,
+  Image as ImageIcon,
+  Link2,
+  User as UserIcon,
+} from 'lucide-react';
 import * as React from 'react';
 import {
   FeedFilterTrigger,
@@ -10,6 +19,20 @@ import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 
 export { FeedFilterTrigger, type StructuredFilterValues };
+
+const CONTENT_TYPE_OPTIONS = [
+  { value: 'image', label: '含图', icon: ImageIcon },
+  { value: 'link', label: '含链接', icon: Link2 },
+  { value: 'poll', label: '含投票', icon: BarChart2 },
+] as const;
+
+function parseHasList(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean)
+    .filter((item, idx, arr) => arr.indexOf(item) === idx);
+}
 
 const DATE_ONLY_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -62,6 +85,10 @@ interface FeedFilterPanelProps {
   sinceFilter: string;
   untilFilter: string;
   langFilter: string;
+  hasFilter?: string;
+  excludeFilter?: string;
+  mentionsFilter?: string;
+  domainFilter?: string;
   onApply: (values: StructuredFilterValues) => void;
   onClose?: () => void;
 }
@@ -74,6 +101,10 @@ export function FeedFilterPanel({
   sinceFilter,
   untilFilter,
   langFilter,
+  hasFilter = '',
+  excludeFilter = '',
+  mentionsFilter = '',
+  domainFilter = '',
   onApply,
   onClose,
 }: FeedFilterPanelProps) {
@@ -85,6 +116,12 @@ export function FeedFilterPanel({
     toDateInputValue(untilFilter),
   );
   const [langDraft, setLangDraft] = React.useState(langFilter);
+  const [hasDraftList, setHasDraftList] = React.useState<string[]>(() =>
+    parseHasList(hasFilter),
+  );
+  const [excludeDraft, setExcludeDraft] = React.useState(excludeFilter);
+  const [mentionsDraft, setMentionsDraft] = React.useState(mentionsFilter);
+  const [domainDraft, setDomainDraft] = React.useState(domainFilter);
   const [validationError, setValidationError] = React.useState<string | null>(
     null,
   );
@@ -94,8 +131,21 @@ export function FeedFilterPanel({
     setSinceDraft(toDateInputValue(sinceFilter));
     setUntilDraft(toDateInputValue(untilFilter));
     setLangDraft(langFilter);
+    setHasDraftList(parseHasList(hasFilter));
+    setExcludeDraft(excludeFilter);
+    setMentionsDraft(mentionsFilter);
+    setDomainDraft(domainFilter);
     setValidationError(null);
-  }, [authorFilter, sinceFilter, untilFilter, langFilter]);
+  }, [
+    authorFilter,
+    sinceFilter,
+    untilFilter,
+    langFilter,
+    hasFilter,
+    excludeFilter,
+    mentionsFilter,
+    domainFilter,
+  ]);
 
   if (!open) return null;
 
@@ -104,6 +154,15 @@ export function FeedFilterPanel({
   const handleToggleOnlyMe = () => {
     setValidationError(null);
     setAuthorDraft((prev) => (prev.trim().toLowerCase() === 'me' ? '' : 'me'));
+  };
+
+  const handleToggleContentType = (value: string) => {
+    setValidationError(null);
+    setHasDraftList((prev) =>
+      prev.includes(value)
+        ? prev.filter((item) => item !== value)
+        : [...prev, value],
+    );
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -119,6 +178,10 @@ export function FeedFilterPanel({
       since: sinceDraft.trim(),
       until: untilDraft.trim(),
       lang: langDraft.trim().toLowerCase(),
+      has: hasDraftList.join(','),
+      exclude: excludeDraft.trim(),
+      mentions: mentionsDraft.trim().replace(/^@+/, ''),
+      domain: domainDraft.trim().toLowerCase(),
     });
     onClose?.();
   };
@@ -128,9 +191,31 @@ export function FeedFilterPanel({
     setSinceDraft('');
     setUntilDraft('');
     setLangDraft('');
+    setHasDraftList([]);
+    setExcludeDraft('');
+    setMentionsDraft('');
+    setDomainDraft('');
     setValidationError(null);
-    if (authorFilter || sinceFilter || untilFilter || langFilter) {
-      onApply({ author: '', since: '', until: '', lang: '' });
+    if (
+      authorFilter ||
+      sinceFilter ||
+      untilFilter ||
+      langFilter ||
+      hasFilter ||
+      excludeFilter ||
+      mentionsFilter ||
+      domainFilter
+    ) {
+      onApply({
+        author: '',
+        since: '',
+        until: '',
+        lang: '',
+        has: '',
+        exclude: '',
+        mentions: '',
+        domain: '',
+      });
     }
   };
 
@@ -138,6 +223,9 @@ export function FeedFilterPanel({
   const sinceId = `${variant}-filter-since`;
   const untilId = `${variant}-filter-until`;
   const langId = `${variant}-filter-lang`;
+  const excludeId = `${variant}-filter-exclude`;
+  const mentionsId = `${variant}-filter-mentions`;
+  const domainId = `${variant}-filter-domain`;
 
   return (
     <form
@@ -169,6 +257,38 @@ export function FeedFilterPanel({
 
       <div className="space-y-2.5">
         <div>
+          <span className="mb-1 block text-[11px] font-semibold text-ink-secondary">
+            内容类型
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {CONTENT_TYPE_OPTIONS.map((option) => {
+              const Icon = option.icon;
+              const active =
+                hasDraftList.includes(option.value) ||
+                (option.value === 'image' && hasDraftList.includes('media'));
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  data-testid={`${variant}-filter-has-${option.value}`}
+                  aria-pressed={active}
+                  onClick={() => handleToggleContentType(option.value)}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition',
+                    active
+                      ? 'border-accent bg-accent text-accent-foreground'
+                      : 'border-line-subtle bg-surface-subtle text-ink-secondary hover:border-line-strong hover:text-ink-primary',
+                  )}
+                >
+                  <Icon className="h-3 w-3" />
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div>
           <label
             htmlFor={authorId}
             className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-ink-secondary"
@@ -187,6 +307,70 @@ export function FeedFilterPanel({
             placeholder="输入作者昵称或 ID"
             className="h-8 rounded-xl text-xs"
           />
+        </div>
+
+        <div>
+          <label
+            htmlFor={excludeId}
+            className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-ink-secondary"
+          >
+            <Ban className="h-3 w-3" />
+            排除关键词
+          </label>
+          <Input
+            id={excludeId}
+            data-testid={`${variant}-filter-exclude`}
+            value={excludeDraft}
+            onChange={(e) => {
+              setExcludeDraft(e.target.value);
+              if (validationError) setValidationError(null);
+            }}
+            placeholder="空格分隔要排除的词，如 广告 抽奖"
+            className="h-8 rounded-xl text-xs"
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label
+              htmlFor={mentionsId}
+              className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-ink-secondary"
+            >
+              <AtSign className="h-3 w-3" />
+              提及用户
+            </label>
+            <Input
+              id={mentionsId}
+              data-testid={`${variant}-filter-mentions`}
+              value={mentionsDraft}
+              onChange={(e) => {
+                setMentionsDraft(e.target.value);
+                if (validationError) setValidationError(null);
+              }}
+              placeholder="昵称、ID 或 me"
+              className="h-8 rounded-xl text-xs"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={domainId}
+              className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-ink-secondary"
+            >
+              <Link2 className="h-3 w-3" />
+              外链域名
+            </label>
+            <Input
+              id={domainId}
+              data-testid={`${variant}-filter-domain`}
+              value={domainDraft}
+              onChange={(e) => {
+                setDomainDraft(e.target.value);
+                if (validationError) setValidationError(null);
+              }}
+              placeholder="如 github.com"
+              className="h-8 rounded-xl text-xs"
+            />
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-2">
@@ -299,6 +483,30 @@ export function FeedFilterPanel({
         <span className="font-semibold text-ink-secondary">语法提示：</span>
         支持{' '}
         <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
+          has:image
+        </code>
+        、
+        <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
+          has:link
+        </code>
+        、
+        <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
+          has:poll
+        </code>
+        、
+        <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
+          mentions:用户
+        </code>
+        、
+        <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
+          domain:github.com
+        </code>
+        、
+        <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
+          -排除词
+        </code>
+        、
+        <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
           from:作者
         </code>
         、
@@ -307,19 +515,11 @@ export function FeedFilterPanel({
         </code>
         、
         <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
-          in:bookmarks
-        </code>
-        、
-        <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
           #话题
         </code>
         、
         <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
           since:2026-05-01
-        </code>
-        、
-        <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
-          until:2026-05-31
         </code>{' '}
         与{' '}
         <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">

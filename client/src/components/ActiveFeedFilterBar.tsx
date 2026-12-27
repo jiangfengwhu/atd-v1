@@ -1,13 +1,28 @@
 import { formatLanguageLabel } from '@shared/languages';
 import {
+  AtSign,
+  Ban,
+  BarChart2,
   Bookmark,
   Clock,
   Globe,
+  Image as ImageIcon,
+  Link2,
   Search,
   User as UserIcon,
   X,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+
+const CONTENT_TYPE_CHIP_META: Record<
+  string,
+  { label: string; icon: typeof ImageIcon }
+> = {
+  image: { label: '含图', icon: ImageIcon },
+  media: { label: '含媒体', icon: ImageIcon },
+  link: { label: '含链接', icon: Link2 },
+  poll: { label: '含投票', icon: BarChart2 },
+};
 
 export interface ActiveFeedFilterBarProps {
   activeQuery: string;
@@ -15,6 +30,10 @@ export interface ActiveFeedFilterBarProps {
   sinceFilter: string;
   untilFilter: string;
   langFilter: string;
+  hasFilter?: string;
+  excludeFilter?: string;
+  mentionsFilter?: string;
+  domainFilter?: string;
   loading: boolean;
   error: string | null;
   total: number;
@@ -25,6 +44,10 @@ export interface ActiveFeedFilterBarProps {
   onClearSinceFilter: () => void;
   onClearUntilFilter: () => void;
   onClearLangFilter: () => void;
+  onRemoveHasFilterItem?: (item: string) => void;
+  onClearExcludeFilter?: () => void;
+  onClearMentionsFilter?: () => void;
+  onClearDomainFilter?: () => void;
   onToggleSaveCurrentSearch: () => void;
   onResetAllFilters: () => void;
 }
@@ -35,6 +58,10 @@ export function ActiveFeedFilterBar({
   sinceFilter,
   untilFilter,
   langFilter,
+  hasFilter = '',
+  excludeFilter = '',
+  mentionsFilter = '',
+  domainFilter = '',
   loading,
   error,
   total,
@@ -45,9 +72,18 @@ export function ActiveFeedFilterBar({
   onClearSinceFilter,
   onClearUntilFilter,
   onClearLangFilter,
+  onRemoveHasFilterItem,
+  onClearExcludeFilter,
+  onClearMentionsFilter,
+  onClearDomainFilter,
   onToggleSaveCurrentSearch,
   onResetAllFilters,
 }: ActiveFeedFilterBarProps) {
+  const hasItems = hasFilter
+    .split(',')
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+
   return (
     <div
       data-testid="active-filter-bar"
@@ -66,6 +102,23 @@ export function ActiveFeedFilterBar({
             <X className="h-3 w-3" />
           </button>
         )}
+        {hasItems.map((item) => {
+          const meta = CONTENT_TYPE_CHIP_META[item];
+          const Icon = meta?.icon ?? ImageIcon;
+          return (
+            <button
+              key={item}
+              type="button"
+              data-testid={`active-filter-has-${item}-chip`}
+              onClick={() => onRemoveHasFilterItem?.(item)}
+              className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
+            >
+              <Icon className="h-3 w-3" />
+              {meta?.label ?? `类型:${item}`}
+              <X className="h-3 w-3" />
+            </button>
+          );
+        })}
         {authorFilter && (
           <button
             type="button"
@@ -75,6 +128,43 @@ export function ActiveFeedFilterBar({
             <UserIcon className="h-3 w-3" />
             作者:
             {authorFilter.toLowerCase() === 'me' ? '我自己' : authorFilter}
+            <X className="h-3 w-3" />
+          </button>
+        )}
+        {excludeFilter && (
+          <button
+            type="button"
+            data-testid="active-filter-exclude-chip"
+            onClick={onClearExcludeFilter}
+            className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
+          >
+            <Ban className="h-3 w-3" />
+            排除:{excludeFilter}
+            <X className="h-3 w-3" />
+          </button>
+        )}
+        {mentionsFilter && (
+          <button
+            type="button"
+            data-testid="active-filter-mentions-chip"
+            onClick={onClearMentionsFilter}
+            className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
+          >
+            <AtSign className="h-3 w-3" />
+            提及:
+            {mentionsFilter.toLowerCase() === 'me' ? '我自己' : mentionsFilter}
+            <X className="h-3 w-3" />
+          </button>
+        )}
+        {domainFilter && (
+          <button
+            type="button"
+            data-testid="active-filter-domain-chip"
+            onClick={onClearDomainFilter}
+            className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
+          >
+            <Link2 className="h-3 w-3" />
+            域名:{domainFilter}
             <X className="h-3 w-3" />
           </button>
         )}

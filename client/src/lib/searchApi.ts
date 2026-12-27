@@ -75,6 +75,10 @@ export interface UnifiedSearchParams {
   since?: string;
   until?: string;
   lang?: string;
+  has?: string;
+  exclude?: string;
+  mentions?: string;
+  domain?: string;
   sort?: FeedSort;
 }
 
@@ -89,6 +93,10 @@ function buildSearchParams(params: UnifiedSearchParams): string {
   if (params.since) sp.set('since', params.since);
   if (params.until) sp.set('until', params.until);
   if (params.lang) sp.set('lang', params.lang);
+  if (params.has) sp.set('has', params.has);
+  if (params.exclude) sp.set('exclude', params.exclude);
+  if (params.mentions) sp.set('mentions', params.mentions);
+  if (params.domain) sp.set('domain', params.domain);
   if (params.sort) sp.set('sort', params.sort);
   return sp.toString();
 }

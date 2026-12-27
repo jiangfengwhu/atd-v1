@@ -762,6 +762,10 @@ export interface CommunitySeoRouteKeyOptions {
   sinceFilter: string;
   untilFilter: string;
   langFilter: string;
+  hasFilter?: string;
+  excludeFilter?: string;
+  mentionsFilter?: string;
+  domainFilter?: string;
   sort: string;
   page: number;
   topicsPage: number;
@@ -790,8 +794,8 @@ export function buildCommunitySeoRouteKey(
       return `topics:${options.topicsPage}`;
     case 'starter_packs':
       return `starter_packs:${options.starterPacksPage}`;
-    case 'feed':
-      return [
+    case 'feed': {
+      const baseParts = [
         'feed',
         options.activeTag.trim(),
         options.activeListId.trim(),
@@ -802,7 +806,16 @@ export function buildCommunitySeoRouteKey(
         options.langFilter.trim(),
         options.sort,
         String(options.page),
-      ].join(':');
+      ];
+      const extraHas = (options.hasFilter ?? '').trim();
+      const extraExclude = (options.excludeFilter ?? '').trim();
+      const extraMentions = (options.mentionsFilter ?? '').trim();
+      const extraDomain = (options.domainFilter ?? '').trim();
+      if (extraHas || extraExclude || extraMentions || extraDomain) {
+        baseParts.push(extraHas, extraExclude, extraMentions, extraDomain);
+      }
+      return baseParts.join(':');
+    }
     default:
       return options.activeNav;
   }

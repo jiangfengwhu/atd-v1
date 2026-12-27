@@ -22,6 +22,7 @@ import {
   type SanitizedPollInput,
   sanitizePollInput,
 } from './polls';
+import { buildInsertPostLinksStatements } from './post-links';
 import {
   buildOfficialFeedbackTicketStatements,
   buildQuoteMetricsAndHeatStatements,
@@ -493,6 +494,7 @@ export async function publishScheduledPostRecord(
           )
           .bind(postId, m.userId, m.matchedText, nowIso),
       ),
+      ...buildInsertPostLinksStatements(db, postId, content),
     ];
 
     if (pollInput) {

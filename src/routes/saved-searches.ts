@@ -17,6 +17,10 @@ interface SavedSearchRow {
   since: string;
   until: string;
   lang: string;
+  has_filter?: string;
+  exclude_filter?: string;
+  mentions_filter?: string;
+  domain_filter?: string;
   label: string;
   normalized_key: string;
   created_at: string;
@@ -30,6 +34,10 @@ export interface SavedSearchDto {
   since: string;
   until: string;
   lang: string;
+  has: string;
+  exclude: string;
+  mentions: string;
+  domain: string;
   label: string;
   normalizedKey: string;
   createdAt: string;
@@ -44,6 +52,10 @@ function mapSavedSearchRow(row: SavedSearchRow): SavedSearchDto {
     since: row.since ?? '',
     until: row.until ?? '',
     lang: row.lang ?? '',
+    has: row.has_filter ?? '',
+    exclude: row.exclude_filter ?? '',
+    mentions: row.mentions_filter ?? '',
+    domain: row.domain_filter ?? '',
     label: row.label ?? '',
     normalizedKey: row.normalized_key,
     createdAt: row.created_at,
@@ -69,7 +81,7 @@ savedSearchRoutes.get('/', async (c) => {
   }
 
   const listRes = await c.env.DB.prepare(
-    `SELECT id, user_id, query, author, since, until, lang, label, normalized_key, created_at, updated_at
+    `SELECT id, user_id, query, author, since, until, lang, has_filter, exclude_filter, mentions_filter, domain_filter, label, normalized_key, created_at, updated_at
      FROM user_saved_searches
      WHERE user_id = ?
      ORDER BY updated_at DESC, created_at DESC
@@ -113,6 +125,10 @@ savedSearchRoutes.post('/', async (c) => {
     since: typeof body.since === 'string' ? body.since : '',
     until: typeof body.until === 'string' ? body.until : '',
     lang: typeof body.lang === 'string' ? body.lang : '',
+    has: typeof body.has === 'string' ? body.has : '',
+    exclude: typeof body.exclude === 'string' ? body.exclude : '',
+    mentions: typeof body.mentions === 'string' ? body.mentions : '',
+    domain: typeof body.domain === 'string' ? body.domain : '',
   });
 
   if (!hasSearchCriteria(criteria)) {
@@ -128,7 +144,7 @@ savedSearchRoutes.post('/', async (c) => {
 
   const [existingRes, countRes] = await c.env.DB.batch([
     c.env.DB.prepare(
-      `SELECT id, user_id, query, author, since, until, lang, label, normalized_key, created_at, updated_at
+      `SELECT id, user_id, query, author, since, until, lang, has_filter, exclude_filter, mentions_filter, domain_filter, label, normalized_key, created_at, updated_at
        FROM user_saved_searches
        WHERE user_id = ? AND normalized_key = ?
        LIMIT 1`,
@@ -147,7 +163,7 @@ savedSearchRoutes.post('/', async (c) => {
     const updatedLabel = hasExplicitLabel ? nextLabel : existing.label;
     await c.env.DB.prepare(
       `UPDATE user_saved_searches
-       SET query = ?, author = ?, since = ?, until = ?, lang = ?, label = ?, updated_at = ?
+       SET query = ?, author = ?, since = ?, until = ?, lang = ?, has_filter = ?, exclude_filter = ?, mentions_filter = ?, domain_filter = ?, label = ?, updated_at = ?
        WHERE id = ? AND user_id = ?`,
     )
       .bind(
@@ -156,6 +172,10 @@ savedSearchRoutes.post('/', async (c) => {
         criteria.since,
         criteria.until,
         criteria.lang,
+        criteria.has,
+        criteria.exclude,
+        criteria.mentions,
+        criteria.domain,
         updatedLabel,
         nowIso,
         existing.id,
@@ -173,6 +193,10 @@ savedSearchRoutes.post('/', async (c) => {
         since: criteria.since,
         until: criteria.until,
         lang: criteria.lang,
+        has_filter: criteria.has,
+        exclude_filter: criteria.exclude,
+        mentions_filter: criteria.mentions,
+        domain_filter: criteria.domain,
         label: updatedLabel,
         updated_at: nowIso,
       }),
@@ -194,8 +218,8 @@ savedSearchRoutes.post('/', async (c) => {
   try {
     await c.env.DB.prepare(
       `INSERT INTO user_saved_searches
-         (id, user_id, query, author, since, until, lang, label, normalized_key, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, user_id, query, author, since, until, lang, has_filter, exclude_filter, mentions_filter, domain_filter, label, normalized_key, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         id,
@@ -205,6 +229,10 @@ savedSearchRoutes.post('/', async (c) => {
         criteria.since,
         criteria.until,
         criteria.lang,
+        criteria.has,
+        criteria.exclude,
+        criteria.mentions,
+        criteria.domain,
         nextLabel,
         normalizedKey,
         nowIso,
@@ -214,7 +242,7 @@ savedSearchRoutes.post('/', async (c) => {
   } catch {
     // Handle concurrent insert race on (user_id, normalized_key)
     const raced = await c.env.DB.prepare(
-      `SELECT id, user_id, query, author, since, until, lang, label, normalized_key, created_at, updated_at
+      `SELECT id, user_id, query, author, since, until, lang, has_filter, exclude_filter, mentions_filter, domain_filter, label, normalized_key, created_at, updated_at
        FROM user_saved_searches
        WHERE user_id = ? AND normalized_key = ?
        LIMIT 1`,
@@ -246,6 +274,10 @@ savedSearchRoutes.post('/', async (c) => {
         since: criteria.since,
         until: criteria.until,
         lang: criteria.lang,
+        has_filter: criteria.has,
+        exclude_filter: criteria.exclude,
+        mentions_filter: criteria.mentions,
+        domain_filter: criteria.domain,
         label: nextLabel,
         normalized_key: normalizedKey,
         created_at: nowIso,
