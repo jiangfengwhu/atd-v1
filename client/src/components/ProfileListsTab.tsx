@@ -1,4 +1,3 @@
-import * as Tabs from '@radix-ui/react-tabs';
 import {
   Check,
   Copy,
@@ -80,11 +79,7 @@ export function ProfileListsTab({
   };
 
   return (
-    <Tabs.Content
-      value="lists"
-      data-testid="profile-lists-panel"
-      className="space-y-4 outline-none"
-    >
+    <div data-testid="profile-lists-panel" className="space-y-4 outline-none">
       {isSelf && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface px-4 py-3 shadow-card">
           <div>
@@ -235,6 +230,6 @@ export function ProfileListsTab({
           })}
         </div>
       )}
-    </Tabs.Content>
+    </div>
   );
 }

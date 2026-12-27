@@ -1,10 +1,15 @@
 import { type APIRequestContext, expect, test } from '@playwright/test';
 
 const LAZY_PROFILE_CHUNKS = [
+  'vendor-radix-',
+  'dialog-',
   'AddToListDialog-',
   'ConfirmDialog-',
   'FeaturedTagsManager-',
   'MuteOptionsDialog-',
+  'ProfileEndorsedAccountsDialog-',
+  'ProfileFeaturedTagsDialog-',
+  'ProfileFollowsDialog-',
   'ReportDialog-',
   'SafetyActionMenu-',
   'UserHoverCard-',
@@ -151,8 +156,22 @@ test.describe
           ).toBe(false);
         }
 
-        // 3) Confirm only the active tab content is mounted (not all 6 tabs)
+        // 3) Confirm only the active tab content is mounted (not all tabs) and WAI-ARIA keyboard navigation works
         await expect(page.locator('[role="tabpanel"]')).toHaveCount(1);
+        const postsTab = page.getByTestId('profile-tab-posts');
+        const mediaTab = page.getByTestId('profile-tab-media');
+        const listsTab = page.getByTestId('profile-tab-lists');
+        await postsTab.focus();
+        await page.keyboard.press('ArrowRight');
+        await expect(mediaTab).toBeFocused();
+        await expect(mediaTab).toHaveAttribute('aria-selected', 'true');
+        await page.keyboard.press('End');
+        await expect(listsTab).toBeFocused();
+        await expect(listsTab).toHaveAttribute('aria-selected', 'true');
+        await page.keyboard.press('Home');
+        await expect(postsTab).toBeFocused();
+        await expect(postsTab).toHaveAttribute('aria-selected', 'true');
+        await expect(page.getByText(postText)).toBeVisible({ timeout: 10000 });
 
         // 4) Confirm typing in private note input & profile search input does not mutate post cards DOM
         const addNoteBtn = page.getByTestId('profile-private-note-add-btn');

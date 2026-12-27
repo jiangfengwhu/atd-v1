@@ -1,4 +1,3 @@
-import * as Tabs from '@radix-ui/react-tabs';
 import type { PostLanguageCode } from '@shared/languages';
 import {
   formatPinnedQuotaFullMessage,
@@ -59,20 +58,13 @@ import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import type { MuteTarget } from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostCard } from '@/components/PostCard';
+import type { ProfileFollowsModalType } from '@/components/ProfileFollowsDialog';
 import type { ReportTarget } from '@/components/ReportDialog';
 import type { SafetyListsTab } from '@/components/SafetyListsDialog';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import type { ShowToastFn } from '@/components/ui/toast';
 import {
-  computeFollowCountDeltaCorrection,
   computeOptimisticFollowState,
   resolveFollowToggleResponse,
   useFollowToggle,
@@ -95,7 +87,6 @@ import {
   api,
   type CommentActivityItem,
   type EndorsedAccountItem,
-  type FollowUserItem,
   type ModerationListSourceRef,
   type PollSummary,
   type PostImageItem,
@@ -200,15 +191,21 @@ const LazyConfirmDialog = React.lazy(() =>
   })),
 );
 
-const LazyFeaturedTagsManager = React.lazy(() =>
-  import('@/components/FeaturedTagsManager').then((m) => ({
-    default: m.FeaturedTagsManager,
+const LazyProfileFeaturedTagsDialog = React.lazy(() =>
+  import('@/components/ProfileFeaturedTagsDialog').then((m) => ({
+    default: m.ProfileFeaturedTagsDialog,
   })),
 );
 
-const LazyEndorsedAccountsManager = React.lazy(() =>
-  import('@/components/EndorsedAccountsManager').then((m) => ({
-    default: m.EndorsedAccountsManager,
+const LazyProfileEndorsedAccountsDialog = React.lazy(() =>
+  import('@/components/ProfileEndorsedAccountsDialog').then((m) => ({
+    default: m.ProfileEndorsedAccountsDialog,
+  })),
+);
+
+const LazyProfileFollowsDialog = React.lazy(() =>
+  import('@/components/ProfileFollowsDialog').then((m) => ({
+    default: m.ProfileFollowsDialog,
   })),
 );
 
@@ -586,6 +583,8 @@ interface ProfilePostListTabProps extends PostCardAuthorAndSafetyCallbacks {
   movingPinAction?: { postId: string; direction: 'up' | 'down' } | null;
   pinReorderAnnouncement?: string;
   onMovePinnedPost?: (postId: string, direction: 'up' | 'down') => void;
+  panelId?: string;
+  labelledById?: string;
 }
 
 const ProfilePostListTab = React.memo(function ProfilePostListTab({
@@ -627,6 +626,8 @@ const ProfilePostListTab = React.memo(function ProfilePostListTab({
   movingPinAction = null,
   pinReorderAnnouncement = '',
   onMovePinnedPost,
+  panelId,
+  labelledById,
 }: ProfilePostListTabProps) {
   const [pinnedExpanded, setPinnedExpanded] = React.useState(false);
 
@@ -764,7 +765,12 @@ const ProfilePostListTab = React.memo(function ProfilePostListTab({
   const collapsedPinnedCount = Math.max(0, pinnedPosts.length - 1);
 
   return (
-    <Tabs.Content value={value}>
+    <div
+      role="tabpanel"
+      id={panelId}
+      aria-labelledby={labelledById}
+      data-state="active"
+    >
       {value === 'posts' && (
         <div
           className="sr-only"
@@ -861,7 +867,7 @@ const ProfilePostListTab = React.memo(function ProfilePostListTab({
           <ActivityLoadMoreFooter pagination={pagination} />
         </div>
       )}
-    </Tabs.Content>
+    </div>
   );
 });
 
@@ -873,6 +879,8 @@ interface ProfileMediaGridTabProps {
   emptyAction?: React.ReactNode;
   onOpenPost: (postId: string) => void;
   pagination: ActivityPaginationState;
+  panelId?: string;
+  labelledById?: string;
 }
 
 const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
@@ -883,6 +891,8 @@ const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
   emptyAction,
   onOpenPost,
   pagination,
+  panelId,
+  labelledById,
 }: ProfileMediaGridTabProps) {
   const { mediaDisplayMode, alwaysExpandCw } =
     useDisplayPreferences(currentUser);
@@ -930,7 +940,12 @@ const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
   }, []);
 
   return (
-    <Tabs.Content value="media">
+    <div
+      role="tabpanel"
+      id={panelId}
+      aria-labelledby={labelledById}
+      data-state="active"
+    >
       {posts.length === 0 ? (
         <div
           data-testid="profile-media-empty"
@@ -1095,7 +1110,7 @@ const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
           />
         </LazyDialogBoundary>
       )}
-    </Tabs.Content>
+    </div>
   );
 });
 
@@ -1891,25 +1906,12 @@ function ProfileViewInner({
     like: null,
     bookmark: null,
   });
-  const [followsModalType, setFollowsModalType] = React.useState<
-    'following' | 'followers' | 'known-followers' | null
-  >(null);
-  const [followsHiddenByServer, setFollowsHiddenByServer] =
-    React.useState(false);
-  const [followsSearchInput, setFollowsSearchInput] = React.useState('');
-  const [followsDebouncedQuery, setFollowsDebouncedQuery] = React.useState('');
-  const [followsRelationFilter, setFollowsRelationFilter] = React.useState<
-    'all' | 'mutual' | 'not_following_back'
-  >('all');
-  const [removeFollowerTarget, setRemoveFollowerTarget] =
-    React.useState<FollowUserItem | null>(null);
-  const [removingFollowerId, setRemovingFollowerId] = React.useState<
-    string | null
-  >(null);
-  const [removeFollowerError, setRemoveFollowerError] = React.useState<
-    string | null
-  >(null);
-  const followsListScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const profileTabsId = React.useId();
+  const tabButtonRefs = React.useRef<
+    Partial<Record<ActivityTab, HTMLButtonElement | null>>
+  >({});
+  const [followsModalType, setFollowsModalType] =
+    React.useState<ProfileFollowsModalType | null>(null);
 
   const [cropSrc, setCropSrc] = React.useState<string | null>(null);
   const [cropMode, setCropMode] = React.useState<'avatar' | 'banner'>('avatar');
@@ -2129,86 +2131,6 @@ function ProfileViewInner({
     },
   });
 
-  const follows = usePaginatedList<FollowUserItem>({
-    pageSize: 30,
-    getId: (u) => u.id,
-    defaultErrorMessage: '加载用户列表失败',
-    fetchPage: async (offset, limit) => {
-      if (!profile || !followsModalType) {
-        return { items: [], total: 0 };
-      }
-      const res =
-        followsModalType === 'known-followers'
-          ? await api.getKnownFollowers(profile.id, limit, offset)
-          : await api.getFollows(profile.id, followsModalType, limit, offset, {
-              q: followsDebouncedQuery || undefined,
-              relation: currentUser ? followsRelationFilter : 'all',
-            });
-      setFollowsHiddenByServer(Boolean(res.hideCollections));
-      return {
-        items: res.users,
-        total: res.total,
-      };
-    },
-  });
-
-  const isFollowsSearchableModal =
-    followsModalType === 'following' || followsModalType === 'followers';
-  const effectiveFollowsRelation = currentUser ? followsRelationFilter : 'all';
-  const hasActiveFollowsFilter =
-    isFollowsSearchableModal &&
-    (followsDebouncedQuery.length > 0 || effectiveFollowsRelation !== 'all');
-
-  React.useEffect(() => {
-    if (!isFollowsSearchableModal) return;
-    const trimmed = followsSearchInput.trim();
-    if (trimmed === followsDebouncedQuery) return;
-    const timer = window.setTimeout(() => {
-      setFollowsDebouncedQuery(trimmed);
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [isFollowsSearchableModal, followsSearchInput, followsDebouncedQuery]);
-
-  React.useEffect(() => {
-    if (!currentUser && followsRelationFilter !== 'all') {
-      setFollowsRelationFilter('all');
-    }
-  }, [currentUser, followsRelationFilter]);
-
-  const profileIdForFollows = profile?.id ?? null;
-  React.useEffect(() => {
-    if (!profileIdForFollows || !followsModalType) return;
-    if (followsListScrollRef.current) {
-      followsListScrollRef.current.scrollTop = 0;
-    }
-    void follows.loadInitial(async (offset, limit) => {
-      const res =
-        followsModalType === 'known-followers'
-          ? await api.getKnownFollowers(profileIdForFollows, limit, offset)
-          : await api.getFollows(
-              profileIdForFollows,
-              followsModalType,
-              limit,
-              offset,
-              {
-                q: followsDebouncedQuery || undefined,
-                relation: effectiveFollowsRelation,
-              },
-            );
-      setFollowsHiddenByServer(Boolean(res.hideCollections));
-      return {
-        items: res.users,
-        total: res.total,
-      };
-    });
-  }, [
-    profileIdForFollows,
-    followsModalType,
-    followsDebouncedQuery,
-    effectiveFollowsRelation,
-    follows.loadInitial,
-  ]);
-
   React.useEffect(() => {
     return () => {
       if (cropSrc) URL.revokeObjectURL(cropSrc);
@@ -2420,6 +2342,7 @@ function ProfileViewInner({
       setActiveTab('posts');
       setDebouncedSearchQuery('');
       setSelectedFeaturedTag(null);
+      setFollowsModalType(null);
       setFeaturedTagsDialogOpen(false);
       setEndorsedAccountsDialogOpen(false);
     }
@@ -2908,134 +2831,8 @@ function ProfileViewInner({
     });
   };
 
-  const handleToggleModalFollow = async (
-    targetUser: FollowUserItem,
-    e: React.MouseEvent,
-  ) => {
-    e.stopPropagation();
-    const targetId = targetUser.id;
-    const {
-      prevFollowing,
-      prevRequested,
-      nextFollowing,
-      nextRequested,
-      optimisticDelta,
-    } = computeOptimisticFollowState(targetUser);
-    const isSelfProfile = Boolean(profile?.isSelf);
-
-    await toggleFollow({
-      targetId,
-      prevFollowing,
-      prevRequested,
-      onOptimistic: () => {
-        follows.setItems((prev) =>
-          prev.map((item) =>
-            item.id === targetId
-              ? {
-                  ...item,
-                  isFollowing: nextFollowing,
-                  hasRequestedFollow: nextRequested,
-                }
-              : item,
-          ),
-        );
-        if (isSelfProfile && optimisticDelta !== 0) {
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  followingCount: Math.max(
-                    0,
-                    prev.followingCount + optimisticDelta,
-                  ),
-                }
-              : prev,
-          );
-        }
-      },
-      onSuccess: (res) => {
-        const resolved = resolveFollowToggleResponse(res);
-        follows.setItems((prev) =>
-          prev.map((item) =>
-            item.id === targetId
-              ? {
-                  ...item,
-                  isFollowing: resolved.following,
-                  hasRequestedFollow: resolved.requested,
-                  isPrivate: item.isPrivate || resolved.requested,
-                }
-              : item,
-          ),
-        );
-        const deltaCorrection = computeFollowCountDeltaCorrection(
-          prevFollowing,
-          optimisticDelta,
-          resolved.following,
-        );
-        if (isSelfProfile && deltaCorrection !== 0) {
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  followingCount: Math.max(
-                    0,
-                    prev.followingCount + deltaCorrection,
-                  ),
-                }
-              : prev,
-          );
-        }
-      },
-      onRollback: () => {
-        follows.setItems((prev) =>
-          prev.map((item) =>
-            item.id === targetId
-              ? {
-                  ...item,
-                  isFollowing: prevFollowing,
-                  hasRequestedFollow: prevRequested,
-                }
-              : item,
-          ),
-        );
-        if (isSelfProfile && optimisticDelta !== 0) {
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  followingCount: Math.max(
-                    0,
-                    prev.followingCount - optimisticDelta,
-                  ),
-                }
-              : prev,
-          );
-        }
-      },
-    });
-  };
-
-  const resetFollowsModalFilters = React.useCallback(() => {
-    setFollowsSearchInput('');
-    setFollowsDebouncedQuery('');
-    setFollowsRelationFilter('all');
-  }, []);
-
-  const closeFollowsModal = React.useCallback(() => {
-    setFollowsModalType(null);
-    setRemoveFollowerTarget(null);
-    setRemoveFollowerError(null);
-    setFollowsHiddenByServer(false);
-    resetFollowsModalFilters();
-    follows.reset();
-  }, [follows.reset, resetFollowsModalFilters]);
-
-  const handleOpenFollows = (
-    type: 'following' | 'followers' | 'known-followers',
-  ) => {
+  const handleOpenFollows = (type: ProfileFollowsModalType) => {
     if (!profile || isProfileCollectionsHiddenForViewer(profile)) return;
-    setFollowsHiddenByServer(false);
-    resetFollowsModalFilters();
     setFollowsModalType(type);
   };
 
@@ -4665,11 +4462,7 @@ function ProfileViewInner({
           </p>
         </section>
       ) : (
-        <Tabs.Root
-          value={effectiveTab}
-          onValueChange={(v) => setActiveTab(v as ActivityTab)}
-          className="space-y-4"
-        >
+        <div className="space-y-4">
           {/* Endorsed Accounts Section (Compact horizontal cards near Featured Tags) */}
           {(() => {
             const endorsedAccounts = profile.endorsedAccounts ?? [];
@@ -4960,8 +4753,8 @@ function ProfileViewInner({
             );
           })()}
 
-          <Tabs.List className="inline-flex flex-wrap gap-1.5 rounded-2xl border border-line-subtle bg-surface p-1.5 shadow-sm">
-            {[
+          {(() => {
+            const profileTabs = [
               {
                 value: 'posts' as const,
                 label: '历史发帖',
@@ -5014,92 +4807,151 @@ function ProfileViewInner({
                 count: profile.publicListsCount ?? 0,
                 icon: List,
               },
-            ].map((tab) => {
-              const Icon = tab.icon;
-              return (
-                <Tabs.Trigger
-                  key={tab.value}
-                  value={tab.value}
-                  data-testid={`profile-tab-${tab.value}`}
-                  className={cn(
-                    'inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition',
-                    'data-[state=active]:bg-accent data-[state=active]:text-accent-foreground data-[state=active]:shadow-sm',
-                    'data-[state=inactive]:text-ink-secondary data-[state=inactive]:hover:bg-surface-muted',
-                  )}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span>{tab.label}</span>
-                  <span className="opacity-70 tabular-nums">({tab.count})</span>
-                </Tabs.Trigger>
-              );
-            })}
-          </Tabs.List>
+            ];
+
+            return (
+              <div
+                role="tablist"
+                aria-label="个人主页内容分类"
+                className="inline-flex flex-wrap gap-1.5 rounded-2xl border border-line-subtle bg-surface p-1.5 shadow-sm"
+              >
+                {profileTabs.map((tab, index) => {
+                  const Icon = tab.icon;
+                  const isActive = effectiveTab === tab.value;
+                  return (
+                    <button
+                      key={tab.value}
+                      ref={(el) => {
+                        tabButtonRefs.current[tab.value] = el;
+                      }}
+                      type="button"
+                      role="tab"
+                      id={`${profileTabsId}-tab-${tab.value}`}
+                      aria-selected={isActive}
+                      aria-controls={`${profileTabsId}-panel-${tab.value}`}
+                      tabIndex={isActive ? 0 : -1}
+                      data-state={isActive ? 'active' : 'inactive'}
+                      data-testid={`profile-tab-${tab.value}`}
+                      onClick={() => setActiveTab(tab.value)}
+                      onKeyDown={(e) => {
+                        let nextIndex: number | null = null;
+                        if (e.key === 'ArrowRight') {
+                          nextIndex = (index + 1) % profileTabs.length;
+                        } else if (e.key === 'ArrowLeft') {
+                          nextIndex =
+                            (index - 1 + profileTabs.length) %
+                            profileTabs.length;
+                        } else if (e.key === 'Home') {
+                          nextIndex = 0;
+                        } else if (e.key === 'End') {
+                          nextIndex = profileTabs.length - 1;
+                        }
+                        if (nextIndex !== null) {
+                          e.preventDefault();
+                          const nextTab = profileTabs[nextIndex];
+                          if (nextTab) {
+                            setActiveTab(nextTab.value);
+                            tabButtonRefs.current[nextTab.value]?.focus();
+                          }
+                        }
+                      }}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition',
+                        'data-[state=active]:bg-accent data-[state=active]:text-accent-foreground data-[state=active]:shadow-sm',
+                        'data-[state=inactive]:text-ink-secondary data-[state=inactive]:hover:bg-surface-muted',
+                      )}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span>{tab.label}</span>
+                      <span className="opacity-70 tabular-nums">
+                        ({tab.count})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
 
           {effectiveTab === 'starter-packs' ? (
-            <LazySectionBoundary
-              resetKeys={[profile.id, effectiveTab, refreshKey]}
-              title="新手包列表加载失败"
-              description="新手包标签页加载异常，你可以重试或切换其他标签继续浏览。"
-              fallback={
-                <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
-                  <Loader2 className="h-6 w-6 animate-spin text-accent" />
-                </div>
-              }
+            <div
+              role="tabpanel"
+              id={`${profileTabsId}-panel-starter-packs`}
+              aria-labelledby={`${profileTabsId}-tab-starter-packs`}
+              data-state="active"
             >
-              <ProfileStarterPacksTab
-                profileUserId={profile.id}
-                isSelf={profile.isSelf}
-                refreshKey={refreshKey}
-                onOpenStarterPack={(packId) => {
-                  if (onOpenStarterPack) {
-                    onOpenStarterPack(packId);
-                  } else {
-                    window.location.assign(
-                      `/starter-packs/${encodeURIComponent(packId)}`,
+              <LazySectionBoundary
+                resetKeys={[profile.id, effectiveTab, refreshKey]}
+                title="新手包列表加载失败"
+                description="新手包标签页加载异常，你可以重试或切换其他标签继续浏览。"
+                fallback={
+                  <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
+                    <Loader2 className="h-6 w-6 animate-spin text-accent" />
+                  </div>
+                }
+              >
+                <ProfileStarterPacksTab
+                  profileUserId={profile.id}
+                  isSelf={profile.isSelf}
+                  refreshKey={refreshKey}
+                  onOpenStarterPack={(packId) => {
+                    if (onOpenStarterPack) {
+                      onOpenStarterPack(packId);
+                    } else {
+                      window.location.assign(
+                        `/starter-packs/${encodeURIComponent(packId)}`,
+                      );
+                    }
+                  }}
+                  onCountChanged={(count) => {
+                    setProfile((prev) =>
+                      prev ? { ...prev, starterPacksCount: count } : prev,
                     );
-                  }
-                }}
-                onCountChanged={(count) => {
-                  setProfile((prev) =>
-                    prev ? { ...prev, starterPacksCount: count } : prev,
-                  );
-                }}
-                onToast={onToast}
-              />
-            </LazySectionBoundary>
+                  }}
+                  onToast={onToast}
+                />
+              </LazySectionBoundary>
+            </div>
           ) : effectiveTab === 'lists' ? (
-            <LazySectionBoundary
-              resetKeys={[profile.id, effectiveTab, refreshKey]}
-              title="公开列表加载失败"
-              description="列表标签页加载异常，你可以重试或切换其他标签继续浏览。"
-              fallback={
-                <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
-                  <Loader2 className="h-6 w-6 animate-spin text-accent" />
-                </div>
-              }
+            <div
+              role="tabpanel"
+              id={`${profileTabsId}-panel-lists`}
+              aria-labelledby={`${profileTabsId}-tab-lists`}
+              data-state="active"
             >
-              <ProfileListsTab
-                profileUserId={profile.id}
-                isSelf={profile.isSelf}
-                refreshKey={refreshKey}
-                onOpenCuratedList={(listId) => {
-                  if (onOpenCuratedList) {
-                    onOpenCuratedList(listId);
-                  } else {
-                    window.location.assign(
-                      `/lists/${encodeURIComponent(listId)}`,
+              <LazySectionBoundary
+                resetKeys={[profile.id, effectiveTab, refreshKey]}
+                title="公开列表加载失败"
+                description="列表标签页加载异常，你可以重试或切换其他标签继续浏览。"
+                fallback={
+                  <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
+                    <Loader2 className="h-6 w-6 animate-spin text-accent" />
+                  </div>
+                }
+              >
+                <ProfileListsTab
+                  profileUserId={profile.id}
+                  isSelf={profile.isSelf}
+                  refreshKey={refreshKey}
+                  onOpenCuratedList={(listId) => {
+                    if (onOpenCuratedList) {
+                      onOpenCuratedList(listId);
+                    } else {
+                      window.location.assign(
+                        `/lists/${encodeURIComponent(listId)}`,
+                      );
+                    }
+                  }}
+                  onManageOwnLists={onManageOwnLists}
+                  onCountChanged={(count) => {
+                    setProfile((prev) =>
+                      prev ? { ...prev, publicListsCount: count } : prev,
                     );
-                  }
-                }}
-                onManageOwnLists={onManageOwnLists}
-                onCountChanged={(count) => {
-                  setProfile((prev) =>
-                    prev ? { ...prev, publicListsCount: count } : prev,
-                  );
-                }}
-                onToast={onToast}
-              />
-            </LazySectionBoundary>
+                  }}
+                  onToast={onToast}
+                />
+              </LazySectionBoundary>
+            </div>
           ) : activity.loading || loadedTab !== effectiveTab ? (
             <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
               <Loader2 className="h-6 w-6 animate-spin text-accent" />
@@ -5124,6 +4976,8 @@ function ProfileViewInner({
               {effectiveTab === 'posts' && (
                 <ProfilePostListTab
                   value="posts"
+                  panelId={`${profileTabsId}-panel-posts`}
+                  labelledById={`${profileTabsId}-tab-posts`}
                   emptyText={
                     isFilteringActive
                       ? '没有找到符合当前筛选条件的动态'
@@ -5163,6 +5017,8 @@ function ProfileViewInner({
                 <ProfileMediaGridTab
                   userId={profile.id}
                   currentUser={currentUser}
+                  panelId={`${profileTabsId}-panel-media`}
+                  labelledById={`${profileTabsId}-tab-media`}
                   posts={activity.items as PostItem[]}
                   emptyText={
                     isFilteringActive
@@ -5180,6 +5036,8 @@ function ProfileViewInner({
               {effectiveTab === 'likes' && (
                 <ProfilePostListTab
                   value="likes"
+                  panelId={`${profileTabsId}-panel-likes`}
+                  labelledById={`${profileTabsId}-tab-likes`}
                   emptyText="还没有点赞过图文"
                   posts={activity.items as PostItem[]}
                   pagination={activityPagination}
@@ -5190,6 +5048,8 @@ function ProfileViewInner({
               {effectiveTab === 'bookmarks' && profile.isSelf && (
                 <ProfilePostListTab
                   value="bookmarks"
+                  panelId={`${profileTabsId}-panel-bookmarks`}
+                  labelledById={`${profileTabsId}-tab-bookmarks`}
                   emptyText="还没有收藏过动态，去动态列表点击收藏吧"
                   posts={activity.items as PostItem[]}
                   pagination={activityPagination}
@@ -5198,7 +5058,12 @@ function ProfileViewInner({
               )}
 
               {effectiveTab === 'comments' && (
-                <Tabs.Content value="comments">
+                <div
+                  role="tabpanel"
+                  id={`${profileTabsId}-panel-comments`}
+                  aria-labelledby={`${profileTabsId}-tab-comments`}
+                  data-state="active"
+                >
                   {activity.items.length === 0 ? (
                     <div className="rounded-3xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
                       还没有发表过评论
@@ -5233,11 +5098,16 @@ function ProfileViewInner({
                       <ActivityLoadMoreFooter pagination={activityPagination} />
                     </div>
                   )}
-                </Tabs.Content>
+                </div>
               )}
 
               {effectiveTab === 'replies' && (
-                <Tabs.Content value="replies">
+                <div
+                  role="tabpanel"
+                  id={`${profileTabsId}-panel-replies`}
+                  aria-labelledby={`${profileTabsId}-tab-replies`}
+                  data-state="active"
+                >
                   {activity.items.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
                       还没有回复记录
@@ -5302,305 +5172,56 @@ function ProfileViewInner({
                       <ActivityLoadMoreFooter pagination={activityPagination} />
                     </div>
                   )}
-                </Tabs.Content>
+                </div>
               )}
             </>
           )}
-        </Tabs.Root>
+        </div>
       )}
 
       {/* Following / Followers Modal */}
-      <Dialog
-        open={Boolean(followsModalType)}
-        onOpenChange={(v) => {
-          if (!v) {
-            closeFollowsModal();
-          }
-        }}
-      >
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>
-              {followsModalType === 'following'
-                ? '关注列表'
-                : followsModalType === 'followers'
-                  ? '粉丝列表'
-                  : '共同关注'}
-            </DialogTitle>
-            <DialogDescription>
-              {followsModalType === 'known-followers'
-                ? `你关注的人中也关注了 ${profile.nickname} 的用户`
-                : `${profile.nickname} 的社交关系`}
-            </DialogDescription>
-          </DialogHeader>
-
-          {isFollowsSearchableModal && !followsHiddenByServer && (
-            <div className="mt-3 space-y-2.5">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
-                <input
-                  type="text"
-                  value={followsSearchInput}
-                  onChange={(e) => setFollowsSearchInput(e.target.value)}
-                  placeholder="搜索昵称或简介..."
-                  maxLength={64}
-                  data-testid="follows-modal-search-input"
-                  aria-label="搜索昵称或简介"
-                  className="h-9 w-full rounded-xl border border-line-subtle bg-surface-subtle pl-8 pr-8 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
-                />
-                {followsSearchInput.length > 0 && (
-                  <button
-                    type="button"
-                    data-testid="follows-modal-search-clear-btn"
-                    aria-label="清空搜索词"
-                    onClick={() => {
-                      setFollowsSearchInput('');
-                      setFollowsDebouncedQuery('');
-                    }}
-                    className="absolute right-2 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-ink-muted transition hover:bg-surface-muted hover:text-ink-primary"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-
-              {currentUser && (
-                <div
-                  role="tablist"
-                  aria-label="关系筛选"
-                  data-testid="follows-modal-relation-tabs"
-                  className="flex flex-wrap items-center gap-1.5"
-                >
-                  {(
-                    [
-                      { value: 'all', label: '全部' },
-                      { value: 'mutual', label: '互相关注' },
-                      { value: 'not_following_back', label: '未回关' },
-                    ] as const
-                  ).map((tab) => {
-                    const active = followsRelationFilter === tab.value;
-                    return (
-                      <button
-                        key={tab.value}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        data-testid={`follows-modal-relation-${tab.value}`}
-                        onClick={() => setFollowsRelationFilter(tab.value)}
-                        className={cn(
-                          'inline-flex items-center rounded-full px-3 py-1 text-xs font-medium transition',
-                          active
-                            ? 'bg-accent text-accent-foreground shadow-sm'
-                            : 'bg-surface-subtle text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
-                        )}
-                      >
-                        {tab.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {follows.loading ? (
-            <div className="flex h-40 items-center justify-center">
-              <Loader2 className="h-5 w-5 animate-spin text-accent" />
-            </div>
-          ) : follows.error ? (
-            <div className="flex flex-col items-center justify-center py-10 text-center">
-              <p className="text-xs font-medium text-danger-fg">
-                {follows.error}
-              </p>
-              {followsModalType && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void follows.loadInitial()}
-                  className="mt-3 h-8 text-xs"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  重新加载
-                </Button>
-              )}
-            </div>
-          ) : followsHiddenByServer ? (
-            <p
-              data-testid="follows-modal-hidden-notice"
-              className="py-10 text-center text-sm text-ink-muted"
-            >
-              该用户已隐藏关注与粉丝列表
-            </p>
-          ) : follows.items.length === 0 ? (
-            hasActiveFollowsFilter ? (
-              <div
-                data-testid="follows-modal-empty-filtered"
-                className="flex flex-col items-center justify-center gap-3 py-10 text-center"
-              >
-                <p className="text-sm text-ink-muted">没有匹配的账号</p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-testid="follows-modal-filter-reset-btn"
-                  onClick={resetFollowsModalFilters}
-                  className="h-8 gap-1.5 text-xs"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  重置筛选
-                </Button>
-              </div>
-            ) : (
-              <p className="py-10 text-center text-sm text-ink-muted">
-                {followsModalType === 'following'
-                  ? '还没有关注任何人'
-                  : followsModalType === 'followers'
-                    ? '还没有粉丝'
-                    : '暂无共同关注'}
-              </p>
-            )
-          ) : (
-            <div
-              ref={followsListScrollRef}
-              className="mt-3 max-h-80 overflow-y-auto pr-1"
-            >
-              <ul className="space-y-2.5">
-                {follows.items.map((u) => {
-                  const isSelfItem = currentUser?.id === u.id;
-                  const pending = isFollowPending(u.id);
-                  return (
-                    // biome-ignore lint/a11y/useSemanticElements: Interactive user row contains a nested follow button
-                    <li
-                      key={u.id}
-                      tabIndex={0}
-                      // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: User row supports keyboard activation alongside nested follow button
-                      role="button"
-                      onClick={() => {
-                        closeFollowsModal();
-                        onOpenUserProfile(u.id);
-                      }}
-                      onKeyDown={(e) => {
-                        if (
-                          e.target === e.currentTarget &&
-                          (e.key === 'Enter' || e.key === ' ')
-                        ) {
-                          e.preventDefault();
-                          closeFollowsModal();
-                          onOpenUserProfile(u.id);
-                        }
-                      }}
-                      className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface-subtle p-3 transition hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <AvatarBadge
-                          nickname={u.nickname}
-                          seed={u.avatarSeed}
-                          avatarUrl={u.avatarUrl}
-                          size="md"
-                        />
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <p className="truncate text-sm font-semibold text-ink-primary">
-                              {u.nickname}
-                            </p>
-                            {u.isPrivate && (
-                              <span
-                                data-testid="follows-modal-private-badge"
-                                title="私密账号：新关注需经本人手动审批"
-                                className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-semibold text-accent-text"
-                              >
-                                <Lock className="h-2.5 w-2.5" />
-                                私密
-                              </span>
-                            )}
-                            {u.isOfficial && (
-                              <OfficialBadge label={u.officialBadge} />
-                            )}
-                            {!isSelfItem &&
-                              (u.isFollowing && u.followsYou ? (
-                                <span
-                                  data-testid="follows-modal-relation-badge"
-                                  className="inline-flex shrink-0 items-center rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-accent-text"
-                                >
-                                  互相关注
-                                </span>
-                              ) : u.followsYou ? (
-                                <span
-                                  data-testid="follows-modal-relation-badge"
-                                  className="inline-flex shrink-0 items-center rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-accent-text"
-                                >
-                                  关注了你
-                                </span>
-                              ) : null)}
-                          </div>
-                          <p className="truncate text-xs text-ink-muted">
-                            {u.bio || '暂无个人简介'}
-                          </p>
-                        </div>
-                      </div>
-                      {!isSelfItem && (
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <FollowActionButton
-                            isFollowing={u.isFollowing}
-                            isRequested={Boolean(
-                              !u.isFollowing && u.hasRequestedFollow,
-                            )}
-                            isPrivate={Boolean(u.isPrivate)}
-                            followsYou={Boolean(u.followsYou)}
-                            pending={pending}
-                            stopKeyDownPropagation
-                            testIdMap={{
-                              following: 'follows-modal-following-btn',
-                              requested: 'follows-modal-follow-pending-btn',
-                              requestFollow: 'follows-modal-request-follow-btn',
-                              follow: 'follows-modal-follow-btn',
-                            }}
-                            onClick={(e) => void handleToggleModalFollow(u, e)}
-                            className="h-7 shrink-0 rounded-full px-3 text-[11px] font-semibold"
-                          />
-                          {followsModalType === 'followers' &&
-                            Boolean(profile?.isSelf) && (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                data-testid="follows-modal-remove-follower-btn"
-                                aria-label={`移除粉丝 ${u.nickname}`}
-                                disabled={removingFollowerId === u.id}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setRemoveFollowerError(null);
-                                  setRemoveFollowerTarget(u);
-                                }}
-                                onKeyDown={(e) => {
-                                  e.stopPropagation();
-                                }}
-                                className="h-7 shrink-0 rounded-full px-2.5 text-[11px] font-medium text-ink-muted hover:border-danger-border hover:bg-danger-bg/60 hover:text-danger-fg"
-                              >
-                                {removingFollowerId === u.id
-                                  ? '移除中...'
-                                  : '移除粉丝'}
-                              </Button>
-                            )}
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-              <LoadMoreFooter
-                compact
-                loadedCount={follows.items.length}
-                total={follows.total}
-                hasMore={follows.hasMore}
-                loadingMore={follows.loadingMore}
-                error={follows.loadMoreError}
-                onLoadMore={follows.loadMore}
-              />
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
+      {followsModalType && (
+        <LazyDialogBoundary
+          resetKeys={[followsModalType, profile.id]}
+          onClose={() => setFollowsModalType(null)}
+          title="关注列表加载失败"
+          description="社交关系列表弹窗暂时无法加载，你可以重试或刷新页面。"
+        >
+          <LazyProfileFollowsDialog
+            key={`${profile.id}:${followsModalType}`}
+            open={Boolean(followsModalType)}
+            type={followsModalType}
+            profileId={profile.id}
+            profileNickname={profile.nickname}
+            isSelfProfile={Boolean(profile.isSelf)}
+            currentUser={currentUser}
+            onClose={() => setFollowsModalType(null)}
+            onOpenUserProfile={onOpenUserProfile}
+            onSelfFollowingCountDelta={(delta) => {
+              setProfile((prev) =>
+                prev?.isSelf
+                  ? {
+                      ...prev,
+                      followingCount: Math.max(0, prev.followingCount + delta),
+                    }
+                  : prev,
+              );
+            }}
+            onSelfFollowersCountChange={(followersCount) => {
+              setProfile((prev) =>
+                prev?.isSelf
+                  ? {
+                      ...prev,
+                      followersCount,
+                    }
+                  : prev,
+              );
+            }}
+            onRequireAuth={onRequireAuth}
+            onToast={onToast}
+          />
+        </LazyDialogBoundary>
+      )}
 
       {Boolean(cropSrc) && (
         <LazyDialogBoundary
@@ -5681,64 +5302,6 @@ function ProfileViewInner({
         </LazyDialogBoundary>
       )}
 
-      {removeFollowerTarget && (
-        <LazyDialogBoundary
-          resetKeys={[removeFollowerTarget.id, profile.id]}
-          onClose={() => {
-            if (!removingFollowerId) {
-              setRemoveFollowerTarget(null);
-              setRemoveFollowerError(null);
-            }
-          }}
-        >
-          <LazyConfirmDialog
-            open={Boolean(removeFollowerTarget)}
-            onOpenChange={(open) => {
-              if (!open && removingFollowerId) return;
-              if (!open) {
-                setRemoveFollowerTarget(null);
-                setRemoveFollowerError(null);
-              }
-            }}
-            title={`确认移除粉丝 ${removeFollowerTarget.nickname}？`}
-            description="移除后对方将不再关注你；此操作不会拉黑对方，也不会取消你对对方的关注。"
-            confirmLabel="确认移除"
-            loading={removingFollowerId === removeFollowerTarget.id}
-            error={removeFollowerError}
-            testId="profile-remove-follower-confirm-dialog"
-            onConfirm={async () => {
-              if (!removeFollowerTarget || removingFollowerId) return;
-              const target = removeFollowerTarget;
-              setRemovingFollowerId(target.id);
-              setRemoveFollowerError(null);
-              try {
-                const res = await api.removeFollower(target.id);
-                invalidateUserHoverCardCache(target.id);
-                follows.removeItem(target.id, true);
-                setProfile((prev) =>
-                  prev?.isSelf
-                    ? {
-                        ...prev,
-                        followersCount: res.followersCount,
-                      }
-                    : prev,
-                );
-                setRemoveFollowerTarget(null);
-                onToast?.(`已移除粉丝 ${target.nickname}`);
-              } catch (err) {
-                setRemoveFollowerError(
-                  err instanceof ApiError
-                    ? err.message
-                    : '移除粉丝失败，请稍后重试',
-                );
-              } finally {
-                setRemovingFollowerId(null);
-              }
-            }}
-          />
-        </LazyDialogBoundary>
-      )}
-
       {Boolean(muteTarget) && (
         <LazyDialogBoundary
           resetKeys={[muteTarget?.userId]}
@@ -5805,89 +5368,47 @@ function ProfileViewInner({
       )}
 
       {profile.isSelf && featuredTagsDialogOpen && (
-        <Dialog
-          open={featuredTagsDialogOpen}
-          onOpenChange={setFeaturedTagsDialogOpen}
+        <LazyDialogBoundary
+          resetKeys={[profile.id, featuredTagsDialogOpen]}
+          onClose={() => setFeaturedTagsDialogOpen(false)}
+          title="精选话题管理加载失败"
+          description="精选话题管理模块暂时无法加载，你可以重试或刷新页面。"
         >
-          <DialogContent
-            data-testid="profile-featured-tags-dialog"
-            className="max-h-[85vh] overflow-y-auto sm:max-w-lg"
-          >
-            <DialogHeader>
-              <DialogTitle>管理个人主页精选话题</DialogTitle>
-              <DialogDescription>
-                添加你希望置顶展示的话题标签，访客点击即可在主页内快速筛选对应动态。
-              </DialogDescription>
-            </DialogHeader>
-            <div className="mt-3">
-              <LazySectionBoundary
-                resetKeys={[profile.id, featuredTagsDialogOpen]}
-                title="精选话题管理加载失败"
-                description="精选话题管理模块暂时无法加载，你可以重试或刷新页面。"
-                fallback={
-                  <div className="flex h-32 items-center justify-center">
-                    <Loader2 className="h-5 w-5 animate-spin text-accent" />
-                  </div>
-                }
-              >
-                <LazyFeaturedTagsManager
-                  active={featuredTagsDialogOpen}
-                  userId={profile.id}
-                  initialTags={profile.featuredTags}
-                  onChanged={(nextTags) => {
-                    applyFeaturedTagsUpdate(nextTags, profile.id);
-                  }}
-                  onToast={onToast}
-                />
-              </LazySectionBoundary>
-            </div>
-          </DialogContent>
-        </Dialog>
+          <LazyProfileFeaturedTagsDialog
+            open={featuredTagsDialogOpen}
+            onOpenChange={setFeaturedTagsDialogOpen}
+            userId={profile.id}
+            initialTags={profile.featuredTags}
+            onChanged={(nextTags) => {
+              applyFeaturedTagsUpdate(nextTags, profile.id);
+            }}
+            onToast={onToast}
+          />
+        </LazyDialogBoundary>
       )}
 
       {profile.isSelf && endorsedAccountsDialogOpen && (
-        <Dialog
-          open={endorsedAccountsDialogOpen}
-          onOpenChange={setEndorsedAccountsDialogOpen}
+        <LazyDialogBoundary
+          resetKeys={[profile.id, endorsedAccountsDialogOpen]}
+          onClose={() => setEndorsedAccountsDialogOpen(false)}
+          title="推荐账号管理加载失败"
+          description="推荐账号管理模块暂时无法加载，你可以重试或刷新页面。"
         >
-          <DialogContent
-            data-testid="profile-endorsed-accounts-dialog"
-            className="max-h-[85vh] overflow-y-auto sm:max-w-lg"
-          >
-            <DialogHeader>
-              <DialogTitle>管理个人主页推荐账号</DialogTitle>
-              <DialogDescription>
-                搜索并添加已关注创作者到主页精选推荐，或调整展示顺序与移除推荐。
-              </DialogDescription>
-            </DialogHeader>
-            <div className="mt-3">
-              <LazySectionBoundary
-                resetKeys={[profile.id, endorsedAccountsDialogOpen]}
-                title="推荐账号管理加载失败"
-                description="推荐账号管理模块暂时无法加载，你可以重试或刷新页面。"
-                fallback={
-                  <div className="flex h-32 items-center justify-center">
-                    <Loader2 className="h-5 w-5 animate-spin text-accent" />
-                  </div>
-                }
-              >
-                <LazyEndorsedAccountsManager
-                  active={endorsedAccountsDialogOpen}
-                  userId={profile.id}
-                  initialAccounts={profile.endorsedAccounts}
-                  onChanged={(nextAccounts) => {
-                    applyEndorsedAccountsUpdate(nextAccounts, profile.id);
-                  }}
-                  onSelectUser={(targetId) => {
-                    setEndorsedAccountsDialogOpen(false);
-                    onOpenUserProfile(targetId);
-                  }}
-                  onToast={onToast}
-                />
-              </LazySectionBoundary>
-            </div>
-          </DialogContent>
-        </Dialog>
+          <LazyProfileEndorsedAccountsDialog
+            open={endorsedAccountsDialogOpen}
+            onOpenChange={setEndorsedAccountsDialogOpen}
+            userId={profile.id}
+            initialAccounts={profile.endorsedAccounts}
+            onChanged={(nextAccounts) => {
+              applyEndorsedAccountsUpdate(nextAccounts, profile.id);
+            }}
+            onSelectUser={(targetId) => {
+              setEndorsedAccountsDialogOpen(false);
+              onOpenUserProfile(targetId);
+            }}
+            onToast={onToast}
+          />
+        </LazyDialogBoundary>
       )}
 
       {!profile.isSelf && addToListOpen && (
