@@ -855,4 +855,132 @@ describe('bookmark collections, bookmark search, cascade cleanup, and in:bookmar
     );
     assert.equal(deletedRestoreRes.status, 404);
   });
+
+  it('omits hasPost on POST/PATCH, matches GET /?postId with GET /memberships/:postId, and recounts on item DELETE', async () => {
+    const createRes = await app.request(
+      'http://localhost/api/bookmark-collections',
+      {
+        method: 'POST',
+        headers: {
+          Cookie: otherCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: '精选资料', description: '初始简介' }),
+      },
+      { DB: db },
+    );
+    assert.equal(createRes.status, 201);
+    const createdPayload = (await createRes.json()) as {
+      ok: boolean;
+      collection: Record<string, unknown>;
+    };
+    assert.equal(createdPayload.ok, true);
+    assert.equal('hasPost' in createdPayload.collection, false);
+    assert.deepEqual(Object.keys(createdPayload.collection).sort(), [
+      'createdAt',
+      'description',
+      'id',
+      'itemsCount',
+      'name',
+      'ownerId',
+      'updatedAt',
+    ]);
+    const colId = String(createdPayload.collection.id);
+
+    const patchRes = await app.request(
+      `http://localhost/api/bookmark-collections/${colId}`,
+      {
+        method: 'PATCH',
+        headers: {
+          Cookie: otherCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: '精选资料 v2', description: '更新简介' }),
+      },
+      { DB: db },
+    );
+    assert.equal(patchRes.status, 200);
+    const patchedPayload = (await patchRes.json()) as {
+      ok: boolean;
+      collection: Record<string, unknown>;
+    };
+    assert.equal(patchedPayload.ok, true);
+    assert.equal('hasPost' in patchedPayload.collection, false);
+    assert.equal(patchedPayload.collection.name, '精选资料 v2');
+    assert.equal(patchedPayload.collection.description, '更新简介');
+    assert.equal(patchedPayload.collection.itemsCount, 0);
+
+    const addRes = await app.request(
+      `http://localhost/api/bookmark-collections/${colId}/items`,
+      {
+        method: 'POST',
+        headers: {
+          Cookie: otherCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ postId: postFeId }),
+      },
+      { DB: db },
+    );
+    assert.equal(addRes.status, 200);
+    const addData = (await addRes.json()) as {
+      ok: boolean;
+      added: boolean;
+      itemsCount: number;
+    };
+    assert.equal(addData.ok, true);
+    assert.equal(addData.added, true);
+    assert.equal(addData.itemsCount, 1);
+
+    const [listWithPostRes, membershipsRes] = await Promise.all([
+      app.request(
+        `http://localhost/api/bookmark-collections?postId=${encodeURIComponent(postFeId)}`,
+        { headers: { Cookie: otherCookie } },
+        { DB: db },
+      ),
+      app.request(
+        `http://localhost/api/bookmark-collections/memberships/${encodeURIComponent(postFeId)}`,
+        { headers: { Cookie: otherCookie } },
+        { DB: db },
+      ),
+    ]);
+    assert.equal(listWithPostRes.status, 200);
+    assert.equal(membershipsRes.status, 200);
+
+    const listWithPostData = (await listWithPostRes.json()) as {
+      collections: Array<{ id: string; itemsCount: number; hasPost?: boolean }>;
+    };
+    const membershipsData = (await membershipsRes.json()) as {
+      postId: string;
+      isBookmarked: boolean;
+      collectionIds: string[];
+      collections: Array<{ id: string; itemsCount: number; hasPost?: boolean }>;
+    };
+
+    assert.equal(membershipsData.postId, postFeId);
+    assert.equal(membershipsData.isBookmarked, true);
+    assert.deepEqual(membershipsData.collectionIds, [colId]);
+    assert.deepEqual(listWithPostData.collections, membershipsData.collections);
+    const matched = membershipsData.collections.find((c) => c.id === colId);
+    assert.equal(matched?.hasPost, true);
+    assert.equal(matched?.itemsCount, 1);
+
+    const removeRes = await app.request(
+      `http://localhost/api/bookmark-collections/${colId}/items/${encodeURIComponent(postFeId)}`,
+      {
+        method: 'DELETE',
+        headers: { Cookie: otherCookie },
+      },
+      { DB: db },
+    );
+    assert.equal(removeRes.status, 200);
+    const removeData = (await removeRes.json()) as {
+      ok: boolean;
+      removed: boolean;
+      itemsCount: number;
+    };
+    assert.equal(removeData.ok, true);
+    assert.equal(removeData.removed, true);
+    assert.equal(removeData.itemsCount, 0);
+  });
 });

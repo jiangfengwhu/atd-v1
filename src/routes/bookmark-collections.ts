@@ -1,4 +1,7 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import {
   buildTopicHeatDeltaStatement,
@@ -18,6 +21,19 @@ export const MAX_COLLECTION_NAME_LENGTH = 30;
 export const MAX_COLLECTION_DESCRIPTION_LENGTH = 120;
 
 const PRIVATE_CACHE_CONTROL = 'private, no-store';
+
+const VALID_COLLECTION_ITEMS_FROM_SQL = `FROM bookmark_collection_items bci
+  JOIN post_bookmarks pb ON pb.post_id = bci.post_id AND pb.user_id = bci.user_id
+  JOIN posts p ON p.id = bci.post_id`;
+
+const COLLECTION_ITEMS_COUNT_SUBQUERY = `(
+  SELECT COUNT(*)
+  ${VALID_COLLECTION_ITEMS_FROM_SQL}
+  WHERE bci.collection_id = bc.id
+) AS items_count`;
+
+const COLLECTION_BASE_SELECT_COLUMNS = `bc.id, bc.owner_id, bc.name, bc.description, bc.created_at, bc.updated_at,
+  ${COLLECTION_ITEMS_COUNT_SUBQUERY}`;
 
 interface BookmarkCollectionRow {
   id: string;
@@ -89,6 +105,64 @@ function serializeCollection(row: BookmarkCollectionRow) {
   return base;
 }
 
+function buildUserCollectionsStatement(
+  db: D1Database,
+  ownerId: string,
+  postId?: string,
+): D1PreparedStatement {
+  if (postId) {
+    return db
+      .prepare(
+        `SELECT ${COLLECTION_BASE_SELECT_COLUMNS},
+                CASE WHEN EXISTS (
+                  SELECT 1 FROM bookmark_collection_items bci2
+                  WHERE bci2.collection_id = bc.id AND bci2.post_id = ? AND bci2.user_id = ?
+                ) THEN 1 ELSE 0 END AS has_post
+         FROM bookmark_collections bc
+         WHERE bc.owner_id = ?
+         ORDER BY bc.updated_at DESC, bc.created_at DESC`,
+      )
+      .bind(postId, ownerId, ownerId);
+  }
+
+  return db
+    .prepare(
+      `SELECT ${COLLECTION_BASE_SELECT_COLUMNS}
+       FROM bookmark_collections bc
+       WHERE bc.owner_id = ?
+       ORDER BY bc.updated_at DESC, bc.created_at DESC`,
+    )
+    .bind(ownerId);
+}
+
+function buildTouchCollectionStatement(
+  db: D1Database,
+  collectionId: string,
+  ownerId: string,
+  updatedAt: string,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      'UPDATE bookmark_collections SET updated_at = ? WHERE id = ? AND owner_id = ?',
+    )
+    .bind(updatedAt, collectionId, ownerId);
+}
+
+async function countCollectionItems(
+  db: D1Database,
+  collectionId: string,
+): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       ${VALID_COLLECTION_ITEMS_FROM_SQL}
+       WHERE bci.collection_id = ?`,
+    )
+    .bind(collectionId)
+    .first<{ cnt: number }>();
+  return Number(row?.cnt ?? 0);
+}
+
 async function getOwnedCollection(
   db: D1Database,
   collectionId: string,
@@ -99,14 +173,7 @@ async function getOwnedCollection(
 > {
   const row = await db
     .prepare(
-      `SELECT bc.id, bc.owner_id, bc.name, bc.description, bc.created_at, bc.updated_at,
-              (
-                SELECT COUNT(*)
-                FROM bookmark_collection_items bci
-                JOIN post_bookmarks pb ON pb.post_id = bci.post_id AND pb.user_id = bci.user_id
-                JOIN posts p ON p.id = bci.post_id
-                WHERE bci.collection_id = bc.id
-              ) AS items_count
+      `SELECT ${COLLECTION_BASE_SELECT_COLUMNS}
        FROM bookmark_collections bc
        WHERE bc.id = ?
        LIMIT 1`,
@@ -140,37 +207,11 @@ bookmarkCollectionRoutes.get('/', async (c) => {
 
   const postId = (c.req.query('postId') || '').trim();
 
-  const collectionsStmt = postId
-    ? c.env.DB.prepare(
-        `SELECT bc.id, bc.owner_id, bc.name, bc.description, bc.created_at, bc.updated_at,
-                (
-                  SELECT COUNT(*)
-                  FROM bookmark_collection_items bci
-                  JOIN post_bookmarks pb ON pb.post_id = bci.post_id AND pb.user_id = bci.user_id
-                  JOIN posts p ON p.id = bci.post_id
-                  WHERE bci.collection_id = bc.id
-                ) AS items_count,
-                CASE WHEN EXISTS (
-                  SELECT 1 FROM bookmark_collection_items bci2
-                  WHERE bci2.collection_id = bc.id AND bci2.post_id = ? AND bci2.user_id = ?
-                ) THEN 1 ELSE 0 END AS has_post
-         FROM bookmark_collections bc
-         WHERE bc.owner_id = ?
-         ORDER BY bc.updated_at DESC, bc.created_at DESC`,
-      ).bind(postId, user.id, user.id)
-    : c.env.DB.prepare(
-        `SELECT bc.id, bc.owner_id, bc.name, bc.description, bc.created_at, bc.updated_at,
-                (
-                  SELECT COUNT(*)
-                  FROM bookmark_collection_items bci
-                  JOIN post_bookmarks pb ON pb.post_id = bci.post_id AND pb.user_id = bci.user_id
-                  JOIN posts p ON p.id = bci.post_id
-                  WHERE bci.collection_id = bc.id
-                ) AS items_count
-         FROM bookmark_collections bc
-         WHERE bc.owner_id = ?
-         ORDER BY bc.updated_at DESC, bc.created_at DESC`,
-      ).bind(user.id);
+  const collectionsStmt = buildUserCollectionsStatement(
+    c.env.DB,
+    user.id,
+    postId || undefined,
+  );
 
   const totalBookmarksStmt = c.env.DB.prepare(
     `SELECT COUNT(*) AS cnt
@@ -227,23 +268,7 @@ bookmarkCollectionRoutes.get('/memberships/:postId', async (c) => {
     c.env.DB.prepare(
       'SELECT 1 AS ok FROM post_bookmarks WHERE post_id = ? AND user_id = ? LIMIT 1',
     ).bind(postId, user.id),
-    c.env.DB.prepare(
-      `SELECT bc.id, bc.owner_id, bc.name, bc.description, bc.created_at, bc.updated_at,
-              (
-                SELECT COUNT(*)
-                FROM bookmark_collection_items bci
-                JOIN post_bookmarks pb ON pb.post_id = bci.post_id AND pb.user_id = bci.user_id
-                JOIN posts p ON p.id = bci.post_id
-                WHERE bci.collection_id = bc.id
-              ) AS items_count,
-              CASE WHEN EXISTS (
-                SELECT 1 FROM bookmark_collection_items bci2
-                WHERE bci2.collection_id = bc.id AND bci2.post_id = ? AND bci2.user_id = ?
-              ) THEN 1 ELSE 0 END AS has_post
-       FROM bookmark_collections bc
-       WHERE bc.owner_id = ?
-       ORDER BY bc.updated_at DESC, bc.created_at DESC`,
-    ).bind(postId, user.id, user.id),
+    buildUserCollectionsStatement(c.env.DB, user.id, postId),
   ]);
 
   const isBookmarked = Boolean(
@@ -313,15 +338,15 @@ bookmarkCollectionRoutes.post('/', async (c) => {
   return c.json(
     {
       ok: true,
-      collection: {
+      collection: serializeCollection({
         id,
-        ownerId: user.id,
+        owner_id: user.id,
         name: nameResult.value,
         description: descResult.value,
-        itemsCount: 0,
-        createdAt: now,
-        updatedAt: now,
-      },
+        items_count: 0,
+        created_at: now,
+        updated_at: now,
+      }),
     },
     201,
   );
@@ -377,15 +402,12 @@ bookmarkCollectionRoutes.patch('/:id', async (c) => {
 
   return c.json({
     ok: true,
-    collection: {
-      id: owned.collection.id,
-      ownerId: owned.collection.owner_id,
+    collection: serializeCollection({
+      ...owned.collection,
       name: nextName,
       description: nextDescription,
-      itemsCount: Number(owned.collection.items_count ?? 0),
-      createdAt: owned.collection.created_at,
-      updatedAt: now,
-    },
+      updated_at: now,
+    }),
   });
 });
 
@@ -530,26 +552,16 @@ bookmarkCollectionRoutes.post('/:id/items', async (c) => {
       `INSERT OR IGNORE INTO bookmark_collection_items (collection_id, post_id, user_id, added_at)
        VALUES (?, ?, ?, ?)`,
     ).bind(collectionId, postId, user.id, now),
-    c.env.DB.prepare(
-      'UPDATE bookmark_collections SET updated_at = ? WHERE id = ? AND owner_id = ?',
-    ).bind(now, collectionId, user.id),
+    buildTouchCollectionStatement(c.env.DB, collectionId, user.id, now),
   ]);
 
-  const updatedCountRow = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS cnt
-     FROM bookmark_collection_items bci
-     JOIN post_bookmarks pb ON pb.post_id = bci.post_id AND pb.user_id = bci.user_id
-     JOIN posts p ON p.id = bci.post_id
-     WHERE bci.collection_id = ?`,
-  )
-    .bind(collectionId)
-    .first<{ cnt: number }>();
+  const itemsCount = await countCollectionItems(c.env.DB, collectionId);
 
   return c.json({
     ok: true,
     added: true,
     autoBookmarked,
-    itemsCount: Number(updatedCountRow?.cnt ?? 0),
+    itemsCount,
     ...(bookmarksCount !== undefined ? { bookmarksCount } : {}),
   });
 });
@@ -577,25 +589,15 @@ bookmarkCollectionRoutes.delete('/:id/items/:postId', async (c) => {
     c.env.DB.prepare(
       'DELETE FROM bookmark_collection_items WHERE collection_id = ? AND post_id = ? AND user_id = ?',
     ).bind(collectionId, postId, user.id),
-    c.env.DB.prepare(
-      'UPDATE bookmark_collections SET updated_at = ? WHERE id = ? AND owner_id = ?',
-    ).bind(now, collectionId, user.id),
+    buildTouchCollectionStatement(c.env.DB, collectionId, user.id, now),
   ]);
 
   const removed = Number(deleteRes.meta?.changes ?? 0) > 0;
-  const updatedCountRow = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS cnt
-     FROM bookmark_collection_items bci
-     JOIN post_bookmarks pb ON pb.post_id = bci.post_id AND pb.user_id = bci.user_id
-     JOIN posts p ON p.id = bci.post_id
-     WHERE bci.collection_id = ?`,
-  )
-    .bind(collectionId)
-    .first<{ cnt: number }>();
+  const itemsCount = await countCollectionItems(c.env.DB, collectionId);
 
   return c.json({
     ok: true,
     removed,
-    itemsCount: Number(updatedCountRow?.cnt ?? 0),
+    itemsCount,
   });
 });
