@@ -715,6 +715,9 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                                   requireAltText: prefs.requireAltText,
                                   autoplayGifs: prefs.autoplayGifs,
                                   reduceMotion: prefs.reduceMotion,
+                                  fontScale: prefs.fontScale,
+                                  fontFamily: prefs.fontFamily,
+                                  contrastMode: prefs.contrastMode,
                                 }
                               : prev,
                           );
