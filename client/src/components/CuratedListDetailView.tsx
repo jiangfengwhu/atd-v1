@@ -85,6 +85,9 @@ export interface CuratedListMetaUpdate {
   listId: string;
   name?: string;
   creatorNickname?: string;
+  creatorIsPrivate?: boolean;
+  creatorNoindex?: boolean;
+  membersCount?: number;
   visibility?: UserListVisibility;
   notFound?: boolean;
 }
@@ -246,6 +249,9 @@ export function CuratedListDetailView({
         listId,
         name: detailRes.list.name,
         creatorNickname: detailRes.list.owner?.nickname,
+        creatorIsPrivate: Boolean(detailRes.list.owner?.isPrivate),
+        creatorNoindex: Boolean(detailRes.list.owner?.noindex),
+        membersCount: detailRes.list.membersCount,
         visibility: normalizeClientUserListVisibility(
           detailRes.list.visibility,
         ),

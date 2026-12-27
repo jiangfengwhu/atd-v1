@@ -265,6 +265,7 @@ interface SeoStarterPackRow {
   creator_nickname: string;
   creator_avatar_url: string;
   creator_is_private?: number;
+  creator_noindex?: number;
 }
 
 interface SeoStarterPacksIndexRow {
@@ -1086,7 +1087,8 @@ export async function buildHomeSeoDocument(
        FROM posts p
        JOIN users u ON u.id = p.author_id
        WHERE p.visibility = 'public'
-         AND u.status = 'active'`,
+         AND u.status = 'active'
+         AND u.noindex = 0`,
     ),
     db
       .prepare(
@@ -1097,6 +1099,7 @@ export async function buildHomeSeoDocument(
          JOIN users u ON u.id = p.author_id
          WHERE p.visibility = 'public'
            AND u.status = 'active'
+           AND u.noindex = 0
          ${orderByClause}
          LIMIT ? OFFSET ?`,
       )
@@ -1337,6 +1340,7 @@ export async function buildPostSeoDocument(
            WHERE pt1.post_id = ?
              AND p.visibility = 'public'
              AND u.status = 'active'
+             AND u.noindex = 0
            GROUP BY p.id
            ORDER BY shared_tags_count DESC, p.likes_count DESC, p.created_at DESC
            LIMIT 5`,
@@ -2088,6 +2092,10 @@ export async function buildUserSeoDocument(
       : '暂无公开动态';
 
     const userRssPath = `/users/${encodeURIComponent(profile.id)}/rss.xml`;
+    const userRssFallbackHtml =
+      profile.noindex === 1
+        ? ''
+        : ` · <a href="${escapeHtml(userRssPath)}" type="application/rss+xml">订阅 ${escapeHtml(profile.nickname)} 的 RSS</a>`;
 
     fallbackHtml = [
       '<main data-edge-seo="user">',
@@ -2095,7 +2103,7 @@ export async function buildUserSeoDocument(
       `<h1>${escapeHtml(profile.nickname)}${badgeHtml}</h1>`,
       `<p>${escapeHtml(description)}</p>`,
       linksHtml,
-      `<p>动态 ${postsCount} · 关注 ${followingCount} · 粉丝 ${followersCount} · <a href="${escapeHtml(userRssPath)}" type="application/rss+xml">订阅 ${escapeHtml(profile.nickname)} 的 RSS</a></p>`,
+      `<p>动态 ${postsCount} · 关注 ${followingCount} · 粉丝 ${followersCount}${userRssFallbackHtml}</p>`,
       '</header>',
       featuredTagsHtml,
       starterPacksHtml,
@@ -2118,10 +2126,12 @@ export async function buildUserSeoDocument(
     canonicalUrl,
     prevUrl,
     nextUrl,
-    rssFeeds: [
-      buildSiteRssFeedLink(origin, siteName),
-      buildUserRssFeedLink(origin, siteName, profile.id, profile.nickname),
-    ],
+    rssFeeds: isNoindexUser
+      ? [buildSiteRssFeedLink(origin, siteName)]
+      : [
+          buildSiteRssFeedLink(origin, siteName),
+          buildUserRssFeedLink(origin, siteName, profile.id, profile.nickname),
+        ],
     relMeUrls:
       profileLinks.length > 0
         ? profileLinks.map((link) => link.url)
@@ -2381,6 +2391,7 @@ export async function buildStarterPacksIndexSeoDocument(
        CROSS JOIN users u ON u.id = sp.owner_id
        WHERE u.status = 'active'
          AND u.is_private = 0
+         AND u.noindex = 0
          AND EXISTS (
            SELECT 1
            FROM starter_pack_members spm
@@ -2401,6 +2412,7 @@ export async function buildStarterPacksIndexSeoDocument(
          CROSS JOIN users u ON u.id = sp.owner_id
          WHERE u.status = 'active'
            AND u.is_private = 0
+           AND u.noindex = 0
            AND EXISTS (
              SELECT 1
              FROM starter_pack_members spm
@@ -2500,6 +2512,7 @@ export async function buildStarterPackSeoDocument(
           `SELECT sp.id, sp.owner_id, sp.title, sp.description, sp.created_at, sp.updated_at,
                   u.nickname AS creator_nickname,
                   u.is_private AS creator_is_private,
+                  u.noindex AS creator_noindex,
                   COALESCE(up.avatar_url, '') AS creator_avatar_url
            FROM starter_packs sp
            JOIN users u ON u.id = sp.owner_id AND u.status = 'active'
@@ -2568,7 +2581,9 @@ export async function buildStarterPackSeoDocument(
     : defaultOgImage;
   const ogImageAlt = `${pack.title} - ${pack.creator_nickname}的关注包`;
 
-  const isIndexable = membersCount > 0 && pack.creator_is_private !== 1;
+  const isCreatorNoindex = pack.creator_noindex === 1;
+  const isIndexable =
+    !isCreatorNoindex && membersCount > 0 && pack.creator_is_private !== 1;
 
   const jsonLd: Record<string, unknown> = {
     '@context': 'https://schema.org',
@@ -2655,7 +2670,11 @@ export async function buildStarterPackSeoDocument(
     title,
     description,
     canonicalUrl,
-    robots: isIndexable ? DEFAULT_INDEX_ROBOTS : NOINDEX_FOLLOW_ROBOTS,
+    robots: isCreatorNoindex
+      ? NOINDEX_ROBOTS
+      : isIndexable
+        ? DEFAULT_INDEX_ROBOTS
+        : NOINDEX_FOLLOW_ROBOTS,
     ogType: 'website',
     ogSiteName: siteName,
     ogImage,
@@ -2664,7 +2683,9 @@ export async function buildStarterPackSeoDocument(
     jsonLd,
     extraJsonLd: [breadcrumbJsonLd],
     fallbackHtml,
-    cacheControl: PUBLIC_CACHE_CONTROL,
+    cacheControl: isCreatorNoindex
+      ? PRIVATE_CACHE_CONTROL
+      : PUBLIC_CACHE_CONTROL,
   };
 }
 
@@ -2698,6 +2719,7 @@ export async function buildCuratedListSeoDocument(
           `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.visibility, ul.created_at, ul.updated_at,
                   u.nickname AS creator_nickname,
                   u.is_private AS creator_is_private,
+                  u.noindex AS creator_noindex,
                   COALESCE(up.avatar_url, '') AS creator_avatar_url
            FROM user_lists ul
            JOIN users u ON u.id = ul.owner_id AND u.status = 'active'
@@ -2737,6 +2759,7 @@ export async function buildCuratedListSeoDocument(
         updated_at: string;
         creator_nickname: string;
         creator_is_private?: number;
+        creator_noindex?: number;
         creator_avatar_url: string;
       }
     | undefined;
@@ -2759,8 +2782,12 @@ export async function buildCuratedListSeoDocument(
   const normalizedOrigin = normalizeOrigin(origin);
   const canonicalUrl = `${normalizedOrigin}/lists/${encodeURIComponent(listRow.id)}`;
   const isUnlisted = listRow.visibility === 'unlisted';
+  const isCreatorNoindex = listRow.creator_noindex === 1;
   const isIndexable =
-    !isUnlisted && membersCount > 0 && listRow.creator_is_private !== 1;
+    !isUnlisted &&
+    !isCreatorNoindex &&
+    membersCount > 0 &&
+    listRow.creator_is_private !== 1;
   const title = `${listRow.name} - ${listRow.creator_nickname}的策展列表 - ${siteName}`;
   const rawDescription = listRow.description.trim()
     ? `${listRow.description.trim()}（由 ${listRow.creator_nickname} 策展 · ${membersCount} 位成员 · ${subscribersCount} 人订阅）`
@@ -2794,18 +2821,22 @@ export async function buildCuratedListSeoDocument(
     title,
     description,
     canonicalUrl: isUnlisted ? undefined : canonicalUrl,
-    robots: isUnlisted
-      ? NOINDEX_ROBOTS
-      : isIndexable
-        ? DEFAULT_INDEX_ROBOTS
-        : NOINDEX_FOLLOW_ROBOTS,
+    robots:
+      isUnlisted || isCreatorNoindex
+        ? NOINDEX_ROBOTS
+        : isIndexable
+          ? DEFAULT_INDEX_ROBOTS
+          : NOINDEX_FOLLOW_ROBOTS,
     ogType: 'website',
     ogSiteName: siteName,
     ogImage,
     ogImageAlt: `${listRow.name} - ${listRow.creator_nickname}的策展列表`,
     twitterCard: 'summary',
     fallbackHtml,
-    cacheControl: isUnlisted ? 'private, no-store' : PUBLIC_CACHE_CONTROL,
+    cacheControl:
+      isUnlisted || isCreatorNoindex
+        ? PRIVATE_CACHE_CONTROL
+        : PUBLIC_CACHE_CONTROL,
   };
 }
 
@@ -2855,7 +2886,8 @@ export async function buildTopicSeoDocument(
          JOIN users u ON u.id = p.author_id
          WHERE pt.tag = ?
            AND p.visibility = 'public'
-           AND u.status = 'active'`,
+           AND u.status = 'active'
+           AND u.noindex = 0`,
         )
         .bind(normalizedTag),
       db
@@ -2869,6 +2901,7 @@ export async function buildTopicSeoDocument(
          WHERE pt.tag = ?
            AND p.visibility = 'public'
            AND u.status = 'active'
+           AND u.noindex = 0
          ${orderByClause}
          LIMIT ? OFFSET ?`,
         )
@@ -2915,6 +2948,7 @@ export async function buildTopicSeoDocument(
          WHERE pt.tag = ?
            AND p.visibility = 'public'
            AND u.status = 'active'
+           AND u.noindex = 0
            AND (
              TRIM(COALESCE(p.image_url, '')) != ''
              OR TRIM(COALESCE(p.images_json, '')) NOT IN ('', '[]')

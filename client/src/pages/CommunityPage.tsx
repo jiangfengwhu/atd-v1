@@ -515,12 +515,14 @@ export function CommunityPage() {
     title: string | null;
     notFound: boolean;
     visibility?: PostVisibility;
+    authorNoindex?: boolean;
   } | null>(null);
   const [viewingProfileMeta, setViewingProfileMeta] = React.useState<{
     userId: string;
     nickname: string | null;
     notFound: boolean;
     isPrivate?: boolean;
+    noindex?: boolean;
     links?: PublicUserProfile['links'];
     postsCount?: number;
   } | null>(null);
@@ -528,6 +530,8 @@ export function CommunityPage() {
     packId: string;
     title?: string;
     creatorNickname?: string;
+    creatorIsPrivate?: boolean;
+    creatorNoindex?: boolean;
     membersCount?: number;
     notFound?: boolean;
   } | null>(null);
@@ -1659,7 +1663,11 @@ export function CommunityPage() {
           ...seoRouteOptions,
           detailPostVisibility:
             matchedPostMeta?.visibility ?? cachedPost?.visibility,
+          detailPostAuthorNoindex:
+            matchedPostMeta?.authorNoindex ??
+            Boolean(cachedPost?.author?.noindex),
           profilePostsCount: matchedProfileMeta?.postsCount,
+          profileNoindex: Boolean(matchedProfileMeta?.noindex),
           totalItems:
             activeNav === 'feed'
               ? isFeedPaginationReady
@@ -1669,6 +1677,19 @@ export function CommunityPage() {
                 ? matchedStarterPacksPagination?.total
                 : undefined,
           starterPackMembersCount: matchedStarterPackMeta?.membersCount,
+          starterPackCreatorIsPrivate: Boolean(
+            matchedStarterPackMeta?.creatorIsPrivate,
+          ),
+          starterPackCreatorNoindex: Boolean(
+            matchedStarterPackMeta?.creatorNoindex,
+          ),
+          curatedListMembersCount: matchedCuratedListMeta?.membersCount,
+          curatedListCreatorIsPrivate: Boolean(
+            matchedCuratedListMeta?.creatorIsPrivate,
+          ),
+          curatedListCreatorNoindex: Boolean(
+            matchedCuratedListMeta?.creatorNoindex,
+          ),
         });
 
     const topicRss = resolveTopicRssDescriptor({
@@ -1693,10 +1714,12 @@ export function CommunityPage() {
         !matchedProfileMeta.isPrivate &&
         matchedProfileMeta.nickname
       ) {
-        userRss = {
-          href: `${origin}${buildUserRssHref(matchedProfileMeta.userId)}`,
-          title: `${matchedProfileMeta.nickname}的动态 - ${siteName} RSS`,
-        };
+        if (!matchedProfileMeta.noindex) {
+          userRss = {
+            href: `${origin}${buildUserRssHref(matchedProfileMeta.userId)}`,
+            title: `${matchedProfileMeta.nickname}的动态 - ${siteName} RSS`,
+          };
+        }
         relMeUrls = (matchedProfileMeta.links ?? []).map((link) => link.url);
       }
     }
@@ -3634,6 +3657,7 @@ export function CommunityPage() {
         nickname: loadedProfile?.nickname ?? null,
         notFound: Boolean(!loadedProfile && loadErr),
         isPrivate: Boolean(loadedProfile?.isPrivate),
+        noindex: Boolean(loadedProfile?.noindex),
         links: loadedProfile?.links,
         postsCount: loadedProfile?.postsCount,
       });
@@ -5259,6 +5283,7 @@ export function CommunityPage() {
                           title: meta.title,
                           notFound: Boolean(meta.notFound),
                           visibility: meta.visibility,
+                          authorNoindex: Boolean(meta.authorNoindex),
                         })
                       }
                       onBookmarkChanged={handlePostBookmarkChanged}

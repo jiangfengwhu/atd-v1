@@ -155,6 +155,7 @@ export interface CommunitySecondaryViewsProps {
     title: string | null;
     notFound?: boolean;
     visibility?: PostVisibility;
+    authorNoindex?: boolean;
   }) => void;
   onBookmarkChanged: (
     postId: string,
@@ -329,6 +330,7 @@ export function CommunitySecondaryViews({
                   : null,
                 notFound: Boolean(!loadedPost && loadErr && loadMeta?.notFound),
                 visibility: loadedPost?.visibility,
+                authorNoindex: Boolean(loadedPost?.author?.noindex),
               });
             }}
           />

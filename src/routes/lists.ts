@@ -69,6 +69,8 @@ interface UserListRow {
   owner_avatar_seed?: string | null;
   owner_avatar_url?: string | null;
   owner_bio?: string | null;
+  owner_is_private?: number | null;
+  owner_noindex?: number | null;
   owner_is_official?: number | null;
   owner_official_badge?: string | null;
   subscription_is_pinned?: number | null;
@@ -261,6 +263,8 @@ function serializeList(
             avatarSeed: row.owner_avatar_seed || row.owner_id,
             avatarUrl: row.owner_avatar_url || '',
             bio: row.owner_bio ?? '',
+            isPrivate: Boolean(row.owner_is_private),
+            noindex: Boolean(row.owner_noindex),
             isOfficial: Boolean(row.owner_is_official),
             officialBadge:
               row.owner_official_badge || (row.owner_is_official ? '官方' : ''),
@@ -290,6 +294,8 @@ const LIST_OWNER_JOIN_COLUMNS = `
   COALESCE(u.avatar_seed, ul.owner_id) AS owner_avatar_seed,
   COALESCE(up.avatar_url, '') AS owner_avatar_url,
   COALESCE(up.bio, '') AS owner_bio,
+  COALESCE(u.is_private, 0) AS owner_is_private,
+  COALESCE(u.noindex, 0) AS owner_noindex,
   CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS owner_is_official,
   COALESCE(oa.badge_label, '') AS owner_official_badge`;
 

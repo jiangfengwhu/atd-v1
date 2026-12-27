@@ -66,6 +66,8 @@ export interface StarterPackMetaUpdate {
   packId: string;
   title?: string;
   creatorNickname?: string;
+  creatorIsPrivate?: boolean;
+  creatorNoindex?: boolean;
   membersCount?: number;
   notFound?: boolean;
 }
@@ -190,6 +192,8 @@ export function StarterPackDetailView({
           packId: res.pack.id,
           title: res.pack.title,
           creatorNickname: res.pack.creator.nickname,
+          creatorIsPrivate: Boolean(res.pack.creator.isPrivate),
+          creatorNoindex: Boolean(res.pack.creator.noindex),
           membersCount: res.pack.membersCount,
           notFound: false,
         });
@@ -826,6 +830,8 @@ export function StarterPackDetailView({
                 packId: updatedPack.id,
                 title: updatedPack.title,
                 creatorNickname: updatedPack.creator.nickname,
+                creatorIsPrivate: Boolean(updatedPack.creator.isPrivate),
+                creatorNoindex: Boolean(updatedPack.creator.noindex),
                 membersCount: updatedPack.membersCount,
                 notFound: false,
               });

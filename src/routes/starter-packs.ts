@@ -26,6 +26,8 @@ interface StarterPackRow {
   creator_avatar_seed: string;
   creator_avatar_url: string;
   creator_bio: string;
+  creator_is_private?: number;
+  creator_noindex?: number;
   creator_is_official: number;
   creator_official_badge: string;
 }
@@ -132,6 +134,8 @@ function serializeCreator(row: StarterPackRow) {
     avatarSeed: row.creator_avatar_seed,
     avatarUrl: row.creator_avatar_url ?? '',
     bio: row.creator_bio ?? '',
+    isPrivate: Boolean(row.creator_is_private),
+    noindex: Boolean(row.creator_noindex),
     isOfficial,
     ...(isOfficial
       ? { officialBadge: row.creator_official_badge || '官方' }
@@ -197,6 +201,8 @@ const STARTER_PACK_SELECT_COLUMNS = `sp.id, sp.owner_id, sp.title, sp.descriptio
               u.avatar_seed AS creator_avatar_seed,
               COALESCE(up.avatar_url, '') AS creator_avatar_url,
               COALESCE(up.bio, '') AS creator_bio,
+              u.is_private AS creator_is_private,
+              u.noindex AS creator_noindex,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS creator_is_official,
               COALESCE(oa.badge_label, '') AS creator_official_badge,
               (SELECT COUNT(*)

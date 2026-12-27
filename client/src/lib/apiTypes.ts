@@ -195,6 +195,7 @@ export interface PostAuthor {
   avatarUrl?: string;
   isOfficial?: boolean;
   officialBadge?: string;
+  noindex?: boolean;
 }
 
 export interface PostMentionItem {
@@ -696,6 +697,8 @@ export interface UserListOwnerSummary {
   avatarSeed: string;
   avatarUrl: string;
   bio?: string;
+  isPrivate?: boolean;
+  noindex?: boolean;
   isOfficial?: boolean;
   officialBadge?: string;
 }
@@ -1223,6 +1226,8 @@ export interface UserStarterPackCreator {
   avatarSeed: string;
   avatarUrl: string;
   bio: string;
+  isPrivate?: boolean;
+  noindex?: boolean;
   isOfficial?: boolean;
   officialBadge?: string;
 }

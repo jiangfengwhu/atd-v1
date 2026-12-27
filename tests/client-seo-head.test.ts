@@ -1586,4 +1586,132 @@ describe('filtered profile canonical/pagination/robots and topic RSS gating', ()
       'site-wide RSS link must remain intact',
     );
   });
+
+  it('preserves SSR noindex, nofollow and removes personal RSS discovery link on hydration for noindex users and derivative views', () => {
+    const cases = [
+      {
+        label: 'noindex profile',
+        options: {
+          activeNav: 'profile' as const,
+          detailPostId: null,
+          viewingUserId: 'u_noindex',
+          profilePostsCount: 12,
+          profileNoindex: true,
+        },
+        expectedRobots: NOINDEX_ROBOTS,
+      },
+      {
+        label: 'public post by noindex author',
+        options: {
+          activeNav: 'post' as const,
+          detailPostId: 'p_noindex',
+          viewingUserId: null,
+          detailPostVisibility: 'public',
+          detailPostAuthorNoindex: true,
+        },
+        expectedRobots: NOINDEX_ROBOTS,
+      },
+      {
+        label: 'starter pack by noindex creator',
+        options: {
+          activeNav: 'starter_pack' as const,
+          detailPostId: null,
+          viewingUserId: null,
+          starterPackId: 'sp_noindex',
+          starterPackMembersCount: 5,
+          starterPackCreatorIsPrivate: false,
+          starterPackCreatorNoindex: true,
+        },
+        expectedRobots: NOINDEX_ROBOTS,
+      },
+      {
+        label: 'starter pack by private creator',
+        options: {
+          activeNav: 'starter_pack' as const,
+          detailPostId: null,
+          viewingUserId: null,
+          starterPackId: 'sp_private',
+          starterPackMembersCount: 5,
+          starterPackCreatorIsPrivate: true,
+          starterPackCreatorNoindex: false,
+        },
+        expectedRobots: NOINDEX_FOLLOW_ROBOTS,
+      },
+      {
+        label: 'curated list by noindex creator',
+        options: {
+          activeNav: 'curated_list' as const,
+          detailPostId: null,
+          viewingUserId: null,
+          curatedListId: 'list_noindex',
+          curatedListVisibility: 'public' as const,
+          curatedListMembersCount: 4,
+          curatedListCreatorIsPrivate: false,
+          curatedListCreatorNoindex: true,
+        },
+        expectedRobots: NOINDEX_ROBOTS,
+      },
+      {
+        label: 'curated list by private creator',
+        options: {
+          activeNav: 'curated_list' as const,
+          detailPostId: null,
+          viewingUserId: null,
+          curatedListId: 'list_private',
+          curatedListVisibility: 'public' as const,
+          curatedListMembersCount: 4,
+          curatedListCreatorIsPrivate: true,
+          curatedListCreatorNoindex: false,
+        },
+        expectedRobots: NOINDEX_FOLLOW_ROBOTS,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const { doc, links, metas } = createMockDocument(
+        [
+          {
+            rel: 'alternate',
+            type: 'application/rss+xml',
+            title: 'dev社区 RSS',
+            href: 'https://community.example.com/rss.xml',
+            dataset: { rssFeed: 'site' },
+          },
+          {
+            rel: 'alternate',
+            type: 'application/rss+xml',
+            title: 'NoindexUser的动态 - dev社区 RSS',
+            href: 'https://community.example.com/users/u_noindex/rss.xml',
+            dataset: { rssFeed: 'user' },
+          },
+        ],
+        [{ name: 'robots', content: NOINDEX_ROBOTS }],
+      );
+
+      const resolvedRobots = resolveRobotsDirective(testCase.options);
+      assert.equal(resolvedRobots, testCase.expectedRobots, testCase.label);
+
+      syncSeoHead(
+        {
+          robots: resolvedRobots,
+          userRss: null,
+        },
+        doc,
+      );
+
+      assert.equal(metas.length, 1, testCase.label);
+      assert.equal(metas[0]?.content, testCase.expectedRobots, testCase.label);
+      assert.equal(
+        links.filter((l) => l.href.includes('/users/u_noindex/rss.xml')).length,
+        0,
+        `${testCase.label}: personal RSS link must be removed`,
+      );
+      assert.equal(
+        links.filter((l) => l.href === 'https://community.example.com/rss.xml')
+          .length,
+        1,
+        `${testCase.label}: site-wide RSS link must remain`,
+      );
+    }
+  });
 });

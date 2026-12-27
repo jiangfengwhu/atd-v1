@@ -592,18 +592,24 @@ export function resolveCanonicalPath(
 
 export interface RobotsDirectiveOptions extends CanonicalPathOptions {
   detailPostVisibility?: string;
+  detailPostAuthorNoindex?: boolean;
   profilePostsCount?: number;
+  profileNoindex?: boolean;
   totalItems?: number;
   isThinContent?: boolean;
   starterPackMembersCount?: number;
   starterPackCreatorIsPrivate?: boolean;
+  starterPackCreatorNoindex?: boolean;
+  curatedListMembersCount?: number;
+  curatedListCreatorIsPrivate?: boolean;
+  curatedListCreatorNoindex?: boolean;
 }
 
 export function resolveRobotsDirective(
   options: RobotsDirectiveOptions,
 ): string {
   if (options.detailPostId) {
-    if (options.detailPostNotFound) {
+    if (options.detailPostNotFound || options.detailPostAuthorNoindex) {
       return NOINDEX_ROBOTS;
     }
     if (
@@ -632,7 +638,11 @@ export function resolveRobotsDirective(
   );
 
   if (options.activeNav === 'profile') {
-    if (options.profileNotFound || options.profileIsPrivate) {
+    if (
+      options.profileNotFound ||
+      options.profileIsPrivate ||
+      options.profileNoindex
+    ) {
       return NOINDEX_ROBOTS;
     }
     const profileId = options.viewingUserId;
@@ -656,7 +666,11 @@ export function resolveRobotsDirective(
   }
 
   if (options.activeNav === 'starter_pack') {
-    if (options.starterPackNotFound || !options.starterPackId?.trim()) {
+    if (
+      options.starterPackNotFound ||
+      !options.starterPackId?.trim() ||
+      options.starterPackCreatorNoindex
+    ) {
       return NOINDEX_ROBOTS;
     }
     if (
@@ -675,11 +689,17 @@ export function resolveRobotsDirective(
       options.curatedListNotFound ||
       !options.curatedListId?.trim() ||
       options.curatedListVisibility === 'unlisted' ||
-      options.curatedListVisibility === 'private'
+      options.curatedListVisibility === 'private' ||
+      options.curatedListCreatorNoindex
     ) {
       return NOINDEX_ROBOTS;
     }
-    if (options.isThinContent) {
+    if (
+      options.isThinContent ||
+      options.curatedListCreatorIsPrivate ||
+      (typeof options.curatedListMembersCount === 'number' &&
+        options.curatedListMembersCount === 0)
+    ) {
       return NOINDEX_FOLLOW_ROBOTS;
     }
     return DEFAULT_INDEX_ROBOTS;
