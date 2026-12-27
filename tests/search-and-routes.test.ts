@@ -511,6 +511,78 @@ describe('frontend route search & filter encoding/decoding', () => {
       null,
     );
   });
+
+  it('resolves unknown, truncated, extra-segment, and malformed routes to not_found while preserving valid feed routes', () => {
+    const rootFeed = parseRouteLocation('/', '');
+    assert.equal(rootFeed.view, 'feed');
+    assert.equal(rootFeed.activeTag, '');
+
+    const legacyTagFeed = parseRouteLocation('/', '?tag=react');
+    assert.equal(legacyTagFeed.view, 'feed');
+    assert.equal(legacyTagFeed.activeTag, 'react');
+
+    for (const badPath of [
+      '/unknown',
+      '/non-existent-page',
+      '/posts',
+      '/posts/',
+      '/posts/123/extra',
+      '/posts/123/extra/',
+      '/posts/%E0%A4%A',
+      '/posts/%20%20',
+      '/users',
+      '/users/',
+      '/users/u1/extra',
+      '/users/%E0%A4%A',
+      '/lists',
+      '/lists/',
+      '/lists/l1/extra',
+      '/lists/%E0%A4%A',
+      '/moderation-lists',
+      '/moderation-lists/',
+      '/moderation-lists/m1/extra',
+      '/starter-packs/a/b',
+      '/starter-packs/%E0%A4%A',
+      '/starter-packs//',
+      '/topics/%E0%A4%A',
+      '/topics/%20%20',
+      '/topics/rust/extra',
+      '/topics//',
+      '/bookmarks/extra',
+      '/notifications/extra',
+      '/messages/extra',
+      '/profile/extra',
+      '/admin/unknown',
+      '/admin/settings/extra',
+      '//',
+      '',
+    ]) {
+      const parsed = parseRouteLocation(badPath, '?q=ignored&tag=ignored');
+      assert.equal(
+        parsed.view,
+        'not_found',
+        `expected not_found for "${badPath}", got "${parsed.view}"`,
+      );
+      assert.equal(parsed.activeTag, '');
+      assert.equal(parsed.query, '');
+    }
+
+    // Valid trailing-slash routes remain intact
+    assert.equal(parseRouteLocation('/topics/', '?page=2').view, 'topics');
+    assert.equal(
+      parseRouteLocation('/starter-packs/', '?page=2').view,
+      'starter_packs',
+    );
+    assert.equal(
+      parseRouteLocation('/posts/post-123/').detailPostId,
+      'post-123',
+    );
+    assert.equal(
+      parseRouteLocation('/users/user-42/').profileUserId,
+      'user-42',
+    );
+    assert.equal(parseRouteLocation('/topics/Rust/').activeTag, 'Rust');
+  });
 });
 
 describe('backend search-query pure parser', () => {

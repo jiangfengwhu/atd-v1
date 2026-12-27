@@ -282,6 +282,11 @@ const PostComposer = React.lazy(() =>
 const ProfileView = React.lazy(() =>
   import('@/components/ProfileView').then((m) => ({ default: m.ProfileView })),
 );
+const NotFoundView = React.lazy(() =>
+  import('@/components/NotFoundView').then((m) => ({
+    default: m.NotFoundView,
+  })),
+);
 const LazyAuthGateCard = React.lazy(() =>
   import('@/components/AuthGateCard').then((m) => ({
     default: m.AuthGateCard,
@@ -382,6 +387,9 @@ export function CommunityPage() {
 
   const [activeNav, setActiveNav] = React.useState<ActiveNav>(
     initialRoute.view,
+  );
+  const [notFoundPath, setNotFoundPath] = React.useState(
+    () => `${window.location.pathname}${window.location.search}`,
   );
   const [viewingUserId, setViewingUserId] = React.useState<string | null>(
     initialRoute.profileUserId,
@@ -786,6 +794,8 @@ export function CommunityPage() {
         setProfileHasFilterQuery(
           hasNonIndexableProfileSearch(window.location.search),
         );
+      } else if (parsed.view === 'not_found') {
+        setNotFoundPath(`${window.location.pathname}${window.location.search}`);
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -2000,6 +2010,16 @@ export function CommunityPage() {
   goFeedRef.current = goFeed;
   const handleGoFeed = React.useCallback(() => {
     goFeedRef.current();
+  }, []);
+  const handleNotFoundGoHome = React.useCallback(() => {
+    goFeedRef.current({ resetFilters: true });
+  }, []);
+  const handleNotFoundGoBack = React.useCallback(() => {
+    if (window.history.length > 1) {
+      window.history.back();
+      return;
+    }
+    goFeedRef.current({ resetFilters: true });
   }, []);
 
   const syncFeedBrowserUrlWithOverrides = React.useCallback(
@@ -5274,6 +5294,39 @@ export function CommunityPage() {
                       onGoMessages={handleGoMessagesRoot}
                     />
                   </React.Suspense>
+                )}
+
+                {activeNav === 'not_found' && (
+                  <div className="pt-5">
+                    <React.Suspense fallback={<ViewFallback />}>
+                      <NotFoundView
+                        density="page"
+                        currentPath={notFoundPath}
+                        primaryAction={{
+                          label: '返回社区首页',
+                          href: '/',
+                          onClick: handleNotFoundGoHome,
+                          variant: 'gradient',
+                          testId: 'not-found-go-home-btn',
+                        }}
+                        secondaryActions={[
+                          {
+                            label: '返回上一页',
+                            onClick: handleNotFoundGoBack,
+                            variant: 'outline',
+                            testId: 'not-found-go-back-btn',
+                          },
+                          {
+                            label: '浏览热门话题',
+                            href: buildTopicsIndexHref(1),
+                            onClick: () => goTopicsIndex(1),
+                            variant: 'outline',
+                            testId: 'not-found-go-topics-btn',
+                          },
+                        ]}
+                      />
+                    </React.Suspense>
+                  </div>
                 )}
 
                 {isProfileMounted && (

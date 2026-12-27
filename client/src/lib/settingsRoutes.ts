@@ -88,7 +88,9 @@ export function isSettingsPath(pathname: string): boolean {
   return pathname === '/settings' || pathname.startsWith('/settings/');
 }
 
-export function parseSettingsSection(pathname: string): SettingsSectionId {
+export function matchSettingsSection(
+  pathname: string,
+): SettingsSectionId | null {
   const normalized =
     pathname.length > 1 && pathname.endsWith('/')
       ? pathname.slice(0, -1)
@@ -97,12 +99,19 @@ export function parseSettingsSection(pathname: string): SettingsSectionId {
     return DEFAULT_SETTINGS_SECTION;
   }
   if (normalized.startsWith('/settings/')) {
-    const rest = normalized.slice('/settings/'.length).split('/')[0] ?? '';
+    const rest = normalized.slice('/settings/'.length);
+    if (!rest || rest.includes('/')) {
+      return null;
+    }
     if (VALID_SECTIONS.has(rest)) {
       return rest as SettingsSectionId;
     }
   }
-  return DEFAULT_SETTINGS_SECTION;
+  return null;
+}
+
+export function parseSettingsSection(pathname: string): SettingsSectionId {
+  return matchSettingsSection(pathname) ?? DEFAULT_SETTINGS_SECTION;
 }
 
 export function getSettingsSectionPath(
