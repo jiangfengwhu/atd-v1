@@ -1,19 +1,25 @@
 import { DM_MAX_IMAGES } from '@shared/dm';
-import { ImagePlus, Loader2, Send, X } from 'lucide-react';
+import { ImagePlus, Loader2, RotateCw, Send, X } from 'lucide-react';
 import * as React from 'react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
-import { ApiError, api } from '@/lib/api';
+import { api } from '@/lib/api';
+import {
+  clearPendingImagesByPeer,
+  type DmPendingImageItem,
+  type DmPendingImagesMap,
+  enqueueAndUploadDmImages,
+  getDmImageSubmitBlockReason,
+  getPeerUploadedImageUrls,
+  hasPeerFailedImages,
+  isPeerUploadingImages,
+  removeDmPendingImage,
+  retryDmPendingImage,
+  revokePendingImageItems,
+} from '@/lib/dm-image-queue';
 import { getPerfHook } from '@/lib/perfHook';
 import { cn } from '@/lib/utils';
 
-const MAX_DM_IMAGE_BYTES = 2 * 1024 * 1024;
-const ALLOWED_DM_IMAGE_TYPES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-  'image/gif',
-]);
 const MAX_MESSAGE_LENGTH = 2000;
 const MESSAGE_LENGTH_WARNING_THRESHOLD = 1800;
 const MAX_COMPOSER_HEIGHT = 136;
@@ -32,7 +38,7 @@ export interface MessageComposerProps {
   sending: boolean;
   placeholder: string;
   draftsByPeerRef: React.MutableRefObject<Record<string, string>>;
-  pendingImagesByPeerRef: React.MutableRefObject<Record<string, string[]>>;
+  pendingImagesByPeerRef: React.MutableRefObject<DmPendingImagesMap>;
   onSubmitMessage: (
     targetPeerId: string,
     text: string,
@@ -58,15 +64,15 @@ export const MessageComposer = React.memo(function MessageComposer({
   const [draft, setDraft] = React.useState<string>(
     () => draftsByPeerRef.current[activePeerId] ?? '',
   );
-  const [pendingImages, setPendingImages] = React.useState<string[]>(
-    () => pendingImagesByPeerRef.current[activePeerId] ?? [],
-  );
-  const [uploadingImages, setUploadingImages] = React.useState(false);
+  const [pendingImages, setPendingImages] = React.useState<
+    DmPendingImageItem[]
+  >(() => pendingImagesByPeerRef.current[activePeerId] ?? []);
 
   const composerRef = React.useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const isComposingRef = React.useRef(false);
   const isMountedRef = React.useRef(true);
+  const userGenerationRef = React.useRef(0);
   const activePeerIdRef = React.useRef(activePeerId);
   activePeerIdRef.current = activePeerId;
   const prevUserIdRef = React.useRef(currentUserId);
@@ -77,19 +83,22 @@ export const MessageComposer = React.memo(function MessageComposer({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      userGenerationRef.current += 1;
+      clearPendingImagesByPeer(pendingImagesByPeerRef.current);
       if (resizeRafRef.current !== null) {
         window.cancelAnimationFrame(resizeRafRef.current);
         resizeRafRef.current = null;
       }
     };
-  }, []);
+  }, [pendingImagesByPeerRef]);
 
   // Sync local draft & pending images when switching active peer or user account
   React.useEffect(() => {
     if (prevUserIdRef.current !== currentUserId) {
       prevUserIdRef.current = currentUserId;
+      userGenerationRef.current += 1;
       draftsByPeerRef.current = {};
-      pendingImagesByPeerRef.current = {};
+      clearPendingImagesByPeer(pendingImagesByPeerRef.current);
     }
     setDraft(draftsByPeerRef.current[activePeerId] ?? '');
     setPendingImages(pendingImagesByPeerRef.current[activePeerId] ?? []);
@@ -134,7 +143,10 @@ export const MessageComposer = React.memo(function MessageComposer({
   }, [draft]);
 
   const updatePeerImages = React.useCallback(
-    (peerId: string, updater: (prev: string[]) => string[]) => {
+    (
+      peerId: string,
+      updater: (prev: DmPendingImageItem[]) => DmPendingImageItem[],
+    ) => {
       const current = pendingImagesByPeerRef.current[peerId] ?? [];
       const nextList = updater(current);
       if (nextList.length === 0) {
@@ -147,6 +159,13 @@ export const MessageComposer = React.memo(function MessageComposer({
       }
     },
     [pendingImagesByPeerRef],
+  );
+
+  const isCurrentPeerUploading = isPeerUploadingImages(pendingImages);
+  const hasFailedImages = hasPeerFailedImages(pendingImages);
+  const uploadedImageUrls = React.useMemo(
+    () => getPeerUploadedImageUrls(pendingImages),
+    [pendingImages],
   );
 
   const handleDraftChange = React.useCallback(
@@ -168,49 +187,22 @@ export const MessageComposer = React.memo(function MessageComposer({
         !activePeerId ||
         !isThreadReady ||
         isComposerDisabled ||
-        uploadingImages ||
         files.length === 0
       ) {
         return;
       }
       const targetPeerId = activePeerId;
-      const existing = pendingImagesByPeerRef.current[targetPeerId] ?? [];
-      if (existing.length + files.length > DM_MAX_IMAGES) {
-        onError(`单条私信最多发送 ${DM_MAX_IMAGES} 张图片`);
-        return;
-      }
-      for (const file of files) {
-        if (!ALLOWED_DM_IMAGE_TYPES.has(file.type.toLowerCase())) {
-          onError('仅支持 PNG、JPEG、WEBP 或 GIF 格式图片');
-          return;
-        }
-        if (file.size > MAX_DM_IMAGE_BYTES) {
-          onError('图片大小不能超过 2MB');
-          return;
-        }
-      }
-
-      setUploadingImages(true);
-      onError(null);
-      try {
-        const uploadedUrls: string[] = [];
-        for (const file of files) {
-          const res = await api.uploadImage(file);
-          if (!isMountedRef.current) return;
-          uploadedUrls.push(res.url);
-        }
-        if (!isMountedRef.current) return;
-        updatePeerImages(targetPeerId, (prev) =>
-          [...prev, ...uploadedUrls].slice(0, DM_MAX_IMAGES),
-        );
-      } catch (err) {
-        if (!isMountedRef.current) return;
-        onError(err instanceof ApiError ? err.message : '图片上传失败，请重试');
-      } finally {
-        if (isMountedRef.current) {
-          setUploadingImages(false);
-        }
-      }
+      const uploadGeneration = userGenerationRef.current;
+      await enqueueAndUploadDmImages(targetPeerId, files, {
+        getPeerItems: (peerId) => pendingImagesByPeerRef.current[peerId] ?? [],
+        updatePeerItems: updatePeerImages,
+        getActivePeerId: () => activePeerIdRef.current,
+        isActiveSession: () =>
+          isMountedRef.current &&
+          userGenerationRef.current === uploadGeneration,
+        uploadImage: (file) => api.uploadImage(file),
+        onError,
+      });
     },
     [
       activePeerId,
@@ -219,8 +211,40 @@ export const MessageComposer = React.memo(function MessageComposer({
       onError,
       pendingImagesByPeerRef,
       updatePeerImages,
-      uploadingImages,
     ],
+  );
+
+  const handleRetryPendingImage = React.useCallback(
+    async (itemId: string) => {
+      if (!activePeerId || !isThreadReady || isComposerDisabled) return;
+      const targetPeerId = activePeerId;
+      const uploadGeneration = userGenerationRef.current;
+      await retryDmPendingImage(targetPeerId, itemId, {
+        getPeerItems: (peerId) => pendingImagesByPeerRef.current[peerId] ?? [],
+        updatePeerItems: updatePeerImages,
+        getActivePeerId: () => activePeerIdRef.current,
+        isActiveSession: () =>
+          isMountedRef.current &&
+          userGenerationRef.current === uploadGeneration,
+        uploadImage: (file) => api.uploadImage(file),
+        onError,
+      });
+    },
+    [
+      activePeerId,
+      isComposerDisabled,
+      isThreadReady,
+      onError,
+      pendingImagesByPeerRef,
+      updatePeerImages,
+    ],
+  );
+
+  const handleRemovePendingImage = React.useCallback(
+    (itemId: string) => {
+      removeDmPendingImage(activePeerId, itemId, updatePeerImages);
+    },
+    [activePeerId, updatePeerImages],
   );
 
   const handleFileInputChange = React.useCallback(
@@ -255,15 +279,26 @@ export const MessageComposer = React.memo(function MessageComposer({
   );
 
   const submitDraft = React.useCallback(async () => {
-    if (isComposerDisabled || uploadingImages) return;
+    if (isComposerDisabled) return;
     const targetPeerId = activePeerId;
+    const currentItems =
+      pendingImagesByPeerRef.current[targetPeerId] ?? pendingImages;
+    const blockReason = getDmImageSubmitBlockReason(currentItems);
+    if (blockReason) {
+      if (hasPeerFailedImages(currentItems)) {
+        onError(blockReason);
+      }
+      return;
+    }
+
     const text = draft.trim();
-    const imagesToSend = pendingImages;
+    const imagesToSend = getPeerUploadedImageUrls(currentItems);
     if (!text && imagesToSend.length === 0) return;
 
     const succeeded = await onSubmitMessage(targetPeerId, text, imagesToSend);
     if (!succeeded) return;
 
+    revokePendingImageItems(pendingImagesByPeerRef.current[targetPeerId]);
     delete draftsByPeerRef.current[targetPeerId];
     delete pendingImagesByPeerRef.current[targetPeerId];
     if (isMountedRef.current && activePeerIdRef.current === targetPeerId) {
@@ -275,10 +310,10 @@ export const MessageComposer = React.memo(function MessageComposer({
     draft,
     draftsByPeerRef,
     isComposerDisabled,
+    onError,
     onSubmitMessage,
     pendingImages,
     pendingImagesByPeerRef,
-    uploadingImages,
   ]);
 
   const handleSend = React.useCallback(
@@ -300,20 +335,26 @@ export const MessageComposer = React.memo(function MessageComposer({
         return;
       }
       e.preventDefault();
-      if (
-        !isComposerDisabled &&
-        !uploadingImages &&
-        (draft.trim() || pendingImages.length > 0)
-      ) {
+      if (isComposerDisabled || isCurrentPeerUploading) {
+        return;
+      }
+      if (hasFailedImages) {
+        onError(getDmImageSubmitBlockReason(pendingImages));
+        return;
+      }
+      if (draft.trim() || uploadedImageUrls.length > 0) {
         void submitDraft();
       }
     },
     [
       draft,
+      hasFailedImages,
       isComposerDisabled,
-      pendingImages.length,
+      isCurrentPeerUploading,
+      onError,
+      pendingImages,
       submitDraft,
-      uploadingImages,
+      uploadedImageUrls.length,
     ],
   );
 
@@ -328,32 +369,77 @@ export const MessageComposer = React.memo(function MessageComposer({
           data-testid="dm-pending-images-preview"
           className="shrink-0 border-t border-line-subtle bg-surface-subtle/60 px-3.5 py-2.5"
         >
-          <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-muted">
+          <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-ink-muted">
             <span>
               已选 {pendingImages.length}/{DM_MAX_IMAGES} 张图片
             </span>
+            {isCurrentPeerUploading ? (
+              <span data-testid="dm-pending-images-uploading-hint">
+                正在上传...
+              </span>
+            ) : hasFailedImages ? (
+              <span
+                data-testid="dm-pending-images-failed-hint"
+                className="font-medium text-danger-fg"
+              >
+                部分图片上传失败，请重试或移除
+              </span>
+            ) : null}
           </div>
           <div className="flex flex-wrap gap-2">
-            {pendingImages.map((url, idx) => (
+            {pendingImages.map((item, idx) => (
               <div
-                key={url}
-                className="relative h-16 w-16 overflow-hidden rounded-xl border border-line-subtle bg-surface-muted"
+                key={item.id}
+                data-testid={`dm-pending-image-item-${idx}`}
+                data-status={item.status}
+                className={cn(
+                  'relative h-16 w-16 overflow-hidden rounded-xl border bg-surface-muted',
+                  item.status === 'failed'
+                    ? 'border-danger-border'
+                    : 'border-line-subtle',
+                )}
               >
                 <img
-                  src={url}
+                  src={item.previewUrl || item.remoteUrl || ''}
                   alt={`待发送图片 ${idx + 1}`}
-                  className="h-full w-full object-cover"
+                  className={cn(
+                    'h-full w-full object-cover',
+                    item.status === 'uploading' && 'opacity-70',
+                    item.status === 'failed' && 'opacity-50',
+                  )}
                 />
+                {item.status === 'uploading' && (
+                  <div
+                    data-testid={`dm-pending-image-uploading-${idx}`}
+                    className="absolute inset-0 flex items-center justify-center bg-black/45 text-white"
+                  >
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  </div>
+                )}
+                {item.status === 'failed' && (
+                  <div
+                    data-testid={`dm-pending-image-failed-${idx}`}
+                    className="absolute inset-0 flex flex-col items-center justify-center bg-black/60 p-1 text-white"
+                  >
+                    <button
+                      type="button"
+                      aria-label={`重试第 ${idx + 1} 张图片`}
+                      title={item.errorMessage ?? '上传失败，点击重试'}
+                      data-testid={`dm-retry-pending-image-${idx}`}
+                      onClick={() => void handleRetryPendingImage(item.id)}
+                      className="inline-flex items-center gap-0.5 rounded-md bg-danger px-1.5 py-0.5 text-[10px] font-medium text-white transition hover:opacity-90"
+                    >
+                      <RotateCw className="h-2.5 w-2.5" />
+                      重试
+                    </button>
+                  </div>
+                )}
                 <button
                   type="button"
                   aria-label={`移除第 ${idx + 1} 张图片`}
                   data-testid={`dm-remove-pending-image-${idx}`}
-                  onClick={() =>
-                    updatePeerImages(activePeerId, (prev) =>
-                      prev.filter((_, i) => i !== idx),
-                    )
-                  }
-                  className="absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-white transition hover:bg-black"
+                  onClick={() => handleRemovePendingImage(item.id)}
+                  className="absolute right-1 top-1 z-10 inline-flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-white transition hover:bg-black"
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -387,13 +473,13 @@ export const MessageComposer = React.memo(function MessageComposer({
             data-testid="dm-image-upload-button"
             disabled={
               isComposerDisabled ||
-              uploadingImages ||
+              isCurrentPeerUploading ||
               pendingImages.length >= DM_MAX_IMAGES
             }
             onClick={() => fileInputRef.current?.click()}
             className="h-10 w-10 shrink-0 rounded-xl p-0"
           >
-            {uploadingImages ? (
+            {isCurrentPeerUploading ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <ImagePlus className="h-4 w-4" />
@@ -423,8 +509,9 @@ export const MessageComposer = React.memo(function MessageComposer({
             variant="gradient"
             disabled={
               isComposerDisabled ||
-              uploadingImages ||
-              (!draft.trim() && pendingImages.length === 0)
+              isCurrentPeerUploading ||
+              hasFailedImages ||
+              (!draft.trim() && uploadedImageUrls.length === 0)
             }
             className="h-10 shrink-0 rounded-xl px-4"
           >

@@ -15,7 +15,19 @@ import {
   markDmImageLoaded,
   retryDmImage,
 } from '@/components/DmMessageList';
+import { MessageComposer } from '@/components/MessageComposer';
 import type { DirectMessageItem } from '@/lib/api';
+import {
+  clearPendingImagesByPeer,
+  type DmPendingImagesMap,
+  enqueueAndUploadDmImages,
+  getDmImageSubmitBlockReason,
+  getPeerUploadedImageUrls,
+  hasPeerFailedImages,
+  isPeerUploadingImages,
+  removeDmPendingImage,
+  retryDmPendingImage,
+} from '@/lib/dm-image-queue';
 
 function makeDmMessage(
   overrides: Partial<DirectMessageItem> = {},
@@ -228,5 +240,315 @@ describe('ProtectedThumbnail broken-image fallback, protection semantics, and sr
     });
     assert.equal(recoveredState.hasError, false);
     assert.equal(recoveredState.safeAlt, '缩略图');
+  });
+});
+
+function makeImageFile(
+  name: string,
+  sizeBytes = 1024,
+  type = 'image/png',
+): File {
+  return new File([new Uint8Array(sizeBytes)], name, { type });
+}
+
+describe('DM composer per-peer image upload queue and cross-peer isolation', () => {
+  it('preserves succeeded images when #2 of 3 fails, retries #2 in place, and submits all 3 URLs', async () => {
+    const queueByPeer: DmPendingImagesMap = {};
+    const errors: Array<string | null> = [];
+    const activePeerId = 'peer-a';
+    let secondAttempt = 0;
+
+    const updatePeerItems = (
+      peerId: string,
+      updater: (prev: DmPendingImagesMap[string]) => DmPendingImagesMap[string],
+    ) => {
+      const next = updater(queueByPeer[peerId] ?? []);
+      if (next.length === 0) {
+        delete queueByPeer[peerId];
+      } else {
+        queueByPeer[peerId] = next;
+      }
+    };
+
+    const uploadCtx = {
+      getPeerItems: (peerId: string) => queueByPeer[peerId] ?? [],
+      updatePeerItems,
+      getActivePeerId: () => activePeerId,
+      isActiveSession: () => true,
+      createPreviewUrl: (file: File) => `blob:preview-${file.name}`,
+      uploadImage: async (file: File) => {
+        if (file.name === 'img-2.png') {
+          secondAttempt += 1;
+          if (secondAttempt === 1) {
+            throw new Error('第2张上传超时');
+          }
+        }
+        return { url: `https://cdn.example.com/${file.name}` };
+      },
+      onError: (message: string | null) => errors.push(message),
+    };
+
+    const files = [
+      makeImageFile('img-1.png'),
+      makeImageFile('img-2.png'),
+      makeImageFile('img-3.png'),
+    ];
+
+    await enqueueAndUploadDmImages('peer-a', files, uploadCtx);
+
+    const itemsAfterFirstRun = queueByPeer['peer-a'] ?? [];
+    assert.equal(itemsAfterFirstRun.length, 3);
+    assert.equal(itemsAfterFirstRun[0].status, 'uploaded');
+    assert.equal(
+      itemsAfterFirstRun[0].remoteUrl,
+      'https://cdn.example.com/img-1.png',
+    );
+    assert.equal(itemsAfterFirstRun[1].status, 'failed');
+    assert.equal(itemsAfterFirstRun[1].remoteUrl, null);
+    assert.ok(itemsAfterFirstRun[1].file, 'failed item must retain File ref');
+    assert.equal(itemsAfterFirstRun[1].errorMessage, '第2张上传超时');
+    assert.equal(itemsAfterFirstRun[2].status, 'uploaded');
+    assert.equal(
+      itemsAfterFirstRun[2].remoteUrl,
+      'https://cdn.example.com/img-3.png',
+    );
+
+    // Submitting while a failed item exists must be blocked rather than silently dropping it
+    assert.equal(hasPeerFailedImages(itemsAfterFirstRun), true);
+    assert.ok(getDmImageSubmitBlockReason(itemsAfterFirstRun));
+    assert.deepEqual(errors, [null, '第2张上传超时']);
+
+    // Retry only the failed #2 item
+    const retryOk = await retryDmPendingImage(
+      'peer-a',
+      itemsAfterFirstRun[1].id,
+      uploadCtx,
+    );
+    assert.equal(retryOk, true);
+
+    const itemsAfterRetry = queueByPeer['peer-a'] ?? [];
+    assert.equal(hasPeerFailedImages(itemsAfterRetry), false);
+    assert.equal(getDmImageSubmitBlockReason(itemsAfterRetry), null);
+    assert.deepEqual(getPeerUploadedImageUrls(itemsAfterRetry), [
+      'https://cdn.example.com/img-1.png',
+      'https://cdn.example.com/img-2.png',
+      'https://cdn.example.com/img-3.png',
+    ]);
+  });
+
+  it('isolates uploading state and error banners across peers during peer switches', async () => {
+    const queueByPeer: DmPendingImagesMap = {};
+    const errors: Array<string | null> = [];
+    let activePeerId = 'peer-a';
+
+    const rejectPeerAUploadRef: { current: ((err: Error) => void) | null } = {
+      current: null,
+    };
+
+    const updatePeerItems = (
+      peerId: string,
+      updater: (prev: DmPendingImagesMap[string]) => DmPendingImagesMap[string],
+    ) => {
+      const next = updater(queueByPeer[peerId] ?? []);
+      if (next.length === 0) {
+        delete queueByPeer[peerId];
+      } else {
+        queueByPeer[peerId] = next;
+      }
+    };
+
+    const makeCtx = () => ({
+      getPeerItems: (peerId: string) => queueByPeer[peerId] ?? [],
+      updatePeerItems,
+      getActivePeerId: () => activePeerId,
+      isActiveSession: () => true,
+      createPreviewUrl: (file: File) => `blob:preview-${file.name}`,
+      uploadImage: (file: File) => {
+        if (file.name === 'slow-a.png') {
+          return new Promise<{ url: string }>((_resolve, reject) => {
+            rejectPeerAUploadRef.current = reject;
+          });
+        }
+        return Promise.resolve({ url: `https://cdn.example.com/${file.name}` });
+      },
+      onError: (message: string | null) => errors.push(message),
+    });
+
+    // Start upload in Peer A (remains in-flight)
+    const peerAUploadPromise = enqueueAndUploadDmImages(
+      'peer-a',
+      [makeImageFile('slow-a.png')],
+      makeCtx(),
+    );
+
+    assert.equal(isPeerUploadingImages(queueByPeer['peer-a'] ?? []), true);
+
+    // Switch to Peer B while Peer A is still uploading
+    activePeerId = 'peer-b';
+    assert.equal(isPeerUploadingImages(queueByPeer['peer-b'] ?? []), false);
+    assert.equal(
+      getDmImageSubmitBlockReason(queueByPeer['peer-b'] ?? []),
+      null,
+    );
+
+    // Peer B can upload and complete independently
+    await enqueueAndUploadDmImages(
+      'peer-b',
+      [makeImageFile('fast-b.png')],
+      makeCtx(),
+    );
+    assert.deepEqual(getPeerUploadedImageUrls(queueByPeer['peer-b'] ?? []), [
+      'https://cdn.example.com/fast-b.png',
+    ]);
+
+    // Peer A upload now fails while user is viewing Peer B -> recorded in Peer A, NO error banner on Peer B
+    const errorsBeforePeerAFail = errors.length;
+    assert.ok(rejectPeerAUploadRef.current);
+    rejectPeerAUploadRef.current(new Error('会话A上传失败'));
+    await peerAUploadPromise;
+
+    assert.equal(errors.length, errorsBeforePeerAFail);
+    assert.equal(queueByPeer['peer-a']?.[0]?.status, 'failed');
+    assert.equal(queueByPeer['peer-a']?.[0]?.errorMessage, '会话A上传失败');
+  });
+
+  it('revokes ObjectURLs on item removal and full queue clear', () => {
+    const revoked: string[] = [];
+    const originalRevoke = URL.revokeObjectURL;
+    URL.revokeObjectURL = (url: string) => {
+      revoked.push(url);
+    };
+
+    try {
+      const queueByPeer: DmPendingImagesMap = {
+        'peer-a': [
+          {
+            id: 'item-1',
+            status: 'uploaded',
+            previewUrl: 'blob:peer-a-1',
+            remoteUrl: 'https://cdn.example.com/1.png',
+            file: null,
+            errorMessage: null,
+          },
+          {
+            id: 'item-2',
+            status: 'failed',
+            previewUrl: 'blob:peer-a-2',
+            remoteUrl: null,
+            file: makeImageFile('2.png'),
+            errorMessage: '失败',
+          },
+        ],
+        'peer-b': [
+          {
+            id: 'item-3',
+            status: 'uploaded',
+            previewUrl: 'blob:peer-b-1',
+            remoteUrl: 'https://cdn.example.com/3.png',
+            file: null,
+            errorMessage: null,
+          },
+        ],
+      };
+
+      removeDmPendingImage('peer-a', 'item-1', (peerId, updater) => {
+        queueByPeer[peerId] = updater(queueByPeer[peerId] ?? []);
+      });
+      assert.deepEqual(revoked, ['blob:peer-a-1']);
+      assert.equal(queueByPeer['peer-a'].length, 1);
+
+      clearPendingImagesByPeer(queueByPeer);
+      assert.deepEqual(revoked, [
+        'blob:peer-a-1',
+        'blob:peer-a-2',
+        'blob:peer-b-1',
+      ]);
+      assert.deepEqual(Object.keys(queueByPeer), []);
+    } finally {
+      URL.revokeObjectURL = originalRevoke;
+    }
+  });
+
+  it('renders MessageComposer thumbnails, uploading overlay, retry button, and isolates Peer B controls', () => {
+    const pendingImagesByPeerRef: { current: DmPendingImagesMap } = {
+      current: {
+        'peer-a': [
+          {
+            id: 'a-1',
+            status: 'uploaded',
+            previewUrl: 'blob:a-1',
+            remoteUrl: 'https://cdn.example.com/a1.png',
+            file: null,
+            errorMessage: null,
+          },
+          {
+            id: 'a-2',
+            status: 'failed',
+            previewUrl: 'blob:a-2',
+            remoteUrl: null,
+            file: makeImageFile('a2.png'),
+            errorMessage: '超时',
+          },
+          {
+            id: 'a-3',
+            status: 'uploading',
+            previewUrl: 'blob:a-3',
+            remoteUrl: null,
+            file: makeImageFile('a3.png'),
+            errorMessage: null,
+          },
+        ],
+      },
+    };
+    const draftsByPeerRef = { current: { 'peer-b': '你好会话B' } };
+
+    const htmlPeerA = renderToStaticMarkup(
+      React.createElement(MessageComposer, {
+        activePeerId: 'peer-a',
+        currentUserId: 'user-me',
+        isThreadReady: true,
+        isComposerDisabled: false,
+        sending: false,
+        placeholder: '输入消息',
+        draftsByPeerRef,
+        pendingImagesByPeerRef,
+        onSubmitMessage: async () => true,
+        onError: () => {},
+      }),
+    );
+
+    assert.match(htmlPeerA, /data-testid="dm-pending-images-preview"/);
+    assert.match(htmlPeerA, /已选 3\/4 张图片/);
+    assert.match(htmlPeerA, /data-testid="dm-pending-image-uploading-2"/);
+    assert.match(htmlPeerA, /data-testid="dm-pending-image-failed-1"/);
+    assert.match(htmlPeerA, /data-testid="dm-retry-pending-image-1"/);
+    assert.match(htmlPeerA, /data-testid="dm-remove-pending-image-0"/);
+    assert.match(
+      htmlPeerA,
+      /<button[^>]*data-testid="dm-image-upload-button"[^>]*disabled=""/,
+    );
+
+    // Peer B has no uploading/failed items -> upload button and submit button remain enabled
+    const htmlPeerB = renderToStaticMarkup(
+      React.createElement(MessageComposer, {
+        activePeerId: 'peer-b',
+        currentUserId: 'user-me',
+        isThreadReady: true,
+        isComposerDisabled: false,
+        sending: false,
+        placeholder: '输入消息',
+        draftsByPeerRef,
+        pendingImagesByPeerRef,
+        onSubmitMessage: async () => true,
+        onError: () => {},
+      }),
+    );
+
+    assert.doesNotMatch(htmlPeerB, /data-testid="dm-pending-images-preview"/);
+    assert.doesNotMatch(
+      htmlPeerB,
+      /<button[^>]*data-testid="dm-image-upload-button"[^>]*disabled=""/,
+    );
+    assert.doesNotMatch(htmlPeerB, /<button[^>]*type="submit"[^>]*disabled=""/);
   });
 });

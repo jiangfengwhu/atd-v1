@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import * as React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MessagesConnectionBanner } from '../client/src/components/MessagesConnectionBanner';
 import type {
   ConversationItem,
   DirectMessageItem,
@@ -583,6 +586,147 @@ describe('DM realtime read gating & error/dialog state guards', () => {
       onOpenChange(false);
       assert.equal(confirmBlockOpen, false);
       assert.equal(blockError, null);
+    });
+  });
+
+  describe('MessagesConnectionBanner offline, reconnecting, and disconnected states', () => {
+    it('renders nothing when connected or connecting', () => {
+      for (const status of ['connected', 'connecting'] as const) {
+        const html = renderToStaticMarkup(
+          React.createElement(MessagesConnectionBanner, {
+            connectionStatus: status,
+            hasActivePeer: true,
+            onReconnectNow: () => {},
+            onRefreshMessages: () => {},
+          }),
+        );
+        assert.equal(html, '');
+      }
+    });
+
+    it('renders offline notice without reconnect buttons when browser is offline', () => {
+      const html = renderToStaticMarkup(
+        React.createElement(MessagesConnectionBanner, {
+          connectionStatus: 'offline',
+          hasActivePeer: true,
+          onReconnectNow: () => {},
+          onRefreshMessages: () => {},
+        }),
+      );
+
+      assert.match(html, /data-testid="messages-reconnecting-banner"/);
+      assert.match(html, /data-connection-status="offline"/);
+      assert.match(html, /当前网络已离线，等待网络恢复后将自动重连/);
+      assert.doesNotMatch(html, /messages-reconnect-now-button/);
+      assert.doesNotMatch(html, /messages-refresh-now-button/);
+    });
+
+    it('renders reconnect and refresh action buttons in reconnecting and disconnected states', () => {
+      let reconnectClicks = 0;
+      let refreshClicks = 0;
+      const onReconnectNow = () => {
+        reconnectClicks += 1;
+      };
+      const onRefreshMessages = () => {
+        refreshClicks += 1;
+      };
+
+      const reconnectingHtml = renderToStaticMarkup(
+        React.createElement(MessagesConnectionBanner, {
+          connectionStatus: 'reconnecting',
+          hasActivePeer: true,
+          onReconnectNow,
+          onRefreshMessages,
+        }),
+      );
+      assert.match(
+        reconnectingHtml,
+        /data-testid="messages-reconnecting-banner"/,
+      );
+      assert.match(reconnectingHtml, /data-connection-status="reconnecting"/);
+      assert.match(reconnectingHtml, /实时连接已断开，正在尝试重新连接\.\.\./);
+      assert.match(
+        reconnectingHtml,
+        /data-testid="messages-reconnect-now-button"/,
+      );
+      assert.match(reconnectingHtml, /立即重连/);
+      assert.match(
+        reconnectingHtml,
+        /data-testid="messages-refresh-now-button"/,
+      );
+      assert.match(reconnectingHtml, /刷新消息/);
+
+      const disconnectedHtml = renderToStaticMarkup(
+        React.createElement(MessagesConnectionBanner, {
+          connectionStatus: 'disconnected',
+          hasActivePeer: false,
+          onReconnectNow,
+          onRefreshMessages,
+        }),
+      );
+      assert.match(
+        disconnectedHtml,
+        /data-testid="messages-reconnecting-banner"/,
+      );
+      assert.match(disconnectedHtml, /data-connection-status="disconnected"/);
+      assert.match(disconnectedHtml, /实时连接已断开，新消息可能无法自动同步/);
+      assert.match(
+        disconnectedHtml,
+        /data-testid="messages-reconnect-now-button"/,
+      );
+      assert.match(disconnectedHtml, /立即重连/);
+      assert.match(
+        disconnectedHtml,
+        /data-testid="messages-refresh-now-button"/,
+      );
+      assert.match(disconnectedHtml, /刷新消息/);
+
+      // Verify rendered element props wire callbacks directly to both buttons
+      const element = MessagesConnectionBanner({
+        connectionStatus: 'reconnecting',
+        hasActivePeer: true,
+        onReconnectNow,
+        onRefreshMessages,
+      });
+      assert.ok(element);
+      const findButtons = (
+        node: React.ReactNode,
+        acc: Array<{ testId?: string; onClick?: () => void }> = [],
+      ) => {
+        if (!node || typeof node !== 'object') return acc;
+        if (Array.isArray(node)) {
+          for (const child of node) findButtons(child, acc);
+          return acc;
+        }
+        const el = node as React.ReactElement<{
+          'data-testid'?: string;
+          onClick?: () => void;
+          children?: React.ReactNode;
+        }>;
+        if (el.props?.['data-testid']) {
+          acc.push({
+            testId: el.props['data-testid'],
+            onClick: el.props.onClick,
+          });
+        }
+        if (el.props?.children) {
+          findButtons(el.props.children, acc);
+        }
+        return acc;
+      };
+      const buttons = findButtons(element);
+      const reconnectBtn = buttons.find(
+        (b) => b.testId === 'messages-reconnect-now-button',
+      );
+      const refreshBtn = buttons.find(
+        (b) => b.testId === 'messages-refresh-now-button',
+      );
+      assert.ok(reconnectBtn?.onClick);
+      assert.ok(refreshBtn?.onClick);
+      reconnectBtn.onClick();
+      refreshBtn.onClick();
+      assert.equal(reconnectClicks, 1);
+      assert.equal(refreshClicks, 1);
     });
   });
 });
