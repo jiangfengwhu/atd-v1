@@ -1104,9 +1104,7 @@ export async function exportProfileQrCardBlob(
       if (typeof document === 'undefined') {
         throw new Error('当前环境不支持 Canvas 渲染');
       }
-      return document.createElement(
-        'canvas',
-      ) as unknown as ProfileQrCardCanvasLike;
+      return document.createElement('canvas');
     });
 
   const renderAndExport = async (

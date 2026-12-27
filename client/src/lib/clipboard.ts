@@ -1,4 +1,7 @@
-export interface CopyTextTextareaLike {
+interface CopyTextTextareaDefault
+  extends CopyTextTextareaLike<CopyTextTextareaDefault> {}
+
+export interface CopyTextTextareaLike<TTextarea = CopyTextTextareaDefault> {
   value: string;
   readOnly?: boolean;
   tabIndex?: number;
@@ -8,15 +11,17 @@ export interface CopyTextTextareaLike {
   select: () => void;
   setSelectionRange?: (start: number, end: number) => void;
   parentNode?: {
-    removeChild: (child: CopyTextTextareaLike) => unknown;
+    removeChild: (child: TTextarea) => unknown;
   } | null;
 }
 
-export interface CopyTextDocumentLike {
-  createElement: (tagName: 'textarea') => CopyTextTextareaLike;
+export interface CopyTextDocumentLike<
+  TTextarea extends CopyTextTextareaLike<TTextarea> = CopyTextTextareaLike,
+> {
+  createElement: (tagName: 'textarea') => TTextarea;
   body: {
-    appendChild: (node: CopyTextTextareaLike) => unknown;
-    removeChild: (node: CopyTextTextareaLike) => unknown;
+    appendChild: (node: TTextarea) => unknown;
+    removeChild: (node: TTextarea) => unknown;
   } | null;
   execCommand?: (commandId: string) => boolean;
 }
@@ -27,36 +32,16 @@ export interface CopyTextToClipboardOptions {
   execCommand?: ((commandId: string) => boolean) | null;
 }
 
-export async function copyTextToClipboard(
+function copyTextWithDocument<
+  TTextarea extends CopyTextTextareaLike<TTextarea>,
+>(
   text: string,
-  options: CopyTextToClipboardOptions = {},
-): Promise<boolean> {
-  const clipboard =
-    options.clipboard !== undefined
-      ? options.clipboard
-      : typeof navigator !== 'undefined'
-        ? navigator.clipboard
-        : null;
-
-  if (clipboard?.writeText) {
-    try {
-      await clipboard.writeText(text);
-      return true;
-    } catch {
-      // 降级到临时只读隐藏 textarea + document.execCommand('copy')
-    }
-  }
-
-  const doc: CopyTextDocumentLike | null =
-    options.document !== undefined
-      ? options.document
-      : typeof document !== 'undefined'
-        ? (document as unknown as CopyTextDocumentLike)
-        : null;
-
+  doc: CopyTextDocumentLike<TTextarea> | null,
+  execCommandOption: ((commandId: string) => boolean) | null | undefined,
+): boolean {
   const execCommand =
-    options.execCommand !== undefined
-      ? options.execCommand
+    execCommandOption !== undefined
+      ? execCommandOption
       : doc && typeof doc.execCommand === 'function'
         ? (commandId: string) => doc.execCommand?.(commandId) ?? false
         : null;
@@ -65,7 +50,7 @@ export async function copyTextToClipboard(
     return false;
   }
 
-  let textarea: CopyTextTextareaLike | null = null;
+  let textarea: TTextarea | null = null;
   try {
     textarea = doc.createElement('textarea');
     textarea.value = text;
@@ -100,4 +85,39 @@ export async function copyTextToClipboard(
       }
     }
   }
+}
+
+export async function copyTextToClipboard(
+  text: string,
+  options: CopyTextToClipboardOptions = {},
+): Promise<boolean> {
+  const clipboard =
+    options.clipboard !== undefined
+      ? options.clipboard
+      : typeof navigator !== 'undefined'
+        ? navigator.clipboard
+        : null;
+
+  if (clipboard?.writeText) {
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch {
+      // 降级到临时只读隐藏 textarea + document.execCommand('copy')
+    }
+  }
+
+  if (options.document !== undefined) {
+    return copyTextWithDocument(text, options.document, options.execCommand);
+  }
+
+  if (typeof document !== 'undefined') {
+    return copyTextWithDocument<HTMLTextAreaElement>(
+      text,
+      document,
+      options.execCommand,
+    );
+  }
+
+  return false;
 }
