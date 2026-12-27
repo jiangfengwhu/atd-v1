@@ -1,4 +1,5 @@
 import * as Tabs from '@radix-ui/react-tabs';
+import type { PostLanguageCode } from '@shared/languages';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -26,9 +27,20 @@ import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import type { ShowToastFn } from '@/components/ui/toast';
 import {
+  applyOptimisticToggleInList,
+  applyPostSyncToList,
+  type PostSyncState,
+  patchPostInList,
+  type ShareSyncState,
+  usePostActions,
+} from '@/hooks/usePostActions';
+import { useThreadMuteToggle } from '@/hooks/useThreadMuteToggle';
+import {
   ApiError,
   api,
+  type PollSummary,
   type PostItem,
+  type ShareChannel,
   type UserListItem,
   type UserListMemberItem,
   type UserListVisibility,
@@ -37,10 +49,23 @@ import {
 import type { RequireAuthHandler } from '@/lib/authPrompt';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import {
+  buildPostCardAuthorAndSafetyProps,
+  type PostCardAuthorAndSafetyCallbacks,
+} from '@/lib/postCardActions';
+import {
   buildCuratedListHref,
   buildUserHref,
   handleClientNavigation,
 } from '@/lib/routes';
+import {
+  applyThreadMuteStateToPosts,
+  filterPostsExcludingSafetyUser,
+  isBulkSafetyImportAction,
+  isModerationListSafetyAction,
+  isMutedWordSafetyAction,
+  isThreadMuteSafetyAction,
+  useSafetySync,
+} from '@/lib/safetySync';
 import {
   getUserListRepliesPolicyShortLabel,
   getUserListVisibilityBadgeLabel,
@@ -56,15 +81,44 @@ export interface CuratedListMetaUpdate {
   notFound?: boolean;
 }
 
-export interface CuratedListDetailViewProps {
+export interface CuratedListDetailViewProps
+  extends PostCardAuthorAndSafetyCallbacks {
   listId: string;
   user: UserProfile | null;
+  currentUserPinnedCount?: number;
+  refreshKey?: number;
+  shareSync?: ShareSyncState | null;
+  postSync?: PostSyncState | null;
+  preferredLanguages?: readonly PostLanguageCode[];
   onGoBack: () => void;
   onOpenPost: (postId: string) => void;
   onOpenUserProfile: (userId: string) => void;
   onSelectTag?: (tag: string) => void;
   onRequireAuth: RequireAuthHandler;
   onToast?: ShowToastFn;
+  onQuotePost?: (post: PostItem) => void;
+  onDetachQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
+  onRestoreQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
+  onShareViaDm?: (post: PostItem) => void;
+  onPostShared?: (
+    postId: string,
+    sharesCount: number,
+    channel?: ShareChannel,
+  ) => void;
+  onBookmarkChanged?: (
+    postId: string,
+    bookmarked: boolean,
+    bookmarksCount: number,
+  ) => void;
+  onManageBookmarkCollections?: (post: PostItem, e?: React.MouseEvent) => void;
+  onLikeChanged?: (postId: string, liked: boolean, likesCount: number) => void;
+  onPollUpdated?: (postId: string, poll: PollSummary) => void;
   onOpenListManager?: (listId: string) => void;
   onListSubscriptionChanged?: () => void;
   onListMetaChange?: (meta: CuratedListMetaUpdate) => void;
@@ -82,12 +136,35 @@ function VisibilityIcon({ visibility }: { visibility: UserListVisibility }) {
 export function CuratedListDetailView({
   listId,
   user,
+  currentUserPinnedCount,
+  refreshKey = 0,
+  shareSync,
+  postSync,
+  preferredLanguages,
   onGoBack,
   onOpenPost,
   onOpenUserProfile,
   onSelectTag,
   onRequireAuth,
   onToast,
+  onQuotePost,
+  onDetachQuote,
+  onRestoreQuote,
+  onShareViaDm,
+  onPostShared,
+  onBookmarkChanged,
+  onManageBookmarkCollections,
+  onLikeChanged,
+  onPollUpdated,
+  onAddAuthorToList,
+  onMuteAuthor,
+  onBlockAuthor,
+  onReportPost,
+  onEditPost,
+  onDeleteAndRedraftPost,
+  onDeletePost,
+  onTogglePin,
+  onViewHistory,
   onOpenListManager,
   onListSubscriptionChanged,
   onListMetaChange,
@@ -119,11 +196,18 @@ export function CuratedListDetailView({
   const [copied, setCopied] = React.useState(false);
 
   const loadSeqRef = React.useRef(0);
+  const membersSeqRef = React.useRef(0);
   const onListMetaChangeRef = React.useRef(onListMetaChange);
   onListMetaChangeRef.current = onListMetaChange;
 
+  React.useEffect(() => {
+    void listId;
+    setActiveTab('posts');
+  }, [listId]);
+
   const loadListAndPosts = React.useCallback(async () => {
     const seq = ++loadSeqRef.current;
+    membersSeqRef.current += 1;
     setLoading(true);
     setPostsLoading(true);
     setLoadError(null);
@@ -131,6 +215,7 @@ export function CuratedListDetailView({
     setPostsError(null);
     setMembers([]);
     setMembersLoaded(false);
+    setMembersError(null);
     setMembersOffset(0);
     setMembersHasMore(false);
 
@@ -181,11 +266,13 @@ export function CuratedListDetailView({
 
   React.useEffect(() => {
     void user?.id;
+    void refreshKey;
     void loadListAndPosts();
-  }, [loadListAndPosts, user?.id]);
+  }, [loadListAndPosts, user?.id, refreshKey]);
 
   const loadMembersPage = React.useCallback(
     async (offset: number, append: boolean) => {
+      const seq = ++membersSeqRef.current;
       if (append) {
         setMembersLoadingMore(true);
       } else {
@@ -197,6 +284,7 @@ export function CuratedListDetailView({
           limit: MEMBERS_PAGE_SIZE,
           offset,
         });
+        if (seq !== membersSeqRef.current) return;
         setMembers((prev) =>
           append ? [...prev, ...res.members] : res.members,
         );
@@ -204,22 +292,38 @@ export function CuratedListDetailView({
         setMembersHasMore(Boolean(res.hasMore));
         setMembersLoaded(true);
       } catch (err) {
+        if (seq !== membersSeqRef.current) return;
         setMembersError(
           err instanceof ApiError ? err.message : '加载成员列表失败，请重试',
         );
       } finally {
-        setMembersLoading(false);
-        setMembersLoadingMore(false);
+        if (seq === membersSeqRef.current) {
+          setMembersLoading(false);
+          setMembersLoadingMore(false);
+        }
       }
     },
     [listId],
   );
 
   React.useEffect(() => {
-    if (activeTab === 'members' && list && !membersLoaded && !membersLoading) {
+    if (
+      activeTab === 'members' &&
+      !loading &&
+      list &&
+      !membersLoaded &&
+      !membersLoading
+    ) {
       void loadMembersPage(0, false);
     }
-  }, [activeTab, list, membersLoaded, membersLoading, loadMembersPage]);
+  }, [
+    activeTab,
+    loading,
+    list,
+    membersLoaded,
+    membersLoading,
+    loadMembersPage,
+  ]);
 
   const handleLoadMorePosts = async () => {
     if (postsLoadingMore || !postsHasMore) return;
@@ -309,7 +413,7 @@ export function CuratedListDetailView({
         );
         onListSubscriptionChanged?.();
         onToast?.(
-          res.list.isPinned ? '已固定到首页顶栏' : '已取消首页固定',
+          res.list.isPinned ? '已置顶到首页顶栏' : '已取消首页置顶',
           'success',
         );
       } else {
@@ -387,37 +491,135 @@ export function CuratedListDetailView({
     }
   };
 
-  const handleTogglePostLike = React.useCallback(
-    (postId: string, e: React.MouseEvent) => {
-      e.stopPropagation();
-      if (!user) {
-        onRequireAuth();
-        return;
+  useSafetySync((event) => {
+    if (isThreadMuteSafetyAction(event.action) && event.rootPostId) {
+      const nextMuted = event.action === 'thread_mute';
+      const targetRootId = event.rootPostId;
+      setPosts((prev) =>
+        applyThreadMuteStateToPosts(prev, targetRootId, nextMuted),
+      );
+      return;
+    }
+
+    if (event.action === 'block' || event.action === 'mute') {
+      if (event.userId) {
+        setPosts((prev) => filterPostsExcludingSafetyUser(prev, event.userId));
       }
-      void api
-        .toggleLike(postId)
-        .then((res) => {
-          setPosts((prev) =>
-            prev.map((item) =>
-              item.id === postId
-                ? {
-                    ...item,
-                    liked: res.liked,
-                    likesCount: res.likesCount,
-                  }
-                : item,
-            ),
-          );
-        })
-        .catch((err) => {
-          onToast?.(
-            err instanceof ApiError ? err.message : '操作失败，请稍后重试',
-            'error',
-          );
-        });
+      return;
+    }
+
+    if (
+      event.action === 'unblock' ||
+      event.action === 'unmute' ||
+      isBulkSafetyImportAction(event.action) ||
+      isMutedWordSafetyAction(event.action) ||
+      isModerationListSafetyAction(event.action)
+    ) {
+      void loadListAndPosts();
+    }
+  });
+
+  const { toggleMuteThread: handleToggleMuteThread } = useThreadMuteToggle({
+    currentUser: user,
+    onRequireAuth,
+    onToast,
+    onSuccess: (res, nextMuted) => {
+      setPosts((prev) =>
+        applyThreadMuteStateToPosts(prev, res.rootPostId, nextMuted),
+      );
     },
-    [onRequireAuth, onToast, user],
+  });
+
+  const handleActionError = React.useCallback(
+    (msg: string) => onToast?.(msg, 'error'),
+    [onToast],
   );
+
+  const {
+    handleToggleLike,
+    handleToggleBookmark,
+    handleToggleRepost,
+    handlePostShared,
+  } = usePostActions({
+    currentUser: user,
+    shareSync,
+    postSync,
+    onRequireAuth,
+    onActionError: handleActionError,
+    onLikeOptimistic: (postId) =>
+      applyOptimisticToggleInList(posts, setPosts, postId, 'like')?.rollback,
+    onBookmarkOptimistic: (postId) =>
+      applyOptimisticToggleInList(posts, setPosts, postId, 'bookmark')
+        ?.rollback,
+    onRepostOptimistic: (postId, currentlyReposted) =>
+      applyOptimisticToggleInList(
+        posts,
+        setPosts,
+        postId,
+        'repost',
+        currentlyReposted,
+      )?.rollback,
+    onLikeToggled: (postId, res) => {
+      setPosts((prev) =>
+        patchPostInList(prev, postId, {
+          likedByMe: res.liked,
+          likesCount: res.likesCount,
+        }),
+      );
+      onLikeChanged?.(postId, res.liked, res.likesCount);
+    },
+    onBookmarkToggled: (postId, res) => {
+      setPosts((prev) =>
+        patchPostInList(prev, postId, {
+          bookmarkedByMe: res.bookmarked,
+          bookmarksCount: res.bookmarksCount,
+        }),
+      );
+      onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
+    },
+    onRepostToggled: (postId, res) => {
+      setPosts((prev) =>
+        patchPostInList(prev, postId, {
+          repostedByMe: res.reposted,
+          repostsCount: res.repostsCount,
+          quotesCount: res.quotesCount,
+        }),
+      );
+      onToast?.(res.reposted ? '已转发到主页' : '已取消转发');
+    },
+    onShareSynced: (postId, sharesCount) => {
+      setPosts((prev) => patchPostInList(prev, postId, { sharesCount }));
+    },
+    onPostSynced: (postId, patch, pinContext) => {
+      setPosts((prev) => applyPostSyncToList(prev, postId, patch, pinContext));
+    },
+    onPostShared,
+  });
+
+  const handlePollUpdated = React.useCallback(
+    (postId: string, updatedPoll: PollSummary) => {
+      setPosts((prev) =>
+        patchPostInList(prev, postId, {
+          poll: updatedPoll,
+        }),
+      );
+      onPollUpdated?.(postId, updatedPoll);
+    },
+    [onPollUpdated],
+  );
+
+  const postCardAuthorAndSafetyProps = buildPostCardAuthorAndSafetyProps({
+    onAddAuthorToList,
+    onToggleMuteThread: handleToggleMuteThread,
+    onMuteAuthor,
+    onBlockAuthor,
+    onReportPost,
+    onEditPost,
+    onDeleteAndRedraftPost,
+    onDeletePost,
+    onTogglePin,
+    onViewHistory,
+  });
 
   if (loading) {
     return (
@@ -605,12 +807,14 @@ export function CuratedListDetailView({
                       'border-accent/50 bg-accent-soft/50 text-accent-text',
                   )}
                 >
-                  {isPinned ? (
+                  {actionBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : isPinned ? (
                     <PinOff className="h-3.5 w-3.5" />
                   ) : (
                     <Pin className="h-3.5 w-3.5" />
                   )}
-                  {isPinned ? '取消首页固定' : '固定到首页'}
+                  {isPinned ? '已置顶首页' : '置顶到首页'}
                 </Button>
                 {onOpenListManager && (
                   <Button
@@ -767,8 +971,23 @@ export function CuratedListDetailView({
                   key={post.id}
                   post={post}
                   currentUserId={user?.id ?? null}
+                  preferredLanguages={
+                    preferredLanguages ?? user?.preferredLanguages
+                  }
+                  currentUserPinnedCount={
+                    currentUserPinnedCount ?? user?.pinnedPostIds?.length
+                  }
                   onOpen={() => onOpenPost(post.id)}
-                  onToggleLike={handleTogglePostLike}
+                  onToggleLike={handleToggleLike}
+                  onToggleBookmark={handleToggleBookmark}
+                  onManageBookmarkCollections={onManageBookmarkCollections}
+                  onToggleRepost={handleToggleRepost}
+                  onQuotePost={onQuotePost}
+                  onDetachQuote={onDetachQuote}
+                  onRestoreQuote={onRestoreQuote}
+                  onShareViaDm={onShareViaDm}
+                  onPostShared={handlePostShared}
+                  onPollUpdated={handlePollUpdated}
                   onOpenAuthor={(authorId) => onOpenUserProfile(authorId)}
                   onSelectTag={
                     onSelectTag
@@ -780,6 +999,7 @@ export function CuratedListDetailView({
                   }
                   onRequireAuth={onRequireAuth}
                   onToast={onToast}
+                  {...postCardAuthorAndSafetyProps}
                 />
               ))}
               {postsError && <Banner variant="danger">{postsError}</Banner>}

@@ -409,6 +409,7 @@ export function CommunityPage() {
   const [notificationsUnread, setNotificationsUnread] = React.useState(0);
   const [profileRefreshKey, setProfileRefreshKey] = React.useState(0);
   const [bookmarksRefreshKey, setBookmarksRefreshKey] = React.useState(0);
+  const [curatedListRefreshKey, setCuratedListRefreshKey] = React.useState(0);
   const [discoverRefreshKey, setDiscoverRefreshKey] = React.useState(0);
 
   const searchDraftStore = React.useMemo(
@@ -5202,6 +5203,7 @@ export function CommunityPage() {
                       postSync={postSync}
                       discoverTopics={discoverTopics}
                       bookmarksRefreshKey={bookmarksRefreshKey}
+                      curatedListRefreshKey={curatedListRefreshKey}
                       topicsPage={topicsPage}
                       starterPacksPage={starterPacksPage}
                       viewingModerationListId={viewingModerationListId}
@@ -5230,6 +5232,7 @@ export function CommunityPage() {
                         }
                         removePost(deletedId, true);
                         setBookmarksRefreshKey((k) => k + 1);
+                        setCuratedListRefreshKey((k) => k + 1);
                         setProfileRefreshKey((k) => k + 1);
                         setDiscoverRefreshKey((k) => k + 1);
                       }}
@@ -5612,6 +5615,7 @@ export function CommunityPage() {
               }
               removePost(deletedId, true);
               setBookmarksRefreshKey((k) => k + 1);
+              setCuratedListRefreshKey((k) => k + 1);
               setProfileRefreshKey((k) => k + 1);
               setDiscoverRefreshKey((k) => k + 1);
             }}
@@ -5622,6 +5626,7 @@ export function CommunityPage() {
             onOpenCuratedList={goCuratedList}
             onUserListsReplaced={(nextLists, deletedListId) => {
               setUserLists(nextLists);
+              setCuratedListRefreshKey((k) => k + 1);
               if (deletedListId && activeListIdRef.current === deletedListId) {
                 clearActiveList();
               } else if (activeListIdRef.current || sort === 'following') {
@@ -5633,6 +5638,7 @@ export function CommunityPage() {
             onCloseAddToListTarget={() => setAddToListTarget(null)}
             onAddToListChanged={() => {
               void loadUserLists();
+              setCuratedListRefreshKey((k) => k + 1);
               if (activeListIdRef.current || sort === 'following') {
                 feedLoadedKeyRef.current = null;
                 void loadPosts();
