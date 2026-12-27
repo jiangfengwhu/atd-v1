@@ -1,39 +1,53 @@
 import {
   ArrowLeft,
   Ban,
-  Check,
-  Copy,
   Flag,
   Loader2,
   ShieldAlert,
-  UserMinus,
-  UserPlus,
   Users,
   VolumeX,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import {
+  ModerationListCopyLinkButton,
+  ModerationListMemberRow,
+  ModerationListMemberSearchPicker,
+} from '@/components/ModerationListSharedControls';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import type { ReportTarget } from '@/components/ReportDialog';
-import { UserCandidateSearchPicker } from '@/components/UserCandidateSearchPicker';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import { useUserCandidateSearch } from '@/hooks/useUserCandidateSearch';
+import {
+  type ModerationListMembersCopy,
+  useModerationListMembers,
+} from '@/hooks/useModerationListMembers';
+import {
+  applyModerationListSubscriptionPatch,
+  applyModerationListUnsubscribePatch,
+  executeModerationListSubscribe,
+  executeModerationListUnsubscribe,
+  useModerationListShareLink,
+} from '@/hooks/useModerationListShareLink';
 import {
   ApiError,
   api,
-  type MentionCandidateItem,
   type ModerationListActionMode,
   type ModerationListItem,
-  type ModerationListMemberItem,
   type UserProfile,
 } from '@/lib/api';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
-import { buildModerationListHref } from '@/lib/routes';
-import { emitSafetySync } from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
 
 const MEMBERS_PAGE_SIZE = 20;
+
+const DETAIL_MEMBERS_COPY: ModerationListMembersCopy = {
+  loadMoreError: '加载更多成员失败',
+  addAlreadyMember: (nickname) => `${nickname} 已在名单中`,
+  addSuccess: (nickname) => `已将 ${nickname} 加入名单`,
+  removeSuccess: (nickname) => `已将 ${nickname} 移出名单`,
+  removeSuccessTone: 'info',
+};
 
 export interface ModerationListDetailViewProps {
   listId: string;
@@ -58,27 +72,52 @@ export function ModerationListDetailView({
   const [notFound, setNotFound] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [list, setList] = React.useState<ModerationListItem | null>(null);
-  const [members, setMembers] = React.useState<ModerationListMemberItem[]>([]);
-  const [membersTotal, setMembersTotal] = React.useState(0);
-  const [hasMore, setHasMore] = React.useState(false);
-  const [loadingMore, setLoadingMore] = React.useState(false);
   const [subBusy, setSubBusy] = React.useState(false);
-  const [copied, setCopied] = React.useState(false);
+  const detailSeqRef = React.useRef(0);
 
-  // Owner quick add member state
-  const [memberBusyId, setMemberBusyId] = React.useState<string | null>(null);
+  const { isCopied, copyShareLink } = useModerationListShareLink({
+    onToast,
+    successMessage: '已复制公开治理名单链接',
+    resetKey: listId,
+  });
+
+  const handleMembersCountChange = React.useCallback(
+    (_targetListId: string, membersCount: number) => {
+      setList((prev) => (prev ? { ...prev, membersCount } : prev));
+    },
+    [],
+  );
+
   const {
-    query: searchQuery,
-    setQuery: setSearchQuery,
-    results: searchResults,
+    members,
+    membersTotal,
+    membersHasMore: hasMore,
+    membersLoadingMore: loadingMore,
+    memberBusyId,
+    isCandidateMember,
+    searchQuery,
+    setSearchQuery,
+    searchResults,
     searching,
-    error: searchError,
-    reset: resetSearch,
-  } = useUserCandidateSearch({
-    enabled: Boolean(list?.isOwner),
+    searchError,
+    hydrateMembers,
+    loadMoreMembers: handleLoadMoreMembers,
+    handleAddMember,
+    handleRemoveMember,
+  } = useModerationListMembers({
+    listId,
+    pageSize: MEMBERS_PAGE_SIZE,
+    autoLoad: false,
+    searchEnabled: Boolean(list?.isOwner),
+    canManage: Boolean(list?.isOwner),
+    copy: DETAIL_MEMBERS_COPY,
+    onMembersCountChange: handleMembersCountChange,
+    onError: setError,
+    onToast,
   });
 
   const loadDetail = React.useCallback(async () => {
+    const seq = ++detailSeqRef.current;
     setLoading(true);
     setNotFound(false);
     setError(null);
@@ -90,11 +129,15 @@ export function ModerationListDetailView({
           offset: 0,
         }),
       ]);
+      if (detailSeqRef.current !== seq) return;
       setList(detailRes.list);
-      setMembers(membersRes.members);
-      setMembersTotal(membersRes.total);
-      setHasMore(membersRes.hasMore);
+      hydrateMembers({
+        members: membersRes.members,
+        total: membersRes.total,
+        hasMore: membersRes.hasMore,
+      });
     } catch (err) {
+      if (detailSeqRef.current !== seq) return;
       if (err instanceof ApiError && err.status === 404) {
         setNotFound(true);
         setList(null);
@@ -104,9 +147,11 @@ export function ModerationListDetailView({
         );
       }
     } finally {
-      setLoading(false);
+      if (detailSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
-  }, [listId]);
+  }, [listId, hydrateMembers]);
 
   const viewerId = user?.id ?? null;
 
@@ -115,172 +160,54 @@ export function ModerationListDetailView({
     void loadDetail();
   }, [loadDetail, viewerId]);
 
-  React.useEffect(() => {
-    void listId;
-    resetSearch();
-  }, [listId, resetSearch]);
-
-  const handleLoadMoreMembers = async () => {
-    if (loadingMore || !hasMore) return;
-    setLoadingMore(true);
-    try {
-      const res = await api.listModerationListMembers(listId, {
-        limit: MEMBERS_PAGE_SIZE,
-        offset: members.length,
-      });
-      setMembers((prev) => {
-        const seen = new Set(prev.map((m) => m.id));
-        return [...prev, ...res.members.filter((m) => !seen.has(m.id))];
-      });
-      setMembersTotal(res.total);
-      setHasMore(res.hasMore);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : '加载更多成员失败');
-    } finally {
-      setLoadingMore(false);
-    }
-  };
-
   const handleSubscribe = async (mode: ModerationListActionMode) => {
     if (!list || subBusy) return;
-    if (!user) {
-      onRequireAuth(() => {
-        void handleSubscribe(mode);
-      });
-      return;
-    }
-    setSubBusy(true);
-    setError(null);
-    const wasSubscribed = Boolean(list.subscription);
-    try {
-      const res = await api.subscribeModerationList(list.id, mode);
-      setList((prev) =>
-        prev
-          ? {
-              ...prev,
-              subscribersCount: res.subscribersCount,
-              subscription: {
-                actionMode: res.actionMode,
-                createdAt: res.createdAt,
-                updatedAt: res.updatedAt,
-              },
-            }
-          : prev,
-      );
-      emitSafetySync({
-        userId: '',
-        action: wasSubscribed
-          ? 'moderation_list_update'
-          : 'moderation_list_subscribe',
-        moderationListId: list.id,
-        actionMode: mode,
-      });
-      onToast?.(
-        mode === 'block'
-          ? `已订阅「${list.name}」并启用拉黑模式`
-          : `已订阅「${list.name}」并启用静音模式`,
-        'success',
-      );
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : '订阅治理名单失败');
-    } finally {
-      setSubBusy(false);
-    }
+    await executeModerationListSubscribe({
+      list,
+      mode,
+      isAuthenticated: Boolean(user),
+      onRequireAuth,
+      fallbackErrorMessage: '订阅治理名单失败',
+      onBeforeRequest: () => {
+        setSubBusy(true);
+        setError(null);
+      },
+      onSuccess: (res) => {
+        setList((prev) =>
+          prev ? applyModerationListSubscriptionPatch(prev, res) : prev,
+        );
+        onToast?.(
+          mode === 'block'
+            ? `已订阅「${list.name}」并启用拉黑模式`
+            : `已订阅「${list.name}」并启用静音模式`,
+          'success',
+        );
+      },
+      onError: setError,
+      onFinally: () => setSubBusy(false),
+    });
   };
 
   const handleUnsubscribe = async () => {
     if (!list || subBusy || !user) return;
-    setSubBusy(true);
-    setError(null);
-    try {
-      const res = await api.unsubscribeModerationList(list.id);
-      setList((prev) =>
-        prev
-          ? {
-              ...prev,
-              subscribersCount: res.subscribersCount,
-              subscription: null,
-            }
-          : prev,
-      );
-      emitSafetySync({
-        userId: '',
-        action: 'moderation_list_unsubscribe',
-        moderationListId: list.id,
-      });
-      onToast?.(`已退订治理名单「${list.name}」`, 'info');
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : '退订治理名单失败');
-    } finally {
-      setSubBusy(false);
-    }
+    await executeModerationListUnsubscribe({
+      list,
+      isAuthenticated: Boolean(user),
+      fallbackErrorMessage: '退订治理名单失败',
+      onBeforeRequest: () => {
+        setSubBusy(true);
+        setError(null);
+      },
+      onSuccess: (res) => {
+        setList((prev) =>
+          prev ? applyModerationListUnsubscribePatch(prev, res) : prev,
+        );
+        onToast?.(`已退订治理名单「${list.name}」`, 'info');
+      },
+      onError: setError,
+      onFinally: () => setSubBusy(false),
+    });
   };
-
-  const handleCopyShareLink = async () => {
-    if (!list) return;
-    const shareUrl = `${window.location.origin}${buildModerationListHref(list.id)}`;
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-      onToast?.('已复制公开治理名单链接', 'success');
-    } catch {
-      onToast?.(`分享链接：${shareUrl}`, 'info');
-    }
-  };
-
-  const handleAddMember = async (candidate: MentionCandidateItem) => {
-    if (!list?.isOwner || memberBusyId) return;
-    setMemberBusyId(`add:${candidate.id}`);
-    setError(null);
-    try {
-      const res = await api.addModerationListMember(list.id, candidate.id);
-      if (!res.alreadyMember) {
-        setMembers((prev) => [
-          res.member,
-          ...prev.filter((m) => m.id !== res.member.id),
-        ]);
-      }
-      setMembersTotal(res.membersCount);
-      setList((prev) =>
-        prev ? { ...prev, membersCount: res.membersCount } : prev,
-      );
-      onToast?.(
-        res.alreadyMember
-          ? `${candidate.nickname} 已在名单中`
-          : `已将 ${candidate.nickname} 加入名单`,
-        'success',
-      );
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : '添加成员失败');
-    } finally {
-      setMemberBusyId(null);
-    }
-  };
-
-  const handleRemoveMember = async (member: ModerationListMemberItem) => {
-    if (!list?.isOwner || memberBusyId) return;
-    setMemberBusyId(`rem:${member.id}`);
-    setError(null);
-    try {
-      const res = await api.removeModerationListMember(list.id, member.id);
-      setMembers((prev) => prev.filter((m) => m.id !== member.id));
-      setMembersTotal(res.membersCount);
-      setList((prev) =>
-        prev ? { ...prev, membersCount: res.membersCount } : prev,
-      );
-      onToast?.(`已将 ${member.nickname} 移出名单`, 'info');
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : '移除成员失败');
-    } finally {
-      setMemberBusyId(null);
-    }
-  };
-
-  const memberIds = React.useMemo(
-    () => new Set(members.map((m) => m.id)),
-    [members],
-  );
 
   return (
     <div
@@ -302,26 +229,15 @@ export function ModerationListDetailView({
 
         {list && (
           <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              data-testid="moderation-detail-copy-link-btn"
-              onClick={() => void handleCopyShareLink()}
+            <ModerationListCopyLinkButton
+              copied={isCopied(list.id)}
+              onClick={() => void copyShareLink(list.id)}
+              idleLabel="复制分享链接"
+              copiedLabel="已复制链接"
+              testId="moderation-detail-copy-link-btn"
               className="h-8 rounded-full px-3 text-xs"
-            >
-              {copied ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-success" />
-                  已复制链接
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5" />
-                  复制分享链接
-                </>
-              )}
-            </Button>
+              iconClassName="h-3.5 w-3.5"
+            />
             {user && !list.isOwner && onReportTarget && (
               <Button
                 type="button"
@@ -557,12 +473,15 @@ export function ModerationListDetailView({
               <div className="text-xs font-bold text-ink-primary">
                 添加成员到治理名单
               </div>
-              <UserCandidateSearchPicker
+              <ModerationListMemberSearchPicker
                 query={searchQuery}
                 onQueryChange={setSearchQuery}
                 results={searchResults}
                 searching={searching}
                 error={searchError}
+                isCandidateMember={isCandidateMember}
+                memberBusyId={memberBusyId}
+                onAddMember={(candidate) => void handleAddMember(candidate)}
                 placeholder="输入昵称搜索并添加账号（不会通知对方）"
                 loadingText="正在搜索..."
                 emptyText="未找到匹配账号"
@@ -571,33 +490,7 @@ export function ModerationListDetailView({
                 inputClassName="h-8 pl-8 text-xs"
                 listClassName="space-y-1.5"
                 rowClassName="rounded-xl px-3 py-2"
-                onSelectCandidate={(candidate) => {
-                  if (
-                    memberIds.has(candidate.id) ||
-                    memberBusyId === `add:${candidate.id}`
-                  ) {
-                    return;
-                  }
-                  void handleAddMember(candidate);
-                }}
-                renderAction={(candidate) => {
-                  const alreadyIn = memberIds.has(candidate.id);
-                  return (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={
-                        alreadyIn || memberBusyId === `add:${candidate.id}`
-                      }
-                      onClick={() => void handleAddMember(candidate)}
-                      className="h-7 shrink-0 px-2.5 text-xs"
-                    >
-                      <UserPlus className="h-3 w-3" />
-                      {alreadyIn ? '已在名单' : '添加'}
-                    </Button>
-                  );
-                }}
+                actionButtonClassName="h-7 shrink-0 px-2.5 text-xs"
               />
             </section>
           )}
@@ -621,53 +514,21 @@ export function ModerationListDetailView({
                 className="space-y-2"
               >
                 {members.map((member) => (
-                  <li
+                  <ModerationListMemberRow
                     key={member.id}
-                    data-testid={`moderation-detail-member-${member.id}`}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onOpenUserProfile(member.id)}
-                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left hover:underline"
-                    >
-                      <AvatarBadge
-                        nickname={member.nickname}
-                        seed={member.avatarSeed}
-                        avatarUrl={member.avatarUrl}
-                        size="sm"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-xs font-semibold text-ink-primary">
-                            {member.nickname}
-                          </span>
-                          {member.isOfficial && (
-                            <OfficialBadge label={member.officialBadge} />
-                          )}
-                        </div>
-                        {member.bio && (
-                          <p className="truncate text-[11px] text-ink-muted">
-                            {member.bio}
-                          </p>
-                        )}
-                      </div>
-                    </button>
-
-                    {list.isOwner && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={memberBusyId === `rem:${member.id}`}
-                        onClick={() => void handleRemoveMember(member)}
-                        className="h-7 shrink-0 px-2 text-xs text-danger-fg hover:bg-danger-bg"
-                      >
-                        <UserMinus className="h-3.5 w-3.5" />
-                        移除
-                      </Button>
-                    )}
-                  </li>
+                    member={member}
+                    onOpenUser={onOpenUserProfile}
+                    canRemove={list.isOwner}
+                    removing={memberBusyId === `rem:${member.id}`}
+                    onRemove={(target) => void handleRemoveMember(target)}
+                    showBio
+                    rowTestId={`moderation-detail-member-${member.id}`}
+                    rowClassName="flex items-center justify-between gap-3 rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5"
+                    profileButtonClassName="flex min-w-0 flex-1 items-center gap-2.5 text-left hover:underline"
+                    nicknameClassName="truncate text-xs font-semibold text-ink-primary"
+                    removeButtonClassName="h-7 shrink-0 px-2 text-xs text-danger-fg hover:bg-danger-bg"
+                    removeIconClassName="h-3.5 w-3.5"
+                  />
                 ))}
               </ul>
             )}
