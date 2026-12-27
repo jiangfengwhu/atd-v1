@@ -284,4 +284,37 @@ describe('createPushAlertsController', () => {
     assert.equal(controller.toggle('dm'), true);
     assert.equal(saveCalls, 1);
   });
+
+  it('invokes onCommitted before onStateChange when a save succeeds', async () => {
+    const events: string[] = [];
+    const deferred = createDeferred<PushAlerts>();
+
+    const controller = createPushAlertsController({
+      initialAlerts: DEFAULT_PUSH_ALERTS,
+      saveAlert: () => deferred.promise,
+      onCommitted: (alerts) => {
+        events.push(`committed:dm=${String(alerts.dm)}`);
+      },
+      onStateChange: (state) => {
+        events.push(
+          `state:dm=${String(state.alerts.dm)}:saving=${String(Boolean(state.savingKeys.dm))}`,
+        );
+      },
+    });
+
+    assert.equal(controller.toggle('dm'), true);
+    assert.deepEqual(events, ['state:dm=false:saving=true']);
+
+    deferred.resolve({
+      ...DEFAULT_PUSH_ALERTS,
+      dm: false,
+    });
+    await flushMicrotasks();
+
+    assert.deepEqual(events, [
+      'state:dm=false:saving=true',
+      'committed:dm=false',
+      'state:dm=false:saving=false',
+    ]);
+  });
 });
