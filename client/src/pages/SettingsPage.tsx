@@ -121,6 +121,8 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
   const [authDialogOpen, setAuthDialogOpen] = React.useState(false);
   const [profileDirty, setProfileDirty] = React.useState(false);
   const [profileBusy, setProfileBusy] = React.useState(false);
+  const [securityUnsavedRecoveryCodes, setSecurityUnsavedRecoveryCodes] =
+    React.useState(false);
   const [pendingNavigationPath, setPendingNavigationPath] = React.useState<
     string | null
   >(null);
@@ -220,6 +222,14 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
     if (activeSection !== 'profile' || !user) {
       setProfileDirty(false);
       setProfileBusy(false);
+    }
+    if (activeSection !== 'security' || !user) {
+      setSecurityUnsavedRecoveryCodes(false);
+    }
+    if (
+      !user ||
+      (activeSection !== 'profile' && activeSection !== 'security')
+    ) {
       setPendingNavigationPath(null);
     }
   }, [activeSection, user]);
@@ -233,9 +243,13 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
         setPendingNavigationPath(nextPath);
         return;
       }
+      if (activeSection === 'security' && securityUnsavedRecoveryCodes) {
+        setPendingNavigationPath(nextPath);
+        return;
+      }
       navigateToPath(nextPath);
     },
-    [activeSection, profileBusy, profileDirty],
+    [activeSection, profileBusy, profileDirty, securityUnsavedRecoveryCodes],
   );
 
   const handleSelectSection = (section: SettingsSectionId) => {
@@ -252,10 +266,14 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
     const targetPath = pendingNavigationPath;
     setPendingNavigationPath(null);
     setProfileDirty(false);
+    setSecurityUnsavedRecoveryCodes(false);
     if (targetPath) {
       navigateToPath(targetPath);
     }
   }, [pendingNavigationPath]);
+
+  const isSecurityRecoveryGuard =
+    activeSection === 'security' && securityUnsavedRecoveryCodes;
 
   return (
     <div
@@ -529,6 +547,9 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                         }
                       }}
                       onOpenDataExport={() => handleSelectSection('export')}
+                      onUnsavedRecoveryCodesChange={
+                        setSecurityUnsavedRecoveryCodes
+                      }
                       onNotify={(msg, tone = 'info') => showToast(msg, tone)}
                     />
                   )}
@@ -735,11 +756,23 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
             setPendingNavigationPath(null);
           }
         }}
-        testId="settings-profile-discard-dialog"
-        title="放弃未保存的个人资料更改？"
-        description="你对个人资料所做的修改（含已上传待保存的头像或封面）尚未保存，离开当前页面后这些更改将被丢弃。"
-        cancelLabel="继续编辑"
-        confirmLabel="放弃更改"
+        testId={
+          isSecurityRecoveryGuard
+            ? 'settings-security-recovery-discard-dialog'
+            : 'settings-profile-discard-dialog'
+        }
+        title={
+          isSecurityRecoveryGuard
+            ? '尚未备份一次性备用恢复码'
+            : '放弃未保存的个人资料更改？'
+        }
+        description={
+          isSecurityRecoveryGuard
+            ? '尚未复制或下载恢复码，离开安全中心后将无法再次查看这些一次性备用恢复码。建议先返回保存。'
+            : '你对个人资料所做的修改（含已上传待保存的头像或封面）尚未保存，离开当前页面后这些更改将被丢弃。'
+        }
+        cancelLabel={isSecurityRecoveryGuard ? '返回保存' : '继续编辑'}
+        confirmLabel={isSecurityRecoveryGuard ? '仍要离开' : '放弃更改'}
         variant="destructive"
         onConfirm={handleConfirmDiscardNavigation}
       />
