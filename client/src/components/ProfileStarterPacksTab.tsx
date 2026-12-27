@@ -1,4 +1,3 @@
-import * as Tabs from '@radix-ui/react-tabs';
 import {
   Check,
   Copy,
@@ -184,8 +183,7 @@ export function ProfileStarterPacksTab({
   };
 
   return (
-    <Tabs.Content
-      value="starter-packs"
+    <div
       data-testid="profile-starter-packs-panel"
       className="space-y-4 outline-none"
     >
@@ -435,6 +433,6 @@ export function ProfileStarterPacksTab({
         onConfirm={handleConfirmDelete}
         testId="profile-starter-pack-delete-confirm-dialog"
       />
-    </Tabs.Content>
+    </div>
   );
 }

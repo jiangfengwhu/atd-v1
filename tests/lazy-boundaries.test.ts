@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { Writable } from 'node:stream';
 import { describe, it } from 'node:test';
@@ -313,7 +314,7 @@ describe('LazyActionMenu shared lazy boundary & three-view coverage invariants',
     assert.match(postDetailSource, /<LazySafetyActionMenu\b/);
   });
 
-  it('wraps all 7 dialogs and 2 inline modules in ProfileView and delegates its lazy safety menu to LazyActionMenu', () => {
+  it('wraps all 11 dialogs and 2 inline tab modules in ProfileView, removes static Radix/Dialog imports, and delegates its lazy safety menu to LazyActionMenu', () => {
     const dialogBoundaryCount = (
       profileViewSource.match(/<LazyDialogBoundary\b/g) ?? []
     ).length;
@@ -324,9 +325,25 @@ describe('LazyActionMenu shared lazy boundary & three-view coverage invariants',
       profileViewSource.match(/<React\.Suspense\b/g) ?? []
     ).length;
 
-    assert.equal(dialogBoundaryCount, 7);
+    assert.equal(dialogBoundaryCount, 11);
     assert.equal(sectionBoundaryCount, 2);
     assert.equal(rawSuspenseCount, 0);
+    assert.doesNotMatch(
+      profileViewSource,
+      /from\s+['"]@radix-ui\/react-tabs['"]/,
+      'ProfileView.tsx must not statically import @radix-ui/react-tabs',
+    );
+    assert.doesNotMatch(
+      profileViewSource,
+      /from\s+['"]@\/components\/ui\/dialog['"]/,
+      'ProfileView.tsx must not statically import @/components/ui/dialog',
+    );
+    assert.match(profileViewSource, /role="tablist"/);
+    assert.match(profileViewSource, /role="tab"/);
+    assert.match(profileViewSource, /role="tabpanel"/);
+    assert.match(profileViewSource, /<LazyProfileFollowsDialog\b/);
+    assert.match(profileViewSource, /<LazyProfileFeaturedTagsDialog\b/);
+    assert.match(profileViewSource, /<LazyProfileEndorsedAccountsDialog\b/);
     assert.match(profileViewSource, /from '@\/components\/LazyActionMenu'/);
     assert.match(profileViewSource, /<LazySafetyActionMenu\b/);
     // Preserves ImageCropDialog object URL cleanup in onClose
@@ -635,5 +652,117 @@ describe('Composer, editor, lightbox, feed poll & mention hover lazy boundaries'
     );
     assert.match(degradedHtml, /data-testid="mention-idle-span"/);
     assert.match(degradedHtml, /href="\/users\/user-99"/);
+  });
+});
+
+function findForbiddenProfileViewStaticDeps(
+  assetsDir: string,
+  entryChunkName: string,
+  forbiddenPrefixes: ReadonlyArray<string> = ['vendor-radix-', 'dialog-'],
+): Array<{ from: string; imported: string }> {
+  const staticImportRe = /import\s*[^"']*from\s*["']\.\/([^"']+)["']/g;
+  const visited = new Set<string>();
+  const queue = [entryChunkName];
+  const violations: Array<{ from: string; imported: string }> = [];
+
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || visited.has(current)) continue;
+    visited.add(current);
+    const currentPath = path.join(assetsDir, current);
+    if (!fs.existsSync(currentPath)) continue;
+    const content = fs.readFileSync(currentPath, 'utf8');
+    for (const match of content.matchAll(staticImportRe)) {
+      const importedFile = match[1];
+      if (forbiddenPrefixes.some((prefix) => importedFile.startsWith(prefix))) {
+        violations.push({ from: current, imported: importedFile });
+      }
+      if (!visited.has(importedFile)) {
+        queue.push(importedFile);
+      }
+    }
+  }
+  return violations;
+}
+
+describe('ProfileView build artifact static dependency regression guard', () => {
+  it('flags transitive static imports of vendor-radix or dialog chunks when regressed', () => {
+    const tmpDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'profile-view-static-dep-test-'),
+    );
+    try {
+      fs.writeFileSync(
+        path.join(tmpDir, 'ProfileView-test.js'),
+        'import { x } from "./helper-test.js"; console.log(x);',
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'helper-test.js'),
+        'import { Dialog } from "./dialog-test.js"; import * as R from "./vendor-radix-test.js"; export const x = [Dialog, R];',
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'dialog-test.js'),
+        'export const Dialog = {};',
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'vendor-radix-test.js'),
+        'export const Root = {};',
+      );
+
+      const violations = findForbiddenProfileViewStaticDeps(
+        tmpDir,
+        'ProfileView-test.js',
+      );
+      assert.deepEqual(violations, [
+        { from: 'helper-test.js', imported: 'dialog-test.js' },
+        { from: 'helper-test.js', imported: 'vendor-radix-test.js' },
+      ]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies built ProfileView-*.js static dependency graph excludes vendor-radix-*.js and dialog-*.js', () => {
+    const assetsDir = path.join(repoRoot, 'dist', 'client', 'assets');
+    if (!fs.existsSync(assetsDir)) {
+      return;
+    }
+    const assetFiles = fs
+      .readdirSync(assetsDir)
+      .filter((name) => name.endsWith('.js'));
+    const profileViewChunk = assetFiles.find((name) =>
+      name.startsWith('ProfileView-'),
+    );
+    assert.ok(
+      profileViewChunk,
+      'Expected built ProfileView-*.js chunk in dist/client/assets',
+    );
+
+    const violations = findForbiddenProfileViewStaticDeps(
+      assetsDir,
+      profileViewChunk,
+      [
+        'vendor-radix-',
+        'dialog-',
+        'ProfileFollowsDialog-',
+        'ProfileFeaturedTagsDialog-',
+        'ProfileEndorsedAccountsDialog-',
+      ],
+    );
+    assert.deepEqual(
+      violations,
+      [],
+      `ProfileView static dependency graph must not include Radix/Dialog or lazy profile dialogs, found: ${JSON.stringify(violations)}`,
+    );
+
+    for (const expectedLazyPrefix of [
+      'ProfileFollowsDialog-',
+      'ProfileFeaturedTagsDialog-',
+      'ProfileEndorsedAccountsDialog-',
+    ]) {
+      assert.ok(
+        assetFiles.some((name) => name.startsWith(expectedLazyPrefix)),
+        `Expected split lazy chunk starting with ${expectedLazyPrefix}`,
+      );
+    }
   });
 });

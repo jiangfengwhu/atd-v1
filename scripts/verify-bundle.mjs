@@ -86,6 +86,9 @@ const LAZY_PROFILE_VIEW_CHUNK_PREFIXES = [
   'ConfirmDialog-',
   'FeaturedTagsManager-',
   'MuteOptionsDialog-',
+  'ProfileEndorsedAccountsDialog-',
+  'ProfileFeaturedTagsDialog-',
+  'ProfileFollowsDialog-',
   'ProfileQrShareDialog-',
   'ReportDialog-',
   'SafetyActionMenu-',
@@ -432,7 +435,7 @@ while (postDetailQueue.length > 0) {
   }
 }
 
-// Verify static import graph starting from ProfileView never statically imports UserHoverCard or its 6 lazy-loaded dialogs/menus
+// Verify static import graph starting from ProfileView never statically imports vendor-radix, dialog, UserHoverCard, or its lazy-loaded dialogs/menus
 const profileViewFile = assetFiles.find((f) => f.startsWith('ProfileView-'));
 const profileViewStats = getChunkStats(path.join(assetsDir, profileViewFile));
 const visitedProfileViewChunks = new Set();
@@ -446,6 +449,16 @@ while (profileViewQueue.length > 0) {
   const currentStats = getChunkStats(currentPath);
   for (const match of currentStats.content.matchAll(staticImportRe)) {
     const importedFile = match[1];
+    if (importedFile.startsWith('vendor-radix-')) {
+      fail(
+        `ProfileView static graph chunk ${current} statically imports ${importedFile}. Radix UI must be lazy-loaded on demand.`,
+      );
+    }
+    if (importedFile.startsWith('dialog-')) {
+      fail(
+        `ProfileView static graph chunk ${current} statically imports ${importedFile}. Dialog shell must be lazy-loaded on demand.`,
+      );
+    }
     const matchedLazyPrefix = LAZY_PROFILE_VIEW_CHUNK_PREFIXES.find((prefix) =>
       importedFile.startsWith(prefix),
     );
