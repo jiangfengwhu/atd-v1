@@ -1,8 +1,54 @@
 import { extractHashtagsFromContent } from '@shared/hashtags';
 import { ArrowUpRight, Globe, Hash, Link2 } from 'lucide-react';
 import * as React from 'react';
-import { LinkPreview } from '@/components/LinkPreview';
-import { getPrimaryPreviewUrl, parseUrlMeta } from '@/lib/urlParser';
+import { getCachedLinkPreview, LinkPreview } from '@/components/LinkPreview';
+import {
+  getPrimaryPreviewUrl,
+  isLikelyImageUrl,
+  parseUrlMeta,
+} from '@/lib/urlParser';
+
+export const COMPOSER_LINK_PREVIEW_DEBOUNCE_MS = 400;
+
+export function shouldSkipLinkPreviewDebounce(url: string | null): boolean {
+  if (!url) return true;
+  if (isLikelyImageUrl(url)) return true;
+  return getCachedLinkPreview(url) !== null;
+}
+
+export interface LinkPreviewDebouncer {
+  schedule: (url: string | null) => void;
+  cancel: () => void;
+}
+
+export function createLinkPreviewDebouncer(
+  onCommit: (url: string | null) => void,
+  delayMs = COMPOSER_LINK_PREVIEW_DEBOUNCE_MS,
+): LinkPreviewDebouncer {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const cancel = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  return {
+    schedule(url: string | null) {
+      cancel();
+      if (shouldSkipLinkPreviewDebounce(url)) {
+        onCommit(url);
+        return;
+      }
+      timer = setTimeout(() => {
+        timer = null;
+        onCommit(url);
+      }, delayMs);
+    },
+    cancel,
+  };
+}
 
 export interface ComposerLinkPreviewControlProps {
   detectedUrls?: string[];
@@ -39,8 +85,22 @@ export function ComposerLinkPreviewControl({
   dismissedText = '已关闭链接预览卡片',
   className,
 }: ComposerLinkPreviewControlProps) {
-  const handleDismiss = onDismiss ?? (() => onHideChange?.(true));
-  const handleRestore = onRestore ?? (() => onHideChange?.(false));
+  const handleDismiss = () => {
+    if (disabled) return;
+    if (onDismiss) {
+      onDismiss();
+    } else {
+      onHideChange?.(true);
+    }
+  };
+  const handleRestore = () => {
+    if (disabled) return;
+    if (onRestore) {
+      onRestore();
+    } else {
+      onHideChange?.(false);
+    }
+  };
   const extractedTags = React.useMemo(
     () =>
       showExtractedTags && content ? extractHashtagsFromContent(content) : [],
@@ -55,6 +115,28 @@ export function ComposerLinkPreviewControl({
     if (url !== undefined) return url;
     return content ? getPrimaryPreviewUrl(content) : null;
   }, [canShowLinkPreview, url, content]);
+
+  const skipDebounce = shouldSkipLinkPreviewDebounce(resolvedUrl);
+  const [debouncedUrl, setDebouncedUrl] = React.useState<string | null>(() =>
+    skipDebounce ? resolvedUrl : null,
+  );
+
+  React.useEffect(() => {
+    const debouncer = createLinkPreviewDebouncer((committedUrl) => {
+      setDebouncedUrl(committedUrl);
+    });
+    debouncer.schedule(resolvedUrl);
+    return () => {
+      debouncer.cancel();
+    };
+  }, [resolvedUrl]);
+
+  const effectiveDebouncedUrl = skipDebounce ? resolvedUrl : debouncedUrl;
+  const isDebouncing =
+    Boolean(resolvedUrl) &&
+    !skipDebounce &&
+    effectiveDebouncedUrl !== resolvedUrl;
+  const previewUrl = effectiveDebouncedUrl ?? resolvedUrl;
 
   if (
     extractedTags.length === 0 &&
@@ -133,19 +215,23 @@ export function ComposerLinkPreviewControl({
                 data-testid={restoreTestId}
                 disabled={disabled}
                 onClick={handleRestore}
-                className="shrink-0 font-semibold text-accent-text hover:underline disabled:opacity-50"
+                className="shrink-0 font-semibold text-accent-text hover:underline disabled:cursor-not-allowed disabled:opacity-50"
               >
                 恢复链接预览卡片
               </button>
             </div>
           ) : (
             <div data-testid={previewTestId}>
-              <LinkPreview
-                url={resolvedUrl}
-                compact
-                onDismiss={handleDismiss}
-                dismissLabel="关闭链接预览卡片"
-              />
+              {previewUrl && (
+                <LinkPreview
+                  url={previewUrl}
+                  compact
+                  deferFetch={isDebouncing}
+                  onDismiss={handleDismiss}
+                  dismissDisabled={disabled}
+                  dismissLabel="关闭链接预览卡片"
+                />
+              )}
             </div>
           )}
         </div>

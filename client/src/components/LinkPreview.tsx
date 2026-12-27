@@ -1,9 +1,9 @@
-import { ArrowUpRight, Globe, Link2, X } from 'lucide-react';
+import { ArrowUpRight, Globe, Link2, Loader2, X } from 'lucide-react';
 import * as React from 'react';
 import { buildUrlPreviewSummary } from '@/lib/urlParser';
 import { cn } from '@/lib/utils';
 
-interface LinkPreviewMeta {
+export interface LinkPreviewMeta {
   title: string;
   description: string;
   imageUrl: string;
@@ -12,11 +12,65 @@ interface LinkPreviewMeta {
   resolved: boolean;
 }
 
+interface ClientPreviewCacheEntry {
+  meta: LinkPreviewMeta;
+  expiresAt: number;
+}
+
 const MAX_CONCURRENT_LINK_PREVIEWS = 4;
 const LINK_PREVIEW_ROOT_MARGIN = '200px 0px';
 
-const clientPreviewCache = new Map<string, LinkPreviewMeta>();
+export const CLIENT_PREVIEW_CACHE_MAX = 200;
+export const CLIENT_PREVIEW_CACHE_TTL_MS = 10 * 60 * 1000;
+export const CLIENT_PREVIEW_FALLBACK_CACHE_TTL_MS = 60 * 1000;
+
+const clientPreviewCache = new Map<string, ClientPreviewCacheEntry>();
 const inFlightRequests = new Map<string, Promise<LinkPreviewMeta | null>>();
+
+export function getCachedLinkPreview(
+  url: string,
+  now = Date.now(),
+): LinkPreviewMeta | null {
+  const entry = clientPreviewCache.get(url);
+  if (!entry) return null;
+  if (entry.expiresAt <= now) {
+    clientPreviewCache.delete(url);
+    return null;
+  }
+  clientPreviewCache.delete(url);
+  clientPreviewCache.set(url, entry);
+  return entry.meta;
+}
+
+export function setCachedLinkPreview(
+  url: string,
+  meta: LinkPreviewMeta,
+  now = Date.now(),
+): void {
+  const ttlMs = meta.resolved
+    ? CLIENT_PREVIEW_CACHE_TTL_MS
+    : CLIENT_PREVIEW_FALLBACK_CACHE_TTL_MS;
+  if (clientPreviewCache.has(url)) {
+    clientPreviewCache.delete(url);
+  }
+  clientPreviewCache.set(url, {
+    meta,
+    expiresAt: now + ttlMs,
+  });
+  while (clientPreviewCache.size > CLIENT_PREVIEW_CACHE_MAX) {
+    const oldestKey = clientPreviewCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    clientPreviewCache.delete(oldestKey);
+  }
+}
+
+export function clearClientLinkPreviewCache(): void {
+  clientPreviewCache.clear();
+}
+
+export function getClientLinkPreviewCacheSize(): number {
+  return clientPreviewCache.size;
+}
 
 interface PreviewSubscriber {
   cancelled: boolean;
@@ -105,7 +159,7 @@ function startLinkPreviewFetch(url: string): Promise<LinkPreviewMeta | null> {
         siteName: typeof data.siteName === 'string' ? data.siteName : '',
         host: typeof data.host === 'string' ? data.host : '',
       };
-      clientPreviewCache.set(url, meta);
+      setCachedLinkPreview(url, meta);
       return meta;
     })
     .catch(() => null)
@@ -130,7 +184,7 @@ function pumpLinkPreviewQueue(): void {
 
     if (task.subscribers.size === 0) continue;
 
-    const cached = clientPreviewCache.get(task.url);
+    const cached = getCachedLinkPreview(task.url);
     if (cached) {
       for (const subscriber of task.subscribers) {
         if (!subscriber.cancelled) {
@@ -169,11 +223,11 @@ function removeSubscriberFromPendingTask(
   return true;
 }
 
-function enqueueLinkPreviewMeta(
+export function enqueueLinkPreviewMeta(
   url: string,
   onSettled: (meta: LinkPreviewMeta | null) => void,
 ): PreviewRequestHandle {
-  const cached = clientPreviewCache.get(url);
+  const cached = getCachedLinkPreview(url);
   if (cached) {
     onSettled(cached);
     return {
@@ -227,12 +281,14 @@ function enqueueLinkPreviewMeta(
   };
 }
 
-interface LinkPreviewProps {
+export interface LinkPreviewProps {
   url: string;
   className?: string;
   compact?: boolean;
   onDismiss?: () => void;
   dismissLabel?: string;
+  dismissDisabled?: boolean;
+  deferFetch?: boolean;
 }
 
 export function LinkPreview({
@@ -241,26 +297,33 @@ export function LinkPreview({
   compact = false,
   onDismiss,
   dismissLabel = '关闭链接预览卡片',
+  dismissDisabled = false,
+  deferFetch = false,
 }: LinkPreviewProps) {
   const anchorRef = React.useRef<HTMLAnchorElement | null>(null);
   const summary = React.useMemo(() => buildUrlPreviewSummary(url), [url]);
   const [remoteMeta, setRemoteMeta] = React.useState<LinkPreviewMeta | null>(
-    () => clientPreviewCache.get(url) ?? null,
+    () => getCachedLinkPreview(url),
   );
+  const [isFetching, setIsFetching] = React.useState(false);
   const [imgError, setImgError] = React.useState(false);
   const [imgLoaded, setImgLoaded] = React.useState(false);
 
   React.useEffect(() => {
     setImgError(false);
     setImgLoaded(false);
-    const cached = clientPreviewCache.get(url);
+    const cached = getCachedLinkPreview(url);
     if (cached) {
       setRemoteMeta(cached);
+      setIsFetching(false);
       return;
     }
     setRemoteMeta(null);
 
-    if (summary.isImage) return;
+    if (summary.isImage || deferFetch) {
+      setIsFetching(false);
+      return;
+    }
 
     let unmounted = false;
     let hasLoaded = false;
@@ -275,12 +338,16 @@ export function LinkPreview({
         if (el) {
           unobserveLinkPreviewElement(el);
         }
-        if (!unmounted && meta) {
-          setRemoteMeta(meta);
+        if (!unmounted) {
+          setIsFetching(false);
+          if (meta) {
+            setRemoteMeta(meta);
+          }
         }
       });
       if (!hasLoaded) {
         activeHandle = handle;
+        setIsFetching(true);
       }
     };
 
@@ -291,6 +358,7 @@ export function LinkPreview({
           triggerLoad();
         } else if (activeHandle?.cancelIfQueued()) {
           activeHandle = null;
+          setIsFetching(false);
         }
       });
 
@@ -306,7 +374,9 @@ export function LinkPreview({
         unobserveLinkPreviewElement(el);
       }
     };
-  }, [url, summary.isImage]);
+  }, [url, summary.isImage, deferFetch]);
+
+  const showLoading = !summary.isImage && (deferFetch || isFetching);
 
   const coverImageUrl = !imgError
     ? summary.isImage
@@ -340,6 +410,7 @@ export function LinkPreview({
       onClick={(e) => e.stopPropagation()}
       data-testid="link-preview-card"
       data-preview-url={url}
+      aria-busy={showLoading || undefined}
       className={cn(
         'group/link block w-full overflow-hidden rounded-xl border border-line-subtle bg-surface-subtle text-left transition-colors duration-150 hover:border-accent/50 hover:bg-accent-soft/40',
         compact ? 'h-[96px]' : 'h-[112px]',
@@ -409,6 +480,19 @@ export function LinkPreview({
             <div className="flex items-center gap-1.5 text-[11px] font-medium text-ink-muted">
               <Globe className="h-3 w-3 shrink-0 text-accent-text" />
               <span className="truncate">{displaySite}</span>
+              {showLoading && (
+                <span
+                  data-testid="link-preview-loading"
+                  aria-live="polite"
+                  className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium text-accent-text"
+                >
+                  <Loader2
+                    className="h-3 w-3 animate-spin"
+                    aria-hidden="true"
+                  />
+                  <span>解析中…</span>
+                </span>
+              )}
             </div>
             <p className="line-clamp-1 text-sm font-semibold text-ink-primary transition-colors group-hover/link:text-accent-text">
               {displayTitle}
@@ -442,12 +526,14 @@ export function LinkPreview({
         data-testid="link-preview-dismiss-button"
         aria-label={dismissLabel}
         title={dismissLabel}
+        disabled={dismissDisabled}
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
+          if (dismissDisabled) return;
           onDismiss();
         }}
-        className="absolute right-2 top-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-full border border-line-subtle bg-surface/95 text-ink-muted shadow-sm transition-colors hover:border-line-strong hover:bg-surface-muted hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className="absolute right-2 top-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-full border border-line-subtle bg-surface/95 text-ink-muted shadow-sm transition-colors hover:border-line-strong hover:bg-surface-muted hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
       >
         <X className="h-3.5 w-3.5" />
       </button>
