@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { invalidateSiteNameCache } from '../src/lib/admin-config';
@@ -22,6 +26,76 @@ function createTestApp() {
   app.route('/api/posts', postRoutes);
   app.route('/api/users', userRoutes);
   return app;
+}
+
+interface CapturedQuery {
+  sql: string;
+  params: unknown[];
+}
+
+function createTracingD1(
+  rawDb: D1Database,
+  queries: CapturedQuery[],
+): D1Database {
+  function wrapStmt(
+    stmt: D1PreparedStatement,
+    sql: string,
+    params: unknown[] = [],
+  ): D1PreparedStatement {
+    return new Proxy(stmt, {
+      get(target, prop, receiver) {
+        if (prop === 'bind') {
+          return (...values: unknown[]) =>
+            wrapStmt(target.bind(...values), sql, values);
+        }
+        if (
+          prop === 'first' ||
+          prop === 'all' ||
+          prop === 'run' ||
+          prop === 'raw'
+        ) {
+          return async (...args: unknown[]) => {
+            queries.push({ sql, params });
+            return (target[prop] as (...a: unknown[]) => unknown)(...args);
+          };
+        }
+        if (prop === '__rawStmt') return target;
+        if (prop === '__sql') return sql;
+        if (prop === '__params') return params;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  }
+
+  return new Proxy(rawDb, {
+    get(target, prop, receiver) {
+      if (prop === 'prepare') {
+        return (sql: string) => wrapStmt(target.prepare(sql), sql, []);
+      }
+      if (prop === 'batch') {
+        return async <T = unknown>(
+          statements: D1PreparedStatement[],
+        ): Promise<D1Result<T>[]> => {
+          const rawStatements = statements.map((s) => {
+            const wrapped = s as unknown as {
+              __rawStmt?: D1PreparedStatement;
+              __sql?: string;
+              __params?: unknown[];
+            };
+            queries.push({
+              sql: wrapped.__sql ?? '',
+              params: wrapped.__params ?? [],
+            });
+            return wrapped.__rawStmt ?? s;
+          });
+          return target.batch<T>(rawStatements);
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
 }
 
 async function seedUserWithSession(
@@ -888,5 +962,498 @@ describe('public user lists, subscriptions, isolation & edge SEO', () => {
       { DB: db },
     );
     assert.equal(unsubRes.status, 200);
+  });
+
+  it('uses bounded ulm-driven query without viewer-state LEFT JOINs for guest public list feeds, search, and boundedFallback', async () => {
+    const createRes = await app.request(
+      '/api/lists',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          name: `GuestOpt_${runId}`,
+          visibility: 'public',
+          repliesPolicy: 'list',
+        }),
+      },
+      { DB: db },
+    );
+    assert.equal(createRes.status, 201);
+    const optListId = ((await createRes.json()) as { list: { id: string } })
+      .list.id;
+
+    for (const memberId of [publicMemberId, privateMemberId, mutedMemberId]) {
+      const addRes = await app.request(
+        `/api/lists/${optListId}/members`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ userId: memberId }),
+        },
+        { DB: db },
+      );
+      assert.equal(addRes.status, 200);
+    }
+
+    const optPrefix = `gopt_${runId}`;
+    const unlistedPostId = `${optPrefix}_unlisted`;
+    const searchablePostId = `${optPrefix}_search_hit`;
+    const replyPostId = `${optPrefix}_reply_to_member`;
+    const externalPostId = `${optPrefix}_external_reposted`;
+    const externalPrivRepostTargetId = `${optPrefix}_priv_repost_target`;
+    const searchToken = `NeedleListToken${runId}`;
+    const noiseCount = 400;
+    const extraPostIds = [
+      unlistedPostId,
+      searchablePostId,
+      replyPostId,
+      externalPostId,
+      externalPrivRepostTargetId,
+    ];
+
+    try {
+      // Seed additional posts: unlisted, searchable, reply-to-member, external repost targets
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, created_at, updated_at)
+             VALUES (?, ?, ?, '', '[]', 'unlisted', '2026-12-21T14:00:00.000Z', '2026-12-21T14:00:00.000Z')`,
+          )
+          .bind(
+            unlistedPostId,
+            publicMemberId,
+            `Unlisted member post ${runId}`,
+          ),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, created_at, updated_at)
+             VALUES (?, ?, ?, '', '[]', 'public', '2026-12-21T15:00:00.000Z', '2026-12-21T15:00:00.000Z')`,
+          )
+          .bind(
+            searchablePostId,
+            publicMemberId,
+            `Searchable public list post ${searchToken}`,
+          ),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, parent_post_id, thread_root_id, created_at, updated_at)
+             VALUES (?, ?, ?, '', '[]', 'public', ?, ?, '2026-12-21T15:30:00.000Z', '2026-12-21T15:30:00.000Z')`,
+          )
+          .bind(
+            replyPostId,
+            publicMemberId,
+            `Reply to member ${searchToken}`,
+            `p_pub_${runId}`,
+            `p_pub_${runId}`,
+          ),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, created_at, updated_at)
+             VALUES (?, ?, ?, '', '[]', 'public', '2026-12-21T09:00:00.000Z', '2026-12-21T09:00:00.000Z')`,
+          )
+          .bind(
+            externalPostId,
+            outsiderId,
+            `Outsider post reposted by public member ${runId}`,
+          ),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, created_at, updated_at)
+             VALUES (?, ?, ?, '', '[]', 'public', '2026-12-21T09:30:00.000Z', '2026-12-21T09:30:00.000Z')`,
+          )
+          .bind(
+            externalPrivRepostTargetId,
+            outsiderId,
+            `Outsider post reposted only by private member ${runId}`,
+          ),
+        // Reposts:
+        // 1) publicMember reposts externalPostId -> visible to guest
+        db
+          .prepare(
+            `INSERT INTO post_reposts (post_id, user_id, created_at)
+             VALUES (?, ?, '2026-12-21T16:00:00.000Z')`,
+          )
+          .bind(externalPostId, publicMemberId),
+        // 2) mutedMember reposts searchablePostId (already authored by publicMember) -> deduped to 1 row
+        db
+          .prepare(
+            `INSERT INTO post_reposts (post_id, user_id, created_at)
+             VALUES (?, ?, '2026-12-21T16:30:00.000Z')`,
+          )
+          .bind(searchablePostId, mutedMemberId),
+        // 3) privateMember reposts externalPrivRepostTargetId -> hidden from guest
+        db
+          .prepare(
+            `INSERT INTO post_reposts (post_id, user_id, created_at)
+             VALUES (?, ?, '2026-12-21T17:00:00.000Z')`,
+          )
+          .bind(externalPrivRepostTargetId, privateMemberId),
+        // 4) publicMember reposts privateMember's post -> hidden from guest
+        db
+          .prepare(
+            `INSERT INTO post_reposts (post_id, user_id, created_at)
+             VALUES (?, ?, '2026-12-21T17:30:00.000Z')`,
+          )
+          .bind(`p_priv_${runId}`, publicMemberId),
+        // Subscriber likes searchablePostId so we can verify logged-in viewer state still works
+        db
+          .prepare(
+            `INSERT INTO post_likes (post_id, user_id, created_at)
+             VALUES (?, ?, '2026-12-21T18:00:00.000Z')`,
+          )
+          .bind(searchablePostId, subscriberId),
+      ]);
+
+      // Seed 400 non-list top-level posts by outsiderId to verify scan cost does not scale with non-list posts
+      const noiseStmts: D1PreparedStatement[] = [];
+      for (let i = 0; i < noiseCount; i += 10) {
+        const chunk = Array.from({ length: Math.min(10, noiseCount - i) });
+        const valuesSql = chunk
+          .map(() => "(?, ?, ?, '', '[]', 'public', ?, ?)")
+          .join(', ');
+        const bindings: string[] = [];
+        for (let j = 0; j < chunk.length; j += 1) {
+          const idx = i + j;
+          const pid = `${optPrefix}_noise_${idx}`;
+          const ts = new Date(
+            Date.parse('2026-12-20T00:00:00.000Z') + idx * 1000,
+          ).toISOString();
+          bindings.push(
+            pid,
+            outsiderId,
+            idx === 0
+              ? `Non-list noise post ${searchToken}`
+              : `Non-list noise post ${idx}`,
+            ts,
+            ts,
+          );
+        }
+        noiseStmts.push(
+          db
+            .prepare(
+              `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, created_at, updated_at)
+               VALUES ${valuesSql}`,
+            )
+            .bind(...bindings),
+        );
+      }
+      await db.batch(noiseStmts);
+
+      const assertGuestPlanClean = async (
+        captured: CapturedQuery,
+        label: string,
+      ) => {
+        // Must NOT contain viewer-state LEFT JOINs or empty-string bindings
+        assert.doesNotMatch(
+          captured.sql,
+          /LEFT JOIN post_likes pl_me/i,
+          `${label}: should omit post_likes viewer-state LEFT JOIN`,
+        );
+        assert.doesNotMatch(
+          captured.sql,
+          /LEFT JOIN post_bookmarks pb_me/i,
+          `${label}: should omit post_bookmarks viewer-state LEFT JOIN`,
+        );
+        assert.doesNotMatch(
+          captured.sql,
+          /LEFT JOIN post_reposts pr_me/i,
+          `${label}: should omit post_reposts viewer-state LEFT JOIN`,
+        );
+        assert.doesNotMatch(
+          captured.sql,
+          /LEFT JOIN user_muted_threads umt_me/i,
+          `${label}: should omit user_muted_threads viewer-state LEFT JOIN`,
+        );
+        assert.equal(
+          captured.params.includes(''),
+          false,
+          `${label}: guest bindings must not contain empty-string viewer IDs`,
+        );
+
+        const planRes = await db
+          .prepare(`EXPLAIN QUERY PLAN ${captured.sql}`)
+          .bind(...captured.params)
+          .all<{ detail: string }>();
+        const planText = (planRes.results ?? [])
+          .map((r) => r.detail)
+          .join('\n');
+
+        assert.match(
+          planText,
+          /SEARCH ulm USING COVERING INDEX sqlite_autoindex_user_list_members_1 \(list_id=\?\)/,
+          `${label}: expected ulm covering index as driving table, got:\n${planText}`,
+        );
+        assert.doesNotMatch(
+          planText,
+          /SEARCH p USING INDEX idx_posts_parent_post_id/,
+          `${label}: must not scan posts via idx_posts_parent_post_id, got:\n${planText}`,
+        );
+        assert.doesNotMatch(
+          planText,
+          /LEFT-JOIN\s+(post_likes|post_bookmarks|post_reposts|user_muted_threads)/i,
+          `${label}: must not execute viewer-state LEFT JOINs in query plan, got:\n${planText}`,
+        );
+        return planText;
+      };
+
+      // 1) Guest paginated feed (page 1 & page 2): bounded CTE, dedup, privacy, replies, viewer-state literals
+      const guestPage1Queries: CapturedQuery[] = [];
+      const guestPage1Res = await app.request(
+        `/api/posts?listId=${optListId}&limit=2&offset=0`,
+        {},
+        { DB: createTracingD1(db, guestPage1Queries) },
+      );
+      assert.equal(guestPage1Res.status, 200);
+      const guestPage1Data = (await guestPage1Res.json()) as {
+        posts: Array<{
+          id: string;
+          likedByMe: boolean;
+          bookmarkedByMe: boolean;
+          repostedByMe?: boolean;
+          isThreadMuted?: boolean;
+        }>;
+        hasMore: boolean;
+      };
+      assert.equal(guestPage1Data.posts.length, 2);
+      assert.equal(guestPage1Data.hasMore, true);
+
+      const boundedCaptured = guestPage1Queries.find((q) =>
+        q.sql.includes('WITH list_events AS'),
+      );
+      assert.ok(boundedCaptured, 'Expected guest list query to execute');
+      assert.match(
+        boundedCaptured.sql,
+        /ORDER BY p\.created_at DESC, p\.id DESC\s+LIMIT \?/,
+        'Guest public list query should enter buildBoundedCte',
+      );
+      assert.match(
+        boundedCaptured.sql,
+        /ORDER BY pr\.created_at DESC, pr\.post_id DESC\s+LIMIT \?/,
+      );
+      await assertGuestPlanClean(boundedCaptured, 'guest bounded page 1');
+
+      // Raw SQL row returns literal 0 for viewer-state fields
+      const rawBoundedRows = await db
+        .prepare(boundedCaptured.sql)
+        .bind(...boundedCaptured.params)
+        .all<{
+          id: string;
+          liked_by_me: number;
+          bookmarked_by_me: number;
+          reposted_by_me: number;
+          is_thread_muted: number;
+        }>();
+      for (const row of rawBoundedRows.results ?? []) {
+        assert.equal(row.liked_by_me, 0);
+        assert.equal(row.bookmarked_by_me, 0);
+        assert.equal(row.reposted_by_me, 0);
+        assert.equal(row.is_thread_muted, 0);
+      }
+
+      const guestPage2Res = await app.request(
+        `/api/posts?listId=${optListId}&limit=10&offset=2`,
+        {},
+        { DB: db },
+      );
+      assert.equal(guestPage2Res.status, 200);
+      const guestPage2Data = (await guestPage2Res.json()) as {
+        posts: Array<{
+          id: string;
+          likedByMe: boolean;
+          bookmarkedByMe: boolean;
+          repostedByMe?: boolean;
+          isThreadMuted?: boolean;
+        }>;
+        hasMore: boolean;
+      };
+      assert.equal(guestPage2Data.hasMore, false);
+
+      const allGuestPosts = [...guestPage1Data.posts, ...guestPage2Data.posts];
+      const allGuestIds = allGuestPosts.map((p) => p.id);
+      // Expected visible posts in chronological event order (deduped):
+      // searchablePostId (reposted at 16:30, deduped with original at 15:00),
+      // externalPostId (reposted at 16:00),
+      // unlistedPostId (14:00),
+      // p_mute (13:00),
+      // p_pub (10:00)
+      assert.deepEqual(allGuestIds, [
+        searchablePostId,
+        externalPostId,
+        unlistedPostId,
+        `p_mute_${runId}`,
+        `p_pub_${runId}`,
+      ]);
+      // Verify no duplicates and all viewer-state booleans are false/falsy
+      assert.equal(new Set(allGuestIds).size, allGuestIds.length);
+      for (const post of allGuestPosts) {
+        assert.equal(post.likedByMe, false);
+        assert.equal(post.bookmarkedByMe, false);
+        assert.equal(Boolean(post.repostedByMe), false);
+        assert.equal(Boolean(post.isThreadMuted), false);
+      }
+      // Explicitly verify excluded items: private post, private repost, followers-only post, reply
+      assert.equal(allGuestIds.includes(`p_priv_${runId}`), false);
+      assert.equal(allGuestIds.includes(externalPrivRepostTargetId), false);
+      assert.equal(allGuestIds.includes(`p_pub_followers_${runId}`), false);
+      assert.equal(allGuestIds.includes(replyPostId), false);
+
+      // 2) Guest search inside public list -> unbounded CTE, still driven by ulm, no viewer-state LEFT JOINs
+      const guestSearchQueries: CapturedQuery[] = [];
+      const guestSearchRes = await app.request(
+        `/api/posts?listId=${optListId}&q=${encodeURIComponent(searchToken)}&limit=10&offset=0`,
+        {},
+        { DB: createTracingD1(db, guestSearchQueries) },
+      );
+      assert.equal(guestSearchRes.status, 200);
+      const guestSearchData = (await guestSearchRes.json()) as {
+        posts: Array<{ id: string }>;
+        total: number;
+      };
+      assert.deepEqual(
+        guestSearchData.posts.map((p) => p.id),
+        [searchablePostId],
+      );
+      assert.equal(guestSearchData.total, 1);
+
+      const searchCaptured = guestSearchQueries.find((q) =>
+        q.sql.includes('WITH list_events AS'),
+      );
+      assert.ok(searchCaptured, 'Expected guest list search query');
+      assert.match(
+        searchCaptured.sql,
+        /FROM user_list_members ulm\s+CROSS JOIN posts p ON p\.author_id = ulm\.member_user_id/,
+      );
+      assert.match(
+        searchCaptured.sql,
+        /FROM user_list_members ulm\s+CROSS JOIN post_reposts pr ON pr\.user_id = ulm\.member_user_id/,
+      );
+      await assertGuestPlanClean(searchCaptured, 'guest unbounded search');
+
+      // 3) Guest boundedFallback (offset past end triggers fallback to unbounded CTE)
+      const guestFallbackQueries: CapturedQuery[] = [];
+      const guestFallbackRes = await app.request(
+        `/api/posts?listId=${optListId}&limit=2&offset=20`,
+        {},
+        { DB: createTracingD1(db, guestFallbackQueries) },
+      );
+      assert.equal(guestFallbackRes.status, 200);
+      const fallbackListQueries = guestFallbackQueries.filter((q) =>
+        q.sql.includes('WITH list_events AS'),
+      );
+      assert.equal(
+        fallbackListQueries.length,
+        2,
+        'Expected bounded primary query + unbounded fallback query on empty non-zero offset',
+      );
+      await assertGuestPlanClean(
+        fallbackListQueries[0],
+        'guest bounded before fallback',
+      );
+      await assertGuestPlanClean(
+        fallbackListQueries[1],
+        'guest unbounded fallback',
+      );
+
+      // 4) Logged-in viewer retains viewer-state LEFT JOINs, likedByMe=true, and list replies_policy='list'
+      const subQueries: CapturedQuery[] = [];
+      const subRes = await app.request(
+        `/api/posts?listId=${optListId}&limit=20&offset=0`,
+        { headers: { Cookie: subscriberCookie } },
+        { DB: createTracingD1(db, subQueries) },
+      );
+      assert.equal(subRes.status, 200);
+      const subData = (await subRes.json()) as {
+        posts: Array<{ id: string; likedByMe: boolean }>;
+      };
+      const subListCaptured = subQueries.find((q) =>
+        q.sql.includes('WITH list_events AS'),
+      );
+      assert.ok(subListCaptured);
+      assert.match(subListCaptured.sql, /LEFT JOIN post_likes pl_me/i);
+      const likedRow = subData.posts.find((p) => p.id === searchablePostId);
+      assert.equal(likedRow?.likedByMe, true);
+      assert.ok(
+        subData.posts.some((p) => p.id === replyPostId),
+        'Logged-in viewer should see replies under replies_policy=list',
+      );
+      assert.ok(
+        subData.posts.some((p) => p.id === `p_priv_${runId}`),
+        'Logged-in subscriber who follows privateMember should see private post',
+      );
+      assert.equal(
+        subData.posts.some((p) => p.id === `p_mute_${runId}`),
+        false,
+        'Logged-in subscriber should not see muted member post',
+      );
+
+      // 5) Compare rows_read on 400 non-list posts: new bounded query vs legacy full-table-scan SQL
+      const legacyUnboundedSql = `WITH list_events AS (
+        SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
+        FROM posts p
+        JOIN user_list_members ulm ON ulm.member_user_id = p.author_id AND ulm.list_id = ?
+        WHERE (p.visibility IN ('public', 'unlisted') AND NOT EXISTS (SELECT 1 FROM users u_priv WHERE u_priv.id = p.author_id AND COALESCE(u_priv.is_private, 0) = 1))
+          AND p.parent_post_id IS NULL
+        UNION ALL
+        SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost, 1 AS branch_type, NULL AS matched_topic_tag
+        FROM post_reposts pr
+        JOIN user_list_members ulm ON ulm.member_user_id = pr.user_id AND ulm.list_id = ?
+        JOIN posts p ON p.id = pr.post_id
+        WHERE p.parent_post_id IS NULL AND p.visibility IN ('public', 'unlisted')
+          AND NOT EXISTS (SELECT 1 FROM users u_rpriv WHERE u_rpriv.id = pr.user_id AND COALESCE(u_rpriv.is_private, 0) = 1)
+          AND NOT EXISTS (SELECT 1 FROM users u_apriv WHERE u_apriv.id = p.author_id AND COALESCE(u_apriv.is_private, 0) = 1)
+      ),
+      ranked_events AS (
+        SELECT post_id, event_at, repost_user_id, matched_topic_tag,
+               ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
+        FROM list_events
+      ),
+      deduped_events AS (
+        SELECT post_id, event_at, repost_user_id, matched_topic_tag
+        FROM ranked_events
+        WHERE rn = 1
+      )
+      SELECT p.id
+      FROM deduped_events de
+      JOIN posts p ON p.id = de.post_id
+      LEFT JOIN post_likes pl_me ON pl_me.post_id = p.id AND pl_me.user_id = ?
+      LEFT JOIN post_bookmarks pb_me ON pb_me.post_id = p.id AND pb_me.user_id = ?
+      LEFT JOIN post_reposts pr_me ON pr_me.post_id = p.id AND pr_me.user_id = ?
+      LEFT JOIN user_muted_threads umt_me ON umt_me.user_id = ? AND umt_me.root_post_id = COALESCE(p.thread_root_id, p.id)
+      WHERE p.parent_post_id IS NULL
+      ORDER BY de.event_at DESC, p.id DESC
+      LIMIT 3 OFFSET 0`;
+      const legacyExec = await db
+        .prepare(legacyUnboundedSql)
+        .bind(optListId, optListId, '', '', '', '')
+        .all<{ id: string }>();
+      const newRowsRead = Number(rawBoundedRows.meta?.rows_read ?? 0);
+      const legacyRowsRead = Number(legacyExec.meta?.rows_read ?? 0);
+      if (newRowsRead > 0 && legacyRowsRead > 0) {
+        assert.ok(
+          newRowsRead < legacyRowsRead,
+          `Expected optimized guest list rows_read (${newRowsRead}) < legacy full-scan (${legacyRowsRead})`,
+        );
+      }
+    } finally {
+      const likePattern = `${optPrefix}_%`;
+      const extraPlaceholders = extraPostIds.map(() => '?').join(',');
+      await db.batch([
+        db
+          .prepare(
+            `DELETE FROM post_likes WHERE post_id IN (${extraPlaceholders})`,
+          )
+          .bind(...extraPostIds),
+        db
+          .prepare(
+            `DELETE FROM post_reposts WHERE post_id IN (${extraPlaceholders}) OR post_id = ?`,
+          )
+          .bind(...extraPostIds, `p_priv_${runId}`),
+        db.prepare('DELETE FROM posts WHERE id LIKE ?').bind(likePattern),
+        db
+          .prepare('DELETE FROM user_list_members WHERE list_id = ?')
+          .bind(optListId),
+        db.prepare('DELETE FROM user_lists WHERE id = ?').bind(optListId),
+      ]);
+    }
   });
 });
