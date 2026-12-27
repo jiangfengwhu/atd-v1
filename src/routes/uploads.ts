@@ -23,11 +23,43 @@ function getDefaultEdgeCache(): Cache | null {
   return null;
 }
 
+const UPLOAD_MIME_TO_EXTENSION: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+};
+
+const UPLOAD_EXTENSION_SUFFIX_REGEX = /\.(?:png|jpe?g|webp|gif)$/i;
+
+export function getCanonicalUploadExtension(mimeType: string): string | null {
+  return UPLOAD_MIME_TO_EXTENSION[mimeType.toLowerCase()] ?? null;
+}
+
+export function normalizeUploadAssetId(rawId: string): string {
+  return rawId.replace(UPLOAD_EXTENSION_SUFFIX_REGEX, '');
+}
+
 export function buildUploadCacheKey(reqUrl: string, id: string): Request {
   const origin = new URL(reqUrl).origin;
-  return new Request(`${origin}/api/uploads/${encodeURIComponent(id)}`, {
-    method: 'GET',
-  });
+  const normalizedId = normalizeUploadAssetId(id);
+  return new Request(
+    `${origin}/api/uploads/${encodeURIComponent(normalizedId)}`,
+    {
+      method: 'GET',
+    },
+  );
+}
+
+export function buildUploadHeadCacheKey(reqUrl: string, id: string): Request {
+  const origin = new URL(reqUrl).origin;
+  const normalizedId = normalizeUploadAssetId(id);
+  return new Request(
+    `${origin}/api/uploads/${encodeURIComponent(normalizedId)}?__head=1`,
+    {
+      method: 'GET',
+    },
+  );
 }
 
 export function toResponseBody(bytes: Uint8Array): ArrayBuffer | Uint8Array {
@@ -156,11 +188,16 @@ uploadRoutes.post('/', async (c) => {
     )
     .run();
 
+  const extension = getCanonicalUploadExtension(detectedMime);
+  const url = extension
+    ? `/api/uploads/${assetId}.${extension}`
+    : `/api/uploads/${assetId}`;
+
   return c.json(
     {
       ok: true,
       id: assetId,
-      url: `/api/uploads/${assetId}`,
+      url,
       mimeType: detectedMime,
       sizeBytes: bytes.byteLength,
     },
@@ -169,9 +206,46 @@ uploadRoutes.post('/', async (c) => {
 });
 
 uploadRoutes.get('/:id', async (c) => {
-  const id = c.req.param('id');
+  const rawId = c.req.param('id');
+  const id = normalizeUploadAssetId(rawId);
+  if (!id) {
+    return c.req.method === 'HEAD'
+      ? new Response(null, { status: 404 })
+      : c.json({ error: '图片资源不存在' }, 404);
+  }
+
+  const cache =
+    c.req.method === 'GET' || c.req.method === 'HEAD'
+      ? getDefaultEdgeCache()
+      : null;
+  const cacheKey = cache ? buildUploadCacheKey(c.req.url, id) : null;
 
   if (c.req.method === 'HEAD') {
+    const headCacheKey = cache ? buildUploadHeadCacheKey(c.req.url, id) : null;
+
+    if (cache && cacheKey && headCacheKey) {
+      try {
+        const cachedGet = await cache.match(cacheKey);
+        if (cachedGet) {
+          void cachedGet.body?.cancel?.().catch(() => {});
+          return new Response(null, {
+            status: cachedGet.status,
+            headers: new Headers(cachedGet.headers),
+          });
+        }
+        const cachedHead = await cache.match(headCacheKey);
+        if (cachedHead) {
+          void cachedHead.body?.cancel?.().catch(() => {});
+          return new Response(null, {
+            status: cachedHead.status,
+            headers: new Headers(cachedHead.headers),
+          });
+        }
+      } catch (err) {
+        console.error('Upload HEAD edge cache match failed:', err);
+      }
+    }
+
     const row = await c.env.DB.prepare(
       'SELECT mime_type, size_bytes FROM media_assets WHERE id = ? LIMIT 1',
     )
@@ -196,11 +270,19 @@ uploadRoutes.get('/:id', async (c) => {
       headers['Content-Length'] = String(row.size_bytes);
     }
 
-    return new Response(null, { status: 200, headers });
-  }
+    const headResponse = new Response(null, { status: 200, headers });
 
-  const cache = c.req.method === 'GET' ? getDefaultEdgeCache() : null;
-  const cacheKey = cache ? buildUploadCacheKey(c.req.url, id) : null;
+    if (cache && headCacheKey) {
+      const responseToCache = headResponse.clone();
+      runInBackground(
+        c,
+        () => cache.put(headCacheKey, responseToCache),
+        'upload-head-edge-cache-put',
+      );
+    }
+
+    return headResponse;
+  }
 
   if (cache && cacheKey) {
     try {
@@ -232,6 +314,7 @@ uploadRoutes.get('/:id', async (c) => {
     status: 200,
     headers: {
       'Content-Type': row.mime_type,
+      'Content-Length': String(bytes.byteLength),
       'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'public, max-age=31536000, immutable',
       'Content-Security-Policy': "default-src 'none'; sandbox",

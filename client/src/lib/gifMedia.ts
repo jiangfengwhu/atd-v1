@@ -41,13 +41,28 @@ export function isGifUrlByPattern(url: string): boolean {
   }
 }
 
+const KNOWN_UPLOAD_IMAGE_EXTENSION_REGEX = /\.(?:png|jpe?g|webp|gif)$/i;
+
+function hasKnownUploadImageExtension(pathname: string): boolean {
+  return KNOWN_UPLOAD_IMAGE_EXTENSION_REGEX.test(pathname);
+}
+
 export function shouldProbeGifContentType(url: string): boolean {
   const trimmed = url.trim();
   if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
     return false;
   }
   if (trimmed.startsWith('/api/uploads/')) {
-    return true;
+    try {
+      const parsed = new URL(trimmed, 'http://localhost');
+      return (
+        parsed.pathname.startsWith('/api/uploads/') &&
+        !hasKnownUploadImageExtension(parsed.pathname)
+      );
+    } catch {
+      const withoutQuery = trimmed.split(/[?#]/, 1)[0] ?? '';
+      return !hasKnownUploadImageExtension(withoutQuery);
+    }
   }
   if (typeof window === 'undefined' || !window.location?.origin) {
     return false;
@@ -56,7 +71,8 @@ export function shouldProbeGifContentType(url: string): boolean {
     const parsed = new URL(trimmed, window.location.origin);
     return (
       parsed.origin === window.location.origin &&
-      parsed.pathname.startsWith('/api/uploads/')
+      parsed.pathname.startsWith('/api/uploads/') &&
+      !hasKnownUploadImageExtension(parsed.pathname)
     );
   } catch {
     return false;
@@ -133,7 +149,9 @@ export async function detectGifUrl(
 
 export function useIsGifImage(url: string, enabled = true): boolean {
   const [isGif, setIsGif] = React.useState<boolean>(
-    () => isGifUrlByPattern(url) || getCachedGifDetection(url) === true,
+    () =>
+      enabled &&
+      (isGifUrlByPattern(url) || getCachedGifDetection(url) === true),
   );
 
   React.useEffect(() => {

@@ -5,10 +5,20 @@ import type {
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
-import { MAX_IMAGE_BYTES } from '../src/lib/validation';
+import {
+  isValidImageUrl,
+  isValidUploadPath,
+  MAX_IMAGE_BYTES,
+  sanitizeDmImages,
+  sanitizePostImages,
+  UPLOAD_PATH_REGEX,
+} from '../src/lib/validation';
 import { noIndexApiMiddleware } from '../src/routes/seo';
 import {
   buildUploadCacheKey,
+  buildUploadHeadCacheKey,
+  getCanonicalUploadExtension,
+  normalizeUploadAssetId,
   toResponseBody,
   uploadRoutes,
 } from '../src/routes/uploads';
@@ -21,11 +31,13 @@ app.route('/api/uploads', uploadRoutes);
 interface MediaAssetRow {
   mime_type: string;
   data: unknown;
+  size_bytes?: number;
 }
 
 function createMockD1(rows: Record<string, MediaAssetRow | undefined>): {
   db: D1Database;
   getQueryCount: () => number;
+  getMediaRows: () => Record<string, MediaAssetRow | undefined>;
 } {
   let queryCount = 0;
 
@@ -38,9 +50,38 @@ function createMockD1(rows: Record<string, MediaAssetRow | undefined>): {
           return makeStmt(values);
         },
         async first<T = unknown>(): Promise<T | null> {
+          if (query.includes('FROM sessions')) {
+            return {
+              id: 'user-test-1',
+              email: 'uploader@example.com',
+              nickname: '测试上传者',
+              avatar_seed: 'seed-1',
+              created_at: '2026-01-01T00:00:00.000Z',
+            } as T;
+          }
           queryCount += 1;
           const id = String(params[0] ?? '');
-          return (rows[id] as T | undefined) ?? null;
+          const row = rows[id];
+          if (!row) return null;
+          if (query.includes('size_bytes') && row.size_bytes === undefined) {
+            const bytes = row.data instanceof Uint8Array ? row.data : null;
+            return {
+              ...row,
+              size_bytes: bytes ? bytes.byteLength : undefined,
+            } as T;
+          }
+          return row as T;
+        },
+        async run() {
+          if (query.includes('INSERT INTO media_assets')) {
+            const [id, , , mimeType, sizeBytes, data] = params;
+            rows[String(id)] = {
+              mime_type: String(mimeType),
+              size_bytes: Number(sizeBytes),
+              data,
+            };
+          }
+          return { success: true };
         },
       });
       return makeStmt([]) as unknown as D1PreparedStatement;
@@ -50,6 +91,7 @@ function createMockD1(rows: Record<string, MediaAssetRow | undefined>): {
   return {
     db,
     getQueryCount: () => queryCount,
+    getMediaRows: () => rows,
   };
 }
 
@@ -469,5 +511,332 @@ describe('GET /api/uploads/:id edge cache and zero-copy buffer behavior', () => 
       assert.equal(postRes.status, 401);
       assert.equal(postRes.headers.get('x-robots-tag'), 'noindex, nofollow');
     });
+  });
+
+  it('returns canonical extensions from POST /api/uploads and serves both extensioned and legacy paths', async () => {
+    const { db, getMediaRows } = createMockD1({});
+    const samples: Array<{
+      mime: string;
+      ext: string;
+      bytes: Uint8Array;
+    }> = [
+      {
+        mime: 'image/png',
+        ext: 'png',
+        bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      },
+      {
+        mime: 'image/jpeg',
+        ext: 'jpg',
+        bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]),
+      },
+      {
+        mime: 'image/webp',
+        ext: 'webp',
+        bytes: new Uint8Array([
+          0x52, 0x49, 0x46, 0x46, 0x12, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42,
+          0x50,
+        ]),
+      },
+      {
+        mime: 'image/gif',
+        ext: 'gif',
+        bytes: new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]),
+      },
+    ];
+
+    await withMockCaches(undefined, async () => {
+      for (const sample of samples) {
+        assert.equal(getCanonicalUploadExtension(sample.mime), sample.ext);
+        const dataBase64 = Buffer.from(sample.bytes).toString('base64');
+        const uploadRes = await app.fetch(
+          new Request('https://cdn.example.com/api/uploads', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Cookie: 'session_token=valid-test-token',
+            },
+            body: JSON.stringify({
+              filename: `sample.${sample.ext}`,
+              mimeType: sample.mime,
+              dataBase64,
+            }),
+          }),
+          { DB: db } as never,
+        );
+        assert.equal(uploadRes.status, 201);
+        const body = (await uploadRes.json()) as {
+          ok: boolean;
+          id: string;
+          url: string;
+          mimeType: string;
+          sizeBytes: number;
+        };
+        assert.equal(body.ok, true);
+        assert.match(body.id, /^[a-f0-9]{32}$/);
+        assert.equal(body.url, `/api/uploads/${body.id}.${sample.ext}`);
+        assert.equal(body.mimeType, sample.mime);
+        assert.equal(body.sizeBytes, sample.bytes.byteLength);
+        assert.ok(
+          getMediaRows()[body.id],
+          'media_assets.id must remain extensionless',
+        );
+
+        // Verify GET and HEAD work for both extensioned and legacy extensionless URLs
+        for (const path of [body.url, `/api/uploads/${body.id}`]) {
+          const getRes = await app.fetch(
+            new Request(`https://cdn.example.com${path}`),
+            { DB: db } as never,
+          );
+          assert.equal(getRes.status, 200);
+          assert.equal(getRes.headers.get('content-type'), sample.mime);
+          assert.equal(getRes.headers.get('x-content-type-options'), 'nosniff');
+          assert.equal(
+            getRes.headers.get('cache-control'),
+            'public, max-age=31536000, immutable',
+          );
+          assert.equal(
+            getRes.headers.get('content-security-policy'),
+            "default-src 'none'; sandbox",
+          );
+          assert.equal(getRes.headers.get('x-robots-tag'), null);
+          assert.deepEqual(
+            new Uint8Array(await getRes.arrayBuffer()),
+            sample.bytes,
+          );
+
+          const headRes = await app.fetch(
+            new Request(`https://cdn.example.com${path}`, { method: 'HEAD' }),
+            { DB: db } as never,
+          );
+          assert.equal(headRes.status, 200);
+          assert.equal(headRes.headers.get('content-type'), sample.mime);
+          assert.equal(
+            headRes.headers.get('content-length'),
+            String(sample.bytes.byteLength),
+          );
+          assert.equal(
+            headRes.headers.get('x-content-type-options'),
+            'nosniff',
+          );
+          assert.equal(
+            headRes.headers.get('cache-control'),
+            'public, max-age=31536000, immutable',
+          );
+          assert.equal(
+            headRes.headers.get('content-security-policy'),
+            "default-src 'none'; sandbox",
+          );
+          assert.equal(headRes.headers.get('x-robots-tag'), null);
+        }
+      }
+    });
+  });
+
+  it('caches HEAD /api/uploads/:id in caches.default without poisoning GET cache and reuses GET cache hits', async () => {
+    const store = new Map<string, Response>();
+    let putCount = 0;
+
+    const mockCache: Cache = {
+      async match(request: RequestInfo | URL): Promise<Response | undefined> {
+        const found = store.get(toCacheKey(request));
+        return found ? found.clone() : undefined;
+      },
+      async put(request: RequestInfo | URL, response: Response): Promise<void> {
+        if (request instanceof Request && request.method !== 'GET') {
+          throw new TypeError('Cannot cache response to non-GET request');
+        }
+        putCount += 1;
+        store.set(toCacheKey(request), response.clone());
+      },
+      async delete(request: RequestInfo | URL): Promise<boolean> {
+        return store.delete(toCacheKey(request));
+      },
+    };
+
+    const gifBytes = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
+    const { db, getQueryCount } = createMockD1({
+      'legacy-gif-1': { mime_type: 'image/gif', data: gifBytes },
+      'cached-get-png': { mime_type: 'image/png', data: pngBytes },
+    });
+
+    await withMockCaches(mockCache, async () => {
+      // 1. Cold HEAD misses cache -> queries D1 once and populates head cache key
+      const exec1 = createExecCtx();
+      const head1 = await app.fetch(
+        new Request('https://cdn.example.com/api/uploads/legacy-gif-1', {
+          method: 'HEAD',
+        }),
+        { DB: db } as never,
+        exec1.ctx as never,
+      );
+      assert.equal(head1.status, 200);
+      assert.equal(head1.headers.get('content-type'), 'image/gif');
+      assert.equal(head1.headers.get('content-length'), '6');
+      assert.equal(head1.headers.get('x-robots-tag'), null);
+      assert.equal(getQueryCount(), 1);
+      assert.equal(exec1.pending.length, 1);
+      await Promise.all(exec1.pending);
+      assert.equal(putCount, 1);
+
+      // 2. Second HEAD (even with extension or query params) hits caches.default -> 0 additional D1 queries
+      const exec2 = createExecCtx();
+      const head2 = await app.fetch(
+        new Request(
+          'https://cdn.example.com/api/uploads/legacy-gif-1.gif?_retry=1',
+          {
+            method: 'HEAD',
+          },
+        ),
+        { DB: db } as never,
+        exec2.ctx as never,
+      );
+      assert.equal(head2.status, 200);
+      assert.equal(head2.headers.get('content-type'), 'image/gif');
+      assert.equal(head2.headers.get('content-length'), '6');
+      assert.equal(head2.headers.get('x-robots-tag'), null);
+      assert.equal(getQueryCount(), 1, 'Repeated HEAD must not query D1');
+      assert.equal(exec2.pending.length, 0);
+
+      // 3. Subsequent GET after HEAD must still return full binary body (no cache poisoning)
+      const exec3 = createExecCtx();
+      const getAfterHead = await app.fetch(
+        new Request('https://cdn.example.com/api/uploads/legacy-gif-1'),
+        { DB: db } as never,
+        exec3.ctx as never,
+      );
+      assert.equal(getAfterHead.status, 200);
+      assert.deepEqual(
+        new Uint8Array(await getAfterHead.arrayBuffer()),
+        gifBytes,
+      );
+      assert.equal(getQueryCount(), 2);
+      await Promise.all(exec3.pending);
+
+      // 4. HEAD after GET reuses the GET cache entry with 0 additional D1 queries
+      const exec4 = createExecCtx();
+      const getWarm = await app.fetch(
+        new Request('https://cdn.example.com/api/uploads/cached-get-png.png'),
+        { DB: db } as never,
+        exec4.ctx as never,
+      );
+      assert.equal(getWarm.status, 200);
+      await Promise.all(exec4.pending);
+      assert.equal(getQueryCount(), 3);
+
+      const exec5 = createExecCtx();
+      const headFromGetCache = await app.fetch(
+        new Request('https://cdn.example.com/api/uploads/cached-get-png', {
+          method: 'HEAD',
+        }),
+        { DB: db } as never,
+        exec5.ctx as never,
+      );
+      assert.equal(headFromGetCache.status, 200);
+      assert.equal(headFromGetCache.headers.get('content-type'), 'image/png');
+      assert.equal(headFromGetCache.headers.get('content-length'), '8');
+      assert.equal(headFromGetCache.headers.get('x-robots-tag'), null);
+      assert.equal(
+        getQueryCount(),
+        3,
+        'HEAD must reuse warm GET cache without querying D1',
+      );
+      assert.equal(exec5.pending.length, 0);
+
+      // 5. HEAD 404 is never cached
+      const exec404 = createExecCtx();
+      const head404 = await app.fetch(
+        new Request('https://cdn.example.com/api/uploads/nonexistent-id', {
+          method: 'HEAD',
+        }),
+        { DB: db } as never,
+        exec404.ctx as never,
+      );
+      assert.equal(head404.status, 404);
+      assert.equal(head404.headers.get('x-robots-tag'), 'noindex, nofollow');
+      assert.equal(exec404.pending.length, 0);
+    });
+  });
+
+  it('normalizes extensioned and legacy IDs identically for cache keys and validates upload paths', () => {
+    assert.equal(normalizeUploadAssetId('abc12345.png'), 'abc12345');
+    assert.equal(normalizeUploadAssetId('abc12345.JPG'), 'abc12345');
+    assert.equal(normalizeUploadAssetId('abc12345.jpeg'), 'abc12345');
+    assert.equal(normalizeUploadAssetId('abc12345.webp'), 'abc12345');
+    assert.equal(normalizeUploadAssetId('abc12345.gif'), 'abc12345');
+    assert.equal(normalizeUploadAssetId('abc12345'), 'abc12345');
+    assert.equal(normalizeUploadAssetId('abc12345.svg'), 'abc12345.svg');
+
+    const extKey = buildUploadCacheKey(
+      'https://example.com/api/uploads/asset_001.png?v=1',
+      'asset_001.png',
+    );
+    const legacyKey = buildUploadCacheKey(
+      'https://example.com/api/uploads/asset_001',
+      'asset_001',
+    );
+    assert.equal(extKey.url, legacyKey.url);
+    assert.equal(extKey.url, 'https://example.com/api/uploads/asset_001');
+
+    const headKey = buildUploadHeadCacheKey(
+      'https://example.com/api/uploads/asset_001.webp',
+      'asset_001.webp',
+    );
+    assert.equal(headKey.method, 'GET');
+    assert.equal(
+      headKey.url,
+      'https://example.com/api/uploads/asset_001?__head=1',
+    );
+
+    const validPaths = [
+      '/api/uploads/abc12345',
+      '/api/uploads/abc12345.png',
+      '/api/uploads/abc12345.jpg',
+      '/api/uploads/abc12345.jpeg',
+      '/api/uploads/abc12345.webp',
+      '/api/uploads/abc12345.gif',
+    ];
+    for (const path of validPaths) {
+      assert.equal(UPLOAD_PATH_REGEX.test(path), true, `should accept ${path}`);
+      assert.equal(isValidUploadPath(path), true, `should accept ${path}`);
+      assert.equal(isValidImageUrl(path), true, `should accept ${path}`);
+      const postRes = sanitizePostImages([{ url: path, alt: '图' }]);
+      assert.equal(
+        postRes.ok,
+        true,
+        `sanitizePostImages should accept ${path}`,
+      );
+      const dmRes = sanitizeDmImages([path]);
+      assert.equal(dmRes.ok, true, `sanitizeDmImages should accept ${path}`);
+    }
+
+    const invalidPaths = [
+      '/api/uploads/abc12345.svg',
+      '/api/uploads/abc12345.html',
+      '/api/uploads/abc12345.exe',
+      '/api/uploads/abc12345.png.gif',
+      '/api/uploads/../secret.png',
+      '/api/uploads/foo/bar.png',
+      '/api/uploads/short',
+    ];
+    for (const path of invalidPaths) {
+      assert.equal(
+        UPLOAD_PATH_REGEX.test(path),
+        false,
+        `should reject ${path}`,
+      );
+      assert.equal(isValidUploadPath(path), false, `should reject ${path}`);
+      const postRes = sanitizePostImages([{ url: path, alt: '' }]);
+      assert.equal(
+        postRes.ok,
+        false,
+        `sanitizePostImages should reject ${path}`,
+      );
+      const dmRes = sanitizeDmImages([path]);
+      assert.equal(dmRes.ok, false, `sanitizeDmImages should reject ${path}`);
+    }
   });
 });

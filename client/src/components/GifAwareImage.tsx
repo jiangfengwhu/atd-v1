@@ -5,6 +5,8 @@ import {
 } from '@/lib/accessibilityPreferences';
 import {
   drawGifFirstFrameToCanvas,
+  getCachedGifDetection,
+  isGifUrlByPattern,
   useIsGifImage,
   useIsomorphicLayoutEffect,
 } from '@/lib/gifMedia';
@@ -54,12 +56,19 @@ export const GifAwareImage = React.memo(function GifAwareImage({
   const defaultGifAutoplay =
     accessibilityPrefs.autoplayGifs && !effectiveReduceMotion;
 
-  const isGif = useIsGifImage(src);
+  const isPlaying = playingOverride ?? defaultGifAutoplay;
   const [isLoaded, setIsLoaded] = React.useState(false);
   const [canvasReady, setCanvasReady] = React.useState(false);
   const [canvasFallback, setCanvasFallback] = React.useState(false);
   const imgRef = React.useRef<HTMLImageElement | null>(null);
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
+
+  const shouldDetectGif =
+    !isPlaying &&
+    (isGifUrlByPattern(src) ||
+      getCachedGifDetection(src) !== undefined ||
+      isLoaded);
+  const isGif = useIsGifImage(src, shouldDetectGif);
 
   useIsomorphicLayoutEffect(() => {
     void src;
@@ -70,7 +79,6 @@ export const GifAwareImage = React.memo(function GifAwareImage({
     setCanvasFallback(false);
   }, [src]);
 
-  const isPlaying = playingOverride ?? defaultGifAutoplay;
   const shouldPauseGif = isGif && !isPlaying && !canvasFallback;
 
   useIsomorphicLayoutEffect(() => {

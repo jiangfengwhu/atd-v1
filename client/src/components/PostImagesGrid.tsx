@@ -27,6 +27,8 @@ import type { PostImageItem } from '@/lib/api';
 import { useDisplayPreferences } from '@/lib/displayPreferences';
 import {
   drawGifFirstFrameToCanvas,
+  getCachedGifDetection,
+  isGifUrlByPattern,
   useIsGifImage,
   useIsomorphicLayoutEffect,
 } from '@/lib/gifMedia';
@@ -117,7 +119,12 @@ const PostImageTile = React.memo(function PostImageTile({
 }: PostImageTileProps) {
   const customAlt = img.alt.trim();
   const altAttr = customAlt || fallbackAlt || '动态配图';
-  const isGif = useIsGifImage(img.url, !isFailed);
+  const shouldDetectGif =
+    !isFailed &&
+    (isGifUrlByPattern(img.url) ||
+      getCachedGifDetection(img.url) !== undefined ||
+      isLoaded);
+  const isGif = useIsGifImage(img.url, shouldDetectGif);
   const [manualPlaying, setManualPlaying] = React.useState<boolean | null>(
     null,
   );
