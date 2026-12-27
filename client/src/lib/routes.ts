@@ -1,4 +1,9 @@
 import type * as React from 'react';
+import {
+  isIndexableTopic,
+  MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
+  MIN_INDEXABLE_TOPIC_POSTS,
+} from '../../../shared/topic-taxonomy';
 
 export type ActiveNav =
   | 'feed'
@@ -427,7 +432,7 @@ export function buildCuratedListHref(listId: string): string {
 export const DEFAULT_INDEX_ROBOTS = 'index, follow, max-image-preview:large';
 export const NOINDEX_FOLLOW_ROBOTS = 'noindex, follow';
 export const NOINDEX_ROBOTS = 'noindex, nofollow';
-export const MIN_INDEXABLE_TOPIC_POSTS = 2;
+export { MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS, MIN_INDEXABLE_TOPIC_POSTS };
 
 export interface CanonicalPathOptions {
   activeNav: ActiveNav;
@@ -730,7 +735,7 @@ export function resolveRobotsDirective(
   const isThinTopic =
     Boolean(trimmedTag) &&
     typeof options.totalItems === 'number' &&
-    options.totalItems < MIN_INDEXABLE_TOPIC_POSTS;
+    !isIndexableTopic(trimmedTag, options.totalItems);
 
   if (outOfRange || hasFilter || options.isThinContent || isThinTopic) {
     return NOINDEX_FOLLOW_ROBOTS;

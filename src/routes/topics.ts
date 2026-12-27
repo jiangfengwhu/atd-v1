@@ -1,16 +1,21 @@
 import { Hono } from 'hono';
-import { resolveCanonicalTopicTag } from '../../shared/topic-taxonomy';
-import { resolveMinIndexableTopicPosts } from '../lib/edge-seo';
+import {
+  getLowerTopicIndexabilityThreshold,
+  resolveCanonicalTopicTag,
+  resolveTopicIndexabilityThresholds,
+} from '../../shared/topic-taxonomy';
 import { withPublicApiCache } from '../lib/public-api-cache';
 import {
   buildRelatedTopicsStatement,
   DEFAULT_RELATED_TOPICS_LIMIT,
+  filterIndexableRelatedTopics,
   MAX_FOLLOWED_TOPICS,
   MAX_RELATED_TOPICS_LIMIT,
   mapRelatedTopicRows,
   normalizeTopicTag,
   RELATED_TOPICS_SQL,
   type RelatedTopicRow,
+  resolveRelatedTopicsCandidateLimit,
 } from '../lib/topics';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
@@ -68,9 +73,11 @@ topicRoutes.get('/:tag/related', async (c) => {
   }
 
   const taxonomyTag = resolveCanonicalTopicTag(normalizedTag);
-  const minIndexableTopicPosts = resolveMinIndexableTopicPosts(
-    c.env.MIN_INDEXABLE_TOPIC_POSTS,
-  );
+  const topicThresholds = resolveTopicIndexabilityThresholds({
+    minIndexableTopicPosts: c.env.MIN_INDEXABLE_TOPIC_POSTS,
+    minIndexableNonPillarTopicPosts: c.env.MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
+  });
+  const lowerThreshold = getLowerTopicIndexabilityThreshold(topicThresholds);
 
   return withPublicApiCache(
     c,
@@ -79,7 +86,8 @@ topicRoutes.get('/:tag/related', async (c) => {
       routePath: `/api/topics/${encodeURIComponent(taxonomyTag)}/related`,
       queryParams: {
         limit,
-        minPosts: minIndexableTopicPosts,
+        minPosts: topicThresholds.pillarMinPosts,
+        minNonPillarPosts: topicThresholds.nonPillarMinPosts,
       },
       ttlSeconds: RELATED_TOPICS_CACHE_TTL_SECONDS,
       swrSeconds: RELATED_TOPICS_CACHE_SWR_SECONDS,
@@ -91,14 +99,21 @@ topicRoutes.get('/:tag/related', async (c) => {
         .first<{ tag: string }>();
       const canonicalTag = canonicalRow?.tag || taxonomyTag;
 
+      const candidateLimit = resolveRelatedTopicsCandidateLimit(limit);
       const relatedRes = await buildRelatedTopicsStatement(
         c.env.DB,
         canonicalTag,
-        minIndexableTopicPosts,
-        limit,
+        lowerThreshold,
+        candidateLimit,
+        undefined,
+        candidateLimit,
       ).all<RelatedTopicRow>();
 
-      const topics = mapRelatedTopicRows(relatedRes.results ?? []);
+      const topics = filterIndexableRelatedTopics(
+        mapRelatedTopicRows(relatedRes.results ?? []),
+        topicThresholds,
+        limit,
+      );
 
       return new Response(
         JSON.stringify({

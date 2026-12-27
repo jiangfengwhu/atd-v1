@@ -15,7 +15,17 @@ import {
   parsePublicRoutePreloadManifest,
   sanitizePublicRouteModulePreloads,
 } from '../../shared/public-route-preload';
-import { resolveCanonicalTopicTag } from '../../shared/topic-taxonomy';
+import {
+  getLowerTopicIndexabilityThreshold,
+  isIndexableTopic,
+  MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
+  MIN_INDEXABLE_TOPIC_POSTS,
+  resolveCanonicalTopicTag,
+  resolveMinIndexableNonPillarTopicPosts,
+  resolveMinIndexableTopicPosts,
+  resolveTopicIndexabilityThresholds,
+  type TopicIndexabilityThresholds,
+} from '../../shared/topic-taxonomy';
 import {
   EXTERNAL_LINK_REL,
   extractUrlsFromContent,
@@ -28,9 +38,11 @@ import { getDefaultEdgeCache } from './public-edge-cache';
 import {
   buildRelatedTopicsStatement,
   DEFAULT_RELATED_TOPICS_LIMIT,
+  filterIndexableRelatedTopics,
   mapRelatedTopicRows,
   type RelatedTopicItem,
   type RelatedTopicRow,
+  resolveRelatedTopicsCandidateLimit,
 } from './topics';
 import {
   isValidImageUrl,
@@ -50,29 +62,15 @@ export const HOME_SEO_PAGE_SIZE = FEED_PAGE_SIZE;
 export const USER_SEO_PAGE_SIZE = 12;
 export const TOPICS_INDEX_SEO_PAGE_SIZE = 24;
 export const STARTER_PACKS_INDEX_SEO_PAGE_SIZE = 24;
-export const MIN_INDEXABLE_TOPIC_POSTS = 2;
+export {
+  MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
+  MIN_INDEXABLE_TOPIC_POSTS,
+  resolveMinIndexableNonPillarTopicPosts,
+  resolveMinIndexableTopicPosts,
+  resolveTopicIndexabilityThresholds,
+};
 export const DEFAULT_OG_IMAGE_PATH = '/og-default.png';
 const CITATION_SECTION_MARKER_PATTERN = /参考出处[：:]/;
-
-export function resolveMinIndexableTopicPosts(
-  value?: string | number | null,
-): number {
-  if (typeof value === 'number') {
-    return Number.isSafeInteger(value) && value >= 1
-      ? value
-      : MIN_INDEXABLE_TOPIC_POSTS;
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (/^\d+$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (Number.isSafeInteger(parsed) && parsed >= 1) {
-        return parsed;
-      }
-    }
-  }
-  return MIN_INDEXABLE_TOPIC_POSTS;
-}
 
 export type HomeSeoSort = 'latest' | 'hot';
 
@@ -83,6 +81,7 @@ export type SeoCacheStatus = 'HIT' | 'MISS' | 'BYPASS';
 export interface BuildSeoDocumentOptions {
   visitorMode?: SeoVisitorMode;
   minIndexableTopicPosts?: string | number | null;
+  minIndexableNonPillarTopicPosts?: string | number | null;
 }
 
 export interface HomeSeoQuery {
@@ -561,7 +560,7 @@ const INDEXABLE_TAGS_BATCH_CHUNK_SIZE = 90;
 async function fetchIndexableTagsForPosts(
   db: D1Database,
   posts: ReadonlyArray<{ tags_json?: string | null }>,
-  minIndexableTopicPosts: number,
+  thresholds: TopicIndexabilityThresholds,
 ): Promise<ReadonlySet<string>> {
   const uniqueTags: string[] = [];
   const seen = new Set<string>();
@@ -578,6 +577,7 @@ async function fetchIndexableTagsForPosts(
     return new Set<string>();
   }
 
+  const lowerThreshold = getLowerTopicIndexabilityThreshold(thresholds);
   const indexable = new Set<string>();
   for (
     let offset = 0;
@@ -591,16 +591,20 @@ async function fetchIndexableTagsForPosts(
     const placeholders = chunk.map(() => '?').join(', ');
     const result = await db
       .prepare(
-        `SELECT tag
+        `SELECT tag, posts_count
          FROM topic_stats
          WHERE posts_count >= ?
            AND tag IN (${placeholders})`,
       )
-      .bind(minIndexableTopicPosts, ...chunk)
-      .all<{ tag: string }>();
+      .bind(lowerThreshold, ...chunk)
+      .all<{ tag: string; posts_count?: number | string | null }>();
     for (const row of result?.results ?? []) {
       const tag = (row.tag ?? '').trim();
-      if (tag) {
+      if (!tag) continue;
+      const postsCount = Number(
+        row.posts_count ?? thresholds.nonPillarMinPosts,
+      );
+      if (isIndexableTopic(tag, postsCount, thresholds)) {
         indexable.add(tag);
       }
     }
@@ -1085,9 +1089,10 @@ export async function buildHomeSeoDocument(
 ): Promise<SeoDocument> {
   const visitorMode = options?.visitorMode ?? 'crawler';
   const includeFallbackHtml = visitorMode === 'crawler';
-  const minIndexableTopicPosts = resolveMinIndexableTopicPosts(
-    options?.minIndexableTopicPosts,
-  );
+  const topicThresholds = resolveTopicIndexabilityThresholds({
+    minIndexableTopicPosts: options?.minIndexableTopicPosts,
+    minIndexableNonPillarTopicPosts: options?.minIndexableNonPillarTopicPosts,
+  });
   const effectiveParams = searchParams ?? new URLSearchParams();
   const { sort, page } = parseHomeSeoQuery(effectiveParams);
   const hasFilterQuery = hasNonIndexableFeedQuery(effectiveParams);
@@ -1173,7 +1178,7 @@ export async function buildHomeSeoDocument(
     const indexableTags = await fetchIndexableTagsForPosts(
       db,
       posts,
-      minIndexableTopicPosts,
+      topicThresholds,
     );
     const sectionAriaLabel = sort === 'hot' ? '最热公开帖子' : '最新公开帖子';
     fallbackHtml = [
@@ -1267,9 +1272,10 @@ export async function buildPostSeoDocument(
 ): Promise<SeoDocument> {
   const visitorMode = options?.visitorMode ?? 'crawler';
   const includeFallbackHtml = visitorMode === 'crawler';
-  const minIndexableTopicPosts = resolveMinIndexableTopicPosts(
-    options?.minIndexableTopicPosts,
-  );
+  const topicThresholds = resolveTopicIndexabilityThresholds({
+    minIndexableTopicPosts: options?.minIndexableTopicPosts,
+    minIndexableNonPillarTopicPosts: options?.minIndexableNonPillarTopicPosts,
+  });
 
   if (!postId) {
     const siteRow = await db
@@ -1417,7 +1423,7 @@ export async function buildPostSeoDocument(
     .filter(
       (row) =>
         row.tag.length > 0 &&
-        row.postsCount >= minIndexableTopicPosts &&
+        isIndexableTopic(row.tag, row.postsCount, topicThresholds) &&
         (tagOrderMap.size === 0 || tagOrderMap.has(row.tag)),
     )
     .sort((a, b) => {
@@ -1756,9 +1762,11 @@ export async function buildUserSeoDocument(
       : (searchParamsOrOptions ?? options);
   const visitorMode = resolvedOptions?.visitorMode ?? 'crawler';
   const includeFallbackHtml = visitorMode === 'crawler';
-  const minIndexableTopicPosts = resolveMinIndexableTopicPosts(
-    resolvedOptions?.minIndexableTopicPosts,
-  );
+  const topicThresholds = resolveTopicIndexabilityThresholds({
+    minIndexableTopicPosts: resolvedOptions?.minIndexableTopicPosts,
+    minIndexableNonPillarTopicPosts:
+      resolvedOptions?.minIndexableNonPillarTopicPosts,
+  });
   const page = parseUserSeoPage(searchParams);
   const hasFilterQuery = hasNonIndexableUserQuery(searchParams);
   const offset = (page - 1) * USER_SEO_PAGE_SIZE;
@@ -2035,7 +2043,7 @@ export async function buildUserSeoDocument(
     const indexableTags = await fetchIndexableTagsForPosts(
       db,
       recentPosts,
-      minIndexableTopicPosts,
+      topicThresholds,
     );
     const recentPostsHtml = recentPosts
       .map((post) => {
@@ -3082,8 +3090,14 @@ export async function buildTopicSeoDocument(
   const { sort, page } = parseHomeSeoQuery(effectiveParams);
   const hasFilterQuery = hasNonIndexableFeedQuery(effectiveParams);
   const offset = (page - 1) * FEED_PAGE_SIZE;
-  const minIndexableTopicPosts = resolveMinIndexableTopicPosts(
-    options?.minIndexableTopicPosts,
+  const topicThresholds = resolveTopicIndexabilityThresholds({
+    minIndexableTopicPosts: options?.minIndexableTopicPosts,
+    minIndexableNonPillarTopicPosts: options?.minIndexableNonPillarTopicPosts,
+  });
+  const lowerTopicThreshold =
+    getLowerTopicIndexabilityThreshold(topicThresholds);
+  const relatedCandidateLimit = resolveRelatedTopicsCandidateLimit(
+    DEFAULT_RELATED_TOPICS_LIMIT,
   );
 
   const orderByClause =
@@ -3125,8 +3139,10 @@ export async function buildTopicSeoDocument(
       buildRelatedTopicsStatement(
         db,
         normalizedTag,
-        minIndexableTopicPosts,
-        DEFAULT_RELATED_TOPICS_LIMIT,
+        lowerTopicThreshold,
+        relatedCandidateLimit,
+        undefined,
+        relatedCandidateLimit,
       ),
     ]);
 
@@ -3264,16 +3280,20 @@ export async function buildTopicSeoDocument(
     ],
   };
 
-  const relatedTopics: RelatedTopicItem[] = mapRelatedTopicRows(
-    (relatedTopicsResult?.results ?? []) as RelatedTopicRow[],
-  ).filter((item) => item.postsCount >= minIndexableTopicPosts);
+  const relatedTopics: RelatedTopicItem[] = filterIndexableRelatedTopics(
+    mapRelatedTopicRows(
+      (relatedTopicsResult?.results ?? []) as RelatedTopicRow[],
+    ),
+    topicThresholds,
+    DEFAULT_RELATED_TOPICS_LIMIT,
+  );
 
   let fallbackHtml = '';
   if (includeFallbackHtml) {
     const indexableTags = await fetchIndexableTagsForPosts(
       db,
       posts,
-      minIndexableTopicPosts,
+      topicThresholds,
     );
     const topicRssPath = `${topicBasePath}/rss.xml`;
     const topicBreadcrumbHtml = [
@@ -3320,7 +3340,11 @@ export async function buildTopicSeoDocument(
     ].join('');
   }
 
-  const isThinTopic = totalPosts < minIndexableTopicPosts;
+  const isThinTopic = !isIndexableTopic(
+    normalizedTag,
+    totalPosts,
+    topicThresholds,
+  );
 
   return {
     status: 200,
@@ -3356,33 +3380,19 @@ export async function buildTopicsIndexSeoDocument(
 ): Promise<SeoDocument> {
   const visitorMode = options?.visitorMode ?? 'crawler';
   const includeFallbackHtml = visitorMode === 'crawler';
-  const minIndexableTopicPosts = resolveMinIndexableTopicPosts(
-    options?.minIndexableTopicPosts,
-  );
+  const topicThresholds = resolveTopicIndexabilityThresholds({
+    minIndexableTopicPosts: options?.minIndexableTopicPosts,
+    minIndexableNonPillarTopicPosts: options?.minIndexableNonPillarTopicPosts,
+  });
+  const lowerTopicThreshold =
+    getLowerTopicIndexabilityThreshold(topicThresholds);
   const effectiveParams = searchParams ?? new URLSearchParams();
   const page = parseTopicsIndexSeoPage(effectiveParams);
   const hasFilterQuery = hasNonIndexableTopicsIndexQuery(effectiveParams);
   const offset = (page - 1) * TOPICS_INDEX_SEO_PAGE_SIZE;
 
-  const [siteResult, countResult, topicsResult] = await db.batch([
+  const [siteResult, topicsResult] = await db.batch([
     db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-    db
-      .prepare(
-        `SELECT COUNT(*) AS cnt
-         FROM topic_stats ts
-         WHERE ts.posts_count >= ?
-           AND TRIM(ts.tag) != ''
-           AND EXISTS (
-             SELECT 1
-             FROM post_tags pt
-             JOIN posts p ON p.id = pt.post_id
-             JOIN users u ON u.id = p.author_id
-             WHERE pt.tag = ts.tag
-               AND p.visibility = 'public'
-               AND u.status = 'active'
-           )`,
-      )
-      .bind(minIndexableTopicPosts),
     db
       .prepare(
         `SELECT ts.tag, ts.posts_count, ts.heat_score, ts.updated_at
@@ -3398,17 +3408,27 @@ export async function buildTopicsIndexSeoDocument(
                AND p.visibility = 'public'
                AND u.status = 'active'
            )
-         ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC
-         LIMIT ? OFFSET ?`,
+         ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC`,
       )
-      .bind(minIndexableTopicPosts, TOPICS_INDEX_SEO_PAGE_SIZE, offset),
+      .bind(lowerTopicThreshold),
   ]);
 
   const siteName = normalizeSiteName(
     siteResult?.results?.[0] as SiteNameRow | undefined,
   );
-  const totalTopics = Number(
-    (countResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0,
+  const indexableTopics = (
+    (topicsResult?.results ?? []) as SeoTopicsIndexRow[]
+  ).filter((topic) =>
+    isIndexableTopic(
+      topic.tag,
+      Number(topic.posts_count ?? 0),
+      topicThresholds,
+    ),
+  );
+  const totalTopics = indexableTopics.length;
+  const pageRows = indexableTopics.slice(
+    offset,
+    offset + TOPICS_INDEX_SEO_PAGE_SIZE,
   );
 
   return buildDirectoryIndexSeoDocument<SeoTopicsIndexRow>({
@@ -3418,7 +3438,7 @@ export async function buildTopicsIndexSeoDocument(
     pageSize: TOPICS_INDEX_SEO_PAGE_SIZE,
     offset,
     totalItems: totalTopics,
-    rows: (topicsResult?.results ?? []) as SeoTopicsIndexRow[],
+    rows: pageRows,
     hasFilterQuery,
     includeFallbackHtml,
     noindexWhenEmpty: false,
@@ -3916,10 +3936,12 @@ async function buildPublicSeoDocument(
   searchParams: URLSearchParams,
   visitorMode: SeoVisitorMode,
   minIndexableTopicPosts?: string | number | null,
+  minIndexableNonPillarTopicPosts?: string | number | null,
 ): Promise<SeoDocument> {
   const options: BuildSeoDocumentOptions = {
     visitorMode,
     minIndexableTopicPosts,
+    minIndexableNonPillarTopicPosts,
   };
   if (routeMatch.kind === 'home') {
     return await buildHomeSeoDocument(db, origin, searchParams, options);
@@ -4139,6 +4161,7 @@ export async function handleEdgeSeoRequest(
     reqUrl.searchParams,
     visitorMode,
     c.env.MIN_INDEXABLE_TOPIC_POSTS,
+    c.env.MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
   ).then(
     (doc) => ({ ok: true as const, doc }),
     (err: unknown) => ({ ok: false as const, err }),

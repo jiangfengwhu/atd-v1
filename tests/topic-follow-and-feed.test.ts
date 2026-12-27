@@ -889,6 +889,7 @@ describe('Topic follow API & hybrid following feed integration tests', () => {
     const rootTag = `RelRoot_${suffix}`;
     const strongCoTag = `RelStrong_${suffix}`;
     const weakCoTag = `RelWeak_${suffix}`;
+    const thinNonPillarCoTag = `RelThinNonPillar_${suffix}`;
     const orphanCoTag = `RelOrphan_${suffix}`;
     const privateCoTag = `RelPrivate_${suffix}`;
     const deactCoTag = `RelDeact_${suffix}`;
@@ -896,6 +897,7 @@ describe('Topic follow API & hybrid following feed integration tests', () => {
       rootTag,
       strongCoTag,
       weakCoTag,
+      thinNonPillarCoTag,
       orphanCoTag,
       privateCoTag,
       deactCoTag,
@@ -907,27 +909,37 @@ describe('Topic follow API & hybrid following feed integration tests', () => {
     const t4 = '2026-12-24T04:00:00.000Z';
     const t5 = '2026-12-24T05:00:00.000Z';
 
-    // 2 public posts with rootTag + strongCoTag (co-occurrence = 2, strongCoTag posts_count >= 2)
+    // 2 public posts with rootTag + strongCoTag (co-occurrence = 2)
     await seedPost({
       id: `rel_p1_${suffix}`,
       authorId: topicAuthorId,
       content: 'Co-occurrence post 1',
-      tags: [rootTag, strongCoTag, weakCoTag, orphanCoTag],
+      tags: [rootTag, strongCoTag, weakCoTag, thinNonPillarCoTag, orphanCoTag],
       createdAt: t1,
     });
     await seedPost({
       id: `rel_p2_${suffix}`,
       authorId: topicAuthorId,
       content: 'Co-occurrence post 2',
-      tags: [rootTag, strongCoTag],
+      tags: [rootTag, strongCoTag, thinNonPillarCoTag],
       createdAt: t2,
     });
-    // Extra public post so weakCoTag reaches posts_count = 2 (indexable), while orphanCoTag stays at 1
+    // Extra public posts so strongCoTag & weakCoTag reach posts_count >= 5 (indexable non-pillar),
+    // while thinNonPillarCoTag stays at 3 (< 5, excluded) and orphanCoTag stays at 1 (excluded)
+    for (let i = 1; i <= 4; i += 1) {
+      await seedPost({
+        id: `rel_extra_${i}_${suffix}`,
+        authorId: topicAuthorId,
+        content: `Extra post ${i} for non-pillar threshold`,
+        tags: i <= 3 ? [strongCoTag, weakCoTag] : [weakCoTag],
+        createdAt: t3,
+      });
+    }
     await seedPost({
-      id: `rel_p3_${suffix}`,
+      id: `rel_thin_extra_${suffix}`,
       authorId: topicAuthorId,
-      content: 'Extra post for weakCoTag',
-      tags: [weakCoTag],
+      content: 'Extra post for thin non-pillar tag (reaches 3 < 5)',
+      tags: [thinNonPillarCoTag],
       createdAt: t3,
     });
     // Unlisted post with rootTag + privateCoTag (must NOT leak into related topics)

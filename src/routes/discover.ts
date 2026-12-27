@@ -1,10 +1,13 @@
 import { type Context, Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
-import { USER_SESSION_COOKIE, USER_SESSION_VAULT_COOKIE } from '../lib/cookies';
 import {
-  resolveMinIndexableTopicPosts,
-  TOPICS_INDEX_SEO_PAGE_SIZE,
-} from '../lib/edge-seo';
+  getLowerTopicIndexabilityThreshold,
+  isIndexableTopic,
+  resolveTopicIndexabilityThresholds,
+  type TopicIndexabilityThresholds,
+} from '../../shared/topic-taxonomy';
+import { USER_SESSION_COOKIE, USER_SESSION_VAULT_COOKIE } from '../lib/cookies';
+import { TOPICS_INDEX_SEO_PAGE_SIZE } from '../lib/edge-seo';
 import { withPublicApiCache } from '../lib/public-api-cache';
 import type { AppEnv } from '../types';
 import { getSessionFollowedTags, getSessionUser } from './auth';
@@ -494,14 +497,20 @@ function getCachedTopicsDirectoryResponse(
   c: Context<AppEnv>,
   page: number,
   limit: number,
-  minPosts: number,
+  thresholds: TopicIndexabilityThresholds,
 ): Promise<Response> {
+  const lowerThreshold = getLowerTopicIndexabilityThreshold(thresholds);
   return withPublicApiCache(
     c,
     {
       prefix: 'discover:topics-directory',
       routePath: '/api/discover/topics/directory',
-      queryParams: { page, limit, minPosts },
+      queryParams: {
+        page,
+        limit,
+        minPosts: thresholds.pillarMinPosts,
+        minNonPillarPosts: thresholds.nonPillarMinPosts,
+      },
       ttlSeconds: DISCOVER_TOPICS_CACHE_TTL_SECONDS,
       swrSeconds: DISCOVER_TOPICS_CACHE_SWR_SECONDS,
       cacheControl: DISCOVER_TOPICS_CACHE_CONTROL,
@@ -509,29 +518,24 @@ function getCachedTopicsDirectoryResponse(
     },
     async () => {
       const offset = (page - 1) * limit;
-      const [countRes, rowsRes] = await c.env.DB.batch([
-        c.env.DB.prepare(
-          `SELECT COUNT(*) AS cnt
-           FROM topic_stats
-           WHERE posts_count >= ? AND TRIM(tag) != ''`,
-        ).bind(minPosts),
-        c.env.DB.prepare(
-          `SELECT tag, posts_count, heat_score
-           FROM topic_stats
-           WHERE posts_count >= ? AND TRIM(tag) != ''
-           ORDER BY heat_score DESC, posts_count DESC, tag ASC
-           LIMIT ? OFFSET ?`,
-        ).bind(minPosts, limit, offset),
-      ]);
+      const rowsRes = await c.env.DB.prepare(
+        `SELECT tag, posts_count, heat_score
+         FROM topic_stats
+         WHERE posts_count >= ? AND TRIM(tag) != ''
+         ORDER BY heat_score DESC, posts_count DESC, tag ASC`,
+      )
+        .bind(lowerThreshold)
+        .all<TopicAggregateRow>();
 
-      const total = Number(
-        (countRes?.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0,
+      const indexableRows = (rowsRes?.results ?? []).filter((row) =>
+        isIndexableTopic(row.tag, Number(row.posts_count ?? 0), thresholds),
       );
+      const total = indexableRows.length;
       const totalPages = Math.max(1, Math.ceil(total / limit));
       const isOutOfRange = page > 1 && page > totalPages;
       const rows = isOutOfRange
         ? []
-        : ((rowsRes?.results ?? []) as TopicAggregateRow[]);
+        : indexableRows.slice(offset, offset + limit);
       const topics: BaseDiscoverTopic[] = rows.map((r) => ({
         tag: r.tag,
         postsCount: Number(r.posts_count ?? 0),
@@ -584,16 +588,17 @@ discoverRoutes.get('/topics/directory', async (c) => {
     return c.json({ error: 'limit 参数需为 1 到 50 的整数' }, 400);
   }
 
-  const minPosts = resolveMinIndexableTopicPosts(
-    c.env.MIN_INDEXABLE_TOPIC_POSTS,
-  );
+  const topicThresholds = resolveTopicIndexabilityThresholds({
+    minIndexableTopicPosts: c.env.MIN_INDEXABLE_TOPIC_POSTS,
+    minIndexableNonPillarTopicPosts: c.env.MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
+  });
   const hasCookie = hasSessionCookies(c);
   if (!hasCookie) {
-    return getCachedTopicsDirectoryResponse(c, page, limit, minPosts);
+    return getCachedTopicsDirectoryResponse(c, page, limit, topicThresholds);
   }
 
   const [baseRes, sessionFollows] = await Promise.all([
-    getCachedTopicsDirectoryResponse(c, page, limit, minPosts),
+    getCachedTopicsDirectoryResponse(c, page, limit, topicThresholds),
     getSessionFollowedTags(c),
   ]);
   const baseData = await resolveTopicsDirectoryFromResponse(baseRes);
