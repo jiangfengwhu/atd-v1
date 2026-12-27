@@ -91,8 +91,8 @@ import {
   dispatchPostPublishSideEffects,
   type FeedbackQueuePushItem,
   findOfficialFeedbackMention,
-  loadAndValidateQuotedPost,
   type PostPublishNotificationItem,
+  runPostPublishPreflight,
   validatePostContentPayload,
   validatePostPolicies,
 } from '../lib/post-publish';
@@ -2994,24 +2994,18 @@ postRoutes.post('/', async (c) => {
     language,
   } = contentResult.value;
 
-  let quotedPostRow: QuotedPostRow | null = null;
-  let quotedPostSummary: QuotedPostSummary | null = null;
-  if (quotedPostId) {
-    const quotedResult = await loadAndValidateQuotedPost(c.env.DB, {
-      quotedPostId,
-      viewerId: user.id,
-      visibility,
-    });
-    if (!quotedResult.ok) {
-      return c.json({ error: quotedResult.error }, quotedResult.status);
-    }
-    quotedPostRow = quotedResult.quotedPostRow;
-    quotedPostSummary = quotedResult.quotedPostSummary;
-  }
-
   const mentionTokens = extractMentionTokens(content);
-  const mentions = await resolveMentionedUsers(c.env.DB, mentionTokens);
-  const authorIsOfficial = await isOfficialUserId(c.env.DB, user.id);
+  const preflightResult = await runPostPublishPreflight(c.env.DB, {
+    authorId: user.id,
+    quotedPostId,
+    visibility,
+    mentionTokens,
+  });
+  if (!preflightResult.ok) {
+    return c.json({ error: preflightResult.error }, preflightResult.status);
+  }
+  const { quotedPostRow, quotedPostSummary, mentions, authorIsOfficial } =
+    preflightResult;
   const postId = crypto.randomUUID();
   const nowIso = new Date().toISOString();
 
@@ -3293,35 +3287,29 @@ postRoutes.post('/threads', async (c) => {
   }
 
   const rootQuotedPostId = validatedItems[0]?.quotedPostId ?? null;
-  let quotedPostRow: QuotedPostRow | null = null;
-  let quotedPostSummary: QuotedPostSummary | null = null;
-  if (rootQuotedPostId) {
-    const quotedResult = await loadAndValidateQuotedPost(c.env.DB, {
-      quotedPostId: rootQuotedPostId,
-      viewerId: user.id,
-      visibility,
-    });
-    if (!quotedResult.ok) {
-      return c.json({ error: quotedResult.error }, quotedResult.status);
-    }
-    quotedPostRow = quotedResult.quotedPostRow;
-    quotedPostSummary = quotedResult.quotedPostSummary;
-  }
-
   const allMentionTokens = Array.from(
     new Set(validatedItems.flatMap((item) => item.mentionTokens)),
   );
-  const allResolvedMentions =
-    allMentionTokens.length > 0
-      ? await resolveMentionedUsers(c.env.DB, allMentionTokens)
-      : [];
+  const preflightResult = await runPostPublishPreflight(c.env.DB, {
+    authorId: user.id,
+    quotedPostId: rootQuotedPostId,
+    visibility,
+    mentionTokens: allMentionTokens,
+  });
+  if (!preflightResult.ok) {
+    return c.json({ error: preflightResult.error }, preflightResult.status);
+  }
+  const {
+    quotedPostRow,
+    quotedPostSummary,
+    mentions: allResolvedMentions,
+    authorIsOfficial,
+  } = preflightResult;
   const mentionByMatchedLower = new Map<string, ResolvedMention>();
   for (const m of allResolvedMentions) {
     mentionByMatchedLower.set(m.matchedText.toLowerCase(), m);
     mentionByMatchedLower.set(m.nickname.toLowerCase(), m);
   }
-
-  const authorIsOfficial = await isOfficialUserId(c.env.DB, user.id);
   const postIds = validatedItems.map(() => crypto.randomUUID());
   const rootId = postIds[0];
   const nowIso = new Date().toISOString();

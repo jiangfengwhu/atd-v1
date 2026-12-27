@@ -16,14 +16,20 @@ import {
   type FeedbackTicketSummary,
   serializeFeedbackTicket,
 } from './feedback-tickets';
-import type { ResolvedMention } from './mentions';
+import {
+  buildResolveMentionCandidateStatements,
+  type MentionUserLookupRow,
+  type ResolvedMention,
+  resolveMentionTokensFromCandidates,
+  sortMentionCandidates,
+} from './mentions';
 import { createOrUpdateNotification } from './notifications';
+import { isReservedOfficialUserId } from './official';
 import { type SanitizedPollInput, sanitizePollInput } from './polls';
 import { fanOutNewPostNotifications } from './post-subscriptions';
 import { buildTopicHeatDeltaStatement, TOPIC_HEAT_WEIGHTS } from './post-tags';
 import {
   canViewPostVisibility,
-  checkPostViewAccess,
   isValidPostVisibility,
   normalizePostVisibility,
   POST_QUOTE_VISIBILITY_ERROR,
@@ -36,7 +42,7 @@ import {
   serializeQuotedPost,
 } from './posts-query';
 import {
-  checkQuotePermission,
+  buildQuotePermissionStatements,
   evaluateQuotePermission,
   isValidQuotePolicy,
   normalizeQuotePolicy,
@@ -310,18 +316,24 @@ export const QUOTED_POST_SELECT_BASE_SQL = `SELECT p.id, p.author_id, p.content,
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN official_accounts oa ON oa.user_id = u.id`;
 
-export async function loadQuotedPostRow(
+function buildQuotedPostByIdStatement(
   db: D1Database,
   quotedPostId: string,
-): Promise<QuotedPostRow | null> {
+): D1PreparedStatement {
   return db
     .prepare(
       `${QUOTED_POST_SELECT_BASE_SQL}
        WHERE p.id = ?
        LIMIT 1`,
     )
-    .bind(quotedPostId)
-    .first<QuotedPostRow>();
+    .bind(quotedPostId);
+}
+
+export async function loadQuotedPostRow(
+  db: D1Database,
+  quotedPostId: string,
+): Promise<QuotedPostRow | null> {
+  return buildQuotedPostByIdStatement(db, quotedPostId).first<QuotedPostRow>();
 }
 
 export interface QuotedPostValidationMessages {
@@ -350,10 +362,10 @@ export type LoadAndValidateQuotedPostResult =
       error: string;
     };
 
-export async function loadAndValidateQuotedPost(
+async function validateLoadedQuotedPost(
   db: D1Database,
   params: {
-    quotedPostId: string;
+    quotedPostRow: QuotedPostRow | null;
     viewerId: string;
     visibility: PostVisibility;
     enforceQuotePolicy?: boolean;
@@ -362,7 +374,7 @@ export async function loadAndValidateQuotedPost(
   },
 ): Promise<LoadAndValidateQuotedPostResult> {
   const {
-    quotedPostId,
+    quotedPostRow,
     viewerId,
     visibility,
     enforceQuotePolicy = true,
@@ -377,56 +389,119 @@ export async function loadAndValidateQuotedPost(
   const visibilityMismatchError =
     messages?.visibilityMismatch ?? POST_QUOTE_VISIBILITY_ERROR;
 
-  const quotedPostRow = prefetch
-    ? (prefetch.quotedPostsById.get(quotedPostId) ?? null)
-    : await loadQuotedPostRow(db, quotedPostId);
-
   if (!quotedPostRow) {
     return { ok: false, status: 404, error: notFoundError };
   }
 
   const quotedVisibility = normalizePostVisibility(quotedPostRow.visibility);
+  const quotedQuotePolicy = normalizeQuotePolicy(quotedPostRow.quote_policy);
+  const isAuthor = viewerId === quotedPostRow.author_id;
+
+  let viewerFollowsAuthor = false;
+  let viewerIsMentioned = false;
+  let isBlocked = false;
+
+  if (prefetch) {
+    viewerFollowsAuthor = prefetch.followPairs.has(
+      `${viewerId}:${quotedPostRow.author_id}`,
+    );
+    viewerIsMentioned = prefetch.postMentionPairs.has(
+      `${quotedPostRow.id}:${viewerId}`,
+    );
+    isBlocked =
+      prefetch.blockPairs.has(`${viewerId}:${quotedPostRow.author_id}`) ||
+      prefetch.blockPairs.has(`${quotedPostRow.author_id}:${viewerId}`);
+  } else if (!isAuthor) {
+    const needVisibilityCheck = quotedVisibility === 'followers';
+    const batchStatements: D1PreparedStatement[] = [];
+    let followResultIdx = -1;
+    let mentionResultIdx = -1;
+    let blockResultIdx = -1;
+
+    if (needVisibilityCheck) {
+      followResultIdx = batchStatements.length;
+      batchStatements.push(
+        db
+          .prepare(
+            'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
+          )
+          .bind(viewerId, quotedPostRow.author_id),
+      );
+      mentionResultIdx = batchStatements.length;
+      batchStatements.push(
+        db
+          .prepare(
+            'SELECT 1 AS ok FROM post_mentions WHERE post_id = ? AND mentioned_user_id = ? LIMIT 1',
+          )
+          .bind(quotedPostRow.id, viewerId),
+      );
+    }
+
+    if (enforceQuotePolicy) {
+      const quotePlan = buildQuotePermissionStatements(db, {
+        postAuthorId: quotedPostRow.author_id,
+        quotePolicy: quotedQuotePolicy,
+        viewerId,
+        skipFollowQuery: followResultIdx !== -1,
+      });
+      if (!quotePlan.immediateResult) {
+        let planCursor = 0;
+        if (quotePlan.needBlock) {
+          blockResultIdx = batchStatements.length;
+          batchStatements.push(quotePlan.statements[planCursor]);
+          planCursor += 1;
+        }
+        if (quotePlan.needFollow) {
+          followResultIdx = batchStatements.length;
+          batchStatements.push(quotePlan.statements[planCursor]);
+          planCursor += 1;
+        }
+      }
+    }
+
+    if (batchStatements.length > 0) {
+      const results = await db.batch(batchStatements);
+      if (followResultIdx !== -1) {
+        const followRow = results[followResultIdx]?.results?.[0] as
+          | { ok: number }
+          | undefined;
+        viewerFollowsAuthor = Boolean(followRow?.ok);
+      }
+      if (mentionResultIdx !== -1) {
+        const mentionRow = results[mentionResultIdx]?.results?.[0] as
+          | { ok: number }
+          | undefined;
+        viewerIsMentioned = Boolean(mentionRow?.ok);
+      }
+      if (blockResultIdx !== -1) {
+        const blockRow = results[blockResultIdx]?.results?.[0] as
+          | { ok: number }
+          | undefined;
+        isBlocked = Boolean(blockRow?.ok);
+      }
+    }
+  }
+
   if (quotedVisibility === 'followers') {
-    const canViewQuoted = prefetch
-      ? canViewPostVisibility({
-          visibility: quotedVisibility,
-          postAuthorId: quotedPostRow.author_id,
-          viewerId,
-          viewerFollowsAuthor: prefetch.followPairs.has(
-            `${viewerId}:${quotedPostRow.author_id}`,
-          ),
-          viewerIsMentioned: prefetch.postMentionPairs.has(
-            `${quotedPostRow.id}:${viewerId}`,
-          ),
-        })
-      : await checkPostViewAccess(db, {
-          postId: quotedPostRow.id,
-          postAuthorId: quotedPostRow.author_id,
-          visibility: quotedVisibility,
-          viewerId,
-        });
+    const canViewQuoted = canViewPostVisibility({
+      visibility: quotedVisibility,
+      postAuthorId: quotedPostRow.author_id,
+      viewerId,
+      viewerFollowsAuthor,
+      viewerIsMentioned,
+    });
     if (!canViewQuoted) {
       return { ok: false, status: 404, error: notVisibleError };
     }
   }
 
   if (enforceQuotePolicy) {
-    const quotePermission = prefetch
-      ? evaluateQuotePermission({
-          quotePolicy: normalizeQuotePolicy(quotedPostRow.quote_policy),
-          isAuthor: viewerId === quotedPostRow.author_id,
-          isBlocked:
-            prefetch.blockPairs.has(`${viewerId}:${quotedPostRow.author_id}`) ||
-            prefetch.blockPairs.has(`${quotedPostRow.author_id}:${viewerId}`),
-          viewerFollowsAuthor: prefetch.followPairs.has(
-            `${viewerId}:${quotedPostRow.author_id}`,
-          ),
-        })
-      : await checkQuotePermission(db, {
-          postAuthorId: quotedPostRow.author_id,
-          quotePolicy: normalizeQuotePolicy(quotedPostRow.quote_policy),
-          viewerId,
-        });
+    const quotePermission = evaluateQuotePermission({
+      quotePolicy: quotedQuotePolicy,
+      isAuthor,
+      isBlocked,
+      viewerFollowsAuthor,
+    });
     if (!quotePermission.canQuote) {
       return {
         ok: false,
@@ -448,6 +523,179 @@ export async function loadAndValidateQuotedPost(
     ok: true,
     quotedPostRow,
     quotedPostSummary: serializeQuotedPost(quotedPostRow),
+  };
+}
+
+export async function loadAndValidateQuotedPost(
+  db: D1Database,
+  params: {
+    quotedPostId: string;
+    viewerId: string;
+    visibility: PostVisibility;
+    enforceQuotePolicy?: boolean;
+    messages?: QuotedPostValidationMessages;
+    prefetch?: QuotedPostValidationPrefetch;
+  },
+): Promise<LoadAndValidateQuotedPostResult> {
+  const { quotedPostId, prefetch } = params;
+  const quotedPostRow = prefetch
+    ? (prefetch.quotedPostsById.get(quotedPostId) ?? null)
+    : await loadQuotedPostRow(db, quotedPostId);
+
+  return validateLoadedQuotedPost(db, {
+    quotedPostRow,
+    viewerId: params.viewerId,
+    visibility: params.visibility,
+    enforceQuotePolicy: params.enforceQuotePolicy,
+    messages: params.messages,
+    prefetch,
+  });
+}
+
+export interface PostPublishPreflightParams {
+  authorId: string;
+  quotedPostId?: string | null;
+  visibility: PostVisibility;
+  mentionTokens: string[];
+  enforceQuotePolicy?: boolean;
+  quotedPostMessages?: QuotedPostValidationMessages;
+}
+
+export type PostPublishPreflightResult =
+  | {
+      ok: true;
+      quotedPostRow: QuotedPostRow | null;
+      quotedPostSummary: QuotedPostSummary | null;
+      mentions: ResolvedMention[];
+      authorIsOfficial: boolean;
+    }
+  | {
+      ok: false;
+      status: 403 | 404;
+      error: string;
+    };
+
+/**
+ * Shared read-only preflight orchestrator for single-post and thread publishing.
+ *
+ * Batch 1 runs up to three independent read groups in a single D1 round trip:
+ *  - quoted post row (when quotedPostId is present)
+ *  - mention candidate queries (when mentionTokens is non-empty)
+ *  - author official account check (skipped for reserved official user IDs)
+ *
+ * Batch 2 (when quoting another user's post that requires visibility or quote
+ * policy verification) batches follow, mention, and bidirectional block checks
+ * into a single D1 round trip with deduplicated user_follows lookup.
+ */
+export async function runPostPublishPreflight(
+  db: D1Database,
+  params: PostPublishPreflightParams,
+): Promise<PostPublishPreflightResult> {
+  const {
+    authorId,
+    visibility,
+    mentionTokens,
+    enforceQuotePolicy = true,
+    quotedPostMessages,
+  } = params;
+  const normalizedQuotedPostId = params.quotedPostId?.trim() || null;
+
+  const batch1Statements: D1PreparedStatement[] = [];
+  let quotedPostIdx = -1;
+  if (normalizedQuotedPostId) {
+    quotedPostIdx = batch1Statements.length;
+    batch1Statements.push(
+      buildQuotedPostByIdStatement(db, normalizedQuotedPostId),
+    );
+  }
+
+  let mentionStartIdx = -1;
+  let mentionStmtCount = 0;
+  if (mentionTokens.length > 0) {
+    const mentionStmts = buildResolveMentionCandidateStatements(
+      db,
+      mentionTokens,
+    );
+    if (mentionStmts.length > 0) {
+      mentionStartIdx = batch1Statements.length;
+      mentionStmtCount = mentionStmts.length;
+      batch1Statements.push(...mentionStmts);
+    }
+  }
+
+  let authorIsOfficial = isReservedOfficialUserId(authorId);
+  let officialIdx = -1;
+  if (authorId && !authorIsOfficial) {
+    officialIdx = batch1Statements.length;
+    batch1Statements.push(
+      db
+        .prepare(
+          'SELECT 1 AS ok FROM official_accounts WHERE user_id = ? LIMIT 1',
+        )
+        .bind(authorId),
+    );
+  }
+
+  let loadedQuotedPostRow: QuotedPostRow | null = null;
+  let mentions: ResolvedMention[] = [];
+
+  if (batch1Statements.length > 0) {
+    const batch1Results = await db.batch(batch1Statements);
+
+    if (quotedPostIdx !== -1) {
+      loadedQuotedPostRow =
+        (batch1Results[quotedPostIdx]?.results?.[0] as
+          | QuotedPostRow
+          | undefined) ?? null;
+    }
+
+    if (mentionStartIdx !== -1 && mentionStmtCount > 0) {
+      const candidateRows: MentionUserLookupRow[] = [];
+      for (let i = 0; i < mentionStmtCount; i += 1) {
+        const rows = (batch1Results[mentionStartIdx + i]?.results ??
+          []) as MentionUserLookupRow[];
+        for (const row of rows) {
+          candidateRows.push(row);
+        }
+      }
+      const sortedCandidates = sortMentionCandidates(candidateRows);
+      mentions = resolveMentionTokensFromCandidates(
+        mentionTokens,
+        sortedCandidates,
+      );
+    }
+
+    if (officialIdx !== -1) {
+      const officialRow = batch1Results[officialIdx]?.results?.[0] as
+        | { ok: number }
+        | undefined;
+      authorIsOfficial = Boolean(officialRow?.ok);
+    }
+  }
+
+  let quotedPostRow: QuotedPostRow | null = null;
+  let quotedPostSummary: QuotedPostSummary | null = null;
+  if (normalizedQuotedPostId) {
+    const quotedValidation = await validateLoadedQuotedPost(db, {
+      quotedPostRow: loadedQuotedPostRow,
+      viewerId: authorId,
+      visibility,
+      enforceQuotePolicy,
+      messages: quotedPostMessages,
+    });
+    if (!quotedValidation.ok) {
+      return quotedValidation;
+    }
+    quotedPostRow = quotedValidation.quotedPostRow;
+    quotedPostSummary = quotedValidation.quotedPostSummary;
+  }
+
+  return {
+    ok: true,
+    quotedPostRow,
+    quotedPostSummary,
+    mentions,
+    authorIsOfficial,
   };
 }
 
