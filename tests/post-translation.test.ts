@@ -13,7 +13,9 @@ import {
   resolveTargetLanguage,
   restoreInlineEntities,
   TRANSLATION_UNCONFIGURED_MESSAGE,
+  TranslationServiceError,
   translatePostRecord,
+  translateWithConfiguredProvider,
 } from '../src/lib/post-translation';
 import { deletePostCascade } from '../src/lib/posts';
 import { postRoutes } from '../src/routes/posts';
@@ -97,6 +99,130 @@ describe('post-translation pure helpers', () => {
 
     const invalid = resolveTargetLanguage({ requestedTargetLang: 'klingon' });
     assert.equal(invalid.ok, false);
+  });
+
+  it('strips trailing URL punctuation and rewinds regex.lastIndex so adjacent entities are preserved', () => {
+    const original = 'See (https://example.com/docs), #Cloudflare and @alice!';
+    const protectedRes = protectInlineEntities(original);
+    assert.equal(protectedRes.hasTranslatableText, true);
+    assert.deepEqual(protectedRes.placeholders, [
+      'https://example.com/docs',
+      '#Cloudflare',
+      '@alice',
+    ]);
+    assert.equal(
+      protectedRes.protectedText,
+      'See ([[ATD_ENT_0]]), [[ATD_ENT_1]] and [[ATD_ENT_2]]!',
+    );
+    assert.equal(
+      restoreInlineEntities(
+        protectedRes.protectedText,
+        protectedRes.placeholders,
+      ),
+      original,
+    );
+  });
+
+  it('dispatches providers in configured priority order and maps timeout/upstream errors', async () => {
+    const makeAi = (label: string): WorkersAiBinding => ({
+      async run(_model, inputs) {
+        return { translated_text: `[${label}] ${String(inputs.text)}` };
+      },
+    });
+    const makeFetch =
+      (label: string): typeof fetch =>
+      async () =>
+        new Response(JSON.stringify({ translatedText: `[${label}] ok` }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+    const dummyDb = {} as D1Database;
+
+    // Default prefers HTTP when both HTTP and Workers AI are configured
+    const defaultHttp = await translateWithConfiguredProvider({
+      env: {
+        DB: dummyDb,
+        AI: makeAi('ai'),
+        TRANSLATION_API_URL: 'https://translator.test/v1/translate',
+      },
+      text: 'hello',
+      sourceLang: 'en',
+      targetLang: 'zh',
+      fetchImpl: makeFetch('http'),
+    });
+    assert.equal(defaultHttp.provider, 'custom-http');
+    assert.equal(defaultHttp.translatedText, '[http] ok');
+
+    // Explicit workers-ai preference picks Workers AI first
+    const preferAi = await translateWithConfiguredProvider({
+      env: {
+        DB: dummyDb,
+        AI: makeAi('ai'),
+        TRANSLATION_PROVIDER: 'workers-ai',
+        TRANSLATION_API_URL: 'https://translator.test/v1/translate',
+      },
+      text: 'hello',
+      sourceLang: 'en',
+      targetLang: 'zh',
+      fetchImpl: makeFetch('http'),
+    });
+    assert.equal(preferAi.provider, 'workers-ai');
+    assert.equal(preferAi.translatedText, '[ai] hello');
+
+    // Falls back to configured HTTP when workers-ai is preferred but AI binding is absent
+    const fallbackHttp = await translateWithConfiguredProvider({
+      env: {
+        DB: dummyDb,
+        TRANSLATION_PROVIDER: 'workers-ai',
+        TRANSLATION_API_URL: 'https://translator.test/v1/translate',
+      },
+      text: 'hello',
+      sourceLang: 'en',
+      targetLang: 'zh',
+      fetchImpl: makeFetch('http'),
+    });
+    assert.equal(fallbackHttp.provider, 'workers-ai');
+    assert.equal(fallbackHttp.translatedText, '[http] ok');
+
+    // Preserves UPSTREAM_TIMEOUT when upstream exceeds timeoutMs
+    await assert.rejects(
+      () =>
+        translateWithConfiguredProvider({
+          env: {
+            DB: dummyDb,
+            TRANSLATION_TIMEOUT_MS: 500,
+            AI: {
+              run: () => new Promise(() => {}),
+            },
+          },
+          text: 'hello',
+          sourceLang: 'en',
+          targetLang: 'zh',
+        }),
+      (err: unknown) =>
+        err instanceof TranslationServiceError &&
+        err.code === 'UPSTREAM_TIMEOUT',
+    );
+
+    // Maps non-TranslationServiceError exceptions to UPSTREAM_ERROR
+    await assert.rejects(
+      () =>
+        translateWithConfiguredProvider({
+          env: {
+            DB: dummyDb,
+            AI: {
+              run: async () => {
+                throw new Error('network boom');
+              },
+            },
+          },
+          text: 'hello',
+          sourceLang: 'en',
+          targetLang: 'zh',
+        }),
+      (err: unknown) =>
+        err instanceof TranslationServiceError && err.code === 'UPSTREAM_ERROR',
+    );
   });
 });
 
@@ -607,6 +733,53 @@ describe('POST /api/posts/:id/translate D1 cache, providers, permissions, rate l
     assert.match(data.translatedContent, /#AutoDetect/);
     assert.equal(aiInputs.length, 1);
     assert.equal('source_lang' in (aiInputs[0] ?? {}), false);
+  });
+
+  it('returns passthrough response for same-language and entity-only posts without invoking upstream', async () => {
+    let aiCalls = 0;
+    const mockAi: WorkersAiBinding = {
+      async run() {
+        aiCalls += 1;
+        return { translated_text: 'should not be called' };
+      },
+    };
+
+    const sameLang = await translatePostRecord({
+      env: makeEnv({ AI: mockAi }),
+      postId: publicPostId,
+      content: '已经是中文内容',
+      sourceLang: 'zh',
+      targetLang: 'zh',
+      actorKey: `user:${prefix}_passthrough`,
+    });
+    assert.equal(sameLang.ok, true);
+    if (sameLang.ok) {
+      assert.equal(sameLang.data.provider, 'passthrough');
+      assert.equal(sameLang.data.providerLabel, '原文直出');
+      assert.equal(sameLang.data.cached, true);
+      assert.equal(sameLang.data.translatedContent, '已经是中文内容');
+    }
+
+    const entityOnly = await translatePostRecord({
+      env: makeEnv({ AI: mockAi }),
+      postId: publicPostId,
+      content: 'https://cloudflare.com/workers #AI @dev_team',
+      sourceLang: 'en',
+      targetLang: 'zh',
+      actorKey: `user:${prefix}_passthrough`,
+    });
+    assert.equal(entityOnly.ok, true);
+    if (entityOnly.ok) {
+      assert.equal(entityOnly.data.provider, 'passthrough');
+      assert.equal(entityOnly.data.providerLabel, '原文直出');
+      assert.equal(entityOnly.data.cached, true);
+      assert.equal(
+        entityOnly.data.translatedContent,
+        'https://cloudflare.com/workers #AI @dev_team',
+      );
+    }
+
+    assert.equal(aiCalls, 0);
   });
 
   it('cascades deletion of post_translations when deleting a post', async () => {

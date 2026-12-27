@@ -1,4 +1,7 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from '@cloudflare/workers-types';
 import { MAX_HASHTAG_LENGTH } from '../../shared/hashtags';
 import {
   normalizeLanguageCode,
@@ -56,6 +59,19 @@ export function protectInlineEntities(content: string): ProtectedTextResult {
   let output = '';
   let plainBuffer = '';
 
+  const appendProtectedToken = (matchIndex: number, token: string): void => {
+    if (matchIndex > cursor) {
+      const segment = content.slice(cursor, matchIndex);
+      output += segment;
+      plainBuffer += segment;
+    }
+
+    const tokenIndex = placeholders.length;
+    placeholders.push(token);
+    output += `[[ATD_ENT_${tokenIndex}]]`;
+    cursor = matchIndex + token.length;
+  };
+
   while (true) {
     const match = regex.exec(content);
     if (!match) break;
@@ -73,17 +89,7 @@ export function protectInlineEntities(content: string): ProtectedTextResult {
         continue;
       }
 
-      if (matchIndex > cursor) {
-        const segment = content.slice(cursor, matchIndex);
-        output += segment;
-        plainBuffer += segment;
-      }
-
-      const tokenIndex = placeholders.length;
-      placeholders.push(cleaned);
-      output += `[[ATD_ENT_${tokenIndex}]]`;
-
-      cursor = matchIndex + cleaned.length;
+      appendProtectedToken(matchIndex, cleaned);
       regex.lastIndex = cursor;
       continue;
     }
@@ -92,18 +98,7 @@ export function protectInlineEntities(content: string): ProtectedTextResult {
       const tagClean = rawTag.trim().slice(0, MAX_HASHTAG_LENGTH);
       if (!tagClean) continue;
 
-      if (matchIndex > cursor) {
-        const segment = content.slice(cursor, matchIndex);
-        output += segment;
-        plainBuffer += segment;
-      }
-
-      const rawFull = match[0];
-      const tokenIndex = placeholders.length;
-      placeholders.push(rawFull);
-      output += `[[ATD_ENT_${tokenIndex}]]`;
-
-      cursor = matchIndex + rawFull.length;
+      appendProtectedToken(matchIndex, match[0]);
       continue;
     }
 
@@ -111,18 +106,7 @@ export function protectInlineEntities(content: string): ProtectedTextResult {
       const token = rawMention.trim();
       if (!token) continue;
 
-      if (matchIndex > cursor) {
-        const segment = content.slice(cursor, matchIndex);
-        output += segment;
-        plainBuffer += segment;
-      }
-
-      const rawFull = match[0];
-      const tokenIndex = placeholders.length;
-      placeholders.push(rawFull);
-      output += `[[ATD_ENT_${tokenIndex}]]`;
-
-      cursor = matchIndex + rawFull.length;
+      appendProtectedToken(matchIndex, match[0]);
     }
   }
 
@@ -397,6 +381,43 @@ async function runWithTimeout<T>(
   }
 }
 
+async function runTranslationUpstreamWithTimeout<T>(
+  operation: () => Promise<T>,
+  timeoutMs: number,
+  onTimeout?: () => void,
+): Promise<T> {
+  try {
+    return await runWithTimeout(operation(), timeoutMs, onTimeout);
+  } catch (err) {
+    if (err instanceof TranslationServiceError) {
+      throw err;
+    }
+    throw new TranslationServiceError(
+      TRANSLATION_UPSTREAM_UNAVAILABLE_MESSAGE,
+      'UPSTREAM_ERROR',
+    );
+  }
+}
+
+function buildTranslationAdapterResult(
+  payload: unknown,
+  provider: string,
+): TranslationAdapterResult {
+  const extracted = extractTranslatedTextFromPayload(payload);
+  if (!extracted.text) {
+    throw new TranslationServiceError(
+      TRANSLATION_UPSTREAM_UNAVAILABLE_MESSAGE,
+      'UPSTREAM_ERROR',
+    );
+  }
+
+  return {
+    translatedText: extracted.text,
+    provider,
+    detectedSourceLang: extracted.detectedSourceLang,
+  };
+}
+
 async function callHttpTranslationAdapter(params: {
   apiUrl: string;
   apiKey?: string;
@@ -427,27 +448,17 @@ async function callHttpTranslationAdapter(params: {
     format: 'text',
   });
 
-  let response: Response;
-  try {
-    response = await runWithTimeout(
+  const response = await runTranslationUpstreamWithTimeout(
+    () =>
       params.fetchImpl(params.apiUrl, {
         method: 'POST',
         headers,
         body,
         signal: controller.signal,
       }),
-      params.timeoutMs,
-      () => controller.abort(),
-    );
-  } catch (err) {
-    if (err instanceof TranslationServiceError) {
-      throw err;
-    }
-    throw new TranslationServiceError(
-      TRANSLATION_UPSTREAM_UNAVAILABLE_MESSAGE,
-      'UPSTREAM_ERROR',
-    );
-  }
+    params.timeoutMs,
+    () => controller.abort(),
+  );
 
   if (!response.ok) {
     throw new TranslationServiceError(
@@ -466,19 +477,10 @@ async function callHttpTranslationAdapter(params: {
     );
   }
 
-  const extracted = extractTranslatedTextFromPayload(payload);
-  if (!extracted.text) {
-    throw new TranslationServiceError(
-      TRANSLATION_UPSTREAM_UNAVAILABLE_MESSAGE,
-      'UPSTREAM_ERROR',
-    );
-  }
-
-  return {
-    translatedText: extracted.text,
-    provider: params.providerName?.trim() || 'custom-http',
-    detectedSourceLang: extracted.detectedSourceLang,
-  };
+  return buildTranslationAdapterResult(
+    payload,
+    params.providerName?.trim() || 'custom-http',
+  );
 }
 
 async function callWorkersAiTranslationAdapter(params: {
@@ -497,35 +499,12 @@ async function callWorkersAiTranslationAdapter(params: {
     inputs.source_lang = params.sourceLang;
   }
 
-  let payload: unknown;
-  try {
-    payload = await runWithTimeout(
-      params.ai.run(params.model, inputs),
-      params.timeoutMs,
-    );
-  } catch (err) {
-    if (err instanceof TranslationServiceError) {
-      throw err;
-    }
-    throw new TranslationServiceError(
-      TRANSLATION_UPSTREAM_UNAVAILABLE_MESSAGE,
-      'UPSTREAM_ERROR',
-    );
-  }
+  const payload = await runTranslationUpstreamWithTimeout(
+    () => params.ai.run(params.model, inputs),
+    params.timeoutMs,
+  );
 
-  const extracted = extractTranslatedTextFromPayload(payload);
-  if (!extracted.text) {
-    throw new TranslationServiceError(
-      TRANSLATION_UPSTREAM_UNAVAILABLE_MESSAGE,
-      'UPSTREAM_ERROR',
-    );
-  }
-
-  return {
-    translatedText: extracted.text,
-    provider: 'workers-ai',
-    detectedSourceLang: extracted.detectedSourceLang,
-  };
+  return buildTranslationAdapterResult(payload, 'workers-ai');
 }
 
 export async function translateWithConfiguredProvider(params: {
@@ -547,7 +526,8 @@ export async function translateWithConfiguredProvider(params: {
     env.TRANSLATION_PROVIDER?.trim().toLowerCase() ?? '';
   const apiUrl = env.TRANSLATION_API_URL?.trim() ?? '';
   const hasHttp = apiUrl.length > 0;
-  const hasWorkersAi = Boolean(env.AI && typeof env.AI.run === 'function');
+  const ai = env.AI;
+  const hasWorkersAi = Boolean(ai && typeof ai.run === 'function');
   const workersAiModel =
     env.TRANSLATION_WORKERS_AI_MODEL?.trim() ||
     DEFAULT_WORKERS_AI_TRANSLATION_MODEL;
@@ -556,57 +536,41 @@ export async function translateWithConfiguredProvider(params: {
     preferredProvider === 'workers-ai' ||
     preferredProvider === 'cloudflare-workers-ai';
 
-  if (preferWorkersAi) {
-    if (hasWorkersAi && env.AI) {
-      return callWorkersAiTranslationAdapter({
-        ai: env.AI,
-        model: workersAiModel,
-        text,
-        sourceLang,
-        targetLang,
-        timeoutMs,
-      });
-    }
-    if (hasHttp) {
-      return callHttpTranslationAdapter({
-        apiUrl,
-        apiKey: env.TRANSLATION_API_KEY,
-        providerName: env.TRANSLATION_PROVIDER,
-        text,
-        sourceLang,
-        targetLang,
-        timeoutMs,
-        fetchImpl,
-      });
-    }
-    throw new TranslationServiceError(
-      TRANSLATION_UNCONFIGURED_MESSAGE,
-      'UNCONFIGURED',
-    );
-  }
+  const invokeWorkersAi =
+    hasWorkersAi && ai
+      ? () =>
+          callWorkersAiTranslationAdapter({
+            ai,
+            model: workersAiModel,
+            text,
+            sourceLang,
+            targetLang,
+            timeoutMs,
+          })
+      : null;
 
-  if (hasHttp) {
-    return callHttpTranslationAdapter({
-      apiUrl,
-      apiKey: env.TRANSLATION_API_KEY,
-      providerName: env.TRANSLATION_PROVIDER,
-      text,
-      sourceLang,
-      targetLang,
-      timeoutMs,
-      fetchImpl,
-    });
-  }
+  const invokeHttp = hasHttp
+    ? () =>
+        callHttpTranslationAdapter({
+          apiUrl,
+          apiKey: env.TRANSLATION_API_KEY,
+          providerName: env.TRANSLATION_PROVIDER,
+          text,
+          sourceLang,
+          targetLang,
+          timeoutMs,
+          fetchImpl,
+        })
+    : null;
 
-  if (hasWorkersAi && env.AI) {
-    return callWorkersAiTranslationAdapter({
-      ai: env.AI,
-      model: workersAiModel,
-      text,
-      sourceLang,
-      targetLang,
-      timeoutMs,
-    });
+  const candidates = preferWorkersAi
+    ? [invokeWorkersAi, invokeHttp]
+    : [invokeHttp, invokeWorkersAi];
+
+  for (const invoke of candidates) {
+    if (invoke) {
+      return invoke();
+    }
   }
 
   throw new TranslationServiceError(
@@ -651,18 +615,25 @@ export async function checkTranslationRateLimit(
   );
 }
 
+function buildTranslationRateLimitInsertStatement(
+  db: D1Database,
+  actorKey: string,
+  nowIso: string,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO post_translation_rate_limits (id, actor_key, created_at)
+       VALUES (?, ?, ?)`,
+    )
+    .bind(`tr_rl_${crypto.randomUUID()}`, actorKey, nowIso);
+}
+
 export async function recordTranslationRateLimitEvent(
   db: D1Database,
   actorKey: string,
   nowIso: string = new Date().toISOString(),
 ): Promise<void> {
-  await db
-    .prepare(
-      `INSERT INTO post_translation_rate_limits (id, actor_key, created_at)
-       VALUES (?, ?, ?)`,
-    )
-    .bind(`tr_rl_${crypto.randomUUID()}`, actorKey, nowIso)
-    .run();
+  await buildTranslationRateLimitInsertStatement(db, actorKey, nowIso).run();
 }
 
 export async function buildTranslationRateLimitActorKey(params: {
@@ -724,6 +695,48 @@ interface CachedTranslationRow {
   updated_at: string;
 }
 
+function buildTranslationSuccessResult(params: {
+  postId: string;
+  sourceLang: PostLanguageCode | null;
+  targetLang: PostLanguageCode;
+  translatedContent: string;
+  provider: string;
+  cached: boolean;
+  updatedAt: string;
+}): Extract<TranslatePostRecordResult, { ok: true }> {
+  return {
+    ok: true,
+    data: {
+      postId: params.postId,
+      sourceLang: params.sourceLang,
+      targetLang: params.targetLang,
+      translatedContent: params.translatedContent,
+      provider: params.provider,
+      providerLabel: formatTranslationProviderLabel(params.provider),
+      cached: params.cached,
+      updatedAt: params.updatedAt,
+    },
+  };
+}
+
+function buildPassthroughTranslationResult(params: {
+  postId: string;
+  sourceLang: PostLanguageCode | null;
+  targetLang: PostLanguageCode;
+  content: string;
+  updatedAt: string;
+}): Extract<TranslatePostRecordResult, { ok: true }> {
+  return buildTranslationSuccessResult({
+    postId: params.postId,
+    sourceLang: params.sourceLang,
+    targetLang: params.targetLang,
+    translatedContent: params.content,
+    provider: 'passthrough',
+    cached: true,
+    updatedAt: params.updatedAt,
+  });
+}
+
 export async function translatePostRecord(
   params: TranslatePostRecordParams,
 ): Promise<TranslatePostRecordResult> {
@@ -733,19 +746,13 @@ export async function translatePostRecord(
   const nowIso = new Date(nowMs).toISOString();
 
   if (sourceLang && sourceLang === targetLang) {
-    return {
-      ok: true,
-      data: {
-        postId,
-        sourceLang,
-        targetLang,
-        translatedContent: content,
-        provider: 'passthrough',
-        providerLabel: formatTranslationProviderLabel('passthrough'),
-        cached: true,
-        updatedAt: nowIso,
-      },
-    };
+    return buildPassthroughTranslationResult({
+      postId,
+      sourceLang,
+      targetLang,
+      content,
+      updatedAt: nowIso,
+    });
   }
 
   const contentHash = await sha256Hex(content);
@@ -762,36 +769,26 @@ export async function translatePostRecord(
   if (cachedRow) {
     const resolvedSource =
       normalizeLanguageCode(cachedRow.source_lang) ?? sourceLang;
-    return {
-      ok: true,
-      data: {
-        postId,
-        sourceLang: resolvedSource,
-        targetLang,
-        translatedContent: cachedRow.translated_content,
-        provider: cachedRow.provider,
-        providerLabel: formatTranslationProviderLabel(cachedRow.provider),
-        cached: true,
-        updatedAt: cachedRow.updated_at,
-      },
-    };
+    return buildTranslationSuccessResult({
+      postId,
+      sourceLang: resolvedSource,
+      targetLang,
+      translatedContent: cachedRow.translated_content,
+      provider: cachedRow.provider,
+      cached: true,
+      updatedAt: cachedRow.updated_at,
+    });
   }
 
   const protectedEntityResult = protectInlineEntities(content);
   if (!protectedEntityResult.hasTranslatableText) {
-    return {
-      ok: true,
-      data: {
-        postId,
-        sourceLang,
-        targetLang,
-        translatedContent: content,
-        provider: 'passthrough',
-        providerLabel: formatTranslationProviderLabel('passthrough'),
-        cached: true,
-        updatedAt: nowIso,
-      },
-    };
+    return buildPassthroughTranslationResult({
+      postId,
+      sourceLang,
+      targetLang,
+      content,
+      updatedAt: nowIso,
+    });
   }
 
   const windowSeconds = parsePositiveInt(
@@ -878,23 +875,16 @@ export async function translatePostRecord(
       nowIso,
       nowIso,
     ),
-    env.DB.prepare(
-      `INSERT INTO post_translation_rate_limits (id, actor_key, created_at)
-       VALUES (?, ?, ?)`,
-    ).bind(`tr_rl_${crypto.randomUUID()}`, actorKey, nowIso),
+    buildTranslationRateLimitInsertStatement(env.DB, actorKey, nowIso),
   ]);
 
-  return {
-    ok: true,
-    data: {
-      postId,
-      sourceLang: resolvedSource,
-      targetLang,
-      translatedContent: restoredContent,
-      provider: adapterResult.provider,
-      providerLabel: formatTranslationProviderLabel(adapterResult.provider),
-      cached: false,
-      updatedAt: nowIso,
-    },
-  };
+  return buildTranslationSuccessResult({
+    postId,
+    sourceLang: resolvedSource,
+    targetLang,
+    translatedContent: restoredContent,
+    provider: adapterResult.provider,
+    cached: false,
+    updatedAt: nowIso,
+  });
 }
