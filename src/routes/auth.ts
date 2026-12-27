@@ -2,6 +2,9 @@ import { type Context, Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import {
   normalizeAutoplayGifs,
+  normalizeContrastModePreference,
+  normalizeFontFamilyPreference,
+  normalizeFontScalePreference,
   normalizeReduceMotionPreference,
 } from '../../shared/accessibility-preferences';
 import { normalizeCommentSort } from '../../shared/comments';
@@ -108,6 +111,9 @@ const AUTH_USER_SELECT_COLUMNS = `u.id, u.email, u.nickname, u.avatar_seed, u.cr
   COALESCE(u.require_alt_text, 0) AS require_alt_text,
   COALESCE(u.autoplay_gifs, 1) AS autoplay_gifs,
   COALESCE(u.reduce_motion, 'system') AS reduce_motion,
+  COALESCE(u.font_scale, 'md') AS font_scale,
+  COALESCE(u.font_family, 'default') AS font_family,
+  COALESCE(u.contrast_mode, 'system') AS contrast_mode,
   COALESCE(u.following_hide_reposts, 0) AS following_hide_reposts,
   COALESCE(u.following_hide_replies, 0) AS following_hide_replies,
   COALESCE(u.following_hide_quotes, 0) AS following_hide_quotes,
@@ -152,6 +158,9 @@ interface UserRow {
   require_alt_text?: number | null;
   autoplay_gifs?: number | null;
   reduce_motion?: string | null;
+  font_scale?: string | null;
+  font_family?: string | null;
+  contrast_mode?: string | null;
   following_hide_reposts?: number | null;
   following_hide_replies?: number | null;
   following_hide_quotes?: number | null;
@@ -214,6 +223,9 @@ function mapUserRow(row: UserRow): AuthUser {
     requireAltText: Boolean(row.require_alt_text),
     autoplayGifs: normalizeAutoplayGifs(row.autoplay_gifs),
     reduceMotion: normalizeReduceMotionPreference(row.reduce_motion),
+    fontScale: normalizeFontScalePreference(row.font_scale),
+    fontFamily: normalizeFontFamilyPreference(row.font_family),
+    contrastMode: normalizeContrastModePreference(row.contrast_mode),
     followingHideReposts: Boolean(row.following_hide_reposts),
     followingHideReplies: Boolean(row.following_hide_replies),
     followingHideQuotes: Boolean(row.following_hide_quotes),
@@ -254,6 +266,9 @@ function serializeAuthUser(
     requireAltText: Boolean(merged.requireAltText),
     autoplayGifs: normalizeAutoplayGifs(merged.autoplayGifs),
     reduceMotion: normalizeReduceMotionPreference(merged.reduceMotion),
+    fontScale: normalizeFontScalePreference(merged.fontScale),
+    fontFamily: normalizeFontFamilyPreference(merged.fontFamily),
+    contrastMode: normalizeContrastModePreference(merged.contrastMode),
     followingHideReposts: Boolean(merged.followingHideReposts),
     followingHideReplies: Boolean(merged.followingHideReplies),
     followingHideQuotes: Boolean(merged.followingHideQuotes),

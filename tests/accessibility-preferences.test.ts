@@ -9,7 +9,13 @@ import { sha256Hex } from '../src/lib/crypto';
 import { authRoutes } from '../src/routes/auth';
 import { uploadRoutes } from '../src/routes/uploads';
 import { userRoutes } from '../src/routes/users';
-import type { AppEnv, ReduceMotionPreference } from '../src/types';
+import type {
+  AppEnv,
+  ContrastModePreference,
+  FontFamilyPreference,
+  FontScalePreference,
+  ReduceMotionPreference,
+} from '../src/types';
 
 const app = new Hono<AppEnv>();
 app.route('/api/auth', authRoutes);
@@ -130,7 +136,7 @@ describe('Accessibility preferences API (PUT /api/users/me/accessibility, GET /a
     assert.equal(res.status, 401);
   });
 
-  it('validates requireAltText, autoplayGifs, and reduceMotion payloads', async () => {
+  it('validates requireAltText, autoplayGifs, reduceMotion, fontScale, fontFamily, and contrastMode payloads', async () => {
     for (const payload of [
       {},
       { requireAltText: 'true' },
@@ -143,6 +149,16 @@ describe('Accessibility preferences API (PUT /api/users/me/accessibility, GET /a
       { reduceMotion: true },
       { reduceMotion: '' },
       { reduceMotion: null },
+      { fontScale: 'xxl' },
+      { fontScale: 125 },
+      { fontScale: '' },
+      { fontScale: null },
+      { fontFamily: 'serif' },
+      { fontFamily: true },
+      { fontFamily: null },
+      { contrastMode: 'ultra' },
+      { contrastMode: false },
+      { contrastMode: null },
     ]) {
       const res = await app.request(
         'http://localhost/api/users/me/accessibility',
@@ -161,6 +177,11 @@ describe('Accessibility preferences API (PUT /api/users/me/accessibility, GET /a
         400,
         `Expected 400 for payload: ${JSON.stringify(payload)}`,
       );
+      const errBody = (await res.json()) as { error?: string };
+      assert.ok(
+        typeof errBody.error === 'string' && errBody.error.length > 0,
+        `Expected Chinese error message for payload: ${JSON.stringify(payload)}`,
+      );
     }
   });
 
@@ -178,12 +199,18 @@ describe('Accessibility preferences API (PUT /api/users/me/accessibility, GET /a
         requireAltText: boolean;
         autoplayGifs: boolean;
         reduceMotion: ReduceMotionPreference;
+        fontScale: FontScalePreference;
+        fontFamily: FontFamilyPreference;
+        contrastMode: ContrastModePreference;
       };
     };
     assert.equal(initialBodyA.authenticated, true);
     assert.equal(initialBodyA.user.requireAltText, false);
     assert.equal(initialBodyA.user.autoplayGifs, true);
     assert.equal(initialBodyA.user.reduceMotion, 'system');
+    assert.equal(initialBodyA.user.fontScale, 'md');
+    assert.equal(initialBodyA.user.fontFamily, 'default');
+    assert.equal(initialBodyA.user.contrastMode, 'system');
 
     // 2. Backwards-compatible call sending only requireAltText
     const enableRes = await app.request(
@@ -204,6 +231,9 @@ describe('Accessibility preferences API (PUT /api/users/me/accessibility, GET /a
       requireAltText: true,
       autoplayGifs: true,
       reduceMotion: 'system',
+      fontScale: 'md',
+      fontFamily: 'default',
+      contrastMode: 'system',
     });
 
     // 3. Partial update for autoplayGifs only (preserves requireAltText=true)
@@ -225,6 +255,9 @@ describe('Accessibility preferences API (PUT /api/users/me/accessibility, GET /a
       requireAltText: true,
       autoplayGifs: false,
       reduceMotion: 'system',
+      fontScale: 'md',
+      fontFamily: 'default',
+      contrastMode: 'system',
     });
 
     // 4. Partial update for reduceMotion only (preserves requireAltText=true & autoplayGifs=false)
@@ -246,24 +279,80 @@ describe('Accessibility preferences API (PUT /api/users/me/accessibility, GET /a
       requireAltText: true,
       autoplayGifs: false,
       reduceMotion: 'on',
+      fontScale: 'md',
+      fontFamily: 'default',
+      contrastMode: 'system',
+    });
+
+    // 4b. Partial updates for fontScale, fontFamily, and contrastMode
+    const fontScaleRes = await app.request(
+      'http://localhost/api/users/me/accessibility',
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieA,
+        },
+        body: JSON.stringify({ fontScale: 'xl' }),
+      },
+      { DB: db },
+    );
+    assert.equal(fontScaleRes.status, 200);
+    assert.deepEqual(await fontScaleRes.json(), {
+      ok: true,
+      requireAltText: true,
+      autoplayGifs: false,
+      reduceMotion: 'on',
+      fontScale: 'xl',
+      fontFamily: 'default',
+      contrastMode: 'system',
+    });
+
+    const readingComboRes = await app.request(
+      'http://localhost/api/users/me/accessibility',
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieA,
+        },
+        body: JSON.stringify({ fontFamily: 'system', contrastMode: 'high' }),
+      },
+      { DB: db },
+    );
+    assert.equal(readingComboRes.status, 200);
+    assert.deepEqual(await readingComboRes.json(), {
+      ok: true,
+      requireAltText: true,
+      autoplayGifs: false,
+      reduceMotion: 'on',
+      fontScale: 'xl',
+      fontFamily: 'system',
+      contrastMode: 'high',
     });
 
     // Verify D1 columns updated
     const dbRowA = await db
       .prepare(
-        'SELECT require_alt_text, autoplay_gifs, reduce_motion FROM users WHERE id = ?',
+        'SELECT require_alt_text, autoplay_gifs, reduce_motion, font_scale, font_family, contrast_mode FROM users WHERE id = ?',
       )
       .bind(userAId)
       .first<{
         require_alt_text: number;
         autoplay_gifs: number;
         reduce_motion: string;
+        font_scale: string;
+        font_family: string;
+        contrast_mode: string;
       }>();
     assert.equal(dbRowA?.require_alt_text, 1);
     assert.equal(dbRowA?.autoplay_gifs, 0);
     assert.equal(dbRowA?.reduce_motion, 'on');
+    assert.equal(dbRowA?.font_scale, 'xl');
+    assert.equal(dbRowA?.font_family, 'system');
+    assert.equal(dbRowA?.contrast_mode, 'high');
 
-    // Verify GET /api/auth/me reflects all three preferences for user A
+    // Verify GET /api/auth/me reflects all six preferences for user A
     const meAfterUpdateA = await app.request(
       'http://localhost/api/auth/me',
       { headers: { Cookie: cookieA } },
@@ -275,11 +364,17 @@ describe('Accessibility preferences API (PUT /api/users/me/accessibility, GET /a
         requireAltText: boolean;
         autoplayGifs: boolean;
         reduceMotion: ReduceMotionPreference;
+        fontScale: FontScalePreference;
+        fontFamily: FontFamilyPreference;
+        contrastMode: ContrastModePreference;
       };
     };
     assert.equal(afterUpdateBodyA.user.requireAltText, true);
     assert.equal(afterUpdateBodyA.user.autoplayGifs, false);
     assert.equal(afterUpdateBodyA.user.reduceMotion, 'on');
+    assert.equal(afterUpdateBodyA.user.fontScale, 'xl');
+    assert.equal(afterUpdateBodyA.user.fontFamily, 'system');
+    assert.equal(afterUpdateBodyA.user.contrastMode, 'high');
 
     // Verify user B remains isolated with defaults
     const meUserB = await app.request(
@@ -293,13 +388,19 @@ describe('Accessibility preferences API (PUT /api/users/me/accessibility, GET /a
         requireAltText: boolean;
         autoplayGifs: boolean;
         reduceMotion: ReduceMotionPreference;
+        fontScale: FontScalePreference;
+        fontFamily: FontFamilyPreference;
+        contrastMode: ContrastModePreference;
       };
     };
     assert.equal(bodyB.user.requireAltText, false);
     assert.equal(bodyB.user.autoplayGifs, true);
     assert.equal(bodyB.user.reduceMotion, 'system');
+    assert.equal(bodyB.user.fontScale, 'md');
+    assert.equal(bodyB.user.fontFamily, 'default');
+    assert.equal(bodyB.user.contrastMode, 'system');
 
-    // 5. Multi-field update back to off / false / true
+    // 5. Multi-field update back to off / false / true / lg / default / normal
     const multiUpdateRes = await app.request(
       'http://localhost/api/users/me/accessibility',
       {
@@ -312,6 +413,9 @@ describe('Accessibility preferences API (PUT /api/users/me/accessibility, GET /a
           requireAltText: false,
           autoplayGifs: true,
           reduceMotion: 'off',
+          fontScale: 'lg',
+          fontFamily: 'default',
+          contrastMode: 'normal',
         }),
       },
       { DB: db },
@@ -322,6 +426,9 @@ describe('Accessibility preferences API (PUT /api/users/me/accessibility, GET /a
       requireAltText: false,
       autoplayGifs: true,
       reduceMotion: 'off',
+      fontScale: 'lg',
+      fontFamily: 'default',
+      contrastMode: 'normal',
     });
   });
 

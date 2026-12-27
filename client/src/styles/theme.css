@@ -111,3 +111,122 @@ html.dark {
 
   color-scheme: dark;
 }
+
+html[data-contrast="high"] {
+  /* Surfaces & Canvas (Light High Contrast - WCAG AAA) */
+  --bg-canvas: 255 255 255;
+  --bg-surface: 255 255 255;
+  --bg-surface-subtle: 245 247 250;
+  --bg-surface-muted: 235 239 245;
+  --bg-surface-elevated: 255 255 255;
+
+  /* Typography / Ink (>= 7:1 on light surfaces) */
+  --text-primary: 0 0 0;
+  --text-secondary: 23 23 23;
+  --text-muted: 45 55 72;
+
+  /* Borders (>= 4.5:1 on light surfaces) */
+  --border-subtle: 82 96 115;
+  --border-strong: 15 23 42;
+
+  /* Primary Accent */
+  --accent-primary: 0 60 179;
+  --accent-primary-hover: 0 43 128;
+  --accent-foreground: 255 255 255;
+  --accent-text: 0 51 153;
+  --accent-soft: 230 240 255;
+
+  /* Semantic Status: Info (Blue) */
+  --status-info: 0 60 179;
+  --status-info-bg: 230 240 255;
+  --status-info-fg: 0 43 128;
+  --status-info-border: 0 60 179;
+
+  /* Semantic Status: Success (Emerald) */
+  --status-success: 0 92 56;
+  --status-success-bg: 230 250 240;
+  --status-success-fg: 0 77 45;
+  --status-success-border: 0 92 56;
+
+  /* Semantic Status: Warning (Amber) */
+  --status-warning: 128 64 0;
+  --status-warning-bg: 255 248 225;
+  --status-warning-fg: 102 45 0;
+  --status-warning-border: 128 64 0;
+
+  /* Semantic Status: Danger (Rose / Red) */
+  --status-danger: 163 0 28;
+  --status-danger-bg: 255 235 238;
+  --status-danger-fg: 138 0 23;
+  --status-danger-border: 163 0 28;
+
+  /* Semantic Status: Mention (Indigo) */
+  --status-mention: 55 26 168;
+  --status-mention-bg: 238 235 255;
+  --status-mention-fg: 43 18 140;
+  --status-mention-border: 55 26 168;
+
+  color-scheme: light;
+}
+
+html.dark[data-contrast="high"] {
+  /* Surfaces & Canvas (Dark High Contrast - WCAG AAA) */
+  --bg-canvas: 0 0 0;
+  --bg-surface: 10 10 10;
+  --bg-surface-subtle: 18 18 18;
+  --bg-surface-muted: 28 28 32;
+  --bg-surface-elevated: 15 15 18;
+
+  /* Typography / Ink (>= 7:1 on dark surfaces) */
+  --text-primary: 255 255 255;
+  --text-secondary: 238 242 246;
+  --text-muted: 203 213 225;
+
+  /* Borders (>= 4.5:1 on dark surfaces) */
+  --border-subtle: 156 163 175;
+  --border-strong: 241 245 249;
+
+  /* Primary Accent */
+  --accent-primary: 24 72 204;
+  --accent-primary-hover: 37 99 235;
+  --accent-foreground: 255 255 255;
+  --accent-text: 147 197 253;
+  --accent-soft: 12 29 66;
+
+  /* Semantic Status: Info (Sky / Blue) */
+  --status-info: 125 211 252;
+  --status-info-bg: 10 28 58;
+  --status-info-fg: 186 230 253;
+  --status-info-border: 125 211 252;
+
+  /* Semantic Status: Success (Emerald) */
+  --status-success: 110 231 183;
+  --status-success-bg: 4 38 26;
+  --status-success-fg: 167 243 208;
+  --status-success-border: 110 231 183;
+
+  /* Semantic Status: Warning (Amber) */
+  --status-warning: 253 224 71;
+  --status-warning-bg: 46 24 0;
+  --status-warning-fg: 254 240 138;
+  --status-warning-border: 253 224 71;
+
+  /* Semantic Status: Danger (Rose / Red) */
+  --status-danger: 253 164 175;
+  --status-danger-bg: 56 6 18;
+  --status-danger-fg: 254 205 211;
+  --status-danger-border: 253 164 175;
+
+  /* Semantic Status: Mention (Indigo) */
+  --status-mention: 196 181 253;
+  --status-mention-bg: 26 18 64;
+  --status-mention-fg: 221 214 254;
+  --status-mention-border: 196 181 253;
+
+  color-scheme: dark;
+}
+
+html[data-contrast="high"] :focus-visible {
+  outline: 2px solid rgb(var(--accent-text));
+  outline-offset: 2px;
+}

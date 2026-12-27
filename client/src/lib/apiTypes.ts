@@ -1,4 +1,9 @@
-import type { ReduceMotionPreference } from '@shared/accessibility-preferences';
+import type {
+  ContrastModePreference,
+  FontFamilyPreference,
+  FontScalePreference,
+  ReduceMotionPreference,
+} from '@shared/accessibility-preferences';
 import type { CommentSortMode } from '@shared/comments';
 import type { MediaDisplayMode } from '@shared/display-preferences';
 import type { DmConversationBox, DmRequestStatus } from '@shared/dm';
@@ -31,11 +36,14 @@ import type {
 export type {
   CloudPostDraftDto,
   CommentSortMode,
+  ContrastModePreference,
   DmConversationBox,
   DmRequestStatus,
   EndorsedAccountItem,
   FeaturedTagItem,
   FeaturedTagSuggestionItem,
+  FontFamilyPreference,
+  FontScalePreference,
   MediaDisplayMode,
   PostCleanupPolicy,
   PostCleanupPolicyInput,
@@ -72,6 +80,9 @@ export interface UserProfile {
   requireAltText?: boolean;
   autoplayGifs?: boolean;
   reduceMotion?: ReduceMotionPreference;
+  fontScale?: FontScalePreference;
+  fontFamily?: FontFamilyPreference;
+  contrastMode?: ContrastModePreference;
   postSubscriptionPolicy?: PostSubscriptionPolicy;
   followingHideReposts?: boolean;
   followingHideReplies?: boolean;

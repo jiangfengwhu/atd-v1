@@ -4,8 +4,17 @@ import type {
 } from '@cloudflare/workers-types';
 import { type Context, Hono } from 'hono';
 import {
+  type ContrastModePreference,
+  type FontFamilyPreference,
+  type FontScalePreference,
+  isValidContrastModePreference,
+  isValidFontFamilyPreference,
+  isValidFontScalePreference,
   isValidReduceMotionPreference,
   normalizeAutoplayGifs,
+  normalizeContrastModePreference,
+  normalizeFontFamilyPreference,
+  normalizeFontScalePreference,
   normalizeReduceMotionPreference,
   type ReduceMotionPreference,
 } from '../../shared/accessibility-preferences';
@@ -2609,6 +2618,9 @@ userRoutes.put('/me/accessibility', async (c) => {
       requireAltText?: unknown;
       autoplayGifs?: unknown;
       reduceMotion?: unknown;
+      fontScale?: unknown;
+      fontFamily?: unknown;
+      contrastMode?: unknown;
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -2618,9 +2630,22 @@ userRoutes.put('/me/accessibility', async (c) => {
   const hasRequireAltText = body.requireAltText !== undefined;
   const hasAutoplayGifs = body.autoplayGifs !== undefined;
   const hasReduceMotion = body.reduceMotion !== undefined;
-  if (!hasRequireAltText && !hasAutoplayGifs && !hasReduceMotion) {
+  const hasFontScale = body.fontScale !== undefined;
+  const hasFontFamily = body.fontFamily !== undefined;
+  const hasContrastMode = body.contrastMode !== undefined;
+  if (
+    !hasRequireAltText &&
+    !hasAutoplayGifs &&
+    !hasReduceMotion &&
+    !hasFontScale &&
+    !hasFontFamily &&
+    !hasContrastMode
+  ) {
     return c.json(
-      { error: '请至少提供 requireAltText、autoplayGifs 或 reduceMotion 参数' },
+      {
+        error:
+          '请至少提供 requireAltText、autoplayGifs、reduceMotion、fontScale、fontFamily 或 contrastMode 参数',
+      },
       400,
     );
   }
@@ -2637,6 +2662,24 @@ userRoutes.put('/me/accessibility', async (c) => {
       400,
     );
   }
+  if (hasFontScale && !isValidFontScalePreference(body.fontScale)) {
+    return c.json(
+      { error: 'fontScale 参数无效，仅支持 sm、md、lg 或 xl' },
+      400,
+    );
+  }
+  if (hasFontFamily && !isValidFontFamilyPreference(body.fontFamily)) {
+    return c.json(
+      { error: 'fontFamily 参数无效，仅支持 default 或 system' },
+      400,
+    );
+  }
+  if (hasContrastMode && !isValidContrastModePreference(body.contrastMode)) {
+    return c.json(
+      { error: 'contrastMode 参数无效，仅支持 system、high 或 normal' },
+      400,
+    );
+  }
 
   const nextRequireAltText = hasRequireAltText
     ? (body.requireAltText as boolean)
@@ -2647,17 +2690,29 @@ userRoutes.put('/me/accessibility', async (c) => {
   const nextReduceMotion: ReduceMotionPreference = hasReduceMotion
     ? (body.reduceMotion as ReduceMotionPreference)
     : normalizeReduceMotionPreference(sessionUser.reduceMotion);
+  const nextFontScale: FontScalePreference = hasFontScale
+    ? (body.fontScale as FontScalePreference)
+    : normalizeFontScalePreference(sessionUser.fontScale);
+  const nextFontFamily: FontFamilyPreference = hasFontFamily
+    ? (body.fontFamily as FontFamilyPreference)
+    : normalizeFontFamilyPreference(sessionUser.fontFamily);
+  const nextContrastMode: ContrastModePreference = hasContrastMode
+    ? (body.contrastMode as ContrastModePreference)
+    : normalizeContrastModePreference(sessionUser.contrastMode);
 
   const nowIso = new Date().toISOString();
   await c.env.DB.prepare(
     `UPDATE users
-     SET require_alt_text = ?, autoplay_gifs = ?, reduce_motion = ?, updated_at = ?
+     SET require_alt_text = ?, autoplay_gifs = ?, reduce_motion = ?, font_scale = ?, font_family = ?, contrast_mode = ?, updated_at = ?
      WHERE id = ?`,
   )
     .bind(
       nextRequireAltText ? 1 : 0,
       nextAutoplayGifs ? 1 : 0,
       nextReduceMotion,
+      nextFontScale,
+      nextFontFamily,
+      nextContrastMode,
       nowIso,
       sessionUser.id,
     )
@@ -2668,6 +2723,9 @@ userRoutes.put('/me/accessibility', async (c) => {
     requireAltText: nextRequireAltText,
     autoplayGifs: nextAutoplayGifs,
     reduceMotion: nextReduceMotion,
+    fontScale: nextFontScale,
+    fontFamily: nextFontFamily,
+    contrastMode: nextContrastMode,
   });
 });
 
