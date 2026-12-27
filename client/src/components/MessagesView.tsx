@@ -35,6 +35,7 @@ import {
   LazyMenuBoundary,
 } from '@/components/LazyBoundaries';
 import { MessageComposer } from '@/components/MessageComposer';
+import { MessagesConnectionBanner } from '@/components/MessagesConnectionBanner';
 import { NewDmDialog } from '@/components/NewDmDialog';
 import type { ReportTarget } from '@/components/ReportDialog';
 import type { SafetyActionMenuProps } from '@/components/SafetyActionMenu';
@@ -55,6 +56,11 @@ import {
   type MessageBlockState,
   type UserProfile,
 } from '@/lib/api';
+import {
+  clearPendingImagesByPeer,
+  type DmPendingImagesMap,
+  revokePendingImageItems,
+} from '@/lib/dm-image-queue';
 import {
   applyPendingReadPeers,
   applyRealtimeDmToConversations,
@@ -303,7 +309,7 @@ export function MessagesView({
   >(EMPTY_HIGHLIGHT_TERMS);
 
   const draftsByPeerRef = React.useRef<Record<string, string>>({});
-  const pendingImagesByPeerRef = React.useRef<Record<string, string[]>>({});
+  const pendingImagesByPeerRef = React.useRef<DmPendingImagesMap>({});
   const [threadSearchOpen, setThreadSearchOpen] = React.useState(false);
   const sidebarPaneRef = React.useRef<DmSidebarPaneHandle | null>(null);
   const threadSearchBarRef = React.useRef<DmThreadSearchBarHandle | null>(null);
@@ -442,7 +448,7 @@ export function MessagesView({
     loadingMoreConversationsRef.current = false;
     hasMoreConversationsRef.current = false;
     draftsByPeerRef.current = {};
-    pendingImagesByPeerRef.current = {};
+    clearPendingImagesByPeer(pendingImagesByPeerRef.current);
     setHasMoreConversations(false);
     setLoadingMoreConversations(false);
     setLoadMoreError(null);
@@ -474,6 +480,7 @@ export function MessagesView({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      clearPendingImagesByPeer(pendingImagesByPeerRef.current);
       conversationsDeduperRef.current.invalidate();
       conversationsGenerationRef.current += 1;
       threadSeqRef.current += 1;
@@ -2132,6 +2139,18 @@ export function MessagesView({
     void loadConversations(false);
   }, [loadConversations]);
 
+  const handleReconnectNow = React.useCallback(() => {
+    realtimeClient.reconnectNow();
+  }, []);
+
+  const handleRefreshMessages = React.useCallback(() => {
+    handleReloadList();
+    const currentPeerId = activePeerIdRef.current;
+    if (currentPeerId) {
+      void loadThread(currentPeerId, !hasNewerMessagesRef.current);
+    }
+  }, [handleReloadList, loadThread]);
+
   const handleOpenNewDm = React.useCallback(() => {
     setNewDmOpen(true);
   }, []);
@@ -2194,6 +2213,7 @@ export function MessagesView({
           }
         }
         delete draftsByPeerRef.current[targetPeerId];
+        revokePendingImageItems(pendingImagesByPeerRef.current[targetPeerId]);
         delete pendingImagesByPeerRef.current[targetPeerId];
         loadConversations(true);
         return true;
@@ -2490,20 +2510,12 @@ export function MessagesView({
         </div>
       </div>
 
-      {connectionStatus === 'reconnecting' && (
-        <div
-          role="status"
-          aria-live="polite"
-          data-testid="messages-reconnecting-banner"
-          className={cn(
-            'flex shrink-0 items-center gap-2 rounded-xl border border-warning-border bg-warning-bg px-3.5 py-2 text-xs font-medium text-warning-fg',
-            hasActivePeer && 'mx-3 mt-2 md:mx-0 md:mt-0',
-          )}
-        >
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-          <span>实时连接已断开，正在尝试重新连接...</span>
-        </div>
-      )}
+      <MessagesConnectionBanner
+        connectionStatus={connectionStatus}
+        hasActivePeer={hasActivePeer}
+        onReconnectNow={handleReconnectNow}
+        onRefreshMessages={handleRefreshMessages}
+      />
 
       <div
         className={cn(

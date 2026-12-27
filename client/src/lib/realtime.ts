@@ -8,7 +8,7 @@ import type {
 } from '@/lib/api';
 
 export type RealtimeConnectionStatus =
-  'connecting' | 'connected' | 'reconnecting' | 'disconnected';
+  'connecting' | 'connected' | 'reconnecting' | 'offline' | 'disconnected';
 
 export type RealtimeEvent =
   | {
@@ -131,7 +131,7 @@ export class RealtimeClient {
         // ignore close errors
       }
     }
-    this.setStatus('reconnecting');
+    this.setStatus('offline');
   };
 
   private handleOnline = () => {
@@ -206,6 +206,29 @@ export class RealtimeClient {
     this.openSocket();
   }
 
+  reconnectNow() {
+    if (!this.shouldStayConnected) return;
+    if (!this.isBrowserOnline()) {
+      this.clearReconnectTimer();
+      if (this.hasConnectedOnce) {
+        this.pendingReconnectSync = true;
+      }
+      this.setStatus('offline');
+      return;
+    }
+    if (
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN ||
+        this.ws.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+    this.clearReconnectTimer();
+    this.reconnectAttempts = 0;
+    this.pendingReconnectSync = true;
+    this.openSocket();
+  }
+
   disconnect() {
     this.shouldStayConnected = false;
     this.reconnectAttempts = 0;
@@ -254,7 +277,7 @@ export class RealtimeClient {
       if (this.hasConnectedOnce) {
         this.pendingReconnectSync = true;
       }
-      this.setStatus('reconnecting');
+      this.setStatus('offline');
       return;
     }
 
@@ -326,8 +349,12 @@ export class RealtimeClient {
       this.clearHeartbeat();
       if (this.shouldStayConnected) {
         this.pendingReconnectSync = true;
-        this.setStatus('reconnecting');
-        this.scheduleReconnect();
+        if (!this.isBrowserOnline()) {
+          this.setStatus('offline');
+        } else {
+          this.setStatus('reconnecting');
+          this.scheduleReconnect();
+        }
       } else {
         this.setStatus('disconnected');
       }

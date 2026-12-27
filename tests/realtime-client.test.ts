@@ -325,9 +325,9 @@ describe('RealtimeClient connection status and reconnect tracking', () => {
     for (const listener of windowListeners.offline ?? []) {
       listener();
     }
-    // Reconnect timer should be paused/cleared while offline
+    // Reconnect timer should be paused/cleared while offline and status should report offline
     assert.equal(scheduledTimeouts.length, 0);
-    assert.equal(client.getStatus(), 'reconnecting');
+    assert.equal(client.getStatus(), 'offline');
 
     // Coming back online should immediately open a new socket without waiting for timer
     navigatorOnline = true;
@@ -351,5 +351,66 @@ describe('RealtimeClient connection status and reconnect tracking', () => {
     client.disconnect();
     assert.equal((windowListeners.online ?? []).length, 0);
     assert.equal((windowListeners.offline ?? []).length, 0);
+  });
+
+  it('reports offline when connecting while offline and supports reconnectNow() to clear backoff immediately', () => {
+    const client = new RealtimeClient();
+    const events: RealtimeEvent[] = [];
+    client.subscribe((event) => events.push(event));
+
+    // Calling connect while browser is offline -> status is 'offline', no socket opened
+    navigatorOnline = false;
+    client.connect();
+    assert.equal(client.getStatus(), 'offline');
+    assert.equal(FakeWebSocket.instances.length, 0);
+
+    // Calling reconnectNow while still offline keeps status 'offline' without opening socket
+    client.reconnectNow();
+    assert.equal(client.getStatus(), 'offline');
+    assert.equal(FakeWebSocket.instances.length, 0);
+
+    // Once browser is back online, reconnectNow() opens a socket immediately
+    navigatorOnline = true;
+    client.reconnectNow();
+    assert.equal(FakeWebSocket.instances.length, 1);
+
+    const firstSocket = FakeWebSocket.instances[0];
+    firstSocket.emitOpen();
+    firstSocket.emitMessage({
+      type: 'connected',
+      userId: 'user-4',
+      timestamp: '2026-12-22T00:00:00.000Z',
+    });
+    assert.equal(client.getStatus(), 'connected');
+
+    // Drop connection -> enters reconnecting with backoff timer
+    firstSocket.emitUnexpectedClose();
+    assert.equal(client.getStatus(), 'reconnecting');
+    assert.equal(scheduledTimeouts.length, 1);
+
+    // Manual reconnectNow() clears backoff timer and opens a new socket immediately
+    client.reconnectNow();
+    assert.equal(scheduledTimeouts.length, 0);
+    assert.equal(FakeWebSocket.instances.length, 2);
+
+    const secondSocket = FakeWebSocket.instances[1];
+    secondSocket.emitOpen();
+    secondSocket.emitMessage({
+      type: 'connected',
+      userId: 'user-4',
+      timestamp: '2026-12-22T00:01:00.000Z',
+    });
+    assert.equal(client.getStatus(), 'connected');
+    assert.equal(events.length, 2);
+    if (events[1].type === 'connected') {
+      assert.equal(events[1].reconnected, true);
+    }
+
+    // After explicit disconnect, reconnectNow() is a no-op
+    client.disconnect();
+    assert.equal(client.getStatus(), 'disconnected');
+    client.reconnectNow();
+    assert.equal(FakeWebSocket.instances.length, 2);
+    assert.equal(client.getStatus(), 'disconnected');
   });
 });
