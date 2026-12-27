@@ -1,4 +1,8 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 import { OFFICIAL_FEEDBACK_ALIASES } from '../../shared/mentions';
 
 export { OFFICIAL_FEEDBACK_ALIASES };
@@ -96,6 +100,49 @@ export async function isOfficialAccountEmail(
   return Boolean(row?.ok);
 }
 
+export interface IsOfficialUserIdStatementPlan {
+  statement: D1PreparedStatement | null;
+  immediateResult: boolean | null;
+}
+
+/**
+ * Builds the optional D1 prepared statement to check whether a user ID belongs to an
+ * official system account, short-circuiting empty IDs and reserved official user IDs.
+ */
+export function buildIsOfficialUserIdStatement(
+  db: D1Database,
+  userId: string,
+): IsOfficialUserIdStatementPlan {
+  if (!userId) {
+    return { statement: null, immediateResult: false };
+  }
+  if (isReservedOfficialUserId(userId)) {
+    return { statement: null, immediateResult: true };
+  }
+  return {
+    statement: db
+      .prepare(
+        'SELECT 1 AS ok FROM official_accounts WHERE user_id = ? LIMIT 1',
+      )
+      .bind(userId),
+    immediateResult: null,
+  };
+}
+
+/**
+ * Resolves the D1 batch result corresponding to an IsOfficialUserIdStatementPlan.
+ */
+export function resolveIsOfficialUserIdResult(
+  plan: IsOfficialUserIdStatementPlan,
+  result?: D1Result,
+): boolean {
+  if (plan.immediateResult !== null) {
+    return plan.immediateResult;
+  }
+  const row = result?.results?.[0] as { ok: number } | undefined;
+  return Boolean(row?.ok);
+}
+
 /**
  * Check whether a user ID is one of the built-in reserved official account IDs.
  */
@@ -111,11 +158,10 @@ export async function isOfficialUserId(
   db: D1Database,
   userId: string,
 ): Promise<boolean> {
-  if (!userId) return false;
-  if (isReservedOfficialUserId(userId)) return true;
-  const row = await db
-    .prepare('SELECT 1 AS ok FROM official_accounts WHERE user_id = ? LIMIT 1')
-    .bind(userId)
-    .first<{ ok: number }>();
+  const plan = buildIsOfficialUserIdStatement(db, userId);
+  if (plan.immediateResult !== null || !plan.statement) {
+    return Boolean(plan.immediateResult);
+  }
+  const row = await plan.statement.first<{ ok: number }>();
   return Boolean(row?.ok);
 }
