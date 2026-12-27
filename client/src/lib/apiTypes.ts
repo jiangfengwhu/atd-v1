@@ -531,6 +531,7 @@ export interface CommentReplyItem {
   replyToUser: { id: string; nickname: string } | null;
   hiddenByAuthor?: boolean;
   hiddenAt?: string | null;
+  editedAt?: string | null;
   createdAt: string;
 }
 
@@ -543,6 +544,7 @@ export interface CommentItem {
   replies?: CommentReplyItem[];
   hiddenByAuthor?: boolean;
   hiddenAt?: string | null;
+  editedAt?: string | null;
   createdAt: string;
 }
 

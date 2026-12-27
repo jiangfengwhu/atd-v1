@@ -152,6 +152,8 @@ import {
   unhideComment,
   unhideCommentReply,
   unpinMyPost,
+  updateComment,
+  updateReply,
 } from '@/lib/feedApi';
 import { getPerfHook } from '@/lib/perfHook';
 import {
@@ -195,6 +197,8 @@ const COMMENT_PAGE_SIZE = 30;
 
 const loadCommentComposer = () =>
   import('@/components/post-detail/CommentComposer');
+const loadInlineCommentEditor = () =>
+  import('@/components/post-detail/InlineCommentEditor');
 const loadInlineReplyComposer = () =>
   import('@/components/post-detail/InlineReplyComposer');
 const loadConfirmDialog = () => import('@/components/ConfirmDialog');
@@ -210,6 +214,9 @@ const loadReportDialog = () => import('@/components/ReportDialog');
 
 const LazyCommentComposer = React.lazy(() =>
   loadCommentComposer().then((m) => ({ default: m.CommentComposer })),
+);
+const LazyInlineCommentEditor = React.lazy(() =>
+  loadInlineCommentEditor().then((m) => ({ default: m.InlineCommentEditor })),
 );
 const LazyInlineReplyComposer = React.lazy(() =>
   loadInlineReplyComposer().then((m) => ({ default: m.InlineReplyComposer })),
@@ -334,6 +341,8 @@ const EMPTY_REPLIES: CommentReplyItem[] = [];
 interface CommentMetaHeaderProps {
   author: PostAuthor;
   createdAt: string;
+  editedAt?: string | null;
+  editedBadgeTestId?: string;
   isHidden: boolean;
   showOfficialBadge?: boolean;
   hiddenBadgeTestId?: string;
@@ -346,6 +355,8 @@ interface CommentMetaHeaderProps {
 const CommentMetaHeader = React.memo(function CommentMetaHeader({
   author,
   createdAt,
+  editedAt,
+  editedBadgeTestId,
   isHidden,
   showOfficialBadge = false,
   hiddenBadgeTestId,
@@ -407,6 +418,15 @@ const CommentMetaHeader = React.memo(function CommentMetaHeader({
         <time dateTime={createdAt} className="text-[11px] text-ink-muted">
           {formatRelativeTime(createdAt)}
         </time>
+        {editedAt && (
+          <span
+            data-testid={editedBadgeTestId}
+            title={`最近编辑于 ${formatRelativeTime(editedAt)}`}
+            className="inline-flex items-center rounded-full bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary"
+          >
+            已编辑
+          </span>
+        )}
         {actions}
       </div>
     </div>
@@ -418,6 +438,9 @@ interface ReplyItemRowProps {
   reply: CommentReplyItem;
   isHidden: boolean;
   isHighlighted: boolean;
+  isEditing?: boolean;
+  savingEdit?: boolean;
+  editError?: string | null;
   currentUserId?: string;
   canReply: boolean;
   replyDisabledTitle?: string;
@@ -436,6 +459,9 @@ interface ReplyItemRowProps {
   onHideReply?: (commentId: string, replyId: string) => void | Promise<void>;
   onUnhideReply?: (commentId: string, replyId: string) => void | Promise<void>;
   onRequestDeleteReply?: (commentId: string, replyId: string) => void;
+  onStartEditReply?: (commentId: string, replyId: string) => void;
+  onCancelEdit?: () => void;
+  onSaveEdit?: (nextContent: string) => Promise<boolean>;
 }
 
 const ReplyItemRow = React.memo(function ReplyItemRow({
@@ -443,6 +469,9 @@ const ReplyItemRow = React.memo(function ReplyItemRow({
   reply,
   isHidden,
   isHighlighted,
+  isEditing = false,
+  savingEdit = false,
+  editError = null,
   currentUserId,
   canReply,
   replyDisabledTitle,
@@ -457,8 +486,13 @@ const ReplyItemRow = React.memo(function ReplyItemRow({
   onHideReply,
   onUnhideReply,
   onRequestDeleteReply,
+  onStartEditReply,
+  onCancelEdit,
+  onSaveEdit,
 }: ReplyItemRowProps) {
   getPerfHook()?.onReplyItemRender?.(reply.id, commentId);
+  const canEditReply =
+    !isHidden && Boolean(currentUserId) && currentUserId === reply.author.id;
   const actions = isHidden ? (
     canModerateHidden ? (
       <button
@@ -492,6 +526,16 @@ const ReplyItemRow = React.memo(function ReplyItemRow({
       >
         回复
       </button>
+      {canEditReply && !isEditing && onStartEditReply && (
+        <button
+          type="button"
+          data-testid={`edit-reply-btn-${reply.id}`}
+          onClick={() => onStartEditReply(commentId, reply.id)}
+          className="text-[11px] font-medium text-ink-muted transition-colors hover:text-accent-text"
+        >
+          编辑
+        </button>
+      )}
       {currentUserId !== reply.author.id && (
         <button
           type="button"
@@ -558,25 +602,50 @@ const ReplyItemRow = React.memo(function ReplyItemRow({
         <CommentMetaHeader
           author={reply.author}
           createdAt={reply.createdAt}
+          editedAt={reply.editedAt}
+          editedBadgeTestId={`reply-edited-badge-${reply.id}`}
           isHidden={isHidden}
           replyToUser={reply.replyToUser}
           compact
           onAuthorLinkClick={onAuthorLinkClick}
           actions={actions}
         />
-        <p
-          className={cn(
-            'mt-0.5 whitespace-pre-wrap break-words',
-            isHidden ? 'text-ink-muted' : 'text-ink-secondary',
-          )}
-        >
-          <HashtagText
-            content={reply.content}
-            mentions={reply.mentions}
-            onSelectTag={onSelectTag}
-            onSelectMention={onSelectMention}
-          />
-        </p>
+        {isEditing && onCancelEdit && onSaveEdit ? (
+          <LazySectionBoundary
+            resetKeys={[reply.id]}
+            title="回复编辑器加载失败"
+            fallback={
+              <div className="mt-1.5 flex items-center justify-center rounded-xl border border-line-strong bg-surface py-5">
+                <Loader2 className="h-4 w-4 animate-spin text-ink-muted" />
+              </div>
+            }
+          >
+            <LazyInlineCommentEditor
+              key={`edit-reply-${reply.id}`}
+              initialContent={reply.content}
+              targetKind="reply"
+              targetId={reply.id}
+              submitting={savingEdit}
+              error={editError}
+              onCancel={onCancelEdit}
+              onSave={onSaveEdit}
+            />
+          </LazySectionBoundary>
+        ) : (
+          <p
+            className={cn(
+              'mt-0.5 whitespace-pre-wrap break-words',
+              isHidden ? 'text-ink-muted' : 'text-ink-secondary',
+            )}
+          >
+            <HashtagText
+              content={reply.content}
+              mentions={reply.mentions}
+              onSelectTag={onSelectTag}
+              onSelectMention={onSelectMention}
+            />
+          </p>
+        )}
       </div>
     </li>
   );
@@ -598,6 +667,10 @@ interface CommentItemRowProps {
   hiddenRepliesExpanded?: boolean;
   activeReplyTarget?: CommentReplyTarget | null;
   submittingReply?: boolean;
+  isEditingComment?: boolean;
+  editingReplyId?: string | null;
+  savingEdit?: boolean;
+  editError?: string | null;
   onAuthorLinkClick: (userId: string, e?: React.MouseEvent) => void;
   onSelectTag: (tag: string) => void;
   onSelectMention: (mention: { userId: string }) => void;
@@ -616,6 +689,10 @@ interface CommentItemRowProps {
   onRequestDeleteReply?: (commentId: string, replyId: string) => void;
   onCancelReply?: () => void;
   onSubmitReply?: (rawText: string) => Promise<boolean>;
+  onStartEditComment?: (commentId: string) => void;
+  onStartEditReply?: (commentId: string, replyId: string) => void;
+  onCancelEdit?: () => void;
+  onSaveEdit?: (nextContent: string) => Promise<boolean>;
 }
 
 const CommentItemRow = React.memo(function CommentItemRow({
@@ -634,6 +711,10 @@ const CommentItemRow = React.memo(function CommentItemRow({
   hiddenRepliesExpanded = false,
   activeReplyTarget = null,
   submittingReply = false,
+  isEditingComment = false,
+  editingReplyId = null,
+  savingEdit = false,
+  editError = null,
   onAuthorLinkClick,
   onSelectTag,
   onSelectMention,
@@ -648,6 +729,10 @@ const CommentItemRow = React.memo(function CommentItemRow({
   onRequestDeleteReply,
   onCancelReply,
   onSubmitReply,
+  onStartEditComment,
+  onStartEditReply,
+  onCancelEdit,
+  onSaveEdit,
 }: CommentItemRowProps) {
   getPerfHook()?.onCommentItemRender?.(comment.id);
   const { visibleReplies, hiddenReplies, totalRepliesCount } =
@@ -677,6 +762,11 @@ const CommentItemRow = React.memo(function CommentItemRow({
   const isReplyingHere =
     !isHidden && activeReplyTarget?.commentId === comment.id;
   const canHideComment = canModerateHidden && (isAdmin || !comment.ticketEvent);
+  const canEditComment =
+    !isHidden &&
+    Boolean(currentUserId) &&
+    !comment.ticketEvent &&
+    currentUserId === comment.author.id;
   const canDeleteComment =
     isAdmin ||
     (Boolean(currentUserId) &&
@@ -716,6 +806,16 @@ const CommentItemRow = React.memo(function CommentItemRow({
       >
         回复
       </button>
+      {canEditComment && !isEditingComment && onStartEditComment && (
+        <button
+          type="button"
+          data-testid={`edit-comment-btn-${comment.id}`}
+          onClick={() => onStartEditComment(comment.id)}
+          className="text-xs font-medium text-ink-muted transition-colors hover:text-accent-text"
+        >
+          编辑
+        </button>
+      )}
       {currentUserId !== comment.author.id && onReport && (
         <button
           type="button"
@@ -786,6 +886,8 @@ const CommentItemRow = React.memo(function CommentItemRow({
           <CommentMetaHeader
             author={comment.author}
             createdAt={comment.createdAt}
+            editedAt={comment.editedAt}
+            editedBadgeTestId={`comment-edited-badge-${comment.id}`}
             isHidden={isHidden}
             showOfficialBadge
             hiddenBadgeTestId={
@@ -807,19 +909,42 @@ const CommentItemRow = React.memo(function CommentItemRow({
               </span>
             </div>
           )}
-          <p
-            className={cn(
-              'mt-1 whitespace-pre-wrap break-words',
-              isHidden ? 'text-ink-muted' : 'text-ink-secondary',
-            )}
-          >
-            <HashtagText
-              content={comment.content}
-              mentions={comment.mentions}
-              onSelectTag={onSelectTag}
-              onSelectMention={onSelectMention}
-            />
-          </p>
+          {isEditingComment && onCancelEdit && onSaveEdit ? (
+            <LazySectionBoundary
+              resetKeys={[comment.id]}
+              title="评论编辑器加载失败"
+              fallback={
+                <div className="mt-1.5 flex items-center justify-center rounded-xl border border-line-strong bg-surface py-6">
+                  <Loader2 className="h-4 w-4 animate-spin text-ink-muted" />
+                </div>
+              }
+            >
+              <LazyInlineCommentEditor
+                key={`edit-comment-${comment.id}`}
+                initialContent={comment.content}
+                targetKind="comment"
+                targetId={comment.id}
+                submitting={savingEdit}
+                error={editError}
+                onCancel={onCancelEdit}
+                onSave={onSaveEdit}
+              />
+            </LazySectionBoundary>
+          ) : (
+            <p
+              className={cn(
+                'mt-1 whitespace-pre-wrap break-words',
+                isHidden ? 'text-ink-muted' : 'text-ink-secondary',
+              )}
+            >
+              <HashtagText
+                content={comment.content}
+                mentions={comment.mentions}
+                onSelectTag={onSelectTag}
+                onSelectMention={onSelectMention}
+              />
+            </p>
+          )}
         </div>
       </div>
 
@@ -840,6 +965,9 @@ const CommentItemRow = React.memo(function CommentItemRow({
                     reply={rp}
                     isHidden={false}
                     isHighlighted={highlightedReplyId === rp.id}
+                    isEditing={editingReplyId === rp.id}
+                    savingEdit={editingReplyId === rp.id ? savingEdit : false}
+                    editError={editingReplyId === rp.id ? editError : null}
                     currentUserId={currentUserId}
                     canReply={canReply}
                     replyDisabledTitle={replyDisabledTitle}
@@ -854,6 +982,9 @@ const CommentItemRow = React.memo(function CommentItemRow({
                     onHideReply={onHideReply}
                     onUnhideReply={onUnhideReply}
                     onRequestDeleteReply={onRequestDeleteReply}
+                    onStartEditReply={onStartEditReply}
+                    onCancelEdit={onCancelEdit}
+                    onSaveEdit={onSaveEdit}
                   />
                 );
               })}
@@ -1265,6 +1396,19 @@ export function PostDetailView({
   const [deleteReplyError, setDeleteReplyError] = React.useState<string | null>(
     null,
   );
+  const [editingCommentTarget, setEditingCommentTarget] = React.useState<
+    | { kind: 'comment'; commentId: string }
+    | { kind: 'reply'; commentId: string; replyId: string }
+    | null
+  >(null);
+  const [savingCommentEdit, setSavingCommentEdit] = React.useState(false);
+  const [commentEditError, setCommentEditError] = React.useState<string | null>(
+    null,
+  );
+  const editingCommentTargetRef = React.useRef(editingCommentTarget);
+  editingCommentTargetRef.current = editingCommentTarget;
+  const savingCommentEditRef = React.useRef(savingCommentEdit);
+  savingCommentEditRef.current = savingCommentEdit;
   const [localIsAdmin, setLocalIsAdmin] = React.useState(false);
   const isAdminControlled = controlledIsAdmin !== undefined;
   const isAdmin = isAdminControlled ? controlledIsAdmin : localIsAdmin;
@@ -1367,6 +1511,9 @@ export function PostDetailView({
     setDeleteCommentError(null);
     setDeleteReplyTarget(null);
     setDeleteReplyError(null);
+    setEditingCommentTarget(null);
+    setSavingCommentEdit(false);
+    setCommentEditError(null);
     setReplyTarget(null);
     setSelectedTicketStatus('');
     setRelatedPosts([]);
@@ -2833,6 +2980,112 @@ export function PostDetailView({
     setReplyTarget(null);
   }, []);
 
+  const handleStartEditComment = React.useCallback((commentId: string) => {
+    setCommentEditError(null);
+    setEditingCommentTarget({ kind: 'comment', commentId });
+  }, []);
+
+  const handleStartEditReply = React.useCallback(
+    (commentId: string, replyId: string) => {
+      setCommentEditError(null);
+      setEditingCommentTarget({ kind: 'reply', commentId, replyId });
+    },
+    [],
+  );
+
+  const handleCancelCommentEdit = React.useCallback(() => {
+    setEditingCommentTarget(null);
+    setCommentEditError(null);
+  }, []);
+
+  const handleSaveCommentEdit = React.useCallback(
+    async (rawText: string): Promise<boolean> => {
+      const currentPost = postRef.current;
+      const target = editingCommentTargetRef.current;
+      if (!currentPost || !target || savingCommentEditRef.current) {
+        return false;
+      }
+      const text = rawText.trim();
+      if (!text || text.length > 1000) {
+        setCommentEditError(
+          target.kind === 'comment'
+            ? '评论内容需在 1 到 1000 字之间'
+            : '回复内容需在 1 到 1000 字之间',
+        );
+        return false;
+      }
+
+      const requestPostId = currentPost.id;
+      setSavingCommentEdit(true);
+      setCommentEditError(null);
+      try {
+        if (target.kind === 'comment') {
+          const res = await updateComment(
+            requestPostId,
+            target.commentId,
+            text,
+          );
+          if (activePostIdRef.current !== requestPostId) return false;
+          setComments((prev) =>
+            prev.map((cm) =>
+              cm.id === target.commentId
+                ? {
+                    ...cm,
+                    content: res.comment.content,
+                    mentions: res.comment.mentions,
+                    editedAt: res.comment.editedAt,
+                  }
+                : cm,
+            ),
+          );
+          setEditingCommentTarget(null);
+          onToastRef.current?.('评论已更新');
+          return true;
+        }
+        const res = await updateReply(
+          requestPostId,
+          target.commentId,
+          target.replyId,
+          text,
+        );
+        if (activePostIdRef.current !== requestPostId) return false;
+        setComments((prev) =>
+          prev.map((cm) =>
+            cm.id === target.commentId
+              ? {
+                  ...cm,
+                  replies: (cm.replies ?? []).map((rp) =>
+                    rp.id === target.replyId
+                      ? {
+                          ...rp,
+                          content: res.reply.content,
+                          mentions: res.reply.mentions,
+                          editedAt: res.reply.editedAt,
+                        }
+                      : rp,
+                  ),
+                }
+              : cm,
+          ),
+        );
+        setEditingCommentTarget(null);
+        onToastRef.current?.('回复已更新');
+        return true;
+      } catch (err) {
+        if (activePostIdRef.current !== requestPostId) return false;
+        setCommentEditError(
+          err instanceof ApiError ? err.message : '保存失败，请稍后重试',
+        );
+        return false;
+      } finally {
+        if (activePostIdRef.current === requestPostId) {
+          setSavingCommentEdit(false);
+        }
+      }
+    },
+    [],
+  );
+
   const submitReply = React.useCallback(
     async (rawText: string): Promise<boolean> => {
       const currentPost = postRef.current;
@@ -3035,6 +3288,10 @@ export function PostDetailView({
       if (replyTarget?.commentId === deleteCommentTarget.id) {
         setReplyTarget(null);
       }
+      if (editingCommentTarget?.commentId === deleteCommentTarget.id) {
+        setEditingCommentTarget(null);
+        setCommentEditError(null);
+      }
       const updated = { ...post, commentsCount: res.commentsCount };
       setPost(updated);
       onPostUpdated(updated, { kind: 'engagement' });
@@ -3075,6 +3332,13 @@ export function PostDetailView({
       setPost(updated);
       onPostUpdated(updated, { kind: 'engagement' });
       setDeleteReplyTarget(null);
+      if (
+        editingCommentTarget?.kind === 'reply' &&
+        editingCommentTarget.replyId === deleteReplyTarget.replyId
+      ) {
+        setEditingCommentTarget(null);
+        setCommentEditError(null);
+      }
       onToast?.('回复已删除');
     } catch (err) {
       setDeleteReplyError(
@@ -4888,6 +5152,16 @@ export function PostDetailView({
                     cm.replies?.some((rp) => togglingHiddenReplyIds.has(rp.id))
                       ? togglingHiddenReplyIds
                       : EMPTY_STRING_SET;
+                  const isEditingThisComment =
+                    editingCommentTarget?.kind === 'comment' &&
+                    editingCommentTarget.commentId === cm.id;
+                  const editingReplyIdForComment =
+                    editingCommentTarget?.kind === 'reply' &&
+                    editingCommentTarget.commentId === cm.id
+                      ? editingCommentTarget.replyId
+                      : null;
+                  const isEditingInsideThisComment =
+                    isEditingThisComment || editingReplyIdForComment !== null;
                   return (
                     <CommentItemRow
                       key={cm.id}
@@ -4912,6 +5186,14 @@ export function PostDetailView({
                       submittingReply={
                         isReplyingThisComment ? submittingReply : false
                       }
+                      isEditingComment={isEditingThisComment}
+                      editingReplyId={editingReplyIdForComment}
+                      savingEdit={
+                        isEditingInsideThisComment ? savingCommentEdit : false
+                      }
+                      editError={
+                        isEditingInsideThisComment ? commentEditError : null
+                      }
                       onAuthorLinkClick={handleAuthorLinkClick}
                       onSelectTag={handleSelectTag}
                       onSelectMention={handleSelectMention}
@@ -4925,6 +5207,10 @@ export function PostDetailView({
                       onRequestDeleteReply={handleRequestDeleteReply}
                       onCancelReply={handleCancelReply}
                       onSubmitReply={submitReply}
+                      onStartEditComment={handleStartEditComment}
+                      onStartEditReply={handleStartEditReply}
+                      onCancelEdit={handleCancelCommentEdit}
+                      onSaveEdit={handleSaveCommentEdit}
                     />
                   );
                 })}
