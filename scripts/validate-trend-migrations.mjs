@@ -451,6 +451,17 @@ function readIdempotencyCounts(db) {
   const userFollowedTags = tableExists(db, 'user_followed_tags')
     ? Number(db.prepare('SELECT COUNT(*) AS c FROM user_followed_tags').get().c)
     : null;
+  const userTagStatsRow = tableExists(db, 'user_tag_stats')
+    ? db
+        .prepare(
+          `SELECT
+             COUNT(*) AS row_count,
+             COALESCE(SUM(total_posts_count), 0) AS total_posts_sum,
+             COALESCE(SUM(public_unlisted_posts_count), 0) AS public_unlisted_posts_sum
+           FROM user_tag_stats`,
+        )
+        .get()
+    : null;
   const officialRow = tableExists(db, 'users')
     ? db
         .prepare(
@@ -468,6 +479,15 @@ function readIdempotencyCounts(db) {
   };
   if (userFollowedTags !== null) {
     counts.user_followed_tags = userFollowedTags;
+  }
+  if (userTagStatsRow !== null) {
+    counts.user_tag_stats = Number(userTagStatsRow.row_count ?? 0);
+    counts.user_tag_stats_total_posts_sum = Number(
+      userTagStatsRow.total_posts_sum ?? 0,
+    );
+    counts.user_tag_stats_public_unlisted_posts_sum = Number(
+      userTagStatsRow.public_unlisted_posts_sum ?? 0,
+    );
   }
   return counts;
 }
@@ -1060,6 +1080,106 @@ export function validateTrendMigrations(options = {}) {
             rule: 'topic-stats-reconciliation',
             file: 'topic_stats',
             message: `topic_stats mismatch for tag "${tag}": topic_stats.posts_count=${statsCount}, actual public active post_tags count=${actualCount}.`,
+          });
+        }
+      }
+    }
+
+    if (
+      tableExists(db, 'user_tag_stats') &&
+      tableExists(db, 'post_tags') &&
+      tableExists(db, 'posts')
+    ) {
+      const hasPostCreatedAtColumn = tableHasColumn(
+        db,
+        'post_tags',
+        'post_created_at',
+      );
+      const createdAtExpr = hasPostCreatedAtColumn
+        ? 'pt.post_created_at'
+        : 'pt.created_at';
+      const visibilityExpr = hasVisibilityColumn
+        ? "CASE WHEN p.visibility IN ('public', 'unlisted') THEN 1 ELSE 0 END"
+        : '1';
+
+      const statsByKey = new Map();
+      for (const row of db
+        .prepare(
+          `SELECT author_id, tag, public_unlisted_posts_count, total_posts_count, last_used_at
+           FROM user_tag_stats`,
+        )
+        .all()) {
+        const authorId = String(row.author_id ?? '');
+        const tag = String(row.tag ?? '');
+        const key = `${authorId}\u0000${tag}`;
+        statsByKey.set(key, {
+          authorId,
+          tag,
+          publicUnlistedPostsCount: Number(
+            row.public_unlisted_posts_count ?? 0,
+          ),
+          totalPostsCount: Number(row.total_posts_count ?? 0),
+          lastUsedAt: String(row.last_used_at ?? ''),
+        });
+      }
+
+      const actualByKey = new Map();
+      const actualRows = db
+        .prepare(
+          `SELECT
+             p.author_id AS author_id,
+             pt.tag AS tag,
+             SUM(${visibilityExpr}) AS public_unlisted_posts_count,
+             COUNT(*) AS total_posts_count,
+             MAX(${createdAtExpr}) AS last_used_at
+           FROM post_tags pt
+           JOIN posts p ON p.id = pt.post_id
+           WHERE TRIM(pt.tag) != ''
+           GROUP BY p.author_id, pt.tag`,
+        )
+        .all();
+      for (const row of actualRows) {
+        const authorId = String(row.author_id ?? '');
+        const tag = String(row.tag ?? '');
+        const key = `${authorId}\u0000${tag}`;
+        actualByKey.set(key, {
+          authorId,
+          tag,
+          publicUnlistedPostsCount: Number(
+            row.public_unlisted_posts_count ?? 0,
+          ),
+          totalPostsCount: Number(row.total_posts_count ?? 0),
+          lastUsedAt: String(row.last_used_at ?? ''),
+        });
+      }
+
+      const allUserTagKeys = new Set([
+        ...statsByKey.keys(),
+        ...actualByKey.keys(),
+      ]);
+      for (const key of allUserTagKeys) {
+        const stats = statsByKey.get(key) ?? null;
+        const actual = actualByKey.get(key) ?? null;
+        const authorId = stats?.authorId ?? actual?.authorId ?? '';
+        const tag = stats?.tag ?? actual?.tag ?? '';
+        const statsTotal = stats?.totalPostsCount ?? 0;
+        const actualTotal = actual?.totalPostsCount ?? 0;
+        const statsPublicUnlisted = stats?.publicUnlistedPostsCount ?? 0;
+        const actualPublicUnlisted = actual?.publicUnlistedPostsCount ?? 0;
+        const statsLastUsedAt = stats?.lastUsedAt ?? null;
+        const actualLastUsedAt = actual?.lastUsedAt ?? null;
+
+        if (
+          stats === null ||
+          actual === null ||
+          statsTotal !== actualTotal ||
+          statsPublicUnlisted !== actualPublicUnlisted ||
+          statsLastUsedAt !== actualLastUsedAt
+        ) {
+          errors.push({
+            rule: 'user-tag-stats-reconciliation',
+            file: 'user_tag_stats',
+            message: `user_tag_stats mismatch for author "${authorId}" tag "${tag}": stats=(total=${statsTotal}, public_unlisted=${statsPublicUnlisted}, last_used_at=${JSON.stringify(statsLastUsedAt)}), actual=(total=${actualTotal}, public_unlisted=${actualPublicUnlisted}, last_used_at=${JSON.stringify(actualLastUsedAt)}).`,
           });
         }
       }
