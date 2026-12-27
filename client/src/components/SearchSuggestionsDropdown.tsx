@@ -7,13 +7,21 @@ import {
   Bookmark,
   BookmarkCheck,
   Clock,
+  Hash,
   Loader2,
   RefreshCw,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import * as React from 'react';
+import { AvatarBadge } from '@/components/AvatarBadge';
+import { OfficialBadge } from '@/components/OfficialBadge';
 import type { SavedSearchItem } from '@/lib/api';
+import type {
+  UnifiedSearchTopicItem,
+  UnifiedSearchUserItem,
+} from '@/lib/searchApi';
 import {
   filterSearchSuggestions,
   type RecentSearchItem,
@@ -28,6 +36,9 @@ export interface SearchSuggestionsDropdownProps {
   savedSearchesError?: string | null;
   onRetrySavedSearches?: () => void;
   recentSearches: RecentSearchItem[];
+  suggestedUsers?: UnifiedSearchUserItem[];
+  suggestedTopics?: UnifiedSearchTopicItem[];
+  entitySuggestionsLoading?: boolean;
   activeIndex: number;
   onActiveIndexChange?: (index: number) => void;
   onSelectSavedSearch: (item: SavedSearchItem) => void;
@@ -36,6 +47,8 @@ export interface SearchSuggestionsDropdownProps {
   onSelectRecentSearch: (item: RecentSearchItem) => void;
   onRemoveRecentSearch: (normalizedKey: string) => void;
   onClearRecentSearches: () => void;
+  onSelectSuggestedUser?: (user: UnifiedSearchUserItem) => void;
+  onSelectSuggestedTopic?: (tag: string) => void;
   canSaveCurrentSearch?: boolean;
   isCurrentSearchSaved?: boolean;
   saveCurrentSearchPending?: boolean;
@@ -91,6 +104,9 @@ export function SearchSuggestionsDropdown({
   savedSearchesError = null,
   onRetrySavedSearches,
   recentSearches,
+  suggestedUsers = [],
+  suggestedTopics = [],
+  entitySuggestionsLoading = false,
   activeIndex,
   onActiveIndexChange,
   onSelectSavedSearch,
@@ -99,6 +115,8 @@ export function SearchSuggestionsDropdown({
   onSelectRecentSearch,
   onRemoveRecentSearch,
   onClearRecentSearches,
+  onSelectSuggestedUser,
+  onSelectSuggestedTopic,
   canSaveCurrentSearch = false,
   isCurrentSearchSaved = false,
   saveCurrentSearchPending = false,
@@ -119,8 +137,23 @@ export function SearchSuggestionsDropdown({
     savedSearchesLoading ||
     Boolean(savedSearchesError);
   const hasRecentSection = filteredRecent.length > 0;
+  const hasUsersSection = suggestedUsers.length > 0;
+  const hasTopicsSection = suggestedTopics.length > 0;
+  const hasEntityLoading =
+    entitySuggestionsLoading &&
+    !hasUsersSection &&
+    !hasTopicsSection &&
+    searchInput.trim().length > 0;
   const hasAnyContent =
-    hasSavedSection || hasRecentSection || canSaveCurrentSearch;
+    hasSavedSection ||
+    hasRecentSection ||
+    hasUsersSection ||
+    hasTopicsSection ||
+    hasEntityLoading ||
+    canSaveCurrentSearch;
+
+  const usersBaseIndex = filteredSaved.length + filteredRecent.length;
+  const topicsBaseIndex = usersBaseIndex + suggestedUsers.length;
 
   if (!hasAnyContent) {
     return (
@@ -341,6 +374,134 @@ export function SearchSuggestionsDropdown({
                     className="shrink-0 rounded-full p-1 text-ink-muted hover:bg-surface hover:text-ink-primary"
                   >
                     <X className="h-3 w-3" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {(hasSavedSection || hasRecentSection) &&
+        (hasUsersSection || hasTopicsSection || hasEntityLoading) && (
+          <div className="my-1 border-t border-line-subtle" />
+        )}
+
+      {hasEntityLoading && (
+        <div
+          className="flex items-center gap-1.5 px-3.5 py-2 text-xs text-ink-muted"
+          data-testid={`${testId}-entities-loading`}
+        >
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          正在查找匹配的用户与话题...
+        </div>
+      )}
+
+      {hasUsersSection && (
+        <div className="px-1.5 py-1" data-testid={`${testId}-users-section`}>
+          <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold text-ink-secondary">
+            <span className="inline-flex items-center gap-1.5">
+              <Users className="h-3 w-3 text-accent-text" />
+              匹配用户
+            </span>
+            <span className="text-[10px] font-normal text-ink-muted">
+              直达主页
+            </span>
+          </div>
+          <ul className="space-y-0.5">
+            {suggestedUsers.map((user, idx) => {
+              const flatIndex = usersBaseIndex + idx;
+              const isActive = activeIndex === flatIndex;
+              return (
+                <li
+                  key={user.id}
+                  className={cn(
+                    'rounded-xl px-2 py-1.5 text-xs transition-colors',
+                    isActive ? 'bg-surface-muted' : 'hover:bg-surface-muted/80',
+                  )}
+                  onMouseEnter={() => onActiveIndexChange?.(flatIndex)}
+                >
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={isActive}
+                    onClick={() => onSelectSuggestedUser?.(user)}
+                    className="flex w-full min-w-0 items-center gap-2 text-left"
+                  >
+                    <AvatarBadge
+                      nickname={user.nickname}
+                      seed={user.avatarSeed}
+                      avatarUrl={user.avatarUrl}
+                      size="sm"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1">
+                        <span className="truncate font-semibold text-ink-primary">
+                          {user.nickname}
+                        </span>
+                        {user.isOfficial && (
+                          <OfficialBadge label={user.officialBadge} />
+                        )}
+                      </div>
+                      {user.bio ? (
+                        <p className="truncate text-[11px] text-ink-muted">
+                          {user.bio}
+                        </p>
+                      ) : (
+                        <p className="truncate text-[11px] text-ink-muted">
+                          {user.followersCount} 粉丝
+                        </p>
+                      )}
+                    </div>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {hasUsersSection && hasTopicsSection && (
+        <div className="my-1 border-t border-line-subtle" />
+      )}
+
+      {hasTopicsSection && (
+        <div className="px-1.5 py-1" data-testid={`${testId}-topics-section`}>
+          <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold text-ink-secondary">
+            <span className="inline-flex items-center gap-1.5">
+              <Hash className="h-3 w-3 text-accent-text" />
+              匹配话题
+            </span>
+            <span className="text-[10px] font-normal text-ink-muted">
+              进入话题
+            </span>
+          </div>
+          <ul className="space-y-0.5">
+            {suggestedTopics.map((topic, idx) => {
+              const flatIndex = topicsBaseIndex + idx;
+              const isActive = activeIndex === flatIndex;
+              return (
+                <li
+                  key={topic.tag}
+                  className={cn(
+                    'rounded-xl px-2 py-1.5 text-xs transition-colors',
+                    isActive ? 'bg-surface-muted' : 'hover:bg-surface-muted/80',
+                  )}
+                  onMouseEnter={() => onActiveIndexChange?.(flatIndex)}
+                >
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={isActive}
+                    onClick={() => onSelectSuggestedTopic?.(topic.tag)}
+                    className="flex w-full min-w-0 items-center justify-between gap-2 text-left"
+                  >
+                    <span className="truncate font-semibold text-ink-primary">
+                      #{topic.tag}
+                    </span>
+                    <span className="shrink-0 text-[11px] text-ink-muted">
+                      {topic.postsCount} 条动态
+                    </span>
                   </button>
                 </li>
               );

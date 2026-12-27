@@ -6,6 +6,12 @@ import {
 } from '@/components/FeedFilterTrigger';
 import { Input } from '@/components/ui/input';
 import type { SavedSearchItem } from '@/lib/api';
+import { isLatestActiveRequest } from '@/lib/requestSeqGuard';
+import {
+  getSearchSuggestions,
+  type UnifiedSearchTopicItem,
+  type UnifiedSearchUserItem,
+} from '@/lib/searchApi';
 import type { SearchDraftStore } from '@/lib/searchDraftStore';
 import {
   filterSearchSuggestions,
@@ -45,6 +51,8 @@ export interface FeedSearchBoxProps {
   onSelectRecentSearch?: (item: RecentSearchItem) => void;
   onRemoveRecentSearch?: (normalizedKey: string) => void;
   onClearRecentSearches?: () => void;
+  onSelectSuggestedUser?: (user: UnifiedSearchUserItem) => void;
+  onSelectSuggestedTopic?: (tag: string) => void;
   canSaveCurrentSearch?: boolean;
   isCurrentSearchSaved?: boolean;
   saveCurrentSearchPending?: boolean;
@@ -77,6 +85,8 @@ function FeedSearchBoxInner({
   onSelectRecentSearch,
   onRemoveRecentSearch,
   onClearRecentSearches,
+  onSelectSuggestedUser,
+  onSelectSuggestedTopic,
   canSaveCurrentSearch = false,
   isCurrentSearchSaved = false,
   saveCurrentSearchPending = false,
@@ -95,7 +105,16 @@ function FeedSearchBoxInner({
   const [filterOpen, setFilterOpen] = React.useState(false);
   const [suggestionsOpen, setSuggestionsOpen] = React.useState(false);
   const [activeSuggestionIndex, setActiveSuggestionIndex] = React.useState(-1);
+  const [suggestedUsers, setSuggestedUsers] = React.useState<
+    UnifiedSearchUserItem[]
+  >([]);
+  const [suggestedTopics, setSuggestedTopics] = React.useState<
+    UnifiedSearchTopicItem[]
+  >([]);
+  const [entitySuggestionsLoading, setEntitySuggestionsLoading] =
+    React.useState(false);
   const searchContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const suggestionReqSeqRef = React.useRef(0);
 
   const activeStructuredFilterCount = [
     authorFilter,
@@ -108,6 +127,57 @@ function FeedSearchBoxInner({
     () => filterSearchSuggestions(savedSearches, recentSearches, searchInput),
     [savedSearches, recentSearches, searchInput],
   );
+
+  React.useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (!suggestionsOpen || !trimmed) {
+      suggestionReqSeqRef.current += 1;
+      setSuggestedUsers([]);
+      setSuggestedTopics([]);
+      setEntitySuggestionsLoading(false);
+      return;
+    }
+
+    let isActive = true;
+    const controller = new AbortController();
+    const seq = ++suggestionReqSeqRef.current;
+    setEntitySuggestionsLoading(true);
+
+    const timerId = window.setTimeout(() => {
+      void getSearchSuggestions(trimmed, 4, { signal: controller.signal })
+        .then((res) => {
+          if (
+            !isLatestActiveRequest(suggestionReqSeqRef.current, seq, isActive)
+          ) {
+            return;
+          }
+          setSuggestedUsers(res.users ?? []);
+          setSuggestedTopics(res.topics ?? []);
+        })
+        .catch(() => {
+          if (
+            !isLatestActiveRequest(suggestionReqSeqRef.current, seq, isActive)
+          ) {
+            return;
+          }
+          setSuggestedUsers([]);
+          setSuggestedTopics([]);
+        })
+        .finally(() => {
+          if (
+            isLatestActiveRequest(suggestionReqSeqRef.current, seq, isActive)
+          ) {
+            setEntitySuggestionsLoading(false);
+          }
+        });
+    }, 260);
+
+    return () => {
+      isActive = false;
+      window.clearTimeout(timerId);
+      controller.abort();
+    };
+  }, [suggestionsOpen, searchInput]);
 
   React.useEffect(() => {
     if (!suggestionsOpen) return;
@@ -160,7 +230,11 @@ function FeedSearchBoxInner({
       return;
     }
 
-    const total = filteredSuggestions.totalSelectable;
+    const savedCount = filteredSuggestions.saved.length;
+    const recentCount = filteredSuggestions.recent.length;
+    const usersCount = suggestedUsers.length;
+    const topicsCount = suggestedTopics.length;
+    const total = savedCount + recentCount + usersCount + topicsCount;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (!suggestionsOpen) {
@@ -190,18 +264,33 @@ function FeedSearchBoxInner({
       activeSuggestionIndex < total
     ) {
       e.preventDefault();
-      if (activeSuggestionIndex < filteredSuggestions.saved.length) {
+      if (activeSuggestionIndex < savedCount) {
         const picked = filteredSuggestions.saved[activeSuggestionIndex];
         if (picked) {
           onSelectSavedSearch?.(picked);
         }
-      } else {
+      } else if (activeSuggestionIndex < savedCount + recentCount) {
         const picked =
-          filteredSuggestions.recent[
-            activeSuggestionIndex - filteredSuggestions.saved.length
-          ];
+          filteredSuggestions.recent[activeSuggestionIndex - savedCount];
         if (picked) {
           onSelectRecentSearch?.(picked);
+        }
+      } else if (
+        activeSuggestionIndex <
+        savedCount + recentCount + usersCount
+      ) {
+        const picked =
+          suggestedUsers[activeSuggestionIndex - savedCount - recentCount];
+        if (picked) {
+          onSelectSuggestedUser?.(picked);
+        }
+      } else {
+        const picked =
+          suggestedTopics[
+            activeSuggestionIndex - savedCount - recentCount - usersCount
+          ];
+        if (picked) {
+          onSelectSuggestedTopic?.(picked.tag);
         }
       }
       setSuggestionsOpen(false);
@@ -274,6 +363,9 @@ function FeedSearchBoxInner({
               savedSearchesError={savedSearchesError}
               onRetrySavedSearches={onRetrySavedSearches}
               recentSearches={recentSearches}
+              suggestedUsers={suggestedUsers}
+              suggestedTopics={suggestedTopics}
+              entitySuggestionsLoading={entitySuggestionsLoading}
               activeIndex={activeSuggestionIndex}
               onActiveIndexChange={setActiveSuggestionIndex}
               onSelectSavedSearch={(item) => {
@@ -290,6 +382,16 @@ function FeedSearchBoxInner({
               }}
               onRemoveRecentSearch={(key) => onRemoveRecentSearch?.(key)}
               onClearRecentSearches={() => onClearRecentSearches?.()}
+              onSelectSuggestedUser={(user) => {
+                onSelectSuggestedUser?.(user);
+                setSuggestionsOpen(false);
+                setActiveSuggestionIndex(-1);
+              }}
+              onSelectSuggestedTopic={(tag) => {
+                onSelectSuggestedTopic?.(tag);
+                setSuggestionsOpen(false);
+                setActiveSuggestionIndex(-1);
+              }}
               canSaveCurrentSearch={canSaveCurrentSearch}
               isCurrentSearchSaved={isCurrentSearchSaved}
               saveCurrentSearchPending={saveCurrentSearchPending}

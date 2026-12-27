@@ -461,6 +461,9 @@ export function classifySeoRoute(pathname: string): SeoRouteMatch {
   if (normalized === '/bookmarks') {
     return { kind: 'private', label: '我的收藏' };
   }
+  if (normalized === '/search') {
+    return { kind: 'private', label: '站内搜索' };
+  }
   if (normalized === '/notifications') {
     return { kind: 'private', label: '消息通知' };
   }

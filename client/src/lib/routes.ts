@@ -7,6 +7,7 @@ import {
 
 export type ActiveNav =
   | 'feed'
+  | 'search'
   | 'topics'
   | 'starter_packs'
   | 'post'
@@ -19,10 +20,32 @@ export type ActiveNav =
   | 'curated_list'
   | 'not_found';
 
+export type SearchTab =
+  'all' | 'posts' | 'users' | 'topics' | 'lists' | 'starter_packs';
+
+export const SEARCH_TABS: readonly SearchTab[] = [
+  'all',
+  'posts',
+  'users',
+  'topics',
+  'lists',
+  'starter_packs',
+] as const;
+
+export function parseSearchTab(raw: string | null): SearchTab {
+  if (!raw) return 'all';
+  const normalized = raw.trim().toLowerCase();
+  if ((SEARCH_TABS as readonly string[]).includes(normalized)) {
+    return normalized as SearchTab;
+  }
+  return 'all';
+}
+
 export type FeedSort = 'latest' | 'hot' | 'following';
 
 export interface RouteState {
   view: ActiveNav;
+  searchTab: SearchTab;
   profileUserId: string | null;
   detailPostId: string | null;
   detailCommentId: string | null;
@@ -75,6 +98,7 @@ const EMPTY_SEARCH_FILTERS = {
 function createRouteState(overrides?: Partial<RouteState>): RouteState {
   return {
     view: 'feed',
+    searchTab: 'all',
     profileUserId: null,
     detailPostId: null,
     detailCommentId: null,
@@ -130,6 +154,20 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
     pathname.length > 1 && pathname.endsWith('/')
       ? pathname.slice(0, -1)
       : pathname;
+
+  if (normalized === '/search') {
+    return createRouteState({
+      view: 'search',
+      searchTab: parseSearchTab(params.get('tab')),
+      query,
+      author,
+      since,
+      until,
+      lang,
+      sort,
+      page,
+    });
+  }
 
   if (normalized === '/bookmarks') {
     return createRouteState({ view: 'bookmarks' });
@@ -307,6 +345,61 @@ export interface FeedBrowserUrlOptions {
   until?: string;
   lang?: string;
   page?: number;
+  searchTab?: SearchTab;
+}
+
+export interface SearchBrowserUrlOptions {
+  query?: string;
+  tab?: SearchTab;
+  author?: string;
+  since?: string;
+  until?: string;
+  lang?: string;
+  sort?: FeedSort;
+  page?: number;
+}
+
+export function buildSearchBrowserUrl(
+  options?: SearchBrowserUrlOptions,
+): string {
+  const query = options?.query?.trim() ?? '';
+  const tab = options?.tab ?? 'all';
+  const author = options?.author?.trim() ?? '';
+  const since = options?.since?.trim() ?? '';
+  const until = options?.until?.trim() ?? '';
+  const lang = options?.lang?.trim().toLowerCase() ?? '';
+  const sort = options?.sort ?? 'latest';
+  const page = options?.page ?? 1;
+
+  const params = new URLSearchParams();
+  if (query) {
+    params.set('q', query);
+  }
+  params.set('tab', tab);
+  if (author) {
+    params.set('author', author);
+  }
+  if (since) {
+    params.set('since', since);
+  }
+  if (until) {
+    params.set('until', until);
+  }
+  if (lang) {
+    params.set('lang', lang);
+  }
+  if (sort === 'hot' || sort === 'following') {
+    params.set('sort', sort);
+  }
+  if (Number.isInteger(page) && page > 1) {
+    params.set('page', String(page));
+  }
+  const search = params.toString();
+  return search ? `/search?${search}` : '/search';
+}
+
+export function buildSearchHref(options?: SearchBrowserUrlOptions): string {
+  return buildSearchBrowserUrl(options);
 }
 
 export function buildFeedBrowserUrl(options?: FeedBrowserUrlOptions): string {
@@ -395,6 +488,18 @@ export function getBrowserUrlForView(
   currentUserId?: string,
   feedOpts?: FeedBrowserUrlOptions,
 ): string {
+  if (nav === 'search') {
+    return buildSearchBrowserUrl({
+      query: feedOpts?.query,
+      tab: feedOpts?.searchTab,
+      author: feedOpts?.author,
+      since: feedOpts?.since,
+      until: feedOpts?.until,
+      lang: feedOpts?.lang,
+      sort: feedOpts?.sort,
+      page: feedOpts?.page,
+    });
+  }
   if (nav === 'bookmarks') return '/bookmarks';
   if (nav === 'notifications') return '/notifications';
   if (nav === 'messages') return '/messages';
@@ -521,6 +626,7 @@ export function resolveCanonicalPath(
   }
 
   if (
+    options.activeNav === 'search' ||
     options.activeNav === 'bookmarks' ||
     options.activeNav === 'notifications' ||
     options.activeNav === 'messages' ||
@@ -627,6 +733,7 @@ export function resolveRobotsDirective(
   }
 
   if (
+    options.activeNav === 'search' ||
     options.activeNav === 'bookmarks' ||
     options.activeNav === 'notifications' ||
     options.activeNav === 'messages' ||
@@ -754,6 +861,7 @@ export function resolvePaginationLinks(
 ): PaginationLinksResult {
   if (
     options.detailPostId ||
+    options.activeNav === 'search' ||
     options.activeNav === 'post' ||
     options.activeNav === 'starter_pack' ||
     options.activeNav === 'curated_list' ||
@@ -850,6 +958,7 @@ export function resolveCommunityPageTitle(options: {
   activeNav: ActiveNav;
   siteName: string;
   activeTag: string;
+  activeQuery?: string;
   sort: FeedSort;
   page: number;
   topicsPage: number;
@@ -925,6 +1034,12 @@ export function resolveCommunityPageTitle(options: {
     return starterPacksPage > 1
       ? `推荐关注包目录 - 第 ${starterPacksPage} 页 - ${siteName}`
       : `推荐关注包目录 - ${siteName}`;
+  }
+  if (activeNav === 'search') {
+    const trimmedQuery = options.activeQuery?.trim() ?? '';
+    return trimmedQuery
+      ? `搜索「${trimmedQuery}」 - ${siteName}`
+      : `站内搜索 - ${siteName}`;
   }
   if (activeNav === 'bookmarks') return `我的收藏 - ${siteName}`;
   if (activeNav === 'notifications') return `消息通知 - ${siteName}`;
