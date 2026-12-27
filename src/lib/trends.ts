@@ -8,10 +8,12 @@ import {
 } from '../../shared/topic-taxonomy';
 import {
   decodeHtmlEntities,
+  fetchSafeExternalBytes,
   fetchSafeExternalHtml,
   isBlockedSsrfHost,
   iterateMetaTags,
 } from './external-fetch';
+import { parseImageDimensions } from './image-dimensions';
 import {
   OFFICIAL_TRENDS_AVATAR_URL,
   OFFICIAL_TRENDS_BADGE,
@@ -48,6 +50,8 @@ export type TrendFilterMode = (typeof SUPPORTED_TREND_FILTER_MODES)[number];
 
 export const TREND_FETCH_TIMEOUT_MS = 8_000;
 export const TREND_COVER_FETCH_TIMEOUT_MS = 4_000;
+export const TREND_COVER_PROBE_TIMEOUT_MS = 3_000;
+export const TREND_COVER_PROBE_MAX_BYTES = 64 * 1024;
 export const TREND_COVER_MAX_HTML_BYTES = 160 * 1024;
 export const TREND_COVER_CONCURRENCY = 4;
 export const TREND_COVER_SYNC_BUDGET_MS = 7_000;
@@ -559,28 +563,79 @@ const LOW_QUALITY_TREND_HOST_RE =
   /(?:^|[.-])(encrypted-tbn\d*|thumb|thumbnail|thumbs|logo|favicon)(?:$|[.-])/i;
 const LOW_QUALITY_TREND_PATH_RE =
   /(?:^|[/._-])(thumb|thumbnail|thumbs|logo|favicon|encrypted-tbn\d*)(?:$|[/._-])/i;
+const WORDPRESS_DIMENSION_SUFFIX_RE = /-(\d{3,5})x(\d{3,5})(?=\.[a-z0-9]+$)/i;
+const GSMARENA_DIMENSION_PATH_RE = /\/-(\d{3,5})x(\d{3,5})w\d+(?:\/|$)/i;
+const CLOUDINARY_WIDTH_TOKEN_RE = /(?:^|[/,&=?])w_(\d{3,5})(?=$|[/,&])/gi;
+const PATH_WIDTH_SEGMENT_RE =
+  /\/(?:news|resize|page|webcover)\/(\d{3,5})(?:\/|$)/gi;
+const PATH_W_SUFFIX_SEGMENT_RE = /\/(\d{3,5})w(?:\/|$)/gi;
+const SIZE_WXH_TOKEN_RE = /(?:^|[._/-])size_(\d{3,5})x(\d{3,5})(?=$|[._/-])/gi;
 
-function extractExplicitCoverWidth(parsed: URL): number | null {
+function recordMinWidth(
+  current: number | null,
+  candidate: number,
+): number | null {
+  if (!Number.isFinite(candidate) || candidate <= 0) return current;
+  return current === null || candidate < current ? candidate : current;
+}
+
+export function extractExplicitCoverWidth(parsed: URL): number | null {
   let minWidth: number | null = null;
   for (const [key, rawValue] of parsed.searchParams.entries()) {
     const lowerKey = key.toLowerCase();
-    if (!TREND_COVER_WIDTH_QUERY_KEYS.has(lowerKey)) continue;
     const trimmedValue = rawValue.trim();
     if (!trimmedValue) continue;
 
-    const match =
-      lowerKey === 'resize'
-        ? /^(\d+)(?:\s*[,x×]\s*\d*)?$/i.exec(trimmedValue)
-        : /^(\d+)(?:px)?$/i.exec(trimmedValue);
-    if (!match) continue;
-
-    const width = Number.parseInt(match[1], 10);
-    if (Number.isFinite(width) && width > 0) {
-      if (minWidth === null || width < minWidth) {
-        minWidth = width;
+    if (TREND_COVER_WIDTH_QUERY_KEYS.has(lowerKey)) {
+      const match =
+        lowerKey === 'resize'
+          ? /^(\d+)(?:\s*[,x×]\s*\d*)?$/i.exec(trimmedValue)
+          : /^(\d+)(?:px)?$/i.exec(trimmedValue);
+      if (match) {
+        minWidth = recordMinWidth(minWidth, Number.parseInt(match[1], 10));
       }
     }
+
+    // Cloudinary / CNN style transform tokens inside query params (e.g. ?q=w_800,c_fill)
+    for (const match of trimmedValue.matchAll(CLOUDINARY_WIDTH_TOKEN_RE)) {
+      minWidth = recordMinWidth(minWidth, Number.parseInt(match[1], 10));
+    }
   }
+
+  const pathname = parsed.pathname;
+
+  // WordPress filename dimension suffix (e.g. -1024x648.jpg, -927x524.webp)
+  const wpMatch = WORDPRESS_DIMENSION_SUFFIX_RE.exec(pathname);
+  if (wpMatch) {
+    minWidth = recordMinWidth(minWidth, Number.parseInt(wpMatch[1], 10));
+  }
+
+  // GSMArena style dimension path segment (e.g. /-952x498w6/)
+  const gsmMatch = GSMARENA_DIMENSION_PATH_RE.exec(pathname);
+  if (gsmMatch) {
+    minWidth = recordMinWidth(minWidth, Number.parseInt(gsmMatch[1], 10));
+  }
+
+  // Cloudinary / CNN style w_NNN in pathname (e.g. /w_600,h_400,c_scale/)
+  for (const match of pathname.matchAll(CLOUDINARY_WIDTH_TOKEN_RE)) {
+    minWidth = recordMinWidth(minWidth, Number.parseInt(match[1], 10));
+  }
+
+  // Path width segments: /news/NNN/, /resize/NNN/, /page/NNN/, /WebCover/NNN/
+  for (const match of pathname.matchAll(PATH_WIDTH_SEGMENT_RE)) {
+    minWidth = recordMinWidth(minWidth, Number.parseInt(match[1], 10));
+  }
+
+  // Path NNNw width segments (e.g. /960w/)
+  for (const match of pathname.matchAll(PATH_W_SUFFIX_SEGMENT_RE)) {
+    minWidth = recordMinWidth(minWidth, Number.parseInt(match[1], 10));
+  }
+
+  // Size tokens (e.g. .size_800x450.)
+  for (const match of pathname.matchAll(SIZE_WXH_TOKEN_RE)) {
+    minWidth = recordMinWidth(minWidth, Number.parseInt(match[1], 10));
+  }
+
   return minWidth;
 }
 
@@ -677,8 +732,9 @@ export function sanitizePublicHttpsUrl(
 /**
  * Extract a validated public HTTPS HD cover image URL from HTML metadata.
  * Prefers og:image:secure_url / og:image over twitter:image / twitter:image:src,
+ * parses grouped og:image:width / og:image:height metadata to skip narrow (< 1200px) candidates,
  * supports arbitrary attribute order, HTML entity decoding, and relative URL resolution,
- * while rejecting SSRF hosts, non-HTTPS URLs, and encrypted-tbn low-res thumbnails.
+ * while rejecting SSRF hosts, non-HTTPS URLs, and low-res CDN thumbnail URLs.
  */
 export function extractCoverImageFromHtml(
   html: string,
@@ -688,7 +744,15 @@ export function extractCoverImageFromHtml(
   const safeBase = sanitizePublicHttpsUrl(baseUrl, MAX_TREND_NEWS_URL_LENGTH);
   if (!safeBase) return '';
 
-  const ogCandidates: string[] = [];
+  interface OgImageGroup {
+    urls: string[];
+    width: number | null;
+    height: number | null;
+    hasSecureUrl: boolean;
+  }
+
+  const ogGroups: OgImageGroup[] = [];
+  let currentOgGroup: OgImageGroup | null = null;
   const twitterCandidates: string[] = [];
 
   for (const attrs of iterateMetaTags(html)) {
@@ -696,14 +760,60 @@ export function extractCoverImageFromHtml(
     const rawContent = attrs.content;
     if (!key || !rawContent) continue;
 
-    if (key === 'og:image:secure_url' || key === 'og:image') {
-      ogCandidates.push(rawContent);
+    if (key === 'og:image' || key === 'og:image:url') {
+      currentOgGroup = {
+        urls: [rawContent],
+        width: null,
+        height: null,
+        hasSecureUrl: false,
+      };
+      ogGroups.push(currentOgGroup);
+    } else if (key === 'og:image:secure_url') {
+      if (currentOgGroup && !currentOgGroup.hasSecureUrl) {
+        currentOgGroup.urls.unshift(rawContent);
+        currentOgGroup.hasSecureUrl = true;
+      } else {
+        currentOgGroup = {
+          urls: [rawContent],
+          width: null,
+          height: null,
+          hasSecureUrl: true,
+        };
+        ogGroups.push(currentOgGroup);
+      }
+    } else if (key === 'og:image:width' && currentOgGroup) {
+      const parsedWidth = Number.parseInt(rawContent.trim(), 10);
+      if (Number.isFinite(parsedWidth) && parsedWidth > 0) {
+        currentOgGroup.width = parsedWidth;
+      }
+    } else if (key === 'og:image:height' && currentOgGroup) {
+      const parsedHeight = Number.parseInt(rawContent.trim(), 10);
+      if (Number.isFinite(parsedHeight) && parsedHeight > 0) {
+        currentOgGroup.height = parsedHeight;
+      }
     } else if (key === 'twitter:image' || key === 'twitter:image:src') {
       twitterCandidates.push(rawContent);
     }
   }
 
-  for (const raw of [...ogCandidates, ...twitterCandidates]) {
+  const explicitHdOgUrls: string[] = [];
+  const unknownWidthOgUrls: string[] = [];
+  for (const group of ogGroups) {
+    if (group.width !== null && group.width < MIN_TREND_COVER_WIDTH) {
+      continue;
+    }
+    if (group.width !== null && group.width >= MIN_TREND_COVER_WIDTH) {
+      explicitHdOgUrls.push(...group.urls);
+    } else {
+      unknownWidthOgUrls.push(...group.urls);
+    }
+  }
+
+  for (const raw of [
+    ...explicitHdOgUrls,
+    ...unknownWidthOgUrls,
+    ...twitterCandidates,
+  ]) {
     const decoded = decodeHtmlEntities(raw);
     const resolved = sanitizePublicHttpsUrl(
       decoded,
@@ -716,6 +826,146 @@ export function extractCoverImageFromHtml(
   }
 
   return '';
+}
+
+export interface ProbeTrendCoverImageResult {
+  ok: boolean;
+  isHdCover: boolean;
+  width: number | null;
+  height: number | null;
+  format: string | null;
+  reason:
+    | 'hd_verified'
+    | 'too_narrow'
+    | 'invalid_url'
+    | 'http_error'
+    | 'invalid_content_type'
+    | 'unparseable_dimensions'
+    | 'timeout_or_network';
+}
+
+/**
+ * Perform a bounded, Workers-compatible live probe of a candidate cover image URL:
+ * validates anti-SSRF rules, sends Range: bytes=0-65535 (degrading to capped GET on 416),
+ * verifies HTTP 200/206 + image/* Content-Type, and parses real binary header dimensions.
+ * Only marks isHdCover: true when parsed width >= MIN_TREND_COVER_WIDTH (1200px).
+ */
+export async function probeTrendCoverImage(
+  imageUrl: string,
+  options?: {
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+    maxBytes?: number;
+    signal?: AbortSignal;
+  },
+): Promise<ProbeTrendCoverImageResult> {
+  const safeUrl = sanitizePublicHttpsUrl(imageUrl, MAX_TREND_IMAGE_URL_LENGTH);
+  if (!safeUrl || isLowResTrendThumbnailUrl(safeUrl)) {
+    return {
+      ok: false,
+      isHdCover: false,
+      width: null,
+      height: null,
+      format: null,
+      reason: 'invalid_url',
+    };
+  }
+  if (options?.signal?.aborted) {
+    return {
+      ok: false,
+      isHdCover: false,
+      width: null,
+      height: null,
+      format: null,
+      reason: 'timeout_or_network',
+    };
+  }
+
+  const maxBytes = Math.max(
+    1024,
+    options?.maxBytes ?? TREND_COVER_PROBE_MAX_BYTES,
+  );
+  const timeoutMs = Math.max(
+    50,
+    options?.timeoutMs ?? TREND_COVER_PROBE_TIMEOUT_MS,
+  );
+
+  try {
+    const res = await fetchSafeExternalBytes(safeUrl, {
+      fetchImpl: options?.fetchImpl,
+      timeoutMs,
+      maxRedirects: TREND_COVER_MAX_REDIRECTS,
+      maxBytes,
+      userAgent: TREND_USER_AGENT,
+      accept: 'image/avif,image/webp,image/*,*/*;q=0.8',
+      rangeHeader: `bytes=0-${maxBytes - 1}`,
+      fallbackOn416: true,
+      requiredContentTypePrefix: 'image/',
+      httpsOnly: true,
+      signal: options?.signal,
+    });
+
+    if (!res.ok) {
+      const reason =
+        res.reason === 'http_error'
+          ? 'http_error'
+          : res.reason === 'invalid_content_type'
+            ? 'invalid_content_type'
+            : res.reason === 'blocked_or_unsupported_url' ||
+                res.reason === 'redirect_error'
+              ? 'invalid_url'
+              : 'timeout_or_network';
+      return {
+        ok: false,
+        isHdCover: false,
+        width: null,
+        height: null,
+        format: null,
+        reason,
+      };
+    }
+
+    const dims = parseImageDimensions(res.bytes);
+    if (!dims) {
+      return {
+        ok: false,
+        isHdCover: false,
+        width: null,
+        height: null,
+        format: null,
+        reason: 'unparseable_dimensions',
+      };
+    }
+
+    if (dims.width < MIN_TREND_COVER_WIDTH) {
+      return {
+        ok: false,
+        isHdCover: false,
+        width: dims.width,
+        height: dims.height,
+        format: dims.format,
+        reason: 'too_narrow',
+      };
+    }
+
+    return {
+      ok: true,
+      isHdCover: true,
+      width: dims.width,
+      height: dims.height,
+      format: dims.format,
+      reason: 'hd_verified',
+    };
+  } catch {
+    return {
+      ok: false,
+      isHdCover: false,
+      width: null,
+      height: null,
+      format: null,
+      reason: 'timeout_or_network',
+    };
+  }
 }
 
 /**
@@ -802,8 +1052,10 @@ export function resolveTrendImageUrl(
 
 /**
  * Resolve the best available cover image for a trend item:
- * 1. Attempt to extract a high-resolution og:image / twitter:image from reference news URLs.
- * 2. Fall back to Google Trends RSS <ht:picture> / <ht:news_item_picture> if unavailable.
+ * 1. Attempt to extract a high-resolution og:image / twitter:image from reference news URLs
+ *    and live-probe its HTTP status, image/* Content-Type, and binary pixel width >= 1200px.
+ * 2. Fall back to Google Trends RSS <ht:picture> / <ht:news_item_picture> if unavailable
+ *    and live-probe it before marking isHdCover: true.
  */
 export async function resolveTrendCoverImage(
   item: Pick<ParsedTrendItem, 'picture' | 'newsItems'>,
@@ -814,9 +1066,31 @@ export async function resolveTrendCoverImage(
     signal?: AbortSignal;
   },
 ): Promise<{ imageUrl: string; isHdCover: boolean }> {
-  const buildFallback = () => {
+  const probeTimeoutMs = options?.timeoutMs
+    ? Math.min(options.timeoutMs, TREND_COVER_PROBE_TIMEOUT_MS)
+    : TREND_COVER_PROBE_TIMEOUT_MS;
+
+  const buildFallback = async (): Promise<{
+    imageUrl: string;
+    isHdCover: boolean;
+  }> => {
     const fallback = resolveTrendImageUrl(item);
-    if (!fallback || isLowResTrendThumbnailUrl(fallback)) {
+    if (
+      !fallback ||
+      isLowResTrendThumbnailUrl(fallback) ||
+      options?.signal?.aborted
+    ) {
+      return {
+        imageUrl: '',
+        isHdCover: false,
+      };
+    }
+    const probe = await probeTrendCoverImage(fallback, {
+      fetchImpl: options?.fetchImpl,
+      timeoutMs: probeTimeoutMs,
+      signal: options?.signal,
+    });
+    if (!probe.isHdCover) {
       return {
         imageUrl: '',
         isHdCover: false,
@@ -829,8 +1103,27 @@ export async function resolveTrendCoverImage(
   };
 
   if (options?.signal?.aborted) {
-    return buildFallback();
+    return { imageUrl: '', isHdCover: false };
   }
+
+  const fetchVerifiedArticleCover = async (
+    articleUrl: string,
+    signal?: AbortSignal,
+  ): Promise<string> => {
+    const coverUrl = await fetchArticleCoverImage(articleUrl, {
+      fetchImpl: options?.fetchImpl,
+      timeoutMs: options?.timeoutMs,
+      maxHtmlBytes: options?.maxHtmlBytes,
+      signal,
+    });
+    if (!coverUrl || signal?.aborted) return '';
+    const probe = await probeTrendCoverImage(coverUrl, {
+      fetchImpl: options?.fetchImpl,
+      timeoutMs: probeTimeoutMs,
+      signal,
+    });
+    return probe.isHdCover ? coverUrl : '';
+  };
 
   const candidateUrls: string[] = [];
   const seenUrls = new Set<string>();
@@ -850,7 +1143,10 @@ export async function resolveTrendCoverImage(
   }
 
   if (candidateUrls.length === 1) {
-    const coverUrl = await fetchArticleCoverImage(candidateUrls[0], options);
+    const coverUrl = await fetchVerifiedArticleCover(
+      candidateUrls[0],
+      options?.signal,
+    );
     if (coverUrl) {
       return { imageUrl: coverUrl, isHdCover: true };
     }
@@ -881,45 +1177,46 @@ export async function resolveTrendCoverImage(
   };
 
   try {
-    return await new Promise<{ imageUrl: string; isHdCover: boolean }>(
-      (resolve) => {
-        let settled = false;
+    const winner = await new Promise<string>((resolve) => {
+      let settled = false;
 
-        const tryResolve = () => {
-          if (settled) return;
-          for (let k = 0; k < results.length; k += 1) {
-            const val = results[k];
-            if (val === undefined) {
-              return;
-            }
-            if (val !== '') {
-              settled = true;
-              abortLowerPriority(k + 1);
-              resolve({ imageUrl: val, isHdCover: true });
-              return;
-            }
+      const tryResolve = () => {
+        if (settled) return;
+        for (let k = 0; k < results.length; k += 1) {
+          const val = results[k];
+          if (val === undefined) {
+            return;
           }
-          settled = true;
-          resolve(buildFallback());
-        };
-
-        for (let i = 0; i < candidateUrls.length; i += 1) {
-          const idx = i;
-          void fetchArticleCoverImage(candidateUrls[idx], {
-            fetchImpl: options?.fetchImpl,
-            timeoutMs: options?.timeoutMs,
-            maxHtmlBytes: options?.maxHtmlBytes,
-            signal: controllers[idx].signal,
-          }).then((coverUrl) => {
-            results[idx] = coverUrl;
-            if (coverUrl) {
-              abortLowerPriority(idx + 1);
-            }
-            tryResolve();
-          });
+          if (val !== '') {
+            settled = true;
+            abortLowerPriority(k + 1);
+            resolve(val);
+            return;
+          }
         }
-      },
-    );
+        settled = true;
+        resolve('');
+      };
+
+      for (let i = 0; i < candidateUrls.length; i += 1) {
+        const idx = i;
+        void fetchVerifiedArticleCover(
+          candidateUrls[idx],
+          controllers[idx].signal,
+        ).then((coverUrl) => {
+          results[idx] = coverUrl;
+          if (coverUrl) {
+            abortLowerPriority(idx + 1);
+          }
+          tryResolve();
+        });
+      }
+    });
+
+    if (winner) {
+      return { imageUrl: winner, isHdCover: true };
+    }
+    return buildFallback();
   } finally {
     externalSignal?.removeEventListener('abort', onExternalAbort);
   }
