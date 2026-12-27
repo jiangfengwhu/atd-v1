@@ -57,13 +57,17 @@ import {
   buildCommentMentionsStatementsForCommentIds,
   buildInsertCommentMentionsStatements,
   buildMentionsStatementsForPostIds,
+  buildResolveMentionCandidateStatements,
   type CommentMentionRow,
   extractMentionTokens,
+  type MentionUserLookupRow,
   mapCommentMentionRows,
   mapMentionRows,
   type PostMentionRow,
   type ResolvedMention,
   resolveMentionedUsers,
+  resolveMentionTokensFromCandidates,
+  sortMentionCandidates,
 } from '../lib/mentions';
 import {
   clearUnreadLikeNotification,
@@ -73,7 +77,12 @@ import {
   getNotificationsUnreadByType,
   sumUnreadByType,
 } from '../lib/notifications';
-import { getOfficialFeedbackAuthor, isOfficialUserId } from '../lib/official';
+import {
+  buildIsOfficialUserIdStatement,
+  getOfficialFeedbackAuthor,
+  isOfficialUserId,
+  resolveIsOfficialUserIdResult,
+} from '../lib/official';
 import {
   buildCreatePollStatements,
   buildPollsStatementsForPostIds,
@@ -117,10 +126,12 @@ import {
   translatePostRecord,
 } from '../lib/post-translation';
 import {
+  buildPostViewAccessStatements,
   canViewPostVisibility,
   checkPostViewAccess,
   normalizePostVisibility,
   POST_REPOST_FORBIDDEN_FOLLOWERS_ERROR,
+  resolvePostViewAccessResultDetails,
 } from '../lib/post-visibility';
 import {
   deleteCommentCascade,
@@ -161,7 +172,6 @@ import {
 } from '../lib/realtime';
 import {
   buildReplyPermissionStatements,
-  checkReplyPermission,
   isValidReplyPolicy,
   normalizeReplyPolicy,
   type ReplyPolicy,
@@ -6775,83 +6785,168 @@ postRoutes.post('/:id/comments', async (c) => {
   }
 
   const postId = c.req.param('id');
-  const post = await c.env.DB.prepare(
-    'SELECT id, author_id, content, reply_policy, visibility FROM posts WHERE id = ? LIMIT 1',
-  )
-    .bind(postId)
-    .first<{
-      id: string;
-      author_id: string;
-      content: string;
-      reply_policy?: string | null;
-      visibility?: string | null;
-    }>();
+  const content = typeof body.content === 'string' ? body.content.trim() : '';
+  const contentIsValid = content.length >= 1 && content.length <= 1000;
+  const actAsOfficial = Boolean(
+    hasTicketStatusUpdate && (!user || body.asOfficial === true),
+  );
+  const officialUserPlan =
+    !actAsOfficial && user && contentIsValid
+      ? buildIsOfficialUserIdStatement(c.env.DB, user.id)
+      : null;
+  const mentionTokens = contentIsValid ? extractMentionTokens(content) : [];
+
+  // Phase 1 read batch: post metadata (without unused content), optional feedback ticket,
+  // optional official account lookup, and optional @mention candidate lookups.
+  const round1Statements: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      'SELECT id, author_id, reply_policy, visibility FROM posts WHERE id = ? LIMIT 1',
+    ).bind(postId),
+  ];
+
+  let ticketIdx = -1;
+  if (hasTicketStatusUpdate && contentIsValid) {
+    ticketIdx = round1Statements.length;
+    round1Statements.push(
+      c.env.DB.prepare(
+        `SELECT id, post_id, author_id, feedback_queue_id, status, created_at
+         FROM feedback_tickets
+         WHERE post_id = ?
+         LIMIT 1`,
+      ).bind(postId),
+    );
+  }
+
+  let officialUserIdx = -1;
+  if (officialUserPlan?.statement) {
+    officialUserIdx = round1Statements.length;
+    round1Statements.push(officialUserPlan.statement);
+  }
+
+  const mentionStartIdx = round1Statements.length;
+  if (mentionTokens.length > 0) {
+    round1Statements.push(
+      ...buildResolveMentionCandidateStatements(c.env.DB, mentionTokens),
+    );
+  }
+  const mentionEndIdx = round1Statements.length;
+
+  const round1Results = await c.env.DB.batch(round1Statements);
+  const post = round1Results[0]?.results?.[0] as
+    | {
+        id: string;
+        author_id: string;
+        reply_policy?: string | null;
+        visibility?: string | null;
+      }
+    | undefined;
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
   }
 
-  if (
+  const ticketRow =
+    ticketIdx >= 0
+      ? ((round1Results[ticketIdx]?.results?.[0] as
+          | {
+              id: string;
+              post_id: string;
+              author_id: string;
+              feedback_queue_id: string;
+              status: string;
+              created_at: string;
+            }
+          | undefined) ?? null)
+      : null;
+
+  const shouldCheckViewAccess =
     normalizePostVisibility(post.visibility) === 'followers' &&
-    !(hasTicketStatusUpdate && isAdmin)
-  ) {
-    const canView = await checkPostViewAccess(c.env.DB, {
-      postId,
-      postAuthorId: post.author_id,
-      visibility: 'followers',
-      viewerId: user?.id ?? null,
-    });
-    if (!canView) {
+    !(hasTicketStatusUpdate && isAdmin);
+  const viewAccessPlan = shouldCheckViewAccess
+    ? buildPostViewAccessStatements(c.env.DB, {
+        postId,
+        postAuthorId: post.author_id,
+        visibility: 'followers',
+        viewerId: user?.id ?? null,
+      })
+    : null;
+
+  const shouldCheckReplyPermission =
+    contentIsValid && (!hasTicketStatusUpdate || Boolean(ticketRow));
+  const replyPlan = shouldCheckReplyPermission
+    ? buildReplyPermissionStatements(c.env.DB, {
+        postId,
+        postAuthorId: post.author_id,
+        replyPolicy: normalizeReplyPolicy(post.reply_policy),
+        viewerId: user?.id ?? null,
+        isOfficialExempt: actAsOfficial,
+        knownViewerIsMentioned: viewAccessPlan?.needMention ? false : undefined,
+      })
+    : null;
+
+  // Phase 2 read batch: visibility access + reply permission (with deduplicated post_mentions).
+  const round2Statements: D1PreparedStatement[] = [];
+  const viewStartIdx = round2Statements.length;
+  if (viewAccessPlan) {
+    round2Statements.push(...viewAccessPlan.statements);
+  }
+  const viewEndIdx = round2Statements.length;
+
+  const replyStartIdx = round2Statements.length;
+  if (replyPlan) {
+    round2Statements.push(...replyPlan.statements);
+  }
+  const replyEndIdx = round2Statements.length;
+
+  const round2Results =
+    round2Statements.length > 0 ? await c.env.DB.batch(round2Statements) : [];
+
+  let resolvedViewerIsMentioned: boolean | undefined;
+  if (viewAccessPlan) {
+    const viewDetails = resolvePostViewAccessResultDetails(
+      viewAccessPlan,
+      round2Results.slice(viewStartIdx, viewEndIdx),
+    );
+    if (!viewDetails.canView) {
       return c.json({ error: '帖子不存在' }, 404);
     }
+    resolvedViewerIsMentioned = viewDetails.viewerIsMentioned;
   }
 
-  const content = typeof body.content === 'string' ? body.content.trim() : '';
-  if (content.length < 1 || content.length > 1000) {
+  if (!contentIsValid) {
     return c.json({ error: '评论内容长度需在 1 到 1000 个字符之间' }, 400);
   }
 
-  let ticketRow: {
-    id: string;
-    post_id: string;
-    author_id: string;
-    feedback_queue_id: string;
-    status: string;
-    created_at: string;
-  } | null = null;
+  if (hasTicketStatusUpdate && !ticketRow) {
+    return c.json({ error: '该动态未关联反馈工单，无法变更工单状态' }, 400);
+  }
 
-  if (hasTicketStatusUpdate) {
-    ticketRow = await c.env.DB.prepare(
-      `SELECT id, post_id, author_id, feedback_queue_id, status, created_at
-       FROM feedback_tickets
-       WHERE post_id = ?
-       LIMIT 1`,
-    )
-      .bind(postId)
-      .first();
-
-    if (!ticketRow) {
-      return c.json({ error: '该动态未关联反馈工单，无法变更工单状态' }, 400);
+  if (replyPlan) {
+    const effectiveReplyPlan =
+      viewAccessPlan?.needMention && resolvedViewerIsMentioned !== undefined
+        ? {
+            ...replyPlan,
+            knownViewerIsMentioned: resolvedViewerIsMentioned,
+          }
+        : replyPlan;
+    const replyPermission = resolveReplyPermissionResults(
+      effectiveReplyPlan,
+      round2Results.slice(replyStartIdx, replyEndIdx),
+    );
+    if (!replyPermission.canReply) {
+      return c.json(
+        { error: replyPermission.reason ?? '暂时无法评论该动态' },
+        403,
+      );
     }
   }
 
-  const actAsOfficial = Boolean(
-    hasTicketStatusUpdate && (!user || body.asOfficial === true),
-  );
-
-  const replyPermission = await checkReplyPermission(c.env.DB, {
-    postId,
-    postAuthorId: post.author_id,
-    replyPolicy: normalizeReplyPolicy(post.reply_policy),
-    viewerId: user?.id ?? null,
-    isOfficialExempt: actAsOfficial,
-  });
-  if (!replyPermission.canReply) {
-    return c.json(
-      { error: replyPermission.reason ?? '暂时无法评论该动态' },
-      403,
-    );
-  }
+  const isOfficialAuthor = officialUserPlan
+    ? resolveIsOfficialUserIdResult(
+        officialUserPlan,
+        officialUserIdx >= 0 ? round1Results[officialUserIdx] : undefined,
+      )
+    : false;
 
   const commentAuthor = actAsOfficial
     ? getOfficialFeedbackAuthor()
@@ -6860,11 +6955,23 @@ postRoutes.post('/:id/comments', async (c) => {
         nickname: user!.nickname,
         avatarSeed: user!.avatarSeed,
         avatarUrl: user!.avatarUrl,
-        isOfficial: await isOfficialUserId(c.env.DB, user!.id),
+        isOfficial: isOfficialAuthor,
       };
 
-  const mentionTokens = extractMentionTokens(content);
-  const mentions = await resolveMentionedUsers(c.env.DB, mentionTokens);
+  const mentionCandidateRows: MentionUserLookupRow[] = [];
+  for (let i = mentionStartIdx; i < mentionEndIdx; i += 1) {
+    const rows = (round1Results[i]?.results ?? []) as MentionUserLookupRow[];
+    for (const row of rows) {
+      mentionCandidateRows.push(row);
+    }
+  }
+  const mentions =
+    mentionTokens.length > 0
+      ? resolveMentionTokensFromCandidates(
+          mentionTokens,
+          sortMentionCandidates(mentionCandidateRows),
+        )
+      : [];
   const commentMentionRecipients = mentions.filter(
     (m) =>
       m.userId !== commentAuthor.id &&
@@ -6989,52 +7096,177 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
   const postId = c.req.param('id');
   const commentId = c.req.param('commentId');
 
-  // Verify the comment exists and belongs to the specified post
-  const [post, parentComment] = await Promise.all([
+  // Parse body upfront so valid replyToUserId and @mention lookups can be batched in Phase 1,
+  // while strictly preserving error status precedence (404 post/comment & 403 permissions first).
+  const body = await c.req
+    .json<{ content?: unknown; replyToUserId?: unknown }>()
+    .catch(() => null);
+  const hasValidBody = Boolean(body && typeof body === 'object');
+  const content =
+    body && typeof body === 'object' && typeof body.content === 'string'
+      ? body.content.trim()
+      : '';
+  const contentIsValid =
+    hasValidBody && content.length >= 1 && content.length <= 1000;
+  const targetId =
+    contentIsValid &&
+    body &&
+    typeof body === 'object' &&
+    typeof body.replyToUserId === 'string' &&
+    body.replyToUserId.trim()
+      ? body.replyToUserId.trim()
+      : '';
+  const mentionTokens = contentIsValid ? extractMentionTokens(content) : [];
+
+  // Phase 1 read batch: post, parentComment, optional replyToUser, optional target block check,
+  // and optional @mention candidate lookups.
+  const round1Statements: D1PreparedStatement[] = [
     c.env.DB.prepare(
       'SELECT id, author_id, reply_policy, visibility FROM posts WHERE id = ? LIMIT 1',
-    )
-      .bind(postId)
-      .first<{
+    ).bind(postId),
+    c.env.DB.prepare(
+      'SELECT id, author_id FROM comments WHERE id = ? AND post_id = ? LIMIT 1',
+    ).bind(commentId, postId),
+  ];
+
+  let targetUserIdx = -1;
+  let targetBlockIdx = -1;
+  if (targetId) {
+    targetUserIdx = round1Statements.length;
+    round1Statements.push(
+      c.env.DB.prepare(
+        'SELECT id, nickname FROM users WHERE id = ? LIMIT 1',
+      ).bind(targetId),
+    );
+    if (targetId !== user.id) {
+      targetBlockIdx = round1Statements.length;
+      round1Statements.push(
+        buildHasBlockBetweenStatement(c.env.DB, user.id, targetId),
+      );
+    }
+  }
+
+  const mentionStartIdx = round1Statements.length;
+  if (mentionTokens.length > 0) {
+    round1Statements.push(
+      ...buildResolveMentionCandidateStatements(c.env.DB, mentionTokens),
+    );
+  }
+  const mentionEndIdx = round1Statements.length;
+
+  const round1Results = await c.env.DB.batch(round1Statements);
+  const post = round1Results[0]?.results?.[0] as
+    | {
         id: string;
         author_id: string;
         reply_policy?: string | null;
         visibility?: string | null;
-      }>(),
-    c.env.DB.prepare(
-      'SELECT id, author_id FROM comments WHERE id = ? AND post_id = ? LIMIT 1',
-    )
-      .bind(commentId, postId)
-      .first<{ id: string; author_id: string }>(),
-  ]);
+      }
+    | undefined;
+  const parentComment = round1Results[1]?.results?.[0] as
+    | { id: string; author_id: string }
+    | undefined;
 
   if (!post || !parentComment) {
     return c.json({ error: '帖子或评论不存在' }, 404);
   }
 
-  if (normalizePostVisibility(post.visibility) === 'followers') {
-    const canView = await checkPostViewAccess(c.env.DB, {
-      postId,
-      postAuthorId: post.author_id,
-      visibility: 'followers',
-      viewerId: user.id,
-    });
-    if (!canView) {
-      return c.json({ error: '帖子或评论不存在' }, 404);
-    }
+  const blockedTargetUser =
+    targetBlockIdx >= 0
+      ? Boolean(
+          (
+            round1Results[targetBlockIdx]?.results?.[0] as
+              | { ok: number }
+              | undefined
+          )?.ok,
+        )
+      : false;
+
+  const shouldCheckViewAccess =
+    normalizePostVisibility(post.visibility) === 'followers';
+  const viewAccessPlan = shouldCheckViewAccess
+    ? buildPostViewAccessStatements(c.env.DB, {
+        postId,
+        postAuthorId: post.author_id,
+        visibility: 'followers',
+        viewerId: user.id,
+      })
+    : null;
+
+  const replyPlan = buildReplyPermissionStatements(c.env.DB, {
+    postId,
+    postAuthorId: post.author_id,
+    replyPolicy: normalizeReplyPolicy(post.reply_policy),
+    viewerId: user.id,
+    knownViewerIsMentioned: viewAccessPlan?.needMention ? false : undefined,
+  });
+
+  const reuseTargetBlockForParent =
+    targetBlockIdx >= 0 && targetId === parentComment.author_id;
+  const needParentAuthorBlockQuery =
+    parentComment.author_id !== post.author_id &&
+    parentComment.author_id !== user.id &&
+    !reuseTargetBlockForParent;
+
+  // Phase 2 read batch: visibility access, reply permission (with deduplicated post_mentions),
+  // and conditional parent comment author block check.
+  const round2Statements: D1PreparedStatement[] = [];
+  const viewStartIdx = round2Statements.length;
+  if (viewAccessPlan) {
+    round2Statements.push(...viewAccessPlan.statements);
+  }
+  const viewEndIdx = round2Statements.length;
+
+  const replyStartIdx = round2Statements.length;
+  round2Statements.push(...replyPlan.statements);
+  const replyEndIdx = round2Statements.length;
+
+  let parentBlockIdx = -1;
+  if (needParentAuthorBlockQuery) {
+    parentBlockIdx = round2Statements.length;
+    round2Statements.push(
+      buildHasBlockBetweenStatement(c.env.DB, user.id, parentComment.author_id),
+    );
   }
 
-  const [replyPermission, blockedParentAuthor] = await Promise.all([
-    checkReplyPermission(c.env.DB, {
-      postId,
-      postAuthorId: post.author_id,
-      replyPolicy: normalizeReplyPolicy(post.reply_policy),
-      viewerId: user.id,
-    }),
-    parentComment.author_id === post.author_id
-      ? Promise.resolve(false)
-      : hasBlockBetween(c.env.DB, user.id, parentComment.author_id),
-  ]);
+  const round2Results =
+    round2Statements.length > 0 ? await c.env.DB.batch(round2Statements) : [];
+
+  let resolvedViewerIsMentioned: boolean | undefined;
+  if (viewAccessPlan) {
+    const viewDetails = resolvePostViewAccessResultDetails(
+      viewAccessPlan,
+      round2Results.slice(viewStartIdx, viewEndIdx),
+    );
+    if (!viewDetails.canView) {
+      return c.json({ error: '帖子或评论不存在' }, 404);
+    }
+    resolvedViewerIsMentioned = viewDetails.viewerIsMentioned;
+  }
+
+  const effectiveReplyPlan =
+    viewAccessPlan?.needMention && resolvedViewerIsMentioned !== undefined
+      ? {
+          ...replyPlan,
+          knownViewerIsMentioned: resolvedViewerIsMentioned,
+        }
+      : replyPlan;
+  const replyPermission = resolveReplyPermissionResults(
+    effectiveReplyPlan,
+    round2Results.slice(replyStartIdx, replyEndIdx),
+  );
+  const blockedParentAuthor = reuseTargetBlockForParent
+    ? blockedTargetUser
+    : parentBlockIdx >= 0
+      ? Boolean(
+          (
+            round2Results[parentBlockIdx]?.results?.[0] as
+              | { ok: number }
+              | undefined
+          )?.ok,
+        )
+      : false;
+
   if (replyPermission.code === 'blocked' || blockedParentAuthor) {
     return c.json({ error: '由于隐私或安全限制，暂时无法回复该评论' }, 403);
   }
@@ -7045,30 +7277,26 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
     );
   }
 
-  const body = await c.req
-    .json<{ content?: unknown; replyToUserId?: unknown }>()
-    .catch(() => null);
-  if (!body || typeof body !== 'object') {
+  if (!hasValidBody) {
     return c.json({ error: '请求格式错误' }, 400);
   }
 
-  const content = typeof body.content === 'string' ? body.content.trim() : '';
-  if (content.length < 1 || content.length > 1000) {
+  if (!contentIsValid) {
     return c.json({ error: '回复内容长度需在 1 到 1000 个字符之间' }, 400);
   }
 
   let replyToUser: { id: string; nickname: string } | null = null;
-  if (typeof body.replyToUserId === 'string' && body.replyToUserId.trim()) {
-    const targetId = body.replyToUserId.trim();
-    const targetRow = await c.env.DB.prepare(
-      'SELECT id, nickname FROM users WHERE id = ? LIMIT 1',
-    )
-      .bind(targetId)
-      .first<{ id: string; nickname: string }>();
+  if (targetId) {
+    const targetRow =
+      targetUserIdx >= 0
+        ? (round1Results[targetUserIdx]?.results?.[0] as
+            | { id: string; nickname: string }
+            | undefined)
+        : undefined;
     if (!targetRow) {
       return c.json({ error: '被回复的用户不存在' }, 404);
     }
-    if (await hasBlockBetween(c.env.DB, user.id, targetRow.id)) {
+    if (blockedTargetUser) {
       return c.json({ error: '由于隐私或安全限制，暂时无法回复该用户' }, 403);
     }
     replyToUser = { id: targetRow.id, nickname: targetRow.nickname };
@@ -7076,8 +7304,20 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
 
   const replyId = crypto.randomUUID();
   const nowIso = new Date().toISOString();
-  const mentionTokens = extractMentionTokens(content);
-  const mentions = await resolveMentionedUsers(c.env.DB, mentionTokens);
+  const mentionCandidateRows: MentionUserLookupRow[] = [];
+  for (let i = mentionStartIdx; i < mentionEndIdx; i += 1) {
+    const rows = (round1Results[i]?.results ?? []) as MentionUserLookupRow[];
+    for (const row of rows) {
+      mentionCandidateRows.push(row);
+    }
+  }
+  const mentions =
+    mentionTokens.length > 0
+      ? resolveMentionTokensFromCandidates(
+          mentionTokens,
+          sortMentionCandidates(mentionCandidateRows),
+        )
+      : [];
 
   await c.env.DB.batch([
     c.env.DB.prepare(

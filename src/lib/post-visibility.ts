@@ -1,6 +1,7 @@
 import type {
   D1Database,
   D1PreparedStatement,
+  D1Result,
 } from '@cloudflare/workers-types';
 
 export type PostVisibility = 'public' | 'unlisted' | 'followers';
@@ -56,30 +57,89 @@ export function canViewPostVisibility(params: {
   return viewerFollowsAuthor || viewerIsMentioned;
 }
 
-export async function checkPostViewAccess(
+export interface PostViewAccessParams {
+  postId: string;
+  postAuthorId: string;
+  visibility: PostVisibility;
+  viewerId: string | null;
+  knownViewerIsMentioned?: boolean;
+}
+
+export interface PostViewAccessStatementsPlan {
+  statements: D1PreparedStatement[];
+  immediateResult: boolean | null;
+  visibility: PostVisibility;
+  postAuthorId: string;
+  viewerId: string | null;
+  needMention: boolean;
+  hasKnownMention: boolean;
+  knownViewerIsMentioned: boolean;
+}
+
+export interface PostViewAccessResolution {
+  canView: boolean;
+  viewerIsMentioned: boolean | undefined;
+}
+
+/**
+ * Builds the minimal set of D1 prepared statements needed to evaluate post
+ * visibility access so callers can merge them into an existing db.batch round-trip.
+ */
+export function buildPostViewAccessStatements(
   db: D1Database,
-  params: {
-    postId: string;
-    postAuthorId: string;
-    visibility: PostVisibility;
-    viewerId: string | null;
-    knownViewerIsMentioned?: boolean;
-  },
-): Promise<boolean> {
+  params: PostViewAccessParams,
+): PostViewAccessStatementsPlan {
   const { postId, postAuthorId, visibility, viewerId, knownViewerIsMentioned } =
     params;
+  const hasKnownMention = knownViewerIsMentioned !== undefined;
 
   if (visibility !== 'followers') {
-    return true;
+    return {
+      statements: [],
+      immediateResult: true,
+      visibility,
+      postAuthorId,
+      viewerId,
+      needMention: false,
+      hasKnownMention,
+      knownViewerIsMentioned: Boolean(knownViewerIsMentioned),
+    };
   }
   if (!viewerId) {
-    return false;
+    return {
+      statements: [],
+      immediateResult: false,
+      visibility,
+      postAuthorId,
+      viewerId,
+      needMention: false,
+      hasKnownMention,
+      knownViewerIsMentioned: Boolean(knownViewerIsMentioned),
+    };
   }
   if (viewerId === postAuthorId) {
-    return true;
+    return {
+      statements: [],
+      immediateResult: true,
+      visibility,
+      postAuthorId,
+      viewerId,
+      needMention: false,
+      hasKnownMention,
+      knownViewerIsMentioned: Boolean(knownViewerIsMentioned),
+    };
   }
   if (knownViewerIsMentioned === true) {
-    return true;
+    return {
+      statements: [],
+      immediateResult: true,
+      visibility,
+      postAuthorId,
+      viewerId,
+      needMention: false,
+      hasKnownMention: true,
+      knownViewerIsMentioned: true,
+    };
   }
 
   const statements: D1PreparedStatement[] = [
@@ -90,8 +150,8 @@ export async function checkPostViewAccess(
       .bind(viewerId, postAuthorId),
   ];
 
-  const needMentionQuery = knownViewerIsMentioned === undefined;
-  if (needMentionQuery) {
+  const needMention = !hasKnownMention;
+  if (needMention) {
     statements.push(
       db
         .prepare(
@@ -101,21 +161,78 @@ export async function checkPostViewAccess(
     );
   }
 
-  const results = await db.batch(statements);
-  const followRow = results[0]?.results?.[0] as { ok: number } | undefined;
-  const mentionRow = needMentionQuery
-    ? (results[1]?.results?.[0] as { ok: number } | undefined)
-    : undefined;
-
-  return canViewPostVisibility({
+  return {
+    statements,
+    immediateResult: null,
     visibility,
     postAuthorId,
     viewerId,
-    viewerFollowsAuthor: Boolean(followRow?.ok),
-    viewerIsMentioned: needMentionQuery
-      ? Boolean(mentionRow?.ok)
-      : Boolean(knownViewerIsMentioned),
-  });
+    needMention,
+    hasKnownMention,
+    knownViewerIsMentioned: Boolean(knownViewerIsMentioned),
+  };
+}
+
+/**
+ * Resolves the D1 batch results corresponding to a PostViewAccessStatementsPlan,
+ * returning both the visibility decision and the resolved viewerIsMentioned flag
+ * so callers can reuse it without duplicating post_mentions queries.
+ */
+export function resolvePostViewAccessResultDetails(
+  plan: PostViewAccessStatementsPlan,
+  results: D1Result[],
+): PostViewAccessResolution {
+  if (plan.immediateResult !== null) {
+    return {
+      canView: plan.immediateResult,
+      viewerIsMentioned: plan.hasKnownMention
+        ? plan.knownViewerIsMentioned
+        : undefined,
+    };
+  }
+
+  const followRow = results[0]?.results?.[0] as { ok: number } | undefined;
+  const mentionRow = plan.needMention
+    ? (results[1]?.results?.[0] as { ok: number } | undefined)
+    : undefined;
+  const viewerIsMentioned = plan.needMention
+    ? Boolean(mentionRow?.ok)
+    : plan.knownViewerIsMentioned;
+
+  return {
+    canView: canViewPostVisibility({
+      visibility: plan.visibility,
+      postAuthorId: plan.postAuthorId,
+      viewerId: plan.viewerId,
+      viewerFollowsAuthor: Boolean(followRow?.ok),
+      viewerIsMentioned,
+    }),
+    viewerIsMentioned,
+  };
+}
+
+/**
+ * Resolves the D1 batch results corresponding to a PostViewAccessStatementsPlan
+ * into a boolean via canViewPostVisibility.
+ */
+export function resolvePostViewAccessResults(
+  plan: PostViewAccessStatementsPlan,
+  results: D1Result[],
+): boolean {
+  return resolvePostViewAccessResultDetails(plan, results).canView;
+}
+
+export async function checkPostViewAccess(
+  db: D1Database,
+  params: PostViewAccessParams,
+): Promise<boolean> {
+  const plan = buildPostViewAccessStatements(db, params);
+  if (plan.immediateResult !== null) {
+    return plan.immediateResult;
+  }
+
+  const results = await db.batch(plan.statements);
+  return resolvePostViewAccessResults(plan, results);
 }
 
 const ACCESS_CHUNK_SIZE = 50;
