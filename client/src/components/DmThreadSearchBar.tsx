@@ -3,12 +3,14 @@ import { ChevronDown, ChevronUp, Loader2, Search, X } from 'lucide-react';
 import * as React from 'react';
 import { EMPTY_HIGHLIGHT_TERMS, HighlightedText } from '@/components/DmShared';
 import { Button } from '@/components/ui/button';
-import { ApiError, api, type DmSearchMessageItem } from '@/lib/api';
+import type { DmSearchMessageItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
   buildSearchSnippet,
   mergeUniqueById,
   resolveNextThreadSearchIndex,
 } from '@/lib/dm-state';
+import { searchMessages } from '@/lib/dmApi';
 import { getPerfHook } from '@/lib/perfHook';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
@@ -149,8 +151,7 @@ export const DmThreadSearchBar = React.memo(
         setError(null);
 
         const timerId = window.setTimeout(() => {
-          void api
-            .searchMessages({ q: trimmed, peerId, limit: 20 })
+          void searchMessages({ q: trimmed, peerId, limit: 20 })
             .then((res) => {
               if (!isMountedRef.current || seq !== seqRef.current) {
                 return;
@@ -202,7 +203,7 @@ export const DmThreadSearchBar = React.memo(
         setLoadingMore(true);
         setError(null);
         try {
-          const res = await api.searchMessages({
+          const res = await searchMessages({
             q: trimmed,
             peerId: activePeerId,
             limit: 20,

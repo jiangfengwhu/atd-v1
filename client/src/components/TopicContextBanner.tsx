@@ -1,7 +1,8 @@
 import { Check, Hash, Loader2, PenSquare, Plus, Rss } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { api, type RelatedTopicItem } from '@/lib/api';
+import type { RelatedTopicItem } from '@/lib/api';
+import { getRelatedTopics } from '@/lib/feedApi';
 import { buildFeedHref, buildTopicRssHref } from '@/lib/routes';
 
 export interface TopicContextBannerProps {
@@ -47,8 +48,7 @@ export function TopicContextBanner({
 
     let cancelled = false;
     setFetchedRelatedTopics([]);
-    api
-      .getRelatedTopics(trimmedTag, 8)
+    getRelatedTopics(trimmedTag, 8)
       .then((res) => {
         if (cancelled) return;
         setFetchedRelatedTopics(Array.isArray(res.topics) ? res.topics : []);

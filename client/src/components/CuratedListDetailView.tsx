@@ -35,19 +35,27 @@ import {
   usePostActions,
 } from '@/hooks/usePostActions';
 import { useThreadMuteToggle } from '@/hooks/useThreadMuteToggle';
-import {
-  ApiError,
-  api,
-  type PollSummary,
-  type PostItem,
-  type ShareChannel,
-  type UserListItem,
-  type UserListMemberItem,
-  type UserListVisibility,
-  type UserProfile,
+import type {
+  PollSummary,
+  PostItem,
+  ShareChannel,
+  UserListItem,
+  UserListMemberItem,
+  UserListVisibility,
+  UserProfile,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
 import { copyTextToClipboard } from '@/lib/clipboard';
+import {
+  getUserListDetail,
+  getUserListMembers,
+  listPosts,
+  subscribeUserList,
+  unsubscribeUserList,
+  updateUserList,
+  updateUserListSubscription,
+} from '@/lib/feedApi';
 import {
   buildPostCardAuthorAndSafetyProps,
   type PostCardAuthorAndSafetyCallbacks,
@@ -221,8 +229,8 @@ export function CuratedListDetailView({
 
     try {
       const [detailRes, postsRes] = await Promise.all([
-        api.getUserListDetail(listId),
-        api.listPosts({
+        getUserListDetail(listId),
+        listPosts({
           listId,
           sort: 'latest',
           limit: POSTS_PAGE_SIZE,
@@ -280,7 +288,7 @@ export function CuratedListDetailView({
         setMembersError(null);
       }
       try {
-        const res = await api.getUserListMembers(listId, {
+        const res = await getUserListMembers(listId, {
           limit: MEMBERS_PAGE_SIZE,
           offset,
         });
@@ -330,7 +338,7 @@ export function CuratedListDetailView({
     setPostsLoadingMore(true);
     setPostsError(null);
     try {
-      const res = await api.listPosts({
+      const res = await listPosts({
         listId,
         sort: 'latest',
         limit: POSTS_PAGE_SIZE,
@@ -362,7 +370,7 @@ export function CuratedListDetailView({
     }
     setActionBusy(true);
     try {
-      const res = await api.subscribeUserList(list.id, { isPinned: pinToHome });
+      const res = await subscribeUserList(list.id, { isPinned: pinToHome });
       setList((prev) =>
         prev
           ? {
@@ -399,7 +407,7 @@ export function CuratedListDetailView({
     setActionBusy(true);
     try {
       if (list.isOwner) {
-        const res = await api.updateUserList(list.id, {
+        const res = await updateUserList(list.id, {
           isPinned: !list.isPinned,
         });
         setList((prev) =>
@@ -420,7 +428,7 @@ export function CuratedListDetailView({
         const currentlyPinned = Boolean(
           list.subscription?.isPinned ?? list.isPinned,
         );
-        const res = await api.updateUserListSubscription(list.id, {
+        const res = await updateUserListSubscription(list.id, {
           isPinned: !currentlyPinned,
         });
         setList((prev) =>
@@ -453,7 +461,7 @@ export function CuratedListDetailView({
     if (!list || actionBusy) return;
     setActionBusy(true);
     try {
-      const res = await api.unsubscribeUserList(list.id);
+      const res = await unsubscribeUserList(list.id);
       setList((prev) =>
         prev
           ? {

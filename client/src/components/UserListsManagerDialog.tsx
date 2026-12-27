@@ -37,16 +37,25 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { useUserCandidateSearch } from '@/hooks/useUserCandidateSearch';
-import {
-  ApiError,
-  api,
-  type MentionCandidateItem,
-  type UserListItem,
-  type UserListMemberItem,
-  type UserListRepliesPolicy,
-  type UserListVisibility,
+import type {
+  MentionCandidateItem,
+  UserListItem,
+  UserListMemberItem,
+  UserListRepliesPolicy,
+  UserListVisibility,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import { copyTextToClipboard } from '@/lib/clipboard';
+import {
+  addUserListMember,
+  createUserList,
+  deleteUserList,
+  getUserListMembers,
+  listUserLists,
+  removeUserListMember,
+  reorderPinnedUserLists,
+  updateUserList,
+} from '@/lib/feedApi';
 import { isLatestActiveRequest } from '@/lib/requestSeqGuard';
 import { buildCuratedListHref, handleClientNavigation } from '@/lib/routes';
 import {
@@ -368,7 +377,7 @@ export function UserListsManagerPanel({
     setLoadingMembers(true);
     setError(null);
     try {
-      const res = await api.getUserListMembers(listId);
+      const res = await getUserListMembers(listId);
       if (
         !isLatestActiveRequest(
           membersRequestSeqRef.current,
@@ -410,7 +419,7 @@ export function UserListsManagerPanel({
       setLoadingLists(true);
       setError(null);
       try {
-        const res = await api.listUserLists();
+        const res = await listUserLists();
         if (
           !isLatestActiveRequest(
             listsRequestSeqRef.current,
@@ -517,7 +526,7 @@ export function UserListsManagerPanel({
     setCreating(true);
     setError(null);
     try {
-      const res = await api.createUserList(normalized.values);
+      const res = await createUserList(normalized.values);
       applyUpdatedLists([res.list, ...lists]);
       membersRequestSeqRef.current += 1;
       setLoadingMembers(false);
@@ -558,7 +567,7 @@ export function UserListsManagerPanel({
     setSavingEdit(true);
     setError(null);
     try {
-      const res = await api.updateUserList(selectedList.id, normalized.values);
+      const res = await updateUserList(selectedList.id, normalized.values);
       applyUpdatedLists(
         lists.map((item) => (item.id === selectedList.id ? res.list : item)),
       );
@@ -576,7 +585,7 @@ export function UserListsManagerPanel({
     setAddingMemberId(candidate.id);
     setError(null);
     try {
-      const res = await api.addUserListMember(selectedList.id, candidate.id);
+      const res = await addUserListMember(selectedList.id, candidate.id);
       const nextMember: UserListMemberItem = {
         id: candidate.id,
         nickname: candidate.nickname,
@@ -612,7 +621,7 @@ export function UserListsManagerPanel({
     setRemovingMemberId(member.id);
     setError(null);
     try {
-      const res = await api.removeUserListMember(selectedList.id, member.id);
+      const res = await removeUserListMember(selectedList.id, member.id);
       setMembers((prev) => prev.filter((item) => item.id !== member.id));
       const nextLists = lists.map((item) =>
         item.id === selectedList.id
@@ -634,7 +643,7 @@ export function UserListsManagerPanel({
     setTogglingPinId(target.id);
     setError(null);
     try {
-      const res = await api.updateUserList(target.id, {
+      const res = await updateUserList(target.id, {
         isPinned: !target.isPinned,
       });
       applyUpdatedLists(
@@ -666,7 +675,7 @@ export function UserListsManagerPanel({
     setReorderingPins(true);
     setError(null);
     try {
-      const res = await api.reorderPinnedUserLists(reorderedIds);
+      const res = await reorderPinnedUserLists(reorderedIds);
       setLists(res.lists);
       onListsChangedRef.current?.(res.lists);
       onToast?.('已更新固定列表顺序');
@@ -684,7 +693,7 @@ export function UserListsManagerPanel({
     try {
       const deletedId = selectedList.id;
       const deletedName = selectedList.name;
-      await api.deleteUserList(deletedId);
+      await deleteUserList(deletedId);
       const nextLists = lists.filter((item) => item.id !== deletedId);
       setLists(nextLists);
       onListsChangedRef.current?.(nextLists, deletedId);

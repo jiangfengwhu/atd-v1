@@ -16,18 +16,18 @@ import {
 } from '@/components/DmShared';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import {
-  ApiError,
-  api,
-  type ConversationItem,
-  type DmConversationBox,
-  type DmSearchMessageItem,
+import type {
+  ConversationItem,
+  DmConversationBox,
+  DmSearchMessageItem,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
   buildSearchSnippet,
   mergeUniqueById,
   resolveSidebarPanelMode,
 } from '@/lib/dm-state';
+import { searchMessages } from '@/lib/dmApi';
 import { getPerfHook } from '@/lib/perfHook';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
@@ -190,8 +190,7 @@ export const DmSidebarPane = React.memo(
         setSidebarSearchError(null);
 
         const timerId = window.setTimeout(() => {
-          void api
-            .searchMessages({ q: trimmed, box: targetBox, limit: 20 })
+          void searchMessages({ q: trimmed, box: targetBox, limit: 20 })
             .then((res) => {
               if (
                 !isMountedRef.current ||
@@ -247,7 +246,7 @@ export const DmSidebarPane = React.memo(
         setSidebarSearchLoadingMore(true);
         setSidebarSearchError(null);
         try {
-          const res = await api.searchMessages({
+          const res = await searchMessages({
             q: trimmed,
             box: activeBoxRef.current,
             limit: 20,

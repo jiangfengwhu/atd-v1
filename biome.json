@@ -32,6 +32,49 @@
       "correctness": {
         "noUnusedVariables": "error"
       },
+      "style": {
+        "noRestrictedImports": {
+          "level": "error",
+          "options": {
+            "paths": {
+              "@/lib/api": {
+                "importNames": [
+                  "api",
+                  "ApiError",
+                  "requestJson",
+                  "resetUnauthorizedThrottle",
+                  "subscribeUnauthorized",
+                  "UPLOAD_PROGRESS_THROTTLE_MS",
+                  "UPLOAD_REQUEST_TIMEOUT_MS",
+                  "uploadImage",
+                  "uploadImageWithXhr",
+                  "*",
+                  "default",
+                  ""
+                ],
+                "message": "Do not import runtime values from '@/lib/api'. Import directly from '@/lib/apiClient' or the specific domain module (e.g. '@/lib/feedApi', '@/lib/dmApi', '@/lib/userApi'). Type-only imports (`import type`) remain allowed."
+              },
+              "../client/src/lib/api": {
+                "importNames": [
+                  "api",
+                  "ApiError",
+                  "requestJson",
+                  "resetUnauthorizedThrottle",
+                  "subscribeUnauthorized",
+                  "UPLOAD_PROGRESS_THROTTLE_MS",
+                  "UPLOAD_REQUEST_TIMEOUT_MS",
+                  "uploadImage",
+                  "uploadImageWithXhr",
+                  "*",
+                  "default",
+                  ""
+                ],
+                "message": "Do not import runtime values from '../client/src/lib/api'. Import directly from '../client/src/lib/apiClient' or the specific domain module."
+              }
+            }
+          }
+        }
+      },
       "suspicious": {
         "noUnknownAtRules": {
           "level": "error",

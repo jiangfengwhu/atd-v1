@@ -34,16 +34,31 @@ import {
   SettingsDialogContent,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import {
-  type AccountClosedResponse,
-  type ActiveSessionItem,
-  ApiError,
-  api,
-  type SessionClientType,
-  type TotpSetupResponse,
-  type TwoFactorStatusResponse,
-  type UserProfile,
+import type {
+  AccountClosedResponse,
+  ActiveSessionItem,
+  SessionClientType,
+  TotpSetupResponse,
+  TwoFactorStatusResponse,
+  UserProfile,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import {
+  confirmChangeEmail,
+  confirmDeleteAccount,
+  deactivateAccount,
+  disableTotp,
+  enableTotp,
+  getTwoFactorStatus,
+  listSessions,
+  regenerateRecoveryCodes,
+  revokeOtherSessions,
+  revokeSession,
+  sendChangeEmailCurrentCode,
+  sendChangeEmailNewCode,
+  sendDeleteAccountCode,
+  setupTotp,
+} from '@/lib/authApi';
 import { buildQrSvgPath } from '@/lib/qrCode';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
@@ -262,7 +277,7 @@ export function AccountSecurityPanel({
     setSessionsLoading(true);
     setSessionsError(null);
     try {
-      const res = await api.listSessions();
+      const res = await listSessions();
       setSessions(res.sessions);
     } catch (err) {
       setSessionsError(
@@ -277,7 +292,7 @@ export function AccountSecurityPanel({
     setTwoFactorLoading(true);
     setTwoFactorError(null);
     try {
-      const res = await api.getTwoFactorStatus();
+      const res = await getTwoFactorStatus();
       setTwoFactorStatus(res);
     } catch (err) {
       setTwoFactorError(
@@ -422,7 +437,7 @@ export function AccountSecurityPanel({
     setConfirmingDismissRecoveryCodes(false);
     setStartingTotpSetup(true);
     try {
-      const res = await api.setupTotp();
+      const res = await setupTotp();
       setTotpSetup(res);
       setTotpEnableCode('');
       setCopiedSecret(false);
@@ -457,7 +472,7 @@ export function AccountSecurityPanel({
     }
     setEnablingTotp(true);
     try {
-      const res = await api.enableTotp({ code: trimmed });
+      const res = await enableTotp({ code: trimmed });
       setTotpSetup(null);
       setTotpEnableCode('');
       setOneTimeRecoveryCodes(res.recoveryCodes);
@@ -545,7 +560,7 @@ export function AccountSecurityPanel({
     }
     setRegeneratingCodes(true);
     try {
-      const res = await api.regenerateRecoveryCodes({ code: trimmed });
+      const res = await regenerateRecoveryCodes({ code: trimmed });
       setRegenCode('');
       setOneTimeRecoveryCodes(res.recoveryCodes);
       setCopiedRecoveryCodes(false);
@@ -582,7 +597,7 @@ export function AccountSecurityPanel({
 
     setDisablingTotp(true);
     try {
-      await api.disableTotp(
+      await disableTotp(
         disableMethod === 'totp'
           ? { code: trimmed }
           : { recoveryCode: trimmed },
@@ -617,7 +632,7 @@ export function AccountSecurityPanel({
     setSessionsError(null);
     setSessionRevokeError(null);
     try {
-      await api.revokeSession(session.id);
+      await revokeSession(session.id);
       setSessions((prev) => prev.filter((item) => item.id !== session.id));
       setSessionRevokeConfirm(null);
       onNotify?.(`已下线设备：${session.deviceLabel}`, 'success');
@@ -637,7 +652,7 @@ export function AccountSecurityPanel({
     setSessionsError(null);
     setSessionRevokeError(null);
     try {
-      const res = await api.revokeOtherSessions();
+      const res = await revokeOtherSessions();
       setSessions((prev) => prev.filter((item) => item.isCurrent));
       setSessionRevokeConfirm(null);
       onNotify?.(
@@ -671,7 +686,7 @@ export function AccountSecurityPanel({
     setCurrentCodeHint(null);
     setSendingCurrentCode(true);
     try {
-      const res = await api.sendChangeEmailCurrentCode();
+      const res = await sendChangeEmailCurrentCode();
       const now = Date.now();
       setNowMs(now);
       setCurrentCodeCooldownUntil(now + OTP_COOLDOWN_MS);
@@ -712,7 +727,7 @@ export function AccountSecurityPanel({
 
     setSendingNewCode(true);
     try {
-      const res = await api.sendChangeEmailNewCode({
+      const res = await sendChangeEmailNewCode({
         newEmail: trimmedNewEmail,
         currentCode: trimmedCurrentCode,
       });
@@ -773,7 +788,7 @@ export function AccountSecurityPanel({
 
     setConfirmingEmail(true);
     try {
-      const res = await api.confirmChangeEmail({
+      const res = await confirmChangeEmail({
         newEmail: trimmedNewEmail,
         currentCode: trimmedCurrentCode,
         newCode: trimmedNewCode,
@@ -814,7 +829,7 @@ export function AccountSecurityPanel({
     setDeactivateError(null);
     setDeactivating(true);
     try {
-      const res = await api.deactivateAccount();
+      const res = await deactivateAccount();
       onClose?.();
       onAccountClosed(res, 'deactivated');
     } catch (err) {
@@ -831,7 +846,7 @@ export function AccountSecurityPanel({
     setDeleteCodeHint(null);
     setSendingDeleteCode(true);
     try {
-      const res = await api.sendDeleteAccountCode();
+      const res = await sendDeleteAccountCode();
       const now = Date.now();
       setNowMs(now);
       setDeleteCooldownUntil(now + OTP_COOLDOWN_MS);
@@ -883,7 +898,7 @@ export function AccountSecurityPanel({
 
     setDeletingAccount(true);
     try {
-      const res = await api.confirmDeleteAccount({
+      const res = await confirmDeleteAccount({
         code: trimmedCode,
         confirmAcknowledge: true,
         ...(twoFactorEnabled

@@ -8,7 +8,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import type { ShowToastFn } from '@/components/ui/toast';
-import { api, type PostItem, type ShareChannel } from '@/lib/api';
+import type { PostItem, ShareChannel } from '@/lib/api';
+import { sharePost } from '@/lib/feedApi';
 import { cn } from '@/lib/utils';
 
 export type EmbedThemeOption = 'auto' | 'light' | 'dark';
@@ -301,7 +302,7 @@ export function EmbedPostDialog({
           textarea.select();
           textarea.setSelectionRange?.(0, embedCode.length);
         },
-        sharePost: (id, channel) => api.sharePost(id, channel),
+        sharePost: (id, channel) => sharePost(id, channel),
         onCopied: () => {
           setCopied(true);
           if (copiedTimerRef.current !== null) {

@@ -27,15 +27,20 @@ import {
   getFollowRequestToastMessage,
   resolveFollowToggleResponse,
 } from '@/hooks/useFollowToggle';
-import {
-  ApiError,
-  api,
-  type StarterPackFollowAllResponse,
-  type UserProfile,
-  type UserStarterPackItem,
-  type UserStarterPackMember,
+import type {
+  StarterPackFollowAllResponse,
+  UserProfile,
+  UserStarterPackItem,
+  UserStarterPackMember,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
+import {
+  deleteUserStarterPack,
+  followAllStarterPack,
+  getUserStarterPack,
+  removeStarterPackMember,
+} from '@/lib/feedApi';
 import {
   buildStarterPackHref,
   buildUserHref,
@@ -48,6 +53,7 @@ import {
   type StarterPackLoadStatus,
   shouldSkipViewerReload,
 } from '@/lib/starterPackDetailState';
+import { toggleFollow } from '@/lib/userApi';
 import { invalidateUserHoverCardCache } from '@/lib/userHoverCardCache';
 
 const StarterPackEditorDialog = React.lazy(() =>
@@ -174,7 +180,7 @@ export function StarterPackDetailView({
         setLoadError(null);
       }
       try {
-        const res = await api.getUserStarterPack(packId);
+        const res = await getUserStarterPack(packId);
         if (seq !== loadSeqRef.current) return;
         setPack(res.pack);
         setMembers(res.members);
@@ -257,7 +263,7 @@ export function StarterPackDetailView({
     setActionError(null);
     setFollowAllNotice(null);
     try {
-      const res = await api.followAllStarterPack(packId);
+      const res = await followAllStarterPack(packId);
       const followedSet = new Set(res.followedUserIds);
       const requestedSet = new Set(res.requestedUserIds);
       setMembers((prev) =>
@@ -338,7 +344,7 @@ export function StarterPackDetailView({
         ),
       );
       try {
-        const res = await api.toggleFollow(member.id);
+        const res = await toggleFollow(member.id);
         invalidateUserHoverCardCache(member.id);
         const resolved = resolveFollowToggleResponse(res);
         setMembers((prev) =>
@@ -406,7 +412,7 @@ export function StarterPackDetailView({
     if (!pack?.isOwner || memberBusyId) return;
     setMemberBusyId(member.id);
     try {
-      const res = await api.removeStarterPackMember(pack.id, member.id);
+      const res = await removeStarterPackMember(pack.id, member.id);
       setMembers((prev) => prev.filter((m) => m.id !== member.id));
       setPack((prev) =>
         prev ? { ...prev, membersCount: res.membersCount } : prev,
@@ -446,7 +452,7 @@ export function StarterPackDetailView({
     setDeleting(true);
     setDeleteError(null);
     try {
-      await api.deleteUserStarterPack(pack.id);
+      await deleteUserStarterPack(pack.id);
       setDeleteDialogOpen(false);
       onToast?.('关注包已删除', 'success');
       onGoBack();

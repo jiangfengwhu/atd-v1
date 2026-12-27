@@ -14,19 +14,25 @@ import { LazySectionBoundary } from '@/components/LazyBoundaries';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/Switch';
-import {
-  ApiError,
-  api,
-  type FollowRequestItem,
-  type PostSubscriptionPolicy,
-  type UserProfile,
+import type {
+  FollowRequestItem,
+  PostSubscriptionPolicy,
+  UserProfile,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
   broadcastPostingDefaultsUpdated,
   POSTING_DEFAULTS_EVENT,
   type PostingDefaultsEventDetail,
   resolvePostingDefaults,
 } from '@/lib/postingDefaults';
+import {
+  approveFollowRequest,
+  listFollowRequests,
+  rejectFollowRequest,
+  updateAccountPrivacy,
+  updatePostingDefaults,
+} from '@/lib/userApi';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 const LazyPostAutoCleanupCard = React.lazy(() =>
@@ -132,7 +138,7 @@ export function PrivacyAccountSection({
     setFollowRequestsLoading(true);
     setFollowRequestsError(null);
     try {
-      const res = await api.listFollowRequests(50, 0);
+      const res = await listFollowRequests(50, 0);
       setFollowRequests(res.requests);
       setFollowRequestsTotal(res.total);
       onCountChangeRef.current?.(res.total);
@@ -203,7 +209,7 @@ export function PrivacyAccountSection({
     setPrivacySaving(true);
     setPrivacyError(null);
     try {
-      const res = await api.updateAccountPrivacy({
+      const res = await updateAccountPrivacy({
         isPrivate: nextPrivate,
         pendingAction,
       });
@@ -248,7 +254,7 @@ export function PrivacyAccountSection({
     setSubscriptionPolicyError(null);
     setPostSubscriptionPolicy(nextPolicy);
     try {
-      const res = await api.updateAccountPrivacy({
+      const res = await updateAccountPrivacy({
         postSubscriptionPolicy: nextPolicy,
       });
       setPostSubscriptionPolicy(res.postSubscriptionPolicy);
@@ -285,7 +291,7 @@ export function PrivacyAccountSection({
     setHideCollectionsError(null);
     setHideCollections(nextValue);
     try {
-      const res = await api.updateAccountPrivacy({
+      const res = await updateAccountPrivacy({
         hideCollections: nextValue,
       });
       setHideCollections(res.hideCollections);
@@ -314,7 +320,7 @@ export function PrivacyAccountSection({
     setNoindexError(null);
     setNoindex(nextValue);
     try {
-      const res = await api.updateAccountPrivacy({
+      const res = await updateAccountPrivacy({
         noindex: nextValue,
       });
       setNoindex(res.noindex);
@@ -340,7 +346,7 @@ export function PrivacyAccountSection({
     setDefaultVisibilitySaving(true);
     setPrivacyError(null);
     try {
-      const res = await api.updatePostingDefaults({
+      const res = await updatePostingDefaults({
         defaultPostVisibility: 'followers',
       });
       setDefaultVisibilityState(res.defaultPostVisibility);
@@ -373,8 +379,8 @@ export function PrivacyAccountSection({
     try {
       const res =
         action === 'approve'
-          ? await api.approveFollowRequest(item.requesterId)
-          : await api.rejectFollowRequest(item.requesterId);
+          ? await approveFollowRequest(item.requesterId)
+          : await rejectFollowRequest(item.requesterId);
       setFollowRequests((prev) =>
         prev.filter((req) => req.requesterId !== item.requesterId),
       );

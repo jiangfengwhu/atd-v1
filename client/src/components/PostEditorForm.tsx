@@ -28,15 +28,15 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useMediaUploadQueue } from '@/hooks/useMediaUploadQueue';
 import { useRequireAltTextPreference } from '@/lib/accessibilityPreferences';
-import {
-  ApiError,
-  api,
-  type PostImageItem,
-  type PostItem,
-  type QuotePolicy,
-  type ReplyPolicy,
-  type UserProfile,
+import type {
+  PostImageItem,
+  PostItem,
+  QuotePolicy,
+  ReplyPolicy,
+  UserProfile,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import { updatePost } from '@/lib/feedApi';
 import {
   isSupportedImageFile,
   MAX_POST_IMAGES,
@@ -489,7 +489,7 @@ export function PostEditorForm({
     setSaving(true);
     setError(null);
     try {
-      const res = await api.updatePost(post.id, {
+      const res = await updatePost(post.id, {
         content: trimmed,
         images: finalImages,
         imageUrl: finalImages[0]?.url ?? '',

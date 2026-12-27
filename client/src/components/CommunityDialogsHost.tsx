@@ -7,16 +7,15 @@ import type { ReportTarget } from '@/components/ReportDialog';
 import { DialogLoadingFallback } from '@/components/ResilienceFallbacks';
 import type { SafetyListsTab } from '@/components/SafetyListsDialog';
 import type { ShowToastFn } from '@/components/ui/toast';
-import {
-  type AccountSummary,
-  ApiError,
-  api,
-  type PostItem,
-  resetUnauthorizedThrottle,
-  type UserListItem,
-  type UserProfile,
+import type {
+  AccountSummary,
+  PostItem,
+  UserListItem,
+  UserProfile,
 } from '@/lib/api';
+import { ApiError, resetUnauthorizedThrottle } from '@/lib/apiClient';
 import type { AuthPromptContext } from '@/lib/authPrompt';
+import { deletePost, getPost } from '@/lib/feedApi';
 import { navigateToPath } from '@/lib/navigation';
 import {
   buildRedraftPayloadFromPost,
@@ -24,6 +23,7 @@ import {
 } from '@/lib/postRedraft';
 import { realtimeClient } from '@/lib/realtime';
 import type { ActiveNav, FeedSort } from '@/lib/routes';
+import { blockUser } from '@/lib/safetyApi';
 import { emitSafetySync } from '@/lib/safetySync';
 
 const AuthDialog = React.lazy(() =>
@@ -781,7 +781,7 @@ export function CommunityDialogsHost({
                 setFeedBlocking(true);
                 setFeedBlockError(null);
                 try {
-                  await api.blockUser(feedBlockTarget.userId);
+                  await blockUser(feedBlockTarget.userId);
                   const blockedId = feedBlockTarget.userId;
                   const blockedName = feedBlockTarget.nickname;
                   emitSafetySync({
@@ -911,7 +911,7 @@ export function CommunityDialogsHost({
                 setDeletingPostBusy(true);
                 setDeletePostError(null);
                 try {
-                  await api.deletePost(deletingPost.id);
+                  await deletePost(deletingPost.id);
                   onPostDeleted(deletingPost.id);
                   onCloseDeletingPost();
                   onToast('动态已删除', 'success');
@@ -963,13 +963,13 @@ export function CommunityDialogsHost({
                 try {
                   let fullPost = redraftingPost;
                   if (redraftingPost.contentTruncated) {
-                    const detailRes = await api.getPost(redraftingPost.id, {
+                    const detailRes = await getPost(redraftingPost.id, {
                       commentLimit: 0,
                     });
                     fullPost = detailRes.post;
                   }
                   const payload = buildRedraftPayloadFromPost(fullPost);
-                  await api.deletePost(redraftingPost.id);
+                  await deletePost(redraftingPost.id);
                   onPostDeleted(redraftingPost.id);
                   onCloseRedraftingPost();
                   onRedraftReady(payload);

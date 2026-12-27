@@ -35,22 +35,25 @@ import {
 } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/Switch';
 import type { ShowToastFn } from '@/components/ui/toast';
-import {
-  ApiError,
-  api,
-  type NotificationFilterAction,
-  type NotificationPreferences,
-  type PostSubscribedAccountItem,
-  type PushAlertKey,
-  type PushAlerts,
-  type PushSubscriptionItem,
+import type {
+  NotificationFilterAction,
+  NotificationPreferences,
+  PostSubscribedAccountItem,
+  PushAlertKey,
+  PushAlerts,
+  PushSubscriptionItem,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
   type BooleanNotificationPreferenceKey,
   createNotificationPreferencesController,
   type PolicyNotificationPreferenceKey,
   type SavingPreferenceKeys,
 } from '@/lib/notificationPreferencesQueue';
+import {
+  getNotificationPreferences,
+  updateNotificationPreferences,
+} from '@/lib/notificationsApi';
 import {
   mergeSubscribedAccountsPage,
   POST_SUBSCRIPTIONS_PAGE_SIZE,
@@ -60,6 +63,7 @@ import {
   createPushAlertsController,
   type SavingPushAlertKeys,
 } from '@/lib/pushAlertsQueue';
+import { listPostSubscriptions, updatePostSubscription } from '@/lib/userApi';
 import { cn } from '@/lib/utils';
 import {
   type BrowserPushPermission,
@@ -70,6 +74,12 @@ import {
   subscribeBrowserPush,
   unsubscribeBrowserPushAndSync,
 } from '@/lib/webPush';
+import {
+  deletePushSubscription,
+  getPushSubscription,
+  savePushSubscription,
+  updatePushSubscriptionAlerts,
+} from '@/lib/webPushApi';
 
 type PushLoadStatus = 'idle' | 'loading' | 'ready' | 'load_error';
 
@@ -412,7 +422,7 @@ export function NotificationPreferencesPanel({
     controllerRef.current = createNotificationPreferencesController({
       initialPreferences: DEFAULT_PREFERENCES,
       savePreferences: async (next) => {
-        const res = await api.updateNotificationPreferences(next);
+        const res = await updateNotificationPreferences(next);
         return res.preferences;
       },
       onStateChange: (state) => {
@@ -446,7 +456,7 @@ export function NotificationPreferencesPanel({
         if (!currentSubscription) {
           throw new Error('当前设备尚未开启浏览器离线推送');
         }
-        const res = await api.updatePushSubscriptionAlerts({
+        const res = await updatePushSubscriptionAlerts({
           endpoint: currentSubscription.endpoint,
           alerts: patch,
         });
@@ -484,7 +494,7 @@ export function NotificationPreferencesPanel({
     setPreferencesError(null);
     setSaveError(null);
     try {
-      const res = await api.getNotificationPreferences();
+      const res = await getNotificationPreferences();
       if (!isMountedRef.current || requestId !== loadRequestIdRef.current) {
         return;
       }
@@ -518,7 +528,7 @@ export function NotificationPreferencesPanel({
         setLoadingMoreSubscriptions(true);
         setLoadMoreSubscriptionsError(null);
         try {
-          const res = await api.listPostSubscriptions(
+          const res = await listPostSubscriptions(
             POST_SUBSCRIPTIONS_PAGE_SIZE,
             offset,
           );
@@ -568,7 +578,7 @@ export function NotificationPreferencesPanel({
       setSubscriptionsError(null);
       setLoadMoreSubscriptionsError(null);
       try {
-        const res = await api.listPostSubscriptions(
+        const res = await listPostSubscriptions(
           POST_SUBSCRIPTIONS_PAGE_SIZE,
           0,
         );
@@ -620,7 +630,7 @@ export function NotificationPreferencesPanel({
       const existingBrowserSub = supported
         ? await getExistingPushSubscription().catch(() => null)
         : null;
-      const res = await api.getPushSubscription(
+      const res = await getPushSubscription(
         existingBrowserSub?.endpoint ?? undefined,
       );
       if (!isMountedRef.current || requestId !== pushRequestIdRef.current) {
@@ -726,12 +736,12 @@ export function NotificationPreferencesPanel({
       if (pushSubscription) {
         pushAlertsControllerRef.current?.reset();
         await unsubscribeBrowserPushAndSync((endpoint) =>
-          api.deletePushSubscription(endpoint),
+          deletePushSubscription(endpoint),
         );
         // Ensure server record is removed even if browser already dropped the subscription
-        await api
-          .deletePushSubscription(pushSubscription.endpoint)
-          .catch(() => undefined);
+        await deletePushSubscription(pushSubscription.endpoint).catch(
+          () => undefined,
+        );
         if (!isMountedRef.current) return;
         pushSubscriptionRef.current = null;
         setPushSubscription(null);
@@ -745,7 +755,7 @@ export function NotificationPreferencesPanel({
           throw new Error('服务端尚未配置浏览器推送密钥');
         }
         const browserSub = await subscribeBrowserPush(pushVapidPublicKey);
-        const res = await api.savePushSubscription({
+        const res = await savePushSubscription({
           endpoint: browserSub.endpoint,
           keys: browserSub.keys,
           alerts: pushAlerts,
@@ -794,7 +804,7 @@ export function NotificationPreferencesPanel({
     if (unsubscribingUserId) return;
     setUnsubscribingUserId(account.id);
     try {
-      await api.updatePostSubscription(account.id, false);
+      await updatePostSubscription(account.id, false);
       if (!isMountedRef.current) return;
       const next = removeSubscribedAccount(
         subscribedAccountsRef.current,

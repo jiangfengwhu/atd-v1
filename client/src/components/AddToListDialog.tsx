@@ -18,7 +18,14 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { ApiError, api, type UserListItem } from '@/lib/api';
+import type { UserListItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import {
+  addUserListMember,
+  createUserList,
+  getUserListMemberships,
+  removeUserListMember,
+} from '@/lib/feedApi';
 import { cn } from '@/lib/utils';
 
 const MAX_LIST_NAME_LENGTH = 30;
@@ -300,7 +307,7 @@ export function AddToListDialog({
     setError(null);
     setLoadFailed(false);
     try {
-      const res = await api.getUserListMemberships(targetUser.id);
+      const res = await getUserListMemberships(targetUser.id);
       setLists(res.lists);
     } catch (err) {
       setLoadFailed(true);
@@ -323,7 +330,7 @@ export function AddToListDialog({
     setError(null);
     try {
       if (item.isMember) {
-        const res = await api.removeUserListMember(item.id, targetUser.id);
+        const res = await removeUserListMember(item.id, targetUser.id);
         setLists((prev) =>
           prev.map((l) =>
             l.id === item.id
@@ -340,7 +347,7 @@ export function AddToListDialog({
           }),
         );
       } else {
-        const res = await api.addUserListMember(item.id, targetUser.id);
+        const res = await addUserListMember(item.id, targetUser.id);
         setLists((prev) =>
           prev.map((l) =>
             l.id === item.id
@@ -380,7 +387,7 @@ export function AddToListDialog({
     setError(null);
     let createdList: UserListItem;
     try {
-      const created = await api.createUserList({ name: trimmed });
+      const created = await createUserList({ name: trimmed });
       createdList = created.list;
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '新建列表失败');
@@ -397,7 +404,7 @@ export function AddToListDialog({
     onListsChanged?.();
 
     try {
-      const added = await api.addUserListMember(createdList.id, targetUser.id);
+      const added = await addUserListMember(createdList.id, targetUser.id);
       setLists((prev) =>
         prev.map((item) =>
           item.id === createdList.id

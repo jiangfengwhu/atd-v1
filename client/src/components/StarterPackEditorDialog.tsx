@@ -20,13 +20,17 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { useUserCandidateSearch } from '@/hooks/useUserCandidateSearch';
-import {
-  ApiError,
-  api,
-  type MentionCandidateItem,
-  type UserStarterPackItem,
-  type UserStarterPackMember,
+import type {
+  MentionCandidateItem,
+  UserStarterPackItem,
+  UserStarterPackMember,
 } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import {
+  createUserStarterPack,
+  getUserStarterPack,
+  updateUserStarterPack,
+} from '@/lib/feedApi';
 
 const MAX_TITLE_LENGTH = 50;
 const MAX_DESCRIPTION_LENGTH = 200;
@@ -110,8 +114,7 @@ export function StarterPackEditorDialog({
       setError(null);
       resetMemberSearch();
       setLoadingMembers(true);
-      void api
-        .getUserStarterPack(packId)
+      void getUserStarterPack(packId)
         .then((res) => {
           if (loadSeqRef.current !== seq || !isOpenRef.current) return;
           setSelectedMembers(res.members.map(toSelectedMemberSummary));
@@ -228,12 +231,12 @@ export function StarterPackEditorDialog({
     try {
       const memberUserIds = selectedMembers.map((m) => m.id);
       const res = editingPack
-        ? await api.updateUserStarterPack(editingPack.id, {
+        ? await updateUserStarterPack(editingPack.id, {
             title: trimmedTitle,
             description: trimmedDesc,
             memberUserIds,
           })
-        : await api.createUserStarterPack({
+        : await createUserStarterPack({
             title: trimmedTitle,
             description: trimmedDesc,
             memberUserIds,

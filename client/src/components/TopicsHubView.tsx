@@ -4,7 +4,8 @@ import {
   DirectoryPaginationNav,
   useDirectoryPagination,
 } from '@/components/DirectoryPageShell';
-import { api, type TrendingTopicItem } from '@/lib/api';
+import type { TrendingTopicItem } from '@/lib/api';
+import { getTopicsDirectory } from '@/lib/feedApi';
 import {
   buildTopicHref,
   buildTopicsIndexHref,
@@ -34,7 +35,7 @@ export function TopicsHubPaginationNav({
 }
 
 async function fetchTopicsPage(page: number, limit: number) {
-  const res = await api.getTopicsDirectory(page, limit);
+  const res = await getTopicsDirectory(page, limit);
   return {
     items: res.topics,
     pagination: res.pagination,

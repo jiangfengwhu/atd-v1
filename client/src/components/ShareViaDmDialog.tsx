@@ -14,12 +14,9 @@ import {
 } from '@/components/ui/dialog';
 import type { ShowToastFn } from '@/components/ui/toast';
 import { useDmRecipientSearch } from '@/hooks/useDmRecipientSearch';
-import {
-  ApiError,
-  api,
-  type PostItem,
-  type ShareRecipientItem,
-} from '@/lib/api';
+import type { PostItem, ShareRecipientItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import { sharePostViaDm } from '@/lib/dmApi';
 import { cn } from '@/lib/utils';
 
 const MAX_RECIPIENTS = 10;
@@ -87,7 +84,7 @@ export function ShareViaDmDialog({
     setSending(true);
     setSubmitError(null);
     try {
-      const res = await api.sharePostViaDm(post.id, {
+      const res = await sharePostViaDm(post.id, {
         recipientIds: selectedUsers.map((u) => u.id),
         note: note.trim(),
       });

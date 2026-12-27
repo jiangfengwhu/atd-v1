@@ -19,7 +19,12 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/Switch';
-import { ApiError, api } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import {
+  getPostCleanupPolicy,
+  previewPostCleanupPolicy,
+  updatePostCleanupPolicy,
+} from '@/lib/userApi';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 export interface PostAutoCleanupCardProps {
@@ -269,7 +274,7 @@ export function PostAutoCleanupCard({
     setLoadError(null);
     setSaveError(null);
     try {
-      const res = await api.getPostCleanupPolicy();
+      const res = await getPostCleanupPolicy();
       setSavedPolicy(res.policy);
       setDraft(policyToDraft(res.policy));
       loadedOnceRef.current = true;
@@ -302,17 +307,16 @@ export function PostAutoCleanupCard({
     setPreviewError(null);
 
     const timer = window.setTimeout(() => {
-      void api
-        .previewPostCleanupPolicy({
-          minPostAgeSeconds: candidateInput.minPostAgeSeconds,
-          keepPinned: candidateInput.keepPinned,
-          keepPolls: candidateInput.keepPolls,
-          keepMedia: candidateInput.keepMedia,
-          keepSelfLiked: candidateInput.keepSelfLiked,
-          keepSelfBookmarked: candidateInput.keepSelfBookmarked,
-          minLikes: candidateInput.minLikes,
-          minReposts: candidateInput.minReposts,
-        })
+      void previewPostCleanupPolicy({
+        minPostAgeSeconds: candidateInput.minPostAgeSeconds,
+        keepPinned: candidateInput.keepPinned,
+        keepPolls: candidateInput.keepPolls,
+        keepMedia: candidateInput.keepMedia,
+        keepSelfLiked: candidateInput.keepSelfLiked,
+        keepSelfBookmarked: candidateInput.keepSelfBookmarked,
+        minLikes: candidateInput.minLikes,
+        minReposts: candidateInput.minReposts,
+      })
         .then((res) => {
           if (previewSeqRef.current !== seq) return;
           setPreview({
@@ -344,7 +348,7 @@ export function PostAutoCleanupCard({
     setSaving(true);
     setSaveError(null);
     try {
-      const res = await api.updatePostCleanupPolicy(payload);
+      const res = await updatePostCleanupPolicy(payload);
       setSavedPolicy(res.policy);
       setDraft(policyToDraft(res.policy));
       setConfirmOpen(false);
@@ -382,7 +386,7 @@ export function PostAutoCleanupCard({
       setPreviewLoading(true);
       setPreviewError(null);
       try {
-        const res = await api.previewPostCleanupPolicy({
+        const res = await previewPostCleanupPolicy({
           minPostAgeSeconds: candidateInput.minPostAgeSeconds,
           keepPinned: candidateInput.keepPinned,
           keepPolls: candidateInput.keepPolls,

@@ -1,5 +1,7 @@
 import * as React from 'react';
-import { ApiError, api, type MentionCandidateItem } from '@/lib/api';
+import type { MentionCandidateItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import { searchMentionCandidates } from '@/lib/userApi';
 
 export const USER_CANDIDATE_SEARCH_DEBOUNCE_MS = 220;
 export const USER_CANDIDATE_SEARCH_LIMIT = 8;
@@ -95,7 +97,7 @@ export function useUserCandidateSearch({
   debounceMs = USER_CANDIDATE_SEARCH_DEBOUNCE_MS,
   limit = USER_CANDIDATE_SEARCH_LIMIT,
   defaultErrorMessage = DEFAULT_USER_CANDIDATE_SEARCH_ERROR,
-  fetcher = api.searchMentionCandidates,
+  fetcher = searchMentionCandidates,
   onResultsChange,
 }: UseUserCandidateSearchOptions): UseUserCandidateSearchReturn {
   const [query, setQuery] = React.useState('');

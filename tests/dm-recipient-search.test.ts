@@ -8,7 +8,8 @@ import {
   getRelationshipTag,
   resolveDmRecipientLoadError,
 } from '@/hooks/useDmRecipientSearch';
-import { ApiError, type ShareRecipientItem } from '@/lib/api';
+import type { ShareRecipientItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 
 function makeRecipient(
   overrides: Partial<ShareRecipientItem> = {},

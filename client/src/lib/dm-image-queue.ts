@@ -1,5 +1,5 @@
 import { DM_MAX_IMAGES } from '@shared/dm';
-import { ApiError } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 
 export const MAX_DM_IMAGE_BYTES = 2 * 1024 * 1024;
 export const ALLOWED_DM_IMAGE_TYPES = new Set([
