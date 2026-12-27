@@ -62,7 +62,6 @@ interface SitemapLastmodRow {
 
 interface SitemapPostRow {
   id: string;
-  content: string | null;
   image_url: string | null;
   images_json?: string | null;
   updated_at: string | null;
@@ -129,6 +128,7 @@ export interface RssFeedItem {
   pubDate: string | null;
   author?: string | null;
   description: string;
+  contentHtml?: string | null;
   categories?: string[];
   media?: RssMediaAttachment | null;
 }
@@ -145,7 +145,6 @@ export interface RssChannelInput {
 
 export interface SitemapImageEntry {
   loc: string;
-  title?: string | null;
 }
 
 export interface SitemapUrlEntry {
@@ -245,6 +244,42 @@ export function escapeXml(value: string): string {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&apos;');
+}
+
+function escapeCdata(value: string): string {
+  return stripInvalidXmlChars(value).replaceAll(']]>', ']]]]><![CDATA[>');
+}
+
+export function buildRssItemContentHtml(
+  content: string,
+  images: ReadonlyArray<{ url: string; alt?: string }> = [],
+  fallbackAlt?: string | null,
+): string {
+  const parts: string[] = [];
+  const normalized = stripInvalidXmlChars(
+    content.replace(/\r\n/g, '\n'),
+  ).trim();
+  if (normalized) {
+    const paragraphs = normalized
+      .split(/\n{2,}/)
+      .map((paragraph) => paragraph.trim())
+      .filter(Boolean);
+    for (const paragraph of paragraphs) {
+      const escapedLines = paragraph
+        .split('\n')
+        .map((line) => escapeXml(line))
+        .join('<br />');
+      parts.push(`<p>${escapedLines}</p>`);
+    }
+  }
+  const defaultAlt = fallbackAlt?.trim() || '';
+  for (const img of images) {
+    const alt = img.alt?.trim() || defaultAlt;
+    parts.push(
+      `<p><img src="${escapeXml(img.url)}" alt="${escapeXml(alt)}" /></p>`,
+    );
+  }
+  return parts.join('\n');
 }
 
 export function formatRfc2822Date(
@@ -424,7 +459,7 @@ export function buildRssFeedXml(channel: RssChannelInput): string {
 
   const lines = [
     '<?xml version="1.0" encoding="UTF-8"?>',
-    '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xmlns:dc="http://purl.org/dc/elements/1.1/">',
+    '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:media="http://search.yahoo.com/mrss/" xmlns:dc="http://purl.org/dc/elements/1.1/">',
     '  <channel>',
     `    <title>${escapeXml(channel.title)}</title>`,
     `    <link>${escapeXml(channel.link)}</link>`,
@@ -465,10 +500,13 @@ export function buildRssFeedXml(channel: RssChannelInput): string {
     lines.push(
       `      <description>${escapeXml(item.description)}</description>`,
     );
-    if (item.media) {
+    const contentHtml = item.contentHtml?.trim();
+    if (contentHtml) {
       lines.push(
-        `      <enclosure url="${escapeXml(item.media.url)}" length="0" type="${escapeXml(item.media.mimeType)}" />`,
+        `      <content:encoded><![CDATA[${escapeCdata(contentHtml)}]]></content:encoded>`,
       );
+    }
+    if (item.media) {
       if (item.media.alt?.trim()) {
         lines.push(
           `      <media:content url="${escapeXml(item.media.url)}" medium="image" type="${escapeXml(item.media.mimeType)}">`,
@@ -503,6 +541,12 @@ function mapPostRowsToRssItems(
     const content = post.content ?? '';
     const title = extractPostHeadline(content, 80);
     const postUrl = `${origin}/posts/${encodeURIComponent(post.id)}`;
+    const postImages = resolvePublicPostImages(
+      post.images_json,
+      post.image_url,
+      origin,
+    );
+    const contentHtml = buildRssItemContentHtml(content, postImages, title);
     items.push({
       title,
       link: postUrl,
@@ -510,6 +554,7 @@ function mapPostRowsToRssItems(
       pubDate: formatRfc2822Date(post.created_at),
       author: post.author_nickname?.trim() || null,
       description: buildRssItemDescription(content),
+      ...(contentHtml ? { contentHtml } : {}),
       categories: parseRssPostTags(post.tags_json),
       media: selectPostCoverImage(
         post.images_json,
@@ -649,11 +694,6 @@ export function buildSitemapXml(entries: SitemapUrlEntry[]): string {
       for (const image of entry.images) {
         lines.push('    <image:image>');
         lines.push(`      <image:loc>${escapeXml(image.loc)}</image:loc>`);
-        if (image.title) {
-          lines.push(
-            `      <image:title>${escapeXml(image.title)}</image:title>`,
-          );
-        }
         lines.push('    </image:image>');
       }
     }
@@ -931,12 +971,6 @@ async function handlePostsShard(
     page,
     label: 'posts',
     sql: `SELECT p.id,
-                 CASE
-                   WHEN (p.image_url IS NOT NULL AND TRIM(p.image_url) != '')
-                     OR (p.images_json IS NOT NULL AND TRIM(p.images_json) NOT IN ('', '[]'))
-                   THEN SUBSTR(p.content, 1, 200)
-                   ELSE NULL
-                 END AS content,
                  p.image_url,
                  p.images_json,
                  p.updated_at,
@@ -955,13 +989,10 @@ async function handlePostsShard(
         post.image_url,
         origin,
       );
-      const fallbackTitle =
-        postImages.length > 0 ? extractPostHeadline(post.content ?? '') : '';
       const images: SitemapImageEntry[] | undefined =
         postImages.length > 0
           ? postImages.map((img) => ({
               loc: img.url,
-              title: img.alt || fallbackTitle,
             }))
           : undefined;
 

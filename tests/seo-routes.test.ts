@@ -18,6 +18,7 @@ import {
 } from '../src/lib/public-edge-cache';
 import {
   buildRssFeedXml,
+  buildRssItemContentHtml,
   buildRssItemDescription,
   buildSitemapIndexXml,
   buildSitemapXml,
@@ -579,11 +580,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
         '<image:loc>https://community.example.com/api/uploads/seo_img_1</image:loc>',
       ),
     );
-    assert.ok(
-      postsXml.includes(
-        '<image:title>高清图文热点帖标题。这是更多正文描述</image:title>',
-      ),
-    );
+    assert.ok(!postsXml.includes('<image:title>'));
     // Post with invalid image_url still outputs <url> without <image:image>
     assert.ok(
       postsXml.includes(
@@ -851,11 +848,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
         '<image:loc>https://cdn.example.com/cover.png?w=1200&amp;q=80</image:loc>',
       ),
     );
-    assert.ok(
-      postsXml.includes(
-        '<image:title>深入分析 &lt;Rust&gt; &amp; &quot;Wasm&quot; 性能实战。更多内容</image:title>',
-      ),
-    );
+    assert.ok(!postsXml.includes('<image:title>'));
     assert.ok(!postsXml.includes('<script>'));
     assert.ok(!postsXml.includes('data:image/png'));
     assert.equal((postsXml.match(/<image:image>/g) ?? []).length, 1);
@@ -1488,27 +1481,28 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       ),
     );
 
-    // post-multi: 4 images (5th truncated), custom alt XML-escaped, empty alt falls back to headline
+    // post-multi: 4 images (5th truncated), without deprecated <image:title>
     assert.ok(
       xml.includes(
-        '    <image:image>\n      <image:loc>https://multi.example.com/api/uploads/multi-01</image:loc>\n      <image:title>架构图 &lt;A&gt; &amp; &quot;B&quot;</image:title>\n    </image:image>',
+        '    <image:image>\n      <image:loc>https://multi.example.com/api/uploads/multi-01</image:loc>\n    </image:image>',
       ),
     );
     assert.ok(
       xml.includes(
-        '    <image:image>\n      <image:loc>https://cdn.example.com/m2.png?w=800&amp;q=90</image:loc>\n      <image:title>多图动态主标题。这里是详细正文</image:title>\n    </image:image>',
+        '    <image:image>\n      <image:loc>https://cdn.example.com/m2.png?w=800&amp;q=90</image:loc>\n    </image:image>',
       ),
     );
     assert.ok(
       xml.includes(
-        '    <image:image>\n      <image:loc>https://multi.example.com/api/uploads/multi-03</image:loc>\n      <image:title>第三张 &apos;实拍&apos;</image:title>\n    </image:image>',
+        '    <image:image>\n      <image:loc>https://multi.example.com/api/uploads/multi-03</image:loc>\n    </image:image>',
       ),
     );
     assert.ok(
       xml.includes(
-        '    <image:image>\n      <image:loc>https://cdn.example.com/m4.webp</image:loc>\n      <image:title>第四张图</image:title>\n    </image:image>',
+        '    <image:image>\n      <image:loc>https://cdn.example.com/m4.webp</image:loc>\n    </image:image>',
       ),
     );
+    assert.ok(!xml.includes('<image:title>'));
     assert.ok(!xml.includes('m5.webp'));
     assert.ok(!xml.includes('超出上限不应输出'));
 
@@ -1524,21 +1518,21 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     assert.ok(!xml.includes('javascript:alert(1)'));
     assert.ok(
       xml.includes(
-        '<image:loc>https://cdn.example.com/ok-2.png</image:loc>\n      <image:title>有效第二图</image:title>',
+        '<image:loc>https://cdn.example.com/ok-2.png</image:loc>\n    </image:image>',
       ),
     );
 
-    // post-legacy: falls back to image_url and post headline
+    // post-legacy: falls back to image_url
     assert.ok(
       xml.includes(
-        '    <image:image>\n      <image:loc>https://multi.example.com/api/uploads/legacy-only</image:loc>\n      <image:title>历史单图帖子标题。正文</image:title>\n    </image:image>',
+        '    <image:image>\n      <image:loc>https://multi.example.com/api/uploads/legacy-only</image:loc>\n    </image:image>',
       ),
     );
 
     // post-broken-json: tolerates malformed images_json and falls back to image_url
     assert.ok(
       xml.includes(
-        '    <image:image>\n      <image:loc>https://multi.example.com/api/uploads/broken-fallback</image:loc>\n      <image:title>损坏 JSON 回退测试。正文</image:title>\n    </image:image>',
+        '    <image:image>\n      <image:loc>https://multi.example.com/api/uploads/broken-fallback</image:loc>\n    </image:image>',
       ),
     );
 
@@ -1575,14 +1569,15 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     );
     assert.ok(
       xml.includes(
-        '<image:loc>https://community.example.com/api/uploads/d1_multi_1</image:loc>\n      <image:title>D1 多图首图</image:title>',
+        '<image:loc>https://community.example.com/api/uploads/d1_multi_1</image:loc>\n    </image:image>',
       ),
     );
     assert.ok(
       xml.includes(
-        '<image:loc>https://community.example.com/api/uploads/d1_multi_2</image:loc>\n      <image:title>D1 多图次图</image:title>',
+        '<image:loc>https://community.example.com/api/uploads/d1_multi_2</image:loc>\n    </image:image>',
       ),
     );
+    assert.ok(!xml.includes('<image:title>'));
   });
 
   it('escapes XML special characters, strips invalid control chars, preserves emoji, and selects first valid cover image', () => {
@@ -1705,17 +1700,16 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
     assert.ok(xml.includes('xmlns:atom="http://www.w3.org/2005/Atom"'));
     assert.ok(
+      xml.includes('xmlns:content="http://purl.org/rss/1.0/modules/content/"'),
+    );
+    assert.ok(
       xml.includes(
         '<atom:link href="https://community.example.com/rss.xml" rel="self" type="application/rss+xml" />',
       ),
     );
     assert.ok(xml.includes('<title>热点 &lt;AI&gt; &amp; Agent 🚀</title>'));
     assert.ok(xml.includes('<dc:creator>热点观察员</dc:creator>'));
-    assert.ok(
-      xml.includes(
-        '<enclosure url="https://cdn.example.com/first.webp" length="0" type="image/webp" />',
-      ),
-    );
+    assert.ok(!xml.includes('<enclosure'));
     assert.ok(
       xml.includes(
         '<media:content url="https://cdn.example.com/first.webp" medium="image" type="image/webp">',
@@ -1883,15 +1877,36 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
         siteXml.includes('<pubDate>Thu, 31 Dec 2099 23:59:59 GMT</pubDate>'),
       );
       assert.ok(siteXml.includes('<dc:creator>RSS测试作者</dc:creator>'));
+      assert.ok(!siteXml.includes('<enclosure'));
       assert.ok(
         siteXml.includes(
-          '<enclosure url="https://cdn.example.com/cover-1.webp" length="0" type="image/webp" />',
+          '<media:content url="https://cdn.example.com/cover-1.webp" medium="image" type="image/webp">',
         ),
       );
-      assert.ok(!siteXml.includes('https://cdn.example.com/cover-2.png'));
+      assert.ok(
+        !siteXml.includes(
+          '<media:content url="https://cdn.example.com/cover-2.png"',
+        ),
+      );
       assert.ok(
         siteXml.includes(
-          '<enclosure url="https://community.example.com/api/uploads/rss_test_img_01" length="0" type="image/jpeg" />',
+          '<media:content url="https://community.example.com/api/uploads/rss_test_img_01" medium="image" type="image/jpeg">',
+        ),
+      );
+      assert.ok(
+        siteXml.includes(
+          'xmlns:content="http://purl.org/rss/1.0/modules/content/"',
+        ),
+      );
+      assert.ok(siteXml.includes('<content:encoded><![CDATA['));
+      assert.ok(
+        siteXml.includes(
+          '<img src="https://cdn.example.com/cover-1.webp" alt="量子首图" />',
+        ),
+      );
+      assert.ok(
+        siteXml.includes(
+          '<img src="https://cdn.example.com/cover-2.png" alt="次图" />',
         ),
       );
       assert.ok(
@@ -2283,14 +2298,16 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
         ),
       );
       assert.ok(pubXml.includes(publicPostId));
+      assert.ok(!pubXml.includes('<enclosure'));
       assert.ok(
         pubXml.includes(
-          '<enclosure url="https://cdn.example.com/user-rss.webp" length="0" type="image/webp" />',
+          '<media:content url="https://cdn.example.com/user-rss.webp" medium="image" type="image/webp">',
         ),
       );
       assert.ok(
         pubXml.includes('<media:description>作者封面</media:description>'),
       );
+      assert.ok(pubXml.includes('<content:encoded><![CDATA['));
       assert.ok(!pubXml.includes(followersPostId));
       assert.ok(!pubXml.includes('仅关注者可见的私密内容'));
       assert.ok(!pubXml.includes(privateEmail));
@@ -2453,12 +2470,12 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     );
     assert.ok(postsQuery, 'Expected posts shard query to be recorded');
     assert.ok(
-      /SUBSTR\((?:p\.)?content,\s*1,\s*200\)/.test(postsQuery.sql),
-      'Expected conditional SUBSTR(p.content, 1, 200) projection',
+      !/SUBSTR\((?:p\.)?content,\s*1,\s*200\)/.test(postsQuery.sql),
+      'Must not project unused SUBSTR(p.content, 1, 200) after removing image:title',
     );
     assert.ok(
-      !/SELECT\s+id,\s*content\b/i.test(postsQuery.sql),
-      'Must not select full raw content column',
+      !/\bcontent\b/i.test(postsQuery.sql),
+      'Must not select content column in posts sitemap shard',
     );
 
     // 2. Verify SQLite/D1 runtime projection & XML output on 5000-char posts
@@ -2532,14 +2549,15 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       );
       assert.ok(
         xml.includes(
-          '<image:title>长文含图帖子核心标题。这是一段非常长的技术正文内容用于模拟五千字符上限</image:title>',
+          '<image:loc>https://community.example.com/api/uploads/long_img_1</image:loc>\n    </image:image>',
         ),
       );
       assert.ok(
         xml.includes(
-          '<image:loc>https://community.example.com/api/uploads/json_only_img_1</image:loc>\n      <image:title>多图字段回退标题！补充说明文本内容。补充说明文本内容。补充说明文本内容</image:title>',
+          '<image:loc>https://community.example.com/api/uploads/json_only_img_1</image:loc>\n    </image:image>',
         ),
       );
+      assert.ok(!xml.includes('<image:title>'));
       assert.ok(
         xml.includes(
           `<url>\n    <loc>https://community.example.com/posts/${textOnlyPostId}</loc>\n    <lastmod>${futureTs}</lastmod>\n  </url>`,
@@ -5332,5 +5350,107 @@ describe('Public RSS edge cache & 304 fast path', () => {
     assert.equal(classifySeoRoute('/').kind, 'home');
     assert.equal(parseRouteLocation('/').view, 'feed');
     assert.equal(parseRouteLocation('/', '?tag=react').view, 'feed');
+  });
+});
+
+describe('Sitemap & RSS protocol compliance (no image:title, no enclosure length=0, content:encoded CDATA)', () => {
+  it('omits deprecated <image:title> in buildSitemapXml while preserving <image:loc>', () => {
+    const xml = buildSitemapXml([
+      {
+        loc: 'https://community.example.com/posts/p-1',
+        lastmod: '2026-06-01T00:00:00.000Z',
+        images: [
+          { loc: 'https://community.example.com/api/uploads/img-1' },
+          { loc: 'https://cdn.example.com/pic.png?a=1&b=2' },
+        ],
+      },
+    ]);
+    assert.ok(
+      xml.includes(
+        '    <image:image>\n      <image:loc>https://community.example.com/api/uploads/img-1</image:loc>\n    </image:image>',
+      ),
+    );
+    assert.ok(
+      xml.includes(
+        '    <image:image>\n      <image:loc>https://cdn.example.com/pic.png?a=1&amp;b=2</image:loc>\n    </image:image>',
+      ),
+    );
+    assert.ok(!xml.includes('<image:title>'));
+  });
+
+  it('escapes HTML in buildRssItemContentHtml, splits ]]> safely in CDATA, omits enclosure, and omits content:encoded when empty', () => {
+    const html = buildRssItemContentHtml(
+      '第一段 <script>alert(1)</script> & ]]> 测试\n第二行\n\n第二段',
+      [
+        {
+          url: 'https://cdn.example.com/a.webp?x=1&y=2',
+          alt: '图 "A" & <B>',
+        },
+        {
+          url: 'https://cdn.example.com/b.png',
+          alt: '',
+        },
+      ],
+      '默认标题',
+    );
+    assert.equal(
+      html,
+      [
+        '<p>第一段 &lt;script&gt;alert(1)&lt;/script&gt; &amp; ]]&gt; 测试<br />第二行</p>',
+        '<p>第二段</p>',
+        '<p><img src="https://cdn.example.com/a.webp?x=1&amp;y=2" alt="图 &quot;A&quot; &amp; &lt;B&gt;" /></p>',
+        '<p><img src="https://cdn.example.com/b.png" alt="默认标题" /></p>',
+      ].join('\n'),
+    );
+    assert.equal(buildRssItemContentHtml('   \n  ', []), '');
+
+    const xml = buildRssFeedXml({
+      title: '测试订阅源',
+      link: 'https://community.example.com/',
+      selfUrl: 'https://community.example.com/rss.xml',
+      description: '订阅描述',
+      items: [
+        {
+          title: '包含 CDATA 边界符的条目',
+          link: 'https://community.example.com/posts/cdata-1',
+          guid: 'https://community.example.com/posts/cdata-1',
+          pubDate: 'Wed, 23 Dec 2026 06:00:00 GMT',
+          description: '纯文本摘要',
+          contentHtml: '<p>raw ]]> marker &amp; text</p>',
+          media: {
+            url: 'https://cdn.example.com/cover.webp',
+            mimeType: 'image/webp',
+            alt: '封面图',
+          },
+        },
+        {
+          title: '空正文无图历史条目',
+          link: 'https://community.example.com/posts/empty-1',
+          guid: 'https://community.example.com/posts/empty-1',
+          pubDate: 'Wed, 23 Dec 2026 05:00:00 GMT',
+          description: '',
+          contentHtml: '   ',
+          media: null,
+        },
+      ],
+    });
+
+    assert.ok(
+      xml.includes('xmlns:content="http://purl.org/rss/1.0/modules/content/"'),
+    );
+    assert.ok(!xml.includes('<enclosure'));
+    assert.ok(
+      xml.includes(
+        '<media:content url="https://cdn.example.com/cover.webp" medium="image" type="image/webp">',
+      ),
+    );
+    assert.ok(xml.includes('<media:description>封面图</media:description>'));
+    assert.ok(
+      xml.includes(
+        '<content:encoded><![CDATA[<p>raw ]]]]><![CDATA[> marker &amp; text</p>]]></content:encoded>',
+      ),
+    );
+    // Only the first item emits <content:encoded>; the empty item omits it
+    assert.equal((xml.match(/<content:encoded>/g) ?? []).length, 1);
   });
 });
