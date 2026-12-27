@@ -1,6 +1,7 @@
 import type {
   D1Database,
   D1PreparedStatement,
+  D1Result,
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { hasBlockBetween } from '../lib/safety';
@@ -86,6 +87,13 @@ interface UserListMemberRow {
   is_official: number;
   official_badge: string;
   added_at: string;
+}
+
+interface UserListSubscriptionRow {
+  is_pinned: number;
+  pinned_order: number;
+  created_at: string;
+  updated_at: string;
 }
 
 function charLength(value: string): number {
@@ -174,6 +182,30 @@ function validateListRepliesPolicy(
   return { ok: true, value: raw as UserListRepliesPolicy };
 }
 
+function validateIsPinnedParam(
+  raw: unknown,
+): { ok: true; value: boolean | undefined } | { ok: false; error: string } {
+  if (raw === undefined) {
+    return { ok: true, value: undefined };
+  }
+  if (typeof raw !== 'boolean') {
+    return { ok: false, error: '固定状态参数无效' };
+  }
+  return { ok: true, value: raw };
+}
+
+function validatePinOrderParam(
+  raw: unknown,
+): { ok: true; value: number | undefined } | { ok: false; error: string } {
+  if (raw === undefined) {
+    return { ok: true, value: undefined };
+  }
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0) {
+    return { ok: false, error: '固定排序值必须为非负整数' };
+  }
+  return { ok: true, value: raw };
+}
+
 function serializeList(
   row: UserListRow,
   viewerId?: string | null,
@@ -247,6 +279,12 @@ function serializeList(
   return base;
 }
 
+const LIST_BASE_SELECT_COLUMNS = `
+  ul.id, ul.owner_id, ul.name, ul.description, ul.visibility, ul.is_pinned, ul.pin_order,
+  ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
+  (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
+  (SELECT COUNT(*) FROM user_list_subscriptions uls WHERE uls.list_id = ul.id) AS subscribers_count`;
+
 const LIST_OWNER_JOIN_COLUMNS = `
   COALESCE(u.nickname, '社区用户') AS owner_nickname,
   COALESCE(u.avatar_seed, ul.owner_id) AS owner_avatar_seed,
@@ -255,10 +293,37 @@ const LIST_OWNER_JOIN_COLUMNS = `
   CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS owner_is_official,
   COALESCE(oa.badge_label, '') AS owner_official_badge`;
 
+const LIST_SUBSCRIPTION_COLUMNS = `
+  sub.is_pinned AS subscription_is_pinned,
+  sub.pinned_order AS subscription_pinned_order,
+  sub.created_at AS subscription_created_at,
+  sub.updated_at AS subscription_updated_at`;
+
 const LIST_OWNER_JOINS = `
   JOIN users u ON u.id = ul.owner_id AND u.status = 'active'
   LEFT JOIN user_profiles up ON up.user_id = ul.owner_id
   LEFT JOIN official_accounts oa ON oa.user_id = ul.owner_id`;
+
+const NOT_BLOCKED_OWNER_CONDITION = `NOT EXISTS (
+  SELECT 1 FROM user_blocks ub
+  WHERE (ub.blocker_id = ? AND ub.blocked_id = ul.owner_id)
+     OR (ub.blocker_id = ul.owner_id AND ub.blocked_id = ?)
+)`;
+
+function buildListWithOwnerSelect(includeSubscription: boolean): string {
+  return `SELECT ${LIST_BASE_SELECT_COLUMNS},
+          ${LIST_OWNER_JOIN_COLUMNS}${
+            includeSubscription
+              ? `,\n          ${LIST_SUBSCRIPTION_COLUMNS}`
+              : ''
+          }
+   FROM user_lists ul
+   ${LIST_OWNER_JOINS}${
+     includeSubscription
+       ? `\n   LEFT JOIN user_list_subscriptions sub\n     ON sub.list_id = ul.id AND sub.subscriber_id = ?`
+       : ''
+   }`;
+}
 
 async function getOwnedList(
   db: D1Database,
@@ -270,10 +335,7 @@ async function getOwnedList(
 > {
   const row = await db
     .prepare(
-      `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.visibility, ul.is_pinned, ul.pin_order,
-              ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
-              (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
-              (SELECT COUNT(*) FROM user_list_subscriptions uls WHERE uls.list_id = ul.id) AS subscribers_count
+      `SELECT ${LIST_BASE_SELECT_COLUMNS}
        FROM user_lists ul
        WHERE ul.id = ?
        LIMIT 1`,
@@ -298,41 +360,15 @@ async function getAccessibleList(
   | { ok: true; list: UserListRow; isOwner: boolean }
   | { ok: false; status: 403 | 404; error: string }
 > {
-  const row = viewerId
-    ? await db
-        .prepare(
-          `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.visibility, ul.is_pinned, ul.pin_order,
-                  ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
-                  (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
-                  (SELECT COUNT(*) FROM user_list_subscriptions uls WHERE uls.list_id = ul.id) AS subscribers_count,
-                  ${LIST_OWNER_JOIN_COLUMNS},
-                  sub.is_pinned AS subscription_is_pinned,
-                  sub.pinned_order AS subscription_pinned_order,
-                  sub.created_at AS subscription_created_at,
-                  sub.updated_at AS subscription_updated_at
-           FROM user_lists ul
-           ${LIST_OWNER_JOINS}
-           LEFT JOIN user_list_subscriptions sub
-             ON sub.list_id = ul.id AND sub.subscriber_id = ?
-           WHERE ul.id = ?
-           LIMIT 1`,
-        )
-        .bind(viewerId, listId)
-        .first<UserListRow>()
-    : await db
-        .prepare(
-          `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.visibility, ul.is_pinned, ul.pin_order,
-                  ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
-                  (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
-                  (SELECT COUNT(*) FROM user_list_subscriptions uls WHERE uls.list_id = ul.id) AS subscribers_count,
-                  ${LIST_OWNER_JOIN_COLUMNS}
-           FROM user_lists ul
-           ${LIST_OWNER_JOINS}
-           WHERE ul.id = ?
-           LIMIT 1`,
-        )
-        .bind(listId)
-        .first<UserListRow>();
+  const stmt = db.prepare(
+    `${buildListWithOwnerSelect(Boolean(viewerId))}
+     WHERE ul.id = ?
+     LIMIT 1`,
+  );
+  const row = await (viewerId
+    ? stmt.bind(viewerId, listId)
+    : stmt.bind(listId)
+  ).first<UserListRow>();
 
   if (!row) {
     return { ok: false, status: 404, error: '列表不存在' };
@@ -358,37 +394,101 @@ async function getAccessibleList(
   return { ok: true, list: row, isOwner: false };
 }
 
+async function queryPublicListsForUser(
+  db: D1Database,
+  targetUserId: string,
+  viewerId: string | null,
+): Promise<UserListRow[]> {
+  const stmt = db.prepare(
+    `${buildListWithOwnerSelect(Boolean(viewerId))}
+     WHERE ul.owner_id = ? AND ul.visibility = 'public'
+     ORDER BY ul.updated_at DESC, ul.created_at DESC`,
+  );
+  const res = await (viewerId
+    ? stmt.bind(viewerId, targetUserId)
+    : stmt.bind(targetUserId)
+  ).all<UserListRow>();
+
+  return res.results ?? [];
+}
+
+async function queryOwnedListsForUser(
+  db: D1Database,
+  ownerId: string,
+): Promise<UserListRow[]> {
+  const res = await db
+    .prepare(
+      `SELECT ${LIST_BASE_SELECT_COLUMNS}
+       FROM user_lists ul
+       WHERE ul.owner_id = ?
+       ORDER BY ul.is_pinned DESC, ul.pin_order ASC, ul.updated_at DESC, ul.created_at DESC`,
+    )
+    .bind(ownerId)
+    .all<UserListRow>();
+
+  return res.results ?? [];
+}
+
+async function queryOwnedListsWithMembership(
+  db: D1Database,
+  ownerId: string,
+  memberUserId: string,
+): Promise<UserListRow[]> {
+  const res = await db
+    .prepare(
+      `SELECT ${LIST_BASE_SELECT_COLUMNS},
+              CASE WHEN EXISTS (
+                SELECT 1 FROM user_list_members ulm2
+                WHERE ulm2.list_id = ul.id AND ulm2.member_user_id = ?
+              ) THEN 1 ELSE 0 END AS is_member
+       FROM user_lists ul
+       WHERE ul.owner_id = ?
+       ORDER BY ul.is_pinned DESC, ul.pin_order ASC, ul.updated_at DESC, ul.created_at DESC`,
+    )
+    .bind(memberUserId, ownerId)
+    .all<UserListRow>();
+
+  return res.results ?? [];
+}
+
 async function querySubscribedListsForUser(
   db: D1Database,
   userId: string,
 ): Promise<UserListRow[]> {
   const res = await db
     .prepare(
-      `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.visibility, ul.is_pinned, ul.pin_order,
-              ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
-              (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
-              (SELECT COUNT(*) FROM user_list_subscriptions uls2 WHERE uls2.list_id = ul.id) AS subscribers_count,
+      `SELECT ${LIST_BASE_SELECT_COLUMNS},
               ${LIST_OWNER_JOIN_COLUMNS},
-              sub.is_pinned AS subscription_is_pinned,
-              sub.pinned_order AS subscription_pinned_order,
-              sub.created_at AS subscription_created_at,
-              sub.updated_at AS subscription_updated_at
+              ${LIST_SUBSCRIPTION_COLUMNS}
        FROM user_list_subscriptions sub
        JOIN user_lists ul ON ul.id = sub.list_id
        ${LIST_OWNER_JOINS}
        WHERE sub.subscriber_id = ?
          AND ul.visibility IN ('public', 'unlisted')
-         AND NOT EXISTS (
-           SELECT 1 FROM user_blocks ub
-           WHERE (ub.blocker_id = ? AND ub.blocked_id = ul.owner_id)
-              OR (ub.blocker_id = ul.owner_id AND ub.blocked_id = ?)
-         )
+         AND ${NOT_BLOCKED_OWNER_CONDITION}
        ORDER BY sub.is_pinned DESC, sub.pinned_order ASC, sub.updated_at DESC, sub.created_at DESC`,
     )
     .bind(userId, userId, userId)
     .all<UserListRow>();
 
   return res.results ?? [];
+}
+
+async function queryOwnedAndSubscribedListsForUser(
+  db: D1Database,
+  userId: string,
+) {
+  const [ownedRows, subscribedRows] = await Promise.all([
+    queryOwnedListsForUser(db, userId),
+    querySubscribedListsForUser(db, userId),
+  ]);
+
+  return {
+    lists: ownedRows.map((row) => serializeList(row, userId)),
+    subscribedLists: subscribedRows.map((row) =>
+      serializeList(row, userId, { asSubscription: true }),
+    ),
+  };
 }
 
 async function getCombinedPinStats(
@@ -412,11 +512,7 @@ async function getCombinedPinStats(
          WHERE sub.subscriber_id = ?
            AND sub.is_pinned = 1
            AND ul.visibility IN ('public', 'unlisted')
-           AND NOT EXISTS (
-             SELECT 1 FROM user_blocks ub
-             WHERE (ub.blocker_id = ? AND ub.blocked_id = ul.owner_id)
-                OR (ub.blocker_id = ul.owner_id AND ub.blocked_id = ?)
-           )`,
+           AND ${NOT_BLOCKED_OWNER_CONDITION}`,
       )
       .bind(userId, userId, userId),
   ]);
@@ -438,6 +534,107 @@ async function getCombinedPinStats(
   return { pinnedCount, maxPinOrder };
 }
 
+async function resolvePinnedState(
+  db: D1Database,
+  userId: string,
+  options: {
+    wasPinned: boolean;
+    nextPinned: boolean;
+    currentPinOrder: number;
+    explicitPinOrder?: number;
+  },
+): Promise<{ ok: true; pinOrder: number } | { ok: false; error: string }> {
+  const { wasPinned, nextPinned, currentPinOrder, explicitPinOrder } = options;
+
+  if (!wasPinned && nextPinned) {
+    const pinStats = await getCombinedPinStats(db, userId);
+    if (pinStats.pinnedCount >= MAX_PINNED_LISTS_PER_USER) {
+      return {
+        ok: false,
+        error: `最多同时固定 ${MAX_PINNED_LISTS_PER_USER} 个列表到首页顶栏`,
+      };
+    }
+    return {
+      ok: true,
+      pinOrder:
+        explicitPinOrder !== undefined
+          ? explicitPinOrder
+          : pinStats.maxPinOrder + 1,
+    };
+  }
+
+  if (!nextPinned) {
+    return { ok: true, pinOrder: 0 };
+  }
+
+  return {
+    ok: true,
+    pinOrder:
+      explicitPinOrder !== undefined ? explicitPinOrder : currentPinOrder,
+  };
+}
+
+async function getUserListSubscription(
+  db: D1Database,
+  subscriberId: string,
+  listId: string,
+): Promise<UserListSubscriptionRow | null> {
+  return db
+    .prepare(
+      `SELECT is_pinned, pinned_order, created_at, updated_at
+       FROM user_list_subscriptions
+       WHERE subscriber_id = ? AND list_id = ?
+       LIMIT 1`,
+    )
+    .bind(subscriberId, listId)
+    .first<UserListSubscriptionRow>();
+}
+
+async function updateUserListSubscription(
+  db: D1Database,
+  subscriberId: string,
+  listId: string,
+  isPinned: boolean,
+  pinOrder: number,
+  updatedAt: string,
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE user_list_subscriptions
+       SET is_pinned = ?, pinned_order = ?, updated_at = ?
+       WHERE subscriber_id = ? AND list_id = ?`,
+    )
+    .bind(isPinned ? 1 : 0, pinOrder, updatedAt, subscriberId, listId)
+    .run();
+}
+
+async function mutateListMembersAndRefreshCount(
+  db: D1Database,
+  listId: string,
+  ownerId: string,
+  mutationStatement: D1PreparedStatement,
+  now: string,
+): Promise<{ mutationResult: D1Result; membersCount: number }> {
+  const [mutationResult] = await db.batch([
+    mutationStatement,
+    db
+      .prepare(
+        'UPDATE user_lists SET updated_at = ? WHERE id = ? AND owner_id = ?',
+      )
+      .bind(now, listId, ownerId),
+  ]);
+
+  const updatedCountRow = await db
+    .prepare('SELECT COUNT(*) AS cnt FROM user_list_members WHERE list_id = ?')
+    .bind(listId)
+    .first<{ cnt: number }>();
+
+  return {
+    mutationResult,
+    membersCount: Number(updatedCountRow?.cnt ?? 0),
+  };
+}
+
 export const listRoutes = new Hono<AppEnv>();
 
 // GET /api/lists - list current user's lists (or public lists for ?userId=...)
@@ -454,44 +651,14 @@ listRoutes.get('/', async (c) => {
       }
     }
 
-    const res = user
-      ? await c.env.DB.prepare(
-          `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.visibility, ul.is_pinned, ul.pin_order,
-                  ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
-                  (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
-                  (SELECT COUNT(*) FROM user_list_subscriptions uls WHERE uls.list_id = ul.id) AS subscribers_count,
-                  ${LIST_OWNER_JOIN_COLUMNS},
-                  sub.is_pinned AS subscription_is_pinned,
-                  sub.pinned_order AS subscription_pinned_order,
-                  sub.created_at AS subscription_created_at,
-                  sub.updated_at AS subscription_updated_at
-           FROM user_lists ul
-           ${LIST_OWNER_JOINS}
-           LEFT JOIN user_list_subscriptions sub
-             ON sub.list_id = ul.id AND sub.subscriber_id = ?
-           WHERE ul.owner_id = ? AND ul.visibility = 'public'
-           ORDER BY ul.updated_at DESC, ul.created_at DESC`,
-        )
-          .bind(user.id, targetUserId)
-          .all<UserListRow>()
-      : await c.env.DB.prepare(
-          `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.visibility, ul.is_pinned, ul.pin_order,
-                  ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
-                  (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
-                  (SELECT COUNT(*) FROM user_list_subscriptions uls WHERE uls.list_id = ul.id) AS subscribers_count,
-                  ${LIST_OWNER_JOIN_COLUMNS}
-           FROM user_lists ul
-           ${LIST_OWNER_JOINS}
-           WHERE ul.owner_id = ? AND ul.visibility = 'public'
-           ORDER BY ul.updated_at DESC, ul.created_at DESC`,
-        )
-          .bind(targetUserId)
-          .all<UserListRow>();
+    const rows = await queryPublicListsForUser(
+      c.env.DB,
+      targetUserId,
+      user?.id ?? null,
+    );
 
     return c.json({
-      lists: (res.results ?? []).map((row) =>
-        serializeList(row, user?.id ?? null),
-      ),
+      lists: rows.map((row) => serializeList(row, user?.id ?? null)),
     });
   }
 
@@ -502,47 +669,25 @@ listRoutes.get('/', async (c) => {
   const memberUserId = (c.req.query('memberUserId') || '').trim();
 
   if (memberUserId) {
-    const res = await c.env.DB.prepare(
-      `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.visibility, ul.is_pinned, ul.pin_order,
-              ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
-              (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
-              (SELECT COUNT(*) FROM user_list_subscriptions uls WHERE uls.list_id = ul.id) AS subscribers_count,
-              CASE WHEN EXISTS (
-                SELECT 1 FROM user_list_members ulm2
-                WHERE ulm2.list_id = ul.id AND ulm2.member_user_id = ?
-              ) THEN 1 ELSE 0 END AS is_member
-       FROM user_lists ul
-       WHERE ul.owner_id = ?
-       ORDER BY ul.is_pinned DESC, ul.pin_order ASC, ul.updated_at DESC, ul.created_at DESC`,
-    )
-      .bind(memberUserId, user.id)
-      .all<UserListRow>();
+    const rows = await queryOwnedListsWithMembership(
+      c.env.DB,
+      user.id,
+      memberUserId,
+    );
 
     return c.json({
-      lists: (res.results ?? []).map((row) => serializeList(row, user.id)),
+      lists: rows.map((row) => serializeList(row, user.id)),
     });
   }
 
-  const [ownedRes, subscribedRows] = await Promise.all([
-    c.env.DB.prepare(
-      `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.visibility, ul.is_pinned, ul.pin_order,
-              ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
-              (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
-              (SELECT COUNT(*) FROM user_list_subscriptions uls WHERE uls.list_id = ul.id) AS subscribers_count
-       FROM user_lists ul
-       WHERE ul.owner_id = ?
-       ORDER BY ul.is_pinned DESC, ul.pin_order ASC, ul.updated_at DESC, ul.created_at DESC`,
-    )
-      .bind(user.id)
-      .all<UserListRow>(),
-    querySubscribedListsForUser(c.env.DB, user.id),
-  ]);
+  const { lists, subscribedLists } = await queryOwnedAndSubscribedListsForUser(
+    c.env.DB,
+    user.id,
+  );
 
   return c.json({
-    lists: (ownedRes.results ?? []).map((row) => serializeList(row, user.id)),
-    subscribedLists: subscribedRows.map((row) =>
-      serializeList(row, user.id, { asSubscription: true }),
-    ),
+    lists,
+    subscribedLists,
   });
 });
 
@@ -573,23 +718,11 @@ listRoutes.get('/memberships/:userId', async (c) => {
     return c.json({ error: '目标用户 ID 无效' }, 400);
   }
 
-  const res = await c.env.DB.prepare(
-    `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.visibility, ul.is_pinned, ul.pin_order,
-            ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
-            (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
-            (SELECT COUNT(*) FROM user_list_subscriptions uls WHERE uls.list_id = ul.id) AS subscribers_count,
-            CASE WHEN EXISTS (
-              SELECT 1 FROM user_list_members ulm2
-              WHERE ulm2.list_id = ul.id AND ulm2.member_user_id = ?
-            ) THEN 1 ELSE 0 END AS is_member
-     FROM user_lists ul
-     WHERE ul.owner_id = ?
-     ORDER BY ul.is_pinned DESC, ul.pin_order ASC, ul.updated_at DESC, ul.created_at DESC`,
-  )
-    .bind(targetUserId, user.id)
-    .all<UserListRow>();
-
-  const rows = res.results ?? [];
+  const rows = await queryOwnedListsWithMembership(
+    c.env.DB,
+    user.id,
+    targetUserId,
+  );
   const lists = rows.map((row) => serializeList(row, user.id));
   const listIds = rows
     .filter((row) => Boolean(row.is_member))
@@ -685,28 +818,26 @@ listRoutes.post('/', async (c) => {
     )
     .run();
 
+  const createdRow: UserListRow = {
+    id,
+    owner_id: user.id,
+    name: nameResult.value,
+    description: descResult.value,
+    visibility,
+    is_pinned: 0,
+    pin_order: 0,
+    is_exclusive: isExclusive ? 1 : 0,
+    replies_policy: repliesPolicy,
+    created_at: now,
+    updated_at: now,
+    members_count: 0,
+    subscribers_count: 0,
+  };
+
   return c.json(
     {
       ok: true,
-      list: {
-        id,
-        ownerId: user.id,
-        name: nameResult.value,
-        description: descResult.value,
-        visibility,
-        isPinned: false,
-        pinOrder: 0,
-        isExclusive,
-        repliesPolicy,
-        membersCount: 0,
-        subscribersCount: 0,
-        sharePath: `/lists/${encodeURIComponent(id)}`,
-        isOwner: true,
-        isSubscribed: false,
-        subscription: null,
-        createdAt: now,
-        updatedAt: now,
-      },
+      list: serializeList(createdRow, user.id),
     },
     201,
   );
@@ -814,29 +945,15 @@ listRoutes.put('/pinned-order', async (c) => {
 
   await c.env.DB.batch(batchUpdates);
 
-  const [updatedOwnedRes, updatedSubRows] = await Promise.all([
-    c.env.DB.prepare(
-      `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.visibility, ul.is_pinned, ul.pin_order,
-              ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
-              (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
-              (SELECT COUNT(*) FROM user_list_subscriptions uls WHERE uls.list_id = ul.id) AS subscribers_count
-       FROM user_lists ul
-       WHERE ul.owner_id = ?
-       ORDER BY ul.is_pinned DESC, ul.pin_order ASC, ul.updated_at DESC, ul.created_at DESC`,
-    )
-      .bind(user.id)
-      .all<UserListRow>(),
-    querySubscribedListsForUser(c.env.DB, user.id),
-  ]);
+  const { lists, subscribedLists } = await queryOwnedAndSubscribedListsForUser(
+    c.env.DB,
+    user.id,
+  );
 
   return c.json({
     ok: true,
-    lists: (updatedOwnedRes.results ?? []).map((row) =>
-      serializeList(row, user.id),
-    ),
-    subscribedLists: updatedSubRows.map((row) =>
-      serializeList(row, user.id, { asSubscription: true }),
-    ),
+    lists,
+    subscribedLists,
   });
 });
 
@@ -914,8 +1031,9 @@ listRoutes.patch('/:id', async (c) => {
     return c.json({ error: visibilityResult.error }, 400);
   }
 
-  if (body.isPinned !== undefined && typeof body.isPinned !== 'boolean') {
-    return c.json({ error: '固定状态参数无效' }, 400);
+  const isPinnedResult = validateIsPinnedParam(body.isPinned);
+  if (!isPinnedResult.ok) {
+    return c.json({ error: isPinnedResult.error }, 400);
   }
 
   const exclusiveResult = validateListExclusive(body.isExclusive);
@@ -928,16 +1046,9 @@ listRoutes.patch('/:id', async (c) => {
     return c.json({ error: repliesPolicyResult.error }, 400);
   }
 
-  let explicitPinOrder: number | undefined;
-  if (body.pinOrder !== undefined) {
-    if (
-      typeof body.pinOrder !== 'number' ||
-      !Number.isInteger(body.pinOrder) ||
-      body.pinOrder < 0
-    ) {
-      return c.json({ error: '固定排序值必须为非负整数' }, 400);
-    }
-    explicitPinOrder = body.pinOrder;
+  const pinOrderResult = validatePinOrderParam(body.pinOrder);
+  if (!pinOrderResult.ok) {
+    return c.json({ error: pinOrderResult.error }, 400);
   }
 
   const nextVisibility =
@@ -945,8 +1056,8 @@ listRoutes.patch('/:id', async (c) => {
       ? visibilityResult.value
       : normalizeListVisibility(owned.list.visibility);
   const wasPinned = Boolean(owned.list.is_pinned);
-  const nextPinned = body.isPinned !== undefined ? body.isPinned : wasPinned;
-  let nextPinOrder = Number(owned.list.pin_order ?? 0);
+  const nextPinned =
+    isPinnedResult.value !== undefined ? isPinnedResult.value : wasPinned;
   const nextExclusive =
     exclusiveResult.value !== undefined
       ? exclusiveResult.value
@@ -956,25 +1067,16 @@ listRoutes.patch('/:id', async (c) => {
       ? repliesPolicyResult.value
       : normalizeListRepliesPolicy(owned.list.replies_policy);
 
-  if (!wasPinned && nextPinned) {
-    const pinStats = await getCombinedPinStats(c.env.DB, user.id);
-
-    if (pinStats.pinnedCount >= MAX_PINNED_LISTS_PER_USER) {
-      return c.json(
-        { error: `最多同时固定 ${MAX_PINNED_LISTS_PER_USER} 个列表到首页顶栏` },
-        400,
-      );
-    }
-
-    nextPinOrder =
-      explicitPinOrder !== undefined
-        ? explicitPinOrder
-        : pinStats.maxPinOrder + 1;
-  } else if (!nextPinned) {
-    nextPinOrder = 0;
-  } else if (explicitPinOrder !== undefined) {
-    nextPinOrder = explicitPinOrder;
+  const pinnedState = await resolvePinnedState(c.env.DB, user.id, {
+    wasPinned,
+    nextPinned,
+    currentPinOrder: Number(owned.list.pin_order ?? 0),
+    explicitPinOrder: pinOrderResult.value,
+  });
+  if (!pinnedState.ok) {
+    return c.json({ error: pinnedState.error }, 400);
   }
+  const nextPinOrder = pinnedState.pinOrder;
 
   const now = new Date().toISOString();
   await c.env.DB.prepare(
@@ -996,27 +1098,25 @@ listRoutes.patch('/:id', async (c) => {
     )
     .run();
 
+  const updatedRow: UserListRow = {
+    id: owned.list.id,
+    owner_id: owned.list.owner_id,
+    name: nextName,
+    description: nextDescription,
+    visibility: nextVisibility,
+    is_pinned: nextPinned ? 1 : 0,
+    pin_order: nextPinOrder,
+    is_exclusive: nextExclusive ? 1 : 0,
+    replies_policy: nextRepliesPolicy,
+    created_at: owned.list.created_at,
+    updated_at: now,
+    members_count: Number(owned.list.members_count ?? 0),
+    subscribers_count: Number(owned.list.subscribers_count ?? 0),
+  };
+
   return c.json({
     ok: true,
-    list: {
-      id: owned.list.id,
-      ownerId: owned.list.owner_id,
-      name: nextName,
-      description: nextDescription,
-      visibility: nextVisibility,
-      isPinned: nextPinned,
-      pinOrder: nextPinOrder,
-      isExclusive: nextExclusive,
-      repliesPolicy: nextRepliesPolicy,
-      membersCount: Number(owned.list.members_count ?? 0),
-      subscribersCount: Number(owned.list.subscribers_count ?? 0),
-      sharePath: `/lists/${encodeURIComponent(owned.list.id)}`,
-      isOwner: true,
-      isSubscribed: false,
-      subscription: null,
-      createdAt: owned.list.created_at,
-      updatedAt: now,
-    },
+    list: serializeList(updatedRow, user.id),
   });
 });
 
@@ -1176,26 +1276,21 @@ listRoutes.post('/:id/members', async (c) => {
   }
 
   const now = new Date().toISOString();
-  await c.env.DB.batch([
+  const { membersCount } = await mutateListMembersAndRefreshCount(
+    c.env.DB,
+    listId,
+    user.id,
     c.env.DB.prepare(
       `INSERT OR IGNORE INTO user_list_members (list_id, member_user_id, added_at)
        VALUES (?, ?, ?)`,
     ).bind(listId, targetUserId, now),
-    c.env.DB.prepare(
-      'UPDATE user_lists SET updated_at = ? WHERE id = ? AND owner_id = ?',
-    ).bind(now, listId, user.id),
-  ]);
-
-  const updatedCountRow = await c.env.DB.prepare(
-    'SELECT COUNT(*) AS cnt FROM user_list_members WHERE list_id = ?',
-  )
-    .bind(listId)
-    .first<{ cnt: number }>();
+    now,
+  );
 
   return c.json({
     ok: true,
     added: true,
-    membersCount: Number(updatedCountRow?.cnt ?? 0),
+    membersCount,
   });
 });
 
@@ -1218,26 +1313,23 @@ listRoutes.delete('/:id/members/:userId', async (c) => {
   }
 
   const now = new Date().toISOString();
-  const [deleteRes] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      'DELETE FROM user_list_members WHERE list_id = ? AND member_user_id = ?',
-    ).bind(listId, targetUserId),
-    c.env.DB.prepare(
-      'UPDATE user_lists SET updated_at = ? WHERE id = ? AND owner_id = ?',
-    ).bind(now, listId, user.id),
-  ]);
+  const { mutationResult: deleteRes, membersCount } =
+    await mutateListMembersAndRefreshCount(
+      c.env.DB,
+      listId,
+      user.id,
+      c.env.DB.prepare(
+        'DELETE FROM user_list_members WHERE list_id = ? AND member_user_id = ?',
+      ).bind(listId, targetUserId),
+      now,
+    );
 
   const removed = Number(deleteRes.meta?.changes ?? 0) > 0;
-  const updatedCountRow = await c.env.DB.prepare(
-    'SELECT COUNT(*) AS cnt FROM user_list_members WHERE list_id = ?',
-  )
-    .bind(listId)
-    .first<{ cnt: number }>();
 
   return c.json({
     ok: true,
     removed,
-    membersCount: Number(updatedCountRow?.cnt ?? 0),
+    membersCount,
   });
 });
 
@@ -1264,28 +1356,14 @@ listRoutes.post('/:id/subscribe', async (c) => {
   const rawBody = await c.req
     .json<{ isPinned?: unknown }>()
     .catch(() => ({}) as { isPinned?: unknown });
-  if (
-    rawBody &&
-    typeof rawBody === 'object' &&
-    rawBody.isPinned !== undefined &&
-    typeof rawBody.isPinned !== 'boolean'
-  ) {
-    return c.json({ error: '固定状态参数无效' }, 400);
+  const rawIsPinned =
+    rawBody && typeof rawBody === 'object' ? rawBody.isPinned : undefined;
+  const isPinnedResult = validateIsPinnedParam(rawIsPinned);
+  if (!isPinnedResult.ok) {
+    return c.json({ error: isPinnedResult.error }, 400);
   }
 
-  const existingSub = await c.env.DB.prepare(
-    `SELECT is_pinned, pinned_order, created_at, updated_at
-     FROM user_list_subscriptions
-     WHERE subscriber_id = ? AND list_id = ?
-     LIMIT 1`,
-  )
-    .bind(user.id, listId)
-    .first<{
-      is_pinned: number;
-      pinned_order: number;
-      created_at: string;
-      updated_at: string;
-    }>();
+  const existingSub = await getUserListSubscription(c.env.DB, user.id, listId);
 
   if (!existingSub) {
     const countRow = await c.env.DB.prepare(
@@ -1302,36 +1380,29 @@ listRoutes.post('/:id/subscribe', async (c) => {
   }
 
   const wasPinned = Boolean(existingSub?.is_pinned);
-  const requestedPinned =
-    rawBody && typeof rawBody.isPinned === 'boolean'
-      ? rawBody.isPinned
-      : wasPinned;
-  let nextPinOrder = Number(existingSub?.pinned_order ?? 0);
-
-  if (!wasPinned && requestedPinned) {
-    const pinStats = await getCombinedPinStats(c.env.DB, user.id);
-    if (pinStats.pinnedCount >= MAX_PINNED_LISTS_PER_USER) {
-      return c.json(
-        { error: `最多同时固定 ${MAX_PINNED_LISTS_PER_USER} 个列表到首页顶栏` },
-        400,
-      );
-    }
-    nextPinOrder = pinStats.maxPinOrder + 1;
-  } else if (!requestedPinned) {
-    nextPinOrder = 0;
+  const requestedPinned = isPinnedResult.value ?? wasPinned;
+  const pinnedState = await resolvePinnedState(c.env.DB, user.id, {
+    wasPinned,
+    nextPinned: requestedPinned,
+    currentPinOrder: Number(existingSub?.pinned_order ?? 0),
+  });
+  if (!pinnedState.ok) {
+    return c.json({ error: pinnedState.error }, 400);
   }
+  const nextPinOrder = pinnedState.pinOrder;
 
   const now = new Date().toISOString();
   const createdAt = existingSub?.created_at ?? now;
 
   if (existingSub) {
-    await c.env.DB.prepare(
-      `UPDATE user_list_subscriptions
-       SET is_pinned = ?, pinned_order = ?, updated_at = ?
-       WHERE subscriber_id = ? AND list_id = ?`,
-    )
-      .bind(requestedPinned ? 1 : 0, nextPinOrder, now, user.id, listId)
-      .run();
+    await updateUserListSubscription(
+      c.env.DB,
+      user.id,
+      listId,
+      requestedPinned,
+      nextPinOrder,
+      now,
+    );
   } else {
     await c.env.DB.prepare(
       `INSERT INTO user_list_subscriptions (subscriber_id, list_id, is_pinned, pinned_order, created_at, updated_at)
@@ -1387,78 +1458,52 @@ listRoutes.patch('/:id/subscription', async (c) => {
   if (!body || typeof body !== 'object') {
     return c.json({ error: '请求格式错误' }, 400);
   }
-  if (body.isPinned !== undefined && typeof body.isPinned !== 'boolean') {
-    return c.json({ error: '固定状态参数无效' }, 400);
+  const isPinnedResult = validateIsPinnedParam(body.isPinned);
+  if (!isPinnedResult.ok) {
+    return c.json({ error: isPinnedResult.error }, 400);
   }
 
-  let explicitPinOrder: number | undefined;
-  if (body.pinOrder !== undefined) {
-    if (
-      typeof body.pinOrder !== 'number' ||
-      !Number.isInteger(body.pinOrder) ||
-      body.pinOrder < 0
-    ) {
-      return c.json({ error: '固定排序值必须为非负整数' }, 400);
-    }
-    explicitPinOrder = body.pinOrder;
+  const pinOrderResult = validatePinOrderParam(body.pinOrder);
+  if (!pinOrderResult.ok) {
+    return c.json({ error: pinOrderResult.error }, 400);
   }
 
-  const existingSub = await c.env.DB.prepare(
-    `SELECT is_pinned, pinned_order, created_at, updated_at
-     FROM user_list_subscriptions
-     WHERE subscriber_id = ? AND list_id = ?
-     LIMIT 1`,
-  )
-    .bind(user.id, listId)
-    .first<{
-      is_pinned: number;
-      pinned_order: number;
-      created_at: string;
-      updated_at: string;
-    }>();
+  const existingSub = await getUserListSubscription(c.env.DB, user.id, listId);
 
   if (!existingSub) {
     return c.json({ error: '尚未订阅该列表' }, 404);
   }
 
   const wasPinned = Boolean(existingSub.is_pinned);
-  const nextPinned = body.isPinned !== undefined ? body.isPinned : wasPinned;
-  let nextPinOrder = Number(existingSub.pinned_order ?? 0);
+  const nextPinned = isPinnedResult.value ?? wasPinned;
 
   if (nextPinned) {
     const accessible = await getAccessibleList(c.env.DB, listId, user.id);
     if (!accessible.ok) {
       return c.json({ error: accessible.error }, accessible.status);
     }
-    if (!wasPinned) {
-      const pinStats = await getCombinedPinStats(c.env.DB, user.id);
-      if (pinStats.pinnedCount >= MAX_PINNED_LISTS_PER_USER) {
-        return c.json(
-          {
-            error: `最多同时固定 ${MAX_PINNED_LISTS_PER_USER} 个列表到首页顶栏`,
-          },
-          400,
-        );
-      }
-      nextPinOrder =
-        explicitPinOrder !== undefined
-          ? explicitPinOrder
-          : pinStats.maxPinOrder + 1;
-    } else if (explicitPinOrder !== undefined) {
-      nextPinOrder = explicitPinOrder;
-    }
-  } else {
-    nextPinOrder = 0;
   }
 
+  const pinnedState = await resolvePinnedState(c.env.DB, user.id, {
+    wasPinned,
+    nextPinned,
+    currentPinOrder: Number(existingSub.pinned_order ?? 0),
+    explicitPinOrder: pinOrderResult.value,
+  });
+  if (!pinnedState.ok) {
+    return c.json({ error: pinnedState.error }, 400);
+  }
+  const nextPinOrder = pinnedState.pinOrder;
+
   const now = new Date().toISOString();
-  await c.env.DB.prepare(
-    `UPDATE user_list_subscriptions
-     SET is_pinned = ?, pinned_order = ?, updated_at = ?
-     WHERE subscriber_id = ? AND list_id = ?`,
-  )
-    .bind(nextPinned ? 1 : 0, nextPinOrder, now, user.id, listId)
-    .run();
+  await updateUserListSubscription(
+    c.env.DB,
+    user.id,
+    listId,
+    nextPinned,
+    nextPinOrder,
+    now,
+  );
 
   const updated = await getAccessibleList(c.env.DB, listId, user.id);
   return c.json({
