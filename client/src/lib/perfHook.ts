@@ -5,6 +5,9 @@ export interface AtdPerfHook {
   onProfileViewRender?: (userId: string, hidden: boolean) => void;
   onPostCardRender?: (postId: string) => void;
   onPostDetailRender?: (postId: string) => void;
+  onCommentItemRender?: (commentId: string) => void;
+  onReplyItemRender?: (replyId: string, commentId: string) => void;
+  onThreadSiblingPostBodyRender?: (postId: string) => void;
   onHashtagTextRender?: (content: string) => void;
   onHashtagTextParse?: (content: string) => void;
   onPostPollCardRender?: (postId: string) => void;
