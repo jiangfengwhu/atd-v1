@@ -4,6 +4,7 @@ import { after, before, describe, it } from 'node:test';
 import type {
   D1Database,
   D1PreparedStatement,
+  D1Result,
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
@@ -48,6 +49,131 @@ interface CommentItemRes {
 interface CommentsPageRes {
   comments: CommentItemRes[];
   commentPagination: CommentPaginationMeta;
+}
+
+interface CapturedStatement {
+  sql: string;
+  params: unknown[];
+  rowsRead?: number;
+}
+
+interface QueryTrace {
+  batches: CapturedStatement[][];
+  singles: CapturedStatement[];
+}
+
+function createTracingD1(rawDb: D1Database, trace: QueryTrace): D1Database {
+  function wrapStmt(
+    stmt: D1PreparedStatement,
+    sql: string,
+    params: unknown[] = [],
+  ): D1PreparedStatement {
+    return new Proxy(stmt, {
+      get(target, prop, receiver) {
+        if (prop === 'bind') {
+          return (...values: unknown[]) =>
+            wrapStmt(target.bind(...values), sql, values);
+        }
+        if (
+          prop === 'first' ||
+          prop === 'all' ||
+          prop === 'run' ||
+          prop === 'raw'
+        ) {
+          return (...args: unknown[]) => {
+            trace.singles.push({ sql, params });
+            return (target[prop] as (...a: unknown[]) => unknown)(...args);
+          };
+        }
+        if (prop === '__rawStmt') return target;
+        if (prop === '__sql') return sql;
+        if (prop === '__params') return params;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  }
+
+  return new Proxy(rawDb, {
+    get(target, prop, receiver) {
+      if (prop === 'prepare') {
+        return (sql: string) => wrapStmt(target.prepare(sql), sql, []);
+      }
+      if (prop === 'batch') {
+        return async <T = unknown>(
+          statements: D1PreparedStatement[],
+        ): Promise<D1Result<T>[]> => {
+          const capturedBatch: CapturedStatement[] = [];
+          const rawStatements = statements.map((s) => {
+            const wrapped = s as unknown as {
+              __rawStmt?: D1PreparedStatement;
+              __sql?: string;
+              __params?: unknown[];
+            };
+            capturedBatch.push({
+              sql: wrapped.__sql ?? '',
+              params: wrapped.__params ?? [],
+            });
+            return wrapped.__rawStmt ?? s;
+          });
+          const results = await target.batch<T>(rawStatements);
+          for (let i = 0; i < capturedBatch.length; i += 1) {
+            const meta = results[i]?.meta as { rows_read?: number } | undefined;
+            if (typeof meta?.rows_read === 'number') {
+              capturedBatch[i].rowsRead = meta.rows_read;
+            }
+          }
+          trace.batches.push(capturedBatch);
+          return results;
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
+}
+
+async function getQueryPlan(
+  db: D1Database,
+  sql: string,
+  params: unknown[] = [],
+): Promise<string[]> {
+  const res = await db
+    .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+    .bind(...params)
+    .all<{ detail: string }>();
+  return (res.results ?? []).map((r) => String(r.detail));
+}
+
+function findTopLevelCommentsStatement(
+  trace: QueryTrace,
+): CapturedStatement | undefined {
+  for (const batch of trace.batches) {
+    for (const stmt of batch) {
+      if (
+        /\bFROM\s+comments\s+c\b/i.test(stmt.sql) &&
+        /\bis_followed\b/i.test(stmt.sql)
+      ) {
+        return stmt;
+      }
+    }
+  }
+  return undefined;
+}
+
+function assertIndexedFollowingFirstPlan(plan: string[], label: string): void {
+  const joined = plan.join('\n');
+  assert.ok(
+    !plan.some((line) => /USE TEMP B-TREE FOR ORDER BY/i.test(line)),
+    `${label}: expected no USE TEMP B-TREE FOR ORDER BY, got:\n${joined}`,
+  );
+  const commentIndexLines = plan.filter((line) =>
+    /idx_comments_post_hidden_created_(?:desc|asc)/i.test(line),
+  );
+  assert.ok(
+    commentIndexLines.length > 0,
+    `${label}: expected comments table to use idx_comments_post_hidden_created_desc/asc, got:\n${joined}`,
+  );
 }
 
 describe('Comment reversible hide & multi-dimensional persistent sorting', () => {
@@ -98,6 +224,7 @@ describe('Comment reversible hide & multi-dimensional persistent sorting', () =>
     urlPath: string,
     init: RequestInit = {},
     cookie: string | null = null,
+    targetDb: D1Database = db,
   ) {
     const headers = new Headers(init.headers);
     if (cookie) {
@@ -106,7 +233,7 @@ describe('Comment reversible hide & multi-dimensional persistent sorting', () =>
     return app.request(
       `http://localhost${urlPath}`,
       { ...init, headers },
-      { DB: db },
+      { DB: targetDb },
     );
   }
 
@@ -781,6 +908,481 @@ describe('Comment reversible hide & multi-dimensional persistent sorting', () =>
         { method: 'DELETE' },
         authorCookie,
       );
+    }
+  });
+
+  it('uses indexed two-stage UNION ALL and Stage-2 cursor routing for following_first without USE TEMP B-TREE FOR ORDER BY', async () => {
+    // 1. First page (authenticated, no cursor) -> two-stage UNION ALL
+    const tracePage1: QueryTrace = { batches: [], singles: [] };
+    const page1Res = await req(
+      `/api/posts/${postId}/comments?sort=following_first&limit=1`,
+      {},
+      readerCookie,
+      createTracingD1(db, tracePage1),
+    );
+    assert.equal(page1Res.status, 200);
+    const page1Body = (await page1Res.json()) as CommentsPageRes;
+    assert.deepEqual(
+      page1Body.comments.map((cm) => cm.id),
+      [c4Id],
+    );
+    assert.ok(page1Body.commentPagination.nextCursor);
+    const followedCursor = page1Body.commentPagination.nextCursor;
+    assert.equal(decodeCommentCursor(followedCursor)?.isFollowed, 1);
+
+    const stmtPage1 = findTopLevelCommentsStatement(tracePage1);
+    assert.ok(stmtPage1, 'expected to capture page 1 comments statement');
+    assert.match(stmtPage1.sql, /\bUNION ALL\b/i);
+    const planPage1 = await getQueryPlan(db, stmtPage1.sql, stmtPage1.params);
+    assertIndexedFollowingFirstPlan(planPage1, 'following_first page 1');
+
+    // 2. Cursor in followed bucket (cursor.isFollowed === 1) -> two-stage UNION ALL
+    const traceFollowedCursor: QueryTrace = { batches: [], singles: [] };
+    const page2Res = await req(
+      `/api/posts/${postId}/comments?sort=following_first&limit=2&cursor=${encodeURIComponent(followedCursor)}`,
+      {},
+      readerCookie,
+      createTracingD1(db, traceFollowedCursor),
+    );
+    assert.equal(page2Res.status, 200);
+    const page2Body = (await page2Res.json()) as CommentsPageRes;
+    assert.deepEqual(
+      page2Body.comments.map((cm) => cm.id),
+      [c2Id, c5Id],
+    );
+    assert.ok(page2Body.commentPagination.nextCursor);
+    const unfollowedCursor = page2Body.commentPagination.nextCursor;
+    assert.equal(decodeCommentCursor(unfollowedCursor)?.isFollowed, 0);
+
+    const stmtFollowedCursor =
+      findTopLevelCommentsStatement(traceFollowedCursor);
+    assert.ok(
+      stmtFollowedCursor,
+      'expected to capture cursor.isFollowed=1 comments statement',
+    );
+    assert.match(stmtFollowedCursor.sql, /\bUNION ALL\b/i);
+    const planFollowedCursor = await getQueryPlan(
+      db,
+      stmtFollowedCursor.sql,
+      stmtFollowedCursor.params,
+    );
+    assertIndexedFollowingFirstPlan(
+      planFollowedCursor,
+      'following_first cursor.isFollowed=1',
+    );
+
+    // 3. Cursor in unfollowed bucket (cursor.isFollowed === 0) -> single Stage-2 query (no UNION ALL)
+    const traceUnfollowedCursor: QueryTrace = { batches: [], singles: [] };
+    const page3Res = await req(
+      `/api/posts/${postId}/comments?sort=following_first&limit=2&cursor=${encodeURIComponent(unfollowedCursor)}`,
+      {},
+      readerCookie,
+      createTracingD1(db, traceUnfollowedCursor),
+    );
+    assert.equal(page3Res.status, 200);
+    const page3Body = (await page3Res.json()) as CommentsPageRes;
+    assert.deepEqual(
+      page3Body.comments.map((cm) => cm.id),
+      [c3Id, c1Id],
+    );
+
+    const stmtUnfollowedCursor = findTopLevelCommentsStatement(
+      traceUnfollowedCursor,
+    );
+    assert.ok(
+      stmtUnfollowedCursor,
+      'expected to capture cursor.isFollowed=0 comments statement',
+    );
+    assert.doesNotMatch(stmtUnfollowedCursor.sql, /\bUNION ALL\b/i);
+    assert.match(stmtUnfollowedCursor.sql, /\bNOT EXISTS\b/i);
+    const planUnfollowedCursor = await getQueryPlan(
+      db,
+      stmtUnfollowedCursor.sql,
+      stmtUnfollowedCursor.params,
+    );
+    assertIndexedFollowingFirstPlan(
+      planUnfollowedCursor,
+      'following_first cursor.isFollowed=0',
+    );
+
+    // 4. Post detail with commentOffset -> two-stage UNION ALL without temp sort
+    const traceDetailOffset: QueryTrace = { batches: [], singles: [] };
+    const detailRes = await req(
+      `/api/posts/${postId}?sort=following_first&commentLimit=2&commentOffset=1`,
+      {},
+      readerCookie,
+      createTracingD1(db, traceDetailOffset),
+    );
+    assert.equal(detailRes.status, 200);
+    const detailBody = (await detailRes.json()) as CommentsPageRes;
+    assert.deepEqual(
+      detailBody.comments.map((cm) => cm.id),
+      [c2Id, c5Id],
+    );
+    const stmtDetailOffset = findTopLevelCommentsStatement(traceDetailOffset);
+    assert.ok(
+      stmtDetailOffset,
+      'expected to capture detail commentOffset statement',
+    );
+    const planDetailOffset = await getQueryPlan(
+      db,
+      stmtDetailOffset.sql,
+      stmtDetailOffset.params,
+    );
+    assertIndexedFollowingFirstPlan(
+      planDetailOffset,
+      'following_first detail commentOffset',
+    );
+
+    // 5. Unauthenticated following_first -> single indexed query without temp sort
+    const traceAnon: QueryTrace = { batches: [], singles: [] };
+    const anonRes = await req(
+      `/api/posts/${postId}/comments?sort=following_first&limit=2`,
+      {},
+      null,
+      createTracingD1(db, traceAnon),
+    );
+    assert.equal(anonRes.status, 200);
+    const anonBody = (await anonRes.json()) as CommentsPageRes;
+    assert.deepEqual(
+      anonBody.comments.map((cm) => cm.id),
+      [c5Id, c4Id],
+    );
+    const stmtAnon = findTopLevelCommentsStatement(traceAnon);
+    assert.ok(stmtAnon, 'expected to capture unauthenticated statement');
+    const planAnon = await getQueryPlan(db, stmtAnon.sql, stmtAnon.params);
+    assertIndexedFollowingFirstPlan(
+      planAnon,
+      'following_first unauthenticated',
+    );
+  });
+
+  it('handles following_first cross-bucket pagination, exact bucket boundary, empty followed bucket, hiddenOnly, and commentOffset accurately', async () => {
+    // 1. Single page spanning both followed and unfollowed comments (limit=3; 2 followed comments exist)
+    const crossRes1 = await req(
+      `/api/posts/${postId}/comments?sort=following_first&limit=3`,
+      {},
+      readerCookie,
+    );
+    assert.equal(crossRes1.status, 200);
+    const crossBody1 = (await crossRes1.json()) as CommentsPageRes;
+    assert.deepEqual(
+      crossBody1.comments.map((cm) => cm.id),
+      [c4Id, c2Id, c5Id],
+    );
+    assert.equal(crossBody1.commentPagination.hasMore, true);
+    assert.ok(crossBody1.commentPagination.nextCursor);
+    assert.equal(
+      decodeCommentCursor(crossBody1.commentPagination.nextCursor)?.isFollowed,
+      0,
+    );
+
+    const crossRes2 = await req(
+      `/api/posts/${postId}/comments?sort=following_first&limit=3&cursor=${encodeURIComponent(crossBody1.commentPagination.nextCursor)}`,
+      {},
+      readerCookie,
+    );
+    assert.equal(crossRes2.status, 200);
+    const crossBody2 = (await crossRes2.json()) as CommentsPageRes;
+    assert.deepEqual(
+      crossBody2.comments.map((cm) => cm.id),
+      [c3Id, c1Id, ticketCommentId],
+    );
+    assert.equal(crossBody2.commentPagination.hasMore, false);
+    assert.equal(crossBody2.commentPagination.nextCursor, null);
+
+    // 2. Exact bucket boundary at end of page (limit=2; 2 followed comments exist)
+    const boundRes1 = await req(
+      `/api/posts/${postId}/comments?sort=following_first&limit=2`,
+      {},
+      readerCookie,
+    );
+    const boundBody1 = (await boundRes1.json()) as CommentsPageRes;
+    assert.deepEqual(
+      boundBody1.comments.map((cm) => cm.id),
+      [c4Id, c2Id],
+    );
+    assert.equal(boundBody1.commentPagination.hasMore, true);
+    assert.ok(boundBody1.commentPagination.nextCursor);
+    assert.equal(
+      decodeCommentCursor(boundBody1.commentPagination.nextCursor)?.isFollowed,
+      1,
+    );
+
+    const boundRes2 = await req(
+      `/api/posts/${postId}/comments?sort=following_first&limit=2&cursor=${encodeURIComponent(boundBody1.commentPagination.nextCursor)}`,
+      {},
+      readerCookie,
+    );
+    const boundBody2 = (await boundRes2.json()) as CommentsPageRes;
+    assert.deepEqual(
+      boundBody2.comments.map((cm) => cm.id),
+      [c5Id, c3Id],
+    );
+    assert.equal(boundBody2.commentPagination.hasMore, true);
+    assert.ok(boundBody2.commentPagination.nextCursor);
+    assert.equal(
+      decodeCommentCursor(boundBody2.commentPagination.nextCursor)?.isFollowed,
+      0,
+    );
+
+    // 3. Empty followed bucket when viewer follows someone who has NOT commented on this post
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at)
+         VALUES (?, ?, '2026-12-25T10:00:00.000Z')`,
+      )
+      .bind(noFollowReaderId, readerId)
+      .run();
+    try {
+      const emptyFollowRes1 = await req(
+        `/api/posts/${postId}/comments?sort=following_first&limit=3`,
+        {},
+        noFollowCookie,
+      );
+      const emptyFollowBody1 =
+        (await emptyFollowRes1.json()) as CommentsPageRes;
+      assert.deepEqual(
+        emptyFollowBody1.comments.map((cm) => cm.id),
+        [c5Id, c4Id, c3Id],
+      );
+      assert.ok(emptyFollowBody1.commentPagination.nextCursor);
+      assert.equal(
+        decodeCommentCursor(emptyFollowBody1.commentPagination.nextCursor)
+          ?.isFollowed,
+        0,
+      );
+
+      const emptyFollowRes2 = await req(
+        `/api/posts/${postId}/comments?sort=following_first&limit=3&cursor=${encodeURIComponent(emptyFollowBody1.commentPagination.nextCursor)}`,
+        {},
+        noFollowCookie,
+      );
+      const emptyFollowBody2 =
+        (await emptyFollowRes2.json()) as CommentsPageRes;
+      assert.deepEqual(
+        emptyFollowBody2.comments.map((cm) => cm.id),
+        [c2Id, c1Id, ticketCommentId],
+      );
+      assert.equal(emptyFollowBody2.commentPagination.hasMore, false);
+    } finally {
+      await db
+        .prepare(
+          'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+        )
+        .bind(noFollowReaderId, readerId)
+        .run();
+    }
+
+    // 4. GET /:id with commentOffset crossing bucket boundary
+    const offsetCases: Array<{
+      offset: number;
+      expectedIds: string[];
+      expectedHasMore: boolean;
+    }> = [
+      { offset: 0, expectedIds: [c4Id, c2Id], expectedHasMore: true },
+      { offset: 1, expectedIds: [c2Id, c5Id], expectedHasMore: true },
+      { offset: 2, expectedIds: [c5Id, c3Id], expectedHasMore: true },
+      {
+        offset: 4,
+        expectedIds: [c1Id, ticketCommentId],
+        expectedHasMore: false,
+      },
+    ];
+    for (const tc of offsetCases) {
+      const res = await req(
+        `/api/posts/${postId}?sort=following_first&commentLimit=2&commentOffset=${tc.offset}`,
+        {},
+        readerCookie,
+      );
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as CommentsPageRes;
+      assert.deepEqual(
+        body.comments.map((cm) => cm.id),
+        tc.expectedIds,
+        `commentOffset=${tc.offset} mismatch`,
+      );
+      assert.equal(
+        body.commentPagination.hasMore,
+        tc.expectedHasMore,
+        `commentOffset=${tc.offset} hasMore mismatch`,
+      );
+    }
+
+    // 5. hiddenOnly=1 with following_first preserves followed-first ordering across hidden comments
+    try {
+      await req(
+        `/api/posts/${postId}/comments/${c2Id}/hide`,
+        { method: 'POST' },
+        authorCookie,
+      );
+      await req(
+        `/api/posts/${postId}/comments/${c3Id}/hide`,
+        { method: 'POST' },
+        authorCookie,
+      );
+
+      // Post author follows followedUserId temporarily so hiddenOnly=1 tests both buckets
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at)
+           VALUES (?, ?, '2026-12-25T10:00:00.000Z')`,
+        )
+        .bind(postAuthorId, followedUserId)
+        .run();
+
+      const hiddenRes1 = await req(
+        `/api/posts/${postId}/comments?sort=following_first&hiddenOnly=1&limit=1`,
+        {},
+        authorCookie,
+      );
+      assert.equal(hiddenRes1.status, 200);
+      const hiddenBody1 = (await hiddenRes1.json()) as CommentsPageRes;
+      assert.deepEqual(
+        hiddenBody1.comments.map((cm) => cm.id),
+        [c2Id],
+      );
+      assert.equal(hiddenBody1.commentPagination.hasMore, true);
+      assert.ok(hiddenBody1.commentPagination.nextCursor);
+      assert.equal(
+        decodeCommentCursor(hiddenBody1.commentPagination.nextCursor)
+          ?.isFollowed,
+        1,
+      );
+
+      const hiddenRes2 = await req(
+        `/api/posts/${postId}/comments?sort=following_first&hiddenOnly=1&limit=1&cursor=${encodeURIComponent(hiddenBody1.commentPagination.nextCursor)}`,
+        {},
+        authorCookie,
+      );
+      assert.equal(hiddenRes2.status, 200);
+      const hiddenBody2 = (await hiddenRes2.json()) as CommentsPageRes;
+      assert.deepEqual(
+        hiddenBody2.comments.map((cm) => cm.id),
+        [c3Id],
+      );
+      assert.equal(hiddenBody2.commentPagination.hasMore, false);
+    } finally {
+      await db
+        .prepare(
+          'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+        )
+        .bind(postAuthorId, followedUserId)
+        .run();
+      await req(
+        `/api/posts/${postId}/comments/${c2Id}/hide`,
+        { method: 'DELETE' },
+        authorCookie,
+      );
+      await req(
+        `/api/posts/${postId}/comments/${c3Id}/hide`,
+        { method: 'DELETE' },
+        authorCookie,
+      );
+    }
+  });
+
+  it('bounds rows_read to O(limit) on unfollowed-bucket pages (cursor.isFollowed = 0) across 2000 comments', async () => {
+    const benchPostId = `${runId}_bench_2000_post`;
+    const totalComments = 2000;
+    const followedIndices = new Set([1990, 1500, 1000, 500, 100]);
+    const baseMs = Date.parse('2026-12-20T00:00:00.000Z');
+
+    await db
+      .prepare(
+        `INSERT INTO posts (id, author_id, content, tags_json, comments_count, created_at, updated_at)
+         VALUES (?, ?, 'Benchmark 2000 comments post', '[]', ?, '2026-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z')`,
+      )
+      .bind(benchPostId, postAuthorId, totalComments)
+      .run();
+
+    try {
+      // Batch-insert 2000 comments in chunks of 100
+      for (let start = 0; start < totalComments; start += 100) {
+        const chunk: D1PreparedStatement[] = [];
+        for (let i = start; i < Math.min(start + 100, totalComments); i += 1) {
+          const cid = `${benchPostId}_c_${String(i).padStart(4, '0')}`;
+          const author = followedIndices.has(i) ? followedUserId : otherUserId;
+          const createdAt = new Date(baseMs + i * 1000).toISOString();
+          chunk.push(
+            db
+              .prepare(
+                `INSERT INTO comments (id, post_id, author_id, content, created_at)
+                 VALUES (?, ?, ?, ?, ?)`,
+              )
+              .bind(cid, benchPostId, author, `Bench comment ${i}`, createdAt),
+          );
+        }
+        await db.batch(chunk);
+      }
+
+      // Page 1 (limit=20): returns 5 followed + 15 newest unfollowed
+      const trace1: QueryTrace = { batches: [], singles: [] };
+      const res1 = await req(
+        `/api/posts/${benchPostId}/comments?sort=following_first&limit=20`,
+        {},
+        readerCookie,
+        createTracingD1(db, trace1),
+      );
+      assert.equal(res1.status, 200);
+      const body1 = (await res1.json()) as CommentsPageRes;
+      assert.equal(body1.comments.length, 20);
+      assert.deepEqual(
+        body1.comments.slice(0, 5).map((cm) => cm.id),
+        [
+          `${benchPostId}_c_1990`,
+          `${benchPostId}_c_1500`,
+          `${benchPostId}_c_1000`,
+          `${benchPostId}_c_0500`,
+          `${benchPostId}_c_0100`,
+        ],
+      );
+      assert.ok(body1.commentPagination.nextCursor);
+      assert.equal(
+        decodeCommentCursor(body1.commentPagination.nextCursor)?.isFollowed,
+        0,
+      );
+
+      // Page 2 (cursor.isFollowed === 0, limit=20): Stage-2 single query, O(limit) scan
+      const trace2: QueryTrace = { batches: [], singles: [] };
+      const res2 = await req(
+        `/api/posts/${benchPostId}/comments?sort=following_first&limit=20&cursor=${encodeURIComponent(body1.commentPagination.nextCursor)}`,
+        {},
+        readerCookie,
+        createTracingD1(db, trace2),
+      );
+      assert.equal(res2.status, 200);
+      const body2 = (await res2.json()) as CommentsPageRes;
+      assert.equal(body2.comments.length, 20);
+      // Verify no overlap with page 1
+      const page1Ids = new Set(body1.comments.map((cm) => cm.id));
+      for (const cm of body2.comments) {
+        assert.ok(
+          !page1Ids.has(cm.id),
+          `duplicate comment on page 2: ${cm.id}`,
+        );
+      }
+
+      const stmt2 = findTopLevelCommentsStatement(trace2);
+      assert.ok(stmt2, 'expected to capture page 2 comments statement');
+      assert.doesNotMatch(stmt2.sql, /\bUNION ALL\b/i);
+      const plan2 = await getQueryPlan(db, stmt2.sql, stmt2.params);
+      assertIndexedFollowingFirstPlan(plan2, '2000-comment page 2');
+      if (typeof stmt2.rowsRead === 'number') {
+        assert.ok(
+          stmt2.rowsRead < 250,
+          `expected O(limit) rows_read on page 2, got ${stmt2.rowsRead}`,
+        );
+      }
+    } finally {
+      await db
+        .prepare('DELETE FROM comments WHERE post_id = ?')
+        .bind(benchPostId)
+        .run();
+      await db
+        .prepare('DELETE FROM posts WHERE id = ?')
+        .bind(benchPostId)
+        .run();
     }
   });
 });
