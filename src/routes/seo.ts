@@ -84,6 +84,7 @@ interface RssUserProfileRow {
   id: string;
   nickname: string | null;
   bio: string | null;
+  noindex?: number | null;
 }
 
 interface RssPostRow {
@@ -765,6 +766,7 @@ WHERE ts.posts_count > 0
     WHERE pt.tag = ts.tag
       AND p.visibility = 'public'
       AND u.status = 'active'
+      AND u.noindex = 0
   )`;
 
 const INDEXABLE_STARTER_PACKS_FROM_WHERE = `FROM starter_packs sp
@@ -1421,7 +1423,7 @@ seoRoutes.get('/topics/:tag/rss.xml', async (c) => {
                FROM post_tags pt
                JOIN posts p ON p.id = pt.post_id
                JOIN users u ON u.id = p.author_id
-               WHERE pt.tag = ? AND p.visibility = 'public' AND u.status = 'active'
+               WHERE pt.tag = ? AND p.visibility = 'public' AND u.status = 'active' AND u.noindex = 0
                ORDER BY pt.post_created_at DESC, p.id DESC
                LIMIT ?`,
             )
@@ -1469,7 +1471,7 @@ seoRoutes.get('/users/:id/rss.xml', async (c) => {
             'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
           ),
           c.env.DB.prepare(
-            `SELECT u.id, u.nickname, COALESCE(up.bio, '') AS bio
+            `SELECT u.id, u.nickname, u.noindex, COALESCE(up.bio, '') AS bio
              FROM users u
              LEFT JOIN user_profiles up ON up.user_id = u.id
              WHERE u.id = ? AND u.status = 'active' AND u.is_private = 0
@@ -1485,6 +1487,7 @@ seoRoutes.get('/users/:id/rss.xml', async (c) => {
                AND p.visibility = 'public'
                AND u.status = 'active'
                AND u.is_private = 0
+               AND u.noindex = 0
              ORDER BY p.created_at DESC, p.id DESC
              LIMIT ?`,
           ).bind(userId, RSS_FEED_LIMIT),
@@ -1495,6 +1498,13 @@ seoRoutes.get('/users/:id/rss.xml', async (c) => {
           | undefined;
         if (!userRow) {
           return sitemapNotFoundResponse(c);
+        }
+        if (userRow.noindex === 1) {
+          return c.body('Not Found', 404, {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'private, no-store',
+            'X-Robots-Tag': NOINDEX_HEADER_VALUE,
+          });
         }
 
         const siteName =

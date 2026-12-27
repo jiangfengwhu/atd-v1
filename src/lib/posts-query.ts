@@ -153,6 +153,7 @@ export interface PostRow {
   author_avatar_url?: string | null;
   author_is_official?: number | null;
   author_official_badge?: string | null;
+  author_noindex?: number | null;
   liked_by_me?: number;
   bookmarked_by_me?: number;
   reposted_by_me?: number;
@@ -222,6 +223,7 @@ export interface SerializedPost {
     avatarUrl: string;
     isOfficial: boolean;
     officialBadge?: string;
+    noindex?: boolean;
   };
   createdAt: string;
   updatedAt: string;
@@ -279,6 +281,7 @@ export interface LeanSerializedPost {
     avatarUrl?: string;
     isOfficial?: boolean;
     officialBadge?: string;
+    noindex?: boolean;
   };
   createdAt: string;
   updatedAt?: string;
@@ -778,6 +781,7 @@ export function serializePost(
             officialBadge: row.author_official_badge || '官方',
           }
         : {}),
+      ...(row.author_noindex ? { noindex: true } : {}),
     };
 
     return {
@@ -911,6 +915,9 @@ export function serializePost(
       ...(isOfficial
         ? { officialBadge: row.author_official_badge || '官方' }
         : {}),
+      ...(row.author_noindex !== undefined
+        ? { noindex: Boolean(row.author_noindex) }
+        : {}),
     },
     createdAt: row.created_at,
     updatedAt,
@@ -983,6 +990,7 @@ export function buildPostSelectQuery(
     '       COALESCE(pm.reposts_count, 0) AS reposts_count,',
     '       COALESCE(pm.quotes_count, 0) AS quotes_count,',
     '       u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,',
+    '       u.noindex AS author_noindex,',
     "       COALESCE(up.avatar_url, '') AS author_avatar_url,",
     '       CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,',
     "       COALESCE(oa.badge_label, '') AS author_official_badge,",

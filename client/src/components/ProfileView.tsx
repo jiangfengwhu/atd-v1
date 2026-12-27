@@ -3812,10 +3812,14 @@ function ProfileViewInner({
                         onOpenSafetyLists={() => onOpenSafetyLists?.('blocks')}
                         onOpenDataExport={() => onOpenDataExport?.()}
                         onCopyRss={
-                          !profile.isPrivate ? handleCopyProfileRss : undefined
+                          !profile.isPrivate && !profile.noindex
+                            ? handleCopyProfileRss
+                            : undefined
                         }
                         rssHref={
-                          !profile.isPrivate ? profileRssHref : undefined
+                          !profile.isPrivate && !profile.noindex
+                            ? profileRssHref
+                            : undefined
                         }
                       />
                     </>
@@ -3950,6 +3954,7 @@ function ProfileViewInner({
                     openRssTestId="profile-rss-link"
                     rssHref={
                       !profile.isPrivate &&
+                      !profile.noindex &&
                       !profile.isBlockedByMe &&
                       !profile.hasBlockedMe
                         ? profileRssHref

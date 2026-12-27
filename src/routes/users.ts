@@ -4840,6 +4840,7 @@ WHERE ${profileVisFilter.clause}`,
           privateNote: relationRow?.private_note ?? '',
         }
       : {}),
+    noindex: Boolean(row.noindex),
     isSelf,
   };
 
@@ -4847,7 +4848,6 @@ WHERE ${profileVisFilter.clause}`,
     userPayload.email = row.email;
     userPayload.bookmarksCount = Number(bookmarksRow?.cnt ?? 0);
     userPayload.dmPolicy = dmPolicy;
-    userPayload.noindex = Boolean(row.noindex);
     userPayload.postSubscriptionPolicy = postSubscriptionPolicy;
     userPayload.pendingFollowRequestsCount = Number(
       pendingFollowRequestsRow?.cnt ?? 0,
