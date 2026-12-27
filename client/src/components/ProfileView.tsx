@@ -49,6 +49,7 @@ import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ProtectedSummaryText } from '@/components/ContentProtectionPrimitives';
 import { FollowActionButton } from '@/components/FollowActionButton';
+import { GifAwareImage } from '@/components/GifAwareImage';
 import { LazySafetyActionMenu } from '@/components/LazyActionMenu';
 import {
   LazyDialogBoundary,
@@ -980,7 +981,7 @@ const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
                     </div>
                   ) : isBlurred ? (
                     <>
-                      <img
+                      <GifAwareImage
                         src={coverImage.url}
                         alt={
                           post.isSensitive
@@ -990,9 +991,12 @@ const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
                               : '已按偏好隐藏的配图（已模糊）'
                         }
                         loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
+                        isBlurred
+                        blurClassName="scale-110 blur-xl"
                         onError={() => markFailed(post.id)}
-                        className="h-full w-full scale-110 object-cover blur-xl transition-all duration-300"
+                        className="h-full w-full object-cover transition-all duration-300"
                       />
                       <div
                         data-testid="profile-media-sensitive-overlay"
@@ -1028,13 +1032,17 @@ const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
                             fallbackAlt: tile.fallbackAlt,
                           });
                         }}
-                        className="block h-full w-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                        className="relative block h-full w-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
                       >
-                        <img
+                        <GifAwareImage
                           src={coverImage.url}
                           alt={coverImage.alt || tile.fallbackAlt}
                           loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
+                          showGifBadge
+                          gifBadgeTestId="profile-media-gif-badge"
+                          gifBadgeClassName="left-2.5 top-2.5 px-1.5 py-0.5 text-[11px]"
                           onError={() => markFailed(post.id)}
                           className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                         />

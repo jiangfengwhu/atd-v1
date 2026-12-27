@@ -128,14 +128,19 @@ const PostImageTile = React.memo(function PostImageTile({
 
   React.useEffect(() => {
     void effectiveSrc;
-    void defaultGifAutoplay;
     setManualPlaying(null);
     setCanvasReady(false);
     setCanvasFallback(false);
-  }, [effectiveSrc, defaultGifAutoplay]);
+  }, [effectiveSrc]);
+
+  React.useEffect(() => {
+    void defaultGifAutoplay;
+    setManualPlaying(null);
+    setCanvasFallback(false);
+  }, [defaultGifAutoplay]);
 
   const isPlaying = manualPlaying ?? defaultGifAutoplay;
-  const shouldPauseGif = isGif && !isPlaying && !isBlurred && !canvasFallback;
+  const shouldPauseGif = isGif && !isPlaying && !canvasFallback;
 
   useIsomorphicLayoutEffect(() => {
     if (!shouldPauseGif || !isLoaded) {
@@ -270,7 +275,9 @@ const PostImageTile = React.memo(function PostImageTile({
                 style={focusStyle}
                 className={cn(
                   'block transition-all duration-200',
-                  'group-hover/img:scale-[1.01]',
+                  isBlurred
+                    ? 'scale-105 blur-2xl'
+                    : 'group-hover/img:scale-[1.01]',
                   showStaticCanvas
                     ? 'opacity-100'
                     : 'pointer-events-none absolute inset-0 opacity-0',

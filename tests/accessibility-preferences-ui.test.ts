@@ -10,7 +10,9 @@ import {
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AccessibilityPreferencesCard } from '@/components/AccessibilityPreferencesCard';
+import { GifAwareImage } from '@/components/GifAwareImage';
 import { PostImagesGrid } from '@/components/PostImagesGrid';
+import { QuotedPostCard } from '@/components/QuotedPostCard';
 import {
   ACCESSIBILITY_PREFERENCES_SYNC_EVENT,
   type AccessibilityPreferencesSyncDetail,
@@ -271,6 +273,7 @@ describe('Frontend accessibility preferences sync & reduced motion resolution', 
     assert.match(html, /data-testid="reduce-motion-on"/);
     assert.match(html, /data-testid="reduce-motion-off"/);
     assert.match(html, /自动播放 GIF 动图/);
+    assert.match(html, /全站图片与缩略图中的 GIF/);
     assert.match(html, /减弱界面动画/);
   });
 });
@@ -433,5 +436,136 @@ describe('GIF detection, Canvas first-frame drawing & PostImagesGrid controls', 
       }),
     );
     assert.doesNotMatch(blurredGifHtml, /data-testid="gif-play-toggle"/);
+  });
+
+  it('renders GifAwareImage respecting autoplay preferences, blur styling, and non-GIF zero-overhead path', () => {
+    // 1. Paused GIF with showGifBadge -> renders badge, no canvas before load
+    syncActiveAccessibilityPreferencesUser(
+      makeUser({ autoplayGifs: false, reduceMotion: 'off' }),
+    );
+    const pausedGifHtml = renderToStaticMarkup(
+      React.createElement(GifAwareImage, {
+        src: 'https://example.com/dance.gif',
+        alt: '跳舞动图',
+        showGifBadge: true,
+        gifBadgeTestId: 'profile-media-gif-badge',
+        className: 'h-full w-full object-cover',
+      }),
+    );
+    assert.match(pausedGifHtml, /data-testid="profile-media-gif-badge"/);
+    assert.doesNotMatch(pausedGifHtml, /<canvas/);
+
+    // 2. Blurred paused GIF -> applies blur classes and hides badge
+    const blurredGifHtml = renderToStaticMarkup(
+      React.createElement(GifAwareImage, {
+        src: 'https://example.com/dance.gif',
+        alt: '敏感动图',
+        isBlurred: true,
+        blurClassName: 'scale-110 blur-xl',
+        showGifBadge: true,
+        gifBadgeTestId: 'profile-media-gif-badge',
+        className: 'h-full w-full object-cover',
+      }),
+    );
+    assert.match(blurredGifHtml, /scale-110 blur-xl/);
+    assert.doesNotMatch(
+      blurredGifHtml,
+      /data-testid="profile-media-gif-badge"/,
+    );
+
+    // 3. Autoplay enabled + reduceMotion off -> hides paused badge
+    syncActiveAccessibilityPreferencesUser(
+      makeUser({ autoplayGifs: true, reduceMotion: 'off' }),
+    );
+    const playingGifHtml = renderToStaticMarkup(
+      React.createElement(GifAwareImage, {
+        src: 'https://example.com/dance.gif',
+        alt: '跳舞动图',
+        showGifBadge: true,
+        gifBadgeTestId: 'profile-media-gif-badge',
+      }),
+    );
+    assert.doesNotMatch(
+      playingGifHtml,
+      /data-testid="profile-media-gif-badge"/,
+    );
+
+    // 4. Non-GIF image never renders badge or canvas even when autoplayGifs is false
+    syncActiveAccessibilityPreferencesUser(
+      makeUser({ autoplayGifs: false, reduceMotion: 'on' }),
+    );
+    const staticPngHtml = renderToStaticMarkup(
+      React.createElement(GifAwareImage, {
+        src: 'https://example.com/photo.png',
+        alt: '静态照片',
+        showGifBadge: true,
+        gifBadgeTestId: 'profile-media-gif-badge',
+      }),
+    );
+    assert.doesNotMatch(staticPngHtml, /data-testid="profile-media-gif-badge"/);
+    assert.doesNotMatch(staticPngHtml, /<canvas/);
+  });
+
+  it('renders QuotedPostCard GIF thumbnail badge and blur styling according to accessibility preferences', () => {
+    const baseQuotedPost = {
+      id: 'quoted-gif-1',
+      unavailable: false,
+      content: '引用一条动图动态',
+      imageUrl: 'https://example.com/cat.gif',
+      images: [{ url: 'https://example.com/cat.gif', alt: '猫咪动图' }],
+      tags: [],
+      contentWarning: '',
+      isSensitive: false,
+      visibility: 'public' as const,
+      author: {
+        id: 'author-1',
+        nickname: '作者甲',
+        avatarSeed: 'seed-1',
+        avatarUrl: '',
+      },
+      createdAt: new Date().toISOString(),
+      editedAt: null,
+    };
+
+    // Paused normal GIF thumbnail -> shows quoted-post-gif-badge
+    syncActiveAccessibilityPreferencesUser(
+      makeUser({ autoplayGifs: false, reduceMotion: 'off' }),
+    );
+    const pausedQuoteHtml = renderToStaticMarkup(
+      React.createElement(QuotedPostCard, {
+        quotedPost: baseQuotedPost,
+        interactive: false,
+      }),
+    );
+    assert.match(pausedQuoteHtml, /data-testid="quoted-post-gif-badge"/);
+
+    // Sensitive blurred GIF thumbnail -> applies blur-md and hides badge
+    const blurredQuoteHtml = renderToStaticMarkup(
+      React.createElement(QuotedPostCard, {
+        quotedPost: { ...baseQuotedPost, isSensitive: true },
+        interactive: false,
+        mediaDisplayMode: 'hide_sensitive',
+      }),
+    );
+    assert.match(blurredQuoteHtml, /scale-110 blur-md/);
+    assert.doesNotMatch(
+      blurredQuoteHtml,
+      /data-testid="quoted-post-gif-badge"/,
+    );
+
+    // Playing GIF thumbnail -> hides badge
+    syncActiveAccessibilityPreferencesUser(
+      makeUser({ autoplayGifs: true, reduceMotion: 'off' }),
+    );
+    const playingQuoteHtml = renderToStaticMarkup(
+      React.createElement(QuotedPostCard, {
+        quotedPost: baseQuotedPost,
+        interactive: false,
+      }),
+    );
+    assert.doesNotMatch(
+      playingQuoteHtml,
+      /data-testid="quoted-post-gif-badge"/,
+    );
   });
 });
