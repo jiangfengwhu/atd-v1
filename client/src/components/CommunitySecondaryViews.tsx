@@ -153,6 +153,7 @@ export interface CommunitySecondaryViewsProps {
   onDetailPostMetaChange: (meta: {
     postId: string;
     title: string | null;
+    description?: string | null;
     notFound?: boolean;
     visibility?: PostVisibility;
     authorNoindex?: boolean;
@@ -328,6 +329,7 @@ export function CommunitySecondaryViews({
                 title: loadedPost
                   ? `${extractPostHeadline(loadedPost.content, 60)} - ${loadedPost.author.nickname}`
                   : null,
+                description: loadedPost ? loadedPost.content : null,
                 notFound: Boolean(!loadedPost && loadErr && loadMeta?.notFound),
                 visibility: loadedPost?.visibility,
                 authorNoindex: Boolean(loadedPost?.author?.noindex),

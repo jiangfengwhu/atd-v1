@@ -84,10 +84,12 @@ import { cn } from '@/lib/utils';
 export interface CuratedListMetaUpdate {
   listId: string;
   name?: string;
+  description?: string;
   creatorNickname?: string;
   creatorIsPrivate?: boolean;
   creatorNoindex?: boolean;
   membersCount?: number;
+  subscribersCount?: number;
   visibility?: UserListVisibility;
   notFound?: boolean;
 }
@@ -248,10 +250,12 @@ export function CuratedListDetailView({
       onListMetaChangeRef.current?.({
         listId,
         name: detailRes.list.name,
+        description: detailRes.list.description,
         creatorNickname: detailRes.list.owner?.nickname,
         creatorIsPrivate: Boolean(detailRes.list.owner?.isPrivate),
         creatorNoindex: Boolean(detailRes.list.owner?.noindex),
         membersCount: detailRes.list.membersCount,
+        subscribersCount: detailRes.list.subscribersCount,
         visibility: normalizeClientUserListVisibility(
           detailRes.list.visibility,
         ),

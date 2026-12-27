@@ -65,6 +65,7 @@ const StarterPackEditorDialog = React.lazy(() =>
 export interface StarterPackMetaUpdate {
   packId: string;
   title?: string;
+  description?: string;
   creatorNickname?: string;
   creatorIsPrivate?: boolean;
   creatorNoindex?: boolean;
@@ -191,6 +192,7 @@ export function StarterPackDetailView({
         onPackMetaChangeRef.current?.({
           packId: res.pack.id,
           title: res.pack.title,
+          description: res.pack.description,
           creatorNickname: res.pack.creator.nickname,
           creatorIsPrivate: Boolean(res.pack.creator.isPrivate),
           creatorNoindex: Boolean(res.pack.creator.noindex),
@@ -829,6 +831,7 @@ export function StarterPackDetailView({
               onPackMetaChangeRef.current?.({
                 packId: updatedPack.id,
                 title: updatedPack.title,
+                description: updatedPack.description,
                 creatorNickname: updatedPack.creator.nickname,
                 creatorIsPrivate: Boolean(updatedPack.creator.isPrivate),
                 creatorNoindex: Boolean(updatedPack.creator.noindex),

@@ -191,8 +191,10 @@ import {
   subscribeRecentSearches,
 } from '@/lib/searchHistoryStorage';
 import {
+  buildCommunitySeoRouteKey,
   buildPostOembedHref,
   clearCommunitySeoHead,
+  resolveCommunitySeoDescription,
   resolveTopicRssDescriptor,
   syncSeoHead,
   USER_SEO_PAGE_SIZE,
@@ -513,6 +515,7 @@ export function CommunityPage() {
   const [detailPostMeta, setDetailPostMeta] = React.useState<{
     postId: string;
     title: string | null;
+    description?: string | null;
     notFound: boolean;
     visibility?: PostVisibility;
     authorNoindex?: boolean;
@@ -520,6 +523,8 @@ export function CommunityPage() {
   const [viewingProfileMeta, setViewingProfileMeta] = React.useState<{
     userId: string;
     nickname: string | null;
+    bio?: string;
+    followersCount?: number;
     notFound: boolean;
     isPrivate?: boolean;
     noindex?: boolean;
@@ -529,6 +534,7 @@ export function CommunityPage() {
   const [viewingStarterPackMeta, setViewingStarterPackMeta] = React.useState<{
     packId: string;
     title?: string;
+    description?: string;
     creatorNickname?: string;
     creatorIsPrivate?: boolean;
     creatorNoindex?: boolean;
@@ -1436,6 +1442,8 @@ export function CommunityPage() {
 
   const postsRef = React.useRef<PostItem[]>(posts);
   postsRef.current = posts;
+  const initialSeoRouteKeyRef = React.useRef<string | null>(null);
+  const hasNavigatedFromInitialSeoRouteRef = React.useRef(false);
 
   React.useEffect(() => {
     const matchedStarterPackMeta =
@@ -1741,8 +1749,76 @@ export function CommunityPage() {
       }
     }
 
+    const currentSeoRouteKey = buildCommunitySeoRouteKey({
+      activeNav,
+      detailPostId,
+      viewingUserId,
+      viewingStarterPackId,
+      viewingCuratedListId,
+      activeTag,
+      activeListId,
+      activeQuery,
+      authorFilter,
+      sinceFilter,
+      untilFilter,
+      langFilter,
+      sort,
+      page,
+      topicsPage,
+      starterPacksPage,
+      profilePage,
+      profileHasFilterQuery,
+    });
+    if (initialSeoRouteKeyRef.current === null) {
+      initialSeoRouteKeyRef.current = currentSeoRouteKey;
+    } else if (initialSeoRouteKeyRef.current !== currentSeoRouteKey) {
+      hasNavigatedFromInitialSeoRouteRef.current = true;
+    }
+
+    const description = resolveCommunitySeoDescription({
+      activeNav,
+      siteName,
+      activeTag,
+      detailPostMeta: matchedPostMeta,
+      fallbackPostContent: cachedPost?.content ?? null,
+      viewingProfileMeta: matchedProfileMeta,
+      fallbackProfileNickname:
+        user &&
+        (!viewingUserId || viewingUserId === 'me' || viewingUserId === user.id)
+          ? user.nickname
+          : null,
+      fallbackProfileBio:
+        user &&
+        (!viewingUserId || viewingUserId === 'me' || viewingUserId === user.id)
+          ? user.bio
+          : null,
+      starterPackMeta: matchedStarterPackMeta,
+      curatedListMeta: matchedCuratedListMeta,
+    });
+
+    let ogTitle: string | null | undefined;
+    let ogDescription: string | null | undefined;
+    let ogUrl: string | null | undefined;
+    if (canonicalHref === undefined) {
+      ogTitle = undefined;
+      ogDescription = undefined;
+      ogUrl = undefined;
+    } else if (canonicalHref === null) {
+      ogTitle = null;
+      ogDescription = null;
+      ogUrl = null;
+    } else {
+      ogUrl = canonicalHref;
+      ogTitle = nextTitle ?? undefined;
+      ogDescription = description;
+    }
+
     syncSeoHead({
       robots,
+      description,
+      ogTitle,
+      ogDescription,
+      ogUrl,
       canonicalHref,
       prevHref,
       nextHref,
@@ -1750,6 +1826,7 @@ export function CommunityPage() {
       userRss,
       oembed,
       relMeUrls,
+      clearJsonLd: hasNavigatedFromInitialSeoRouteRef.current,
     });
   }, [
     siteName,
@@ -3655,6 +3732,8 @@ export function CommunityPage() {
       setViewingProfileMeta({
         userId: resolvedProfileId,
         nickname: loadedProfile?.nickname ?? null,
+        bio: loadedProfile?.bio,
+        followersCount: loadedProfile?.followersCount,
         notFound: Boolean(!loadedProfile && loadErr),
         isPrivate: Boolean(loadedProfile?.isPrivate),
         noindex: Boolean(loadedProfile?.noindex),
@@ -5281,6 +5360,7 @@ export function CommunityPage() {
                         setDetailPostMeta({
                           postId: meta.postId,
                           title: meta.title,
+                          description: meta.description ?? null,
                           notFound: Boolean(meta.notFound),
                           visibility: meta.visibility,
                           authorNoindex: Boolean(meta.authorNoindex),

@@ -145,6 +145,7 @@ import {
 } from '@/lib/profile-search';
 import {
   buildModerationListHref,
+  buildPostHref,
   buildUserHref,
   buildUserRssHref,
   handleClientNavigation,
@@ -887,7 +888,7 @@ const ProfilePostListTab = React.memo(function ProfilePostListTab({
   );
 });
 
-interface ProfileMediaGridTabProps {
+export interface ProfileMediaGridTabProps {
   userId: string;
   currentUser?: UserProfile | null;
   posts: PostItem[];
@@ -899,7 +900,7 @@ interface ProfileMediaGridTabProps {
   labelledById?: string;
 }
 
-const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
+export const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
   userId,
   currentUser,
   posts,
@@ -1004,14 +1005,16 @@ const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
                         aria-hidden="true"
                       />
                       <span className="text-xs font-medium">图片加载失败</span>
-                      <button
-                        type="button"
+                      <a
+                        href={buildPostHref(post.id)}
                         data-testid="profile-media-open-post-btn"
-                        onClick={() => onOpenPost(post.id)}
-                        className="mt-1 rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-ink-secondary transition hover:border-accent/50 hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        onClick={(e) =>
+                          handleClientNavigation(e, () => onOpenPost(post.id))
+                        }
+                        className="mt-1 inline-flex items-center justify-center rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-ink-secondary transition hover:border-accent/50 hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                       >
                         查看原帖
-                      </button>
+                      </a>
                     </div>
                   ) : isBlurred ? (
                     <>
@@ -1091,14 +1094,16 @@ const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
                         </span>
                       )}
 
-                      <button
-                        type="button"
+                      <a
+                        href={buildPostHref(post.id)}
                         data-testid="profile-media-open-post-btn"
-                        onClick={() => onOpenPost(post.id)}
-                        className="absolute bottom-2.5 right-2.5 rounded-full bg-black/70 px-3 py-1 text-xs font-medium text-white backdrop-blur-sm transition-all duration-200 hover:bg-accent focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                        onClick={(e) =>
+                          handleClientNavigation(e, () => onOpenPost(post.id))
+                        }
+                        className="absolute bottom-2.5 right-2.5 inline-flex items-center justify-center rounded-full bg-black/70 px-3 py-1 text-xs font-medium text-white backdrop-blur-sm transition-all duration-200 hover:bg-accent focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
                       >
                         查看原帖
-                      </button>
+                      </a>
                     </>
                   )}
                 </div>
@@ -1130,35 +1135,98 @@ const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
   );
 });
 
-interface KeyboardActivatableActivityItemProps {
+export interface KeyboardActivatableActivityItemProps {
+  href: string;
   onActivate: () => void;
-  children: React.ReactNode;
+  children?: React.ReactNode;
 }
 
-function KeyboardActivatableActivityItem({
+export function KeyboardActivatableActivityItem({
+  href,
   onActivate,
   children,
 }: KeyboardActivatableActivityItemProps) {
   return (
-    // biome-ignore lint/a11y/useSemanticElements: Interactive item card in profile activity list
-    <li
-      tabIndex={0}
-      // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: List item supports keyboard activation
-      role="button"
-      onClick={onActivate}
-      onKeyDown={(e) => {
-        if (
-          e.target === e.currentTarget &&
-          (e.key === 'Enter' || e.key === ' ')
-        ) {
-          e.preventDefault();
-          onActivate();
-        }
-      }}
-      className="cursor-pointer rounded-2xl border border-line-subtle bg-surface p-4 shadow-sm transition hover:border-info-border hover:shadow-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
-    >
-      {children}
+    <li>
+      <a
+        href={href}
+        onClick={(e) => handleClientNavigation(e, onActivate)}
+        className="block rounded-2xl border border-line-subtle bg-surface p-4 shadow-sm transition hover:border-info-border hover:shadow-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
+      >
+        {children}
+      </a>
     </li>
+  );
+}
+
+export interface ProfileEndorsedAccountCardProps {
+  item: NonNullable<PublicUserProfile['endorsedAccounts']>[number];
+  isMe: boolean;
+  followPending: boolean;
+  onOpenUserProfile: (userId: string) => void;
+  onToggleFollow: () => void;
+}
+
+export function ProfileEndorsedAccountCard({
+  item,
+  isMe,
+  followPending,
+  onOpenUserProfile,
+  onToggleFollow,
+}: ProfileEndorsedAccountCardProps) {
+  return (
+    <div
+      data-testid={`profile-endorsed-account-card-${item.id}`}
+      className="flex w-56 shrink-0 flex-col justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/60 p-2.5 transition hover:border-accent/40 hover:bg-surface-subtle"
+    >
+      <a
+        href={buildUserHref(item.id)}
+        onClick={(e) =>
+          handleClientNavigation(e, () => onOpenUserProfile(item.id))
+        }
+        className="flex min-w-0 items-start gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        <AvatarBadge
+          nickname={item.nickname}
+          seed={item.avatarSeed}
+          avatarUrl={item.avatarUrl}
+          size="sm"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1">
+            <span className="truncate text-xs font-semibold text-ink-primary">
+              {item.nickname}
+            </span>
+            {item.isOfficial && <OfficialBadge label={item.officialBadge} />}
+          </div>
+          <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-ink-muted">
+            {item.bio || '这个人很懒，还没有填写简介'}
+          </p>
+        </div>
+      </a>
+
+      {!isMe && (
+        <div className="flex justify-end">
+          <FollowActionButton
+            isFollowing={Boolean(item.isFollowing)}
+            isRequested={Boolean(
+              !item.isFollowing &&
+                (item.hasRequestedFollow ||
+                  item.followRequestStatus === 'pending'),
+            )}
+            isPrivate={Boolean(item.isPrivate)}
+            pending={followPending}
+            dataTestId={`profile-endorsed-follow-btn-${item.id}`}
+            size="sm"
+            className="h-7 px-2.5 text-[11px]"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFollow();
+            }}
+          />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -4567,59 +4635,16 @@ function ProfileViewInner({
                   {endorsedAccounts.map((item) => {
                     const isMe = currentUser?.id === item.id;
                     return (
-                      <div
+                      <ProfileEndorsedAccountCard
                         key={item.id}
-                        data-testid={`profile-endorsed-account-card-${item.id}`}
-                        className="flex w-56 shrink-0 flex-col justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/60 p-2.5 transition hover:border-accent/40 hover:bg-surface-subtle"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => onOpenUserProfile(item.id)}
-                          className="flex min-w-0 items-start gap-2 text-left"
-                        >
-                          <AvatarBadge
-                            nickname={item.nickname}
-                            seed={item.avatarSeed}
-                            avatarUrl={item.avatarUrl}
-                            size="sm"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1">
-                              <span className="truncate text-xs font-semibold text-ink-primary">
-                                {item.nickname}
-                              </span>
-                              {item.isOfficial && (
-                                <OfficialBadge label={item.officialBadge} />
-                              )}
-                            </div>
-                            <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-ink-muted">
-                              {item.bio || '这个人很懒，还没有填写简介'}
-                            </p>
-                          </div>
-                        </button>
-
-                        {!isMe && (
-                          <div className="flex justify-end">
-                            <FollowActionButton
-                              isFollowing={Boolean(item.isFollowing)}
-                              isRequested={Boolean(
-                                !item.isFollowing &&
-                                  (item.hasRequestedFollow ||
-                                    item.followRequestStatus === 'pending'),
-                              )}
-                              isPrivate={Boolean(item.isPrivate)}
-                              pending={isFollowPending(item.id)}
-                              dataTestId={`profile-endorsed-follow-btn-${item.id}`}
-                              size="sm"
-                              className="h-7 px-2.5 text-[11px]"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleToggleEndorsedCardFollow(item);
-                              }}
-                            />
-                          </div>
-                        )}
-                      </div>
+                        item={item}
+                        isMe={isMe}
+                        followPending={isFollowPending(item.id)}
+                        onOpenUserProfile={onOpenUserProfile}
+                        onToggleFollow={() => {
+                          void handleToggleEndorsedCardFollow(item);
+                        }}
+                      />
                     );
                   })}
                 </div>
@@ -5093,6 +5118,7 @@ function ProfileViewInner({
                           (item) => (
                             <KeyboardActivatableActivityItem
                               key={item.id}
+                              href={buildPostHref(item.postId)}
                               onActivate={() => onOpenPost(item.postId)}
                             >
                               <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
@@ -5136,6 +5162,7 @@ function ProfileViewInner({
                         {(activity.items as ReplyActivityItem[]).map((item) => (
                           <KeyboardActivatableActivityItem
                             key={item.id}
+                            href={buildPostHref(item.postId)}
                             onActivate={() => onOpenPost(item.postId)}
                           >
                             <div className="flex items-center justify-between gap-2">
