@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import {
   buildQuotedPostsStatementsForIds,
   buildUnavailableQuotedPost,
@@ -11,6 +11,7 @@ import {
   publishScheduledPostRecord,
   type ScheduledPostRow,
   serializeScheduledPost,
+  type ValidatedScheduledPostPayload,
   validateScheduledAt,
   validateScheduledPostPayload,
 } from '../lib/scheduled-posts';
@@ -21,6 +22,133 @@ export const scheduledPostRoutes = new Hono<AppEnv>();
 
 const DEFAULT_LIST_LIMIT = 20;
 const MAX_LIST_LIMIT = 50;
+
+type ScheduledPostRecordFields = Pick<
+  ScheduledPostRow,
+  | 'content'
+  | 'image_url'
+  | 'images_json'
+  | 'tags_json'
+  | 'content_warning'
+  | 'is_sensitive'
+  | 'quoted_post_id'
+  | 'reply_policy'
+  | 'quote_policy'
+  | 'visibility'
+  | 'language'
+  | 'poll_json'
+  | 'scheduled_at'
+  | 'updated_at'
+>;
+
+type OwnedScheduledPostResult =
+  | {
+      ok: true;
+      user: NonNullable<Awaited<ReturnType<typeof getSessionUser>>>;
+      id: string;
+      existing: ScheduledPostRow;
+    }
+  | {
+      ok: false;
+      response: Response;
+    };
+
+function buildScheduledPostRecordFields(
+  payload: ValidatedScheduledPostPayload,
+  scheduledAt: string,
+  nowIso: string,
+): ScheduledPostRecordFields {
+  return {
+    content: payload.content,
+    image_url: payload.imageUrl,
+    images_json: JSON.stringify(payload.images),
+    tags_json: JSON.stringify(payload.tags),
+    content_warning: payload.contentWarning,
+    is_sensitive: payload.isSensitive ? 1 : 0,
+    quoted_post_id: payload.quotedPostId,
+    reply_policy: payload.replyPolicy,
+    quote_policy: payload.quotePolicy,
+    visibility: payload.visibility,
+    language: payload.language,
+    poll_json: payload.poll ? JSON.stringify(payload.poll) : null,
+    scheduled_at: scheduledAt,
+    updated_at: nowIso,
+  };
+}
+
+function buildScheduledPostPayloadBindValues(
+  fields: ScheduledPostRecordFields,
+): unknown[] {
+  return [
+    fields.content,
+    fields.image_url,
+    fields.images_json,
+    fields.tags_json,
+    fields.content_warning,
+    fields.is_sensitive,
+    fields.quoted_post_id,
+    fields.reply_policy,
+    fields.quote_policy,
+    fields.visibility,
+    fields.language,
+    fields.poll_json,
+    fields.scheduled_at,
+  ];
+}
+
+async function parseJsonObjectBody(
+  c: Context<AppEnv>,
+): Promise<Record<string, unknown> | null> {
+  const body = await c.req.json<unknown>().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return null;
+  }
+  return body as Record<string, unknown>;
+}
+
+async function countPendingScheduledPosts(
+  db: AppEnv['Bindings']['DB'],
+  authorId: string,
+): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM scheduled_posts
+       WHERE author_id = ? AND status = 'pending'`,
+    )
+    .bind(authorId)
+    .first<{ cnt: number }>();
+  return Number(row?.cnt ?? 0);
+}
+
+async function requireOwnedScheduledPost(
+  c: Context<AppEnv>,
+): Promise<OwnedScheduledPostResult> {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return { ok: false, response: c.json({ error: '请先登录' }, 401) };
+  }
+
+  const id = c.req.param('id')?.trim();
+  if (!id) {
+    return { ok: false, response: c.json({ error: '定时任务 ID 无效' }, 400) };
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT * FROM scheduled_posts WHERE id = ? AND author_id = ? LIMIT 1',
+  )
+    .bind(id, user.id)
+    .first<ScheduledPostRow>();
+
+  if (!existing) {
+    return {
+      ok: false,
+      response: c.json({ error: '定时动态不存在或无权操作' }, 404),
+    };
+  }
+
+  return { ok: true, user, id, existing };
+}
 
 async function hydrateQuotedPostsMap(
   db: AppEnv['Bindings']['DB'],
@@ -59,8 +187,8 @@ scheduledPostRoutes.post('/', async (c) => {
     return c.json({ error: '请先登录后再预约定时动态' }, 401);
   }
 
-  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+  const body = await parseJsonObjectBody(c);
+  if (!body) {
     return c.json({ error: '请求格式错误' }, 400);
   }
 
@@ -78,15 +206,7 @@ scheduledPostRoutes.post('/', async (c) => {
     return c.json({ error: payloadValidation.error }, payloadValidation.status);
   }
 
-  const pendingCountRow = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS cnt
-     FROM scheduled_posts
-     WHERE author_id = ? AND status = 'pending'`,
-  )
-    .bind(user.id)
-    .first<{ cnt: number }>();
-
-  const pendingCount = Number(pendingCountRow?.cnt ?? 0);
+  const pendingCount = await countPendingScheduledPosts(c.env.DB, user.id);
   if (pendingCount >= MAX_PENDING_SCHEDULED_POSTS_PER_USER) {
     return c.json(
       {
@@ -99,6 +219,11 @@ scheduledPostRoutes.post('/', async (c) => {
   const { payload } = payloadValidation;
   const id = crypto.randomUUID();
   const nowIso = new Date().toISOString();
+  const recordFields = buildScheduledPostRecordFields(
+    payload,
+    timeValidation.scheduledAt,
+    nowIso,
+  );
 
   await c.env.DB.prepare(
     `INSERT INTO scheduled_posts (
@@ -113,40 +238,16 @@ scheduledPostRoutes.post('/', async (c) => {
     .bind(
       id,
       user.id,
-      payload.content,
-      payload.imageUrl,
-      JSON.stringify(payload.images),
-      JSON.stringify(payload.tags),
-      payload.contentWarning,
-      payload.isSensitive ? 1 : 0,
-      payload.quotedPostId,
-      payload.replyPolicy,
-      payload.quotePolicy,
-      payload.visibility,
-      payload.language,
-      payload.poll ? JSON.stringify(payload.poll) : null,
-      timeValidation.scheduledAt,
+      ...buildScheduledPostPayloadBindValues(recordFields),
       nowIso,
-      nowIso,
+      recordFields.updated_at,
     )
     .run();
 
   const createdRow: ScheduledPostRow = {
     id,
     author_id: user.id,
-    content: payload.content,
-    image_url: payload.imageUrl,
-    images_json: JSON.stringify(payload.images),
-    tags_json: JSON.stringify(payload.tags),
-    content_warning: payload.contentWarning,
-    is_sensitive: payload.isSensitive ? 1 : 0,
-    quoted_post_id: payload.quotedPostId,
-    reply_policy: payload.replyPolicy,
-    quote_policy: payload.quotePolicy,
-    visibility: payload.visibility,
-    language: payload.language,
-    poll_json: payload.poll ? JSON.stringify(payload.poll) : null,
-    scheduled_at: timeValidation.scheduledAt,
+    ...recordFields,
     status: 'pending',
     published_post_id: null,
     error_message: '',
@@ -154,7 +255,6 @@ scheduledPostRoutes.post('/', async (c) => {
     publishing_started_at: null,
     published_at: null,
     created_at: nowIso,
-    updated_at: nowIso,
   };
 
   return c.json(
@@ -249,32 +349,18 @@ scheduledPostRoutes.get('/', async (c) => {
 });
 
 scheduledPostRoutes.patch('/:id', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录' }, 401);
+  const owned = await requireOwnedScheduledPost(c);
+  if (!owned.ok) {
+    return owned.response;
   }
-
-  const id = c.req.param('id')?.trim();
-  if (!id) {
-    return c.json({ error: '定时任务 ID 无效' }, 400);
-  }
-
-  const existing = await c.env.DB.prepare(
-    'SELECT * FROM scheduled_posts WHERE id = ? AND author_id = ? LIMIT 1',
-  )
-    .bind(id, user.id)
-    .first<ScheduledPostRow>();
-
-  if (!existing) {
-    return c.json({ error: '定时动态不存在或无权操作' }, 404);
-  }
+  const { user, id, existing } = owned;
 
   if (existing.status !== 'pending' && existing.status !== 'failed') {
     return c.json({ error: '仅待发布或发布失败状态的定时动态支持修改' }, 409);
   }
 
-  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+  const body = await parseJsonObjectBody(c);
+  if (!body) {
     return c.json({ error: '请求格式错误' }, 400);
   }
 
@@ -299,16 +385,8 @@ scheduledPostRoutes.patch('/:id', async (c) => {
 
   // If moving from failed -> pending, verify per-user pending quota
   if (existing.status === 'failed') {
-    const pendingCountRow = await c.env.DB.prepare(
-      `SELECT COUNT(*) AS cnt
-       FROM scheduled_posts
-       WHERE author_id = ? AND status = 'pending'`,
-    )
-      .bind(user.id)
-      .first<{ cnt: number }>();
-    if (
-      Number(pendingCountRow?.cnt ?? 0) >= MAX_PENDING_SCHEDULED_POSTS_PER_USER
-    ) {
+    const pendingCount = await countPendingScheduledPosts(c.env.DB, user.id);
+    if (pendingCount >= MAX_PENDING_SCHEDULED_POSTS_PER_USER) {
       return c.json(
         {
           error: `待发布定时动态已达上限（最多 ${MAX_PENDING_SCHEDULED_POSTS_PER_USER} 条），请先取消部分任务后再重新排期`,
@@ -365,6 +443,11 @@ scheduledPostRoutes.patch('/:id', async (c) => {
 
   const { payload } = payloadValidation;
   const nowIso = new Date().toISOString();
+  const recordFields = buildScheduledPostRecordFields(
+    payload,
+    nextScheduledAt,
+    nowIso,
+  );
 
   const updateRes = await c.env.DB.prepare(
     `UPDATE scheduled_posts
@@ -388,20 +471,8 @@ scheduledPostRoutes.patch('/:id', async (c) => {
      WHERE id = ? AND author_id = ? AND status IN ('pending', 'failed')`,
   )
     .bind(
-      payload.content,
-      payload.imageUrl,
-      JSON.stringify(payload.images),
-      JSON.stringify(payload.tags),
-      payload.contentWarning,
-      payload.isSensitive ? 1 : 0,
-      payload.quotedPostId,
-      payload.replyPolicy,
-      payload.quotePolicy,
-      payload.visibility,
-      payload.language,
-      payload.poll ? JSON.stringify(payload.poll) : null,
-      nextScheduledAt,
-      nowIso,
+      ...buildScheduledPostPayloadBindValues(recordFields),
+      recordFields.updated_at,
       id,
       user.id,
     )
@@ -413,23 +484,10 @@ scheduledPostRoutes.patch('/:id', async (c) => {
 
   const updatedRow: ScheduledPostRow = {
     ...existing,
-    content: payload.content,
-    image_url: payload.imageUrl,
-    images_json: JSON.stringify(payload.images),
-    tags_json: JSON.stringify(payload.tags),
-    content_warning: payload.contentWarning,
-    is_sensitive: payload.isSensitive ? 1 : 0,
-    quoted_post_id: payload.quotedPostId,
-    reply_policy: payload.replyPolicy,
-    quote_policy: payload.quotePolicy,
-    visibility: payload.visibility,
-    language: payload.language,
-    poll_json: payload.poll ? JSON.stringify(payload.poll) : null,
-    scheduled_at: nextScheduledAt,
+    ...recordFields,
     status: 'pending',
     error_message: '',
     publishing_started_at: null,
-    updated_at: nowIso,
   };
 
   return c.json({
@@ -442,25 +500,11 @@ scheduledPostRoutes.patch('/:id', async (c) => {
 });
 
 scheduledPostRoutes.post('/:id/publish-now', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录' }, 401);
+  const owned = await requireOwnedScheduledPost(c);
+  if (!owned.ok) {
+    return owned.response;
   }
-
-  const id = c.req.param('id')?.trim();
-  if (!id) {
-    return c.json({ error: '定时任务 ID 无效' }, 400);
-  }
-
-  const existing = await c.env.DB.prepare(
-    'SELECT * FROM scheduled_posts WHERE id = ? AND author_id = ? LIMIT 1',
-  )
-    .bind(id, user.id)
-    .first<ScheduledPostRow>();
-
-  if (!existing) {
-    return c.json({ error: '定时动态不存在或无权操作' }, 404);
-  }
+  const { existing } = owned;
 
   if (existing.status !== 'pending' && existing.status !== 'failed') {
     return c.json({ error: '该定时动态当前状态不支持立即发布' }, 409);
@@ -490,25 +534,11 @@ scheduledPostRoutes.post('/:id/publish-now', async (c) => {
 });
 
 scheduledPostRoutes.delete('/:id', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录' }, 401);
+  const owned = await requireOwnedScheduledPost(c);
+  if (!owned.ok) {
+    return owned.response;
   }
-
-  const id = c.req.param('id')?.trim();
-  if (!id) {
-    return c.json({ error: '定时任务 ID 无效' }, 400);
-  }
-
-  const existing = await c.env.DB.prepare(
-    'SELECT id, status FROM scheduled_posts WHERE id = ? AND author_id = ? LIMIT 1',
-  )
-    .bind(id, user.id)
-    .first<{ id: string; status: string }>();
-
-  if (!existing) {
-    return c.json({ error: '定时动态不存在或无权操作' }, 404);
-  }
+  const { user, id, existing } = owned;
 
   if (existing.status === 'publishing') {
     return c.json({ error: '该定时动态正在发布中，无法取消' }, 409);
