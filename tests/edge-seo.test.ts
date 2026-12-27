@@ -1963,6 +1963,7 @@ interface MockPostDetailRow {
   tags_json: string;
   likes_count: number;
   comments_count: number;
+  visible_comments_count?: number | null;
   created_at: string;
   updated_at: string | null;
   edited_at: string | null;
@@ -1989,6 +1990,7 @@ function createPostMockD1(options: {
     created_at: string;
     author_id: string;
     author_nickname: string;
+    hidden_by_author?: number;
   }>;
   topicStats?: Array<{
     tag: string;
@@ -2040,7 +2042,12 @@ function createPostMockD1(options: {
         } else if (sql.includes('FROM posts p')) {
           results = options.post ? [options.post] : [];
         } else if (sql.includes('FROM comments c')) {
-          results = options.comments ?? [];
+          const allComments = options.comments ?? [];
+          results = sql.includes('c.hidden_by_author = 0')
+            ? allComments.filter(
+                (comment) => (comment.hidden_by_author ?? 0) === 0,
+              )
+            : allComments;
         } else if (sql.includes('JOIN topic_stats ts')) {
           results = options.topicStats ?? [];
         } else if (sql.includes('FROM post_tags pt1')) {
@@ -3993,8 +4000,6 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
           let results: unknown[] = [];
           if (sql.includes('FROM admin_config')) {
             results = [{ site_name: 'dev社区' }];
-          } else if (sql.includes('COUNT(*)') && sql.includes('FROM posts')) {
-            results = [{ cnt: 1 }];
           } else if (
             sql.includes('FROM posts p') &&
             sql.includes('WHERE p.id = ?')
@@ -4003,6 +4008,8 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
               params[0] === 'missing-404'
                 ? []
                 : [makeBasePostRow({ id: String(params[0]) })];
+          } else if (sql.includes('COUNT(*)') && sql.includes('FROM posts')) {
+            results = [{ cnt: 1 }];
           } else if (sql.includes('FROM posts p')) {
             results = [
               {
@@ -5275,7 +5282,7 @@ describe('Indexable public page max-image-preview:large and crawler fallback ima
             sql: string;
             first: () => Promise<unknown>;
           };
-          if (typed.sql.includes('FROM comments')) {
+          if (typed.sql.includes('FROM comments c')) {
             results.push({ results: [], success: true, meta: {} });
           } else {
             const row = await typed.first();
@@ -8532,5 +8539,220 @@ describe('orphan topic link interception and alias 301 canonical redirects', () 
       );
       assert.equal(res.headers.get('x-edge-seo-cache'), 'BYPASS');
     }
+  });
+});
+
+describe('buildPostSeoDocument hidden comments filtering and visible comment count', () => {
+  it('filters c.hidden_by_author = 0 with composite-index-friendly ordering, excludes hidden comments from JSON-LD and SSR HTML, and aligns counts to visible_comments_count', async () => {
+    const mock = createPostMockD1({
+      siteName: 'dev社区',
+      post: makeBasePostRow({
+        likes_count: 18,
+        comments_count: 3,
+        visible_comments_count: 1,
+      }),
+      comments: [
+        {
+          id: 'comment-visible-1',
+          content: '公开可见评论正文内容',
+          created_at: '2026-04-10T09:00:00.000Z',
+          author_id: 'user-2',
+          author_nickname: '评论者A',
+          hidden_by_author: 0,
+        },
+        {
+          id: 'comment-hidden-1',
+          content: '作者已隐藏的敏感评论不应泄露',
+          created_at: '2026-04-10T09:05:00.000Z',
+          author_id: 'user-3',
+          author_nickname: '被隐藏用户',
+          hidden_by_author: 1,
+        },
+      ],
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+
+    assert.equal(mock.batchCalls(), 1);
+    assert.equal(mock.queries.length, 5);
+
+    const postQuery = mock.queries.find((q) => q.includes('FROM posts p'));
+    assert.ok(postQuery);
+    assert.equal(
+      postQuery.includes(
+        '(SELECT COUNT(*) FROM comments vc WHERE vc.post_id = p.id AND vc.hidden_by_author = 0) AS visible_comments_count',
+      ),
+      true,
+    );
+
+    const commentsQuery = mock.queries.find((q) =>
+      q.includes('FROM comments c'),
+    );
+    assert.ok(commentsQuery);
+    assert.equal(commentsQuery.includes('AND c.hidden_by_author = 0'), true);
+    assert.equal(
+      /COALESCE\s*\(\s*c\.hidden_by_author/i.test(commentsQuery),
+      false,
+    );
+    assert.equal(
+      commentsQuery.includes('ORDER BY c.created_at ASC, c.id ASC'),
+      true,
+    );
+
+    const jsonLdComments = doc.jsonLd?.comment as
+      | Array<Record<string, unknown>>
+      | undefined;
+    assert.ok(Array.isArray(jsonLdComments));
+    assert.equal(jsonLdComments.length, 1);
+    assert.equal(jsonLdComments[0]?.text, '公开可见评论正文内容');
+    assert.equal(
+      jsonLdComments[0]?.url,
+      'https://dev.example.com/posts/post-100?commentId=comment-visible-1',
+    );
+
+    const interactionStats = doc.jsonLd?.interactionStatistic as Array<{
+      interactionType: string;
+      userInteractionCount: number;
+    }>;
+    const commentAction = interactionStats.find(
+      (item) => item.interactionType === 'https://schema.org/CommentAction',
+    );
+    assert.equal(commentAction?.userInteractionCount, 1);
+
+    assert.equal(doc.fallbackHtml.includes('公开可见评论正文内容'), true);
+    assert.equal(
+      doc.fallbackHtml.includes('作者已隐藏的敏感评论不应泄露'),
+      false,
+    );
+    assert.equal(doc.fallbackHtml.includes('被隐藏用户'), false);
+    assert.equal(doc.fallbackHtml.includes('<h2>评论（1）</h2>'), true);
+    assert.equal(doc.fallbackHtml.includes('<p>18 赞 · 1 评论</p>'), true);
+  });
+
+  it('omits jsonLd.comment and comments section with CommentAction count 0 when all comments are hidden by author', async () => {
+    const mock = createPostMockD1({
+      siteName: 'dev社区',
+      post: makeBasePostRow({
+        likes_count: 9,
+        comments_count: 4,
+        visible_comments_count: 0,
+      }),
+      comments: [
+        {
+          id: 'comment-hidden-only',
+          content: '唯一一条已被作者隐藏的评论',
+          created_at: '2026-04-10T09:10:00.000Z',
+          author_id: 'user-4',
+          author_nickname: '隐藏评论作者',
+          hidden_by_author: 1,
+        },
+      ],
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+
+    assert.equal('comment' in (doc.jsonLd ?? {}), false);
+    const interactionStats = doc.jsonLd?.interactionStatistic as Array<{
+      interactionType: string;
+      userInteractionCount: number;
+    }>;
+    const commentAction = interactionStats.find(
+      (item) => item.interactionType === 'https://schema.org/CommentAction',
+    );
+    assert.equal(commentAction?.userInteractionCount, 0);
+
+    assert.equal(
+      doc.fallbackHtml.includes('<section aria-label="评论列表">'),
+      false,
+    );
+    assert.equal(
+      doc.fallbackHtml.includes('唯一一条已被作者隐藏的评论'),
+      false,
+    );
+    assert.equal(doc.fallbackHtml.includes('<p>9 赞 · 0 评论</p>'), true);
+  });
+
+  it('falls back to post.comments_count when visible_comments_count is missing or null', async () => {
+    const missingMock = createPostMockD1({
+      siteName: 'dev社区',
+      post: makeBasePostRow({
+        likes_count: 5,
+        comments_count: 7,
+      }),
+      comments: [
+        {
+          id: 'comment-legacy-1',
+          content: '兼容回退评论内容',
+          created_at: '2026-04-10T09:15:00.000Z',
+          author_id: 'user-5',
+          author_nickname: '老用户',
+        },
+      ],
+    });
+
+    const missingDoc = await buildPostSeoDocument(
+      missingMock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+    const missingStats = missingDoc.jsonLd?.interactionStatistic as Array<{
+      interactionType: string;
+      userInteractionCount: number;
+    }>;
+    assert.equal(
+      missingStats.find(
+        (item) => item.interactionType === 'https://schema.org/CommentAction',
+      )?.userInteractionCount,
+      7,
+    );
+    assert.equal(missingDoc.fallbackHtml.includes('<h2>评论（7）</h2>'), true);
+    assert.equal(
+      missingDoc.fallbackHtml.includes('<p>5 赞 · 7 评论</p>'),
+      true,
+    );
+
+    const nullMock = createPostMockD1({
+      siteName: 'dev社区',
+      post: makeBasePostRow({
+        likes_count: 6,
+        comments_count: 4,
+        visible_comments_count: null,
+      }),
+      comments: [
+        {
+          id: 'comment-null-fallback',
+          content: '空值回退评论内容',
+          created_at: '2026-04-10T09:20:00.000Z',
+          author_id: 'user-6',
+          author_nickname: '用户B',
+        },
+      ],
+    });
+
+    const nullDoc = await buildPostSeoDocument(
+      nullMock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+    const nullStats = nullDoc.jsonLd?.interactionStatistic as Array<{
+      interactionType: string;
+      userInteractionCount: number;
+    }>;
+    assert.equal(
+      nullStats.find(
+        (item) => item.interactionType === 'https://schema.org/CommentAction',
+      )?.userInteractionCount,
+      4,
+    );
+    assert.equal(nullDoc.fallbackHtml.includes('<h2>评论（4）</h2>'), true);
+    assert.equal(nullDoc.fallbackHtml.includes('<p>6 赞 · 4 评论</p>'), true);
   });
 });
