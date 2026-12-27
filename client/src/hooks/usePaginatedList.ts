@@ -45,7 +45,7 @@ export interface UsePaginatedListReturn<T> {
       isCurrent: () => boolean,
     ) => Promise<PaginatedPageResult<T>>,
     options?: { preserveTail?: boolean },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   loadMore: () => Promise<void>;
   reset: () => void;
   setItems: React.Dispatch<React.SetStateAction<T[]>>;
@@ -235,8 +235,8 @@ export function usePaginatedList<T>({
         isCurrent: () => boolean,
       ) => Promise<PaginatedPageResult<T>>,
       options?: { preserveTail?: boolean },
-    ) => {
-      if (loadingRef.current) return;
+    ): Promise<boolean> => {
+      if (loadingRef.current) return false;
       const seq = ++requestSeqRef.current;
       const isCurrent = () => seq === requestSeqRef.current;
       const safeOffset = baseOffsetRef.current;
@@ -244,7 +244,7 @@ export function usePaginatedList<T>({
       try {
         const fetcher = overrideFetch ?? fetchPageRef.current;
         const res = await fetcher(safeOffset, pageSize, isCurrent);
-        if (!isCurrent()) return;
+        if (!isCurrent()) return false;
 
         const fresh = deduplicateItems([], res.items, getIdRef.current);
         const merged =
@@ -265,8 +265,10 @@ export function usePaginatedList<T>({
         setHasMore(nextHasMore);
         setError(null);
         setErrorStatus(null);
+        return true;
       } catch {
         // Silent refresh ignores transient network failures without clearing existing items
+        return false;
       }
     },
     [pageSize],
