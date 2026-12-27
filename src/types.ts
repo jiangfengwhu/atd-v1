@@ -37,6 +37,7 @@ export interface Bindings {
   AUTODEV_STUDIO_URL?: string;
   AUTODEV_INGEST_TOKEN?: string;
   MIN_INDEXABLE_TOPIC_POSTS?: string | number;
+  MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS?: string | number;
   EXPORT_JSON_COOLDOWN_SECONDS?: string;
   EXPORT_CSV_WINDOW_SECONDS?: string;
   EXPORT_CSV_MAX_PER_WINDOW?: string;

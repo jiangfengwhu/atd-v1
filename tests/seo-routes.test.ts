@@ -27,6 +27,7 @@ import {
   inferImageMimeType,
   isNoIndexPath,
   isPublicUploadAssetPath,
+  MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
   MIN_INDEXABLE_TOPIC_POSTS,
   matchesIfNoneMatch,
   noIndexApiMiddleware,
@@ -145,8 +146,8 @@ function createMockD1(options: {
         : 1;
     return validTopics.filter(
       (t) =>
-        (t.posts_count ?? MIN_INDEXABLE_TOPIC_POSTS) > 0 &&
-        (t.posts_count ?? MIN_INDEXABLE_TOPIC_POSTS) >= minPosts,
+        (t.posts_count ?? MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS) > 0 &&
+        (t.posts_count ?? MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS) >= minPosts,
     );
   };
 
@@ -224,6 +225,13 @@ function createMockD1(options: {
     }
 
     if (primaryTable === 'topic_stats') {
+      if (options.topicsTotal !== undefined && validTopics.length === 0) {
+        return Array.from({ length: options.topicsTotal }, (_, idx) => ({
+          tag: `mock-topic-${idx + 1}`,
+          posts_count: MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
+          updated_at: options.topicsLatest ?? null,
+        }));
+      }
       const hasThresholdParam = sql.includes('posts_count >= ?');
       const limitIndex = hasThresholdParam ? 1 : 0;
       const offsetIndex = hasThresholdParam ? 2 : 1;
@@ -235,7 +243,13 @@ function createMockD1(options: {
         typeof params[offsetIndex] === 'number'
           ? (params[offsetIndex] as number)
           : 0;
-      return filterTopicsForSql(sql, params).slice(offset, offset + limit);
+      return filterTopicsForSql(sql, params)
+        .map((t) => ({
+          tag: t.tag,
+          posts_count: t.posts_count ?? MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
+          updated_at: t.updated_at,
+        }))
+        .slice(offset, offset + limit);
     }
 
     const limit = typeof params[0] === 'number' ? params[0] : SITEMAP_PAGE_SIZE;
@@ -381,7 +395,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       rawDb
         .prepare(
           `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
-           VALUES (?, 3, 120, ?)`,
+           VALUES (?, 5, 120, ?)`,
         )
         .bind(seededTopicTag, topicUpdatedAt),
       rawDb
@@ -2851,9 +2865,14 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
           updated_at: '2026-07-24T10:00:00Z',
         },
         {
-          tag: 'topic-two',
+          tag: '网络安全',
           posts_count: 2,
           updated_at: '2026-07-04T10:00:00Z',
+        },
+        {
+          tag: 'topic-non-pillar-thin',
+          posts_count: 4,
+          updated_at: '2026-07-23T10:00:00Z',
         },
         {
           tag: 'topic-multi',
@@ -2880,7 +2899,8 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
         '<loc>https://threshold.example.com/sitemap-users-1.xml</loc>',
       ),
     );
-    // Excluded single-post topic (2026-07-24) and zero-post user (2026-07-20) must NOT leak into lastmod
+    // Excluded thin non-pillar topic (2026-07-23), single-post topic (2026-07-24), and zero-post user (2026-07-20) must NOT leak into lastmod
+    assert.ok(!indexXml.includes('2026-07-23'));
     assert.ok(!indexXml.includes('2026-07-24'));
     assert.ok(!indexXml.includes('2026-07-25'));
     assert.ok(!indexXml.includes('2026-07-20'));
@@ -2896,6 +2916,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     assert.ok(
       staticXml.includes('<lastmod>2026-07-05T10:00:00.000Z</lastmod>'),
     );
+    assert.ok(!staticXml.includes('2026-07-23'));
     assert.ok(!staticXml.includes('2026-07-24'));
     assert.ok(!staticXml.includes('2026-07-20'));
 
@@ -2907,9 +2928,10 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     const topicsXml = await topicsRes.text();
     assert.ok(!topicsXml.includes('/topics/topic-zero'));
     assert.ok(!topicsXml.includes('/topics/topic-single'));
+    assert.ok(!topicsXml.includes('/topics/topic-non-pillar-thin'));
     assert.ok(
       topicsXml.includes(
-        '<loc>https://threshold.example.com/topics/topic-two</loc>',
+        `<loc>https://threshold.example.com/topics/${encodeURIComponent('网络安全')}</loc>`,
       ),
     );
     assert.ok(
@@ -2936,24 +2958,28 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       ),
     );
 
-    // Custom threshold override = 3 excludes topic-two and keeps topic-multi
+    // Custom pillar threshold override = 3 excludes 2-post pillar topic and keeps topic-multi
     const customTopicsRes = await app.fetch(
       new Request('https://threshold.example.com/sitemap-topics.xml'),
       { DB: db, MIN_INDEXABLE_TOPIC_POSTS: '3' } as never,
     );
     assert.equal(customTopicsRes.status, 200);
     const customTopicsXml = await customTopicsRes.text();
-    assert.ok(!customTopicsXml.includes('/topics/topic-two'));
+    assert.ok(!customTopicsXml.includes(encodeURIComponent('网络安全')));
     assert.ok(
       customTopicsXml.includes(
         '<loc>https://threshold.example.com/topics/topic-multi</loc>',
       ),
     );
 
-    // Custom threshold override = 1 includes topic-single but still excludes topic-zero
+    // Custom non-pillar threshold override = 1 includes topic-single & topic-non-pillar-thin, still excludes topic-zero
     const looseTopicsRes = await app.fetch(
       new Request('https://threshold.example.com/sitemap-topics.xml'),
-      { DB: db, MIN_INDEXABLE_TOPIC_POSTS: '1' } as never,
+      {
+        DB: db,
+        MIN_INDEXABLE_TOPIC_POSTS: '1',
+        MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS: '1',
+      } as never,
     );
     assert.equal(looseTopicsRes.status, 200);
     const looseTopicsXml = await looseTopicsRes.text();
@@ -2963,16 +2989,27 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
         '<loc>https://threshold.example.com/topics/topic-single</loc>',
       ),
     );
+    assert.ok(
+      looseTopicsXml.includes(
+        '<loc>https://threshold.example.com/topics/topic-non-pillar-thin</loc>',
+      ),
+    );
 
-    // Invalid threshold falls back to default (2)
+    // Invalid threshold falls back to defaults (pillar=2, non-pillar=5)
     const fallbackTopicsRes = await app.fetch(
       new Request('https://threshold.example.com/sitemap-topics.xml'),
-      { DB: db, MIN_INDEXABLE_TOPIC_POSTS: '0' } as never,
+      {
+        DB: db,
+        MIN_INDEXABLE_TOPIC_POSTS: '0',
+        MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS: '0',
+      } as never,
     );
     assert.equal(fallbackTopicsRes.status, 200);
     const fallbackTopicsXml = await fallbackTopicsRes.text();
     assert.ok(!fallbackTopicsXml.includes('/topics/topic-single'));
-    assert.ok(fallbackTopicsXml.includes('/topics/topic-two'));
+    assert.ok(!fallbackTopicsXml.includes('/topics/topic-non-pillar-thin'));
+    assert.ok(fallbackTopicsXml.includes(encodeURIComponent('网络安全')));
+    assert.ok(fallbackTopicsXml.includes('/topics/topic-multi'));
   });
 
   it('omits topics and users shards from /sitemap.xml and returns 404 when all topics are below threshold and all users have 0 posts', async () => {
@@ -3029,7 +3066,8 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
 
   it('enforces topic threshold and zero-post user filtering against local D1', async () => {
     const singleTopicTag = `单帖话题_${prefix}`;
-    const twoPostTopicTag = `双帖话题_${prefix}`;
+    const thinNonPillarTopicTag = `三帖非规范_${prefix}`;
+    const fivePostNonPillarTopicTag = `五帖长尾_${prefix}`;
     const zeroPostUserId = `${prefix}_zero_user`;
     const ts = '2026-07-15T10:00:00.000Z';
 
@@ -3043,21 +3081,33 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       rawDb
         .prepare(
           `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
-           VALUES (?, 2, 999998, ?)`,
+           VALUES (?, 3, 999998, ?)`,
         )
-        .bind(twoPostTopicTag, ts),
+        .bind(thinNonPillarTopicTag, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+           VALUES (?, 5, 999997, ?)`,
+        )
+        .bind(fivePostNonPillarTopicTag, ts),
       rawDb
         .prepare(
           `INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at)
            VALUES (?, ?, ?)`,
         )
-        .bind(seededPostId, twoPostTopicTag, ts),
+        .bind(seededPostId, thinNonPillarTopicTag, ts),
       rawDb
         .prepare(
           `INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at)
            VALUES (?, ?, ?)`,
         )
-        .bind(seededNoImagePostId, twoPostTopicTag, ts),
+        .bind(seededPostId, fivePostNonPillarTopicTag, ts),
+      rawDb
+        .prepare(
+          `INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(seededNoImagePostId, fivePostNonPillarTopicTag, ts),
       rawDb
         .prepare(
           `INSERT INTO users (id, email, nickname, avatar_seed, posts_count, created_at, updated_at)
@@ -3077,8 +3127,13 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
         !topicsXml.includes(`/topics/${encodeURIComponent(singleTopicTag)}`),
       );
       assert.ok(
+        !topicsXml.includes(
+          `/topics/${encodeURIComponent(thinNonPillarTopicTag)}`,
+        ),
+      );
+      assert.ok(
         topicsXml.includes(
-          `<loc>https://community.example.com/topics/${encodeURIComponent(twoPostTopicTag)}</loc>`,
+          `<loc>https://community.example.com/topics/${encodeURIComponent(fivePostNonPillarTopicTag)}</loc>`,
         ),
       );
 
@@ -3113,11 +3168,19 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     } finally {
       await rawDb.batch([
         rawDb
-          .prepare('DELETE FROM post_tags WHERE tag IN (?, ?)')
-          .bind(singleTopicTag, twoPostTopicTag),
+          .prepare('DELETE FROM post_tags WHERE tag IN (?, ?, ?)')
+          .bind(
+            singleTopicTag,
+            thinNonPillarTopicTag,
+            fivePostNonPillarTopicTag,
+          ),
         rawDb
-          .prepare('DELETE FROM topic_stats WHERE tag IN (?, ?)')
-          .bind(singleTopicTag, twoPostTopicTag),
+          .prepare('DELETE FROM topic_stats WHERE tag IN (?, ?, ?)')
+          .bind(
+            singleTopicTag,
+            thinNonPillarTopicTag,
+            fivePostNonPillarTopicTag,
+          ),
         rawDb.prepare('DELETE FROM users WHERE id = ?').bind(zeroPostUserId),
       ]);
     }

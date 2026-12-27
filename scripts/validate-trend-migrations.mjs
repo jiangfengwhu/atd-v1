@@ -181,7 +181,8 @@ export const LEGACY_NARROW_COVER_ALLOWLIST = new Map([
 
 const MIGRATION_PREFIX_RE = /^(\d{4})_.+\.sql$/;
 const TREND_MIGRATION_RE = /seed_trends/i;
-const TAXONOMY_MIGRATION_RE = /normalize_(?:historical_)?trend_topics/i;
+const TAXONOMY_MIGRATION_RE =
+  /(?:normalize_(?:historical_)?trend_topics|consolidate_historical_topic_aliases)/i;
 const ORPHAN_CLEANUP_MIGRATION_RE = /cleanup_orphans/i;
 const TRACKING_PARAM_RE =
   /^(utm_[a-z0-9_]+|fbclid|gclid|mc_cid|mc_eid|igshid|spm|ref|ref_src|from|si)$/i;

@@ -3,10 +3,15 @@ import type {
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
 import { MAX_HASHTAG_LENGTH } from '../../shared/hashtags';
+import {
+  isIndexableTopic,
+  type TopicIndexabilityThresholds,
+} from '../../shared/topic-taxonomy';
 
 export const MAX_FOLLOWED_TOPICS = 100;
 export const DEFAULT_RELATED_TOPICS_LIMIT = 8;
 export const MAX_RELATED_TOPICS_LIMIT = 12;
+export const RELATED_TOPICS_CANDIDATE_MAX_LIMIT = 48;
 export const RELATED_TOPICS_RECENT_POST_WINDOW = 500;
 
 const VALID_TOPIC_TAG_REGEX = /^[\u4e00-\u9fa5a-zA-Z0-9_-]+$/;
@@ -59,17 +64,25 @@ GROUP BY pt2.tag, ts.posts_count, ts.heat_score
 ORDER BY co_occurrence_count DESC, ts.posts_count DESC, ts.heat_score DESC, pt2.tag ASC
 LIMIT ?`;
 
+export function resolveRelatedTopicsCandidateLimit(
+  limit: number = DEFAULT_RELATED_TOPICS_LIMIT,
+): number {
+  const safeLimit = Math.max(
+    1,
+    Math.min(MAX_RELATED_TOPICS_LIMIT, Math.floor(limit)),
+  );
+  return Math.min(RELATED_TOPICS_CANDIDATE_MAX_LIMIT, safeLimit * 4);
+}
+
 export function buildRelatedTopicsStatement(
   db: D1Database,
   tag: string,
   minIndexableTopicPosts: number,
   limit = DEFAULT_RELATED_TOPICS_LIMIT,
   recentPostWindow = RELATED_TOPICS_RECENT_POST_WINDOW,
+  maxLimit = MAX_RELATED_TOPICS_LIMIT,
 ): D1PreparedStatement {
-  const safeLimit = Math.max(
-    1,
-    Math.min(MAX_RELATED_TOPICS_LIMIT, Math.floor(limit)),
-  );
+  const safeLimit = Math.max(1, Math.min(maxLimit, Math.floor(limit)));
   const safeWindow = Math.max(
     1,
     Math.floor(
@@ -81,6 +94,20 @@ export function buildRelatedTopicsStatement(
   return db
     .prepare(RELATED_TOPICS_SQL)
     .bind(tag, safeWindow, tag, tag, minIndexableTopicPosts, safeLimit);
+}
+
+export function filterIndexableRelatedTopics(
+  items: readonly RelatedTopicItem[],
+  thresholds: TopicIndexabilityThresholds,
+  limit: number = DEFAULT_RELATED_TOPICS_LIMIT,
+): RelatedTopicItem[] {
+  const safeLimit = Math.max(
+    1,
+    Math.min(MAX_RELATED_TOPICS_LIMIT, Math.floor(limit)),
+  );
+  return items
+    .filter((item) => isIndexableTopic(item.tag, item.postsCount, thresholds))
+    .slice(0, safeLimit);
 }
 
 export function mapRelatedTopicRows(

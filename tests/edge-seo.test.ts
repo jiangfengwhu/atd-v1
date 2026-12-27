@@ -227,7 +227,10 @@ function createTopicMockD1(options: {
                   (row) =>
                     row.posts_count >= minPosts && requested.has(row.tag),
                 )
-                .map((row) => ({ tag: row.tag })),
+                .map((row) => ({
+                  tag: row.tag,
+                  posts_count: row.posts_count,
+                })),
               success: true,
               meta: {} as D1Result['meta'],
             };
@@ -4855,11 +4858,60 @@ describe('topic indexability threshold and single-post noindex', () => {
       ),
     );
 
-    // 2 posts -> 200 + indexable (robots undefined, emits DEFAULT_INDEX_ROBOTS)
-    const twoDoc = await buildTopicSeoDocument(
+    // Non-pillar 2-4 posts -> 200 + noindex, follow; 5+ posts -> 200 + indexable
+    const twoNonPillarDoc = await buildTopicSeoDocument(
       makeSinglePostDb(2).db,
       'https://dev.example.com',
       tag,
+    );
+    assert.equal(twoNonPillarDoc.status, 200);
+    assert.equal(twoNonPillarDoc.robots, 'noindex, follow');
+
+    const fourNonPillarDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(4).db,
+      'https://dev.example.com',
+      tag,
+    );
+    assert.equal(fourNonPillarDoc.status, 200);
+    assert.equal(fourNonPillarDoc.robots, 'noindex, follow');
+
+    const fiveNonPillarDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(5).db,
+      'https://dev.example.com',
+      tag,
+    );
+    assert.equal(fiveNonPillarDoc.status, 200);
+    assert.equal(fiveNonPillarDoc.robots, undefined);
+
+    // Canonical pillar topic with 2 posts -> 200 + indexable
+    const pillarTag = '网络安全';
+    const pillarMock = createTopicMockD1({
+      siteName: '极客社区',
+      topicStats: [
+        {
+          tag: pillarTag,
+          posts_count: 2,
+          heat_score: 20,
+          updated_at: '2026-07-01T10:00:00.000Z',
+        },
+      ],
+      posts: [
+        {
+          id: 'post-pillar-1',
+          author_id: 'author-1',
+          content: '核心话题双帖可索引验证。',
+          tags_json: JSON.stringify([pillarTag]),
+          likes_count: 3,
+          comments_count: 1,
+          created_at: '2026-07-01T09:00:00.000Z',
+          author_nickname: '测试作者',
+        },
+      ],
+    });
+    const twoDoc = await buildTopicSeoDocument(
+      pillarMock.db,
+      'https://dev.example.com',
+      pillarTag,
     );
     assert.equal(twoDoc.status, 200);
     assert.equal(twoDoc.robots, undefined);
@@ -4878,13 +4930,13 @@ describe('topic indexability threshold and single-post noindex', () => {
     assert.equal(multiDoc.status, 200);
     assert.equal(multiDoc.robots, undefined);
 
-    // Custom threshold = 3 makes 2-post topic noindex, follow and 3-post topic indexable
+    // Custom non-pillar threshold = 3 makes 2-post non-pillar topic noindex, follow and 3-post non-pillar topic indexable
     const customThinDoc = await buildTopicSeoDocument(
       makeSinglePostDb(2).db,
       'https://dev.example.com',
       tag,
       undefined,
-      { minIndexableTopicPosts: 3 },
+      { minIndexableNonPillarTopicPosts: 3 },
     );
     assert.equal(customThinDoc.status, 200);
     assert.equal(customThinDoc.robots, 'noindex, follow');
@@ -4894,29 +4946,29 @@ describe('topic indexability threshold and single-post noindex', () => {
       'https://dev.example.com',
       tag,
       undefined,
-      { minIndexableTopicPosts: '3' },
+      { minIndexableNonPillarTopicPosts: '3' },
     );
     assert.equal(customIndexableDoc.status, 200);
     assert.equal(customIndexableDoc.robots, undefined);
 
-    // Custom threshold = 1 makes 1-post topic indexable
+    // Custom non-pillar threshold = 1 makes 1-post non-pillar topic indexable
     const thresholdOneDoc = await buildTopicSeoDocument(
       makeSinglePostDb(1).db,
       'https://dev.example.com',
       tag,
       undefined,
-      { minIndexableTopicPosts: 1 },
+      { minIndexableNonPillarTopicPosts: 1 },
     );
     assert.equal(thresholdOneDoc.status, 200);
     assert.equal(thresholdOneDoc.robots, undefined);
 
-    // Invalid threshold falls back to default (2)
+    // Invalid thresholds fall back to defaults (pillar=2, non-pillar=5)
     const invalidThresholdDoc = await buildTopicSeoDocument(
       makeSinglePostDb(1).db,
       'https://dev.example.com',
       tag,
       undefined,
-      { minIndexableTopicPosts: '0' },
+      { minIndexableTopicPosts: '0', minIndexableNonPillarTopicPosts: '0' },
     );
     assert.equal(invalidThresholdDoc.status, 200);
     assert.equal(invalidThresholdDoc.robots, 'noindex, follow');
@@ -4985,7 +5037,7 @@ describe('topic indexability threshold and single-post noindex', () => {
         siteName: '极客社区',
         topicStats: [
           {
-            tag: 'EdgeEnvTopic',
+            tag: 'OpenAI',
             posts_count: 2,
             heat_score: 20,
             updated_at: '2026-07-01T10:00:00.000Z',
@@ -4996,7 +5048,7 @@ describe('topic indexability threshold and single-post noindex', () => {
             id: 'p-env-1',
             author_id: 'u-env-1',
             content: '环境变量阈值透传测试',
-            tags_json: JSON.stringify(['EdgeEnvTopic']),
+            tags_json: JSON.stringify(['OpenAI']),
             likes_count: 1,
             comments_count: 0,
             created_at: '2026-07-01T10:00:00.000Z',
@@ -5007,7 +5059,7 @@ describe('topic indexability threshold and single-post noindex', () => {
 
       const testApp = makeApp();
       const resWithHigherThreshold = await testApp.fetch(
-        new Request('https://dev.example.com/topics/EdgeEnvTopic', {
+        new Request('https://dev.example.com/topics/OpenAI', {
           headers: { 'User-Agent': 'Googlebot/2.1' },
         }),
         {
@@ -5025,7 +5077,7 @@ describe('topic indexability threshold and single-post noindex', () => {
 
       lastHeadHtml = '';
       const resWithDefaultThreshold = await testApp.fetch(
-        new Request('https://dev.example.com/topics/EdgeEnvTopic', {
+        new Request('https://dev.example.com/topics/OpenAI', {
           headers: { 'User-Agent': 'Googlebot/2.1' },
         }),
         {
@@ -5748,11 +5800,20 @@ describe('Edge SSR internal linking fixes and /topics directory hub', () => {
                 meta: {} as D1Result['meta'],
               };
             }
+            const generatedRows = [
+              { tag: 'AI工程', posts_count: 18, heat_score: 420 },
+              { tag: 'Cloudflare', posts_count: 12, heat_score: 260 },
+              ...Array.from(
+                { length: Math.max(0, totalTopics - 2) },
+                (_, i) => ({
+                  tag: `TopicItem${i + 3}`,
+                  posts_count: 6,
+                  heat_score: 100 - i,
+                }),
+              ),
+            ].slice(0, totalTopics);
             return {
-              results: [
-                { tag: 'AI工程', posts_count: 18, heat_score: 420 },
-                { tag: 'Cloudflare', posts_count: 12, heat_score: 260 },
-              ] as T[],
+              results: generatedRows as T[],
               success: true,
               meta: {} as D1Result['meta'],
             };
@@ -6950,7 +7011,7 @@ describe('buildTopicSeoDocument co-occurring related topics SSR', () => {
       'AIAgent',
       'AIAgent',
       MIN_INDEXABLE_TOPIC_POSTS,
-      8,
+      32,
     ]);
 
     assert.equal(doc.status, 200);
@@ -8144,16 +8205,16 @@ describe('windowed pagination navigation in edge SEO', () => {
       async batch() {
         return [
           { results: [{ site_name: 'dev社区' }] },
-          { results: [{ cnt: TOPICS_INDEX_SEO_PAGE_SIZE * 11 }] },
           {
-            results: [
-              {
-                tag: 'AI',
+            results: Array.from(
+              { length: TOPICS_INDEX_SEO_PAGE_SIZE * 11 },
+              (_, idx) => ({
+                tag: idx === 0 ? 'AI' : `Topic_${idx + 1}`,
                 posts_count: 10,
-                heat_score: 50,
+                heat_score: 500 - idx,
                 updated_at: '2026-05-01T00:00:00.000Z',
-              },
-            ],
+              }),
+            ),
           },
         ];
       },
@@ -8445,7 +8506,7 @@ describe('orphan topic link interception and alias 301 canonical redirects', () 
     );
     assert.equal(
       topicCrawlerMock.queries.filter((q) =>
-        q.includes('SELECT tag\n         FROM topic_stats'),
+        q.includes('SELECT tag, posts_count\n         FROM topic_stats'),
       ).length,
       1,
     );
