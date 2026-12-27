@@ -11,9 +11,11 @@ import {
   buildAuthorLookupByIdSql,
   buildAuthorLookupByNicknameLowerSql,
   buildPostFts5MatchQuery,
+  buildPostFts5OrMatchQuery,
   canUsePostFts5Keyword,
   resolveAuthorIntersectionFromBatch,
   resolvePostSearchAuthors,
+  resolvePostSearchUserFilters,
 } from '../src/lib/post-search-filter';
 import type { ParsedPostSearchQuery } from '../src/lib/search-query';
 import {
@@ -79,6 +81,18 @@ function makeParsedSearch(
     untilIso: null,
     explicitTag: '',
     inlineTags: [],
+    excludeKeywords: [],
+    excludeAuthors: [],
+    excludeCurrentUser: false,
+    excludeTags: [],
+    hasTypes: [],
+    excludeHasTypes: [],
+    mentions: [],
+    excludeMentions: [],
+    requireMentionCurrentUser: false,
+    excludeMentionCurrentUser: false,
+    domains: [],
+    excludeDomains: [],
     hasFilters: false,
     ...overrides,
   };
@@ -433,5 +447,130 @@ describe('post-search-filter appendPostSearchConditions', () => {
       '(p.language IN (?, ?) OR p.language IS NULL)',
     ]);
     assert.deepEqual(filterParams, ['zh', 'en']);
+  });
+
+  it('builds content-type, domain, mention, and exclusion SQL clauses accurately', () => {
+    const conditions: string[] = [];
+    const filterParams: (string | number)[] = [];
+
+    appendPostSearchConditions(conditions, filterParams, {
+      parsedSearch: makeParsedSearch({
+        hasTypes: ['image', 'link', 'poll'],
+        excludeHasTypes: ['media'],
+        domains: ['github.com'],
+        excludeDomains: ['spam.example'],
+        excludeTags: ['spoiler'],
+        excludeKeywords: ['spamword', '广告'],
+        hasFilters: true,
+      }),
+      resolvedAuthorIds: null,
+      resolvedExcludeAuthorIds: ['u-muted'],
+      resolvedMentionUserGroups: [['u-alice', 'u-alice-2']],
+      resolvedExcludeMentionUserIds: ['u-bob'],
+      explicitTagMode: 'exists',
+    });
+
+    assert.equal(
+      buildPostFts5OrMatchQuery(['spamword', 'promo']),
+      '"spamword" OR "promo"',
+    );
+    assert.ok(conditions.some((c) => c.includes("p.image_url, ''")));
+    assert.ok(
+      conditions.includes(
+        'EXISTS (SELECT 1 FROM post_links pl_has WHERE pl_has.post_id = p.id)',
+      ),
+    );
+    assert.ok(
+      conditions.includes(
+        'EXISTS (SELECT 1 FROM post_polls pp_has WHERE pp_has.post_id = p.id)',
+      ),
+    );
+    assert.ok(
+      conditions.includes(
+        "EXISTS (SELECT 1 FROM post_links pl_d WHERE pl_d.post_id = p.id AND (pl_d.domain_lower = ? OR pl_d.domain_lower LIKE ? ESCAPE '\\'))",
+      ),
+    );
+    assert.ok(
+      conditions.includes(
+        "NOT EXISTS (SELECT 1 FROM post_links pl_ed WHERE pl_ed.post_id = p.id AND (pl_ed.domain_lower = ? OR pl_ed.domain_lower LIKE ? ESCAPE '\\'))",
+      ),
+    );
+    assert.ok(
+      conditions.includes(
+        'NOT EXISTS (SELECT 1 FROM post_tags pt_ex WHERE pt_ex.post_id = p.id AND pt_ex.tag = ?)',
+      ),
+    );
+    assert.ok(conditions.includes('p.author_id != ?'));
+    assert.ok(
+      conditions.includes(
+        'EXISTS (SELECT 1 FROM post_mentions pm_f WHERE pm_f.post_id = p.id AND pm_f.mentioned_user_id IN (?, ?))',
+      ),
+    );
+    assert.ok(
+      conditions.includes(
+        'NOT EXISTS (SELECT 1 FROM post_mentions pm_ex WHERE pm_ex.post_id = p.id AND pm_ex.mentioned_user_id = ?)',
+      ),
+    );
+    assert.ok(
+      conditions.includes(
+        'p.rowid NOT IN (SELECT rowid FROM posts_fts WHERE posts_fts MATCH ?)',
+      ),
+    );
+    assert.ok(
+      conditions.includes(
+        "NOT (p.content LIKE ? ESCAPE '\\' OR p.tags_json LIKE ? ESCAPE '\\')",
+      ),
+    );
+    assert.deepEqual(filterParams, [
+      'u-muted',
+      '"spamword"',
+      '%广告%',
+      '%广告%',
+      'spoiler',
+      'github.com',
+      '%.github.com',
+      'spam.example',
+      '%.spam.example',
+      'u-alice',
+      'u-alice-2',
+      'u-bob',
+    ]);
+  });
+
+  it('resolves authors, excludeAuthors, and mentions in a single batched DB lookup', async () => {
+    const { db, batches } = createMockDb((stmts) =>
+      stmts.map((stmt) => {
+        if (stmt.sql.includes('WHERE id IN')) {
+          return { results: [{ id: 'u1' }] };
+        }
+        if (stmt.sql.includes('nickname_lower IN')) {
+          return {
+            results: [
+              { id: 'u2', nickname_lower: 'alice' },
+              { id: 'u3', nickname_lower: 'bob' },
+            ],
+          };
+        }
+        return { results: [] };
+      }),
+    );
+
+    const resolved = await resolvePostSearchUserFilters(
+      db,
+      makeParsedSearch({
+        authors: ['u1'],
+        excludeAuthors: ['bob'],
+        mentions: ['alice'],
+        excludeMentions: ['u1'],
+        hasFilters: true,
+      }),
+      'u-me',
+    );
+
+    assert.equal(batches.length, 1);
+    assert.deepEqual(resolved.resolvedAuthorIds, ['u1']);
+    assert.deepEqual(resolved.resolvedExcludeAuthorIds, ['u3']);
+    assert.deepEqual(resolved.resolvedMentionUserGroups, [['u2']]);
+    assert.deepEqual(resolved.resolvedExcludeMentionUserIds, ['u1']);
   });
 });

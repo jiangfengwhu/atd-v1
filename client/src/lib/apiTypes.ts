@@ -773,6 +773,10 @@ export interface SavedSearchItem {
   since: string;
   until: string;
   lang: string;
+  has: string;
+  exclude: string;
+  mentions: string;
+  domain: string;
   label: string;
   normalizedKey: string;
   createdAt: string;
@@ -785,6 +789,10 @@ export interface SaveSearchPayload {
   since?: string;
   until?: string;
   lang?: string;
+  has?: string;
+  exclude?: string;
+  mentions?: string;
+  domain?: string;
   label?: string;
 }
 

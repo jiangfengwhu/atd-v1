@@ -95,6 +95,10 @@ import {
   serializePoll,
 } from '../lib/polls';
 import {
+  buildInsertPostLinksStatements,
+  buildSyncPostLinksStatements,
+} from '../lib/post-links';
+import {
   buildOfficialFeedbackTicketStatements,
   buildQuoteMetricsAndHeatStatements,
   dispatchPostPublishSideEffects,
@@ -112,7 +116,8 @@ import {
   buildAuthorLookupByNicknameLowerSql,
   buildPreferredLanguagesClause,
   canUsePostFts5Keyword,
-  resolveAuthorIntersectionFromBatch,
+  collectPostSearchUserLookupTokens,
+  resolvePostSearchUserFiltersFromBatch,
 } from '../lib/post-search-filter';
 import {
   buildInsertPostTagsStatements,
@@ -1349,6 +1354,10 @@ postRoutes.get('/', async (c) => {
   const sinceRaw = c.req.query('since') || '';
   const untilRaw = c.req.query('until') || '';
   const langRaw = c.req.query('lang') || '';
+  const hasRaw = c.req.query('has') || '';
+  const excludeRaw = c.req.query('exclude') || '';
+  const mentionsRaw = c.req.query('mentions') || '';
+  const domainRaw = c.req.query('domain') || '';
   const listId = (c.req.query('listId') || '').trim();
   const sort = c.req.query('sort') || 'latest';
   const limitRaw = c.req.query('limit');
@@ -1375,6 +1384,10 @@ postRoutes.get('/', async (c) => {
     since: sinceRaw,
     until: untilRaw,
     lang: langRaw,
+    has: hasRaw,
+    exclude: excludeRaw,
+    mentions: mentionsRaw,
+    domain: domainRaw,
   });
   if (!parsedSearch.ok) {
     return c.json({ error: parsedSearch.error }, 400);
@@ -1421,6 +1434,15 @@ postRoutes.get('/', async (c) => {
     if (parsedSearch.requireCurrentUser && !user) {
       return c.json({ error: '请先登录后再使用 from:me 筛选动态' }, 401);
     }
+    if (parsedSearch.excludeCurrentUser && !user) {
+      return c.json({ error: '请先登录后再使用 -from:me 筛选动态' }, 401);
+    }
+    if (parsedSearch.requireMentionCurrentUser && !user) {
+      return c.json({ error: '请先登录后再使用 mentions:me 筛选动态' }, 401);
+    }
+    if (parsedSearch.excludeMentionCurrentUser && !user) {
+      return c.json({ error: '请先登录后再使用 -mentions:me 筛选动态' }, 401);
+    }
     if (parsedSearch.inBookmarks && !user) {
       return c.json(
         { error: '请先登录后再使用 in:bookmarks 筛选个人收藏动态' },
@@ -1459,12 +1481,13 @@ postRoutes.get('/', async (c) => {
 
     let prefetchedSiteName: string | null = getCachedSiteName();
     let resolvedAuthorIds: string[] | null = null;
+    let resolvedExcludeAuthorIds: string[] | null = null;
+    let resolvedMentionUserGroups: string[][] | null = null;
+    let resolvedExcludeMentionUserIds: string[] | null = null;
 
-    if (parsedSearch.authors.length > 0) {
-      const authorPlan = buildAuthorLookupBatchPlan(
-        c.env.DB,
-        parsedSearch.authors,
-      );
+    const userLookupTokens = collectPostSearchUserLookupTokens(parsedSearch);
+    if (userLookupTokens.length > 0) {
+      const authorPlan = buildAuthorLookupBatchPlan(c.env.DB, userLookupTokens);
 
       const authorBatchStmts: D1PreparedStatement[] = [];
       let authorAdminConfigIdx = -1;
@@ -1492,18 +1515,22 @@ postRoutes.get('/', async (c) => {
         }
       }
 
-      resolvedAuthorIds = resolveAuthorIntersectionFromBatch(
-        parsedSearch.authors,
+      const resolvedUsers = resolvePostSearchUserFiltersFromBatch(
+        parsedSearch,
         authorBatch,
         authorPlan,
         {
-          requireCurrentUser: parsedSearch.requireCurrentUser,
           currentUserId: user?.id ?? null,
           startIndex: authorStartIdx,
         },
       );
+      resolvedAuthorIds = resolvedUsers.resolvedAuthorIds;
+      resolvedExcludeAuthorIds = resolvedUsers.resolvedExcludeAuthorIds;
+      resolvedMentionUserGroups = resolvedUsers.resolvedMentionUserGroups;
+      resolvedExcludeMentionUserIds =
+        resolvedUsers.resolvedExcludeMentionUserIds;
 
-      if (resolvedAuthorIds.length === 0) {
+      if (resolvedUsers.hasImpossibleMatch) {
         const siteName =
           prefetchedSiteName ??
           (await ensureAdminConfig(c.env.DB, c.env.ADMIN_INITIAL_PASSWORD))
@@ -1568,6 +1595,9 @@ postRoutes.get('/', async (c) => {
       parsedSearch,
       preferredLanguages: activePreferredLanguages,
       resolvedAuthorIds,
+      resolvedExcludeAuthorIds,
+      resolvedMentionUserGroups,
+      resolvedExcludeMentionUserIds,
       currentUserId: user?.id ?? null,
       explicitTagMode: 'join-alias',
     });
@@ -3133,6 +3163,7 @@ postRoutes.post('/', async (c) => {
          VALUES (?, ?, ?, ?)`,
       ).bind(postId, m.userId, m.matchedText, nowIso),
     ),
+    ...buildInsertPostLinksStatements(c.env.DB, postId, content),
   ];
 
   if (pollInput) {
@@ -3452,6 +3483,7 @@ postRoutes.post('/threads', async (c) => {
            VALUES (?, ?, ?, ?)`,
         ).bind(postId, m.userId, m.matchedText, nowIso),
       ),
+      ...buildInsertPostLinksStatements(c.env.DB, postId, item.content),
     );
 
     let createdPoll: PollSummary | null = null;
@@ -3885,6 +3917,7 @@ postRoutes.post('/:id/thread', async (c) => {
            VALUES (?, ?, ?, ?)`,
         ).bind(postId, m.userId, m.matchedText, nowIso),
       ),
+      ...buildInsertPostLinksStatements(c.env.DB, postId, item.content),
     );
 
     let createdPoll: PollSummary | null = null;
@@ -5245,6 +5278,7 @@ postRoutes.patch('/:id', async (c) => {
            VALUES (?, ?, ?, ?)`,
         ).bind(postId, m.userId, m.matchedText, updatedAtIso),
       ),
+      ...buildSyncPostLinksStatements(c.env.DB, postId, content),
     ]);
 
     const editPreview = projectProtectedContent({

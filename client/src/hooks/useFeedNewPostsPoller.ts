@@ -112,6 +112,10 @@ export interface CanPollNewPostsOptions {
   activeQuery: string;
   authorFilter: string;
   untilFilter: string;
+  hasFilter?: string;
+  excludeFilter?: string;
+  mentionsFilter?: string;
+  domainFilter?: string;
   authLoaded: boolean;
   isAuthenticated: boolean;
   isDocumentHidden: boolean;
@@ -126,6 +130,10 @@ export function canPollNewPosts(options: CanPollNewPostsOptions): boolean {
   if (options.activeQuery.trim().length > 0) return false;
   if (options.authorFilter.trim().length > 0) return false;
   if (options.untilFilter.trim().length > 0) return false;
+  if ((options.hasFilter ?? '').trim().length > 0) return false;
+  if ((options.excludeFilter ?? '').trim().length > 0) return false;
+  if ((options.mentionsFilter ?? '').trim().length > 0) return false;
+  if ((options.domainFilter ?? '').trim().length > 0) return false;
   if (
     (options.sort === 'following' || Boolean(options.activeListId)) &&
     (!options.authLoaded || !options.isAuthenticated)
@@ -231,6 +239,10 @@ export interface UseFeedNewPostsPollerOptions {
   activeQuery: string;
   authorFilter: string;
   untilFilter: string;
+  hasFilter?: string;
+  excludeFilter?: string;
+  mentionsFilter?: string;
+  domainFilter?: string;
   authLoaded: boolean;
   isAuthenticated: boolean;
   posts: readonly PostItem[];
@@ -263,6 +275,10 @@ export function useFeedNewPostsPoller({
   activeQuery,
   authorFilter,
   untilFilter,
+  hasFilter = '',
+  excludeFilter = '',
+  mentionsFilter = '',
+  domainFilter = '',
   authLoaded,
   isAuthenticated,
   posts,
@@ -365,6 +381,10 @@ export function useFeedNewPostsPoller({
       activeQuery,
       authorFilter,
       untilFilter,
+      hasFilter,
+      excludeFilter,
+      mentionsFilter,
+      domainFilter,
       authLoaded,
       isAuthenticated,
       isDocumentHidden,
@@ -380,6 +400,10 @@ export function useFeedNewPostsPoller({
     activeQuery,
     authorFilter,
     untilFilter,
+    hasFilter,
+    excludeFilter,
+    mentionsFilter,
+    domainFilter,
     authLoaded,
     isAuthenticated,
   ]);

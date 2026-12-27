@@ -816,6 +816,10 @@ export interface DiscoverSidebarProps extends DiscoverCardsProps {
   sinceFilter: string;
   untilFilter: string;
   langFilter: string;
+  hasFilter?: string;
+  excludeFilter?: string;
+  mentionsFilter?: string;
+  domainFilter?: string;
   savedSearches?: SavedSearchItem[];
   savedSearchesLoading?: boolean;
   savedSearchesError?: string | null;
@@ -847,6 +851,10 @@ function DiscoverSidebarInner({
   sinceFilter,
   untilFilter,
   langFilter,
+  hasFilter = '',
+  excludeFilter = '',
+  mentionsFilter = '',
+  domainFilter = '',
   savedSearches = [],
   savedSearchesLoading = false,
   savedSearchesError = null,
@@ -891,6 +899,10 @@ function DiscoverSidebarInner({
         sinceFilter={sinceFilter}
         untilFilter={untilFilter}
         langFilter={langFilter}
+        hasFilter={hasFilter}
+        excludeFilter={excludeFilter}
+        mentionsFilter={mentionsFilter}
+        domainFilter={domainFilter}
         isAuthenticated={Boolean(cardProps.currentUser)}
         savedSearches={savedSearches}
         savedSearchesLoading={savedSearchesLoading}

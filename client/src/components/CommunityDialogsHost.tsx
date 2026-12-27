@@ -132,6 +132,10 @@ export interface CommunityDialogsHostProps {
   sinceFilter: string;
   untilFilter: string;
   langFilter: string;
+  hasFilter?: string;
+  excludeFilter?: string;
+  mentionsFilter?: string;
+  domainFilter?: string;
   activeListId: string;
   sharedDiscoverCardProps: DiscoverCardsProps;
 
@@ -274,6 +278,10 @@ export function CommunityDialogsHost({
   sinceFilter,
   untilFilter,
   langFilter,
+  hasFilter = '',
+  excludeFilter = '',
+  mentionsFilter = '',
+  domainFilter = '',
   activeListId,
   sharedDiscoverCardProps,
   authOpen,
@@ -461,7 +469,11 @@ export function CommunityDialogsHost({
                         authorFilter ||
                         sinceFilter ||
                         untilFilter ||
-                        langFilter,
+                        langFilter ||
+                        hasFilter ||
+                        excludeFilter ||
+                        mentionsFilter ||
+                        domainFilter,
                     );
                   if (needsNavOrFilterReset) {
                     onChangeFeedSort('following', { resetFilters: true });

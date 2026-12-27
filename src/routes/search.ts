@@ -137,14 +137,19 @@ export function truncateUtf8Bytes(input: string, maxBytes: number): string {
 }
 
 /**
- * Strips structured post search operators (from:, since:, until:, lang:, in:)
- * to extract the plain keyword suitable for entity matching.
+ * Strips structured post search operators (from:, since:, until:, lang:, in:, has:, mentions:, domain:,
+ * and negative exclusion terms) to extract the plain keyword suitable for entity matching.
  */
 export function extractEntitySearchTerm(rawQuery: string): string {
   const cleaned = rawQuery
     .trim()
     .slice(0, MAX_QUERY_LENGTH)
-    .replace(/(?:^|\s)(?:from|since|until|lang|in):[^\s]+/gi, ' ')
+    .replace(
+      /(?:^|\s)-?(?:from|since|until|lang|in|has|mentions|domain):(?:"[^"]*"|[^\s]+)/gi,
+      ' ',
+    )
+    .replace(/(?:^|\s)-"[^"]*"/g, ' ')
+    .replace(/(?:^|\s)-(?!-)[^\s]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   return cleaned;
@@ -796,6 +801,10 @@ async function searchPostsViaRoute(
     since: string;
     until: string;
     lang: string;
+    has: string;
+    exclude: string;
+    mentions: string;
+    domain: string;
     sort: string;
     limit: number;
     offset: number;
@@ -808,7 +817,15 @@ async function searchPostsViaRoute(
   error?: string;
 }> {
   const hasAnyPostCriteria = Boolean(
-    params.q || params.author || params.since || params.until || params.lang,
+    params.q ||
+      params.author ||
+      params.since ||
+      params.until ||
+      params.lang ||
+      params.has ||
+      params.exclude ||
+      params.mentions ||
+      params.domain,
   );
   if (!hasAnyPostCriteria) {
     return { status: 200, items: [], total: 0, hasMore: false };
@@ -821,6 +838,11 @@ async function searchPostsViaRoute(
   if (params.since) internalUrl.searchParams.set('since', params.since);
   if (params.until) internalUrl.searchParams.set('until', params.until);
   if (params.lang) internalUrl.searchParams.set('lang', params.lang);
+  if (params.has) internalUrl.searchParams.set('has', params.has);
+  if (params.exclude) internalUrl.searchParams.set('exclude', params.exclude);
+  if (params.mentions)
+    internalUrl.searchParams.set('mentions', params.mentions);
+  if (params.domain) internalUrl.searchParams.set('domain', params.domain);
   if (params.sort) internalUrl.searchParams.set('sort', params.sort);
   internalUrl.searchParams.set('limit', String(params.limit));
   internalUrl.searchParams.set('offset', String(params.offset));
@@ -979,6 +1001,10 @@ searchRoutes.get('/', async (c) => {
   const since = (c.req.query('since') || '').trim().slice(0, 32);
   const until = (c.req.query('until') || '').trim().slice(0, 32);
   const lang = (c.req.query('lang') || '').trim().toLowerCase().slice(0, 32);
+  const has = (c.req.query('has') || '').trim().slice(0, 64);
+  const exclude = (c.req.query('exclude') || '').trim().slice(0, 200);
+  const mentions = (c.req.query('mentions') || '').trim().slice(0, 128);
+  const domain = (c.req.query('domain') || '').trim().slice(0, 128);
 
   const viewer = await getSessionUser(c);
   const viewerId = viewer?.id ?? null;
@@ -995,6 +1021,10 @@ searchRoutes.get('/', async (c) => {
           since,
           until,
           lang,
+          has,
+          exclude,
+          mentions,
+          domain,
           sort: sortRaw,
           limit,
           offset: 0,
@@ -1042,6 +1072,10 @@ searchRoutes.get('/', async (c) => {
       since,
       until,
       lang,
+      has,
+      exclude,
+      mentions,
+      domain,
       sort: sortRaw,
       limit,
       offset,

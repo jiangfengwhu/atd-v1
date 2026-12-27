@@ -74,9 +74,30 @@ describe('frontend route search & filter encoding/decoding', () => {
       since: '2026-05-01',
       until: '2026-05-31',
       lang: '',
+      has: '',
+      exclude: '',
+      mentions: '',
+      domain: '',
       sort: 'hot',
       page: 3,
     });
+  });
+
+  it('encodes and decodes has, exclude, mentions, and domain in feed URLs', () => {
+    const href = buildFeedHref({
+      q: 'cloudflare',
+      has: 'image,link',
+      exclude: '广告,-#草稿',
+      mentions: '@Alice',
+      domain: 'github.com',
+    });
+    const url = new URL(href, 'https://example.com');
+    const parsed = parseRouteLocation(url.pathname, url.search);
+    assert.equal(parsed.query, 'cloudflare');
+    assert.equal(parsed.has, 'image,link');
+    assert.equal(parsed.exclude, '广告,-#草稿');
+    assert.equal(parsed.mentions, '@Alice');
+    assert.equal(parsed.domain, 'github.com');
   });
 
   it('encodes and decodes listId in feed URLs and defaults to empty on non-feed routes', () => {

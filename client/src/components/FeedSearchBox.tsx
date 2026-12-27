@@ -39,6 +39,10 @@ export interface FeedSearchBoxProps {
   sinceFilter: string;
   untilFilter: string;
   langFilter: string;
+  hasFilter?: string;
+  excludeFilter?: string;
+  mentionsFilter?: string;
+  domainFilter?: string;
   isAuthenticated: boolean;
   savedSearches?: SavedSearchItem[];
   savedSearchesLoading?: boolean;
@@ -73,6 +77,10 @@ function FeedSearchBoxInner({
   sinceFilter,
   untilFilter,
   langFilter,
+  hasFilter = '',
+  excludeFilter = '',
+  mentionsFilter = '',
+  domainFilter = '',
   isAuthenticated,
   savedSearches = [],
   savedSearchesLoading = false,
@@ -116,12 +124,20 @@ function FeedSearchBoxInner({
   const searchContainerRef = React.useRef<HTMLDivElement | null>(null);
   const suggestionReqSeqRef = React.useRef(0);
 
-  const activeStructuredFilterCount = [
-    authorFilter,
-    sinceFilter,
-    untilFilter,
-    langFilter,
-  ].filter(Boolean).length;
+  const activeHasCount = hasFilter
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean).length;
+  const activeStructuredFilterCount =
+    [
+      authorFilter,
+      sinceFilter,
+      untilFilter,
+      langFilter,
+      excludeFilter,
+      mentionsFilter,
+      domainFilter,
+    ].filter(Boolean).length + activeHasCount;
 
   const filteredSuggestions = React.useMemo(
     () => filterSearchSuggestions(savedSearches, recentSearches, searchInput),
@@ -417,6 +433,10 @@ function FeedSearchBoxInner({
             sinceFilter={sinceFilter}
             untilFilter={untilFilter}
             langFilter={langFilter}
+            hasFilter={hasFilter}
+            excludeFilter={excludeFilter}
+            mentionsFilter={mentionsFilter}
+            domainFilter={domainFilter}
             onApply={onApplyStructuredFilters}
             onClose={() => setFilterOpen(false)}
           />

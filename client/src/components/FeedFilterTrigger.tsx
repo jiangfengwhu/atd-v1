@@ -6,6 +6,10 @@ export interface StructuredFilterValues {
   since: string;
   until: string;
   lang: string;
+  has: string;
+  exclude: string;
+  mentions: string;
+  domain: string;
 }
 
 export interface FeedFilterTriggerProps {

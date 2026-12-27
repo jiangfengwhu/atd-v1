@@ -91,6 +91,9 @@ export function buildDeletePostsCascadeStatements(
       .prepare(`DELETE FROM post_mentions WHERE post_id IN (${placeholders})`)
       .bind(...uniqueIds),
     db
+      .prepare(`DELETE FROM post_links WHERE post_id IN (${placeholders})`)
+      .bind(...uniqueIds),
+    db
       .prepare(
         `DELETE FROM bookmark_collection_items WHERE post_id IN (${placeholders})`,
       )

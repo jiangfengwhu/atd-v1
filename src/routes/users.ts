@@ -68,7 +68,8 @@ import {
 } from '../lib/post-cleanup';
 import {
   appendPostSearchConditions,
-  resolvePostSearchAuthors,
+  type ResolvedPostSearchUserFilters,
+  resolvePostSearchUserFilters,
 } from '../lib/post-search-filter';
 import {
   evaluatePostSubscriptionPermission,
@@ -861,32 +862,59 @@ type ProfileActivitySearchParseResult =
 function parseProfileActivitySearch(options: {
   qRaw: string | undefined;
   tagRaw: string | undefined;
+  hasRaw?: string | undefined;
+  excludeRaw?: string | undefined;
+  mentionsRaw?: string | undefined;
+  domainRaw?: string | undefined;
   viewerHasActiveMutedWords: boolean;
   viewerId: string | null;
   nowIso: string;
 }): ProfileActivitySearchParseResult {
   const qRaw = (options.qRaw || '').trim();
   const tagRaw = (options.tagRaw || '').trim();
-  const parsedSearch = parsePostSearchQuery({ q: qRaw, tag: tagRaw });
+  const hasRaw = (options.hasRaw || '').trim();
+  const excludeRaw = (options.excludeRaw || '').trim();
+  const mentionsRaw = (options.mentionsRaw || '').trim();
+  const domainRaw = (options.domainRaw || '').trim();
+  const parsedSearch = parsePostSearchQuery({
+    q: qRaw,
+    tag: tagRaw,
+    has: hasRaw,
+    exclude: excludeRaw,
+    mentions: mentionsRaw,
+    domain: domainRaw,
+  });
   if (!parsedSearch.ok) {
     return { ok: false, error: parsedSearch.error };
   }
 
-  // Scope strictly to the target profile user: ignore any cross-author `from:`
+  // Scope strictly to the target profile user: ignore any cross-author `from:` / `-from:`
   // or `in:bookmarks` operators that would attempt to widen or alter author scope.
   const profileParsedSearch: ParsedPostSearchQuery = {
     ...parsedSearch,
     authors: [],
+    excludeAuthors: [],
     requireCurrentUser: false,
+    excludeCurrentUser: false,
     inBookmarks: false,
   };
   const hasFilters = Boolean(
     profileParsedSearch.explicitTag ||
       profileParsedSearch.keywords.length > 0 ||
+      profileParsedSearch.excludeKeywords.length > 0 ||
       profileParsedSearch.inlineTags.length > 0 ||
+      profileParsedSearch.excludeTags.length > 0 ||
       profileParsedSearch.sinceIso !== null ||
       profileParsedSearch.untilIso !== null ||
-      profileParsedSearch.languages.length > 0,
+      profileParsedSearch.languages.length > 0 ||
+      profileParsedSearch.hasTypes.length > 0 ||
+      profileParsedSearch.excludeHasTypes.length > 0 ||
+      profileParsedSearch.mentions.length > 0 ||
+      profileParsedSearch.excludeMentions.length > 0 ||
+      profileParsedSearch.requireMentionCurrentUser ||
+      profileParsedSearch.excludeMentionCurrentUser ||
+      profileParsedSearch.domains.length > 0 ||
+      profileParsedSearch.excludeDomains.length > 0,
   );
   const mutedWords =
     options.viewerHasActiveMutedWords && options.viewerId
@@ -914,12 +942,20 @@ function appendProfileActivitySearchFilters(
     hasFilters: boolean;
     mutedWords: PostMutedWordsFilter | null;
   },
+  options?: {
+    resolvedUsers?: ResolvedPostSearchUserFilters | null;
+    currentUserId?: string | null;
+  },
 ): void {
   if (search.hasFilters) {
     appendPostSearchConditions(conditions, filterParams, {
       parsedSearch: search.parsedSearch,
       resolvedAuthorIds: null,
-      currentUserId: null,
+      resolvedMentionUserGroups:
+        options?.resolvedUsers?.resolvedMentionUserGroups ?? null,
+      resolvedExcludeMentionUserIds:
+        options?.resolvedUsers?.resolvedExcludeMentionUserIds ?? null,
+      currentUserId: options?.currentUserId ?? null,
       explicitTagMode: 'exists',
     });
   }
@@ -6038,6 +6074,10 @@ userRoutes.get('/:id/activity', async (c) => {
     const sinceRaw = (c.req.query('since') || '').trim();
     const untilRaw = (c.req.query('until') || '').trim();
     const langRaw = (c.req.query('lang') || '').trim();
+    const hasRaw = (c.req.query('has') || '').trim();
+    const excludeRaw = (c.req.query('exclude') || '').trim();
+    const mentionsRaw = (c.req.query('mentions') || '').trim();
+    const domainRaw = (c.req.query('domain') || '').trim();
 
     const parsedSearch = parsePostSearchQuery({
       q,
@@ -6046,6 +6086,10 @@ userRoutes.get('/:id/activity', async (c) => {
       since: sinceRaw,
       until: untilRaw,
       lang: langRaw,
+      has: hasRaw,
+      exclude: excludeRaw,
+      mentions: mentionsRaw,
+      domain: domainRaw,
     });
     if (!parsedSearch.ok) {
       return c.json({ error: parsedSearch.error }, 400);
@@ -6060,12 +6104,12 @@ userRoutes.get('/:id/activity', async (c) => {
       }
     }
 
-    const resolvedAuthorIds = await resolvePostSearchAuthors(
+    const resolvedUsers = await resolvePostSearchUserFilters(
       c.env.DB,
       parsedSearch,
       viewerId,
     );
-    if (resolvedAuthorIds !== null && resolvedAuthorIds.length === 0) {
+    if (resolvedUsers.hasImpossibleMatch) {
       return c.json({
         tab,
         items: [],
@@ -6096,7 +6140,11 @@ userRoutes.get('/:id/activity', async (c) => {
 
     appendPostSearchConditions(conditions, filterParams, {
       parsedSearch,
-      resolvedAuthorIds,
+      resolvedAuthorIds: resolvedUsers.resolvedAuthorIds,
+      resolvedExcludeAuthorIds: resolvedUsers.resolvedExcludeAuthorIds,
+      resolvedMentionUserGroups: resolvedUsers.resolvedMentionUserGroups,
+      resolvedExcludeMentionUserIds:
+        resolvedUsers.resolvedExcludeMentionUserIds,
       currentUserId: viewerId,
       explicitTagMode: 'exists',
     });
@@ -6223,6 +6271,10 @@ userRoutes.get('/:id/activity', async (c) => {
     const profileSearch = parseProfileActivitySearch({
       qRaw: c.req.query('q'),
       tagRaw: c.req.query('tag'),
+      hasRaw: c.req.query('has'),
+      excludeRaw: c.req.query('exclude'),
+      mentionsRaw: c.req.query('mentions'),
+      domainRaw: c.req.query('domain'),
       viewerHasActiveMutedWords: viewerHasActiveHideMutedWords,
       viewerId: sessionUser?.id ?? null,
       nowIso,
@@ -6230,10 +6282,25 @@ userRoutes.get('/:id/activity', async (c) => {
     if (!profileSearch.ok) {
       return c.json({ error: profileSearch.error }, 400);
     }
+    if (profileSearch.parsedSearch.requireMentionCurrentUser && !sessionUser) {
+      return c.json({ error: '请先登录后再使用 mentions:me 筛选动态' }, 401);
+    }
+    if (profileSearch.parsedSearch.excludeMentionCurrentUser && !sessionUser) {
+      return c.json({ error: '请先登录后再使用 -mentions:me 筛选动态' }, 401);
+    }
 
     const { hasFilters: hasProfileSearchFilters, mutedWords } = profileSearch;
 
     if (hasProfileSearchFilters) {
+      const resolvedUsers = await resolvePostSearchUserFilters(
+        c.env.DB,
+        profileSearch.parsedSearch,
+        sessionUser?.id ?? null,
+      );
+      if (resolvedUsers.hasImpossibleMatch) {
+        return c.json({ tab, items: [], total: 0 });
+      }
+
       const conditions: string[] = ['p.author_id = ?', visFilter.clause];
       const filterParams: (string | number)[] = [targetId, ...visFilter.params];
 
@@ -6241,6 +6308,10 @@ userRoutes.get('/:id/activity', async (c) => {
         conditions,
         filterParams,
         profileSearch,
+        {
+          resolvedUsers,
+          currentUserId: sessionUser?.id ?? null,
+        },
       );
 
       const whereClause = `WHERE ${conditions.join(' AND ')}`;
@@ -6407,12 +6478,33 @@ ${buildPostSelectQuery({
     const profileSearch = parseProfileActivitySearch({
       qRaw: c.req.query('q'),
       tagRaw: c.req.query('tag'),
+      hasRaw: c.req.query('has'),
+      excludeRaw: c.req.query('exclude'),
+      mentionsRaw: c.req.query('mentions'),
+      domainRaw: c.req.query('domain'),
       viewerHasActiveMutedWords: viewerHasActiveHideMutedWords,
       viewerId: sessionUser?.id ?? null,
       nowIso,
     });
     if (!profileSearch.ok) {
       return c.json({ error: profileSearch.error }, 400);
+    }
+    if (profileSearch.parsedSearch.requireMentionCurrentUser && !sessionUser) {
+      return c.json({ error: '请先登录后再使用 mentions:me 筛选动态' }, 401);
+    }
+    if (profileSearch.parsedSearch.excludeMentionCurrentUser && !sessionUser) {
+      return c.json({ error: '请先登录后再使用 -mentions:me 筛选动态' }, 401);
+    }
+
+    const resolvedUsers = profileSearch.hasFilters
+      ? await resolvePostSearchUserFilters(
+          c.env.DB,
+          profileSearch.parsedSearch,
+          sessionUser?.id ?? null,
+        )
+      : null;
+    if (resolvedUsers?.hasImpossibleMatch) {
+      return c.json({ tab, items: [], total: 0 });
     }
 
     const mediaWhereConditions = [
@@ -6428,6 +6520,10 @@ ${buildPostSelectQuery({
       mediaWhereConditions,
       mediaFilterParams,
       profileSearch,
+      {
+        resolvedUsers,
+        currentUserId: sessionUser?.id ?? null,
+      },
     );
     const mediaWhereClause = `WHERE ${mediaWhereConditions.join(' AND ')}`;
 

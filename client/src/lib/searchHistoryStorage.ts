@@ -51,6 +51,10 @@ function sanitizeRecentSearchItems(raw: unknown): RecentSearchItem[] {
       since: typeof obj.since === 'string' ? obj.since : '',
       until: typeof obj.until === 'string' ? obj.until : '',
       lang: typeof obj.lang === 'string' ? obj.lang : '',
+      has: typeof obj.has === 'string' ? obj.has : '',
+      exclude: typeof obj.exclude === 'string' ? obj.exclude : '',
+      mentions: typeof obj.mentions === 'string' ? obj.mentions : '',
+      domain: typeof obj.domain === 'string' ? obj.domain : '',
     });
     if (!hasSearchCriteria(criteria)) continue;
 
@@ -217,20 +221,22 @@ export function subscribeRecentSearches(
 }
 
 export interface FilteredSearchSuggestions<
-  TSaved extends SearchCriteria & { label?: string },
+  TSaved extends SearchCriteriaInput & { label?: string },
+  TRecent extends SearchCriteriaInput = RecentSearchItem,
 > {
   saved: TSaved[];
-  recent: RecentSearchItem[];
+  recent: TRecent[];
   totalSelectable: number;
 }
 
 export function filterSearchSuggestions<
-  TSaved extends SearchCriteria & { label?: string },
+  TSaved extends SearchCriteriaInput & { label?: string },
+  TRecent extends SearchCriteriaInput = RecentSearchItem,
 >(
   savedSearches: TSaved[],
-  recentSearches: RecentSearchItem[],
+  recentSearches: TRecent[],
   searchInput: string,
-): FilteredSearchSuggestions<TSaved> {
+): FilteredSearchSuggestions<TSaved, TRecent> {
   const saved = savedSearches.filter((item) =>
     matchesSearchSuggestionFilter(item, searchInput),
   );

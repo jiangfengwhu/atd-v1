@@ -77,6 +77,10 @@ export interface SearchResultsViewProps {
   sinceFilter: string;
   untilFilter: string;
   langFilter: string;
+  hasFilter?: string;
+  excludeFilter?: string;
+  mentionsFilter?: string;
+  domainFilter?: string;
   sort: FeedSort;
   isAuthenticated: boolean;
   currentUserId: string | null;
@@ -97,6 +101,10 @@ export interface SearchResultsViewProps {
   onClearSinceFilter: () => void;
   onClearUntilFilter: () => void;
   onClearLangFilter: () => void;
+  onRemoveHasFilterItem?: (value: string) => void;
+  onClearExcludeFilter?: () => void;
+  onClearMentionsFilter?: () => void;
+  onClearDomainFilter?: () => void;
   onToggleSaveCurrentSearch: () => void;
   onResetAllFilters: () => void;
   onBackToFeed: () => void;
@@ -246,6 +254,10 @@ export function SearchResultsView({
   sinceFilter,
   untilFilter,
   langFilter,
+  hasFilter = '',
+  excludeFilter = '',
+  mentionsFilter = '',
+  domainFilter = '',
   sort,
   isAuthenticated,
   currentUserId,
@@ -263,6 +275,10 @@ export function SearchResultsView({
   onClearSinceFilter,
   onClearUntilFilter,
   onClearLangFilter,
+  onRemoveHasFilterItem,
+  onClearExcludeFilter,
+  onClearMentionsFilter,
+  onClearDomainFilter,
   onToggleSaveCurrentSearch,
   onResetAllFilters,
   onBackToFeed,
@@ -300,11 +316,18 @@ export function SearchResultsView({
 
   const trimmedQuery = query.trim();
   const hasStructuredPostFilters = Boolean(
-    authorFilter || sinceFilter || untilFilter || langFilter,
+    authorFilter ||
+      sinceFilter ||
+      untilFilter ||
+      langFilter ||
+      hasFilter ||
+      excludeFilter ||
+      mentionsFilter ||
+      domainFilter,
   );
   const hasAnyCriteria = Boolean(trimmedQuery || hasStructuredPostFilters);
 
-  const searchKey = `${activeTab}|${trimmedQuery}|${authorFilter}|${sinceFilter}|${untilFilter}|${langFilter}|${sort}|${authRevision}|${reloadNonce}`;
+  const searchKey = `${activeTab}|${trimmedQuery}|${authorFilter}|${sinceFilter}|${untilFilter}|${langFilter}|${hasFilter}|${excludeFilter}|${mentionsFilter}|${domainFilter}|${sort}|${authRevision}|${reloadNonce}`;
 
   React.useEffect(() => {
     void searchKey;
@@ -335,6 +358,10 @@ export function SearchResultsView({
           since: sinceFilter || undefined,
           until: untilFilter || undefined,
           lang: langFilter || undefined,
+          has: hasFilter || undefined,
+          exclude: excludeFilter || undefined,
+          mentions: mentionsFilter || undefined,
+          domain: domainFilter || undefined,
           sort,
           limit: ALL_TAB_PREVIEW_LIMIT,
         },
@@ -370,6 +397,12 @@ export function SearchResultsView({
           since: activeTab === 'posts' ? sinceFilter || undefined : undefined,
           until: activeTab === 'posts' ? untilFilter || undefined : undefined,
           lang: activeTab === 'posts' ? langFilter || undefined : undefined,
+          has: activeTab === 'posts' ? hasFilter || undefined : undefined,
+          exclude:
+            activeTab === 'posts' ? excludeFilter || undefined : undefined,
+          mentions:
+            activeTab === 'posts' ? mentionsFilter || undefined : undefined,
+          domain: activeTab === 'posts' ? domainFilter || undefined : undefined,
           sort: activeTab === 'posts' ? sort : undefined,
           limit: SINGLE_TAB_PAGE_SIZE,
           offset: 0,
@@ -411,6 +444,10 @@ export function SearchResultsView({
     sinceFilter,
     untilFilter,
     langFilter,
+    hasFilter,
+    excludeFilter,
+    mentionsFilter,
+    domainFilter,
     sort,
   ]);
 
@@ -426,6 +463,11 @@ export function SearchResultsView({
         since: activeTab === 'posts' ? sinceFilter || undefined : undefined,
         until: activeTab === 'posts' ? untilFilter || undefined : undefined,
         lang: activeTab === 'posts' ? langFilter || undefined : undefined,
+        has: activeTab === 'posts' ? hasFilter || undefined : undefined,
+        exclude: activeTab === 'posts' ? excludeFilter || undefined : undefined,
+        mentions:
+          activeTab === 'posts' ? mentionsFilter || undefined : undefined,
+        domain: activeTab === 'posts' ? domainFilter || undefined : undefined,
         sort: activeTab === 'posts' ? sort : undefined,
         limit: SINGLE_TAB_PAGE_SIZE,
         offset: singleItems.length,
@@ -451,6 +493,10 @@ export function SearchResultsView({
     sinceFilter,
     untilFilter,
     langFilter,
+    hasFilter,
+    excludeFilter,
+    mentionsFilter,
+    domainFilter,
     sort,
     singleItems.length,
     onToast,
@@ -983,6 +1029,10 @@ export function SearchResultsView({
           sinceFilter={sinceFilter}
           untilFilter={untilFilter}
           langFilter={langFilter}
+          hasFilter={hasFilter}
+          excludeFilter={excludeFilter}
+          mentionsFilter={mentionsFilter}
+          domainFilter={domainFilter}
           loading={loading}
           error={error}
           total={postsTotalForBar}
@@ -993,6 +1043,10 @@ export function SearchResultsView({
           onClearSinceFilter={onClearSinceFilter}
           onClearUntilFilter={onClearUntilFilter}
           onClearLangFilter={onClearLangFilter}
+          onRemoveHasFilterItem={onRemoveHasFilterItem}
+          onClearExcludeFilter={onClearExcludeFilter}
+          onClearMentionsFilter={onClearMentionsFilter}
+          onClearDomainFilter={onClearDomainFilter}
           onToggleSaveCurrentSearch={onToggleSaveCurrentSearch}
           onResetAllFilters={onResetAllFilters}
         />
@@ -1008,7 +1062,7 @@ export function SearchResultsView({
           >
             <span className="inline-flex items-center gap-1.5">
               <Info className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-              作者、时间范围或语言筛选仅作用于「动态」分栏，当前分栏按关键词匹配。
+              高级动态筛选（作者、内容类型、提及、域名、排除词、时间或语言）仅作用于「动态」分栏，当前分栏按关键词匹配。
             </span>
             <button
               type="button"
