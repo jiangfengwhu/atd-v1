@@ -15,12 +15,15 @@ import {
   resolveRobotsDirective,
 } from '@/lib/routes';
 import {
+  buildCommunitySeoRouteKey,
   buildPostOembedHref,
   clearCommunitySeoHead,
+  resolveCommunitySeoDescription,
   resolveTopicRssDescriptor,
   type SeoHeadDocumentLike,
   type SeoLinkElementLike,
   type SeoMetaElementLike,
+  type SeoRemovableElementLike,
   syncPrivatePageSeoHead,
   syncSeoHead,
   USER_SEO_PAGE_SIZE,
@@ -34,6 +37,12 @@ interface MockLinkElement extends SeoLinkElementLike {
 interface MockMetaElement extends SeoMetaElementLike {
   contentWrites: number;
   _content: string;
+  _property: string;
+}
+
+interface MockJsonLdScript extends SeoRemovableElementLike {
+  type: string;
+  textContent: string;
 }
 
 function createMockDocument(
@@ -45,16 +54,20 @@ function createMockDocument(
     dataset?: Record<string, string | undefined>;
   }> = [],
   initialMetas: Array<{
-    name: string;
+    name?: string;
+    property?: string;
     content: string;
   }> = [],
+  initialJsonLdScripts: string[] = [],
 ): {
   doc: SeoHeadDocumentLike;
   links: MockLinkElement[];
   metas: MockMetaElement[];
+  jsonLdScripts: MockJsonLdScript[];
 } {
   const links: MockLinkElement[] = [];
   const metas: MockMetaElement[] = [];
+  const jsonLdScripts: MockJsonLdScript[] = [];
 
   const makeLink = (init?: {
     rel?: string;
@@ -98,10 +111,12 @@ function createMockDocument(
 
   const makeMeta = (init?: {
     name?: string;
+    property?: string;
     content?: string;
   }): MockMetaElement => {
     const el: MockMetaElement = {
       name: init?.name ?? '',
+      _property: init?.property ?? '',
       _content: init?.content ?? '',
       contentWrites: 0,
       parentNode: null,
@@ -114,8 +129,18 @@ function createMockDocument(
       },
       getAttribute(name: string): string | null {
         if (name === 'name') return this.name || null;
+        if (name === 'property') return this._property || null;
         if (name === 'content') return this._content || null;
         return null;
+      },
+      setAttribute(name: string, value: string): void {
+        if (name === 'name') {
+          this.name = value;
+        } else if (name === 'property') {
+          this._property = value;
+        } else if (name === 'content') {
+          this.content = value;
+        }
       },
       remove(): void {
         const idx = metas.indexOf(this);
@@ -126,6 +151,20 @@ function createMockDocument(
       },
     };
     return el;
+  };
+
+  const makeJsonLdScript = (textContent: string): MockJsonLdScript => {
+    const script: MockJsonLdScript = {
+      type: 'application/ld+json',
+      textContent,
+      remove(): void {
+        const idx = jsonLdScripts.indexOf(this);
+        if (idx !== -1) {
+          jsonLdScripts.splice(idx, 1);
+        }
+      },
+    };
+    return script;
   };
 
   const head = {
@@ -153,6 +192,9 @@ function createMockDocument(
   for (const item of initialMetas) {
     head.appendChild(makeMeta(item));
   }
+  for (const textContent of initialJsonLdScripts) {
+    jsonLdScripts.push(makeJsonLdScript(textContent));
+  }
 
   function createElement(tagName: 'link'): SeoLinkElementLike;
   function createElement(tagName: 'meta'): SeoMetaElementLike;
@@ -167,9 +209,28 @@ function createMockDocument(
     createElement,
     querySelectorAll(
       selector: string,
-    ): Iterable<SeoLinkElementLike | SeoMetaElementLike> {
+    ): Iterable<
+      SeoLinkElementLike | SeoMetaElementLike | SeoRemovableElementLike
+    > {
       if (selector === 'meta[name="robots"]') {
         return metas.filter((el) => el.name === 'robots');
+      }
+      if (selector === 'meta[name="description"]') {
+        return metas.filter((el) => el.name === 'description');
+      }
+      if (selector === 'meta[property="og:title"]') {
+        return metas.filter((el) => el.getAttribute('property') === 'og:title');
+      }
+      if (selector === 'meta[property="og:description"]') {
+        return metas.filter(
+          (el) => el.getAttribute('property') === 'og:description',
+        );
+      }
+      if (selector === 'meta[property="og:url"]') {
+        return metas.filter((el) => el.getAttribute('property') === 'og:url');
+      }
+      if (selector === 'script[type="application/ld+json"]') {
+        return [...jsonLdScripts];
       }
       if (selector === 'link[rel="canonical"]') {
         return links.filter((el) => el.rel === 'canonical');
@@ -200,7 +261,7 @@ function createMockDocument(
     },
   };
 
-  return { doc, links, metas };
+  return { doc, links, metas, jsonLdScripts };
 }
 
 describe('resolveCanonicalPath extended SEO rules', () => {
@@ -1741,5 +1802,349 @@ describe('filtered profile canonical/pagination/robots and topic RSS gating', ()
         `${testCase.label}: site-wide RSS link must remain`,
       );
     }
+  });
+});
+
+describe('syncSeoHead description, Open Graph, and JSON-LD synchronization', () => {
+  it('supports 3-state sync, deduplication, zero redundant writes, and removal for description and og:* meta tags', () => {
+    const origin = 'https://community.example.com';
+    const { doc, metas } = createMockDocument(
+      [],
+      [
+        { name: 'description', content: '首屏帖子描述' },
+        { name: 'description', content: '重复的首屏帖子描述' },
+        { property: 'og:title', content: '首屏帖子标题 | dev社区' },
+        { property: 'og:title', content: '重复的 OG 标题' },
+        { property: 'og:description', content: '首屏帖子描述' },
+        { property: 'og:url', content: `${origin}/posts/post-1` },
+      ],
+    );
+
+    // 1. undefined preserves existing SSR meta tags while async data loads
+    syncSeoHead(
+      {
+        description: undefined,
+        ogTitle: undefined,
+        ogDescription: undefined,
+        ogUrl: undefined,
+      },
+      doc,
+    );
+    assert.equal(metas.filter((m) => m.name === 'description').length, 2);
+    assert.equal(
+      metas.filter((m) => m.getAttribute('property') === 'og:title').length,
+      2,
+    );
+
+    // 2. matching string deduplicates with zero redundant content writes
+    syncSeoHead(
+      {
+        description: '首屏帖子描述',
+        ogTitle: '首屏帖子标题 | dev社区',
+        ogDescription: '首屏帖子描述',
+        ogUrl: `${origin}/posts/post-1`,
+      },
+      doc,
+    );
+    const descMeta = metas.find((m) => m.name === 'description');
+    const ogTitleMeta = metas.find(
+      (m) => m.getAttribute('property') === 'og:title',
+    );
+    const ogDescMeta = metas.find(
+      (m) => m.getAttribute('property') === 'og:description',
+    );
+    const ogUrlMeta = metas.find(
+      (m) => m.getAttribute('property') === 'og:url',
+    );
+    assert.equal(metas.filter((m) => m.name === 'description').length, 1);
+    assert.equal(
+      metas.filter((m) => m.getAttribute('property') === 'og:title').length,
+      1,
+    );
+    assert.equal(descMeta?.contentWrites, 0);
+    assert.equal(ogTitleMeta?.contentWrites, 0);
+    assert.equal(ogDescMeta?.contentWrites, 0);
+    assert.equal(ogUrlMeta?.contentWrites, 0);
+
+    // 3. SPA route transition updates description and OG tags in place
+    syncSeoHead(
+      {
+        description: 'Alice 的个人简介',
+        ogTitle: 'Alice的主页 - dev社区',
+        ogDescription: 'Alice 的个人简介',
+        ogUrl: `${origin}/users/alice`,
+      },
+      doc,
+    );
+    assert.equal(descMeta?.content, 'Alice 的个人简介');
+    assert.equal(descMeta?.contentWrites, 1);
+    assert.equal(ogTitleMeta?.content, 'Alice的主页 - dev社区');
+    assert.equal(ogTitleMeta?.contentWrites, 1);
+    assert.equal(ogDescMeta?.content, 'Alice 的个人简介');
+    assert.equal(ogDescMeta?.contentWrites, 1);
+    assert.equal(ogUrlMeta?.content, `${origin}/users/alice`);
+    assert.equal(ogUrlMeta?.contentWrites, 1);
+
+    // 4. null removes description and OG tags
+    syncSeoHead(
+      {
+        description: null,
+        ogTitle: null,
+        ogDescription: null,
+        ogUrl: null,
+      },
+      doc,
+    );
+    assert.equal(metas.length, 0);
+
+    // 5. string after null creates fresh meta tags with proper name/property attributes
+    syncSeoHead(
+      {
+        description: '话题 #Rust 动态讨论',
+        ogTitle: '#Rust - dev社区',
+        ogDescription: '话题 #Rust 动态讨论',
+        ogUrl: `${origin}/topics/Rust`,
+      },
+      doc,
+    );
+    assert.equal(metas.length, 4);
+    assert.equal(
+      metas.find((m) => m.name === 'description')?.content,
+      '话题 #Rust 动态讨论',
+    );
+    assert.equal(
+      metas.find((m) => m.getAttribute('property') === 'og:title')?.content,
+      '#Rust - dev社区',
+    );
+    assert.equal(
+      metas.find((m) => m.getAttribute('property') === 'og:description')
+        ?.content,
+      '话题 #Rust 动态讨论',
+    );
+    assert.equal(
+      metas.find((m) => m.getAttribute('property') === 'og:url')?.content,
+      `${origin}/topics/Rust`,
+    );
+  });
+
+  it('preserves SSR JSON-LD on initial hydration and clears stale JSON-LD on cross-route SPA navigation, unmount, and private pages', () => {
+    const origin = 'https://community.example.com';
+    const { doc, metas, jsonLdScripts } = createMockDocument(
+      [{ rel: 'canonical', href: `${origin}/posts/post-1` }],
+      [
+        { name: 'robots', content: DEFAULT_INDEX_ROBOTS },
+        { name: 'description', content: '首屏帖子描述' },
+        { property: 'og:title', content: '首屏帖子 | dev社区' },
+        { property: 'og:description', content: '首屏帖子描述' },
+        { property: 'og:url', content: `${origin}/posts/post-1` },
+      ],
+      [
+        '{"@context":"https://schema.org","@type":"SocialMediaPosting"}',
+        '{"@context":"https://schema.org","@type":"BreadcrumbList"}',
+      ],
+    );
+
+    // 1. Initial hydration on SSR route keeps JSON-LD intact
+    syncSeoHead(
+      {
+        canonicalHref: `${origin}/posts/post-1`,
+        description: '首屏帖子描述',
+        ogTitle: '首屏帖子 | dev社区',
+        ogDescription: '首屏帖子描述',
+        ogUrl: `${origin}/posts/post-1`,
+        clearJsonLd: false,
+      },
+      doc,
+    );
+    assert.equal(jsonLdScripts.length, 2);
+
+    // 2. Cross-route SPA navigation removes all stale JSON-LD scripts
+    syncSeoHead(
+      {
+        canonicalHref: `${origin}/users/alice`,
+        description: 'Alice 的个人简介',
+        ogTitle: 'Alice的主页 - dev社区',
+        ogDescription: 'Alice 的个人简介',
+        ogUrl: `${origin}/users/alice`,
+        clearJsonLd: true,
+      },
+      doc,
+    );
+    assert.equal(jsonLdScripts.length, 0);
+    assert.equal(
+      metas.find((m) => m.getAttribute('property') === 'og:url')?.content,
+      `${origin}/users/alice`,
+    );
+
+    // 3. clearCommunitySeoHead and syncPrivatePageSeoHead clean up description, OG, and JSON-LD
+    const {
+      doc: unmountDoc,
+      metas: unmountMetas,
+      jsonLdScripts: unmountScripts,
+    } = createMockDocument(
+      [{ rel: 'canonical', href: `${origin}/topics/AI` }],
+      [
+        { name: 'robots', content: DEFAULT_INDEX_ROBOTS },
+        { name: 'description', content: 'AI 话题动态' },
+        { property: 'og:title', content: '#AI - dev社区' },
+        { property: 'og:description', content: 'AI 话题动态' },
+        { property: 'og:url', content: `${origin}/topics/AI` },
+      ],
+      ['{"@context":"https://schema.org","@type":"CollectionPage"}'],
+    );
+    clearCommunitySeoHead(unmountDoc);
+    assert.equal(unmountScripts.length, 0);
+    assert.equal(
+      unmountMetas.filter((m) => m.name === 'description').length,
+      0,
+    );
+    assert.equal(
+      unmountMetas.filter((m) => Boolean(m.getAttribute('property'))).length,
+      0,
+    );
+
+    const {
+      doc: privateDoc,
+      metas: privateMetas,
+      jsonLdScripts: privateScripts,
+    } = createMockDocument(
+      [{ rel: 'canonical', href: `${origin}/posts/post-9` }],
+      [
+        { name: 'robots', content: DEFAULT_INDEX_ROBOTS },
+        { name: 'description', content: '旧页面描述' },
+        { property: 'og:title', content: '旧页面标题' },
+        { property: 'og:description', content: '旧页面描述' },
+        { property: 'og:url', content: `${origin}/posts/post-9` },
+      ],
+      ['{"@context":"https://schema.org","@type":"SocialMediaPosting"}'],
+    );
+    syncPrivatePageSeoHead(privateDoc);
+    assert.equal(privateScripts.length, 0);
+    assert.equal(privateMetas.length, 1);
+    assert.equal(privateMetas[0]?.name, 'robots');
+    assert.equal(privateMetas[0]?.content, NOINDEX_ROBOTS);
+  });
+
+  it('resolves route-specific descriptions and logical route keys accurately', () => {
+    assert.equal(
+      resolveCommunitySeoDescription({
+        activeNav: 'feed',
+        siteName: 'dev社区',
+        activeTag: '',
+      }),
+      'dev社区 - 面向开发者的技术交流、实践心得与动态分享社区。',
+    );
+    assert.equal(
+      resolveCommunitySeoDescription({
+        activeNav: 'feed',
+        siteName: 'dev社区',
+        activeTag: 'Rust',
+      }),
+      '在 dev社区 浏览 #Rust 话题下的最新开发者讨论与技术动态。',
+    );
+    assert.equal(
+      resolveCommunitySeoDescription({
+        activeNav: 'post',
+        siteName: 'dev社区',
+        activeTag: '',
+        detailPostMeta: null,
+        fallbackPostContent: null,
+      }),
+      undefined,
+    );
+    assert.equal(
+      resolveCommunitySeoDescription({
+        activeNav: 'post',
+        siteName: 'dev社区',
+        activeTag: '',
+        detailPostMeta: {
+          description: '深入解析 Cloudflare Workers D1 批量查询优化实践。',
+          notFound: false,
+        },
+      }),
+      '深入解析 Cloudflare Workers D1 批量查询优化实践。',
+    );
+    assert.equal(
+      resolveCommunitySeoDescription({
+        activeNav: 'profile',
+        siteName: 'dev社区',
+        activeTag: '',
+        viewingProfileMeta: {
+          nickname: 'Alice',
+          bio: '前端架构师与开源作者',
+          postsCount: 12,
+          followersCount: 88,
+          notFound: false,
+        },
+      }),
+      '前端架构师与开源作者',
+    );
+    assert.equal(
+      resolveCommunitySeoDescription({
+        activeNav: 'profile',
+        siteName: 'dev社区',
+        activeTag: '',
+        viewingProfileMeta: {
+          nickname: 'Bob',
+          bio: '',
+          postsCount: 5,
+          followersCount: 20,
+          notFound: false,
+        },
+      }),
+      'Bob在dev社区的个人主页，共发布 5 条动态，拥有 20 位关注者。',
+    );
+    assert.equal(
+      resolveCommunitySeoDescription({
+        activeNav: 'bookmarks',
+        siteName: 'dev社区',
+        activeTag: '',
+      }),
+      null,
+    );
+
+    const postRouteKey = buildCommunitySeoRouteKey({
+      activeNav: 'post',
+      detailPostId: 'p-1',
+      viewingUserId: null,
+      viewingStarterPackId: null,
+      viewingCuratedListId: null,
+      activeTag: '',
+      activeListId: '',
+      activeQuery: '',
+      authorFilter: '',
+      sinceFilter: '',
+      untilFilter: '',
+      langFilter: '',
+      sort: 'latest',
+      page: 1,
+      topicsPage: 1,
+      starterPacksPage: 1,
+      profilePage: 1,
+      profileHasFilterQuery: false,
+    });
+    const profileRouteKey = buildCommunitySeoRouteKey({
+      activeNav: 'profile',
+      detailPostId: null,
+      viewingUserId: 'alice',
+      viewingStarterPackId: null,
+      viewingCuratedListId: null,
+      activeTag: '',
+      activeListId: '',
+      activeQuery: '',
+      authorFilter: '',
+      sinceFilter: '',
+      untilFilter: '',
+      langFilter: '',
+      sort: 'latest',
+      page: 1,
+      topicsPage: 1,
+      starterPacksPage: 1,
+      profilePage: 1,
+      profileHasFilterQuery: false,
+    });
+    assert.notEqual(postRouteKey, profileRouteKey);
+    assert.equal(postRouteKey, 'post:p-1');
+    assert.equal(profileRouteKey, 'profile:alice:1:0');
   });
 });

@@ -1,11 +1,14 @@
 /**
  * Unified client-side SEO <head> synchronization module.
  *
- * Keeps `meta[name="robots"]`, `link[rel="canonical"]`, `link[rel="prev"]`,
+ * Keeps `meta[name="robots"]`, `meta[name="description"]`,
+ * `meta[property="og:title"]`, `meta[property="og:description"]`,
+ * `meta[property="og:url"]`, `link[rel="canonical"]`, `link[rel="prev"]`,
  * `link[rel="next"]`, topic RSS, user RSS, post oEmbed, and public profile
  * `link[rel="me"]` tags aligned with server-side SSR output
- * (`src/lib/edge-seo.ts`) across hydration and SPA navigations while
- * preserving the site-wide `/rss.xml` and unrelated static `<link>` tags.
+ * (`src/lib/edge-seo.ts`) across hydration and SPA navigations, and clears
+ * stale SSR `<script type="application/ld+json">` nodes on cross-route SPA
+ * transitions while preserving the site-wide `/rss.xml` and static `<link>` tags.
  */
 
 import { type ActiveNav, buildTopicRssHref, NOINDEX_ROBOTS } from './routes';
@@ -68,6 +71,40 @@ export interface SeoHeadSyncOptions {
    */
   oembed?: SeoFeedLinkDescriptor | null;
   /**
+   * Meta description (`meta[name="description"]`):
+   * - `string`: upsert and deduplicate `meta[name="description"]`
+   * - `null`: remove all `meta[name="description"]`
+   * - `undefined`: defer (leave existing SSR description untouched while async data loads)
+   */
+  description?: string | null;
+  /**
+   * Open Graph title (`meta[property="og:title"]`):
+   * - `string`: upsert and deduplicate `meta[property="og:title"]`
+   * - `null`: remove all `meta[property="og:title"]`
+   * - `undefined`: defer (leave existing SSR og:title untouched while async data loads)
+   */
+  ogTitle?: string | null;
+  /**
+   * Open Graph description (`meta[property="og:description"]`):
+   * - `string`: upsert and deduplicate `meta[property="og:description"]`
+   * - `null`: remove all `meta[property="og:description"]`
+   * - `undefined`: defer (leave existing SSR og:description untouched while async data loads)
+   */
+  ogDescription?: string | null;
+  /**
+   * Open Graph URL (`meta[property="og:url"]`):
+   * - `string`: upsert and deduplicate `meta[property="og:url"]`
+   * - `null`: remove all `meta[property="og:url"]`
+   * - `undefined`: defer (leave existing SSR og:url untouched while async data loads)
+   */
+  ogUrl?: string | null;
+  /**
+   * Stale structured data cleanup (`script[type="application/ld+json"]`):
+   * - `true`: remove all existing JSON-LD script elements (e.g. after cross-route SPA navigation)
+   * - `false` / `undefined`: preserve initial SSR JSON-LD scripts
+   */
+  clearJsonLd?: boolean;
+  /**
    * Public profile `link[rel="me"]` URLs:
    * - `readonly string[]`: reconcile unique non-empty URLs
    * - `null`: remove all `link[rel="me"]`
@@ -92,6 +129,11 @@ export interface SeoMetaElementLike {
   content: string;
   parentNode: unknown;
   getAttribute(name: string): string | null;
+  setAttribute?(name: string, value: string): void;
+  remove(): void;
+}
+
+export interface SeoRemovableElementLike {
   remove(): void;
 }
 
@@ -181,6 +223,17 @@ function isSeoMetaElementLike(node: unknown): node is SeoMetaElementLike {
   );
 }
 
+function isSeoRemovableElementLike(
+  node: unknown,
+): node is SeoRemovableElementLike {
+  return (
+    typeof node === 'object' &&
+    node !== null &&
+    'remove' in node &&
+    typeof node.remove === 'function'
+  );
+}
+
 function queryLinks<
   TLink extends SeoLinkElementLike,
   TMeta extends SeoMetaElementLike,
@@ -205,16 +258,17 @@ function queryMetas<
   );
 }
 
-function syncRobotsMeta<
+function syncNameMeta<
   TLink extends SeoLinkElementLike,
   TMeta extends SeoMetaElementLike,
 >(
   doc: SeoHeadDocumentLike<TLink, TMeta>,
-  robots: string | null | undefined,
+  name: 'robots' | 'description',
+  content: string | null | undefined,
 ): void {
-  if (robots === undefined) return;
-  const existing = queryMetas(doc, 'meta[name="robots"]');
-  if (robots === null) {
+  if (content === undefined) return;
+  const existing = queryMetas(doc, `meta[name="${name}"]`);
+  if (content === null) {
     for (const meta of existing) {
       meta.remove();
     }
@@ -228,18 +282,73 @@ function syncRobotsMeta<
     created = doc.createElement('meta');
     primary = created;
   }
-  if (primary.name !== 'robots') {
-    primary.name = 'robots';
+  if (primary.name !== name) {
+    primary.name = name;
   }
   const currentContent = primary.getAttribute('content') ?? primary.content;
-  if (currentContent !== robots && primary.content !== robots) {
-    primary.content = robots;
+  if (currentContent !== content && primary.content !== content) {
+    primary.content = content;
   }
   if (created && !created.parentNode) {
     doc.head.appendChild(created);
   }
   for (const extra of existing.slice(1)) {
     extra.remove();
+  }
+}
+
+function syncPropertyMeta<
+  TLink extends SeoLinkElementLike,
+  TMeta extends SeoMetaElementLike,
+>(
+  doc: SeoHeadDocumentLike<TLink, TMeta>,
+  property: 'og:title' | 'og:description' | 'og:url',
+  content: string | null | undefined,
+): void {
+  if (content === undefined) return;
+  const existing = queryMetas(doc, `meta[property="${property}"]`);
+  if (content === null) {
+    for (const meta of existing) {
+      meta.remove();
+    }
+    return;
+  }
+  let primary: SeoMetaElementLike;
+  let created: TMeta | null = null;
+  if (existing[0]) {
+    primary = existing[0];
+  } else {
+    created = doc.createElement('meta');
+    primary = created;
+  }
+  if (primary.getAttribute('property') !== property) {
+    primary.setAttribute?.('property', property);
+  }
+  const currentContent = primary.getAttribute('content') ?? primary.content;
+  if (currentContent !== content && primary.content !== content) {
+    primary.content = content;
+  }
+  if (created && !created.parentNode) {
+    doc.head.appendChild(created);
+  }
+  for (const extra of existing.slice(1)) {
+    extra.remove();
+  }
+}
+
+function clearJsonLdScripts<
+  TLink extends SeoLinkElementLike,
+  TMeta extends SeoMetaElementLike,
+>(
+  doc: SeoHeadDocumentLike<TLink, TMeta>,
+  clearJsonLd: boolean | undefined,
+): void {
+  if (!clearJsonLd) return;
+  const scripts = Array.from(
+    doc.querySelectorAll('script[type="application/ld+json"]'),
+  ).filter(isSeoRemovableElementLike);
+  for (const script of scripts) {
+    script.remove();
   }
 }
 
@@ -475,11 +584,239 @@ export function resolveTopicRssDescriptor(
   return options.hasNonIndexableFeedFilter ? undefined : null;
 }
 
+export function truncateSeoText(text: string, maxLength = 160): string {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+  if (normalized.length <= maxLength) return normalized;
+  return `${normalized.slice(0, Math.max(1, maxLength - 3)).trimEnd()}...`;
+}
+
+export interface CommunitySeoDescriptionOptions {
+  activeNav: ActiveNav;
+  siteName: string;
+  activeTag: string;
+  detailPostMeta?: {
+    description?: string | null;
+    notFound: boolean;
+  } | null;
+  fallbackPostContent?: string | null;
+  viewingProfileMeta?: {
+    nickname: string | null;
+    bio?: string;
+    postsCount?: number;
+    followersCount?: number;
+    isPrivate?: boolean;
+    notFound: boolean;
+  } | null;
+  fallbackProfileNickname?: string | null;
+  fallbackProfileBio?: string | null;
+  starterPackMeta?: {
+    title?: string;
+    description?: string;
+    creatorNickname?: string;
+    membersCount?: number;
+    notFound?: boolean;
+  } | null;
+  curatedListMeta?: {
+    name?: string;
+    description?: string;
+    creatorNickname?: string;
+    membersCount?: number;
+    subscribersCount?: number;
+    notFound?: boolean;
+  } | null;
+}
+
+/**
+ * Resolves the 3-state `meta[name="description"]` content for CommunityPage routes:
+ * - `string`: set/update description for the active route
+ * - `null`: remove stale public description on personal/private routes
+ * - `undefined`: defer while async route metadata is still loading
+ */
+export function resolveCommunitySeoDescription(
+  options: CommunitySeoDescriptionOptions,
+): string | null | undefined {
+  const {
+    activeNav,
+    siteName,
+    activeTag,
+    detailPostMeta,
+    fallbackPostContent,
+    viewingProfileMeta,
+    fallbackProfileNickname,
+    fallbackProfileBio,
+    starterPackMeta,
+    curatedListMeta,
+  } = options;
+
+  if (activeNav === 'post') {
+    if (detailPostMeta?.notFound) {
+      return '您访问的动态不存在或已被删除。';
+    }
+    const raw = detailPostMeta?.description ?? fallbackPostContent ?? null;
+    if (raw === null) return undefined;
+    const preview = truncateSeoText(raw, 160);
+    return preview || `${siteName} 社区动态详情。`;
+  }
+
+  if (activeNav === 'profile') {
+    if (viewingProfileMeta?.notFound) {
+      return '您访问的用户不存在或已被删除。';
+    }
+    if (viewingProfileMeta?.nickname) {
+      const bio = truncateSeoText(viewingProfileMeta.bio ?? '', 160);
+      if (bio) return bio;
+      if (viewingProfileMeta.isPrivate) {
+        return `${viewingProfileMeta.nickname}在${siteName}的个人主页。`;
+      }
+      const statsParts: string[] = [];
+      if (typeof viewingProfileMeta.postsCount === 'number') {
+        statsParts.push(`共发布 ${viewingProfileMeta.postsCount} 条动态`);
+      }
+      if (typeof viewingProfileMeta.followersCount === 'number') {
+        statsParts.push(`拥有 ${viewingProfileMeta.followersCount} 位关注者`);
+      }
+      return statsParts.length > 0
+        ? `${viewingProfileMeta.nickname}在${siteName}的个人主页，${statsParts.join('，')}。`
+        : `${viewingProfileMeta.nickname}在${siteName}的个人主页。`;
+    }
+    if (fallbackProfileNickname) {
+      const bio = truncateSeoText(fallbackProfileBio ?? '', 160);
+      return bio || `${fallbackProfileNickname}在${siteName}的个人主页。`;
+    }
+    return undefined;
+  }
+
+  if (activeNav === 'starter_pack') {
+    if (starterPackMeta?.notFound) {
+      return '您访问的关注包不存在或已被删除。';
+    }
+    if (!starterPackMeta?.title) return undefined;
+    const creator = starterPackMeta.creatorNickname?.trim() || '社区创作者';
+    const membersCount = starterPackMeta.membersCount ?? 0;
+    const rawDescription = starterPackMeta.description?.trim()
+      ? `${starterPackMeta.description.trim()}（由 ${creator} 推荐，共 ${membersCount} 位创作者）`
+      : `由 ${creator} 整理的推荐关注包，包含 ${membersCount} 位值得关注的创作者，支持一键全部关注。`;
+    return truncateSeoText(rawDescription, 160);
+  }
+
+  if (activeNav === 'curated_list') {
+    if (curatedListMeta?.notFound) {
+      return '您访问的策展列表不存在或已被删除。';
+    }
+    if (!curatedListMeta?.name) return undefined;
+    const creator = curatedListMeta.creatorNickname?.trim() || '社区创作者';
+    const membersCount = curatedListMeta.membersCount ?? 0;
+    const subscribersPart =
+      typeof curatedListMeta.subscribersCount === 'number'
+        ? ` · ${curatedListMeta.subscribersCount} 人订阅`
+        : '';
+    const rawDescription = curatedListMeta.description?.trim()
+      ? `${curatedListMeta.description.trim()}（由 ${creator} 策展 · ${membersCount} 位成员${subscribersPart}）`
+      : `由 ${creator} 策展的创作者列表，包含 ${membersCount} 位成员${subscribersPart}。`;
+    return truncateSeoText(rawDescription, 160);
+  }
+
+  if (activeNav === 'topics') {
+    return `浏览 ${siteName} 热门技术话题与分类目录，发现更多开发者讨论与精选动态。`;
+  }
+
+  if (activeNav === 'starter_packs') {
+    return `发现 ${siteName} 社区推荐关注包，一键关注各领域优质开发者与创作者。`;
+  }
+
+  if (activeNav === 'moderation_list') {
+    return `${siteName} 公开治理名单详情页。`;
+  }
+
+  if (activeNav === 'not_found') {
+    return '您访问的页面不存在或已被删除。';
+  }
+
+  if (
+    activeNav === 'bookmarks' ||
+    activeNav === 'notifications' ||
+    activeNav === 'messages'
+  ) {
+    return null;
+  }
+
+  const trimmedTag = activeTag.trim();
+  if (trimmedTag) {
+    return `在 ${siteName} 浏览 #${trimmedTag} 话题下的最新开发者讨论与技术动态。`;
+  }
+
+  return `${siteName} - 面向开发者的技术交流、实践心得与动态分享社区。`;
+}
+
+export interface CommunitySeoRouteKeyOptions {
+  activeNav: ActiveNav;
+  detailPostId: string | null;
+  viewingUserId: string | null;
+  viewingStarterPackId: string | null;
+  viewingCuratedListId: string | null;
+  activeTag: string;
+  activeListId: string;
+  activeQuery: string;
+  authorFilter: string;
+  sinceFilter: string;
+  untilFilter: string;
+  langFilter: string;
+  sort: string;
+  page: number;
+  topicsPage: number;
+  starterPacksPage: number;
+  profilePage: number;
+  profileHasFilterQuery: boolean;
+}
+
+/**
+ * Builds a stable logical route key for detecting cross-route SPA navigation
+ * away from the initial SSR landing page (used to gate JSON-LD cleanup).
+ */
+export function buildCommunitySeoRouteKey(
+  options: CommunitySeoRouteKeyOptions,
+): string {
+  switch (options.activeNav) {
+    case 'post':
+      return `post:${options.detailPostId ?? ''}`;
+    case 'profile':
+      return `profile:${options.viewingUserId ?? 'me'}:${options.profilePage}:${options.profileHasFilterQuery ? '1' : '0'}`;
+    case 'starter_pack':
+      return `starter_pack:${options.viewingStarterPackId ?? ''}`;
+    case 'curated_list':
+      return `curated_list:${options.viewingCuratedListId ?? ''}`;
+    case 'topics':
+      return `topics:${options.topicsPage}`;
+    case 'starter_packs':
+      return `starter_packs:${options.starterPacksPage}`;
+    case 'feed':
+      return [
+        'feed',
+        options.activeTag.trim(),
+        options.activeListId.trim(),
+        options.activeQuery.trim(),
+        options.authorFilter.trim(),
+        options.sinceFilter.trim(),
+        options.untilFilter.trim(),
+        options.langFilter.trim(),
+        options.sort,
+        String(options.page),
+      ].join(':');
+    default:
+      return options.activeNav;
+  }
+}
+
 function syncSeoHeadWithDocument<
   TLink extends SeoLinkElementLike,
   TMeta extends SeoMetaElementLike,
 >(options: SeoHeadSyncOptions, doc: SeoHeadDocumentLike<TLink, TMeta>): void {
-  syncRobotsMeta(doc, options.robots);
+  syncNameMeta(doc, 'robots', options.robots);
+  syncNameMeta(doc, 'description', options.description);
+  syncPropertyMeta(doc, 'og:title', options.ogTitle);
+  syncPropertyMeta(doc, 'og:description', options.ogDescription);
+  syncPropertyMeta(doc, 'og:url', options.ogUrl);
   syncRelHrefLink(doc, 'canonical', options.canonicalHref);
   syncRelHrefLink(doc, 'prev', options.prevHref);
   syncRelHrefLink(doc, 'next', options.nextHref);
@@ -487,6 +824,7 @@ function syncSeoHeadWithDocument<
   syncRssLink(doc, 'user', isUserRssLink, options.userRss);
   syncOembedLink(doc, options.oembed);
   syncRelMeLinks(doc, options.relMeUrls);
+  clearJsonLdScripts(doc, options.clearJsonLd);
 }
 
 export function syncSeoHead(
@@ -520,6 +858,10 @@ export function clearCommunitySeoHead<
   TMeta extends SeoMetaElementLike = HTMLMetaElement,
 >(doc?: SeoHeadDocumentLike<TLink, TMeta>): void {
   const options: SeoHeadSyncOptions = {
+    description: null,
+    ogTitle: null,
+    ogDescription: null,
+    ogUrl: null,
     canonicalHref: null,
     prevHref: null,
     nextHref: null,
@@ -527,6 +869,7 @@ export function clearCommunitySeoHead<
     userRss: null,
     oembed: null,
     relMeUrls: null,
+    clearJsonLd: true,
   };
   if (doc) {
     syncSeoHead(options, doc);
@@ -548,6 +891,10 @@ export function syncPrivatePageSeoHead<
 >(doc?: SeoHeadDocumentLike<TLink, TMeta>): void {
   const options: SeoHeadSyncOptions = {
     robots: NOINDEX_ROBOTS,
+    description: null,
+    ogTitle: null,
+    ogDescription: null,
+    ogUrl: null,
     canonicalHref: null,
     prevHref: null,
     nextHref: null,
@@ -555,6 +902,7 @@ export function syncPrivatePageSeoHead<
     userRss: null,
     oembed: null,
     relMeUrls: null,
+    clearJsonLd: true,
   };
   if (doc) {
     syncSeoHead(options, doc);
