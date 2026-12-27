@@ -189,6 +189,7 @@ test.describe('Cross-view safety sync & global privacy lists', () => {
       await page.getByTestId('settings-nav-privacy').click();
       const safetySection = page.getByTestId('settings-section-privacy');
       await expect(safetySection).toBeVisible();
+      await safetySection.getByTestId('safety-group-filtering').click();
       await safetySection.getByTestId('safety-tab-blocks').click();
       await expect(safetySection).toContainText(userB.nickname);
       await page.screenshot({ path: '/tmp/global-safety-lists-dialog.png' });
@@ -279,6 +280,7 @@ test.describe('Cross-view safety sync & global privacy lists', () => {
       await page.getByTestId('settings-nav-privacy').click();
       const safetySection = page.getByTestId('settings-section-privacy');
       await expect(safetySection).toBeVisible();
+      await safetySection.getByTestId('safety-group-filtering').click();
       await safetySection.getByTestId('safety-tab-blocks').click();
       await expect(safetySection).toContainText(userB.nickname);
       await safetySection.getByRole('button', { name: '解除拉黑' }).click();

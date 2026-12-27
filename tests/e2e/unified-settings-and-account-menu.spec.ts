@@ -170,10 +170,13 @@ test.describe
         await expect(page.getByTestId('safety-tab-privacy')).toBeVisible({
           timeout: 10_000,
         });
+        await page.getByTestId('safety-group-filtering').click();
         await expect(page.getByTestId('safety-tab-blocks')).toBeVisible();
         await expect(page.getByTestId('safety-tab-mutes')).toBeVisible();
         await expect(page.getByTestId('safety-tab-words')).toBeVisible();
         await expect(page.getByTestId('safety-tab-threads')).toBeVisible();
+        await expect(page.getByTestId('safety-tab-hidden-posts')).toBeVisible();
+        await page.getByTestId('safety-group-account-privacy').click();
         await expect(
           page.getByTestId('accessibility-preferences-card'),
         ).toHaveCount(0);

@@ -177,17 +177,33 @@ describe('Hidden posts frontend sync, menu, PostCard placeholder, and SafetyList
     );
   });
 
-  it('renders safety-tab-hidden-posts alongside safety-tab-reports in SafetyListsPanel', () => {
-    const markup = renderToStaticMarkup(
+  it('renders safety-tab-hidden-posts in filtering group and safety-tab-reports in governance group', () => {
+    const filteringMarkup = renderToStaticMarkup(
       React.createElement(SafetyListsPanel, {
         active: false,
         initialTab: 'hidden_posts',
       }),
     );
-    assert.ok(markup.includes('data-testid="safety-tab-hidden-posts"'));
-    assert.ok(markup.includes('已隐藏动态'));
-    assert.ok(markup.includes('data-testid="safety-tab-reports"'));
-    assert.ok(markup.includes('data-testid="safety-tab-threads"'));
-    assert.ok(markup.includes('data-testid="hidden-posts-empty"'));
+    assert.ok(filteringMarkup.includes('data-testid="safety-group-filtering"'));
+    assert.ok(
+      filteringMarkup.includes('data-testid="safety-group-governance"'),
+    );
+    assert.ok(
+      filteringMarkup.includes('data-testid="safety-tab-hidden-posts"'),
+    );
+    assert.ok(filteringMarkup.includes('已隐藏动态'));
+    assert.ok(filteringMarkup.includes('data-testid="safety-tab-threads"'));
+    assert.ok(filteringMarkup.includes('data-testid="hidden-posts-empty"'));
+
+    const governanceMarkup = renderToStaticMarkup(
+      React.createElement(SafetyListsPanel, {
+        active: false,
+        initialTab: 'reports',
+      }),
+    );
+    assert.ok(governanceMarkup.includes('data-testid="safety-tab-reports"'));
+    assert.ok(
+      governanceMarkup.includes('data-testid="safety-tab-moderation-lists"'),
+    );
   });
 });
