@@ -171,6 +171,7 @@ interface SeoPostDetailRow {
   language?: string | null;
   likes_count: number;
   comments_count: number;
+  visible_comments_count?: number | null;
   created_at: string;
   updated_at: string | null;
   edited_at: string | null;
@@ -1287,7 +1288,9 @@ export async function buildPostSeoDocument(
     db
       .prepare(
         `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
-                p.language, p.likes_count, p.comments_count, p.created_at,
+                p.language, p.likes_count, p.comments_count,
+                (SELECT COUNT(*) FROM comments vc WHERE vc.post_id = p.id AND vc.hidden_by_author = 0) AS visible_comments_count,
+                p.created_at,
                 p.updated_at, p.edited_at, p.visibility, p.quoted_post_id,
                 qp.id AS quoted_id,
                 qp.content AS quoted_content,
@@ -1327,8 +1330,9 @@ export async function buildPostSeoDocument(
          FROM comments c
          JOIN users u ON u.id = c.author_id
          WHERE c.post_id = ?
+           AND c.hidden_by_author = 0
            AND u.status = 'active'
-         ORDER BY c.created_at ASC
+         ORDER BY c.created_at ASC, c.id ASC
          LIMIT 15`,
       )
       .bind(postId),
@@ -1389,6 +1393,11 @@ export async function buildPostSeoDocument(
   }
 
   const comments = (commentsResult?.results ?? []) as SeoPostCommentRow[];
+  const visibleCommentsCount =
+    typeof post.visible_comments_count === 'number' &&
+    Number.isFinite(post.visible_comments_count)
+      ? Math.max(0, post.visible_comments_count)
+      : post.comments_count;
   const tags = parseTagsJson(post.tags_json);
   const normalizedTags = tags.map((tag) => tag.trim()).filter(Boolean);
   const tagOrderMap = new Map<string, number>();
@@ -1486,7 +1495,7 @@ export async function buildPostSeoDocument(
       {
         '@type': 'InteractionCounter',
         interactionType: 'https://schema.org/CommentAction',
-        userInteractionCount: post.comments_count,
+        userInteractionCount: visibleCommentsCount,
       },
     ],
   };
@@ -1644,7 +1653,7 @@ export async function buildPostSeoDocument(
       comments.length > 0
         ? [
             '<section aria-label="评论列表">',
-            `<h2>评论（${post.comments_count}）</h2>`,
+            `<h2>评论（${visibleCommentsCount}）</h2>`,
             '<ul>',
             ...comments.map(
               (comment) =>
@@ -1689,7 +1698,7 @@ export async function buildPostSeoDocument(
       quotedPostHtml,
       imageHtml,
       renderTagsHtml(tags, indexableTags),
-      `<p>${post.likes_count} 赞 · ${post.comments_count} 评论</p>`,
+      `<p>${post.likes_count} 赞 · ${visibleCommentsCount} 评论</p>`,
       '</article>',
       commentsHtml,
       relatedPostsHtml,
