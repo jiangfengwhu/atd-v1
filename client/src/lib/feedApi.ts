@@ -311,6 +311,7 @@ export const createPost = (payload: {
   tags?: string[];
   contentWarning?: string;
   isSensitive?: boolean;
+  hideLinkPreview?: boolean;
   quotedPostId?: string;
   replyPolicy?: ReplyPolicy;
   quotePolicy?: QuotePolicy;
@@ -331,6 +332,7 @@ export const createThread = (payload: {
     tags?: string[];
     contentWarning?: string;
     isSensitive?: boolean;
+    hideLinkPreview?: boolean;
     quotedPostId?: string;
     language?: PostLanguageCode | null;
     poll?: CreatePollPayload;
@@ -368,6 +370,7 @@ export const updatePost = (
     tags?: string[];
     contentWarning?: string;
     isSensitive?: boolean;
+    hideLinkPreview?: boolean;
     replyPolicy?: ReplyPolicy;
     quotePolicy?: QuotePolicy;
     language?: PostLanguageCode | null;

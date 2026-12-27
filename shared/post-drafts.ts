@@ -57,6 +57,7 @@ export interface ThreadPostDraftItem {
   cwEnabled?: boolean;
   contentWarning?: string;
   isSensitive?: boolean;
+  hideLinkPreview?: boolean;
 }
 
 export interface ThreadPostDraftItemInput {
@@ -72,6 +73,7 @@ export interface ThreadPostDraftItemInput {
   cwEnabled?: boolean;
   contentWarning?: string;
   isSensitive?: boolean;
+  hideLinkPreview?: boolean;
 }
 
 export interface PostDraft {
@@ -83,6 +85,7 @@ export interface PostDraft {
   cwEnabled?: boolean;
   contentWarning?: string;
   isSensitive?: boolean;
+  hideLinkPreview?: boolean;
   visibility?: PostDraftVisibility;
   replyPolicy?: PostDraftReplyPolicy;
   quotePolicy?: PostDraftQuotePolicy;
@@ -104,6 +107,7 @@ export interface PostDraftInput {
   cwEnabled?: boolean;
   contentWarning?: string;
   isSensitive?: boolean;
+  hideLinkPreview?: boolean;
   visibility?: string;
   replyPolicy?: string;
   quotePolicy?: string;
@@ -233,12 +237,14 @@ function sanitizeThreadDraftItems(rawPosts: unknown): ThreadPostDraftItem[] {
     const cwEnabled = Boolean(rec.cwEnabled) || rawCw.trim().length > 0;
     const contentWarning = cwEnabled ? rawCw : '';
     const isSensitive = Boolean(rec.isSensitive);
+    const hideLinkPreview = Boolean(rec.hideLinkPreview);
     out.push({
       content: rec.content.slice(0, MAX_DRAFT_CONTENT_LENGTH),
       dismissedImageUrls: sanitizeDismissedImageUrls(rec.dismissedImageUrls),
       ...(poll ? { poll } : {}),
       ...(cwEnabled ? { cwEnabled: true, contentWarning } : {}),
       ...(isSensitive ? { isSensitive: true } : {}),
+      ...(hideLinkPreview ? { hideLinkPreview: true } : {}),
     });
   }
   return out;
@@ -264,7 +270,8 @@ export function hasPostDraftContent(
         Boolean(p?.cwEnabled) ||
         (typeof p?.contentWarning === 'string' &&
           p.contentWarning.trim().length > 0) ||
-        Boolean(p?.isSensitive),
+        Boolean(p?.isSensitive) ||
+        Boolean(p?.hideLinkPreview),
     )
   ) {
     return true;
@@ -280,6 +287,9 @@ export function hasPostDraftContent(
     return true;
   }
   if (draft.isSensitive) {
+    return true;
+  }
+  if (draft.hideLinkPreview) {
     return true;
   }
   const visibility = sanitizeVisibility(draft.visibility);
@@ -314,6 +324,7 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
   const topCwEnabled = Boolean(record.cwEnabled) || topRawCw.trim().length > 0;
   const topContentWarning = topCwEnabled ? topRawCw : '';
   const topIsSensitive = Boolean(record.isSensitive);
+  const topHideLinkPreview = Boolean(record.hideLinkPreview);
 
   let posts: ThreadPostDraftItem[];
   let activeIndex = 0;
@@ -329,6 +340,8 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
       ? (first.contentWarning ?? '')
       : topContentWarning;
     const mergedIsSensitive = Boolean(first.isSensitive) || topIsSensitive;
+    const mergedHideLinkPreview =
+      Boolean(first.hideLinkPreview) || topHideLinkPreview;
     posts[0] = {
       content: first.content,
       dismissedImageUrls: first.dismissedImageUrls,
@@ -337,6 +350,7 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
         ? { cwEnabled: true, contentWarning: mergedContentWarning }
         : {}),
       ...(mergedIsSensitive ? { isSensitive: true } : {}),
+      ...(mergedHideLinkPreview ? { hideLinkPreview: true } : {}),
     };
 
     const rawActive =
@@ -360,6 +374,7 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
           ? { cwEnabled: true, contentWarning: topContentWarning }
           : {}),
         ...(topIsSensitive ? { isSensitive: true } : {}),
+        ...(topHideLinkPreview ? { hideLinkPreview: true } : {}),
       },
     ];
     activeIndex = 0;
@@ -372,6 +387,7 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
   const cwEnabled = Boolean(primary.cwEnabled);
   const contentWarning = cwEnabled ? (primary.contentWarning ?? '') : '';
   const isSensitive = Boolean(primary.isSensitive);
+  const hideLinkPreview = Boolean(primary.hideLinkPreview);
   const visibility = sanitizeVisibility(record.visibility);
   const replyPolicy = sanitizeReplyPolicy(record.replyPolicy);
   const quotePolicy = sanitizeQuotePolicy(record.quotePolicy);
@@ -388,6 +404,7 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
     ...(poll ? { poll } : {}),
     ...(cwEnabled ? { cwEnabled: true, contentWarning } : {}),
     ...(isSensitive ? { isSensitive: true } : {}),
+    ...(hideLinkPreview ? { hideLinkPreview: true } : {}),
     ...(visibility ? { visibility } : {}),
     ...(replyPolicy !== 'everyone' ? { replyPolicy } : {}),
     ...(quotePolicy !== 'everyone' ? { quotePolicy } : {}),

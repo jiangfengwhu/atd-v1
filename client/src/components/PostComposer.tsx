@@ -1,4 +1,3 @@
-import { extractHashtagsFromContent } from '@shared/hashtags';
 import {
   isDefaultImageFocus,
   normalizeImageFocus,
@@ -12,10 +11,8 @@ import {
 } from '@shared/languages';
 import {
   AlertTriangle,
-  ArrowUpRight,
   BarChart3,
   Globe,
-  Hash,
   ImagePlus,
   Loader2,
   Plus,
@@ -111,9 +108,14 @@ import {
   extractUrlsFromContent,
   formatPastedTextWithUrls,
   isLikelyImageUrl,
-  parseUrlMeta,
 } from '@/lib/urlParser';
 import { cn } from '@/lib/utils';
+
+const LazyComposerLinkPreviewControl = React.lazy(() =>
+  import('@/components/ComposerLinkPreviewControl').then((m) => ({
+    default: m.ComposerLinkPreviewControl,
+  })),
+);
 
 const MAX_POST_IMAGES = 4;
 const MAX_UPLOAD_CONCURRENCY = 2;
@@ -151,130 +153,106 @@ const IDLE_COMBOBOX_ARIA_PROPS: ComboboxAriaProps = {
   'aria-activedescendant': undefined,
 };
 
-let scheduledPostsApiPromise: Promise<
-  typeof import('@/lib/scheduledPostsApi')
-> | null = null;
-function loadScheduledPostsApi() {
-  if (!scheduledPostsApiPromise) {
-    scheduledPostsApiPromise = import('@/lib/scheduledPostsApi').catch(
-      (err) => {
-        scheduledPostsApiPromise = null;
+function createCachedLoader<T>(loader: () => Promise<T>): () => Promise<T> {
+  let promise: Promise<T> | null = null;
+  return () => {
+    if (!promise) {
+      promise = loader().catch((err) => {
+        promise = null;
         throw err;
-      },
-    );
-  }
-  return scheduledPostsApiPromise;
+      });
+    }
+    return promise;
+  };
 }
 
-let draftCloudSyncPromise: Promise<
-  typeof import('@/lib/draftCloudSync')
-> | null = null;
-function loadDraftCloudSync() {
-  if (!draftCloudSyncPromise) {
-    draftCloudSyncPromise = import('@/lib/draftCloudSync').catch((err) => {
-      draftCloudSyncPromise = null;
-      throw err;
-    });
-  }
-  return draftCloudSyncPromise;
-}
+const loadScheduledPostsApi = createCachedLoader(
+  () => import('@/lib/scheduledPostsApi'),
+);
+const loadDraftCloudSync = createCachedLoader(
+  () => import('@/lib/draftCloudSync'),
+);
+const loadDraftsApi = createCachedLoader(() => import('@/lib/draftsApi'));
 
-let draftsApiPromise: Promise<typeof import('@/lib/draftsApi')> | null = null;
-function loadDraftsApi() {
-  if (!draftsApiPromise) {
-    draftsApiPromise = import('@/lib/draftsApi').catch((err) => {
-      draftsApiPromise = null;
-      throw err;
-    });
-  }
-  return draftsApiPromise;
+function lazyNamed<T extends Record<string, unknown>, K extends keyof T>(
+  loader: () => Promise<T>,
+  key: K,
+): React.LazyExoticComponent<
+  T[K] extends React.ComponentType<infer P> ? React.ComponentType<P> : never
+> {
+  return React.lazy(() =>
+    loader().then((m) => ({
+      default: m[key] as T[K] extends React.ComponentType<infer P>
+        ? React.ComponentType<P>
+        : never,
+    })),
+  );
 }
 
 const loadComposerPollEditor = () => import('@/components/ComposerPollEditor');
-const LazyComposerPollEditor = React.lazy(() =>
-  loadComposerPollEditor().then((m) => ({
-    default: m.ComposerPollEditor,
-  })),
+const LazyComposerPollEditor = lazyNamed(
+  loadComposerPollEditor,
+  'ComposerPollEditor',
 );
 
 const loadComposerDraftsPanel = () =>
   import('@/components/ComposerDraftsPanel');
-const LazyComposerDraftStatusBar = React.lazy(() =>
-  loadComposerDraftsPanel().then((mod) => ({
-    default: mod.ComposerDraftStatusBar,
-  })),
+const LazyComposerDraftStatusBar = lazyNamed(
+  loadComposerDraftsPanel,
+  'ComposerDraftStatusBar',
 );
-const LazyComposerDraftConflictBanner = React.lazy(() =>
-  loadComposerDraftsPanel().then((m) => ({
-    default: m.ComposerDraftConflictBanner,
-  })),
+const LazyComposerDraftConflictBanner = lazyNamed(
+  loadComposerDraftsPanel,
+  'ComposerDraftConflictBanner',
 );
-const LazyComposerDraftsDrawer = React.lazy(() =>
-  loadComposerDraftsPanel().then((m) => ({
-    default: m.ComposerDraftsDrawer,
-  })),
+const LazyComposerDraftsDrawer = lazyNamed(
+  loadComposerDraftsPanel,
+  'ComposerDraftsDrawer',
 );
 
 const loadComposerMediaSection = () =>
   import('@/components/ComposerMediaSection');
-const LazyComposerMediaSection = React.lazy(() =>
-  loadComposerMediaSection().then((m) => ({
-    default: m.ComposerMediaSection,
-  })),
+const LazyComposerMediaSection = lazyNamed(
+  loadComposerMediaSection,
+  'ComposerMediaSection',
 );
 
-let scheduledPostsUtilsPromise: Promise<
-  typeof import('@/lib/scheduledPosts')
-> | null = null;
-function loadScheduledPostsUtils() {
-  if (!scheduledPostsUtilsPromise) {
-    scheduledPostsUtilsPromise = import('@/lib/scheduledPosts').catch((err) => {
-      scheduledPostsUtilsPromise = null;
-      throw err;
-    });
-  }
-  return scheduledPostsUtilsPromise;
-}
+const loadScheduledPostsUtils = createCachedLoader(
+  () => import('@/lib/scheduledPosts'),
+);
 
 const loadComposerAutocompleteController = () =>
   import('@/components/ComposerAutocompleteController');
-const LazyComposerAutocompleteController = React.lazy(() =>
-  loadComposerAutocompleteController().then((m) => ({
-    default: m.ComposerAutocompleteController,
-  })),
+const LazyComposerAutocompleteController = lazyNamed(
+  loadComposerAutocompleteController,
+  'ComposerAutocompleteController',
 );
-const LazyComposerMentionPreview = React.lazy(() =>
-  loadComposerAutocompleteController().then((m) => ({
-    default: m.ComposerMentionPreview,
-  })),
+const LazyComposerMentionPreview = lazyNamed(
+  loadComposerAutocompleteController,
+  'ComposerMentionPreview',
 );
 
 const loadComposerSecondaryPanels = () =>
   import('@/components/ComposerSecondaryPanels');
-const LazyComposerCollapsedThreadCard = React.lazy(() =>
-  loadComposerSecondaryPanels().then((m) => ({
-    default: m.ComposerCollapsedThreadCard,
-  })),
+const LazyComposerCollapsedThreadCard = lazyNamed(
+  loadComposerSecondaryPanels,
+  'ComposerCollapsedThreadCard',
 );
-const LazyComposerActiveThreadHeader = React.lazy(() =>
-  loadComposerSecondaryPanels().then((m) => ({
-    default: m.ComposerActiveThreadHeader,
-  })),
+const LazyComposerActiveThreadHeader = lazyNamed(
+  loadComposerSecondaryPanels,
+  'ComposerActiveThreadHeader',
 );
-const LazyComposerSuspendedScheduleNotice = React.lazy(() =>
-  loadComposerSecondaryPanels().then((m) => ({
-    default: m.ComposerSuspendedScheduleNotice,
-  })),
+const LazyComposerSuspendedScheduleNotice = lazyNamed(
+  loadComposerSecondaryPanels,
+  'ComposerSuspendedScheduleNotice',
 );
-const LazyComposerContentWarningPanel = React.lazy(() =>
-  loadComposerSecondaryPanels().then((m) => ({
-    default: m.ComposerContentWarningPanel,
-  })),
+const LazyComposerContentWarningPanel = lazyNamed(
+  loadComposerSecondaryPanels,
+  'ComposerContentWarningPanel',
 );
-const LazyComposerActiveSettingsSummary = React.lazy(() =>
-  loadComposerSecondaryPanels().then((m) => ({
-    default: m.ComposerActiveSettingsSummary,
-  })),
+const LazyComposerActiveSettingsSummary = lazyNamed(
+  loadComposerSecondaryPanels,
+  'ComposerActiveSettingsSummary',
 );
 
 function ComposerPanelFallback({
@@ -364,6 +342,7 @@ interface ComposerPostItem {
   contentWarning: string;
   isSensitive: boolean;
   sensitiveManualOverride: boolean;
+  hideLinkPreview: boolean;
 }
 
 interface DraftItemConfig {
@@ -371,6 +350,7 @@ interface DraftItemConfig {
   cwEnabled?: boolean;
   contentWarning?: string;
   isSensitive?: boolean;
+  hideLinkPreview?: boolean;
 }
 
 function resolveDraftItemConfig(
@@ -384,6 +364,7 @@ function resolveDraftItemConfig(
       cwEnabled: item.cwEnabled,
       contentWarning: item.contentWarning,
       isSensitive: item.isSensitive,
+      hideLinkPreview: item.hideLinkPreview,
     };
   }
   const poll = item.poll ?? draft.poll;
@@ -392,11 +373,15 @@ function resolveDraftItemConfig(
     ? (item.contentWarning ?? '')
     : (item.contentWarning ?? draft.contentWarning ?? '');
   const isSensitive = Boolean(item.isSensitive ?? draft.isSensitive);
+  const hideLinkPreview = Boolean(
+    item.hideLinkPreview ?? draft.hideLinkPreview,
+  );
   return {
     poll,
     cwEnabled,
     contentWarning: cwEnabled ? contentWarning : '',
     isSensitive,
+    hideLinkPreview,
   };
 }
 
@@ -415,7 +400,8 @@ function hasExtraComposerConfig(
         p.pollEnabled ||
         p.cwEnabled ||
         p.contentWarning.trim().length > 0 ||
-        p.isSensitive,
+        p.isSensitive ||
+        p.hideLinkPreview,
     ) ||
     visibility !== defaultVisibility ||
     replyPolicy !== defaultReplyPolicy ||
@@ -449,6 +435,7 @@ function createComposerPostItem(
     contentWarning: draftConfig?.contentWarning ?? '',
     isSensitive: Boolean(draftConfig?.isSensitive),
     sensitiveManualOverride: Boolean(draftConfig),
+    hideLinkPreview: Boolean(draftConfig?.hideLinkPreview),
   };
 }
 function createComposerPostsFromDraft(draft: PostDraft): {
@@ -724,6 +711,7 @@ export function PostComposer({
   const cwEnabled = activePost.cwEnabled;
   const contentWarning = activePost.contentWarning;
   const isSensitive = activePost.isSensitive;
+  const hideLinkPreview = activePost.hideLinkPreview;
 
   const requireAltText = useRequireAltTextPreference(currentUser);
   const [highlightMissingAlt, setHighlightMissingAlt] = React.useState(false);
@@ -1230,12 +1218,14 @@ export function PostComposer({
         cwEnabled: p.cwEnabled,
         contentWarning: p.cwEnabled ? p.contentWarning : '',
         isSensitive: p.isSensitive,
+        ...(p.hideLinkPreview ? { hideLinkPreview: true } : {}),
       })),
       activeIndex: s.activePostIndex,
       poll: toDraftPoll(primary),
       cwEnabled: primary.cwEnabled,
       contentWarning: primary.cwEnabled ? primary.contentWarning : '',
       isSensitive: primary.isSensitive,
+      ...(primary.hideLinkPreview ? { hideLinkPreview: true } : {}),
       visibility: s.visibility,
       replyPolicy: s.replyPolicy,
       quotePolicy: s.quotePolicy,
@@ -1867,6 +1857,7 @@ export function PostComposer({
           cwEnabled: p.cwEnabled,
           contentWarning: p.cwEnabled ? p.contentWarning : '',
           isSensitive: p.isSensitive,
+          hideLinkPreview: p.hideLinkPreview,
         })),
       }),
     [threadPosts, safeActiveIndex, visibility, replyPolicy, quotePolicy],
@@ -2186,6 +2177,7 @@ export function PostComposer({
                 contentWarning: itemConfig.contentWarning ?? '',
                 isSensitive: Boolean(itemConfig.isSensitive),
                 sensitiveManualOverride: true,
+                hideLinkPreview: Boolean(itemConfig.hideLinkPreview),
               };
             })
           : [
@@ -2202,6 +2194,7 @@ export function PostComposer({
                 contentWarning: draft.contentWarning ?? '',
                 isSensitive: Boolean(draft.isSensitive),
                 sensitiveManualOverride: true,
+                hideLinkPreview: Boolean(draft.hideLinkPreview),
               },
             ];
       setThreadPosts(syncedPosts);
@@ -2516,19 +2509,9 @@ export function PostComposer({
     [resolvedMentionsInEditor],
   );
 
-  const extractedTags = React.useMemo(
-    () => extractHashtagsFromContent(content),
-    [content],
-  );
-
   const detectedUrls = React.useMemo(
     () => extractUrlsFromContent(content),
     [content],
-  );
-
-  const detectedUrlMetas = React.useMemo(
-    () => detectedUrls.map((url) => parseUrlMeta(url)),
-    [detectedUrls],
   );
 
   const autoImageUrl = React.useMemo(() => {
@@ -3522,6 +3505,7 @@ export function PostComposer({
       contentWarning: redraftPayload.contentWarning,
       isSensitive: redraftPayload.isSensitive,
       sensitiveManualOverride: redraftPayload.isSensitive,
+      hideLinkPreview: redraftPayload.hideLinkPreview,
       pollEnabled: hasPoll,
       pollOptions: pollOpts,
       pollMultiple: Boolean(redraftPayload.poll?.multiple),
@@ -4057,45 +4041,28 @@ export function PostComposer({
               </LazyMenuBoundary>
             )}
 
-            {extractedTags.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {extractedTags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="inline-flex items-center gap-0.5 rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-text"
-                  >
-                    <Hash className="h-2.5 w-2.5" />
-                    {tag}
-                  </span>
-                ))}
-              </div>
-            )}
-
-            {detectedUrlMetas.length > 0 && (
-              <div
-                data-testid="composer-detected-links"
-                className="flex flex-wrap items-center gap-1.5"
-              >
-                {detectedUrlMetas.map((meta) => (
-                  <a
-                    key={meta.url}
-                    href={meta.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title={meta.url}
-                    className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-info-border bg-info-bg px-2.5 py-1 text-xs font-medium text-info-fg transition hover:opacity-90"
-                  >
-                    <Globe className="h-3.5 w-3.5 shrink-0 text-info" />
-                    <span className="truncate">
-                      {meta.host}
-                      {meta.pathPreview ? (
-                        <span className="opacity-80">{meta.pathPreview}</span>
-                      ) : null}
-                    </span>
-                    <ArrowUpRight className="h-3 w-3 shrink-0 opacity-75" />
-                  </a>
-                ))}
-              </div>
+            {(detectedUrls.length > 0 || content.includes('#')) && (
+              <LazyMenuBoundary fallback={null}>
+                <React.Suspense fallback={null}>
+                  <LazyComposerLinkPreviewControl
+                    showExtractedTags
+                    detectedUrls={detectedUrls}
+                    content={content}
+                    canShowLinkPreview={
+                      !pollEnabled &&
+                      images.length === 0 &&
+                      !effectiveAutoImageUrl
+                    }
+                    hidden={hideLinkPreview}
+                    onHideChange={(next) =>
+                      updateActivePost((p) => ({
+                        ...p,
+                        hideLinkPreview: next,
+                      }))
+                    }
+                  />
+                </React.Suspense>
+              </LazyMenuBoundary>
             )}
 
             {(compressingImage ||

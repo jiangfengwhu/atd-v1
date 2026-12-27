@@ -22,6 +22,7 @@ export interface PostEditorSnapshot {
   content: string;
   contentWarning: string;
   isSensitive: boolean;
+  hideLinkPreview: boolean;
   replyPolicy: ReplyPolicy;
   quotePolicy: QuotePolicy;
   language: PostLanguageCode | '';
@@ -33,6 +34,7 @@ export interface PostEditorDraftState {
   content: string;
   contentWarning: string;
   isSensitive: boolean;
+  hideLinkPreview: boolean;
   replyPolicy: ReplyPolicy;
   quotePolicy: QuotePolicy;
   language: PostLanguageCode | '';
@@ -82,6 +84,7 @@ export function createPostEditorSnapshot(post: PostItem): PostEditorSnapshot {
     content: post.content,
     contentWarning: post.contentWarning ?? '',
     isSensitive: Boolean(post.isSensitive),
+    hideLinkPreview: Boolean(post.hideLinkPreview),
     replyPolicy: post.replyPolicy ?? 'everyone',
     quotePolicy: post.quotePolicy ?? 'everyone',
     language: post.language ?? '',
@@ -127,6 +130,7 @@ export function arePostEditorSnapshotsEqual(
     a.content === b.content &&
     a.contentWarning === b.contentWarning &&
     a.isSensitive === b.isSensitive &&
+    a.hideLinkPreview === b.hideLinkPreview &&
     a.replyPolicy === b.replyPolicy &&
     a.quotePolicy === b.quotePolicy &&
     a.language === b.language &&
@@ -142,6 +146,7 @@ export function isPostEditorDirty(
   if (draft.content !== snapshot.content) return true;
   if (draft.contentWarning !== snapshot.contentWarning) return true;
   if (draft.isSensitive !== snapshot.isSensitive) return true;
+  if (draft.hideLinkPreview !== snapshot.hideLinkPreview) return true;
   if (draft.replyPolicy !== snapshot.replyPolicy) return true;
   if (draft.quotePolicy !== snapshot.quotePolicy) return true;
   if (draft.language !== snapshot.language) return true;

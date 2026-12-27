@@ -211,6 +211,52 @@ describe('post-publish validatePostContentPayload', () => {
     );
   });
 
+  it('validates optional hideLinkPreview boolean with default false and thread item prefix', () => {
+    const defaultRes = validatePostContentPayload({
+      content: '看看这个链接 https://example.com/article',
+    });
+    assert.equal(defaultRes.ok, true);
+    if (defaultRes.ok) {
+      assert.equal(defaultRes.value.hideLinkPreview, false);
+    }
+
+    const hiddenRes = validatePostContentPayload({
+      content: '看看这个链接 https://example.com/article',
+      hideLinkPreview: true,
+    });
+    assert.equal(hiddenRes.ok, true);
+    if (hiddenRes.ok) {
+      assert.equal(hiddenRes.value.hideLinkPreview, true);
+    }
+
+    assert.deepEqual(
+      validatePostContentPayload({
+        content: '正常内容',
+        hideLinkPreview: 'yes',
+      }),
+      {
+        ok: false,
+        status: 400,
+        error: '隐藏链接预览标记格式无效',
+      },
+    );
+
+    assert.deepEqual(
+      validatePostContentPayload(
+        {
+          content: '正常内容',
+          hideLinkPreview: 1,
+        },
+        { itemNumber: 2, allowQuote: false },
+      ),
+      {
+        ok: false,
+        status: 400,
+        error: '第 2 条动态：隐藏链接预览标记格式无效',
+      },
+    );
+  });
+
   it('formats thread item errors with itemNumber prefix and enforces allowQuote', () => {
     assert.deepEqual(
       validatePostContentPayload(

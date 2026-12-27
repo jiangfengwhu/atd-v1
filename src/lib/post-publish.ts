@@ -50,6 +50,7 @@ import { isValidReplyPolicy, type ReplyPolicy } from './reply-policy';
 import {
   mergePostTags,
   sanitizeContentWarning,
+  sanitizeHideLinkPreview,
   sanitizeIsSensitive,
   sanitizePostImages,
   sanitizeTags,
@@ -129,6 +130,7 @@ export interface PostContentPayloadInput {
   tags?: unknown;
   contentWarning?: unknown;
   isSensitive?: unknown;
+  hideLinkPreview?: unknown;
   quotedPostId?: unknown;
   poll?: unknown;
   language?: unknown;
@@ -148,6 +150,7 @@ export interface ValidatedPostContentPayload {
   tags: string[];
   contentWarning: string;
   isSensitive: boolean;
+  hideLinkPreview: boolean;
   quotedPostId: string | null;
   poll: SanitizedPollInput | null;
   language: PostLanguageCode | null;
@@ -193,6 +196,17 @@ export function validatePostContentPayload(
       error: itemPrefix
         ? `${itemPrefix}：${sensitiveResult.error}`
         : sensitiveResult.error,
+    };
+  }
+
+  const hideLinkPreviewResult = sanitizeHideLinkPreview(input.hideLinkPreview);
+  if (!hideLinkPreviewResult.ok) {
+    return {
+      ok: false,
+      status: 400,
+      error: itemPrefix
+        ? `${itemPrefix}：${hideLinkPreviewResult.error}`
+        : hideLinkPreviewResult.error,
     };
   }
 
@@ -278,6 +292,7 @@ export function validatePostContentPayload(
       tags,
       contentWarning: cwResult.value,
       isSensitive: sensitiveResult.value,
+      hideLinkPreview: hideLinkPreviewResult.value,
       quotedPostId,
       poll,
       language: languageResult.value,

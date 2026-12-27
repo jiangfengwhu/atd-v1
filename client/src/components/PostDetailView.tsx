@@ -1898,12 +1898,12 @@ export function PostDetailView({
   const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
 
   const primaryPreviewUrl = React.useMemo(() => {
-    if (!post) return null;
+    if (!post || post.hideLinkPreview) return null;
     return getPrimaryPreviewUrl(post.content);
   }, [post]);
 
   const shouldFallbackToLinkPreview = Boolean(
-    allImagesFailed && primaryPreviewUrl,
+    !post?.hideLinkPreview && allImagesFailed && primaryPreviewUrl,
   );
 
   const headingTitle = React.useMemo(
@@ -2830,7 +2830,9 @@ export function PostDetailView({
                 images: item.images,
                 imageUrl: item.imageUrl,
               });
-              const itemPreviewUrl = getPrimaryPreviewUrl(item.content);
+              const itemPreviewUrl = item.hideLinkPreview
+                ? null
+                : getPrimaryPreviewUrl(item.content);
               return (
                 <div
                   key={item.id}
@@ -2961,7 +2963,7 @@ export function PostDetailView({
                                 isSensitive={Boolean(item.isSensitive)}
                                 mediaDisplayMode={mediaDisplayMode}
                               />
-                            ) : itemPreviewUrl ? (
+                            ) : !item.hideLinkPreview && itemPreviewUrl ? (
                               <LinkPreview url={itemPreviewUrl} compact />
                             ) : null}
                             {item.quotedPost && (
@@ -3824,7 +3826,8 @@ export function PostDetailView({
                                             handleAllImagesError
                                           }
                                         />
-                                      ) : primaryPreviewUrl ? (
+                                      ) : !post.hideLinkPreview &&
+                                        primaryPreviewUrl ? (
                                         <LinkPreview url={primaryPreviewUrl} />
                                       ) : null}
 

@@ -303,10 +303,11 @@ export const PostCard = React.memo(function PostCard({
     return post.tags.filter((t) => !parsedContent.inlineTags.has(t));
   }, [post.tags, parsedContent.inlineTags]);
 
-  const primaryPreviewUrl =
-    post.primaryPreviewUrl || parsedContent.primaryPreviewUrl;
+  const primaryPreviewUrl = post.hideLinkPreview
+    ? null
+    : post.primaryPreviewUrl || parsedContent.primaryPreviewUrl;
   const shouldFallbackToLinkPreview = Boolean(
-    allImagesFailed && primaryPreviewUrl,
+    !post.hideLinkPreview && allImagesFailed && primaryPreviewUrl,
   );
 
   const postHref = buildPostHref(post.id);
@@ -828,7 +829,7 @@ export const PostCard = React.memo(function PostCard({
                     isPriorityLcp={isPriorityLcp}
                     onAllImagesError={handleAllImagesError}
                   />
-                ) : primaryPreviewUrl ? (
+                ) : !post.hideLinkPreview && primaryPreviewUrl ? (
                   <LinkPreview
                     url={primaryPreviewUrl}
                     compact

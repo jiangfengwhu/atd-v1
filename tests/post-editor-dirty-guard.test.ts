@@ -62,6 +62,7 @@ function makeDraftFromPost(
     content: snapshot.content,
     contentWarning: snapshot.contentWarning,
     isSensitive: snapshot.isSensitive,
+    hideLinkPreview: snapshot.hideLinkPreview,
     replyPolicy: snapshot.replyPolicy,
     quotePolicy: snapshot.quotePolicy,
     language: snapshot.language,
@@ -106,6 +107,14 @@ test('isPostEditorDirty detects changes across all editable fields and resets wh
   assert.equal(
     isPostEditorDirty(snapshot, { ...cleanDraft, isSensitive: true }),
     true,
+  );
+  assert.equal(
+    isPostEditorDirty(snapshot, { ...cleanDraft, hideLinkPreview: true }),
+    true,
+  );
+  assert.equal(
+    isPostEditorDirty(snapshot, { ...cleanDraft, hideLinkPreview: false }),
+    false,
   );
   assert.equal(
     isPostEditorDirty(snapshot, { ...cleanDraft, replyPolicy: 'following' }),

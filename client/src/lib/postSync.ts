@@ -12,6 +12,7 @@ export type PostSyncPatch = Partial<
     | 'mentions'
     | 'contentWarning'
     | 'isSensitive'
+    | 'hideLinkPreview'
     | 'poll'
     | 'isPinned'
     | 'pinOrder'

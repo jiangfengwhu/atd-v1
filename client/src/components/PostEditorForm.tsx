@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import * as React from 'react';
+import { ComposerLinkPreviewControl } from '@/components/ComposerLinkPreviewControl';
 import { LazyDialogBoundary } from '@/components/LazyBoundaries';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
@@ -48,6 +49,7 @@ import {
   type PostEditorSnapshot,
   resolvePostEditorSyncAction,
 } from '@/lib/postEditorState';
+import { getPrimaryPreviewUrl } from '@/lib/urlParser';
 import { cn } from '@/lib/utils';
 
 const UPLOAD_PATH_REGEX = /^\/api\/uploads\/[a-zA-Z0-9_-]{6,80}$/;
@@ -113,6 +115,9 @@ export function PostEditorForm({
     snapshot.contentWarning,
   );
   const [isSensitive, setIsSensitive] = React.useState(snapshot.isSensitive);
+  const [hideLinkPreview, setHideLinkPreview] = React.useState(
+    snapshot.hideLinkPreview,
+  );
   const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>(
     snapshot.replyPolicy,
   );
@@ -162,6 +167,7 @@ export function PostEditorForm({
         content,
         contentWarning,
         isSensitive,
+        hideLinkPreview,
         replyPolicy,
         quotePolicy,
         language,
@@ -175,6 +181,7 @@ export function PostEditorForm({
       content,
       contentWarning,
       isSensitive,
+      hideLinkPreview,
       replyPolicy,
       quotePolicy,
       language,
@@ -198,6 +205,7 @@ export function PostEditorForm({
       setContent(nextSnapshot.content);
       setContentWarning(nextSnapshot.contentWarning);
       setIsSensitive(nextSnapshot.isSensitive);
+      setHideLinkPreview(nextSnapshot.hideLinkPreview);
       setReplyPolicy(nextSnapshot.replyPolicy);
       setQuotePolicy(nextSnapshot.quotePolicy);
       setLanguage(nextSnapshot.language);
@@ -487,6 +495,7 @@ export function PostEditorForm({
         tags: extraTags,
         contentWarning: trimmedCw,
         isSensitive: hasPoll ? false : isSensitive,
+        hideLinkPreview,
         replyPolicy,
         quotePolicy,
         language: language || null,
@@ -507,6 +516,16 @@ export function PostEditorForm({
       setSaving(false);
     }
   };
+
+  const primaryPreviewUrl = React.useMemo(
+    () => getPrimaryPreviewUrl(content),
+    [content],
+  );
+  const canShowLinkPreview =
+    Boolean(primaryPreviewUrl) &&
+    !hasPoll &&
+    images.length === 0 &&
+    imageUrlInput.trim().length === 0;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -578,6 +597,20 @@ export function PostEditorForm({
           <span>支持 #话题 自动同步与 @提及 补全</span>
           <span className="tabular-nums">{content.trim().length} / 5000</span>
         </div>
+
+        {canShowLinkPreview && primaryPreviewUrl && (
+          <ComposerLinkPreviewControl
+            url={primaryPreviewUrl}
+            hidden={hideLinkPreview}
+            disabled={saving}
+            onDismiss={() => setHideLinkPreview(true)}
+            onRestore={() => setHideLinkPreview(false)}
+            previewTestId="edit-post-link-preview"
+            dismissedTestId="edit-post-link-preview-dismissed"
+            restoreTestId="edit-post-restore-link-preview"
+            className="pt-1.5"
+          />
+        )}
       </div>
 
       {/* Tags editor */}

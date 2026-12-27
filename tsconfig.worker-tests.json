@@ -49,6 +49,7 @@
     "tests/inline-bookmark-collection-picker-ui.test.ts",
     "tests/inline-post-composer-facade.test.ts",
     "tests/lazy-boundaries.test.ts",
+    "tests/link-preview-ui.test.ts",
     "tests/list-filter-reset-and-race-guards.test.ts",
     "tests/media-upload-queue.test.ts",
     "tests/mobile-lcp-and-route-static-import.test.ts",
