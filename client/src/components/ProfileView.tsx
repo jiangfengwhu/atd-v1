@@ -120,9 +120,12 @@ import {
   getProfileDmActionState,
 } from '@/lib/dm-state';
 import {
+  dismissEndorsedGuide,
   ENDORSED_ACCOUNTS_UPDATED_EVENT,
   type EndorsedAccountsUpdatedEventDetail,
   emitEndorsedAccountsUpdated,
+  formatUnfollowEndorsedRemovalMessage,
+  isEndorsedGuideDismissed,
 } from '@/lib/endorsedAccountsEvents';
 import {
   FEATURED_TAGS_UPDATED_EVENT,
@@ -1943,6 +1946,16 @@ function ProfileViewInner({
     React.useState(false);
   const [endorsedAccountsDialogOpen, setEndorsedAccountsDialogOpen] =
     React.useState(false);
+  const resolvedEndorsedGuideUserId = profile?.id ?? userId;
+  const [endorsedGuideDismissed, setEndorsedGuideDismissed] = React.useState(
+    () => isEndorsedGuideDismissed(resolvedEndorsedGuideUserId),
+  );
+
+  React.useEffect(() => {
+    setEndorsedGuideDismissed(
+      isEndorsedGuideDismissed(resolvedEndorsedGuideUserId),
+    );
+  }, [resolvedEndorsedGuideUserId]);
 
   const profileRef = React.useRef<PublicUserProfile | null>(null);
   profileRef.current = profile;
@@ -2691,6 +2704,13 @@ function ProfileViewInner({
         },
         onSuccess: (res) => {
           const resolved = resolveFollowToggleResponse(res);
+          const shouldNotifyEndorsedRemoval = Boolean(
+            profileRef.current?.isSelf &&
+              !resolved.following &&
+              profileRef.current.endorsedAccounts?.some(
+                (entry) => entry.id === item.id,
+              ),
+          );
           setProfile((prev) => {
             if (!prev?.endorsedAccounts) return prev;
             if (prev.isSelf && !resolved.following) {
@@ -2718,6 +2738,12 @@ function ProfileViewInner({
               ),
             };
           });
+          if (shouldNotifyEndorsedRemoval) {
+            onToast?.(
+              formatUnfollowEndorsedRemovalMessage(item.nickname),
+              'info',
+            );
+          }
         },
         onRollback: () => {
           setProfile((prev) => {
@@ -2739,7 +2765,7 @@ function ProfileViewInner({
         },
       });
     },
-    [currentUser, onRequireAuth, toggleFollow],
+    [currentUser, onRequireAuth, onToast, toggleFollow],
   );
 
   const handleTogglePostSubscription = React.useCallback(async () => {
@@ -4648,30 +4674,45 @@ function ProfileViewInner({
           {(() => {
             const endorsedAccounts = profile.endorsedAccounts ?? [];
             if (endorsedAccounts.length === 0) {
-              if (!profile.isSelf) return null;
+              if (!profile.isSelf || endorsedGuideDismissed) return null;
               return (
                 <div
                   data-testid="profile-endorsed-accounts-empty-guide"
                   className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-dashed border-line-strong bg-surface/80 px-3.5 py-2.5 text-xs text-ink-muted shadow-sm"
                 >
-                  <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
                     <Sparkles
                       className="h-3.5 w-3.5 shrink-0 text-accent-text"
                       aria-hidden="true"
                     />
                     <span>
-                      在已关注创作者主页的更多菜单中点击「推荐到我的主页」，即可在此展示你认可的账号。
+                      点击「管理推荐账号」搜索添加已关注创作者，或在他人主页菜单中点击「推荐到我的主页」即可在此展示。
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    data-testid="profile-endorsed-accounts-manage-btn"
-                    onClick={() => setEndorsedAccountsDialogOpen(true)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-accent-text transition hover:bg-accent-soft/70"
-                  >
-                    <SlidersHorizontal className="h-3 w-3" />
-                    管理推荐账号
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid="profile-endorsed-accounts-manage-btn"
+                      onClick={() => setEndorsedAccountsDialogOpen(true)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-accent-text transition hover:bg-accent-soft/70"
+                    >
+                      <SlidersHorizontal className="h-3 w-3" />
+                      管理推荐账号
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="profile-endorsed-accounts-empty-guide-dismiss"
+                      aria-label="不再提示"
+                      title="不再提示"
+                      onClick={() => {
+                        dismissEndorsedGuide(profile.id);
+                        setEndorsedGuideDismissed(true);
+                      }}
+                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-ink-muted transition hover:bg-surface-muted hover:text-ink-primary"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
               );
             }
@@ -5816,7 +5857,7 @@ function ProfileViewInner({
             <DialogHeader>
               <DialogTitle>管理个人主页推荐账号</DialogTitle>
               <DialogDescription>
-                调整展示在你个人主页顶部的精选推荐账号顺序，或一键移除不再推荐的账号。
+                搜索并添加已关注创作者到主页精选推荐，或调整展示顺序与移除推荐。
               </DialogDescription>
             </DialogHeader>
             <div className="mt-3">
