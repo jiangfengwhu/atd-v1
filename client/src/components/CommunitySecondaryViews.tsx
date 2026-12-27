@@ -99,6 +99,7 @@ export interface CommunitySecondaryViewsProps {
   postSync: PostSyncState | null;
   discoverTopics: TrendingTopicItem[];
   bookmarksRefreshKey: number;
+  curatedListRefreshKey?: number;
   topicsPage: number;
   starterPacksPage: number;
   viewingModerationListId: string | null;
@@ -218,6 +219,7 @@ export function CommunitySecondaryViews({
   postSync,
   discoverTopics,
   bookmarksRefreshKey,
+  curatedListRefreshKey,
   topicsPage,
   starterPacksPage,
   viewingModerationListId,
@@ -451,12 +453,35 @@ export function CommunitySecondaryViews({
             <CuratedListDetailView
               listId={viewingCuratedListId}
               user={user}
+              currentUserPinnedCount={currentUserPinnedCount}
+              refreshKey={curatedListRefreshKey}
+              shareSync={shareSync}
+              postSync={postSync}
+              preferredLanguages={user?.preferredLanguages}
               onGoBack={onGoFeed}
               onOpenPost={(postId) => onOpenPost(postId)}
               onOpenUserProfile={onOpenUserProfile}
               onSelectTag={onSelectTagFromAnyView}
               onRequireAuth={onRequireAuth}
               onToast={onToast}
+              onQuotePost={onQuotePost}
+              onDetachQuote={onDetachQuote}
+              onRestoreQuote={onRestoreQuote}
+              onShareViaDm={onShareViaDm}
+              onPostShared={onPostShared}
+              onBookmarkChanged={onBookmarkChanged}
+              onManageBookmarkCollections={onManageBookmarkCollections}
+              onLikeChanged={onLikeChanged}
+              onPollUpdated={onPollUpdated}
+              onAddAuthorToList={onAddAuthorToList}
+              onMuteAuthor={onMuteAuthor}
+              onBlockAuthor={onBlockAuthor}
+              onReportPost={onReportPost}
+              onEditPost={onEditPost}
+              onDeleteAndRedraftPost={onDeleteAndRedraftPost}
+              onDeletePost={onDeletePost}
+              onTogglePin={onTogglePin}
+              onViewHistory={onViewHistory}
               onOpenListManager={onOpenListManager}
               onListSubscriptionChanged={onListSubscriptionChanged}
               onListMetaChange={onCuratedListMetaChange}

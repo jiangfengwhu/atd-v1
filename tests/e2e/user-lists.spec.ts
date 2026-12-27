@@ -735,4 +735,286 @@ test.describe('Private personal user lists & list timeline', () => {
       await creator2Ctx.dispose();
     }
   });
+
+  test('E2E: curated list detail PostCard interactions, refresh sync after manager edits, unified owner/subscriber pin UX, and tab reset on list switch', async ({
+    page,
+    browser,
+    playwright,
+    baseURL,
+  }) => {
+    const origin = baseURL || 'http://127.0.0.1:8787';
+    const member1Ctx = await playwright.request.newContext({ baseURL: origin });
+    const member2Ctx = await playwright.request.newContext({ baseURL: origin });
+    const subscriberCtx = await playwright.request.newContext({
+      baseURL: origin,
+    });
+
+    try {
+      const token = `curated-${Date.now().toString(36)}`;
+      const member1 = await loginApiUser(
+        member1Ctx,
+        makeEmail('curated-m1'),
+        `策展成员一_${token.slice(-4)}`,
+      );
+      const member2 = await loginApiUser(
+        member2Ctx,
+        makeEmail('curated-m2'),
+        `策展成员二_${token.slice(-4)}`,
+      );
+      await loginApiUser(
+        subscriberCtx,
+        makeEmail('curated-sub'),
+        `策展订阅者_${token.slice(-4)}`,
+      );
+
+      const m1PostContent = `策展列表互动测试动态 ${token} #策展测试`;
+      const m2PostContent = `策展成员二新增动态 ${token}`;
+      const m1PostRes = await member1Ctx.post('/api/posts', {
+        data: { content: m1PostContent },
+      });
+      expect(m1PostRes.status()).toBe(201);
+      const m1Post = (await m1PostRes.json()).post as { id: string };
+
+      const m2PostRes = await member2Ctx.post('/api/posts', {
+        data: { content: m2PostContent },
+      });
+      expect(m2PostRes.status()).toBe(201);
+
+      // Owner logs in on browser page and creates two public lists (listA and listB)
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const owner = await loginPageUser(
+        page,
+        makeEmail('curated-owner'),
+        `策展创建者_${token.slice(-4)}`,
+      );
+
+      // Owner also publishes an own post and adds self + member1 to listA so we can verify author actions too
+      const ownerPostContent = `策展创建者本人动态 ${token}`;
+      const ownerPostRes = await page.request.post('/api/posts', {
+        data: { content: ownerPostContent },
+      });
+      expect(ownerPostRes.status()).toBe(201);
+      const ownerPost = (await ownerPostRes.json()).post as { id: string };
+
+      const createListA = await page.request.post('/api/lists', {
+        data: {
+          name: '开源架构精选',
+          description: '初始简介',
+          visibility: 'public',
+        },
+      });
+      expect(createListA.status()).toBe(201);
+      const listA = (await createListA.json()).list as { id: string };
+
+      const createListB = await page.request.post('/api/lists', {
+        data: {
+          name: '前端工程观察',
+          description: '第二个公开列表',
+          visibility: 'public',
+        },
+      });
+      expect(createListB.status()).toBe(201);
+      const listB = (await createListB.json()).list as { id: string };
+
+      for (const uid of [member1.id, owner.id]) {
+        const res = await page.request.post(`/api/lists/${listA.id}/members`, {
+          data: { userId: uid },
+        });
+        expect(res.status()).toBe(200);
+      }
+      expect(
+        (
+          await page.request.post(`/api/lists/${listB.id}/members`, {
+            data: { userId: member2.id },
+          })
+        ).status(),
+      ).toBe(200);
+
+      // 1. Open List A detail page and verify PostCard full interaction capabilities
+      await page.goto(`/lists/${encodeURIComponent(listA.id)}`, {
+        waitUntil: 'networkidle',
+      });
+      await expect(page.getByTestId('curated-list-detail-view')).toBeVisible();
+      await expect(page.getByTestId('curated-list-title')).toHaveText(
+        '开源架构精选',
+      );
+      await expect(page.getByText(m1PostContent)).toBeVisible();
+      await expect(page.getByText(ownerPostContent)).toBeVisible();
+
+      // Verify owner pin button uses unified label "置顶到首页" -> "已置顶首页"
+      const ownerPinBtn = page.getByTestId('curated-list-owner-pin-btn');
+      await expect(ownerPinBtn).toContainText('置顶到首页');
+      await ownerPinBtn.click();
+      await expect(ownerPinBtn).toContainText('已置顶首页');
+
+      // Like, bookmark, and repost member1's post directly inside CuratedListDetailView
+      const m1Card = page
+        .locator('article')
+        .filter({ hasText: m1PostContent })
+        .first();
+      await m1Card.getByRole('button', { name: '点赞', exact: true }).click();
+      await expect(
+        m1Card.getByRole('button', { name: '取消点赞', exact: true }),
+      ).toBeVisible();
+
+      await m1Card.getByRole('button', { name: '收藏', exact: true }).click();
+      await expect(
+        m1Card.getByRole('button', { name: '取消收藏', exact: true }),
+      ).toBeVisible();
+
+      await page.getByTestId(`repost-trigger-${m1Post.id}`).click();
+      await expect(
+        page.getByTestId(`repost-action-${m1Post.id}`),
+      ).toBeVisible();
+      await expect(page.getByTestId(`quote-action-${m1Post.id}`)).toBeVisible();
+      await page.getByTestId(`repost-action-${m1Post.id}`).click();
+      await expect(
+        page.getByTestId(`repost-trigger-${m1Post.id}`),
+      ).toContainText('1');
+
+      // Verify safety & list menu items exist on member1's post
+      await page.getByTestId(`post-more-menu-${m1Post.id}`).click();
+      await expect(page.getByTestId('safety-menu-add-to-list')).toBeVisible();
+      await expect(page.getByTestId('safety-menu-mute')).toBeVisible();
+      await expect(page.getByTestId('safety-menu-report')).toBeVisible();
+      await page.keyboard.press('Escape');
+
+      // Verify author actions exist on owner's own post and edit/delete work
+      const ownerCard = page
+        .locator('article')
+        .filter({ hasText: ownerPostContent })
+        .first();
+      await ownerCard.getByTestId('post-card-more-menu').click();
+      await expect(page.getByTestId('post-card-edit-action')).toBeVisible();
+      await expect(page.getByTestId('post-card-pin-action')).toBeVisible();
+      await expect(page.getByTestId('post-card-delete-action')).toBeVisible();
+      await page.screenshot({
+        path: '/tmp/curated-list-detail-interactions.png',
+      });
+      await page.keyboard.press('Escape');
+
+      // 2. Switch to "成员" tab, open "管理列表", edit title/desc and add member2 -> stays on members tab & refreshes immediately
+      await page.getByTestId('curated-list-tab-members').click();
+      await expect(
+        page.getByTestId('curated-list-members-panel'),
+      ).toBeVisible();
+      await expect(
+        page.getByTestId(`curated-list-member-${member1.id}`),
+      ).toBeVisible();
+
+      await page.getByTestId('curated-list-manage-btn').click();
+      const managerDialog = page.getByTestId('user-lists-manager-dialog');
+      await expect(managerDialog).toBeVisible();
+
+      await page.getByTestId('lists-manager-edit-btn').click();
+      await page.getByTestId('lists-manager-edit-name').fill('开源架构精选Pro');
+      await page
+        .getByTestId('lists-manager-edit-desc')
+        .fill('已更新的公开策展简介');
+      await page.getByTestId('lists-manager-edit-save').click();
+      await expect(managerDialog).toContainText('开源架构精选Pro');
+
+      // Add member2 inside manager dialog
+      await page
+        .getByTestId('lists-manager-member-search-input')
+        .fill(member2.nickname);
+      await page
+        .getByTestId(`lists-manager-add-candidate-${member2.id}`)
+        .click();
+      await expect(
+        page.getByTestId(`lists-manager-member-${member2.id}`),
+      ).toBeVisible();
+
+      // Close manager dialog -> CuratedListDetailView refreshes without reload and stays on members tab
+      await page.keyboard.press('Escape');
+      await expect(managerDialog).toHaveCount(0);
+      await expect(page.getByTestId('curated-list-title')).toHaveText(
+        '开源架构精选Pro',
+      );
+      await expect(page.getByText('已更新的公开策展简介')).toBeVisible();
+      await expect(
+        page.getByTestId('curated-list-tab-members'),
+      ).toHaveAttribute('data-state', 'active');
+      await expect(
+        page.getByTestId(`curated-list-member-${member2.id}`),
+      ).toBeVisible();
+
+      await page.screenshot({
+        path: '/tmp/curated-list-detail-refreshed.png',
+      });
+
+      // 3. Switch from List A (while on "成员" tab) to List B via manager dialog -> resets activeTab to "动态"
+      await page.getByTestId('curated-list-manage-btn').click();
+      await expect(managerDialog).toBeVisible();
+      await page.getByTestId(`lists-manager-item-${listB.id}`).click();
+      await managerDialog
+        .getByRole('link', { name: /打开详情页|查看详情/ })
+        .or(managerDialog.locator(`a[href="/lists/${listB.id}"]`))
+        .first()
+        .click();
+
+      await expect(page).toHaveURL(new RegExp(`/lists/${listB.id}$`));
+      await expect(page.getByTestId('curated-list-title')).toHaveText(
+        '前端工程观察',
+      );
+      await expect(page.getByTestId('curated-list-tab-posts')).toHaveAttribute(
+        'data-state',
+        'active',
+      );
+      await expect(page.getByText(m2PostContent)).toBeVisible();
+
+      // 4. Verify bookmark & like synced back to main feed
+      await page.getByRole('button', { name: '返回' }).click();
+      const homeM1Card = page
+        .locator('article')
+        .filter({ hasText: m1PostContent })
+        .first();
+      await expect(
+        homeM1Card.getByRole('button', { name: '取消点赞', exact: true }),
+      ).toBeVisible();
+      await expect(
+        homeM1Card.getByRole('button', { name: '取消收藏', exact: true }),
+      ).toBeVisible();
+
+      // Also verify ownerPost delete syncs if deleted from detail view
+      await page.goto(`/lists/${encodeURIComponent(listA.id)}`, {
+        waitUntil: 'networkidle',
+      });
+      const ownerCardAgain = page
+        .locator('article')
+        .filter({ hasText: ownerPostContent })
+        .first();
+      await ownerCardAgain.getByTestId('post-card-more-menu').click();
+      await page.getByTestId('post-card-delete-action').click();
+      await page.getByRole('button', { name: '确认删除' }).click();
+      await expect(page.getByText(ownerPostContent)).toHaveCount(0);
+      expect(ownerPost.id).toBeTruthy();
+
+      // 5. Verify subscriber pin button uses the exact same labels ("置顶到首页" / "已置顶首页")
+      const subPage = await browser.newPage();
+      try {
+        await subPage.setViewportSize({ width: 1280, height: 800 });
+        await loginPageUser(
+          subPage,
+          makeEmail('curated-sub-ui'),
+          `订阅者界面_${token.slice(-4)}`,
+        );
+        await subPage.goto(`/lists/${encodeURIComponent(listA.id)}`, {
+          waitUntil: 'networkidle',
+        });
+        await subPage.getByTestId('curated-list-subscribe-btn').click();
+        const subPinBtn = subPage.getByTestId('curated-list-sub-pin-btn');
+        await expect(subPinBtn).toBeVisible();
+        await expect(subPinBtn).toContainText('置顶到首页');
+        await subPinBtn.click();
+        await expect(subPinBtn).toContainText('已置顶首页');
+      } finally {
+        await subPage.close();
+      }
+    } finally {
+      await member1Ctx.dispose();
+      await member2Ctx.dispose();
+      await subscriberCtx.dispose();
+    }
+  });
 });
