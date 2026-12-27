@@ -31,6 +31,36 @@ export function compareFeedCursors(a: FeedCursor, b: FeedCursor): number {
   return 0;
 }
 
+export function pickNewerFeedCursor(
+  a: FeedCursor | null,
+  b: FeedCursor | null,
+): FeedCursor | null {
+  if (!a) return b;
+  if (!b) return a;
+  return compareFeedCursors(a, b) >= 0 ? a : b;
+}
+
+export function getLatestCursorFromPollResponse(
+  response: CheckNewPostsResponse,
+): FeedCursor | null {
+  let latest: FeedCursor | null =
+    response.latestAt && response.latestPostId
+      ? { afterAt: response.latestAt, afterId: response.latestPostId }
+      : null;
+
+  if (response.mode === 'public-head') {
+    for (const item of response.items) {
+      if (!item.createdAt || !item.id) continue;
+      latest = pickNewerFeedCursor(latest, {
+        afterAt: item.createdAt,
+        afterId: item.id,
+      });
+    }
+  }
+
+  return latest;
+}
+
 export function getFeedTopCursor(
   posts: readonly PostItem[],
 ): FeedCursor | null {
@@ -116,6 +146,78 @@ export function getNextPollDelayMs(consecutiveErrors: number): number {
   return Math.min(backoff, FEED_NEW_POSTS_MAX_POLL_MS);
 }
 
+export interface ApplyNewPostsExecutionContext {
+  getFeedKey: () => string;
+  isApplying: () => boolean;
+  setApplying: (applying: boolean) => void;
+  invalidatePendingChecks: () => void;
+  clearScheduledTimer: () => void;
+  scheduleNext: () => void;
+  onRefreshFeed: () => Promise<boolean>;
+  onRefreshSuccess: () => void;
+  onRefreshError?: () => void;
+}
+
+export async function executeApplyNewPosts(
+  ctx: ApplyNewPostsExecutionContext,
+): Promise<boolean> {
+  if (ctx.isApplying()) return false;
+  const expectedFeedKey = ctx.getFeedKey();
+  ctx.invalidatePendingChecks();
+  ctx.setApplying(true);
+  ctx.clearScheduledTimer();
+
+  try {
+    let refreshed = false;
+    try {
+      refreshed = Boolean(await ctx.onRefreshFeed());
+    } catch {
+      refreshed = false;
+    }
+
+    if (ctx.getFeedKey() !== expectedFeedKey) {
+      return false;
+    }
+
+    if (refreshed) {
+      ctx.onRefreshSuccess();
+      return true;
+    }
+
+    ctx.onRefreshError?.();
+    return false;
+  } finally {
+    ctx.setApplying(false);
+    ctx.scheduleNext();
+  }
+}
+
+export interface DismissNewPostsExecutionContext {
+  currentBaseline: FeedCursor | null;
+  latestDetectedCursor: FeedCursor | null;
+  listTopCursor: FeedCursor | null;
+  invalidatePendingChecks: () => void;
+  setBaselineOverride: (cursor: FeedCursor | null) => void;
+  clearPending: () => void;
+  markCheckedNow: () => void;
+  scheduleNext: () => void;
+}
+
+export function executeDismissNewPosts(
+  ctx: DismissNewPostsExecutionContext,
+): FeedCursor | null {
+  ctx.invalidatePendingChecks();
+  const nextBaseline = pickNewerFeedCursor(
+    ctx.currentBaseline,
+    pickNewerFeedCursor(ctx.latestDetectedCursor, ctx.listTopCursor),
+  );
+  ctx.setBaselineOverride(nextBaseline);
+  ctx.clearPending();
+  ctx.markCheckedNow();
+  ctx.scheduleNext();
+  return nextBaseline;
+}
+
 export interface UseFeedNewPostsPollerOptions {
   currentFeedKey: string;
   activeNav: string;
@@ -132,7 +234,8 @@ export interface UseFeedNewPostsPollerOptions {
   authLoaded: boolean;
   isAuthenticated: boolean;
   posts: readonly PostItem[];
-  onRefreshFeed: () => Promise<void>;
+  onRefreshFeed: () => Promise<boolean>;
+  onRefreshError?: () => void;
   onScrollToTop: () => void;
   fetcher?: (params: CheckNewPostsParams) => Promise<CheckNewPostsResponse>;
 }
@@ -141,7 +244,8 @@ export interface UseFeedNewPostsPollerReturn {
   pendingNewCount: number;
   pendingHasMore: boolean;
   loadingNewPosts: boolean;
-  applyNewPosts: () => Promise<void>;
+  applyNewPosts: () => Promise<boolean>;
+  dismissNewPosts: () => void;
   syncBaseline: (post?: PostItem) => void;
   resetPending: () => void;
 }
@@ -163,6 +267,7 @@ export function useFeedNewPostsPoller({
   isAuthenticated,
   posts,
   onRefreshFeed,
+  onRefreshError,
   onScrollToTop,
   fetcher = checkNewPosts,
 }: UseFeedNewPostsPollerOptions): UseFeedNewPostsPollerReturn {
@@ -173,10 +278,12 @@ export function useFeedNewPostsPoller({
   const feedKeyRef = React.useRef(currentFeedKey);
   const requestSeqRef = React.useRef(0);
   const inFlightRef = React.useRef(false);
+  const applyingRef = React.useRef(false);
   const lastCheckedAtRef = React.useRef(0);
   const errorCountRef = React.useRef(0);
   const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const baselineOverrideRef = React.useRef<FeedCursor | null>(null);
+  const latestDetectedCursorRef = React.useRef<FeedCursor | null>(null);
   const ownCreatedIdsRef = React.useRef<Set<string>>(new Set());
 
   const postsRef = React.useRef(posts);
@@ -185,6 +292,8 @@ export function useFeedNewPostsPoller({
   fetcherRef.current = fetcher;
   const onRefreshFeedRef = React.useRef(onRefreshFeed);
   onRefreshFeedRef.current = onRefreshFeed;
+  const onRefreshErrorRef = React.useRef(onRefreshError);
+  onRefreshErrorRef.current = onRefreshError;
   const onScrollToTopRef = React.useRef(onScrollToTop);
   onScrollToTopRef.current = onScrollToTop;
 
@@ -206,6 +315,7 @@ export function useFeedNewPostsPoller({
   React.useEffect(() => {
     feedKeyRef.current = currentFeedKey;
     baselineOverrideRef.current = null;
+    latestDetectedCursorRef.current = null;
     ownCreatedIdsRef.current.clear();
     errorCountRef.current = 0;
     lastCheckedAtRef.current = Date.now();
@@ -342,6 +452,13 @@ export function useFeedNewPostsPoller({
       }
 
       errorCountRef.current = 0;
+      const responseCursor = getLatestCursorFromPollResponse(response);
+      if (responseCursor) {
+        latestDetectedCursorRef.current = pickNewerFeedCursor(
+          latestDetectedCursorRef.current,
+          responseCursor,
+        );
+      }
 
       if (response.mode === 'public-head') {
         const existingIds = new Set<string>(ownCreatedIdsRef.current);
@@ -431,37 +548,66 @@ export function useFeedNewPostsPoller({
     };
   }, [isEligibleNow, scheduleNext, clearScheduledTimer]);
 
-  const applyNewPosts = React.useCallback(async () => {
-    if (loadingNewPosts) return;
-    const expectedFeedKey = feedKeyRef.current;
-    requestSeqRef.current += 1;
-    inFlightRef.current = false;
-    setLoadingNewPosts(true);
-    clearScheduledTimer();
+  const applyNewPosts = React.useCallback(async (): Promise<boolean> => {
+    return executeApplyNewPosts({
+      getFeedKey: () => feedKeyRef.current,
+      isApplying: () => applyingRef.current,
+      setApplying: (applying) => {
+        applyingRef.current = applying;
+        setLoadingNewPosts(applying);
+      },
+      invalidatePendingChecks: () => {
+        requestSeqRef.current += 1;
+        inFlightRef.current = false;
+      },
+      clearScheduledTimer,
+      scheduleNext: () => scheduleNextRef.current(),
+      onRefreshFeed: () => onRefreshFeedRef.current(),
+      onRefreshSuccess: () => {
+        baselineOverrideRef.current = null;
+        latestDetectedCursorRef.current = null;
+        ownCreatedIdsRef.current.clear();
+        errorCountRef.current = 0;
+        lastCheckedAtRef.current = Date.now();
+        setPendingNewCount(0);
+        setPendingHasMore(false);
+        onScrollToTopRef.current();
+      },
+      onRefreshError: () => {
+        onRefreshErrorRef.current?.();
+      },
+    });
+  }, [clearScheduledTimer]);
 
-    try {
-      await onRefreshFeedRef.current();
-      if (feedKeyRef.current !== expectedFeedKey) {
-        return;
-      }
-      baselineOverrideRef.current = null;
-      ownCreatedIdsRef.current.clear();
-      errorCountRef.current = 0;
-      lastCheckedAtRef.current = Date.now();
-      setPendingNewCount(0);
-      setPendingHasMore(false);
-      onScrollToTopRef.current();
-    } finally {
-      setLoadingNewPosts(false);
-      scheduleNextRef.current();
-    }
-  }, [loadingNewPosts, clearScheduledTimer]);
+  const dismissNewPosts = React.useCallback(() => {
+    executeDismissNewPosts({
+      currentBaseline: baselineOverrideRef.current,
+      latestDetectedCursor: latestDetectedCursorRef.current,
+      listTopCursor: getFeedTopCursor(postsRef.current),
+      invalidatePendingChecks: () => {
+        requestSeqRef.current += 1;
+        inFlightRef.current = false;
+      },
+      setBaselineOverride: (cursor) => {
+        baselineOverrideRef.current = cursor;
+      },
+      clearPending: () => {
+        setPendingNewCount(0);
+        setPendingHasMore(false);
+      },
+      markCheckedNow: () => {
+        lastCheckedAtRef.current = Date.now();
+      },
+      scheduleNext: () => scheduleNextRef.current(),
+    });
+  }, []);
 
   return {
     pendingNewCount,
     pendingHasMore,
     loadingNewPosts,
     applyNewPosts,
+    dismissNewPosts,
     syncBaseline,
     resetPending,
   };
