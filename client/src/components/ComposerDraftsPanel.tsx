@@ -49,6 +49,7 @@ export interface ComposerDraftStatusBarProps {
   userId: string | null;
   scheduledCounts: { pending: number; failed: number };
   scheduledTotalCount: number;
+  onRetryLocalSave: () => void;
   onRetryCloudSync: () => void;
   onPrefetchScheduledApi: () => void;
   onOpenScheduledQueue: () => void;
@@ -82,6 +83,7 @@ export function ComposerDraftStatusBar({
   userId,
   scheduledCounts,
   scheduledTotalCount,
+  onRetryLocalSave,
   onRetryCloudSync,
   onPrefetchScheduledApi,
   onOpenScheduledQueue,
@@ -90,6 +92,8 @@ export function ComposerDraftStatusBar({
   onToggleDraftsPanel,
   onClearDraft,
 }: ComposerDraftStatusBarProps) {
+  const showLocalSaveFailed = draftSaveFailed && hasDraftChanges;
+
   return (
     <>
       {editingScheduledId && (
@@ -129,9 +133,19 @@ export function ComposerDraftStatusBar({
                 ? 'composer-topic-hint-banner'
                 : 'composer-drafts-bar'
           }
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/90 px-3 py-1.5 text-xs"
+          className={cn(
+            'flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs',
+            showLocalSaveFailed
+              ? 'border-warning-border bg-warning-bg/60'
+              : 'border-line-subtle bg-surface-subtle/90',
+          )}
         >
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 text-ink-secondary">
+          <div
+            className={cn(
+              'flex min-w-0 flex-1 items-center gap-1.5 text-ink-secondary',
+              showLocalSaveFailed && 'basis-full',
+            )}
+          >
             {scheduleSuccessNotice ? (
               <>
                 <CalendarClock className="h-3.5 w-3.5 shrink-0 text-accent-text" />
@@ -142,6 +156,41 @@ export function ComposerDraftStatusBar({
                   {scheduleSuccessNotice}
                 </span>
               </>
+            ) : showLocalSaveFailed ? (
+              <div
+                role="alert"
+                data-testid="composer-draft-save-failed-notice"
+                className="flex min-w-0 flex-wrap items-center gap-1.5 text-warning-fg"
+              >
+                <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning-fg" />
+                  <span className="break-words">
+                    本地存储受限，草稿未自动保存
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  data-testid="composer-draft-save-retry-btn"
+                  disabled={submitting}
+                  onClick={onRetryLocalSave}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning-border bg-surface px-2 py-0.5 text-[11px] font-semibold text-warning-fg transition hover:bg-warning-bg/80 disabled:opacity-50"
+                >
+                  <RefreshCw className="h-2.5 w-2.5" />
+                  <span>重试保存</span>
+                </button>
+                {isMultiDraftMode && savedDraftsCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="composer-draft-manage-old-btn"
+                    disabled={submitting}
+                    onClick={onToggleDraftsPanel}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning-border bg-surface px-2 py-0.5 text-[11px] font-semibold text-warning-fg transition hover:bg-warning-bg/80 disabled:opacity-50"
+                  >
+                    <FolderOpen className="h-2.5 w-2.5" />
+                    <span>清理旧草稿</span>
+                  </button>
+                )}
+              </div>
             ) : restoredDraft ? (
               <>
                 <FileText className="h-3.5 w-3.5 shrink-0 text-accent-text" />
@@ -156,16 +205,6 @@ export function ComposerDraftStatusBar({
                 <Hash className="h-3.5 w-3.5 shrink-0 text-accent-text" />
                 <span className="truncate font-medium">
                   当前专题 #{normalizedInitialTag}（已保留原有草稿）
-                </span>
-              </>
-            ) : draftSaveFailed && hasDraftChanges ? (
-              <>
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning-fg" />
-                <span
-                  data-testid="composer-draft-save-failed-notice"
-                  className="truncate font-medium text-warning-fg"
-                >
-                  本地存储受限，草稿未自动保存
                 </span>
               </>
             ) : (
@@ -183,6 +222,7 @@ export function ComposerDraftStatusBar({
 
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
             {isMultiDraftMode &&
+              !showLocalSaveFailed &&
               effectiveCloudSyncStatus !== 'idle' &&
               (hasDraftChanges ||
                 savedDraftsCount > 0 ||

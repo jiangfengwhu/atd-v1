@@ -2864,18 +2864,26 @@ export function PostComposer({
       createNew: true,
       sourceId: instanceId,
     });
-    if (res.draft) {
+    if (res.ok && res.draft) {
       draftStateRef.current.activeDraftId = res.draft.id;
       setActiveDraftId(res.draft.id);
+      setSavedDrafts(res.store.drafts);
       void syncDraftToCloudNow(userId, res.draft.id);
+      setDraftSaveFailed(false);
+      setRestoredDraft(false);
+      setDraftActionNotice('已另存为新草稿');
+      return;
     }
-    setSavedDrafts(res.store.drafts);
-    setDraftSaveFailed(!res.ok);
-    setRestoredDraft(false);
-    setDraftActionNotice(
-      res.ok ? '已另存为新草稿' : '保存失败：当前浏览器存储受限',
-    );
+    setDraftSaveFailed(true);
+    setDraftActionNotice('保存失败：当前浏览器存储受限');
   };
+
+  const handleRetryLocalSave = React.useCallback(() => {
+    const ok = persistDraftNow(true);
+    if (ok) {
+      setDraftActionNotice(null);
+    }
+  }, [persistDraftNow]);
 
   const handleSelectSavedDraft = (targetId: string) => {
     if (!isMultiDraftMode || !userId) return;
@@ -3941,6 +3949,7 @@ export function PostComposer({
                         userId={userId}
                         scheduledCounts={scheduledCounts}
                         scheduledTotalCount={scheduledTotalCount}
+                        onRetryLocalSave={handleRetryLocalSave}
                         onRetryCloudSync={() => void handleRetryCloudSync()}
                         onPrefetchScheduledApi={() => {
                           void loadScheduledPostsApi().catch(() => {});

@@ -872,7 +872,7 @@ test('deletePostDraftFromList: clears dangling activeDraftId in store, persisted
   );
 });
 
-test('commitV2DraftStore failure: returns ok=false and emits consistent sync event payloads when persistV2Store fails', () => {
+test('commitV2DraftStore failure: returns ok=false and suppresses sync event broadcast when persistV2Store fails', () => {
   const userId = 'user-persist-fail';
   const v1Key = getPostDraftStorageKey(userId);
   const v2Key = getPostDraftsV2StorageKey(userId);
@@ -928,16 +928,7 @@ test('commitV2DraftStore failure: returns ok=false and emits consistent sync eve
       );
       assert.equal(saved.ok, false);
       assert.equal(saved.store.activeDraftId, 'draft-3');
-      const saveEvent = events.at(-1);
-      assert.ok(saveEvent);
-      assert.equal(saveEvent.type, POST_DRAFT_SYNC_EVENT);
-      assert.deepEqual(saveEvent.detail, {
-        key: v1Key,
-        draft: saved.draft,
-        draftId: 'draft-3',
-        drafts: saved.store.drafts,
-        sourceId: 'src-save',
-      });
+      assert.equal(events.length, 0);
 
       // 2. savePostDraftToList (empty draft without draftId)
       const cleared = savePostDraftToList(
@@ -948,45 +939,21 @@ test('commitV2DraftStore failure: returns ok=false and emits consistent sync eve
       assert.equal(cleared.ok, false);
       assert.equal(cleared.draft, null);
       assert.equal(cleared.store.activeDraftId, null);
-      const emptyEvent = events.at(-1);
-      assert.ok(emptyEvent);
-      assert.deepEqual(emptyEvent.detail, {
-        key: v1Key,
-        draft: null,
-        draftId: null,
-        drafts: cleared.store.drafts,
-        sourceId: 'src-empty',
-      });
+      assert.equal(events.length, 0);
 
       // 3. switchActivePostDraft
       const switched = switchActivePostDraft(userId, 'draft-2', 'src-switch');
       assert.equal(switched.ok, false);
       assert.equal(switched.draft?.id, 'draft-2');
       assert.equal(switched.store.activeDraftId, 'draft-2');
-      const switchEvent = events.at(-1);
-      assert.ok(switchEvent);
-      assert.deepEqual(switchEvent.detail, {
-        key: v1Key,
-        draft: switched.draft,
-        draftId: 'draft-2',
-        drafts: switched.store.drafts,
-        sourceId: 'src-switch',
-      });
+      assert.equal(events.length, 0);
 
       // 4. deletePostDraftFromList
       const deleted = deletePostDraftFromList(userId, 'draft-1', 'src-delete');
       assert.equal(deleted.ok, false);
       assert.equal(deleted.deletedActive, true);
       assert.equal(deleted.store.activeDraftId, null);
-      const deleteEvent = events.at(-1);
-      assert.ok(deleteEvent);
-      assert.deepEqual(deleteEvent.detail, {
-        key: v1Key,
-        draft: null,
-        draftId: null,
-        drafts: deleted.store.drafts,
-        sourceId: 'src-delete',
-      });
+      assert.equal(events.length, 0);
 
       // 5. mergeCloudDraftsIntoLocalStore
       const merged = mergeCloudDraftsIntoLocalStore(
@@ -1009,15 +976,8 @@ test('commitV2DraftStore failure: returns ok=false and emits consistent sync eve
         ],
         { sourceId: 'src-merge' },
       );
-      const mergeEvent = events.at(-1);
-      assert.ok(mergeEvent);
-      assert.deepEqual(mergeEvent.detail, {
-        key: v1Key,
-        draft: merged.drafts.find((d) => d.id === merged.activeDraftId) ?? null,
-        draftId: merged.activeDraftId,
-        drafts: merged.drafts,
-        sourceId: 'src-merge',
-      });
+      assert.equal(merged.drafts.length, 3);
+      assert.equal(events.length, 0);
 
       // 6. applyCloudDraftSnapshotToLocalStore
       const applied = applyCloudDraftSnapshotToLocalStore(
@@ -1039,15 +999,7 @@ test('commitV2DraftStore failure: returns ok=false and emits consistent sync eve
         { setActive: true, sourceId: 'src-snapshot' },
       );
       assert.equal(applied.store.activeDraftId, 'draft-cloud-2');
-      const snapshotEvent = events.at(-1);
-      assert.ok(snapshotEvent);
-      assert.deepEqual(snapshotEvent.detail, {
-        key: v1Key,
-        draft: applied.draft,
-        draftId: 'draft-cloud-2',
-        drafts: applied.store.drafts,
-        sourceId: 'src-snapshot',
-      });
+      assert.equal(events.length, 0);
     },
     (event) => {
       events.push(event);
