@@ -1,10 +1,19 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 import { type Context, Hono } from 'hono';
+import { getCookie } from 'hono/cookie';
+import { USER_SESSION_VAULT_COOKIE } from '../lib/cookies';
 import { escapeSqlLike } from '../lib/validation';
 import type { AppEnv } from '../types';
-import { getSessionUser } from './auth';
+import { getSessionUser, getSessionUserForFeed } from './auth';
 import { normalizeListRepliesPolicy, normalizeListVisibility } from './lists';
-import { postRoutes } from './posts';
+import {
+  fetchPostsWithResolvedSession,
+  type InternalFeedSessionContext,
+} from './posts';
 
 export const SEARCH_TYPES = [
   'all',
@@ -115,6 +124,22 @@ export interface SearchSectionResult<T> {
   error?: string;
 }
 
+export interface EntitySearchOptions {
+  includeTotal?: boolean;
+}
+
+interface PrefixFallbackEntityPlan {
+  countStmt: D1PreparedStatement | null;
+  rowsStmt: D1PreparedStatement;
+  usePrefixFirst: boolean;
+  buildInfixFallbackStmt: (remainingLimit: number) => D1PreparedStatement;
+}
+
+interface StandardEntityPlan {
+  countStmt: D1PreparedStatement;
+  rowsStmt: D1PreparedStatement;
+}
+
 /**
  * Truncates a string to fit within a UTF-8 byte budget without splitting surrogate pairs.
  * Local D1 enforces SQLITE_MAX_LIKE_PATTERN_LENGTH (~50 UTF-8 bytes).
@@ -183,6 +208,24 @@ function buildBidirectionalBlockFilterSql(userAlias: string): string {
   )`;
 }
 
+function buildViewerFollowJoinsSql(userAlias: string): string {
+  return `LEFT JOIN user_follows uf
+         ON uf.follower_id = ? AND uf.following_id = ${userAlias}.id
+       LEFT JOIN follow_requests fr
+         ON fr.requester_id = ? AND fr.target_id = ${userAlias}.id
+       LEFT JOIN user_follows uf_rev
+         ON uf_rev.follower_id = ${userAlias}.id AND uf_rev.following_id = ?`;
+}
+
+function extractTotalCount(res: D1Result | undefined): number {
+  return Math.max(
+    0,
+    Number(
+      (res?.results?.[0] as { cnt?: number | string } | undefined)?.cnt ?? 0,
+    ),
+  );
+}
+
 function setSearchCacheHeaders(
   c: Context<AppEnv>,
   _viewerId: string | null,
@@ -191,16 +234,17 @@ function setSearchCacheHeaders(
   c.header('Cache-Control', 'private, no-store');
 }
 
-async function searchUsers(
+function prepareUsersSearchPlan(
   db: D1Database,
   rawTerm: string,
   viewerId: string | null,
   limit: number,
   offset: number,
-) {
+  options?: EntitySearchOptions,
+): PrefixFallbackEntityPlan | null {
   const normalized = rawTerm.replace(/^@+/, '').trim();
   if (!normalized) {
-    return { items: [], total: 0, hasMore: false };
+    return null;
   }
   const qLower = truncateUtf8Bytes(
     normalized.toLowerCase(),
@@ -209,8 +253,11 @@ async function searchUsers(
   const prefixUpper = `${qLower}${UNICODE_PREFIX_UPPER_SUFFIX}`;
   const likePattern = buildSafeLikePattern(normalized);
   if (!likePattern) {
-    return { items: [], total: 0, hasMore: false };
+    return null;
   }
+
+  const includeTotal = options?.includeTotal ?? true;
+  const usePrefixFirst = offset === 0;
 
   const blockClause = viewerId ? buildBidirectionalBlockFilterSql('u') : '';
   const loggedOutClause = viewerId
@@ -223,14 +270,6 @@ async function searchUsers(
        CASE WHEN uf.follower_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
        CASE WHEN fr.requester_id IS NOT NULL THEN 1 ELSE 0 END AS has_requested_follow,
        CASE WHEN uf_rev.follower_id IS NOT NULL THEN 1 ELSE 0 END AS follows_you`
-    : '';
-  const viewerJoins = viewerId
-    ? `LEFT JOIN user_follows uf
-         ON uf.follower_id = ? AND uf.following_id = u.id
-       LEFT JOIN follow_requests fr
-         ON fr.requester_id = ? AND fr.target_id = u.id
-       LEFT JOIN user_follows uf_rev
-         ON uf_rev.follower_id = u.id AND uf_rev.following_id = ?`
     : '';
   const viewerJoinParams = viewerId ? [viewerId, viewerId, viewerId] : [];
 
@@ -252,75 +291,231 @@ async function searchUsers(
     likePattern,
   ];
 
-  const [countRes, rowsRes] = await db.batch([
+  const countStmt = includeTotal
+    ? db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM users u
+           LEFT JOIN official_accounts oa ON oa.user_id = u.id
+           WHERE u.status = 'active'
+             ${loggedOutClause}
+             ${blockClause}
+             AND ${matchWhere}`,
+        )
+        .bind(...blockParams, ...matchParams)
+    : null;
+
+  const rowsStmt = usePrefixFirst
+    ? db
+        .prepare(
+          `WITH matched_users AS (
+             SELECT u.id,
+                    u.nickname,
+                    u.avatar_seed,
+                    u.followers_count,
+                    u.is_private,
+                    u.created_at,
+                    1 AS is_official,
+                    COALESCE(oa.badge_label, '') AS official_badge,
+                    COALESCE(oa.handle, '') AS official_handle,
+                    0 AS official_sort,
+                    CASE
+                      WHEN u.nickname_lower = ? OR LOWER(COALESCE(oa.handle, '')) = ? THEN 0
+                      WHEN (u.nickname_lower >= ? AND u.nickname_lower < ?)
+                        OR (LOWER(oa.handle) >= ? AND LOWER(oa.handle) < ?) THEN 1
+                      ELSE 2
+                    END AS match_rank
+             FROM official_accounts oa
+             CROSS JOIN users u ON u.id = oa.user_id
+             WHERE u.status = 'active'
+               ${loggedOutClause}
+               ${blockClause}
+               AND (
+                 u.nickname_lower LIKE ? ESCAPE '\\'
+                 OR LOWER(oa.handle) LIKE ? ESCAPE '\\'
+                 OR LOWER(oa.badge_label) LIKE ? ESCAPE '\\'
+                 OR LOWER(oa.description) LIKE ? ESCAPE '\\'
+               )
+             UNION ALL
+             SELECT u.id,
+                    u.nickname,
+                    u.avatar_seed,
+                    u.followers_count,
+                    u.is_private,
+                    u.created_at,
+                    0 AS is_official,
+                    '' AS official_badge,
+                    '' AS official_handle,
+                    1 AS official_sort,
+                    CASE
+                      WHEN u.nickname_lower = ? THEN 0
+                      ELSE 1
+                    END AS match_rank
+             FROM users u
+             LEFT JOIN official_accounts oa ON oa.user_id = u.id
+             WHERE u.nickname_lower >= ?
+               AND u.nickname_lower < ?
+               AND +u.status = 'active'
+               AND oa.user_id IS NULL
+               ${loggedOutClause}
+               ${blockClause}
+           ),
+           ranked_users AS (
+             SELECT *
+             FROM matched_users
+             ORDER BY official_sort ASC,
+                      match_rank ASC,
+                      followers_count DESC,
+                      created_at DESC,
+                      id DESC
+             LIMIT ?
+           )
+           SELECT ru.id,
+                  ru.nickname,
+                  ru.avatar_seed,
+                  COALESCE(up.avatar_url, '') AS avatar_url,
+                  COALESCE(up.bio, '') AS bio,
+                  ru.followers_count,
+                  ru.is_private,
+                  ru.is_official,
+                  ru.official_badge,
+                  ru.official_handle
+                  ${viewerSelect}
+           FROM ranked_users ru
+           LEFT JOIN user_profiles up ON up.user_id = ru.id
+           ${viewerId ? buildViewerFollowJoinsSql('ru') : ''}
+           ORDER BY ru.official_sort ASC,
+                    ru.match_rank ASC,
+                    ru.followers_count DESC,
+                    ru.created_at DESC,
+                    ru.id DESC`,
+        )
+        .bind(
+          qLower,
+          qLower,
+          qLower,
+          prefixUpper,
+          qLower,
+          prefixUpper,
+          ...blockParams,
+          likePattern,
+          likePattern,
+          likePattern,
+          likePattern,
+          qLower,
+          qLower,
+          prefixUpper,
+          ...blockParams,
+          limit,
+          ...viewerJoinParams,
+        )
+    : db
+        .prepare(
+          `SELECT u.id,
+                  u.nickname,
+                  u.avatar_seed,
+                  COALESCE(up.avatar_url, '') AS avatar_url,
+                  COALESCE(up.bio, '') AS bio,
+                  u.followers_count,
+                  u.is_private,
+                  CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+                  COALESCE(oa.badge_label, '') AS official_badge,
+                  COALESCE(oa.handle, '') AS official_handle
+                  ${viewerSelect}
+           FROM users u
+           LEFT JOIN user_profiles up ON up.user_id = u.id
+           LEFT JOIN official_accounts oa ON oa.user_id = u.id
+           ${viewerId ? buildViewerFollowJoinsSql('u') : ''}
+           WHERE u.status = 'active'
+             ${loggedOutClause}
+             ${blockClause}
+             AND ${matchWhere}
+           ORDER BY CASE WHEN oa.user_id IS NOT NULL THEN 0 ELSE 1 END ASC,
+                    CASE
+                      WHEN u.nickname_lower = ? OR LOWER(COALESCE(oa.handle, '')) = ? THEN 0
+                      WHEN (u.nickname_lower >= ? AND u.nickname_lower < ?)
+                        OR (oa.user_id IS NOT NULL AND LOWER(oa.handle) >= ? AND LOWER(oa.handle) < ?) THEN 1
+                      ELSE 2
+                    END ASC,
+                    u.followers_count DESC,
+                    u.created_at DESC,
+                    u.id DESC
+           LIMIT ? OFFSET ?`,
+        )
+        .bind(
+          ...viewerJoinParams,
+          ...blockParams,
+          ...matchParams,
+          qLower,
+          qLower,
+          qLower,
+          prefixUpper,
+          qLower,
+          prefixUpper,
+          limit,
+          offset,
+        );
+
+  const buildInfixFallbackStmt = (remainingLimit: number) =>
     db
       .prepare(
-        `SELECT COUNT(*) AS cnt
-         FROM users u
-         LEFT JOIN official_accounts oa ON oa.user_id = u.id
-         WHERE u.status = 'active'
-           ${loggedOutClause}
-           ${blockClause}
-           AND ${matchWhere}`,
-      )
-      .bind(...blockParams, ...matchParams),
-    db
-      .prepare(
-        `SELECT u.id,
-                u.nickname,
-                u.avatar_seed,
+        `WITH infix_users AS (
+           SELECT u.id,
+                  u.nickname,
+                  u.avatar_seed,
+                  u.followers_count,
+                  u.is_private,
+                  u.created_at
+           FROM users u
+           LEFT JOIN official_accounts oa ON oa.user_id = u.id
+           WHERE u.status = 'active'
+             AND oa.user_id IS NULL
+             AND u.nickname_lower LIKE ? ESCAPE '\\'
+             AND (u.nickname_lower < ? OR u.nickname_lower >= ?)
+             ${loggedOutClause}
+             ${blockClause}
+           ORDER BY u.followers_count DESC,
+                    u.created_at DESC,
+                    u.id DESC
+           LIMIT ?
+         )
+         SELECT iu.id,
+                iu.nickname,
+                iu.avatar_seed,
                 COALESCE(up.avatar_url, '') AS avatar_url,
                 COALESCE(up.bio, '') AS bio,
-                u.followers_count,
-                u.is_private,
-                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-                COALESCE(oa.badge_label, '') AS official_badge,
-                COALESCE(oa.handle, '') AS official_handle
+                iu.followers_count,
+                iu.is_private,
+                0 AS is_official,
+                '' AS official_badge,
+                '' AS official_handle
                 ${viewerSelect}
-         FROM users u
-         LEFT JOIN user_profiles up ON up.user_id = u.id
-         LEFT JOIN official_accounts oa ON oa.user_id = u.id
-         ${viewerJoins}
-         WHERE u.status = 'active'
-           ${loggedOutClause}
-           ${blockClause}
-           AND ${matchWhere}
-         ORDER BY CASE WHEN oa.user_id IS NOT NULL THEN 0 ELSE 1 END ASC,
-                  CASE
-                    WHEN u.nickname_lower = ? OR LOWER(COALESCE(oa.handle, '')) = ? THEN 0
-                    WHEN (u.nickname_lower >= ? AND u.nickname_lower < ?)
-                      OR (oa.user_id IS NOT NULL AND LOWER(oa.handle) >= ? AND LOWER(oa.handle) < ?) THEN 1
-                    ELSE 2
-                  END ASC,
-                  u.followers_count DESC,
-                  u.created_at DESC,
-                  u.id DESC
-         LIMIT ? OFFSET ?`,
+         FROM infix_users iu
+         LEFT JOIN user_profiles up ON up.user_id = iu.id
+         ${viewerId ? buildViewerFollowJoinsSql('iu') : ''}
+         ORDER BY iu.followers_count DESC,
+                  iu.created_at DESC,
+                  iu.id DESC`,
       )
       .bind(
-        ...viewerJoinParams,
+        likePattern,
+        qLower,
+        prefixUpper,
         ...blockParams,
-        ...matchParams,
-        qLower,
-        qLower,
-        qLower,
-        prefixUpper,
-        qLower,
-        prefixUpper,
-        limit,
-        offset,
-      ),
-  ]);
+        remainingLimit,
+        ...viewerJoinParams,
+      );
 
-  const total = Math.max(
-    0,
-    Number(
-      (countRes?.results?.[0] as { cnt?: number | string } | undefined)?.cnt ??
-        0,
-    ),
-  );
-  const rows = (rowsRes?.results ?? []) as SearchUserRow[];
-  const items = rows.map((u) => {
+  return {
+    countStmt,
+    rowsStmt,
+    usePrefixFirst,
+    buildInfixFallbackStmt,
+  };
+}
+
+function mapSearchUserRows(rows: SearchUserRow[], viewerId: string | null) {
+  return rows.map((u) => {
     const isOfficial = Boolean(u.is_official);
     const isSelf = Boolean(viewerId && viewerId === u.id);
     return {
@@ -340,24 +535,72 @@ async function searchUsers(
       followsYou: isSelf ? false : Boolean(u.follows_you),
     };
   });
-
-  return {
-    items,
-    total,
-    hasMore: offset + items.length < total,
-  };
 }
 
-async function searchTopics(
+async function searchUsers(
   db: D1Database,
   rawTerm: string,
   viewerId: string | null,
   limit: number,
   offset: number,
+  options?: EntitySearchOptions,
 ) {
+  const plan = prepareUsersSearchPlan(
+    db,
+    rawTerm,
+    viewerId,
+    limit,
+    offset,
+    options,
+  );
+  if (!plan) {
+    return { items: [], total: 0, hasMore: false };
+  }
+
+  let total = 0;
+  let rows: SearchUserRow[] = [];
+
+  if (plan.countStmt) {
+    const [countRes, rowsRes] = await db.batch([plan.countStmt, plan.rowsStmt]);
+    total = extractTotalCount(countRes);
+    rows = (rowsRes?.results ?? []) as SearchUserRow[];
+  } else {
+    const rowsRes = await plan.rowsStmt.all<SearchUserRow>();
+    rows = rowsRes.results ?? [];
+  }
+
+  if (
+    plan.usePrefixFirst &&
+    rows.length < limit &&
+    (!plan.countStmt || total > rows.length)
+  ) {
+    const fallbackRes = await plan
+      .buildInfixFallbackStmt(limit - rows.length)
+      .all<SearchUserRow>();
+    rows = [...rows, ...(fallbackRes.results ?? [])];
+  }
+
+  const items = mapSearchUserRows(rows, viewerId);
+  const effectiveTotal = plan.countStmt ? total : items.length;
+
+  return {
+    items,
+    total: effectiveTotal,
+    hasMore: plan.countStmt ? offset + items.length < total : false,
+  };
+}
+
+function prepareTopicsSearchPlan(
+  db: D1Database,
+  rawTerm: string,
+  viewerId: string | null,
+  limit: number,
+  offset: number,
+  options?: EntitySearchOptions,
+): PrefixFallbackEntityPlan | null {
   const normalized = rawTerm.replace(/^#+/, '').trim();
   if (!normalized) {
-    return { items: [], total: 0, hasMore: false };
+    return null;
   }
   const qLower = truncateUtf8Bytes(
     normalized.toLowerCase(),
@@ -366,8 +609,11 @@ async function searchTopics(
   const prefixUpper = `${qLower}${UNICODE_PREFIX_UPPER_SUFFIX}`;
   const likePattern = buildSafeLikePattern(normalized);
   if (!likePattern) {
-    return { items: [], total: 0, hasMore: false };
+    return null;
   }
+
+  const includeTotal = options?.includeTotal ?? true;
+  const usePrefixFirst = offset === 0;
 
   const viewerSelect = viewerId
     ? `, CASE WHEN uft.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_following`
@@ -377,19 +623,73 @@ async function searchTopics(
     : '';
   const viewerJoinParams = viewerId ? [viewerId] : [];
 
-  const whereClause = `ts.posts_count > 0
+  const fullWhereClause = `ts.posts_count > 0
     AND (
       (LOWER(ts.tag) >= ? AND LOWER(ts.tag) < ?)
       OR LOWER(ts.tag) LIKE ? ESCAPE '\\'
     )`;
-  const whereParams = [qLower, prefixUpper, likePattern];
+  const fullWhereParams = [qLower, prefixUpper, likePattern];
 
-  const [countRes, rowsRes] = await db.batch([
-    db
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM topic_stats ts WHERE ${whereClause}`,
-      )
-      .bind(...whereParams),
+  const countStmt = includeTotal
+    ? db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM topic_stats ts WHERE ${fullWhereClause}`,
+        )
+        .bind(...fullWhereParams)
+    : null;
+
+  const rowsStmt = usePrefixFirst
+    ? db
+        .prepare(
+          `SELECT ts.tag,
+                  ts.posts_count,
+                  ts.heat_score
+                  ${viewerSelect}
+           FROM topic_stats ts
+           ${viewerJoin}
+           WHERE LOWER(ts.tag) >= ?
+             AND LOWER(ts.tag) < ?
+             AND ts.posts_count > 0
+           ORDER BY CASE
+                      WHEN LOWER(ts.tag) = ? THEN 0
+                      ELSE 1
+                    END ASC,
+                    ts.heat_score DESC,
+                    ts.posts_count DESC,
+                    ts.tag ASC
+           LIMIT ?`,
+        )
+        .bind(...viewerJoinParams, qLower, prefixUpper, qLower, limit)
+    : db
+        .prepare(
+          `SELECT ts.tag,
+                  ts.posts_count,
+                  ts.heat_score
+                  ${viewerSelect}
+           FROM topic_stats ts
+           ${viewerJoin}
+           WHERE ${fullWhereClause}
+           ORDER BY CASE
+                      WHEN LOWER(ts.tag) = ? THEN 0
+                      WHEN LOWER(ts.tag) >= ? AND LOWER(ts.tag) < ? THEN 1
+                      ELSE 2
+                    END ASC,
+                    ts.heat_score DESC,
+                    ts.posts_count DESC,
+                    ts.tag ASC
+           LIMIT ? OFFSET ?`,
+        )
+        .bind(
+          ...viewerJoinParams,
+          ...fullWhereParams,
+          qLower,
+          qLower,
+          prefixUpper,
+          limit,
+          offset,
+        );
+
+  const buildInfixFallbackStmt = (remainingLimit: number) =>
     db
       .prepare(
         `SELECT ts.tag,
@@ -398,60 +698,102 @@ async function searchTopics(
                 ${viewerSelect}
          FROM topic_stats ts
          ${viewerJoin}
-         WHERE ${whereClause}
-         ORDER BY CASE
-                    WHEN LOWER(ts.tag) = ? THEN 0
-                    WHEN LOWER(ts.tag) >= ? AND LOWER(ts.tag) < ? THEN 1
-                    ELSE 2
-                  END ASC,
-                  ts.heat_score DESC,
+         WHERE ts.posts_count > 0
+           AND LOWER(ts.tag) LIKE ? ESCAPE '\\'
+           AND (LOWER(ts.tag) < ? OR LOWER(ts.tag) >= ?)
+         ORDER BY ts.heat_score DESC,
                   ts.posts_count DESC,
                   ts.tag ASC
-         LIMIT ? OFFSET ?`,
+         LIMIT ?`,
       )
       .bind(
         ...viewerJoinParams,
-        ...whereParams,
-        qLower,
+        likePattern,
         qLower,
         prefixUpper,
-        limit,
-        offset,
-      ),
-  ]);
+        remainingLimit,
+      );
 
-  const total = Math.max(
-    0,
-    Number(
-      (countRes?.results?.[0] as { cnt?: number | string } | undefined)?.cnt ??
-        0,
-    ),
-  );
-  const rows = (rowsRes?.results ?? []) as SearchTopicRow[];
-  const items = rows.map((row) => ({
+  return {
+    countStmt,
+    rowsStmt,
+    usePrefixFirst,
+    buildInfixFallbackStmt,
+  };
+}
+
+function mapSearchTopicRows(rows: SearchTopicRow[]) {
+  return rows.map((row) => ({
     tag: row.tag,
     postsCount: Number(row.posts_count ?? 0),
     heatScore: Number(row.heat_score ?? 0),
     isFollowing: Boolean(row.is_following),
   }));
-
-  return {
-    items,
-    total,
-    hasMore: offset + items.length < total,
-  };
 }
 
-async function searchPublicLists(
+async function searchTopics(
   db: D1Database,
   rawTerm: string,
   viewerId: string | null,
   limit: number,
   offset: number,
+  options?: EntitySearchOptions,
 ) {
+  const plan = prepareTopicsSearchPlan(
+    db,
+    rawTerm,
+    viewerId,
+    limit,
+    offset,
+    options,
+  );
+  if (!plan) {
+    return { items: [], total: 0, hasMore: false };
+  }
+
+  let total = 0;
+  let rows: SearchTopicRow[] = [];
+
+  if (plan.countStmt) {
+    const [countRes, rowsRes] = await db.batch([plan.countStmt, plan.rowsStmt]);
+    total = extractTotalCount(countRes);
+    rows = (rowsRes?.results ?? []) as SearchTopicRow[];
+  } else {
+    const rowsRes = await plan.rowsStmt.all<SearchTopicRow>();
+    rows = rowsRes.results ?? [];
+  }
+
+  if (
+    plan.usePrefixFirst &&
+    rows.length < limit &&
+    (!plan.countStmt || total > rows.length)
+  ) {
+    const fallbackRes = await plan
+      .buildInfixFallbackStmt(limit - rows.length)
+      .all<SearchTopicRow>();
+    rows = [...rows, ...(fallbackRes.results ?? [])];
+  }
+
+  const items = mapSearchTopicRows(rows);
+  const effectiveTotal = plan.countStmt ? total : items.length;
+
+  return {
+    items,
+    total: effectiveTotal,
+    hasMore: plan.countStmt ? offset + items.length < total : false,
+  };
+}
+
+function preparePublicListsSearchPlan(
+  db: D1Database,
+  rawTerm: string,
+  viewerId: string | null,
+  limit: number,
+  offset: number,
+): StandardEntityPlan | null {
   const likePattern = buildSafeLikePattern(rawTerm);
   if (!likePattern) {
-    return { items: [], total: 0, hasMore: false };
+    return null;
   }
   const qLower = truncateUtf8Bytes(
     rawTerm.trim().toLowerCase(),
@@ -470,7 +812,7 @@ async function searchPublicLists(
     : '';
   const subJoin = viewerId
     ? `LEFT JOIN user_list_subscriptions sub
-         ON sub.list_id = ul.id AND sub.subscriber_id = ?`
+         ON sub.list_id = rl.id AND sub.subscriber_id = ?`
     : '';
   const subJoinParams = viewerId ? [viewerId] : [];
 
@@ -484,70 +826,110 @@ async function searchPublicLists(
     )`;
   const whereParams = [...blockParams, likePattern, likePattern];
 
-  const [countRes, rowsRes] = await db.batch([
-    db
-      .prepare(
-        `SELECT COUNT(*) AS cnt
+  // Drive from user_lists via idx_user_lists_visibility_updated_created_id using CROSS JOIN users.
+  const countStmt = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM user_lists ul
+       CROSS JOIN users u ON u.id = ul.owner_id
+       WHERE ${whereClause}`,
+    )
+    .bind(...whereParams);
+
+  const rowsStmt = db
+    .prepare(
+      `WITH matched_lists AS MATERIALIZED (
+         SELECT ul.id,
+                ul.owner_id,
+                ul.name,
+                ul.description,
+                ul.visibility,
+                ul.is_pinned,
+                ul.pin_order,
+                ul.is_exclusive,
+                ul.replies_policy,
+                ul.created_at,
+                ul.updated_at,
+                u.nickname AS owner_nickname,
+                u.avatar_seed AS owner_avatar_seed,
+                u.is_private AS owner_is_private,
+                u.noindex AS owner_noindex,
+                CASE
+                  WHEN LOWER(ul.name) = ? THEN 0
+                  WHEN LOWER(ul.name) >= ? AND LOWER(ul.name) < ? THEN 1
+                  WHEN LOWER(ul.name) LIKE ? ESCAPE '\\' THEN 2
+                  ELSE 3
+                END AS match_rank
          FROM user_lists ul
-         JOIN users u ON u.id = ul.owner_id
-         WHERE ${whereClause}`,
-      )
-      .bind(...whereParams),
-    db
-      .prepare(
-        `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.visibility,
-                ul.is_pinned, ul.pin_order, ul.is_exclusive, ul.replies_policy,
-                ul.created_at, ul.updated_at,
-                (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
-                (SELECT COUNT(*) FROM user_list_subscriptions uls WHERE uls.list_id = ul.id) AS subscribers_count,
-                COALESCE(u.nickname, '社区用户') AS owner_nickname,
-                COALESCE(u.avatar_seed, ul.owner_id) AS owner_avatar_seed,
-                COALESCE(up.avatar_url, '') AS owner_avatar_url,
-                COALESCE(up.bio, '') AS owner_bio,
-                COALESCE(u.is_private, 0) AS owner_is_private,
-                COALESCE(u.noindex, 0) AS owner_noindex,
-                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS owner_is_official,
-                COALESCE(oa.badge_label, '') AS owner_official_badge
-                ${subSelect}
-         FROM user_lists ul
-         JOIN users u ON u.id = ul.owner_id
-         LEFT JOIN user_profiles up ON up.user_id = ul.owner_id
-         LEFT JOIN official_accounts oa ON oa.user_id = ul.owner_id
-         ${subJoin}
+         CROSS JOIN users u ON u.id = ul.owner_id
          WHERE ${whereClause}
-         ORDER BY CASE
-                    WHEN LOWER(ul.name) = ? THEN 0
-                    WHEN LOWER(ul.name) >= ? AND LOWER(ul.name) < ? THEN 1
-                    WHEN LOWER(ul.name) LIKE ? ESCAPE '\\' THEN 2
-                    ELSE 3
-                  END ASC,
+       ),
+       member_counts AS (
+         SELECT ulm.list_id, COUNT(*) AS cnt
+         FROM user_list_members ulm
+         WHERE ulm.list_id IN (SELECT id FROM matched_lists)
+         GROUP BY ulm.list_id
+       ),
+       subscriber_counts AS (
+         SELECT uls.list_id, COUNT(*) AS cnt
+         FROM user_list_subscriptions uls
+         WHERE uls.list_id IN (SELECT id FROM matched_lists)
+         GROUP BY uls.list_id
+       ),
+       ranked_lists AS (
+         SELECT ml.*,
+                COALESCE(mc.cnt, 0) AS members_count,
+                COALESCE(sc.cnt, 0) AS subscribers_count
+         FROM matched_lists ml
+         LEFT JOIN member_counts mc ON mc.list_id = ml.id
+         LEFT JOIN subscriber_counts sc ON sc.list_id = ml.id
+         ORDER BY ml.match_rank ASC,
                   subscribers_count DESC,
                   members_count DESC,
-                  ul.updated_at DESC,
-                  ul.id DESC
-         LIMIT ? OFFSET ?`,
-      )
-      .bind(
-        ...subJoinParams,
-        ...whereParams,
-        qLower,
-        qLower,
-        prefixUpper,
-        likePattern,
-        limit,
-        offset,
-      ),
-  ]);
+                  ml.updated_at DESC,
+                  ml.id DESC
+         LIMIT ? OFFSET ?
+       )
+       SELECT rl.id, rl.owner_id, rl.name, rl.description, rl.visibility,
+              rl.is_pinned, rl.pin_order, rl.is_exclusive, rl.replies_policy,
+              rl.created_at, rl.updated_at,
+              rl.members_count,
+              rl.subscribers_count,
+              COALESCE(rl.owner_nickname, '社区用户') AS owner_nickname,
+              COALESCE(rl.owner_avatar_seed, rl.owner_id) AS owner_avatar_seed,
+              COALESCE(up.avatar_url, '') AS owner_avatar_url,
+              COALESCE(up.bio, '') AS owner_bio,
+              COALESCE(rl.owner_is_private, 0) AS owner_is_private,
+              COALESCE(rl.owner_noindex, 0) AS owner_noindex,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS owner_is_official,
+              COALESCE(oa.badge_label, '') AS owner_official_badge
+              ${subSelect}
+       FROM ranked_lists rl
+       LEFT JOIN user_profiles up ON up.user_id = rl.owner_id
+       LEFT JOIN official_accounts oa ON oa.user_id = rl.owner_id
+       ${subJoin}
+       ORDER BY rl.match_rank ASC,
+                rl.subscribers_count DESC,
+                rl.members_count DESC,
+                rl.updated_at DESC,
+                rl.id DESC`,
+    )
+    .bind(
+      qLower,
+      qLower,
+      prefixUpper,
+      likePattern,
+      ...whereParams,
+      limit,
+      offset,
+      ...subJoinParams,
+    );
 
-  const total = Math.max(
-    0,
-    Number(
-      (countRes?.results?.[0] as { cnt?: number | string } | undefined)?.cnt ??
-        0,
-    ),
-  );
-  const rows = (rowsRes?.results ?? []) as SearchListRow[];
-  const items = rows.map((row) => {
+  return { countStmt, rowsStmt };
+}
+
+function mapSearchListRows(rows: SearchListRow[], viewerId: string | null) {
+  return rows.map((row) => {
     const isOwner = Boolean(viewerId && row.owner_id === viewerId);
     const hasSubscription = Boolean(row.subscription_created_at);
     return {
@@ -585,6 +967,30 @@ async function searchPublicLists(
       updatedAt: row.updated_at,
     };
   });
+}
+
+async function searchPublicLists(
+  db: D1Database,
+  rawTerm: string,
+  viewerId: string | null,
+  limit: number,
+  offset: number,
+) {
+  const plan = preparePublicListsSearchPlan(
+    db,
+    rawTerm,
+    viewerId,
+    limit,
+    offset,
+  );
+  if (!plan) {
+    return { items: [], total: 0, hasMore: false };
+  }
+
+  const [countRes, rowsRes] = await db.batch([plan.countStmt, plan.rowsStmt]);
+  const total = extractTotalCount(countRes);
+  const rows = (rowsRes?.results ?? []) as SearchListRow[];
+  const items = mapSearchListRows(rows, viewerId);
 
   return {
     items,
@@ -593,27 +999,18 @@ async function searchPublicLists(
   };
 }
 
-async function loadStarterPackPreviewMembers(
+function buildStarterPackPreviewMembersStatement(
   db: D1Database,
   packIds: string[],
   viewerId: string | null,
-) {
-  const previewMap = new Map<
-    string,
-    Array<{
-      id: string;
-      nickname: string;
-      avatarSeed: string;
-      avatarUrl: string;
-    }>
-  >();
-  if (packIds.length === 0) return previewMap;
+): D1PreparedStatement | null {
+  if (packIds.length === 0) return null;
 
   const placeholders = packIds.map(() => '?').join(', ');
   const blockClause = viewerId ? buildBidirectionalBlockFilterSql('u') : '';
   const params = viewerId ? [...packIds, viewerId, viewerId] : packIds;
 
-  const previewRes = await db
+  return db
     .prepare(
       `WITH ranked_members AS (
          SELECT spm.pack_id,
@@ -641,10 +1038,21 @@ async function loadStarterPackPreviewMembers(
        WHERE ranked.rn <= ${MAX_PREVIEW_MEMBERS_PER_PACK}
        ORDER BY ranked.pack_id ASC, ranked.rn ASC`,
     )
-    .bind(...params)
-    .all<StarterPackPreviewMemberRow>();
+    .bind(...params);
+}
 
-  for (const member of previewRes.results ?? []) {
+function mapStarterPackPreviewMembers(rows: StarterPackPreviewMemberRow[]) {
+  const previewMap = new Map<
+    string,
+    Array<{
+      id: string;
+      nickname: string;
+      avatarSeed: string;
+      avatarUrl: string;
+    }>
+  >();
+
+  for (const member of rows) {
     const list = previewMap.get(member.pack_id) ?? [];
     if (list.length < MAX_PREVIEW_MEMBERS_PER_PACK) {
       list.push({
@@ -660,16 +1068,16 @@ async function loadStarterPackPreviewMembers(
   return previewMap;
 }
 
-async function searchStarterPacks(
+function prepareStarterPacksSearchPlan(
   db: D1Database,
   rawTerm: string,
   viewerId: string | null,
   limit: number,
   offset: number,
-) {
+): StandardEntityPlan | null {
   const likePattern = buildSafeLikePattern(rawTerm);
   if (!likePattern) {
-    return { items: [], total: 0, hasMore: false };
+    return null;
   }
   const qLower = truncateUtf8Bytes(
     rawTerm.trim().toLowerCase(),
@@ -680,88 +1088,116 @@ async function searchStarterPacks(
   const blockClause = viewerId ? buildBidirectionalBlockFilterSql('u') : '';
   const blockParams = viewerId ? [viewerId, viewerId] : [];
 
-  const whereClause = `u.status = 'active'
+  const baseWhereClause = `u.status = 'active'
     AND u.is_private = 0
     ${viewerId ? '' : 'AND COALESCE(u.hide_from_logged_out, 0) = 0'}
     ${blockClause}
-    AND EXISTS (
-      SELECT 1
-      FROM starter_pack_members spm
-      JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
-      WHERE spm.pack_id = sp.id
-    )
     AND (
       LOWER(sp.title) LIKE ? ESCAPE '\\'
       OR LOWER(COALESCE(sp.description, '')) LIKE ? ESCAPE '\\'
     )`;
-  const whereParams = [...blockParams, likePattern, likePattern];
+  const baseWhereParams = [...blockParams, likePattern, likePattern];
 
-  const [countRes, rowsRes] = await db.batch([
-    db
-      .prepare(
-        `SELECT COUNT(*) AS cnt
-         FROM starter_packs sp
-         CROSS JOIN users u ON u.id = sp.owner_id
-         WHERE ${whereClause}`,
-      )
-      .bind(...whereParams),
-    db
-      .prepare(
-        `SELECT sp.id, sp.owner_id, sp.title, sp.description, sp.created_at, sp.updated_at,
+  const countStmt = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM starter_packs sp
+       CROSS JOIN users u ON u.id = sp.owner_id
+       WHERE ${baseWhereClause}
+         AND EXISTS (
+           SELECT 1
+           FROM starter_pack_members spm
+           CROSS JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+           WHERE spm.pack_id = sp.id
+         )`,
+    )
+    .bind(...baseWhereParams);
+
+  const rowsStmt = db
+    .prepare(
+      `WITH matched_packs AS MATERIALIZED (
+         SELECT sp.id,
+                sp.owner_id,
+                sp.title,
+                sp.description,
+                sp.created_at,
+                sp.updated_at,
                 u.nickname AS creator_nickname,
                 u.avatar_seed AS creator_avatar_seed,
-                COALESCE(up.avatar_url, '') AS creator_avatar_url,
-                COALESCE(up.bio, '') AS creator_bio,
                 u.is_private AS creator_is_private,
                 u.noindex AS creator_noindex,
-                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS creator_is_official,
-                COALESCE(oa.badge_label, '') AS creator_official_badge,
-                (SELECT COUNT(*)
-                 FROM starter_pack_members spm
-                 CROSS JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
-                 WHERE spm.pack_id = sp.id) AS members_count
+                CASE
+                  WHEN LOWER(sp.title) = ? THEN 0
+                  WHEN LOWER(sp.title) >= ? AND LOWER(sp.title) < ? THEN 1
+                  WHEN LOWER(sp.title) LIKE ? ESCAPE '\\' THEN 2
+                  ELSE 3
+                END AS match_rank
          FROM starter_packs sp
          CROSS JOIN users u ON u.id = sp.owner_id
-         LEFT JOIN user_profiles up ON up.user_id = u.id
-         LEFT JOIN official_accounts oa ON oa.user_id = u.id
-         WHERE ${whereClause}
-         ORDER BY CASE
-                    WHEN LOWER(sp.title) = ? THEN 0
-                    WHEN LOWER(sp.title) >= ? AND LOWER(sp.title) < ? THEN 1
-                    WHEN LOWER(sp.title) LIKE ? ESCAPE '\\' THEN 2
-                    ELSE 3
-                  END ASC,
-                  sp.updated_at DESC,
-                  sp.created_at DESC,
-                  sp.id DESC
-         LIMIT ? OFFSET ?`,
-      )
-      .bind(
-        ...whereParams,
-        qLower,
-        qLower,
-        prefixUpper,
-        likePattern,
-        limit,
-        offset,
-      ),
-  ]);
+         WHERE ${baseWhereClause}
+       ),
+       active_member_counts AS (
+         SELECT spm.pack_id, COUNT(*) AS members_count
+         FROM starter_pack_members spm
+         CROSS JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+         WHERE spm.pack_id IN (SELECT id FROM matched_packs)
+         GROUP BY spm.pack_id
+       ),
+       ranked_packs AS (
+         SELECT mp.*, amc.members_count
+         FROM matched_packs mp
+         INNER JOIN active_member_counts amc ON amc.pack_id = mp.id
+         ORDER BY mp.match_rank ASC,
+                  mp.updated_at DESC,
+                  mp.created_at DESC,
+                  mp.id DESC
+         LIMIT ? OFFSET ?
+       )
+       SELECT rp.id, rp.owner_id, rp.title, rp.description, rp.created_at, rp.updated_at,
+              rp.creator_nickname,
+              rp.creator_avatar_seed,
+              COALESCE(up.avatar_url, '') AS creator_avatar_url,
+              COALESCE(up.bio, '') AS creator_bio,
+              rp.creator_is_private,
+              rp.creator_noindex,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS creator_is_official,
+              COALESCE(oa.badge_label, '') AS creator_official_badge,
+              rp.members_count
+       FROM ranked_packs rp
+       LEFT JOIN user_profiles up ON up.user_id = rp.owner_id
+       LEFT JOIN official_accounts oa ON oa.user_id = rp.owner_id
+       ORDER BY rp.match_rank ASC,
+                rp.updated_at DESC,
+                rp.created_at DESC,
+                rp.id DESC`,
+    )
+    .bind(
+      qLower,
+      qLower,
+      prefixUpper,
+      likePattern,
+      ...baseWhereParams,
+      limit,
+      offset,
+    );
 
-  const total = Math.max(
-    0,
-    Number(
-      (countRes?.results?.[0] as { cnt?: number | string } | undefined)?.cnt ??
-        0,
-    ),
-  );
-  const rows = (rowsRes?.results ?? []) as SearchStarterPackRow[];
-  const previewMap = await loadStarterPackPreviewMembers(
-    db,
-    rows.map((row) => row.id),
-    viewerId,
-  );
+  return { countStmt, rowsStmt };
+}
 
-  const items = rows.map((row) => {
+function mapSearchStarterPackRows(
+  rows: SearchStarterPackRow[],
+  previewMap: Map<
+    string,
+    Array<{
+      id: string;
+      nickname: string;
+      avatarSeed: string;
+      avatarUrl: string;
+    }>
+  >,
+  viewerId: string | null,
+) {
+  return rows.map((row) => {
     const isOfficial = Boolean(row.creator_is_official);
     return {
       id: row.id,
@@ -788,11 +1224,257 @@ async function searchStarterPacks(
       previewMembers: previewMap.get(row.id) ?? [],
     };
   });
+}
+
+async function searchStarterPacks(
+  db: D1Database,
+  rawTerm: string,
+  viewerId: string | null,
+  limit: number,
+  offset: number,
+) {
+  const plan = prepareStarterPacksSearchPlan(
+    db,
+    rawTerm,
+    viewerId,
+    limit,
+    offset,
+  );
+  if (!plan) {
+    return { items: [], total: 0, hasMore: false };
+  }
+
+  const [countRes, rowsRes] = await db.batch([plan.countStmt, plan.rowsStmt]);
+  const total = extractTotalCount(countRes);
+  const rows = (rowsRes?.results ?? []) as SearchStarterPackRow[];
+  const previewStmt = buildStarterPackPreviewMembersStatement(
+    db,
+    rows.map((row) => row.id),
+    viewerId,
+  );
+  const previewRows = previewStmt
+    ? ((await previewStmt.all<StarterPackPreviewMemberRow>()).results ?? [])
+    : [];
+  const previewMap = mapStarterPackPreviewMembers(previewRows);
+  const items = mapSearchStarterPackRows(rows, previewMap, viewerId);
 
   return {
     items,
     total,
     hasMore: offset + items.length < total,
+  };
+}
+
+async function searchAllEntitiesBatched(
+  db: D1Database,
+  entityTerm: string,
+  viewerId: string | null,
+  limit: number,
+) {
+  const emptySection = { items: [], total: 0, hasMore: false };
+  if (!entityTerm) {
+    return {
+      users: emptySection,
+      topics: emptySection,
+      lists: emptySection,
+      starterPacks: emptySection,
+    };
+  }
+
+  const usersPlan = prepareUsersSearchPlan(db, entityTerm, viewerId, limit, 0, {
+    includeTotal: true,
+  });
+  const topicsPlan = prepareTopicsSearchPlan(
+    db,
+    entityTerm,
+    viewerId,
+    limit,
+    0,
+    { includeTotal: true },
+  );
+  const listsPlan = preparePublicListsSearchPlan(
+    db,
+    entityTerm,
+    viewerId,
+    limit,
+    0,
+  );
+  const starterPacksPlan = prepareStarterPacksSearchPlan(
+    db,
+    entityTerm,
+    viewerId,
+    limit,
+    0,
+  );
+
+  const initialStmts: D1PreparedStatement[] = [];
+  let usersCountIdx = -1;
+  let usersRowsIdx = -1;
+  let topicsCountIdx = -1;
+  let topicsRowsIdx = -1;
+  let listsCountIdx = -1;
+  let listsRowsIdx = -1;
+  let packsCountIdx = -1;
+  let packsRowsIdx = -1;
+
+  if (usersPlan) {
+    if (usersPlan.countStmt) {
+      usersCountIdx = initialStmts.length;
+      initialStmts.push(usersPlan.countStmt);
+    }
+    usersRowsIdx = initialStmts.length;
+    initialStmts.push(usersPlan.rowsStmt);
+  }
+  if (topicsPlan) {
+    if (topicsPlan.countStmt) {
+      topicsCountIdx = initialStmts.length;
+      initialStmts.push(topicsPlan.countStmt);
+    }
+    topicsRowsIdx = initialStmts.length;
+    initialStmts.push(topicsPlan.rowsStmt);
+  }
+  if (listsPlan) {
+    listsCountIdx = initialStmts.length;
+    initialStmts.push(listsPlan.countStmt);
+    listsRowsIdx = initialStmts.length;
+    initialStmts.push(listsPlan.rowsStmt);
+  }
+  if (starterPacksPlan) {
+    packsCountIdx = initialStmts.length;
+    initialStmts.push(starterPacksPlan.countStmt);
+    packsRowsIdx = initialStmts.length;
+    initialStmts.push(starterPacksPlan.rowsStmt);
+  }
+
+  if (initialStmts.length === 0) {
+    return {
+      users: emptySection,
+      topics: emptySection,
+      lists: emptySection,
+      starterPacks: emptySection,
+    };
+  }
+
+  const initialResults = await db.batch(initialStmts);
+
+  const usersTotal =
+    usersCountIdx >= 0 ? extractTotalCount(initialResults[usersCountIdx]) : 0;
+  let userRows =
+    usersRowsIdx >= 0
+      ? ((initialResults[usersRowsIdx]?.results ?? []) as SearchUserRow[])
+      : [];
+
+  const topicsTotal =
+    topicsCountIdx >= 0 ? extractTotalCount(initialResults[topicsCountIdx]) : 0;
+  let topicRows =
+    topicsRowsIdx >= 0
+      ? ((initialResults[topicsRowsIdx]?.results ?? []) as SearchTopicRow[])
+      : [];
+
+  const listsTotal =
+    listsCountIdx >= 0 ? extractTotalCount(initialResults[listsCountIdx]) : 0;
+  const listRows =
+    listsRowsIdx >= 0
+      ? ((initialResults[listsRowsIdx]?.results ?? []) as SearchListRow[])
+      : [];
+
+  const packsTotal =
+    packsCountIdx >= 0 ? extractTotalCount(initialResults[packsCountIdx]) : 0;
+  const packRows =
+    packsRowsIdx >= 0
+      ? ((initialResults[packsRowsIdx]?.results ??
+          []) as SearchStarterPackRow[])
+      : [];
+
+  // Batch any required follow-up queries (infix fallbacks + starter pack preview members) into a single round-trip.
+  const followUpStmts: D1PreparedStatement[] = [];
+  let usersFallbackIdx = -1;
+  let topicsFallbackIdx = -1;
+  let packsPreviewIdx = -1;
+
+  if (
+    usersPlan?.usePrefixFirst &&
+    userRows.length < limit &&
+    usersTotal > userRows.length
+  ) {
+    usersFallbackIdx = followUpStmts.length;
+    followUpStmts.push(
+      usersPlan.buildInfixFallbackStmt(limit - userRows.length),
+    );
+  }
+  if (
+    topicsPlan?.usePrefixFirst &&
+    topicRows.length < limit &&
+    topicsTotal > topicRows.length
+  ) {
+    topicsFallbackIdx = followUpStmts.length;
+    followUpStmts.push(
+      topicsPlan.buildInfixFallbackStmt(limit - topicRows.length),
+    );
+  }
+  const previewStmt = buildStarterPackPreviewMembersStatement(
+    db,
+    packRows.map((row) => row.id),
+    viewerId,
+  );
+  if (previewStmt) {
+    packsPreviewIdx = followUpStmts.length;
+    followUpStmts.push(previewStmt);
+  }
+
+  let previewRows: StarterPackPreviewMemberRow[] = [];
+  if (followUpStmts.length > 0) {
+    const followUpResults = await db.batch(followUpStmts);
+    if (usersFallbackIdx >= 0) {
+      userRows = [
+        ...userRows,
+        ...((followUpResults[usersFallbackIdx]?.results ??
+          []) as SearchUserRow[]),
+      ];
+    }
+    if (topicsFallbackIdx >= 0) {
+      topicRows = [
+        ...topicRows,
+        ...((followUpResults[topicsFallbackIdx]?.results ??
+          []) as SearchTopicRow[]),
+      ];
+    }
+    if (packsPreviewIdx >= 0) {
+      previewRows = (followUpResults[packsPreviewIdx]?.results ??
+        []) as StarterPackPreviewMemberRow[];
+    }
+  }
+
+  const userItems = mapSearchUserRows(userRows, viewerId);
+  const topicItems = mapSearchTopicRows(topicRows);
+  const listItems = mapSearchListRows(listRows, viewerId);
+  const packItems = mapSearchStarterPackRows(
+    packRows,
+    mapStarterPackPreviewMembers(previewRows),
+    viewerId,
+  );
+
+  return {
+    users: {
+      items: userItems,
+      total: usersTotal,
+      hasMore: userItems.length < usersTotal,
+    },
+    topics: {
+      items: topicItems,
+      total: topicsTotal,
+      hasMore: topicItems.length < topicsTotal,
+    },
+    lists: {
+      items: listItems,
+      total: listsTotal,
+      hasMore: listItems.length < listsTotal,
+    },
+    starterPacks: {
+      items: packItems,
+      total: packsTotal,
+      hasMore: packItems.length < packsTotal,
+    },
   };
 }
 
@@ -812,6 +1494,7 @@ async function searchPostsViaRoute(
     limit: number;
     offset: number;
   },
+  feedSession: InternalFeedSessionContext,
 ): Promise<{
   status: number;
   items: unknown[];
@@ -850,12 +1533,6 @@ async function searchPostsViaRoute(
   internalUrl.searchParams.set('limit', String(params.limit));
   internalUrl.searchParams.set('offset', String(params.offset));
 
-  const headers = new Headers();
-  const cookieHeader = c.req.header('cookie');
-  if (cookieHeader) {
-    headers.set('cookie', cookieHeader);
-  }
-
   let execCtx: typeof c.executionCtx | undefined;
   try {
     execCtx = c.executionCtx;
@@ -863,10 +1540,12 @@ async function searchPostsViaRoute(
     execCtx = undefined;
   }
 
-  const internalRes = await postRoutes.fetch(
-    new Request(internalUrl.toString(), { method: 'GET', headers }),
+  const internalReq = new Request(internalUrl.toString(), { method: 'GET' });
+  const internalRes = await fetchPostsWithResolvedSession(
+    internalReq,
     c.env,
     execCtx,
+    feedSession,
   );
 
   const payload = (await internalRes.json().catch(() => ({}))) as {
@@ -931,15 +1610,90 @@ searchRoutes.get('/suggestions', async (c) => {
     });
   }
 
-  const [usersRes, topicsRes] = await Promise.all([
-    searchUsers(c.env.DB, entityTerm, viewerId, limit, 0),
-    searchTopics(c.env.DB, entityTerm, viewerId, limit, 0),
-  ]);
+  const usersPlan = prepareUsersSearchPlan(
+    c.env.DB,
+    entityTerm,
+    viewerId,
+    limit,
+    0,
+    { includeTotal: false },
+  );
+  const topicsPlan = prepareTopicsSearchPlan(
+    c.env.DB,
+    entityTerm,
+    viewerId,
+    limit,
+    0,
+    { includeTotal: false },
+  );
+
+  const initialStmts: D1PreparedStatement[] = [];
+  let usersIdx = -1;
+  let topicsIdx = -1;
+
+  if (usersPlan) {
+    usersIdx = initialStmts.length;
+    initialStmts.push(usersPlan.rowsStmt);
+  }
+  if (topicsPlan) {
+    topicsIdx = initialStmts.length;
+    initialStmts.push(topicsPlan.rowsStmt);
+  }
+
+  let userRows: SearchUserRow[] = [];
+  let topicRows: SearchTopicRow[] = [];
+
+  if (initialStmts.length > 0) {
+    const initialResults = await c.env.DB.batch(initialStmts);
+    if (usersIdx >= 0) {
+      userRows = (initialResults[usersIdx]?.results ?? []) as SearchUserRow[];
+    }
+    if (topicsIdx >= 0) {
+      topicRows = (initialResults[topicsIdx]?.results ??
+        []) as SearchTopicRow[];
+    }
+  }
+
+  // Only fall back to infix scans if prefix hits returned fewer than `limit` items.
+  const fallbackStmts: D1PreparedStatement[] = [];
+  let usersFallbackIdx = -1;
+  let topicsFallbackIdx = -1;
+
+  if (usersPlan?.usePrefixFirst && userRows.length < limit) {
+    usersFallbackIdx = fallbackStmts.length;
+    fallbackStmts.push(
+      usersPlan.buildInfixFallbackStmt(limit - userRows.length),
+    );
+  }
+  if (topicsPlan?.usePrefixFirst && topicRows.length < limit) {
+    topicsFallbackIdx = fallbackStmts.length;
+    fallbackStmts.push(
+      topicsPlan.buildInfixFallbackStmt(limit - topicRows.length),
+    );
+  }
+
+  if (fallbackStmts.length > 0) {
+    const fallbackResults = await c.env.DB.batch(fallbackStmts);
+    if (usersFallbackIdx >= 0) {
+      userRows = [
+        ...userRows,
+        ...((fallbackResults[usersFallbackIdx]?.results ??
+          []) as SearchUserRow[]),
+      ];
+    }
+    if (topicsFallbackIdx >= 0) {
+      topicRows = [
+        ...topicRows,
+        ...((fallbackResults[topicsFallbackIdx]?.results ??
+          []) as SearchTopicRow[]),
+      ];
+    }
+  }
 
   return c.json({
     query: rawQuery,
-    users: usersRes.items,
-    topics: topicsRes.items,
+    users: mapSearchUserRows(userRows, viewerId),
+    topics: mapSearchTopicRows(topicRows),
   });
 });
 
@@ -1009,16 +1763,38 @@ searchRoutes.get('/', async (c) => {
   const mentions = (c.req.query('mentions') || '').trim().slice(0, 128);
   const domain = (c.req.query('domain') || '').trim().slice(0, 128);
 
-  const viewer = await getSessionUser(c);
-  const viewerId = viewer?.id ?? null;
+  const needsFeedSession = searchType === 'all' || searchType === 'posts';
+  let feedSession: InternalFeedSessionContext | null = null;
+  let viewerId: string | null = null;
+
+  if (needsFeedSession) {
+    const nowIso = new Date().toISOString();
+    const resolved = await getSessionUserForFeed(c, nowIso);
+    viewerId = resolved.user?.id ?? null;
+    feedSession = {
+      user: resolved.user,
+      hasSessionCookie:
+        resolved.hasSessionCookie ||
+        Boolean(getCookie(c, USER_SESSION_VAULT_COOKIE)),
+      hasActiveHideMutedWords: resolved.hasActiveHideMutedWords,
+      hasActiveWarnMutedWords: resolved.hasActiveWarnMutedWords,
+      hasExclusiveLists: resolved.hasExclusiveLists,
+      moderationListGate: resolved.moderationListGate,
+    };
+  } else {
+    const viewer = await getSessionUser(c);
+    viewerId = viewer?.id ?? null;
+  }
+
   setSearchCacheHeaders(c, viewerId);
 
   const entityTerm = extractEntitySearchTerm(rawQuery);
 
   if (searchType === 'all') {
-    const [postsRes, usersRes, topicsRes, listsRes, starterPacksRes] =
-      await Promise.all([
-        searchPostsViaRoute(c, {
+    const [postsRes, entitiesRes] = await Promise.all([
+      searchPostsViaRoute(
+        c,
+        {
           q: rawQuery,
           author,
           since,
@@ -1031,20 +1807,11 @@ searchRoutes.get('/', async (c) => {
           sort: sortRaw,
           limit,
           offset: 0,
-        }),
-        entityTerm
-          ? searchUsers(c.env.DB, entityTerm, viewerId, limit, 0)
-          : Promise.resolve({ items: [], total: 0, hasMore: false }),
-        entityTerm
-          ? searchTopics(c.env.DB, entityTerm, viewerId, limit, 0)
-          : Promise.resolve({ items: [], total: 0, hasMore: false }),
-        entityTerm
-          ? searchPublicLists(c.env.DB, entityTerm, viewerId, limit, 0)
-          : Promise.resolve({ items: [], total: 0, hasMore: false }),
-        entityTerm
-          ? searchStarterPacks(c.env.DB, entityTerm, viewerId, limit, 0)
-          : Promise.resolve({ items: [], total: 0, hasMore: false }),
-      ]);
+        },
+        feedSession as InternalFeedSessionContext,
+      ),
+      searchAllEntitiesBatched(c.env.DB, entityTerm, viewerId, limit),
+    ]);
 
     if (postsRes.status === 400) {
       return c.json({ error: postsRes.error || '搜索参数无效' }, 400);
@@ -1060,29 +1827,33 @@ searchRoutes.get('/', async (c) => {
           hasMore: postsRes.hasMore,
           ...(postsRes.error ? { error: postsRes.error } : {}),
         },
-        users: usersRes,
-        topics: topicsRes,
-        lists: listsRes,
-        starter_packs: starterPacksRes,
+        users: entitiesRes.users,
+        topics: entitiesRes.topics,
+        lists: entitiesRes.lists,
+        starter_packs: entitiesRes.starterPacks,
       },
     });
   }
 
   if (searchType === 'posts') {
-    const postsRes = await searchPostsViaRoute(c, {
-      q: rawQuery,
-      author,
-      since,
-      until,
-      lang,
-      has,
-      exclude,
-      mentions,
-      domain,
-      sort: sortRaw,
-      limit,
-      offset,
-    });
+    const postsRes = await searchPostsViaRoute(
+      c,
+      {
+        q: rawQuery,
+        author,
+        since,
+        until,
+        lang,
+        has,
+        exclude,
+        mentions,
+        domain,
+        sort: sortRaw,
+        limit,
+        offset,
+      },
+      feedSession as InternalFeedSessionContext,
+    );
     if (postsRes.status !== 200) {
       return c.json(
         { error: postsRes.error || '搜索动态失败' },
@@ -1102,7 +1873,9 @@ searchRoutes.get('/', async (c) => {
 
   if (searchType === 'users') {
     const res = entityTerm
-      ? await searchUsers(c.env.DB, entityTerm, viewerId, limit, offset)
+      ? await searchUsers(c.env.DB, entityTerm, viewerId, limit, offset, {
+          includeTotal: true,
+        })
       : { items: [], total: 0, hasMore: false };
     return c.json({
       query: rawQuery,
@@ -1115,7 +1888,9 @@ searchRoutes.get('/', async (c) => {
 
   if (searchType === 'topics') {
     const res = entityTerm
-      ? await searchTopics(c.env.DB, entityTerm, viewerId, limit, offset)
+      ? await searchTopics(c.env.DB, entityTerm, viewerId, limit, offset, {
+          includeTotal: true,
+        })
       : { items: [], total: 0, hasMore: false };
     return c.json({
       query: rawQuery,
