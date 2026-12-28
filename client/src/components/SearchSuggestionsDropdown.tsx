@@ -170,7 +170,7 @@ export function SearchSuggestionsDropdown({
         {searchInput.trim()
           ? '没有匹配的已保存或最近搜索记录，按回车直接搜索'
           : isAuthenticated
-            ? '暂无最近搜索或已保存搜索，支持 #话题、from:作者、lang:en 等语法'
+            ? '暂无最近搜索或已保存搜索，可搜索动态、用户、话题、公开列表与关注包'
             : '暂无最近搜索记录，登录后可跨设备保存常用搜索条件'}
       </div>
     );

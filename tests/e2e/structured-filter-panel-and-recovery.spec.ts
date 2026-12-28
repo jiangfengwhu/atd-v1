@@ -62,10 +62,14 @@ test.describe('Structured filter panel, error recovery, empty states, and sort h
     await expect(desktopToggle).toBeVisible();
     await expect(page.getByTestId('desktop-filter-panel')).toBeHidden();
 
-    // Expand panel and check syntax hint
+    // Expand panel and check collapsible syntax hint
     await desktopToggle.click();
     const panel = page.getByTestId('desktop-filter-panel');
     await expect(panel).toBeVisible();
+    await expect(
+      page.getByTestId('desktop-search-syntax-hint'),
+    ).not.toContainText('from:作者');
+    await page.getByTestId('desktop-search-syntax-toggle').click();
     await expect(page.getByTestId('desktop-search-syntax-hint')).toContainText(
       'from:作者',
     );
@@ -193,6 +197,110 @@ test.describe('Structured filter panel, error recovery, empty states, and sort h
       '作者:我自己',
     );
     await expect(page.getByText(mobilePost)).toBeVisible();
+  });
+
+  test('AC-5 (mobile /search): filter footer stays inside 375x667 & 390x844 viewports, has=media untoggles in one click, and collapsible syntax chips insert without submitting', async ({
+    page,
+  }) => {
+    const suffix = Date.now().toString(36).slice(-5);
+    await loginUser(
+      page.request,
+      makeEmail('mobile-search-ux'),
+      `移动搜索_${suffix}`,
+    );
+
+    // 1. Verify on 375x667 (iPhone SE) viewport on /search?q=测试&has=media
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.goto('/search?q=%E6%B5%8B%E8%AF%95&has=media');
+
+    const mobileToggle = page.getByTestId('mobile-filter-toggle');
+    await expect(mobileToggle).toBeVisible();
+    await mobileToggle.click();
+
+    const panel = page.getByTestId('mobile-filter-panel');
+    await expect(panel).toBeVisible();
+
+    const applyBtn = page.getByTestId('mobile-filter-apply');
+    const resetBtn = panel.getByRole('button', { name: '重置' });
+    await expect(applyBtn).toBeVisible();
+    await expect(resetBtn).toBeVisible();
+
+    const panelBox = await panel.boundingBox();
+    const applyBox = await applyBtn.boundingBox();
+    const resetBox = await resetBtn.boundingBox();
+    const bottomNav = page.locator('nav[aria-label="移动端主导航"]');
+    const bottomNavBox = (await bottomNav.count())
+      ? await bottomNav.boundingBox()
+      : null;
+    const usableBottom = bottomNavBox ? bottomNavBox.y : 667;
+    expect(panelBox).not.toBeNull();
+    expect(applyBox).not.toBeNull();
+    expect(resetBox).not.toBeNull();
+    expect((panelBox?.height ?? 9999) <= usableBottom).toBe(true);
+    expect(
+      (applyBox?.y ?? 9999) + (applyBox?.height ?? 0) <= usableBottom,
+    ).toBe(true);
+    expect(
+      (resetBox?.y ?? 9999) + (resetBox?.height ?? 0) <= usableBottom,
+    ).toBe(true);
+
+    if (process.env.CAPTURE_SCREENSHOTS) {
+      await page.screenshot({
+        path: '/tmp/mobile-search-filter-375x667.png',
+        fullPage: false,
+      });
+    }
+
+    // has=media activates 含图 and single click untoggles it
+    const imageBtn = page.getByTestId('mobile-filter-has-image');
+    await expect(imageBtn).toHaveAttribute('aria-pressed', 'true');
+    await imageBtn.click();
+    await expect(imageBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // Mentions-me toggle shows Chinese state without raw "me" in input value
+    const mentionsMeBtn = page.getByTestId('mobile-filter-mentions-me');
+    await mentionsMeBtn.click();
+    await expect(mentionsMeBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('mobile-filter-mentions')).toHaveValue('');
+
+    // Submit clears has=media and applies mentions=me
+    await applyBtn.click();
+    await expect(panel).toBeHidden();
+    await expect(page).not.toHaveURL(/has=(media|image)/);
+    await expect(page).toHaveURL(/mentions=me/);
+
+    // 2. Verify on 390x844 viewport with collapsible syntax expanded
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mobileToggle.click();
+    await expect(panel).toBeVisible();
+
+    const syntaxToggle = page.getByTestId('mobile-search-syntax-toggle');
+    await expect(syntaxToggle).toHaveAttribute('aria-expanded', 'false');
+    await syntaxToggle.scrollIntoViewIfNeeded();
+    await syntaxToggle.click();
+    await expect(syntaxToggle).toHaveAttribute('aria-expanded', 'true');
+
+    // Clicking syntax chip fills field or inserts into search box without submitting
+    await page.getByTestId('mobile-syntax-chip-domain').click();
+    await expect(panel).toBeVisible();
+    await expect(page.getByTestId('mobile-filter-domain')).toHaveValue(
+      'github.com',
+    );
+    await page.getByTestId('mobile-syntax-chip-from').click();
+    await expect(panel).toBeVisible();
+
+    const applyBox390 = await applyBtn.boundingBox();
+    expect(applyBox390).not.toBeNull();
+    expect((applyBox390?.y ?? 9999) + (applyBox390?.height ?? 0) <= 844).toBe(
+      true,
+    );
+
+    if (process.env.CAPTURE_SCREENSHOTS) {
+      await page.screenshot({
+        path: '/tmp/mobile-search-filter-390x844-syntax-open.png',
+        fullPage: false,
+      });
+    }
   });
 
   test('AC-2: invalid date error shows natural Chinese without ISO-8601, hides stale total, and recovers via clear; guest from:me 401 offers login and auto-reloads', async ({
