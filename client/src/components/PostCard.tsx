@@ -56,7 +56,10 @@ import type {
   ShareChannel,
 } from '@/lib/api';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
-import { useDisplayPreferences } from '@/lib/displayPreferences';
+import {
+  useAlwaysExpandCw,
+  useMediaDisplayMode,
+} from '@/lib/displayPreferences';
 import { getPerfHook } from '@/lib/perfHook';
 import type { PostCardAuthorAndSafetyCallbacks } from '@/lib/postCardActions';
 import { parsePostContent } from '@/lib/postTextParser';
@@ -193,7 +196,8 @@ export const PostCard = React.memo(function PostCard({
     setFailedImagesKey(imagesKey);
   }, [imagesKey]);
   const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
-  const { alwaysExpandCw, mediaDisplayMode } = useDisplayPreferences();
+  const alwaysExpandCw = useAlwaysExpandCw();
+  const mediaDisplayMode = useMediaDisplayMode();
   const [cwOverride, setCwOverride] = React.useState<{
     key: string;
     expanded: boolean;

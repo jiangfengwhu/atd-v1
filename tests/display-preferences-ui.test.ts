@@ -25,6 +25,7 @@ import {
   getCachedDisplayPreferences,
   getDisplayPreferencesStorageKey,
   parseCachedDisplayPreferences,
+  resetDisplayPreferencesStateForTests,
   resolveDisplayPreferences,
   setCachedDisplayPreferences,
   syncActiveDisplayPreferencesUser,
@@ -92,10 +93,12 @@ beforeEach(() => {
     configurable: true,
     writable: true,
   });
+  resetDisplayPreferencesStateForTests();
   syncActiveDisplayPreferencesUser(null);
 });
 
 afterEach(() => {
+  resetDisplayPreferencesStateForTests();
   syncActiveDisplayPreferencesUser(null);
   Object.defineProperty(globalThis, 'window', {
     value: originalWindow,
@@ -271,6 +274,82 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
       mediaDisplayMode: 'hide_sensitive',
     });
     assert.equal(parseCachedDisplayPreferences('{invalid-json'), null);
+  });
+
+  it('keeps snapshot reference unchanged and skips sync dispatch when default preferences hydrate across user switch', () => {
+    const initialSnapshot = getActiveDisplayPreferences();
+    assert.equal(initialSnapshot, DEFAULT_DISPLAY_PREFERENCES);
+    dispatchedEvents.length = 0;
+
+    // Hydrating a logged-in user with default preferences must not replace snapshot or dispatch sync event
+    const hydrated = syncActiveDisplayPreferencesUser(
+      makeUser({
+        id: 'user-default-hydration',
+        alwaysExpandCw: false,
+        mediaDisplayMode: 'hide_sensitive',
+      }),
+    );
+    assert.equal(hydrated, initialSnapshot);
+    assert.equal(getActiveDisplayPreferences(), initialSnapshot);
+    assert.equal(dispatchedEvents.length, 0);
+
+    // Changing a field replaces the snapshot and dispatches once
+    const updated = syncActiveDisplayPreferencesUser(
+      makeUser({
+        id: 'user-default-hydration',
+        alwaysExpandCw: false,
+        mediaDisplayMode: 'hide_all',
+      }),
+    );
+    assert.notEqual(updated, initialSnapshot);
+    assert.equal(getActiveDisplayPreferences(), updated);
+    assert.equal(dispatchedEvents.length, 1);
+
+    // Re-syncing identical values keeps the exact same snapshot reference and dispatches nothing
+    const repeated = syncActiveDisplayPreferencesUser(
+      makeUser({
+        id: 'user-default-hydration',
+        alwaysExpandCw: false,
+        mediaDisplayMode: 'hide_all',
+      }),
+    );
+    assert.equal(repeated, updated);
+    assert.equal(dispatchedEvents.length, 1);
+  });
+
+  it('degrades safely in SSR environments without window', () => {
+    const savedWindow = globalThis.window;
+    Object.defineProperty(globalThis, 'window', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      resetDisplayPreferencesStateForTests();
+      assert.equal(getActiveDisplayPreferences(), DEFAULT_DISPLAY_PREFERENCES);
+      assert.deepEqual(
+        resolveDisplayPreferences(makeUser({ mediaDisplayMode: 'show_all' })),
+        {
+          alwaysExpandCw: false,
+          mediaDisplayMode: 'show_all',
+        },
+      );
+      const html = renderToStaticMarkup(
+        React.createElement(PostImagesGrid, {
+          images: [{ url: 'https://example.com/ssr.jpg', alt: 'SSR图片' }],
+          fallbackAlt: '配图',
+          variant: 'card',
+          isSensitive: true,
+        }),
+      );
+      assert.ok(html.includes('data-testid="sensitive-media-overlay"'));
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: savedWindow,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });
 

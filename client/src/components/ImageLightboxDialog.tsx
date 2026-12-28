@@ -18,10 +18,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog';
-import {
-  useAccessibilityPreferences,
-  useEffectiveReduceMotion,
-} from '@/lib/accessibilityPreferences';
+import { useDefaultGifAutoplay } from '@/lib/accessibilityPreferences';
 import type { PostImageItem } from '@/lib/api';
 import {
   drawGifFirstFrameToCanvas,
@@ -71,10 +68,7 @@ export function ImageLightboxDialog({
   const [retryCounts, setRetryCounts] = React.useState<Record<number, number>>(
     {},
   );
-  const accessibilityPrefs = useAccessibilityPreferences();
-  const effectiveReduceMotion = useEffectiveReduceMotion();
-  const defaultGifAutoplay =
-    accessibilityPrefs.autoplayGifs && !effectiveReduceMotion;
+  const defaultGifAutoplay = useDefaultGifAutoplay();
   const [manualPlaying, setManualPlaying] = React.useState<boolean | null>(
     null,
   );

@@ -18,7 +18,10 @@ import { GifAwareImage } from '@/components/GifAwareImage';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { normalizePostImages } from '@/components/PostImagesGrid';
 import type { PostItem, QuotedPostSummary } from '@/lib/api';
-import { useDisplayPreferences } from '@/lib/displayPreferences';
+import {
+  useAlwaysExpandCw,
+  useMediaDisplayMode,
+} from '@/lib/displayPreferences';
 import {
   buildPostHref,
   handleClientNavigation,
@@ -77,10 +80,11 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
   mediaDisplayMode,
   className,
 }: QuotedPostCardProps) {
-  const displayPrefs = useDisplayPreferences();
-  const effectiveAlwaysExpandCw = alwaysExpandCw ?? displayPrefs.alwaysExpandCw;
+  const subscribedAlwaysExpandCw = useAlwaysExpandCw();
+  const subscribedMediaDisplayMode = useMediaDisplayMode();
+  const effectiveAlwaysExpandCw = alwaysExpandCw ?? subscribedAlwaysExpandCw;
   const effectiveMediaDisplayMode =
-    mediaDisplayMode ?? displayPrefs.mediaDisplayMode;
+    mediaDisplayMode ?? subscribedMediaDisplayMode;
   const [imgError, setImgError] = React.useState(false);
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [detaching, setDetaching] = React.useState(false);

@@ -1,8 +1,5 @@
 import * as React from 'react';
-import {
-  useAccessibilityPreferences,
-  useEffectiveReduceMotion,
-} from '@/lib/accessibilityPreferences';
+import { useDefaultGifAutoplay } from '@/lib/accessibilityPreferences';
 import {
   drawGifFirstFrameToCanvas,
   getCachedGifDetection,
@@ -51,10 +48,7 @@ export const GifAwareImage = React.memo(function GifAwareImage({
   referrerPolicy = 'no-referrer',
   testId = 'gif-static-canvas',
 }: GifAwareImageProps) {
-  const accessibilityPrefs = useAccessibilityPreferences();
-  const effectiveReduceMotion = useEffectiveReduceMotion();
-  const defaultGifAutoplay =
-    accessibilityPrefs.autoplayGifs && !effectiveReduceMotion;
+  const defaultGifAutoplay = useDefaultGifAutoplay();
 
   const isPlaying = playingOverride ?? defaultGifAutoplay;
   const [isLoaded, setIsLoaded] = React.useState(false);
