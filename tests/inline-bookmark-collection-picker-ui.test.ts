@@ -3,9 +3,14 @@ import { describe, it } from 'node:test';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  type BookmarkCollectionMembershipItem,
+  BookmarkCollectionPickerDialogBody,
+} from '@/components/BookmarkCollectionPickerDialog';
+import {
   FeedPostList,
   type FeedPostListProps,
 } from '@/components/FeedPostList';
+import { Dialog } from '@/components/ui/dialog';
 import type { PostItem } from '@/lib/api';
 
 function makePost(overrides: Partial<PostItem> = {}): PostItem {
@@ -176,5 +181,50 @@ describe('FeedPostList inline bookmark collection pill', () => {
       }),
       false,
     );
+  });
+});
+
+describe('BookmarkCollectionPickerDialogBody footer count and limit feedback', () => {
+  it('shows collection count, limit hint, and close button when at MAX_COLLECTIONS_PER_USER', () => {
+    const collections: BookmarkCollectionMembershipItem[] = Array.from(
+      { length: 20 },
+      (_, idx) => ({
+        id: `col-${idx + 1}`,
+        ownerId: 'viewer-1',
+        name: `专题 ${idx + 1}`,
+        description: '',
+        itemsCount: idx,
+        createdAt: '2026-12-25T08:00:00.000Z',
+        updatedAt: '2026-12-25T08:00:00.000Z',
+        hasPost: idx === 0,
+      }),
+    );
+
+    const html = renderToStaticMarkup(
+      React.createElement(
+        Dialog,
+        { open: true },
+        React.createElement(BookmarkCollectionPickerDialogBody, {
+          postPreview: '测试动态正文 #TypeScript',
+          collections,
+          loading: false,
+          error: null,
+          loadFailed: false,
+          togglingId: null,
+          newName: '',
+          creating: false,
+          onNewNameChange: () => {},
+          onQuickCreate: () => {},
+          onToggleCollection: () => {},
+          onRetryLoad: () => {},
+          onClose: () => {},
+        }),
+      ),
+    );
+
+    assert.ok(html.includes('data-testid="picker-limit-hint"'));
+    assert.ok(html.includes('已达收藏夹上限（最多 20 个）'));
+    assert.ok(html.includes('已创建 20 / 20 个私密收藏夹'));
+    assert.ok(html.includes('>完成<'));
   });
 });

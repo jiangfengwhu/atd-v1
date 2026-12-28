@@ -1,4 +1,4 @@
-import { EyeOff, ListPlus } from 'lucide-react';
+import { EyeOff, Globe, Link2, ListPlus, Lock } from 'lucide-react';
 import * as React from 'react';
 import { MembershipPickerDialogBody } from '@/components/MembershipPickerDialogBody';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -10,6 +10,7 @@ import {
   getUserListMemberships,
   removeUserListMember,
 } from '@/lib/feedApi';
+import { normalizeClientUserListVisibility } from '@/lib/userListPolicy';
 
 const MAX_LIST_NAME_LENGTH = 30;
 const MAX_LISTS_PER_USER = 20;
@@ -70,6 +71,9 @@ export function AddToListDialogBody({
   onClose,
 }: AddToListDialogBodyProps) {
   const hasExclusiveLists = lists.some((item) => item.isExclusive);
+  const hasPublicLists = lists.some(
+    (item) => normalizeClientUserListVisibility(item.visibility) === 'public',
+  );
   const pickerItems = React.useMemo(
     () => lists.map((item) => ({ ...item, isSelected: item.isMember })),
     [lists],
@@ -81,7 +85,15 @@ export function AddToListDialogBody({
       title={`将 ${targetUser.nickname} 加入列表`}
       description={
         <>
-          列表仅自己可见，添加或移除成员不会通知对方，也无需先关注对方。
+          私密列表仅自己可见，公开列表对外可见；添加或移除成员均不会通知对方，也无需先关注对方。
+          {hasPublicLists && (
+            <span
+              data-testid="add-to-list-public-hint"
+              className="mt-1 block text-accent-text"
+            >
+              加入标有「公开」的列表后，成员归属将对外可见。
+            </span>
+          )}
           {hasExclusiveLists && (
             <span
               data-testid="add-to-list-exclusive-hint"
@@ -102,12 +114,14 @@ export function AddToListDialogBody({
       maxNameLength={MAX_LIST_NAME_LENGTH}
       maxItems={MAX_LISTS_PER_USER}
       createPlaceholder="输入名称新建私密列表并自动加入..."
-      loadErrorHint="请重试加载你的私密列表，避免遗漏已有列表或误判列表上限"
+      limitReachedText={`已达列表上限（最多 ${MAX_LISTS_PER_USER} 个），如需新建请先删除不常用的列表。`}
+      loadErrorHint="请重试加载你的列表，避免遗漏已有列表或误判列表上限"
       emptyTitle="还没有任何私密列表"
       emptyDescription={`在上方输入名称即可新建列表并立即加入 ${targetUser.nickname}`}
       testIds={{
         newNameInput: 'add-to-list-new-name-input',
         createButton: 'add-to-list-create-btn',
+        limitHint: 'add-to-list-limit-hint',
         errorState: 'add-to-list-error-state',
         retryButton: 'add-to-list-retry-btn',
         emptyState: 'add-to-list-empty-state',
@@ -117,18 +131,69 @@ export function AddToListDialogBody({
       onQuickCreate={onQuickCreate}
       onToggleItem={onToggleMembership}
       onRetryLoad={onRetryLoad}
-      renderItemHeaderMeta={(item) =>
-        item.isExclusive ? (
-          <span
-            data-testid={`add-to-list-item-exclusive-badge-${item.id}`}
-            title="独占列表：加入后将从主关注流隐藏该作者动态"
-            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
-          >
-            <EyeOff className="h-2.5 w-2.5" aria-hidden="true" />
-            独占
-          </span>
-        ) : null
-      }
+      renderItemLeadingIcon={(item) => {
+        const visibility = normalizeClientUserListVisibility(item.visibility);
+        if (visibility === 'public') {
+          return (
+            <Globe
+              aria-hidden="true"
+              data-testid={`add-to-list-item-visibility-icon-public-${item.id}`}
+              className="h-3 w-3 shrink-0 text-accent-text"
+            />
+          );
+        }
+        if (visibility === 'unlisted') {
+          return (
+            <Link2
+              aria-hidden="true"
+              data-testid={`add-to-list-item-visibility-icon-unlisted-${item.id}`}
+              className="h-3 w-3 shrink-0 text-accent-text"
+            />
+          );
+        }
+        return (
+          <Lock
+            aria-hidden="true"
+            data-testid={`add-to-list-item-visibility-icon-private-${item.id}`}
+            className="h-3 w-3 shrink-0 text-ink-muted"
+          />
+        );
+      }}
+      renderItemHeaderMeta={(item) => {
+        const visibility = normalizeClientUserListVisibility(item.visibility);
+        return (
+          <>
+            {visibility === 'public' && (
+              <span
+                data-testid={`add-to-list-item-public-badge-${item.id}`}
+                title="公开列表：列表及成员归属对外可见"
+                className="inline-flex shrink-0 items-center rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-accent-text"
+              >
+                公开
+              </span>
+            )}
+            {visibility === 'unlisted' && (
+              <span
+                data-testid={`add-to-list-item-unlisted-badge-${item.id}`}
+                title="仅链接可见：持有分享链接的人可查看列表及成员归属"
+                className="inline-flex shrink-0 items-center rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-accent-text"
+              >
+                仅链接可见
+              </span>
+            )}
+            {item.isExclusive && (
+              <span
+                data-testid={`add-to-list-item-exclusive-badge-${item.id}`}
+                title="独占列表：加入后将从主关注流隐藏该作者动态"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+              >
+                <EyeOff className="h-2.5 w-2.5" aria-hidden="true" />
+                独占
+              </span>
+            )}
+          </>
+        );
+      }}
       renderItemSubtext={(item) => (
         <p className="mt-0.5 truncate text-[11px] text-ink-muted">
           {item.membersCount} 位成员
@@ -142,7 +207,7 @@ export function AddToListDialogBody({
       )}
       footer={{
         loadErrorText: '暂未获取到列表数量',
-        countText: (count, max) => `已创建 ${count} / ${max} 个私密列表`,
+        countText: (count, max) => `已创建 ${count} / ${max} 个列表`,
         onClose,
         closeLabel: '完成',
       }}

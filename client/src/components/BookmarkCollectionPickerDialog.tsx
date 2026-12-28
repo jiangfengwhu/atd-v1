@@ -32,6 +32,7 @@ export interface BookmarkCollectionPickerDialogBodyProps {
   onQuickCreate: (e: React.FormEvent) => void;
   onToggleCollection: (item: BookmarkCollectionMembershipItem) => void;
   onRetryLoad: () => void;
+  onClose?: () => void;
 }
 
 export function BookmarkCollectionPickerDialogBody({
@@ -47,6 +48,7 @@ export function BookmarkCollectionPickerDialogBody({
   onQuickCreate,
   onToggleCollection,
   onRetryLoad,
+  onClose,
 }: BookmarkCollectionPickerDialogBodyProps) {
   const pickerItems = React.useMemo(
     () => collections.map((item) => ({ ...item, isSelected: item.hasPost })),
@@ -75,12 +77,14 @@ export function BookmarkCollectionPickerDialogBody({
       maxNameLength={MAX_COLLECTION_NAME_LENGTH}
       maxItems={MAX_COLLECTIONS_PER_USER}
       createPlaceholder="输入名称新建私密收藏夹并加入..."
+      limitReachedText={`已达收藏夹上限（最多 ${MAX_COLLECTIONS_PER_USER} 个），如需新建请先删除不常用的收藏夹。`}
       loadErrorHint="请重试加载你的私密收藏夹，避免遗漏已有收藏夹或误判收藏夹上限"
       emptyTitle="还没有创建任何收藏夹"
       emptyDescription="在上方输入名称（如「AI」「前端」「架构」）即可快速新建并加入"
       testIds={{
         newNameInput: 'picker-new-collection-input',
         createButton: 'picker-create-collection-btn',
+        limitHint: 'picker-limit-hint',
         errorState: 'picker-error-state',
         retryButton: 'picker-retry-btn',
         emptyState: 'picker-empty-state',
@@ -102,6 +106,12 @@ export function BookmarkCollectionPickerDialogBody({
           </p>
         ) : null
       }
+      footer={{
+        loadErrorText: '暂未获取到收藏夹数量',
+        countText: (count, max) => `已创建 ${count} / ${max} 个私密收藏夹`,
+        onClose,
+        closeLabel: '完成',
+      }}
       loadingContainerClassName="flex h-36 items-center justify-center"
       loadingSpinnerClassName="h-5 w-5 animate-spin text-accent-text"
       emptyContainerClassName="rounded-xl border border-dashed border-line-strong bg-surface-muted/50 px-4 py-8 text-center"
@@ -401,6 +411,7 @@ export function BookmarkCollectionPickerDialog({
           onRetryLoad={() => {
             if (postId) void loadMemberships(postId);
           }}
+          onClose={() => onOpenChange(false)}
         />
       </DialogContent>
     </Dialog>
