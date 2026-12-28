@@ -2,7 +2,7 @@ import type { Context, MiddlewareHandler } from 'hono';
 import { Hono } from 'hono';
 import { extractPostHeadline } from '../../shared/post-headline';
 import {
-  getLowerTopicIndexabilityThreshold,
+  CANONICAL_PILLAR_TOPICS,
   isIndexableTopic,
   MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
   MIN_INDEXABLE_TOPIC_POSTS,
@@ -58,6 +58,17 @@ interface SitemapCountRow {
 
 interface SitemapLastmodRow {
   latest_lastmod: string | null;
+}
+
+interface SitemapTopicAggregateRow {
+  total: number | string | null;
+  latest_lastmod: string | null;
+}
+
+interface SitemapCuratedListsAggregateRow {
+  total: number | string | null;
+  latest_updated_at: string | null;
+  latest_created_at: string | null;
 }
 
 interface SitemapPostRow {
@@ -814,15 +825,28 @@ WHERE u.status = 'active'
     WHERE p.author_id = u.id AND p.visibility = 'public'
   )`;
 
+const CANONICAL_PILLAR_TOPICS_SQL_LIST = CANONICAL_PILLAR_TOPICS.map(
+  (topic) => `'${topic.toLowerCase().replaceAll("'", "''")}'`,
+).join(', ');
+
+const INDEXABLE_TOPIC_THRESHOLD_PREDICATE =
+  CANONICAL_PILLAR_TOPICS_SQL_LIST.length > 0
+    ? `ts.posts_count >= CASE
+    WHEN LOWER(TRIM(LTRIM(TRIM(ts.tag), '#'))) IN (${CANONICAL_PILLAR_TOPICS_SQL_LIST}) THEN ?
+    ELSE ?
+  END`
+    : 'ts.posts_count >= CASE WHEN 0 = 1 THEN ? ELSE ? END';
+
 const INDEXABLE_TOPICS_FROM_WHERE = `FROM topic_stats ts
 WHERE ts.posts_count > 0
-  AND ts.posts_count >= ?
   AND TRIM(ts.tag) != ''
+  AND TRIM(LTRIM(TRIM(ts.tag), '#')) != ''
+  AND ${INDEXABLE_TOPIC_THRESHOLD_PREDICATE}
   AND EXISTS (
     SELECT 1
     FROM post_tags pt
-    JOIN posts p ON p.id = pt.post_id
-    JOIN users u ON u.id = p.author_id
+    CROSS JOIN posts p ON p.id = pt.post_id
+    CROSS JOIN users u ON u.id = p.author_id
     WHERE pt.tag = ts.tag
       AND p.visibility = 'public'
       AND u.status = 'active'
@@ -844,7 +868,7 @@ WHERE u.status = 'active'
   )`;
 
 const INDEXABLE_CURATED_LISTS_FROM_WHERE = `FROM user_lists ul
-JOIN users u ON u.id = ul.owner_id
+CROSS JOIN users u ON u.id = ul.owner_id
 WHERE ul.visibility = 'public'
   AND u.status = 'active'
   AND u.is_private = 0
@@ -853,79 +877,42 @@ WHERE ul.visibility = 'public'
   AND EXISTS (
     SELECT 1
     FROM user_list_members ulm
-    JOIN users mu ON mu.id = ulm.member_user_id AND mu.status = 'active' AND mu.hide_from_logged_out = 0
+    CROSS JOIN users mu ON mu.id = ulm.member_user_id AND mu.status = 'active' AND mu.hide_from_logged_out = 0
     WHERE ulm.list_id = ul.id
   )`;
-
-function filterIndexableSitemapTopics(
-  rows: ReadonlyArray<SitemapTopicRow>,
-  thresholds: TopicIndexabilityThresholds,
-): SitemapTopicRow[] {
-  return rows.filter((topic) => {
-    const tag = topic.tag?.trim();
-    if (!tag) return false;
-    const postsCount = Number(topic.posts_count ?? 0);
-    return isIndexableTopic(tag, postsCount, thresholds);
-  });
-}
 
 async function handleTopicsShard(
   c: Context<AppEnv>,
   page: number,
 ): Promise<Response> {
-  const origin = resolveSiteOrigin(c);
   const thresholds = resolveTopicIndexabilityThresholds({
     minIndexableTopicPosts: c.env.MIN_INDEXABLE_TOPIC_POSTS,
     minIndexableNonPillarTopicPosts: c.env.MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
   });
-  const lowerThreshold = getLowerTopicIndexabilityThreshold(thresholds);
-  const offset = (page - 1) * SITEMAP_PAGE_SIZE;
 
-  try {
-    const result = await c.env.DB.prepare(
-      `SELECT ts.tag, ts.posts_count, ts.updated_at
-       ${INDEXABLE_TOPICS_FROM_WHERE}
-       ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC`,
-    )
-      .bind(lowerThreshold)
-      .all<SitemapTopicRow>();
-
-    const indexableTopics = filterIndexableSitemapTopics(
-      result?.results ?? [],
-      thresholds,
-    );
-    const pageRows = indexableTopics.slice(offset, offset + SITEMAP_PAGE_SIZE);
-    const entries: SitemapUrlEntry[] = [];
-    for (const topic of pageRows) {
+  return await handleSitemapShard<SitemapTopicRow>(c, {
+    page,
+    label: 'topics',
+    sql: `SELECT ts.tag, ts.posts_count, ts.updated_at
+          ${INDEXABLE_TOPICS_FROM_WHERE}
+          ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC
+          LIMIT ? OFFSET ?`,
+    params: [thresholds.pillarMinPosts, thresholds.nonPillarMinPosts],
+    mapRow(topic, origin) {
       const tag = topic.tag?.trim();
       if (!tag) {
-        continue;
+        return null;
       }
-      entries.push({
+      const postsCount = Number(topic.posts_count ?? 0);
+      if (!isIndexableTopic(tag, postsCount, thresholds)) {
+        return null;
+      }
+      return {
         loc: `${origin}/topics/${encodeURIComponent(tag)}`,
         lastmod: normalizeIsoDate(topic.updated_at),
-      });
-    }
-
-    if (entries.length === 0) {
-      return sitemapNotFoundResponse(c);
-    }
-
-    return sitemapXmlResponse(
-      c,
-      buildSitemapXml(entries),
-      200,
-      getShardCacheControl(page),
-    );
-  } catch (err) {
-    console.error(`Failed to generate topics sitemap page ${page}:`, err);
-    return sitemapXmlResponse(
-      c,
-      buildSitemapXml([{ loc: `${origin}/` }]),
-      503,
-      SITEMAP_NO_STORE_CACHE_CONTROL,
-    );
-  }
+      };
+    },
+  });
 }
 
 async function handleUsersShard(
@@ -1073,7 +1060,6 @@ function buildSitemapLastmodStatements(
   db: AppEnv['Bindings']['DB'],
   thresholds: TopicIndexabilityThresholds = resolveTopicIndexabilityThresholds(),
 ) {
-  const lowerThreshold = getLowerTopicIndexabilityThreshold(thresholds);
   return [
     db.prepare(
       `SELECT MAX(p.updated_at) AS latest_lastmod
@@ -1093,10 +1079,10 @@ function buildSitemapLastmodStatements(
     ),
     db
       .prepare(
-        `SELECT ts.tag, ts.posts_count, ts.updated_at
+        `SELECT COUNT(*) AS total, MAX(ts.updated_at) AS latest_lastmod
          ${INDEXABLE_TOPICS_FROM_WHERE}`,
       )
-      .bind(lowerThreshold),
+      .bind(thresholds.pillarMinPosts, thresholds.nonPillarMinPosts),
     db.prepare(
       `SELECT MAX(sp.updated_at) AS latest_lastmod
        ${INDEXABLE_STARTER_PACKS_FROM_WHERE}`,
@@ -1106,11 +1092,9 @@ function buildSitemapLastmodStatements(
        ${INDEXABLE_STARTER_PACKS_FROM_WHERE}`,
     ),
     db.prepare(
-      `SELECT MAX(ul.updated_at) AS latest_lastmod
-       ${INDEXABLE_CURATED_LISTS_FROM_WHERE}`,
-    ),
-    db.prepare(
-      `SELECT MAX(ul.created_at) AS latest_lastmod
+      `SELECT COUNT(*) AS total,
+              MAX(ul.updated_at) AS latest_updated_at,
+              MAX(ul.created_at) AS latest_created_at
        ${INDEXABLE_CURATED_LISTS_FROM_WHERE}`,
     ),
   ] as const;
@@ -1126,18 +1110,16 @@ function extractLastmodValue(
 
 function reduceSitemapLastmodResults(
   results: ReadonlyArray<{ results?: unknown[] } | undefined>,
-  thresholds: TopicIndexabilityThresholds = resolveTopicIndexabilityThresholds(),
-): SitemapLastmodSummary & { topicsTotal: number } {
+): SitemapLastmodSummary & { topicsTotal: number; listsTotal: number } {
   const [
     postsMaxUpdatedResult,
     postsMaxCreatedResult,
     usersMaxUpdatedResult,
     usersMaxCreatedResult,
-    topicsRowsResult,
+    topicsAggregateResult,
     starterPacksMaxUpdatedResult,
     starterPacksMaxCreatedResult,
-    listsMaxUpdatedResult,
-    listsMaxCreatedResult,
+    listsAggregateResult,
   ] = results;
 
   const postsLastmod = maxIsoDate(
@@ -1149,21 +1131,22 @@ function reduceSitemapLastmodResults(
     extractLastmodValue(usersMaxCreatedResult),
     postsLastmod,
   );
-  const indexableTopics = filterIndexableSitemapTopics(
-    (topicsRowsResult?.results ?? []) as SitemapTopicRow[],
-    thresholds,
-  );
-  const topicsTotal = indexableTopics.length;
-  const topicsLastmod = maxIsoDate(
-    ...indexableTopics.map((topic) => normalizeIsoDate(topic.updated_at)),
-  );
+  const topicsAggregateRow = topicsAggregateResult?.results?.[0] as
+    | SitemapTopicAggregateRow
+    | undefined;
+  const topicsTotal = Math.max(0, Number(topicsAggregateRow?.total ?? 0) || 0);
+  const topicsLastmod = normalizeIsoDate(topicsAggregateRow?.latest_lastmod);
   const starterPacksLastmod = maxIsoDate(
     extractLastmodValue(starterPacksMaxUpdatedResult),
     extractLastmodValue(starterPacksMaxCreatedResult),
   );
+  const listsAggregateRow = listsAggregateResult?.results?.[0] as
+    | SitemapCuratedListsAggregateRow
+    | undefined;
+  const listsTotal = Math.max(0, Number(listsAggregateRow?.total ?? 0) || 0);
   const listsLastmod = maxIsoDate(
-    extractLastmodValue(listsMaxUpdatedResult),
-    extractLastmodValue(listsMaxCreatedResult),
+    normalizeIsoDate(listsAggregateRow?.latest_updated_at),
+    normalizeIsoDate(listsAggregateRow?.latest_created_at),
   );
   const latestTimestamp = maxIsoDate(
     postsLastmod,
@@ -1181,6 +1164,7 @@ function reduceSitemapLastmodResults(
     listsLastmod,
     latestTimestamp,
     topicsTotal,
+    listsTotal,
   };
 }
 
@@ -1292,7 +1276,6 @@ seoRoutes.get('/sitemap.xml', async (c) => {
         postsCountResult,
         usersCountResult,
         starterPacksCountResult,
-        listsCountResult,
         ...lastmodResults
       ] = await c.env.DB.batch([
         c.env.DB.prepare(
@@ -1306,10 +1289,6 @@ seoRoutes.get('/sitemap.xml', async (c) => {
         c.env.DB.prepare(
           `SELECT COUNT(*) AS total
            ${INDEXABLE_STARTER_PACKS_FROM_WHERE}`,
-        ),
-        c.env.DB.prepare(
-          `SELECT COUNT(*) AS total
-           ${INDEXABLE_CURATED_LISTS_FROM_WHERE}`,
         ),
         ...buildSitemapLastmodStatements(c.env.DB, topicThresholds),
       ]);
@@ -1335,13 +1314,6 @@ seoRoutes.get('/sitemap.xml', async (c) => {
             ?.total ?? 0,
         ),
       );
-      const listsTotal = Math.max(
-        0,
-        Number(
-          (listsCountResult?.results?.[0] as SitemapCountRow | undefined)
-            ?.total ?? 0,
-        ),
-      );
 
       const {
         postsLastmod,
@@ -1351,7 +1323,8 @@ seoRoutes.get('/sitemap.xml', async (c) => {
         listsLastmod,
         latestTimestamp,
         topicsTotal,
-      } = reduceSitemapLastmodResults(lastmodResults, topicThresholds);
+        listsTotal,
+      } = reduceSitemapLastmodResults(lastmodResults);
 
       const indexEntries: SitemapIndexEntry[] = [
         {
@@ -1464,7 +1437,7 @@ seoRoutes.get('/sitemap-static.xml', async (c) => {
         ),
       );
       const { latestTimestamp, topicsLastmod, starterPacksLastmod } =
-        reduceSitemapLastmodResults(lastmodResults, topicThresholds);
+        reduceSitemapLastmodResults(lastmodResults);
 
       const entries: SitemapUrlEntry[] = [
         { loc: `${origin}/`, lastmod: latestTimestamp },
