@@ -1,4 +1,5 @@
 import { FEED_PAGE_SIZE } from '@shared/feed';
+import { hasNonIndexableFeedFilterState } from '@shared/feed-seo-filters';
 import type { PostLanguageCode } from '@shared/languages';
 import {
   formatPinnedQuotaFullMessage,
@@ -154,6 +155,7 @@ import {
   buildCuratedListHref,
   buildFeedBrowserUrl,
   buildFeedHref,
+  buildFeedNextPageHref,
   buildModerationListHref,
   buildPostHref,
   buildSearchBrowserUrl,
@@ -1662,19 +1664,21 @@ export function CommunityPage() {
     }
 
     const origin = window.location.origin;
-    const hasNonIndexableFeedFilter = Boolean(
-      activeListId.trim() ||
-        activeQuery.trim() ||
-        authorFilter.trim() ||
-        sinceFilter.trim() ||
-        untilFilter.trim() ||
-        langFilter.trim() ||
-        hasFilter.trim() ||
-        excludeFilter.trim() ||
-        mentionsFilter.trim() ||
-        domainFilter.trim() ||
-        sort === 'following' ||
-        sort === 'hot',
+    const hasNonIndexableFeedFilter = hasNonIndexableFeedFilterState(
+      {
+        listId: activeListId,
+        query: activeQuery,
+        author: authorFilter,
+        since: sinceFilter,
+        until: untilFilter,
+        lang: langFilter,
+        has: hasFilter,
+        exclude: excludeFilter,
+        mentions: mentionsFilter,
+        domain: domainFilter,
+        sort,
+      },
+      { includeHotSort: true },
     );
     const isFeedPaginationReady =
       activeNav === 'feed' &&
@@ -4425,49 +4429,46 @@ export function CommunityPage() {
       (activeNav === 'post' &&
         (returnRoute.view === 'feed' || returnRoute.view === 'search')));
 
-  const nextPageHref = React.useMemo(() => {
-    if (
-      activeNav !== 'feed' ||
-      (!activeListId && sort === 'following') ||
-      activeQuery ||
-      authorFilter ||
-      sinceFilter ||
-      untilFilter ||
-      langFilter ||
-      hasFilter ||
-      excludeFilter ||
-      mentionsFilter ||
-      domainFilter ||
-      !hasMore
-    ) {
-      return null;
-    }
-    const nextPage =
-      Math.floor((baseOffset + posts.length) / FEED_PAGE_SIZE) + 1;
-    return buildFeedHref({
-      tag: activeTag,
-      listId: activeListId,
+  const nextPageHref = React.useMemo(
+    () =>
+      buildFeedNextPageHref({
+        activeNav,
+        activeTag,
+        listId: activeListId,
+        sort,
+        query: activeQuery,
+        author: authorFilter,
+        since: sinceFilter,
+        until: untilFilter,
+        lang: langFilter,
+        has: hasFilter,
+        exclude: excludeFilter,
+        mentions: mentionsFilter,
+        domain: domainFilter,
+        hasMore,
+        baseOffset,
+        loadedCount: posts.length,
+        pageSize: FEED_PAGE_SIZE,
+      }),
+    [
+      activeNav,
+      activeListId,
       sort,
-      page: Math.max(2, nextPage),
-    });
-  }, [
-    activeNav,
-    activeListId,
-    sort,
-    activeQuery,
-    authorFilter,
-    sinceFilter,
-    untilFilter,
-    langFilter,
-    hasFilter,
-    excludeFilter,
-    mentionsFilter,
-    domainFilter,
-    hasMore,
-    baseOffset,
-    posts.length,
-    activeTag,
-  ]);
+      activeQuery,
+      authorFilter,
+      sinceFilter,
+      untilFilter,
+      langFilter,
+      hasFilter,
+      excludeFilter,
+      mentionsFilter,
+      domainFilter,
+      hasMore,
+      baseOffset,
+      posts.length,
+      activeTag,
+    ],
+  );
 
   const isWheelForwardingEnabled =
     isDesktopShellViewport && activeNav !== 'messages';

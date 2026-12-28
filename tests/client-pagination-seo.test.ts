@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { MobileTopicsBar } from '@/components/MobileTopicsBar';
 import { buildProfileNextPageHref } from '@/components/ProfileView';
 import { StarterPacksPaginationNav } from '@/components/StarterPacksDirectoryView';
 import { TopicsHubPaginationNav } from '@/components/TopicsHubView';
+import { buildFeedNextPageHref } from '@/lib/routes';
 
 describe('buildProfileNextPageHref', () => {
   it('returns crawlable /users/:id?page=N href for public unfiltered posts tab when hasMore is true', () => {
@@ -219,5 +221,92 @@ describe('MobileTopicsBar', () => {
     assert.ok(html.includes('href="/topics"'));
     assert.ok(html.includes('data-testid="mobile-topics-directory-link"'));
     assert.ok(html.includes('data-testid="mobile-discover-trigger"'));
+  });
+});
+
+describe('buildFeedNextPageHref and LoadMoreFooter rel="next" guardrails', () => {
+  it('returns crawlable next page href for unfiltered latest home and topic feeds', () => {
+    assert.equal(
+      buildFeedNextPageHref({
+        activeNav: 'feed',
+        activeTag: '',
+        sort: 'latest',
+        hasMore: true,
+        baseOffset: 0,
+        loadedCount: 20,
+        pageSize: 20,
+      }),
+      '/?page=2',
+    );
+    assert.equal(
+      buildFeedNextPageHref({
+        activeNav: 'feed',
+        activeTag: 'Rust',
+        sort: 'latest',
+        hasMore: true,
+        baseOffset: 20,
+        loadedCount: 20,
+        pageSize: 20,
+      }),
+      '/topics/Rust?page=3',
+    );
+  });
+
+  it('returns null for sort=hot, sort=following, active listId, and non-indexable filter params', () => {
+    const base = {
+      activeNav: 'feed' as const,
+      activeTag: '',
+      sort: 'latest' as const,
+      hasMore: true,
+      baseOffset: 0,
+      loadedCount: 20,
+      pageSize: 20,
+    };
+
+    assert.equal(buildFeedNextPageHref({ ...base, sort: 'hot' }), null);
+    assert.equal(buildFeedNextPageHref({ ...base, sort: 'following' }), null);
+    assert.equal(buildFeedNextPageHref({ ...base, listId: 'list-123' }), null);
+    assert.equal(buildFeedNextPageHref({ ...base, query: 'workers' }), null);
+    assert.equal(buildFeedNextPageHref({ ...base, author: 'alice' }), null);
+    assert.equal(buildFeedNextPageHref({ ...base, since: '2026-01-01' }), null);
+    assert.equal(buildFeedNextPageHref({ ...base, until: '2026-12-31' }), null);
+    assert.equal(buildFeedNextPageHref({ ...base, lang: 'en' }), null);
+    assert.equal(buildFeedNextPageHref({ ...base, has: 'media' }), null);
+    assert.equal(buildFeedNextPageHref({ ...base, exclude: 'spam' }), null);
+    assert.equal(buildFeedNextPageHref({ ...base, mentions: 'alice' }), null);
+    assert.equal(
+      buildFeedNextPageHref({ ...base, domain: 'github.com' }),
+      null,
+    );
+    assert.equal(buildFeedNextPageHref({ ...base, hasMore: false }), null);
+    assert.equal(buildFeedNextPageHref({ ...base, activeNav: 'search' }), null);
+  });
+
+  it('renders a button without rel="next" when nextPageHref is null, and an anchor with rel="next" otherwise', () => {
+    const buttonHtml = renderToStaticMarkup(
+      React.createElement(LoadMoreFooter, {
+        loadedCount: 20,
+        total: 60,
+        hasMore: true,
+        loadingMore: false,
+        onLoadMore: () => {},
+        nextPageHref: null,
+      }),
+    );
+    assert.ok(buttonHtml.includes('<button'));
+    assert.ok(buttonHtml.includes('加载更多'));
+    assert.equal(buttonHtml.includes('rel="next"'), false);
+
+    const anchorHtml = renderToStaticMarkup(
+      React.createElement(LoadMoreFooter, {
+        loadedCount: 20,
+        total: 60,
+        hasMore: true,
+        loadingMore: false,
+        onLoadMore: () => {},
+        nextPageHref: '/?page=2',
+      }),
+    );
+    assert.ok(anchorHtml.includes('<a href="/?page=2" rel="next"'));
   });
 });

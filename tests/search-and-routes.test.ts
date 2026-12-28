@@ -11,14 +11,23 @@ import {
   buildTopicHref,
   buildTopicsIndexHref,
   buildUserHref,
+  NON_INDEXABLE_FEED_FILTER_PARAMS as CLIENT_NON_INDEXABLE_FEED_FILTER_PARAMS,
   DEFAULT_INDEX_ROBOTS,
+  getBrowserUrlForView,
+  NOINDEX_FOLLOW_ROBOTS,
   NOINDEX_ROBOTS,
   parseRouteLocation,
   resolveCanonicalPath,
+  resolvePaginationLinks,
   resolveRobotsDirective,
 } from '../client/src/lib/routes';
+import { NON_INDEXABLE_FEED_FILTER_PARAMS } from '../shared/feed-seo-filters';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
+import {
+  NON_INDEXABLE_FEED_FILTER_PARAMS as EDGE_NON_INDEXABLE_FEED_FILTER_PARAMS,
+  hasNonIndexableFeedQuery,
+} from '../src/lib/edge-seo';
 import {
   parsePostSearchQuery,
   parseSearchDateBound,
@@ -106,6 +115,129 @@ describe('frontend route search & filter encoding/decoding', () => {
     assert.equal(parsed.exclude, '广告,-#草稿');
     assert.equal(parsed.mentions, '@Alice');
     assert.equal(parsed.domain, 'github.com');
+
+    // getBrowserUrlForView preserves has, exclude, mentions, and domain for both search and feed views
+    const searchViewUrl = getBrowserUrlForView('search', null, undefined, {
+      query: 'cloudflare',
+      searchTab: 'posts',
+      author: 'Alice',
+      has: 'media',
+      exclude: 'spam',
+      mentions: '@Bob',
+      domain: 'GitHub.com',
+      page: 2,
+    });
+    const parsedSearchView = new URL(searchViewUrl, 'https://example.com');
+    assert.equal(parsedSearchView.pathname, '/search');
+    assert.equal(parsedSearchView.searchParams.get('q'), 'cloudflare');
+    assert.equal(parsedSearchView.searchParams.get('tab'), 'posts');
+    assert.equal(parsedSearchView.searchParams.get('author'), 'Alice');
+    assert.equal(parsedSearchView.searchParams.get('has'), 'media');
+    assert.equal(parsedSearchView.searchParams.get('exclude'), 'spam');
+    assert.equal(parsedSearchView.searchParams.get('mentions'), '@Bob');
+    assert.equal(parsedSearchView.searchParams.get('domain'), 'github.com');
+    assert.equal(parsedSearchView.searchParams.get('page'), '2');
+
+    const feedViewUrl = getBrowserUrlForView('feed', null, undefined, {
+      tag: 'AI',
+      has: 'image',
+      exclude: 'ads',
+      mentions: '@Alice',
+      domain: 'Example.org',
+      page: 3,
+    });
+    const parsedFeedView = new URL(feedViewUrl, 'https://example.com');
+    assert.equal(parsedFeedView.pathname, '/topics/AI');
+    assert.equal(parsedFeedView.searchParams.get('has'), 'image');
+    assert.equal(parsedFeedView.searchParams.get('exclude'), 'ads');
+    assert.equal(parsedFeedView.searchParams.get('mentions'), '@Alice');
+    assert.equal(parsedFeedView.searchParams.get('domain'), 'example.org');
+    assert.equal(parsedFeedView.searchParams.get('page'), '3');
+  });
+
+  it('keeps shared NON_INDEXABLE_FEED_FILTER_PARAMS aligned across edge-seo and client routes', () => {
+    assert.deepEqual(
+      EDGE_NON_INDEXABLE_FEED_FILTER_PARAMS,
+      NON_INDEXABLE_FEED_FILTER_PARAMS,
+    );
+    assert.deepEqual(
+      CLIENT_NON_INDEXABLE_FEED_FILTER_PARAMS,
+      NON_INDEXABLE_FEED_FILTER_PARAMS,
+    );
+    assert.deepEqual(NON_INDEXABLE_FEED_FILTER_PARAMS, [
+      'q',
+      'author',
+      'since',
+      'until',
+      'listId',
+      'lang',
+      'has',
+      'exclude',
+      'mentions',
+      'domain',
+    ]);
+
+    for (const [field, value] of [
+      ['has', 'media'],
+      ['exclude', 'test'],
+      ['mentions', 'alice'],
+      ['domain', 'github.com'],
+    ] as const) {
+      assert.equal(
+        hasNonIndexableFeedQuery(new URLSearchParams(`${field}=${value}`)),
+        true,
+        `edge hasNonIndexableFeedQuery should detect ${field}`,
+      );
+      assert.equal(
+        resolveCanonicalPath({
+          activeNav: 'feed',
+          detailPostId: null,
+          viewingUserId: null,
+          [field]: value,
+          page: 2,
+          totalPages: 5,
+        }),
+        '/',
+        `client canonical should converge to / for ${field}`,
+      );
+      assert.equal(
+        resolveCanonicalPath({
+          activeNav: 'feed',
+          detailPostId: null,
+          viewingUserId: null,
+          activeTag: 'AI',
+          [field]: value,
+          page: 2,
+          totalPages: 5,
+        }),
+        '/topics/AI',
+        `client canonical should converge to /topics/AI for ${field}`,
+      );
+      assert.equal(
+        resolveRobotsDirective({
+          activeNav: 'feed',
+          detailPostId: null,
+          viewingUserId: null,
+          [field]: value,
+          page: 2,
+          totalPages: 5,
+        }),
+        NOINDEX_FOLLOW_ROBOTS,
+        `client robots should return noindex, follow for ${field}`,
+      );
+      assert.deepEqual(
+        resolvePaginationLinks({
+          activeNav: 'feed',
+          detailPostId: null,
+          viewingUserId: null,
+          [field]: value,
+          page: 2,
+          totalPages: 5,
+        }),
+        { prevPath: null, nextPath: null },
+        `client pagination links should be omitted for ${field}`,
+      );
+    }
   });
 
   it('encodes and decodes listId in feed URLs and defaults to empty on non-feed routes', () => {

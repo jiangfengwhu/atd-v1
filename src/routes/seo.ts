@@ -1267,6 +1267,7 @@ seoRoutes.get('/robots.txt', (c) => {
     'Allow: /api/oembed',
     'Disallow: /api/',
     'Disallow: /bookmarks',
+    'Disallow: /search',
     'Disallow: /notifications',
     'Disallow: /messages',
     'Disallow: /profile',

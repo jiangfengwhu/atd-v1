@@ -465,6 +465,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       'Allow: /api/oembed must appear before Disallow: /api/',
     );
     assert.match(body, /^Disallow: \/bookmarks$/m);
+    assert.match(body, /^Disallow: \/search$/m);
     assert.match(body, /^Disallow: \/notifications$/m);
     assert.match(body, /^Disallow: \/messages$/m);
     assert.match(body, /^Disallow: \/profile$/m);
@@ -1376,6 +1377,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       '/admin',
       '/api/',
       '/bookmarks',
+      '/search',
       '/notifications',
       '/messages',
       '/profile',
@@ -1394,6 +1396,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       '/admin',
       '/admin/*',
       '/bookmarks',
+      '/search',
       '/notifications',
       '/messages',
       '/profile',
@@ -1413,6 +1416,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       '/admin',
       '/admin/reports',
       '/bookmarks',
+      '/search',
       '/notifications',
       '/messages',
       '/profile',
