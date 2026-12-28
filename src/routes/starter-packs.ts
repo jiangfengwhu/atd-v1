@@ -1,7 +1,10 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from '@cloudflare/workers-types';
 import { type Context, Hono } from 'hono';
 import { executeBatchFollow } from '../lib/follow-batch';
-import { hasBlockBetween } from '../lib/safety';
+import { buildHasBlockBetweenStatement, hasBlockBetween } from '../lib/safety';
 import type { AppEnv, AuthUser } from '../types';
 import { getSessionUser } from './auth';
 
@@ -324,11 +327,11 @@ async function requireOwnedStarterPack(
   return { ok: true, user, packId, pack: existing };
 }
 
-async function fetchPackById(
+function buildFetchPackByIdStatement(
   db: D1Database,
   packId: string,
-): Promise<StarterPackRow | null> {
-  const row = await db
+): D1PreparedStatement {
+  return db
     .prepare(
       `SELECT ${STARTER_PACK_SELECT_COLUMNS}
        FROM starter_packs sp
@@ -337,16 +340,26 @@ async function fetchPackById(
          AND u.status = 'active'
        LIMIT 1`,
     )
-    .bind(packId)
-    .first<StarterPackRow>();
+    .bind(packId);
+}
+
+async function fetchPackById(
+  db: D1Database,
+  packId: string,
+): Promise<StarterPackRow | null> {
+  const row = await buildFetchPackByIdStatement(
+    db,
+    packId,
+  ).first<StarterPackRow>();
   return row ?? null;
 }
 
-async function fetchPackMembers(
+function buildPackMembersStatement(
   db: D1Database,
   packId: string,
   viewerId: string | null,
-): Promise<StarterPackMemberRow[]> {
+  memberUserId?: string,
+): D1PreparedStatement {
   const viewerSelectColumns = viewerId
     ? `,
                 CASE WHEN uf.follower_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
@@ -367,11 +380,24 @@ async function fetchPackMembers(
   const guestHiddenFilter = viewerId
     ? ''
     : 'AND COALESCE(u.hide_from_logged_out, 0) = 0';
-  const params = viewerId
-    ? [viewerId, viewerId, viewerId, packId, viewerId, viewerId]
-    : [packId];
+  const memberFilterClause = memberUserId ? 'AND spm.member_user_id = ?' : '';
+  const tailClause = memberUserId
+    ? 'LIMIT 1'
+    : 'ORDER BY spm.added_at ASC, u.id ASC';
 
-  const res = await db
+  const params: unknown[] = [];
+  if (viewerId) {
+    params.push(viewerId, viewerId, viewerId);
+  }
+  params.push(packId);
+  if (memberUserId) {
+    params.push(memberUserId);
+  }
+  if (viewerId) {
+    params.push(viewerId, viewerId);
+  }
+
+  return db
     .prepare(
       `SELECT u.id, u.nickname, u.avatar_seed,
               COALESCE(up.avatar_url, '') AS avatar_url,
@@ -387,12 +413,61 @@ async function fetchPackMembers(
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
        ${viewerJoins}
        WHERE spm.pack_id = ?
+         ${memberFilterClause}
          ${guestHiddenFilter}
          ${blockFilterClause}
-       ORDER BY spm.added_at ASC, u.id ASC`,
+       ${tailClause}`,
     )
-    .bind(...params)
-    .all<StarterPackMemberRow>();
+    .bind(...params);
+}
+
+function buildFetchPackMembersStatement(
+  db: D1Database,
+  packId: string,
+  viewerId: string | null,
+): D1PreparedStatement {
+  return buildPackMembersStatement(db, packId, viewerId);
+}
+
+function buildFetchPackMemberStatement(
+  db: D1Database,
+  packId: string,
+  memberUserId: string,
+  viewerId: string | null,
+): D1PreparedStatement {
+  return buildPackMembersStatement(db, packId, viewerId, memberUserId);
+}
+
+function buildCountActivePackMembersStatement(
+  db: D1Database,
+  packId: string,
+  viewerId: string | null = null,
+): D1PreparedStatement {
+  const blockFilterClause = viewerId
+    ? buildBidirectionalUserBlockFilterSql('u')
+    : '';
+  const params = viewerId ? [packId, viewerId, viewerId] : [packId];
+  return db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM starter_pack_members spm
+       JOIN users u ON u.id = spm.member_user_id AND u.status = 'active'
+       WHERE spm.pack_id = ?
+         ${blockFilterClause}`,
+    )
+    .bind(...params);
+}
+
+async function fetchPackMembers(
+  db: D1Database,
+  packId: string,
+  viewerId: string | null,
+): Promise<StarterPackMemberRow[]> {
+  const res = await buildFetchPackMembersStatement(
+    db,
+    packId,
+    viewerId,
+  ).all<StarterPackMemberRow>();
   return res.results ?? [];
 }
 
@@ -827,7 +902,12 @@ starterPackRoutes.get('/:id', async (c) => {
   const viewer = await getSessionUser(c);
   const viewerId = viewer?.id ?? null;
 
-  const packRow = await fetchPackById(c.env.DB, packId);
+  const [packRes, membersRes] = await c.env.DB.batch([
+    buildFetchPackByIdStatement(c.env.DB, packId),
+    buildFetchPackMembersStatement(c.env.DB, packId, viewerId),
+  ]);
+
+  const packRow = (packRes?.results?.[0] as StarterPackRow | undefined) ?? null;
   if (!packRow) {
     return c.json({ error: '关注包不存在' }, 404);
   }
@@ -845,7 +925,7 @@ starterPackRoutes.get('/:id', async (c) => {
     );
   }
 
-  const memberRows = await fetchPackMembers(c.env.DB, packId, viewerId);
+  const memberRows = (membersRes?.results ?? []) as StarterPackMemberRow[];
 
   setStarterPackCacheHeaders(c, viewerId);
   return c.json({
@@ -997,44 +1077,61 @@ starterPackRoutes.post('/:id/members', async (c) => {
     return c.json({ error: '请提供有效的成员用户 ID' }, 400);
   }
 
-  const targetUser = await c.env.DB.prepare(
-    `SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1`,
-  )
-    .bind(targetUserId)
-    .first<{ id: string }>();
-  if (!targetUser) {
-    return c.json({ error: '目标用户不存在' }, 404);
-  }
-
-  if (targetUserId !== user.id) {
-    const blocked = await hasBlockBetween(c.env.DB, user.id, targetUserId);
-    if (blocked) {
-      return c.json({ error: '存在拉黑关系，无法将该用户加入关注包' }, 403);
-    }
-  }
-
-  const [existingMember, countRow] = await c.env.DB.batch([
+  const checkBlock = targetUserId !== user.id;
+  const precheckStatements: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1`,
+    ).bind(targetUserId),
     c.env.DB.prepare(
       'SELECT 1 AS present FROM starter_pack_members WHERE pack_id = ? AND member_user_id = ? LIMIT 1',
     ).bind(packId, targetUserId),
     c.env.DB.prepare(
       'SELECT COUNT(*) AS cnt FROM starter_pack_members WHERE pack_id = ?',
     ).bind(packId),
-  ]);
+  ];
+  if (checkBlock) {
+    precheckStatements.push(
+      buildHasBlockBetweenStatement(c.env.DB, user.id, targetUserId),
+    );
+  }
 
-  const alreadyMember = Boolean(existingMember.results?.[0]);
+  const precheckResults = await c.env.DB.batch(precheckStatements);
+  const targetUser =
+    (precheckResults[0]?.results?.[0] as { id?: string } | undefined) ?? null;
+  if (!targetUser) {
+    return c.json({ error: '目标用户不存在' }, 404);
+  }
+
+  if (checkBlock) {
+    const blocked = Boolean(
+      (precheckResults[3]?.results?.[0] as { ok?: number } | undefined)?.ok,
+    );
+    if (blocked) {
+      return c.json({ error: '存在拉黑关系，无法将该用户加入关注包' }, 403);
+    }
+  }
+
+  const alreadyMember = Boolean(precheckResults[1]?.results?.[0]);
   const currentCount = Number(
-    (countRow.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0,
+    (precheckResults[2]?.results?.[0] as { cnt?: number } | undefined)?.cnt ??
+      0,
   );
 
   if (alreadyMember) {
-    const memberRows = await fetchPackMembers(c.env.DB, packId, user.id);
-    const member = memberRows.find((m) => m.id === targetUserId) ?? null;
+    const [memberRes, activeCountRes] = await c.env.DB.batch([
+      buildFetchPackMemberStatement(c.env.DB, packId, targetUserId, user.id),
+      buildCountActivePackMembersStatement(c.env.DB, packId, user.id),
+    ]);
+    const member =
+      (memberRes?.results?.[0] as StarterPackMemberRow | undefined) ?? null;
+    const membersCount = Number(
+      (activeCountRes?.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0,
+    );
     return c.json({
       ok: true,
       added: false,
       member: member ? serializeMember(member, user.id) : null,
-      membersCount: memberRows.length,
+      membersCount,
     });
   }
 
@@ -1046,7 +1143,7 @@ starterPackRoutes.post('/:id/members', async (c) => {
   }
 
   const nowIso = new Date().toISOString();
-  await c.env.DB.batch([
+  const [, , memberRes, activeCountRes] = await c.env.DB.batch([
     c.env.DB.prepare(
       `INSERT OR IGNORE INTO starter_pack_members (pack_id, member_user_id, added_at)
        VALUES (?, ?, ?)`,
@@ -1054,17 +1151,22 @@ starterPackRoutes.post('/:id/members', async (c) => {
     c.env.DB.prepare(
       'UPDATE starter_packs SET updated_at = ? WHERE id = ?',
     ).bind(nowIso, packId),
+    buildFetchPackMemberStatement(c.env.DB, packId, targetUserId, user.id),
+    buildCountActivePackMembersStatement(c.env.DB, packId, user.id),
   ]);
 
-  const memberRows = await fetchPackMembers(c.env.DB, packId, user.id);
-  const member = memberRows.find((m) => m.id === targetUserId) ?? null;
+  const member =
+    (memberRes?.results?.[0] as StarterPackMemberRow | undefined) ?? null;
+  const membersCount = Number(
+    (activeCountRes?.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0,
+  );
 
   return c.json(
     {
       ok: true,
       added: true,
       member: member ? serializeMember(member, user.id) : null,
-      membersCount: memberRows.length,
+      membersCount,
     },
     201,
   );
@@ -1086,23 +1188,17 @@ starterPackRoutes.delete('/:id/members/:userId', async (c) => {
   const targetUserId = c.req.param('userId').trim();
 
   const nowIso = new Date().toISOString();
-  const [delRes] = await c.env.DB.batch([
+  const [delRes, , countRes] = await c.env.DB.batch([
     c.env.DB.prepare(
       'DELETE FROM starter_pack_members WHERE pack_id = ? AND member_user_id = ?',
     ).bind(packId, targetUserId),
     c.env.DB.prepare(
       'UPDATE starter_packs SET updated_at = ? WHERE id = ?',
     ).bind(nowIso, packId),
+    buildCountActivePackMembersStatement(c.env.DB, packId),
   ]);
-
-  const countRow = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS cnt
-     FROM starter_pack_members spm
-     JOIN users u ON u.id = spm.member_user_id AND u.status = 'active'
-     WHERE spm.pack_id = ?`,
-  )
-    .bind(packId)
-    .first<{ cnt: number }>();
+  const countRow =
+    (countRes?.results?.[0] as { cnt?: number } | undefined) ?? null;
 
   return c.json({
     ok: true,
