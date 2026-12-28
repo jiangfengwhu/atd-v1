@@ -3,6 +3,10 @@ import * as React from 'react';
 import { LazyEmojiPickerPopover } from '@/components/LazyEmojiPickerPopover';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import { Button } from '@/components/ui/button';
+import {
+  canSubmitInlineCommentDraft,
+  isInlineCommentDraftDirty,
+} from '@/lib/inlineCommentEditGuard';
 import { getSubmitShortcutLabel } from '@/lib/platform';
 
 export interface InlineCommentEditorProps {
@@ -11,6 +15,7 @@ export interface InlineCommentEditorProps {
   targetId: string;
   submitting: boolean;
   error?: string | null;
+  onDirtyChange?: (dirty: boolean) => void;
   onCancel: () => void;
   onSave: (nextContent: string) => Promise<boolean>;
 }
@@ -21,6 +26,7 @@ export const InlineCommentEditor = React.memo(function InlineCommentEditor({
   targetId,
   submitting,
   error,
+  onDirtyChange,
   onCancel,
   onSave,
 }: InlineCommentEditorProps) {
@@ -29,12 +35,27 @@ export const InlineCommentEditor = React.memo(function InlineCommentEditor({
   const submitShortcutLabel = React.useMemo(() => getSubmitShortcutLabel(), []);
 
   const trimmedDraft = draft.trim();
-  const isValid = trimmedDraft.length >= 1 && trimmedDraft.length <= 1000;
+  const isDirty = isInlineCommentDraftDirty(draft, initialContent);
+  const canSubmit = canSubmitInlineCommentDraft({
+    draft,
+    initialContent,
+    submitting,
+  });
+
+  React.useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  React.useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   const submitDraft = React.useCallback(async () => {
-    if (submitting || !isValid) return;
+    if (!canSubmit) return;
     await onSave(trimmedDraft);
-  }, [isValid, onSave, submitting, trimmedDraft]);
+  }, [canSubmit, onSave, trimmedDraft]);
 
   const handleSubmit = React.useCallback(
     async (e: React.FormEvent) => {
@@ -47,6 +68,11 @@ export const InlineCommentEditor = React.memo(function InlineCommentEditor({
   const handleSubmitShortcut = React.useCallback(() => {
     void submitDraft();
   }, [submitDraft]);
+
+  const handleEscape = React.useCallback(() => {
+    if (submitting) return;
+    onCancel();
+  }, [onCancel, submitting]);
 
   const kindLabel = targetKind === 'comment' ? '评论' : '回复';
 
@@ -64,6 +90,7 @@ export const InlineCommentEditor = React.memo(function InlineCommentEditor({
           value={draft}
           onChange={setDraft}
           onSubmitShortcut={handleSubmitShortcut}
+          onEscape={handleEscape}
           placeholder={`编辑${kindLabel}内容...`}
           maxLength={1000}
           rows={targetKind === 'comment' ? 3 : 2}
@@ -95,7 +122,7 @@ export const InlineCommentEditor = React.memo(function InlineCommentEditor({
               testIdPrefix={`edit-${targetKind}-emoji`}
             />
             <span className="text-[11px] text-ink-muted tabular-nums">
-              {draft.length}/1000 · {submitShortcutLabel} 保存
+              {draft.length}/1000 · {submitShortcutLabel} 保存 · Esc 取消
             </span>
           </div>
           <div className="flex items-center gap-1.5">
@@ -114,7 +141,7 @@ export const InlineCommentEditor = React.memo(function InlineCommentEditor({
               type="submit"
               size="sm"
               data-testid={`save-edit-${targetKind}-btn-${targetId}`}
-              disabled={submitting || !isValid}
+              disabled={!canSubmit}
               className="h-7 rounded-full px-3 text-xs"
             >
               {submitting ? (

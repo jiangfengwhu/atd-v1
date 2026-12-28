@@ -10,6 +10,7 @@ export interface MentionTextareaProps {
   value: string;
   onChange: (nextValue: string) => void;
   onSubmitShortcut?: () => void;
+  onEscape?: () => void;
   onMentionInserted?: (candidate: MentionCandidateItem) => void;
   placeholder?: string;
   maxLength?: number;
@@ -31,6 +32,7 @@ export function MentionTextarea({
   value,
   onChange,
   onSubmitShortcut,
+  onEscape,
   onMentionInserted,
   placeholder,
   maxLength = 1000,
@@ -92,6 +94,7 @@ export function MentionTextarea({
     idPrefix: id,
     onMentionInserted,
     onSubmitShortcut,
+    onEscape,
   });
 
   return (

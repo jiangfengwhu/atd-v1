@@ -156,6 +156,12 @@ import {
   updateComment,
   updateReply,
 } from '@/lib/feedApi';
+import {
+  type EditingCommentTarget,
+  resolveCommentEditGuardAction,
+  resolvePostDetailNavigationGuard,
+  shouldWarnBeforeUnload,
+} from '@/lib/inlineCommentEditGuard';
 import { getPerfHook } from '@/lib/perfHook';
 import {
   loadRelatedPostsParallel,
@@ -466,6 +472,7 @@ interface ReplyItemRowProps {
   onUnhideReply?: (commentId: string, replyId: string) => void | Promise<void>;
   onRequestDeleteReply?: (commentId: string, replyId: string) => void;
   onStartEditReply?: (commentId: string, replyId: string) => void;
+  onEditDirtyChange?: (dirty: boolean) => void;
   onCancelEdit?: () => void;
   onSaveEdit?: (nextContent: string) => Promise<boolean>;
 }
@@ -493,6 +500,7 @@ const ReplyItemRow = React.memo(function ReplyItemRow({
   onUnhideReply,
   onRequestDeleteReply,
   onStartEditReply,
+  onEditDirtyChange,
   onCancelEdit,
   onSaveEdit,
 }: ReplyItemRowProps) {
@@ -633,6 +641,7 @@ const ReplyItemRow = React.memo(function ReplyItemRow({
               targetId={reply.id}
               submitting={savingEdit}
               error={editError}
+              onDirtyChange={onEditDirtyChange}
               onCancel={onCancelEdit}
               onSave={onSaveEdit}
             />
@@ -697,6 +706,7 @@ interface CommentItemRowProps {
   onSubmitReply?: (rawText: string) => Promise<boolean>;
   onStartEditComment?: (commentId: string) => void;
   onStartEditReply?: (commentId: string, replyId: string) => void;
+  onEditDirtyChange?: (dirty: boolean) => void;
   onCancelEdit?: () => void;
   onSaveEdit?: (nextContent: string) => Promise<boolean>;
 }
@@ -737,6 +747,7 @@ const CommentItemRow = React.memo(function CommentItemRow({
   onSubmitReply,
   onStartEditComment,
   onStartEditReply,
+  onEditDirtyChange,
   onCancelEdit,
   onSaveEdit,
 }: CommentItemRowProps) {
@@ -932,6 +943,7 @@ const CommentItemRow = React.memo(function CommentItemRow({
                 targetId={comment.id}
                 submitting={savingEdit}
                 error={editError}
+                onDirtyChange={onEditDirtyChange}
                 onCancel={onCancelEdit}
                 onSave={onSaveEdit}
               />
@@ -989,6 +1001,7 @@ const CommentItemRow = React.memo(function CommentItemRow({
                     onUnhideReply={onUnhideReply}
                     onRequestDeleteReply={onRequestDeleteReply}
                     onStartEditReply={onStartEditReply}
+                    onEditDirtyChange={onEditDirtyChange}
                     onCancelEdit={onCancelEdit}
                     onSaveEdit={onSaveEdit}
                   />
@@ -1321,14 +1334,36 @@ export function PostDetailView({
   >(null);
   const [editingBusy, setEditingBusy] = React.useState(false);
   const [editingDirty, setEditingDirty] = React.useState(false);
+  const [editingCommentTarget, setEditingCommentTarget] =
+    React.useState<EditingCommentTarget | null>(null);
+  const [savingCommentEdit, setSavingCommentEdit] = React.useState(false);
+  const [commentEditDirty, setCommentEditDirty] = React.useState(false);
+  const [commentEditError, setCommentEditError] = React.useState<string | null>(
+    null,
+  );
+  const editingCommentTargetRef = React.useRef(editingCommentTarget);
+  editingCommentTargetRef.current = editingCommentTarget;
+  const savingCommentEditRef = React.useRef(savingCommentEdit);
+  savingCommentEditRef.current = savingCommentEdit;
+  const commentEditDirtyRef = React.useRef(commentEditDirty);
+  commentEditDirtyRef.current = commentEditDirty;
+  const commentsRef = React.useRef(comments);
+  commentsRef.current = comments;
   const [pendingEditDiscard, setPendingEditDiscard] = React.useState<{
     run: () => void;
+    description?: string;
   } | null>(null);
 
   const closeEditModeImmediately = React.useCallback(() => {
     setIsEditingPost(false);
     setEditingDirty(false);
     setEditingBusy(false);
+  }, []);
+
+  const closeCommentEditImmediately = React.useCallback(() => {
+    setEditingCommentTarget(null);
+    setCommentEditDirty(false);
+    setCommentEditError(null);
   }, []);
 
   const requestExitEditMode = React.useCallback(() => {
@@ -1342,28 +1377,63 @@ export function PostDetailView({
 
   const guardEditNavigation = React.useCallback(
     (navigate: () => void) => {
-      if (!isEditingPost) {
-        navigate();
-        return;
-      }
-      if (editingBusy) return;
-      if (editingDirty) {
+      const hasEditingComment = Boolean(editingCommentTarget);
+      const guardAction = resolvePostDetailNavigationGuard({
+        isEditingPost,
+        postEditDirty: editingDirty,
+        postEditBusy: editingBusy,
+        hasEditingComment,
+        commentEditDirty,
+        savingCommentEdit,
+      });
+      if (guardAction === 'block') return;
+      if (guardAction === 'confirm') {
+        const hasDirtyPost = isEditingPost && editingDirty;
+        const hasDirtyComment = hasEditingComment && commentEditDirty;
         setPendingEditDiscard({
+          description:
+            hasDirtyPost && hasDirtyComment
+              ? '你有尚未保存的动态与评论修改，离开页面将丢失当前未保存的内容。'
+              : hasDirtyComment
+                ? '你对这条评论的修改尚未保存，离开页面将丢失当前未保存的内容。'
+                : undefined,
           run: () => {
-            closeEditModeImmediately();
+            if (isEditingPost) closeEditModeImmediately();
+            if (hasEditingComment) closeCommentEditImmediately();
             navigate();
           },
         });
         return;
       }
-      closeEditModeImmediately();
+      if (isEditingPost) closeEditModeImmediately();
+      if (hasEditingComment) closeCommentEditImmediately();
       navigate();
     },
-    [isEditingPost, editingBusy, editingDirty, closeEditModeImmediately],
+    [
+      isEditingPost,
+      editingBusy,
+      editingDirty,
+      editingCommentTarget,
+      commentEditDirty,
+      savingCommentEdit,
+      closeEditModeImmediately,
+      closeCommentEditImmediately,
+    ],
   );
 
   React.useEffect(() => {
-    if (!isEditingPost || (!editingDirty && !editingBusy)) return;
+    if (
+      !shouldWarnBeforeUnload({
+        isEditingPost,
+        postEditDirty: editingDirty,
+        postEditBusy: editingBusy,
+        hasEditingComment: Boolean(editingCommentTarget),
+        commentEditDirty,
+        savingCommentEdit,
+      })
+    ) {
+      return;
+    }
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = '';
@@ -1372,7 +1442,14 @@ export function PostDetailView({
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
     };
-  }, [isEditingPost, editingDirty, editingBusy]);
+  }, [
+    isEditingPost,
+    editingDirty,
+    editingBusy,
+    editingCommentTarget,
+    commentEditDirty,
+    savingCommentEdit,
+  ]);
   const commentTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const [historyDialogOpen, setHistoryDialogOpen] = React.useState(false);
   const [interactionsDialogOpen, setInteractionsDialogOpen] =
@@ -1402,19 +1479,6 @@ export function PostDetailView({
   const [deleteReplyError, setDeleteReplyError] = React.useState<string | null>(
     null,
   );
-  const [editingCommentTarget, setEditingCommentTarget] = React.useState<
-    | { kind: 'comment'; commentId: string }
-    | { kind: 'reply'; commentId: string; replyId: string }
-    | null
-  >(null);
-  const [savingCommentEdit, setSavingCommentEdit] = React.useState(false);
-  const [commentEditError, setCommentEditError] = React.useState<string | null>(
-    null,
-  );
-  const editingCommentTargetRef = React.useRef(editingCommentTarget);
-  editingCommentTargetRef.current = editingCommentTarget;
-  const savingCommentEditRef = React.useRef(savingCommentEdit);
-  savingCommentEditRef.current = savingCommentEdit;
   const [localIsAdmin, setLocalIsAdmin] = React.useState(false);
   const isAdminControlled = controlledIsAdmin !== undefined;
   const isAdmin = isAdminControlled ? controlledIsAdmin : localIsAdmin;
@@ -1519,6 +1583,7 @@ export function PostDetailView({
     setDeleteReplyError(null);
     setEditingCommentTarget(null);
     setSavingCommentEdit(false);
+    setCommentEditDirty(false);
     setCommentEditError(null);
     setReplyTarget(null);
     setSelectedTicketStatus('');
@@ -2546,26 +2611,7 @@ export function PostDetailView({
     ],
   );
 
-  const handleChangeCommentSort = async (nextSort: CommentSortMode) => {
-    const action = resolveCommentSortAction({
-      hasPost: Boolean(post),
-      isAuthenticated: Boolean(currentUser),
-      committedSort: commentSort,
-      pendingSort: pendingCommentSort,
-      nextSort,
-    });
-    if (action === 'noop') return;
-    if (action === 'require_auth') {
-      onRequireAuth(undefined, AUTH_PROMPT_CONTEXTS.commentSortFollowing);
-      return;
-    }
-    if (action === 'cancel_pending') {
-      commentSortSeqRef.current += 1;
-      setPendingCommentSort(null);
-      setCommentSortError(null);
-      setLocatingTargetComment(false);
-      return;
-    }
+  const executeChangeCommentSort = async (nextSort: CommentSortMode) => {
     if (!post) return;
 
     const requestPostId = post.id;
@@ -2628,6 +2674,51 @@ export function PostDetailView({
         setPendingCommentSort(null);
       }
     }
+  };
+
+  const handleChangeCommentSort = async (nextSort: CommentSortMode) => {
+    const action = resolveCommentSortAction({
+      hasPost: Boolean(post),
+      isAuthenticated: Boolean(currentUser),
+      committedSort: commentSort,
+      pendingSort: pendingCommentSort,
+      nextSort,
+    });
+    if (action === 'noop') return;
+    if (action === 'require_auth') {
+      onRequireAuth(undefined, AUTH_PROMPT_CONTEXTS.commentSortFollowing);
+      return;
+    }
+    if (action === 'cancel_pending') {
+      commentSortSeqRef.current += 1;
+      setPendingCommentSort(null);
+      setCommentSortError(null);
+      setLocatingTargetComment(false);
+      return;
+    }
+    if (!post) return;
+
+    const editGuardAction = resolveCommentEditGuardAction({
+      activeTarget: editingCommentTargetRef.current,
+      isDirty: commentEditDirtyRef.current,
+      isSaving: savingCommentEditRef.current,
+    });
+    if (editGuardAction === 'block') return;
+    if (editGuardAction === 'confirm') {
+      setPendingEditDiscard({
+        description:
+          '你对当前评论的修改尚未保存，切换评论排序将丢失当前未保存的内容。',
+        run: () => {
+          closeCommentEditImmediately();
+          void executeChangeCommentSort(nextSort);
+        },
+      });
+      return;
+    }
+    if (editingCommentTargetRef.current) {
+      closeCommentEditImmediately();
+    }
+    await executeChangeCommentSort(nextSort);
   };
 
   const handleLoadMoreComments = async () => {
@@ -3006,22 +3097,79 @@ export function PostDetailView({
   }, []);
 
   const handleStartEditComment = React.useCallback((commentId: string) => {
-    setCommentEditError(null);
-    setEditingCommentTarget({ kind: 'comment', commentId });
+    const nextTarget: EditingCommentTarget = { kind: 'comment', commentId };
+    const guardAction = resolveCommentEditGuardAction({
+      activeTarget: editingCommentTargetRef.current,
+      nextTarget,
+      isDirty: commentEditDirtyRef.current,
+      isSaving: savingCommentEditRef.current,
+    });
+    if (guardAction === 'noop' || guardAction === 'block') return;
+    const openTarget = () => {
+      setCommentEditError(null);
+      setCommentEditDirty(false);
+      setEditingCommentTarget(nextTarget);
+    };
+    if (guardAction === 'confirm') {
+      setPendingEditDiscard({
+        description:
+          '你对当前评论的修改尚未保存，切换编辑目标将丢失当前未保存的内容。',
+        run: openTarget,
+      });
+      return;
+    }
+    openTarget();
   }, []);
 
   const handleStartEditReply = React.useCallback(
     (commentId: string, replyId: string) => {
-      setCommentEditError(null);
-      setEditingCommentTarget({ kind: 'reply', commentId, replyId });
+      const nextTarget: EditingCommentTarget = {
+        kind: 'reply',
+        commentId,
+        replyId,
+      };
+      const guardAction = resolveCommentEditGuardAction({
+        activeTarget: editingCommentTargetRef.current,
+        nextTarget,
+        isDirty: commentEditDirtyRef.current,
+        isSaving: savingCommentEditRef.current,
+      });
+      if (guardAction === 'noop' || guardAction === 'block') return;
+      const openTarget = () => {
+        setCommentEditError(null);
+        setCommentEditDirty(false);
+        setEditingCommentTarget(nextTarget);
+      };
+      if (guardAction === 'confirm') {
+        setPendingEditDiscard({
+          description:
+            '你对当前评论的修改尚未保存，切换编辑目标将丢失当前未保存的内容。',
+          run: openTarget,
+        });
+        return;
+      }
+      openTarget();
     },
     [],
   );
 
   const handleCancelCommentEdit = React.useCallback(() => {
-    setEditingCommentTarget(null);
-    setCommentEditError(null);
-  }, []);
+    const guardAction = resolveCommentEditGuardAction({
+      activeTarget: editingCommentTargetRef.current,
+      isDirty: commentEditDirtyRef.current,
+      isSaving: savingCommentEditRef.current,
+    });
+    if (guardAction === 'block') return;
+    if (guardAction === 'confirm') {
+      setPendingEditDiscard({
+        description:
+          '你对这条评论的修改尚未保存，退出编辑将丢失当前未保存的内容。',
+        run: closeCommentEditImmediately,
+      });
+      return;
+    }
+    closeCommentEditImmediately();
+  }, [closeCommentEditImmediately]);
 
   const handleSaveCommentEdit = React.useCallback(
     async (rawText: string): Promise<boolean> => {
@@ -3037,6 +3185,18 @@ export function PostDetailView({
             ? '评论内容需在 1 到 1000 字之间'
             : '回复内容需在 1 到 1000 字之间',
         );
+        return false;
+      }
+
+      const targetComment = commentsRef.current.find(
+        (cm) => cm.id === target.commentId,
+      );
+      const originalContent =
+        target.kind === 'comment'
+          ? targetComment?.content
+          : targetComment?.replies?.find((rp) => rp.id === target.replyId)
+              ?.content;
+      if (originalContent !== undefined && text === originalContent.trim()) {
         return false;
       }
 
@@ -3063,7 +3223,7 @@ export function PostDetailView({
                 : cm,
             ),
           );
-          setEditingCommentTarget(null);
+          closeCommentEditImmediately();
           onToastRef.current?.('评论已更新');
           return true;
         }
@@ -3093,7 +3253,7 @@ export function PostDetailView({
               : cm,
           ),
         );
-        setEditingCommentTarget(null);
+        closeCommentEditImmediately();
         onToastRef.current?.('回复已更新');
         return true;
       } catch (err) {
@@ -3108,7 +3268,7 @@ export function PostDetailView({
         }
       }
     },
-    [],
+    [closeCommentEditImmediately],
   );
 
   const submitReply = React.useCallback(
@@ -3314,8 +3474,7 @@ export function PostDetailView({
         setReplyTarget(null);
       }
       if (editingCommentTarget?.commentId === deleteCommentTarget.id) {
-        setEditingCommentTarget(null);
-        setCommentEditError(null);
+        closeCommentEditImmediately();
       }
       const updated = { ...post, commentsCount: res.commentsCount };
       setPost(updated);
@@ -3361,8 +3520,7 @@ export function PostDetailView({
         editingCommentTarget?.kind === 'reply' &&
         editingCommentTarget.replyId === deleteReplyTarget.replyId
       ) {
-        setEditingCommentTarget(null);
-        setCommentEditError(null);
+        closeCommentEditImmediately();
       }
       onToast?.('回复已删除');
     } catch (err) {
@@ -5236,6 +5394,7 @@ export function PostDetailView({
                       onSubmitReply={submitReply}
                       onStartEditComment={handleStartEditComment}
                       onStartEditReply={handleStartEditReply}
+                      onEditDirtyChange={setCommentEditDirty}
                       onCancelEdit={handleCancelCommentEdit}
                       onSaveEdit={handleSaveCommentEdit}
                     />
@@ -5820,7 +5979,10 @@ export function PostDetailView({
             }}
             testId="inline-edit-discard-dialog"
             title="放弃未保存的修改？"
-            description="你对这条动态所做的修改尚未保存，离开或退出编辑将丢失当前未保存的内容与待上传配图。"
+            description={
+              pendingEditDiscard?.description ??
+              '你对这条动态所做的修改尚未保存，离开或退出编辑将丢失当前未保存的内容与待上传配图。'
+            }
             cancelLabel="继续编辑"
             confirmLabel="放弃修改"
             variant="destructive"

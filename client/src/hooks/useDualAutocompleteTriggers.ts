@@ -11,6 +11,7 @@ import { useHashtagAutocomplete } from '@/hooks/useHashtagAutocomplete';
 import { useMentionAutocomplete } from '@/hooks/useMentionAutocomplete';
 import type { MentionCandidateItem } from '@/lib/api';
 import type { HashtagCandidateItem } from '@/lib/hashtags';
+import { shouldTriggerEscapeCancel } from '@/lib/inlineCommentEditGuard';
 
 export interface UseDualAutocompleteTriggersOptions {
   value: string;
@@ -26,6 +27,7 @@ export interface UseDualAutocompleteTriggersOptions {
   onMentionInserted?: (candidate: MentionCandidateItem) => void;
   onHashtagInserted?: (candidate: HashtagCandidateItem) => void;
   onSubmitShortcut?: () => void;
+  onEscape?: () => void;
 }
 
 export interface ComboboxAriaProps {
@@ -71,7 +73,9 @@ export function useDualAutocompleteTriggers({
   onMentionInserted,
   onHashtagInserted,
   onSubmitShortcut,
+  onEscape,
 }: UseDualAutocompleteTriggersOptions): UseDualAutocompleteTriggersResult {
+  const isComposingRef = React.useRef(false);
   const {
     mentionTrigger,
     mentionCandidates,
@@ -177,9 +181,36 @@ export function useDualAutocompleteTriggers({
       if (isHashtagPopoverOpen && handleHashtagKeyDown(e)) {
         return;
       }
+      if (isMentionPopoverOpen) {
+        handleMentionKeyDown(e);
+        return;
+      }
+      if (
+        shouldTriggerEscapeCancel({
+          key: e.key,
+          isAnyPopoverOpen,
+          isComposing: isComposingRef.current || e.nativeEvent.isComposing,
+          keyCode: e.keyCode,
+          disabled,
+          hasOnEscape: Boolean(onEscape),
+        })
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        onEscape?.();
+        return;
+      }
       handleMentionKeyDown(e);
     },
-    [isHashtagPopoverOpen, handleHashtagKeyDown, handleMentionKeyDown],
+    [
+      isHashtagPopoverOpen,
+      isMentionPopoverOpen,
+      isAnyPopoverOpen,
+      handleHashtagKeyDown,
+      handleMentionKeyDown,
+      disabled,
+      onEscape,
+    ],
   );
 
   const handleKeyUp = React.useCallback(
@@ -203,8 +234,14 @@ export function useDualAutocompleteTriggers({
     handleHashtagBlur();
   }, [handleMentionBlur, handleHashtagBlur]);
 
+  const handleCompositionStart = React.useCallback(() => {
+    isComposingRef.current = true;
+    handleHashtagCompositionStart();
+  }, [handleHashtagCompositionStart]);
+
   const handleCompositionEnd = React.useCallback(
     (e: React.CompositionEvent<HTMLTextAreaElement>) => {
+      isComposingRef.current = false;
       handleHashtagCompositionEnd(e);
       syncMentionTrigger(e.currentTarget.value, e.currentTarget.selectionStart);
     },
@@ -274,7 +311,7 @@ export function useDualAutocompleteTriggers({
     handleKeyUp,
     handleClick,
     handleBlur,
-    handleCompositionStart: handleHashtagCompositionStart,
+    handleCompositionStart,
     handleCompositionEnd,
     resetMentionState,
     resetHashtagState,
