@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
+import { TOPIC_HEAT_WEIGHTS } from '../src/lib/post-tags';
 import { deletePostCascade } from '../src/lib/posts';
 import {
   MAX_SEARCH_KEYWORDS,
@@ -25,6 +30,87 @@ function createTestApp() {
   app.route('/api/posts', postRoutes);
   app.route('/api/users', userRoutes);
   return app;
+}
+
+interface RecordedRoundTrip {
+  kind: 'batch' | 'single';
+  sqls: string[];
+}
+
+interface InstrumentedStats {
+  roundTrips: RecordedRoundTrip[];
+}
+
+function createInstrumentedDb(
+  rawDb: D1Database,
+  stats: InstrumentedStats,
+  hooks?: {
+    afterBatch?: (batchIndex: number, sqls: string[]) => Promise<void> | void;
+  },
+): D1Database {
+  let batchCount = 0;
+
+  function wrapStatement(
+    stmt: D1PreparedStatement,
+    sql: string,
+  ): D1PreparedStatement {
+    return new Proxy(stmt, {
+      get(target, prop, receiver) {
+        if (prop === 'bind') {
+          return (...values: unknown[]) =>
+            wrapStatement(target.bind(...values), sql);
+        }
+        if (
+          prop === 'first' ||
+          prop === 'all' ||
+          prop === 'run' ||
+          prop === 'raw'
+        ) {
+          return (...args: unknown[]) => {
+            stats.roundTrips.push({ kind: 'single', sqls: [sql] });
+            return (target[prop] as (...a: unknown[]) => unknown)(...args);
+          };
+        }
+        if (prop === '__rawStmt') return target;
+        if (prop === '__sql') return sql;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  }
+
+  return new Proxy(rawDb, {
+    get(target, prop, receiver) {
+      if (prop === 'prepare') {
+        return (query: string) => wrapStatement(target.prepare(query), query);
+      }
+      if (prop === 'batch') {
+        return async <T = unknown>(
+          statements: D1PreparedStatement[],
+        ): Promise<D1Result<T>[]> => {
+          const sqls: string[] = [];
+          const rawStatements = statements.map((s) => {
+            const wrapped = s as unknown as {
+              __rawStmt?: D1PreparedStatement;
+              __sql?: string;
+            };
+            sqls.push(wrapped.__sql ?? '<unknown>');
+            return wrapped.__rawStmt ?? s;
+          });
+          stats.roundTrips.push({ kind: 'batch', sqls });
+          const currentBatchIndex = batchCount;
+          batchCount += 1;
+          const result = await target.batch<T>(rawStatements);
+          if (hooks?.afterBatch) {
+            await hooks.afterBatch(currentBatchIndex, sqls);
+          }
+          return result;
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
 }
 
 async function seedUserWithSession(
@@ -982,5 +1068,544 @@ describe('bookmark collections, bookmark search, cascade cleanup, and in:bookmar
     assert.equal(removeData.ok, true);
     assert.equal(removeData.removed, true);
     assert.equal(removeData.itemsCount, 0);
+  });
+
+  it('batches POST/DELETE /:id/items round-trips, enforces visibility/block/error order, and avoids duplicate concurrent heat increments', async () => {
+    const batchRunId = crypto.randomUUID().slice(0, 8);
+    const viewerId = `bm_rt_viewer_${batchRunId}`;
+    const writerId = `bm_rt_writer_${batchRunId}`;
+    const blockedWriterId = `bm_rt_blocked_${batchRunId}`;
+    const strangerId = `bm_rt_stranger_${batchRunId}`;
+
+    const publicPostId = `bm_rt_pub_${batchRunId}`;
+    const racePostId = `bm_rt_race_${batchRunId}`;
+    const orphanPostId = `bm_rt_orphan_${batchRunId}`;
+    const followersOnlyPostId = `bm_rt_fol_${batchRunId}`;
+    const followersMentionedPostId = `bm_rt_fol_men_${batchRunId}`;
+    const blockedPostId = `bm_rt_blk_${batchRunId}`;
+
+    const publicTag = `rt_pub_tag_${batchRunId}`;
+    const raceTag = `rt_race_tag_${batchRunId}`;
+    const orphanTag = `rt_orphan_tag_${batchRunId}`;
+
+    const now = new Date().toISOString();
+    const viewerCookie = await seedUserWithSession(
+      db,
+      viewerId,
+      `RtViewer_${batchRunId}`,
+    );
+    const strangerCookie = await seedUserWithSession(
+      db,
+      strangerId,
+      `RtStranger_${batchRunId}`,
+    );
+    await seedUserWithSession(db, writerId, `RtWriter_${batchRunId}`);
+    await seedUserWithSession(db, blockedWriterId, `RtBlocked_${batchRunId}`);
+
+    try {
+      await seedPost(db, {
+        id: publicPostId,
+        authorId: writerId,
+        content: `Public post for round-trip test ${batchRunId}`,
+        tags: [publicTag],
+        createdAt: '2026-07-01T10:00:00.000Z',
+      });
+      await seedPost(db, {
+        id: racePostId,
+        authorId: writerId,
+        content: `Race post for concurrent auto-bookmark test ${batchRunId}`,
+        tags: [raceTag],
+        createdAt: '2026-07-01T10:01:00.000Z',
+      });
+      await seedPost(db, {
+        id: orphanPostId,
+        authorId: writerId,
+        content: `Orphan collection item test ${batchRunId}`,
+        tags: [orphanTag],
+        createdAt: '2026-07-01T10:02:00.000Z',
+      });
+      await seedPost(db, {
+        id: blockedPostId,
+        authorId: blockedWriterId,
+        content: `Blocked author public post ${batchRunId}`,
+        createdAt: '2026-07-01T10:03:00.000Z',
+      });
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, created_at, updated_at)
+             VALUES (?, ?, ?, '', '[]', 'followers', ?, ?)`,
+          )
+          .bind(
+            followersOnlyPostId,
+            writerId,
+            `Followers only post ${batchRunId}`,
+            '2026-07-01T10:04:00.000Z',
+            '2026-07-01T10:04:00.000Z',
+          ),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, created_at, updated_at)
+             VALUES (?, ?, ?, '', '[]', 'followers', ?, ?)`,
+          )
+          .bind(
+            followersMentionedPostId,
+            writerId,
+            `Followers mentioned post ${batchRunId}`,
+            '2026-07-01T10:05:00.000Z',
+            '2026-07-01T10:05:00.000Z',
+          ),
+        db
+          .prepare(
+            `INSERT INTO post_mentions (post_id, mentioned_user_id, created_at)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(followersMentionedPostId, viewerId, now),
+        db
+          .prepare(
+            `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+             VALUES (?, 1, 10, ?), (?, 1, 10, ?), (?, 1, 10, ?)`,
+          )
+          .bind(publicTag, now, raceTag, now, orphanTag, now),
+        db
+          .prepare(
+            `INSERT INTO user_blocks (blocker_id, blocked_id, created_at)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(blockedWriterId, viewerId, now),
+      ]);
+
+      // Create two collections for viewer and one for stranger
+      const createCol = async (cookie: string, name: string) => {
+        const res = await app.request(
+          'http://localhost/api/bookmark-collections',
+          {
+            method: 'POST',
+            headers: {
+              Cookie: cookie,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ name }),
+          },
+          { DB: db },
+        );
+        assert.equal(res.status, 201);
+        return ((await res.json()) as { collection: { id: string } }).collection
+          .id;
+      };
+
+      const col1Id = await createCol(viewerCookie, '批处理测试 A');
+      const col2Id = await createCol(viewerCookie, '批处理测试 B');
+      const strangerColId = await createCol(strangerCookie, '他人收藏夹');
+
+      // 1. Missing postId preserves 404/403-before-400 error precedence
+      const missingOnNotFound = await app.request(
+        `http://localhost/api/bookmark-collections/nonexistent_${batchRunId}/items`,
+        {
+          method: 'POST',
+          headers: {
+            Cookie: viewerCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({}),
+        },
+        { DB: db },
+      );
+      assert.equal(missingOnNotFound.status, 404);
+
+      const missingOnForeign = await app.request(
+        `http://localhost/api/bookmark-collections/${strangerColId}/items`,
+        {
+          method: 'POST',
+          headers: {
+            Cookie: viewerCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ postId: '   ' }),
+        },
+        { DB: db },
+      );
+      assert.equal(missingOnForeign.status, 403);
+
+      const missingOnOwned = await app.request(
+        `http://localhost/api/bookmark-collections/${col1Id}/items`,
+        {
+          method: 'POST',
+          headers: {
+            Cookie: viewerCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ postId: '' }),
+        },
+        { DB: db },
+      );
+      assert.equal(missingOnOwned.status, 400);
+
+      // 2. Unbookmarked post by another author -> 4 total D1 round-trips (worst case)
+      const unbookmarkedStats: InstrumentedStats = { roundTrips: [] };
+      const addUnbookmarkedRes = await app.request(
+        `http://localhost/api/bookmark-collections/${col1Id}/items`,
+        {
+          method: 'POST',
+          headers: {
+            Cookie: viewerCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ postId: publicPostId }),
+        },
+        { DB: createInstrumentedDb(db, unbookmarkedStats) },
+      );
+      assert.equal(addUnbookmarkedRes.status, 200);
+      const addUnbookmarkedData = (await addUnbookmarkedRes.json()) as {
+        ok: boolean;
+        added: boolean;
+        autoBookmarked: boolean;
+        itemsCount: number;
+        bookmarksCount?: number;
+      };
+      assert.deepEqual(addUnbookmarkedData, {
+        ok: true,
+        added: true,
+        autoBookmarked: true,
+        itemsCount: 1,
+        bookmarksCount: 1,
+      });
+      assert.equal(
+        unbookmarkedStats.roundTrips.length,
+        4,
+        `expected 4 D1 round-trips for unbookmarked add, got ${unbookmarkedStats.roundTrips.length}`,
+      );
+
+      const [pubMetrics, pubTopic] = await db.batch([
+        db
+          .prepare('SELECT bookmarks_count FROM post_metrics WHERE post_id = ?')
+          .bind(publicPostId),
+        db
+          .prepare('SELECT heat_score FROM topic_stats WHERE tag = ?')
+          .bind(publicTag),
+      ]);
+      assert.equal(
+        Number(
+          (pubMetrics.results?.[0] as { bookmarks_count: number } | undefined)
+            ?.bookmarks_count ?? 0,
+        ),
+        1,
+      );
+      assert.equal(
+        Number(
+          (pubTopic.results?.[0] as { heat_score: number } | undefined)
+            ?.heat_score ?? 0,
+        ),
+        10 + TOPIC_HEAT_WEIGHTS.bookmark,
+      );
+
+      // 3. Already-bookmarked post added to col2 -> 3 total D1 round-trips
+      const bookmarkedStats: InstrumentedStats = { roundTrips: [] };
+      const addBookmarkedRes = await app.request(
+        `http://localhost/api/bookmark-collections/${col2Id}/items`,
+        {
+          method: 'POST',
+          headers: {
+            Cookie: viewerCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ postId: publicPostId }),
+        },
+        { DB: createInstrumentedDb(db, bookmarkedStats) },
+      );
+      assert.equal(addBookmarkedRes.status, 200);
+      const addBookmarkedData = (await addBookmarkedRes.json()) as Record<
+        string,
+        unknown
+      >;
+      assert.deepEqual(addBookmarkedData, {
+        ok: true,
+        added: true,
+        autoBookmarked: false,
+        itemsCount: 1,
+      });
+      assert.equal('bookmarksCount' in addBookmarkedData, false);
+      assert.equal(
+        bookmarkedStats.roundTrips.length,
+        3,
+        `expected 3 D1 round-trips for already-bookmarked add, got ${bookmarkedStats.roundTrips.length}`,
+      );
+
+      // 4. Already in collection & already bookmarked -> 2 total D1 round-trips (no write batch)
+      const idempotentStats: InstrumentedStats = { roundTrips: [] };
+      const idempotentRes = await app.request(
+        `http://localhost/api/bookmark-collections/${col1Id}/items`,
+        {
+          method: 'POST',
+          headers: {
+            Cookie: viewerCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ postId: publicPostId }),
+        },
+        { DB: createInstrumentedDb(db, idempotentStats) },
+      );
+      assert.equal(idempotentRes.status, 200);
+      assert.deepEqual(await idempotentRes.json(), {
+        ok: true,
+        added: false,
+        autoBookmarked: false,
+        itemsCount: 1,
+      });
+      assert.equal(idempotentStats.roundTrips.length, 2);
+
+      // 5. Concurrent duplicate auto-bookmark race: another request inserts post_bookmarks between preflight & write batch
+      const raceStats: InstrumentedStats = { roundTrips: [] };
+      const raceDb = createInstrumentedDb(db, raceStats, {
+        afterBatch: async (batchIndex) => {
+          if (batchIndex === 0) {
+            // Simulate concurrent request completing auto-bookmark & heat increment first
+            await db.batch([
+              db
+                .prepare(
+                  'INSERT OR IGNORE INTO post_bookmarks (post_id, user_id, created_at) VALUES (?, ?, ?)',
+                )
+                .bind(racePostId, viewerId, now),
+              db
+                .prepare(
+                  'UPDATE topic_stats SET heat_score = heat_score + ? WHERE tag = ?',
+                )
+                .bind(TOPIC_HEAT_WEIGHTS.bookmark, raceTag),
+            ]);
+          }
+        },
+      });
+      const raceRes = await app.request(
+        `http://localhost/api/bookmark-collections/${col1Id}/items`,
+        {
+          method: 'POST',
+          headers: {
+            Cookie: viewerCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ postId: racePostId }),
+        },
+        { DB: raceDb },
+      );
+      assert.equal(raceRes.status, 200);
+      const raceData = (await raceRes.json()) as Record<string, unknown>;
+      assert.deepEqual(raceData, {
+        ok: true,
+        added: true,
+        autoBookmarked: false,
+        itemsCount: 2,
+      });
+      assert.equal('bookmarksCount' in raceData, false);
+      // Metrics/heat batch was skipped -> only 3 round-trips
+      assert.equal(raceStats.roundTrips.length, 3);
+      const raceTopicRow = await db
+        .prepare('SELECT heat_score FROM topic_stats WHERE tag = ?')
+        .bind(raceTag)
+        .first<{ heat_score: number }>();
+      assert.equal(
+        Number(raceTopicRow?.heat_score ?? 0),
+        10 + TOPIC_HEAT_WEIGHTS.bookmark,
+      );
+
+      // 6. Edge case: existingItem is true in bookmark_collection_items, but post_bookmarks is missing
+      await db
+        .prepare(
+          `INSERT INTO bookmark_collection_items (collection_id, post_id, user_id, added_at)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .bind(col2Id, orphanPostId, viewerId, now)
+        .run();
+      const orphanRes = await app.request(
+        `http://localhost/api/bookmark-collections/${col2Id}/items`,
+        {
+          method: 'POST',
+          headers: {
+            Cookie: viewerCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ postId: orphanPostId }),
+        },
+        { DB: db },
+      );
+      assert.equal(orphanRes.status, 200);
+      assert.deepEqual(await orphanRes.json(), {
+        ok: true,
+        added: false,
+        autoBookmarked: true,
+        itemsCount: 2,
+        bookmarksCount: 1,
+      });
+
+      // 7. Visibility (followers-only) and bidirectional block checks
+      // 7a. Non-follower cannot add followers-only post -> 404
+      const folDeniedRes = await app.request(
+        `http://localhost/api/bookmark-collections/${col1Id}/items`,
+        {
+          method: 'POST',
+          headers: {
+            Cookie: viewerCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ postId: followersOnlyPostId }),
+        },
+        { DB: db },
+      );
+      assert.equal(folDeniedRes.status, 404);
+
+      // 7b. Mentioned viewer can add followers-only post -> 200
+      const folMentionedRes = await app.request(
+        `http://localhost/api/bookmark-collections/${col1Id}/items`,
+        {
+          method: 'POST',
+          headers: {
+            Cookie: viewerCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ postId: followersMentionedPostId }),
+        },
+        { DB: db },
+      );
+      assert.equal(folMentionedRes.status, 200);
+
+      // 7c. Follower can add followers-only post -> 200
+      await db
+        .prepare(
+          'INSERT INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(viewerId, writerId, now)
+        .run();
+      const folAllowedRes = await app.request(
+        `http://localhost/api/bookmark-collections/${col1Id}/items`,
+        {
+          method: 'POST',
+          headers: {
+            Cookie: viewerCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ postId: followersOnlyPostId }),
+        },
+        { DB: db },
+      );
+      assert.equal(folAllowedRes.status, 200);
+
+      // 7d. Blocked author's public post -> 403
+      const blockedRes = await app.request(
+        `http://localhost/api/bookmark-collections/${col1Id}/items`,
+        {
+          method: 'POST',
+          headers: {
+            Cookie: viewerCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ postId: blockedPostId }),
+        },
+        { DB: db },
+      );
+      assert.equal(blockedRes.status, 403);
+
+      // 8. DELETE /:id/items/:postId folds countCollectionItems into batch -> 3 total D1 round-trips
+      const deleteStats: InstrumentedStats = { roundTrips: [] };
+      const deleteRes = await app.request(
+        `http://localhost/api/bookmark-collections/${col1Id}/items/${encodeURIComponent(publicPostId)}`,
+        {
+          method: 'DELETE',
+          headers: { Cookie: viewerCookie },
+        },
+        { DB: createInstrumentedDb(db, deleteStats) },
+      );
+      assert.equal(deleteRes.status, 200);
+      assert.deepEqual(await deleteRes.json(), {
+        ok: true,
+        removed: true,
+        itemsCount: 3,
+      });
+      assert.equal(
+        deleteStats.roundTrips.length,
+        3,
+        `expected 3 D1 round-trips for DELETE item, got ${deleteStats.roundTrips.length}`,
+      );
+
+      // Verify post_bookmarks is preserved after removing from collection
+      const preservedBookmark = await db
+        .prepare(
+          'SELECT 1 AS ok FROM post_bookmarks WHERE post_id = ? AND user_id = ? LIMIT 1',
+        )
+        .bind(publicPostId, viewerId)
+        .first<{ ok: number }>();
+      assert.equal(preservedBookmark?.ok, 1);
+    } finally {
+      const cleanupUserIds = [viewerId, writerId, blockedWriterId, strangerId];
+      const cleanupPostIds = [
+        publicPostId,
+        racePostId,
+        orphanPostId,
+        followersOnlyPostId,
+        followersMentionedPostId,
+        blockedPostId,
+      ];
+      const cleanupTags = [publicTag, raceTag, orphanTag];
+      await db.batch([
+        db
+          .prepare(
+            `DELETE FROM bookmark_collection_items WHERE user_id IN (${cleanupUserIds.map(() => '?').join(',')})`,
+          )
+          .bind(...cleanupUserIds),
+        db
+          .prepare(
+            `DELETE FROM bookmark_collections WHERE owner_id IN (${cleanupUserIds.map(() => '?').join(',')})`,
+          )
+          .bind(...cleanupUserIds),
+        db
+          .prepare(
+            `DELETE FROM post_bookmarks WHERE user_id IN (${cleanupUserIds.map(() => '?').join(',')})`,
+          )
+          .bind(...cleanupUserIds),
+        db
+          .prepare(
+            `DELETE FROM post_mentions WHERE post_id IN (${cleanupPostIds.map(() => '?').join(',')})`,
+          )
+          .bind(...cleanupPostIds),
+        db
+          .prepare(
+            `DELETE FROM user_follows WHERE follower_id IN (${cleanupUserIds.map(() => '?').join(',')})`,
+          )
+          .bind(...cleanupUserIds),
+        db
+          .prepare(
+            `DELETE FROM user_blocks WHERE blocker_id IN (${cleanupUserIds.map(() => '?').join(',')}) OR blocked_id IN (${cleanupUserIds.map(() => '?').join(',')})`,
+          )
+          .bind(...cleanupUserIds, ...cleanupUserIds),
+        db
+          .prepare(
+            `DELETE FROM post_metrics WHERE post_id IN (${cleanupPostIds.map(() => '?').join(',')})`,
+          )
+          .bind(...cleanupPostIds),
+        db
+          .prepare(
+            `DELETE FROM post_tags WHERE post_id IN (${cleanupPostIds.map(() => '?').join(',')})`,
+          )
+          .bind(...cleanupPostIds),
+        db
+          .prepare(
+            `DELETE FROM topic_stats WHERE tag IN (${cleanupTags.map(() => '?').join(',')})`,
+          )
+          .bind(...cleanupTags),
+        db
+          .prepare(
+            `DELETE FROM posts WHERE id IN (${cleanupPostIds.map(() => '?').join(',')})`,
+          )
+          .bind(...cleanupPostIds),
+        db
+          .prepare(
+            `DELETE FROM sessions WHERE user_id IN (${cleanupUserIds.map(() => '?').join(',')})`,
+          )
+          .bind(...cleanupUserIds),
+        db
+          .prepare(
+            `DELETE FROM users WHERE id IN (${cleanupUserIds.map(() => '?').join(',')})`,
+          )
+          .bind(...cleanupUserIds),
+      ]);
+    }
   });
 });
