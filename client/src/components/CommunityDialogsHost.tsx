@@ -420,7 +420,7 @@ export function CommunityDialogsHost({
                   onClearPendingAction();
                   act();
                 } else if (meta?.isNewUser && authMode === 'login') {
-                  onOpenOnboardingFromSignup(meta.hasCustomNickname ? 2 : 1);
+                  onOpenOnboardingFromSignup(1);
                 }
               }}
             />

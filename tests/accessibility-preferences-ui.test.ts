@@ -25,8 +25,10 @@ import { GifAwareImage } from '@/components/GifAwareImage';
 import { PostImagesGrid } from '@/components/PostImagesGrid';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
 import { buttonVariants } from '@/components/ui/button';
+import { executeOptimisticPreferencesCommit } from '@/hooks/useOptimisticPreferences';
 import {
   ACCESSIBILITY_PREFERENCES_SYNC_EVENT,
+  type AccessibilityPreferences,
   type AccessibilityPreferencesSyncDetail,
   applyReadingAccessibilityAttributes,
   applyReduceMotionAttribute,
@@ -43,6 +45,14 @@ import {
   syncActiveAccessibilityPreferencesUser,
 } from '@/lib/accessibilityPreferences';
 import type { UserProfile } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
+import {
+  type DisplayPreferences,
+  getActiveDisplayPreferences,
+  resetDisplayPreferencesStateForTests,
+  setCachedDisplayPreferences,
+  syncActiveDisplayPreferencesUser,
+} from '@/lib/displayPreferences';
 import {
   detectGifUrl,
   drawGifFirstFrameToCanvas,
@@ -51,6 +61,7 @@ import {
   resetGifDetectionCacheForTests,
   shouldProbeGifContentType,
 } from '@/lib/gifMedia';
+import { shouldSyncSettingsPreferences } from '@/pages/SettingsPage';
 
 class MemoryStorage implements Storage {
   private store = new Map<string, string>();
@@ -149,11 +160,13 @@ beforeEach(() => {
   });
 
   resetAccessibilityPreferencesStateForTests();
+  resetDisplayPreferencesStateForTests();
   resetGifDetectionCacheForTests();
 });
 
 afterEach(() => {
   resetAccessibilityPreferencesStateForTests();
+  resetDisplayPreferencesStateForTests();
   resetGifDetectionCacheForTests();
   Object.defineProperty(globalThis, 'window', {
     value: originalWindow,
@@ -1045,5 +1058,323 @@ describe('GIF detection, Canvas first-frame drawing & PostImagesGrid controls', 
         writable: true,
       });
     }
+  });
+});
+
+describe('SettingsPage hydration gating & slow-network optimistic preference sync', () => {
+  it('gates SettingsPage preference sync during authLoading and network errors while preserving boot cache', () => {
+    const bootPrefs: AccessibilityPreferences = {
+      requireAltText: true,
+      autoplayGifs: false,
+      reduceMotion: 'on',
+      fontScale: 'xl',
+      fontFamily: 'system',
+      contrastMode: 'high',
+    };
+    storage.setItem(
+      'atd_accessibility_preferences_boot',
+      JSON.stringify(bootPrefs),
+    );
+
+    // Boot preferences remain active before session hydration completes
+    assert.deepEqual(getActiveAccessibilityPreferences(), bootPrefs);
+    assert.deepEqual(getBootCachedAccessibilityPreferences(), bootPrefs);
+
+    // 1. Initial mount: authLoading=true, user=null -> must NOT sync null
+    assert.equal(
+      shouldSyncSettingsPreferences({
+        authLoading: true,
+        sessionSyncError: false,
+        user: null,
+      }),
+      false,
+    );
+
+    // 2. Network error in loadSession(): authLoading=false, sessionSyncError=true, user=null -> must NOT reset boot cache
+    assert.equal(
+      shouldSyncSettingsPreferences({
+        authLoading: false,
+        sessionSyncError: true,
+        user: null,
+      }),
+      false,
+    );
+    assert.deepEqual(getActiveAccessibilityPreferences(), bootPrefs);
+    assert.deepEqual(getBootCachedAccessibilityPreferences(), bootPrefs);
+
+    // 3. Confirmed authenticated user -> allowed to sync
+    const authedUser = makeUser({
+      id: 'user-settings-1',
+      fontScale: 'xl',
+      fontFamily: 'system',
+      contrastMode: 'high',
+      reduceMotion: 'on',
+      autoplayGifs: false,
+      requireAltText: true,
+    });
+    assert.equal(
+      shouldSyncSettingsPreferences({
+        authLoading: false,
+        sessionSyncError: false,
+        user: authedUser,
+      }),
+      true,
+    );
+
+    // 4. Subsequent login after a network error -> allowed to sync
+    assert.equal(
+      shouldSyncSettingsPreferences({
+        authLoading: false,
+        sessionSyncError: true,
+        user: authedUser,
+      }),
+      true,
+    );
+
+    // 5. Confirmed unauthenticated (authenticated === false) or explicit logout -> allowed to sync null and reset
+    assert.equal(
+      shouldSyncSettingsPreferences({
+        authLoading: false,
+        sessionSyncError: false,
+        user: null,
+      }),
+      true,
+    );
+    syncActiveAccessibilityPreferencesUser(null);
+    assert.deepEqual(
+      getActiveAccessibilityPreferences(),
+      DEFAULT_ACCESSIBILITY_PREFERENCES,
+    );
+    assert.deepEqual(
+      getBootCachedAccessibilityPreferences(),
+      DEFAULT_ACCESSIBILITY_PREFERENCES,
+    );
+
+    // Structural guard: SettingsPage.tsx checks authLoading before syncing and includes authLoading in useEffect deps
+    const settingsPageSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'client/src/pages/SettingsPage.tsx'),
+      'utf8',
+    );
+    assert.match(settingsPageSource, /if\s*\(\s*authLoading\s*\)\s*return;/);
+    assert.match(
+      settingsPageSource,
+      /\[authLoading,\s*sessionSyncError,\s*user\]/,
+    );
+  });
+
+  it('syncs accessibility cache and live preview immediately on slow network and rolls back on failure', async () => {
+    const user = makeUser({
+      id: 'user-slow-net',
+      fontScale: 'md',
+      fontFamily: 'default',
+      contrastMode: 'system',
+    });
+    const initialPrefs = syncActiveAccessibilityPreferencesUser(user);
+    assert.equal(initialPrefs.contrastMode, 'system');
+    assert.equal(initialPrefs.fontScale, 'md');
+
+    let resolveSave!: (value: AccessibilityPreferences) => void;
+    let rejectSave!: (reason?: unknown) => void;
+    const pendingSave = new Promise<AccessibilityPreferences>((res, rej) => {
+      resolveSave = res;
+      rejectSave = rej;
+    });
+
+    const savingRef = { current: false };
+    const prefsRef = { current: initialPrefs };
+    let currentPrefs = initialPrefs;
+    let currentSaving = false;
+    let currentError: string | null = null;
+    const syncedHistory: AccessibilityPreferences[] = [];
+    const notifications: Array<{ message: string; tone?: string }> = [];
+
+    const commitPromise =
+      executeOptimisticPreferencesCommit<AccessibilityPreferences>({
+        savingRef,
+        prefsRef,
+        patch: { contrastMode: 'high', fontScale: 'xl' },
+        successMessage: () => '高对比度模式已切换为「开启高对比度」',
+        save: () => pendingSave,
+        syncCache: (next) => {
+          syncedHistory.push(next);
+          setCachedAccessibilityPreferences(next, user.id);
+        },
+        onNotify: (message, tone) => {
+          notifications.push({ message, tone });
+        },
+        fallbackErrorMessage: '更新无障碍偏好失败，请稍后重试',
+        setPrefs: (next) => {
+          currentPrefs = next;
+        },
+        setSaving: (next) => {
+          currentSaving = next;
+        },
+        setError: (next) => {
+          currentError = next;
+        },
+      });
+
+    // Immediately before save settles: optimistic state, external store, boot cache, and preview badge are already synced
+    assert.equal(currentSaving, true);
+    assert.equal(currentPrefs.contrastMode, 'high');
+    assert.equal(currentPrefs.fontScale, 'xl');
+    assert.equal(syncedHistory.length, 1);
+    assert.equal(getActiveAccessibilityPreferences().contrastMode, 'high');
+    assert.equal(getActiveAccessibilityPreferences().fontScale, 'xl');
+    assert.equal(getBootCachedAccessibilityPreferences().contrastMode, 'high');
+    assert.equal(getBootCachedAccessibilityPreferences().fontScale, 'xl');
+    assert.equal(
+      resolveEffectiveHighContrast(
+        getActiveAccessibilityPreferences().contrastMode,
+      ),
+      true,
+    );
+    assert.equal(notifications.length, 0);
+
+    const optimisticCardHtml = renderToStaticMarkup(
+      React.createElement(AccessibilityPreferencesCard, {
+        user: { ...user, ...getActiveAccessibilityPreferences() },
+      }),
+    );
+    assert.match(optimisticCardHtml, /WCAG AAA 高对比度生效中/);
+
+    // Simulate API failure -> full rollback of local state, external store, boot cache, and live preview
+    rejectSave(new ApiError(503, '网络连接超时'));
+    await commitPromise;
+
+    assert.equal(currentSaving, false);
+    assert.equal(currentError, '网络连接超时');
+    assert.equal(currentPrefs.contrastMode, 'system');
+    assert.equal(currentPrefs.fontScale, 'md');
+    assert.equal(syncedHistory.length, 2);
+    assert.equal(getActiveAccessibilityPreferences().contrastMode, 'system');
+    assert.equal(getActiveAccessibilityPreferences().fontScale, 'md');
+    assert.equal(
+      getBootCachedAccessibilityPreferences().contrastMode,
+      'system',
+    );
+    assert.equal(getBootCachedAccessibilityPreferences().fontScale, 'md');
+    assert.equal(
+      resolveEffectiveHighContrast(
+        getActiveAccessibilityPreferences().contrastMode,
+      ),
+      false,
+    );
+    assert.equal(notifications.length, 0);
+
+    const rolledBackCardHtml = renderToStaticMarkup(
+      React.createElement(AccessibilityPreferencesCard, {
+        user: { ...user, ...getActiveAccessibilityPreferences() },
+      }),
+    );
+    assert.match(rolledBackCardHtml, /标准对比度/);
+    assert.doesNotMatch(rolledBackCardHtml, /WCAG AAA 高对比度生效中/);
+
+    // Now verify successful slow-network commit
+    let resolveSecondSave!: (value: AccessibilityPreferences) => void;
+    const secondSave = new Promise<AccessibilityPreferences>((res) => {
+      resolveSecondSave = res;
+    });
+    const updatedCalls: AccessibilityPreferences[] = [];
+    const secondCommit =
+      executeOptimisticPreferencesCommit<AccessibilityPreferences>({
+        savingRef,
+        prefsRef,
+        patch: { fontFamily: 'system' },
+        successMessage: () => '阅读字体已切换为「系统无障碍字体」',
+        save: () => secondSave,
+        syncCache: (next) => {
+          setCachedAccessibilityPreferences(next, user.id);
+        },
+        onUpdated: (next) => {
+          updatedCalls.push(next);
+        },
+        onNotify: (message, tone) => {
+          notifications.push({ message, tone });
+        },
+        fallbackErrorMessage: '更新无障碍偏好失败，请稍后重试',
+        setPrefs: (next) => {
+          currentPrefs = next;
+        },
+        setSaving: (next) => {
+          currentSaving = next;
+        },
+        setError: (next) => {
+          currentError = next;
+        },
+      });
+
+    assert.equal(getActiveAccessibilityPreferences().fontFamily, 'system');
+    const serverConfirmed: AccessibilityPreferences = {
+      ...initialPrefs,
+      fontFamily: 'system',
+    };
+    resolveSecondSave(serverConfirmed);
+    await secondCommit;
+
+    assert.equal(currentSaving, false);
+    assert.equal(currentError, null);
+    assert.equal(getActiveAccessibilityPreferences().fontFamily, 'system');
+    assert.equal(updatedCalls.length, 1);
+    assert.equal(notifications.length, 1);
+    assert.equal(notifications[0]?.tone, 'success');
+    void resolveSave;
+  });
+
+  it('rolls back display preferences cache cleanly without duplicate notifications on failure', async () => {
+    const user = makeUser({
+      id: 'user-display-rollback',
+      alwaysExpandCw: false,
+      mediaDisplayMode: 'hide_sensitive',
+    });
+    const initialDisplay = syncActiveDisplayPreferencesUser(user);
+    assert.equal(initialDisplay.mediaDisplayMode, 'hide_sensitive');
+
+    const savingRef = { current: false };
+    const prefsRef = { current: initialDisplay };
+    let currentPrefs = initialDisplay;
+    let currentError: string | null = null;
+    const notifications: string[] = [];
+
+    let rejectSave!: (reason?: unknown) => void;
+    const pendingSave = new Promise<DisplayPreferences>((_, rej) => {
+      rejectSave = rej;
+    });
+
+    const commitPromise =
+      executeOptimisticPreferencesCommit<DisplayPreferences>({
+        savingRef,
+        prefsRef,
+        patch: { mediaDisplayMode: 'show_all' },
+        successMessage: () => '已切换',
+        save: () => pendingSave,
+        syncCache: (next) => {
+          setCachedDisplayPreferences(next, user.id);
+        },
+        onNotify: (message) => {
+          notifications.push(message);
+        },
+        fallbackErrorMessage: '更新内容展示偏好失败，请稍后重试',
+        setPrefs: (next) => {
+          currentPrefs = next;
+        },
+        setSaving: () => {},
+        setError: (next) => {
+          currentError = next;
+        },
+      });
+
+    assert.equal(getActiveDisplayPreferences().mediaDisplayMode, 'show_all');
+
+    rejectSave(new Error('network down'));
+    await commitPromise;
+
+    assert.equal(currentPrefs.mediaDisplayMode, 'hide_sensitive');
+    assert.equal(
+      getActiveDisplayPreferences().mediaDisplayMode,
+      'hide_sensitive',
+    );
+    assert.equal(currentError, '更新内容展示偏好失败，请稍后重试');
+    assert.equal(notifications.length, 0);
   });
 });

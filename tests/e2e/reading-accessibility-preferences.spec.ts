@@ -198,4 +198,177 @@ test.describe('Cloud-synced reading accessibility preferences (font scale, font 
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('avoids SettingsPage hydration flicker on delayed/failed /api/auth/me and syncs/rolls back optimistic preview under slow network', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const suffix = `${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const email = `a11y-sync-${suffix}@example.com`;
+    await registerAndSignIn(page, email, `同步测试_${suffix.slice(-4)}`);
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.emulateMedia({
+      colorScheme: 'light',
+      contrast: 'no-preference',
+    });
+    await page.goto('/settings/feed', { waitUntil: 'networkidle' });
+
+    const html = page.locator('html');
+    const card = page.getByTestId('accessibility-preferences-card');
+    const preview = page.getByTestId('accessibility-live-preview');
+    await expect(card).toBeVisible();
+
+    // 1. Slow-network optimistic preview sync + rollback on failure
+    let releaseSlowPatch!: () => void;
+    const slowPatchGate = new Promise<void>((resolve) => {
+      releaseSlowPatch = resolve;
+    });
+    let patchStarted = false;
+    await page.route('**/api/users/me/accessibility', async (route) => {
+      if (route.request().method() === 'PUT') {
+        patchStarted = true;
+        await slowPatchGate;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: '模拟保存失败' }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.getByTestId('contrast-mode-high').click();
+
+    // While PATCH is still in-flight, card pressed state, html attribute, and live preview badge are already in sync
+    await expect(page.getByTestId('contrast-mode-high')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(html).toHaveAttribute('data-contrast', 'high');
+    await expect(preview).toContainText('WCAG AAA 高对比度生效中');
+    expect(patchStarted).toBe(true);
+
+    if (shouldCapture) {
+      await card.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: '/tmp/a11y-slow-network-optimistic-preview.png',
+      });
+    }
+
+    // Release PATCH with 500 -> card, html, and preview roll back together, and error alert remains visible
+    releaseSlowPatch();
+    await expect(page.getByTestId('contrast-mode-system')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(html).not.toHaveAttribute('data-contrast', 'high');
+    await expect(preview).toContainText('标准对比度');
+    await expect(card).toContainText('模拟保存失败');
+
+    if (shouldCapture) {
+      await card.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: '/tmp/a11y-slow-network-rollback-error.png',
+      });
+    }
+
+    await page.unroute('**/api/users/me/accessibility');
+
+    // 2. Persist xl + system font + high contrast normally
+    await page.getByTestId('font-scale-xl').click();
+    await expect(html).toHaveAttribute('data-font-scale', 'xl');
+    await page.getByTestId('font-family-system').click();
+    await expect(html).toHaveAttribute('data-font-family', 'system');
+    await page.getByTestId('contrast-mode-high').click();
+    await expect(html).toHaveAttribute('data-contrast', 'high');
+
+    // 3. Reload /settings/feed with delayed /api/auth/me -> zero transient reverts on <html>
+    await page.addInitScript(() => {
+      const transitions: Array<{ attr: string; value: string | null }> = [];
+      (
+        window as unknown as {
+          __a11yTransitions?: Array<{ attr: string; value: string | null }>;
+        }
+      ).__a11yTransitions = transitions;
+      const observer = new MutationObserver((records) => {
+        for (const rec of records) {
+          if (
+            rec.type === 'attributes' &&
+            rec.target === document.documentElement &&
+            rec.attributeName
+          ) {
+            transitions.push({
+              attr: rec.attributeName,
+              value: document.documentElement.getAttribute(rec.attributeName),
+            });
+          }
+        }
+      });
+      observer.observe(document, {
+        attributes: true,
+        subtree: true,
+        attributeFilter: [
+          'data-font-scale',
+          'data-font-family',
+          'data-contrast',
+        ],
+      });
+    });
+
+    await page.route('**/api/auth/me', async (route) => {
+      await new Promise((r) => setTimeout(r, 400));
+      await route.continue();
+    });
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(card).toBeVisible();
+    await expect(html).toHaveAttribute('data-font-scale', 'xl');
+    await expect(html).toHaveAttribute('data-font-family', 'system');
+    await expect(html).toHaveAttribute('data-contrast', 'high');
+
+    const transitions = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __a11yTransitions?: Array<{ attr: string; value: string | null }>;
+          }
+        ).__a11yTransitions ?? [],
+    );
+    const revertedFontScale = transitions.some(
+      (t) => t.attr === 'data-font-scale' && t.value !== 'xl',
+    );
+    const revertedFontFamily = transitions.some(
+      (t) => t.attr === 'data-font-family' && t.value !== 'system',
+    );
+    const revertedContrast = transitions.some(
+      (t) => t.attr === 'data-contrast' && t.value !== 'high',
+    );
+    expect(revertedFontScale).toBe(false);
+    expect(revertedFontFamily).toBe(false);
+    expect(revertedContrast).toBe(false);
+
+    // 4. Reload /settings/feed when /api/auth/me fails with network error -> boot cache & root styles preserved
+    await page.unroute('**/api/auth/me');
+    await page.route('**/api/auth/me', async (route) => {
+      await route.abort('failed');
+    });
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(300);
+    await expect(html).toHaveAttribute('data-font-scale', 'xl');
+    await expect(html).toHaveAttribute('data-font-family', 'system');
+    await expect(html).toHaveAttribute('data-contrast', 'high');
+    const bootCacheAfterNetworkError = await page.evaluate(() =>
+      window.localStorage.getItem('atd_accessibility_preferences_boot'),
+    );
+    expect(bootCacheAfterNetworkError).toContain('"fontScale":"xl"');
+    expect(bootCacheAfterNetworkError).toContain('"fontFamily":"system"');
+    expect(bootCacheAfterNetworkError).toContain('"contrastMode":"high"');
+
+    expect(pageErrors).toEqual([]);
+  });
 });
