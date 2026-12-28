@@ -136,6 +136,7 @@ export interface SeoDocument {
   extraJsonLd?: Array<Record<string, unknown>>;
   fallbackHtml: string;
   cacheControl: string;
+  varyCookie?: boolean;
 }
 
 interface SiteNameRow {
@@ -191,6 +192,7 @@ interface SeoPostDetailRow {
   author_is_official: number;
   author_official_badge: string;
   author_noindex?: number | null;
+  author_hide_from_logged_out?: number | null;
 }
 
 interface SeoPostCommentRow {
@@ -236,6 +238,7 @@ interface SeoUserProfileRow {
   created_at: string;
   is_private?: number;
   noindex?: number | null;
+  hide_from_logged_out?: number | null;
   is_official: number;
   official_badge: string;
 }
@@ -288,6 +291,7 @@ interface SeoStarterPackRow {
   creator_avatar_url: string;
   creator_is_private?: number;
   creator_noindex?: number;
+  creator_hide_from_logged_out?: number | null;
 }
 
 interface SeoStarterPacksIndexRow {
@@ -1119,7 +1123,8 @@ export async function buildHomeSeoDocument(
        JOIN users u ON u.id = p.author_id
        WHERE p.visibility = 'public'
          AND u.status = 'active'
-         AND u.noindex = 0`,
+         AND u.noindex = 0
+         AND u.hide_from_logged_out = 0`,
     ),
     db
       .prepare(
@@ -1131,6 +1136,7 @@ export async function buildHomeSeoDocument(
          WHERE p.visibility = 'public'
            AND u.status = 'active'
            AND u.noindex = 0
+           AND u.hide_from_logged_out = 0
          ${orderByClause}
          LIMIT ? OFFSET ?`,
       )
@@ -1333,7 +1339,8 @@ export async function buildPostSeoDocument(
                 COALESCE(up.avatar_url, '') AS author_avatar_url,
                 CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
                 COALESCE(oa.badge_label, '') AS author_official_badge,
-                COALESCE(u.noindex, 0) AS author_noindex
+                COALESCE(u.noindex, 0) AS author_noindex,
+                COALESCE(u.hide_from_logged_out, 0) AS author_hide_from_logged_out
          FROM posts p
          JOIN users u ON u.id = p.author_id
          LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -1346,7 +1353,9 @@ export async function buildPostSeoDocument(
              WHERE dq.quoted_post_id = qp.id
                AND dq.quoting_post_id = p.id
            )
-         LEFT JOIN users qu ON qu.id = qp.author_id AND qu.status = 'active'
+         LEFT JOIN users qu ON qu.id = qp.author_id
+           AND qu.status = 'active'
+           AND COALESCE(qu.hide_from_logged_out, 0) = 0
          LEFT JOIN official_accounts qoa ON qoa.user_id = qu.id
          WHERE p.id = ?
            AND p.visibility != 'followers'
@@ -1365,6 +1374,7 @@ export async function buildPostSeoDocument(
          WHERE c.post_id = ?
            AND c.hidden_by_author = 0
            AND u.status = 'active'
+           AND COALESCE(u.hide_from_logged_out, 0) = 0
          ORDER BY c.created_at ASC, c.id ASC
          LIMIT 15`,
       )
@@ -1395,6 +1405,7 @@ export async function buildPostSeoDocument(
              AND p.visibility = 'public'
              AND u.status = 'active'
              AND u.noindex = 0
+             AND u.hide_from_logged_out = 0
            GROUP BY p.id
            ORDER BY shared_tags_count DESC, p.likes_count DESC, p.created_at DESC
            LIMIT 5`,
@@ -1423,6 +1434,33 @@ export async function buildPostSeoDocument(
       origin,
       includeFallbackHtml,
     );
+  }
+
+  if (post.author_hide_from_logged_out === 1) {
+    const restrictedTitle = `登录查看动态 - ${siteName}`;
+    const restrictedDescription = `该动态作者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看完整内容。`;
+    const restrictedFallbackHtml = includeFallbackHtml
+      ? [
+          '<main data-edge-seo="post-restricted">',
+          '<h1>请登录后查看该动态</h1>',
+          `<p>${escapeHtml(restrictedDescription)}</p>`,
+          '<p><a href="/">返回社区首页</a></p>',
+          '</main>',
+        ].join('')
+      : '';
+
+    return {
+      status: 200,
+      title: restrictedTitle,
+      description: restrictedDescription,
+      rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
+      robots: NOINDEX_ROBOTS,
+      ogSiteName: siteName,
+      twitterCard: 'summary',
+      fallbackHtml: restrictedFallbackHtml,
+      cacheControl: PRIVATE_CACHE_CONTROL,
+      varyCookie: true,
+    };
   }
 
   const comments = (commentsResult?.results ?? []) as SeoPostCommentRow[];
@@ -1816,6 +1854,7 @@ export async function buildUserSeoDocument(
       .prepare(
         `SELECT u.id, u.nickname, u.created_at, u.is_private,
                 COALESCE(u.noindex, 0) AS noindex,
+                COALESCE(u.hide_from_logged_out, 0) AS hide_from_logged_out,
                 COALESCE(up.avatar_url, '') AS avatar_url,
                 COALESCE(up.bio, '') AS bio,
                 COALESCE(up.banner_url, '') AS banner_url,
@@ -1931,6 +1970,33 @@ export async function buildUserSeoDocument(
       origin,
       includeFallbackHtml,
     );
+  }
+
+  if (profile.hide_from_logged_out === 1) {
+    const restrictedTitle = `登录查看用户主页 - ${siteName}`;
+    const restrictedDescription = `该用户已设置对未登录访客隐藏主页与动态，请登录 ${siteName} 后查看。`;
+    const restrictedFallbackHtml = includeFallbackHtml
+      ? [
+          '<main data-edge-seo="user-restricted">',
+          '<h1>请登录后查看该用户主页</h1>',
+          `<p>${escapeHtml(restrictedDescription)}</p>`,
+          '<p><a href="/">返回社区首页</a></p>',
+          '</main>',
+        ].join('')
+      : '';
+
+    return {
+      status: 200,
+      title: restrictedTitle,
+      description: restrictedDescription,
+      rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
+      robots: NOINDEX_ROBOTS,
+      ogSiteName: siteName,
+      twitterCard: 'summary',
+      fallbackHtml: restrictedFallbackHtml,
+      cacheControl: PRIVATE_CACHE_CONTROL,
+      varyCookie: true,
+    };
   }
 
   if (profile.is_private === 1) {
@@ -2505,10 +2571,11 @@ export async function buildStarterPacksIndexSeoDocument(
        WHERE u.status = 'active'
          AND u.is_private = 0
          AND u.noindex = 0
+         AND u.hide_from_logged_out = 0
          AND EXISTS (
            SELECT 1
            FROM starter_pack_members spm
-           JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+           JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active' AND mu.hide_from_logged_out = 0
            WHERE spm.pack_id = sp.id
          )`,
     ),
@@ -2519,17 +2586,18 @@ export async function buildStarterPacksIndexSeoDocument(
                 u.nickname AS creator_nickname,
                 (SELECT COUNT(*)
                  FROM starter_pack_members spm
-                 JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+                 JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active' AND mu.hide_from_logged_out = 0
                  WHERE spm.pack_id = sp.id) AS members_count
          FROM starter_packs sp
          CROSS JOIN users u ON u.id = sp.owner_id
          WHERE u.status = 'active'
            AND u.is_private = 0
            AND u.noindex = 0
+           AND u.hide_from_logged_out = 0
            AND EXISTS (
              SELECT 1
              FROM starter_pack_members spm
-             JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+             JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active' AND mu.hide_from_logged_out = 0
              WHERE spm.pack_id = sp.id
            )
          ORDER BY sp.updated_at DESC, sp.created_at DESC, sp.id DESC
@@ -2626,6 +2694,7 @@ export async function buildStarterPackSeoDocument(
                   u.nickname AS creator_nickname,
                   u.is_private AS creator_is_private,
                   u.noindex AS creator_noindex,
+                  COALESCE(u.hide_from_logged_out, 0) AS creator_hide_from_logged_out,
                   COALESCE(up.avatar_url, '') AS creator_avatar_url
            FROM starter_packs sp
            JOIN users u ON u.id = sp.owner_id AND u.status = 'active'
@@ -2638,7 +2707,7 @@ export async function buildStarterPackSeoDocument(
         .prepare(
           `SELECT COUNT(*) AS cnt
            FROM starter_pack_members spm
-           JOIN users u ON u.id = spm.member_user_id AND u.status = 'active'
+           JOIN users u ON u.id = spm.member_user_id AND u.status = 'active' AND COALESCE(u.hide_from_logged_out, 0) = 0
            WHERE spm.pack_id = ?`,
         )
         .bind(packId),
@@ -2646,7 +2715,7 @@ export async function buildStarterPackSeoDocument(
         .prepare(
           `SELECT u.id, u.nickname, COALESCE(up.bio, '') AS bio
            FROM starter_pack_members spm
-           JOIN users u ON u.id = spm.member_user_id AND u.status = 'active'
+           JOIN users u ON u.id = spm.member_user_id AND u.status = 'active' AND COALESCE(u.hide_from_logged_out, 0) = 0
            LEFT JOIN user_profiles up ON up.user_id = u.id
            WHERE spm.pack_id = ?
            ORDER BY spm.added_at ASC, u.id ASC
@@ -2667,6 +2736,32 @@ export async function buildStarterPackSeoDocument(
       origin,
       includeFallbackHtml,
     );
+  }
+
+  if (pack.creator_hide_from_logged_out === 1) {
+    const restrictedTitle = `登录查看关注包 - ${siteName}`;
+    const restrictedDescription = `该关注包创建者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看。`;
+    const restrictedFallbackHtml = includeFallbackHtml
+      ? [
+          '<main data-edge-seo="starter-pack-restricted">',
+          '<h1>请登录后查看该关注包</h1>',
+          `<p>${escapeHtml(restrictedDescription)}</p>`,
+          '<p><a href="/">返回社区首页</a></p>',
+          '</main>',
+        ].join('')
+      : '';
+    return {
+      status: 200,
+      title: restrictedTitle,
+      description: restrictedDescription,
+      rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
+      robots: NOINDEX_ROBOTS,
+      ogSiteName: siteName,
+      twitterCard: 'summary',
+      fallbackHtml: restrictedFallbackHtml,
+      cacheControl: PRIVATE_CACHE_CONTROL,
+      varyCookie: true,
+    };
   }
 
   const membersCount = Number(
@@ -2832,6 +2927,7 @@ export async function buildCuratedListSeoDocument(
                 u.nickname AS creator_nickname,
                 u.is_private AS creator_is_private,
                 u.noindex AS creator_noindex,
+                COALESCE(u.hide_from_logged_out, 0) AS creator_hide_from_logged_out,
                 COALESCE(up.avatar_url, '') AS creator_avatar_url
          FROM user_lists ul
          JOIN users u ON u.id = ul.owner_id AND u.status = 'active'
@@ -2844,7 +2940,7 @@ export async function buildCuratedListSeoDocument(
       .prepare(
         `SELECT COUNT(*) AS cnt
          FROM user_list_members ulm
-         JOIN users u ON u.id = ulm.member_user_id AND u.status = 'active'
+         JOIN users u ON u.id = ulm.member_user_id AND u.status = 'active' AND COALESCE(u.hide_from_logged_out, 0) = 0
          WHERE ulm.list_id = ?`,
       )
       .bind(trimmedId),
@@ -2859,7 +2955,7 @@ export async function buildCuratedListSeoDocument(
       .prepare(
         `SELECT u.id, u.nickname, COALESCE(up.bio, '') AS bio
          FROM user_list_members ulm
-         JOIN users u ON u.id = ulm.member_user_id AND u.status = 'active'
+         JOIN users u ON u.id = ulm.member_user_id AND u.status = 'active' AND COALESCE(u.hide_from_logged_out, 0) = 0
          LEFT JOIN user_profiles up ON up.user_id = u.id
          WHERE ulm.list_id = ?
          ORDER BY ulm.added_at ASC, u.id ASC
@@ -2879,6 +2975,7 @@ export async function buildCuratedListSeoDocument(
              AND u.status = 'active'
              AND u.is_private = 0
              AND u.noindex = 0
+             AND u.hide_from_logged_out = 0
            JOIN posts p ON p.author_id = u.id AND p.visibility = 'public'
            WHERE ulm.list_id = ?
            ORDER BY p.created_at DESC, p.id DESC
@@ -2912,6 +3009,7 @@ export async function buildCuratedListSeoDocument(
         creator_nickname: string;
         creator_is_private?: number;
         creator_noindex?: number;
+        creator_hide_from_logged_out?: number;
         creator_avatar_url: string;
       }
     | undefined;
@@ -2923,6 +3021,32 @@ export async function buildCuratedListSeoDocument(
       origin,
       includeFallbackHtml,
     );
+  }
+
+  if (listRow.creator_hide_from_logged_out === 1) {
+    const restrictedTitle = `登录查看列表 - ${siteName}`;
+    const restrictedDescription = `该列表创建者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看。`;
+    const restrictedFallbackHtml = includeFallbackHtml
+      ? [
+          '<main data-edge-seo="curated-list-restricted">',
+          '<h1>请登录后查看该列表</h1>',
+          `<p>${escapeHtml(restrictedDescription)}</p>`,
+          '<p><a href="/">返回社区首页</a></p>',
+          '</main>',
+        ].join('')
+      : '';
+    return {
+      status: 200,
+      title: restrictedTitle,
+      description: restrictedDescription,
+      rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
+      robots: NOINDEX_ROBOTS,
+      ogSiteName: siteName,
+      twitterCard: 'summary',
+      fallbackHtml: restrictedFallbackHtml,
+      cacheControl: PRIVATE_CACHE_CONTROL,
+      varyCookie: true,
+    };
   }
 
   const membersCount = Number(
@@ -3144,7 +3268,8 @@ export async function buildTopicSeoDocument(
          WHERE pt.tag = ?
            AND p.visibility = 'public'
            AND u.status = 'active'
-           AND u.noindex = 0`,
+           AND u.noindex = 0
+           AND u.hide_from_logged_out = 0`,
         )
         .bind(normalizedTag),
       db
@@ -3159,6 +3284,7 @@ export async function buildTopicSeoDocument(
            AND p.visibility = 'public'
            AND u.status = 'active'
            AND u.noindex = 0
+           AND u.hide_from_logged_out = 0
          ${orderByClause}
          LIMIT ? OFFSET ?`,
         )
@@ -3208,6 +3334,7 @@ export async function buildTopicSeoDocument(
            AND p.visibility = 'public'
            AND u.status = 'active'
            AND u.noindex = 0
+           AND u.hide_from_logged_out = 0
            AND (
              TRIM(COALESCE(p.image_url, '')) != ''
              OR TRIM(COALESCE(p.images_json, '')) NOT IN ('', '[]')
@@ -3437,6 +3564,7 @@ export async function buildTopicsIndexSeoDocument(
              WHERE pt.tag = ts.tag
                AND p.visibility = 'public'
                AND u.status = 'active'
+               AND u.hide_from_logged_out = 0
            )
          ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC`,
       )
@@ -3824,6 +3952,9 @@ export function applySeoRewriter(
   const contentLanguage = doc.contentLanguage?.trim() || htmlLang;
   const headers = new Headers(baseResponse.headers);
   appendVaryHeader(headers, 'User-Agent');
+  if (doc.varyCookie) {
+    appendVaryHeader(headers, 'Cookie');
+  }
   headers.set('Content-Type', 'text/html; charset=utf-8');
   headers.set('Content-Language', contentLanguage);
   headers.set('Cache-Control', doc.cacheControl);

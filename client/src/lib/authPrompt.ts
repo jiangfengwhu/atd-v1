@@ -78,6 +78,16 @@ export const AUTH_PROMPT_CONTEXTS = {
     title: '登录后继续当前操作',
     description: '完成登录后将自动继续刚才的安全或管理操作。',
   },
+  restrictedProfile: {
+    title: '登录后查看用户主页',
+    description:
+      '该用户已设置对未登录访客隐藏主页与动态，完成登录后即可查看完整内容。',
+  },
+  restrictedPost: {
+    title: '登录后查看动态详情',
+    description:
+      '该动态作者已设置对未登录访客隐藏内容，完成登录后即可查看完整动态与评论。',
+  },
 } as const satisfies Record<string, AuthPromptContext>;
 
 export interface ResolvedAuthDialogCopy {

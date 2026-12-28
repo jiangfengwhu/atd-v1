@@ -669,6 +669,7 @@ interface SafetyListsSharedProps {
   onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
   onHideCollectionsUpdated?: (hideCollections: boolean) => void;
   onNoindexUpdated?: (noindex: boolean) => void;
+  onHideFromLoggedOutUpdated?: (hideFromLoggedOut: boolean) => void;
   onPostSubscriptionPolicyUpdated?: (policy: PostSubscriptionPolicy) => void;
   onChanged?: (message: string, tone?: ToastVariant) => void;
 }
@@ -695,6 +696,7 @@ export function SafetyListsPanel({
   onPrivacyUpdated,
   onHideCollectionsUpdated,
   onNoindexUpdated,
+  onHideFromLoggedOutUpdated,
   onPostSubscriptionPolicyUpdated,
   onChanged,
 }: SafetyListsPanelProps) {
@@ -2204,6 +2206,7 @@ export function SafetyListsPanel({
                   onPrivacyUpdated={onPrivacyUpdated}
                   onHideCollectionsUpdated={onHideCollectionsUpdated}
                   onNoindexUpdated={onNoindexUpdated}
+                  onHideFromLoggedOutUpdated={onHideFromLoggedOutUpdated}
                   onPostSubscriptionPolicyUpdated={
                     onPostSubscriptionPolicyUpdated
                   }

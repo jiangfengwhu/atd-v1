@@ -77,6 +77,7 @@ export interface UserProfile {
   isPrivate?: boolean;
   hideCollections?: boolean;
   noindex?: boolean;
+  hideFromLoggedOut?: boolean;
   requireAltText?: boolean;
   autoplayGifs?: boolean;
   reduceMotion?: ReduceMotionPreference;
@@ -267,6 +268,7 @@ export interface QuotedPostSummary {
   id: string;
   unavailable: boolean;
   detached?: boolean;
+  requiresAuth?: boolean;
   canRestore?: boolean;
   content: string;
   imageUrl: string;
@@ -645,6 +647,8 @@ export interface PublicUserProfile {
   isPrivate?: boolean;
   hideCollections?: boolean;
   noindex?: boolean;
+  hideFromLoggedOut?: boolean;
+  restrictedForLoggedOut?: boolean;
   hasRequestedFollow?: boolean;
   followRequestStatus?: 'none' | 'pending';
   pendingFollowRequestsCount?: number;

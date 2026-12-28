@@ -10,6 +10,7 @@ import {
   EyeOff,
   ImageOff,
   Link2Off,
+  Lock,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
@@ -129,6 +130,7 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
 
   if (quotedPost.unavailable || !quotedPost.author) {
     const isDetached = Boolean(quotedPost.detached);
+    const isRequiresAuth = Boolean(quotedPost.requiresAuth);
     const canRestore = Boolean(
       interactive &&
         isDetached &&
@@ -154,6 +156,7 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
         <div
           data-testid="quoted-post-unavailable"
           data-detached={isDetached ? 'true' : undefined}
+          data-requires-auth={isRequiresAuth ? 'true' : undefined}
           className={cn(
             'flex items-center gap-2 rounded-xl border border-line-subtle bg-surface-muted/70 px-3.5 py-3 text-xs text-ink-muted',
             className,
@@ -164,13 +167,24 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
               aria-hidden="true"
               className="h-4 w-4 shrink-0 text-ink-muted"
             />
+          ) : isRequiresAuth ? (
+            <Lock
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 text-ink-muted"
+            />
           ) : (
             <AlertCircle
               aria-hidden="true"
               className="h-4 w-4 shrink-0 text-ink-muted"
             />
           )}
-          <span>{isDetached ? '作者已解除引用' : '原动态已删除或不可见'}</span>
+          <span>
+            {isDetached
+              ? '作者已解除引用'
+              : isRequiresAuth
+                ? '登录后查看引用动态'
+                : '原动态已删除或不可见'}
+          </span>
         </div>
       );
     }

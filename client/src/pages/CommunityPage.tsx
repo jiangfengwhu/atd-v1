@@ -4171,7 +4171,11 @@ export function CommunityPage() {
         followersCount: loadedProfile?.followersCount,
         notFound: Boolean(!loadedProfile && loadErr),
         isPrivate: Boolean(loadedProfile?.isPrivate),
-        noindex: Boolean(loadedProfile?.noindex),
+        noindex: Boolean(
+          loadedProfile?.noindex ||
+            loadedProfile?.hideFromLoggedOut ||
+            loadedProfile?.restrictedForLoggedOut,
+        ),
         links: loadedProfile?.links,
         postsCount: loadedProfile?.postsCount,
       });

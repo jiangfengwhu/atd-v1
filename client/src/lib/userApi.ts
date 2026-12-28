@@ -193,12 +193,14 @@ export const updateAccountPrivacy = (payload: {
   postSubscriptionPolicy?: PostSubscriptionPolicy;
   hideCollections?: boolean;
   noindex?: boolean;
+  hideFromLoggedOut?: boolean;
 }) =>
   requestJson<{
     ok: true;
     isPrivate: boolean;
     hideCollections: boolean;
     noindex: boolean;
+    hideFromLoggedOut: boolean;
     postSubscriptionPolicy: PostSubscriptionPolicy;
     approvedCount: number;
     pendingFollowRequestsCount: number;

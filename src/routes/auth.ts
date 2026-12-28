@@ -107,6 +107,7 @@ const AUTH_USER_SELECT_COLUMNS = `u.id, u.email, u.nickname, u.avatar_seed, u.cr
   COALESCE(u.is_private, 0) AS is_private,
   COALESCE(u.hide_collections, 0) AS hide_collections,
   COALESCE(u.noindex, 0) AS noindex,
+  COALESCE(u.hide_from_logged_out, 0) AS hide_from_logged_out,
   COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
   COALESCE(u.require_alt_text, 0) AS require_alt_text,
   COALESCE(u.autoplay_gifs, 1) AS autoplay_gifs,
@@ -154,6 +155,7 @@ interface UserRow {
   is_private?: number | null;
   hide_collections?: number | null;
   noindex?: number | null;
+  hide_from_logged_out?: number | null;
   post_subscription_policy?: string | null;
   require_alt_text?: number | null;
   autoplay_gifs?: number | null;
@@ -217,6 +219,7 @@ function mapUserRow(row: UserRow): AuthUser {
     isPrivate: Boolean(row.is_private),
     hideCollections: Boolean(row.hide_collections),
     noindex: Boolean(row.noindex),
+    hideFromLoggedOut: Boolean(row.hide_from_logged_out),
     postSubscriptionPolicy: normalizePostSubscriptionPolicy(
       row.post_subscription_policy,
     ),
@@ -262,6 +265,7 @@ function serializeAuthUser(
     isPrivate: Boolean(merged.isPrivate),
     hideCollections: Boolean(merged.hideCollections),
     noindex: Boolean(merged.noindex),
+    hideFromLoggedOut: Boolean(merged.hideFromLoggedOut),
     postSubscriptionPolicy: merged.postSubscriptionPolicy ?? 'followers',
     requireAltText: Boolean(merged.requireAltText),
     autoplayGifs: normalizeAutoplayGifs(merged.autoplayGifs),
@@ -675,7 +679,13 @@ export async function getSessionUserForFeed(
     } | null = null;
     if (options?.listId) {
       guestListRow = await c.env.DB.prepare(
-        'SELECT id, owner_id, visibility, is_exclusive, replies_policy FROM user_lists WHERE id = ? LIMIT 1',
+        `SELECT ul.id, ul.owner_id, ul.visibility, ul.is_exclusive, ul.replies_policy
+         FROM user_lists ul
+         JOIN users u ON u.id = ul.owner_id
+         WHERE ul.id = ?
+           AND u.status = 'active'
+           AND COALESCE(u.hide_from_logged_out, 0) = 0
+         LIMIT 1`,
       )
         .bind(options.listId)
         .first<{

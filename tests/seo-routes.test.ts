@@ -4288,7 +4288,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     );
     assert.match(
       createdAtIdxSql,
-      /\(status,\s*is_private,\s*noindex,\s*created_at DESC,\s*id DESC,\s*updated_at\)\s*WHERE\s+posts_count\s*>\s*0/i,
+      /\(status,\s*is_private,\s*noindex,\s*hide_from_logged_out,\s*created_at DESC,\s*id DESC,\s*updated_at\)\s*WHERE\s+posts_count\s*>\s*0/i,
     );
     assert.ok(
       updatedAtIdxSql,
@@ -4296,7 +4296,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     );
     assert.match(
       updatedAtIdxSql,
-      /\(status,\s*is_private,\s*noindex,\s*updated_at DESC\)\s*WHERE\s+posts_count\s*>\s*0/i,
+      /\(status,\s*is_private,\s*noindex,\s*hide_from_logged_out,\s*updated_at DESC\)\s*WHERE\s+posts_count\s*>\s*0/i,
     );
 
     // 2. Capture actual SQL executed by /sitemap-users-1.xml and /sitemap.xml
@@ -4395,13 +4395,13 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     const usersIndexNode = shardPlanRows.find(
       (r) =>
         r.parent === pagedUsersNode.id &&
-        /SEARCH u USING (?:COVERING )?INDEX idx_users_sitemap_indexable_created_at \(status=\? AND is_private=\? AND noindex=\?\)/i.test(
+        /SEARCH u USING (?:COVERING )?INDEX idx_users_sitemap_indexable_created_at \(status=\? AND is_private=\? AND noindex=\? AND hide_from_logged_out=\?\)/i.test(
           r.detail,
         ),
     );
     assert.ok(
       usersIndexNode,
-      `Expected paged_users to search idx_users_sitemap_indexable_created_at (status=? AND is_private=? AND noindex=?), got:\n${shardPlanText}`,
+      `Expected paged_users to search idx_users_sitemap_indexable_created_at (status=? AND is_private=? AND noindex=? AND hide_from_logged_out=?), got:\n${shardPlanText}`,
     );
 
     assert.ok(
@@ -4480,7 +4480,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       .join(' | ');
     assert.match(
       maxUpdatedPlan,
-      /idx_users_sitemap_indexable_updated_at \(status=\? AND is_private=\? AND noindex=\?\)/i,
+      /idx_users_sitemap_indexable_updated_at \(status=\? AND is_private=\? AND noindex=\? AND hide_from_logged_out=\?\)/i,
     );
 
     const maxCreatedPlan = (
@@ -4495,7 +4495,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       .join(' | ');
     assert.match(
       maxCreatedPlan,
-      /idx_users_sitemap_indexable_created_at \(status=\? AND is_private=\? AND noindex=\?\)/i,
+      /idx_users_sitemap_indexable_created_at \(status=\? AND is_private=\? AND noindex=\? AND hide_from_logged_out=\?\)/i,
     );
   });
 

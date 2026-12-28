@@ -71,6 +71,7 @@ interface UserListRow {
   owner_bio?: string | null;
   owner_is_private?: number | null;
   owner_noindex?: number | null;
+  owner_hide_from_logged_out?: number | null;
   owner_is_official?: number | null;
   owner_official_badge?: string | null;
   subscription_is_pinned?: number | null;
@@ -296,6 +297,7 @@ const LIST_OWNER_JOIN_COLUMNS = `
   COALESCE(up.bio, '') AS owner_bio,
   COALESCE(u.is_private, 0) AS owner_is_private,
   COALESCE(u.noindex, 0) AS owner_noindex,
+  COALESCE(u.hide_from_logged_out, 0) AS owner_hide_from_logged_out,
   CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS owner_is_official,
   COALESCE(oa.badge_label, '') AS owner_official_badge`;
 
@@ -390,6 +392,14 @@ async function getAccessibleList(
     return { ok: false, status: 403, error: '无权访问该私密列表' };
   }
 
+  if (!viewerId && row.owner_hide_from_logged_out) {
+    return {
+      ok: false,
+      status: 403,
+      error: '该列表创建者已设置对未登录访客隐藏主页与动态，请登录后查看',
+    };
+  }
+
   if (viewerId) {
     const blocked = await hasBlockBetween(db, viewerId, row.owner_id);
     if (blocked) {
@@ -405,9 +415,12 @@ async function queryPublicListsForUser(
   targetUserId: string,
   viewerId: string | null,
 ): Promise<UserListRow[]> {
+  const loggedOutClause = viewerId
+    ? ''
+    : ' AND COALESCE(u.hide_from_logged_out, 0) = 0';
   const stmt = db.prepare(
     `${buildListWithOwnerSelect(Boolean(viewerId))}
-     WHERE ul.owner_id = ? AND ul.visibility = 'public'
+     WHERE ul.owner_id = ? AND ul.visibility = 'public'${loggedOutClause}
      ORDER BY ul.updated_at DESC, ul.created_at DESC`,
   );
   const res = await (viewerId
@@ -650,6 +663,8 @@ listRoutes.get('/', async (c) => {
 
   // Public directory query for a specific user's public lists (guests & logged-in users allowed)
   if (targetUserId) {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
     if (user && user.id !== targetUserId) {
       const blocked = await hasBlockBetween(c.env.DB, user.id, targetUserId);
       if (blocked) {
@@ -971,6 +986,8 @@ listRoutes.get('/:id', async (c) => {
   }
 
   const user = await getSessionUser(c);
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
   const accessible = await getAccessibleList(
     c.env.DB,
     listId,
@@ -1162,13 +1179,19 @@ listRoutes.get('/:id/members', async (c) => {
   }
 
   const user = await getSessionUser(c);
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
   const accessible = await getAccessibleList(
     c.env.DB,
     listId,
     user?.id ?? null,
   );
   if (!accessible.ok) {
-    if (!user && accessible.status === 403) {
+    if (
+      !user &&
+      accessible.status === 403 &&
+      accessible.error === '无权访问该私密列表'
+    ) {
       return c.json({ error: '请先登录后再查看列表成员' }, 401);
     }
     return c.json({ error: accessible.error }, accessible.status);
@@ -1180,6 +1203,9 @@ listRoutes.get('/:id/members', async (c) => {
   const rawOffset = Number.parseInt(c.req.query('offset') || '', 10);
   const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
 
+  const memberLoggedOutClause = user
+    ? ''
+    : ' AND COALESCE(u.hide_from_logged_out, 0) = 0';
   const res = await c.env.DB.prepare(
     `SELECT u.id, u.nickname, u.avatar_seed,
             COALESCE(up.avatar_url, '') AS avatar_url,
@@ -1192,7 +1218,7 @@ listRoutes.get('/:id/members', async (c) => {
      JOIN users u ON u.id = ulm.member_user_id AND u.status = 'active'
      LEFT JOIN user_profiles up ON up.user_id = u.id
      LEFT JOIN official_accounts oa ON oa.user_id = u.id
-     WHERE ulm.list_id = ?
+     WHERE ulm.list_id = ?${memberLoggedOutClause}
      ORDER BY ulm.added_at DESC, u.id ASC
      LIMIT ? OFFSET ?`,
   )
