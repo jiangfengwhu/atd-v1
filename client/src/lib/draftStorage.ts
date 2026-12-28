@@ -604,13 +604,15 @@ function commitV2DraftStore(
   const storage = getSafeLocalStorage();
   const ok = storage ? persistV2Store(storage, v2Key, v1Key, store) : false;
 
-  emitDraftSyncEvent({
-    key: v1Key,
-    draft: activeDraft,
-    draftId: activeDraftId,
-    drafts: store.drafts,
-    sourceId,
-  });
+  if (ok) {
+    emitDraftSyncEvent({
+      key: v1Key,
+      draft: activeDraft,
+      draftId: activeDraftId,
+      drafts: store.drafts,
+      sourceId,
+    });
+  }
 
   return { ok, activeDraft, store };
 }
