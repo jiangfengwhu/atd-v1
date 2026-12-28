@@ -9,6 +9,7 @@ import {
 } from '../client/src/components/UserHoverCard';
 import { executeFollowToggle } from '../client/src/hooks/useFollowToggle';
 import type { UserHoverCardProfile, UserProfile } from '../client/src/lib/api';
+import { isLoggedOutRestrictedError } from '../client/src/lib/restrictedAuth';
 import {
   getUserHoverCard,
   updateUserPrivateNote,
@@ -519,5 +520,47 @@ describe('UserHoverCard client API, cache, and concurrency deduplication', () =>
       },
     );
     assert.equal(toasts.length, 2);
+  });
+
+  it('preserves 403 requiresAuth metadata for logged-out hidden users and loads cleanly after login viewer switch', async () => {
+    let calls = 0;
+    const expected = makeCard({ id: 'u-hidden', nickname: '隐藏创作者' });
+
+    globalThis.fetch = (async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({
+            error: '该用户已设置对未登录访客隐藏主页与动态，请登录后查看',
+            requiresAuth: true,
+            restrictedForLoggedOut: true,
+          }),
+          {
+            status: 403,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
+      }
+      return new Response(JSON.stringify({ user: expected }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    setUserHoverCardViewer(null);
+    await assert.rejects(
+      () => loadUserHoverCard('u-hidden'),
+      (err: unknown) => {
+        assert.equal(isLoggedOutRestrictedError(err), true);
+        return true;
+      },
+    );
+    assert.equal(getCachedUserHoverCard('u-hidden'), undefined);
+
+    // After login, viewer switch invalidates cache and next hover loads profile cleanly
+    setUserHoverCardViewer('viewer-logged-in');
+    const loaded = await loadUserHoverCard('u-hidden');
+    assert.deepEqual(loaded, expected);
+    assert.equal(calls, 2);
   });
 });

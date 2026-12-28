@@ -4,7 +4,12 @@ import { createPortal } from 'react-dom';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import type { UserHoverCardProfile } from '@/lib/api';
+import {
+  AUTH_PROMPT_CONTEXTS,
+  type RequireAuthHandler,
+} from '@/lib/authPrompt';
 import { formatKnownFollowersText } from '@/lib/known-followers';
+import { isLoggedOutRestrictedError } from '@/lib/restrictedAuth';
 import {
   closeOtherUserHoverCards,
   getCachedUserHoverCard,
@@ -41,6 +46,7 @@ interface UserHoverCardProps {
   userId: string;
   initialUser?: HoverInitialUser;
   onOpenProfile?: (userId: string) => void;
+  onRequireAuth?: RequireAuthHandler;
   children: React.ReactNode;
   className?: string;
   initialOpenTriggerRef?: React.MutableRefObject<'hover' | 'focus' | null>;
@@ -65,6 +71,7 @@ export function UserHoverCard({
   userId,
   initialUser,
   onOpenProfile,
+  onRequireAuth,
   children,
   className,
   initialOpenTriggerRef,
@@ -92,6 +99,7 @@ export function UserHoverCard({
   );
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState(false);
+  const [authRequired, setAuthRequired] = React.useState(false);
   const activeUserIdRef = React.useRef(userId);
   activeUserIdRef.current = userId;
   const invalidationVersionRef = React.useRef(0);
@@ -128,6 +136,7 @@ export function UserHoverCard({
   React.useEffect(() => {
     setProfile(getCachedUserHoverCard(userId) ?? null);
     setError(false);
+    setAuthRequired(false);
   }, [userId]);
 
   React.useEffect(() => {
@@ -137,6 +146,7 @@ export function UserHoverCard({
         setProfile(null);
         setLoading(false);
         setError(false);
+        setAuthRequired(false);
       }
     });
   }, [userId]);
@@ -199,10 +209,12 @@ export function UserHoverCard({
     if (cached) {
       setProfile(cached);
       setError(false);
+      setAuthRequired(false);
       return;
     }
     setLoading(true);
     setError(false);
+    setAuthRequired(false);
     const requestedUserId = userId;
     const requestEpoch = getUserHoverCardCacheEpoch();
     const requestInvalidationVersion = invalidationVersionRef.current;
@@ -215,10 +227,18 @@ export function UserHoverCard({
       .then((cardUser) => {
         if (!isRequestCurrent()) return;
         setProfile(cardUser);
+        setAuthRequired(false);
+        setError(false);
       })
-      .catch(() => {
+      .catch((err) => {
         if (!isRequestCurrent()) return;
-        setError(true);
+        if (isLoggedOutRestrictedError(err)) {
+          setAuthRequired(true);
+          setError(false);
+        } else {
+          setAuthRequired(false);
+          setError(true);
+        }
       })
       .finally(() => {
         if (!isRequestCurrent()) return;
@@ -528,7 +548,10 @@ export function UserHoverCard({
             </div>
 
             <p className="mt-2.5 line-clamp-2 text-xs leading-relaxed text-ink-secondary">
-              {displayBio || '这个人很低调，还没有填写个人简介 ✨'}
+              {displayBio ||
+                (authRequired && !profile
+                  ? '该用户已设置对未登录访客隐藏资料'
+                  : '这个人很低调，还没有填写个人简介 ✨')}
             </p>
 
             {profile && !profile.isSelf && profile.privateNote?.trim() && (
@@ -555,6 +578,34 @@ export function UserHoverCard({
                   <Loader2 className="h-3 w-3 animate-spin text-accent-text" />
                   加载资料中...
                 </span>
+              ) : authRequired && !profile ? (
+                <div
+                  data-testid="hover-card-auth-required"
+                  className="flex w-full items-center justify-between gap-2 text-[11px] text-ink-secondary"
+                >
+                  <span className="inline-flex items-center gap-1.5 text-ink-muted">
+                    <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>登录后查看资料</span>
+                  </span>
+                  {onRequireAuth && (
+                    <button
+                      type="button"
+                      data-testid="hover-card-login-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        closeImmediately();
+                        onRequireAuth(
+                          undefined,
+                          AUTH_PROMPT_CONTEXTS.restrictedProfile,
+                        );
+                      }}
+                      className="shrink-0 rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-text transition-colors hover:bg-accent hover:text-accent-foreground"
+                    >
+                      立即登录
+                    </button>
+                  )}
+                </div>
               ) : error && !profile ? (
                 <span className="text-[11px] text-ink-muted">
                   暂无法获取统计数据

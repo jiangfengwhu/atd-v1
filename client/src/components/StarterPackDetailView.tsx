@@ -18,6 +18,7 @@ import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { FollowActionButton } from '@/components/FollowActionButton';
+import { LoggedOutRestrictedCard } from '@/components/LoggedOutRestrictedCard';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
@@ -34,7 +35,10 @@ import type {
   UserStarterPackMember,
 } from '@/lib/api';
 import { ApiError } from '@/lib/apiClient';
-import type { RequireAuthHandler } from '@/lib/authPrompt';
+import {
+  AUTH_PROMPT_CONTEXTS,
+  type RequireAuthHandler,
+} from '@/lib/authPrompt';
 import {
   deleteUserStarterPack,
   followAllStarterPack,
@@ -50,6 +54,7 @@ import {
   classifyStarterPackLoadError,
   computeStarterPackFollowState,
   DEFAULT_LOAD_ERROR_MESSAGE,
+  DEFAULT_RESTRICTED_STARTER_PACK_MESSAGE,
   type StarterPackLoadStatus,
   shouldSkipViewerReload,
 } from '@/lib/starterPackDetailState';
@@ -207,6 +212,15 @@ export function StarterPackDetailView({
           setMembers([]);
           setLoadError(null);
           setLoadStatus('not_found');
+          onPackMetaChangeRef.current?.({
+            packId,
+            notFound: true,
+          });
+        } else if (classified.status === 'auth_required') {
+          setPack(null);
+          setMembers([]);
+          setLoadError(classified.errorMessage);
+          setLoadStatus('auth_required');
           onPackMetaChangeRef.current?.({
             packId,
             notFound: true,
@@ -500,6 +514,22 @@ export function StarterPackDetailView({
           返回首页
         </Button>
       </section>
+    );
+  }
+
+  if (loadStatus === 'auth_required') {
+    return (
+      <LoggedOutRestrictedCard
+        testId="starter-pack-logged-out-restricted"
+        loginButtonTestId="starter-pack-restricted-login-btn"
+        dataErrorKind="auth_required"
+        title="该关注包仅对登录用户可见"
+        description={loadError ?? DEFAULT_RESTRICTED_STARTER_PACK_MESSAGE}
+        onLogin={() =>
+          onRequireAuth(undefined, AUTH_PROMPT_CONTEXTS.restrictedStarterPack)
+        }
+        onGoHome={onGoBack}
+      />
     );
   }
 

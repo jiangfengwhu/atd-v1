@@ -384,12 +384,35 @@ async function queryAccessibleListRow(
     .first<UserListRow>();
 }
 
+type AccessibleListResult =
+  | { ok: true; list: UserListRow; isOwner: boolean }
+  | {
+      ok: false;
+      status: 403 | 404;
+      error: string;
+      requiresAuth?: boolean;
+      restrictedForLoggedOut?: boolean;
+    };
+
+function buildAccessibleListErrorPayload(accessible: {
+  error: string;
+  requiresAuth?: boolean;
+  restrictedForLoggedOut?: boolean;
+}) {
+  if (accessible.requiresAuth || accessible.restrictedForLoggedOut) {
+    return {
+      error: accessible.error,
+      requiresAuth: Boolean(accessible.requiresAuth),
+      restrictedForLoggedOut: Boolean(accessible.restrictedForLoggedOut),
+    };
+  }
+  return { error: accessible.error };
+}
+
 function evaluateAccessibleListRow(
   row: UserListRow | null,
   viewerId: string | null,
-):
-  | { ok: true; list: UserListRow; isOwner: boolean }
-  | { ok: false; status: 403 | 404; error: string } {
+): AccessibleListResult {
   if (!row) {
     return { ok: false, status: 404, error: '列表不存在' };
   }
@@ -409,6 +432,8 @@ function evaluateAccessibleListRow(
       ok: false,
       status: 403,
       error: '该列表创建者已设置对未登录访客隐藏主页与动态，请登录后查看',
+      requiresAuth: true,
+      restrictedForLoggedOut: true,
     };
   }
 
@@ -450,10 +475,7 @@ async function getAccessibleList(
   db: D1Database,
   listId: string,
   viewerId: string | null,
-): Promise<
-  | { ok: true; list: UserListRow; isOwner: boolean }
-  | { ok: false; status: 403 | 404; error: string }
-> {
+): Promise<AccessibleListResult> {
   const row = await queryAccessibleListRow(db, listId, viewerId);
   return evaluateAccessibleListRow(row, viewerId);
 }
@@ -1060,7 +1082,10 @@ listRoutes.get('/:id', async (c) => {
     user?.id ?? null,
   );
   if (!accessible.ok) {
-    return c.json({ error: accessible.error }, accessible.status);
+    return c.json(
+      buildAccessibleListErrorPayload(accessible),
+      accessible.status,
+    );
   }
 
   return c.json({
@@ -1260,7 +1285,10 @@ listRoutes.get('/:id/members', async (c) => {
     ) {
       return c.json({ error: '请先登录后再查看列表成员' }, 401);
     }
-    return c.json({ error: accessible.error }, accessible.status);
+    return c.json(
+      buildAccessibleListErrorPayload(accessible),
+      accessible.status,
+    );
   }
 
   const rawLimit = Number.parseInt(c.req.query('limit') || '', 10);

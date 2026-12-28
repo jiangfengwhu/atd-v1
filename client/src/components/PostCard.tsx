@@ -749,6 +749,7 @@ export const PostCard = React.memo(function PostCard({
                       onSelectMention={
                         onOpenAuthor ? handleSelectMention : undefined
                       }
+                      onRequireAuth={onRequireAuth}
                     />
                   ) : (
                     <HashtagText
@@ -759,6 +760,7 @@ export const PostCard = React.memo(function PostCard({
                       onSelectMention={
                         onOpenAuthor ? handleSelectMention : undefined
                       }
+                      onRequireAuth={onRequireAuth}
                     />
                   )}
                 </p>
@@ -867,6 +869,7 @@ export const PostCard = React.memo(function PostCard({
                     currentUserId={currentUserId}
                     onDetachQuote={onDetachQuote}
                     onRestoreQuote={onRestoreQuote}
+                    onRequireAuth={onRequireAuth}
                     alwaysExpandCw={alwaysExpandCw}
                     mediaDisplayMode={mediaDisplayMode}
                   />

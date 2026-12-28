@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { LoggedOutRestrictedCard } from '@/components/LoggedOutRestrictedCard';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostCard } from '@/components/PostCard';
 import { Badge } from '@/components/ui/badge';
@@ -45,7 +46,10 @@ import type {
   UserProfile,
 } from '@/lib/api';
 import { ApiError } from '@/lib/apiClient';
-import type { RequireAuthHandler } from '@/lib/authPrompt';
+import {
+  AUTH_PROMPT_CONTEXTS,
+  type RequireAuthHandler,
+} from '@/lib/authPrompt';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import {
   getUserListDetail,
@@ -60,6 +64,10 @@ import {
   buildPostCardAuthorAndSafetyProps,
   type PostCardAuthorAndSafetyCallbacks,
 } from '@/lib/postCardActions';
+import {
+  getLoggedOutRestrictedMessage,
+  isLoggedOutRestrictedError,
+} from '@/lib/restrictedAuth';
 import {
   buildCuratedListHref,
   buildUserHref,
@@ -189,6 +197,7 @@ export function CuratedListDetailView({
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [errorStatus, setErrorStatus] = React.useState<number | null>(null);
+  const [authRequired, setAuthRequired] = React.useState(false);
 
   const [posts, setPosts] = React.useState<PostItem[]>([]);
   const [postsLoading, setPostsLoading] = React.useState(true);
@@ -225,6 +234,7 @@ export function CuratedListDetailView({
     setPostsLoading(true);
     setLoadError(null);
     setErrorStatus(null);
+    setAuthRequired(false);
     setPostsError(null);
     setMembers([]);
     setMembersLoaded(false);
@@ -263,13 +273,21 @@ export function CuratedListDetailView({
       });
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
+      const isAuthRequired = isLoggedOutRestrictedError(err);
       const status = err instanceof ApiError ? err.status : null;
-      const msg =
-        err instanceof ApiError ? err.message : '加载列表详情失败，请重试';
+      const msg = isAuthRequired
+        ? getLoggedOutRestrictedMessage(
+            err,
+            '该列表创建者已设置对未登录访客隐藏主页与动态，请登录后查看',
+          )
+        : err instanceof ApiError
+          ? err.message
+          : '加载列表详情失败，请重试';
       setList(null);
       setPosts([]);
       setLoadError(msg);
       setErrorStatus(status);
+      setAuthRequired(isAuthRequired);
       onListMetaChangeRef.current?.({
         listId,
         notFound: status === 404 || status === 403,
@@ -647,6 +665,25 @@ export function CuratedListDetailView({
       >
         <Loader2 className="h-6 w-6 animate-spin text-accent" />
       </div>
+    );
+  }
+
+  if (authRequired) {
+    return (
+      <LoggedOutRestrictedCard
+        testId="curated-list-logged-out-restricted"
+        loginButtonTestId="curated-list-restricted-login-btn"
+        dataErrorKind="auth_required"
+        title="该精选列表仅对登录用户可见"
+        description={
+          loadError ??
+          '该列表创建者已设置对未登录访客隐藏主页与动态，请登录后查看。'
+        }
+        onLogin={() =>
+          onRequireAuth(undefined, AUTH_PROMPT_CONTEXTS.restrictedList)
+        }
+        onGoHome={onGoBack}
+      />
     );
   }
 

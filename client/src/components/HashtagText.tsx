@@ -2,6 +2,7 @@ import * as React from 'react';
 import { LazyMenuBoundary } from '@/components/LazyBoundaries';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import type { PostMentionItem } from '@/lib/api';
+import type { RequireAuthHandler } from '@/lib/authPrompt';
 import { getPerfHook } from '@/lib/perfHook';
 import { type ParsedTextNode, parsePostContent } from '@/lib/postTextParser';
 import {
@@ -32,12 +33,14 @@ function isFinePointerDevice(): boolean {
 interface MentionHoverWrapperProps {
   mention: PostMentionItem;
   onSelectMention?: (mention: PostMentionItem, e: React.MouseEvent) => void;
+  onRequireAuth?: RequireAuthHandler;
   children: React.ReactNode;
 }
 
 function MentionHoverWrapper({
   mention,
   onSelectMention,
+  onRequireAuth,
   children,
 }: MentionHoverWrapperProps) {
   const [activated, setActivated] = React.useState(false);
@@ -146,6 +149,7 @@ function MentionHoverWrapper({
             officialBadge: mention.officialBadge,
           }}
           initialOpenTriggerRef={pendingTriggerRef}
+          onRequireAuth={onRequireAuth}
           onOpenProfile={(uid) => {
             if (onSelectMention) {
               onSelectMention(mention, {
@@ -169,6 +173,7 @@ interface HashtagTextProps {
   parsedNodes?: ParsedTextNode[];
   onSelectTag?: (tag: string, e: React.MouseEvent) => void;
   onSelectMention?: (mention: PostMentionItem, e: React.MouseEvent) => void;
+  onRequireAuth?: RequireAuthHandler;
 }
 
 export const HashtagText = React.memo(function HashtagText({
@@ -177,6 +182,7 @@ export const HashtagText = React.memo(function HashtagText({
   parsedNodes: preParsedNodes,
   onSelectTag,
   onSelectMention,
+  onRequireAuth,
 }: HashtagTextProps) {
   getPerfHook()?.onHashtagTextRender?.(content);
   const parsedNodes = React.useMemo<ParsedTextNode[]>(() => {
@@ -227,6 +233,7 @@ export const HashtagText = React.memo(function HashtagText({
               key={node.key}
               mention={node.mention}
               onSelectMention={onSelectMention}
+              onRequireAuth={onRequireAuth}
             >
               <a
                 href={buildUserHref(node.mention.userId)}

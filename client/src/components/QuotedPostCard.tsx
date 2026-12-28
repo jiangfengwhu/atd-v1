@@ -19,6 +19,10 @@ import { OfficialBadge } from '@/components/OfficialBadge';
 import { normalizePostImages } from '@/components/PostImagesGrid';
 import type { PostItem, QuotedPostSummary } from '@/lib/api';
 import {
+  AUTH_PROMPT_CONTEXTS,
+  type RequireAuthHandler,
+} from '@/lib/authPrompt';
+import {
   useAlwaysExpandCw,
   useMediaDisplayMode,
 } from '@/lib/displayPreferences';
@@ -62,6 +66,7 @@ interface QuotedPostCardProps {
     quotedPostId: string,
     quotingPostId: string,
   ) => Promise<void> | void;
+  onRequireAuth?: RequireAuthHandler;
   alwaysExpandCw?: boolean;
   mediaDisplayMode?: MediaDisplayMode;
   className?: string;
@@ -76,6 +81,7 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
   currentUserId,
   onDetachQuote,
   onRestoreQuote,
+  onRequireAuth,
   alwaysExpandCw,
   mediaDisplayMode,
   className,
@@ -156,6 +162,44 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
     };
 
     if (!canRestore) {
+      if (isRequiresAuth && interactive && onRequireAuth) {
+        return (
+          <button
+            type="button"
+            data-testid="quoted-post-unavailable"
+            data-requires-auth="true"
+            onClick={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              onRequireAuth(
+                undefined,
+                AUTH_PROMPT_CONTEXTS.restrictedQuotedPost,
+              );
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.stopPropagation();
+              }
+            }}
+            className={cn(
+              'relative z-[1] flex w-full items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-muted/70 px-3.5 py-3 text-left text-xs text-ink-secondary transition-colors hover:border-line-strong hover:bg-surface-muted focus:outline-none focus:ring-2 focus:ring-accent',
+              className,
+            )}
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <Lock
+                aria-hidden="true"
+                className="h-4 w-4 shrink-0 text-ink-muted"
+              />
+              <span className="truncate">登录后查看引用动态</span>
+            </span>
+            <span className="shrink-0 font-semibold text-accent-text">
+              立即登录
+            </span>
+          </button>
+        );
+      }
+
       return (
         <div
           data-testid="quoted-post-unavailable"
