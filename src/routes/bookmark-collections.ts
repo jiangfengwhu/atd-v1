@@ -8,12 +8,12 @@ import {
   TOPIC_HEAT_WEIGHTS,
 } from '../lib/post-tags';
 import {
-  checkPostViewAccess,
+  canViewPostVisibility,
   normalizePostVisibility,
 } from '../lib/post-visibility';
-import { hasBlockBetween } from '../lib/safety';
+import { buildBidirectionalBlockFilter } from '../lib/safety';
 import type { AppEnv } from '../types';
-import { getSessionUser } from './auth';
+import { getSessionModerationListGate, getSessionUser } from './auth';
 
 export const MAX_COLLECTIONS_PER_USER = 20;
 export const MIN_COLLECTION_NAME_LENGTH = 1;
@@ -148,19 +148,28 @@ function buildTouchCollectionStatement(
     .bind(updatedAt, collectionId, ownerId);
 }
 
-async function countCollectionItems(
+interface PostCollectionCheckRow {
+  id: string;
+  author_id: string;
+  visibility?: string | null;
+  already_bookmarked: number;
+  already_in_collection: number;
+  is_blocked: number;
+  viewer_follows_author: number;
+  viewer_is_mentioned: number;
+}
+
+function buildCountCollectionItemsStatement(
   db: D1Database,
   collectionId: string,
-): Promise<number> {
-  const row = await db
+): D1PreparedStatement {
+  return db
     .prepare(
       `SELECT COUNT(*) AS cnt
        ${VALID_COLLECTION_ITEMS_FROM_SQL}
        WHERE bci.collection_id = ?`,
     )
-    .bind(collectionId)
-    .first<{ cnt: number }>();
-  return Number(row?.cnt ?? 0);
+    .bind(collectionId);
 }
 
 async function getOwnedCollection(
@@ -444,79 +453,170 @@ bookmarkCollectionRoutes.post('/:id/items', async (c) => {
   }
 
   const collectionId = c.req.param('id').trim();
-  const owned = await getOwnedCollection(c.env.DB, collectionId, user.id);
-  if (!owned.ok) {
-    return c.json({ error: owned.error }, owned.status);
-  }
-
   const body = await c.req.json<{ postId?: unknown }>().catch(() => null);
   const postId =
     body && typeof body.postId === 'string' ? body.postId.trim() : '';
   if (!postId) {
+    const owned = await getOwnedCollection(c.env.DB, collectionId, user.id);
+    if (!owned.ok) {
+      return c.json({ error: owned.error }, owned.status);
+    }
     return c.json({ error: '请提供有效的动态 ID' }, 400);
   }
 
-  const [postRow, existingBookmark, existingItem] = await Promise.all([
+  const blockFilter = buildBidirectionalBlockFilter(
+    'p.author_id',
+    user.id,
+    getSessionModerationListGate(user),
+  );
+  const [collectionRes, postRes] = await c.env.DB.batch([
     c.env.DB.prepare(
-      'SELECT id, author_id, visibility FROM posts WHERE id = ? LIMIT 1',
-    )
-      .bind(postId)
-      .first<{ id: string; author_id: string; visibility?: string | null }>(),
+      `SELECT ${COLLECTION_BASE_SELECT_COLUMNS}
+       FROM bookmark_collections bc
+       WHERE bc.id = ?
+       LIMIT 1`,
+    ).bind(collectionId),
     c.env.DB.prepare(
-      'SELECT 1 AS ok FROM post_bookmarks WHERE post_id = ? AND user_id = ? LIMIT 1',
-    )
-      .bind(postId, user.id)
-      .first<{ ok: number }>(),
-    c.env.DB.prepare(
-      'SELECT 1 AS ok FROM bookmark_collection_items WHERE collection_id = ? AND post_id = ? LIMIT 1',
-    )
-      .bind(collectionId, postId)
-      .first<{ ok: number }>(),
+      `SELECT
+         p.id,
+         p.author_id,
+         p.visibility,
+         EXISTS (
+           SELECT 1 FROM post_bookmarks pb
+           WHERE pb.post_id = p.id AND pb.user_id = ?
+         ) AS already_bookmarked,
+         EXISTS (
+           SELECT 1 FROM bookmark_collection_items bci
+           WHERE bci.collection_id = ? AND bci.post_id = p.id
+         ) AS already_in_collection,
+         CASE
+           WHEN p.author_id != ? AND NOT (${blockFilter.clauses.join(' AND ')})
+           THEN 1 ELSE 0
+         END AS is_blocked,
+         CASE
+           WHEN p.author_id != ? AND p.visibility = 'followers' THEN EXISTS (
+             SELECT 1 FROM user_follows uf
+             WHERE uf.follower_id = ? AND uf.following_id = p.author_id
+           )
+           ELSE 0
+         END AS viewer_follows_author,
+         CASE
+           WHEN p.author_id != ? AND p.visibility = 'followers' THEN EXISTS (
+             SELECT 1 FROM post_mentions pm
+             WHERE pm.post_id = p.id AND pm.mentioned_user_id = ?
+           )
+           ELSE 0
+         END AS viewer_is_mentioned
+       FROM posts p
+       WHERE p.id = ?
+       LIMIT 1`,
+    ).bind(
+      user.id,
+      collectionId,
+      user.id,
+      ...blockFilter.params,
+      user.id,
+      user.id,
+      user.id,
+      user.id,
+      postId,
+    ),
   ]);
 
+  const collectionRow = collectionRes.results?.[0] as
+    | BookmarkCollectionRow
+    | undefined;
+  if (!collectionRow) {
+    return c.json({ error: '收藏夹不存在' }, 404);
+  }
+  if (collectionRow.owner_id !== user.id) {
+    return c.json({ error: '无权访问或修改他人的私密收藏夹' }, 403);
+  }
+
+  const postRow = postRes.results?.[0] as PostCollectionCheckRow | undefined;
   if (!postRow) {
     return c.json({ error: '动态不存在' }, 404);
   }
 
   if (postRow.author_id !== user.id) {
     const visibility = normalizePostVisibility(postRow.visibility);
-    const [blocked, canView] = await Promise.all([
-      hasBlockBetween(c.env.DB, user.id, postRow.author_id),
-      visibility === 'followers'
-        ? checkPostViewAccess(c.env.DB, {
-            postId: postRow.id,
-            postAuthorId: postRow.author_id,
-            visibility,
-            viewerId: user.id,
-          })
-        : Promise.resolve(true),
-    ]);
+    const canView = canViewPostVisibility({
+      visibility,
+      postAuthorId: postRow.author_id,
+      viewerId: user.id,
+      viewerFollowsAuthor: Boolean(postRow.viewer_follows_author),
+      viewerIsMentioned: Boolean(postRow.viewer_is_mentioned),
+    });
     if (!canView) {
       return c.json({ error: '动态不存在' }, 404);
     }
-    if (blocked) {
+    if (postRow.is_blocked) {
       return c.json({ error: '由于拉黑关系，无法收藏该动态' }, 403);
     }
   }
 
+  const alreadyBookmarked = Boolean(postRow.already_bookmarked);
+  const alreadyInCollection = Boolean(postRow.already_in_collection);
+
+  if (alreadyInCollection && alreadyBookmarked) {
+    return c.json({
+      ok: true,
+      added: false,
+      autoBookmarked: false,
+      itemsCount: Number(collectionRow.items_count ?? 0),
+    });
+  }
+
   const now = new Date().toISOString();
+  const writeStatements: D1PreparedStatement[] = [];
+  let bookmarkInsertIdx = -1;
+  let bookmarkCountIdx = -1;
+
+  if (!alreadyBookmarked) {
+    bookmarkInsertIdx = writeStatements.length;
+    writeStatements.push(
+      c.env.DB.prepare(
+        'INSERT OR IGNORE INTO post_bookmarks (post_id, user_id, created_at) VALUES (?, ?, ?)',
+      ).bind(postId, user.id, now),
+    );
+  }
+
+  if (!alreadyInCollection) {
+    writeStatements.push(
+      c.env.DB.prepare(
+        `INSERT OR IGNORE INTO bookmark_collection_items (collection_id, post_id, user_id, added_at)
+         VALUES (?, ?, ?, ?)`,
+      ).bind(collectionId, postId, user.id, now),
+      buildTouchCollectionStatement(c.env.DB, collectionId, user.id, now),
+    );
+  }
+
+  if (!alreadyBookmarked) {
+    bookmarkCountIdx = writeStatements.length;
+    writeStatements.push(
+      c.env.DB.prepare(
+        'SELECT COUNT(*) AS cnt FROM post_bookmarks WHERE post_id = ?',
+      ).bind(postId),
+    );
+  }
+
+  const collectionCountIdx = writeStatements.length;
+  writeStatements.push(
+    buildCountCollectionItemsStatement(c.env.DB, collectionId),
+  );
+
+  const writeResults = await c.env.DB.batch(writeStatements);
+
   let autoBookmarked = false;
   let bookmarksCount: number | undefined;
 
-  if (!existingBookmark?.ok) {
-    const insBookmark = await c.env.DB.prepare(
-      'INSERT OR IGNORE INTO post_bookmarks (post_id, user_id, created_at) VALUES (?, ?, ?)',
-    )
-      .bind(postId, user.id, now)
-      .run();
-
-    if (insBookmark.meta?.changes && insBookmark.meta.changes > 0) {
+  if (bookmarkInsertIdx >= 0) {
+    const insBookmark = writeResults[bookmarkInsertIdx];
+    if (insBookmark?.meta?.changes && insBookmark.meta.changes > 0) {
       autoBookmarked = true;
-      const countRow = await c.env.DB.prepare(
-        'SELECT COUNT(*) AS cnt FROM post_bookmarks WHERE post_id = ?',
-      )
-        .bind(postId)
-        .first<{ cnt: number }>();
+      const countRow = writeResults[bookmarkCountIdx]?.results?.[0] as
+        | { cnt: number }
+        | undefined;
       bookmarksCount = Math.max(0, Number(countRow?.cnt ?? 0));
 
       await c.env.DB.batch([
@@ -537,29 +637,14 @@ bookmarkCollectionRoutes.post('/:id/items', async (c) => {
     }
   }
 
-  if (existingItem?.ok) {
-    return c.json({
-      ok: true,
-      added: false,
-      autoBookmarked,
-      itemsCount: Number(owned.collection.items_count ?? 0),
-      ...(bookmarksCount !== undefined ? { bookmarksCount } : {}),
-    });
-  }
-
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT OR IGNORE INTO bookmark_collection_items (collection_id, post_id, user_id, added_at)
-       VALUES (?, ?, ?, ?)`,
-    ).bind(collectionId, postId, user.id, now),
-    buildTouchCollectionStatement(c.env.DB, collectionId, user.id, now),
-  ]);
-
-  const itemsCount = await countCollectionItems(c.env.DB, collectionId);
+  const itemsCountRow = writeResults[collectionCountIdx]?.results?.[0] as
+    | { cnt: number }
+    | undefined;
+  const itemsCount = Number(itemsCountRow?.cnt ?? 0);
 
   return c.json({
     ok: true,
-    added: true,
+    added: !alreadyInCollection,
     autoBookmarked,
     itemsCount,
     ...(bookmarksCount !== undefined ? { bookmarksCount } : {}),
@@ -585,15 +670,18 @@ bookmarkCollectionRoutes.delete('/:id/items/:postId', async (c) => {
   }
 
   const now = new Date().toISOString();
-  const [deleteRes] = await c.env.DB.batch([
+  const [deleteRes, , countRes] = await c.env.DB.batch([
     c.env.DB.prepare(
       'DELETE FROM bookmark_collection_items WHERE collection_id = ? AND post_id = ? AND user_id = ?',
     ).bind(collectionId, postId, user.id),
     buildTouchCollectionStatement(c.env.DB, collectionId, user.id, now),
+    buildCountCollectionItemsStatement(c.env.DB, collectionId),
   ]);
 
   const removed = Number(deleteRes.meta?.changes ?? 0) > 0;
-  const itemsCount = await countCollectionItems(c.env.DB, collectionId);
+  const itemsCount = Number(
+    (countRes.results?.[0] as { cnt: number } | undefined)?.cnt ?? 0,
+  );
 
   return c.json({
     ok: true,
