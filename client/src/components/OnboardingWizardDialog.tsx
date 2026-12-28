@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { DialogLoadingFallback } from '@/components/ResilienceFallbacks';
 import { StarterPackSelector } from '@/components/StarterPackSelector';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
@@ -91,6 +92,125 @@ export function buildOnboardingTopicCandidates(
   return result;
 }
 
+export interface PersistOnboardingAvatarDeps {
+  uploadImage: (file: File) => Promise<{ url: string }>;
+  updateProfile: (payload: {
+    avatarUrl: string;
+  }) => Promise<{ ok: true; user: UserProfile }>;
+}
+
+export type PersistOnboardingAvatarOutcome =
+  | { ok: true; user: UserProfile; avatarUrl: string }
+  | {
+      ok: false;
+      stage: 'upload' | 'save';
+      error: string;
+      uploadedUrl?: string;
+    };
+
+export async function uploadAndPersistOnboardingAvatar(
+  croppedFile: File,
+  deps: PersistOnboardingAvatarDeps = { uploadImage, updateProfile },
+): Promise<PersistOnboardingAvatarOutcome> {
+  let uploadedUrl = '';
+  try {
+    const uploaded = await deps.uploadImage(croppedFile);
+    uploadedUrl = uploaded.url;
+  } catch (err) {
+    return {
+      ok: false,
+      stage: 'upload',
+      error:
+        err instanceof ApiError
+          ? err.message
+          : '头像上传失败，你可重试或直接跳过此步',
+    };
+  }
+
+  try {
+    const res = await deps.updateProfile({ avatarUrl: uploadedUrl });
+    return {
+      ok: true,
+      user: res.user,
+      avatarUrl: res.user.avatarUrl || uploadedUrl,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      stage: 'save',
+      uploadedUrl,
+      error:
+        err instanceof ApiError
+          ? `头像已上传，但保存失败：${err.message}`
+          : '头像已上传，但保存失败，请点击重试或重新上传',
+    };
+  }
+}
+
+export interface TopicFollowBatchOutcome {
+  followedTags: string[];
+  nextFollowedTopics: string[];
+  nextSelectedTopics: string[];
+  failedTopics: string[];
+  shouldAdvance: boolean;
+}
+
+export async function submitOnboardingTopicsBatch(options: {
+  selectedTopics: ReadonlyArray<string>;
+  alreadyFollowedTopics: ReadonlyArray<string>;
+  followTopicFn?: (tag: string) => Promise<{ tag?: string }>;
+}): Promise<TopicFollowBatchOutcome> {
+  const followedSet = new Set(options.alreadyFollowedTopics);
+  const pendingTopics = options.selectedTopics.filter(
+    (tag) => !followedSet.has(tag),
+  );
+  if (pendingTopics.length === 0) {
+    return {
+      followedTags: [],
+      nextFollowedTopics: Array.from(followedSet),
+      nextSelectedTopics: [],
+      failedTopics: [],
+      shouldAdvance: true,
+    };
+  }
+
+  const followFn = options.followTopicFn ?? followTopic;
+  const results = await Promise.allSettled(
+    pendingTopics.map((tag) => followFn(tag)),
+  );
+
+  const followedTags: string[] = [];
+  const succeededRequestedSet = new Set<string>();
+  const failedTopics: string[] = [];
+
+  results.forEach((result, index) => {
+    const requestedTag = pendingTopics[index];
+    if (result.status === 'fulfilled') {
+      const canonicalTag = result.value.tag || requestedTag;
+      followedTags.push(canonicalTag);
+      succeededRequestedSet.add(requestedTag);
+      followedSet.add(requestedTag);
+      if (canonicalTag) {
+        followedSet.add(canonicalTag);
+      }
+    } else {
+      failedTopics.push(requestedTag);
+    }
+  });
+
+  const nextSelectedTopics = pendingTopics.filter(
+    (tag) => !succeededRequestedSet.has(tag),
+  );
+
+  return {
+    followedTags,
+    nextFollowedTopics: Array.from(followedSet),
+    nextSelectedTopics,
+    failedTopics,
+    shouldAdvance: !(followedTags.length === 0 && failedTopics.length > 0),
+  };
+}
+
 interface OnboardingWizardDialogProps {
   open: boolean;
   user: UserProfile | null;
@@ -130,6 +250,10 @@ export function OnboardingWizardDialog({
   const [cropSrc, setCropSrc] = React.useState<string | null>(null);
   const [cropFileName, setCropFileName] = React.useState('avatar.png');
   const [uploadingAvatar, setUploadingAvatar] = React.useState(false);
+  const [avatarSaved, setAvatarSaved] = React.useState(false);
+  const [pendingAvatarUrl, setPendingAvatarUrl] = React.useState<string | null>(
+    null,
+  );
   const [savingProfile, setSavingProfile] = React.useState(false);
   const [profileError, setProfileError] = React.useState<string | null>(null);
 
@@ -139,9 +263,19 @@ export function OnboardingWizardDialog({
   const [topicsLoading, setTopicsLoading] = React.useState(false);
   const [topicsFallbackNotice, setTopicsFallbackNotice] = React.useState(false);
   const [selectedTopics, setSelectedTopics] = React.useState<string[]>([]);
+  const [followedTopics, setFollowedTopics] = React.useState<string[]>([]);
+  const [failedTopics, setFailedTopics] = React.useState<string[]>([]);
+  const [topicSubmitError, setTopicSubmitError] = React.useState<string | null>(
+    null,
+  );
   const [submittingTopics, setSubmittingTopics] = React.useState(false);
   const topicsLoadedRef = React.useRef(false);
   const wasOpenRef = React.useRef(false);
+
+  const followedTopicSet = React.useMemo(
+    () => new Set(followedTopics),
+    [followedTopics],
+  );
 
   React.useEffect(() => {
     if (open && !wasOpenRef.current && user) {
@@ -149,8 +283,13 @@ export function OnboardingWizardDialog({
       setNickname(user.nickname);
       setBio(user.bio ?? '');
       setAvatarUrl(user.avatarUrl ?? '');
+      setAvatarSaved(false);
+      setPendingAvatarUrl(null);
       setProfileError(null);
       setSelectedTopics([]);
+      setFollowedTopics([]);
+      setFailedTopics([]);
+      setTopicSubmitError(null);
       setTopicsFallbackNotice(false);
       topicsLoadedRef.current = false;
     } else if (!open && wasOpenRef.current) {
@@ -204,6 +343,8 @@ export function OnboardingWizardDialog({
     const file = e.target.files?.[0];
     if (!file) return;
     setProfileError(null);
+    setAvatarSaved(false);
+    setPendingAvatarUrl(null);
     if (cropSrc) {
       URL.revokeObjectURL(cropSrc);
     }
@@ -219,18 +360,48 @@ export function OnboardingWizardDialog({
     setCropSrc(null);
   };
 
-  const handleCroppedAvatar = async (croppedFile: File) => {
+  const handleRetryPersistAvatar = async (targetUrl: string) => {
     setUploadingAvatar(true);
     setProfileError(null);
     try {
-      const uploaded = await uploadImage(croppedFile);
-      setAvatarUrl(uploaded.url);
+      const res = await updateProfile({ avatarUrl: targetUrl });
+      setAvatarUrl(res.user.avatarUrl || targetUrl);
+      setPendingAvatarUrl(null);
+      setAvatarSaved(true);
+      onProfileUpdated(res.user);
+      onToast?.('头像已保存', 'success');
     } catch (err) {
+      setAvatarSaved(false);
       setProfileError(
         err instanceof ApiError
-          ? err.message
-          : '头像上传失败，你可重试或直接跳过此步',
+          ? `头像已上传，但保存失败：${err.message}`
+          : '头像已上传，但保存失败，请点击重试或重新上传',
       );
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
+  const handleCroppedAvatar = async (croppedFile: File) => {
+    setUploadingAvatar(true);
+    setProfileError(null);
+    setAvatarSaved(false);
+    setPendingAvatarUrl(null);
+    try {
+      const outcome = await uploadAndPersistOnboardingAvatar(croppedFile);
+      if (outcome.ok) {
+        setAvatarUrl(outcome.avatarUrl);
+        setAvatarSaved(true);
+        setPendingAvatarUrl(null);
+        onProfileUpdated(outcome.user);
+        onToast?.('头像已保存', 'success');
+      } else {
+        setAvatarSaved(false);
+        if (outcome.stage === 'save' && outcome.uploadedUrl) {
+          setPendingAvatarUrl(outcome.uploadedUrl);
+        }
+        setProfileError(outcome.error);
+      }
     } finally {
       setUploadingAvatar(false);
     }
@@ -288,53 +459,70 @@ export function OnboardingWizardDialog({
   };
 
   const handleToggleTopic = (tag: string) => {
+    if (followedTopicSet.has(tag)) {
+      return;
+    }
     setSelectedTopics((prev) =>
       prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag],
     );
+    setFailedTopics((prev) => prev.filter((item) => item !== tag));
+    setTopicSubmitError(null);
   };
 
   const handleFollowTopicsAndNext = async () => {
     if (submittingTopics) return;
-    if (selectedTopics.length === 0) {
+    const pendingTopics = selectedTopics.filter(
+      (tag) => !followedTopicSet.has(tag),
+    );
+    if (pendingTopics.length === 0) {
+      setTopicSubmitError(null);
       setStep(3);
       return;
     }
 
     setSubmittingTopics(true);
+    setTopicSubmitError(null);
     try {
-      const results = await Promise.allSettled(
-        selectedTopics.map((tag) => followTopic(tag)),
-      );
-      const followedTags: string[] = [];
-      let failedCount = 0;
-
-      results.forEach((result, index) => {
-        if (result.status === 'fulfilled') {
-          followedTags.push(result.value.tag || selectedTopics[index]);
-        } else {
-          failedCount += 1;
-        }
+      const outcome = await submitOnboardingTopicsBatch({
+        selectedTopics: pendingTopics,
+        alreadyFollowedTopics: followedTopics,
       });
 
-      if (followedTags.length > 0) {
-        onTopicsFollowed?.(followedTags);
+      setFollowedTopics(outcome.nextFollowedTopics);
+      setSelectedTopics(outcome.nextSelectedTopics);
+      setFailedTopics(outcome.failedTopics);
+
+      if (outcome.followedTags.length > 0) {
+        onTopicsFollowed?.(outcome.followedTags);
       }
 
-      if (followedTags.length > 0 && failedCount > 0) {
+      if (outcome.followedTags.length > 0 && outcome.failedTopics.length > 0) {
+        setTopicSubmitError(
+          `有 ${outcome.failedTopics.length} 个话题关注失败（${outcome.failedTopics.join('、')}），可重试或直接跳过`,
+        );
         onToast?.(
-          `已关注 ${followedTags.length} 个话题，${failedCount} 个话题关注失败`,
+          `已关注 ${outcome.followedTags.length} 个话题，${outcome.failedTopics.length} 个话题关注失败`,
           'info',
         );
-      } else if (followedTags.length > 0) {
-        onToast?.(`已关注 ${followedTags.length} 个兴趣话题`, 'success');
-      } else if (failedCount > 0) {
+      } else if (outcome.followedTags.length > 0) {
+        setTopicSubmitError(null);
         onToast?.(
-          `有 ${failedCount} 个话题关注失败，可稍后在话题广场重试`,
+          `已关注 ${outcome.followedTags.length} 个兴趣话题`,
+          'success',
+        );
+      } else if (outcome.failedTopics.length > 0) {
+        setTopicSubmitError(
+          `有 ${outcome.failedTopics.length} 个话题关注失败，请重试或点击「跳过此步」继续`,
+        );
+        onToast?.(
+          `有 ${outcome.failedTopics.length} 个话题关注失败，请重试或跳过此步`,
           'error',
         );
       }
 
-      setStep(3);
+      if (outcome.shouldAdvance) {
+        setStep(3);
+      }
     } finally {
       setSubmittingTopics(false);
     }
@@ -448,6 +636,15 @@ export function OnboardingWizardDialog({
                       <p className="truncate text-xs text-ink-muted">
                         {user?.email}
                       </p>
+                      {avatarSaved && (
+                        <p
+                          data-testid="onboarding-avatar-saved-notice"
+                          className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-success-fg"
+                        >
+                          <Check className="h-3 w-3 shrink-0" />
+                          <span>头像已保存</span>
+                        </p>
+                      )}
                     </div>
                   </div>
                   <label
@@ -525,7 +722,29 @@ export function OnboardingWizardDialog({
                 />
               </div>
 
-              {profileError && <Banner variant="danger">{profileError}</Banner>}
+              {profileError && (
+                <Banner
+                  variant="danger"
+                  action={
+                    pendingAvatarUrl ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="onboarding-avatar-retry-btn"
+                        disabled={uploadingAvatar || savingProfile}
+                        onClick={() =>
+                          void handleRetryPersistAvatar(pendingAvatarUrl)
+                        }
+                      >
+                        重试保存
+                      </Button>
+                    ) : undefined
+                  }
+                >
+                  {profileError}
+                </Banner>
+              )}
 
               <div className="flex items-center justify-between gap-2 pt-1">
                 <Button
@@ -568,6 +787,29 @@ export function OnboardingWizardDialog({
                 </Banner>
               )}
 
+              {topicSubmitError && (
+                <Banner
+                  variant="danger"
+                  data-testid="onboarding-topics-error"
+                  action={
+                    selectedTopics.length > 0 ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="onboarding-topics-retry-btn"
+                        disabled={submittingTopics}
+                        onClick={() => void handleFollowTopicsAndNext()}
+                      >
+                        重试
+                      </Button>
+                    ) : undefined
+                  }
+                >
+                  {topicSubmitError}
+                </Banner>
+              )}
+
               {topicsLoading ? (
                 <div
                   className="grid grid-cols-2 gap-2 sm:grid-cols-3"
@@ -586,29 +828,44 @@ export function OnboardingWizardDialog({
                   data-testid="onboarding-topics-grid"
                 >
                   {topicCandidates.map((item) => {
-                    const isSelected = selectedTopics.includes(item.tag);
+                    const isFollowed = followedTopicSet.has(item.tag);
+                    const isSelected =
+                      !isFollowed && selectedTopics.includes(item.tag);
+                    const isFailed =
+                      !isFollowed && failedTopics.includes(item.tag);
                     return (
                       <button
                         key={item.tag}
                         type="button"
-                        aria-pressed={isSelected}
+                        aria-pressed={isFollowed || isSelected}
+                        data-followed={isFollowed ? 'true' : undefined}
+                        data-failed={isFailed ? 'true' : undefined}
                         data-testid={`onboarding-topic-chip-${item.tag}`}
-                        disabled={submittingTopics}
+                        disabled={submittingTopics || isFollowed}
                         onClick={() => handleToggleTopic(item.tag)}
                         className={cn(
                           'inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition',
-                          isSelected
-                            ? 'border-accent bg-accent text-accent-foreground shadow-sm'
-                            : 'border-line-strong bg-surface text-ink-secondary hover:border-accent/50 hover:bg-surface-subtle hover:text-ink-primary',
+                          isFollowed
+                            ? 'cursor-default border-success-border/60 bg-success-bg/75 text-success-fg'
+                            : isSelected
+                              ? isFailed
+                                ? 'border-danger-border bg-accent text-accent-foreground shadow-sm ring-1 ring-danger-border/60'
+                                : 'border-accent bg-accent text-accent-foreground shadow-sm'
+                              : 'border-line-strong bg-surface text-ink-secondary hover:border-accent/50 hover:bg-surface-subtle hover:text-ink-primary',
                         )}
                       >
-                        {isSelected ? (
+                        {isFollowed || isSelected ? (
                           <Check className="h-3.5 w-3.5 shrink-0" />
                         ) : (
                           <Hash className="h-3.5 w-3.5 shrink-0 opacity-70" />
                         )}
                         <span>{item.tag}</span>
-                        {typeof item.postsCount === 'number' &&
+                        {isFollowed ? (
+                          <span className="text-[10px] font-medium opacity-85">
+                            已关注
+                          </span>
+                        ) : (
+                          typeof item.postsCount === 'number' &&
                           item.postsCount > 0 && (
                             <span
                               className={cn(
@@ -620,7 +877,8 @@ export function OnboardingWizardDialog({
                             >
                               {item.postsCount}
                             </span>
-                          )}
+                          )
+                        )}
                       </button>
                     );
                   })}
@@ -629,8 +887,10 @@ export function OnboardingWizardDialog({
 
               <p className="text-xs text-ink-muted">
                 {selectedTopics.length > 0
-                  ? `已选择 ${selectedTopics.length} 个兴趣话题，点击下方按钮即可批量关注。`
-                  : '至少选择 1 个感兴趣的话题，或点击「跳过此步」直接浏览入门包。'}
+                  ? `已选择 ${selectedTopics.length} 个兴趣话题${followedTopics.length > 0 ? `（已关注 ${followedTopics.length} 个）` : ''}，点击下方按钮即可批量关注。`
+                  : followedTopics.length > 0
+                    ? `已关注 ${followedTopics.length} 个兴趣话题，可继续选择其他话题或直接进入下一步。`
+                    : '至少选择 1 个感兴趣的话题，或点击「跳过此步」直接浏览入门包。'}
               </p>
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-3">
@@ -661,7 +921,11 @@ export function OnboardingWizardDialog({
                     variant="gradient"
                     size="sm"
                     data-testid="onboarding-step2-next-btn"
-                    disabled={submittingTopics || selectedTopics.length === 0}
+                    disabled={
+                      submittingTopics ||
+                      (selectedTopics.length === 0 &&
+                        followedTopics.length === 0)
+                    }
                     onClick={handleFollowTopicsAndNext}
                   >
                     {submittingTopics ? (
@@ -669,9 +933,17 @@ export function OnboardingWizardDialog({
                         <Loader2 className="h-4 w-4 animate-spin" />
                         关注中...
                       </>
+                    ) : selectedTopics.length === 0 &&
+                      followedTopics.length > 0 ? (
+                      <>
+                        继续下一步
+                        <ArrowRight className="h-4 w-4" />
+                      </>
                     ) : (
                       <>
-                        关注所选并下一步
+                        {failedTopics.length > 0 && topicSubmitError
+                          ? '重试关注所选'
+                          : '关注所选并下一步'}
                         {selectedTopics.length > 0
                           ? ` (${selectedTopics.length})`
                           : ''}
@@ -733,7 +1005,7 @@ export function OnboardingWizardDialog({
       </Dialog>
 
       {Boolean(cropSrc) && (
-        <React.Suspense fallback={null}>
+        <React.Suspense fallback={<DialogLoadingFallback />}>
           <ImageCropDialog
             open={Boolean(cropSrc)}
             imageSrc={cropSrc}

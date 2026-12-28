@@ -58,6 +58,7 @@
     "tests/moderation-list-shared-hooks.test.ts",
     "tests/muted-words-detail-and-quote-ui.test.ts",
     "tests/notification-preferences-queue.test.ts",
+    "tests/onboarding-wizard-resilience.test.ts",
     "tests/pinned-posts-ux-helpers.test.ts",
     "tests/poll-timer.test.ts",
     "tests/post-actions-optimistic.test.ts",
