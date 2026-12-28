@@ -9,6 +9,7 @@ import {
   buildHasBlockBetweenStatement,
   hasBlockBetween,
 } from '../lib/safety';
+import { GUEST_VISIBLE_USER_CLAUSE } from '../lib/user-visibility';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
 
@@ -289,11 +290,16 @@ function serializeList(
   return base;
 }
 
-const LIST_BASE_SELECT_COLUMNS = `
+function buildListBaseSelectColumns(isAuthenticated: boolean): string {
+  const membersCountSubquery = isAuthenticated
+    ? '(SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id)'
+    : `(SELECT COUNT(*) FROM user_list_members ulm JOIN users mu ON mu.id = ulm.member_user_id WHERE ulm.list_id = ul.id AND ${GUEST_VISIBLE_USER_CLAUSE('mu')})`;
+  return `
   ul.id, ul.owner_id, ul.name, ul.description, ul.visibility, ul.is_pinned, ul.pin_order,
   ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
-  (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
+  ${membersCountSubquery} AS members_count,
   (SELECT COUNT(*) FROM user_list_subscriptions uls WHERE uls.list_id = ul.id) AS subscribers_count`;
+}
 
 const LIST_OWNER_JOIN_COLUMNS = `
   COALESCE(u.nickname, '社区用户') AS owner_nickname,
@@ -326,8 +332,9 @@ const NOT_BLOCKED_OWNER_CONDITION = `NOT EXISTS (
 function buildListWithOwnerSelect(
   includeSubscription: boolean,
   extraSelectColumns?: string,
+  isAuthenticated = includeSubscription,
 ): string {
-  return `SELECT ${LIST_BASE_SELECT_COLUMNS},
+  return `SELECT ${buildListBaseSelectColumns(isAuthenticated)},
           ${LIST_OWNER_JOIN_COLUMNS}${
             includeSubscription
               ? `,\n          ${LIST_SUBSCRIPTION_COLUMNS}`
@@ -454,7 +461,7 @@ async function getOwnedList(
 > {
   const row = await db
     .prepare(
-      `SELECT ${LIST_BASE_SELECT_COLUMNS}
+      `SELECT ${buildListBaseSelectColumns(true)}
        FROM user_lists ul
        WHERE ul.id = ?
        LIMIT 1`,
@@ -507,7 +514,7 @@ async function queryOwnedListsForUser(
 ): Promise<UserListRow[]> {
   const res = await db
     .prepare(
-      `SELECT ${LIST_BASE_SELECT_COLUMNS}
+      `SELECT ${buildListBaseSelectColumns(true)}
        FROM user_lists ul
        WHERE ul.owner_id = ?
        ORDER BY ul.is_pinned DESC, ul.pin_order ASC, ul.updated_at DESC, ul.created_at DESC`,
@@ -525,7 +532,7 @@ async function queryOwnedListsWithMembership(
 ): Promise<UserListRow[]> {
   const res = await db
     .prepare(
-      `SELECT ${LIST_BASE_SELECT_COLUMNS},
+      `SELECT ${buildListBaseSelectColumns(true)},
               CASE WHEN EXISTS (
                 SELECT 1 FROM user_list_members ulm2
                 WHERE ulm2.list_id = ul.id AND ulm2.member_user_id = ?
@@ -546,7 +553,7 @@ async function querySubscribedListsForUser(
 ): Promise<UserListRow[]> {
   const res = await db
     .prepare(
-      `SELECT ${LIST_BASE_SELECT_COLUMNS},
+      `SELECT ${buildListBaseSelectColumns(true)},
               ${LIST_OWNER_JOIN_COLUMNS},
               ${LIST_SUBSCRIPTION_COLUMNS}
        FROM user_list_subscriptions sub
@@ -1297,9 +1304,9 @@ listRoutes.get('/:id/members', async (c) => {
   const rawOffset = Number.parseInt(c.req.query('offset') || '', 10);
   const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
 
-  const memberLoggedOutClause = user
-    ? ''
-    : ' AND COALESCE(u.hide_from_logged_out, 0) = 0';
+  const memberVisibilityClause = user
+    ? "u.status = 'active'"
+    : GUEST_VISIBLE_USER_CLAUSE('u');
   const res = await c.env.DB.prepare(
     `SELECT u.id, u.nickname, u.avatar_seed,
             COALESCE(up.avatar_url, '') AS avatar_url,
@@ -1309,10 +1316,10 @@ listRoutes.get('/:id/members', async (c) => {
             COALESCE(oa.badge_label, '') AS official_badge,
             ulm.added_at
      FROM user_list_members ulm
-     JOIN users u ON u.id = ulm.member_user_id AND u.status = 'active'
+     JOIN users u ON u.id = ulm.member_user_id AND ${memberVisibilityClause}
      LEFT JOIN user_profiles up ON up.user_id = u.id
      LEFT JOIN official_accounts oa ON oa.user_id = u.id
-     WHERE ulm.list_id = ?${memberLoggedOutClause}
+     WHERE ulm.list_id = ?
      ORDER BY ulm.added_at DESC, u.id ASC
      LIMIT ? OFFSET ?`,
   )

@@ -45,6 +45,10 @@ import {
   resolveRelatedTopicsCandidateLimit,
 } from './topics';
 import {
+  GUEST_VISIBLE_USER_CLAUSE,
+  SEO_INDEXABLE_USER_CLAUSE,
+} from './user-visibility';
+import {
   isValidImageUrl,
   makeContentPreview,
   parseProfileLinksJson,
@@ -1373,7 +1377,12 @@ export async function buildPostSeoDocument(
       .prepare(
         `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
                 p.language, p.likes_count, p.comments_count,
-                (SELECT COUNT(*) FROM comments vc WHERE vc.post_id = p.id AND vc.hidden_by_author = 0) AS visible_comments_count,
+                (SELECT COUNT(*)
+                 FROM comments vc
+                 JOIN users cu ON cu.id = vc.author_id
+                 WHERE vc.post_id = p.id
+                   AND vc.hidden_by_author = 0
+                   AND ${GUEST_VISIBLE_USER_CLAUSE('cu')}) AS visible_comments_count,
                 p.created_at,
                 p.updated_at, p.edited_at, p.visibility, p.quoted_post_id,
                 qp.id AS quoted_id,
@@ -1420,8 +1429,7 @@ export async function buildPostSeoDocument(
          LEFT JOIN official_accounts coa ON coa.user_id = u.id
          WHERE c.post_id = ?
            AND c.hidden_by_author = 0
-           AND u.status = 'active'
-           AND COALESCE(u.hide_from_logged_out, 0) = 0
+           AND ${GUEST_VISIBLE_USER_CLAUSE('u')}
          ORDER BY c.created_at ASC, c.id ASC
          LIMIT 15`,
       )
@@ -1933,14 +1941,14 @@ export async function buildUserSeoDocument(
           `SELECT sp.id, sp.title, COALESCE(sp.description, '') AS description,
                   (SELECT COUNT(*)
                    FROM starter_pack_members spm
-                   JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+                   JOIN users mu ON mu.id = spm.member_user_id AND ${GUEST_VISIBLE_USER_CLAUSE('mu')}
                    WHERE spm.pack_id = sp.id) AS members_count
            FROM starter_packs sp
            WHERE sp.owner_id = ?
              AND EXISTS (
                SELECT 1
                FROM starter_pack_members spm
-               JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+               JOIN users mu ON mu.id = spm.member_user_id AND ${GUEST_VISIBLE_USER_CLAUSE('mu')}
                WHERE spm.pack_id = sp.id
              )
            ORDER BY sp.updated_at DESC, sp.created_at DESC, sp.id DESC
@@ -1960,7 +1968,7 @@ export async function buildUserSeoDocument(
           `SELECT ul.id, ul.name, COALESCE(ul.description, '') AS description,
                   (SELECT COUNT(*)
                    FROM user_list_members ulm
-                   JOIN users mu ON mu.id = ulm.member_user_id AND mu.status = 'active'
+                   JOIN users mu ON mu.id = ulm.member_user_id AND ${GUEST_VISIBLE_USER_CLAUSE('mu')}
                    WHERE ulm.list_id = ul.id) AS members_count
            FROM user_lists ul
            WHERE ul.owner_id = ?
@@ -1968,7 +1976,7 @@ export async function buildUserSeoDocument(
              AND EXISTS (
                SELECT 1
                FROM user_list_members ulm
-               JOIN users mu ON mu.id = ulm.member_user_id AND mu.status = 'active'
+               JOIN users mu ON mu.id = ulm.member_user_id AND ${GUEST_VISIBLE_USER_CLAUSE('mu')}
                WHERE ulm.list_id = ul.id
              )
            ORDER BY ul.updated_at DESC, ul.created_at DESC, ul.id DESC
@@ -3586,8 +3594,7 @@ export async function buildTopicsIndexSeoDocument(
              JOIN users u ON u.id = p.author_id
              WHERE pt.tag = ts.tag
                AND p.visibility = 'public'
-               AND u.status = 'active'
-               AND u.hide_from_logged_out = 0
+               AND ${SEO_INDEXABLE_USER_CLAUSE('u')}
            )
          ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC`,
       )

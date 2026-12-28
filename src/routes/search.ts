@@ -6,6 +6,7 @@ import type {
 import { type Context, Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { USER_SESSION_VAULT_COOKIE } from '../lib/cookies';
+import { GUEST_VISIBLE_USER_CLAUSE } from '../lib/user-visibility';
 import { escapeSqlLike } from '../lib/validation';
 import type { AppEnv } from '../types';
 import { getSessionUser, getSessionUserForFeed } from './auth';
@@ -830,6 +831,7 @@ function preparePublicListsSearchPlan(
        member_counts AS (
          SELECT ulm.list_id, COUNT(*) AS cnt
          FROM user_list_members ulm
+         CROSS JOIN users mu ON mu.id = ulm.member_user_id AND ${viewerId ? "mu.status = 'active'" : GUEST_VISIBLE_USER_CLAUSE('mu')}
          WHERE ulm.list_id IN (SELECT id FROM matched_lists)
          GROUP BY ulm.list_id
        ),
@@ -991,6 +993,9 @@ function prepareStarterPacksSearchPlan(
       OR LOWER(COALESCE(sp.description, '')) LIKE ? ESCAPE '\\'
     )`;
   const baseWhereParams = [...blockParams, likePattern, likePattern];
+  const memberVisibilityClause = viewerId
+    ? "mu.status = 'active'"
+    : GUEST_VISIBLE_USER_CLAUSE('mu');
 
   const countStmt = db
     .prepare(
@@ -1001,7 +1006,7 @@ function prepareStarterPacksSearchPlan(
          AND EXISTS (
            SELECT 1
            FROM starter_pack_members spm
-           CROSS JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+           CROSS JOIN users mu ON mu.id = spm.member_user_id AND ${memberVisibilityClause}
            WHERE spm.pack_id = sp.id
          )`,
     )
@@ -1034,7 +1039,7 @@ function prepareStarterPacksSearchPlan(
        active_member_counts AS (
          SELECT spm.pack_id, COUNT(*) AS members_count
          FROM starter_pack_members spm
-         CROSS JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+         CROSS JOIN users mu ON mu.id = spm.member_user_id AND ${memberVisibilityClause}
          WHERE spm.pack_id IN (SELECT id FROM matched_packs)
          GROUP BY spm.pack_id
        ),

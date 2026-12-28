@@ -203,6 +203,7 @@ import {
   serializeMutedWordRow,
 } from '../lib/safety';
 import { parsePostSearchQuery } from '../lib/search-query';
+import { GUEST_VISIBLE_USER_CLAUSE } from '../lib/user-visibility';
 import {
   isValidImageUrl,
   mergePostTags,
@@ -472,7 +473,10 @@ function buildCommentHydrationStatements(
         options?.nowIso,
         options?.moderationListGate,
       )
-    : null;
+    : {
+        clauses: [GUEST_VISIBLE_USER_CLAUSE('u')],
+        params: [],
+      };
   if (replySafety && viewerUserId && options?.viewerHasActiveMutedWords) {
     const mutedWords = buildCommentMutedWordsFilter(
       'r',
@@ -692,7 +696,10 @@ function buildTopLevelCommentStatements({
         nowIso,
         moderationListGate,
       )
-    : null;
+    : {
+        clauses: [GUEST_VISIBLE_USER_CLAUSE('u')],
+        params: [],
+      };
   if (commentSafety && viewerId && viewerHasActiveMutedWords) {
     const mutedWords = buildCommentMutedWordsFilter('c', viewerId, nowIso);
     commentSafety.clauses.push(...mutedWords.clauses);
@@ -840,12 +847,15 @@ function buildTopLevelCommentStatements({
 
   const commentsStmt = db.prepare(commentsSql).bind(...commentsParams);
 
+  const totalCommentsAuthorJoinSql = viewerId
+    ? ''
+    : '\n       JOIN users u ON u.id = c.author_id';
   const totalCommentsStmt = db
     .prepare(
       `SELECT
          COALESCE(SUM(CASE WHEN c.hidden_by_author = 0 THEN 1 ELSE 0 END), 0) AS visible_total,
          COALESCE(SUM(CASE WHEN c.hidden_by_author = 1 THEN 1 ELSE 0 END), 0) AS hidden_total
-       FROM comments c
+       FROM comments c${totalCommentsAuthorJoinSql}
        WHERE c.post_id = ?${commentSafetySql}`,
     )
     .bind(postId, ...commentSafetyParams);
@@ -4103,7 +4113,10 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
         nowIso,
         moderationListGate,
       )
-    : null;
+    : {
+        clauses: [GUEST_VISIBLE_USER_CLAUSE('u')],
+        params: [],
+      };
   if (commentSafety && user && viewerHasActiveMutedWords) {
     const mutedWords = buildCommentMutedWordsFilter('c', user.id, nowIso);
     commentSafety.clauses.push(...mutedWords.clauses);
@@ -4121,7 +4134,10 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
         nowIso,
         moderationListGate,
       )
-    : null;
+    : {
+        clauses: [GUEST_VISIBLE_USER_CLAUSE('ru')],
+        params: [],
+      };
   if (replySafety && user && viewerHasActiveMutedWords) {
     const mutedWords = buildCommentMutedWordsFilter('r', user.id, nowIso);
     replySafety.clauses.push(...mutedWords.clauses);
@@ -4131,6 +4147,9 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
     ? ` AND ${replySafety.clauses.join(' AND ')}`
     : '';
   const replySafetyParams = replySafety ? replySafety.params : [];
+  const replyAuthorJoinSql = user
+    ? ''
+    : '\n     JOIN users ru ON ru.id = r.author_id';
 
   const postExistsStmt = c.env.DB.prepare(
     `SELECT p.id, p.author_id, p.visibility, COALESCE(u.hide_from_logged_out, 0) AS author_hide_from_logged_out
@@ -4165,7 +4184,7 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
             CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
             COALESCE(oa.badge_label, '') AS author_official_badge,
             COALESCE(r.hidden_by_author, 0) AS target_reply_hidden_by_author
-     FROM comment_replies r
+     FROM comment_replies r${replyAuthorJoinSql}
      JOIN comments c ON c.id = r.comment_id AND c.post_id = r.post_id
      JOIN users u ON u.id = c.author_id
      LEFT JOIN user_profiles up ON up.user_id = u.id
