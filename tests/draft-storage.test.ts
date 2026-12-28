@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   addPendingCloudDeleteId,
+  applyCloudDraftSnapshotToLocalStore,
   clearPostDraft,
   contentContainsTag,
   DEFAULT_DRAFT_POLL_DURATION_SECONDS,
@@ -19,8 +20,10 @@ import {
   mergeCloudDraftsIntoLocalStore,
   normalizeInitialTag,
   POST_DRAFT_STORAGE_PREFIX,
+  POST_DRAFT_SYNC_EVENT,
   POST_DRAFTS_PENDING_DELETE_PREFIX,
   POST_DRAFTS_V2_STORAGE_PREFIX,
+  type PostDraftSyncDetail,
   readPendingCloudDeleteIds,
   readPostDraft,
   readPostDraftList,
@@ -55,10 +58,14 @@ class MemoryStorage implements Storage {
 function withMockWindow(
   storage: Storage | (() => Storage) | undefined,
   fn: () => void,
+  onDispatch?: (event: CustomEvent<PostDraftSyncDetail>) => void,
 ) {
   const originalWindow = (globalThis as Record<string, unknown>).window;
   const mockWindow: Record<string, unknown> = {
-    dispatchEvent: () => true,
+    dispatchEvent: (event: CustomEvent<PostDraftSyncDetail>) => {
+      onDispatch?.(event);
+      return true;
+    },
   };
   if (typeof storage === 'function') {
     Object.defineProperty(mockWindow, 'localStorage', {
@@ -777,4 +784,273 @@ test('persisted pending cloud delete queue: isolates by userId, blocks resurrect
     assert.ok(user2Key);
     assert.equal(storage.getItem(user2Key), null);
   });
+});
+
+test('deletePostDraftFromList: clears dangling activeDraftId in store, persisted storage, v1 mirror, and sync event', () => {
+  const storage = new MemoryStorage();
+  const events: CustomEvent<PostDraftSyncDetail>[] = [];
+
+  withMockWindow(
+    storage,
+    () => {
+      const userId = 'user-dangling-delete';
+      const v1Key = getPostDraftStorageKey(userId);
+      const v2Key = getPostDraftsV2StorageKey(userId);
+      assert.ok(v1Key && v2Key);
+
+      // Seed v2 storage with a dangling activeDraftId that does not exist in drafts
+      storage.setItem(
+        v2Key,
+        JSON.stringify({
+          version: 2,
+          activeDraftId: 'missing-draft-id',
+          drafts: [
+            {
+              id: 'draft-a',
+              content: '草稿 A',
+              dismissedImageUrls: [],
+              updatedAt: 1700000000002,
+            },
+            {
+              id: 'draft-b',
+              content: '草稿 B',
+              dismissedImageUrls: [],
+              updatedAt: 1700000000001,
+            },
+          ],
+        }),
+      );
+      storage.setItem(
+        v1Key,
+        JSON.stringify({
+          content: '残留镜像',
+          dismissedImageUrls: [],
+          updatedAt: 1700000000000,
+        }),
+      );
+
+      const deleted = deletePostDraftFromList(
+        userId,
+        'draft-a',
+        'tab-dangling-1',
+      );
+      assert.equal(deleted.ok, true);
+      assert.equal(deleted.deletedActive, false);
+      assert.equal(deleted.store.activeDraftId, null);
+      assert.deepEqual(
+        deleted.store.drafts.map((d) => d.id),
+        ['draft-b'],
+      );
+
+      // Persisted v2 store and v1 mirror must both reflect activeDraftId: null
+      const persistedRaw = storage.getItem(v2Key);
+      assert.ok(persistedRaw);
+      const persisted = JSON.parse(persistedRaw) as {
+        activeDraftId: string | null;
+        drafts: Array<{ id: string }>;
+      };
+      assert.equal(persisted.activeDraftId, null);
+      assert.deepEqual(
+        persisted.drafts.map((d) => d.id),
+        ['draft-b'],
+      );
+      assert.equal(storage.getItem(v1Key), null);
+
+      assert.equal(events.length, 1);
+      assert.equal(events[0].type, POST_DRAFT_SYNC_EVENT);
+      assert.deepEqual(events[0].detail, {
+        key: v1Key,
+        draft: null,
+        draftId: null,
+        drafts: deleted.store.drafts,
+        sourceId: 'tab-dangling-1',
+      });
+    },
+    (event) => {
+      events.push(event);
+    },
+  );
+});
+
+test('commitV2DraftStore failure: returns ok=false and emits consistent sync event payloads when persistV2Store fails', () => {
+  const userId = 'user-persist-fail';
+  const v1Key = getPostDraftStorageKey(userId);
+  const v2Key = getPostDraftsV2StorageKey(userId);
+  assert.ok(v1Key && v2Key);
+
+  const seedStore = JSON.stringify({
+    version: 2,
+    activeDraftId: 'draft-1',
+    drafts: [
+      {
+        id: 'draft-1',
+        content: '已有草稿 1',
+        dismissedImageUrls: [],
+        updatedAt: 1700000000010,
+      },
+      {
+        id: 'draft-2',
+        content: '已有草稿 2',
+        dismissedImageUrls: [],
+        updatedAt: 1700000000005,
+      },
+    ],
+  });
+
+  const readOnlyFailingStorage: Storage = {
+    length: 1,
+    clear() {
+      throw new Error('QuotaExceededError');
+    },
+    getItem(key: string) {
+      return key === v2Key ? seedStore : null;
+    },
+    key() {
+      return null;
+    },
+    removeItem() {
+      throw new Error('QuotaExceededError');
+    },
+    setItem() {
+      throw new Error('QuotaExceededError');
+    },
+  };
+
+  const events: CustomEvent<PostDraftSyncDetail>[] = [];
+  withMockWindow(
+    readOnlyFailingStorage,
+    () => {
+      // 1. savePostDraftToList (regular save)
+      const saved = savePostDraftToList(
+        userId,
+        { content: '新保存内容', updatedAt: 1700000000020 },
+        { draftId: 'draft-3', sourceId: 'src-save' },
+      );
+      assert.equal(saved.ok, false);
+      assert.equal(saved.store.activeDraftId, 'draft-3');
+      const saveEvent = events.at(-1);
+      assert.ok(saveEvent);
+      assert.equal(saveEvent.type, POST_DRAFT_SYNC_EVENT);
+      assert.deepEqual(saveEvent.detail, {
+        key: v1Key,
+        draft: saved.draft,
+        draftId: 'draft-3',
+        drafts: saved.store.drafts,
+        sourceId: 'src-save',
+      });
+
+      // 2. savePostDraftToList (empty draft without draftId)
+      const cleared = savePostDraftToList(
+        userId,
+        { content: '   ' },
+        { sourceId: 'src-empty' },
+      );
+      assert.equal(cleared.ok, false);
+      assert.equal(cleared.draft, null);
+      assert.equal(cleared.store.activeDraftId, null);
+      const emptyEvent = events.at(-1);
+      assert.ok(emptyEvent);
+      assert.deepEqual(emptyEvent.detail, {
+        key: v1Key,
+        draft: null,
+        draftId: null,
+        drafts: cleared.store.drafts,
+        sourceId: 'src-empty',
+      });
+
+      // 3. switchActivePostDraft
+      const switched = switchActivePostDraft(userId, 'draft-2', 'src-switch');
+      assert.equal(switched.ok, false);
+      assert.equal(switched.draft?.id, 'draft-2');
+      assert.equal(switched.store.activeDraftId, 'draft-2');
+      const switchEvent = events.at(-1);
+      assert.ok(switchEvent);
+      assert.deepEqual(switchEvent.detail, {
+        key: v1Key,
+        draft: switched.draft,
+        draftId: 'draft-2',
+        drafts: switched.store.drafts,
+        sourceId: 'src-switch',
+      });
+
+      // 4. deletePostDraftFromList
+      const deleted = deletePostDraftFromList(userId, 'draft-1', 'src-delete');
+      assert.equal(deleted.ok, false);
+      assert.equal(deleted.deletedActive, true);
+      assert.equal(deleted.store.activeDraftId, null);
+      const deleteEvent = events.at(-1);
+      assert.ok(deleteEvent);
+      assert.deepEqual(deleteEvent.detail, {
+        key: v1Key,
+        draft: null,
+        draftId: null,
+        drafts: deleted.store.drafts,
+        sourceId: 'src-delete',
+      });
+
+      // 5. mergeCloudDraftsIntoLocalStore
+      const merged = mergeCloudDraftsIntoLocalStore(
+        userId,
+        [
+          {
+            id: 'draft-cloud-1',
+            revision: 1,
+            deviceLabel: 'Chrome',
+            createdAt: '2026-06-01T10:00:00.000Z',
+            updatedAt: '2026-06-02T10:00:00.000Z',
+            payload: {
+              content: '云端合并草稿',
+              dismissedImageUrls: [],
+              posts: [{ content: '云端合并草稿', dismissedImageUrls: [] }],
+              activeIndex: 0,
+              updatedAt: 1700000000030,
+            },
+          },
+        ],
+        { sourceId: 'src-merge' },
+      );
+      const mergeEvent = events.at(-1);
+      assert.ok(mergeEvent);
+      assert.deepEqual(mergeEvent.detail, {
+        key: v1Key,
+        draft: merged.drafts.find((d) => d.id === merged.activeDraftId) ?? null,
+        draftId: merged.activeDraftId,
+        drafts: merged.drafts,
+        sourceId: 'src-merge',
+      });
+
+      // 6. applyCloudDraftSnapshotToLocalStore
+      const applied = applyCloudDraftSnapshotToLocalStore(
+        userId,
+        {
+          id: 'draft-cloud-2',
+          revision: 2,
+          deviceLabel: 'Chrome',
+          createdAt: '2026-06-01T10:00:00.000Z',
+          updatedAt: '2026-06-02T10:05:00.000Z',
+          payload: {
+            content: '云端快照草稿',
+            dismissedImageUrls: [],
+            posts: [{ content: '云端快照草稿', dismissedImageUrls: [] }],
+            activeIndex: 0,
+            updatedAt: 1700000000040,
+          },
+        },
+        { setActive: true, sourceId: 'src-snapshot' },
+      );
+      assert.equal(applied.store.activeDraftId, 'draft-cloud-2');
+      const snapshotEvent = events.at(-1);
+      assert.ok(snapshotEvent);
+      assert.deepEqual(snapshotEvent.detail, {
+        key: v1Key,
+        draft: applied.draft,
+        draftId: 'draft-cloud-2',
+        drafts: applied.store.drafts,
+        sourceId: 'src-snapshot',
+      });
+    },
+    (event) => {
+      events.push(event);
+    },
+  );
 });

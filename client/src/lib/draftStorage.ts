@@ -577,6 +577,44 @@ export interface SavePostDraftToListResult {
   store: PostDraftStoreV2;
 }
 
+interface CommitV2DraftStoreResult {
+  ok: boolean;
+  activeDraft: SavedPostDraft | null;
+  store: PostDraftStoreV2;
+}
+
+function commitV2DraftStore(
+  v2Key: string,
+  v1Key: string,
+  drafts: SavedPostDraft[],
+  candidateActiveDraftId: string | null,
+  sourceId?: string,
+): CommitV2DraftStoreResult {
+  const activeDraft = candidateActiveDraftId
+    ? (drafts.find((item) => item.id === candidateActiveDraftId) ?? null)
+    : null;
+  const activeDraftId = activeDraft?.id ?? null;
+
+  const store: PostDraftStoreV2 = {
+    version: 2,
+    activeDraftId,
+    drafts,
+  };
+
+  const storage = getSafeLocalStorage();
+  const ok = storage ? persistV2Store(storage, v2Key, v1Key, store) : false;
+
+  emitDraftSyncEvent({
+    key: v1Key,
+    draft: activeDraft,
+    draftId: activeDraftId,
+    drafts: store.drafts,
+    sourceId,
+  });
+
+  return { ok, activeDraft, store };
+}
+
 /**
  * Save or update a draft in the per-user v2 multi-draft list.
  * Enforces MAX_SAVED_DRAFTS (20) ordered by updatedAt descending and mirrors the active draft to v1.
@@ -610,23 +648,14 @@ export function savePostDraftToList(
       );
       return { ok: deleted.ok, draft: null, store: deleted.store };
     }
-    const nextStore: PostDraftStoreV2 = {
-      version: 2,
-      activeDraftId: null,
-      drafts: currentStore.drafts,
-    };
-    const storage = getSafeLocalStorage();
-    const ok = storage
-      ? persistV2Store(storage, v2Key, v1Key, nextStore)
-      : false;
-    emitDraftSyncEvent({
-      key: v1Key,
-      draft: null,
-      draftId: null,
-      drafts: nextStore.drafts,
-      sourceId: options.sourceId,
-    });
-    return { ok, draft: null, store: nextStore };
+    const committed = commitV2DraftStore(
+      v2Key,
+      v1Key,
+      currentStore.drafts,
+      null,
+      options.sourceId,
+    );
+    return { ok: committed.ok, draft: null, store: committed.store };
   }
 
   const targetId = options.createNew
@@ -667,34 +696,18 @@ export function savePostDraftToList(
     .slice(0, MAX_SAVED_DRAFTS);
 
   const shouldSetActive = options.setActive !== false;
-  const nextActiveId = shouldSetActive
+  const candidateActiveId = shouldSetActive
     ? savedDraft.id
-    : currentStore.activeDraftId &&
-        nextDrafts.some((d) => d.id === currentStore.activeDraftId)
-      ? currentStore.activeDraftId
-      : null;
+    : currentStore.activeDraftId;
+  const committed = commitV2DraftStore(
+    v2Key,
+    v1Key,
+    nextDrafts,
+    candidateActiveId,
+    options.sourceId,
+  );
 
-  const nextStore: PostDraftStoreV2 = {
-    version: 2,
-    activeDraftId: nextActiveId,
-    drafts: nextDrafts,
-  };
-
-  const storage = getSafeLocalStorage();
-  const ok = storage ? persistV2Store(storage, v2Key, v1Key, nextStore) : false;
-
-  const activeDraft = nextActiveId
-    ? (nextDrafts.find((d) => d.id === nextActiveId) ?? null)
-    : null;
-  emitDraftSyncEvent({
-    key: v1Key,
-    draft: activeDraft,
-    draftId: nextActiveId,
-    drafts: nextStore.drafts,
-    sourceId: options.sourceId,
-  });
-
-  return { ok, draft: savedDraft, store: nextStore };
+  return { ok: committed.ok, draft: savedDraft, store: committed.store };
 }
 
 /**
@@ -772,35 +785,15 @@ export function mergeCloudDraftsIntoLocalStore(
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, MAX_SAVED_DRAFTS);
 
-  const nextActiveId =
-    currentStore.activeDraftId &&
-    nextDrafts.some((d) => d.id === currentStore.activeDraftId)
-      ? currentStore.activeDraftId
-      : null;
+  const committed = commitV2DraftStore(
+    v2Key,
+    v1Key,
+    nextDrafts,
+    currentStore.activeDraftId,
+    options.sourceId,
+  );
 
-  const nextStore: PostDraftStoreV2 = {
-    version: 2,
-    activeDraftId: nextActiveId,
-    drafts: nextDrafts,
-  };
-
-  const storage = getSafeLocalStorage();
-  if (storage) {
-    persistV2Store(storage, v2Key, v1Key, nextStore);
-  }
-
-  const activeDraft = nextActiveId
-    ? (nextDrafts.find((d) => d.id === nextActiveId) ?? null)
-    : null;
-  emitDraftSyncEvent({
-    key: v1Key,
-    draft: activeDraft,
-    draftId: nextActiveId,
-    drafts: nextDrafts,
-    sourceId: options.sourceId,
-  });
-
-  return nextStore;
+  return committed.store;
 }
 
 export interface ApplyCloudSnapshotResult {
@@ -861,37 +854,19 @@ export function applyCloudDraftSnapshotToLocalStore(
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, MAX_SAVED_DRAFTS);
 
-  const nextActiveId = options.setActive
+  const candidateActiveId = options.setActive
     ? updatedEntry.id
-    : currentStore.activeDraftId &&
-        nextDrafts.some((d) => d.id === currentStore.activeDraftId)
-      ? currentStore.activeDraftId
-      : null;
-
-  const nextStore: PostDraftStoreV2 = {
-    version: 2,
-    activeDraftId: nextActiveId,
-    drafts: nextDrafts,
-  };
-
-  const storage = getSafeLocalStorage();
-  if (storage) {
-    persistV2Store(storage, v2Key, v1Key, nextStore);
-  }
-
-  const activeDraft = nextActiveId
-    ? (nextDrafts.find((d) => d.id === nextActiveId) ?? null)
-    : null;
-  emitDraftSyncEvent({
-    key: v1Key,
-    draft: activeDraft,
-    draftId: nextActiveId,
-    drafts: nextDrafts,
-    sourceId: options.sourceId,
-  });
+    : currentStore.activeDraftId;
+  const committed = commitV2DraftStore(
+    v2Key,
+    v1Key,
+    nextDrafts,
+    candidateActiveId,
+    options.sourceId,
+  );
 
   return {
-    store: nextStore,
+    store: committed.store,
     draft: updatedEntry,
     hasNewerLocalEdits,
   };
@@ -919,29 +894,19 @@ export function switchActivePostDraft(
   }
 
   const currentStore = readPostDraftList(userId);
-  const target =
-    draftId !== null
-      ? (currentStore.drafts.find((item) => item.id === draftId) ?? null)
-      : null;
-
-  const nextStore: PostDraftStoreV2 = {
-    version: 2,
-    activeDraftId: target?.id ?? null,
-    drafts: currentStore.drafts,
-  };
-
-  const storage = getSafeLocalStorage();
-  const ok = storage ? persistV2Store(storage, v2Key, v1Key, nextStore) : false;
-
-  emitDraftSyncEvent({
-    key: v1Key,
-    draft: target,
-    draftId: target?.id ?? null,
-    drafts: nextStore.drafts,
+  const committed = commitV2DraftStore(
+    v2Key,
+    v1Key,
+    currentStore.drafts,
+    draftId,
     sourceId,
-  });
+  );
 
-  return { ok, draft: target, store: nextStore };
+  return {
+    ok: committed.ok,
+    draft: committed.activeDraft,
+    store: committed.store,
+  };
 }
 
 export interface DeleteDraftFromListResult {
@@ -967,28 +932,15 @@ export function deletePostDraftFromList(
   const currentStore = readPostDraftList(userId);
   const nextDrafts = currentStore.drafts.filter((item) => item.id !== draftId);
   const deletedActive = currentStore.activeDraftId === draftId;
-  const nextActiveId = deletedActive ? null : currentStore.activeDraftId;
+  const candidateActiveId = deletedActive ? null : currentStore.activeDraftId;
 
-  const nextStore: PostDraftStoreV2 = {
-    version: 2,
-    activeDraftId: nextActiveId,
-    drafts: nextDrafts,
-  };
-
-  const storage = getSafeLocalStorage();
-  const ok = storage ? persistV2Store(storage, v2Key, v1Key, nextStore) : false;
-
-  const activeDraft = nextActiveId
-    ? (nextDrafts.find((item) => item.id === nextActiveId) ?? null)
-    : null;
-
-  emitDraftSyncEvent({
-    key: v1Key,
-    draft: activeDraft,
-    draftId: nextActiveId,
-    drafts: nextDrafts,
+  const committed = commitV2DraftStore(
+    v2Key,
+    v1Key,
+    nextDrafts,
+    candidateActiveId,
     sourceId,
-  });
+  );
 
-  return { ok, deletedActive, store: nextStore };
+  return { ok: committed.ok, deletedActive, store: committed.store };
 }
