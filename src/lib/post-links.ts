@@ -10,6 +10,16 @@ export interface PostLinkEntry {
 }
 
 /**
+ * Reverse dot-separated domain labels for B-Tree prefix range scans
+ * (e.g. `sub.example.com` -> `com.example.sub`).
+ */
+export function reverseDomain(domain: string): string {
+  const cleaned = domain.trim().toLowerCase().replace(/\.+$/, '');
+  if (!cleaned) return '';
+  return cleaned.split('.').reverse().join('.');
+}
+
+/**
  * Extract unique normalized external URLs and their lowercased hostnames
  * from post content for indexing in `post_links`.
  */
@@ -44,10 +54,15 @@ export function buildInsertPostLinksStatements(
   return entries.map((entry) =>
     db
       .prepare(
-        `INSERT OR IGNORE INTO post_links (post_id, domain_lower, url)
-         VALUES (?, ?, ?)`,
+        `INSERT OR IGNORE INTO post_links (post_id, domain_lower, domain_reversed, url)
+         VALUES (?, ?, ?, ?)`,
       )
-      .bind(postId, entry.domainLower, entry.url),
+      .bind(
+        postId,
+        entry.domainLower,
+        reverseDomain(entry.domainLower),
+        entry.url,
+      ),
   );
 }
 

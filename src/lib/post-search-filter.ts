@@ -4,6 +4,7 @@ import type {
   D1Result,
 } from '@cloudflare/workers-types';
 import type { PostLanguageCode } from '../../shared/languages';
+import { reverseDomain } from './post-links';
 import type { ParsedPostSearchQuery } from './search-query';
 import { escapeSqlLike } from './validation';
 
@@ -457,6 +458,27 @@ export function buildPostFts5OrMatchQuery(keywords: readonly string[]): string {
     .join(' OR ');
 }
 
+/**
+ * Returns true when the parsed query enables any positive high-selectivity
+ * structured filter backed by a dedicated index (`domain:`, `mentions:`,
+ * `has:media`/`has:image`, or `has:link`).
+ */
+export function hasSelectiveStructuredSearchFilter(
+  parsedSearch: Pick<
+    ParsedPostSearchQuery,
+    'domains' | 'mentions' | 'requireMentionCurrentUser' | 'hasTypes'
+  >,
+): boolean {
+  return (
+    parsedSearch.domains.length > 0 ||
+    parsedSearch.mentions.length > 0 ||
+    parsedSearch.requireMentionCurrentUser ||
+    parsedSearch.hasTypes.includes('media') ||
+    parsedSearch.hasTypes.includes('image') ||
+    parsedSearch.hasTypes.includes('link')
+  );
+}
+
 const POST_HAS_MEDIA_SQL =
   "(COALESCE(p.image_url, '') != '' OR (COALESCE(p.images_json, '') != '' AND p.images_json != '[]'))";
 const POST_NO_MEDIA_SQL =
@@ -659,9 +681,7 @@ export function appendPostSearchConditions(
     conditions.push(POST_HAS_MEDIA_SQL);
   }
   if (hasTypes.includes('link')) {
-    conditions.push(
-      'EXISTS (SELECT 1 FROM post_links pl_has WHERE pl_has.post_id = p.id)',
-    );
+    conditions.push('p.id IN (SELECT post_id FROM post_links)');
   }
   if (hasTypes.includes('poll')) {
     conditions.push(
@@ -685,23 +705,27 @@ export function appendPostSearchConditions(
   }
 
   // Domain filters: domain: / -domain:
+  // Reversed domain labels (e.g. com.example) allow B-Tree equality + ASCII prefix range
+  // scans (`>= 'com.example.' AND < 'com.example/'`) without leading wildcards.
   for (const domain of parsedSearch.domains ?? []) {
+    const rev = reverseDomain(domain);
     conditions.push(
-      "EXISTS (SELECT 1 FROM post_links pl_d WHERE pl_d.post_id = p.id AND (pl_d.domain_lower = ? OR pl_d.domain_lower LIKE ? ESCAPE '\\'))",
+      'p.id IN (SELECT post_id FROM post_links WHERE domain_reversed = ? UNION SELECT post_id FROM post_links WHERE domain_reversed >= ? AND domain_reversed < ?)',
     );
-    filterParams.push(domain, `%.${escapeSqlLike(domain)}`);
+    filterParams.push(rev, `${rev}.`, `${rev}/`);
   }
   for (const domain of parsedSearch.excludeDomains ?? []) {
+    const rev = reverseDomain(domain);
     conditions.push(
-      "NOT EXISTS (SELECT 1 FROM post_links pl_ed WHERE pl_ed.post_id = p.id AND (pl_ed.domain_lower = ? OR pl_ed.domain_lower LIKE ? ESCAPE '\\'))",
+      'NOT EXISTS (SELECT 1 FROM post_links pl_ed WHERE pl_ed.post_id = p.id AND (pl_ed.domain_reversed = ? OR (pl_ed.domain_reversed >= ? AND pl_ed.domain_reversed < ?)))',
     );
-    filterParams.push(domain, `%.${escapeSqlLike(domain)}`);
+    filterParams.push(rev, `${rev}.`, `${rev}/`);
   }
 
   // Mention filters: mentions: / -mentions:
   if (parsedSearch.requireMentionCurrentUser && currentUserId) {
     conditions.push(
-      'EXISTS (SELECT 1 FROM post_mentions pm_me WHERE pm_me.post_id = p.id AND pm_me.mentioned_user_id = ?)',
+      'p.id IN (SELECT post_id FROM post_mentions WHERE mentioned_user_id = ?)',
     );
     filterParams.push(currentUserId);
   }
@@ -711,7 +735,7 @@ export function appendPostSearchConditions(
         conditions.push('1 = 0');
       } else if (group.length === 1) {
         conditions.push(
-          'EXISTS (SELECT 1 FROM post_mentions pm_f WHERE pm_f.post_id = p.id AND pm_f.mentioned_user_id = ?)',
+          'p.id IN (SELECT post_id FROM post_mentions WHERE mentioned_user_id = ?)',
         );
         filterParams.push(group[0]);
       } else if (
@@ -719,12 +743,12 @@ export function appendPostSearchConditions(
         group.length <= AUTHOR_LOOKUP_CHUNK_SIZE
       ) {
         conditions.push(
-          `EXISTS (SELECT 1 FROM post_mentions pm_f WHERE pm_f.post_id = p.id AND pm_f.mentioned_user_id IN (${group.map(() => '?').join(', ')}))`,
+          `p.id IN (SELECT post_id FROM post_mentions WHERE mentioned_user_id IN (${group.map(() => '?').join(', ')}))`,
         );
         filterParams.push(...group);
       } else {
         conditions.push(
-          'EXISTS (SELECT 1 FROM post_mentions pm_f WHERE pm_f.post_id = p.id AND pm_f.mentioned_user_id IN (SELECT value FROM json_each(?)))',
+          'p.id IN (SELECT post_id FROM post_mentions WHERE mentioned_user_id IN (SELECT value FROM json_each(?)))',
         );
         filterParams.push(JSON.stringify(group));
       }

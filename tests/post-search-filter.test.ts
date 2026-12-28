@@ -475,11 +475,7 @@ describe('post-search-filter appendPostSearchConditions', () => {
       '"spamword" OR "promo"',
     );
     assert.ok(conditions.some((c) => c.includes("p.image_url, ''")));
-    assert.ok(
-      conditions.includes(
-        'EXISTS (SELECT 1 FROM post_links pl_has WHERE pl_has.post_id = p.id)',
-      ),
-    );
+    assert.ok(conditions.includes('p.id IN (SELECT post_id FROM post_links)'));
     assert.ok(
       conditions.includes(
         'EXISTS (SELECT 1 FROM post_polls pp_has WHERE pp_has.post_id = p.id)',
@@ -487,12 +483,12 @@ describe('post-search-filter appendPostSearchConditions', () => {
     );
     assert.ok(
       conditions.includes(
-        "EXISTS (SELECT 1 FROM post_links pl_d WHERE pl_d.post_id = p.id AND (pl_d.domain_lower = ? OR pl_d.domain_lower LIKE ? ESCAPE '\\'))",
+        'p.id IN (SELECT post_id FROM post_links WHERE domain_reversed = ? UNION SELECT post_id FROM post_links WHERE domain_reversed >= ? AND domain_reversed < ?)',
       ),
     );
     assert.ok(
       conditions.includes(
-        "NOT EXISTS (SELECT 1 FROM post_links pl_ed WHERE pl_ed.post_id = p.id AND (pl_ed.domain_lower = ? OR pl_ed.domain_lower LIKE ? ESCAPE '\\'))",
+        'NOT EXISTS (SELECT 1 FROM post_links pl_ed WHERE pl_ed.post_id = p.id AND (pl_ed.domain_reversed = ? OR (pl_ed.domain_reversed >= ? AND pl_ed.domain_reversed < ?)))',
       ),
     );
     assert.ok(
@@ -503,7 +499,7 @@ describe('post-search-filter appendPostSearchConditions', () => {
     assert.ok(conditions.includes('p.author_id != ?'));
     assert.ok(
       conditions.includes(
-        'EXISTS (SELECT 1 FROM post_mentions pm_f WHERE pm_f.post_id = p.id AND pm_f.mentioned_user_id IN (?, ?))',
+        'p.id IN (SELECT post_id FROM post_mentions WHERE mentioned_user_id IN (?, ?))',
       ),
     );
     assert.ok(
@@ -527,10 +523,12 @@ describe('post-search-filter appendPostSearchConditions', () => {
       '%广告%',
       '%广告%',
       'spoiler',
-      'github.com',
-      '%.github.com',
-      'spam.example',
-      '%.spam.example',
+      'com.github',
+      'com.github.',
+      'com.github/',
+      'example.spam',
+      'example.spam.',
+      'example.spam/',
       'u-alice',
       'u-alice-2',
       'u-bob',

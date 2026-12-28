@@ -117,6 +117,7 @@ import {
   buildPreferredLanguagesClause,
   canUsePostFts5Keyword,
   collectPostSearchUserLookupTokens,
+  hasSelectiveStructuredSearchFilter,
   resolvePostSearchUserFiltersFromBatch,
 } from '../lib/post-search-filter';
 import {
@@ -1645,8 +1646,11 @@ postRoutes.get('/', async (c) => {
 
     const whereSql =
       conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const hasStructuredSearchFilter =
+      hasSelectiveStructuredSearchFilter(parsedSearch);
     const useWindowCount =
-      parsedSearch.keywords.length > 0 || parsedSearch.inBookmarks;
+      (parsedSearch.keywords.length > 0 || parsedSearch.inBookmarks) &&
+      !hasStructuredSearchFilter;
     const fetchLimit = limit + 1;
 
     let countQuery: string | null = null;
@@ -2117,6 +2121,10 @@ postRoutes.get('/', async (c) => {
       const visibilityConditions: string[] = [];
       const visibilityParams: (string | number)[] = [];
 
+      const useFts5Search = parsedSearch.keywords.some(canUsePostFts5Keyword);
+      const guardLowSelectivityIndexes =
+        useFts5Search || hasStructuredSearchFilter;
+
       if (user && parsedSearch.inBookmarks) {
         visibilityConditions.push(`(
           p.visibility IN ('public', 'unlisted')
@@ -2138,10 +2146,9 @@ postRoutes.get('/', async (c) => {
         visibilityParams.push(user.id, user.id, user.id);
       } else if (!(user && parsedSearch.requireCurrentUser)) {
         // Unary `+` prevents SQLite (without sqlite_stat1) from scanning
-        // low-selectivity idx_posts_visibility_* ahead of posts_fts rowid lookups.
-        const useFts5Search = parsedSearch.keywords.some(canUsePostFts5Keyword);
+        // low-selectivity idx_posts_visibility_* ahead of FTS5 or structured search indexes.
         visibilityConditions.push(
-          useFts5Search
+          guardLowSelectivityIndexes
             ? "+p.visibility = 'public'"
             : "p.visibility = 'public'",
         );
@@ -2151,18 +2158,32 @@ postRoutes.get('/', async (c) => {
         visibilityConditions.push(GUEST_VISIBLE_POST_AUTHOR_CLAUSE);
       }
 
-      const publicConditions = [...visibilityConditions, ...conditions];
+      // Unary `+` on parent_post_id IS NULL prevents SQLite (without sqlite_stat1)
+      // from picking low-selectivity idx_posts_parent_post_id over dedicated search indexes.
+      const guardedConditions = guardLowSelectivityIndexes
+        ? conditions.map((clause) =>
+            clause === 'p.parent_post_id IS NULL'
+              ? '+p.parent_post_id IS NULL'
+              : clause,
+          )
+        : conditions;
+      const publicConditions = [...visibilityConditions, ...guardedConditions];
       const publicWhereSql = `WHERE ${publicConditions.join(' AND ')}`;
       const publicWhereBindings = [...visibilityParams, ...filterParams];
       const fromPostsSql = tag
         ? 'FROM post_tags pt JOIN posts p ON p.id = pt.post_id'
         : 'FROM posts p';
+      const hasMediaFilter =
+        parsedSearch.hasTypes.includes('media') ||
+        parsedSearch.hasTypes.includes('image');
       const orderSql =
         sort === 'hot'
           ? 'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC'
           : tag
             ? 'ORDER BY pt.post_created_at DESC'
-            : 'ORDER BY p.created_at DESC';
+            : hasMediaFilter
+              ? 'ORDER BY p.created_at DESC, p.id DESC'
+              : 'ORDER BY p.created_at DESC';
 
       const isPublicUnfilteredFirstPage =
         !hasSessionCookie &&
