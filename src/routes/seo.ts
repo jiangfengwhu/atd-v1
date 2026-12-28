@@ -438,13 +438,28 @@ export function normalizeUserIdParam(
   return normalized;
 }
 
-export async function computeWeakRssEtag(xml: string): Promise<string> {
+export async function computeWeakXmlEtag(xml: string): Promise<string> {
   const bytes = new TextEncoder().encode(xml);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   const hex = Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, '0'),
   ).join('');
   return `W/"${hex.slice(0, 32)}"`;
+}
+
+export const computeWeakRssEtag = computeWeakXmlEtag;
+
+function buildConditionalNotModifiedResponse(
+  etag: string,
+  cacheControl: string,
+): Response {
+  return new Response(null, {
+    status: 304,
+    headers: {
+      ETag: etag,
+      'Cache-Control': cacheControl,
+    },
+  });
 }
 
 function parseRssPostTags(raw: string | null | undefined): string[] {
@@ -716,12 +731,23 @@ export function buildSitemapXml(entries: SitemapUrlEntry[]): string {
   return `${lines.join('\n')}\n`;
 }
 
-function sitemapXmlResponse(
+async function sitemapXmlResponse(
   c: Context<AppEnv>,
   xml: string,
   status: 200 | 503,
   cacheControl: string,
-): Response {
+): Promise<Response> {
+  if (status === 200) {
+    const etag = await computeWeakXmlEtag(xml);
+    if (matchesIfNoneMatch(c.req.header('if-none-match'), etag)) {
+      return buildConditionalNotModifiedResponse(etag, cacheControl);
+    }
+    return c.body(xml, 200, {
+      'Content-Type': 'application/xml; charset=utf-8',
+      'Cache-Control': cacheControl,
+      ETag: etag,
+    });
+  }
   return c.body(xml, status, {
     'Content-Type': 'application/xml; charset=utf-8',
     'Cache-Control': cacheControl,
@@ -751,6 +777,7 @@ async function withSitemapEdgeCache(
     {
       cacheKey: buildSitemapCacheKey(c),
       label: 'sitemap-cache-put',
+      conditionalEtag: true,
     },
     handler,
   );
@@ -789,7 +816,7 @@ async function handleSitemapShard<TRow>(
       return sitemapNotFoundResponse(c);
     }
 
-    return sitemapXmlResponse(
+    return await sitemapXmlResponse(
       c,
       buildSitemapXml(entries),
       200,
@@ -800,7 +827,7 @@ async function handleSitemapShard<TRow>(
       `Failed to generate ${options.label} sitemap page ${options.page}:`,
       err,
     );
-    return sitemapXmlResponse(
+    return await sitemapXmlResponse(
       c,
       buildSitemapXml([{ loc: `${origin}/` }]),
       503,
@@ -1211,16 +1238,10 @@ async function handleRssFeed(
       rows.length === 0 && options.emptyCacheControl
         ? options.emptyCacheControl
         : RSS_CACHE_CONTROL;
-    const etag = await computeWeakRssEtag(xml);
+    const etag = await computeWeakXmlEtag(xml);
 
     if (matchesIfNoneMatch(c.req.header('if-none-match'), etag)) {
-      return new Response(null, {
-        status: 304,
-        headers: {
-          ETag: etag,
-          'Cache-Control': cacheControl,
-        },
-      });
+      return buildConditionalNotModifiedResponse(etag, cacheControl);
     }
 
     return rssXmlResponse(c, xml, 200, cacheControl, { ETag: etag });
@@ -1392,7 +1413,7 @@ seoRoutes.get('/sitemap.xml', async (c) => {
         }
       }
 
-      return sitemapXmlResponse(
+      return await sitemapXmlResponse(
         c,
         buildSitemapIndexXml(indexEntries),
         200,
@@ -1400,7 +1421,7 @@ seoRoutes.get('/sitemap.xml', async (c) => {
       );
     } catch (err) {
       console.error('Failed to generate sitemap.xml:', err);
-      return sitemapXmlResponse(
+      return await sitemapXmlResponse(
         c,
         buildSitemapIndexXml([{ loc: `${origin}/sitemap-static.xml` }]),
         503,
@@ -1453,7 +1474,7 @@ seoRoutes.get('/sitemap-static.xml', async (c) => {
         });
       }
 
-      return sitemapXmlResponse(
+      return await sitemapXmlResponse(
         c,
         buildSitemapXml(entries),
         200,
@@ -1461,7 +1482,7 @@ seoRoutes.get('/sitemap-static.xml', async (c) => {
       );
     } catch (err) {
       console.error('Failed to generate sitemap-static.xml:', err);
-      return sitemapXmlResponse(
+      return await sitemapXmlResponse(
         c,
         buildSitemapXml([{ loc: `${origin}/` }, { loc: `${origin}/topics` }]),
         503,
@@ -1689,16 +1710,10 @@ seoRoutes.get('/users/:id/rss.xml', async (c) => {
 
         const cacheControl =
           rows.length === 0 ? RSS_EMPTY_TOPIC_CACHE_CONTROL : RSS_CACHE_CONTROL;
-        const etag = await computeWeakRssEtag(xml);
+        const etag = await computeWeakXmlEtag(xml);
 
         if (matchesIfNoneMatch(c.req.header('if-none-match'), etag)) {
-          return new Response(null, {
-            status: 304,
-            headers: {
-              ETag: etag,
-              'Cache-Control': cacheControl,
-            },
-          });
+          return buildConditionalNotModifiedResponse(etag, cacheControl);
         }
 
         return rssXmlResponse(c, xml, 200, cacheControl, { ETag: etag });
