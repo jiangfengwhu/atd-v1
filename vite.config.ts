@@ -285,6 +285,14 @@ export default defineConfig({
           if (lucideChunk) {
             return lucideChunk;
           }
+          if (
+            /[\\/]shared[\\/](languages|hashtags)\.ts$/.test(id) ||
+            /[\\/]client[\\/]src[\\/]lib[\\/](postVisibility|quotePolicy|replyPolicy)\.ts$/.test(
+              id,
+            )
+          ) {
+            return 'post-policies';
+          }
           return undefined;
         },
       },

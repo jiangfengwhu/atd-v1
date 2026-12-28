@@ -25,11 +25,19 @@ interface CapturedQuery {
   rowsRead?: number;
 }
 
+interface CapturedRoundTrip {
+  kind: 'first' | 'all' | 'run' | 'batch';
+  statementCount: number;
+  sqls: string[];
+}
+
 function createQueryCapturingDb(db: D1Database): {
   db: D1Database;
   queries: CapturedQuery[];
+  roundTrips: CapturedRoundTrip[];
 } {
   const queries: CapturedQuery[] = [];
+  const roundTrips: CapturedRoundTrip[] = [];
   const wrapped = new Proxy(db, {
     get(target, prop, receiver) {
       if (prop === 'prepare') {
@@ -51,6 +59,11 @@ function createQueryCapturingDb(db: D1Database): {
                 if (stmtProp === 'all') {
                   return async <T = Record<string, unknown>>() => {
                     const res = await stmtTarget.all<T>();
+                    roundTrips.push({
+                      kind: 'all',
+                      statementCount: 1,
+                      sqls: [sql],
+                    });
                     queries.push({
                       sql,
                       params: boundParams,
@@ -66,10 +79,32 @@ function createQueryCapturingDb(db: D1Database): {
                       colName !== undefined
                         ? await stmtTarget.first<T>(colName)
                         : await stmtTarget.first<T>();
+                    roundTrips.push({
+                      kind: 'first',
+                      statementCount: 1,
+                      sqls: [sql],
+                    });
                     queries.push({
                       sql,
                       params: boundParams,
                       rowCount: res === null ? 0 : 1,
+                    });
+                    return res;
+                  };
+                }
+                if (stmtProp === 'run') {
+                  return async () => {
+                    const res = await stmtTarget.run();
+                    roundTrips.push({
+                      kind: 'run',
+                      statementCount: 1,
+                      sqls: [sql],
+                    });
+                    queries.push({
+                      sql,
+                      params: boundParams,
+                      rowCount: 0,
+                      rowsRead: Number(res.meta?.rows_read ?? 0),
                     });
                     return res;
                   };
@@ -98,6 +133,11 @@ function createQueryCapturingDb(db: D1Database): {
             };
           });
           const results = await target.batch<T>(metaList.map((m) => m.raw));
+          roundTrips.push({
+            kind: 'batch',
+            statementCount: metaList.length,
+            sqls: metaList.map((m) => m.sql),
+          });
           for (let i = 0; i < metaList.length; i += 1) {
             const res = results[i];
             queries.push({
@@ -114,7 +154,7 @@ function createQueryCapturingDb(db: D1Database): {
       return typeof val === 'function' ? val.bind(target) : val;
     },
   });
-  return { db: wrapped, queries };
+  return { db: wrapped, queries, roundTrips };
 }
 
 async function explainQueryPlan(
@@ -1651,5 +1691,485 @@ describe('User Starter Packs API (/api/starter-packs)', () => {
           .bind(`${benchPrefix}_%`),
       ]);
     }
+  });
+
+  it('batches D1 queries in POST/DELETE /:id/members and GET /:id while preserving semantics and avoiding full-pack scans', async () => {
+    const ownerId = uid('batch_owner');
+    const viewerId = uid('batch_viewer');
+    const hiddenOwnerId = uid('batch_hidden_owner');
+    const newMemberId = uid('batch_new_member');
+    const inactiveBlockedId = uid('batch_inactive_blocked');
+    const blockedUserId = uid('batch_blocked_user');
+    const blockedAfterJoinId = uid('batch_blocked_after');
+    const inactiveInPackId = uid('batch_inactive_in_pack');
+    const extraUserId = uid('batch_extra_user');
+    const fillMemberIds = Array.from({ length: 47 }, (_, idx) =>
+      uid(`batch_fill_${String(idx).padStart(2, '0')}`),
+    );
+
+    await Promise.all([
+      seedUser(db, {
+        id: ownerId,
+        email: `${ownerId}@example.com`,
+        nickname: '批处理包主',
+      }),
+      seedUser(db, {
+        id: viewerId,
+        email: `${viewerId}@example.com`,
+        nickname: '批处理访客',
+      }),
+      seedUser(db, {
+        id: hiddenOwnerId,
+        email: `${hiddenOwnerId}@example.com`,
+        nickname: '未登录隐藏作者',
+      }),
+      seedUser(db, {
+        id: newMemberId,
+        email: `${newMemberId}@example.com`,
+        nickname: '新成员',
+        bio: '新成员简介',
+      }),
+      seedUser(db, {
+        id: inactiveBlockedId,
+        email: `${inactiveBlockedId}@example.com`,
+        nickname: '停用且拉黑',
+        status: 'suspended',
+      }),
+      seedUser(db, {
+        id: blockedUserId,
+        email: `${blockedUserId}@example.com`,
+        nickname: '拉黑用户',
+      }),
+      seedUser(db, {
+        id: blockedAfterJoinId,
+        email: `${blockedAfterJoinId}@example.com`,
+        nickname: '加入后拉黑',
+      }),
+      seedUser(db, {
+        id: inactiveInPackId,
+        email: `${inactiveInPackId}@example.com`,
+        nickname: '包内停用成员',
+        status: 'suspended',
+      }),
+      seedUser(db, {
+        id: extraUserId,
+        email: `${extraUserId}@example.com`,
+        nickname: '超限候选人',
+      }),
+      ...fillMemberIds.map((id, idx) =>
+        seedUser(db, {
+          id,
+          email: `${id}@example.com`,
+          nickname: `填充成员_${idx}`,
+        }),
+      ),
+    ]);
+
+    const nowIso = new Date().toISOString();
+    await db.batch([
+      db
+        .prepare('UPDATE users SET hide_from_logged_out = 1 WHERE id = ?')
+        .bind(hiddenOwnerId),
+      db
+        .prepare(
+          'INSERT INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(ownerId, inactiveBlockedId, nowIso),
+      db
+        .prepare(
+          'INSERT INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(blockedUserId, ownerId, nowIso),
+      db
+        .prepare(
+          'INSERT INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(ownerId, blockedAfterJoinId, nowIso),
+    ]);
+
+    const ownerCookie = await createSessionCookie(db, ownerId);
+    const viewerCookie = await createSessionCookie(db, viewerId);
+
+    const packId = `${runPrefix}_batch_pack`;
+    const hiddenPackId = `${runPrefix}_batch_hidden_pack`;
+    const baseMs = Date.now();
+    await db.batch([
+      db
+        .prepare(
+          'INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .bind(
+          packId,
+          ownerId,
+          '批处理回归包',
+          '验证 D1 批处理',
+          nowIso,
+          nowIso,
+        ),
+      db
+        .prepare(
+          'INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .bind(
+          hiddenPackId,
+          hiddenOwnerId,
+          '隐藏作者包',
+          '仅登录后可见',
+          nowIso,
+          nowIso,
+        ),
+      db
+        .prepare(
+          'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(packId, blockedAfterJoinId, new Date(baseMs).toISOString()),
+      db
+        .prepare(
+          'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(packId, inactiveInPackId, new Date(baseMs + 10).toISOString()),
+      db
+        .prepare(
+          'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(hiddenPackId, newMemberId, nowIso),
+      ...fillMemberIds
+        .slice(0, 5)
+        .map((memberId, idx) =>
+          db
+            .prepare(
+              'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+            )
+            .bind(
+              packId,
+              memberId,
+              new Date(baseMs + 100 + idx * 10).toISOString(),
+            ),
+        ),
+    ]);
+
+    // 1. POST /:id/members (new member): 4 D1 round-trips, O(1) single-member readback, no full-pack scan
+    const addCapture = createQueryCapturingDb(db);
+    const addRes = await req(`/api/starter-packs/${packId}/members`, {
+      method: 'POST',
+      cookie: ownerCookie,
+      customDb: addCapture.db,
+      body: JSON.stringify({ userId: newMemberId }),
+    });
+    assert.equal(addRes.status, 201);
+    const addJson = (await addRes.json()) as {
+      ok: boolean;
+      added: boolean;
+      member: { id: string; nickname: string; bio: string; isSelf: boolean };
+      membersCount: number;
+    };
+    assert.equal(addJson.ok, true);
+    assert.equal(addJson.added, true);
+    assert.equal(addJson.member.id, newMemberId);
+    assert.equal(addJson.member.nickname, '新成员');
+    assert.equal(addJson.member.bio, '新成员简介');
+    assert.equal(addJson.member.isSelf, false);
+    // 5 active fill members + 1 newly added = 6 (excludes inactiveInPackId & blockedAfterJoinId)
+    assert.equal(addJson.membersCount, 6);
+    assert.equal(
+      addCapture.roundTrips.length,
+      4,
+      `POST /:id/members (new) must execute in 4 D1 round-trips, got ${addCapture.roundTrips.length}`,
+    );
+    assert.equal(
+      addCapture.queries.some((q) =>
+        q.sql.includes('ORDER BY spm.added_at ASC, u.id ASC'),
+      ),
+      false,
+      'POST /:id/members must not execute full-pack fetchPackMembers scan',
+    );
+    const addSingleMemberQuery = addCapture.queries.find(
+      (q) =>
+        q.sql.includes('spm.member_user_id = ?') &&
+        q.sql.includes('LIMIT 1') &&
+        q.sql.includes('FROM starter_pack_members spm'),
+    );
+    assert.ok(
+      addSingleMemberQuery,
+      'expected O(1) single-member readback query',
+    );
+    assert.equal(addSingleMemberQuery.rowCount, 1);
+
+    // 2. POST /:id/members (idempotent duplicate): 4 D1 round-trips, no full-pack scan
+    const dupCapture = createQueryCapturingDb(db);
+    const dupRes = await req(`/api/starter-packs/${packId}/members`, {
+      method: 'POST',
+      cookie: ownerCookie,
+      customDb: dupCapture.db,
+      body: JSON.stringify({ userId: newMemberId }),
+    });
+    assert.equal(dupRes.status, 200);
+    const dupJson = (await dupRes.json()) as {
+      ok: boolean;
+      added: boolean;
+      member: { id: string };
+      membersCount: number;
+    };
+    assert.equal(dupJson.ok, true);
+    assert.equal(dupJson.added, false);
+    assert.equal(dupJson.member.id, newMemberId);
+    assert.equal(dupJson.membersCount, 6);
+    assert.equal(
+      dupCapture.roundTrips.length,
+      4,
+      `POST /:id/members (duplicate) must execute in 4 D1 round-trips, got ${dupCapture.roundTrips.length}`,
+    );
+    assert.equal(
+      dupCapture.queries.some((q) =>
+        q.sql.includes('ORDER BY spm.added_at ASC, u.id ASC'),
+      ),
+      false,
+      'duplicate POST /:id/members must not execute full-pack fetchPackMembers scan',
+    );
+
+    // 3. POST /:id/members (add self): skips user_blocks check in precheck batch, 4 round-trips
+    const selfCapture = createQueryCapturingDb(db);
+    const selfRes = await req(`/api/starter-packs/${packId}/members`, {
+      method: 'POST',
+      cookie: ownerCookie,
+      customDb: selfCapture.db,
+      body: JSON.stringify({ userId: ownerId }),
+    });
+    assert.equal(selfRes.status, 201);
+    const selfJson = (await selfRes.json()) as {
+      ok: boolean;
+      added: boolean;
+      member: { id: string; isSelf: boolean; isFollowing: boolean };
+      membersCount: number;
+    };
+    assert.equal(selfJson.added, true);
+    assert.equal(selfJson.member.id, ownerId);
+    assert.equal(selfJson.member.isSelf, true);
+    assert.equal(selfJson.member.isFollowing, false);
+    assert.equal(selfJson.membersCount, 7);
+    assert.equal(selfCapture.roundTrips.length, 4);
+    const selfPrecheckBatch = selfCapture.roundTrips[2];
+    assert.equal(selfPrecheckBatch.kind, 'batch');
+    assert.equal(
+      selfPrecheckBatch.statementCount,
+      3,
+      'self-add precheck batch must skip user_blocks statement',
+    );
+    assert.equal(
+      selfPrecheckBatch.sqls.some((sql) => sql.includes('user_blocks')),
+      false,
+    );
+
+    // 4. Error precedence: non-existent -> 404 (3 RTs), inactive+blocked -> 404 over 403
+    const missingCapture = createQueryCapturingDb(db);
+    const missingRes = await req(`/api/starter-packs/${packId}/members`, {
+      method: 'POST',
+      cookie: ownerCookie,
+      customDb: missingCapture.db,
+      body: JSON.stringify({ userId: `${runPrefix}_does_not_exist` }),
+    });
+    assert.equal(missingRes.status, 404);
+    assert.equal(missingCapture.roundTrips.length, 3);
+
+    const inactiveBlockedRes = await req(
+      `/api/starter-packs/${packId}/members`,
+      {
+        method: 'POST',
+        cookie: ownerCookie,
+        body: JSON.stringify({ userId: inactiveBlockedId }),
+      },
+    );
+    assert.equal(
+      inactiveBlockedRes.status,
+      404,
+      'inactive user must return 404 before 403 block check',
+    );
+
+    // Fill pack to MAX_MEMBERS_PER_STARTER_PACK (50 total rows: currently 9 rows -> add 41 more)
+    await db.batch(
+      fillMemberIds
+        .slice(5, 46)
+        .map((memberId, idx) =>
+          db
+            .prepare(
+              'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+            )
+            .bind(
+              packId,
+              memberId,
+              new Date(baseMs + 2000 + idx * 10).toISOString(),
+            ),
+        ),
+    );
+
+    // On a full 50-member pack: blocked user -> 403 (403 takes priority over 400 limit)
+    const blockedFullRes = await req(`/api/starter-packs/${packId}/members`, {
+      method: 'POST',
+      cookie: ownerCookie,
+      body: JSON.stringify({ userId: blockedUserId }),
+    });
+    assert.equal(
+      blockedFullRes.status,
+      403,
+      'blocked user must return 403 before 400 max-members check',
+    );
+
+    // On a full 50-member pack: existing member -> 200 idempotent
+    const fullDupRes = await req(`/api/starter-packs/${packId}/members`, {
+      method: 'POST',
+      cookie: ownerCookie,
+      body: JSON.stringify({ userId: newMemberId }),
+    });
+    assert.equal(fullDupRes.status, 200);
+    const fullDupJson = (await fullDupRes.json()) as {
+      added: boolean;
+      membersCount: number;
+    };
+    assert.equal(fullDupJson.added, false);
+    assert.equal(fullDupJson.membersCount, 48);
+
+    // On a full 50-member pack: new active non-blocked user -> 400 (3 RTs)
+    const fullNewCapture = createQueryCapturingDb(db);
+    const fullNewRes = await req(`/api/starter-packs/${packId}/members`, {
+      method: 'POST',
+      cookie: ownerCookie,
+      customDb: fullNewCapture.db,
+      body: JSON.stringify({ userId: extraUserId }),
+    });
+    assert.equal(fullNewRes.status, 400);
+    assert.equal(fullNewCapture.roundTrips.length, 3);
+
+    // 5. DELETE /:id/members/:userId: 3 D1 round-trips (auth + ownership + single batch of 3 statements)
+    const delCapture = createQueryCapturingDb(db);
+    const delRes = await req(
+      `/api/starter-packs/${packId}/members/${newMemberId}`,
+      {
+        method: 'DELETE',
+        cookie: ownerCookie,
+        customDb: delCapture.db,
+      },
+    );
+    assert.equal(delRes.status, 200);
+    const delJson = (await delRes.json()) as {
+      ok: boolean;
+      removed: boolean;
+      membersCount: number;
+    };
+    assert.equal(delJson.ok, true);
+    assert.equal(delJson.removed, true);
+    // 49 remaining rows - 1 inactiveInPackId = 48 active members
+    assert.equal(delJson.membersCount, 48);
+    assert.equal(
+      delCapture.roundTrips.length,
+      3,
+      `DELETE /:id/members/:userId must execute in 3 D1 round-trips, got ${delCapture.roundTrips.length}`,
+    );
+    assert.equal(delCapture.roundTrips[2].kind, 'batch');
+    assert.equal(delCapture.roundTrips[2].statementCount, 3);
+
+    // Removing an absent member returns removed: false in 3 round-trips
+    const delAbsentCapture = createQueryCapturingDb(db);
+    const delAbsentRes = await req(
+      `/api/starter-packs/${packId}/members/${newMemberId}`,
+      {
+        method: 'DELETE',
+        cookie: ownerCookie,
+        customDb: delAbsentCapture.db,
+      },
+    );
+    assert.equal(delAbsentRes.status, 200);
+    const delAbsentJson = (await delAbsentRes.json()) as {
+      ok: boolean;
+      removed: boolean;
+      membersCount: number;
+    };
+    assert.equal(delAbsentJson.removed, false);
+    assert.equal(delAbsentJson.membersCount, 48);
+    assert.equal(delAbsentCapture.roundTrips.length, 3);
+
+    // 6. GET /:id: single batch after auth (1 RT anonymous, 2 RT authenticated) & hide_from_logged_out 403
+    const anonDetailCapture = createQueryCapturingDb(db);
+    const anonDetailRes = await req(`/api/starter-packs/${packId}`, {
+      customDb: anonDetailCapture.db,
+    });
+    assert.equal(anonDetailRes.status, 200);
+    assert.equal(anonDetailRes.headers.get('vary'), 'Cookie');
+    assert.equal(
+      anonDetailRes.headers.get('cache-control'),
+      'public, max-age=30, stale-while-revalidate=60',
+    );
+    assert.equal(
+      anonDetailCapture.roundTrips.length,
+      1,
+      `anonymous GET /:id must execute in 1 D1 round-trip, got ${anonDetailCapture.roundTrips.length}`,
+    );
+    assert.equal(anonDetailCapture.roundTrips[0].kind, 'batch');
+    assert.equal(anonDetailCapture.roundTrips[0].statementCount, 2);
+
+    const authDetailCapture = createQueryCapturingDb(db);
+    const authDetailRes = await req(`/api/starter-packs/${packId}`, {
+      cookie: viewerCookie,
+      customDb: authDetailCapture.db,
+    });
+    assert.equal(authDetailRes.status, 200);
+    assert.equal(authDetailRes.headers.get('vary'), 'Cookie');
+    assert.equal(
+      authDetailRes.headers.get('cache-control'),
+      'private, no-store',
+    );
+    assert.equal(
+      authDetailCapture.roundTrips.length,
+      2,
+      `authenticated GET /:id must execute in 2 D1 round-trips, got ${authDetailCapture.roundTrips.length}`,
+    );
+    assert.equal(authDetailCapture.roundTrips[1].kind, 'batch');
+    assert.equal(authDetailCapture.roundTrips[1].statementCount, 2);
+
+    const notFoundCapture = createQueryCapturingDb(db);
+    const notFoundRes = await req(
+      `/api/starter-packs/${runPrefix}_missing_pack`,
+      { customDb: notFoundCapture.db },
+    );
+    assert.equal(notFoundRes.status, 404);
+    assert.equal(notFoundCapture.roundTrips.length, 1);
+
+    const hiddenAnonCapture = createQueryCapturingDb(db);
+    const hiddenAnonRes = await req(`/api/starter-packs/${hiddenPackId}`, {
+      customDb: hiddenAnonCapture.db,
+    });
+    assert.equal(hiddenAnonRes.status, 403);
+    assert.equal(hiddenAnonRes.headers.get('vary'), 'Cookie');
+    assert.equal(
+      hiddenAnonRes.headers.get('cache-control'),
+      'private, no-store',
+    );
+    const hiddenAnonBody = (await hiddenAnonRes.json()) as {
+      error: string;
+      requiresAuth: boolean;
+      restrictedForLoggedOut: boolean;
+      members?: unknown;
+    };
+    assert.equal(hiddenAnonBody.requiresAuth, true);
+    assert.equal(hiddenAnonBody.restrictedForLoggedOut, true);
+    assert.equal(hiddenAnonBody.members, undefined);
+    assert.equal(hiddenAnonCapture.roundTrips.length, 1);
+
+    const hiddenAuthCapture = createQueryCapturingDb(db);
+    const hiddenAuthRes = await req(`/api/starter-packs/${hiddenPackId}`, {
+      cookie: viewerCookie,
+      customDb: hiddenAuthCapture.db,
+    });
+    assert.equal(hiddenAuthRes.status, 200);
+    const hiddenAuthBody = (await hiddenAuthRes.json()) as {
+      pack: { id: string; membersCount: number };
+      members: Array<{ id: string }>;
+    };
+    assert.equal(hiddenAuthBody.pack.id, hiddenPackId);
+    assert.equal(hiddenAuthBody.pack.membersCount, 1);
+    assert.deepEqual(
+      hiddenAuthBody.members.map((m) => m.id),
+      [newMemberId],
+    );
+    assert.equal(hiddenAuthCapture.roundTrips.length, 2);
   });
 });

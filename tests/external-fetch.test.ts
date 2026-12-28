@@ -5,6 +5,7 @@ import {
   BlockedExternalHostError,
   DnsResolutionError,
   decodeHtmlEntities,
+  fetchSafeExternalBytes,
   fetchSafeExternalHtml,
   isAllowedPublicHttpUrl,
   isBlockedResolvedIp,
@@ -1032,5 +1033,274 @@ describe('src/lib/external-fetch fetchSafeExternalHtml pipeline', () => {
       },
     );
     assert.deepEqual(midAbortRes, { ok: false, reason: 'timeout' });
+  });
+});
+
+describe('src/lib/external-fetch fetchSafeExternalBytes pipeline', () => {
+  it('enforces default httpsOnly: true on initial URL and redirects, and allows http:// when httpsOnly: false', async () => {
+    let httpTargetFetched = false;
+    installMockFetch((url) => {
+      if (url === 'https://img-downgrade.example.com/start') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'http://img-downgrade.example.com/pic.png' },
+        });
+      }
+      if (url === 'http://img-downgrade.example.com/pic.png') {
+        httpTargetFetched = true;
+        return new Response(new Uint8Array([1, 2, 3, 4]), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    const initialHttpBlocked = await fetchSafeExternalBytes(
+      'http://img-downgrade.example.com/pic.png',
+      {
+        timeoutMs: 1000,
+        maxBytes: 64,
+        userAgent: 'TestBot/1.0',
+      },
+    );
+    assert.deepEqual(initialHttpBlocked, {
+      ok: false,
+      reason: 'blocked_or_unsupported_url',
+    });
+
+    const redirectDowngradeBlocked = await fetchSafeExternalBytes(
+      'https://img-downgrade.example.com/start',
+      {
+        timeoutMs: 1000,
+        maxBytes: 64,
+        userAgent: 'TestBot/1.0',
+      },
+    );
+    assert.deepEqual(redirectDowngradeBlocked, {
+      ok: false,
+      reason: 'blocked_or_unsupported_url',
+    });
+    assert.equal(httpTargetFetched, false);
+
+    const httpExplicitlyAllowed = await fetchSafeExternalBytes(
+      'https://img-downgrade.example.com/start',
+      {
+        timeoutMs: 1000,
+        maxBytes: 64,
+        userAgent: 'TestBot/1.0',
+        httpsOnly: false,
+        requiredContentTypePrefix: 'image/',
+      },
+    );
+    assert.equal(httpExplicitlyAllowed.ok, true);
+    assert.equal(httpTargetFetched, true);
+    if (httpExplicitlyAllowed.ok) {
+      assert.deepEqual(Array.from(httpExplicitlyAllowed.bytes), [1, 2, 3, 4]);
+      assert.equal(
+        httpExplicitlyAllowed.finalUrl,
+        'http://img-downgrade.example.com/pic.png',
+      );
+    }
+  });
+
+  it('detects redirect loops and excessive redirect hops with redirect_error', async () => {
+    installMockFetch((url) => {
+      if (url === 'https://img-loop.example.com/a') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: '/b' },
+        });
+      }
+      if (url === 'https://img-loop.example.com/b') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: '/a' },
+        });
+      }
+      if (url.startsWith('https://img-deep.example.com/')) {
+        const step = Number(url.split('/').pop() || '0');
+        return new Response(null, {
+          status: 302,
+          headers: { location: `/${step + 1}` },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    const loopRes = await fetchSafeExternalBytes(
+      'https://img-loop.example.com/a',
+      {
+        timeoutMs: 1000,
+        maxBytes: 64,
+        userAgent: 'TestBot/1.0',
+      },
+    );
+    assert.deepEqual(loopRes, { ok: false, reason: 'redirect_error' });
+
+    const tooManyRes = await fetchSafeExternalBytes(
+      'https://img-deep.example.com/0',
+      {
+        timeoutMs: 1000,
+        maxBytes: 64,
+        userAgent: 'TestBot/1.0',
+        maxRedirects: 2,
+      },
+    );
+    assert.deepEqual(tooManyRes, { ok: false, reason: 'redirect_error' });
+  });
+
+  it('cancels the 416 response body and retries once without Range header when fallbackOn416 is enabled', async () => {
+    const observedRanges: Array<string | null> = [];
+    let firstBodyCancelled = false;
+    let firstBodyCancelledBeforeRetry = false;
+
+    installMockFetch((url, init) => {
+      if (url !== 'https://range.example.com/cover.webp') {
+        return new Response('Not Found', { status: 404 });
+      }
+      const headers = new Headers(init?.headers);
+      const rangeHeader = headers.get('range');
+      observedRanges.push(rangeHeader);
+
+      if (rangeHeader) {
+        const body416 = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              new TextEncoder().encode('Range Not Satisfiable'),
+            );
+          },
+          cancel() {
+            firstBodyCancelled = true;
+          },
+        });
+        return new Response(body416, { status: 416 });
+      }
+
+      firstBodyCancelledBeforeRetry = firstBodyCancelled;
+      return new Response(new Uint8Array([10, 20, 30, 40, 50, 60]), {
+        status: 200,
+        headers: { 'content-type': 'image/webp' },
+      });
+    });
+
+    const verifiedHosts = new Set<string>();
+    const res = await fetchSafeExternalBytes(
+      'https://range.example.com/cover.webp',
+      {
+        timeoutMs: 1000,
+        maxBytes: 4,
+        userAgent: 'TestBot/1.0',
+        rangeHeader: 'bytes=0-1023',
+        requiredContentTypePrefix: 'image/',
+        verifiedHosts,
+      },
+    );
+
+    assert.equal(res.ok, true);
+    assert.deepEqual(observedRanges, ['bytes=0-1023', null]);
+    assert.equal(firstBodyCancelled, true);
+    assert.equal(firstBodyCancelledBeforeRetry, true);
+    assert.equal(verifiedHosts.has('range.example.com'), true);
+    if (res.ok) {
+      assert.equal(res.status, 200);
+      assert.equal(res.contentType, 'image/webp');
+      assert.deepEqual(Array.from(res.bytes), [10, 20, 30, 40]);
+    }
+
+    // When fallbackOn416 is false, 416 returns http_error without retry
+    observedRanges.length = 0;
+    const noFallbackRes = await fetchSafeExternalBytes(
+      'https://range.example.com/cover.webp',
+      {
+        timeoutMs: 1000,
+        maxBytes: 4,
+        userAgent: 'TestBot/1.0',
+        rangeHeader: 'bytes=0-1023',
+        fallbackOn416: false,
+      },
+    );
+    assert.deepEqual(noFallbackRes, {
+      ok: false,
+      reason: 'http_error',
+      httpStatus: 416,
+    });
+    assert.deepEqual(observedRanges, ['bytes=0-1023']);
+  });
+
+  it('cancels stalled binary streams on timeout and honors external AbortSignal and content-type prefix checks', async () => {
+    let streamCancelled = false;
+    installMockFetch((url, init) => {
+      if (url === 'https://stalled-bin.example.com/image.png') {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      if (url === 'https://wrong-ct.example.com/image.png') {
+        return new Response('not an image', {
+          status: 200,
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+        });
+      }
+      if (url === 'https://slow-bin.example.com/image.png') {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    const timeoutRes = await fetchSafeExternalBytes(
+      'https://stalled-bin.example.com/image.png',
+      {
+        timeoutMs: 80,
+        maxBytes: 1024,
+        userAgent: 'TestBot/1.0',
+      },
+    );
+    assert.deepEqual(timeoutRes, { ok: false, reason: 'timeout' });
+    assert.equal(streamCancelled, true);
+
+    const invalidCtRes = await fetchSafeExternalBytes(
+      'https://wrong-ct.example.com/image.png',
+      {
+        timeoutMs: 1000,
+        maxBytes: 1024,
+        userAgent: 'TestBot/1.0',
+        requiredContentTypePrefix: 'image/',
+      },
+    );
+    assert.deepEqual(invalidCtRes, {
+      ok: false,
+      reason: 'invalid_content_type',
+      httpStatus: 200,
+      contentType: 'text/plain; charset=utf-8',
+    });
+
+    const midController = new AbortController();
+    setTimeout(() => midController.abort(), 30);
+    const abortRes = await fetchSafeExternalBytes(
+      'https://slow-bin.example.com/image.png',
+      {
+        timeoutMs: 5000,
+        maxBytes: 1024,
+        userAgent: 'TestBot/1.0',
+        signal: midController.signal,
+      },
+    );
+    assert.deepEqual(abortRes, { ok: false, reason: 'timeout' });
   });
 });

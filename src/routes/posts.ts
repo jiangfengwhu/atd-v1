@@ -215,7 +215,7 @@ import {
   deliverOfflineWebPushForUser,
   isWebPushConfigured,
 } from '../lib/web-push';
-import type { AppEnv } from '../types';
+import type { AppEnv, AuthUser } from '../types';
 import { isConfiguredAdminSession } from './admin';
 import {
   getSessionModerationListGate,
@@ -1348,6 +1348,36 @@ function enqueueCommentNotifications(
   );
 }
 
+export interface InternalFeedSessionContext {
+  user: AuthUser | null;
+  hasSessionCookie: boolean;
+  hasActiveHideMutedWords: boolean;
+  hasActiveWarnMutedWords: boolean;
+  hasExclusiveLists: boolean;
+  moderationListGate: Required<ModerationListSafetyGate>;
+}
+
+// Module-private WeakMap for trusted in-process session handoff (e.g. unified search).
+// Cannot be forged via external HTTP headers because keys are live Request object references.
+const internalRequestFeedSession = new WeakMap<
+  Request,
+  InternalFeedSessionContext
+>();
+
+export async function fetchPostsWithResolvedSession(
+  request: Request,
+  env: AppEnv['Bindings'],
+  execCtx: Context<AppEnv>['executionCtx'] | undefined,
+  feedSession: InternalFeedSessionContext,
+): Promise<Response> {
+  internalRequestFeedSession.set(request, feedSession);
+  try {
+    return await postRoutes.fetch(request, env, execCtx);
+  } finally {
+    internalRequestFeedSession.delete(request);
+  }
+}
+
 export const postRoutes = new Hono<AppEnv>();
 
 postRoutes.get('/', async (c) => {
@@ -1396,10 +1426,13 @@ postRoutes.get('/', async (c) => {
     return c.json({ error: parsedSearch.error }, 400);
   }
 
-  const hasAnySessionCookie = Boolean(
-    getCookie(c, USER_SESSION_COOKIE) ||
-      getCookie(c, USER_SESSION_VAULT_COOKIE),
-  );
+  const preResolvedFeedSession = internalRequestFeedSession.get(c.req.raw);
+  const hasAnySessionCookie = preResolvedFeedSession
+    ? preResolvedFeedSession.hasSessionCookie
+    : Boolean(
+        getCookie(c, USER_SESSION_COOKIE) ||
+          getCookie(c, USER_SESSION_VAULT_COOKIE),
+      );
   const canUsePublicFeedCache =
     !hasAnySessionCookie &&
     !listId &&
@@ -1420,17 +1453,26 @@ postRoutes.get('/', async (c) => {
       hasExclusiveLists: viewerHasExclusiveLists,
       moderationListGate,
       listRow,
-    } = hasAnySessionCookie || listId
-      ? await getSessionUserForFeed(c, nowIso, listId ? { listId } : undefined)
-      : {
-          user: null,
-          hasSessionCookie: false,
-          hasActiveHideMutedWords: false,
-          hasActiveWarnMutedWords: false,
-          hasExclusiveLists: false,
-          moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
+    } = preResolvedFeedSession && !listId
+      ? {
+          ...preResolvedFeedSession,
           listRow: null,
-        };
+        }
+      : hasAnySessionCookie || listId
+        ? await getSessionUserForFeed(
+            c,
+            nowIso,
+            listId ? { listId } : undefined,
+          )
+        : {
+            user: null,
+            hasSessionCookie: false,
+            hasActiveHideMutedWords: false,
+            hasActiveWarnMutedWords: false,
+            hasExclusiveLists: false,
+            moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
+            listRow: null,
+          };
     if (!listId && sort === 'following' && !user) {
       return c.json({ error: '请先登录后再查看我的关注动态' }, 401);
     }

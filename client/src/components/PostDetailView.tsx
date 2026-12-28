@@ -167,6 +167,7 @@ import {
 } from '@/lib/postTranslation';
 import { getPostVisibilityOption } from '@/lib/postVisibility';
 import { getReplyPolicyOption } from '@/lib/replyPolicy';
+import { consumePrefetchedPost } from '@/lib/routeDataPrefetch';
 import {
   buildPostHref,
   buildTopicHref,
@@ -1532,7 +1533,13 @@ export function PostDetailView({
     setTogglingHiddenReplyIds(new Set());
     setExpandedHiddenReplyCommentIds(new Set());
 
-    getPost(postId)
+    const prefetchedPromise =
+      reloadKey === 0 ? consumePrefetchedPost(postId) : null;
+    const loadPostPromise = prefetchedPromise
+      ? prefetchedPromise.then((prefetched) => prefetched ?? getPost(postId))
+      : getPost(postId);
+
+    loadPostPromise
       .then((res) => {
         if (cancelled) return;
         const resolvedSort = normalizeCommentSort(res.commentPagination?.sort);

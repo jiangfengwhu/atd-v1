@@ -258,6 +258,61 @@ function queryMetas<
   );
 }
 
+function syncSingletonHeadElement<
+  TLink extends SeoLinkElementLike,
+  TMeta extends SeoMetaElementLike,
+  TElement extends SeoLinkElementLike | SeoMetaElementLike,
+  TCreated extends TElement & (TLink | TMeta),
+  TValue,
+>(
+  doc: SeoHeadDocumentLike<TLink, TMeta>,
+  value: TValue | null | undefined,
+  queryExisting: () => TElement[],
+  createElement: () => TCreated,
+  syncElement: (el: TElement, value: TValue) => void,
+): void {
+  if (value === undefined) return;
+  const existing = queryExisting();
+  if (value === null) {
+    for (const stale of existing) {
+      stale.remove();
+    }
+    return;
+  }
+  let primary: TElement;
+  let created: TCreated | null = null;
+  if (existing[0]) {
+    primary = existing[0];
+  } else {
+    created = createElement();
+    primary = created;
+  }
+  syncElement(primary, value);
+  if (created && !created.parentNode) {
+    doc.head.appendChild(created);
+  }
+  for (const extra of existing.slice(1)) {
+    extra.remove();
+  }
+}
+
+function setMetaContentIfChanged(
+  el: SeoMetaElementLike,
+  content: string,
+): void {
+  const currentContent = el.getAttribute('content') ?? el.content;
+  if (currentContent !== content && el.content !== content) {
+    el.content = content;
+  }
+}
+
+function setLinkHrefIfChanged(el: SeoLinkElementLike, href: string): void {
+  const currentHref = el.getAttribute('href') ?? el.href;
+  if (currentHref !== href && el.href !== href) {
+    el.href = href;
+  }
+}
+
 function syncNameMeta<
   TLink extends SeoLinkElementLike,
   TMeta extends SeoMetaElementLike,
@@ -266,35 +321,18 @@ function syncNameMeta<
   name: 'robots' | 'description',
   content: string | null | undefined,
 ): void {
-  if (content === undefined) return;
-  const existing = queryMetas(doc, `meta[name="${name}"]`);
-  if (content === null) {
-    for (const meta of existing) {
-      meta.remove();
-    }
-    return;
-  }
-  let primary: SeoMetaElementLike;
-  let created: TMeta | null = null;
-  if (existing[0]) {
-    primary = existing[0];
-  } else {
-    created = doc.createElement('meta');
-    primary = created;
-  }
-  if (primary.name !== name) {
-    primary.name = name;
-  }
-  const currentContent = primary.getAttribute('content') ?? primary.content;
-  if (currentContent !== content && primary.content !== content) {
-    primary.content = content;
-  }
-  if (created && !created.parentNode) {
-    doc.head.appendChild(created);
-  }
-  for (const extra of existing.slice(1)) {
-    extra.remove();
-  }
+  syncSingletonHeadElement(
+    doc,
+    content,
+    () => queryMetas(doc, `meta[name="${name}"]`),
+    () => doc.createElement('meta'),
+    (primary, nextContent) => {
+      if (primary.name !== name) {
+        primary.name = name;
+      }
+      setMetaContentIfChanged(primary, nextContent);
+    },
+  );
 }
 
 function syncPropertyMeta<
@@ -305,35 +343,18 @@ function syncPropertyMeta<
   property: 'og:title' | 'og:description' | 'og:url',
   content: string | null | undefined,
 ): void {
-  if (content === undefined) return;
-  const existing = queryMetas(doc, `meta[property="${property}"]`);
-  if (content === null) {
-    for (const meta of existing) {
-      meta.remove();
-    }
-    return;
-  }
-  let primary: SeoMetaElementLike;
-  let created: TMeta | null = null;
-  if (existing[0]) {
-    primary = existing[0];
-  } else {
-    created = doc.createElement('meta');
-    primary = created;
-  }
-  if (primary.getAttribute('property') !== property) {
-    primary.setAttribute?.('property', property);
-  }
-  const currentContent = primary.getAttribute('content') ?? primary.content;
-  if (currentContent !== content && primary.content !== content) {
-    primary.content = content;
-  }
-  if (created && !created.parentNode) {
-    doc.head.appendChild(created);
-  }
-  for (const extra of existing.slice(1)) {
-    extra.remove();
-  }
+  syncSingletonHeadElement(
+    doc,
+    content,
+    () => queryMetas(doc, `meta[property="${property}"]`),
+    () => doc.createElement('meta'),
+    (primary, nextContent) => {
+      if (primary.getAttribute('property') !== property) {
+        primary.setAttribute?.('property', property);
+      }
+      setMetaContentIfChanged(primary, nextContent);
+    },
+  );
 }
 
 function clearJsonLdScripts<
@@ -360,35 +381,18 @@ function syncRelHrefLink<
   rel: 'canonical' | 'prev' | 'next',
   href: string | null | undefined,
 ): void {
-  if (href === undefined) return;
-  const existing = queryLinks(doc, `link[rel="${rel}"]`);
-  if (href === null) {
-    for (const link of existing) {
-      link.remove();
-    }
-    return;
-  }
-  let primary: SeoLinkElementLike;
-  let created: TLink | null = null;
-  if (existing[0]) {
-    primary = existing[0];
-  } else {
-    created = doc.createElement('link');
-    primary = created;
-  }
-  if (primary.rel !== rel) {
-    primary.rel = rel;
-  }
-  const currentHref = primary.getAttribute('href') ?? primary.href;
-  if (currentHref !== href && primary.href !== href) {
-    primary.href = href;
-  }
-  if (created && !created.parentNode) {
-    doc.head.appendChild(created);
-  }
-  for (const extra of existing.slice(1)) {
-    extra.remove();
-  }
+  syncSingletonHeadElement(
+    doc,
+    href,
+    () => queryLinks(doc, `link[rel="${rel}"]`),
+    () => doc.createElement('link'),
+    (primary, nextHref) => {
+      if (primary.rel !== rel) {
+        primary.rel = rel;
+      }
+      setLinkHrefIfChanged(primary, nextHref);
+    },
+  );
 }
 
 function syncRssLink<
@@ -400,49 +404,31 @@ function syncRssLink<
   matcher: (el: SeoLinkElementLike) => boolean,
   descriptor: SeoFeedLinkDescriptor | null | undefined,
 ): void {
-  if (descriptor === undefined) return;
-  const existing = queryLinks(
+  syncSingletonHeadElement(
     doc,
-    'link[rel="alternate"][type="application/rss+xml"]',
-  ).filter(matcher);
-
-  if (descriptor === null) {
-    for (const stale of existing) {
-      stale.remove();
-    }
-    return;
-  }
-
-  let primary: SeoLinkElementLike;
-  let created: TLink | null = null;
-  if (existing[0]) {
-    primary = existing[0];
-  } else {
-    created = doc.createElement('link');
-    primary = created;
-  }
-  if (primary.rel !== 'alternate') {
-    primary.rel = 'alternate';
-  }
-  if (primary.type !== 'application/rss+xml') {
-    primary.type = 'application/rss+xml';
-  }
-  if (primary.dataset.rssFeed !== feedKind) {
-    primary.dataset.rssFeed = feedKind;
-  }
-  if (primary.title !== descriptor.title) {
-    primary.title = descriptor.title;
-  }
-  const currentHref = primary.getAttribute('href') ?? primary.href;
-  if (currentHref !== descriptor.href && primary.href !== descriptor.href) {
-    primary.href = descriptor.href;
-  }
-  if (created && !created.parentNode) {
-    doc.head.appendChild(created);
-  }
-  for (const extra of existing.slice(1)) {
-    extra.remove();
-  }
+    descriptor,
+    () =>
+      queryLinks(
+        doc,
+        'link[rel="alternate"][type="application/rss+xml"]',
+      ).filter(matcher),
+    () => doc.createElement('link'),
+    (primary, nextDescriptor) => {
+      if (primary.rel !== 'alternate') {
+        primary.rel = 'alternate';
+      }
+      if (primary.type !== 'application/rss+xml') {
+        primary.type = 'application/rss+xml';
+      }
+      if (primary.dataset.rssFeed !== feedKind) {
+        primary.dataset.rssFeed = feedKind;
+      }
+      if (primary.title !== nextDescriptor.title) {
+        primary.title = nextDescriptor.title;
+      }
+      setLinkHrefIfChanged(primary, nextDescriptor.href);
+    },
+  );
 }
 
 function syncOembedLink<
@@ -452,46 +438,25 @@ function syncOembedLink<
   doc: SeoHeadDocumentLike<TLink, TMeta>,
   descriptor: SeoFeedLinkDescriptor | null | undefined,
 ): void {
-  if (descriptor === undefined) return;
-  const existing = queryLinks(
+  syncSingletonHeadElement(
     doc,
-    'link[rel="alternate"][type="application/json+oembed"]',
+    descriptor,
+    () =>
+      queryLinks(doc, 'link[rel="alternate"][type="application/json+oembed"]'),
+    () => doc.createElement('link'),
+    (primary, nextDescriptor) => {
+      if (primary.rel !== 'alternate') {
+        primary.rel = 'alternate';
+      }
+      if (primary.type !== 'application/json+oembed') {
+        primary.type = 'application/json+oembed';
+      }
+      if (primary.title !== nextDescriptor.title) {
+        primary.title = nextDescriptor.title;
+      }
+      setLinkHrefIfChanged(primary, nextDescriptor.href);
+    },
   );
-
-  if (descriptor === null) {
-    for (const stale of existing) {
-      stale.remove();
-    }
-    return;
-  }
-
-  let primary: SeoLinkElementLike;
-  let created: TLink | null = null;
-  if (existing[0]) {
-    primary = existing[0];
-  } else {
-    created = doc.createElement('link');
-    primary = created;
-  }
-  if (primary.rel !== 'alternate') {
-    primary.rel = 'alternate';
-  }
-  if (primary.type !== 'application/json+oembed') {
-    primary.type = 'application/json+oembed';
-  }
-  if (primary.title !== descriptor.title) {
-    primary.title = descriptor.title;
-  }
-  const currentHref = primary.getAttribute('href') ?? primary.href;
-  if (currentHref !== descriptor.href && primary.href !== descriptor.href) {
-    primary.href = descriptor.href;
-  }
-  if (created && !created.parentNode) {
-    doc.head.appendChild(created);
-  }
-  for (const extra of existing.slice(1)) {
-    extra.remove();
-  }
 }
 
 function syncRelMeLinks<
@@ -859,6 +824,40 @@ export function syncSeoHead<
   syncSeoHeadWithDocument<HTMLLinkElement, HTMLMetaElement>(options, document);
 }
 
+const COMMUNITY_SEO_RESET_OPTIONS: Readonly<SeoHeadSyncOptions> = {
+  description: null,
+  ogTitle: null,
+  ogDescription: null,
+  ogUrl: null,
+  canonicalHref: null,
+  prevHref: null,
+  nextHref: null,
+  topicRss: null,
+  userRss: null,
+  oembed: null,
+  relMeUrls: null,
+  clearJsonLd: true,
+};
+
+const PRIVATE_PAGE_SEO_RESET_OPTIONS: Readonly<SeoHeadSyncOptions> = {
+  ...COMMUNITY_SEO_RESET_OPTIONS,
+  robots: NOINDEX_ROBOTS,
+};
+
+function dispatchSeoHeadSync<
+  TLink extends SeoLinkElementLike,
+  TMeta extends SeoMetaElementLike,
+>(
+  options: Readonly<SeoHeadSyncOptions>,
+  doc?: SeoHeadDocumentLike<TLink, TMeta>,
+): void {
+  if (doc) {
+    syncSeoHead(options, doc);
+    return;
+  }
+  syncSeoHead(options);
+}
+
 export function clearCommunitySeoHead(
   doc?: SeoHeadDocumentLike<HTMLLinkElement, HTMLMetaElement>,
 ): void;
@@ -870,25 +869,7 @@ export function clearCommunitySeoHead<
   TLink extends SeoLinkElementLike = HTMLLinkElement,
   TMeta extends SeoMetaElementLike = HTMLMetaElement,
 >(doc?: SeoHeadDocumentLike<TLink, TMeta>): void {
-  const options: SeoHeadSyncOptions = {
-    description: null,
-    ogTitle: null,
-    ogDescription: null,
-    ogUrl: null,
-    canonicalHref: null,
-    prevHref: null,
-    nextHref: null,
-    topicRss: null,
-    userRss: null,
-    oembed: null,
-    relMeUrls: null,
-    clearJsonLd: true,
-  };
-  if (doc) {
-    syncSeoHead(options, doc);
-    return;
-  }
-  syncSeoHead(options);
+  dispatchSeoHeadSync(COMMUNITY_SEO_RESET_OPTIONS, doc);
 }
 
 export function syncPrivatePageSeoHead(
@@ -902,24 +883,5 @@ export function syncPrivatePageSeoHead<
   TLink extends SeoLinkElementLike = HTMLLinkElement,
   TMeta extends SeoMetaElementLike = HTMLMetaElement,
 >(doc?: SeoHeadDocumentLike<TLink, TMeta>): void {
-  const options: SeoHeadSyncOptions = {
-    robots: NOINDEX_ROBOTS,
-    description: null,
-    ogTitle: null,
-    ogDescription: null,
-    ogUrl: null,
-    canonicalHref: null,
-    prevHref: null,
-    nextHref: null,
-    topicRss: null,
-    userRss: null,
-    oembed: null,
-    relMeUrls: null,
-    clearJsonLd: true,
-  };
-  if (doc) {
-    syncSeoHead(options, doc);
-    return;
-  }
-  syncSeoHead(options);
+  dispatchSeoHeadSync(PRIVATE_PAGE_SEO_RESET_OPTIONS, doc);
 }
