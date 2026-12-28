@@ -98,6 +98,10 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
   const [mutedWordExpandedKey, setMutedWordExpandedKey] = React.useState<
     string | null
   >(null);
+  const [cwOverride, setCwOverride] = React.useState<{
+    key: string;
+    expanded: boolean;
+  } | null>(null);
   const confirmContainerRef = React.useRef<HTMLDivElement | null>(null);
 
   const mediaImages = React.useMemo(
@@ -114,6 +118,11 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
     setImgError(false);
     setConfirmOpen(false);
   }, [quotedPost.id, firstImageUrl]);
+
+  React.useEffect(() => {
+    void effectiveAlwaysExpandCw;
+    setCwOverride(null);
+  }, [effectiveAlwaysExpandCw]);
 
   React.useEffect(() => {
     if (!confirmOpen) return;
@@ -272,6 +281,11 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
   const href = buildPostHref(quotedPost.id);
   const author = quotedPost.author;
   const quotedWarning = (quotedPost.contentWarning ?? '').trim();
+  const quotedCwKey = `${quotedPost.id}:${quotedWarning}`;
+  const cwExpanded =
+    cwOverride?.key === quotedCwKey
+      ? cwOverride.expanded
+      : effectiveAlwaysExpandCw;
   const quotedFilteredBy = quotedPost.filteredBy ?? [];
   const quotedFilteredKeywords = Array.from(
     new Set(quotedFilteredBy.map((item) => item.keyword)),
@@ -319,7 +333,7 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
       {firstImageUrl && (
         <div
           data-sensitive-blurred={shouldBlurThumbnail ? 'true' : 'false'}
-          className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-line-subtle bg-surface-muted"
+          className="pointer-events-none relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-line-subtle bg-surface-muted"
         >
           {!imgError ? (
             <GifAwareImage
@@ -361,11 +375,25 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
               <span className="text-[10px] leading-none">图片失效</span>
             </div>
           )}
+          {shouldBlurThumbnail && !imgError && (
+            <span
+              data-testid="quoted-post-sensitive-overlay"
+              className={cn(
+                'pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25',
+                extraImagesCount > 0 && 'pb-2',
+              )}
+            >
+              <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-white shadow-sm backdrop-blur-[2px]">
+                <EyeOff aria-hidden="true" className="h-3.5 w-3.5" />
+              </span>
+              <span className="sr-only">敏感媒体已模糊隐藏</span>
+            </span>
+          )}
           {extraImagesCount > 0 && (
             <span
               data-testid="quoted-post-image-count"
               title={`共 ${mediaImages.length} 张图片`}
-              className="pointer-events-none absolute bottom-0.5 right-0.5 rounded bg-black/75 px-1 py-0.5 text-[10px] font-semibold leading-none text-white"
+              className="pointer-events-none absolute bottom-0.5 right-0.5 z-10 rounded bg-black/75 px-1 py-0.5 text-[10px] font-semibold leading-none text-white"
             >
               <span aria-hidden="true">+{extraImagesCount}</span>
               <span className="sr-only">共 {mediaImages.length} 张图片</span>
@@ -381,18 +409,54 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
       <div className="space-y-1.5">
         <div
           data-testid="quoted-post-cw"
-          className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs"
         >
-          <AlertTriangle
-            aria-hidden="true"
-            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-fg"
-          />
-          <p className="min-w-0 flex-1 line-clamp-2 text-ink-primary">
-            <span className="font-semibold text-warning-fg">内容警告：</span>
-            {quotedWarning}
-          </p>
+          <div className="flex min-w-0 flex-1 items-start gap-1.5">
+            <AlertTriangle
+              aria-hidden="true"
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-fg"
+            />
+            <p className="min-w-0 flex-1 line-clamp-2 text-ink-primary">
+              <span className="font-semibold text-warning-fg">内容警告：</span>
+              {quotedWarning}
+            </p>
+          </div>
+          {interactive && (
+            <button
+              type="button"
+              data-testid="quoted-post-cw-toggle"
+              aria-expanded={cwExpanded}
+              aria-label={cwExpanded ? '收起内容警告正文' : '展开内容警告正文'}
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                setCwOverride({ key: quotedCwKey, expanded: !cwExpanded });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.stopPropagation();
+                }
+              }}
+              className="relative z-10 inline-flex shrink-0 items-center gap-1 rounded-full border border-warning-border bg-surface px-2 py-0.5 text-[11px] font-semibold text-ink-primary shadow-sm transition-colors hover:bg-surface-muted focus:outline-none focus:ring-2 focus:ring-accent"
+            >
+              {cwExpanded ? (
+                <>
+                  <EyeOff
+                    aria-hidden="true"
+                    className="h-3 w-3 text-ink-secondary"
+                  />
+                  <span>收起</span>
+                </>
+              ) : (
+                <>
+                  <Eye aria-hidden="true" className="h-3 w-3 text-warning-fg" />
+                  <span>展开</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
-        {effectiveAlwaysExpandCw && renderQuotedTextAndThumb()}
+        {cwExpanded && renderQuotedTextAndThumb()}
       </div>
     ) : (
       renderQuotedTextAndThumb()
@@ -435,16 +499,19 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
                   e.stopPropagation();
                 }
               }}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning-border bg-surface px-2 py-0.5 text-[11px] font-semibold text-ink-primary shadow-sm transition-colors hover:bg-surface-muted focus:outline-none focus:ring-2 focus:ring-accent"
+              className="relative z-10 inline-flex shrink-0 items-center gap-1 rounded-full border border-warning-border bg-surface px-2 py-0.5 text-[11px] font-semibold text-ink-primary shadow-sm transition-colors hover:bg-surface-muted focus:outline-none focus:ring-2 focus:ring-accent"
             >
               {mutedWordExpanded ? (
                 <>
-                  <EyeOff className="h-3 w-3 text-ink-secondary" />
+                  <EyeOff
+                    aria-hidden="true"
+                    className="h-3 w-3 text-ink-secondary"
+                  />
                   <span>收起</span>
                 </>
               ) : (
                 <>
-                  <Eye className="h-3 w-3 text-warning-fg" />
+                  <Eye aria-hidden="true" className="h-3 w-3 text-warning-fg" />
                   <span>展开</span>
                 </>
               )}
@@ -497,41 +564,20 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
     );
   }
 
-  if (!canDetach) {
-    return (
-      <a
-        href={href}
-        data-testid="quoted-post-card"
-        aria-label={`查看引用的 ${author.nickname} 的原动态`}
-        onClick={(e) => {
-          e.stopPropagation();
-          if (isModifiedClick(e)) return;
-          if (onOpenPost) {
-            handleClientNavigation(e, () => onOpenPost(quotedPost.id));
-          }
-        }}
-        className={cn(
-          'relative z-[1] block rounded-xl border border-line-subtle bg-surface-subtle/60 p-3 text-left transition-colors hover:border-line-strong hover:bg-surface-muted/60',
-          className,
-        )}
-      >
-        <div className="space-y-1.5">
-          {authorMeta}
-          {renderBody()}
-        </div>
-      </a>
-    );
-  }
-
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: Container stops click/key propagation to parent PostCard while housing interactive links and detach button
+    // biome-ignore lint/a11y/noStaticElementInteractions: Container stops click/key propagation to parent PostCard while housing stretched link and interactive buttons
     <div
-      ref={confirmContainerRef}
+      ref={canDetach ? confirmContainerRef : undefined}
       data-testid="quoted-post-card"
       onClick={(e) => e.stopPropagation()}
-      onKeyDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && confirmOpen) {
+          setConfirmOpen(false);
+        }
+        e.stopPropagation();
+      }}
       className={cn(
-        'relative z-[1] rounded-xl border border-line-subtle bg-surface-subtle/60 p-3 text-left transition-colors hover:border-line-strong hover:bg-surface-muted/60',
+        'relative z-[1] rounded-xl border border-line-subtle bg-surface-subtle/60 p-3 text-left transition-colors hover:border-line-strong hover:bg-surface-muted/60 focus-within:ring-2 focus-within:ring-accent/40',
         className,
       )}
     >
@@ -539,6 +585,7 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
         <div className="flex items-center justify-between gap-2">
           <a
             href={href}
+            data-testid="quoted-post-link"
             aria-label={`查看引用的 ${author.nickname} 的原动态`}
             onClick={(e) => {
               e.stopPropagation();
@@ -547,46 +594,35 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
                 handleClientNavigation(e, () => onOpenPost(quotedPost.id));
               }
             }}
-            className="min-w-0 flex-1"
+            className="min-w-0 flex-1 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-accent after:absolute after:inset-0 after:z-0 after:rounded-xl after:content-['']"
           >
             {authorMeta}
           </a>
-          <button
-            type="button"
-            data-testid="detach-quote-trigger"
-            disabled={detaching}
-            onClick={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              setConfirmOpen((prev) => !prev);
-            }}
-            className="shrink-0 rounded-lg px-2 py-0.5 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-accent-text disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            解除引用
-          </button>
+          {canDetach && (
+            <button
+              type="button"
+              data-testid="detach-quote-trigger"
+              disabled={detaching}
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                setConfirmOpen((prev) => !prev);
+              }}
+              className="relative z-10 shrink-0 rounded-lg px-2 py-0.5 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-accent-text disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              解除引用
+            </button>
+          )}
         </div>
 
-        <a
-          href={href}
-          aria-label={`查看引用的 ${author.nickname} 的原动态正文`}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (isModifiedClick(e)) return;
-            if (onOpenPost) {
-              handleClientNavigation(e, () => onOpenPost(quotedPost.id));
-            }
-          }}
-          className="block"
-        >
-          {renderBody()}
-        </a>
+        {renderBody()}
 
-        {confirmOpen && (
+        {canDetach && confirmOpen && (
           <div
             data-testid="detach-quote-confirm-popover"
             role="dialog"
             aria-label="确认解除引用"
-            className="mt-2 ml-auto w-full sm:w-72 rounded-xl border border-line-strong bg-surface p-3.5 shadow-lg"
+            className="relative z-10 mt-2 ml-auto w-full sm:w-72 rounded-xl border border-line-strong bg-surface p-3.5 shadow-lg"
           >
             <p className="text-xs leading-relaxed text-ink-primary">
               解除后该引用帖将不再显示你的原动态
