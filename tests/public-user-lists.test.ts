@@ -33,9 +33,16 @@ interface CapturedQuery {
   params: unknown[];
 }
 
+interface RoundTripTrace {
+  roundTrips: number;
+  batchCalls: number;
+  queries: CapturedQuery[];
+}
+
 function createTracingD1(
   rawDb: D1Database,
   queries: CapturedQuery[],
+  trace?: RoundTripTrace,
 ): D1Database {
   function wrapStmt(
     stmt: D1PreparedStatement,
@@ -55,6 +62,7 @@ function createTracingD1(
           prop === 'raw'
         ) {
           return async (...args: unknown[]) => {
+            if (trace) trace.roundTrips += 1;
             queries.push({ sql, params });
             return (target[prop] as (...a: unknown[]) => unknown)(...args);
           };
@@ -77,6 +85,10 @@ function createTracingD1(
         return async <T = unknown>(
           statements: D1PreparedStatement[],
         ): Promise<D1Result<T>[]> => {
+          if (trace) {
+            trace.roundTrips += 1;
+            trace.batchCalls += 1;
+          }
           const rawStatements = statements.map((s) => {
             const wrapped = s as unknown as {
               __rawStmt?: D1PreparedStatement;
@@ -1532,6 +1544,240 @@ describe('public user lists, subscriptions, isolation & edge SEO', () => {
           .prepare('DELETE FROM user_list_members WHERE list_id = ?')
           .bind(optListId),
         db.prepare('DELETE FROM user_lists WHERE id = ?').bind(optListId),
+      ]);
+    }
+  });
+
+  it('keeps D1 serial round-trips bounded for getAccessibleList, subscribe, and subscription pin toggle', async () => {
+    const createRes = await app.request(
+      '/api/lists',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          name: `RtOpt_${runId}`,
+          description: 'Round-trip regression check',
+          visibility: 'public',
+        }),
+      },
+      { DB: db },
+    );
+    assert.equal(createRes.status, 201);
+    const listId = ((await createRes.json()) as { list: { id: string } }).list
+      .id;
+
+    const newTrace = (): RoundTripTrace => ({
+      roundTrips: 0,
+      batchCalls: 0,
+      queries: [],
+    });
+
+    try {
+      // 1. GET /api/lists/:id by logged-in non-owner: 1 session + 1 getAccessibleList = 2 round-trips
+      const detailTrace = newTrace();
+      const detailRes = await app.request(
+        `/api/lists/${listId}`,
+        { headers: { Cookie: subscriberCookie } },
+        { DB: createTracingD1(db, detailTrace.queries, detailTrace) },
+      );
+      assert.equal(detailRes.status, 200);
+      assert.equal(
+        detailTrace.roundTrips,
+        2,
+        `Expected 2 D1 round-trips for logged-in non-owner GET /api/lists/:id, got ${detailTrace.roundTrips}`,
+      );
+
+      // 2. GET /api/lists/:id by blocked viewer: 403 in 2 round-trips (inlined block check)
+      const blockedTrace = newTrace();
+      const blockedRes = await app.request(
+        `/api/lists/${listId}`,
+        { headers: { Cookie: blockedViewerCookie } },
+        { DB: createTracingD1(db, blockedTrace.queries, blockedTrace) },
+      );
+      assert.equal(blockedRes.status, 403);
+      const blockedBody = (await blockedRes.json()) as { error: string };
+      assert.equal(blockedBody.error, '由于拉黑关系，无法访问该列表');
+      assert.equal(
+        blockedTrace.roundTrips,
+        2,
+        `Expected 2 D1 round-trips for blocked viewer GET /api/lists/:id, got ${blockedTrace.roundTrips}`,
+      );
+
+      // 3. POST /api/lists/:id/subscribe (new subscribe + pin): <= 4 round-trips (down from 9)
+      const subPinTrace = newTrace();
+      const subPinRes = await app.request(
+        `/api/lists/${listId}/subscribe`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: subscriberCookie,
+          },
+          body: JSON.stringify({ isPinned: true }),
+        },
+        { DB: createTracingD1(db, subPinTrace.queries, subPinTrace) },
+      );
+      assert.equal(subPinRes.status, 200);
+      const subPinData = (await subPinRes.json()) as {
+        ok: boolean;
+        subscribed: boolean;
+        subscribersCount: number;
+        subscription: { isPinned: boolean; pinOrder: number };
+        list: {
+          id: string;
+          isSubscribed: boolean;
+          isPinned: boolean;
+          pinOrder: number;
+          subscribersCount: number;
+        } | null;
+      };
+      assert.equal(subPinData.ok, true);
+      assert.equal(subPinData.subscribed, true);
+      assert.equal(subPinData.subscribersCount, 1);
+      assert.equal(subPinData.subscription.isPinned, true);
+      assert.ok(subPinData.subscription.pinOrder >= 1);
+      assert.equal(subPinData.list?.id, listId);
+      assert.equal(subPinData.list?.isSubscribed, true);
+      assert.equal(subPinData.list?.isPinned, true);
+      assert.equal(subPinData.list?.pinOrder, subPinData.subscription.pinOrder);
+      assert.equal(subPinData.list?.subscribersCount, 1);
+      assert.ok(
+        subPinTrace.roundTrips <= 4,
+        `Expected <= 4 D1 round-trips for POST /api/lists/:id/subscribe (new+pin), got ${subPinTrace.roundTrips}`,
+      );
+
+      // 4. PATCH /api/lists/:id/subscription (unpin): <= 3 round-trips
+      const unpinTrace = newTrace();
+      const unpinRes = await app.request(
+        `/api/lists/${listId}/subscription`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: subscriberCookie,
+          },
+          body: JSON.stringify({ isPinned: false }),
+        },
+        { DB: createTracingD1(db, unpinTrace.queries, unpinTrace) },
+      );
+      assert.equal(unpinRes.status, 200);
+      const unpinData = (await unpinRes.json()) as {
+        ok: boolean;
+        subscription: { isPinned: boolean; pinOrder: number };
+        list: { isPinned: boolean; pinOrder: number } | null;
+      };
+      assert.equal(unpinData.ok, true);
+      assert.equal(unpinData.subscription.isPinned, false);
+      assert.equal(unpinData.subscription.pinOrder, 0);
+      assert.equal(unpinData.list?.isPinned, false);
+      assert.equal(unpinData.list?.pinOrder, 0);
+      assert.ok(
+        unpinTrace.roundTrips <= 3,
+        `Expected <= 3 D1 round-trips for PATCH /api/lists/:id/subscription (unpin), got ${unpinTrace.roundTrips}`,
+      );
+
+      // 5. PATCH /api/lists/:id/subscription (re-pin): <= 4 round-trips (down from 8)
+      const repinTrace = newTrace();
+      const repinRes = await app.request(
+        `/api/lists/${listId}/subscription`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: subscriberCookie,
+          },
+          body: JSON.stringify({ isPinned: true }),
+        },
+        { DB: createTracingD1(db, repinTrace.queries, repinTrace) },
+      );
+      assert.equal(repinRes.status, 200);
+      const repinData = (await repinRes.json()) as {
+        ok: boolean;
+        subscription: { isPinned: boolean; pinOrder: number };
+        list: { isPinned: boolean; pinOrder: number } | null;
+      };
+      assert.equal(repinData.ok, true);
+      assert.equal(repinData.subscription.isPinned, true);
+      assert.ok(repinData.subscription.pinOrder >= 1);
+      assert.equal(repinData.list?.isPinned, true);
+      assert.equal(repinData.list?.pinOrder, repinData.subscription.pinOrder);
+      assert.ok(
+        repinTrace.roundTrips <= 4,
+        `Expected <= 4 D1 round-trips for PATCH /api/lists/:id/subscription (pin), got ${repinTrace.roundTrips}`,
+      );
+
+      // 6. PATCH /api/lists/:id/subscription on unsubscribed list returns 404
+      const notSubRes = await app.request(
+        `/api/lists/${listId}/subscription`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: outsiderCookie,
+          },
+          body: JSON.stringify({ isPinned: true }),
+        },
+        { DB: db },
+      );
+      assert.equal(notSubRes.status, 404);
+      assert.equal(
+        ((await notSubRes.json()) as { error: string }).error,
+        '尚未订阅该列表',
+      );
+
+      // 7. After owner revokes list to private: unpinning still succeeds with list: null, re-pinning fails with 403
+      const revokeRes = await app.request(
+        `/api/lists/${listId}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ visibility: 'private' }),
+        },
+        { DB: db },
+      );
+      assert.equal(revokeRes.status, 200);
+
+      const unpinRevokedRes = await app.request(
+        `/api/lists/${listId}/subscription`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: subscriberCookie,
+          },
+          body: JSON.stringify({ isPinned: false }),
+        },
+        { DB: db },
+      );
+      assert.equal(unpinRevokedRes.status, 200);
+      const unpinRevokedData = (await unpinRevokedRes.json()) as {
+        ok: boolean;
+        subscription: { isPinned: boolean };
+        list: unknown;
+      };
+      assert.equal(unpinRevokedData.ok, true);
+      assert.equal(unpinRevokedData.subscription.isPinned, false);
+      assert.equal(unpinRevokedData.list, null);
+
+      const repinRevokedRes = await app.request(
+        `/api/lists/${listId}/subscription`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: subscriberCookie,
+          },
+          body: JSON.stringify({ isPinned: true }),
+        },
+        { DB: db },
+      );
+      assert.equal(repinRevokedRes.status, 403);
+    } finally {
+      await db.batch([
+        db
+          .prepare('DELETE FROM user_list_subscriptions WHERE list_id = ?')
+          .bind(listId),
+        db.prepare('DELETE FROM user_lists WHERE id = ?').bind(listId),
       ]);
     }
   });

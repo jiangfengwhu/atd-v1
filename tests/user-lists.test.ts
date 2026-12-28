@@ -2055,4 +2055,191 @@ describe('private user lists & list timeline integration', () => {
       ]);
     }
   });
+
+  it('batches member validation and count refresh to keep POST/DELETE member round-trips within <= 4 and <= 3', async () => {
+    const createRes = await app.request(
+      '/api/lists',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: ownerCookie,
+        },
+        body: JSON.stringify({ name: `成员批处理_${runId}` }),
+      },
+      { DB: db },
+    );
+    assert.equal(createRes.status, 201);
+    const listId = ((await createRes.json()) as { list: { id: string } }).list
+      .id;
+
+    const newTrace = (): ListQueryTrace => ({
+      roundTrips: 0,
+      batchCalls: 0,
+      queries: [],
+    });
+
+    try {
+      // 1. Add new member: <= 4 round-trips (session + getOwnedList + batched validation + batched write&count)
+      const addTrace = newTrace();
+      const addRes = await app.request(
+        `/api/lists/${listId}/members`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: ownerCookie,
+          },
+          body: JSON.stringify({ userId: memberAId }),
+        },
+        { DB: createTracingD1(db, addTrace) },
+      );
+      assert.equal(addRes.status, 200);
+      const addData = (await addRes.json()) as {
+        ok: boolean;
+        added: boolean;
+        membersCount: number;
+      };
+      assert.equal(addData.ok, true);
+      assert.equal(addData.added, true);
+      assert.equal(addData.membersCount, 1);
+      assert.ok(
+        addTrace.roundTrips <= 4,
+        `Expected <= 4 D1 round-trips for POST /api/lists/:id/members, got ${addTrace.roundTrips}`,
+      );
+      assert.ok(
+        addTrace.batchCalls >= 2,
+        `Expected >= 2 batched D1 calls (validation + write/count), got ${addTrace.batchCalls}`,
+      );
+
+      // 2. Duplicate member: 200 added=false in <= 3 round-trips
+      const dupTrace = newTrace();
+      const dupRes = await app.request(
+        `/api/lists/${listId}/members`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: ownerCookie,
+          },
+          body: JSON.stringify({ userId: memberAId }),
+        },
+        { DB: createTracingD1(db, dupTrace) },
+      );
+      assert.equal(dupRes.status, 200);
+      const dupData = (await dupRes.json()) as {
+        ok: boolean;
+        added: boolean;
+        membersCount: number;
+      };
+      assert.equal(dupData.added, false);
+      assert.equal(dupData.membersCount, 1);
+      assert.ok(
+        dupTrace.roundTrips <= 3,
+        `Expected <= 3 D1 round-trips for duplicate POST /api/lists/:id/members, got ${dupTrace.roundTrips}`,
+      );
+
+      // 3. Blocked user: 403 in <= 3 round-trips
+      const blkTrace = newTrace();
+      const blkRes = await app.request(
+        `/api/lists/${listId}/members`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: ownerCookie,
+          },
+          body: JSON.stringify({ userId: blockedId }),
+        },
+        { DB: createTracingD1(db, blkTrace) },
+      );
+      assert.equal(blkRes.status, 403);
+      assert.equal(
+        ((await blkRes.json()) as { error: string }).error,
+        '无法将已拉黑或拉黑您的用户加入列表',
+      );
+      assert.ok(
+        blkTrace.roundTrips <= 3,
+        `Expected <= 3 D1 round-trips for blocked POST /api/lists/:id/members, got ${blkTrace.roundTrips}`,
+      );
+
+      // 4. Non-existent user: 404 in <= 3 round-trips
+      const missingTrace = newTrace();
+      const missingRes = await app.request(
+        `/api/lists/${listId}/members`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: ownerCookie,
+          },
+          body: JSON.stringify({ userId: 'nonexistent-user-id-xyz' }),
+        },
+        { DB: createTracingD1(db, missingTrace) },
+      );
+      assert.equal(missingRes.status, 404);
+      assert.equal(
+        ((await missingRes.json()) as { error: string }).error,
+        '目标用户不存在',
+      );
+      assert.ok(
+        missingTrace.roundTrips <= 3,
+        `Expected <= 3 D1 round-trips for 404 POST /api/lists/:id/members, got ${missingTrace.roundTrips}`,
+      );
+
+      // 5. Remove existing member: <= 3 round-trips (session + getOwnedList + batched delete&update&count)
+      const delTrace = newTrace();
+      const delRes = await app.request(
+        `/api/lists/${listId}/members/${memberAId}`,
+        {
+          method: 'DELETE',
+          headers: { Cookie: ownerCookie },
+        },
+        { DB: createTracingD1(db, delTrace) },
+      );
+      assert.equal(delRes.status, 200);
+      const delData = (await delRes.json()) as {
+        ok: boolean;
+        removed: boolean;
+        membersCount: number;
+      };
+      assert.equal(delData.ok, true);
+      assert.equal(delData.removed, true);
+      assert.equal(delData.membersCount, 0);
+      assert.ok(
+        delTrace.roundTrips <= 3,
+        `Expected <= 3 D1 round-trips for DELETE /api/lists/:id/members/:userId, got ${delTrace.roundTrips}`,
+      );
+      assert.equal(delTrace.batchCalls, 1);
+
+      // 6. Remove non-member: removed=false, membersCount=0, <= 3 round-trips
+      const delMissTrace = newTrace();
+      const delMissRes = await app.request(
+        `/api/lists/${listId}/members/${memberAId}`,
+        {
+          method: 'DELETE',
+          headers: { Cookie: ownerCookie },
+        },
+        { DB: createTracingD1(db, delMissTrace) },
+      );
+      assert.equal(delMissRes.status, 200);
+      const delMissData = (await delMissRes.json()) as {
+        ok: boolean;
+        removed: boolean;
+        membersCount: number;
+      };
+      assert.equal(delMissData.removed, false);
+      assert.equal(delMissData.membersCount, 0);
+      assert.ok(
+        delMissTrace.roundTrips <= 3,
+        `Expected <= 3 D1 round-trips for idempotent DELETE /api/lists/:id/members/:userId, got ${delMissTrace.roundTrips}`,
+      );
+    } finally {
+      await app.request(
+        `/api/lists/${listId}`,
+        { method: 'DELETE', headers: { Cookie: ownerCookie } },
+        { DB: db },
+      );
+    }
+  });
 });
