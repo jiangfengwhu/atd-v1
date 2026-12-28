@@ -26,9 +26,11 @@ import {
   type PostDraftPoll,
   sanitizeDraftDeviceLabel,
   sanitizePostDraft,
+  summarizeThreadPostLengths,
   type ThreadPostDraftItem,
   type ThreadPostDraftItemInput,
   type ThreadPostEffectiveLengthInfo,
+  type ThreadPostLengthsSummary,
 } from '@shared/post-drafts';
 
 export {
@@ -54,9 +56,11 @@ export {
   type PostDraftInput,
   type PostDraftPoll,
   sanitizePostDraft,
+  summarizeThreadPostLengths,
   type ThreadPostDraftItem,
   type ThreadPostDraftItemInput,
   type ThreadPostEffectiveLengthInfo,
+  type ThreadPostLengthsSummary,
 };
 
 export const POST_DRAFT_STORAGE_PREFIX = 'dev-community:post-draft:v1';

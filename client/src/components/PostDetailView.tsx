@@ -164,7 +164,9 @@ import {
 } from '@/lib/inlineCommentEditGuard';
 import { getPerfHook } from '@/lib/perfHook';
 import {
+  applyAppendedThreadToPost,
   loadRelatedPostsParallel,
+  mergeAppendedThreadPosts,
   type PostDetailUpdateMeta,
 } from '@/lib/postDetailOrchestration';
 import { resolvePinnedPostIds } from '@/lib/postSync';
@@ -3545,28 +3547,22 @@ export function PostDetailView({
   const handleThreadAppended = React.useCallback(
     (result: ThreadAppendResult) => {
       const { threadRootId, threadCount, posts: appendedPosts } = result;
-      setThreadPosts((prev) => {
-        const base = prev.length > 0 ? prev : post ? [post] : [];
-        const existingIds = new Set(base.map((item) => item.id));
-        const updatedBase = base.map((item) => ({
-          ...item,
-          threadRootId: item.threadRootId ?? threadRootId,
+      setThreadPosts((prev) =>
+        mergeAppendedThreadPosts({
+          prevThreadPosts: prev,
+          currentPost: post,
+          threadRootId,
           threadCount,
-        }));
-        const newItems = appendedPosts.filter(
-          (item) => !existingIds.has(item.id),
-        );
-        return [...updatedBase, ...newItems].sort(
-          (a, b) => (a.threadPosition ?? 0) - (b.threadPosition ?? 0),
-        );
-      });
+          appendedPosts,
+        }),
+      );
       setPost((prev) => {
         if (!prev) return prev;
-        const nextPost: PostItem = {
-          ...prev,
-          threadRootId: prev.threadRootId ?? threadRootId,
+        const nextPost = applyAppendedThreadToPost(
+          prev,
+          threadRootId,
           threadCount,
-        };
+        );
         onPostUpdatedRef.current(nextPost, { kind: 'content' });
         return nextPost;
       });
@@ -3998,17 +3994,23 @@ export function PostDetailView({
                       <button
                         type="button"
                         data-testid="post-detail-thread-banner-append-btn"
-                        disabled={isThreadAtLimit}
+                        disabled={isThreadAtLimit || editingBusy}
                         onPointerEnter={() => {
-                          if (!isThreadAtLimit) {
+                          if (!isThreadAtLimit && !editingBusy) {
                             void loadComposeDialog().catch(() => {});
                           }
                         }}
-                        onClick={() => setAppendThreadDialogOpen(true)}
+                        onClick={() =>
+                          guardEditNavigation(() =>
+                            setAppendThreadDialogOpen(true),
+                          )
+                        }
                         title={
                           isThreadAtLimit
                             ? `已达到单条串联上限（${MAX_TOTAL_THREAD_POSTS} 条）`
-                            : '在当前串联末尾继续追加新动态'
+                            : editingBusy
+                              ? '正在保存修改，请稍候'
+                              : '在当前串联末尾继续追加新动态'
                         }
                         className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-surface px-2.5 py-1 text-[11px] font-semibold text-accent-text transition hover:bg-accent hover:text-accent-foreground disabled:pointer-events-none disabled:opacity-50"
                       >
@@ -5004,13 +5006,17 @@ export function PostDetailView({
                           variant={isThreadAtLimit ? 'outline' : 'default'}
                           size="sm"
                           data-testid="post-detail-thread-append-btn"
-                          disabled={isThreadAtLimit}
+                          disabled={isThreadAtLimit || editingBusy}
                           onPointerEnter={() => {
-                            if (!isThreadAtLimit) {
+                            if (!isThreadAtLimit && !editingBusy) {
                               void loadComposeDialog().catch(() => {});
                             }
                           }}
-                          onClick={() => setAppendThreadDialogOpen(true)}
+                          onClick={() =>
+                            guardEditNavigation(() =>
+                              setAppendThreadDialogOpen(true),
+                            )
+                          }
                           className="h-8 shrink-0 gap-1 rounded-full px-3.5 text-xs font-semibold"
                         >
                           <Plus className="h-3.5 w-3.5" />

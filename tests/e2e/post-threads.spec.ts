@@ -296,4 +296,223 @@ test.describe('Multi-post thread composer and atomic publishing E2E', () => {
       await readerContext.close();
     }
   });
+
+  test('mobile <640px composer displays char count & over-limit warning, disables submit, and jumps to collapsed over-limit item', async ({
+    page,
+  }) => {
+    const captureScreens = process.env.CAPTURE_THREAD_SCREENSHOTS === '1';
+    const stamp = Date.now();
+    const authorEmail = `thread-mobile-limit-${stamp}@example.com`;
+
+    await loginViaApi(page, authorEmail, `MobileThread${stamp % 1000}`);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto('/');
+
+    const skipOnboarding = page.getByRole('button', { name: /跳过|稍后/ });
+    if (await skipOnboarding.isVisible({ timeout: 2000 }).catch(() => false)) {
+      await skipOnboarding.click();
+    }
+
+    await openInlineComposer(page);
+    const composerForm = page.getByTestId('post-composer-form').first();
+    await expect(composerForm).toBeVisible();
+
+    // Switch to 2-post thread and enable auto-numbering
+    await composerForm.locator('textarea').fill('第一条初始内容');
+    await composerForm.getByTestId('composer-add-thread-post-button').click();
+    await composerForm.locator('textarea').fill('第二条正常内容');
+
+    const autoNumberToggle = composerForm.getByTestId(
+      'composer-thread-auto-number-toggle',
+    );
+    await expect(autoNumberToggle).toBeVisible();
+    await autoNumberToggle.click();
+    await expect(autoNumberToggle).toHaveAttribute('aria-pressed', 'true');
+
+    // Focus post #1 and fill 4998 chars -> with " 1/2" (4 chars) = 5002 > 5000
+    await composerForm.getByTestId('composer-thread-item-0').click();
+    const overLimitContent = '测'.repeat(4998);
+    await composerForm.locator('textarea').fill(overLimitContent);
+
+    const charCount = composerForm.getByTestId('composer-char-count');
+    await expect(charCount).toBeVisible();
+    await expect(charCount).toContainText('5002/5000');
+    await expect(charCount).toContainText('含编号');
+    await expect(charCount).toHaveClass(/text-danger-fg/);
+
+    const submitBtn = composerForm.locator('button[type="submit"]');
+    await expect(submitBtn).toBeDisabled();
+    await expect(submitBtn).toContainText('内容超出字数上限');
+
+    const overflowActive = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    );
+    expect(overflowActive).toBeLessThanOrEqual(2);
+
+    if (captureScreens) {
+      await page.screenshot({
+        path: '/tmp/mobile-thread-over-limit-active.png',
+        fullPage: false,
+      });
+    }
+
+    // Switch to post #2 so over-limit post #1 is collapsed
+    await composerForm.getByTestId('composer-thread-item-1').click();
+    await expect(composerForm.locator('textarea')).toHaveValue(
+      '第二条正常内容',
+    );
+    await expect(charCount).toBeVisible();
+    await expect(submitBtn).toBeDisabled();
+    await expect(submitBtn).toContainText('内容超出字数上限');
+
+    const jumpBtn = composerForm.getByTestId('composer-over-limit-jump-button');
+    await expect(jumpBtn).toBeVisible();
+    await expect(jumpBtn).toContainText('第 1 条超限，去修改');
+
+    const overflowCollapsed = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    );
+    expect(overflowCollapsed).toBeLessThanOrEqual(2);
+
+    if (captureScreens) {
+      await page.screenshot({
+        path: '/tmp/mobile-thread-over-limit-collapsed.png',
+        fullPage: false,
+      });
+    }
+
+    // Click quick-jump button -> focuses post #1 immediately
+    await jumpBtn.click();
+    await expect(composerForm.locator('textarea')).toHaveValue(
+      overLimitContent,
+    );
+    await expect(charCount).toContainText('5002/5000');
+
+    // Trim post #1 within limit -> jump button gone, submit button enabled again
+    await composerForm.locator('textarea').fill('第一条精简后的内容');
+    await expect(jumpBtn).toHaveCount(0);
+    await expect(charCount).not.toHaveClass(/text-danger-fg/);
+    await expect(submitBtn).toBeEnabled();
+    await expect(submitBtn).toContainText('发布串联（2 条）');
+  });
+
+  test('detail view inline edit guards bottom and banner append buttons and disables them while saving', async ({
+    page,
+  }) => {
+    const captureScreens = process.env.CAPTURE_THREAD_SCREENSHOTS === '1';
+    const stamp = Date.now();
+    const authorEmail = `thread-edit-guard-${stamp}@example.com`;
+
+    await loginViaApi(page, authorEmail, `EditGuard${stamp % 1000}`);
+    await page.setViewportSize({ width: 1280, height: 900 });
+
+    const initialContent = `单帖编辑守卫测试 (${stamp})`;
+    const createRes = await page.request.post('/api/posts', {
+      data: { content: initialContent },
+    });
+    expect(createRes.status()).toBe(201);
+    const { post } = (await createRes.json()) as { post: { id: string } };
+    const rootPostId = post.id;
+
+    await page.goto(`/posts/${rootPostId}`, { waitUntil: 'domcontentloaded' });
+    const detailView = page.getByTestId('post-detail-view');
+    await expect(detailView).toBeVisible({ timeout: 15000 });
+
+    // Enter inline edit mode and type unsaved modification
+    await detailView.getByTestId('edit-post-button').click();
+    const contentInput = detailView.getByTestId('edit-post-content-input');
+    const draftContent = `${initialContent} - 未保存修改`;
+    await contentInput.fill(draftContent);
+
+    // Clicking bottom "继续串联" triggers unsaved discard guard instead of opening append dialog
+    const bottomAppendBtn = detailView.getByTestId(
+      'post-detail-thread-append-btn',
+    );
+    await bottomAppendBtn.click();
+    const discardDialog = page.getByTestId('inline-edit-discard-dialog');
+    await expect(discardDialog).toBeVisible();
+    await expect(
+      page.getByTestId('composer-append-thread-context'),
+    ).toHaveCount(0);
+
+    // Choose "继续编辑" -> keeps draft intact
+    await discardDialog.getByRole('button', { name: '继续编辑' }).click();
+    await expect(discardDialog).toBeHidden();
+    await expect(contentInput).toHaveValue(draftContent);
+
+    // Click again and choose "放弃修改" -> exits edit mode and opens append dialog
+    await bottomAppendBtn.click();
+    await expect(discardDialog).toBeVisible();
+    await discardDialog.getByRole('button', { name: '放弃修改' }).click();
+    await expect(discardDialog).toBeHidden();
+    await expect(
+      page.getByTestId('composer-append-thread-context'),
+    ).toBeVisible();
+
+    // Append 1 continuation post so both banner and bottom append buttons appear
+    const appendDialog = page.getByRole('dialog');
+    await appendDialog.locator('textarea').fill(`续写第二条 (${stamp})`);
+    const appendRespPromise = page.waitForResponse(
+      (res) =>
+        res.url().endsWith(`/api/posts/${rootPostId}/thread`) &&
+        res.request().method() === 'POST',
+    );
+    await appendDialog.locator('button[type="submit"]').click();
+    expect((await appendRespPromise).status()).toBe(201);
+
+    const bannerAppendBtn = detailView.getByTestId(
+      'post-detail-thread-banner-append-btn',
+    );
+    await expect(bannerAppendBtn).toBeVisible();
+
+    // Re-enter inline edit mode, modify content, and verify banner append button is also guarded
+    await detailView.getByTestId('edit-post-button').click();
+    const secondDraft = `${initialContent} - 第二次未保存修改`;
+    await detailView.getByTestId('edit-post-content-input').fill(secondDraft);
+    await bannerAppendBtn.click();
+    await expect(discardDialog).toBeVisible();
+    await expect(
+      page.getByTestId('composer-append-thread-context'),
+    ).toHaveCount(0);
+
+    if (captureScreens) {
+      await page.screenshot({
+        path: '/tmp/detail-edit-guard-append-thread.png',
+        fullPage: false,
+      });
+    }
+
+    await discardDialog.getByRole('button', { name: '继续编辑' }).click();
+    await expect(discardDialog).toBeHidden();
+
+    // Delay PATCH /api/posts/:id to verify both append buttons are disabled while editingBusy
+    let releasePatch!: () => void;
+    const patchGate = new Promise<void>((resolve) => {
+      releasePatch = resolve;
+    });
+    await page.route(`**/api/posts/${rootPostId}`, async (route) => {
+      if (route.request().method() === 'PATCH') {
+        await patchGate;
+      }
+      await route.continue();
+    });
+
+    const saveRespPromise = page.waitForResponse(
+      (res) =>
+        res.url().endsWith(`/api/posts/${rootPostId}`) &&
+        res.request().method() === 'PATCH',
+    );
+    await detailView.getByTestId('save-post-edit-btn').click();
+    await expect(bannerAppendBtn).toBeDisabled();
+    await expect(bottomAppendBtn).toBeDisabled();
+
+    releasePatch();
+    expect((await saveRespPromise).status()).toBe(200);
+    await expect(bannerAppendBtn).toBeEnabled();
+    await expect(bottomAppendBtn).toBeEnabled();
+  });
 });

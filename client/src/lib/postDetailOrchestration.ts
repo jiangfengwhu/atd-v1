@@ -108,3 +108,50 @@ export async function loadRelatedPostsParallel({
     authorPosts,
   });
 }
+
+export interface MergeAppendedThreadPostsInput {
+  prevThreadPosts: PostItem[];
+  currentPost: PostItem | null;
+  threadRootId: string;
+  threadCount: number;
+  appendedPosts: PostItem[];
+}
+
+export function mergeAppendedThreadPosts({
+  prevThreadPosts,
+  currentPost,
+  threadRootId,
+  threadCount,
+  appendedPosts,
+}: MergeAppendedThreadPostsInput): PostItem[] {
+  const base =
+    prevThreadPosts.length > 0
+      ? prevThreadPosts
+      : currentPost
+        ? [currentPost]
+        : [];
+  const existingIds = new Set(base.map((item) => item.id));
+  const updatedBase = base.map((item, index) => ({
+    ...item,
+    threadRootId: item.threadRootId ?? threadRootId,
+    threadPosition: item.threadPosition ?? index + 1,
+    threadCount,
+  }));
+  const newItems = appendedPosts.filter((item) => !existingIds.has(item.id));
+  return [...updatedBase, ...newItems].sort(
+    (a, b) => (a.threadPosition ?? 0) - (b.threadPosition ?? 0),
+  );
+}
+
+export function applyAppendedThreadToPost(
+  prev: PostItem,
+  threadRootId: string,
+  threadCount: number,
+): PostItem {
+  return {
+    ...prev,
+    threadRootId: prev.threadRootId ?? threadRootId,
+    threadPosition: prev.threadPosition ?? 1,
+    threadCount,
+  };
+}
