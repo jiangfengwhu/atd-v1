@@ -118,11 +118,22 @@ export interface SettingsPageProps {
   pathname: string;
 }
 
+export function shouldSyncSettingsPreferences(state: {
+  authLoading: boolean;
+  sessionSyncError: boolean;
+  user: UserProfile | null;
+}): boolean {
+  if (state.authLoading) return false;
+  if (state.sessionSyncError && !state.user) return false;
+  return true;
+}
+
 export function SettingsPage({ pathname }: SettingsPageProps) {
   const { theme, resolvedTheme, setTheme } = useTheme();
   const { showToast } = useToast();
 
   const [authLoading, setAuthLoading] = React.useState(true);
+  const [sessionSyncError, setSessionSyncError] = React.useState(false);
   const [user, setUser] = React.useState<UserProfile | null>(null);
   const [authDialogOpen, setAuthDialogOpen] = React.useState(false);
   const [profileDirty, setProfileDirty] = React.useState(false);
@@ -148,10 +159,13 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
 
   const loadSession = React.useCallback(async () => {
     setAuthLoading(true);
+    setSessionSyncError(false);
     try {
       const meRes = await me();
+      setSessionSyncError(false);
       setUser(meRes.authenticated ? meRes.user : null);
     } catch {
+      setSessionSyncError(true);
       setUser(null);
     } finally {
       setAuthLoading(false);
@@ -163,9 +177,15 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
   }, [loadSession]);
 
   React.useEffect(() => {
+    if (authLoading) return;
+    if (
+      !shouldSyncSettingsPreferences({ authLoading, sessionSyncError, user })
+    ) {
+      return;
+    }
     syncActiveDisplayPreferencesUser(user);
     syncActiveAccessibilityPreferencesUser(user);
-  }, [user]);
+  }, [authLoading, sessionSyncError, user]);
 
   React.useEffect(() => {
     const handlePostingDefaultsUpdated = (ev: Event) => {
@@ -805,6 +825,7 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
             mode="login"
             onOpenChange={setAuthDialogOpen}
             onSuccess={(authedUser, meta) => {
+              setSessionSyncError(false);
               setUser(authedUser);
               setAuthDialogOpen(false);
               if (meta?.usedRecoveryCode) {
