@@ -241,7 +241,10 @@ function buildRecommendedUsersQuery(
 }
 
 export const DISCOVER_RECOMMENDED_USERS_QUERIES = {
-  guest: buildRecommendedUsersQuery({ authenticated: false }),
+  guest: buildRecommendedUsersQuery({
+    authenticated: false,
+    whereClauses: ['COALESCE(u.hide_from_logged_out, 0) = 0'],
+  }),
   authenticated: buildRecommendedUsersQuery({ authenticated: true }),
 } as const;
 
@@ -691,6 +694,7 @@ export const DISCOVER_STARTER_PACK_QUERIES = {
     cte: STARTER_PACK_RECENT_TOPIC_POSTS_CTE,
     extraSelect: ['COUNT(DISTINCT rtp.post_id) AS topic_posts_count'],
     fromClause: STARTER_PACK_TOPIC_FROM_CLAUSE,
+    whereClauses: ['COALESCE(u.hide_from_logged_out, 0) = 0'],
     groupBy: 'u.id',
     orderBy: STARTER_PACK_TOPIC_ORDER_BY,
   }),

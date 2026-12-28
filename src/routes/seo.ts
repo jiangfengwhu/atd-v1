@@ -102,6 +102,7 @@ interface RssUserProfileRow {
   nickname: string | null;
   bio: string | null;
   noindex?: number | null;
+  hide_from_logged_out?: number | null;
 }
 
 interface RssPostRow {
@@ -799,13 +800,14 @@ async function handleSitemapShard<TRow>(
 
 const INDEXABLE_POSTS_FROM_WHERE = `FROM posts p
 JOIN users u ON u.id = p.author_id
-WHERE p.visibility = 'public' AND u.status = 'active' AND u.noindex = 0`;
+WHERE p.visibility = 'public' AND u.status = 'active' AND u.noindex = 0 AND u.hide_from_logged_out = 0`;
 
 const INDEXABLE_USERS_FROM_WHERE = `FROM users u
 WHERE u.status = 'active'
   AND u.posts_count > 0
   AND u.is_private = 0
   AND u.noindex = 0
+  AND u.hide_from_logged_out = 0
   AND EXISTS (
     SELECT 1
     FROM posts p
@@ -825,6 +827,7 @@ WHERE ts.posts_count > 0
       AND p.visibility = 'public'
       AND u.status = 'active'
       AND u.noindex = 0
+      AND u.hide_from_logged_out = 0
   )`;
 
 const INDEXABLE_STARTER_PACKS_FROM_WHERE = `FROM starter_packs sp
@@ -832,10 +835,11 @@ CROSS JOIN users u ON u.id = sp.owner_id
 WHERE u.status = 'active'
   AND u.is_private = 0
   AND u.noindex = 0
+  AND u.hide_from_logged_out = 0
   AND EXISTS (
     SELECT 1
     FROM starter_pack_members spm
-    JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+    JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active' AND mu.hide_from_logged_out = 0
     WHERE spm.pack_id = sp.id
   )`;
 
@@ -845,10 +849,11 @@ WHERE ul.visibility = 'public'
   AND u.status = 'active'
   AND u.is_private = 0
   AND u.noindex = 0
+  AND u.hide_from_logged_out = 0
   AND EXISTS (
     SELECT 1
     FROM user_list_members ulm
-    JOIN users mu ON mu.id = ulm.member_user_id AND mu.status = 'active'
+    JOIN users mu ON mu.id = ulm.member_user_id AND mu.status = 'active' AND mu.hide_from_logged_out = 0
     WHERE ulm.list_id = ul.id
   )`;
 
@@ -1599,7 +1604,7 @@ seoRoutes.get('/topics/:tag/rss.xml', async (c) => {
                FROM post_tags pt
                JOIN posts p ON p.id = pt.post_id
                JOIN users u ON u.id = p.author_id
-               WHERE pt.tag = ? AND p.visibility = 'public' AND u.status = 'active' AND u.noindex = 0
+               WHERE pt.tag = ? AND p.visibility = 'public' AND u.status = 'active' AND u.noindex = 0 AND u.hide_from_logged_out = 0
                ORDER BY pt.post_created_at DESC, p.id DESC
                LIMIT ?`,
             )
@@ -1647,7 +1652,7 @@ seoRoutes.get('/users/:id/rss.xml', async (c) => {
             'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
           ),
           c.env.DB.prepare(
-            `SELECT u.id, u.nickname, u.noindex, COALESCE(up.bio, '') AS bio
+            `SELECT u.id, u.nickname, u.noindex, u.hide_from_logged_out, COALESCE(up.bio, '') AS bio
              FROM users u
              LEFT JOIN user_profiles up ON up.user_id = u.id
              WHERE u.id = ? AND u.status = 'active' AND u.is_private = 0
@@ -1664,6 +1669,7 @@ seoRoutes.get('/users/:id/rss.xml', async (c) => {
                AND u.status = 'active'
                AND u.is_private = 0
                AND u.noindex = 0
+               AND u.hide_from_logged_out = 0
              ORDER BY p.created_at DESC, p.id DESC
              LIMIT ?`,
           ).bind(userId, RSS_FEED_LIMIT),
@@ -1675,7 +1681,7 @@ seoRoutes.get('/users/:id/rss.xml', async (c) => {
         if (!userRow) {
           return sitemapNotFoundResponse(c);
         }
-        if (userRow.noindex === 1) {
+        if (userRow.noindex === 1 || userRow.hide_from_logged_out === 1) {
           return c.body('Not Found', 404, {
             'Content-Type': 'text/plain; charset=utf-8',
             'Cache-Control': 'private, no-store',

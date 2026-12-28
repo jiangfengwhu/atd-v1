@@ -6,6 +6,7 @@ import {
   Lock,
   RefreshCw,
   SearchX,
+  ShieldOff,
   UserCheck,
 } from 'lucide-react';
 import * as React from 'react';
@@ -69,6 +70,7 @@ export interface PrivacyAccountSectionProps {
   onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
   onHideCollectionsUpdated?: (hideCollections: boolean) => void;
   onNoindexUpdated?: (noindex: boolean) => void;
+  onHideFromLoggedOutUpdated?: (hideFromLoggedOut: boolean) => void;
   onPostSubscriptionPolicyUpdated?: (policy: PostSubscriptionPolicy) => void;
   onFollowRequestsCountChange?: (count: number) => void;
   onOpenUserProfile?: (userId: string) => void;
@@ -81,6 +83,7 @@ export function PrivacyAccountSection({
   onPrivacyUpdated,
   onHideCollectionsUpdated,
   onNoindexUpdated,
+  onHideFromLoggedOutUpdated,
   onPostSubscriptionPolicyUpdated,
   onFollowRequestsCountChange,
   onOpenUserProfile,
@@ -98,6 +101,14 @@ export function PrivacyAccountSection({
   const [noindex, setNoindex] = React.useState(Boolean(user?.noindex));
   const [noindexSaving, setNoindexSaving] = React.useState(false);
   const [noindexError, setNoindexError] = React.useState<string | null>(null);
+  const [hideFromLoggedOut, setHideFromLoggedOut] = React.useState(
+    Boolean(user?.hideFromLoggedOut),
+  );
+  const [hideFromLoggedOutSaving, setHideFromLoggedOutSaving] =
+    React.useState(false);
+  const [hideFromLoggedOutError, setHideFromLoggedOutError] = React.useState<
+    string | null
+  >(null);
   const [postSubscriptionPolicy, setPostSubscriptionPolicy] =
     React.useState<PostSubscriptionPolicy>(
       user?.postSubscriptionPolicy ?? 'followers',
@@ -162,6 +173,8 @@ export function PrivacyAccountSection({
     setHideCollectionsError(null);
     setNoindex(Boolean(user.noindex));
     setNoindexError(null);
+    setHideFromLoggedOut(Boolean(user.hideFromLoggedOut));
+    setHideFromLoggedOutError(null);
     setPostSubscriptionPolicy(user.postSubscriptionPolicy ?? 'followers');
     setSubscriptionPolicyError(null);
     setDefaultVisibilityState(
@@ -180,6 +193,7 @@ export function PrivacyAccountSection({
     user?.isPrivate,
     user?.hideCollections,
     user?.noindex,
+    user?.hideFromLoggedOut,
     user?.postSubscriptionPolicy,
     user?.defaultPostVisibility,
     loadFollowRequests,
@@ -338,6 +352,37 @@ export function PrivacyAccountSection({
       );
     } finally {
       setNoindexSaving(false);
+    }
+  };
+
+  const handleToggleHideFromLoggedOut = async () => {
+    if (hideFromLoggedOutSaving) return;
+    const prevValue = hideFromLoggedOut;
+    const nextValue = !prevValue;
+    setHideFromLoggedOutSaving(true);
+    setHideFromLoggedOutError(null);
+    setHideFromLoggedOut(nextValue);
+    try {
+      const res = await updateAccountPrivacy({
+        hideFromLoggedOut: nextValue,
+      });
+      setHideFromLoggedOut(res.hideFromLoggedOut);
+      onHideFromLoggedOutUpdated?.(res.hideFromLoggedOut);
+      onNotify?.(
+        res.hideFromLoggedOut
+          ? '已开启对未登录访客隐藏，你的主页与动态仅登录用户可见'
+          : '已恢复对未登录访客展示你的公开主页与动态',
+        'success',
+      );
+    } catch (err) {
+      setHideFromLoggedOut(prevValue);
+      setHideFromLoggedOutError(
+        err instanceof ApiError
+          ? err.message
+          : '更新未登录访客隐藏设置失败，请稍后重试',
+      );
+    } finally {
+      setHideFromLoggedOutSaving(false);
     }
   };
 
@@ -718,6 +763,42 @@ export function PrivacyAccountSection({
         </div>
 
         {noindexError && <Banner variant="danger">{noindexError}</Banner>}
+      </div>
+
+      <div
+        data-testid="hide-from-logged-out-card"
+        className="space-y-3 rounded-2xl border border-line-subtle bg-surface p-4"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-text">
+              <ShieldOff className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-ink-primary">
+                对未登录访客隐藏主页与动态
+              </h3>
+              <p className="text-xs text-ink-muted">
+                开启后，未登录访客将无法查看你的个人主页、动态、搜索结果、RSS
+                订阅与站外嵌入，仅已登录用户可见
+              </p>
+            </div>
+          </div>
+          <Switch
+            checked={hideFromLoggedOut}
+            disabled={hideFromLoggedOutSaving}
+            saving={hideFromLoggedOutSaving}
+            aria-label="对未登录访客隐藏主页与动态开关"
+            data-testid="hide-from-logged-out-switch"
+            onCheckedChange={() => {
+              void handleToggleHideFromLoggedOut();
+            }}
+          />
+        </div>
+
+        {hideFromLoggedOutError && (
+          <Banner variant="danger">{hideFromLoggedOutError}</Banner>
+        )}
       </div>
 
       <div

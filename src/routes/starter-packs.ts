@@ -28,6 +28,7 @@ interface StarterPackRow {
   creator_bio: string;
   creator_is_private?: number;
   creator_noindex?: number;
+  creator_hide_from_logged_out?: number;
   creator_is_official: number;
   creator_official_badge: string;
 }
@@ -203,6 +204,7 @@ const STARTER_PACK_SELECT_COLUMNS = `sp.id, sp.owner_id, sp.title, sp.descriptio
               COALESCE(up.bio, '') AS creator_bio,
               u.is_private AS creator_is_private,
               u.noindex AS creator_noindex,
+              COALESCE(u.hide_from_logged_out, 0) AS creator_hide_from_logged_out,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS creator_is_official,
               COALESCE(oa.badge_label, '') AS creator_official_badge,
               (SELECT COUNT(*)
@@ -362,6 +364,9 @@ async function fetchPackMembers(
   const blockFilterClause = viewerId
     ? buildBidirectionalUserBlockFilterSql('u')
     : '';
+  const guestHiddenFilter = viewerId
+    ? ''
+    : 'AND COALESCE(u.hide_from_logged_out, 0) = 0';
   const params = viewerId
     ? [viewerId, viewerId, viewerId, packId, viewerId, viewerId]
     : [packId];
@@ -382,6 +387,7 @@ async function fetchPackMembers(
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
        ${viewerJoins}
        WHERE spm.pack_id = ?
+         ${guestHiddenFilter}
          ${blockFilterClause}
        ORDER BY spm.added_at ASC, u.id ASC`,
     )
@@ -488,6 +494,9 @@ async function loadPreviewMembersMap(
   const blockFilterClause = viewerId
     ? buildBidirectionalUserBlockFilterSql('u')
     : '';
+  const guestHiddenFilter = viewerId
+    ? ''
+    : 'AND COALESCE(u.hide_from_logged_out, 0) = 0';
   const params = viewerId ? [...packIds, viewerId, viewerId] : packIds;
 
   const previewRes = await db
@@ -505,6 +514,7 @@ async function loadPreviewMembersMap(
          CROSS JOIN users u
            ON u.id = spm.member_user_id AND u.status = 'active'
          WHERE spm.pack_id IN (${placeholders})
+           ${guestHiddenFilter}
            ${blockFilterClause}
        )
        SELECT ranked.pack_id,
@@ -579,6 +589,12 @@ starterPackRoutes.get('/directory', async (c) => {
   const blockFilterClause = viewerId
     ? buildBidirectionalUserBlockFilterSql('u')
     : '';
+  const guestHiddenCreatorFilter = viewerId
+    ? ''
+    : 'AND COALESCE(u.hide_from_logged_out, 0) = 0';
+  const guestHiddenMemberFilter = viewerId
+    ? ''
+    : 'AND COALESCE(mu.hide_from_logged_out, 0) = 0';
   const blockParams = viewerId ? [viewerId, viewerId] : [];
 
   const [countRes, packsRes] = await c.env.DB.batch([
@@ -588,12 +604,14 @@ starterPackRoutes.get('/directory', async (c) => {
        CROSS JOIN users u ON u.id = sp.owner_id
        WHERE u.status = 'active'
          AND u.is_private = 0
+         ${guestHiddenCreatorFilter}
          ${blockFilterClause}
          AND EXISTS (
            SELECT 1
            FROM starter_pack_members spm
            JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
            WHERE spm.pack_id = sp.id
+             ${guestHiddenMemberFilter}
          )`,
     ).bind(...blockParams),
     c.env.DB.prepare(
@@ -602,12 +620,14 @@ starterPackRoutes.get('/directory', async (c) => {
        ${STARTER_PACK_CREATOR_JOINS}
        WHERE u.status = 'active'
          AND u.is_private = 0
+         ${guestHiddenCreatorFilter}
          ${blockFilterClause}
          AND EXISTS (
            SELECT 1
            FROM starter_pack_members spm
            JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
            WHERE spm.pack_id = sp.id
+             ${guestHiddenMemberFilter}
          )
        ORDER BY sp.updated_at DESC, sp.created_at DESC, sp.id DESC
        LIMIT ? OFFSET ?`,
@@ -666,12 +686,17 @@ starterPackRoutes.get('/', async (c) => {
     }
   }
 
+  const guestHiddenCreatorFilter = viewerId
+    ? ''
+    : 'AND COALESCE(u.hide_from_logged_out, 0) = 0';
+
   const packsRes = await c.env.DB.prepare(
     `SELECT ${STARTER_PACK_SELECT_COLUMNS}
      FROM starter_packs sp
      ${STARTER_PACK_CREATOR_JOINS}
      WHERE sp.owner_id = ?
        AND u.status = 'active'
+       ${guestHiddenCreatorFilter}
      ORDER BY sp.updated_at DESC, sp.created_at DESC
      LIMIT ?`,
   )
@@ -805,6 +830,19 @@ starterPackRoutes.get('/:id', async (c) => {
   const packRow = await fetchPackById(c.env.DB, packId);
   if (!packRow) {
     return c.json({ error: '关注包不存在' }, 404);
+  }
+
+  if (!viewerId && packRow.creator_hide_from_logged_out) {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
+    return c.json(
+      {
+        error: '该关注包创建者已设置对未登录访客隐藏主页与动态，请登录后查看',
+        requiresAuth: true,
+        restrictedForLoggedOut: true,
+      },
+      403,
+    );
   }
 
   const memberRows = await fetchPackMembers(c.env.DB, packId, viewerId);

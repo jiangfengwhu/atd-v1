@@ -1417,7 +1417,7 @@ export function PostDetailView({
   >('');
   const [error, setError] = React.useState<string | null>(null);
   const [errorKind, setErrorKind] = React.useState<
-    'not_found' | 'transient' | null
+    'not_found' | 'auth_required' | 'transient' | null
   >(null);
   const [reloadKey, setReloadKey] = React.useState(0);
   const [actionError, setActionError] = React.useState<string | null>(null);
@@ -1575,16 +1575,30 @@ export function PostDetailView({
         setThreadPosts([]);
         setComments([]);
         setCommentPagination(INITIAL_COMMENT_PAGINATION);
+        const isAuthRequired =
+          err instanceof ApiError &&
+          err.status === 403 &&
+          Boolean(err.data?.requiresAuth || err.data?.restrictedForLoggedOut);
         const isNotFound = err instanceof ApiError && err.status === 404;
         const message =
           err instanceof ApiError
             ? err.message
-            : isNotFound
-              ? '该动态不存在或已被删除'
-              : '网络异常或服务暂时不可用，请稍后重试';
+            : isAuthRequired
+              ? '该动态仅对登录用户可见，请登录后查看'
+              : isNotFound
+                ? '该动态不存在或已被删除'
+                : '网络异常或服务暂时不可用，请稍后重试';
         setError(message);
-        setErrorKind(isNotFound ? 'not_found' : 'transient');
-        onPostLoadedRef.current?.(null, message, { notFound: isNotFound });
+        setErrorKind(
+          isAuthRequired
+            ? 'auth_required'
+            : isNotFound
+              ? 'not_found'
+              : 'transient',
+        );
+        onPostLoadedRef.current?.(null, message, {
+          notFound: isNotFound || isAuthRequired,
+        });
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -5443,6 +5457,47 @@ export function PostDetailView({
             </aside>
           )}
         </>
+      ) : errorKind === 'auth_required' ? (
+        /* Logged-out restricted post prompt card */
+        <div
+          data-testid="post-logged-out-restricted"
+          data-error-kind="auth_required"
+          className="flex flex-col items-center justify-center rounded-2xl border border-line-subtle bg-surface px-6 py-16 text-center shadow-card space-y-4"
+        >
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
+            <Lock className="h-5 w-5" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-bold text-ink-primary">
+              该动态仅对登录用户可见
+            </h1>
+            <p className="max-w-sm text-sm text-ink-secondary">
+              {error ||
+                '作者已开启「对未登录访客隐藏」保护，登录账号后即可查看该动态与评论。'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <Button
+              type="button"
+              size="sm"
+              data-testid="post-restricted-login-btn"
+              onClick={() =>
+                onRequireAuth(undefined, AUTH_PROMPT_CONTEXTS.restrictedPost)
+              }
+              className="h-9 rounded-full px-5 text-xs font-semibold"
+            >
+              立即登录
+            </Button>
+            <a
+              href="/"
+              onClick={handleHomeLinkClick}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full border border-line-subtle bg-surface px-5 text-xs font-semibold text-ink-secondary transition-colors hover:bg-surface-subtle hover:text-ink-primary"
+            >
+              <Home className="h-3.5 w-3.5" />
+              返回社区首页
+            </a>
+          </div>
+        </div>
       ) : (
         /* Standalone 404 / Transient Error State */
         <div

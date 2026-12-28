@@ -68,6 +68,7 @@ const QUERY_CHUNK_SIZE = 50;
 export interface QuotedPostSummary {
   id: string;
   unavailable: boolean;
+  requiresAuth?: boolean;
   detached?: boolean;
   canRestore?: boolean;
   content: string;
@@ -116,6 +117,7 @@ export interface QuotedPostRow {
   author_avatar_url?: string | null;
   author_is_official?: number | null;
   author_official_badge?: string | null;
+  author_hide_from_logged_out?: number | null;
 }
 
 export interface PostRow {
@@ -154,6 +156,7 @@ export interface PostRow {
   author_is_official?: number | null;
   author_official_badge?: string | null;
   author_noindex?: number | null;
+  author_hide_from_logged_out?: number | null;
   liked_by_me?: number;
   bookmarked_by_me?: number;
   reposted_by_me?: number;
@@ -991,6 +994,7 @@ export function buildPostSelectQuery(
     '       COALESCE(pm.quotes_count, 0) AS quotes_count,',
     '       u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,',
     '       u.noindex AS author_noindex,',
+    '       COALESCE(u.hide_from_logged_out, 0) AS author_hide_from_logged_out,',
     "       COALESCE(up.avatar_url, '') AS author_avatar_url,",
     '       CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,',
     "       COALESCE(oa.badge_label, '') AS author_official_badge,",
@@ -1107,7 +1111,8 @@ export function buildQuotedPostsStatementsForIds(
                   u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
                   COALESCE(up.avatar_url, '') AS author_avatar_url,
                   CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-                  COALESCE(oa.badge_label, '') AS author_official_badge
+                  COALESCE(oa.badge_label, '') AS author_official_badge,
+                  COALESCE(u.hide_from_logged_out, 0) AS author_hide_from_logged_out
            FROM posts p
            JOIN users u ON u.id = p.author_id
            LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -1387,6 +1392,21 @@ export async function fetchPostEnrichments(
   const quotedPostAuthorsMap = new Map<string, string>();
   for (const qRow of rawQuotedRows) {
     quotedPostAuthorsMap.set(qRow.id, qRow.author_id);
+    if (!options?.viewerId && qRow.author_hide_from_logged_out) {
+      quotedPostsMap.set(qRow.id, {
+        id: qRow.id,
+        unavailable: true,
+        requiresAuth: true,
+        content: '',
+        imageUrl: '',
+        images: [],
+        contentWarning: '',
+        isSensitive: false,
+        author: null,
+        createdAt: null,
+      });
+      continue;
+    }
     if (
       normalizePostVisibility(qRow.visibility) === 'followers' &&
       !visibleFollowerQuotedIds.has(qRow.id)

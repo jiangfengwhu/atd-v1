@@ -185,15 +185,10 @@ function buildBidirectionalBlockFilterSql(userAlias: string): string {
 
 function setSearchCacheHeaders(
   c: Context<AppEnv>,
-  viewerId: string | null,
+  _viewerId: string | null,
 ): void {
   c.header('Vary', 'Cookie');
-  c.header(
-    'Cache-Control',
-    viewerId
-      ? 'private, no-store'
-      : 'public, max-age=15, stale-while-revalidate=30',
-  );
+  c.header('Cache-Control', 'private, no-store');
 }
 
 async function searchUsers(
@@ -218,6 +213,9 @@ async function searchUsers(
   }
 
   const blockClause = viewerId ? buildBidirectionalBlockFilterSql('u') : '';
+  const loggedOutClause = viewerId
+    ? ''
+    : 'AND COALESCE(u.hide_from_logged_out, 0) = 0';
   const blockParams = viewerId ? [viewerId, viewerId] : [];
 
   const viewerSelect = viewerId
@@ -261,6 +259,7 @@ async function searchUsers(
          FROM users u
          LEFT JOIN official_accounts oa ON oa.user_id = u.id
          WHERE u.status = 'active'
+           ${loggedOutClause}
            ${blockClause}
            AND ${matchWhere}`,
       )
@@ -283,6 +282,7 @@ async function searchUsers(
          LEFT JOIN official_accounts oa ON oa.user_id = u.id
          ${viewerJoins}
          WHERE u.status = 'active'
+           ${loggedOutClause}
            ${blockClause}
            AND ${matchWhere}
          ORDER BY CASE WHEN oa.user_id IS NOT NULL THEN 0 ELSE 1 END ASC,
@@ -476,6 +476,7 @@ async function searchPublicLists(
 
   const whereClause = `ul.visibility = 'public'
     AND u.status = 'active'
+    ${viewerId ? '' : 'AND COALESCE(u.hide_from_logged_out, 0) = 0'}
     ${blockClause}
     AND (
       LOWER(ul.name) LIKE ? ESCAPE '\\'
@@ -627,6 +628,7 @@ async function loadStarterPackPreviewMembers(
          CROSS JOIN users u
            ON u.id = spm.member_user_id AND u.status = 'active'
          WHERE spm.pack_id IN (${placeholders})
+           ${viewerId ? '' : 'AND COALESCE(u.hide_from_logged_out, 0) = 0'}
            ${blockClause}
        )
        SELECT ranked.pack_id,
@@ -680,6 +682,7 @@ async function searchStarterPacks(
 
   const whereClause = `u.status = 'active'
     AND u.is_private = 0
+    ${viewerId ? '' : 'AND COALESCE(u.hide_from_logged_out, 0) = 0'}
     ${blockClause}
     AND EXISTS (
       SELECT 1

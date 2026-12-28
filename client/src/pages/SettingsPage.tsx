@@ -638,6 +638,16 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                             prev ? { ...prev, noindex: nextNoindex } : prev,
                           );
                         }}
+                        onHideFromLoggedOutUpdated={(nextHideFromLoggedOut) => {
+                          setUser((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  hideFromLoggedOut: nextHideFromLoggedOut,
+                                }
+                              : prev,
+                          );
+                        }}
                         onPostSubscriptionPolicyUpdated={(nextPolicy) => {
                           setUser((prev) =>
                             prev

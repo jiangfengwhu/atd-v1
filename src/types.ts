@@ -78,6 +78,7 @@ export interface AuthUser {
   isPrivate?: boolean;
   hideCollections?: boolean;
   noindex?: boolean;
+  hideFromLoggedOut?: boolean;
   postSubscriptionPolicy?: PostSubscriptionPolicy;
   requireAltText?: boolean;
   autoplayGifs?: boolean;

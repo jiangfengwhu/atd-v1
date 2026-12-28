@@ -89,6 +89,7 @@ import {
   type LeanSerializedPost,
   type PostRow,
 } from '../lib/posts-query';
+import { invalidatePublicApiCache } from '../lib/public-api-cache';
 import {
   isValidQuotePolicy,
   normalizeQuotePolicy,
@@ -144,6 +145,7 @@ import {
   getSessionUserForFeed,
   getSessionUserForNotifications,
 } from './auth';
+import { invalidatePublicPostCountCache } from './posts';
 
 // Force SQLite to drive follow_requests queries from idx_follow_requests_target_created
 // via CROSS JOIN users, and split bidirectional user_blocks checks into two covering
@@ -551,6 +553,7 @@ interface UserProfileRow {
   is_private: number;
   hide_collections?: number;
   noindex?: number;
+  hide_from_logged_out?: number;
   post_subscription_policy?: string | null;
   is_official: number;
   official_badge: string;
@@ -786,6 +789,7 @@ type FollowListBatchQueryResult =
   | { kind: 'not_found' }
   | { kind: 'blocked' }
   | { kind: 'hidden' }
+  | { kind: 'logged_out_restricted' }
   | {
       kind: 'ok';
       users: ReturnType<typeof serializeFollowUserRow>[];
@@ -798,8 +802,8 @@ async function runFollowListBatchQuery(
   const { db, targetId, viewerId, requireActiveTarget, countStmt, listStmt } =
     options;
   const targetUserSql = requireActiveTarget
-    ? "SELECT id, COALESCE(hide_collections, 0) AS hide_collections FROM users WHERE id = ? AND status = 'active' LIMIT 1"
-    : 'SELECT id, COALESCE(hide_collections, 0) AS hide_collections FROM users WHERE id = ? LIMIT 1';
+    ? "SELECT id, COALESCE(hide_collections, 0) AS hide_collections, COALESCE(hide_from_logged_out, 0) AS hide_from_logged_out FROM users WHERE id = ? AND status = 'active' LIMIT 1"
+    : 'SELECT id, COALESCE(hide_collections, 0) AS hide_collections, COALESCE(hide_from_logged_out, 0) AS hide_from_logged_out FROM users WHERE id = ? LIMIT 1';
 
   const [targetUserRes, blockRes, countRes, listRes] = await db.batch([
     db.prepare(targetUserSql).bind(targetId),
@@ -820,10 +824,18 @@ async function runFollowListBatchQuery(
 
   const targetUser =
     (targetUserRes.results?.[0] as
-      | { id: string; hide_collections?: number | null }
+      | {
+          id: string;
+          hide_collections?: number | null;
+          hide_from_logged_out?: number | null;
+        }
       | undefined) ?? null;
   if (!targetUser) {
     return { kind: 'not_found' };
+  }
+
+  if (!viewerId && targetUser.hide_from_logged_out) {
+    return { kind: 'logged_out_restricted' };
   }
 
   const isBlocked = Boolean(
@@ -973,6 +985,7 @@ interface UserHoverCardRow {
   bio: string;
   is_private: number;
   hide_collections?: number;
+  hide_from_logged_out?: number;
   is_official: number;
   official_badge: string;
   official_handle: string;
@@ -2337,6 +2350,7 @@ userRoutes.put('/me/privacy', async (c) => {
       postSubscriptionPolicy?: unknown;
       hideCollections?: unknown;
       noindex?: unknown;
+      hideFromLoggedOut?: unknown;
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object') {
@@ -2347,11 +2361,13 @@ userRoutes.put('/me/privacy', async (c) => {
   const hasPostSubscriptionPolicy = body.postSubscriptionPolicy !== undefined;
   const hasHideCollections = body.hideCollections !== undefined;
   const hasNoindex = body.noindex !== undefined;
+  const hasHideFromLoggedOut = body.hideFromLoggedOut !== undefined;
   if (
     !hasIsPrivate &&
     !hasPostSubscriptionPolicy &&
     !hasHideCollections &&
-    !hasNoindex
+    !hasNoindex &&
+    !hasHideFromLoggedOut
   ) {
     return c.json({ error: '请提供要更新的隐私设置参数' }, 400);
   }
@@ -2369,6 +2385,9 @@ userRoutes.put('/me/privacy', async (c) => {
   }
   if (hasNoindex && typeof body.noindex !== 'boolean') {
     return c.json({ error: 'noindex 参数需为布尔值' }, 400);
+  }
+  if (hasHideFromLoggedOut && typeof body.hideFromLoggedOut !== 'boolean') {
+    return c.json({ error: 'hideFromLoggedOut 参数需为布尔值' }, 400);
   }
 
   const pendingAction =
@@ -2390,20 +2409,29 @@ userRoutes.put('/me/privacy', async (c) => {
   const nextNoindex = hasNoindex
     ? (body.noindex as boolean)
     : Boolean(sessionUser.noindex);
+  const nextHideFromLoggedOut = hasHideFromLoggedOut
+    ? (body.hideFromLoggedOut as boolean)
+    : Boolean(sessionUser.hideFromLoggedOut);
 
   const nowIso = new Date().toISOString();
   await c.env.DB.prepare(
-    'UPDATE users SET is_private = ?, post_subscription_policy = ?, hide_collections = ?, noindex = ?, updated_at = ? WHERE id = ?',
+    'UPDATE users SET is_private = ?, post_subscription_policy = ?, hide_collections = ?, noindex = ?, hide_from_logged_out = ?, updated_at = ? WHERE id = ?',
   )
     .bind(
       nextIsPrivate ? 1 : 0,
       nextPostSubscriptionPolicy,
       nextHideCollections ? 1 : 0,
       nextNoindex ? 1 : 0,
+      nextHideFromLoggedOut ? 1 : 0,
       nowIso,
       sessionUser.id,
     )
     .run();
+
+  if (hasHideFromLoggedOut) {
+    invalidatePublicPostCountCache();
+    invalidatePublicApiCache('discover:');
+  }
 
   const newlyApprovedRequesterIds: string[] = [];
 
@@ -2571,6 +2599,7 @@ userRoutes.put('/me/privacy', async (c) => {
     isPrivate: nextIsPrivate,
     hideCollections: nextHideCollections,
     noindex: nextNoindex,
+    hideFromLoggedOut: nextHideFromLoggedOut,
     postSubscriptionPolicy: nextPostSubscriptionPolicy,
     approvedCount: newlyApprovedRequesterIds.length,
     pendingFollowRequestsCount: Number(pendingRow?.cnt ?? 0),
@@ -4047,6 +4076,8 @@ export function buildUserEndorsedAccountsStatement(
     const blockFilter = buildBidirectionalBlockFilter('u.id', viewerId);
     whereClauses.push(...blockFilter.clauses);
     params.push(...blockFilter.params);
+  } else {
+    whereClauses.push('COALESCE(u.hide_from_logged_out, 0) = 0');
   }
 
   params.push(MAX_ENDORSED_ACCOUNTS);
@@ -4186,13 +4217,13 @@ userRoutes.get('/:id/endorsements', async (c) => {
   const isSelf = Boolean(sessionUser && sessionUser.id === targetId);
 
   const targetUser = await c.env.DB.prepare(
-    `SELECT id, COALESCE(is_private, 0) AS is_private
+    `SELECT id, COALESCE(is_private, 0) AS is_private, COALESCE(hide_from_logged_out, 0) AS hide_from_logged_out
      FROM users
      WHERE id = ? AND status = 'active'
      LIMIT 1`,
   )
     .bind(targetId)
-    .first<{ id: string; is_private: number }>();
+    .first<{ id: string; is_private: number; hide_from_logged_out: number }>();
 
   if (!targetUser) {
     return c.json({ error: '用户不存在' }, 404);
@@ -4200,6 +4231,15 @@ userRoutes.get('/:id/endorsements', async (c) => {
 
   c.header('Vary', 'Cookie');
   c.header('Cache-Control', 'private, no-store');
+
+  if (!sessionUser && targetUser.hide_from_logged_out) {
+    return c.json({
+      endorsedAccounts: [],
+      endorsedAccountsCount: 0,
+      maxLimit: MAX_ENDORSED_ACCOUNTS,
+      restrictedForLoggedOut: true,
+    });
+  }
 
   if (!isSelf && sessionUser) {
     const [blocked, followRow] = await Promise.all([
@@ -4388,6 +4428,7 @@ userRoutes.get('/:id/card', async (c) => {
               COALESCE(up.bio, '') AS bio,
               COALESCE(u.is_private, 0) AS is_private,
               COALESCE(u.hide_collections, 0) AS hide_collections,
+              COALESCE(u.hide_from_logged_out, 0) AS hide_from_logged_out,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge,
               COALESCE(oa.handle, '') AS official_handle,
@@ -4428,6 +4469,20 @@ userRoutes.get('/:id/card', async (c) => {
 
   if (!row) {
     return c.json({ error: '用户不存在' }, 404);
+  }
+
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
+
+  if (!sessionUser && row.hide_from_logged_out) {
+    return c.json(
+      {
+        error: '该用户已设置对未登录访客隐藏主页与动态，请登录后查看',
+        requiresAuth: true,
+        restrictedForLoggedOut: true,
+      },
+      403,
+    );
   }
 
   const postsRow = batchResults[1]?.results?.[0] as { cnt: number } | undefined;
@@ -4477,6 +4532,7 @@ userRoutes.get('/:id/card', async (c) => {
       : {}),
     isPrivate: Boolean(row.is_private),
     hideCollections: cardHideCollections,
+    hideFromLoggedOut: Boolean(row.hide_from_logged_out),
     postsCount: hasBlock ? 0 : Number(postsRow?.cnt ?? 0),
     followingCount: Number(row.following_count ?? 0),
     followersCount: Number(row.followers_count ?? 0),
@@ -4533,6 +4589,7 @@ userRoutes.get('/:id', async (c) => {
               COALESCE(u.is_private, 0) AS is_private,
               COALESCE(u.hide_collections, 0) AS hide_collections,
               COALESCE(u.noindex, 0) AS noindex,
+              COALESCE(u.hide_from_logged_out, 0) AS hide_from_logged_out,
               COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge,
@@ -4684,6 +4741,49 @@ WHERE ${profileVisFilter.clause}`,
 
   if (!row) {
     return c.json({ error: '用户不存在' }, 404);
+  }
+
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
+
+  if (!sessionUser && row.hide_from_logged_out) {
+    return c.json({
+      user: {
+        id: row.id,
+        nickname: row.nickname,
+        avatarSeed: row.avatar_seed,
+        avatarUrl: '',
+        bio: '',
+        bannerUrl: '',
+        links: [],
+        pinnedPostId: null,
+        pinnedPostIds: [],
+        isOfficial: false,
+        createdAt: '',
+        postsCount: 0,
+        mediaCount: 0,
+        followingCount: 0,
+        followersCount: 0,
+        likesCount: 0,
+        commentsCount: 0,
+        repliesCount: 0,
+        starterPacksCount: 0,
+        publicListsCount: 0,
+        featuredTags: [],
+        endorsedAccounts: [],
+        endorsedAccountsCount: 0,
+        isFollowing: false,
+        isEndorsedByMe: false,
+        hideReposts: false,
+        notifyOnPost: false,
+        isPrivate: false,
+        hideCollections: false,
+        hideFromLoggedOut: true,
+        restrictedForLoggedOut: true,
+        noindex: true,
+        isSelf: false,
+      },
+    });
   }
 
   const postsRow = batchResults[1]?.results?.[0] as { cnt: number } | undefined;
@@ -4935,6 +5035,7 @@ WHERE ${profileVisFilter.clause}`,
         }
       : {}),
     noindex: Boolean(row.noindex),
+    hideFromLoggedOut: Boolean(row.hide_from_logged_out),
     isSelf,
   };
 
@@ -5726,6 +5827,10 @@ userRoutes.get('/:id/follows', async (c) => {
     }
   }
 
+  if (!sessionUser) {
+    extraWhereClauses.push('COALESCE(u.hide_from_logged_out, 0) = 0');
+  }
+
   const extraWhereSql =
     extraWhereClauses.length > 0
       ? `\n         AND ${extraWhereClauses.join('\n         AND ')}`
@@ -5805,6 +5910,15 @@ userRoutes.get('/:id/follows', async (c) => {
     return c.json({ type, users: [], total: 0 });
   }
 
+  if (batchResult.kind === 'logged_out_restricted') {
+    return c.json({
+      type,
+      users: [],
+      total: 0,
+      restrictedForLoggedOut: true,
+    });
+  }
+
   if (batchResult.kind === 'hidden') {
     return c.json({ type, users: [], total: 0, hideCollections: true });
   }
@@ -5875,6 +5989,15 @@ userRoutes.get('/:id/known-followers', async (c) => {
 
   if (batchResult.kind === 'hidden') {
     return c.json({ users: [], total: 0, hideCollections: true });
+  }
+
+  if (batchResult.kind === 'logged_out_restricted') {
+    return c.json({
+      users: [],
+      total: 0,
+      requiresAuth: true,
+      restrictedForLoggedOut: true,
+    });
   }
 
   return c.json({
@@ -6053,6 +6176,23 @@ userRoutes.get('/:id/activity', async (c) => {
     }
     if (targetId !== sessionUser.id) {
       return c.json({ error: '无权查看他人的收藏列表' }, 403);
+    }
+  } else if (!sessionUser) {
+    const targetVisibility = await c.env.DB.prepare(
+      "SELECT id, COALESCE(hide_from_logged_out, 0) AS hide_from_logged_out FROM users WHERE id = ? AND status = 'active' LIMIT 1",
+    )
+      .bind(targetId)
+      .first<{ id: string; hide_from_logged_out: number }>();
+    if (!targetVisibility) {
+      return c.json({ error: '用户不存在' }, 404);
+    }
+    if (targetVisibility.hide_from_logged_out) {
+      return c.json({
+        tab,
+        items: [],
+        total: 0,
+        restrictedForLoggedOut: true,
+      });
     }
   } else if (
     sessionUser &&

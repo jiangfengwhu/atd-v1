@@ -640,6 +640,14 @@ export function CommunityDialogsHost({
                   prev ? { ...prev, noindex: nextNoindex } : prev,
                 );
               }}
+              onHideFromLoggedOutUpdated={(nextHideFromLoggedOut) => {
+                onUserUpdated((prev) =>
+                  prev
+                    ? { ...prev, hideFromLoggedOut: nextHideFromLoggedOut }
+                    : prev,
+                );
+                onBumpProfileRefresh();
+              }}
               onPostSubscriptionPolicyUpdated={(nextPolicy) => {
                 onUserUpdated((prev) =>
                   prev ? { ...prev, postSubscriptionPolicy: nextPolicy } : prev,

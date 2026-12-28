@@ -404,6 +404,7 @@ export async function fetchPublicOEmbedMeta(
                       WHERE qp.id = p.quoted_post_id
                         AND qp.visibility = 'public'
                         AND qu.status = 'active'
+                        AND COALESCE(qu.hide_from_logged_out, 0) = 0
                         AND NOT EXISTS (
                           SELECT 1
                           FROM detached_quotes dq
@@ -419,6 +420,7 @@ export async function fetchPublicOEmbedMeta(
          WHERE p.id = ?
            AND p.visibility = 'public'
            AND u.status = 'active'
+           AND COALESCE(u.hide_from_logged_out, 0) = 0
          LIMIT 1`,
       )
       .bind(postId),
@@ -472,11 +474,14 @@ export async function fetchPublicEmbedPost(
              WHERE dq.quoted_post_id = qp.id
                AND dq.quoting_post_id = p.id
            )
-         LEFT JOIN users qu ON qu.id = qp.author_id AND qu.status = 'active'
+         LEFT JOIN users qu ON qu.id = qp.author_id
+           AND qu.status = 'active'
+           AND COALESCE(qu.hide_from_logged_out, 0) = 0
          LEFT JOIN official_accounts qoa ON qoa.user_id = qu.id
          WHERE p.id = ?
            AND p.visibility = 'public'
            AND u.status = 'active'
+           AND COALESCE(u.hide_from_logged_out, 0) = 0
          LIMIT 1`,
       )
       .bind(postId),

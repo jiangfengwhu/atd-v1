@@ -945,6 +945,8 @@ const PUBLIC_FEED_CACHE_MAX_OFFSET = 40;
 const PUBLIC_FEED_CACHE_CONTROL =
   'public, s-maxage=15, stale-while-revalidate=45';
 const PRIVATE_FEED_CACHE_CONTROL = 'private, no-store';
+const GUEST_VISIBLE_POST_AUTHOR_CLAUSE =
+  'NOT EXISTS (SELECT 1 FROM users u_hlo WHERE u_hlo.id = p.author_id AND COALESCE(u_hlo.hide_from_logged_out, 0) = 1)';
 
 let cachedPublicPostCount: { value: number; expiresAt: number } | null = null;
 
@@ -1726,7 +1728,7 @@ postRoutes.get('/', async (c) => {
         p.visibility IN ('public', 'unlisted')
         AND NOT EXISTS (
           SELECT 1 FROM users u_priv
-          WHERE u_priv.id = p.author_id AND COALESCE(u_priv.is_private, 0) = 1
+          WHERE u_priv.id = p.author_id AND (COALESCE(u_priv.is_private, 0) = 1 OR COALESCE(u_priv.hide_from_logged_out, 0) = 1)
         )
       )`;
       const listPostVisibilityParams: (string | number)[] = user
@@ -1757,10 +1759,10 @@ postRoutes.get('/', async (c) => {
       )`
         : `NOT EXISTS (
         SELECT 1 FROM users u_rpriv
-        WHERE u_rpriv.id = pr.user_id AND COALESCE(u_rpriv.is_private, 0) = 1
+        WHERE u_rpriv.id = pr.user_id AND (COALESCE(u_rpriv.is_private, 0) = 1 OR COALESCE(u_rpriv.hide_from_logged_out, 0) = 1)
       ) AND NOT EXISTS (
         SELECT 1 FROM users u_apriv
-        WHERE u_apriv.id = p.author_id AND COALESCE(u_apriv.is_private, 0) = 1
+        WHERE u_apriv.id = p.author_id AND (COALESCE(u_apriv.is_private, 0) = 1 OR COALESCE(u_apriv.hide_from_logged_out, 0) = 1)
       )`;
       const listRepostPrivacyParams: (string | number)[] = user
         ? [user.id, user.id, user.id, user.id]
@@ -2145,6 +2147,10 @@ postRoutes.get('/', async (c) => {
         );
       }
 
+      if (!user) {
+        visibilityConditions.push(GUEST_VISIBLE_POST_AUTHOR_CLAUSE);
+      }
+
       const publicConditions = [...visibilityConditions, ...conditions];
       const publicWhereSql = `WHERE ${publicConditions.join(' AND ')}`;
       const publicWhereBindings = [...visibilityParams, ...filterParams];
@@ -2176,7 +2182,7 @@ postRoutes.get('/', async (c) => {
         cachedCountValue = getCachedPublicPostCount();
         if (cachedCountValue === null) {
           countQuery =
-            "SELECT COUNT(*) AS total FROM posts WHERE visibility = 'public' AND parent_post_id IS NULL";
+            "SELECT COUNT(*) AS total FROM posts p JOIN users u ON u.id = p.author_id WHERE p.visibility = 'public' AND p.parent_post_id IS NULL AND COALESCE(u.hide_from_logged_out, 0) = 0";
           countBindings = [];
           cachePublicCountResult = true;
         }
@@ -2186,7 +2192,7 @@ postRoutes.get('/', async (c) => {
           countBindings = [...publicWhereBindings];
         } else {
           countQuery =
-            "SELECT COUNT(*) AS total FROM post_tags pt JOIN posts p ON p.id = pt.post_id WHERE pt.tag = ? AND p.visibility = 'public' AND p.parent_post_id IS NULL";
+            "SELECT COUNT(*) AS total FROM post_tags pt JOIN posts p ON p.id = pt.post_id JOIN users u ON u.id = p.author_id WHERE pt.tag = ? AND p.visibility = 'public' AND p.parent_post_id IS NULL AND COALESCE(u.hide_from_logged_out, 0) = 0";
           countBindings = [tag];
         }
       }
@@ -2474,7 +2480,10 @@ postRoutes.get('/new-count', async (c) => {
         const headRes = await c.env.DB.prepare(
           `SELECT p.id, p.created_at
            FROM posts p
-           WHERE p.visibility = 'public' AND p.parent_post_id IS NULL
+           JOIN users u ON u.id = p.author_id
+           WHERE p.visibility = 'public'
+             AND p.parent_post_id IS NULL
+             AND COALESCE(u.hide_from_logged_out, 0) = 0
            ORDER BY p.created_at DESC, p.id DESC
            LIMIT ?`,
         )
@@ -2662,7 +2671,7 @@ postRoutes.get('/new-count', async (c) => {
         p.visibility IN ('public', 'unlisted')
         AND NOT EXISTS (
           SELECT 1 FROM users u_priv
-          WHERE u_priv.id = p.author_id AND COALESCE(u_priv.is_private, 0) = 1
+          WHERE u_priv.id = p.author_id AND (COALESCE(u_priv.is_private, 0) = 1 OR COALESCE(u_priv.hide_from_logged_out, 0) = 1)
         )
       )`;
     const listPostVisibilityParams: (string | number)[] = user
@@ -2693,10 +2702,10 @@ postRoutes.get('/new-count', async (c) => {
       )`
       : `NOT EXISTS (
         SELECT 1 FROM users u_rpriv
-        WHERE u_rpriv.id = pr.user_id AND COALESCE(u_rpriv.is_private, 0) = 1
+        WHERE u_rpriv.id = pr.user_id AND (COALESCE(u_rpriv.is_private, 0) = 1 OR COALESCE(u_rpriv.hide_from_logged_out, 0) = 1)
       ) AND NOT EXISTS (
         SELECT 1 FROM users u_apriv
-        WHERE u_apriv.id = p.author_id AND COALESCE(u_apriv.is_private, 0) = 1
+        WHERE u_apriv.id = p.author_id AND (COALESCE(u_apriv.is_private, 0) = 1 OR COALESCE(u_apriv.hide_from_logged_out, 0) = 1)
       )`;
     const listRepostPrivacyParams: (string | number)[] = user
       ? [user.id, user.id, user.id, user.id]
@@ -2987,6 +2996,9 @@ postRoutes.get('/new-count', async (c) => {
       "p.visibility = 'public'",
       'p.parent_post_id IS NULL',
     ];
+    if (!user) {
+      conditions.push(GUEST_VISIBLE_POST_AUTHOR_CLAUSE);
+    }
     const params: (string | number)[] = [];
 
     appendPostSearchConditions(conditions, params, {
@@ -4106,7 +4118,11 @@ postRoutes.get('/:id/comments', async (c) => {
   }
 
   const postExistsStmt = c.env.DB.prepare(
-    'SELECT id, author_id, visibility FROM posts WHERE id = ? LIMIT 1',
+    `SELECT p.id, p.author_id, p.visibility, COALESCE(u.hide_from_logged_out, 0) AS author_hide_from_logged_out
+     FROM posts p
+     LEFT JOIN users u ON u.id = p.author_id
+     WHERE p.id = ?
+     LIMIT 1`,
   ).bind(postId);
   const { commentsStmt, totalCommentsStmt } = buildTopLevelCommentStatements({
     db: c.env.DB,
@@ -4128,10 +4144,28 @@ postRoutes.get('/:id/comments', async (c) => {
   ]);
 
   const postExistsRow = postExistsRes.results?.[0] as
-    | { id: string; author_id: string; visibility?: string | null }
+    | {
+        id: string;
+        author_id: string;
+        visibility?: string | null;
+        author_hide_from_logged_out?: number | null;
+      }
     | undefined;
   if (!postExistsRow) {
     return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (!user && postExistsRow.author_hide_from_logged_out) {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
+    return c.json(
+      {
+        error: '该动态仅登录用户可见，请登录后查看',
+        requiresAuth: true,
+        restrictedForLoggedOut: true,
+      },
+      403,
+    );
   }
 
   const postVisibility = normalizePostVisibility(postExistsRow.visibility);
@@ -4218,7 +4252,11 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
   const replySafetyParams = replySafety ? replySafety.params : [];
 
   const postExistsStmt = c.env.DB.prepare(
-    'SELECT id, author_id, visibility FROM posts WHERE id = ? LIMIT 1',
+    `SELECT p.id, p.author_id, p.visibility, COALESCE(u.hide_from_logged_out, 0) AS author_hide_from_logged_out
+     FROM posts p
+     LEFT JOIN users u ON u.id = p.author_id
+     WHERE p.id = ?
+     LIMIT 1`,
   ).bind(postId);
 
   const topCommentStmt = c.env.DB.prepare(
@@ -4262,10 +4300,28 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
   ]);
 
   const postExistsRow = postExistsRes.results?.[0] as
-    | { id: string; author_id: string; visibility?: string | null }
+    | {
+        id: string;
+        author_id: string;
+        visibility?: string | null;
+        author_hide_from_logged_out?: number | null;
+      }
     | undefined;
   if (!postExistsRow) {
     return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (!user && postExistsRow.author_hide_from_logged_out) {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
+    return c.json(
+      {
+        error: '该动态仅登录用户可见，请登录后查看',
+        requiresAuth: true,
+        restrictedForLoggedOut: true,
+      },
+      403,
+    );
   }
 
   const postVisibility = normalizePostVisibility(postExistsRow.visibility);
@@ -4508,6 +4564,19 @@ postRoutes.get('/:id', async (c) => {
   const row = (postRes.results?.[0] as PostRow | undefined) ?? null;
   if (!row) {
     return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (!user && row.author_hide_from_logged_out) {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
+    return c.json(
+      {
+        error: '该动态仅登录用户可见，请登录后查看',
+        requiresAuth: true,
+        restrictedForLoggedOut: true,
+      },
+      403,
+    );
   }
 
   const mentionsMap = mapMentionRows(
@@ -4855,9 +4924,12 @@ postRoutes.get('/:id/history', async (c) => {
 
   const user = await getSessionUser(c);
   const post = await c.env.DB.prepare(
-    `SELECT id, author_id, visibility, content, image_url, images_json, tags_json, edited_at, COALESCE(content_warning, '') AS content_warning, COALESCE(is_sensitive, 0) AS is_sensitive
-     FROM posts
-     WHERE id = ?
+    `SELECT p.id, p.author_id, p.visibility, p.content, p.image_url, p.images_json, p.tags_json, p.edited_at,
+            COALESCE(p.content_warning, '') AS content_warning, COALESCE(p.is_sensitive, 0) AS is_sensitive,
+            COALESCE(u.hide_from_logged_out, 0) AS author_hide_from_logged_out
+     FROM posts p
+     LEFT JOIN users u ON u.id = p.author_id
+     WHERE p.id = ?
      LIMIT 1`,
   )
     .bind(postId)
@@ -4872,10 +4944,24 @@ postRoutes.get('/:id/history', async (c) => {
       edited_at: string | null;
       content_warning: string;
       is_sensitive: number;
+      author_hide_from_logged_out?: number | null;
     }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (!user && post.author_hide_from_logged_out) {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
+    return c.json(
+      {
+        error: '该动态仅登录用户可见，请登录后查看',
+        requiresAuth: true,
+        restrictedForLoggedOut: true,
+      },
+      403,
+    );
   }
 
   const postVisibility = normalizePostVisibility(post.visibility);
@@ -5468,16 +5554,44 @@ async function resolvePostInteractionAccess(
   viewerId: string | null,
 ): Promise<
   | { ok: true; post: { id: string; author_id: string; visibility: string } }
-  | { ok: false; status: 404; error: string }
+  | {
+      ok: false;
+      status: 403 | 404;
+      error: string;
+      requiresAuth?: boolean;
+      restrictedForLoggedOut?: boolean;
+    }
 > {
   const post = await c.env.DB.prepare(
-    "SELECT id, author_id, COALESCE(visibility, 'public') AS visibility FROM posts WHERE id = ? LIMIT 1",
+    `SELECT p.id, p.author_id, COALESCE(p.visibility, 'public') AS visibility,
+            COALESCE(u.hide_from_logged_out, 0) AS author_hide_from_logged_out
+     FROM posts p
+     LEFT JOIN users u ON u.id = p.author_id
+     WHERE p.id = ?
+     LIMIT 1`,
   )
     .bind(postId)
-    .first<{ id: string; author_id: string; visibility: string }>();
+    .first<{
+      id: string;
+      author_id: string;
+      visibility: string;
+      author_hide_from_logged_out?: number | null;
+    }>();
 
   if (!post) {
     return { ok: false, status: 404, error: '帖子不存在' };
+  }
+
+  if (!viewerId && post.author_hide_from_logged_out) {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
+    return {
+      ok: false,
+      status: 403,
+      error: '该动态仅登录用户可见，请登录后查看',
+      requiresAuth: true,
+      restrictedForLoggedOut: true,
+    };
   }
 
   if (viewerId && viewerId !== post.author_id) {
@@ -5527,7 +5641,16 @@ async function handlePostInteractionUsersList(
 
   const access = await resolvePostInteractionAccess(c, postId, viewerId);
   if (!access.ok) {
-    return c.json({ error: access.error }, access.status);
+    return c.json(
+      {
+        error: access.error,
+        ...(access.requiresAuth ? { requiresAuth: true } : {}),
+        ...(access.restrictedForLoggedOut
+          ? { restrictedForLoggedOut: true }
+          : {}),
+      },
+      access.status,
+    );
   }
 
   const nowIso = new Date().toISOString();
@@ -5543,6 +5666,8 @@ async function handlePostInteractionUsersList(
     );
     whereClauses.push(...safety.clauses);
     whereParams.push(...safety.params);
+  } else {
+    whereClauses.push('COALESCE(u.hide_from_logged_out, 0) = 0');
   }
 
   const whereSql = whereClauses.join(' AND ');
@@ -5656,7 +5781,16 @@ postRoutes.get('/:id/quotes', async (c) => {
 
   const access = await resolvePostInteractionAccess(c, postId, viewerId);
   if (!access.ok) {
-    return c.json({ error: access.error }, access.status);
+    return c.json(
+      {
+        error: access.error,
+        ...(access.requiresAuth ? { requiresAuth: true } : {}),
+        ...(access.restrictedForLoggedOut
+          ? { restrictedForLoggedOut: true }
+          : {}),
+      },
+      access.status,
+    );
   }
 
   const isOriginalAuthor = Boolean(
@@ -5690,6 +5824,7 @@ postRoutes.get('/:id/quotes', async (c) => {
     whereParams.push(...safety.params);
   } else {
     whereClauses.push("COALESCE(p.visibility, 'public') != 'followers'");
+    whereClauses.push('COALESCE(u.hide_from_logged_out, 0) = 0');
   }
 
   const whereSql = whereClauses.join(' AND ');
