@@ -14,6 +14,16 @@ import {
   fetchPostsWithResolvedSession,
   type InternalFeedSessionContext,
 } from './posts';
+import {
+  buildBidirectionalUserBlockFilterSql,
+  buildPreviewMembersStatement,
+  groupPreviewMembersByPackId,
+  loadPreviewMembersMap,
+  type StarterPackPreviewMember,
+  type StarterPackPreviewMemberRow,
+  type StarterPackRow,
+  serializePack,
+} from './starter-packs';
 
 export const SEARCH_TYPES = [
   'all',
@@ -37,7 +47,6 @@ const DEFAULT_SINGLE_LIMIT = 20;
 const MAX_SINGLE_LIMIT = 50;
 const DEFAULT_SUGGESTIONS_LIMIT = 4;
 const MAX_SUGGESTIONS_LIMIT = 8;
-const MAX_PREVIEW_MEMBERS_PER_PACK = 5;
 const UNICODE_PREFIX_UPPER_SUFFIX = '\u{10FFFF}';
 
 interface SearchUserRow {
@@ -89,32 +98,6 @@ interface SearchListRow {
   subscription_pinned_order?: number | null;
   subscription_created_at?: string | null;
   subscription_updated_at?: string | null;
-}
-
-interface SearchStarterPackRow {
-  id: string;
-  owner_id: string;
-  title: string;
-  description: string;
-  created_at: string;
-  updated_at: string;
-  members_count: number;
-  creator_nickname: string;
-  creator_avatar_seed: string;
-  creator_avatar_url: string;
-  creator_bio: string;
-  creator_is_private: number;
-  creator_noindex: number;
-  creator_is_official: number;
-  creator_official_badge: string;
-}
-
-interface StarterPackPreviewMemberRow {
-  pack_id: string;
-  id: string;
-  nickname: string;
-  avatar_seed: string;
-  avatar_url: string;
 }
 
 export interface SearchSectionResult<T> {
@@ -195,19 +178,6 @@ function buildSafeLikePattern(term: string): string {
   return cleanEscaped ? `%${cleanEscaped}%` : '';
 }
 
-function buildBidirectionalBlockFilterSql(userAlias: string): string {
-  return `AND NOT EXISTS (
-    SELECT 1
-    FROM user_blocks ub
-    WHERE ub.blocker_id = ? AND ub.blocked_id = ${userAlias}.id
-  )
-  AND NOT EXISTS (
-    SELECT 1
-    FROM user_blocks ub
-    WHERE ub.blocked_id = ? AND ub.blocker_id = ${userAlias}.id
-  )`;
-}
-
 function buildViewerFollowJoinsSql(userAlias: string): string {
   return `LEFT JOIN user_follows uf
          ON uf.follower_id = ? AND uf.following_id = ${userAlias}.id
@@ -259,7 +229,7 @@ function prepareUsersSearchPlan(
   const includeTotal = options?.includeTotal ?? true;
   const usePrefixFirst = offset === 0;
 
-  const blockClause = viewerId ? buildBidirectionalBlockFilterSql('u') : '';
+  const blockClause = viewerId ? buildBidirectionalUserBlockFilterSql('u') : '';
   const loggedOutClause = viewerId
     ? ''
     : 'AND COALESCE(u.hide_from_logged_out, 0) = 0';
@@ -801,7 +771,7 @@ function preparePublicListsSearchPlan(
   );
   const prefixUpper = `${qLower}${UNICODE_PREFIX_UPPER_SUFFIX}`;
 
-  const blockClause = viewerId ? buildBidirectionalBlockFilterSql('u') : '';
+  const blockClause = viewerId ? buildBidirectionalUserBlockFilterSql('u') : '';
   const blockParams = viewerId ? [viewerId, viewerId] : [];
   const subSelect = viewerId
     ? `,
@@ -999,75 +969,6 @@ async function searchPublicLists(
   };
 }
 
-function buildStarterPackPreviewMembersStatement(
-  db: D1Database,
-  packIds: string[],
-  viewerId: string | null,
-): D1PreparedStatement | null {
-  if (packIds.length === 0) return null;
-
-  const placeholders = packIds.map(() => '?').join(', ');
-  const blockClause = viewerId ? buildBidirectionalBlockFilterSql('u') : '';
-  const params = viewerId ? [...packIds, viewerId, viewerId] : packIds;
-
-  return db
-    .prepare(
-      `WITH ranked_members AS (
-         SELECT spm.pack_id,
-                u.id,
-                u.nickname,
-                u.avatar_seed,
-                ROW_NUMBER() OVER (
-                  PARTITION BY spm.pack_id
-                  ORDER BY spm.added_at ASC, u.id ASC
-                ) AS rn
-         FROM starter_pack_members spm
-         CROSS JOIN users u
-           ON u.id = spm.member_user_id AND u.status = 'active'
-         WHERE spm.pack_id IN (${placeholders})
-           ${viewerId ? '' : 'AND COALESCE(u.hide_from_logged_out, 0) = 0'}
-           ${blockClause}
-       )
-       SELECT ranked.pack_id,
-              ranked.id,
-              ranked.nickname,
-              ranked.avatar_seed,
-              COALESCE(up.avatar_url, '') AS avatar_url
-       FROM ranked_members ranked
-       LEFT JOIN user_profiles up ON up.user_id = ranked.id
-       WHERE ranked.rn <= ${MAX_PREVIEW_MEMBERS_PER_PACK}
-       ORDER BY ranked.pack_id ASC, ranked.rn ASC`,
-    )
-    .bind(...params);
-}
-
-function mapStarterPackPreviewMembers(rows: StarterPackPreviewMemberRow[]) {
-  const previewMap = new Map<
-    string,
-    Array<{
-      id: string;
-      nickname: string;
-      avatarSeed: string;
-      avatarUrl: string;
-    }>
-  >();
-
-  for (const member of rows) {
-    const list = previewMap.get(member.pack_id) ?? [];
-    if (list.length < MAX_PREVIEW_MEMBERS_PER_PACK) {
-      list.push({
-        id: member.id,
-        nickname: member.nickname,
-        avatarSeed: member.avatar_seed,
-        avatarUrl: member.avatar_url ?? '',
-      });
-      previewMap.set(member.pack_id, list);
-    }
-  }
-
-  return previewMap;
-}
-
 function prepareStarterPacksSearchPlan(
   db: D1Database,
   rawTerm: string,
@@ -1085,7 +986,7 @@ function prepareStarterPacksSearchPlan(
   );
   const prefixUpper = `${qLower}${UNICODE_PREFIX_UPPER_SUFFIX}`;
 
-  const blockClause = viewerId ? buildBidirectionalBlockFilterSql('u') : '';
+  const blockClause = viewerId ? buildBidirectionalUserBlockFilterSql('u') : '';
   const blockParams = viewerId ? [viewerId, viewerId] : [];
 
   const baseWhereClause = `u.status = 'active'
@@ -1126,6 +1027,7 @@ function prepareStarterPacksSearchPlan(
                 u.avatar_seed AS creator_avatar_seed,
                 u.is_private AS creator_is_private,
                 u.noindex AS creator_noindex,
+                COALESCE(u.hide_from_logged_out, 0) AS creator_hide_from_logged_out,
                 CASE
                   WHEN LOWER(sp.title) = ? THEN 0
                   WHEN LOWER(sp.title) >= ? AND LOWER(sp.title) < ? THEN 1
@@ -1160,6 +1062,7 @@ function prepareStarterPacksSearchPlan(
               COALESCE(up.bio, '') AS creator_bio,
               rp.creator_is_private,
               rp.creator_noindex,
+              rp.creator_hide_from_logged_out,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS creator_is_official,
               COALESCE(oa.badge_label, '') AS creator_official_badge,
               rp.members_count
@@ -1185,45 +1088,15 @@ function prepareStarterPacksSearchPlan(
 }
 
 function mapSearchStarterPackRows(
-  rows: SearchStarterPackRow[],
-  previewMap: Map<
-    string,
-    Array<{
-      id: string;
-      nickname: string;
-      avatarSeed: string;
-      avatarUrl: string;
-    }>
-  >,
+  rows: StarterPackRow[],
+  previewMap: Map<string, StarterPackPreviewMember[]>,
   viewerId: string | null,
 ) {
-  return rows.map((row) => {
-    const isOfficial = Boolean(row.creator_is_official);
-    return {
-      id: row.id,
-      ownerId: row.owner_id,
-      title: row.title,
-      description: row.description ?? '',
-      membersCount: Number(row.members_count ?? 0),
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      isOwner: Boolean(viewerId && viewerId === row.owner_id),
-      creator: {
-        id: row.owner_id,
-        nickname: row.creator_nickname,
-        avatarSeed: row.creator_avatar_seed,
-        avatarUrl: row.creator_avatar_url ?? '',
-        bio: row.creator_bio ?? '',
-        isPrivate: Boolean(row.creator_is_private),
-        noindex: Boolean(row.creator_noindex),
-        isOfficial,
-        ...(isOfficial
-          ? { officialBadge: row.creator_official_badge || '官方' }
-          : {}),
-      },
+  return rows.map((row) =>
+    serializePack(row, viewerId, {
       previewMembers: previewMap.get(row.id) ?? [],
-    };
-  });
+    }),
+  );
 }
 
 async function searchStarterPacks(
@@ -1246,16 +1119,12 @@ async function searchStarterPacks(
 
   const [countRes, rowsRes] = await db.batch([plan.countStmt, plan.rowsStmt]);
   const total = extractTotalCount(countRes);
-  const rows = (rowsRes?.results ?? []) as SearchStarterPackRow[];
-  const previewStmt = buildStarterPackPreviewMembersStatement(
+  const rows = (rowsRes?.results ?? []) as StarterPackRow[];
+  const previewMap = await loadPreviewMembersMap(
     db,
     rows.map((row) => row.id),
     viewerId,
   );
-  const previewRows = previewStmt
-    ? ((await previewStmt.all<StarterPackPreviewMemberRow>()).results ?? [])
-    : [];
-  const previewMap = mapStarterPackPreviewMembers(previewRows);
   const items = mapSearchStarterPackRows(rows, previewMap, viewerId);
 
   return {
@@ -1382,8 +1251,7 @@ async function searchAllEntitiesBatched(
     packsCountIdx >= 0 ? extractTotalCount(initialResults[packsCountIdx]) : 0;
   const packRows =
     packsRowsIdx >= 0
-      ? ((initialResults[packsRowsIdx]?.results ??
-          []) as SearchStarterPackRow[])
+      ? ((initialResults[packsRowsIdx]?.results ?? []) as StarterPackRow[])
       : [];
 
   // Batch any required follow-up queries (infix fallbacks + starter pack preview members) into a single round-trip.
@@ -1412,7 +1280,7 @@ async function searchAllEntitiesBatched(
       topicsPlan.buildInfixFallbackStmt(limit - topicRows.length),
     );
   }
-  const previewStmt = buildStarterPackPreviewMembersStatement(
+  const previewStmt = buildPreviewMembersStatement(
     db,
     packRows.map((row) => row.id),
     viewerId,
@@ -1450,7 +1318,7 @@ async function searchAllEntitiesBatched(
   const listItems = mapSearchListRows(listRows, viewerId);
   const packItems = mapSearchStarterPackRows(
     packRows,
-    mapStarterPackPreviewMembers(previewRows),
+    groupPreviewMembersByPackId(previewRows),
     viewerId,
   );
 
