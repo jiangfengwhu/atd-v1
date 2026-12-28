@@ -13,6 +13,7 @@ import {
   useEffectiveReduceMotion,
 } from '@/lib/accessibilityPreferences';
 import { APP_NAVIGATE_EVENT } from '@/lib/navigation';
+import { preloadSecondaryViewForPath } from '@/lib/secondaryViewRegistry';
 
 function isAdminPath(pathname: string): boolean {
   return pathname === '/admin' || pathname === '/admin/';
@@ -56,6 +57,7 @@ if (
   !isSettingsPath(window.location.pathname)
 ) {
   void loadCommunityPage().catch(() => {});
+  preloadSecondaryViewForPath(window.location.pathname);
 }
 
 const CommunityPage = React.lazy(loadCommunityPage);

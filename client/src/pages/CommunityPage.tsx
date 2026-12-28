@@ -44,6 +44,7 @@ import * as React from 'react';
 import type { AccountSecurityTab } from '@/components/AccountSecurityDialog';
 import type { AuthGateCardProps } from '@/components/AuthGateCard';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { CommunitySecondaryViews } from '@/components/CommunitySecondaryViews';
 import type { CuratedListMetaUpdate } from '@/components/CuratedListDetailView';
 import type { DiscoverCardsProps } from '@/components/DiscoverSidebar';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
@@ -194,6 +195,11 @@ import {
   subscribeRecentSearches,
 } from '@/lib/searchHistoryStorage';
 import {
+  loadAuthGateCard,
+  loadProfileView,
+  loadSearchResultsView,
+} from '@/lib/secondaryViewRegistry';
+import {
   buildCommunitySeoRouteKey,
   buildPostOembedHref,
   clearCommunitySeoHead,
@@ -258,16 +264,7 @@ const FeedEmptyState = React.lazy(() =>
     default: m.FeedEmptyState,
   })),
 );
-const SearchResultsView = React.lazy(() =>
-  import('@/components/SearchResultsView').then((m) => ({
-    default: m.SearchResultsView,
-  })),
-);
-const CommunitySecondaryViews = React.lazy(() =>
-  import('@/components/CommunitySecondaryViews').then((m) => ({
-    default: m.CommunitySecondaryViews,
-  })),
-);
+const SearchResultsView = React.lazy(loadSearchResultsView);
 const CommunityDialogsHost = React.lazy(() =>
   import('@/components/CommunityDialogsHost').then((m) => ({
     default: m.CommunityDialogsHost,
@@ -294,19 +291,13 @@ const PostComposer = React.lazy(() =>
     default: m.PostComposer,
   })),
 );
-const ProfileView = React.lazy(() =>
-  import('@/components/ProfileView').then((m) => ({ default: m.ProfileView })),
-);
+const ProfileView = React.lazy(loadProfileView);
 const NotFoundView = React.lazy(() =>
   import('@/components/NotFoundView').then((m) => ({
     default: m.NotFoundView,
   })),
 );
-const LazyAuthGateCard = React.lazy(() =>
-  import('@/components/AuthGateCard').then((m) => ({
-    default: m.AuthGateCard,
-  })),
-);
+const LazyAuthGateCard = React.lazy(loadAuthGateCard);
 function AuthGateCard(props: AuthGateCardProps) {
   return (
     <React.Suspense fallback={<ViewFallback />}>
@@ -6036,123 +6027,121 @@ export function CommunityPage() {
                 )}
 
                 {hasAnySecondaryViewMounted && (
-                  <React.Suspense fallback={<ViewFallback />}>
-                    <CommunitySecondaryViews
-                      activeNav={activeNav}
-                      isBookmarksMounted={isBookmarksMounted}
-                      isMobileImmersiveChat={isMobileImmersiveChat}
-                      user={user}
-                      currentUserPinnedCount={
-                        user ? myPinnedPostIds.length : undefined
+                  <CommunitySecondaryViews
+                    activeNav={activeNav}
+                    isBookmarksMounted={isBookmarksMounted}
+                    isMobileImmersiveChat={isMobileImmersiveChat}
+                    user={user}
+                    currentUserPinnedCount={
+                      user ? myPinnedPostIds.length : undefined
+                    }
+                    authLoaded={authLoaded}
+                    authRevision={authRevision}
+                    isAdmin={isAdmin}
+                    detailPostId={detailPostId}
+                    detailCommentId={detailCommentId}
+                    detailInitialEditMode={detailInitialEditMode}
+                    detailInitialFocusReply={detailInitialFocusReply}
+                    detailInitialOpenHistory={detailInitialOpenHistory}
+                    shareSync={shareSync}
+                    postSync={postSync}
+                    discoverTopics={discoverTopics}
+                    bookmarksRefreshKey={bookmarksRefreshKey}
+                    curatedListRefreshKey={curatedListRefreshKey}
+                    topicsPage={topicsPage}
+                    starterPacksPage={starterPacksPage}
+                    viewingModerationListId={viewingModerationListId}
+                    viewingStarterPackId={viewingStarterPackId}
+                    viewingCuratedListId={viewingCuratedListId}
+                    messagePeerId={messagePeerId}
+                    onEditModeConsumed={() => setDetailInitialEditMode(false)}
+                    onFocusReplyConsumed={() =>
+                      setDetailInitialFocusReply(false)
+                    }
+                    onOpenHistoryConsumed={() =>
+                      setDetailInitialOpenHistory(false)
+                    }
+                    onClosePostDetail={closePostDetail}
+                    onGoFeed={handleGoFeed}
+                    onOpenPost={openPostDetail}
+                    onRequireAuth={requireAuthThen}
+                    onSyncUpdatedPost={syncUpdatedPost}
+                    onPostDeleted={(deletedId) => {
+                      if (myPinnedPostIdsRef.current.includes(deletedId)) {
+                        syncMyPinnedPostIds(
+                          myPinnedPostIdsRef.current.filter(
+                            (id) => id !== deletedId,
+                          ),
+                        );
                       }
-                      authLoaded={authLoaded}
-                      authRevision={authRevision}
-                      isAdmin={isAdmin}
-                      detailPostId={detailPostId}
-                      detailCommentId={detailCommentId}
-                      detailInitialEditMode={detailInitialEditMode}
-                      detailInitialFocusReply={detailInitialFocusReply}
-                      detailInitialOpenHistory={detailInitialOpenHistory}
-                      shareSync={shareSync}
-                      postSync={postSync}
-                      discoverTopics={discoverTopics}
-                      bookmarksRefreshKey={bookmarksRefreshKey}
-                      curatedListRefreshKey={curatedListRefreshKey}
-                      topicsPage={topicsPage}
-                      starterPacksPage={starterPacksPage}
-                      viewingModerationListId={viewingModerationListId}
-                      viewingStarterPackId={viewingStarterPackId}
-                      viewingCuratedListId={viewingCuratedListId}
-                      messagePeerId={messagePeerId}
-                      onEditModeConsumed={() => setDetailInitialEditMode(false)}
-                      onFocusReplyConsumed={() =>
-                        setDetailInitialFocusReply(false)
-                      }
-                      onOpenHistoryConsumed={() =>
-                        setDetailInitialOpenHistory(false)
-                      }
-                      onClosePostDetail={closePostDetail}
-                      onGoFeed={handleGoFeed}
-                      onOpenPost={openPostDetail}
-                      onRequireAuth={requireAuthThen}
-                      onSyncUpdatedPost={syncUpdatedPost}
-                      onPostDeleted={(deletedId) => {
-                        if (myPinnedPostIdsRef.current.includes(deletedId)) {
-                          syncMyPinnedPostIds(
-                            myPinnedPostIdsRef.current.filter(
-                              (id) => id !== deletedId,
-                            ),
-                          );
-                        }
-                        removePost(deletedId, true);
-                        setBookmarksRefreshKey((k) => k + 1);
-                        setCuratedListRefreshKey((k) => k + 1);
-                        setProfileRefreshKey((k) => k + 1);
-                        setDiscoverRefreshKey((k) => k + 1);
-                      }}
-                      onQuotePost={handleRequestQuotePost}
-                      onDetachQuote={handleDetachQuote}
-                      onRestoreQuote={handleRestoreQuote}
-                      onQuoteDetachedChange={handleQuoteDetachedChange}
-                      onShareViaDm={handleRequestShareViaDm}
-                      onPostShared={handlePostSharedCount}
-                      onToast={showToast}
-                      onOpenUserProfile={goUserProfile}
-                      onOpenSafetyLists={handleOpenSafetyLists}
-                      onSelectTagFromAnyView={handleSelectTagFromAnyView}
-                      onDetailPostMetaChange={(meta) =>
-                        setDetailPostMeta({
-                          postId: meta.postId,
-                          title: meta.title,
-                          description: meta.description ?? null,
-                          notFound: Boolean(meta.notFound),
-                          visibility: meta.visibility,
-                          authorNoindex: Boolean(meta.authorNoindex),
-                        })
-                      }
-                      onBookmarkChanged={handlePostBookmarkChanged}
-                      onManageBookmarkCollections={
-                        handleManageBookmarkCollections
-                      }
-                      onLikeChanged={handlePostLikeChanged}
-                      onPollUpdated={handlePollUpdated}
-                      onAddAuthorToList={handleAddAuthorToList}
-                      onMuteAuthor={handleMuteAuthor}
-                      onBlockAuthor={handleBlockAuthor}
-                      onReportPost={handleReportPost}
-                      onReportTarget={setFeedReportTarget}
-                      onEditPost={handleEditPost}
-                      onDeleteAndRedraftPost={handleDeleteAndRedraftPost}
-                      onDeletePost={handleDeletePost}
-                      onTogglePin={handleTogglePin}
-                      onViewHistory={handleViewHistory}
-                      onChangeTopicsPage={goTopicsIndex}
-                      onTopicsPaginationMetaChange={setTopicsPaginationMeta}
-                      onChangeStarterPacksPage={goStarterPacksIndex}
-                      onStarterPacksPaginationMetaChange={
-                        setStarterPacksPaginationMeta
-                      }
-                      onOpenStarterPack={goStarterPack}
-                      onStarterPackMetaChange={setViewingStarterPackMeta}
-                      onStarterPackFollowStateChanged={() => {
-                        setProfileRefreshKey((k) => k + 1);
-                        setDiscoverRefreshKey((k) => k + 1);
-                      }}
-                      onOpenListManager={(listId) => {
-                        setListsManagerInitialId(listId);
-                        setListsManagerOpen(true);
-                      }}
-                      onCuratedListMetaChange={setViewingCuratedListMeta}
-                      onListSubscriptionChanged={() => {
-                        void loadUserLists();
-                      }}
-                      onNotificationsUnreadUpdated={setNotificationsUnread}
-                      onGoNotifications={goNotifications}
-                      onMessagesUnreadUpdated={setMessagesUnread}
-                      onActiveMessagePeerChange={setHasActiveMessagePeer}
-                      onGoMessages={handleGoMessagesRoot}
-                    />
-                  </React.Suspense>
+                      removePost(deletedId, true);
+                      setBookmarksRefreshKey((k) => k + 1);
+                      setCuratedListRefreshKey((k) => k + 1);
+                      setProfileRefreshKey((k) => k + 1);
+                      setDiscoverRefreshKey((k) => k + 1);
+                    }}
+                    onQuotePost={handleRequestQuotePost}
+                    onDetachQuote={handleDetachQuote}
+                    onRestoreQuote={handleRestoreQuote}
+                    onQuoteDetachedChange={handleQuoteDetachedChange}
+                    onShareViaDm={handleRequestShareViaDm}
+                    onPostShared={handlePostSharedCount}
+                    onToast={showToast}
+                    onOpenUserProfile={goUserProfile}
+                    onOpenSafetyLists={handleOpenSafetyLists}
+                    onSelectTagFromAnyView={handleSelectTagFromAnyView}
+                    onDetailPostMetaChange={(meta) =>
+                      setDetailPostMeta({
+                        postId: meta.postId,
+                        title: meta.title,
+                        description: meta.description ?? null,
+                        notFound: Boolean(meta.notFound),
+                        visibility: meta.visibility,
+                        authorNoindex: Boolean(meta.authorNoindex),
+                      })
+                    }
+                    onBookmarkChanged={handlePostBookmarkChanged}
+                    onManageBookmarkCollections={
+                      handleManageBookmarkCollections
+                    }
+                    onLikeChanged={handlePostLikeChanged}
+                    onPollUpdated={handlePollUpdated}
+                    onAddAuthorToList={handleAddAuthorToList}
+                    onMuteAuthor={handleMuteAuthor}
+                    onBlockAuthor={handleBlockAuthor}
+                    onReportPost={handleReportPost}
+                    onReportTarget={setFeedReportTarget}
+                    onEditPost={handleEditPost}
+                    onDeleteAndRedraftPost={handleDeleteAndRedraftPost}
+                    onDeletePost={handleDeletePost}
+                    onTogglePin={handleTogglePin}
+                    onViewHistory={handleViewHistory}
+                    onChangeTopicsPage={goTopicsIndex}
+                    onTopicsPaginationMetaChange={setTopicsPaginationMeta}
+                    onChangeStarterPacksPage={goStarterPacksIndex}
+                    onStarterPacksPaginationMetaChange={
+                      setStarterPacksPaginationMeta
+                    }
+                    onOpenStarterPack={goStarterPack}
+                    onStarterPackMetaChange={setViewingStarterPackMeta}
+                    onStarterPackFollowStateChanged={() => {
+                      setProfileRefreshKey((k) => k + 1);
+                      setDiscoverRefreshKey((k) => k + 1);
+                    }}
+                    onOpenListManager={(listId) => {
+                      setListsManagerInitialId(listId);
+                      setListsManagerOpen(true);
+                    }}
+                    onCuratedListMetaChange={setViewingCuratedListMeta}
+                    onListSubscriptionChanged={() => {
+                      void loadUserLists();
+                    }}
+                    onNotificationsUnreadUpdated={setNotificationsUnread}
+                    onGoNotifications={goNotifications}
+                    onMessagesUnreadUpdated={setMessagesUnread}
+                    onActiveMessagePeerChange={setHasActiveMessagePeer}
+                    onGoMessages={handleGoMessagesRoot}
+                  />
                 )}
 
                 {activeNav === 'not_found' && (

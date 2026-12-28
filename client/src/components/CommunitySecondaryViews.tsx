@@ -20,58 +20,30 @@ import type {
 import type { RequireAuthHandler } from '@/lib/authPrompt';
 import { shouldRefreshDiscoverForPostUpdate } from '@/lib/postDetailOrchestration';
 import type { ActiveNav } from '@/lib/routes';
+import {
+  loadAuthGateCard,
+  loadBookmarksView,
+  loadCuratedListDetailView,
+  loadMessagesView,
+  loadModerationListDetailView,
+  loadNotificationsView,
+  loadPostDetailView,
+  loadStarterPackDetailView,
+  loadStarterPacksDirectoryView,
+  loadTopicsHubView,
+} from '@/lib/secondaryViewRegistry';
 import { cn } from '@/lib/utils';
 
-const PostDetailView = React.lazy(() =>
-  import('@/components/PostDetailView').then((m) => ({
-    default: m.PostDetailView,
-  })),
-);
-const BookmarksView = React.lazy(() =>
-  import('@/components/BookmarksView').then((m) => ({
-    default: m.BookmarksView,
-  })),
-);
-const TopicsHubView = React.lazy(() =>
-  import('@/components/TopicsHubView').then((m) => ({
-    default: m.TopicsHubView,
-  })),
-);
-const ModerationListDetailView = React.lazy(() =>
-  import('@/components/ModerationListDetailView').then((m) => ({
-    default: m.ModerationListDetailView,
-  })),
-);
-const StarterPacksDirectoryView = React.lazy(() =>
-  import('@/components/StarterPacksDirectoryView').then((m) => ({
-    default: m.StarterPacksDirectoryView,
-  })),
-);
-const StarterPackDetailView = React.lazy(() =>
-  import('@/components/StarterPackDetailView').then((m) => ({
-    default: m.StarterPackDetailView,
-  })),
-);
-const CuratedListDetailView = React.lazy(() =>
-  import('@/components/CuratedListDetailView').then((m) => ({
-    default: m.CuratedListDetailView,
-  })),
-);
-const NotificationsView = React.lazy(() =>
-  import('@/components/NotificationsView').then((m) => ({
-    default: m.NotificationsView,
-  })),
-);
-const MessagesView = React.lazy(() =>
-  import('@/components/MessagesView').then((m) => ({
-    default: m.MessagesView,
-  })),
-);
-const LazyAuthGateCard = React.lazy(() =>
-  import('@/components/AuthGateCard').then((m) => ({
-    default: m.AuthGateCard,
-  })),
-);
+const PostDetailView = React.lazy(loadPostDetailView);
+const BookmarksView = React.lazy(loadBookmarksView);
+const TopicsHubView = React.lazy(loadTopicsHubView);
+const ModerationListDetailView = React.lazy(loadModerationListDetailView);
+const StarterPacksDirectoryView = React.lazy(loadStarterPacksDirectoryView);
+const StarterPackDetailView = React.lazy(loadStarterPackDetailView);
+const CuratedListDetailView = React.lazy(loadCuratedListDetailView);
+const NotificationsView = React.lazy(loadNotificationsView);
+const MessagesView = React.lazy(loadMessagesView);
+const LazyAuthGateCard = React.lazy(loadAuthGateCard);
 
 function AuthGateCard(props: AuthGateCardProps) {
   return (
