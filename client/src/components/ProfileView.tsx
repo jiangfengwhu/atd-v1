@@ -143,6 +143,7 @@ import {
   reconcileSelectedFeaturedTag,
   toggleSelectedFeaturedTag,
 } from '@/lib/profile-search';
+import { consumePrefetchedUserProfile } from '@/lib/routeDataPrefetch';
 import {
   buildModerationListHref,
   buildPostHref,
@@ -2240,7 +2241,10 @@ function ProfileViewInner({
     setProfileError(null);
     setFailedProfileKey(null);
     try {
-      const res = await getUserProfile(userId);
+      const prefetchedPromise =
+        refreshKey === 0 ? consumePrefetchedUserProfile(userId) : null;
+      const prefetched = prefetchedPromise ? await prefetchedPromise : null;
+      const res = prefetched ?? (await getUserProfile(userId));
       if (!isMountedRef.current || profileRequestSeqRef.current !== seq) {
         return;
       }

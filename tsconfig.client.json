@@ -84,6 +84,7 @@
     "tests/safety-lists-dialog.test.ts",
     "tests/safety-sync.test.ts",
     "tests/search-history-storage.test.ts",
+    "tests/secondary-view-preload-registry.test.ts",
     "tests/share-post-menu.test.ts",
     "tests/shared-controls-a11y.test.ts",
     "tests/shared-parsing.test.ts",
