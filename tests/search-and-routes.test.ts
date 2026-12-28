@@ -7,11 +7,15 @@ import { getPlatformProxy } from 'wrangler';
 import {
   buildFeedBrowserUrl,
   buildFeedHref,
+  buildSearchBrowserUrl,
   buildTopicHref,
   buildTopicsIndexHref,
   buildUserHref,
+  DEFAULT_INDEX_ROBOTS,
+  NOINDEX_ROBOTS,
   parseRouteLocation,
   resolveCanonicalPath,
+  resolveRobotsDirective,
 } from '../client/src/lib/routes';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
@@ -63,10 +67,14 @@ describe('frontend route search & filter encoding/decoding', () => {
     const parsed = parseRouteLocation(url.pathname, url.search);
     assert.deepEqual(parsed, {
       view: 'feed',
+      searchTab: 'all',
       profileUserId: null,
       detailPostId: null,
       detailCommentId: null,
+      detailOpenHistory: false,
       moderationListId: null,
+      starterPackId: null,
+      curatedListId: null,
       activeTag: '架构',
       listId: '',
       query: 'from:Alice "edge cache"',
@@ -407,10 +415,14 @@ describe('frontend route search & filter encoding/decoding', () => {
       ),
       {
         view: 'profile',
+        searchTab: 'all',
         profileUserId: 'user 42',
         detailPostId: null,
         detailCommentId: null,
+        detailOpenHistory: false,
         moderationListId: null,
+        starterPackId: null,
+        curatedListId: null,
         activeTag: '',
         listId: '',
         query: '',
@@ -418,6 +430,10 @@ describe('frontend route search & filter encoding/decoding', () => {
         since: '',
         until: '',
         lang: '',
+        has: '',
+        exclude: '',
+        mentions: '',
+        domain: '',
         sort: 'latest',
         page: 3,
       },
@@ -430,10 +446,14 @@ describe('frontend route search & filter encoding/decoding', () => {
       ),
       {
         view: 'post',
+        searchTab: 'all',
         profileUserId: null,
         detailPostId: 'post-99',
         detailCommentId: 'cmt-7',
+        detailOpenHistory: false,
         moderationListId: null,
+        starterPackId: null,
+        curatedListId: null,
         activeTag: '',
         listId: '',
         query: '',
@@ -441,6 +461,10 @@ describe('frontend route search & filter encoding/decoding', () => {
         since: '',
         until: '',
         lang: '',
+        has: '',
+        exclude: '',
+        mentions: '',
+        domain: '',
         sort: 'latest',
         page: 1,
       },
@@ -458,10 +482,14 @@ describe('frontend route search & filter encoding/decoding', () => {
       ),
       {
         view: 'topics',
+        searchTab: 'all',
         profileUserId: null,
         detailPostId: null,
         detailCommentId: null,
+        detailOpenHistory: false,
         moderationListId: null,
+        starterPackId: null,
+        curatedListId: null,
         activeTag: '',
         listId: '',
         query: '',
@@ -469,6 +497,10 @@ describe('frontend route search & filter encoding/decoding', () => {
         since: '',
         until: '',
         lang: '',
+        has: '',
+        exclude: '',
+        mentions: '',
+        domain: '',
         sort: 'latest',
         page: 5,
       },
@@ -603,6 +635,102 @@ describe('frontend route search & filter encoding/decoding', () => {
       'user-42',
     );
     assert.equal(parseRouteLocation('/topics/Rust/').activeTag, 'Rust');
+  });
+
+  it('preserves query key order and lowercase normalization across buildFeedHref, buildFeedBrowserUrl, buildTopicHref, and buildSearchBrowserUrl', () => {
+    const sharedFilters = {
+      author: ' Alice ',
+      since: ' 2026-05-01 ',
+      until: ' 2026-05-31 ',
+      lang: ' EN ',
+      has: ' Image,Link ',
+      exclude: ' spam ',
+      mentions: ' @Bob ',
+      domain: ' GitHub.COM ',
+    };
+
+    const feedHref = buildFeedHref({
+      tag: 'Rust',
+      sort: 'hot',
+      q: ' worker ',
+      ...sharedFilters,
+      page: 2,
+    });
+    assert.equal(
+      feedHref,
+      '/topics/Rust?sort=hot&q=worker&author=Alice&since=2026-05-01&until=2026-05-31&lang=en&has=image%2Clink&exclude=spam&mentions=%40Bob&domain=github.com&page=2',
+    );
+
+    const feedBrowserUrl = buildFeedBrowserUrl({
+      tag: 'Rust',
+      sort: 'following',
+      query: ' worker ',
+      ...sharedFilters,
+      page: 2,
+    });
+    assert.equal(
+      feedBrowserUrl,
+      '/topics/Rust?sort=following&q=worker&author=Alice&since=2026-05-01&until=2026-05-31&lang=en&has=image%2Clink&exclude=spam&mentions=%40Bob&domain=github.com&page=2',
+    );
+
+    const topicHref = buildTopicHref('Rust', {
+      sort: 'hot',
+      q: ' worker ',
+      ...sharedFilters,
+      page: 2,
+    });
+    assert.equal(topicHref, feedHref);
+
+    const searchUrl = buildSearchBrowserUrl({
+      query: ' worker ',
+      tab: 'posts',
+      ...sharedFilters,
+      sort: 'hot',
+      page: 3,
+    });
+    assert.equal(
+      searchUrl,
+      '/search?q=worker&tab=posts&author=Alice&since=2026-05-01&until=2026-05-31&lang=en&has=image%2Clink&exclude=spam&mentions=%40Bob&domain=github.com&sort=hot&page=3',
+    );
+  });
+
+  it('keeps non-indexable nav and profile guards aligned between resolveCanonicalPath and resolveRobotsDirective while preserving profileNoindex', () => {
+    for (const activeNav of [
+      'search',
+      'bookmarks',
+      'notifications',
+      'messages',
+      'moderation_list',
+      'not_found',
+    ] as const) {
+      const opts = {
+        activeNav,
+        detailPostId: null,
+        viewingUserId: null,
+      };
+      assert.equal(resolveCanonicalPath(opts), null);
+      assert.equal(resolveRobotsDirective(opts), NOINDEX_ROBOTS);
+    }
+
+    const noindexProfile = {
+      activeNav: 'profile' as const,
+      detailPostId: null,
+      viewingUserId: 'u2',
+      currentUserId: 'u1',
+      profileNoindex: true,
+    };
+    assert.equal(resolveCanonicalPath(noindexProfile), '/users/u2');
+    assert.equal(resolveRobotsDirective(noindexProfile), NOINDEX_ROBOTS);
+
+    const publicProfile = {
+      activeNav: 'profile' as const,
+      detailPostId: null,
+      viewingUserId: 'u2',
+      currentUserId: 'u1',
+      profileNoindex: false,
+    };
+    assert.equal(resolveCanonicalPath(publicProfile), '/users/u2');
+    assert.equal(resolveRobotsDirective(publicProfile), DEFAULT_INDEX_ROBOTS);
   });
 });
 

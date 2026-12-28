@@ -276,11 +276,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
   return createRouteState({ view: 'not_found' });
 }
 
-interface SerializeFeedUrlOptions {
-  tag?: string;
-  listId?: string;
-  sort?: FeedSort;
-  query?: string;
+export interface SearchFilterParams {
   author?: string;
   since?: string;
   until?: string;
@@ -289,6 +285,68 @@ interface SerializeFeedUrlOptions {
   exclude?: string;
   mentions?: string;
   domain?: string;
+}
+
+function appendSearchFilterParams(
+  params: URLSearchParams,
+  filters?: SearchFilterParams,
+): void {
+  if (!filters) return;
+  const author = filters.author?.trim() ?? '';
+  const since = filters.since?.trim() ?? '';
+  const until = filters.until?.trim() ?? '';
+  const lang = filters.lang?.trim().toLowerCase() ?? '';
+  const has = filters.has?.trim().toLowerCase() ?? '';
+  const exclude = filters.exclude?.trim() ?? '';
+  const mentions = filters.mentions?.trim() ?? '';
+  const domain = filters.domain?.trim().toLowerCase() ?? '';
+
+  if (author) {
+    params.set('author', author);
+  }
+  if (since) {
+    params.set('since', since);
+  }
+  if (until) {
+    params.set('until', until);
+  }
+  if (lang) {
+    params.set('lang', lang);
+  }
+  if (has) {
+    params.set('has', has);
+  }
+  if (exclude) {
+    params.set('exclude', exclude);
+  }
+  if (mentions) {
+    params.set('mentions', mentions);
+  }
+  if (domain) {
+    params.set('domain', domain);
+  }
+}
+
+function pickSearchFilterParams(
+  options?: SearchFilterParams,
+): SearchFilterParams {
+  return {
+    author: options?.author,
+    since: options?.since,
+    until: options?.until,
+    lang: options?.lang,
+    has: options?.has,
+    exclude: options?.exclude,
+    mentions: options?.mentions,
+    domain: options?.domain,
+  };
+}
+
+interface SerializeFeedUrlOptions extends SearchFilterParams {
+  tag?: string;
+  listId?: string;
+  sort?: FeedSort;
+  query?: string;
   page?: number;
   includeFollowingSort: boolean;
 }
@@ -298,14 +356,6 @@ function serializeFeedUrl(options: SerializeFeedUrlOptions): string {
   const listId = options.listId?.trim() ?? '';
   const sort = options.sort ?? 'latest';
   const query = options.query?.trim() ?? '';
-  const author = options.author?.trim() ?? '';
-  const since = options.since?.trim() ?? '';
-  const until = options.until?.trim() ?? '';
-  const lang = options.lang?.trim().toLowerCase() ?? '';
-  const has = options.has?.trim().toLowerCase() ?? '';
-  const exclude = options.exclude?.trim() ?? '';
-  const mentions = options.mentions?.trim() ?? '';
-  const domain = options.domain?.trim().toLowerCase() ?? '';
   const page = options.page ?? 1;
 
   const basePath = tag ? `/topics/${encodeURIComponent(tag)}` : '/';
@@ -321,30 +371,7 @@ function serializeFeedUrl(options: SerializeFeedUrlOptions): string {
   if (query) {
     params.set('q', query);
   }
-  if (author) {
-    params.set('author', author);
-  }
-  if (since) {
-    params.set('since', since);
-  }
-  if (until) {
-    params.set('until', until);
-  }
-  if (lang) {
-    params.set('lang', lang);
-  }
-  if (has) {
-    params.set('has', has);
-  }
-  if (exclude) {
-    params.set('exclude', exclude);
-  }
-  if (mentions) {
-    params.set('mentions', mentions);
-  }
-  if (domain) {
-    params.set('domain', domain);
-  }
+  appendSearchFilterParams(params, options);
   if (Number.isInteger(page) && page > 1) {
     params.set('page', String(page));
   }
@@ -352,20 +379,12 @@ function serializeFeedUrl(options: SerializeFeedUrlOptions): string {
   return search ? `${basePath}?${search}` : basePath;
 }
 
-export interface FeedHrefOptions {
+export interface FeedHrefOptions extends SearchFilterParams {
   tag?: string;
   listId?: string;
   sort?: FeedSort;
   page?: number;
   q?: string;
-  author?: string;
-  since?: string;
-  until?: string;
-  lang?: string;
-  has?: string;
-  exclude?: string;
-  mentions?: string;
-  domain?: string;
 }
 
 export function buildFeedHref(options?: FeedHrefOptions): string {
@@ -374,47 +393,24 @@ export function buildFeedHref(options?: FeedHrefOptions): string {
     listId: options?.listId,
     sort: options?.sort,
     query: options?.q,
-    author: options?.author,
-    since: options?.since,
-    until: options?.until,
-    lang: options?.lang,
-    has: options?.has,
-    exclude: options?.exclude,
-    mentions: options?.mentions,
-    domain: options?.domain,
+    ...pickSearchFilterParams(options),
     page: options?.page,
     includeFollowingSort: false,
   });
 }
 
-export interface FeedBrowserUrlOptions {
+export interface FeedBrowserUrlOptions extends SearchFilterParams {
   tag?: string;
   listId?: string;
   sort?: FeedSort;
   query?: string;
-  author?: string;
-  since?: string;
-  until?: string;
-  lang?: string;
-  has?: string;
-  exclude?: string;
-  mentions?: string;
-  domain?: string;
   page?: number;
   searchTab?: SearchTab;
 }
 
-export interface SearchBrowserUrlOptions {
+export interface SearchBrowserUrlOptions extends SearchFilterParams {
   query?: string;
   tab?: SearchTab;
-  author?: string;
-  since?: string;
-  until?: string;
-  lang?: string;
-  has?: string;
-  exclude?: string;
-  mentions?: string;
-  domain?: string;
   sort?: FeedSort;
   page?: number;
 }
@@ -424,14 +420,6 @@ export function buildSearchBrowserUrl(
 ): string {
   const query = options?.query?.trim() ?? '';
   const tab = options?.tab ?? 'all';
-  const author = options?.author?.trim() ?? '';
-  const since = options?.since?.trim() ?? '';
-  const until = options?.until?.trim() ?? '';
-  const lang = options?.lang?.trim().toLowerCase() ?? '';
-  const has = options?.has?.trim().toLowerCase() ?? '';
-  const exclude = options?.exclude?.trim() ?? '';
-  const mentions = options?.mentions?.trim() ?? '';
-  const domain = options?.domain?.trim().toLowerCase() ?? '';
   const sort = options?.sort ?? 'latest';
   const page = options?.page ?? 1;
 
@@ -440,30 +428,7 @@ export function buildSearchBrowserUrl(
     params.set('q', query);
   }
   params.set('tab', tab);
-  if (author) {
-    params.set('author', author);
-  }
-  if (since) {
-    params.set('since', since);
-  }
-  if (until) {
-    params.set('until', until);
-  }
-  if (lang) {
-    params.set('lang', lang);
-  }
-  if (has) {
-    params.set('has', has);
-  }
-  if (exclude) {
-    params.set('exclude', exclude);
-  }
-  if (mentions) {
-    params.set('mentions', mentions);
-  }
-  if (domain) {
-    params.set('domain', domain);
-  }
+  appendSearchFilterParams(params, options);
   if (sort === 'hot' || sort === 'following') {
     params.set('sort', sort);
   }
@@ -484,14 +449,7 @@ export function buildFeedBrowserUrl(options?: FeedBrowserUrlOptions): string {
     listId: options?.listId,
     sort: options?.sort,
     query: options?.query,
-    author: options?.author,
-    since: options?.since,
-    until: options?.until,
-    lang: options?.lang,
-    has: options?.has,
-    exclude: options?.exclude,
-    mentions: options?.mentions,
-    domain: options?.domain,
+    ...pickSearchFilterParams(options),
     page: options?.page,
     includeFollowingSort: true,
   });
@@ -506,14 +464,7 @@ export function buildTopicHref(
     sort: options?.sort,
     page: options?.page,
     q: options?.q,
-    author: options?.author,
-    since: options?.since,
-    until: options?.until,
-    lang: options?.lang,
-    has: options?.has,
-    exclude: options?.exclude,
-    mentions: options?.mentions,
-    domain: options?.domain,
+    ...pickSearchFilterParams(options),
   });
 }
 
@@ -699,6 +650,34 @@ function hasNonIndexableFeedFilter(options: CanonicalPathOptions): boolean {
   );
 }
 
+function isNonIndexableNav(activeNav: ActiveNav): boolean {
+  return (
+    activeNav === 'search' ||
+    activeNav === 'bookmarks' ||
+    activeNav === 'notifications' ||
+    activeNav === 'messages' ||
+    activeNav === 'moderation_list' ||
+    activeNav === 'not_found'
+  );
+}
+
+function isNonIndexableProfileTarget(
+  options: Pick<
+    CanonicalPathOptions,
+    'profileNotFound' | 'profileIsPrivate' | 'viewingUserId' | 'currentUserId'
+  >,
+): boolean {
+  if (options.profileNotFound || options.profileIsPrivate) {
+    return true;
+  }
+  const profileId = options.viewingUserId;
+  return (
+    !profileId ||
+    profileId === 'me' ||
+    Boolean(options.currentUserId && profileId === options.currentUserId)
+  );
+}
+
 export function resolveCanonicalPath(
   options: CanonicalPathOptions,
 ): string | null {
@@ -709,14 +688,7 @@ export function resolveCanonicalPath(
     return buildPostHref(options.detailPostId);
   }
 
-  if (
-    options.activeNav === 'search' ||
-    options.activeNav === 'bookmarks' ||
-    options.activeNav === 'notifications' ||
-    options.activeNav === 'messages' ||
-    options.activeNav === 'moderation_list' ||
-    options.activeNav === 'not_found'
-  ) {
+  if (isNonIndexableNav(options.activeNav)) {
     return null;
   }
 
@@ -728,15 +700,8 @@ export function resolveCanonicalPath(
   const canonicalPage = outOfRange ? 1 : options.page;
 
   if (options.activeNav === 'profile') {
-    if (options.profileNotFound || options.profileIsPrivate) {
-      return null;
-    }
     const profileId = options.viewingUserId;
-    if (
-      !profileId ||
-      profileId === 'me' ||
-      (options.currentUserId && profileId === options.currentUserId)
-    ) {
+    if (!profileId || isNonIndexableProfileTarget(options)) {
       return null;
     }
     if (hasNonIndexableProfileFilter(options)) {
@@ -816,14 +781,7 @@ export function resolveRobotsDirective(
     return DEFAULT_INDEX_ROBOTS;
   }
 
-  if (
-    options.activeNav === 'search' ||
-    options.activeNav === 'bookmarks' ||
-    options.activeNav === 'notifications' ||
-    options.activeNav === 'messages' ||
-    options.activeNav === 'moderation_list' ||
-    options.activeNav === 'not_found'
-  ) {
+  if (isNonIndexableNav(options.activeNav)) {
     return NOINDEX_ROBOTS;
   }
 
@@ -834,19 +792,7 @@ export function resolveRobotsDirective(
   );
 
   if (options.activeNav === 'profile') {
-    if (
-      options.profileNotFound ||
-      options.profileIsPrivate ||
-      options.profileNoindex
-    ) {
-      return NOINDEX_ROBOTS;
-    }
-    const profileId = options.viewingUserId;
-    if (
-      !profileId ||
-      profileId === 'me' ||
-      (options.currentUserId && profileId === options.currentUserId)
-    ) {
+    if (options.profileNoindex || isNonIndexableProfileTarget(options)) {
       return NOINDEX_ROBOTS;
     }
     if (
@@ -945,15 +891,10 @@ export function resolvePaginationLinks(
 ): PaginationLinksResult {
   if (
     options.detailPostId ||
-    options.activeNav === 'search' ||
+    isNonIndexableNav(options.activeNav) ||
     options.activeNav === 'post' ||
     options.activeNav === 'starter_pack' ||
-    options.activeNav === 'curated_list' ||
-    options.activeNav === 'bookmarks' ||
-    options.activeNav === 'notifications' ||
-    options.activeNav === 'messages' ||
-    options.activeNav === 'moderation_list' ||
-    options.activeNav === 'not_found'
+    options.activeNav === 'curated_list'
   ) {
     return { prevPath: null, nextPath: null };
   }
@@ -984,14 +925,10 @@ export function resolvePaginationLinks(
   }
 
   if (options.activeNav === 'profile') {
-    if (options.profileNotFound || options.profileIsPrivate) {
-      return { prevPath: null, nextPath: null };
-    }
     const profileId = options.viewingUserId;
     if (
       !profileId ||
-      profileId === 'me' ||
-      (options.currentUserId && profileId === options.currentUserId) ||
+      isNonIndexableProfileTarget(options) ||
       hasNonIndexableProfileFilter(options)
     ) {
       return { prevPath: null, nextPath: null };
