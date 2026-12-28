@@ -429,4 +429,75 @@ describe('FeedPostList dynamic LCP priority, App.tsx lazy routing, and public ro
     ]);
     assert.deepEqual(onlyCommunity, ['/assets/CommunityPage-small.js']);
   });
+
+  it('splits first-screen and deferred lucide icons in vite.config.ts without a global vendor-icons chunk', () => {
+    const viteConfigSrc = fs.readFileSync(
+      path.join(repoRoot, 'vite.config.ts'),
+      'utf8',
+    );
+
+    assert.doesNotMatch(
+      viteConfigSrc,
+      /return\s+['"]vendor-icons['"]/,
+      'vite.config.ts must not force-bundle all lucide-react modules into a global vendor-icons chunk',
+    );
+    assert.match(viteConfigSrc, /['"]icons-core['"]/);
+    assert.match(viteConfigSrc, /['"]icons-deferred['"]/);
+    assert.match(viteConfigSrc, /['"]icons-deferred-['"]/);
+    assert.match(viteConfigSrc, /['"]NotificationPreferencesDialog-['"]/);
+    assert.match(viteConfigSrc, /['"]NewDmDialog-['"]/);
+  });
+
+  it('keeps built public-route-preload.json within count and byte thresholds without vendor-icons, deferred icons, or lazy dialogs', () => {
+    const distClientDir = path.join(repoRoot, 'dist', 'client');
+    const manifestPath = path.join(distClientDir, 'public-route-preload.json');
+    const assetsDir = path.join(distClientDir, 'assets');
+    if (!fs.existsSync(manifestPath) || !fs.existsSync(assetsDir)) {
+      return;
+    }
+
+    const parsed = parsePublicRoutePreloadManifest(
+      JSON.parse(fs.readFileSync(manifestPath, 'utf8')),
+    );
+    assert.ok(parsed && parsed.length > 0, 'Expected non-empty preload list');
+    assert.ok(
+      parsed.length <= MAX_PUBLIC_ROUTE_MODULEPRELOADS,
+      `Expected <= ${MAX_PUBLIC_ROUTE_MODULEPRELOADS} preloads, got ${parsed.length}`,
+    );
+    assert.ok(
+      parsed[0].startsWith('/assets/CommunityPage-'),
+      `Expected CommunityPage entry first, got ${parsed[0]}`,
+    );
+    assert.ok(
+      parsed.some((href) => href.startsWith('/assets/icons-core-')),
+      'Expected icons-core chunk in public-route-preload.json',
+    );
+
+    const forbiddenPrefixes = [
+      '/assets/vendor-icons-',
+      '/assets/icons-deferred-',
+      '/assets/vendor-radix-',
+      '/assets/ConfirmDialog-',
+      '/assets/NotificationPreferencesDialog-',
+      '/assets/NewDmDialog-',
+    ];
+    for (const href of parsed) {
+      for (const prefix of forbiddenPrefixes) {
+        assert.ok(
+          !href.startsWith(prefix),
+          `public-route-preload.json must not include ${href}`,
+        );
+      }
+      const fileName = href.slice('/assets/'.length);
+      const filePath = path.join(assetsDir, fileName);
+      assert.ok(fs.existsSync(filePath), `Missing preloaded asset ${href}`);
+      if (!href.startsWith('/assets/CommunityPage-')) {
+        const bytes = fs.statSync(filePath).size;
+        assert.ok(
+          bytes >= MIN_PUBLIC_ROUTE_PRELOAD_BYTES,
+          `Preloaded chunk ${href} (${bytes} B) must be >= ${MIN_PUBLIC_ROUTE_PRELOAD_BYTES} B`,
+        );
+      }
+    }
+  });
 });

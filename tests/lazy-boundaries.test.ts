@@ -863,6 +863,7 @@ describe('API domain module tree-shaking boundaries', () => {
     for (const routePrefix of [
       'PostDetailView-',
       'ProfileView-',
+      'NotificationsView-',
       'MessagesView-',
     ]) {
       const routeChunk = assetFiles.find((name) =>
@@ -880,5 +881,168 @@ describe('API domain module tree-shaking boundaries', () => {
         `${routePrefix} static dependency graph must not pull aggregate or unrelated domain APIs, found: ${JSON.stringify(violations)}`,
       );
     }
+  });
+});
+
+describe('NotificationsView & MessagesView lazy dialog boundaries and icon split guards', () => {
+  const notificationsViewSource = fs.readFileSync(
+    path.join(repoRoot, 'client/src/components/NotificationsView.tsx'),
+    'utf8',
+  );
+  const messagesViewSource = fs.readFileSync(
+    path.join(repoRoot, 'client/src/components/MessagesView.tsx'),
+    'utf8',
+  );
+
+  it('lazy-loads ConfirmDialog and NotificationPreferencesDialog in NotificationsView with LazyDialogBoundary and conditional mounting', () => {
+    assert.doesNotMatch(
+      notificationsViewSource,
+      /^import\s+\{[^}]*\bConfirmDialog\b[^}]*\}\s+from\s+['"]@\/components\/ConfirmDialog['"]/m,
+      'NotificationsView.tsx must not statically import ConfirmDialog',
+    );
+    assert.doesNotMatch(
+      notificationsViewSource,
+      /^import\s+\{[^}]*\bNotificationPreferencesDialog\b[^}]*\}\s+from\s+['"]@\/components\/NotificationPreferencesDialog['"]/m,
+      'NotificationsView.tsx must not statically import NotificationPreferencesDialog',
+    );
+    assert.match(
+      notificationsViewSource,
+      /import\(['"]@\/components\/ConfirmDialog['"]\)/,
+    );
+    assert.match(
+      notificationsViewSource,
+      /import\(['"]@\/components\/NotificationPreferencesDialog['"]\)/,
+    );
+    assert.match(
+      notificationsViewSource,
+      /\{clearFilteredDialogOpen\s*&&\s*\([\s\S]*?<LazyDialogBoundary[\s\S]*?if\s*\(clearingFiltered\)\s*return;[\s\S]*?<LazyConfirmDialog/,
+    );
+    assert.match(
+      notificationsViewSource,
+      /\{settingsOpen\s*&&\s*\([\s\S]*?<LazyDialogBoundary[\s\S]*?onClose=\{\(\) => setSettingsOpen\(false\)\}[\s\S]*?<LazyNotificationPreferencesDialog/,
+    );
+  });
+
+  it('lazy-loads ConfirmDialog and NewDmDialog in MessagesView with LazyDialogBoundary and conditional mounting', () => {
+    assert.doesNotMatch(
+      messagesViewSource,
+      /^import\s+\{[^}]*\bConfirmDialog\b[^}]*\}\s+from\s+['"]@\/components\/ConfirmDialog['"]/m,
+      'MessagesView.tsx must not statically import ConfirmDialog',
+    );
+    assert.doesNotMatch(
+      messagesViewSource,
+      /^import\s+\{[^}]*\bNewDmDialog\b[^}]*\}\s+from\s+['"]@\/components\/NewDmDialog['"]/m,
+      'MessagesView.tsx must not statically import NewDmDialog',
+    );
+    assert.match(
+      messagesViewSource,
+      /import\(['"]@\/components\/ConfirmDialog['"]\)/,
+    );
+    assert.match(
+      messagesViewSource,
+      /import\(['"]@\/components\/NewDmDialog['"]\)/,
+    );
+    const dialogBoundaryCount = (
+      messagesViewSource.match(/<LazyDialogBoundary\b/g) ?? []
+    ).length;
+    assert.ok(
+      dialogBoundaryCount >= 6,
+      `Expected at least 6 LazyDialogBoundary wrappers in MessagesView (NewDm + 4 Confirm + Report), got ${dialogBoundaryCount}`,
+    );
+    assert.match(
+      messagesViewSource,
+      /\{newDmOpen\s*&&\s*\([\s\S]*?<LazyDialogBoundary[\s\S]*?<LazyNewDmDialog/,
+    );
+    assert.match(
+      messagesViewSource,
+      /\{confirmDeclineOpen\s*&&\s*\([\s\S]*?<LazyDialogBoundary[\s\S]*?canChangeConfirmDialogOpen[\s\S]*?<LazyConfirmDialog/,
+    );
+    assert.match(
+      messagesViewSource,
+      /\{confirmBlockOpen\s*&&\s*\([\s\S]*?<LazyDialogBoundary[\s\S]*?canChangeConfirmDialogOpen[\s\S]*?<LazyConfirmDialog/,
+    );
+    assert.match(
+      messagesViewSource,
+      /\{Boolean\(deleteTargetMsg\)\s*&&\s*\([\s\S]*?<LazyDialogBoundary[\s\S]*?<LazyConfirmDialog/,
+    );
+    assert.match(
+      messagesViewSource,
+      /\{Boolean\(leaveTargetPeer\)\s*&&\s*\([\s\S]*?<LazyDialogBoundary[\s\S]*?canChangeConfirmDialogOpen[\s\S]*?<LazyConfirmDialog/,
+    );
+  });
+
+  it('verifies built NotificationsView, MessagesView, and CommunityPage static dependency graphs exclude forbidden dialogs, Radix, and deferred icons', () => {
+    const assetsDir = path.join(repoRoot, 'dist', 'client', 'assets');
+    if (!fs.existsSync(assetsDir)) {
+      return;
+    }
+    const assetFiles = fs
+      .readdirSync(assetsDir)
+      .filter((name) => name.endsWith('.js'));
+
+    assert.deepEqual(
+      assetFiles.filter((name) => name.startsWith('vendor-icons-')),
+      [],
+      'Global vendor-icons-*.js chunk must not be emitted',
+    );
+    assert.ok(
+      assetFiles.some((name) => name.startsWith('icons-core-')),
+      'Expected icons-core-*.js chunk',
+    );
+    assert.ok(
+      assetFiles.some((name) => name.startsWith('icons-deferred-')),
+      'Expected icons-deferred-*.js chunk',
+    );
+
+    const communityChunk = assetFiles.find((name) =>
+      name.startsWith('CommunityPage-'),
+    );
+    assert.ok(communityChunk, 'Expected built CommunityPage-*.js chunk');
+    assert.deepEqual(
+      findForbiddenProfileViewStaticDeps(assetsDir, communityChunk, [
+        'vendor-icons-',
+        'icons-deferred-',
+        'vendor-radix-',
+      ]),
+      [],
+      'CommunityPage static graph must not import vendor-icons, icons-deferred, or vendor-radix',
+    );
+
+    const notificationsChunk = assetFiles.find((name) =>
+      name.startsWith('NotificationsView-'),
+    );
+    assert.ok(
+      notificationsChunk,
+      'Expected built NotificationsView-*.js chunk',
+    );
+    assert.deepEqual(
+      findForbiddenProfileViewStaticDeps(assetsDir, notificationsChunk, [
+        'vendor-radix-',
+        'dialog-',
+        'ConfirmDialog-',
+        'NotificationPreferencesDialog-',
+        'webPush-',
+        'webPushApi-',
+      ]),
+      [],
+      'NotificationsView static graph must not import Radix, Dialog, ConfirmDialog, NotificationPreferencesDialog, or webPush',
+    );
+
+    const messagesChunk = assetFiles.find((name) =>
+      name.startsWith('MessagesView-'),
+    );
+    assert.ok(messagesChunk, 'Expected built MessagesView-*.js chunk');
+    assert.deepEqual(
+      findForbiddenProfileViewStaticDeps(assetsDir, messagesChunk, [
+        'vendor-radix-',
+        'dialog-',
+        'ConfirmDialog-',
+        'NewDmDialog-',
+        'ReportDialog-',
+        'SafetyActionMenu-',
+      ]),
+      [],
+      'MessagesView static graph must not import Radix, Dialog, ConfirmDialog, NewDmDialog, ReportDialog, or SafetyActionMenu',
+    );
   });
 });
