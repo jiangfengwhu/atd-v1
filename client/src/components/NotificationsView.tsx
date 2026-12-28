@@ -1950,7 +1950,7 @@ export const NotificationsView = React.memo(function NotificationsView({
               通知中心
             </h1>
             {unreadCount > 0 && (
-              <span className="inline-flex items-center rounded-full bg-danger px-2.5 py-0.5 text-xs font-bold text-white">
+              <span className="inline-flex items-center rounded-full bg-danger px-2.5 py-0.5 text-xs font-bold text-danger-foreground">
                 {unreadCount} 条未读
               </span>
             )}
@@ -2053,7 +2053,7 @@ export const NotificationsView = React.memo(function NotificationsView({
                 <span
                   role="status"
                   aria-label={`${tab.label}有 ${tabUnread} 条未读`}
-                  className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold leading-none text-white"
+                  className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold leading-none text-danger-foreground"
                 >
                   {tabUnread > 99 ? '99+' : tabUnread}
                 </span>

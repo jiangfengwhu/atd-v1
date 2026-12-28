@@ -24,6 +24,7 @@ import { AccessibilityPreferencesCard } from '@/components/AccessibilityPreferen
 import { GifAwareImage } from '@/components/GifAwareImage';
 import { PostImagesGrid } from '@/components/PostImagesGrid';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
+import { buttonVariants } from '@/components/ui/button';
 import {
   ACCESSIBILITY_PREFERENCES_SYNC_EVENT,
   type AccessibilityPreferencesSyncDetail,
@@ -485,6 +486,167 @@ describe('Frontend accessibility preferences sync, reduced motion & reading cont
         );
       }
     }
+  });
+
+  it('defines solid status foreground tokens across all four themes and meets WCAG AAA on high-contrast solid statuses & accent hover', () => {
+    const themeCss = fs.readFileSync(
+      path.resolve(process.cwd(), 'client/src/styles/theme.css'),
+      'utf8',
+    );
+
+    const parseBlockTokens = (
+      selector: string,
+    ): Record<string, [number, number, number]> => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const match = themeCss.match(
+        new RegExp(`(?:^|\\n)${escaped}\\s*\\{([\\s\\S]*?)\\}`),
+      );
+      assert.ok(match, `Missing CSS block for ${selector}`);
+      const tokens: Record<string, [number, number, number]> = {};
+      for (const line of match[1].split('\n')) {
+        const tokenMatch = line.match(
+          /(--[a-z-]+):\s*(\d+)\s+(\d+)\s+(\d+)\s*;/,
+        );
+        if (tokenMatch) {
+          tokens[tokenMatch[1]] = [
+            Number(tokenMatch[2]),
+            Number(tokenMatch[3]),
+            Number(tokenMatch[4]),
+          ];
+        }
+      }
+      return tokens;
+    };
+
+    const relativeLuminance = ([r, g, b]: [number, number, number]): number => {
+      const toLinear = (c: number) => {
+        const s = c / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    };
+
+    const contrastRatio = (
+      a: [number, number, number],
+      b: [number, number, number],
+    ): number => {
+      const l1 = relativeLuminance(a);
+      const l2 = relativeLuminance(b);
+      const lighter = Math.max(l1, l2);
+      const darker = Math.min(l1, l2);
+      return (lighter + 0.05) / (darker + 0.05);
+    };
+
+    const statuses = ['info', 'success', 'warning', 'danger', 'mention'];
+    const allThemes: Array<{
+      selector: string;
+      expectedForeground: [number, number, number];
+      requireAaa: boolean;
+    }> = [
+      {
+        selector: ':root',
+        expectedForeground: [255, 255, 255],
+        requireAaa: false,
+      },
+      {
+        selector: 'html.dark',
+        expectedForeground: [255, 255, 255],
+        requireAaa: false,
+      },
+      {
+        selector: 'html[data-contrast="high"]',
+        expectedForeground: [255, 255, 255],
+        requireAaa: true,
+      },
+      {
+        selector: 'html.dark[data-contrast="high"]',
+        expectedForeground: [0, 0, 0],
+        requireAaa: true,
+      },
+    ];
+
+    for (const { selector, expectedForeground, requireAaa } of allThemes) {
+      const t = parseBlockTokens(selector);
+      assert.ok(t['--accent-primary'], `${selector} missing --accent-primary`);
+      assert.ok(
+        t['--accent-primary-hover'],
+        `${selector} missing --accent-primary-hover`,
+      );
+      assert.ok(
+        t['--accent-foreground'],
+        `${selector} missing --accent-foreground`,
+      );
+      assert.notDeepEqual(
+        t['--accent-primary-hover'],
+        t['--accent-primary'],
+        `${selector} --accent-primary-hover should differ from --accent-primary`,
+      );
+
+      for (const status of statuses) {
+        const bgToken = `--status-${status}`;
+        const fgToken = `--status-${status}-foreground`;
+        assert.ok(t[bgToken], `${selector} missing ${bgToken}`);
+        assert.deepEqual(
+          t[fgToken],
+          expectedForeground,
+          `${selector} ${fgToken} mismatch`,
+        );
+
+        if (requireAaa) {
+          const statusRatio = contrastRatio(t[fgToken], t[bgToken]);
+          assert.ok(
+            statusRatio >= 7.0,
+            `${selector} ${fgToken} on ${bgToken} ratio ${statusRatio.toFixed(2)} < 7.0`,
+          );
+        }
+      }
+
+      if (requireAaa) {
+        const hoverRatio = contrastRatio(
+          t['--accent-foreground'],
+          t['--accent-primary-hover'],
+        );
+        assert.ok(
+          hoverRatio >= 7.0,
+          `${selector} --accent-foreground on --accent-primary-hover ratio ${hoverRatio.toFixed(2)} < 7.0`,
+        );
+      }
+    }
+
+    const destructiveClasses = buttonVariants({ variant: 'destructive' });
+    assert.match(destructiveClasses, /\bbg-danger\b/);
+    assert.match(destructiveClasses, /\btext-danger-foreground\b/);
+    assert.doesNotMatch(destructiveClasses, /\btext-white\b/);
+
+    // Ensure no client component combines solid bg-danger or bg-warning with hardcoded text-white
+    const clientSrcDir = path.resolve(process.cwd(), 'client/src');
+    const offendingLines: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(fullPath);
+        } else if (/\.(ts|tsx)$/.test(entry.name)) {
+          const lines = fs.readFileSync(fullPath, 'utf8').split('\n');
+          lines.forEach((line, idx) => {
+            if (
+              /\bbg-(danger|warning)(?:\/\d+)?(?![a-zA-Z0-9_-])/.test(line) &&
+              /\btext-white\b/.test(line)
+            ) {
+              offendingLines.push(
+                `${path.relative(process.cwd(), fullPath)}:${idx + 1}: ${line.trim()}`,
+              );
+            }
+          });
+        }
+      }
+    };
+    walk(clientSrcDir);
+    assert.deepEqual(
+      offendingLines,
+      [],
+      `Found hardcoded text-white paired with solid status background:\n${offendingLines.join('\n')}`,
+    );
   });
 });
 

@@ -15,7 +15,8 @@ export const buttonVariants = cva(
           'border border-line-strong bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
         ghost:
           'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
-        destructive: 'bg-danger text-white hover:bg-danger/90 shadow-sm',
+        destructive:
+          'bg-danger text-danger-foreground hover:bg-danger/90 shadow-sm',
       },
       size: {
         default: 'h-10 px-5 py-2',

@@ -1134,7 +1134,7 @@ export function NotificationPreferencesPanel({
                               'rounded-lg px-2 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50',
                               selected
                                 ? option.value === 'drop'
-                                  ? 'bg-danger text-white shadow-sm'
+                                  ? 'bg-danger text-danger-foreground shadow-sm'
                                   : option.value === 'filter'
                                     ? 'bg-surface text-ink-primary shadow-sm ring-1 ring-line-strong'
                                     : 'bg-accent text-accent-foreground shadow-sm'

@@ -427,7 +427,7 @@ export const MessageComposer = React.memo(function MessageComposer({
                       title={item.errorMessage ?? '上传失败，点击重试'}
                       data-testid={`dm-retry-pending-image-${idx}`}
                       onClick={() => void handleRetryPendingImage(item.id)}
-                      className="inline-flex items-center gap-0.5 rounded-md bg-danger px-1.5 py-0.5 text-[10px] font-medium text-white transition hover:opacity-90"
+                      className="inline-flex items-center gap-0.5 rounded-md bg-danger px-1.5 py-0.5 text-[10px] font-medium text-danger-foreground transition hover:opacity-90"
                     >
                       <RotateCw className="h-2.5 w-2.5" />
                       重试

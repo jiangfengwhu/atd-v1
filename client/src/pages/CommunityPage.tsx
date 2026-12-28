@@ -4830,7 +4830,7 @@ export function CommunityPage() {
                       <span>{item.label}</span>
                     </span>
                     {unreadCount > 0 && (
-                      <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-danger px-1.5 text-[11px] font-bold text-white">
+                      <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-danger px-1.5 text-[11px] font-bold text-danger-foreground">
                         {unreadCount > 99 ? '99+' : unreadCount}
                       </span>
                     )}

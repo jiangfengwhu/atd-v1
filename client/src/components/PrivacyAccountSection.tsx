@@ -849,7 +849,7 @@ export function PrivacyAccountSection({
                   'rounded-lg px-2.5 py-2 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50',
                   selected
                     ? option.value === 'none'
-                      ? 'bg-danger text-white shadow-sm'
+                      ? 'bg-danger text-danger-foreground shadow-sm'
                       : 'bg-accent text-accent-foreground shadow-sm'
                     : 'text-ink-secondary hover:bg-surface/70 hover:text-ink-primary',
                 )}
