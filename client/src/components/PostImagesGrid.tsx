@@ -238,7 +238,7 @@ const PostImageTile = React.memo(function PostImageTile({
               <div
                 aria-hidden="true"
                 data-testid="post-image-skeleton"
-                className="pointer-events-none absolute inset-0 animate-pulse bg-surface-muted"
+                className="pointer-events-none absolute inset-0 z-0 animate-pulse bg-surface-muted"
               />
             )}
             <img
@@ -261,11 +261,11 @@ const PostImageTile = React.memo(function PostImageTile({
               onError={() => onImageError(index)}
               style={focusStyle}
               className={cn(
-                'block transition-all duration-200',
+                'relative block transition-all duration-200',
                 isBlurred
                   ? 'scale-105 blur-2xl'
                   : 'group-hover/img:scale-[1.01]',
-                isLoaded ? 'opacity-100' : 'opacity-0',
+                isLoaded || isPriorityImage ? 'opacity-100' : 'opacity-0',
                 showStaticCanvas && 'hidden',
                 imgClassName,
               )}

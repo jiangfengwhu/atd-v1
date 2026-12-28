@@ -2,13 +2,17 @@
  * Unified client-side SEO <head> synchronization module.
  *
  * Keeps `meta[name="robots"]`, `meta[name="description"]`,
+ * `meta[name="twitter:*"]`, `meta[property="og:type"]`,
  * `meta[property="og:title"]`, `meta[property="og:description"]`,
- * `meta[property="og:url"]`, `link[rel="canonical"]`, `link[rel="prev"]`,
- * `link[rel="next"]`, topic RSS, user RSS, post oEmbed, and public profile
- * `link[rel="me"]` tags aligned with server-side SSR output
+ * `meta[property="og:url"]`, `meta[property="og:image*"]`,
+ * `meta[property="article:published_time"]`,
+ * `meta[property="article:modified_time"]`, `link[rel="canonical"]`,
+ * `link[rel="prev"]`, `link[rel="next"]`, topic RSS, user RSS, post oEmbed,
+ * and public profile `link[rel="me"]` tags aligned with server-side SSR output
  * (`src/lib/edge-seo.ts`) across hydration and SPA navigations, and clears
  * stale SSR `<script type="application/ld+json">` nodes on cross-route SPA
- * transitions while preserving the site-wide `/rss.xml` and static `<link>` tags.
+ * transitions while preserving the site-wide `og:site_name`, `og:locale`,
+ * `/rss.xml`, and static `<link>` tags.
  */
 
 import { type ActiveNav, buildTopicRssHref, NOINDEX_ROBOTS } from './routes';
@@ -92,12 +96,96 @@ export interface SeoHeadSyncOptions {
    */
   ogDescription?: string | null;
   /**
+   * Open Graph type (`meta[property="og:type"]`):
+   * - `string`: upsert and deduplicate `meta[property="og:type"]`
+   * - `null`: remove all `meta[property="og:type"]`
+   * - `undefined`: defer (leave existing SSR og:type untouched while async data loads)
+   */
+  ogType?: string | null;
+  /**
    * Open Graph URL (`meta[property="og:url"]`):
    * - `string`: upsert and deduplicate `meta[property="og:url"]`
    * - `null`: remove all `meta[property="og:url"]`
    * - `undefined`: defer (leave existing SSR og:url untouched while async data loads)
    */
   ogUrl?: string | null;
+  /**
+   * Open Graph image (`meta[property="og:image"]`):
+   * - `string`: upsert and deduplicate `meta[property="og:image"]`
+   * - `null`: remove all `meta[property="og:image"]`
+   * - `undefined`: defer (preserve initial SSR og:image during hydration)
+   */
+  ogImage?: string | null;
+  /**
+   * Open Graph image width (`meta[property="og:image:width"]`):
+   * - `string`: upsert and deduplicate `meta[property="og:image:width"]`
+   * - `null`: remove all `meta[property="og:image:width"]`
+   * - `undefined`: defer (preserve initial SSR og:image:width during hydration)
+   */
+  ogImageWidth?: string | null;
+  /**
+   * Open Graph image height (`meta[property="og:image:height"]`):
+   * - `string`: upsert and deduplicate `meta[property="og:image:height"]`
+   * - `null`: remove all `meta[property="og:image:height"]`
+   * - `undefined`: defer (preserve initial SSR og:image:height during hydration)
+   */
+  ogImageHeight?: string | null;
+  /**
+   * Open Graph image alt (`meta[property="og:image:alt"]`):
+   * - `string`: upsert and deduplicate `meta[property="og:image:alt"]`
+   * - `null`: remove all `meta[property="og:image:alt"]`
+   * - `undefined`: defer (preserve initial SSR og:image:alt during hydration)
+   */
+  ogImageAlt?: string | null;
+  /**
+   * Article published time (`meta[property="article:published_time"]`):
+   * - `string`: upsert and deduplicate `meta[property="article:published_time"]`
+   * - `null`: remove all `meta[property="article:published_time"]`
+   * - `undefined`: defer (preserve initial SSR article:published_time during hydration)
+   */
+  articlePublishedTime?: string | null;
+  /**
+   * Article modified time (`meta[property="article:modified_time"]`):
+   * - `string`: upsert and deduplicate `meta[property="article:modified_time"]`
+   * - `null`: remove all `meta[property="article:modified_time"]`
+   * - `undefined`: defer (preserve initial SSR article:modified_time during hydration)
+   */
+  articleModifiedTime?: string | null;
+  /**
+   * Twitter card type (`meta[name="twitter:card"]`):
+   * - `string`: upsert and deduplicate `meta[name="twitter:card"]`
+   * - `null`: remove all `meta[name="twitter:card"]`
+   * - `undefined`: defer (preserve initial SSR twitter:card during hydration)
+   */
+  twitterCard?: string | null;
+  /**
+   * Twitter title (`meta[name="twitter:title"]`):
+   * - `string`: upsert and deduplicate `meta[name="twitter:title"]`
+   * - `null`: remove all `meta[name="twitter:title"]`
+   * - `undefined`: defer (leave existing SSR twitter:title untouched while async data loads)
+   */
+  twitterTitle?: string | null;
+  /**
+   * Twitter description (`meta[name="twitter:description"]`):
+   * - `string`: upsert and deduplicate `meta[name="twitter:description"]`
+   * - `null`: remove all `meta[name="twitter:description"]`
+   * - `undefined`: defer (leave existing SSR twitter:description untouched while async data loads)
+   */
+  twitterDescription?: string | null;
+  /**
+   * Twitter image (`meta[name="twitter:image"]`):
+   * - `string`: upsert and deduplicate `meta[name="twitter:image"]`
+   * - `null`: remove all `meta[name="twitter:image"]`
+   * - `undefined`: defer (preserve initial SSR twitter:image during hydration)
+   */
+  twitterImage?: string | null;
+  /**
+   * Twitter image alt (`meta[name="twitter:image:alt"]`):
+   * - `string`: upsert and deduplicate `meta[name="twitter:image:alt"]`
+   * - `null`: remove all `meta[name="twitter:image:alt"]`
+   * - `undefined`: defer (preserve initial SSR twitter:image:alt during hydration)
+   */
+  twitterImageAlt?: string | null;
   /**
    * Stale structured data cleanup (`script[type="application/ld+json"]`):
    * - `true`: remove all existing JSON-LD script elements (e.g. after cross-route SPA navigation)
@@ -313,12 +401,33 @@ function setLinkHrefIfChanged(el: SeoLinkElementLike, href: string): void {
   }
 }
 
+type SeoMetaName =
+  | 'robots'
+  | 'description'
+  | 'twitter:card'
+  | 'twitter:title'
+  | 'twitter:description'
+  | 'twitter:image'
+  | 'twitter:image:alt';
+
+type SeoMetaProperty =
+  | 'og:type'
+  | 'og:title'
+  | 'og:description'
+  | 'og:url'
+  | 'og:image'
+  | 'og:image:width'
+  | 'og:image:height'
+  | 'og:image:alt'
+  | 'article:published_time'
+  | 'article:modified_time';
+
 function syncNameMeta<
   TLink extends SeoLinkElementLike,
   TMeta extends SeoMetaElementLike,
 >(
   doc: SeoHeadDocumentLike<TLink, TMeta>,
-  name: 'robots' | 'description',
+  name: SeoMetaName,
   content: string | null | undefined,
 ): void {
   syncSingletonHeadElement(
@@ -340,7 +449,7 @@ function syncPropertyMeta<
   TMeta extends SeoMetaElementLike,
 >(
   doc: SeoHeadDocumentLike<TLink, TMeta>,
-  property: 'og:title' | 'og:description' | 'og:url',
+  property: SeoMetaProperty,
   content: string | null | undefined,
 ): void {
   syncSingletonHeadElement(
@@ -786,15 +895,39 @@ export function buildCommunitySeoRouteKey(
   }
 }
 
+/**
+ * Resolves the Open Graph `og:type` for canonical CommunityPage routes,
+ * matching server-side SSR output in `src/lib/edge-seo.ts`.
+ */
+export function resolveCommunityOgType(
+  activeNav: ActiveNav,
+): 'article' | 'profile' | 'website' {
+  if (activeNav === 'post') return 'article';
+  if (activeNav === 'profile') return 'profile';
+  return 'website';
+}
+
 function syncSeoHeadWithDocument<
   TLink extends SeoLinkElementLike,
   TMeta extends SeoMetaElementLike,
 >(options: SeoHeadSyncOptions, doc: SeoHeadDocumentLike<TLink, TMeta>): void {
   syncNameMeta(doc, 'robots', options.robots);
   syncNameMeta(doc, 'description', options.description);
+  syncPropertyMeta(doc, 'og:type', options.ogType);
   syncPropertyMeta(doc, 'og:title', options.ogTitle);
   syncPropertyMeta(doc, 'og:description', options.ogDescription);
   syncPropertyMeta(doc, 'og:url', options.ogUrl);
+  syncPropertyMeta(doc, 'og:image', options.ogImage);
+  syncPropertyMeta(doc, 'og:image:width', options.ogImageWidth);
+  syncPropertyMeta(doc, 'og:image:height', options.ogImageHeight);
+  syncPropertyMeta(doc, 'og:image:alt', options.ogImageAlt);
+  syncPropertyMeta(doc, 'article:published_time', options.articlePublishedTime);
+  syncPropertyMeta(doc, 'article:modified_time', options.articleModifiedTime);
+  syncNameMeta(doc, 'twitter:card', options.twitterCard);
+  syncNameMeta(doc, 'twitter:title', options.twitterTitle);
+  syncNameMeta(doc, 'twitter:description', options.twitterDescription);
+  syncNameMeta(doc, 'twitter:image', options.twitterImage);
+  syncNameMeta(doc, 'twitter:image:alt', options.twitterImageAlt);
   syncRelHrefLink(doc, 'canonical', options.canonicalHref);
   syncRelHrefLink(doc, 'prev', options.prevHref);
   syncRelHrefLink(doc, 'next', options.nextHref);
@@ -826,9 +959,21 @@ export function syncSeoHead<
 
 const COMMUNITY_SEO_RESET_OPTIONS: Readonly<SeoHeadSyncOptions> = {
   description: null,
+  ogType: null,
   ogTitle: null,
   ogDescription: null,
   ogUrl: null,
+  ogImage: null,
+  ogImageWidth: null,
+  ogImageHeight: null,
+  ogImageAlt: null,
+  articlePublishedTime: null,
+  articleModifiedTime: null,
+  twitterCard: null,
+  twitterTitle: null,
+  twitterDescription: null,
+  twitterImage: null,
+  twitterImageAlt: null,
   canonicalHref: null,
   prevHref: null,
   nextHref: null,

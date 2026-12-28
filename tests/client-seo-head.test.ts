@@ -18,6 +18,7 @@ import {
   buildCommunitySeoRouteKey,
   buildPostOembedHref,
   clearCommunitySeoHead,
+  resolveCommunityOgType,
   resolveCommunitySeoDescription,
   resolveTopicRssDescriptor,
   type SeoHeadDocumentLike,
@@ -212,22 +213,17 @@ function createMockDocument(
     ): Iterable<
       SeoLinkElementLike | SeoMetaElementLike | SeoRemovableElementLike
     > {
-      if (selector === 'meta[name="robots"]') {
-        return metas.filter((el) => el.name === 'robots');
+      const metaNameMatch = /^meta\[name="([^"]+)"\]$/.exec(selector);
+      if (metaNameMatch) {
+        const targetName = metaNameMatch[1];
+        return metas.filter((el) => el.name === targetName);
       }
-      if (selector === 'meta[name="description"]') {
-        return metas.filter((el) => el.name === 'description');
-      }
-      if (selector === 'meta[property="og:title"]') {
-        return metas.filter((el) => el.getAttribute('property') === 'og:title');
-      }
-      if (selector === 'meta[property="og:description"]') {
+      const metaPropertyMatch = /^meta\[property="([^"]+)"\]$/.exec(selector);
+      if (metaPropertyMatch) {
+        const targetProperty = metaPropertyMatch[1];
         return metas.filter(
-          (el) => el.getAttribute('property') === 'og:description',
+          (el) => el.getAttribute('property') === targetProperty,
         );
-      }
-      if (selector === 'meta[property="og:url"]') {
-        return metas.filter((el) => el.getAttribute('property') === 'og:url');
       }
       if (selector === 'script[type="application/ld+json"]') {
         return [...jsonLdScripts];
@@ -2146,5 +2142,268 @@ describe('syncSeoHead description, Open Graph, and JSON-LD synchronization', () 
     assert.notEqual(postRouteKey, profileRouteKey);
     assert.equal(postRouteKey, 'post:p-1');
     assert.equal(profileRouteKey, 'profile:alice:1:0');
+  });
+
+  it('resolves og:type consistently with SSR edge-seo rules', () => {
+    assert.equal(resolveCommunityOgType('post'), 'article');
+    assert.equal(resolveCommunityOgType('profile'), 'profile');
+    assert.equal(resolveCommunityOgType('feed'), 'website');
+    assert.equal(resolveCommunityOgType('topics'), 'website');
+    assert.equal(resolveCommunityOgType('starter_packs'), 'website');
+    assert.equal(resolveCommunityOgType('starter_pack'), 'website');
+    assert.equal(resolveCommunityOgType('curated_list'), 'website');
+    assert.equal(resolveCommunityOgType('moderation_list'), 'website');
+  });
+
+  it('preserves all 12 SSR social/article meta tags on initial hydration, syncs/clears stale tags on cross-route SPA navigation, and preserves site-wide og:site_name and og:locale', () => {
+    const origin = 'https://community.example.com';
+    const initialSsrMetas = [
+      { name: 'robots', content: DEFAULT_INDEX_ROBOTS },
+      { name: 'description', content: '首屏帖子描述' },
+      { property: 'og:site_name', content: 'dev社区' },
+      { property: 'og:locale', content: 'zh_CN' },
+      { property: 'og:type', content: 'article' },
+      { property: 'og:title', content: '首屏帖子 | dev社区' },
+      { property: 'og:description', content: '首屏帖子描述' },
+      { property: 'og:url', content: `${origin}/posts/post-1` },
+      { property: 'og:image', content: `${origin}/api/uploads/post-1.webp` },
+      { property: 'og:image:width', content: '1200' },
+      { property: 'og:image:height', content: '630' },
+      { property: 'og:image:alt', content: '首屏帖子配图' },
+      {
+        property: 'article:published_time',
+        content: '2026-12-20T08:00:00.000Z',
+      },
+      {
+        property: 'article:modified_time',
+        content: '2026-12-21T09:30:00.000Z',
+      },
+      { name: 'twitter:card', content: 'summary_large_image' },
+      { name: 'twitter:title', content: '首屏帖子 | dev社区' },
+      { name: 'twitter:description', content: '首屏帖子描述' },
+      { name: 'twitter:image', content: `${origin}/api/uploads/post-1.webp` },
+      { name: 'twitter:image:alt', content: '首屏帖子配图' },
+    ];
+
+    const { doc, metas } = createMockDocument(
+      [
+        {
+          rel: 'alternate',
+          type: 'application/rss+xml',
+          title: 'dev社区 RSS',
+          href: `${origin}/rss.xml`,
+        },
+        { rel: 'canonical', href: `${origin}/posts/post-1` },
+      ],
+      initialSsrMetas,
+      ['{"@context":"https://schema.org","@type":"SocialMediaPosting"}'],
+    );
+
+    const findProperty = (prop: string) =>
+      metas.find((m) => m.getAttribute('property') === prop);
+    const findName = (name: string) => metas.find((m) => m.name === name);
+
+    // 1. Pending initial SSR hydration (undefined) keeps all 12 SSR social/article tags untouched with 0 writes
+    syncSeoHead(
+      {
+        ogType: undefined,
+        ogImage: undefined,
+        ogImageWidth: undefined,
+        ogImageHeight: undefined,
+        ogImageAlt: undefined,
+        articlePublishedTime: undefined,
+        articleModifiedTime: undefined,
+        twitterCard: undefined,
+        twitterTitle: undefined,
+        twitterDescription: undefined,
+        twitterImage: undefined,
+        twitterImageAlt: undefined,
+        clearJsonLd: false,
+      },
+      doc,
+    );
+    assert.equal(metas.length, initialSsrMetas.length);
+    for (const meta of metas) {
+      assert.equal(meta.contentWrites, 0);
+    }
+
+    // 2. Resolved initial SSR hydration (hasNavigatedFromInitialRoute = false) matches og:type & twitter text with 0 writes and keeps media/article tags
+    syncSeoHead(
+      {
+        description: '首屏帖子描述',
+        ogType: 'article',
+        ogTitle: '首屏帖子 | dev社区',
+        ogDescription: '首屏帖子描述',
+        ogUrl: `${origin}/posts/post-1`,
+        ogImage: undefined,
+        ogImageWidth: undefined,
+        ogImageHeight: undefined,
+        ogImageAlt: undefined,
+        articlePublishedTime: undefined,
+        articleModifiedTime: undefined,
+        twitterCard: undefined,
+        twitterTitle: '首屏帖子 | dev社区',
+        twitterDescription: '首屏帖子描述',
+        twitterImage: undefined,
+        twitterImageAlt: undefined,
+        clearJsonLd: false,
+      },
+      doc,
+    );
+    assert.equal(metas.length, initialSsrMetas.length);
+    assert.equal(
+      findProperty('og:image')?.content,
+      `${origin}/api/uploads/post-1.webp`,
+    );
+    assert.equal(
+      findProperty('article:published_time')?.content,
+      '2026-12-20T08:00:00.000Z',
+    );
+    assert.equal(findName('twitter:card')?.content, 'summary_large_image');
+    for (const meta of metas) {
+      assert.equal(meta.contentWrites, 0);
+    }
+
+    // 3. Cross-route SPA navigation updates og:type & twitter text/card and removes stale image & article tags
+    syncSeoHead(
+      {
+        description: 'Alice 的个人简介',
+        ogType: 'profile',
+        ogTitle: 'Alice的主页 - dev社区',
+        ogDescription: 'Alice 的个人简介',
+        ogUrl: `${origin}/users/alice`,
+        ogImage: null,
+        ogImageWidth: null,
+        ogImageHeight: null,
+        ogImageAlt: null,
+        articlePublishedTime: null,
+        articleModifiedTime: null,
+        twitterCard: 'summary',
+        twitterTitle: 'Alice的主页 - dev社区',
+        twitterDescription: 'Alice 的个人简介',
+        twitterImage: null,
+        twitterImageAlt: null,
+        canonicalHref: `${origin}/users/alice`,
+        clearJsonLd: true,
+      },
+      doc,
+    );
+
+    assert.equal(findProperty('og:site_name')?.content, 'dev社区');
+    assert.equal(findProperty('og:locale')?.content, 'zh_CN');
+    assert.equal(findProperty('og:type')?.content, 'profile');
+    assert.equal(findProperty('og:title')?.content, 'Alice的主页 - dev社区');
+    assert.equal(findProperty('og:description')?.content, 'Alice 的个人简介');
+    assert.equal(findProperty('og:url')?.content, `${origin}/users/alice`);
+    assert.equal(findName('twitter:card')?.content, 'summary');
+    assert.equal(findName('twitter:title')?.content, 'Alice的主页 - dev社区');
+    assert.equal(findName('twitter:description')?.content, 'Alice 的个人简介');
+
+    for (const clearedProp of [
+      'og:image',
+      'og:image:width',
+      'og:image:height',
+      'og:image:alt',
+      'article:published_time',
+      'article:modified_time',
+    ]) {
+      assert.equal(
+        findProperty(clearedProp),
+        undefined,
+        `Expected stale ${clearedProp} to be removed on SPA navigation`,
+      );
+    }
+    for (const clearedName of ['twitter:image', 'twitter:image:alt']) {
+      assert.equal(
+        findName(clearedName),
+        undefined,
+        `Expected stale ${clearedName} to be removed on SPA navigation`,
+      );
+    }
+  });
+
+  it('removes all 12 social/article meta tags on clearCommunitySeoHead and syncPrivatePageSeoHead while preserving site-wide og:site_name, og:locale, and /rss.xml', () => {
+    const origin = 'https://community.example.com';
+    const makeAllSocialMetas = () => [
+      { name: 'robots', content: DEFAULT_INDEX_ROBOTS },
+      { name: 'description', content: '帖子描述' },
+      { property: 'og:site_name', content: 'dev社区' },
+      { property: 'og:locale', content: 'zh_CN' },
+      { property: 'og:type', content: 'article' },
+      { property: 'og:title', content: '帖子标题' },
+      { property: 'og:description', content: '帖子描述' },
+      { property: 'og:url', content: `${origin}/posts/post-42` },
+      { property: 'og:image', content: `${origin}/api/uploads/42.webp` },
+      { property: 'og:image:width', content: '1200' },
+      { property: 'og:image:height', content: '630' },
+      { property: 'og:image:alt', content: '配图说明' },
+      {
+        property: 'article:published_time',
+        content: '2026-12-20T00:00:00.000Z',
+      },
+      {
+        property: 'article:modified_time',
+        content: '2026-12-21T00:00:00.000Z',
+      },
+      { name: 'twitter:card', content: 'summary_large_image' },
+      { name: 'twitter:title', content: '帖子标题' },
+      { name: 'twitter:description', content: '帖子描述' },
+      { name: 'twitter:image', content: `${origin}/api/uploads/42.webp` },
+      { name: 'twitter:image:alt', content: '配图说明' },
+    ];
+
+    const siteRssLink = {
+      rel: 'alternate',
+      type: 'application/rss+xml',
+      title: 'dev社区 RSS',
+      href: `${origin}/rss.xml`,
+    };
+
+    const {
+      doc: unmountDoc,
+      links: unmountLinks,
+      metas: unmountMetas,
+      jsonLdScripts: unmountScripts,
+    } = createMockDocument(
+      [siteRssLink, { rel: 'canonical', href: `${origin}/posts/post-42` }],
+      makeAllSocialMetas(),
+      ['{"@context":"https://schema.org","@type":"SocialMediaPosting"}'],
+    );
+
+    clearCommunitySeoHead(unmountDoc);
+    assert.equal(unmountScripts.length, 0);
+    assert.equal(unmountLinks.length, 1);
+    assert.equal(unmountLinks[0]?.href, `${origin}/rss.xml`);
+    assert.deepEqual(
+      unmountMetas.map((m) => m.name || m.getAttribute('property')),
+      ['robots', 'og:site_name', 'og:locale'],
+    );
+
+    const {
+      doc: privateDoc,
+      links: privateLinks,
+      metas: privateMetas,
+      jsonLdScripts: privateScripts,
+    } = createMockDocument(
+      [siteRssLink, { rel: 'canonical', href: `${origin}/posts/post-42` }],
+      makeAllSocialMetas(),
+      ['{"@context":"https://schema.org","@type":"SocialMediaPosting"}'],
+    );
+
+    syncPrivatePageSeoHead(privateDoc);
+    assert.equal(privateScripts.length, 0);
+    assert.equal(privateLinks.length, 1);
+    assert.equal(privateLinks[0]?.href, `${origin}/rss.xml`);
+    assert.deepEqual(
+      privateMetas.map((m) => [
+        m.name || m.getAttribute('property'),
+        m.content,
+      ]),
+      [
+        ['robots', NOINDEX_ROBOTS],
+        ['og:site_name', 'dev社区'],
+        ['og:locale', 'zh_CN'],
+      ],
+    );
   });
 });

@@ -196,6 +196,99 @@ describe('Mobile LCP image priority in PostImagesGrid', () => {
     assert.match(imgs[1], /\bloading="lazy"/);
     assert.doesNotMatch(imgs[1], /\bfetchpriority=/i);
   });
+
+  it('renders priority LCP first images immediately with opacity-100 above the z-0 skeleton while keeping non-priority and blurred images opacity-0', () => {
+    const priorityCardHtml = renderToStaticMarkup(
+      React.createElement(PostImagesGrid, {
+        images: [
+          { url: 'https://cdn.example.com/lcp-first.webp', alt: '高优先首图' },
+          { url: 'https://cdn.example.com/lcp-second.webp', alt: '次图' },
+        ],
+        fallbackAlt: '动态配图',
+        variant: 'card',
+        isPriorityLcp: true,
+      }),
+    );
+
+    const skeletons =
+      priorityCardHtml.match(
+        /<div\b[^>]*data-testid="post-image-skeleton"[^>]*>/gi,
+      ) ?? [];
+    assert.equal(skeletons.length, 2);
+    assert.match(skeletons[0], /\bz-0\b/);
+
+    const cardImgs = extractImgTags(priorityCardHtml);
+    assert.equal(cardImgs.length, 2);
+    assert.match(cardImgs[0], /\brelative\b/);
+    assert.match(cardImgs[0], /\bopacity-100\b/);
+    assert.doesNotMatch(cardImgs[0], /\bopacity-0\b/);
+    assert.match(cardImgs[1], /\bopacity-0\b/);
+    assert.doesNotMatch(cardImgs[1], /\bopacity-100\b/);
+
+    const detailHtml = renderToStaticMarkup(
+      React.createElement(PostImagesGrid, {
+        images: [
+          { url: 'https://cdn.example.com/detail-first.webp', alt: '详情首图' },
+        ],
+        fallbackAlt: '动态配图',
+        variant: 'detail',
+      }),
+    );
+    const detailImgs = extractImgTags(detailHtml);
+    assert.equal(detailImgs.length, 1);
+    assert.match(detailImgs[0], /\brelative\b/);
+    assert.match(detailImgs[0], /\bopacity-100\b/);
+    assert.doesNotMatch(detailImgs[0], /\bopacity-0\b/);
+
+    const sensitiveHtml = renderToStaticMarkup(
+      React.createElement(PostImagesGrid, {
+        images: [
+          { url: 'https://cdn.example.com/sensitive-lcp.webp', alt: '敏感图' },
+        ],
+        fallbackAlt: '动态配图',
+        variant: 'card',
+        isPriorityLcp: true,
+        isSensitive: true,
+      }),
+    );
+    const sensitiveImgs = extractImgTags(sensitiveHtml);
+    assert.equal(sensitiveImgs.length, 1);
+    assert.match(sensitiveImgs[0], /\bblur-2xl\b/);
+    assert.match(sensitiveImgs[0], /\bopacity-0\b/);
+    assert.doesNotMatch(sensitiveImgs[0], /\bopacity-100\b/);
+  });
+
+  it('uses React 18 compatible lowercase fetchpriority spread on ProfileView banner image without console warnings', () => {
+    const profileViewSrc = fs.readFileSync(
+      path.join(repoRoot, 'client', 'src', 'components', 'ProfileView.tsx'),
+      'utf8',
+    );
+
+    assert.doesNotMatch(
+      profileViewSrc,
+      /\bfetchPriority\s*=/,
+      'ProfileView.tsx must not pass camelCase fetchPriority under React 18',
+    );
+    assert.match(
+      profileViewSrc,
+      /data-testid="profile-banner"[\s\S]*?<img[\s\S]*?loading="eager"[\s\S]*?decoding="async"[\s\S]*?\{\.\.\.\(\{\s*fetchpriority:\s*'high'\s*\}\s*as\s*Record<string,\s*string>\)\}[\s\S]*?onError=\{\(\)\s*=>\s*setBannerLoadFailed\(true\)\}/,
+    );
+
+    const { html, consoleErrors } = renderWithoutConsoleErrors(() =>
+      renderToStaticMarkup(
+        React.createElement('img', {
+          src: 'https://cdn.example.com/banner.webp',
+          alt: '测试用户的主页封面',
+          loading: 'eager',
+          decoding: 'async',
+          ...({ fetchpriority: 'high' } as Record<string, string>),
+        }),
+      ),
+    );
+    assert.deepEqual(consoleErrors, []);
+    assert.match(html, /\bloading="eager"/);
+    assert.match(html, /\bfetchpriority="high"/);
+  });
 });
 
 describe('FeedPostList dynamic LCP priority, App.tsx lazy routing, and public route preload helpers', () => {

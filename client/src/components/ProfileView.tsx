@@ -3778,7 +3778,7 @@ function ProfileViewInner({
                 alt={`${profile.nickname}的主页封面`}
                 loading="eager"
                 decoding="async"
-                fetchPriority="high"
+                {...({ fetchpriority: 'high' } as Record<string, string>)}
                 onError={() => setBannerLoadFailed(true)}
                 className="h-full w-full object-cover"
               />

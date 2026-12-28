@@ -207,6 +207,7 @@ import {
   buildCommunitySeoRouteKey,
   buildPostOembedHref,
   clearCommunitySeoHead,
+  resolveCommunityOgType,
   resolveCommunitySeoDescription,
   resolveTopicRssDescriptor,
   syncSeoHead,
@@ -1955,29 +1956,96 @@ export function CommunityPage() {
       curatedListMeta: matchedCuratedListMeta,
     });
 
+    const hasNavigatedFromInitialRoute =
+      hasNavigatedFromInitialSeoRouteRef.current;
+    const staleMediaMetaAction: null | undefined = hasNavigatedFromInitialRoute
+      ? null
+      : undefined;
+
+    let ogType: string | null | undefined;
     let ogTitle: string | null | undefined;
     let ogDescription: string | null | undefined;
     let ogUrl: string | null | undefined;
+    let ogImage: string | null | undefined;
+    let ogImageWidth: string | null | undefined;
+    let ogImageHeight: string | null | undefined;
+    let ogImageAlt: string | null | undefined;
+    let articlePublishedTime: string | null | undefined;
+    let articleModifiedTime: string | null | undefined;
+    let twitterCard: string | null | undefined;
+    let twitterTitle: string | null | undefined;
+    let twitterDescription: string | null | undefined;
+    let twitterImage: string | null | undefined;
+    let twitterImageAlt: string | null | undefined;
+
     if (canonicalHref === undefined) {
+      ogType = undefined;
       ogTitle = undefined;
       ogDescription = undefined;
       ogUrl = undefined;
+      ogImage = staleMediaMetaAction;
+      ogImageWidth = staleMediaMetaAction;
+      ogImageHeight = staleMediaMetaAction;
+      ogImageAlt = staleMediaMetaAction;
+      articlePublishedTime = staleMediaMetaAction;
+      articleModifiedTime = staleMediaMetaAction;
+      twitterCard = undefined;
+      twitterTitle = undefined;
+      twitterDescription = undefined;
+      twitterImage = staleMediaMetaAction;
+      twitterImageAlt = staleMediaMetaAction;
     } else if (canonicalHref === null) {
+      ogType = null;
       ogTitle = null;
       ogDescription = null;
       ogUrl = null;
+      ogImage = null;
+      ogImageWidth = null;
+      ogImageHeight = null;
+      ogImageAlt = null;
+      articlePublishedTime = null;
+      articleModifiedTime = null;
+      twitterCard = null;
+      twitterTitle = null;
+      twitterDescription = null;
+      twitterImage = null;
+      twitterImageAlt = null;
     } else {
+      ogType = resolveCommunityOgType(activeNav);
       ogUrl = canonicalHref;
       ogTitle = nextTitle ?? undefined;
       ogDescription = description;
+      ogImage = staleMediaMetaAction;
+      ogImageWidth = staleMediaMetaAction;
+      ogImageHeight = staleMediaMetaAction;
+      ogImageAlt = staleMediaMetaAction;
+      articlePublishedTime = staleMediaMetaAction;
+      articleModifiedTime = staleMediaMetaAction;
+      twitterCard = hasNavigatedFromInitialRoute ? 'summary' : undefined;
+      twitterTitle = ogTitle;
+      twitterDescription = ogDescription;
+      twitterImage = staleMediaMetaAction;
+      twitterImageAlt = staleMediaMetaAction;
     }
 
     syncSeoHead({
       robots,
       description,
+      ogType,
       ogTitle,
       ogDescription,
       ogUrl,
+      ogImage,
+      ogImageWidth,
+      ogImageHeight,
+      ogImageAlt,
+      articlePublishedTime,
+      articleModifiedTime,
+      twitterCard,
+      twitterTitle,
+      twitterDescription,
+      twitterImage,
+      twitterImageAlt,
       canonicalHref,
       prevHref,
       nextHref,
@@ -1985,7 +2053,7 @@ export function CommunityPage() {
       userRss,
       oembed,
       relMeUrls,
-      clearJsonLd: hasNavigatedFromInitialSeoRouteRef.current,
+      clearJsonLd: hasNavigatedFromInitialRoute,
     });
   }, [
     siteName,
