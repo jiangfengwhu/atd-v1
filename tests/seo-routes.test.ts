@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type {
@@ -11,6 +11,7 @@ import type {
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { parseRouteLocation } from '../client/src/lib/routes';
+import { isIndexableTopic } from '../shared/topic-taxonomy';
 import { buildUserSeoDocument, classifySeoRoute } from '../src/lib/edge-seo';
 import {
   buildNormalizedEdgeCacheKey,
@@ -141,6 +142,23 @@ function createMockD1(options: {
     sql: string,
     params: unknown[],
   ): MockTopicRow[] => {
+    if (
+      sql.includes('CASE') &&
+      typeof params[0] === 'number' &&
+      typeof params[1] === 'number'
+    ) {
+      const thresholds = {
+        pillarMinPosts: params[0],
+        nonPillarMinPosts: params[1],
+      };
+      return validTopics.filter((t) =>
+        isIndexableTopic(
+          t.tag,
+          t.posts_count ?? MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
+          thresholds,
+        ),
+      );
+    }
     const minPosts =
       sql.includes('posts_count >= ?') && typeof params[0] === 'number'
         ? params[0]
@@ -220,6 +238,8 @@ function createMockD1(options: {
           {
             total: options.listsTotal ?? 0,
             latest_lastmod: options.listsLatest ?? null,
+            latest_updated_at: options.listsLatest ?? null,
+            latest_created_at: options.listsLatest ?? null,
           },
         ];
       }
@@ -233,9 +253,13 @@ function createMockD1(options: {
           updated_at: options.topicsLatest ?? null,
         }));
       }
-      const hasThresholdParam = sql.includes('posts_count >= ?');
-      const limitIndex = hasThresholdParam ? 1 : 0;
-      const offsetIndex = hasThresholdParam ? 2 : 1;
+      const thresholdParamCount = sql.includes('CASE')
+        ? 2
+        : sql.includes('posts_count >= ?')
+          ? 1
+          : 0;
+      const limitIndex = thresholdParamCount;
+      const offsetIndex = thresholdParamCount + 1;
       const limit =
         typeof params[limitIndex] === 'number'
           ? (params[limitIndex] as number)
@@ -5452,5 +5476,555 @@ describe('Sitemap & RSS protocol compliance (no image:title, no enclosure length
     );
     // Only the first item emits <content:encoded>; the empty item omits it
     assert.equal((xml.match(/<content:encoded>/g) ?? []).length, 1);
+  });
+});
+
+describe('Sitemap topics & curated lists EXPLAIN QUERY PLAN (without sqlite_stat1), SQL threshold equivalence, and single-aggregate regressions', () => {
+  interface NodeSqliteDb {
+    exec(sql: string): void;
+    prepare(sql: string): {
+      all(...args: unknown[]): Record<string, unknown>[];
+      get(...args: unknown[]): Record<string, unknown> | undefined;
+    };
+    close(): void;
+  }
+
+  async function openFullMigratedMemoryDb(): Promise<NodeSqliteDb> {
+    const sqliteModName = 'node:sqlite';
+    const { DatabaseSync } = (await import(sqliteModName)) as {
+      DatabaseSync: new (filename: string) => NodeSqliteDb;
+    };
+    const db = new DatabaseSync(':memory:');
+    const migrationsDir = path.resolve(process.cwd(), 'migrations');
+    const files = readdirSync(migrationsDir)
+      .filter((f) => f.endsWith('.sql'))
+      .sort();
+    for (const file of files) {
+      db.exec(readFileSync(path.join(migrationsDir, file), 'utf8'));
+    }
+    return db;
+  }
+
+  function createSqliteD1Adapter(memDb: NodeSqliteDb): {
+    db: D1Database;
+    recordedQueries: Array<{ sql: string; params: unknown[] }>;
+    batchHistory: Array<Array<{ sql: string; params: unknown[] }>>;
+  } {
+    const recordedQueries: Array<{ sql: string; params: unknown[] }> = [];
+    const batchHistory: Array<Array<{ sql: string; params: unknown[] }>> = [];
+
+    const runQuery = (sql: string, params: unknown[]) => {
+      recordedQueries.push({ sql, params });
+      return memDb.prepare(sql).all(...params);
+    };
+
+    const db = {
+      prepare(sql: string) {
+        const makeStmt = (params: unknown[]) => ({
+          sql,
+          params,
+          bind(...values: unknown[]) {
+            return makeStmt(values);
+          },
+          async first<T = unknown>(): Promise<T | null> {
+            const rows = runQuery(sql, params);
+            return (rows[0] as T | undefined) ?? null;
+          },
+          async all<T = unknown>(): Promise<D1Result<T>> {
+            const rows = runQuery(sql, params);
+            return {
+              results: rows as T[],
+              success: true,
+              meta: {} as D1Result['meta'],
+            };
+          },
+        });
+        return makeStmt([]) as unknown as D1PreparedStatement;
+      },
+      async batch<T = unknown>(
+        statements: D1PreparedStatement[],
+      ): Promise<D1Result<T>[]> {
+        const currentBatch: Array<{ sql: string; params: unknown[] }> = [];
+        const results: D1Result<T>[] = statements.map((stmt) => {
+          const raw = stmt as unknown as { sql: string; params: unknown[] };
+          currentBatch.push({ sql: raw.sql, params: raw.params });
+          const rows = runQuery(raw.sql, raw.params);
+          return {
+            results: rows as T[],
+            success: true as const,
+            meta: {} as D1Result['meta'],
+          };
+        });
+        batchHistory.push(currentBatch);
+        return results;
+      },
+    } as unknown as D1Database;
+
+    return { db, recordedQueries, batchHistory };
+  }
+
+  it('verifies idempotent migration 0131 and EXPLAIN QUERY PLAN without sqlite_stat1 for topics & curated lists sitemaps', async () => {
+    const memDb = await openFullMigratedMemoryDb();
+    try {
+      // 1. Verify migration 0131 is strictly idempotent on repeated execution
+      const migration0131Sql = readFileSync(
+        path.resolve(
+          process.cwd(),
+          'migrations/0131_user_lists_visibility_sort_index.sql',
+        ),
+        'utf8',
+      );
+      memDb.exec(migration0131Sql);
+      memDb.exec(migration0131Sql);
+
+      // 2. Verify sqlite_stat1 is absent (default SQLite / D1 without ANALYZE)
+      const statTables = memDb
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE name LIKE 'sqlite_stat%'",
+        )
+        .all();
+      assert.equal(
+        statTables.length,
+        0,
+        `Expected no sqlite_stat tables, got: ${JSON.stringify(statTables)}`,
+      );
+
+      // 3. Execute actual route handlers to capture exact production SQL & params
+      const { db, recordedQueries, batchHistory } =
+        createSqliteD1Adapter(memDb);
+
+      const indexRes = await app.fetch(
+        new Request('https://plan.example.com/sitemap.xml'),
+        { DB: db } as never,
+      );
+      assert.equal(indexRes.status, 200);
+
+      const staticRes = await app.fetch(
+        new Request('https://plan.example.com/sitemap-static.xml'),
+        { DB: db } as never,
+      );
+      assert.equal(staticRes.status, 200);
+
+      const topicsRes = await app.fetch(
+        new Request('https://plan.example.com/sitemap-topics.xml'),
+        { DB: db } as never,
+      );
+      assert.ok(topicsRes.status === 200 || topicsRes.status === 404);
+
+      const listsRes = await app.fetch(
+        new Request('https://plan.example.com/sitemap-lists-1.xml'),
+        { DB: db } as never,
+      );
+      assert.ok(listsRes.status === 200 || listsRes.status === 404);
+
+      // 4. Verify /sitemap.xml scans user_lists exactly ONCE (merged COUNT + MAX(updated_at) + MAX(created_at))
+      const sitemapIndexBatch = batchHistory[0] ?? [];
+      const indexListQueries = sitemapIndexBatch.filter((q) =>
+        /\bFROM\s+user_lists\b/i.test(q.sql),
+      );
+      assert.equal(
+        indexListQueries.length,
+        1,
+        `Expected /sitemap.xml db.batch to query user_lists exactly once, got ${indexListQueries.length}`,
+      );
+      assert.ok(
+        indexListQueries[0].sql.includes('COUNT(*)') &&
+          indexListQueries[0].sql.includes('MAX(ul.updated_at)') &&
+          indexListQueries[0].sql.includes('MAX(ul.created_at)'),
+        `Expected single merged curated lists aggregate query, got:\n${indexListQueries[0].sql}`,
+      );
+
+      // 5. Verify /sitemap.xml & /sitemap-static.xml aggregate topic_stats in SQL (no unbounded row fetch)
+      const indexTopicQueries = sitemapIndexBatch.filter((q) =>
+        /\bFROM\s+topic_stats\b/i.test(q.sql),
+      );
+      assert.equal(indexTopicQueries.length, 1);
+      assert.ok(
+        indexTopicQueries[0].sql.includes('COUNT(*)') &&
+          indexTopicQueries[0].sql.includes('MAX(ts.updated_at)'),
+        `Expected single topic_stats aggregate query in /sitemap.xml, got:\n${indexTopicQueries[0].sql}`,
+      );
+
+      // 6. Verify handleTopicsShard pushes LIMIT ? OFFSET ? into SQL and stays well below D1 100-param limit
+      const topicsShardQuery = recordedQueries.find(
+        (q) =>
+          /\bFROM\s+topic_stats\b/i.test(q.sql) &&
+          /\bLIMIT\s+\?\s+OFFSET\s+\?/i.test(q.sql),
+      );
+      assert.ok(
+        topicsShardQuery,
+        'Expected handleTopicsShard to execute SQL with LIMIT ? OFFSET ?',
+      );
+      assert.ok(
+        topicsShardQuery.params.length <= 10,
+        `Expected <= 10 bound params for topics shard, got ${topicsShardQuery.params.length}`,
+      );
+
+      const listsShardQuery = recordedQueries.find(
+        (q) =>
+          /\bFROM\s+user_lists\b/i.test(q.sql) &&
+          /\bLIMIT\s+\?\s+OFFSET\s+\?/i.test(q.sql),
+      );
+      assert.ok(
+        listsShardQuery,
+        'Expected handleListsShard to execute SQL with LIMIT ? OFFSET ?',
+      );
+
+      const explain = (sql: string, params: unknown[]): string =>
+        memDb
+          .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+          .all(...params)
+          .map((row) => String(row.detail ?? ''))
+          .join('\n');
+
+      // 7. EXPLAIN QUERY PLAN assertions for topics shard & aggregate queries
+      const topicsShardPlan = explain(
+        topicsShardQuery.sql,
+        topicsShardQuery.params,
+      );
+      assert.ok(
+        topicsShardPlan.includes(
+          'SEARCH pt USING COVERING INDEX idx_post_tags_tag_created (tag=?)',
+        ),
+        `Expected topics shard to search post_tags via idx_post_tags_tag_created, got:\n${topicsShardPlan}`,
+      );
+      assert.ok(
+        !topicsShardPlan.includes('idx_posts_visibility_updated_at'),
+        `Expected topics shard NOT to scan idx_posts_visibility_updated_at, got:\n${topicsShardPlan}`,
+      );
+      assert.ok(
+        !topicsShardPlan.includes('USE TEMP B-TREE FOR ORDER BY'),
+        `Expected topics shard NOT to use temp B-tree for ORDER BY, got:\n${topicsShardPlan}`,
+      );
+
+      const topicsAggPlan = explain(
+        indexTopicQueries[0].sql,
+        indexTopicQueries[0].params,
+      );
+      assert.ok(
+        topicsAggPlan.includes(
+          'SEARCH pt USING COVERING INDEX idx_post_tags_tag_created (tag=?)',
+        ),
+        `Expected topics aggregate to search post_tags via idx_post_tags_tag_created, got:\n${topicsAggPlan}`,
+      );
+      assert.ok(
+        !topicsAggPlan.includes('idx_posts_visibility_updated_at'),
+        `Expected topics aggregate NOT to scan idx_posts_visibility_updated_at, got:\n${topicsAggPlan}`,
+      );
+
+      // 8. EXPLAIN QUERY PLAN assertions for curated lists shard & aggregate queries
+      const listsShardPlan = explain(
+        listsShardQuery.sql,
+        listsShardQuery.params,
+      );
+      assert.ok(
+        listsShardPlan.includes(
+          'SEARCH ul USING INDEX idx_user_lists_visibility_updated_created_id (visibility=?)',
+        ),
+        `Expected lists shard to hit idx_user_lists_visibility_updated_created_id, got:\n${listsShardPlan}`,
+      );
+      assert.ok(
+        !listsShardPlan.includes('idx_users_status'),
+        `Expected lists shard NOT to scan idx_users_status, got:\n${listsShardPlan}`,
+      );
+      assert.ok(
+        !listsShardPlan.includes('USE TEMP B-TREE FOR ORDER BY'),
+        `Expected lists shard NOT to use temp B-tree for ORDER BY, got:\n${listsShardPlan}`,
+      );
+
+      const listsAggPlan = explain(
+        indexListQueries[0].sql,
+        indexListQueries[0].params,
+      );
+      assert.ok(
+        listsAggPlan.includes(
+          'SEARCH ul USING INDEX idx_user_lists_visibility_updated_created_id (visibility=?)',
+        ),
+        `Expected lists aggregate to hit idx_user_lists_visibility_updated_created_id, got:\n${listsAggPlan}`,
+      );
+      assert.ok(
+        !listsAggPlan.includes('idx_users_status'),
+        `Expected lists aggregate NOT to scan idx_users_status, got:\n${listsAggPlan}`,
+      );
+    } finally {
+      memDb.close();
+    }
+  });
+
+  it('keeps SQL tiered topic threshold predicate 100% equivalent to isIndexableTopic and preserves curated lists ordering & merged lastmod', async () => {
+    const memDb = await openFullMigratedMemoryDb();
+    try {
+      // Clear seeded tables so assertions are deterministic
+      memDb.exec(`
+        DELETE FROM user_list_members;
+        DELETE FROM user_lists;
+        DELETE FROM post_tags;
+        DELETE FROM topic_stats;
+        DELETE FROM posts;
+        DELETE FROM users;
+      `);
+
+      const baseTs = '2026-08-01T00:00:00.000Z';
+      memDb.exec(`
+        INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, noindex, hide_from_logged_out, posts_count, created_at, updated_at) VALUES
+          ('u_pub', 'pub@example.com', 'Pub', 's1', 'active', 0, 0, 0, 10, '${baseTs}', '${baseTs}'),
+          ('u_noindex', 'ni@example.com', 'NoIdx', 's2', 'active', 0, 1, 0, 5, '${baseTs}', '${baseTs}'),
+          ('u_hidden', 'hid@example.com', 'Hidden', 's3', 'active', 0, 0, 1, 5, '${baseTs}', '${baseTs}'),
+          ('u_deact', 'deact@example.com', 'Deact', 's4', 'deactivated', 0, 0, 0, 5, '${baseTs}', '${baseTs}');
+
+        INSERT INTO posts (id, author_id, content, visibility, created_at, updated_at) VALUES
+          ('p_pub', 'u_pub', 'public post', 'public', '${baseTs}', '${baseTs}'),
+          ('p_priv', 'u_pub', 'followers post', 'followers', '${baseTs}', '${baseTs}'),
+          ('p_noindex', 'u_noindex', 'noindex author post', 'public', '${baseTs}', '${baseTs}'),
+          ('p_hidden', 'u_hidden', 'hidden author post', 'public', '${baseTs}', '${baseTs}');
+      `);
+
+      const topicFixtures: Array<{
+        tag: string;
+        postsCount: number;
+        heatScore: number;
+        updatedAt: string;
+        postId: string;
+        hasPublicActivePost: boolean;
+      }> = [
+        {
+          tag: '网络安全',
+          postsCount: 2,
+          heatScore: 900,
+          updatedAt: '2026-08-10T01:00:00.000Z',
+          postId: 'p_pub',
+          hasPublicActivePost: true,
+        },
+        {
+          tag: 'openai', // case-insensitive match for canonical pillar 'OpenAI'
+          postsCount: 2,
+          heatScore: 850,
+          updatedAt: '2026-08-10T02:00:00.000Z',
+          postId: 'p_pub',
+          hasPublicActivePost: true,
+        },
+        {
+          tag: ' #Claude ', // leading # and whitespace match for canonical pillar 'Claude'
+          postsCount: 3,
+          heatScore: 800,
+          updatedAt: '2026-08-10T03:00:00.000Z',
+          postId: 'p_pub',
+          hasPublicActivePost: true,
+        },
+        {
+          tag: 'GTA6', // pillar with only 1 post (below default pillar=2)
+          postsCount: 1,
+          heatScore: 790,
+          updatedAt: '2026-08-20T01:00:00.000Z',
+          postId: 'p_pub',
+          hasPublicActivePost: true,
+        },
+        {
+          tag: '非支柱四帖',
+          postsCount: 4,
+          heatScore: 750,
+          updatedAt: '2026-08-21T01:00:00.000Z',
+          postId: 'p_pub',
+          hasPublicActivePost: true,
+        },
+        {
+          tag: '非支柱五帖',
+          postsCount: 5,
+          heatScore: 700,
+          updatedAt: '2026-08-12T05:00:00.000Z',
+          postId: 'p_pub',
+          hasPublicActivePost: true,
+        },
+        {
+          tag: '非支柱八帖',
+          postsCount: 8,
+          heatScore: 650,
+          updatedAt: '2026-08-11T05:00:00.000Z',
+          postId: 'p_pub',
+          hasPublicActivePost: true,
+        },
+        {
+          tag: '###', // empty after stripping #
+          postsCount: 10,
+          heatScore: 999,
+          updatedAt: '2026-08-25T01:00:00.000Z',
+          postId: 'p_pub',
+          hasPublicActivePost: true,
+        },
+        {
+          tag: '仅私密帖话题',
+          postsCount: 10,
+          heatScore: 980,
+          updatedAt: '2026-08-26T01:00:00.000Z',
+          postId: 'p_priv',
+          hasPublicActivePost: false,
+        },
+        {
+          tag: '仅Noindex作者话题',
+          postsCount: 10,
+          heatScore: 970,
+          updatedAt: '2026-08-27T01:00:00.000Z',
+          postId: 'p_noindex',
+          hasPublicActivePost: false,
+        },
+        {
+          tag: '仅登出隐藏作者话题',
+          postsCount: 10,
+          heatScore: 960,
+          updatedAt: '2026-08-28T01:00:00.000Z',
+          postId: 'p_hidden',
+          hasPublicActivePost: false,
+        },
+      ];
+
+      for (const f of topicFixtures) {
+        memDb
+          .prepare(
+            'INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at) VALUES (?, ?, ?, ?)',
+          )
+          .all(f.tag, f.postsCount, f.heatScore, f.updatedAt);
+        memDb
+          .prepare(
+            'INSERT INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)',
+          )
+          .all(f.postId, f.tag, baseTs);
+      }
+
+      // Seed curated lists (with updated_at/created_at ties to verify deterministic ordering and merged lastmod)
+      memDb.exec(`
+        INSERT INTO user_lists (id, owner_id, name, description, visibility, created_at, updated_at) VALUES
+          ('list_newer_upd', 'u_pub', 'List 1', 'd', 'public', '2026-08-01T00:00:00.000Z', '2026-08-15T10:00:00.000Z'),
+          ('list_tie_b', 'u_pub', 'List 2B', 'd', 'public', '2026-08-14T00:00:00.000Z', '2026-08-14T10:00:00.000Z'),
+          ('list_tie_a', 'u_pub', 'List 2A', 'd', 'public', '2026-08-14T00:00:00.000Z', '2026-08-14T10:00:00.000Z'),
+          ('list_newer_created', 'u_pub', 'List 3', 'd', 'public', '2026-08-16T12:00:00.000Z', '2026-08-13T10:00:00.000Z'),
+          ('list_private', 'u_pub', 'Priv', 'd', 'private', '2026-08-29T00:00:00.000Z', '2026-08-29T00:00:00.000Z'),
+          ('list_empty', 'u_pub', 'Empty', 'd', 'public', '2026-08-29T00:00:00.000Z', '2026-08-29T00:00:00.000Z'),
+          ('list_noindex_owner', 'u_noindex', 'NI', 'd', 'public', '2026-08-29T00:00:00.000Z', '2026-08-29T00:00:00.000Z'),
+          ('list_hidden_member', 'u_pub', 'HidMem', 'd', 'public', '2026-08-29T00:00:00.000Z', '2026-08-29T00:00:00.000Z');
+
+        INSERT INTO user_list_members (list_id, member_user_id, added_at) VALUES
+          ('list_newer_upd', 'u_pub', '${baseTs}'),
+          ('list_tie_b', 'u_pub', '${baseTs}'),
+          ('list_tie_a', 'u_pub', '${baseTs}'),
+          ('list_newer_created', 'u_pub', '${baseTs}'),
+          ('list_private', 'u_pub', '${baseTs}'),
+          ('list_noindex_owner', 'u_pub', '${baseTs}'),
+          ('list_hidden_member', 'u_hidden', '${baseTs}');
+      `);
+
+      const { db } = createSqliteD1Adapter(memDb);
+
+      // Verify SQL vs JS isIndexableTopic equivalence across 3 threshold configs (default, stricter, inverted)
+      const thresholdCases = [
+        {
+          label: 'default (pillar=2, nonPillar=5)',
+          env: { DB: db },
+          thresholds: { pillarMinPosts: 2, nonPillarMinPosts: 5 },
+        },
+        {
+          label: 'stricter (pillar=3, nonPillar=6)',
+          env: {
+            DB: db,
+            MIN_INDEXABLE_TOPIC_POSTS: '3',
+            MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS: '6',
+          },
+          thresholds: { pillarMinPosts: 3, nonPillarMinPosts: 6 },
+        },
+        {
+          label: 'inverted (pillar=6, nonPillar=2)',
+          env: {
+            DB: db,
+            MIN_INDEXABLE_TOPIC_POSTS: '6',
+            MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS: '2',
+          },
+          thresholds: { pillarMinPosts: 6, nonPillarMinPosts: 2 },
+        },
+      ];
+
+      for (const tc of thresholdCases) {
+        const expectedTopics = topicFixtures
+          .filter(
+            (f) =>
+              f.hasPublicActivePost &&
+              isIndexableTopic(f.tag, f.postsCount, tc.thresholds),
+          )
+          .sort(
+            (a, b) =>
+              b.heatScore - a.heatScore ||
+              b.postsCount - a.postsCount ||
+              a.tag.localeCompare(b.tag),
+          );
+
+        const topicsRes = await app.fetch(
+          new Request('https://eq.example.com/sitemap-topics.xml'),
+          tc.env as never,
+        );
+        assert.equal(topicsRes.status, 200, `Failed for ${tc.label}`);
+        const topicsXml = await topicsRes.text();
+        const actualLocs = Array.from(
+          topicsXml.matchAll(/<loc>([^<]+)<\/loc>/g),
+          (m) => m[1],
+        );
+        const expectedLocs = expectedTopics.map(
+          (f) =>
+            `https://eq.example.com/topics/${encodeURIComponent(f.tag.trim())}`,
+        );
+        assert.deepEqual(
+          actualLocs,
+          expectedLocs,
+          `SQL vs JS mismatch for ${tc.label}`,
+        );
+
+        const expectedMaxUpdatedAt = expectedTopics
+          .map((f) => f.updatedAt)
+          .sort()
+          .at(-1);
+        const indexRes = await app.fetch(
+          new Request('https://eq.example.com/sitemap.xml'),
+          tc.env as never,
+        );
+        assert.equal(indexRes.status, 200);
+        const indexXml = await indexRes.text();
+        assert.ok(
+          new RegExp(
+            `<loc>https://eq\\.example\\.com/sitemap-topics\\.xml</loc>\\s*<lastmod>${expectedMaxUpdatedAt}</lastmod>`,
+          ).test(indexXml),
+          `Expected topics lastmod=${expectedMaxUpdatedAt} for ${tc.label}, got:\n${indexXml}`,
+        );
+      }
+
+      // Verify curated lists ordering (updated_at DESC, created_at DESC, id DESC) and merged MAX(updated_at, created_at) lastmod
+      const indexRes = await app.fetch(
+        new Request('https://eq.example.com/sitemap.xml'),
+        { DB: db } as never,
+      );
+      const indexXml = await indexRes.text();
+      // list_newer_created has created_at = 2026-08-16T12:00:00.000Z > all updated_at values
+      assert.ok(
+        /<loc>https:\/\/eq\.example\.com\/sitemap-lists-1\.xml<\/loc>\s*<lastmod>2026-08-16T12:00:00\.000Z<\/lastmod>/.test(
+          indexXml,
+        ),
+        `Expected merged curated lists lastmod to include MAX(created_at), got:\n${indexXml}`,
+      );
+
+      const listsRes = await app.fetch(
+        new Request('https://eq.example.com/sitemap-lists-1.xml'),
+        { DB: db } as never,
+      );
+      assert.equal(listsRes.status, 200);
+      const listsXml = await listsRes.text();
+      const actualListLocs = Array.from(
+        listsXml.matchAll(/<loc>([^<]+)<\/loc>/g),
+        (m) => m[1],
+      );
+      assert.deepEqual(actualListLocs, [
+        'https://eq.example.com/lists/list_newer_upd',
+        'https://eq.example.com/lists/list_tie_b',
+        'https://eq.example.com/lists/list_tie_a',
+        'https://eq.example.com/lists/list_newer_created',
+      ]);
+    } finally {
+      memDb.close();
+    }
   });
 });
