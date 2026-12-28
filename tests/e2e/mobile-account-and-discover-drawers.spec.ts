@@ -400,7 +400,9 @@ test.describe('Mobile account dialog & discover drawer', () => {
     recommendedUsersRequests = 0;
     await page.goto('/', { waitUntil: 'networkidle' });
     await expect(desktopSidebar).toBeVisible();
-    await expect(desktopSidebar.getByLabel('搜索动态')).toBeVisible();
+    await expect(
+      desktopSidebar.getByLabel('全局搜索动态、用户、话题与列表'),
+    ).toBeVisible();
     await expect(
       desktopSidebar.getByRole('heading', { name: '推荐关注' }),
     ).toBeVisible();

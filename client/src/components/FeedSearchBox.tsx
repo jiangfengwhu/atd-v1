@@ -161,6 +161,8 @@ function FeedSearchBoxInner({
   const searchContainerRef = React.useRef<HTMLDivElement | null>(null);
   const localInputRef = React.useRef<HTMLInputElement | null>(null);
   const suggestionReqSeqRef = React.useRef(0);
+  const generatedId = React.useId();
+  const listboxId = `${generatedId}-search-suggestions-listbox`;
 
   const setMergedInputRef = React.useCallback(
     (node: HTMLInputElement | null) => {
@@ -214,6 +216,34 @@ function FeedSearchBoxInner({
       ),
     [resolvedSavedSearches, recentSearches, searchInput],
   );
+
+  const savedCount = filteredSuggestions.saved.length;
+  const recentCount = filteredSuggestions.recent.length;
+  const usersCount = suggestedUsers.length;
+  const topicsCount = suggestedTopics.length;
+  const totalSuggestions = savedCount + recentCount + usersCount + topicsCount;
+
+  const activeOptionId =
+    suggestionsOpen &&
+    activeSuggestionIndex >= 0 &&
+    activeSuggestionIndex < totalSuggestions
+      ? `${listboxId}-option-${activeSuggestionIndex}`
+      : undefined;
+
+  React.useEffect(() => {
+    setActiveSuggestionIndex((prev) => {
+      if (prev < 0) return prev;
+      if (totalSuggestions <= 0) return -1;
+      return prev >= totalSuggestions ? totalSuggestions - 1 : prev;
+    });
+  }, [totalSuggestions]);
+
+  React.useEffect(() => {
+    if (!suggestionsOpen || !activeOptionId) return;
+    if (typeof document === 'undefined') return;
+    const activeEl = document.getElementById(activeOptionId);
+    activeEl?.scrollIntoView?.({ block: 'nearest' });
+  }, [suggestionsOpen, activeOptionId]);
 
   React.useEffect(() => {
     if (!suggestionsOpen || !isAuthenticated) return;
@@ -273,18 +303,26 @@ function FeedSearchBoxInner({
 
   React.useEffect(() => {
     if (!suggestionsOpen) return;
+    const container = searchContainerRef.current;
     const handleOutsidePointerDown = (event: MouseEvent) => {
-      if (
-        searchContainerRef.current &&
-        !searchContainerRef.current.contains(event.target as Node)
-      ) {
+      if (container && !container.contains(event.target as Node)) {
         setSuggestionsOpen(false);
         setActiveSuggestionIndex(-1);
       }
     };
+    const handleFocusOut = (event: FocusEvent) => {
+      const nextTarget = event.relatedTarget as Node | null;
+      if (nextTarget && container?.contains(nextTarget)) {
+        return;
+      }
+      setSuggestionsOpen(false);
+      setActiveSuggestionIndex(-1);
+    };
     document.addEventListener('mousedown', handleOutsidePointerDown);
+    container?.addEventListener('focusout', handleFocusOut);
     return () => {
       document.removeEventListener('mousedown', handleOutsidePointerDown);
+      container?.removeEventListener('focusout', handleFocusOut);
     };
   }, [suggestionsOpen]);
 
@@ -322,11 +360,7 @@ function FeedSearchBoxInner({
       return;
     }
 
-    const savedCount = filteredSuggestions.saved.length;
-    const recentCount = filteredSuggestions.recent.length;
-    const usersCount = suggestedUsers.length;
-    const topicsCount = suggestedTopics.length;
-    const total = savedCount + recentCount + usersCount + topicsCount;
+    const total = totalSuggestions;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (!suggestionsOpen) {
@@ -415,9 +449,13 @@ function FeedSearchBoxInner({
                 ? '搜索动态、用户、话题、公开列表或关注包...'
                 : '搜索动态、用户、话题、列表或关注包...'
             }
-            aria-label="搜索动态"
+            role="combobox"
+            aria-label="全局搜索动态、用户、话题与列表"
+            aria-autocomplete="list"
             aria-expanded={suggestionsOpen}
             aria-haspopup="listbox"
+            aria-controls={suggestionsOpen ? listboxId : undefined}
+            aria-activedescendant={activeOptionId}
             className={
               isDesktop
                 ? 'h-10 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card focus:border-accent'
@@ -449,6 +487,7 @@ function FeedSearchBoxInner({
           <React.Suspense fallback={null}>
             <SearchSuggestionsDropdown
               open={suggestionsOpen}
+              listboxId={listboxId}
               searchInput={searchInput}
               savedSearches={resolvedSavedSearches}
               savedSearchesLoading={resolvedSavedSearchesLoading}

@@ -197,7 +197,9 @@ test.describe('全局键盘快捷键与快捷键帮助弹窗', () => {
 
     // 6. / focuses visible desktop search input without inserting '/'
     const desktopSearch = page
-      .locator('aside[aria-label="发现导航"] input[aria-label="搜索动态"]')
+      .locator(
+        'aside[aria-label="发现导航"] input[aria-label="全局搜索动态、用户、话题与列表"]',
+      )
       .first();
     await expect(desktopSearch).toBeVisible();
     await page.keyboard.press('/');

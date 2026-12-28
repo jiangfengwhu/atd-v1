@@ -388,7 +388,9 @@ test.describe('CommunityPage render isolation, parallel init, and lazy splitting
     await setupCommonApiMocks(page, { authenticated: true });
 
     await page.goto('/');
-    const searchInput = page.locator('aside input[aria-label="搜索动态"]');
+    const searchInput = page.locator(
+      'aside input[aria-label="全局搜索动态、用户、话题与列表"]',
+    );
     await expect(searchInput).toBeVisible();
     await expect(page.getByText('性能优化测试动态 #1')).toBeVisible();
 
@@ -492,7 +494,9 @@ test.describe('CommunityPage render isolation, parallel init, and lazy splitting
     await accountBtn.click();
 
     // Opening search dropdown triggers /api/saved-searches once on demand
-    const searchInput = page.locator('aside input[aria-label="搜索动态"]');
+    const searchInput = page.locator(
+      'aside input[aria-label="全局搜索动态、用户、话题与列表"]',
+    );
     await searchInput.click();
     const dropdown = page.getByTestId('desktop-search-suggestions');
     await expect(dropdown).toBeVisible();

@@ -92,7 +92,7 @@ test.describe
       // Combining with search shows active-filter-bar for search only, without duplicating tag or RSS link
       const searchInput = page
         .locator('aside[aria-label="发现导航"]')
-        .getByLabel('搜索动态');
+        .getByLabel('全局搜索动态、用户、话题与列表');
       await searchInput.fill('关键词alpha');
       await searchInput.press('Enter');
 
