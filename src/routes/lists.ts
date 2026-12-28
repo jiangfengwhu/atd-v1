@@ -4,7 +4,11 @@ import type {
   D1Result,
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
-import { hasBlockBetween } from '../lib/safety';
+import {
+  buildBidirectionalBlockFilter,
+  buildHasBlockBetweenStatement,
+  hasBlockBetween,
+} from '../lib/safety';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
 
@@ -78,6 +82,7 @@ interface UserListRow {
   subscription_pinned_order?: number | null;
   subscription_created_at?: string | null;
   subscription_updated_at?: string | null;
+  is_blocked?: number | null;
 }
 
 interface UserListMemberRow {
@@ -318,19 +323,100 @@ const NOT_BLOCKED_OWNER_CONDITION = `NOT EXISTS (
      OR (ub.blocker_id = ul.owner_id AND ub.blocked_id = ?)
 )`;
 
-function buildListWithOwnerSelect(includeSubscription: boolean): string {
+function buildListWithOwnerSelect(
+  includeSubscription: boolean,
+  extraSelectColumns?: string,
+): string {
   return `SELECT ${LIST_BASE_SELECT_COLUMNS},
           ${LIST_OWNER_JOIN_COLUMNS}${
             includeSubscription
               ? `,\n          ${LIST_SUBSCRIPTION_COLUMNS}`
               : ''
-          }
+          }${extraSelectColumns ? `,\n          ${extraSelectColumns}` : ''}
    FROM user_lists ul
    ${LIST_OWNER_JOINS}${
      includeSubscription
        ? `\n   LEFT JOIN user_list_subscriptions sub\n     ON sub.list_id = ul.id AND sub.subscriber_id = ?`
        : ''
    }`;
+}
+
+function extractSubscriptionFromListRow(
+  row: UserListRow,
+): UserListSubscriptionRow | null {
+  if (!row.subscription_created_at) {
+    return null;
+  }
+  return {
+    is_pinned: Number(row.subscription_is_pinned ?? 0),
+    pinned_order: Number(row.subscription_pinned_order ?? 0),
+    created_at: row.subscription_created_at,
+    updated_at: row.subscription_updated_at ?? row.subscription_created_at,
+  };
+}
+
+async function queryAccessibleListRow(
+  db: D1Database,
+  listId: string,
+  viewerId: string | null,
+): Promise<UserListRow | null> {
+  if (!viewerId) {
+    return db
+      .prepare(
+        `${buildListWithOwnerSelect(false)}
+         WHERE ul.id = ?
+         LIMIT 1`,
+      )
+      .bind(listId)
+      .first<UserListRow>();
+  }
+
+  const blockFilter = buildBidirectionalBlockFilter('ul.owner_id', viewerId);
+  const blockSelectSql = `CASE WHEN ${blockFilter.clauses.join(' AND ')} THEN 0 ELSE 1 END AS is_blocked`;
+
+  return db
+    .prepare(
+      `${buildListWithOwnerSelect(true, blockSelectSql)}
+       WHERE ul.id = ?
+       LIMIT 1`,
+    )
+    .bind(...blockFilter.params, viewerId, listId)
+    .first<UserListRow>();
+}
+
+function evaluateAccessibleListRow(
+  row: UserListRow | null,
+  viewerId: string | null,
+):
+  | { ok: true; list: UserListRow; isOwner: boolean }
+  | { ok: false; status: 403 | 404; error: string } {
+  if (!row) {
+    return { ok: false, status: 404, error: '列表不存在' };
+  }
+
+  const isOwner = Boolean(viewerId && row.owner_id === viewerId);
+  if (isOwner) {
+    return { ok: true, list: row, isOwner: true };
+  }
+
+  const visibility = normalizeListVisibility(row.visibility);
+  if (visibility === 'private') {
+    return { ok: false, status: 403, error: '无权访问该私密列表' };
+  }
+
+  if (!viewerId && row.owner_hide_from_logged_out) {
+    return {
+      ok: false,
+      status: 403,
+      error: '该列表创建者已设置对未登录访客隐藏主页与动态，请登录后查看',
+    };
+  }
+
+  if (viewerId && row.is_blocked) {
+    return { ok: false, status: 403, error: '由于拉黑关系，无法访问该列表' };
+  }
+
+  return { ok: true, list: row, isOwner: false };
 }
 
 async function getOwnedList(
@@ -368,46 +454,8 @@ async function getAccessibleList(
   | { ok: true; list: UserListRow; isOwner: boolean }
   | { ok: false; status: 403 | 404; error: string }
 > {
-  const stmt = db.prepare(
-    `${buildListWithOwnerSelect(Boolean(viewerId))}
-     WHERE ul.id = ?
-     LIMIT 1`,
-  );
-  const row = await (viewerId
-    ? stmt.bind(viewerId, listId)
-    : stmt.bind(listId)
-  ).first<UserListRow>();
-
-  if (!row) {
-    return { ok: false, status: 404, error: '列表不存在' };
-  }
-
-  const isOwner = Boolean(viewerId && row.owner_id === viewerId);
-  if (isOwner) {
-    return { ok: true, list: row, isOwner: true };
-  }
-
-  const visibility = normalizeListVisibility(row.visibility);
-  if (visibility === 'private') {
-    return { ok: false, status: 403, error: '无权访问该私密列表' };
-  }
-
-  if (!viewerId && row.owner_hide_from_logged_out) {
-    return {
-      ok: false,
-      status: 403,
-      error: '该列表创建者已设置对未登录访客隐藏主页与动态，请登录后查看',
-    };
-  }
-
-  if (viewerId) {
-    const blocked = await hasBlockBetween(db, viewerId, row.owner_id);
-    if (blocked) {
-      return { ok: false, status: 403, error: '由于拉黑关系，无法访问该列表' };
-    }
-  }
-
-  return { ok: true, list: row, isOwner: false };
+  const row = await queryAccessibleListRow(db, listId, viewerId);
+  return evaluateAccessibleListRow(row, viewerId);
 }
 
 async function queryPublicListsForUser(
@@ -510,11 +558,11 @@ async function queryOwnedAndSubscribedListsForUser(
   };
 }
 
-async function getCombinedPinStats(
+function buildCombinedPinStatsStatements(
   db: D1Database,
   userId: string,
-): Promise<{ pinnedCount: number; maxPinOrder: number }> {
-  const [ownedRes, subRes] = await db.batch([
+): [D1PreparedStatement, D1PreparedStatement] {
+  return [
     db
       .prepare(
         `SELECT COUNT(*) AS pinned_count, COALESCE(MAX(pin_order), 0) AS max_pin_order
@@ -534,8 +582,13 @@ async function getCombinedPinStats(
            AND ${NOT_BLOCKED_OWNER_CONDITION}`,
       )
       .bind(userId, userId, userId),
-  ]);
+  ];
+}
 
+function parseCombinedPinStats(
+  ownedRes?: D1Result,
+  subRes?: D1Result,
+): { pinnedCount: number; maxPinOrder: number } {
   const ownedRow = ownedRes?.results?.[0] as
     | { pinned_count?: number; max_pin_order?: number }
     | undefined;
@@ -553,21 +606,29 @@ async function getCombinedPinStats(
   return { pinnedCount, maxPinOrder };
 }
 
-async function resolvePinnedState(
+async function getCombinedPinStats(
   db: D1Database,
   userId: string,
-  options: {
-    wasPinned: boolean;
-    nextPinned: boolean;
-    currentPinOrder: number;
-    explicitPinOrder?: number;
-  },
-): Promise<{ ok: true; pinOrder: number } | { ok: false; error: string }> {
-  const { wasPinned, nextPinned, currentPinOrder, explicitPinOrder } = options;
+): Promise<{ pinnedCount: number; maxPinOrder: number }> {
+  const [ownedRes, subRes] = await db.batch(
+    buildCombinedPinStatsStatements(db, userId),
+  );
+  return parseCombinedPinStats(ownedRes, subRes);
+}
+
+function resolvePinnedStateFromStats(options: {
+  wasPinned: boolean;
+  nextPinned: boolean;
+  currentPinOrder: number;
+  explicitPinOrder?: number;
+  pinStats?: { pinnedCount: number; maxPinOrder: number };
+}): { ok: true; pinOrder: number } | { ok: false; error: string } {
+  const { wasPinned, nextPinned, currentPinOrder, explicitPinOrder, pinStats } =
+    options;
 
   if (!wasPinned && nextPinned) {
-    const pinStats = await getCombinedPinStats(db, userId);
-    if (pinStats.pinnedCount >= MAX_PINNED_LISTS_PER_USER) {
+    const stats = pinStats ?? { pinnedCount: 0, maxPinOrder: 0 };
+    if (stats.pinnedCount >= MAX_PINNED_LISTS_PER_USER) {
       return {
         ok: false,
         error: `最多同时固定 ${MAX_PINNED_LISTS_PER_USER} 个列表到首页顶栏`,
@@ -578,7 +639,7 @@ async function resolvePinnedState(
       pinOrder:
         explicitPinOrder !== undefined
           ? explicitPinOrder
-          : pinStats.maxPinOrder + 1,
+          : stats.maxPinOrder + 1,
     };
   }
 
@@ -593,20 +654,21 @@ async function resolvePinnedState(
   };
 }
 
-async function getUserListSubscription(
+async function resolvePinnedState(
   db: D1Database,
-  subscriberId: string,
-  listId: string,
-): Promise<UserListSubscriptionRow | null> {
-  return db
-    .prepare(
-      `SELECT is_pinned, pinned_order, created_at, updated_at
-       FROM user_list_subscriptions
-       WHERE subscriber_id = ? AND list_id = ?
-       LIMIT 1`,
-    )
-    .bind(subscriberId, listId)
-    .first<UserListSubscriptionRow>();
+  userId: string,
+  options: {
+    wasPinned: boolean;
+    nextPinned: boolean;
+    currentPinOrder: number;
+    explicitPinOrder?: number;
+  },
+): Promise<{ ok: true; pinOrder: number } | { ok: false; error: string }> {
+  const pinStats =
+    !options.wasPinned && options.nextPinned
+      ? await getCombinedPinStats(db, userId)
+      : undefined;
+  return resolvePinnedStateFromStats({ ...options, pinStats });
 }
 
 async function updateUserListSubscription(
@@ -634,19 +696,23 @@ async function mutateListMembersAndRefreshCount(
   mutationStatement: D1PreparedStatement,
   now: string,
 ): Promise<{ mutationResult: D1Result; membersCount: number }> {
-  const [mutationResult] = await db.batch([
+  const [mutationResult, , countRes] = await db.batch([
     mutationStatement,
     db
       .prepare(
         'UPDATE user_lists SET updated_at = ? WHERE id = ? AND owner_id = ?',
       )
       .bind(now, listId, ownerId),
+    db
+      .prepare(
+        'SELECT COUNT(*) AS cnt FROM user_list_members WHERE list_id = ?',
+      )
+      .bind(listId),
   ]);
 
-  const updatedCountRow = await db
-    .prepare('SELECT COUNT(*) AS cnt FROM user_list_members WHERE list_id = ?')
-    .bind(listId)
-    .first<{ cnt: number }>();
+  const updatedCountRow = countRes?.results?.[0] as
+    | { cnt?: number }
+    | undefined;
 
   return {
     mutationResult,
@@ -1272,26 +1338,36 @@ listRoutes.post('/:id/members', async (c) => {
     return c.json({ error: '请提供有效的目标用户 ID' }, 400);
   }
 
-  const targetUser = await c.env.DB.prepare(
-    'SELECT id FROM users WHERE id = ? LIMIT 1',
-  )
-    .bind(targetUserId)
-    .first<{ id: string }>();
+  const checkStatements: D1PreparedStatement[] = [
+    c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1').bind(
+      targetUserId,
+    ),
+    c.env.DB.prepare(
+      'SELECT 1 AS ok FROM user_list_members WHERE list_id = ? AND member_user_id = ? LIMIT 1',
+    ).bind(listId, targetUserId),
+  ];
+  if (user.id !== targetUserId) {
+    checkStatements.push(
+      buildHasBlockBetweenStatement(c.env.DB, user.id, targetUserId),
+    );
+  }
+
+  const [targetUserRes, existingRes, blockRes] =
+    await c.env.DB.batch(checkStatements);
+
+  const targetUser = targetUserRes?.results?.[0] as { id: string } | undefined;
   if (!targetUser) {
     return c.json({ error: '目标用户不存在' }, 404);
   }
 
-  const blocked = await hasBlockBetween(c.env.DB, user.id, targetUserId);
+  const blocked =
+    user.id !== targetUserId &&
+    Boolean((blockRes?.results?.[0] as { ok?: number } | undefined)?.ok);
   if (blocked) {
     return c.json({ error: '无法将已拉黑或拉黑您的用户加入列表' }, 403);
   }
 
-  const existing = await c.env.DB.prepare(
-    'SELECT 1 AS ok FROM user_list_members WHERE list_id = ? AND member_user_id = ? LIMIT 1',
-  )
-    .bind(listId, targetUserId)
-    .first<{ ok: number }>();
-
+  const existing = existingRes?.results?.[0] as { ok?: number } | undefined;
   if (existing?.ok) {
     return c.json({
       ok: true,
@@ -1395,28 +1471,54 @@ listRoutes.post('/:id/subscribe', async (c) => {
     return c.json({ error: isPinnedResult.error }, 400);
   }
 
-  const existingSub = await getUserListSubscription(c.env.DB, user.id, listId);
+  const existingSub = extractSubscriptionFromListRow(accessible.list);
+  const wasPinned = Boolean(existingSub?.is_pinned);
+  const requestedPinned = isPinnedResult.value ?? wasPinned;
+  const needSubCountCheck = !existingSub;
+  const needPinStats = !wasPinned && requestedPinned;
 
-  if (!existingSub) {
-    const countRow = await c.env.DB.prepare(
-      'SELECT COUNT(*) AS cnt FROM user_list_subscriptions WHERE subscriber_id = ?',
-    )
-      .bind(user.id)
-      .first<{ cnt: number }>();
-    if (Number(countRow?.cnt ?? 0) >= MAX_SUBSCRIBED_LISTS_PER_USER) {
-      return c.json(
-        { error: `每位用户最多订阅 ${MAX_SUBSCRIBED_LISTS_PER_USER} 个列表` },
-        400,
+  let pinStats: { pinnedCount: number; maxPinOrder: number } | undefined;
+  if (needSubCountCheck || needPinStats) {
+    const quotaStatements: D1PreparedStatement[] = [];
+    if (needSubCountCheck) {
+      quotaStatements.push(
+        c.env.DB.prepare(
+          'SELECT COUNT(*) AS cnt FROM user_list_subscriptions WHERE subscriber_id = ?',
+        ).bind(user.id),
+      );
+    }
+    if (needPinStats) {
+      quotaStatements.push(
+        ...buildCombinedPinStatsStatements(c.env.DB, user.id),
+      );
+    }
+
+    const quotaResults = await c.env.DB.batch(quotaStatements);
+    let idx = 0;
+    if (needSubCountCheck) {
+      const countRow = quotaResults[idx++]?.results?.[0] as
+        | { cnt?: number }
+        | undefined;
+      if (Number(countRow?.cnt ?? 0) >= MAX_SUBSCRIBED_LISTS_PER_USER) {
+        return c.json(
+          { error: `每位用户最多订阅 ${MAX_SUBSCRIBED_LISTS_PER_USER} 个列表` },
+          400,
+        );
+      }
+    }
+    if (needPinStats) {
+      pinStats = parseCombinedPinStats(
+        quotaResults[idx],
+        quotaResults[idx + 1],
       );
     }
   }
 
-  const wasPinned = Boolean(existingSub?.is_pinned);
-  const requestedPinned = isPinnedResult.value ?? wasPinned;
-  const pinnedState = await resolvePinnedState(c.env.DB, user.id, {
+  const pinnedState = resolvePinnedStateFromStats({
     wasPinned,
     nextPinned: requestedPinned,
     currentPinOrder: Number(existingSub?.pinned_order ?? 0),
+    pinStats,
   });
   if (!pinnedState.ok) {
     return c.json({ error: pinnedState.error }, 400);
@@ -1426,35 +1528,46 @@ listRoutes.post('/:id/subscribe', async (c) => {
   const now = new Date().toISOString();
   const createdAt = existingSub?.created_at ?? now;
 
-  if (existingSub) {
-    await updateUserListSubscription(
-      c.env.DB,
-      user.id,
-      listId,
-      requestedPinned,
-      nextPinOrder,
-      now,
-    );
-  } else {
-    await c.env.DB.prepare(
-      `INSERT INTO user_list_subscriptions (subscriber_id, list_id, is_pinned, pinned_order, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    )
-      .bind(
+  const mutationStatement = existingSub
+    ? c.env.DB.prepare(
+        `UPDATE user_list_subscriptions
+         SET is_pinned = ?, pinned_order = ?, updated_at = ?
+         WHERE subscriber_id = ? AND list_id = ?`,
+      ).bind(requestedPinned ? 1 : 0, nextPinOrder, now, user.id, listId)
+    : c.env.DB.prepare(
+        `INSERT INTO user_list_subscriptions (subscriber_id, list_id, is_pinned, pinned_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).bind(
         user.id,
         listId,
         requestedPinned ? 1 : 0,
         nextPinOrder,
         createdAt,
         now,
-      )
-      .run();
-  }
+      );
 
-  const updated = await getAccessibleList(c.env.DB, listId, user.id);
-  const serialized = updated.ok
-    ? serializeList(updated.list, user.id, { asSubscription: true })
-    : null;
+  const [, subscribersCountRes] = await c.env.DB.batch([
+    mutationStatement,
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM user_list_subscriptions WHERE list_id = ?',
+    ).bind(listId),
+  ]);
+  const subscribersCountRow = subscribersCountRes?.results?.[0] as
+    | { cnt?: number }
+    | undefined;
+  const subscribersCount = Number(
+    subscribersCountRow?.cnt ??
+      Number(accessible.list.subscribers_count ?? 0) + (existingSub ? 0 : 1),
+  );
+
+  const updatedRow: UserListRow = {
+    ...accessible.list,
+    subscribers_count: subscribersCount,
+    subscription_is_pinned: requestedPinned ? 1 : 0,
+    subscription_pinned_order: nextPinOrder,
+    subscription_created_at: createdAt,
+    subscription_updated_at: now,
+  };
 
   return c.json({
     ok: true,
@@ -1465,10 +1578,8 @@ listRoutes.post('/:id/subscribe', async (c) => {
       createdAt,
       updatedAt: now,
     },
-    subscribersCount: updated.ok
-      ? Number(updated.list.subscribers_count ?? 0)
-      : Number(accessible.list.subscribers_count ?? 0) + (existingSub ? 0 : 1),
-    list: serialized,
+    subscribersCount,
+    list: serializeList(updatedRow, user.id, { asSubscription: true }),
   });
 });
 
@@ -1500,20 +1611,19 @@ listRoutes.patch('/:id/subscription', async (c) => {
     return c.json({ error: pinOrderResult.error }, 400);
   }
 
-  const existingSub = await getUserListSubscription(c.env.DB, user.id, listId);
+  const listRow = await queryAccessibleListRow(c.env.DB, listId, user.id);
+  const existingSub = listRow ? extractSubscriptionFromListRow(listRow) : null;
 
   if (!existingSub) {
     return c.json({ error: '尚未订阅该列表' }, 404);
   }
 
+  const accessible = evaluateAccessibleListRow(listRow, user.id);
   const wasPinned = Boolean(existingSub.is_pinned);
   const nextPinned = isPinnedResult.value ?? wasPinned;
 
-  if (nextPinned) {
-    const accessible = await getAccessibleList(c.env.DB, listId, user.id);
-    if (!accessible.ok) {
-      return c.json({ error: accessible.error }, accessible.status);
-    }
+  if (nextPinned && !accessible.ok) {
+    return c.json({ error: accessible.error }, accessible.status);
   }
 
   const pinnedState = await resolvePinnedState(c.env.DB, user.id, {
@@ -1537,7 +1647,20 @@ listRoutes.patch('/:id/subscription', async (c) => {
     now,
   );
 
-  const updated = await getAccessibleList(c.env.DB, listId, user.id);
+  const serializedList = accessible.ok
+    ? serializeList(
+        {
+          ...accessible.list,
+          subscription_is_pinned: nextPinned ? 1 : 0,
+          subscription_pinned_order: nextPinOrder,
+          subscription_created_at: existingSub.created_at,
+          subscription_updated_at: now,
+        },
+        user.id,
+        { asSubscription: true },
+      )
+    : null;
+
   return c.json({
     ok: true,
     subscription: {
@@ -1546,9 +1669,7 @@ listRoutes.patch('/:id/subscription', async (c) => {
       createdAt: existingSub.created_at,
       updatedAt: now,
     },
-    list: updated.ok
-      ? serializeList(updated.list, user.id, { asSubscription: true })
-      : null,
+    list: serializedList,
   });
 });
 
