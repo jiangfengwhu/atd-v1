@@ -303,11 +303,17 @@ describe('D1 integration: content-type, mentions, domain indexing, exclusions & 
     createdPostIds.push(postId);
 
     const linksAfterCreate = await db
-      .prepare('SELECT domain_lower, url FROM post_links WHERE post_id = ?')
+      .prepare(
+        'SELECT domain_lower, domain_reversed, url FROM post_links WHERE post_id = ?',
+      )
       .bind(postId)
-      .all<{ domain_lower: string; url: string }>();
+      .all<{ domain_lower: string; domain_reversed: string; url: string }>();
     assert.equal(linksAfterCreate.results.length, 1);
     assert.equal(linksAfterCreate.results[0].domain_lower, 'docs.github.com');
+    assert.equal(
+      linksAfterCreate.results[0].domain_reversed,
+      'com.github.docs',
+    );
 
     // 2. Edit post to change link
     const editRes = await req('PATCH', `/api/posts/${postId}`, {
@@ -320,13 +326,19 @@ describe('D1 integration: content-type, mentions, domain indexing, exclusions & 
     assert.equal(editRes.status, 200);
 
     const linksAfterEdit = await db
-      .prepare('SELECT domain_lower, url FROM post_links WHERE post_id = ?')
+      .prepare(
+        'SELECT domain_lower, domain_reversed, url FROM post_links WHERE post_id = ?',
+      )
       .bind(postId)
-      .all<{ domain_lower: string; url: string }>();
+      .all<{ domain_lower: string; domain_reversed: string; url: string }>();
     assert.equal(linksAfterEdit.results.length, 1);
     assert.equal(
       linksAfterEdit.results[0].domain_lower,
       'developers.cloudflare.com',
+    );
+    assert.equal(
+      linksAfterEdit.results[0].domain_reversed,
+      'com.cloudflare.developers',
     );
 
     // 3. Edit post to remove all links
