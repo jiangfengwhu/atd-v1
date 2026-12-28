@@ -391,6 +391,62 @@ async function validateEmailRebindPreconditions(
   };
 }
 
+async function verifyOptionalSecondFactorOrResponse(
+  c: Context<AppEnv>,
+  userId: string,
+  params: {
+    totpCode: string;
+    recoveryCode: string;
+  },
+): Promise<Response | null> {
+  const totpFactor = await getUserTotpFactor(c.env.DB, userId);
+  if (!totpFactor || Number(totpFactor.enabled) !== 1) {
+    return null;
+  }
+
+  const keyResult = resolveTotpEncryptionKey(c.env, c.req.url);
+  if (!keyResult.ok) {
+    return c.json({ error: keyResult.error }, 503);
+  }
+
+  const twoFactorCheck = await verifyUserSecondFactor({
+    db: c.env.DB,
+    userId,
+    encryptionKey: keyResult.key,
+    totpCode: params.recoveryCode ? undefined : params.totpCode,
+    recoveryCode: params.recoveryCode || undefined,
+    allowRecoveryCode: true,
+  });
+  if (!twoFactorCheck.ok) {
+    return c.json(
+      {
+        error:
+          twoFactorCheck.error ??
+          '当前账号已开启双因素认证，请输入 6 位动态口令或备用恢复码',
+      },
+      twoFactorCheck.status ?? 401,
+    );
+  }
+
+  return null;
+}
+
+async function consumeEmailOtpAtomically(
+  db: AppEnv['Bindings']['DB'],
+  otpId: string,
+  nowIso: string,
+): Promise<boolean> {
+  const consumeRes = await db
+    .prepare(
+      `UPDATE email_otps
+       SET consumed = 1
+       WHERE id = ? AND consumed = 0 AND attempts < ? AND expires_at > ?`,
+    )
+    .bind(otpId, OTP_MAX_ATTEMPTS, nowIso)
+    .run();
+  return (consumeRes.meta.changes ?? 0) >= 1;
+}
+
 function touchSessionActivityIfNeeded(
   c: Context<AppEnv>,
   sessionId: string | undefined,
@@ -1195,6 +1251,24 @@ function applyVaultRemovalCookies(
     activeUser: nextActive?.user ?? null,
     accounts: serializeAccountSummaries(remaining, nextActive?.user.id ?? null),
   };
+}
+
+async function finalizeVaultAccountRemoval(
+  c: Context<AppEnv>,
+  removedUserId: string,
+  statements: Parameters<AppEnv['Bindings']['DB']['batch']>[0],
+): Promise<Response> {
+  const { entries } = await resolveVaultAccounts(c);
+
+  await c.env.DB.batch(statements);
+
+  const vaultResult = applyVaultRemovalCookies(c, entries, removedUserId);
+
+  return c.json({
+    ok: true,
+    activeUser: vaultResult.activeUser,
+    accounts: vaultResult.accounts,
+  });
 }
 
 async function issueLoginSessionResponse(
@@ -2566,55 +2640,27 @@ authRoutes.post('/email/confirm', async (c) => {
     );
   }
 
-  const totpFactor = await getUserTotpFactor(c.env.DB, user.id);
-  if (totpFactor && Number(totpFactor.enabled) === 1) {
-    const keyResult = resolveTotpEncryptionKey(c.env, c.req.url);
-    if (!keyResult.ok) {
-      return c.json({ error: keyResult.error }, 503);
-    }
-    const twoFactorCheck = await verifyUserSecondFactor({
-      db: c.env.DB,
-      userId: user.id,
-      encryptionKey: keyResult.key,
-      totpCode: recoveryCode ? undefined : totpCode,
-      recoveryCode: recoveryCode || undefined,
-      allowRecoveryCode: true,
-    });
-    if (!twoFactorCheck.ok) {
-      return c.json(
-        {
-          error:
-            twoFactorCheck.error ??
-            '当前账号已开启双因素认证，请输入 6 位动态口令或备用恢复码',
-        },
-        twoFactorCheck.status ?? 401,
-      );
-    }
+  const twoFactorError = await verifyOptionalSecondFactorOrResponse(
+    c,
+    user.id,
+    {
+      totpCode,
+      recoveryCode,
+    },
+  );
+  if (twoFactorError) {
+    return twoFactorError;
   }
 
   const nowIso = new Date().toISOString();
 
   // Consume new-email OTP atomically
-  const consumeNewRes = await c.env.DB.prepare(
-    `UPDATE email_otps
-     SET consumed = 1
-     WHERE id = ? AND consumed = 0 AND attempts < ? AND expires_at > ?`,
-  )
-    .bind(newCheck.otpId, OTP_MAX_ATTEMPTS, nowIso)
-    .run();
-  if (!consumeNewRes.meta.changes || consumeNewRes.meta.changes < 1) {
+  if (!(await consumeEmailOtpAtomically(c.env.DB, newCheck.otpId, nowIso))) {
     return c.json({ error: '新邮箱验证码已被使用或已失效，请重新获取' }, 401);
   }
 
   // Consume current-email OTP atomically
-  const consumeCurrentRes = await c.env.DB.prepare(
-    `UPDATE email_otps
-     SET consumed = 1
-     WHERE id = ? AND consumed = 0 AND attempts < ? AND expires_at > ?`,
-  )
-    .bind(currentOtpId, OTP_MAX_ATTEMPTS, nowIso)
-    .run();
-  if (!consumeCurrentRes.meta.changes || consumeCurrentRes.meta.changes < 1) {
+  if (!(await consumeEmailOtpAtomically(c.env.DB, currentOtpId, nowIso))) {
     return c.json({ error: '原邮箱验证码已被使用或已失效，请重新获取' }, 401);
   }
 
@@ -2652,10 +2698,9 @@ authRoutes.post('/deactivate', async (c) => {
     return c.json({ error: '官方系统账号不可停用' }, 403);
   }
 
-  const { entries } = await resolveVaultAccounts(c);
   const nowIso = new Date().toISOString();
 
-  await c.env.DB.batch([
+  return finalizeVaultAccountRemoval(c, user.id, [
     c.env.DB.prepare(
       `UPDATE users
        SET status = 'deactivated', deactivated_at = ?, updated_at = ?
@@ -2663,14 +2708,6 @@ authRoutes.post('/deactivate', async (c) => {
     ).bind(nowIso, nowIso, user.id),
     c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
   ]);
-
-  const vaultResult = applyVaultRemovalCookies(c, entries, user.id);
-
-  return c.json({
-    ok: true,
-    activeUser: vaultResult.activeUser,
-    accounts: vaultResult.accounts,
-  });
 });
 
 // --- Account Security Center: Permanent account deletion ---
@@ -2737,58 +2774,28 @@ authRoutes.post('/delete/confirm', async (c) => {
     );
   }
 
-  const totpFactor = await getUserTotpFactor(c.env.DB, user.id);
-  if (totpFactor && Number(totpFactor.enabled) === 1) {
-    const keyResult = resolveTotpEncryptionKey(c.env, c.req.url);
-    if (!keyResult.ok) {
-      return c.json({ error: keyResult.error }, 503);
-    }
-    const twoFactorCheck = await verifyUserSecondFactor({
-      db: c.env.DB,
-      userId: user.id,
-      encryptionKey: keyResult.key,
-      totpCode: recoveryCode ? undefined : totpCode,
-      recoveryCode: recoveryCode || undefined,
-      allowRecoveryCode: true,
-    });
-    if (!twoFactorCheck.ok) {
-      return c.json(
-        {
-          error:
-            twoFactorCheck.error ??
-            '当前账号已开启双因素认证，请输入 6 位动态口令或备用恢复码',
-        },
-        twoFactorCheck.status ?? 401,
-      );
-    }
+  const twoFactorError = await verifyOptionalSecondFactorOrResponse(
+    c,
+    user.id,
+    {
+      totpCode,
+      recoveryCode,
+    },
+  );
+  if (twoFactorError) {
+    return twoFactorError;
   }
 
   const nowIso = new Date().toISOString();
-  const consumeDeleteOtpRes = await c.env.DB.prepare(
-    `UPDATE email_otps
-     SET consumed = 1
-     WHERE id = ? AND consumed = 0 AND attempts < ? AND expires_at > ?`,
-  )
-    .bind(verifyResult.otpId, OTP_MAX_ATTEMPTS, nowIso)
-    .run();
   if (
-    !consumeDeleteOtpRes.meta.changes ||
-    consumeDeleteOtpRes.meta.changes < 1
+    !(await consumeEmailOtpAtomically(c.env.DB, verifyResult.otpId, nowIso))
   ) {
     return c.json({ error: '注销验证码已被使用或已失效，请重新获取' }, 401);
   }
 
-  const { entries } = await resolveVaultAccounts(c);
-
-  await c.env.DB.batch(
+  return finalizeVaultAccountRemoval(
+    c,
+    user.id,
     buildDeleteUserAccountStatements(c.env.DB, user.id, user.email, nowIso),
   );
-
-  const vaultResult = applyVaultRemovalCookies(c, entries, user.id);
-
-  return c.json({
-    ok: true,
-    activeUser: vaultResult.activeUser,
-    accounts: vaultResult.accounts,
-  });
 });
