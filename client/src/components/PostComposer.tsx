@@ -82,6 +82,7 @@ import {
   removePendingCloudDeleteId,
   type SavedPostDraft,
   savePostDraftToList,
+  summarizeThreadPostLengths,
   switchActivePostDraft,
   type ThreadPostDraftItem,
   writePostDraft,
@@ -3827,12 +3828,26 @@ export function PostComposer({
 
   const isAtImageLimit = images.length >= MAX_POST_IMAGES;
   const hasAnyEmptyThreadPost = threadPosts.some((p) => !p.content.trim());
-  const activeLengthInfo = computeThreadPostEffectiveLength(
-    content,
-    threadNumberOffset + safeActiveIndex + 1,
+  const threadLengthsSummary = summarizeThreadPostLengths({
+    posts: threadPosts,
+    activeIndex: safeActiveIndex,
+    threadNumberOffset,
     displayThreadTotal,
-    threadAutoNumber && showThreadControls,
-  );
+    autoNumberEnabled: threadAutoNumber && showThreadControls,
+  });
+  const activeLengthInfo =
+    threadLengthsSummary.items[safeActiveIndex] ??
+    computeThreadPostEffectiveLength(
+      content,
+      threadNumberOffset + safeActiveIndex + 1,
+      displayThreadTotal,
+      threadAutoNumber && showThreadControls,
+    );
+  const {
+    hasAnyOverLimitThreadPost,
+    firstOverLimitIndex,
+    firstCollapsedOverLimitIndex,
+  } = threadLengthsSummary;
 
   const renderCollapsedThreadCard = (
     item: ComposerPostItem,
@@ -3840,12 +3855,14 @@ export function PostComposer({
     hasNext: boolean,
   ) => {
     const displayNumber = threadNumberOffset + index + 1;
-    const itemLengthInfo = computeThreadPostEffectiveLength(
-      item.content,
-      displayNumber,
-      displayThreadTotal,
-      threadAutoNumber && showThreadControls,
-    );
+    const itemLengthInfo =
+      threadLengthsSummary.items[index] ??
+      computeThreadPostEffectiveLength(
+        item.content,
+        displayNumber,
+        displayThreadTotal,
+        threadAutoNumber && showThreadControls,
+      );
     return (
       <LazyMenuBoundary key={item.id} fallback={null}>
         <React.Suspense fallback={null}>
@@ -4543,7 +4560,7 @@ export function PostComposer({
 
                   <div
                     data-testid="composer-primary-toolbar"
-                    className="flex flex-nowrap items-center justify-between gap-1 sm:flex-wrap sm:gap-2"
+                    className="flex flex-wrap items-center justify-between gap-1 sm:gap-2"
                   >
                     <div className="flex min-w-0 items-center gap-0.5 sm:gap-1.5">
                       <input
@@ -4837,28 +4854,6 @@ export function PostComposer({
                         </button>
                       )}
 
-                      {(!showThreadControls ||
-                        content.length > 0 ||
-                        activeLengthInfo.exceedsLimit) && (
-                        <span
-                          data-testid="composer-char-count"
-                          className={cn(
-                            'hidden text-[11px] tabular-nums sm:inline',
-                            activeLengthInfo.exceedsLimit
-                              ? 'font-semibold text-danger-fg'
-                              : 'text-ink-muted',
-                          )}
-                          title={
-                            activeLengthInfo.applied
-                              ? `含自动编号「${activeLengthInfo.suffix}」共 ${activeLengthInfo.effectiveLength} 字`
-                              : undefined
-                          }
-                        >
-                          {activeLengthInfo.effectiveLength}/
-                          {MAX_DRAFT_CONTENT_LENGTH}
-                          {activeLengthInfo.applied ? '（含编号）' : ''}
-                        </span>
-                      )}
                       {onCancel && (
                         <Button
                           type="button"
@@ -4879,7 +4874,13 @@ export function PostComposer({
                           submitting ||
                           uploadingImages ||
                           hasFailedImages ||
-                          hasAnyEmptyThreadPost
+                          hasAnyEmptyThreadPost ||
+                          hasAnyOverLimitThreadPost
+                        }
+                        title={
+                          hasAnyOverLimitThreadPost
+                            ? `第 ${threadNumberOffset + firstOverLimitIndex + 1} 条动态超出 ${MAX_DRAFT_CONTENT_LENGTH} 字上限`
+                            : undefined
                         }
                         className={cn(
                           'whitespace-nowrap',
@@ -4899,6 +4900,8 @@ export function PostComposer({
                           </>
                         ) : hasFailedImages ? (
                           '请先处理失败图片'
+                        ) : hasAnyOverLimitThreadPost ? (
+                          '内容超出字数上限'
                         ) : scheduleEnabled ? (
                           editingScheduledId ? (
                             '保存预约'
@@ -4915,6 +4918,61 @@ export function PostComposer({
                       </Button>
                     </div>
                   </div>
+
+                  {(!showThreadControls ||
+                    content.length > 0 ||
+                    (threadAutoNumber && showThreadControls) ||
+                    hasAnyOverLimitThreadPost) && (
+                    <div
+                      data-testid="composer-length-status-bar"
+                      className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px]"
+                    >
+                      {firstCollapsedOverLimitIndex !== -1 && (
+                        <button
+                          type="button"
+                          data-testid="composer-over-limit-jump-button"
+                          onClick={() =>
+                            handleFocusThreadPost(firstCollapsedOverLimitIndex)
+                          }
+                          className="inline-flex items-center gap-1 rounded-full border border-danger-border/60 bg-danger-soft/70 px-2 py-0.5 text-[11px] font-semibold text-danger-fg transition hover:bg-danger-soft"
+                        >
+                          <AlertTriangle className="h-3 w-3 shrink-0" />
+                          <span>
+                            第{' '}
+                            {threadNumberOffset +
+                              firstCollapsedOverLimitIndex +
+                              1}{' '}
+                            条超限，去修改
+                          </span>
+                        </button>
+                      )}
+                      <span
+                        data-testid="composer-char-count"
+                        className={cn(
+                          'ml-auto inline-flex items-center gap-1 tabular-nums',
+                          activeLengthInfo.exceedsLimit
+                            ? 'font-semibold text-danger-fg'
+                            : 'text-ink-muted',
+                        )}
+                        title={
+                          activeLengthInfo.applied
+                            ? `含自动编号「${activeLengthInfo.suffix}」共 ${activeLengthInfo.effectiveLength} 字`
+                            : undefined
+                        }
+                      >
+                        <span>
+                          {activeLengthInfo.effectiveLength}/
+                          {MAX_DRAFT_CONTENT_LENGTH}
+                          {activeLengthInfo.applied ? '（含编号）' : ''}
+                        </span>
+                        {activeLengthInfo.exceedsLimit && (
+                          <span className="rounded bg-danger-soft px-1 py-0.5 text-[10px] font-semibold leading-none text-danger-fg">
+                            超限
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  )}
 
                   {publishSettingsOpen && (
                     <LazyMenuBoundary

@@ -631,3 +631,49 @@ export function computeThreadPostEffectiveLength(
     exceedsLimit: effectiveLength > maxLength,
   };
 }
+
+export interface ThreadPostLengthsSummary {
+  items: ThreadPostEffectiveLengthInfo[];
+  hasAnyOverLimitThreadPost: boolean;
+  firstOverLimitIndex: number;
+  firstCollapsedOverLimitIndex: number;
+}
+
+export function summarizeThreadPostLengths(params: {
+  posts: ReadonlyArray<{ content: string }>;
+  activeIndex: number;
+  threadNumberOffset: number;
+  displayThreadTotal: number;
+  autoNumberEnabled: boolean;
+  maxLength?: number;
+}): ThreadPostLengthsSummary {
+  const {
+    posts,
+    activeIndex,
+    threadNumberOffset,
+    displayThreadTotal,
+    autoNumberEnabled,
+    maxLength = MAX_DRAFT_CONTENT_LENGTH,
+  } = params;
+
+  const items = posts.map((item, index) =>
+    computeThreadPostEffectiveLength(
+      item.content,
+      threadNumberOffset + index + 1,
+      displayThreadTotal,
+      autoNumberEnabled,
+      maxLength,
+    ),
+  );
+  const firstOverLimitIndex = items.findIndex((info) => info.exceedsLimit);
+  const firstCollapsedOverLimitIndex = items.findIndex(
+    (info, index) => index !== activeIndex && info.exceedsLimit,
+  );
+
+  return {
+    items,
+    hasAnyOverLimitThreadPost: firstOverLimitIndex !== -1,
+    firstOverLimitIndex,
+    firstCollapsedOverLimitIndex,
+  };
+}
