@@ -53,6 +53,7 @@
     "tests/following-feed-preferences-ui.test.ts",
     "tests/hidden-posts-ui.test.ts",
     "tests/inline-bookmark-collection-picker-ui.test.ts",
+    "tests/inline-comment-edit-guard.test.ts",
     "tests/lazy-boundaries.test.ts",
     "tests/link-preview-ui.test.ts",
     "tests/list-filter-reset-and-race-guards.test.ts",
