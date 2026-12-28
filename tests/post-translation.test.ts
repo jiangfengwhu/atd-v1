@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
@@ -421,6 +425,74 @@ describe('POST /api/posts/:id/translate D1 cache, providers, permissions, rate l
     };
   }
 
+  function createTracingDb(rawDb: D1Database) {
+    const queries: string[] = [];
+    let roundTrips = 0;
+    const stmtSql = new WeakMap<D1PreparedStatement, string>();
+
+    const wrapStmt = (
+      stmt: D1PreparedStatement,
+      sql: string,
+    ): D1PreparedStatement => {
+      const proxy = new Proxy(stmt, {
+        get(target, prop, receiver) {
+          if (prop === 'bind') {
+            return (...params: unknown[]) =>
+              wrapStmt(target.bind(...params), sql);
+          }
+          if (prop === 'first' || prop === 'all' || prop === 'run') {
+            return async (...args: unknown[]) => {
+              roundTrips += 1;
+              queries.push(sql);
+              return (target[prop] as (...a: unknown[]) => Promise<unknown>)(
+                ...args,
+              );
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      stmtSql.set(proxy, sql);
+      return proxy;
+    };
+
+    const tracedDb = new Proxy(rawDb, {
+      get(target, prop, receiver) {
+        if (prop === 'prepare') {
+          return (sql: string) => wrapStmt(target.prepare(sql), sql);
+        }
+        if (prop === 'batch') {
+          return async <T = unknown>(
+            stmts: D1PreparedStatement[],
+          ): Promise<D1Result<T>[]> => {
+            roundTrips += 1;
+            for (const stmt of stmts) {
+              queries.push(stmtSql.get(stmt) ?? '<unknown>');
+            }
+            return target.batch<T>(stmts);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    return {
+      db: tracedDb,
+      get roundTrips() {
+        return roundTrips;
+      },
+      get queries() {
+        return queries;
+      },
+      reset() {
+        roundTrips = 0;
+        queries.length = 0;
+      },
+    };
+  }
+
   it('returns 503 with clear Chinese message when no translation provider is configured', async () => {
     const res = await app.fetch(
       new Request(`http://localhost/api/posts/${publicPostId}/translate`, {
@@ -800,5 +872,280 @@ describe('POST /api/posts/:id/translate D1 cache, providers, permissions, rate l
       .bind(deletePostId)
       .first<{ cnt: number }>();
     assert.equal(afterCount?.cnt ?? 0, 0);
+  });
+
+  it('bounds D1 round-trips on cache hits, permission denials, edits, and cold misses', async () => {
+    const traced = createTracingDb(db);
+    let aiCalls = 0;
+    const mockAi: WorkersAiBinding = {
+      async run(_model, inputs) {
+        aiCalls += 1;
+        return {
+          translated_text: `AI(${aiCalls}): ${String(inputs.text ?? '')}`,
+        };
+      },
+    };
+
+    // 1. Authenticated public post cache hit: 2 D1 round-trips (session + merged post/block/visibility/cache)
+    traced.reset();
+    const publicHitRes = await app.fetch(
+      new Request(`http://localhost/api/posts/${publicPostId}/translate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `${USER_SESSION_COOKIE}=${followerToken}`,
+        },
+        body: JSON.stringify({ targetLang: 'zh' }),
+      }),
+      makeEnv({ DB: traced.db, AI: mockAi }),
+    );
+    assert.equal(publicHitRes.status, 200);
+    const publicHit = (await publicHitRes.json()) as {
+      cached: boolean;
+      translatedContent: string;
+    };
+    assert.equal(publicHit.cached, true);
+    assert.equal(aiCalls, 0);
+    assert.equal(traced.roundTrips, 2);
+
+    // 2. Unauthenticated guest public post cache hit: 1 D1 round-trip, no viewer-dependent subqueries
+    traced.reset();
+    const guestHitRes = await app.fetch(
+      new Request(`http://localhost/api/posts/${publicPostId}/translate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetLang: 'zh' }),
+      }),
+      makeEnv({ DB: traced.db, AI: mockAi }),
+    );
+    assert.equal(guestHitRes.status, 200);
+    const guestHit = (await guestHitRes.json()) as {
+      cached: boolean;
+      translatedContent: string;
+    };
+    assert.equal(guestHit.cached, true);
+    assert.equal(guestHit.translatedContent, publicHit.translatedContent);
+    assert.equal(aiCalls, 0);
+    assert.equal(traced.roundTrips, 1);
+    assert.equal(traced.queries.length, 1);
+    assert.equal(traced.queries[0]?.includes('user_blocks'), false);
+    assert.equal(traced.queries[0]?.includes('user_follows'), false);
+    assert.equal(traced.queries[0]?.includes('post_mentions'), false);
+
+    // 3. Followers-only post cache hit (follower): 2 D1 round-trips
+    traced.reset();
+    const followersHitRes = await app.fetch(
+      new Request(`http://localhost/api/posts/${followersPostId}/translate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `${USER_SESSION_COOKIE}=${followerToken}`,
+        },
+        body: JSON.stringify({ targetLang: 'zh' }),
+      }),
+      makeEnv({ DB: traced.db, AI: mockAi }),
+    );
+    assert.equal(followersHitRes.status, 200);
+    const followersHit = (await followersHitRes.json()) as { cached: boolean };
+    assert.equal(followersHit.cached, true);
+    assert.equal(aiCalls, 0);
+    assert.equal(traced.roundTrips, 2);
+
+    // 4. Followers-only post cache hit via post_mentions (non-follower mentioned user): 2 D1 round-trips
+    await db
+      .prepare(
+        `INSERT INTO post_mentions (post_id, mentioned_user_id, created_at)
+         VALUES (?, ?, ?)`,
+      )
+      .bind(followersPostId, strangerId, now)
+      .run();
+    try {
+      traced.reset();
+      const mentionedHitRes = await app.fetch(
+        new Request(`http://localhost/api/posts/${followersPostId}/translate`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: `${USER_SESSION_COOKIE}=${strangerToken}`,
+          },
+          body: JSON.stringify({ targetLang: 'zh' }),
+        }),
+        makeEnv({ DB: traced.db, AI: mockAi }),
+      );
+      assert.equal(mentionedHitRes.status, 200);
+      const mentionedHit = (await mentionedHitRes.json()) as {
+        cached: boolean;
+      };
+      assert.equal(mentionedHit.cached, true);
+      assert.equal(aiCalls, 0);
+      assert.equal(traced.roundTrips, 2);
+    } finally {
+      await db
+        .prepare(
+          'DELETE FROM post_mentions WHERE post_id = ? AND mentioned_user_id = ?',
+        )
+        .bind(followersPostId, strangerId)
+        .run();
+    }
+
+    // 5. Blocked user denied with 404 in 2 D1 round-trips
+    traced.reset();
+    const blockedRes = await app.fetch(
+      new Request(`http://localhost/api/posts/${publicPostId}/translate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `${USER_SESSION_COOKIE}=${blockedToken}`,
+        },
+        body: JSON.stringify({ targetLang: 'zh' }),
+      }),
+      makeEnv({ DB: traced.db, AI: mockAi }),
+    );
+    assert.equal(blockedRes.status, 404);
+    assert.equal(aiCalls, 0);
+    assert.equal(traced.roundTrips, 2);
+
+    // 6. Unauthorized non-follower denied on followers-only post with 404 in 2 D1 round-trips
+    traced.reset();
+    const unauthorizedRes = await app.fetch(
+      new Request(`http://localhost/api/posts/${followersPostId}/translate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `${USER_SESSION_COOKIE}=${strangerToken}`,
+        },
+        body: JSON.stringify({ targetLang: 'zh' }),
+      }),
+      makeEnv({ DB: traced.db, AI: mockAi }),
+    );
+    assert.equal(unauthorizedRes.status, 404);
+    assert.equal(aiCalls, 0);
+    assert.equal(traced.roundTrips, 2);
+
+    // 7. Guest denied on followers-only post with 404 in 1 D1 round-trip
+    traced.reset();
+    const guestFollowersRes = await app.fetch(
+      new Request(`http://localhost/api/posts/${followersPostId}/translate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetLang: 'zh' }),
+      }),
+      makeEnv({ DB: traced.db, AI: mockAi }),
+    );
+    assert.equal(guestFollowersRes.status, 404);
+    assert.equal(aiCalls, 0);
+    assert.equal(traced.roundTrips, 1);
+
+    // 8. Edited post content_hash mismatch fallback:
+    //    (a) Revert post content back to original V1 while V2 is the latest post_translations row.
+    //        Preloaded row has V2 hash != V1 hash -> falls back to exact lookup and hits V1 cache.
+    const originalV1Content =
+      'Building #AI apps with @dev_team at https://cloudflare.com/workers';
+    await db
+      .prepare('UPDATE posts SET content = ?, updated_at = ? WHERE id = ?')
+      .bind(originalV1Content, '2026-06-15T12:00:00.000Z', publicPostId)
+      .run();
+
+    traced.reset();
+    const revertedHitRes = await app.fetch(
+      new Request(`http://localhost/api/posts/${publicPostId}/translate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `${USER_SESSION_COOKIE}=${followerToken}`,
+        },
+        body: JSON.stringify({ targetLang: 'zh' }),
+      }),
+      makeEnv({ DB: traced.db, AI: mockAi }),
+    );
+    assert.equal(revertedHitRes.status, 200);
+    const revertedHit = (await revertedHitRes.json()) as {
+      cached: boolean;
+      translatedContent: string;
+    };
+    assert.equal(revertedHit.cached, true);
+    assert.match(revertedHit.translatedContent, /正在构建/);
+    assert.equal(aiCalls, 0);
+    // 1 session + 1 merged lookup + 1 exact content_hash fallback
+    assert.equal(traced.roundTrips, 3);
+
+    //    (b) Edit post to brand-new V3 content -> mismatch fallback misses and invokes AI
+    await db
+      .prepare('UPDATE posts SET content = ?, updated_at = ? WHERE id = ?')
+      .bind(
+        'Fresh third revision with #WorkersD1',
+        '2026-06-15T13:00:00.000Z',
+        publicPostId,
+      )
+      .run();
+
+    traced.reset();
+    const editedMissRes = await app.fetch(
+      new Request(`http://localhost/api/posts/${publicPostId}/translate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `${USER_SESSION_COOKIE}=${followerToken}`,
+        },
+        body: JSON.stringify({ targetLang: 'zh' }),
+      }),
+      makeEnv({ DB: traced.db, AI: mockAi }),
+    );
+    assert.equal(editedMissRes.status, 200);
+    const editedMiss = (await editedMissRes.json()) as {
+      cached: boolean;
+      translatedContent: string;
+    };
+    assert.equal(editedMiss.cached, false);
+    assert.match(editedMiss.translatedContent, /#WorkersD1/);
+    assert.equal(aiCalls, 1);
+
+    // 9. Cold cache miss for a never-translated targetLang skips redundant post_translations SELECT
+    traced.reset();
+    const coldMissRes = await app.fetch(
+      new Request(`http://localhost/api/posts/${publicPostId}/translate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `${USER_SESSION_COOKIE}=${followerToken}`,
+        },
+        body: JSON.stringify({ targetLang: 'ja' }),
+      }),
+      makeEnv({ DB: traced.db, AI: mockAi }),
+    );
+    assert.equal(coldMissRes.status, 200);
+    const coldMiss = (await coldMissRes.json()) as {
+      cached: boolean;
+      targetLang: string;
+    };
+    assert.equal(coldMiss.cached, false);
+    assert.equal(coldMiss.targetLang, 'ja');
+    assert.equal(aiCalls, 2);
+    // Must not execute a standalone SELECT ... FROM post_translations when preloadedCache is null
+    assert.equal(
+      traced.queries.some((sql) =>
+        /SELECT\s+source_lang,\s*target_lang,\s*translated_content/i.test(sql),
+      ),
+      false,
+    );
+
+    // Follow-up request for 'ja' hits cache in 2 D1 round-trips
+    traced.reset();
+    const warmJaHitRes = await app.fetch(
+      new Request(`http://localhost/api/posts/${publicPostId}/translate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `${USER_SESSION_COOKIE}=${followerToken}`,
+        },
+        body: JSON.stringify({ targetLang: 'ja' }),
+      }),
+      makeEnv({ DB: traced.db, AI: mockAi }),
+    );
+    assert.equal(warmJaHitRes.status, 200);
+    const warmJaHit = (await warmJaHitRes.json()) as { cached: boolean };
+    assert.equal(warmJaHit.cached, true);
+    assert.equal(aiCalls, 2);
+    assert.equal(traced.roundTrips, 2);
   });
 });

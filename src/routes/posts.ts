@@ -128,6 +128,7 @@ import {
 } from '../lib/post-tags';
 import {
   buildTranslationRateLimitActorKey,
+  type PreloadedCachedTranslationRow,
   resolveTargetLanguage,
   translatePostRecord,
 } from '../lib/post-translation';
@@ -186,6 +187,7 @@ import {
 import {
   buildActiveMutedWordsStatement,
   buildAuthorVisibilityFilter,
+  buildBidirectionalBlockFilter,
   buildCommentMutedWordsFilter,
   buildHasBlockBetweenStatement,
   buildHiddenPostFilter,
@@ -9161,43 +9163,132 @@ postRoutes.post('/:id/translate', async (c) => {
     return c.json({ error: resolvedTarget.error }, 400);
   }
 
-  const post = await c.env.DB.prepare(
-    `SELECT id, author_id, content, language, COALESCE(visibility, 'public') AS visibility
-     FROM posts
-     WHERE id = ?
-     LIMIT 1`,
-  )
-    .bind(postId)
-    .first<{
-      id: string;
-      author_id: string;
-      content: string;
-      language: string | null;
-      visibility: string;
-    }>();
+  type TranslatePostLookupRow = {
+    id: string;
+    author_id: string;
+    content: string;
+    language: string | null;
+    visibility: string;
+    is_blocked: number;
+    viewer_follows_author: number;
+    viewer_is_mentioned: number;
+    cached_content_hash: string | null;
+    cached_source_lang: string | null;
+    cached_target_lang: string | null;
+    cached_translated_content: string | null;
+    cached_provider: string | null;
+    cached_updated_at: string | null;
+  };
+
+  let post: TranslatePostLookupRow | null;
+  if (viewerId) {
+    const blockFilter = buildBidirectionalBlockFilter('p.author_id', viewerId);
+    post = await c.env.DB.prepare(
+      `SELECT
+         p.id,
+         p.author_id,
+         p.content,
+         p.language,
+         COALESCE(p.visibility, 'public') AS visibility,
+         CASE
+           WHEN p.author_id != ? AND NOT (${blockFilter.clauses.join(' AND ')}) THEN 1
+           ELSE 0
+         END AS is_blocked,
+         CASE
+           WHEN p.visibility = 'followers' AND p.author_id != ? THEN EXISTS(
+             SELECT 1 FROM user_follows uf
+             WHERE uf.follower_id = ? AND uf.following_id = p.author_id
+           )
+           ELSE 0
+         END AS viewer_follows_author,
+         CASE
+           WHEN p.visibility = 'followers' AND p.author_id != ? THEN EXISTS(
+             SELECT 1 FROM post_mentions pm
+             WHERE pm.post_id = p.id AND pm.mentioned_user_id = ?
+           )
+           ELSE 0
+         END AS viewer_is_mentioned,
+         pt.content_hash AS cached_content_hash,
+         pt.source_lang AS cached_source_lang,
+         pt.target_lang AS cached_target_lang,
+         pt.translated_content AS cached_translated_content,
+         pt.provider AS cached_provider,
+         pt.updated_at AS cached_updated_at
+       FROM posts p
+       LEFT JOIN post_translations pt
+         ON pt.id = (
+           SELECT pt2.id
+           FROM post_translations pt2
+           WHERE pt2.post_id = p.id AND pt2.target_lang = ?
+           ORDER BY pt2.updated_at DESC, pt2.rowid DESC
+           LIMIT 1
+         )
+       WHERE p.id = ?
+       LIMIT 1`,
+    )
+      .bind(
+        viewerId,
+        ...blockFilter.params,
+        viewerId,
+        viewerId,
+        viewerId,
+        viewerId,
+        resolvedTarget.targetLang,
+        postId,
+      )
+      .first<TranslatePostLookupRow>();
+  } else {
+    post = await c.env.DB.prepare(
+      `SELECT
+         p.id,
+         p.author_id,
+         p.content,
+         p.language,
+         COALESCE(p.visibility, 'public') AS visibility,
+         0 AS is_blocked,
+         0 AS viewer_follows_author,
+         0 AS viewer_is_mentioned,
+         pt.content_hash AS cached_content_hash,
+         pt.source_lang AS cached_source_lang,
+         pt.target_lang AS cached_target_lang,
+         pt.translated_content AS cached_translated_content,
+         pt.provider AS cached_provider,
+         pt.updated_at AS cached_updated_at
+       FROM posts p
+       LEFT JOIN post_translations pt
+         ON pt.id = (
+           SELECT pt2.id
+           FROM post_translations pt2
+           WHERE pt2.post_id = p.id AND pt2.target_lang = ?
+           ORDER BY pt2.updated_at DESC, pt2.rowid DESC
+           LIMIT 1
+         )
+       WHERE p.id = ?
+       LIMIT 1`,
+    )
+      .bind(resolvedTarget.targetLang, postId)
+      .first<TranslatePostLookupRow>();
+  }
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
   }
 
-  if (viewerId && viewerId !== post.author_id) {
-    const blocked = await hasBlockBetween(c.env.DB, viewerId, post.author_id);
-    if (blocked) {
-      return c.json({ error: '帖子不存在' }, 404);
-    }
+  if (viewerId && viewerId !== post.author_id && post.is_blocked) {
+    return c.json({ error: '帖子不存在' }, 404);
   }
 
   const visibility = normalizePostVisibility(post.visibility);
-  if (visibility === 'followers') {
-    const canView = await checkPostViewAccess(c.env.DB, {
-      postId: post.id,
-      postAuthorId: post.author_id,
+  if (
+    !canViewPostVisibility({
       visibility,
+      postAuthorId: post.author_id,
       viewerId,
-    });
-    if (!canView) {
-      return c.json({ error: '帖子不存在' }, 404);
-    }
+      viewerFollowsAuthor: Boolean(post.viewer_follows_author),
+      viewerIsMentioned: Boolean(post.viewer_is_mentioned),
+    })
+  ) {
+    return c.json({ error: '帖子不存在' }, 404);
   }
 
   if (!post.content || !post.content.trim()) {
@@ -9211,6 +9302,22 @@ postRoutes.post('/:id/translate', async (c) => {
     clientIp: cfConnectingIp || forwardedFor || null,
   });
 
+  const preloadedCache: PreloadedCachedTranslationRow | null =
+    post.cached_content_hash !== null &&
+    post.cached_target_lang !== null &&
+    post.cached_translated_content !== null &&
+    post.cached_provider !== null &&
+    post.cached_updated_at !== null
+      ? {
+          content_hash: post.cached_content_hash,
+          source_lang: post.cached_source_lang,
+          target_lang: post.cached_target_lang,
+          translated_content: post.cached_translated_content,
+          provider: post.cached_provider,
+          updated_at: post.cached_updated_at,
+        }
+      : null;
+
   const result = await translatePostRecord({
     env: c.env,
     postId: post.id,
@@ -9218,6 +9325,7 @@ postRoutes.post('/:id/translate', async (c) => {
     sourceLang: normalizeLanguageCode(post.language),
     targetLang: resolvedTarget.targetLang,
     actorKey,
+    preloadedCache,
   });
 
   if (!result.ok) {
