@@ -613,39 +613,74 @@ function parseUrlOrNull(raw: string | URL, base?: string): URL | null {
   }
 }
 
-/**
- * Fetches an external HTML document with SSRF/DoH protection, manual redirect
- * tracking (default max 3 hops), timeout stream cancellation, and exact byte-capped
- * UTF-8 streaming decode.
- */
-export async function fetchSafeExternalHtml(
+type ExternalFetchStreamReader = { cancel: () => Promise<void> };
+
+interface ExternalFetchReaderState {
+  activeReader: ExternalFetchStreamReader | null;
+  responseBody: Response['body'];
+}
+
+type ExternalFetchScopeFailureReason =
+  'blocked_or_unsupported_url' | 'dns_error' | 'timeout' | 'network_error';
+
+interface ExternalFetchScopeContext {
+  initialParsed: URL;
+  signal: AbortSignal;
+  readerState: ExternalFetchReaderState;
+  fetchImpl: typeof fetch;
+  verifiedHosts: Set<string>;
+  pendingDnsChecks?: Map<string, Promise<void>>;
+}
+
+type ExecuteSafeRedirectFetchResult =
+  | {
+      ok: true;
+      res: Response;
+      finalUrl: string;
+      finalParsed: URL;
+    }
+  | {
+      ok: false;
+      reason: 'blocked_or_unsupported_url' | 'redirect_error';
+    };
+
+async function runWithExternalFetchScope<
+  TResult extends
+    | { ok: true }
+    | { ok: false; reason: ExternalFetchScopeFailureReason | string },
+>(
   initialUrl: string | URL,
-  options: FetchSafeExternalHtmlOptions,
-): Promise<FetchSafeExternalHtmlResult> {
-  const httpsOnly = options.httpsOnly ?? false;
-  const allowEmptyContentType = options.allowEmptyContentType ?? false;
+  options: {
+    timeoutMs: number;
+    httpsOnly: boolean;
+    fetchImpl?: typeof fetch;
+    signal?: AbortSignal;
+    verifiedHosts?: Set<string>;
+    pendingDnsChecks?: Map<string, Promise<void>>;
+    label: string;
+  },
+  executor: (context: ExternalFetchScopeContext) => Promise<TResult>,
+): Promise<TResult | { ok: false; reason: ExternalFetchScopeFailureReason }> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const externalSignal = options.signal;
 
   const initialParsed = parseUrlOrNull(initialUrl);
-  if (!initialParsed || !isAllowedPublicHttpUrl(initialParsed, { httpsOnly })) {
+  if (
+    !initialParsed ||
+    !isAllowedPublicHttpUrl(initialParsed, { httpsOnly: options.httpsOnly })
+  ) {
     return { ok: false, reason: 'blocked_or_unsupported_url' };
   }
   if (externalSignal?.aborted) {
     return { ok: false, reason: 'timeout' };
   }
 
-  const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_EXTERNAL_REDIRECTS;
-  const accept = options.accept ?? DEFAULT_EXTERNAL_HTML_ACCEPT;
-  const allowedContentTypes =
-    options.allowedContentTypes ?? DEFAULT_ALLOWED_HTML_CONTENT_TYPES;
-
   const controller = new AbortController();
   const signal = controller.signal;
-  const readerState: {
-    activeReader: { cancel: () => Promise<void> } | null;
-    responseBody: Response['body'];
-  } = { activeReader: null, responseBody: null };
+  const readerState: ExternalFetchReaderState = {
+    activeReader: null,
+    responseBody: null,
+  };
 
   const cancelActiveStream = () => {
     if (readerState.activeReader) {
@@ -656,122 +691,27 @@ export async function fetchSafeExternalHtml(
   };
   const onExternalAbort = () => {
     controller.abort(
-      externalSignal?.reason ?? new Error('External HTML fetch aborted'),
+      externalSignal?.reason ?? new Error(`${options.label} aborted`),
     );
   };
   externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
   signal.addEventListener('abort', cancelActiveStream, { once: true });
   const timeoutId = setTimeout(() => {
-    controller.abort(new Error('External HTML fetch timed out'));
+    controller.abort(new Error(`${options.label} timed out`));
   }, options.timeoutMs);
 
+  const verifiedHosts = options.verifiedHosts ?? new Set<string>();
+  const pendingDnsChecks = options.pendingDnsChecks;
+
   try {
-    let currentParsed = initialParsed;
-    let currentUrl = initialParsed.toString();
-    const visitedUrls = new Set<string>([currentUrl]);
-    const verifiedHosts = options.verifiedHosts ?? new Set<string>();
-    const pendingDnsChecks = options.pendingDnsChecks;
-
-    let res: Response | null = null;
-    for (let hop = 0; hop <= maxRedirects; hop++) {
-      if (!isAllowedPublicHttpUrl(currentParsed, { httpsOnly })) {
-        return { ok: false, reason: 'blocked_or_unsupported_url' };
-      }
-
-      await assertPublicDnsHost(
-        currentParsed.hostname,
-        signal,
-        verifiedHosts,
-        pendingDnsChecks,
-        fetchImpl,
-      );
-
-      const hopRes = await fetchImpl(currentUrl, {
-        method: 'GET',
-        redirect: 'manual',
-        signal,
-        headers: { 'User-Agent': options.userAgent, Accept: accept },
-      });
-      readerState.responseBody = hopRes.body;
-
-      // Defense-in-depth: validate response URL if populated by runtime/mock
-      if (hopRes.url) {
-        const resUrlParsed = parseUrlOrNull(hopRes.url);
-        if (
-          !resUrlParsed ||
-          !isAllowedPublicHttpUrl(resUrlParsed, { httpsOnly })
-        ) {
-          await hopRes.body?.cancel().catch(() => {});
-          return { ok: false, reason: 'blocked_or_unsupported_url' };
-        }
-      }
-
-      if (hopRes.status >= 300 && hopRes.status < 400) {
-        await hopRes.body?.cancel().catch(() => {});
-        readerState.responseBody = null;
-
-        if (hop >= maxRedirects) return { ok: false, reason: 'redirect_error' };
-        const location = hopRes.headers.get('location')?.trim();
-        if (!location) return { ok: false, reason: 'redirect_error' };
-
-        const nextParsed = parseUrlOrNull(location, currentUrl);
-        if (!nextParsed) return { ok: false, reason: 'redirect_error' };
-        if (!isAllowedPublicHttpUrl(nextParsed, { httpsOnly })) {
-          return { ok: false, reason: 'blocked_or_unsupported_url' };
-        }
-
-        const nextUrl = nextParsed.toString();
-        if (visitedUrls.has(nextUrl)) {
-          return { ok: false, reason: 'redirect_error' };
-        }
-
-        visitedUrls.add(nextUrl);
-        currentParsed = nextParsed;
-        currentUrl = nextUrl;
-        continue;
-      }
-
-      res = hopRes;
-      break;
-    }
-
-    if (!res) return { ok: false, reason: 'redirect_error' };
-
-    const finalUrl = res.url || currentUrl;
-    const finalParsed = parseUrlOrNull(finalUrl);
-    if (!finalParsed || !isAllowedPublicHttpUrl(finalParsed, { httpsOnly })) {
-      await res.body?.cancel().catch(() => {});
-      return { ok: false, reason: 'blocked_or_unsupported_url' };
-    }
-
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      return { ok: false, reason: 'http_error', httpStatus: res.status };
-    }
-
-    const contentType = (res.headers.get('content-type') || '')
-      .trim()
-      .toLowerCase();
-    const contentTypeAllowed =
-      (allowEmptyContentType && contentType === '') ||
-      allowedContentTypes.some((ct) => contentType.includes(ct));
-    if (!contentTypeAllowed) {
-      await res.body?.cancel().catch(() => {});
-      return { ok: false, reason: 'non_html' };
-    }
-
-    const html = await readHtmlWithLimit(
-      res,
-      options.maxBytes,
+    return await executor({
+      initialParsed,
       signal,
-      (reader) => {
-        readerState.activeReader = reader;
-      },
-      finalUrl,
-      options.stopWhen,
-    );
-
-    return { ok: true, html, finalUrl, finalParsed, verifiedHosts };
+      readerState,
+      fetchImpl,
+      verifiedHosts,
+      pendingDnsChecks,
+    });
   } catch (err) {
     if (signal.aborted) return { ok: false, reason: 'timeout' };
     if (err instanceof BlockedExternalHostError) {
@@ -789,11 +729,196 @@ export async function fetchSafeExternalHtml(
   }
 }
 
+async function executeSafeRedirectFetch(params: {
+  initialParsed: URL;
+  headers: Record<string, string>;
+  httpsOnly: boolean;
+  maxRedirects: number;
+  signal: AbortSignal;
+  readerState: ExternalFetchReaderState;
+  verifiedHosts: Set<string>;
+  pendingDnsChecks?: Map<string, Promise<void>>;
+  fetchImpl: typeof fetch;
+}): Promise<ExecuteSafeRedirectFetchResult> {
+  const {
+    initialParsed,
+    headers,
+    httpsOnly,
+    maxRedirects,
+    signal,
+    readerState,
+    verifiedHosts,
+    pendingDnsChecks,
+    fetchImpl,
+  } = params;
+
+  let currentParsed = initialParsed;
+  let currentUrl = initialParsed.toString();
+  const visitedUrls = new Set<string>([currentUrl]);
+
+  let res: Response | null = null;
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    if (!isAllowedPublicHttpUrl(currentParsed, { httpsOnly })) {
+      return { ok: false, reason: 'blocked_or_unsupported_url' };
+    }
+
+    await assertPublicDnsHost(
+      currentParsed.hostname,
+      signal,
+      verifiedHosts,
+      pendingDnsChecks,
+      fetchImpl,
+    );
+
+    const hopRes = await fetchImpl(currentUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      signal,
+      headers,
+    });
+    readerState.responseBody = hopRes.body;
+
+    // Defense-in-depth: validate response URL if populated by runtime/mock
+    if (hopRes.url) {
+      const resUrlParsed = parseUrlOrNull(hopRes.url);
+      if (
+        !resUrlParsed ||
+        !isAllowedPublicHttpUrl(resUrlParsed, { httpsOnly })
+      ) {
+        await hopRes.body?.cancel().catch(() => {});
+        return { ok: false, reason: 'blocked_or_unsupported_url' };
+      }
+    }
+
+    if (hopRes.status >= 300 && hopRes.status < 400) {
+      await hopRes.body?.cancel().catch(() => {});
+      readerState.responseBody = null;
+
+      if (hop >= maxRedirects) return { ok: false, reason: 'redirect_error' };
+      const location = hopRes.headers.get('location')?.trim();
+      if (!location) return { ok: false, reason: 'redirect_error' };
+
+      const nextParsed = parseUrlOrNull(location, currentUrl);
+      if (!nextParsed) return { ok: false, reason: 'redirect_error' };
+      if (!isAllowedPublicHttpUrl(nextParsed, { httpsOnly })) {
+        return { ok: false, reason: 'blocked_or_unsupported_url' };
+      }
+
+      const nextUrl = nextParsed.toString();
+      if (visitedUrls.has(nextUrl)) {
+        return { ok: false, reason: 'redirect_error' };
+      }
+
+      visitedUrls.add(nextUrl);
+      currentParsed = nextParsed;
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    res = hopRes;
+    break;
+  }
+
+  if (!res) return { ok: false, reason: 'redirect_error' };
+
+  const finalUrl = res.url || currentUrl;
+  const finalParsed = parseUrlOrNull(finalUrl);
+  if (!finalParsed || !isAllowedPublicHttpUrl(finalParsed, { httpsOnly })) {
+    await res.body?.cancel().catch(() => {});
+    return { ok: false, reason: 'blocked_or_unsupported_url' };
+  }
+
+  return { ok: true, res, finalUrl, finalParsed };
+}
+
+/**
+ * Fetches an external HTML document with SSRF/DoH protection, manual redirect
+ * tracking (default max 3 hops), timeout stream cancellation, and exact byte-capped
+ * UTF-8 streaming decode.
+ */
+export async function fetchSafeExternalHtml(
+  initialUrl: string | URL,
+  options: FetchSafeExternalHtmlOptions,
+): Promise<FetchSafeExternalHtmlResult> {
+  const httpsOnly = options.httpsOnly ?? false;
+  const allowEmptyContentType = options.allowEmptyContentType ?? false;
+  const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_EXTERNAL_REDIRECTS;
+  const accept = options.accept ?? DEFAULT_EXTERNAL_HTML_ACCEPT;
+  const allowedContentTypes =
+    options.allowedContentTypes ?? DEFAULT_ALLOWED_HTML_CONTENT_TYPES;
+
+  return runWithExternalFetchScope<FetchSafeExternalHtmlResult>(
+    initialUrl,
+    {
+      timeoutMs: options.timeoutMs,
+      httpsOnly,
+      fetchImpl: options.fetchImpl,
+      signal: options.signal,
+      verifiedHosts: options.verifiedHosts,
+      pendingDnsChecks: options.pendingDnsChecks,
+      label: 'External HTML fetch',
+    },
+    async ({
+      initialParsed,
+      signal,
+      readerState,
+      fetchImpl,
+      verifiedHosts,
+      pendingDnsChecks,
+    }) => {
+      const attempt = await executeSafeRedirectFetch({
+        initialParsed,
+        headers: { 'User-Agent': options.userAgent, Accept: accept },
+        httpsOnly,
+        maxRedirects,
+        signal,
+        readerState,
+        verifiedHosts,
+        pendingDnsChecks,
+        fetchImpl,
+      });
+      if (!attempt.ok) {
+        return attempt;
+      }
+
+      const { res, finalUrl, finalParsed } = attempt;
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        return { ok: false, reason: 'http_error', httpStatus: res.status };
+      }
+
+      const contentType = (res.headers.get('content-type') || '')
+        .trim()
+        .toLowerCase();
+      const contentTypeAllowed =
+        (allowEmptyContentType && contentType === '') ||
+        allowedContentTypes.some((ct) => contentType.includes(ct));
+      if (!contentTypeAllowed) {
+        await res.body?.cancel().catch(() => {});
+        return { ok: false, reason: 'non_html' };
+      }
+
+      const html = await readHtmlWithLimit(
+        res,
+        options.maxBytes,
+        signal,
+        (reader) => {
+          readerState.activeReader = reader;
+        },
+        finalUrl,
+        options.stopWhen,
+      );
+
+      return { ok: true, html, finalUrl, finalParsed, verifiedHosts };
+    },
+  );
+}
+
 async function readBytesWithLimit(
   res: Response,
   maxBytes: number,
   signal: AbortSignal,
-  onReaderChange: (reader: { cancel: () => Promise<void> } | null) => void,
+  onReaderChange: (reader: ExternalFetchStreamReader | null) => void,
 ): Promise<Uint8Array> {
   const reader = res.body?.getReader();
   if (!reader) {
@@ -852,63 +977,11 @@ export async function fetchSafeExternalBytes(
   options: FetchSafeExternalBytesOptions,
 ): Promise<FetchSafeExternalBytesResult> {
   const httpsOnly = options.httpsOnly ?? true;
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const externalSignal = options.signal;
   const fallbackOn416 = options.fallbackOn416 ?? true;
-
-  const initialParsed = parseUrlOrNull(initialUrl);
-  if (!initialParsed || !isAllowedPublicHttpUrl(initialParsed, { httpsOnly })) {
-    return { ok: false, reason: 'blocked_or_unsupported_url' };
-  }
-  if (externalSignal?.aborted) {
-    return { ok: false, reason: 'timeout' };
-  }
-
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_EXTERNAL_REDIRECTS;
   const accept = options.accept ?? 'image/avif,image/webp,image/*,*/*;q=0.8';
 
-  const controller = new AbortController();
-  const signal = controller.signal;
-  const readerState: {
-    activeReader: { cancel: () => Promise<void> } | null;
-    responseBody: Response['body'];
-  } = { activeReader: null, responseBody: null };
-
-  const cancelActiveStream = () => {
-    if (readerState.activeReader) {
-      void readerState.activeReader.cancel().catch(() => {});
-    } else if (readerState.responseBody && !readerState.responseBody.locked) {
-      void readerState.responseBody.cancel().catch(() => {});
-    }
-  };
-  const onExternalAbort = () => {
-    controller.abort(
-      externalSignal?.reason ?? new Error('External binary fetch aborted'),
-    );
-  };
-  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
-  signal.addEventListener('abort', cancelActiveStream, { once: true });
-  const timeoutId = setTimeout(() => {
-    controller.abort(new Error('External binary fetch timed out'));
-  }, options.timeoutMs);
-
-  const verifiedHosts = options.verifiedHosts ?? new Set<string>();
-  const pendingDnsChecks = options.pendingDnsChecks;
-
-  const executeRequest = async (
-    rangeHeader?: string,
-  ): Promise<
-    | { ok: true; res: Response; finalUrl: string; finalParsed: URL }
-    | {
-        ok: false;
-        reason: FetchSafeExternalBytesFailureReason;
-        httpStatus?: number;
-      }
-  > => {
-    let currentParsed = initialParsed;
-    let currentUrl = initialParsed.toString();
-    const visitedUrls = new Set<string>([currentUrl]);
-
+  const buildHeaders = (rangeHeader?: string): Record<string, string> => {
     const headers: Record<string, string> = {
       'User-Agent': options.userAgent,
       Accept: accept,
@@ -916,150 +989,103 @@ export async function fetchSafeExternalBytes(
     if (rangeHeader) {
       headers.Range = rangeHeader;
     }
+    return headers;
+  };
 
-    let res: Response | null = null;
-    for (let hop = 0; hop <= maxRedirects; hop += 1) {
-      if (!isAllowedPublicHttpUrl(currentParsed, { httpsOnly })) {
-        return { ok: false, reason: 'blocked_or_unsupported_url' };
-      }
-
-      await assertPublicDnsHost(
-        currentParsed.hostname,
+  return runWithExternalFetchScope<FetchSafeExternalBytesResult>(
+    initialUrl,
+    {
+      timeoutMs: options.timeoutMs,
+      httpsOnly,
+      fetchImpl: options.fetchImpl,
+      signal: options.signal,
+      verifiedHosts: options.verifiedHosts,
+      pendingDnsChecks: options.pendingDnsChecks,
+      label: 'External binary fetch',
+    },
+    async ({
+      initialParsed,
+      signal,
+      readerState,
+      fetchImpl,
+      verifiedHosts,
+      pendingDnsChecks,
+    }) => {
+      let attempt = await executeSafeRedirectFetch({
+        initialParsed,
+        headers: buildHeaders(options.rangeHeader),
+        httpsOnly,
+        maxRedirects,
         signal,
+        readerState,
         verifiedHosts,
         pendingDnsChecks,
         fetchImpl,
-      );
-
-      const hopRes = await fetchImpl(currentUrl, {
-        method: 'GET',
-        redirect: 'manual',
-        signal,
-        headers,
       });
-      readerState.responseBody = hopRes.body;
-
-      if (hopRes.url) {
-        const resUrlParsed = parseUrlOrNull(hopRes.url);
-        if (
-          !resUrlParsed ||
-          !isAllowedPublicHttpUrl(resUrlParsed, { httpsOnly })
-        ) {
-          await hopRes.body?.cancel().catch(() => {});
-          return { ok: false, reason: 'blocked_or_unsupported_url' };
-        }
-      }
-
-      if (hopRes.status >= 300 && hopRes.status < 400) {
-        await hopRes.body?.cancel().catch(() => {});
-        readerState.responseBody = null;
-
-        if (hop >= maxRedirects) return { ok: false, reason: 'redirect_error' };
-        const location = hopRes.headers.get('location')?.trim();
-        if (!location) return { ok: false, reason: 'redirect_error' };
-
-        const nextParsed = parseUrlOrNull(location, currentUrl);
-        if (!nextParsed) return { ok: false, reason: 'redirect_error' };
-        if (!isAllowedPublicHttpUrl(nextParsed, { httpsOnly })) {
-          return { ok: false, reason: 'blocked_or_unsupported_url' };
-        }
-
-        const nextUrl = nextParsed.toString();
-        if (visitedUrls.has(nextUrl)) {
-          return { ok: false, reason: 'redirect_error' };
-        }
-
-        visitedUrls.add(nextUrl);
-        currentParsed = nextParsed;
-        currentUrl = nextUrl;
-        continue;
-      }
-
-      res = hopRes;
-      break;
-    }
-
-    if (!res) return { ok: false, reason: 'redirect_error' };
-
-    const finalUrl = res.url || currentUrl;
-    const finalParsed = parseUrlOrNull(finalUrl);
-    if (!finalParsed || !isAllowedPublicHttpUrl(finalParsed, { httpsOnly })) {
-      await res.body?.cancel().catch(() => {});
-      return { ok: false, reason: 'blocked_or_unsupported_url' };
-    }
-
-    return { ok: true, res, finalUrl, finalParsed };
-  };
-
-  try {
-    let attempt = await executeRequest(options.rangeHeader);
-    if (!attempt.ok) {
-      return attempt;
-    }
-
-    // If Range request is rejected with 416, degrade once to a capped GET without Range
-    if (options.rangeHeader && fallbackOn416 && attempt.res.status === 416) {
-      await attempt.res.body?.cancel().catch(() => {});
-      readerState.responseBody = null;
-      attempt = await executeRequest(undefined);
       if (!attempt.ok) {
         return attempt;
       }
-    }
 
-    const { res, finalUrl, finalParsed } = attempt;
-    if (res.status !== 200 && res.status !== 206) {
-      await res.body?.cancel().catch(() => {});
-      return { ok: false, reason: 'http_error', httpStatus: res.status };
-    }
+      // If Range request is rejected with 416, degrade once to a capped GET without Range
+      if (options.rangeHeader && fallbackOn416 && attempt.res.status === 416) {
+        await attempt.res.body?.cancel().catch(() => {});
+        readerState.responseBody = null;
+        attempt = await executeSafeRedirectFetch({
+          initialParsed,
+          headers: buildHeaders(undefined),
+          httpsOnly,
+          maxRedirects,
+          signal,
+          readerState,
+          verifiedHosts,
+          pendingDnsChecks,
+          fetchImpl,
+        });
+        if (!attempt.ok) {
+          return attempt;
+        }
+      }
 
-    const contentType = (res.headers.get('content-type') || '')
-      .trim()
-      .toLowerCase();
-    if (
-      options.requiredContentTypePrefix &&
-      !contentType.startsWith(options.requiredContentTypePrefix.toLowerCase())
-    ) {
-      await res.body?.cancel().catch(() => {});
+      const { res, finalUrl, finalParsed } = attempt;
+      if (res.status !== 200 && res.status !== 206) {
+        await res.body?.cancel().catch(() => {});
+        return { ok: false, reason: 'http_error', httpStatus: res.status };
+      }
+
+      const contentType = (res.headers.get('content-type') || '')
+        .trim()
+        .toLowerCase();
+      if (
+        options.requiredContentTypePrefix &&
+        !contentType.startsWith(options.requiredContentTypePrefix.toLowerCase())
+      ) {
+        await res.body?.cancel().catch(() => {});
+        return {
+          ok: false,
+          reason: 'invalid_content_type',
+          httpStatus: res.status,
+          contentType,
+        };
+      }
+
+      const bytes = await readBytesWithLimit(
+        res,
+        options.maxBytes,
+        signal,
+        (reader) => {
+          readerState.activeReader = reader;
+        },
+      );
+
       return {
-        ok: false,
-        reason: 'invalid_content_type',
-        httpStatus: res.status,
+        ok: true,
+        bytes,
+        status: res.status,
         contentType,
+        finalUrl,
+        finalParsed,
+        verifiedHosts,
       };
-    }
-
-    const bytes = await readBytesWithLimit(
-      res,
-      options.maxBytes,
-      signal,
-      (reader) => {
-        readerState.activeReader = reader;
-      },
-    );
-
-    return {
-      ok: true,
-      bytes,
-      status: res.status,
-      contentType,
-      finalUrl,
-      finalParsed,
-      verifiedHosts,
-    };
-  } catch (err) {
-    if (signal.aborted) return { ok: false, reason: 'timeout' };
-    if (err instanceof BlockedExternalHostError) {
-      return { ok: false, reason: 'blocked_or_unsupported_url' };
-    }
-    if (err instanceof DnsResolutionError) {
-      return { ok: false, reason: 'dns_error' };
-    }
-    return { ok: false, reason: 'network_error' };
-  } finally {
-    clearTimeout(timeoutId);
-    externalSignal?.removeEventListener('abort', onExternalAbort);
-    signal.removeEventListener('abort', cancelActiveStream);
-    cancelActiveStream();
-  }
+    },
+  );
 }
