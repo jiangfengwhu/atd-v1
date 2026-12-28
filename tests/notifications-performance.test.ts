@@ -1678,3 +1678,150 @@ describe('Notifications unread partial covering index & 2-hop D1 batching', () =
     }
   });
 });
+
+describe('NotificationsView memoization & immutable reference isolation', () => {
+  it('keeps unaffected notification object references strictly equal on single-item read and incoming merge', async () => {
+    const {
+      applyNotificationReadEvent,
+      getNotificationItemKey,
+      mergeIncomingNotification,
+    } = await import('../client/src/lib/notificationGrouping');
+
+    const items = Array.from({ length: 5 }, (_, idx) => ({
+      id: `notif-${idx + 1}`,
+      groupKey: idx === 0 ? 'like:post-grouped' : undefined,
+      type: (idx === 0 ? 'like' : 'comment') as 'like' | 'comment',
+      isRead: false,
+      contentPreview: `通知内容 ${idx + 1}`,
+      createdAt: `2026-06-01T12:0${idx}:00.000Z`,
+      actor: {
+        id: `actor-${idx + 1}`,
+        nickname: `用户${idx + 1}`,
+        avatarSeed: `seed-${idx + 1}`,
+      },
+      actors:
+        idx === 0
+          ? [
+              { id: 'actor-1', nickname: '用户1', avatarSeed: 'seed-1' },
+              { id: 'actor-1b', nickname: '用户1B', avatarSeed: 'seed-1b' },
+            ]
+          : undefined,
+      actorCount: idx === 0 ? 2 : 1,
+      post: { id: idx === 0 ? 'post-grouped' : `post-${idx + 1}` },
+    }));
+
+    // 1. Marking a single notification read only changes target item reference (O(1) React.memo invalidation)
+    const afterSingleRead = applyNotificationReadEvent(items, {
+      ids: ['notif-3'],
+    });
+    assert.notEqual(afterSingleRead[2], items[2]);
+    assert.equal(afterSingleRead[2].isRead, true);
+    assert.equal(afterSingleRead[0], items[0]);
+    assert.equal(afterSingleRead[1], items[1]);
+    assert.equal(afterSingleRead[3], items[3]);
+    assert.equal(afterSingleRead[4], items[4]);
+
+    // 2. Marking a grouped notification read by groupKey only changes the grouped item reference
+    const groupedKey = getNotificationItemKey(items[0]);
+    const afterGroupRead = applyNotificationReadEvent(items, {
+      groupKey: groupedKey,
+    });
+    assert.notEqual(afterGroupRead[0], items[0]);
+    assert.equal(afterGroupRead[0].isRead, true);
+    for (let i = 1; i < items.length; i += 1) {
+      assert.equal(afterGroupRead[i], items[i]);
+    }
+
+    // 3. Merging an incoming notification into an existing group preserves all other item references
+    const merged = mergeIncomingNotification(items, {
+      id: 'notif-new-like',
+      groupKey: 'like:post-grouped',
+      type: 'like',
+      isRead: false,
+      contentPreview: '赞了你的动态',
+      createdAt: '2026-06-01T12:20:00.000Z',
+      actor: { id: 'actor-99', nickname: '新点赞用户', avatarSeed: 'seed-99' },
+      actors: [
+        { id: 'actor-99', nickname: '新点赞用户', avatarSeed: 'seed-99' },
+      ],
+      actorCount: 1,
+      post: { id: 'post-grouped' },
+    });
+    assert.equal(merged.mergedIntoExisting, true);
+    assert.equal(merged.items.length, items.length);
+    assert.notEqual(merged.items[0], items[0]);
+    assert.equal(merged.items[0].actorCount, 3);
+    for (let i = 1; i < items.length; i += 1) {
+      assert.equal(merged.items[i], items[i]);
+    }
+  });
+
+  it('extracts React.memo NotificationListItem, caches panelId, preserves PR #546 lazy boundaries and interaction invariants', async () => {
+    const fs = await import('node:fs');
+    const source = fs.readFileSync(
+      path.resolve(
+        process.cwd(),
+        'client/src/components/NotificationsView.tsx',
+      ),
+      'utf8',
+    );
+
+    // React.memo on NotificationsView & NotificationListItem
+    assert.match(
+      source,
+      /export const NotificationListItem = React\.memo\(/,
+      'NotificationListItem must be wrapped with React.memo',
+    );
+    assert.match(
+      source,
+      /export const NotificationsView = React\.memo\(/,
+      'NotificationsView must be wrapped with React.memo',
+    );
+
+    // Cached panelId computation via useMemo
+    assert.match(
+      source,
+      /const panelId = React\.useMemo\(\s*\(\) => `notif-group-actors-\$\{itemKey\.replace\(\/\[\^a-zA-Z0-9_-\]\/g, '_'\)\}`/,
+      'panelId must be cached with React.useMemo inside NotificationListItem',
+    );
+
+    // PR #546 lazy boundaries preserved
+    assert.match(source, /<LazyDialogBoundary[\s\S]*?<LazyConfirmDialog/);
+    assert.match(
+      source,
+      /<LazyDialogBoundary[\s\S]*?<LazyNotificationPreferencesDialog/,
+    );
+
+    // Per-item props passed instead of whole state maps
+    assert.match(
+      source,
+      /<NotificationListItem[\s\S]*?expandedState=\{expandedState\}/,
+    );
+    assert.match(
+      source,
+      /<NotificationListItem[\s\S]*?filteredBusyAction=\{filteredActionBusyIds\[item\.id\]\}/,
+    );
+    assert.match(
+      source,
+      /<NotificationListItem[\s\S]*?requestBusyAction=\{requestActionBusyIds\[item\.actor\.id\]\}/,
+    );
+    assert.doesNotMatch(
+      source,
+      /<NotificationListItem[\s\S]*?(expandedGroups|filteredActionBusyIds|requestActionBusyIds)=\{/,
+    );
+
+    // Key interaction invariants preserved
+    assert.match(source, /data-group-key=\{itemKey\}/);
+    assert.match(source, /data-testid="notification-group-actors-panel"/);
+    assert.match(
+      source,
+      /closest\(\s*'\[data-testid="notification-group-actors-panel"\]'\s*,?\s*\)/,
+    );
+    assert.match(source, /tabIndex=\{isDeletedPost \? undefined : 0\}/);
+    assert.match(source, /role=\{isDeletedPost \? undefined : 'button'\}/);
+    assert.match(
+      source,
+      /onKeyDown=\{isDeletedPost \? undefined : handleArticleKeyDown\}/,
+    );
+  });
+});

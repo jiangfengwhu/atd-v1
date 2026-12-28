@@ -133,21 +133,37 @@ function formatRelativeDate(iso: string): string {
   return date.toLocaleDateString('zh-CN');
 }
 
-function SearchPostSummaryCard({
-  post,
-  onOpenPost,
-  onOpenUserProfile,
-  onOpenTopic,
-}: {
+export interface SearchPostSummaryCardProps {
   post: PostItem;
   onOpenPost: (postId: string) => void;
   onOpenUserProfile: (userId: string) => void;
   onOpenTopic: (tag: string) => void;
-}) {
+}
+
+export const SearchPostSummaryCard = React.memo(function SearchPostSummaryCard({
+  post,
+  onOpenPost,
+  onOpenUserProfile,
+  onOpenTopic,
+}: SearchPostSummaryCardProps) {
   const firstImage =
     post.images && post.images.length > 0
       ? post.images[0]?.url
       : post.imageUrl || '';
+
+  const handleOpenAuthor = React.useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>) => {
+      handleClientNavigation(e, () => onOpenUserProfile(post.author.id));
+    },
+    [onOpenUserProfile, post.author.id],
+  );
+
+  const handleOpenPostClick = React.useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>) => {
+      handleClientNavigation(e, () => onOpenPost(post.id));
+    },
+    [onOpenPost, post.id],
+  );
 
   return (
     <article
@@ -157,9 +173,7 @@ function SearchPostSummaryCard({
       <div className="flex items-center justify-between gap-2">
         <a
           href={buildUserHref(post.author.id)}
-          onClick={(e) =>
-            handleClientNavigation(e, () => onOpenUserProfile(post.author.id))
-          }
+          onClick={handleOpenAuthor}
           className="flex min-w-0 items-center gap-2 hover:opacity-85"
         >
           <AvatarBadge
@@ -186,7 +200,7 @@ function SearchPostSummaryCard({
 
       <a
         href={buildPostHref(post.id)}
-        onClick={(e) => handleClientNavigation(e, () => onOpenPost(post.id))}
+        onClick={handleOpenPostClick}
         className="mt-2.5 block text-left"
       >
         <p className="line-clamp-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-ink-primary">
@@ -236,7 +250,7 @@ function SearchPostSummaryCard({
         </div>
         <a
           href={buildPostHref(post.id)}
-          onClick={(e) => handleClientNavigation(e, () => onOpenPost(post.id))}
+          onClick={handleOpenPostClick}
           className="inline-flex items-center gap-0.5 text-xs font-semibold text-accent-text hover:underline"
         >
           查看详情
@@ -245,9 +259,336 @@ function SearchPostSummaryCard({
       </div>
     </article>
   );
+});
+
+export interface SearchUserCardProps {
+  user: UnifiedSearchUserItem;
+  isSelf: boolean;
+  pending: boolean;
+  onOpenUserProfile: (userId: string) => void;
+  onToggleFollowUser: (user: UnifiedSearchUserItem) => void;
 }
 
-export function SearchResultsView({
+export const SearchUserCard = React.memo(function SearchUserCard({
+  user,
+  isSelf,
+  pending,
+  onOpenUserProfile,
+  onToggleFollowUser,
+}: SearchUserCardProps) {
+  const handleOpenProfile = React.useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>) => {
+      handleClientNavigation(e, () => onOpenUserProfile(user.id));
+    },
+    [onOpenUserProfile, user.id],
+  );
+
+  const handleToggleFollow = React.useCallback(() => {
+    void onToggleFollowUser(user);
+  }, [onToggleFollowUser, user]);
+
+  return (
+    <div
+      data-testid={`search-user-card-${user.id}`}
+      className="flex items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface p-3.5 shadow-card transition-colors hover:border-line-strong"
+    >
+      <a
+        href={buildUserHref(user.id)}
+        onClick={handleOpenProfile}
+        className="flex min-w-0 flex-1 items-center gap-3 text-left hover:opacity-85"
+      >
+        <AvatarBadge
+          nickname={user.nickname}
+          seed={user.avatarSeed}
+          avatarUrl={user.avatarUrl}
+          size="md"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-sm font-bold text-ink-primary">
+              {user.nickname}
+            </span>
+            {user.isOfficial && <OfficialBadge label={user.officialBadge} />}
+            {user.handle && (
+              <span className="truncate text-xs text-ink-muted">
+                @{user.handle}
+              </span>
+            )}
+          </div>
+          {user.bio ? (
+            <p className="mt-0.5 line-clamp-1 text-xs text-ink-secondary">
+              {user.bio}
+            </p>
+          ) : null}
+          <p className="mt-0.5 text-[11px] text-ink-muted">
+            {user.followersCount} 粉丝
+            {user.followsYou ? ' · 关注了你' : ''}
+          </p>
+        </div>
+      </a>
+      {!isSelf && (
+        <FollowActionButton
+          isFollowing={user.isFollowing}
+          isRequested={Boolean(!user.isFollowing && user.hasRequestedFollow)}
+          isPrivate={user.isPrivate}
+          followsYou={user.followsYou}
+          pending={pending}
+          onClick={handleToggleFollow}
+          className="h-8 shrink-0 rounded-full px-3.5 text-xs font-semibold"
+        />
+      )}
+    </div>
+  );
+});
+
+export interface SearchTopicCardProps {
+  topic: UnifiedSearchTopicItem;
+  followed: boolean;
+  pending: boolean;
+  onOpenTopic: (tag: string) => void;
+  onToggleTopicFollow: (
+    tag: string,
+    meta?: { postsCount?: number; heatScore?: number },
+  ) => void;
+}
+
+export const SearchTopicCard = React.memo(function SearchTopicCard({
+  topic,
+  followed,
+  pending,
+  onOpenTopic,
+  onToggleTopicFollow,
+}: SearchTopicCardProps) {
+  const handleOpenTopic = React.useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>) => {
+      handleClientNavigation(e, () => onOpenTopic(topic.tag));
+    },
+    [onOpenTopic, topic.tag],
+  );
+
+  const handleToggleFollow = React.useCallback(() => {
+    onToggleTopicFollow(topic.tag, {
+      postsCount: topic.postsCount,
+      heatScore: topic.heatScore,
+    });
+  }, [onToggleTopicFollow, topic.tag, topic.postsCount, topic.heatScore]);
+
+  return (
+    <div
+      data-testid={`search-topic-card-${topic.tag}`}
+      className="flex items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface p-3.5 shadow-card transition-colors hover:border-line-strong"
+    >
+      <a
+        href={buildTopicHref(topic.tag)}
+        onClick={handleOpenTopic}
+        className="flex min-w-0 flex-1 items-center gap-3 text-left hover:opacity-85"
+      >
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent/10 text-accent-text">
+          <Hash className="h-4 w-4" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-bold text-ink-primary">
+            #{topic.tag}
+          </p>
+          <p className="mt-0.5 text-xs text-ink-muted">
+            {topic.postsCount} 条公开动态
+          </p>
+        </div>
+      </a>
+      <Button
+        type="button"
+        size="sm"
+        variant={followed ? 'outline' : 'default'}
+        disabled={pending}
+        onClick={handleToggleFollow}
+        className="h-8 shrink-0 rounded-full px-3.5 text-xs font-semibold"
+      >
+        {pending ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        ) : followed ? (
+          <>
+            <Check className="mr-1 h-3.5 w-3.5" />
+            已关注
+          </>
+        ) : (
+          <>
+            <Plus className="mr-1 h-3.5 w-3.5" />
+            关注话题
+          </>
+        )}
+      </Button>
+    </div>
+  );
+});
+
+export interface SearchListCardProps {
+  list: UserListItem;
+  isOwner: boolean;
+  pending: boolean;
+  onOpenCuratedList: (listId: string) => void;
+  onToggleListSubscription: (list: UserListItem) => void;
+}
+
+export const SearchListCard = React.memo(function SearchListCard({
+  list,
+  isOwner,
+  pending,
+  onOpenCuratedList,
+  onToggleListSubscription,
+}: SearchListCardProps) {
+  const isSubscribed = Boolean(list.isSubscribed);
+
+  const handleOpenListLink = React.useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>) => {
+      handleClientNavigation(e, () => onOpenCuratedList(list.id));
+    },
+    [onOpenCuratedList, list.id],
+  );
+
+  const handleOpenListButton = React.useCallback(() => {
+    onOpenCuratedList(list.id);
+  }, [onOpenCuratedList, list.id]);
+
+  const handleToggleSubscription = React.useCallback(() => {
+    void onToggleListSubscription(list);
+  }, [onToggleListSubscription, list]);
+
+  return (
+    <div
+      data-testid={`search-list-card-${list.id}`}
+      className="flex items-start justify-between gap-3 rounded-2xl border border-line-subtle bg-surface p-3.5 shadow-card transition-colors hover:border-line-strong"
+    >
+      <a
+        href={buildCuratedListHref(list.id)}
+        onClick={handleOpenListLink}
+        className="flex min-w-0 flex-1 items-start gap-3 text-left hover:opacity-85"
+      >
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-surface-muted text-ink-secondary">
+          <List className="h-4 w-4" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-bold text-ink-primary">
+            {list.name}
+          </p>
+          {list.description ? (
+            <p className="mt-0.5 line-clamp-2 text-xs text-ink-secondary">
+              {list.description}
+            </p>
+          ) : null}
+          <p className="mt-1 text-[11px] text-ink-muted">
+            {list.owner ? `由 ${list.owner.nickname} 创建 · ` : ''}
+            {list.membersCount} 位成员 · {list.subscribersCount ?? 0} 人订阅
+          </p>
+        </div>
+      </a>
+      {!isOwner ? (
+        <Button
+          type="button"
+          size="sm"
+          variant={isSubscribed ? 'outline' : 'default'}
+          disabled={pending}
+          onClick={handleToggleSubscription}
+          className="h-8 shrink-0 rounded-full px-3.5 text-xs font-semibold"
+        >
+          {pending ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : isSubscribed ? (
+            '已订阅'
+          ) : (
+            '订阅列表'
+          )}
+        </Button>
+      ) : (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={handleOpenListButton}
+          className="h-8 shrink-0 rounded-full px-3 text-xs font-semibold"
+        >
+          查看
+        </Button>
+      )}
+    </div>
+  );
+});
+
+export interface SearchStarterPackCardProps {
+  pack: UserStarterPackItem;
+  onOpenStarterPack: (packId: string) => void;
+}
+
+export const SearchStarterPackCard = React.memo(function SearchStarterPackCard({
+  pack,
+  onOpenStarterPack,
+}: SearchStarterPackCardProps) {
+  const previewMembers = pack.previewMembers ?? [];
+
+  const handleOpenPack = React.useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>) => {
+      handleClientNavigation(e, () => onOpenStarterPack(pack.id));
+    },
+    [onOpenStarterPack, pack.id],
+  );
+
+  return (
+    <a
+      href={buildStarterPackHref(pack.id)}
+      data-testid={`search-starter-pack-card-${pack.id}`}
+      onClick={handleOpenPack}
+      className="block rounded-2xl border border-line-subtle bg-surface p-3.5 shadow-card transition-colors hover:border-line-strong"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <Package className="h-4 w-4 shrink-0 text-accent-text" />
+            <p className="truncate text-sm font-bold text-ink-primary">
+              {pack.title}
+            </p>
+          </div>
+          {pack.description ? (
+            <p className="mt-1 line-clamp-2 text-xs text-ink-secondary">
+              {pack.description}
+            </p>
+          ) : null}
+          <p className="mt-1.5 text-[11px] text-ink-muted">
+            创建者：{pack.creator.nickname} · {pack.membersCount} 位成员
+          </p>
+        </div>
+        <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-surface-muted px-2.5 py-1 text-xs font-semibold text-accent-text">
+          打开
+          <ChevronRight className="h-3.5 w-3.5" />
+        </span>
+      </div>
+      {previewMembers.length > 0 && (
+        <div className="mt-2.5 flex items-center gap-1.5">
+          <div className="flex -space-x-2">
+            {previewMembers.slice(0, 5).map((member) => (
+              <div key={member.id} className="rounded-full ring-2 ring-surface">
+                <AvatarBadge
+                  nickname={member.nickname}
+                  seed={member.avatarSeed}
+                  avatarUrl={member.avatarUrl}
+                  size="sm"
+                />
+              </div>
+            ))}
+          </div>
+          <span className="text-[11px] text-ink-muted">
+            包含{' '}
+            {previewMembers
+              .slice(0, 3)
+              .map((m) => m.nickname)
+              .join('、')}
+            {pack.membersCount > 3 ? ` 等 ${pack.membersCount} 人` : ''}
+          </span>
+        </div>
+      )}
+    </a>
+  );
+});
+
+export const SearchResultsView = React.memo(function SearchResultsView({
   query,
   activeTab,
   authorFilter,
@@ -308,9 +649,16 @@ export function SearchResultsView({
   const [pendingUserFollowIds, setPendingUserFollowIds] = React.useState<
     ReadonlySet<string>
   >(() => new Set());
+  const pendingUserFollowIdsRef =
+    React.useRef<ReadonlySet<string>>(pendingUserFollowIds);
+  pendingUserFollowIdsRef.current = pendingUserFollowIds;
+
   const [pendingListSubIds, setPendingListSubIds] = React.useState<
     ReadonlySet<string>
   >(() => new Set());
+  const pendingListSubIdsRef =
+    React.useRef<ReadonlySet<string>>(pendingListSubIds);
+  pendingListSubIdsRef.current = pendingListSubIds;
 
   const reqSeqRef = React.useRef(0);
 
@@ -510,11 +858,12 @@ export function SearchResultsView({
         });
         return;
       }
-      if (pendingUserFollowIds.has(targetUser.id)) return;
+      if (pendingUserFollowIdsRef.current.has(targetUser.id)) return;
 
       setPendingUserFollowIds((prev) => {
         const next = new Set(prev);
         next.add(targetUser.id);
+        pendingUserFollowIdsRef.current = next;
         return next;
       });
       try {
@@ -563,11 +912,12 @@ export function SearchResultsView({
         setPendingUserFollowIds((prev) => {
           const next = new Set(prev);
           next.delete(targetUser.id);
+          pendingUserFollowIdsRef.current = next;
           return next;
         });
       }
     },
-    [isAuthenticated, onRequireAuth, pendingUserFollowIds, activeTab, onToast],
+    [isAuthenticated, onRequireAuth, activeTab, onToast],
   );
 
   const handleToggleListSubscription = React.useCallback(
@@ -578,12 +928,13 @@ export function SearchResultsView({
         });
         return;
       }
-      if (pendingListSubIds.has(list.id)) return;
+      if (pendingListSubIdsRef.current.has(list.id)) return;
       const currentlySubscribed = Boolean(list.isSubscribed);
 
       setPendingListSubIds((prev) => {
         const next = new Set(prev);
         next.add(list.id);
+        pendingListSubIdsRef.current = next;
         return next;
       });
       try {
@@ -633,6 +984,7 @@ export function SearchResultsView({
         setPendingListSubIds((prev) => {
           const next = new Set(prev);
           next.delete(list.id);
+          pendingListSubIdsRef.current = next;
           return next;
         });
       }
@@ -640,70 +992,48 @@ export function SearchResultsView({
     [
       isAuthenticated,
       onRequireAuth,
-      pendingListSubIds,
       activeTab,
       onListSubscriptionChanged,
       onToast,
     ],
   );
 
+  const handleRetrySearch = React.useCallback(() => {
+    setReloadNonce((n) => n + 1);
+  }, []);
+
+  const handleSortLatest = React.useCallback(() => {
+    onChangeSort('latest');
+  }, [onChangeSort]);
+
+  const handleSortHot = React.useCallback(() => {
+    onChangeSort('hot');
+  }, [onChangeSort]);
+
+  const handleSelectPostsTab = React.useCallback(() => {
+    onSelectTab('posts');
+  }, [onSelectTab]);
+
+  const handleSelectAllTab = React.useCallback(() => {
+    onSelectTab('all');
+  }, [onSelectTab]);
+
+  const handleLoadMoreClick = React.useCallback(() => {
+    void handleLoadMore();
+  }, [handleLoadMore]);
+
   const renderUserCard = (user: UnifiedSearchUserItem) => {
     const isSelf =
       user.isSelf || (currentUserId !== null && user.id === currentUserId);
     return (
-      <div
+      <SearchUserCard
         key={user.id}
-        data-testid={`search-user-card-${user.id}`}
-        className="flex items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface p-3.5 shadow-card transition-colors hover:border-line-strong"
-      >
-        <a
-          href={buildUserHref(user.id)}
-          onClick={(e) =>
-            handleClientNavigation(e, () => onOpenUserProfile(user.id))
-          }
-          className="flex min-w-0 flex-1 items-center gap-3 text-left hover:opacity-85"
-        >
-          <AvatarBadge
-            nickname={user.nickname}
-            seed={user.avatarSeed}
-            avatarUrl={user.avatarUrl}
-            size="md"
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
-              <span className="truncate text-sm font-bold text-ink-primary">
-                {user.nickname}
-              </span>
-              {user.isOfficial && <OfficialBadge label={user.officialBadge} />}
-              {user.handle && (
-                <span className="truncate text-xs text-ink-muted">
-                  @{user.handle}
-                </span>
-              )}
-            </div>
-            {user.bio ? (
-              <p className="mt-0.5 line-clamp-1 text-xs text-ink-secondary">
-                {user.bio}
-              </p>
-            ) : null}
-            <p className="mt-0.5 text-[11px] text-ink-muted">
-              {user.followersCount} 粉丝
-              {user.followsYou ? ' · 关注了你' : ''}
-            </p>
-          </div>
-        </a>
-        {!isSelf && (
-          <FollowActionButton
-            isFollowing={user.isFollowing}
-            isRequested={Boolean(!user.isFollowing && user.hasRequestedFollow)}
-            isPrivate={user.isPrivate}
-            followsYou={user.followsYou}
-            pending={pendingUserFollowIds.has(user.id)}
-            onClick={() => void handleToggleFollowUser(user)}
-            className="h-8 shrink-0 rounded-full px-3.5 text-xs font-semibold"
-          />
-        )}
-      </div>
+        user={user}
+        isSelf={isSelf}
+        pending={pendingUserFollowIds.has(user.id)}
+        onOpenUserProfile={onOpenUserProfile}
+        onToggleFollowUser={handleToggleFollowUser}
+      />
     );
   };
 
@@ -711,58 +1041,14 @@ export function SearchResultsView({
     const followed = isTopicFollowed(topic.tag) || topic.isFollowing;
     const pending = isTopicFollowPending(topic.tag);
     return (
-      <div
+      <SearchTopicCard
         key={topic.tag}
-        data-testid={`search-topic-card-${topic.tag}`}
-        className="flex items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface p-3.5 shadow-card transition-colors hover:border-line-strong"
-      >
-        <a
-          href={buildTopicHref(topic.tag)}
-          onClick={(e) =>
-            handleClientNavigation(e, () => onOpenTopic(topic.tag))
-          }
-          className="flex min-w-0 flex-1 items-center gap-3 text-left hover:opacity-85"
-        >
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent/10 text-accent-text">
-            <Hash className="h-4 w-4" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-bold text-ink-primary">
-              #{topic.tag}
-            </p>
-            <p className="mt-0.5 text-xs text-ink-muted">
-              {topic.postsCount} 条公开动态
-            </p>
-          </div>
-        </a>
-        <Button
-          type="button"
-          size="sm"
-          variant={followed ? 'outline' : 'default'}
-          disabled={pending}
-          onClick={() =>
-            onToggleTopicFollow(topic.tag, {
-              postsCount: topic.postsCount,
-              heatScore: topic.heatScore,
-            })
-          }
-          className="h-8 shrink-0 rounded-full px-3.5 text-xs font-semibold"
-        >
-          {pending ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : followed ? (
-            <>
-              <Check className="mr-1 h-3.5 w-3.5" />
-              已关注
-            </>
-          ) : (
-            <>
-              <Plus className="mr-1 h-3.5 w-3.5" />
-              关注话题
-            </>
-          )}
-        </Button>
-      </div>
+        topic={topic}
+        followed={followed}
+        pending={pending}
+        onOpenTopic={onOpenTopic}
+        onToggleTopicFollow={onToggleTopicFollow}
+      />
     );
   };
 
@@ -770,150 +1056,52 @@ export function SearchResultsView({
     const isOwner = Boolean(
       list.isOwner || (currentUserId && list.ownerId === currentUserId),
     );
-    const isSubscribed = Boolean(list.isSubscribed);
-    const pending = pendingListSubIds.has(list.id);
     return (
-      <div
+      <SearchListCard
         key={list.id}
-        data-testid={`search-list-card-${list.id}`}
-        className="flex items-start justify-between gap-3 rounded-2xl border border-line-subtle bg-surface p-3.5 shadow-card transition-colors hover:border-line-strong"
-      >
-        <a
-          href={buildCuratedListHref(list.id)}
-          onClick={(e) =>
-            handleClientNavigation(e, () => onOpenCuratedList(list.id))
-          }
-          className="flex min-w-0 flex-1 items-start gap-3 text-left hover:opacity-85"
-        >
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-surface-muted text-ink-secondary">
-            <List className="h-4 w-4" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-bold text-ink-primary">
-              {list.name}
-            </p>
-            {list.description ? (
-              <p className="mt-0.5 line-clamp-2 text-xs text-ink-secondary">
-                {list.description}
-              </p>
-            ) : null}
-            <p className="mt-1 text-[11px] text-ink-muted">
-              {list.owner ? `由 ${list.owner.nickname} 创建 · ` : ''}
-              {list.membersCount} 位成员 · {list.subscribersCount ?? 0} 人订阅
-            </p>
-          </div>
-        </a>
-        {!isOwner ? (
-          <Button
-            type="button"
-            size="sm"
-            variant={isSubscribed ? 'outline' : 'default'}
-            disabled={pending}
-            onClick={() => void handleToggleListSubscription(list)}
-            className="h-8 shrink-0 rounded-full px-3.5 text-xs font-semibold"
-          >
-            {pending ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : isSubscribed ? (
-              '已订阅'
-            ) : (
-              '订阅列表'
-            )}
-          </Button>
-        ) : (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => onOpenCuratedList(list.id)}
-            className="h-8 shrink-0 rounded-full px-3 text-xs font-semibold"
-          >
-            查看
-          </Button>
-        )}
-      </div>
+        list={list}
+        isOwner={isOwner}
+        pending={pendingListSubIds.has(list.id)}
+        onOpenCuratedList={onOpenCuratedList}
+        onToggleListSubscription={handleToggleListSubscription}
+      />
     );
   };
 
-  const renderStarterPackCard = (pack: UserStarterPackItem) => {
-    const previewMembers = pack.previewMembers ?? [];
-    return (
-      <a
-        key={pack.id}
-        href={buildStarterPackHref(pack.id)}
-        data-testid={`search-starter-pack-card-${pack.id}`}
-        onClick={(e) =>
-          handleClientNavigation(e, () => onOpenStarterPack(pack.id))
-        }
-        className="block rounded-2xl border border-line-subtle bg-surface p-3.5 shadow-card transition-colors hover:border-line-strong"
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <Package className="h-4 w-4 shrink-0 text-accent-text" />
-              <p className="truncate text-sm font-bold text-ink-primary">
-                {pack.title}
-              </p>
-            </div>
-            {pack.description ? (
-              <p className="mt-1 line-clamp-2 text-xs text-ink-secondary">
-                {pack.description}
-              </p>
-            ) : null}
-            <p className="mt-1.5 text-[11px] text-ink-muted">
-              创建者：{pack.creator.nickname} · {pack.membersCount} 位成员
-            </p>
-          </div>
-          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-surface-muted px-2.5 py-1 text-xs font-semibold text-accent-text">
-            打开
-            <ChevronRight className="h-3.5 w-3.5" />
-          </span>
-        </div>
-        {previewMembers.length > 0 && (
-          <div className="mt-2.5 flex items-center gap-1.5">
-            <div className="flex -space-x-2">
-              {previewMembers.slice(0, 5).map((member) => (
-                <div
-                  key={member.id}
-                  className="rounded-full ring-2 ring-surface"
-                >
-                  <AvatarBadge
-                    nickname={member.nickname}
-                    seed={member.avatarSeed}
-                    avatarUrl={member.avatarUrl}
-                    size="sm"
-                  />
-                </div>
-              ))}
-            </div>
-            <span className="text-[11px] text-ink-muted">
-              包含{' '}
-              {previewMembers
-                .slice(0, 3)
-                .map((m) => m.nickname)
-                .join('、')}
-              {pack.membersCount > 3 ? ` 等 ${pack.membersCount} 人` : ''}
-            </span>
-          </div>
-        )}
-      </a>
-    );
-  };
+  const renderStarterPackCard = (pack: UserStarterPackItem) => (
+    <SearchStarterPackCard
+      key={pack.id}
+      pack={pack}
+      onOpenStarterPack={onOpenStarterPack}
+    />
+  );
 
-  const postsTotalForBar =
-    activeTab === 'all'
-      ? (allData?.sections.posts.total ?? sectionCounts.posts ?? 0)
-      : activeTab === 'posts'
-        ? singleTotal
-        : (sectionCounts.posts ?? 0);
+  const postsTotalForBar = React.useMemo(
+    () =>
+      activeTab === 'all'
+        ? (allData?.sections.posts.total ?? sectionCounts.posts ?? 0)
+        : activeTab === 'posts'
+          ? singleTotal
+          : (sectionCounts.posts ?? 0),
+    [
+      activeTab,
+      allData?.sections.posts.total,
+      sectionCounts.posts,
+      singleTotal,
+    ],
+  );
 
-  const allHasAnyHit = Boolean(
-    allData &&
-      (allData.sections.users.items.length > 0 ||
-        allData.sections.topics.items.length > 0 ||
-        allData.sections.lists.items.length > 0 ||
-        allData.sections.starter_packs.items.length > 0 ||
-        allData.sections.posts.items.length > 0),
+  const allHasAnyHit = React.useMemo(
+    () =>
+      Boolean(
+        allData &&
+          (allData.sections.users.items.length > 0 ||
+            allData.sections.topics.items.length > 0 ||
+            allData.sections.lists.items.length > 0 ||
+            allData.sections.starter_packs.items.length > 0 ||
+            allData.sections.posts.items.length > 0),
+      ),
+    [allData],
   );
 
   return (
@@ -940,7 +1128,7 @@ export function SearchResultsView({
             <div className="flex shrink-0 items-center gap-1 rounded-full bg-surface-muted p-0.5 text-xs">
               <button
                 type="button"
-                onClick={() => onChangeSort('latest')}
+                onClick={handleSortLatest}
                 className={cn(
                   'rounded-full px-2.5 py-1 font-semibold transition-colors',
                   sort !== 'hot'
@@ -952,7 +1140,7 @@ export function SearchResultsView({
               </button>
               <button
                 type="button"
-                onClick={() => onChangeSort('hot')}
+                onClick={handleSortHot}
                 className={cn(
                   'rounded-full px-2.5 py-1 font-semibold transition-colors',
                   sort === 'hot'
@@ -1066,7 +1254,7 @@ export function SearchResultsView({
             </span>
             <button
               type="button"
-              onClick={() => onSelectTab('posts')}
+              onClick={handleSelectPostsTab}
               className="inline-flex shrink-0 items-center gap-1 font-semibold text-accent-text hover:underline"
             >
               前往动态分栏
@@ -1117,7 +1305,7 @@ export function SearchResultsView({
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => setReloadNonce((n) => n + 1)}
+            onClick={handleRetrySearch}
             className="mt-3 rounded-full"
           >
             <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
@@ -1346,7 +1534,7 @@ export function SearchResultsView({
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => onSelectTab('all')}
+            onClick={handleSelectAllTab}
             className="mt-4 rounded-full"
           >
             查看全部分栏
@@ -1383,7 +1571,7 @@ export function SearchResultsView({
                 size="sm"
                 disabled={loadingMore}
                 data-testid="search-load-more-button"
-                onClick={() => void handleLoadMore()}
+                onClick={handleLoadMoreClick}
                 className="rounded-full px-6"
               >
                 {loadingMore ? (
@@ -1401,4 +1589,4 @@ export function SearchResultsView({
       )}
     </div>
   );
-}
+});

@@ -50,7 +50,10 @@ import type { DiscoverCardsProps } from '@/components/DiscoverSidebar';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import type { StructuredFilterValues } from '@/components/FeedFilterTrigger';
 import { FeedPostList } from '@/components/FeedPostList';
-import { FeedSearchBox } from '@/components/FeedSearchBox';
+import {
+  FeedSearchBox,
+  type FeedSearchBoxProps,
+} from '@/components/FeedSearchBox';
 import { InlinePostComposerFacade } from '@/components/InlinePostComposerFacade';
 import type { MuteTarget } from '@/components/MuteOptionsDialog';
 import type { ReportTarget } from '@/components/ReportDialog';
@@ -4479,6 +4482,105 @@ export function CommunityPage() {
     goMessages();
   }, [goMessages]);
 
+  const handleSelectSuggestedUser = React.useCallback(
+    (suggestedUser: { id: string }) => {
+      goUserProfile(suggestedUser.id);
+    },
+    [goUserProfile],
+  );
+
+  const handleSearchListSubscriptionChanged = React.useCallback(
+    (list: UserListItem, subscribed: boolean) => {
+      setSubscribedLists((prev) =>
+        subscribed
+          ? prev.some((item) => item.id === list.id)
+            ? prev
+            : [{ ...list, isSubscribed: true }, ...prev]
+          : prev.filter((item) => item.id !== list.id),
+      );
+    },
+    [],
+  );
+
+  const isAuthenticated = Boolean(user);
+  const isCurrentSearchSaved = Boolean(matchedSavedSearch);
+  const saveCurrentSearchPending =
+    saveSearchPending ||
+    Boolean(
+      matchedSavedSearch && deletingSavedSearchId === matchedSavedSearch.id,
+    );
+
+  const mobileSearchBoxProps = React.useMemo<
+    Omit<FeedSearchBoxProps, 'variant' | 'className'>
+  >(
+    () => ({
+      draftStore: searchDraftStore,
+      inputRef: mobileSearchInputRef,
+      activeQuery,
+      authorFilter,
+      sinceFilter,
+      untilFilter,
+      langFilter,
+      hasFilter,
+      excludeFilter,
+      mentionsFilter,
+      domainFilter,
+      isAuthenticated,
+      savedSearchesStore,
+      onOpenSuggestions: ensureSavedSearchesLoaded,
+      onRetrySavedSearches: loadSavedSearches,
+      recentSearches,
+      onSelectSavedSearch: handleApplySearchSuggestion,
+      onDeleteSavedSearch: handleDeleteSavedSearch,
+      deletingSavedSearchId,
+      onSelectRecentSearch: handleApplySearchSuggestion,
+      onRemoveRecentSearch: handleRemoveRecentSearch,
+      onClearRecentSearches: handleClearRecentSearches,
+      onSelectSuggestedUser: handleSelectSuggestedUser,
+      onSelectSuggestedTopic: selectTopicTag,
+      canSaveCurrentSearch: hasNonTagFilters,
+      isCurrentSearchSaved,
+      saveCurrentSearchPending,
+      onToggleSaveCurrentSearch: handleToggleSaveCurrentSearch,
+      onSearchSubmit: handleSearchSubmit,
+      onClearSearch: handleClearSearch,
+      onClearActiveQueryOnEmpty: handleClearActiveQueryOnEmpty,
+      onApplyStructuredFilters: applyStructuredFilters,
+    }),
+    [
+      searchDraftStore,
+      activeQuery,
+      authorFilter,
+      sinceFilter,
+      untilFilter,
+      langFilter,
+      hasFilter,
+      excludeFilter,
+      mentionsFilter,
+      domainFilter,
+      isAuthenticated,
+      savedSearchesStore,
+      ensureSavedSearchesLoaded,
+      loadSavedSearches,
+      recentSearches,
+      handleApplySearchSuggestion,
+      handleDeleteSavedSearch,
+      deletingSavedSearchId,
+      handleRemoveRecentSearch,
+      handleClearRecentSearches,
+      handleSelectSuggestedUser,
+      selectTopicTag,
+      hasNonTagFilters,
+      isCurrentSearchSaved,
+      saveCurrentSearchPending,
+      handleToggleSaveCurrentSearch,
+      handleSearchSubmit,
+      handleClearSearch,
+      handleClearActiveQueryOnEmpty,
+      applyStructuredFilters,
+    ],
+  );
+
   const sharedDiscoverCardProps = React.useMemo<DiscoverCardsProps>(
     () => ({
       currentUser: user,
@@ -5573,9 +5675,7 @@ export function CommunityPage() {
                       onSelectRecentSearch={handleApplySearchSuggestion}
                       onRemoveRecentSearch={handleRemoveRecentSearch}
                       onClearRecentSearches={handleClearRecentSearches}
-                      onSelectSuggestedUser={(suggestedUser) =>
-                        goUserProfile(suggestedUser.id)
-                      }
+                      onSelectSuggestedUser={handleSelectSuggestedUser}
                       onSelectSuggestedTopic={selectTopicTag}
                       canSaveCurrentSearch={hasNonTagFilters}
                       isCurrentSearchSaved={Boolean(matchedSavedSearch)}
@@ -5934,64 +6034,15 @@ export function CommunityPage() {
                       mentionsFilter={mentionsFilter}
                       domainFilter={domainFilter}
                       sort={sort}
-                      isAuthenticated={Boolean(user)}
+                      isAuthenticated={isAuthenticated}
                       currentUserId={user?.id ?? null}
                       authRevision={authRevision}
-                      isCurrentSearchSaved={Boolean(matchedSavedSearch)}
-                      saveCurrentSearchDisabled={
-                        saveSearchPending ||
-                        Boolean(
-                          matchedSavedSearch &&
-                            deletingSavedSearchId === matchedSavedSearch.id,
-                        )
-                      }
-                      mobileSearchBoxProps={{
-                        draftStore: searchDraftStore,
-                        inputRef: mobileSearchInputRef,
-                        activeQuery,
-                        authorFilter,
-                        sinceFilter,
-                        untilFilter,
-                        langFilter,
-                        hasFilter,
-                        excludeFilter,
-                        mentionsFilter,
-                        domainFilter,
-                        isAuthenticated: Boolean(user),
-                        savedSearchesStore,
-                        onOpenSuggestions: ensureSavedSearchesLoaded,
-                        onRetrySavedSearches: loadSavedSearches,
-                        recentSearches,
-                        onSelectSavedSearch: handleApplySearchSuggestion,
-                        onDeleteSavedSearch: handleDeleteSavedSearch,
-                        deletingSavedSearchId,
-                        onSelectRecentSearch: handleApplySearchSuggestion,
-                        onRemoveRecentSearch: handleRemoveRecentSearch,
-                        onClearRecentSearches: handleClearRecentSearches,
-                        onSelectSuggestedUser: (suggestedUser) =>
-                          goUserProfile(suggestedUser.id),
-                        onSelectSuggestedTopic: selectTopicTag,
-                        canSaveCurrentSearch: hasNonTagFilters,
-                        isCurrentSearchSaved: Boolean(matchedSavedSearch),
-                        saveCurrentSearchPending:
-                          saveSearchPending ||
-                          Boolean(
-                            matchedSavedSearch &&
-                              deletingSavedSearchId === matchedSavedSearch.id,
-                          ),
-                        onToggleSaveCurrentSearch:
-                          handleToggleSaveCurrentSearch,
-                        onSearchSubmit: handleSearchSubmit,
-                        onClearSearch: handleClearSearch,
-                        onClearActiveQueryOnEmpty:
-                          handleClearActiveQueryOnEmpty,
-                        onApplyStructuredFilters: applyStructuredFilters,
-                      }}
+                      isCurrentSearchSaved={isCurrentSearchSaved}
+                      saveCurrentSearchDisabled={saveCurrentSearchPending}
+                      mobileSearchBoxProps={mobileSearchBoxProps}
                       isTopicFollowed={isTopicFollowed}
                       isTopicFollowPending={isTopicFollowPending}
-                      onToggleTopicFollow={(tag, meta) => {
-                        void toggleTopicFollow(tag, meta);
-                      }}
+                      onToggleTopicFollow={handleToggleTopicFollow}
                       onSelectTab={handleSelectSearchTab}
                       onChangeSort={handleChangeSearchSort}
                       onClearSearch={handleClearSearch}
@@ -6011,15 +6062,9 @@ export function CommunityPage() {
                       onOpenTopic={selectTopicTag}
                       onOpenCuratedList={goCuratedList}
                       onOpenStarterPack={goStarterPack}
-                      onListSubscriptionChanged={(list, subscribed) => {
-                        setSubscribedLists((prev) =>
-                          subscribed
-                            ? prev.some((item) => item.id === list.id)
-                              ? prev
-                              : [{ ...list, isSubscribed: true }, ...prev]
-                            : prev.filter((item) => item.id !== list.id),
-                        );
-                      }}
+                      onListSubscriptionChanged={
+                        handleSearchListSubscriptionChanged
+                      }
                       onRequireAuth={requireAuthThen}
                       onToast={showToast}
                     />
