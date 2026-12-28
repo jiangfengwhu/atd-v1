@@ -1381,6 +1381,216 @@ export async function fetchPostsWithResolvedSession(
   }
 }
 
+type ListRepliesPolicy = 'followed' | 'list' | 'none';
+
+interface FeedListRow {
+  id: string;
+  owner_id: string;
+  visibility: string;
+  is_exclusive: number;
+  replies_policy: string;
+}
+
+async function authorizeCustomListAccess(
+  c: Context<AppEnv>,
+  user: AuthUser | null,
+  listRow: FeedListRow | null,
+): Promise<Response | null> {
+  if (!listRow) {
+    if (!user) {
+      return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
+    }
+    return c.json({ error: '列表不存在' }, 404);
+  }
+  const listVisibility = normalizeListVisibility(listRow.visibility);
+  const isListOwner = Boolean(user && listRow.owner_id === user.id);
+  if (!isListOwner) {
+    if (listVisibility === 'private') {
+      if (!user) {
+        return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
+      }
+      return c.json({ error: '无权访问该私密列表' }, 403);
+    }
+    if (user) {
+      const blockedWithOwner = await hasBlockBetween(
+        c.env.DB,
+        user.id,
+        listRow.owner_id,
+      );
+      if (blockedWithOwner) {
+        return c.json({ error: '由于拉黑关系，无法查看该列表动态' }, 403);
+      }
+    }
+  }
+  return null;
+}
+
+function normalizeListRepliesPolicy(
+  repliesPolicy: string | null | undefined,
+): ListRepliesPolicy {
+  if (
+    repliesPolicy === 'followed' ||
+    repliesPolicy === 'none' ||
+    repliesPolicy === 'list'
+  ) {
+    return repliesPolicy;
+  }
+  return 'list';
+}
+
+function buildListFeedFilterClauses(params: {
+  listId: string;
+  user: AuthUser | null;
+  listRow: Pick<FeedListRow, 'replies_policy'> | null;
+  nowIso: string;
+  moderationListGate: Required<ModerationListSafetyGate>;
+}): {
+  effectiveRepliesPolicy: ListRepliesPolicy;
+  listRepliesFilterClause: string;
+  listRepliesFilterParams: (string | number)[];
+  listPostVisibilityClause: string;
+  listPostVisibilityParams: (string | number)[];
+  listRepostPrivacyClause: string;
+  listRepostPrivacyParams: (string | number)[];
+  reposterSafety: {
+    clauses: string[];
+    params: (string | number)[];
+  };
+} {
+  const { listId, user, listRow, nowIso, moderationListGate } = params;
+  const effectiveRepliesPolicy: ListRepliesPolicy =
+    user && listRow
+      ? normalizeListRepliesPolicy(listRow.replies_policy)
+      : 'none';
+
+  const listRepliesFilterClause =
+    effectiveRepliesPolicy === 'none'
+      ? 'p.parent_post_id IS NULL'
+      : effectiveRepliesPolicy === 'list'
+        ? `(
+        p.parent_post_id IS NULL
+        OR EXISTS (
+          SELECT 1
+          FROM posts p_parent
+          JOIN user_list_members ulm_parent
+            ON ulm_parent.member_user_id = p_parent.author_id
+           AND ulm_parent.list_id = ?
+          WHERE p_parent.id = p.parent_post_id
+        )
+      )`
+        : user
+          ? `(
+        p.parent_post_id IS NULL
+        OR EXISTS (
+          SELECT 1
+          FROM posts p_parent
+          WHERE p_parent.id = p.parent_post_id
+            AND (
+              p_parent.author_id = ?
+              OR EXISTS (
+                SELECT 1
+                FROM user_follows uf_parent
+                WHERE uf_parent.follower_id = ?
+                  AND uf_parent.following_id = p_parent.author_id
+              )
+            )
+        )
+      )`
+          : 'p.parent_post_id IS NULL';
+  const listRepliesFilterParams: (string | number)[] =
+    effectiveRepliesPolicy === 'none'
+      ? []
+      : effectiveRepliesPolicy === 'list'
+        ? [listId]
+        : user
+          ? [user.id, user.id]
+          : [];
+
+  const listPostVisibilityClause = user
+    ? `(
+        (
+          p.visibility IN ('public', 'unlisted')
+          AND NOT EXISTS (
+            SELECT 1 FROM users u_priv
+            WHERE u_priv.id = p.author_id AND COALESCE(u_priv.is_private, 0) = 1
+          )
+        )
+        OR (
+          p.visibility IN ('public', 'unlisted', 'followers')
+          AND (
+            p.author_id = ?
+            OR EXISTS (
+              SELECT 1 FROM user_follows uf_vis
+              WHERE uf_vis.follower_id = ? AND uf_vis.following_id = p.author_id
+            )
+          )
+        )
+      )`
+    : `(
+        p.visibility IN ('public', 'unlisted')
+        AND NOT EXISTS (
+          SELECT 1 FROM users u_priv
+          WHERE u_priv.id = p.author_id AND (COALESCE(u_priv.is_private, 0) = 1 OR COALESCE(u_priv.hide_from_logged_out, 0) = 1)
+        )
+      )`;
+  const listPostVisibilityParams: (string | number)[] = user
+    ? [user.id, user.id]
+    : [];
+
+  const listRepostPrivacyClause = user
+    ? `(
+        NOT EXISTS (
+          SELECT 1 FROM users u_rpriv
+          WHERE u_rpriv.id = pr.user_id AND COALESCE(u_rpriv.is_private, 0) = 1
+        )
+        OR pr.user_id = ?
+        OR EXISTS (
+          SELECT 1 FROM user_follows uf_rvis
+          WHERE uf_rvis.follower_id = ? AND uf_rvis.following_id = pr.user_id
+        )
+      ) AND (
+        NOT EXISTS (
+          SELECT 1 FROM users u_apriv
+          WHERE u_apriv.id = p.author_id AND COALESCE(u_apriv.is_private, 0) = 1
+        )
+        OR p.author_id = ?
+        OR EXISTS (
+          SELECT 1 FROM user_follows uf_avis
+          WHERE uf_avis.follower_id = ? AND uf_avis.following_id = p.author_id
+        )
+      )`
+    : `NOT EXISTS (
+        SELECT 1 FROM users u_rpriv
+        WHERE u_rpriv.id = pr.user_id AND (COALESCE(u_rpriv.is_private, 0) = 1 OR COALESCE(u_rpriv.hide_from_logged_out, 0) = 1)
+      ) AND NOT EXISTS (
+        SELECT 1 FROM users u_apriv
+        WHERE u_apriv.id = p.author_id AND (COALESCE(u_apriv.is_private, 0) = 1 OR COALESCE(u_apriv.hide_from_logged_out, 0) = 1)
+      )`;
+  const listRepostPrivacyParams: (string | number)[] = user
+    ? [user.id, user.id, user.id, user.id]
+    : [];
+
+  const reposterSafety = user
+    ? buildAuthorVisibilityFilter(
+        'pr.user_id',
+        user.id,
+        nowIso,
+        moderationListGate,
+      )
+    : { clauses: [] as string[], params: [] as (string | number)[] };
+
+  return {
+    effectiveRepliesPolicy,
+    listRepliesFilterClause,
+    listRepliesFilterParams,
+    listPostVisibilityClause,
+    listPostVisibilityParams,
+    listRepostPrivacyClause,
+    listRepostPrivacyParams,
+    reposterSafety,
+  };
+}
+
 export const postRoutes = new Hono<AppEnv>();
 
 postRoutes.get('/', async (c) => {
@@ -1499,31 +1709,9 @@ postRoutes.get('/', async (c) => {
     }
 
     if (listId) {
-      if (!listRow) {
-        if (!user) {
-          return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
-        }
-        return c.json({ error: '列表不存在' }, 404);
-      }
-      const listVisibility = normalizeListVisibility(listRow.visibility);
-      const isListOwner = Boolean(user && listRow.owner_id === user.id);
-      if (!isListOwner) {
-        if (listVisibility === 'private') {
-          if (!user) {
-            return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
-          }
-          return c.json({ error: '无权访问该私密列表' }, 403);
-        }
-        if (user) {
-          const blockedWithOwner = await hasBlockBetween(
-            c.env.DB,
-            user.id,
-            listRow.owner_id,
-          );
-          if (blockedWithOwner) {
-            return c.json({ error: '由于拉黑关系，无法查看该列表动态' }, 403);
-          }
-        }
+      const listAuthError = await authorizeCustomListAccess(c, user, listRow);
+      if (listAuthError) {
+        return listAuthError;
       }
     }
 
@@ -1595,16 +1783,9 @@ postRoutes.get('/', async (c) => {
     }
 
     const tag = parsedSearch.explicitTag;
-    const listRepliesPolicy: 'followed' | 'list' | 'none' | null =
-      listId && user && listRow
-        ? listRow.replies_policy === 'followed' ||
-          listRow.replies_policy === 'none' ||
-          listRow.replies_policy === 'list'
-          ? listRow.replies_policy
-          : 'list'
-        : null;
     const includeRepliesInListFeed =
-      listRepliesPolicy !== null && listRepliesPolicy !== 'none';
+      Boolean(listId && user && listRow) &&
+      normalizeListRepliesPolicy(listRow?.replies_policy) !== 'none';
     const includeRepliesInFollowingFeed =
       !listId &&
       !tag &&
@@ -1709,122 +1890,22 @@ postRoutes.get('/', async (c) => {
     let listBindings: (string | number)[];
 
     if (listId) {
-      const effectiveRepliesPolicy = listRepliesPolicy ?? 'none';
-      const listRepliesFilterClause =
-        effectiveRepliesPolicy === 'none'
-          ? 'p.parent_post_id IS NULL'
-          : effectiveRepliesPolicy === 'list'
-            ? `(
-        p.parent_post_id IS NULL
-        OR EXISTS (
-          SELECT 1
-          FROM posts p_parent
-          JOIN user_list_members ulm_parent
-            ON ulm_parent.member_user_id = p_parent.author_id
-           AND ulm_parent.list_id = ?
-          WHERE p_parent.id = p.parent_post_id
-        )
-      )`
-            : user
-              ? `(
-        p.parent_post_id IS NULL
-        OR EXISTS (
-          SELECT 1
-          FROM posts p_parent
-          WHERE p_parent.id = p.parent_post_id
-            AND (
-              p_parent.author_id = ?
-              OR EXISTS (
-                SELECT 1
-                FROM user_follows uf_parent
-                WHERE uf_parent.follower_id = ?
-                  AND uf_parent.following_id = p_parent.author_id
-              )
-            )
-        )
-      )`
-              : 'p.parent_post_id IS NULL';
-      const listRepliesFilterParams: (string | number)[] =
-        effectiveRepliesPolicy === 'none'
-          ? []
-          : effectiveRepliesPolicy === 'list'
-            ? [listId]
-            : user
-              ? [user.id, user.id]
-              : [];
-
-      const listPostVisibilityClause = user
-        ? `(
-        (
-          p.visibility IN ('public', 'unlisted')
-          AND NOT EXISTS (
-            SELECT 1 FROM users u_priv
-            WHERE u_priv.id = p.author_id AND COALESCE(u_priv.is_private, 0) = 1
-          )
-        )
-        OR (
-          p.visibility IN ('public', 'unlisted', 'followers')
-          AND (
-            p.author_id = ?
-            OR EXISTS (
-              SELECT 1 FROM user_follows uf_vis
-              WHERE uf_vis.follower_id = ? AND uf_vis.following_id = p.author_id
-            )
-          )
-        )
-      )`
-        : `(
-        p.visibility IN ('public', 'unlisted')
-        AND NOT EXISTS (
-          SELECT 1 FROM users u_priv
-          WHERE u_priv.id = p.author_id AND (COALESCE(u_priv.is_private, 0) = 1 OR COALESCE(u_priv.hide_from_logged_out, 0) = 1)
-        )
-      )`;
-      const listPostVisibilityParams: (string | number)[] = user
-        ? [user.id, user.id]
-        : [];
-
-      const listRepostPrivacyClause = user
-        ? `(
-        NOT EXISTS (
-          SELECT 1 FROM users u_rpriv
-          WHERE u_rpriv.id = pr.user_id AND COALESCE(u_rpriv.is_private, 0) = 1
-        )
-        OR pr.user_id = ?
-        OR EXISTS (
-          SELECT 1 FROM user_follows uf_rvis
-          WHERE uf_rvis.follower_id = ? AND uf_rvis.following_id = pr.user_id
-        )
-      ) AND (
-        NOT EXISTS (
-          SELECT 1 FROM users u_apriv
-          WHERE u_apriv.id = p.author_id AND COALESCE(u_apriv.is_private, 0) = 1
-        )
-        OR p.author_id = ?
-        OR EXISTS (
-          SELECT 1 FROM user_follows uf_avis
-          WHERE uf_avis.follower_id = ? AND uf_avis.following_id = p.author_id
-        )
-      )`
-        : `NOT EXISTS (
-        SELECT 1 FROM users u_rpriv
-        WHERE u_rpriv.id = pr.user_id AND (COALESCE(u_rpriv.is_private, 0) = 1 OR COALESCE(u_rpriv.hide_from_logged_out, 0) = 1)
-      ) AND NOT EXISTS (
-        SELECT 1 FROM users u_apriv
-        WHERE u_apriv.id = p.author_id AND (COALESCE(u_apriv.is_private, 0) = 1 OR COALESCE(u_apriv.hide_from_logged_out, 0) = 1)
-      )`;
-      const listRepostPrivacyParams: (string | number)[] = user
-        ? [user.id, user.id, user.id, user.id]
-        : [];
-
-      const reposterSafety = user
-        ? buildAuthorVisibilityFilter(
-            'pr.user_id',
-            user.id,
-            nowIso,
-            moderationListGate,
-          )
-        : { clauses: [] as string[], params: [] as (string | number)[] };
+      const {
+        effectiveRepliesPolicy,
+        listRepliesFilterClause,
+        listRepliesFilterParams,
+        listPostVisibilityClause,
+        listPostVisibilityParams,
+        listRepostPrivacyClause,
+        listRepostPrivacyParams,
+        reposterSafety,
+      } = buildListFeedFilterClauses({
+        listId,
+        user,
+        listRow,
+        nowIso,
+        moderationListGate,
+      });
       const unboundedRepostSafetyClauses = [
         'p.parent_post_id IS NULL',
         "p.visibility IN ('public', 'unlisted')",
@@ -2598,31 +2679,9 @@ postRoutes.get('/new-count', async (c) => {
   }
 
   if (listId) {
-    if (!listRow) {
-      if (!user) {
-        return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
-      }
-      return c.json({ error: '列表不存在' }, 404);
-    }
-    const listVisibility = normalizeListVisibility(listRow.visibility);
-    const isListOwner = Boolean(user && listRow.owner_id === user.id);
-    if (!isListOwner) {
-      if (listVisibility === 'private') {
-        if (!user) {
-          return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
-        }
-        return c.json({ error: '无权访问该私密列表' }, 403);
-      }
-      if (user) {
-        const blockedWithOwner = await hasBlockBetween(
-          c.env.DB,
-          user.id,
-          listRow.owner_id,
-        );
-        if (blockedWithOwner) {
-          return c.json({ error: '由于拉黑关系，无法查看该列表动态' }, 403);
-        }
-      }
+    const listAuthError = await authorizeCustomListAccess(c, user, listRow);
+    if (listAuthError) {
+      return listAuthError;
     }
   }
 
@@ -2662,129 +2721,21 @@ postRoutes.get('/new-count', async (c) => {
   let rows: NewPostSummaryRow[] = [];
 
   if (listId) {
-    const listRepliesPolicy: 'followed' | 'list' | 'none' =
-      user && listRow
-        ? listRow.replies_policy === 'followed' ||
-          listRow.replies_policy === 'none' ||
-          listRow.replies_policy === 'list'
-          ? listRow.replies_policy
-          : 'list'
-        : 'none';
-    const listRepliesFilterClause =
-      listRepliesPolicy === 'none'
-        ? 'p.parent_post_id IS NULL'
-        : listRepliesPolicy === 'list'
-          ? `(
-        p.parent_post_id IS NULL
-        OR EXISTS (
-          SELECT 1
-          FROM posts p_parent
-          JOIN user_list_members ulm_parent
-            ON ulm_parent.member_user_id = p_parent.author_id
-           AND ulm_parent.list_id = ?
-          WHERE p_parent.id = p.parent_post_id
-        )
-      )`
-          : user
-            ? `(
-        p.parent_post_id IS NULL
-        OR EXISTS (
-          SELECT 1
-          FROM posts p_parent
-          WHERE p_parent.id = p.parent_post_id
-            AND (
-              p_parent.author_id = ?
-              OR EXISTS (
-                SELECT 1
-                FROM user_follows uf_parent
-                WHERE uf_parent.follower_id = ?
-                  AND uf_parent.following_id = p_parent.author_id
-              )
-            )
-        )
-      )`
-            : 'p.parent_post_id IS NULL';
-    const listRepliesFilterParams: (string | number)[] =
-      listRepliesPolicy === 'none'
-        ? []
-        : listRepliesPolicy === 'list'
-          ? [listId]
-          : user
-            ? [user.id, user.id]
-            : [];
-
-    const listPostVisibilityClause = user
-      ? `(
-        (
-          p.visibility IN ('public', 'unlisted')
-          AND NOT EXISTS (
-            SELECT 1 FROM users u_priv
-            WHERE u_priv.id = p.author_id AND COALESCE(u_priv.is_private, 0) = 1
-          )
-        )
-        OR (
-          p.visibility IN ('public', 'unlisted', 'followers')
-          AND (
-            p.author_id = ?
-            OR EXISTS (
-              SELECT 1 FROM user_follows uf_vis
-              WHERE uf_vis.follower_id = ? AND uf_vis.following_id = p.author_id
-            )
-          )
-        )
-      )`
-      : `(
-        p.visibility IN ('public', 'unlisted')
-        AND NOT EXISTS (
-          SELECT 1 FROM users u_priv
-          WHERE u_priv.id = p.author_id AND (COALESCE(u_priv.is_private, 0) = 1 OR COALESCE(u_priv.hide_from_logged_out, 0) = 1)
-        )
-      )`;
-    const listPostVisibilityParams: (string | number)[] = user
-      ? [user.id, user.id]
-      : [];
-
-    const listRepostPrivacyClause = user
-      ? `(
-        NOT EXISTS (
-          SELECT 1 FROM users u_rpriv
-          WHERE u_rpriv.id = pr.user_id AND COALESCE(u_rpriv.is_private, 0) = 1
-        )
-        OR pr.user_id = ?
-        OR EXISTS (
-          SELECT 1 FROM user_follows uf_rvis
-          WHERE uf_rvis.follower_id = ? AND uf_rvis.following_id = pr.user_id
-        )
-      ) AND (
-        NOT EXISTS (
-          SELECT 1 FROM users u_apriv
-          WHERE u_apriv.id = p.author_id AND COALESCE(u_apriv.is_private, 0) = 1
-        )
-        OR p.author_id = ?
-        OR EXISTS (
-          SELECT 1 FROM user_follows uf_avis
-          WHERE uf_avis.follower_id = ? AND uf_avis.following_id = p.author_id
-        )
-      )`
-      : `NOT EXISTS (
-        SELECT 1 FROM users u_rpriv
-        WHERE u_rpriv.id = pr.user_id AND (COALESCE(u_rpriv.is_private, 0) = 1 OR COALESCE(u_rpriv.hide_from_logged_out, 0) = 1)
-      ) AND NOT EXISTS (
-        SELECT 1 FROM users u_apriv
-        WHERE u_apriv.id = p.author_id AND (COALESCE(u_apriv.is_private, 0) = 1 OR COALESCE(u_apriv.hide_from_logged_out, 0) = 1)
-      )`;
-    const listRepostPrivacyParams: (string | number)[] = user
-      ? [user.id, user.id, user.id, user.id]
-      : [];
-
-    const reposterSafety = user
-      ? buildAuthorVisibilityFilter(
-          'pr.user_id',
-          user.id,
-          nowIso,
-          moderationListGate,
-        )
-      : { clauses: [] as string[], params: [] as (string | number)[] };
+    const {
+      listRepliesFilterClause,
+      listRepliesFilterParams,
+      listPostVisibilityClause,
+      listPostVisibilityParams,
+      listRepostPrivacyClause,
+      listRepostPrivacyParams,
+      reposterSafety,
+    } = buildListFeedFilterClauses({
+      listId,
+      user,
+      listRow,
+      nowIso,
+      moderationListGate,
+    });
 
     const commonClauses: string[] = [];
     const commonParams: (string | number)[] = [];
