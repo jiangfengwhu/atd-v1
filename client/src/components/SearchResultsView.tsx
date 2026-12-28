@@ -33,7 +33,6 @@ import type { ShowToastFn } from '@/components/ui/toast';
 import type { PostItem, UserListItem, UserStarterPackItem } from '@/lib/api';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
 import { subscribeUserList, unsubscribeUserList } from '@/lib/feedApi';
-import { isLatestActiveRequest } from '@/lib/requestSeqGuard';
 import {
   buildCuratedListHref,
   buildPostHref,
@@ -47,10 +46,22 @@ import {
 import {
   searchAllEntities,
   searchSingleEntity,
-  type UnifiedSearchAllResponse,
+  type UnifiedSearchSection,
   type UnifiedSearchTopicItem,
   type UnifiedSearchUserItem,
 } from '@/lib/searchApi';
+import {
+  buildSearchCriteriaKey,
+  createSearchRequestController,
+  getAllPostsSectionError,
+  getVisibleSectionCounts,
+  hasAllTabVisibleContent,
+  hasStructuredPostFilters as hasStructuredPostFiltersFn,
+  INITIAL_SEARCH_RESULTS_STATE,
+  isAbortError,
+  searchResultsReducer,
+  shouldShowPostOnlyFiltersNotice,
+} from '@/lib/searchStateMachine';
 import { toggleFollow } from '@/lib/userApi';
 import { cn } from '@/lib/utils';
 
@@ -588,6 +599,97 @@ export const SearchStarterPackCard = React.memo(function SearchStarterPackCard({
   );
 });
 
+interface SearchAllPostsSectionProps {
+  section: UnifiedSearchSection<PostItem>;
+  onSelectPostsTab: () => void;
+  onRetrySearch: () => void;
+  onOpenPost: (postId: string) => void;
+  onOpenUserProfile: (userId: string) => void;
+  onOpenTopic: (tag: string) => void;
+}
+
+export const SearchAllPostsSection = React.memo(function SearchAllPostsSection({
+  section,
+  onSelectPostsTab,
+  onRetrySearch,
+  onOpenPost,
+  onOpenUserProfile,
+  onOpenTopic,
+}: SearchAllPostsSectionProps) {
+  const postsError =
+    typeof section.error === 'string' && section.error.trim().length > 0
+      ? section.error.trim()
+      : null;
+
+  if (!postsError && section.items.length === 0) {
+    return null;
+  }
+
+  return (
+    <section
+      aria-label="匹配的动态"
+      data-testid="search-section-posts"
+      className="space-y-2.5"
+    >
+      <div className="flex items-center justify-between px-1">
+        <h2 className="inline-flex items-center gap-1.5 text-sm font-bold text-ink-primary">
+          <FileText className="h-4 w-4 text-accent-text" />
+          动态
+          {!postsError && (
+            <span className="text-xs font-normal text-ink-muted">
+              ({section.total})
+            </span>
+          )}
+        </h2>
+        {!postsError &&
+          (section.hasMore || section.total > section.items.length) && (
+            <button
+              type="button"
+              data-testid="search-section-view-all-posts"
+              onClick={onSelectPostsTab}
+              className="inline-flex items-center gap-0.5 text-xs font-semibold text-accent-text hover:underline"
+            >
+              查看全部
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          )}
+      </div>
+      {postsError ? (
+        <Banner
+          variant="danger"
+          data-testid="search-section-posts-error"
+          className="flex flex-col items-center justify-center rounded-2xl bg-surface px-5 py-6 text-center shadow-card"
+        >
+          <p className="text-sm font-medium text-danger-fg">{postsError}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="search-section-posts-retry"
+            onClick={onRetrySearch}
+            className="mt-3 rounded-full"
+          >
+            <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+            重试
+          </Button>
+        </Banner>
+      ) : (
+        <div className="space-y-2.5">
+          {section.items.map((post) => (
+            <SearchPostSummaryCard
+              key={post.id}
+              post={post}
+              onOpenPost={onOpenPost}
+              onOpenUserProfile={onOpenUserProfile}
+              onOpenTopic={onOpenTopic}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+});
+
 export const SearchResultsView = React.memo(function SearchResultsView({
   query,
   activeTab,
@@ -632,18 +734,20 @@ export const SearchResultsView = React.memo(function SearchResultsView({
   onRequireAuth,
   onToast,
 }: SearchResultsViewProps) {
-  const [allData, setAllData] = React.useState<UnifiedSearchAllResponse | null>(
-    null,
+  const [state, dispatch] = React.useReducer(
+    searchResultsReducer,
+    INITIAL_SEARCH_RESULTS_STATE,
   );
-  const [sectionCounts, setSectionCounts] = React.useState<
-    Partial<Record<Exclude<SearchTab, 'all'>, number>>
-  >({});
-  const [singleItems, setSingleItems] = React.useState<unknown[]>([]);
-  const [singleTotal, setSingleTotal] = React.useState(0);
-  const [singleHasMore, setSingleHasMore] = React.useState(false);
-  const [loading, setLoading] = React.useState(false);
-  const [loadingMore, setLoadingMore] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
+  const {
+    allData,
+    scopedCounts,
+    singleItems,
+    singleTotal,
+    singleHasMore,
+    loading,
+    loadingMore,
+    error,
+  } = state;
   const [reloadNonce, setReloadNonce] = React.useState(0);
 
   const [pendingUserFollowIds, setPendingUserFollowIds] = React.useState<
@@ -660,43 +764,67 @@ export const SearchResultsView = React.memo(function SearchResultsView({
     React.useRef<ReadonlySet<string>>(pendingListSubIds);
   pendingListSubIdsRef.current = pendingListSubIds;
 
-  const reqSeqRef = React.useRef(0);
+  const requestControllerRef = React.useRef(createSearchRequestController());
 
   const trimmedQuery = query.trim();
-  const hasStructuredPostFilters = Boolean(
-    authorFilter ||
-      sinceFilter ||
-      untilFilter ||
-      langFilter ||
-      hasFilter ||
-      excludeFilter ||
-      mentionsFilter ||
+  const criteria = React.useMemo(
+    () => ({
+      query: trimmedQuery,
+      authorFilter,
+      sinceFilter,
+      untilFilter,
+      langFilter,
+      hasFilter,
+      excludeFilter,
+      mentionsFilter,
       domainFilter,
+      sort,
+      authRevision,
+    }),
+    [
+      trimmedQuery,
+      authorFilter,
+      sinceFilter,
+      untilFilter,
+      langFilter,
+      hasFilter,
+      excludeFilter,
+      mentionsFilter,
+      domainFilter,
+      sort,
+      authRevision,
+    ],
   );
+  const hasStructuredPostFilters = hasStructuredPostFiltersFn(criteria);
   const hasAnyCriteria = Boolean(trimmedQuery || hasStructuredPostFilters);
+  const showPostOnlyFiltersNotice = shouldShowPostOnlyFiltersNotice(
+    activeTab,
+    criteria,
+  );
 
-  const searchKey = `${activeTab}|${trimmedQuery}|${authorFilter}|${sinceFilter}|${untilFilter}|${langFilter}|${hasFilter}|${excludeFilter}|${mentionsFilter}|${domainFilter}|${sort}|${authRevision}|${reloadNonce}`;
+  const criteriaKey = React.useMemo(
+    () => buildSearchCriteriaKey(criteria),
+    [criteria],
+  );
+  const sectionCounts = React.useMemo(
+    () => getVisibleSectionCounts(scopedCounts, criteriaKey),
+    [scopedCounts, criteriaKey],
+  );
+
+  const searchKey = `${activeTab}|${criteriaKey}|${reloadNonce}`;
 
   React.useEffect(() => {
     void searchKey;
+    const requestController = requestControllerRef.current;
+
     if (!hasAnyCriteria) {
-      reqSeqRef.current += 1;
-      setAllData(null);
-      setSingleItems([]);
-      setSingleTotal(0);
-      setSingleHasMore(false);
-      setSectionCounts({});
-      setLoading(false);
-      setLoadingMore(false);
-      setError(null);
+      requestController.abortAll();
+      dispatch({ type: 'RESET_EMPTY' });
       return;
     }
 
-    let isActive = true;
-    const controller = new AbortController();
-    const seq = ++reqSeqRef.current;
-    setLoading(true);
-    setError(null);
+    const request = requestController.beginPrimaryRequest();
+    dispatch({ type: 'PRIMARY_REQUEST_START', criteriaKey });
 
     if (activeTab === 'all') {
       void searchAllEntities(
@@ -713,28 +841,27 @@ export const SearchResultsView = React.memo(function SearchResultsView({
           sort,
           limit: ALL_TAB_PREVIEW_LIMIT,
         },
-        { signal: controller.signal },
+        { signal: request.signal },
       )
         .then((res) => {
-          if (!isLatestActiveRequest(reqSeqRef.current, seq, isActive)) return;
-          setAllData(res);
-          setSectionCounts({
-            posts: res.sections.posts.total,
-            users: res.sections.users.total,
-            topics: res.sections.topics.total,
-            lists: res.sections.lists.total,
-            starter_packs: res.sections.starter_packs.total,
+          if (!request.isCurrent()) return;
+          dispatch({
+            type: 'PRIMARY_ALL_SUCCESS',
+            criteriaKey,
+            data: res,
           });
         })
         .catch((err: unknown) => {
-          if (!isLatestActiveRequest(reqSeqRef.current, seq, isActive)) return;
-          if (err instanceof DOMException && err.name === 'AbortError') return;
-          setError(err instanceof Error ? err.message : '搜索失败，请稍后重试');
+          if (!request.isCurrent()) return;
+          if (isAbortError(err)) return;
+          dispatch({
+            type: 'PRIMARY_REQUEST_ERROR',
+            message:
+              err instanceof Error ? err.message : '搜索失败，请稍后重试',
+          });
         })
         .finally(() => {
-          if (isLatestActiveRequest(reqSeqRef.current, seq, isActive)) {
-            setLoading(false);
-          }
+          request.finish();
         });
     } else {
       void searchSingleEntity(
@@ -755,36 +882,37 @@ export const SearchResultsView = React.memo(function SearchResultsView({
           limit: SINGLE_TAB_PAGE_SIZE,
           offset: 0,
         },
-        { signal: controller.signal },
+        { signal: request.signal },
       )
         .then((res) => {
-          if (!isLatestActiveRequest(reqSeqRef.current, seq, isActive)) return;
-          setSingleItems(res.items);
-          setSingleTotal(res.total);
-          setSingleHasMore(res.hasMore);
-          setSectionCounts((prev) => ({
-            ...prev,
-            [activeTab]: res.total,
-          }));
+          if (!request.isCurrent()) return;
+          dispatch({
+            type: 'PRIMARY_SINGLE_SUCCESS',
+            criteriaKey,
+            tab: activeTab,
+            data: res,
+          });
         })
         .catch((err: unknown) => {
-          if (!isLatestActiveRequest(reqSeqRef.current, seq, isActive)) return;
-          if (err instanceof DOMException && err.name === 'AbortError') return;
-          setError(err instanceof Error ? err.message : '搜索失败，请稍后重试');
+          if (!request.isCurrent()) return;
+          if (isAbortError(err)) return;
+          dispatch({
+            type: 'PRIMARY_REQUEST_ERROR',
+            message:
+              err instanceof Error ? err.message : '搜索失败，请稍后重试',
+          });
         })
         .finally(() => {
-          if (isLatestActiveRequest(reqSeqRef.current, seq, isActive)) {
-            setLoading(false);
-          }
+          request.finish();
         });
     }
 
     return () => {
-      isActive = false;
-      controller.abort();
+      requestController.abortAll();
     };
   }, [
     searchKey,
+    criteriaKey,
     hasAnyCriteria,
     activeTab,
     trimmedQuery,
@@ -800,40 +928,50 @@ export const SearchResultsView = React.memo(function SearchResultsView({
   ]);
 
   const handleLoadMore = React.useCallback(async () => {
-    if (activeTab === 'all' || loadingMore || !singleHasMore) return;
-    const seq = reqSeqRef.current;
-    setLoadingMore(true);
+    if (activeTab === 'all' || loading || loadingMore || !singleHasMore) return;
+    const request = requestControllerRef.current.beginLoadMoreRequest();
+    dispatch({ type: 'LOAD_MORE_START' });
     try {
-      const res = await searchSingleEntity({
-        type: activeTab,
-        q: trimmedQuery || undefined,
-        author: activeTab === 'posts' ? authorFilter || undefined : undefined,
-        since: activeTab === 'posts' ? sinceFilter || undefined : undefined,
-        until: activeTab === 'posts' ? untilFilter || undefined : undefined,
-        lang: activeTab === 'posts' ? langFilter || undefined : undefined,
-        has: activeTab === 'posts' ? hasFilter || undefined : undefined,
-        exclude: activeTab === 'posts' ? excludeFilter || undefined : undefined,
-        mentions:
-          activeTab === 'posts' ? mentionsFilter || undefined : undefined,
-        domain: activeTab === 'posts' ? domainFilter || undefined : undefined,
-        sort: activeTab === 'posts' ? sort : undefined,
-        limit: SINGLE_TAB_PAGE_SIZE,
-        offset: singleItems.length,
+      const res = await searchSingleEntity(
+        {
+          type: activeTab,
+          q: trimmedQuery || undefined,
+          author: activeTab === 'posts' ? authorFilter || undefined : undefined,
+          since: activeTab === 'posts' ? sinceFilter || undefined : undefined,
+          until: activeTab === 'posts' ? untilFilter || undefined : undefined,
+          lang: activeTab === 'posts' ? langFilter || undefined : undefined,
+          has: activeTab === 'posts' ? hasFilter || undefined : undefined,
+          exclude:
+            activeTab === 'posts' ? excludeFilter || undefined : undefined,
+          mentions:
+            activeTab === 'posts' ? mentionsFilter || undefined : undefined,
+          domain: activeTab === 'posts' ? domainFilter || undefined : undefined,
+          sort: activeTab === 'posts' ? sort : undefined,
+          limit: SINGLE_TAB_PAGE_SIZE,
+          offset: singleItems.length,
+        },
+        { signal: request.signal },
+      );
+      if (!request.isCurrent()) return;
+      dispatch({
+        type: 'LOAD_MORE_SUCCESS',
+        criteriaKey,
+        tab: activeTab,
+        data: res,
       });
-      if (reqSeqRef.current !== seq) return;
-      setSingleItems((prev) => [...prev, ...res.items]);
-      setSingleTotal(res.total);
-      setSingleHasMore(res.hasMore);
     } catch (err) {
-      if (reqSeqRef.current !== seq) return;
-      onToast(err instanceof Error ? err.message : '加载更多搜索结果失败');
-    } finally {
-      if (reqSeqRef.current === seq) {
-        setLoadingMore(false);
+      if (!request.isCurrent()) return;
+      if (!isAbortError(err)) {
+        onToast(err instanceof Error ? err.message : '加载更多搜索结果失败');
       }
+      dispatch({ type: 'LOAD_MORE_END' });
+    } finally {
+      request.finish();
     }
   }, [
     activeTab,
+    criteriaKey,
+    loading,
     loadingMore,
     singleHasMore,
     trimmedQuery,
@@ -880,25 +1018,11 @@ export const SearchResultsView = React.memo(function SearchResultsView({
                     : u.followersCount,
               }
             : u;
-        setAllData((prev) =>
-          prev
-            ? {
-                ...prev,
-                sections: {
-                  ...prev.sections,
-                  users: {
-                    ...prev.sections.users,
-                    items: prev.sections.users.items.map(applyUserPatch),
-                  },
-                },
-              }
-            : prev,
-        );
-        if (activeTab === 'users') {
-          setSingleItems((prev) =>
-            (prev as UnifiedSearchUserItem[]).map(applyUserPatch),
-          );
-        }
+        dispatch({
+          type: 'PATCH_USER',
+          activeTab,
+          patch: applyUserPatch,
+        });
         onToast(
           res.requested
             ? '已发送关注请求'
@@ -955,23 +1079,11 @@ export const SearchResultsView = React.memo(function SearchResultsView({
                 ),
               }
             : item;
-        setAllData((prev) =>
-          prev
-            ? {
-                ...prev,
-                sections: {
-                  ...prev.sections,
-                  lists: {
-                    ...prev.sections.lists,
-                    items: prev.sections.lists.items.map(patchList),
-                  },
-                },
-              }
-            : prev,
-        );
-        if (activeTab === 'lists') {
-          setSingleItems((prev) => (prev as UserListItem[]).map(patchList));
-        }
+        dispatch({
+          type: 'PATCH_LIST',
+          activeTab,
+          patch: patchList,
+        });
         onListSubscriptionChanged?.(list, nextSubscribed);
         onToast(
           nextSubscribed ? `已订阅列表「${list.name}」` : '已取消订阅该列表',
@@ -1091,16 +1203,13 @@ export const SearchResultsView = React.memo(function SearchResultsView({
     ],
   );
 
+  const allPostsSectionError = React.useMemo(
+    () => getAllPostsSectionError(allData),
+    [allData],
+  );
+
   const allHasAnyHit = React.useMemo(
-    () =>
-      Boolean(
-        allData &&
-          (allData.sections.users.items.length > 0 ||
-            allData.sections.topics.items.length > 0 ||
-            allData.sections.lists.items.length > 0 ||
-            allData.sections.starter_packs.items.length > 0 ||
-            allData.sections.posts.items.length > 0),
-      ),
+    () => hasAllTabVisibleContent(allData),
     [allData],
   );
 
@@ -1240,28 +1349,26 @@ export const SearchResultsView = React.memo(function SearchResultsView({
         />
       )}
 
-      {/* Non-Post Tab Structured Filter Notice */}
-      {activeTab !== 'all' &&
-        activeTab !== 'posts' &&
-        hasStructuredPostFilters && (
-          <div
-            data-testid="search-post-only-filters-notice"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-info-border bg-info-bg px-3.5 py-2.5 text-xs text-ink-secondary"
+      {/* Non-Post Tab Structured Filter / Inline Operator Notice */}
+      {showPostOnlyFiltersNotice && (
+        <div
+          data-testid="search-post-only-filters-notice"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-info-border bg-info-bg px-3.5 py-2.5 text-xs text-ink-secondary"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <Info className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+            高级动态筛选及内联运算符（作者、内容类型、提及、域名、排除词、时间或语言）仅作用于「动态」分栏，当前分栏按关键词匹配。
+          </span>
+          <button
+            type="button"
+            onClick={handleSelectPostsTab}
+            className="inline-flex shrink-0 items-center gap-1 font-semibold text-accent-text hover:underline"
           >
-            <span className="inline-flex items-center gap-1.5">
-              <Info className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-              高级动态筛选（作者、内容类型、提及、域名、排除词、时间或语言）仅作用于「动态」分栏，当前分栏按关键词匹配。
-            </span>
-            <button
-              type="button"
-              onClick={handleSelectPostsTab}
-              className="inline-flex shrink-0 items-center gap-1 font-semibold text-accent-text hover:underline"
-            >
-              前往动态分栏
-              <ArrowRight className="h-3 w-3" />
-            </button>
-          </div>
-        )}
+            前往动态分栏
+            <ArrowRight className="h-3 w-3" />
+          </button>
+        </div>
+      )}
 
       {/* Empty Prompt when no search criteria */}
       {!hasAnyCriteria ? (
@@ -1475,47 +1582,18 @@ export const SearchResultsView = React.memo(function SearchResultsView({
               </section>
             )}
 
-            {allData && allData.sections.posts.items.length > 0 && (
-              <section
-                aria-label="匹配的动态"
-                data-testid="search-section-posts"
-                className="space-y-2.5"
-              >
-                <div className="flex items-center justify-between px-1">
-                  <h2 className="inline-flex items-center gap-1.5 text-sm font-bold text-ink-primary">
-                    <FileText className="h-4 w-4 text-accent-text" />
-                    动态
-                    <span className="text-xs font-normal text-ink-muted">
-                      ({allData.sections.posts.total})
-                    </span>
-                  </h2>
-                  {(allData.sections.posts.hasMore ||
-                    allData.sections.posts.total >
-                      allData.sections.posts.items.length) && (
-                    <button
-                      type="button"
-                      data-testid="search-section-view-all-posts"
-                      onClick={() => onSelectTab('posts')}
-                      className="inline-flex items-center gap-0.5 text-xs font-semibold text-accent-text hover:underline"
-                    >
-                      查看全部
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-                <div className="space-y-2.5">
-                  {allData.sections.posts.items.map((post) => (
-                    <SearchPostSummaryCard
-                      key={post.id}
-                      post={post}
-                      onOpenPost={onOpenPost}
-                      onOpenUserProfile={onOpenUserProfile}
-                      onOpenTopic={onOpenTopic}
-                    />
-                  ))}
-                </div>
-              </section>
-            )}
+            {allData &&
+              (allData.sections.posts.items.length > 0 ||
+                allPostsSectionError) && (
+                <SearchAllPostsSection
+                  section={allData.sections.posts}
+                  onSelectPostsTab={handleSelectPostsTab}
+                  onRetrySearch={handleRetrySearch}
+                  onOpenPost={onOpenPost}
+                  onOpenUserProfile={onOpenUserProfile}
+                  onOpenTopic={onOpenTopic}
+                />
+              )}
           </div>
         )
       ) : singleItems.length === 0 ? (

@@ -11,6 +11,7 @@ import {
   NotificationsView,
 } from '@/components/NotificationsView';
 import {
+  SearchAllPostsSection,
   SearchListCard,
   SearchPostSummaryCard,
   SearchResultsView,
@@ -43,9 +44,23 @@ import {
   SEARCH_TABS,
 } from '@/lib/routes';
 import type {
+  UnifiedSearchAllResponse,
   UnifiedSearchTopicItem,
   UnifiedSearchUserItem,
 } from '@/lib/searchApi';
+import { createSearchDraftStore } from '@/lib/searchDraftStore';
+import {
+  buildSearchCriteriaKey,
+  createSearchRequestController,
+  getAllPostsSectionError,
+  getVisibleSectionCounts,
+  hasAllTabVisibleContent,
+  hasPostOperator,
+  INITIAL_SEARCH_RESULTS_STATE,
+  isAbortError,
+  searchResultsReducer,
+  shouldShowPostOnlyFiltersNotice,
+} from '@/lib/searchStateMachine';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -577,5 +592,416 @@ describe('SearchResultsView & NotificationsView React.memo isolation and interac
       filteredHtml,
       /data-testid="notification-dismiss-filtered-notif-filtered"[^>]*disabled=""|disabled=""[^>]*data-testid="notification-dismiss-filtered-notif-filtered"/,
     );
+  });
+});
+
+function makeEmptyAllResponse(
+  overrides: Partial<UnifiedSearchAllResponse['sections']> = {},
+): UnifiedSearchAllResponse {
+  return {
+    query: 'react',
+    type: 'all',
+    sections: {
+      posts: { items: [], total: 0, hasMore: false },
+      users: { items: [], total: 0, hasMore: false },
+      topics: { items: [], total: 0, hasMore: false },
+      lists: { items: [], total: 0, hasMore: false },
+      starter_packs: { items: [], total: 0, hasMore: false },
+      ...overrides,
+    },
+  };
+}
+
+describe('Search state machine: operators, partial posts error, criteria-scoped counts, and pagination abort', () => {
+  it('shares hasPostOperator detection between CommunityPage and SearchResultsView and renders search-post-only-filters-notice on non-post tabs', () => {
+    const communitySource = fs.readFileSync(
+      path.join(repoRoot, 'client/src/pages/CommunityPage.tsx'),
+      'utf8',
+    );
+    assert.match(
+      communitySource,
+      /import \{ hasPostOperator \} from '@\/lib\/searchStateMachine';/,
+    );
+
+    assert.equal(hasPostOperator('has:image'), true);
+    assert.equal(hasPostOperator('react from:alice'), true);
+    assert.equal(hasPostOperator('mentions:bob'), true);
+    assert.equal(hasPostOperator('domain:example.com'), true);
+    assert.equal(hasPostOperator('since:2026-01-01'), true);
+    assert.equal(hasPostOperator('lang:zh'), true);
+    assert.equal(hasPostOperator('typescript -spam'), true);
+    assert.equal(hasPostOperator('plain keyword'), false);
+    assert.equal(hasPostOperator('   '), false);
+
+    assert.equal(
+      shouldShowPostOnlyFiltersNotice('users', { query: 'has:image' }),
+      true,
+    );
+    assert.equal(
+      shouldShowPostOnlyFiltersNotice('topics', { query: 'from:alice react' }),
+      true,
+    );
+    assert.equal(
+      shouldShowPostOnlyFiltersNotice('posts', { query: 'has:image' }),
+      false,
+    );
+    assert.equal(
+      shouldShowPostOnlyFiltersNotice('all', { query: 'has:image' }),
+      false,
+    );
+    assert.equal(
+      shouldShowPostOnlyFiltersNotice('users', { query: 'react' }),
+      false,
+    );
+
+    const noop = () => {};
+    const baseViewProps = {
+      authorFilter: '',
+      sinceFilter: '',
+      untilFilter: '',
+      langFilter: '',
+      hasFilter: '',
+      excludeFilter: '',
+      mentionsFilter: '',
+      domainFilter: '',
+      sort: 'latest' as const,
+      isAuthenticated: false,
+      currentUserId: null,
+      authRevision: 0,
+      isCurrentSearchSaved: false,
+      saveCurrentSearchDisabled: false,
+      mobileSearchBoxProps: {
+        draftStore: createSearchDraftStore('has:image react'),
+        activeQuery: 'has:image react',
+        authorFilter: '',
+        sinceFilter: '',
+        untilFilter: '',
+        langFilter: '',
+        hasFilter: '',
+        excludeFilter: '',
+        mentionsFilter: '',
+        domainFilter: '',
+        isAuthenticated: false,
+        onSearchSubmit: noop,
+        onClearSearch: noop,
+        onClearActiveQueryOnEmpty: noop,
+        onApplyStructuredFilters: noop,
+      },
+      isTopicFollowed: () => false,
+      isTopicFollowPending: () => false,
+      onToggleTopicFollow: noop,
+      onSelectTab: noop,
+      onChangeSort: noop,
+      onClearSearch: noop,
+      onClearAuthorFilter: noop,
+      onClearSinceFilter: noop,
+      onClearUntilFilter: noop,
+      onClearLangFilter: noop,
+      onToggleSaveCurrentSearch: noop,
+      onResetAllFilters: noop,
+      onBackToFeed: noop,
+      onOpenPost: noop,
+      onOpenUserProfile: noop,
+      onOpenTopic: noop,
+      onOpenCuratedList: noop,
+      onOpenStarterPack: noop,
+      onRequireAuth: noop,
+      onToast: noop,
+    };
+
+    const usersTabWithOperatorHtml = renderToStaticMarkup(
+      React.createElement(SearchResultsView, {
+        ...baseViewProps,
+        query: 'has:image react',
+        activeTab: 'users',
+      }),
+    );
+    assert.match(
+      usersTabWithOperatorHtml,
+      /data-testid="search-post-only-filters-notice"/,
+    );
+    assert.match(usersTabWithOperatorHtml, /前往动态分栏/);
+
+    const postsTabWithOperatorHtml = renderToStaticMarkup(
+      React.createElement(SearchResultsView, {
+        ...baseViewProps,
+        query: 'has:image react',
+        activeTab: 'posts',
+      }),
+    );
+    assert.doesNotMatch(
+      postsTabWithOperatorHtml,
+      /data-testid="search-post-only-filters-notice"/,
+    );
+  });
+
+  it('consumes allData.sections.posts.error in allHasAnyHit and renders partial error banner with retry button', () => {
+    const onlyPostsError = makeEmptyAllResponse({
+      posts: {
+        items: [],
+        total: 0,
+        hasMore: false,
+        error: '动态检索服务暂时不可用，请稍后重试',
+      },
+    });
+    assert.equal(
+      getAllPostsSectionError(onlyPostsError),
+      '动态检索服务暂时不可用，请稍后重试',
+    );
+    assert.equal(
+      hasAllTabVisibleContent(onlyPostsError),
+      true,
+      'sections.posts.error must count as visible content so all-tab does not show empty no-results state',
+    );
+
+    const emptyWithoutError = makeEmptyAllResponse();
+    assert.equal(getAllPostsSectionError(emptyWithoutError), null);
+    assert.equal(hasAllTabVisibleContent(emptyWithoutError), false);
+
+    const postsErrorWithOtherHits = makeEmptyAllResponse({
+      posts: {
+        items: [],
+        total: 0,
+        hasMore: false,
+        error: '动态检索超时',
+      },
+      topics: {
+        items: [
+          { tag: 'React', postsCount: 10, heatScore: 50, isFollowing: false },
+        ],
+        total: 1,
+        hasMore: false,
+      },
+    });
+    assert.equal(hasAllTabVisibleContent(postsErrorWithOtherHits), true);
+
+    const criteriaKey = buildSearchCriteriaKey({ query: 'react' });
+    const stateAfterAllError = searchResultsReducer(
+      INITIAL_SEARCH_RESULTS_STATE,
+      {
+        type: 'PRIMARY_ALL_SUCCESS',
+        criteriaKey,
+        data: postsErrorWithOtherHits,
+      },
+    );
+    assert.equal(stateAfterAllError.scopedCounts.counts.topics, 1);
+    assert.equal(
+      stateAfterAllError.scopedCounts.counts.posts,
+      undefined,
+      'posts count should be omitted when sections.posts.error is present',
+    );
+
+    const noop = () => {};
+    const errorSectionHtml = renderToStaticMarkup(
+      React.createElement(SearchAllPostsSection, {
+        section: onlyPostsError.sections.posts,
+        onSelectPostsTab: noop,
+        onRetrySearch: noop,
+        onOpenPost: noop,
+        onOpenUserProfile: noop,
+        onOpenTopic: noop,
+      }),
+    );
+    assert.match(errorSectionHtml, /data-testid="search-section-posts"/);
+    assert.match(errorSectionHtml, /data-testid="search-section-posts-error"/);
+    assert.match(errorSectionHtml, /data-testid="search-section-posts-retry"/);
+    assert.match(errorSectionHtml, /动态检索服务暂时不可用，请稍后重试/);
+    assert.match(errorSectionHtml, /重试/);
+    assert.doesNotMatch(
+      errorSectionHtml,
+      /data-testid="search-section-view-all-posts"/,
+    );
+  });
+
+  it('binds sectionCounts to criteriaKey (excluding activeTab) so changing criteria clears stale counts while switching tabs preserves them', () => {
+    const aliceKey = buildSearchCriteriaKey({ query: 'alice', sort: 'latest' });
+    const bobKey = buildSearchCriteriaKey({ query: 'bob', sort: 'latest' });
+    assert.notEqual(aliceKey, bobKey);
+
+    // 1. All-tab search for "alice" populates all section counts
+    let state = searchResultsReducer(INITIAL_SEARCH_RESULTS_STATE, {
+      type: 'PRIMARY_REQUEST_START',
+      criteriaKey: aliceKey,
+    });
+    state = searchResultsReducer(state, {
+      type: 'PRIMARY_ALL_SUCCESS',
+      criteriaKey: aliceKey,
+      data: makeEmptyAllResponse({
+        posts: { items: [makeSamplePost('p1')], total: 12, hasMore: true },
+        users: { items: [], total: 4, hasMore: false },
+        topics: { items: [], total: 2, hasMore: false },
+        lists: { items: [], total: 1, hasMore: false },
+        starter_packs: { items: [], total: 0, hasMore: false },
+      }),
+    });
+    assert.deepEqual(getVisibleSectionCounts(state.scopedCounts, aliceKey), {
+      posts: 12,
+      users: 4,
+      topics: 2,
+      lists: 1,
+      starter_packs: 0,
+    });
+
+    // 2. Switching tab within same criteria ("alice") preserves existing counts and updates active tab count
+    state = searchResultsReducer(state, {
+      type: 'PRIMARY_REQUEST_START',
+      criteriaKey: aliceKey,
+    });
+    assert.deepEqual(getVisibleSectionCounts(state.scopedCounts, aliceKey), {
+      posts: 12,
+      users: 4,
+      topics: 2,
+      lists: 1,
+      starter_packs: 0,
+    });
+    state = searchResultsReducer(state, {
+      type: 'PRIMARY_SINGLE_SUCCESS',
+      criteriaKey: aliceKey,
+      tab: 'users',
+      data: {
+        query: 'alice',
+        type: 'users',
+        items: [],
+        total: 5,
+        hasMore: false,
+        limit: 20,
+        offset: 0,
+      },
+    });
+    assert.deepEqual(getVisibleSectionCounts(state.scopedCounts, aliceKey), {
+      posts: 12,
+      users: 5,
+      topics: 2,
+      lists: 1,
+      starter_packs: 0,
+    });
+
+    // 3. Before effect even fires, querying visible counts for new criteria ("bob") immediately yields empty object
+    assert.deepEqual(getVisibleSectionCounts(state.scopedCounts, bobKey), {});
+
+    // 4. Starting single-tab search for "bob" clears all stale "alice" counts and only records the active tab
+    state = searchResultsReducer(state, {
+      type: 'PRIMARY_REQUEST_START',
+      criteriaKey: bobKey,
+    });
+    assert.deepEqual(getVisibleSectionCounts(state.scopedCounts, bobKey), {});
+
+    state = searchResultsReducer(state, {
+      type: 'PRIMARY_SINGLE_SUCCESS',
+      criteriaKey: bobKey,
+      tab: 'users',
+      data: {
+        query: 'bob',
+        type: 'users',
+        items: [],
+        total: 3,
+        hasMore: false,
+        limit: 20,
+        offset: 0,
+      },
+    });
+    assert.deepEqual(getVisibleSectionCounts(state.scopedCounts, bobKey), {
+      users: 3,
+    });
+    assert.equal(state.scopedCounts.counts.posts, undefined);
+    assert.equal(state.scopedCounts.counts.topics, undefined);
+  });
+
+  it('aborts in-flight loadMore requests and resets loadingMore when primary search restarts or cleans up', () => {
+    const controller = createSearchRequestController();
+    const key1 = buildSearchCriteriaKey({ query: 'rust' });
+    const key2 = buildSearchCriteriaKey({ query: 'zig' });
+
+    // Primary request completes with hasMore = true
+    const primary1 = controller.beginPrimaryRequest();
+    let state = searchResultsReducer(INITIAL_SEARCH_RESULTS_STATE, {
+      type: 'PRIMARY_REQUEST_START',
+      criteriaKey: key1,
+    });
+    state = searchResultsReducer(state, {
+      type: 'PRIMARY_SINGLE_SUCCESS',
+      criteriaKey: key1,
+      tab: 'posts',
+      data: {
+        query: 'rust',
+        type: 'posts',
+        items: [makeSamplePost('p1')],
+        total: 25,
+        hasMore: true,
+        limit: 20,
+        offset: 0,
+      },
+    });
+    primary1.finish();
+    assert.equal(state.loadingMore, false);
+    assert.equal(state.singleHasMore, true);
+
+    // User clicks "Load More" -> loadMore request starts with its own AbortSignal
+    const loadMore1 = controller.beginLoadMoreRequest();
+    state = searchResultsReducer(state, { type: 'LOAD_MORE_START' });
+    assert.equal(state.loadingMore, true);
+    assert.equal(loadMore1.signal.aborted, false);
+    assert.equal(loadMore1.isCurrent(), true);
+
+    // While loadMore is pending, user switches query/tab -> new primary request begins
+    const primary2 = controller.beginPrimaryRequest();
+    assert.equal(
+      loadMore1.signal.aborted,
+      true,
+      'in-flight loadMore AbortController must be aborted when primary search restarts',
+    );
+    assert.equal(
+      loadMore1.isCurrent(),
+      false,
+      'stale loadMore handle must not be current after primary search restarts',
+    );
+    assert.equal(primary2.signal.aborted, false);
+    assert.equal(primary2.isCurrent(), true);
+
+    state = searchResultsReducer(state, {
+      type: 'PRIMARY_REQUEST_START',
+      criteriaKey: key2,
+    });
+    assert.equal(
+      state.loadingMore,
+      false,
+      'loadingMore must reset immediately so new tab load-more button is never locked',
+    );
+
+    // New primary search completes -> new tab can immediately load more
+    state = searchResultsReducer(state, {
+      type: 'PRIMARY_SINGLE_SUCCESS',
+      criteriaKey: key2,
+      tab: 'posts',
+      data: {
+        query: 'zig',
+        type: 'posts',
+        items: [makeSamplePost('p2')],
+        total: 30,
+        hasMore: true,
+        limit: 20,
+        offset: 0,
+      },
+    });
+    primary2.finish();
+    assert.equal(state.loadingMore, false);
+    assert.equal(state.singleHasMore, true);
+    assert.equal(state.singleItems.length, 1);
+
+    const loadMore2 = controller.beginLoadMoreRequest();
+    assert.equal(loadMore2.signal.aborted, false);
+    assert.equal(loadMore2.isCurrent(), true);
+
+    // Unmount / cleanup aborts both primary and loadMore
+    controller.abortAll();
+    assert.equal(loadMore2.signal.aborted, true);
+    assert.equal(loadMore2.isCurrent(), false);
+
+    // Verify AbortError helper handles both DOMException and Error
+    assert.equal(isAbortError(new DOMException('aborted', 'AbortError')), true);
+    const err = new Error('aborted');
+    err.name = 'AbortError';
+    assert.equal(isAbortError(err), true);
+    assert.equal(isAbortError(new Error('network')), false);
   });
 });
