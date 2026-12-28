@@ -2505,3 +2505,510 @@ WHERE author_id = 'official_trends' AND tag = '漂移标签';
     );
   });
 });
+
+describe('post_links triggers and reconciliation gate', () => {
+  test('0133 installs triggers, backfills 0128/0129/0132 drift to 100% coverage, supports search queries, and is two-pass idempotent', () => {
+    const files = fs
+      .readdirSync(REPO_MIGRATIONS_DIR)
+      .filter((name) => name.endsWith('.sql'))
+      .sort();
+    const triggerMigration = '0133_post_links_triggers_and_backfill.sql';
+    const latestSeedMigration = '0132_seed_trends_20261228_1200.sql';
+    assert.ok(
+      files.includes(triggerMigration),
+      `Expected ${triggerMigration} in migrations/`,
+    );
+
+    const db = new DatabaseSync(':memory:');
+    try {
+      for (const file of files) {
+        db.exec(fs.readFileSync(path.join(REPO_MIGRATIONS_DIR, file), 'utf8'));
+      }
+
+      const linkPostsCount = Number(
+        db
+          .prepare(
+            `SELECT COUNT(*) AS c
+             FROM posts
+             WHERE lower(content) LIKE '%http://%'
+                OR lower(content) LIKE '%https://%'`,
+          )
+          .get().c,
+      );
+      const hasLinkCount = Number(
+        db
+          .prepare(
+            `SELECT COUNT(*) AS c
+             FROM posts p
+             WHERE p.id IN (SELECT post_id FROM post_links)`,
+          )
+          .get().c,
+      );
+      const excludeLinkFalsePositives = Number(
+        db
+          .prepare(
+            `SELECT COUNT(*) AS c
+             FROM posts p
+             WHERE (lower(p.content) LIKE '%http://%' OR lower(p.content) LIKE '%https://%')
+               AND NOT EXISTS (SELECT 1 FROM post_links pl WHERE pl.post_id = p.id)`,
+          )
+          .get().c,
+      );
+      const emptyDomainReversedCount = Number(
+        db
+          .prepare(
+            `SELECT COUNT(*) AS c
+             FROM post_links
+             WHERE domain_lower = '' OR domain_reversed = ''`,
+          )
+          .get().c,
+      );
+      const orphanPostLinksCount = Number(
+        db
+          .prepare(
+            `SELECT COUNT(*) AS c
+             FROM post_links pl
+             WHERE NOT EXISTS (SELECT 1 FROM posts p WHERE p.id = pl.post_id)`,
+          )
+          .get().c,
+      );
+
+      assert.ok(
+        linkPostsCount >= 745,
+        `Expected >= 745 link-bearing posts, got ${linkPostsCount}`,
+      );
+      assert.equal(hasLinkCount, linkPostsCount);
+      assert.equal(excludeLinkFalsePositives, 0);
+      assert.equal(emptyDomainReversedCount, 0);
+      assert.equal(orphanPostLinksCount, 0);
+
+      // Verify domain: search query hits backfilled 0128/0129/0132 posts via domain_reversed
+      const itmediaMatches = db
+        .prepare(
+          `SELECT id FROM posts
+           WHERE id IN (
+             SELECT post_id FROM post_links WHERE domain_reversed = 'jp.co.itmedia'
+             UNION
+             SELECT post_id FROM post_links WHERE domain_reversed >= 'jp.co.itmedia.' AND domain_reversed < 'jp.co.itmedia/'
+           )`,
+        )
+        .all();
+      assert.ok(
+        itmediaMatches.some(
+          (r) =>
+            r.id ===
+            'trend_20261228_0000_benesse_unauthorized_access_digital_services_suspended',
+        ),
+        'Expected domain:itmedia.co.jp search to match backfilled 0128 post',
+      );
+
+      // Snapshot post_links and verify strict two-pass idempotency of 0133 + 0132
+      const snapshotPass1 = db
+        .prepare(
+          `SELECT post_id, domain_lower, domain_reversed, url
+           FROM post_links
+           ORDER BY post_id, url`,
+        )
+        .all();
+
+      const triggerSql = fs.readFileSync(
+        path.join(REPO_MIGRATIONS_DIR, triggerMigration),
+        'utf8',
+      );
+      const seedSql = fs.readFileSync(
+        path.join(REPO_MIGRATIONS_DIR, latestSeedMigration),
+        'utf8',
+      );
+      db.exec(triggerSql);
+      db.exec(seedSql);
+      db.exec(triggerSql);
+      db.exec(seedSql);
+
+      const snapshotPass2 = db
+        .prepare(
+          `SELECT post_id, domain_lower, domain_reversed, url
+           FROM post_links
+           ORDER BY post_id, url`,
+        )
+        .all();
+      assert.deepEqual(snapshotPass2, snapshotPass1);
+
+      // Verify trg_post_links_ai: multi-URL, subdomain reversal, fullwidth punctuation, and pure-text skip
+      db.exec(`
+        INSERT INTO posts (
+          id, author_id, content, image_url, images_json, tags_json, visibility, created_at, updated_at
+        ) VALUES
+          (
+            'test_pl_plain',
+            'official_trends',
+            '纯文字讨论，没有任何外链。',
+            '', '[]', '[]', 'public',
+            '2026-12-28T13:00:00.000Z', '2026-12-28T13:00:00.000Z'
+          ),
+          (
+            'test_pl_multi',
+            'official_trends',
+            '参考报道：https://sub.news.example.com/story/1，以及（http://blog.org.uk/post?id=2）和 https://sub.news.example.com/story/1。',
+            '', '[]', '[]', 'public',
+            '2026-12-28T13:01:00.000Z', '2026-12-28T13:01:00.000Z'
+          ),
+          (
+            'test_pl_cap',
+            'official_trends',
+            'https://a1.example.com/1 https://a2.example.com/2 https://a3.example.com/3 https://a4.example.com/4 https://a5.example.com/5 https://a6.example.com/6 https://a7.example.com/7 https://a8.example.com/8 https://a9.example.com/9 https://a10.example.com/10',
+            '', '[]', '[]', 'public',
+            '2026-12-28T13:02:00.000Z', '2026-12-28T13:02:00.000Z'
+          );
+      `);
+
+      const plainRows = db
+        .prepare('SELECT * FROM post_links WHERE post_id = ?')
+        .all('test_pl_plain');
+      assert.equal(plainRows.length, 0);
+
+      const multiRows = db
+        .prepare(
+          'SELECT domain_lower, domain_reversed, url FROM post_links WHERE post_id = ? ORDER BY url',
+        )
+        .all('test_pl_multi')
+        .map((r) => ({ ...r }));
+      assert.deepEqual(multiRows, [
+        {
+          domain_lower: 'blog.org.uk',
+          domain_reversed: 'uk.org.blog',
+          url: 'http://blog.org.uk/post?id=2',
+        },
+        {
+          domain_lower: 'sub.news.example.com',
+          domain_reversed: 'com.example.news.sub',
+          url: 'https://sub.news.example.com/story/1',
+        },
+      ]);
+
+      const capRows = db
+        .prepare('SELECT url FROM post_links WHERE post_id = ?')
+        .all('test_pl_cap');
+      assert.equal(capRows.length, 8);
+
+      // Verify trg_post_links_au: updating content replaces old links
+      db.exec(`
+        UPDATE posts
+        SET content = '更新出处：https://docs.reuters.com/tech/new-item'
+        WHERE id = 'test_pl_multi';
+      `);
+      const afterUpdateRows = db
+        .prepare(
+          'SELECT domain_lower, domain_reversed, url FROM post_links WHERE post_id = ?',
+        )
+        .all('test_pl_multi')
+        .map((r) => ({ ...r }));
+      assert.deepEqual(afterUpdateRows, [
+        {
+          domain_lower: 'docs.reuters.com',
+          domain_reversed: 'com.reuters.docs',
+          url: 'https://docs.reuters.com/tech/new-item',
+        },
+      ]);
+
+      // Verify trg_post_links_au: removing all links clears post_links
+      db.exec(`
+        UPDATE posts
+        SET content = '已移除所有外部链接'
+        WHERE id = 'test_pl_multi';
+      `);
+      const afterClearRows = db
+        .prepare('SELECT * FROM post_links WHERE post_id = ?')
+        .all('test_pl_multi');
+      assert.equal(afterClearRows.length, 0);
+
+      // Verify trg_post_links_ad: deleting post removes post_links rows
+      db.exec(`DELETE FROM posts WHERE id = 'test_pl_cap';`);
+      const afterDeleteRows = db
+        .prepare('SELECT * FROM post_links WHERE post_id = ?')
+        .all('test_pl_cap');
+      assert.equal(afterDeleteRows.length, 0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('new trend seed migration without manual post_links SQL passes via triggers and two-pass idempotency', () => {
+    const baseSchema = `
+CREATE TABLE users (
+  id TEXT PRIMARY KEY,
+  posts_count INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO users (id, posts_count) VALUES ('official_trends', 0);
+
+CREATE TABLE posts (
+  id TEXT PRIMARY KEY,
+  author_id TEXT NOT NULL,
+  content TEXT NOT NULL,
+  image_url TEXT NOT NULL DEFAULT '',
+  images_json TEXT NOT NULL DEFAULT '[]',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  visibility TEXT NOT NULL DEFAULT 'public',
+  likes_count INTEGER NOT NULL DEFAULT 0,
+  comments_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE post_tags (
+  post_id TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  post_created_at TEXT NOT NULL,
+  PRIMARY KEY (post_id, tag)
+);
+
+CREATE TABLE topic_stats (
+  tag TEXT PRIMARY KEY,
+  posts_count INTEGER NOT NULL DEFAULT 0,
+  heat_score INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT
+);
+
+CREATE TABLE trend_topics (
+  id TEXT PRIMARY KEY,
+  post_id TEXT,
+  news_items_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE user_saved_searches (
+  id TEXT PRIMARY KEY
+);
+`;
+    const migration0126 = fs.readFileSync(
+      path.join(
+        REPO_MIGRATIONS_DIR,
+        '0126_post_links_and_media_search_index.sql',
+      ),
+      'utf8',
+    );
+    const migration0130 = fs.readFileSync(
+      path.join(REPO_MIGRATIONS_DIR, '0130_post_links_domain_reversed.sql'),
+      'utf8',
+    );
+    const migration0133 = fs.readFileSync(
+      path.join(
+        REPO_MIGRATIONS_DIR,
+        '0133_post_links_triggers_and_backfill.sql',
+      ),
+      'utf8',
+    );
+    const futureSeedSql = `
+INSERT OR IGNORE INTO posts (
+  id, author_id, content, image_url, images_json, tags_json, visibility, likes_count, comments_count, created_at, updated_at
+) VALUES (
+  'trend_future_post_links_1',
+  'official_trends',
+  '未来热点外链自动同步测试' || char(10) || char(10) || '参考出处：' || char(10) || '- Reuters: https://www.reuters.com/technology/future-link-1',
+  'https://cdn.example.com/future-link-1-1600x900.jpg',
+  '[{"url":"https://cdn.example.com/future-link-1-1600x900.jpg","alt":"未来热点外链配图"}]',
+  '["AI安全"]',
+  'public',
+  0,
+  0,
+  '2026-12-28T18:00:00.000Z',
+  '2026-12-28T18:00:00.000Z'
+);
+
+INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at)
+VALUES ('trend_future_post_links_1', 'AI安全', '2026-12-28T18:00:00.000Z');
+
+INSERT OR IGNORE INTO trend_topics (id, post_id, news_items_json)
+VALUES ('tt_future_post_links_1', 'trend_future_post_links_1', '[{"title":"Future","url":"https://www.reuters.com/technology/future-link-1","source":"Reuters"}]');
+
+DELETE FROM topic_stats;
+INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+SELECT pt.tag, COUNT(DISTINCT pt.post_id), COUNT(DISTINCT pt.post_id) * 10, MAX(p.updated_at)
+FROM post_tags pt
+JOIN posts p ON p.id = pt.post_id
+GROUP BY pt.tag;
+
+UPDATE users SET posts_count = (SELECT COUNT(*) FROM posts WHERE author_id = users.id) WHERE id = 'official_trends';
+`;
+
+    const dir = createFixtureDir({
+      '0001_schema.sql': baseSchema,
+      '0126_post_links_and_media_search_index.sql': migration0126,
+      '0130_post_links_domain_reversed.sql': migration0130,
+      '0133_post_links_triggers_and_backfill.sql': migration0133,
+      '0134_seed_trends_20261228_1800.sql': futureSeedSql,
+    });
+
+    const result = validateTrendMigrations({
+      migrationsDir: dir,
+      legacyBaselinePrefix: 0,
+      languageRequiredAfterPrefix: 9999,
+      taxonomyRequiredAfterPrefix: 9999,
+      strictTrendContentAfterPrefix: 9999,
+    });
+    assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2));
+  });
+
+  test('post-links-reconciliation blocks missing post_links, empty/wrong domain_reversed, and orphan post_id', () => {
+    const baseSchema = `
+CREATE TABLE users (
+  id TEXT PRIMARY KEY,
+  posts_count INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO users (id, posts_count) VALUES ('official_trends', 0);
+
+CREATE TABLE posts (
+  id TEXT PRIMARY KEY,
+  author_id TEXT NOT NULL,
+  content TEXT NOT NULL,
+  image_url TEXT NOT NULL DEFAULT '',
+  images_json TEXT NOT NULL DEFAULT '[]',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  visibility TEXT NOT NULL DEFAULT 'public',
+  likes_count INTEGER NOT NULL DEFAULT 0,
+  comments_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE post_tags (
+  post_id TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  post_created_at TEXT NOT NULL,
+  PRIMARY KEY (post_id, tag)
+);
+
+CREATE TABLE topic_stats (
+  tag TEXT PRIMARY KEY,
+  posts_count INTEGER NOT NULL DEFAULT 0,
+  heat_score INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT
+);
+
+CREATE TABLE trend_topics (
+  id TEXT PRIMARY KEY,
+  post_id TEXT,
+  news_items_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE user_saved_searches (
+  id TEXT PRIMARY KEY
+);
+`;
+    const migration0126 = fs.readFileSync(
+      path.join(
+        REPO_MIGRATIONS_DIR,
+        '0126_post_links_and_media_search_index.sql',
+      ),
+      'utf8',
+    );
+    const migration0130 = fs.readFileSync(
+      path.join(REPO_MIGRATIONS_DIR, '0130_post_links_domain_reversed.sql'),
+      'utf8',
+    );
+    const migration0133 = fs.readFileSync(
+      path.join(
+        REPO_MIGRATIONS_DIR,
+        '0133_post_links_triggers_and_backfill.sql',
+      ),
+      'utf8',
+    );
+    const seedSql = `
+INSERT OR IGNORE INTO posts (
+  id, author_id, content, image_url, images_json, tags_json, visibility, likes_count, comments_count, created_at, updated_at
+) VALUES (
+  'trend_pl_gate_1',
+  'official_trends',
+  '门禁拦截测试' || char(10) || char(10) || '参考出处：' || char(10) || '- Example: https://sub.example.com/gate-1',
+  'https://cdn.example.com/gate-1-1600x900.jpg',
+  '[{"url":"https://cdn.example.com/gate-1-1600x900.jpg","alt":"门禁拦截配图"}]',
+  '["AI安全"]',
+  'public',
+  0,
+  0,
+  '2026-12-28T18:00:00.000Z',
+  '2026-12-28T18:00:00.000Z'
+);
+
+INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at)
+VALUES ('trend_pl_gate_1', 'AI安全', '2026-12-28T18:00:00.000Z');
+
+INSERT OR IGNORE INTO trend_topics (id, post_id, news_items_json)
+VALUES ('tt_pl_gate_1', 'trend_pl_gate_1', '[{"title":"Gate","url":"https://sub.example.com/gate-1","source":"Example"}]');
+
+DELETE FROM topic_stats;
+INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+SELECT pt.tag, COUNT(DISTINCT pt.post_id), COUNT(DISTINCT pt.post_id) * 10, MAX(p.updated_at)
+FROM post_tags pt
+JOIN posts p ON p.id = pt.post_id
+GROUP BY pt.tag;
+
+UPDATE users SET posts_count = (SELECT COUNT(*) FROM posts WHERE author_id = users.id) WHERE id = 'official_trends';
+`;
+
+    // Case 1: Missing post_links row (deleted after seed)
+    const dirDeleted = createFixtureDir({
+      '0001_schema.sql': baseSchema,
+      '0126_post_links_and_media_search_index.sql': migration0126,
+      '0130_post_links_domain_reversed.sql': migration0130,
+      '0133_post_links_triggers_and_backfill.sql': migration0133,
+      '0134_seed_trends_20261228_1800.sql': seedSql,
+      '0135_delete_post_links.sql':
+        "DELETE FROM post_links WHERE post_id = 'trend_pl_gate_1';",
+    });
+    const deletedRes = validateTrendMigrations({
+      migrationsDir: dirDeleted,
+      legacyBaselinePrefix: 0,
+      languageRequiredAfterPrefix: 9999,
+      taxonomyRequiredAfterPrefix: 9999,
+      strictTrendContentAfterPrefix: 9999,
+    });
+    assert.equal(deletedRes.ok, false);
+    assert.ok(
+      deletedRes.errors.some(
+        (e) =>
+          e.rule === 'post-links-reconciliation' &&
+          e.postId === 'trend_pl_gate_1',
+      ),
+      `Expected post-links-reconciliation error for missing post_links, got: ${JSON.stringify(deletedRes.errors)}`,
+    );
+
+    // Case 2: Empty domain_reversed and orphan post_id
+    const dirCorrupted = createFixtureDir({
+      '0001_schema.sql': baseSchema,
+      '0126_post_links_and_media_search_index.sql': migration0126,
+      '0130_post_links_domain_reversed.sql': migration0130,
+      '0133_post_links_triggers_and_backfill.sql': migration0133,
+      '0134_seed_trends_20261228_1800.sql': seedSql,
+      '0135_corrupt_post_links.sql': `
+UPDATE post_links SET domain_reversed = '' WHERE post_id = 'trend_pl_gate_1';
+INSERT INTO post_links (post_id, domain_lower, domain_reversed, url)
+VALUES ('ghost_deleted_post', 'example.com', 'com.example', 'https://example.com/orphan');
+`,
+    });
+    const corruptedRes = validateTrendMigrations({
+      migrationsDir: dirCorrupted,
+      legacyBaselinePrefix: 0,
+      languageRequiredAfterPrefix: 9999,
+      taxonomyRequiredAfterPrefix: 9999,
+      strictTrendContentAfterPrefix: 9999,
+    });
+    assert.equal(corruptedRes.ok, false);
+    assert.ok(
+      corruptedRes.errors.some(
+        (e) =>
+          e.rule === 'post-links-reconciliation' &&
+          e.postId === 'trend_pl_gate_1' &&
+          e.message.includes('domain_reversed'),
+      ),
+      `Expected domain_reversed error, got: ${JSON.stringify(corruptedRes.errors)}`,
+    );
+    assert.ok(
+      corruptedRes.errors.some(
+        (e) =>
+          e.rule === 'post-links-reconciliation' &&
+          e.postId === 'ghost_deleted_post' &&
+          e.message.includes('Orphan'),
+      ),
+      `Expected orphan post_id error, got: ${JSON.stringify(corruptedRes.errors)}`,
+    );
+  });
+});

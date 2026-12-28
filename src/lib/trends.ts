@@ -22,6 +22,7 @@ import {
   OFFICIAL_TRENDS_NICKNAME,
   OFFICIAL_TRENDS_USER_ID,
 } from './official';
+import { buildInsertPostLinksStatements } from './post-links';
 import { buildInsertPostTagsStatements } from './post-tags';
 import {
   MAX_IMAGE_ALT_LENGTH,
@@ -2232,6 +2233,7 @@ export async function runTrendsSync(
               itemNowIso,
               { authorId: OFFICIAL_TRENDS_USER_ID },
             ),
+            ...buildInsertPostLinksStatements(db, postId, draft.content),
             buildInsertTrendTopicStatement(
               db,
               {

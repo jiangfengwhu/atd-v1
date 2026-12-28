@@ -3571,4 +3571,99 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     assert.equal(ssrfRes.isHdCover, false);
     assert.equal(ssrfRes.reason, 'invalid_url');
   });
+
+  it('26. runTrendsSync writes post_links with domain_reversed in publish batch and triggers clean up on delete', async () => {
+    const slugTag = `post-links-sync-${Date.now()}`;
+    const rssXml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:ht="https://trends.google.com/trending/rss">
+  <channel>
+    <item>
+      <title>OpenAI ${slugTag}</title>
+      <ht:approx_traffic>50,000+</ht:approx_traffic>
+      <ht:news_item>
+        <ht:news_item_title>OpenAI releases ${slugTag} benchmark report</ht:news_item_title>
+        <ht:news_item_url>https://tech.reuters.example.com/ai/${slugTag}</ht:news_item_url>
+        <ht:news_item_source>Reuters Tech</ht:news_item_source>
+      </ht:news_item>
+    </item>
+  </channel>
+</rss>`;
+
+    const preparedSqls: string[] = [];
+    const spyDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'prepare') {
+          return (sql: string) => {
+            preparedSqls.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const fetchImpl = withDohMock(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === `https://tech.reuters.example.com/ai/${slugTag}`) {
+        return new Response(
+          `<html><head><meta property="og:image" content="https://cdn.example.com/${slugTag}.jpg"></head></html>`,
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    const res = await runTrendsSync(spyDb, {
+      triggerSource: 'manual',
+      force: true,
+      publishPosts: true,
+      geo: 'US',
+      maxPostsPerRun: 1,
+      filterMode: 'tech_only',
+      now: new Date('2026-12-28T14:00:00.000Z'),
+      rssXmlOverride: rssXml,
+      fetchImpl,
+    });
+
+    assert.equal(res.run.status, 'success');
+    assert.equal(res.run.publishedCount, 1);
+    assert.equal(res.publishedPostIds.length, 1);
+
+    const postId = res.publishedPostIds[0];
+    createdPostIds.push(postId);
+
+    assert.ok(
+      preparedSqls.some((sql) =>
+        /INSERT\s+OR\s+IGNORE\s+INTO\s+post_links\b/i.test(sql),
+      ),
+      'Expected runTrendsSync publish batch to prepare INSERT OR IGNORE INTO post_links via buildInsertPostLinksStatements',
+    );
+
+    const linkRows = await db
+      .prepare(
+        `SELECT domain_lower, domain_reversed, url
+         FROM post_links
+         WHERE post_id = ?
+         ORDER BY url`,
+      )
+      .bind(postId)
+      .all<{ domain_lower: string; domain_reversed: string; url: string }>();
+
+    assert.deepEqual(linkRows.results, [
+      {
+        domain_lower: 'tech.reuters.example.com',
+        domain_reversed: 'com.example.reuters.tech',
+        url: `https://tech.reuters.example.com/ai/${slugTag}`,
+      },
+    ]);
+
+    // Deleting the published post cleans up post_links via trg_post_links_ad
+    await db.prepare('DELETE FROM posts WHERE id = ?').bind(postId).run();
+    const afterDelete = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM post_links WHERE post_id = ?')
+      .bind(postId)
+      .first<{ cnt: number }>();
+    assert.equal(Number(afterDelete?.cnt ?? -1), 0);
+  });
 });
