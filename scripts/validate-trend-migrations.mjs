@@ -426,6 +426,84 @@ export function validateMigrationPrefixes(files, options = {}) {
   return errors;
 }
 
+const POST_LINK_URL_RE =
+  /https?:\/\/[^\s<>"'`\u3000-\u303f\u4e00-\u9fa5\uff00-\uffef]+/gi;
+
+const POST_LINK_TRAILING_PUNCTUATION = new Set([
+  '.',
+  ',',
+  ';',
+  ':',
+  '!',
+  '?',
+  '"',
+  "'",
+  '`',
+  ']',
+  '}',
+  '>',
+]);
+
+function stripTrailingUrlPunctuation(raw) {
+  let result = raw;
+  while (result.length > 0) {
+    const last = result[result.length - 1];
+    if (POST_LINK_TRAILING_PUNCTUATION.has(last)) {
+      result = result.slice(0, -1);
+      continue;
+    }
+    if (last === ')') {
+      const openCount = (result.match(/\(/g) ?? []).length;
+      const closeCount = (result.match(/\)/g) ?? []).length;
+      if (closeCount > openCount) {
+        result = result.slice(0, -1);
+        continue;
+      }
+    }
+    break;
+  }
+  return result;
+}
+
+function reverseDomain(domain) {
+  const cleaned = String(domain ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\.+$/, '');
+  if (!cleaned) return '';
+  return cleaned.split('.').reverse().join('.');
+}
+
+function extractExpectedPostLinkEntries(text, maxUrls = 8) {
+  if (typeof text !== 'string' || !text) return [];
+  const seen = new Set();
+  const entries = [];
+  for (const match of text.matchAll(POST_LINK_URL_RE)) {
+    const cleaned = stripTrailingUrlPunctuation(match[0].trim());
+    if (!cleaned || cleaned.length > 1024) continue;
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        continue;
+      }
+      const domainLower = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+      if (
+        !domainLower ||
+        (!domainLower.includes('.') && domainLower !== 'localhost')
+      ) {
+        continue;
+      }
+      if (seen.has(cleaned)) continue;
+      seen.add(cleaned);
+      entries.push({ url: cleaned, domainLower });
+      if (entries.length >= maxUrls) break;
+    } catch {
+      // Ignore malformed URLs
+    }
+  }
+  return entries;
+}
+
 function tableExists(db, tableName) {
   const row = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
@@ -463,6 +541,9 @@ function readIdempotencyCounts(db) {
         )
         .get()
     : null;
+  const postLinks = tableExists(db, 'post_links')
+    ? Number(db.prepare('SELECT COUNT(*) AS c FROM post_links').get().c)
+    : null;
   const officialRow = tableExists(db, 'users')
     ? db
         .prepare(
@@ -489,6 +570,9 @@ function readIdempotencyCounts(db) {
     counts.user_tag_stats_public_unlisted_posts_sum = Number(
       userTagStatsRow.public_unlisted_posts_sum ?? 0,
     );
+  }
+  if (postLinks !== null) {
+    counts.post_links = postLinks;
   }
   return counts;
 }
@@ -1181,6 +1265,111 @@ export function validateTrendMigrations(options = {}) {
             rule: 'user-tag-stats-reconciliation',
             file: 'user_tag_stats',
             message: `user_tag_stats mismatch for author "${authorId}" tag "${tag}": stats=(total=${statsTotal}, public_unlisted=${statsPublicUnlisted}, last_used_at=${JSON.stringify(statsLastUsedAt)}), actual=(total=${actualTotal}, public_unlisted=${actualPublicUnlisted}, last_used_at=${JSON.stringify(actualLastUsedAt)}).`,
+          });
+        }
+      }
+    }
+
+    if (tableExists(db, 'post_links') && tableExists(db, 'posts')) {
+      const hasDomainReversedColumn = tableHasColumn(
+        db,
+        'post_links',
+        'domain_reversed',
+      );
+      const postIdSet = new Set(posts.map((p) => p.id));
+      const postLinksByPostId = new Map();
+      const postLinkRows = db
+        .prepare(
+          `SELECT
+             post_id,
+             domain_lower,
+             ${hasDomainReversedColumn ? 'domain_reversed' : "'' AS domain_reversed"},
+             url
+           FROM post_links`,
+        )
+        .all();
+
+      for (const row of postLinkRows) {
+        const postId = String(row.post_id ?? '');
+        const domainLower = String(row.domain_lower ?? '');
+        const domainReversed = String(row.domain_reversed ?? '');
+        const url = String(row.url ?? '');
+        const originFile = postToFile.get(postId) ?? 'post_links';
+
+        if (!postIdSet.has(postId)) {
+          errors.push({
+            rule: 'post-links-reconciliation',
+            file: 'post_links',
+            postId,
+            message: `Orphan post_links row points to missing post "${postId}" (url=${JSON.stringify(url)}).`,
+          });
+          continue;
+        }
+
+        if (!postLinksByPostId.has(postId)) {
+          postLinksByPostId.set(postId, []);
+        }
+        postLinksByPostId.get(postId).push({
+          domainLower,
+          domainReversed,
+          url,
+        });
+
+        const normalizedDomain = domainLower.trim().toLowerCase();
+        if (!normalizedDomain || domainLower !== normalizedDomain) {
+          errors.push({
+            rule: 'post-links-reconciliation',
+            file: originFile,
+            postId,
+            message: `Invalid post_links.domain_lower=${JSON.stringify(domainLower)} for post "${postId}" (url=${JSON.stringify(url)}).`,
+          });
+        }
+
+        if (hasDomainReversedColumn) {
+          const expectedReversed = reverseDomain(domainLower);
+          if (!domainReversed || domainReversed !== expectedReversed) {
+            errors.push({
+              rule: 'post-links-reconciliation',
+              file: originFile,
+              postId,
+              message: `post_links.domain_reversed mismatch for post "${postId}" domain "${domainLower}": expected ${JSON.stringify(expectedReversed)}, got ${JSON.stringify(domainReversed)}.`,
+            });
+          }
+        }
+      }
+
+      for (const post of posts) {
+        const expectedEntries = extractExpectedPostLinkEntries(post.content);
+        if (expectedEntries.length === 0) continue;
+
+        const actualRows = postLinksByPostId.get(post.id) ?? [];
+        const originFile = postToFile.get(post.id) ?? 'post_links';
+        if (actualRows.length === 0) {
+          errors.push({
+            rule: 'post-links-reconciliation',
+            file: originFile,
+            postId: post.id,
+            message: `Post "${post.id}" (${originFile}) contains ${expectedEntries.length} external link(s) but has no post_links rows.`,
+          });
+          continue;
+        }
+
+        const actualDomainSet = new Set(
+          actualRows.map((entry) => entry.domainLower),
+        );
+        const missingDomains = [
+          ...new Set(
+            expectedEntries
+              .map((entry) => entry.domainLower)
+              .filter((domain) => !actualDomainSet.has(domain)),
+          ),
+        ];
+        if (missingDomains.length > 0) {
+          errors.push({
+            rule: 'post-links-reconciliation',
+            file: originFile,
+            postId: post.id,
+            message: `Post "${post.id}" (${originFile}) is missing post_links entries for domain(s): ${missingDomains.join(', ')}.`,
           });
         }
       }
