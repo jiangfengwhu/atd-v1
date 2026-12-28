@@ -805,9 +805,6 @@ export const listPublicUserLists = (userId: string) =>
     `/api/lists?userId=${encodeURIComponent(userId)}`,
   );
 
-export const listSubscribedUserLists = () =>
-  requestJson<{ lists: UserListItem[] }>('/api/lists/subscriptions');
-
 export const getUserListDetail = (listId: string) =>
   requestJson<{ list: UserListItem }>(
     `/api/lists/${encodeURIComponent(listId)}`,

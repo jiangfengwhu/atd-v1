@@ -38,7 +38,6 @@ import {
 
 export const MAX_IMPORT_CSV_BYTES = 1024 * 1024; // 1 MiB
 export const MAX_IMPORT_CSV_ROWS = 2000;
-export const IMPORT_DB_BATCH_SIZE = 50;
 export const DEFAULT_IMPORT_WINDOW_SECONDS = 60;
 export const DEFAULT_IMPORT_MAX_PER_WINDOW = 5;
 

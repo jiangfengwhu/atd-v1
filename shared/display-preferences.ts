@@ -1,11 +1,5 @@
 export type MediaDisplayMode = 'hide_sensitive' | 'show_all' | 'hide_all';
 
-export const MEDIA_DISPLAY_MODES = [
-  'hide_sensitive',
-  'show_all',
-  'hide_all',
-] as const;
-
 export const DEFAULT_MEDIA_DISPLAY_MODE: MediaDisplayMode = 'hide_sensitive';
 
 export function isValidMediaDisplayMode(

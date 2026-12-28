@@ -33,13 +33,6 @@ export interface PostingDefaultsEventDetail {
   defaultSensitiveMedia?: boolean;
 }
 
-export const DEFAULT_POSTING_DEFAULTS: Readonly<PostingDefaults> = {
-  defaultPostVisibility: 'public',
-  defaultReplyPolicy: 'everyone',
-  defaultQuotePolicy: 'everyone',
-  defaultSensitiveMedia: false,
-};
-
 export function normalizeClientPostVisibility(
   value: unknown,
 ): PostVisibility | null {

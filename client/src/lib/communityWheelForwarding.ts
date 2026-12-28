@@ -1,4 +1,3 @@
-export const WHEEL_SCROLL_CONTAINER_ATTR = 'data-wheel-scroll-container';
 export const WHEEL_SCROLL_CONTAINER_SELECTOR =
   '[data-wheel-scroll-container="true"]';
 

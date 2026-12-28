@@ -274,20 +274,3 @@ export function resolveReplyPermissionResults(
       : plan.knownViewerIsMentioned,
   });
 }
-
-/**
- * Checks whether viewerId is permitted to comment on or reply within a post,
- * combining author/official exemptions, bidirectional blocks, follow relationship,
- * and persisted post_mentions in a single D1 db.batch round-trip.
- */
-export async function checkReplyPermission(
-  db: D1Database,
-  params: ReplyPermissionCheckParams,
-): Promise<ReplyPermissionResult> {
-  const plan = buildReplyPermissionStatements(db, params);
-  if (plan.immediateResult) {
-    return plan.immediateResult;
-  }
-  const results = await db.batch(plan.statements);
-  return resolveReplyPermissionResults(plan, results);
-}

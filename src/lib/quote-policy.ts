@@ -3,7 +3,6 @@ import type {
   D1PreparedStatement,
   D1Result,
 } from '@cloudflare/workers-types';
-import { hasBlockBetween } from './safety';
 
 export type QuotePolicy = 'everyone' | 'followers' | 'nobody';
 
@@ -108,63 +107,6 @@ export interface QuotePermissionCheckParams {
    * flag to resolveQuotePermissionResults via options.viewerFollowsAuthor.
    */
   skipFollowQuery?: boolean;
-}
-
-/**
- * Checks whether viewerId is permitted to quote a post by postAuthorId.
- * Reuses hasBlockBetween so bidirectional blocks always take precedence over quote_policy.
- */
-export async function checkQuotePermission(
-  db: D1Database,
-  params: QuotePermissionCheckParams,
-): Promise<QuotePermissionResult> {
-  const { postAuthorId, quotePolicy, viewerId } = params;
-
-  if (!viewerId) {
-    return evaluateQuotePermission({
-      quotePolicy,
-      isAuthor: false,
-      isBlocked: false,
-      viewerFollowsAuthor: false,
-    });
-  }
-
-  if (viewerId === postAuthorId) {
-    return evaluateQuotePermission({
-      quotePolicy,
-      isAuthor: true,
-      isBlocked: false,
-      viewerFollowsAuthor: false,
-    });
-  }
-
-  const isBlocked = await hasBlockBetween(db, viewerId, postAuthorId);
-  if (isBlocked) {
-    return evaluateQuotePermission({
-      quotePolicy,
-      isAuthor: false,
-      isBlocked: true,
-      viewerFollowsAuthor: false,
-    });
-  }
-
-  let viewerFollowsAuthor = false;
-  if (quotePolicy === 'followers') {
-    const followRow = await db
-      .prepare(
-        'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
-      )
-      .bind(viewerId, postAuthorId)
-      .first<{ ok: number }>();
-    viewerFollowsAuthor = Boolean(followRow?.ok);
-  }
-
-  return evaluateQuotePermission({
-    quotePolicy,
-    isAuthor: false,
-    isBlocked: false,
-    viewerFollowsAuthor,
-  });
 }
 
 export interface QuotePermissionStatementsPlan {
