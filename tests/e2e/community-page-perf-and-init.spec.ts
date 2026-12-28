@@ -124,6 +124,7 @@ async function setupCommonApiMocks(
   page: import('@playwright/test').Page,
   options?: {
     authenticated?: boolean;
+    onAccountsRequest?: () => Promise<void> | void;
     onUnreadRequest?: () => Promise<void> | void;
     onListsRequest?: () => Promise<void> | void;
     onSavedSearchesRequest?: () => Promise<void> | void;
@@ -154,6 +155,7 @@ async function setupCommonApiMocks(
     }
 
     if (pathname === '/api/auth/accounts') {
+      await options?.onAccountsRequest?.();
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -194,7 +196,26 @@ async function setupCommonApiMocks(
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ lists: [] }),
+        body: JSON.stringify({
+          lists: [
+            {
+              id: 'list-perf-1',
+              ownerId: MOCK_USER.id,
+              name: '前端精选',
+              description: 'React 与 Vite 精选列表',
+              visibility: 'private',
+              isPinned: false,
+              pinOrder: 0,
+              isExclusive: false,
+              membersCount: 2,
+              subscribersCount: 0,
+              isOwner: true,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+          subscribedLists: [],
+        }),
       });
       return;
     }
@@ -412,53 +433,75 @@ test.describe('CommunityPage render isolation, parallel init, and lazy splitting
     await expect(page).not.toHaveURL(/[?&]q=/);
   });
 
-  test('authenticated initial load fires unread-count, lists, and saved-searches in parallel right after /api/auth/me', async ({
+  test('authenticated feed initial load hydrates unread-count and lists without eager accounts or saved-searches, then loads them on demand', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
 
-    const arrived = new Set<string>();
-    let releaseBarrier!: () => void;
-    const allThreeArrived = new Promise<void>((resolve) => {
-      releaseBarrier = resolve;
-    });
-
-    const recordArrival = async (name: string) => {
-      arrived.add(name);
-      if (arrived.size === 3) {
-        releaseBarrier();
-      }
-      // Wait for all 3 requests to arrive concurrently; if they were
-      // serialized in a waterfall, this would time out!
-      await Promise.race([
-        allThreeArrived,
-        new Promise((_, reject) =>
-          setTimeout(
-            () =>
-              reject(
-                new Error(
-                  `Expected all 3 auth hydration endpoints in parallel, got: ${Array.from(arrived).join(', ')}`,
-                ),
-              ),
-            3000,
-          ),
-        ),
-      ]);
-    };
+    let accountsCalls = 0;
+    let unreadCalls = 0;
+    let listsCalls = 0;
+    let savedSearchesCalls = 0;
 
     await setupCommonApiMocks(page, {
       authenticated: true,
-      onUnreadRequest: () => recordArrival('unread'),
-      onListsRequest: () => recordArrival('lists'),
-      onSavedSearchesRequest: () => recordArrival('saved-searches'),
+      onAccountsRequest: () => {
+        accountsCalls += 1;
+      },
+      onUnreadRequest: () => {
+        unreadCalls += 1;
+      },
+      onListsRequest: () => {
+        listsCalls += 1;
+      },
+      onSavedSearchesRequest: () => {
+        savedSearchesCalls += 1;
+      },
     });
 
     await page.goto('/');
     await expect(page.getByText('性能优化测试动态 #1')).toBeVisible();
-    expect(arrived.size).toBe(3);
+    await expect(
+      page.getByRole('button', { name: `个人资料 ${MOCK_USER.nickname}` }),
+    ).toBeVisible();
+    await page.waitForTimeout(400);
+
+    expect(unreadCalls).toBe(1);
+    expect(listsCalls).toBe(1);
+    expect(accountsCalls).toBe(0);
+    expect(savedSearchesCalls).toBe(0);
+
+    // Opening desktop account menu triggers /api/auth/accounts once on demand
+    const accountBtn = page.getByRole('button', {
+      name: `个人资料 ${MOCK_USER.nickname}`,
+    });
+    await accountBtn.click();
+    await expect(page.getByTestId('desktop-account-menu')).toBeVisible();
+    await expect(page.getByText('切换账号 (1/5)')).toBeVisible();
+    expect(accountsCalls).toBe(1);
+
+    await page.screenshot({ path: '/tmp/community-account-menu-ondemand.png' });
+
+    // Closing and reopening account menu reuses cached accounts without duplicate fetches
+    await accountBtn.click();
+    await expect(page.getByTestId('desktop-account-menu')).toHaveCount(0);
+    await accountBtn.click();
+    await expect(page.getByTestId('desktop-account-menu')).toBeVisible();
+    await page.waitForTimeout(200);
+    expect(accountsCalls).toBe(1);
+    await accountBtn.click();
+
+    // Opening search dropdown triggers /api/saved-searches once on demand
+    const searchInput = page.locator('aside input[aria-label="搜索动态"]');
+    await searchInput.click();
+    const dropdown = page.getByTestId('desktop-search-suggestions');
+    await expect(dropdown).toBeVisible();
+    await expect(dropdown).toContainText('已保存搜索');
+    await expect(dropdown).toContainText('React');
+    expect(savedSearchesCalls).toBe(1);
   });
 
-  test('guest initial load makes 0 requests to unread-count, lists, and saved-searches', async ({
+  test('guest cold start on / and /posts/:id makes 0 requests to accounts, unread-count, lists, and saved-searches', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -466,6 +509,9 @@ test.describe('CommunityPage render isolation, parallel init, and lazy splitting
     const unauthorizedCalls: string[] = [];
     await setupCommonApiMocks(page, {
       authenticated: false,
+      onAccountsRequest: () => {
+        unauthorizedCalls.push('/api/auth/accounts');
+      },
       onUnreadRequest: () => {
         unauthorizedCalls.push('/api/notifications/unread-count');
       },
@@ -480,8 +526,92 @@ test.describe('CommunityPage render isolation, parallel init, and lazy splitting
     await page.goto('/');
     await expect(page.getByText('性能优化测试动态 #1')).toBeVisible();
     await page.waitForTimeout(400);
-
     expect(unauthorizedCalls).toEqual([]);
+
+    await page.goto('/posts/post-perf-1');
+    await expect(page.getByTestId('post-detail-view')).toBeVisible();
+    await page.waitForTimeout(400);
+    expect(unauthorizedCalls).toEqual([]);
+  });
+
+  test('authenticated cold start on /posts/:id and /messages defers accounts, lists, and saved-searches; deep links to /?list=... and /search?q=... auto-load them', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+
+    let accountsCalls = 0;
+    let unreadCalls = 0;
+    let listsCalls = 0;
+    let savedSearchesCalls = 0;
+
+    await setupCommonApiMocks(page, {
+      authenticated: true,
+      onAccountsRequest: () => {
+        accountsCalls += 1;
+      },
+      onUnreadRequest: () => {
+        unreadCalls += 1;
+      },
+      onListsRequest: () => {
+        listsCalls += 1;
+      },
+      onSavedSearchesRequest: () => {
+        savedSearchesCalls += 1;
+      },
+    });
+
+    // 1. Cold start on /posts/:id -> unread-count only; 0 accounts/lists/saved-searches
+    await page.goto('/posts/post-perf-1');
+    await expect(page.getByTestId('post-detail-view')).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: `个人资料 ${MOCK_USER.nickname}` }),
+    ).toBeVisible();
+    await page.waitForTimeout(400);
+    expect(unreadCalls).toBe(1);
+    expect(accountsCalls).toBe(0);
+    expect(listsCalls).toBe(0);
+    expect(savedSearchesCalls).toBe(0);
+
+    // 2. Cold start on /messages -> unread-count only; 0 accounts/lists/saved-searches
+    accountsCalls = 0;
+    unreadCalls = 0;
+    listsCalls = 0;
+    savedSearchesCalls = 0;
+    await page.goto('/messages');
+    await expect(
+      page.getByRole('button', { name: `个人资料 ${MOCK_USER.nickname}` }),
+    ).toBeVisible();
+    await page.waitForTimeout(400);
+    expect(unreadCalls).toBe(1);
+    expect(accountsCalls).toBe(0);
+    expect(listsCalls).toBe(0);
+    expect(savedSearchesCalls).toBe(0);
+
+    // 3. Deep-link to /?list=list-perf-1 -> auto-loads /api/lists and shows list name
+    listsCalls = 0;
+    savedSearchesCalls = 0;
+    accountsCalls = 0;
+    await page.goto('/?list=list-perf-1');
+    await expect(page.getByTestId('feed-list-switcher-btn')).toContainText(
+      '前端精选',
+    );
+    await page.waitForTimeout(300);
+    expect(listsCalls).toBe(1);
+    expect(accountsCalls).toBe(0);
+    expect(savedSearchesCalls).toBe(0);
+
+    // 4. Deep-link to /search?q=React -> auto-loads /api/saved-searches without /api/lists or /api/auth/accounts
+    listsCalls = 0;
+    savedSearchesCalls = 0;
+    accountsCalls = 0;
+    await page.goto('/search?q=React');
+    await expect(
+      page.getByRole('button', { name: `个人资料 ${MOCK_USER.nickname}` }),
+    ).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(savedSearchesCalls).toBe(1);
+    expect(listsCalls).toBe(0);
+    expect(accountsCalls).toBe(0);
   });
 
   test('hidden keep-alive ProfileView triggers 0 re-renders on unrelated updates', async ({

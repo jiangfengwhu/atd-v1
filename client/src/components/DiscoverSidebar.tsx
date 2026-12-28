@@ -44,6 +44,7 @@ import {
   type FeedSort,
   handleClientNavigation,
 } from '@/lib/routes';
+import type { SavedSearchesStore } from '@/lib/savedSearchesStore';
 import type { SearchDraftStore } from '@/lib/searchDraftStore';
 import type { RecentSearchItem } from '@/lib/searchHistoryStorage';
 import { followUsersBatch } from '@/lib/userApi';
@@ -820,9 +821,11 @@ export interface DiscoverSidebarProps extends DiscoverCardsProps {
   excludeFilter?: string;
   mentionsFilter?: string;
   domainFilter?: string;
+  savedSearchesStore?: SavedSearchesStore;
   savedSearches?: SavedSearchItem[];
   savedSearchesLoading?: boolean;
   savedSearchesError?: string | null;
+  onOpenSuggestions?: () => void;
   onRetrySavedSearches?: () => void;
   recentSearches?: RecentSearchItem[];
   onSelectSavedSearch?: (item: SavedSearchItem) => void;
@@ -855,9 +858,11 @@ function DiscoverSidebarInner({
   excludeFilter = '',
   mentionsFilter = '',
   domainFilter = '',
+  savedSearchesStore,
   savedSearches = [],
   savedSearchesLoading = false,
   savedSearchesError = null,
+  onOpenSuggestions,
   onRetrySavedSearches,
   recentSearches = [],
   onSelectSavedSearch,
@@ -904,9 +909,11 @@ function DiscoverSidebarInner({
         mentionsFilter={mentionsFilter}
         domainFilter={domainFilter}
         isAuthenticated={Boolean(cardProps.currentUser)}
+        savedSearchesStore={savedSearchesStore}
         savedSearches={savedSearches}
         savedSearchesLoading={savedSearchesLoading}
         savedSearchesError={savedSearchesError}
+        onOpenSuggestions={onOpenSuggestions}
         onRetrySavedSearches={onRetrySavedSearches}
         recentSearches={recentSearches}
         onSelectSavedSearch={onSelectSavedSearch}
