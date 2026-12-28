@@ -287,7 +287,7 @@ export default defineConfig({
           }
           if (
             /[\\/]shared[\\/](languages|hashtags)\.ts$/.test(id) ||
-            /[\\/]client[\\/]src[\\/]lib[\\/](postVisibility|quotePolicy|replyPolicy)\.ts$/.test(
+            /[\\/]client[\\/]src[\\/]lib[\\/](postVisibility|quotePolicy|replyPolicy|languagePreferences|postingDefaults)\.ts$/.test(
               id,
             )
           ) {
