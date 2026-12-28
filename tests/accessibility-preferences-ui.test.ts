@@ -814,4 +814,74 @@ describe('GIF detection, Canvas first-frame drawing & PostImagesGrid controls', 
       /data-testid="quoted-post-gif-badge"/,
     );
   });
+
+  it('keeps snapshot reference stable on repeated reads and default-preference auth hydration', () => {
+    const firstBoot = getActiveAccessibilityPreferences();
+    const secondBoot = getActiveAccessibilityPreferences();
+    assert.equal(firstBoot, secondBoot);
+    assert.equal(firstBoot, DEFAULT_ACCESSIBILITY_PREFERENCES);
+    dispatchedEvents.length = 0;
+
+    // Hydrating a logged-in user whose preferences match defaults must not replace snapshot or dispatch event
+    const hydrated = syncActiveAccessibilityPreferencesUser(makeUser());
+    assert.equal(hydrated, firstBoot);
+    assert.equal(getActiveAccessibilityPreferences(), firstBoot);
+    assert.equal(dispatchedEvents.length, 0);
+
+    // Changing only fontScale replaces snapshot and dispatches once
+    const updated = syncActiveAccessibilityPreferencesUser(
+      makeUser({ fontScale: 'xl' }),
+    );
+    assert.notEqual(updated, firstBoot);
+    assert.equal(getActiveAccessibilityPreferences(), updated);
+    assert.equal(dispatchedEvents.length, 1);
+
+    // Re-syncing identical preferences keeps the same snapshot reference
+    const repeated = syncActiveAccessibilityPreferencesUser(
+      makeUser({ fontScale: 'xl' }),
+    );
+    assert.equal(repeated, updated);
+    assert.equal(dispatchedEvents.length, 1);
+  });
+
+  it('degrades safely in SSR environments without window or document', () => {
+    const savedWindow = globalThis.window;
+    const savedDocument = globalThis.document;
+    Object.defineProperty(globalThis, 'window', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'document', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      resetAccessibilityPreferencesStateForTests();
+      assert.equal(
+        getActiveAccessibilityPreferences(),
+        DEFAULT_ACCESSIBILITY_PREFERENCES,
+      );
+      const html = renderToStaticMarkup(
+        React.createElement(GifAwareImage, {
+          src: 'https://example.com/ssr.gif',
+          alt: 'SSR动图',
+          showGifBadge: true,
+        }),
+      );
+      assert.ok(html.includes('https://example.com/ssr.gif'));
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: savedWindow,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(globalThis, 'document', {
+        value: savedDocument,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
 });

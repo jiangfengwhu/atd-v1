@@ -19,12 +19,9 @@ import {
 import * as React from 'react';
 import { LazyDialogBoundary } from '@/components/LazyBoundaries';
 import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
-import {
-  useAccessibilityPreferences,
-  useEffectiveReduceMotion,
-} from '@/lib/accessibilityPreferences';
+import { useDefaultGifAutoplay } from '@/lib/accessibilityPreferences';
 import type { PostImageItem } from '@/lib/api';
-import { useDisplayPreferences } from '@/lib/displayPreferences';
+import { useMediaDisplayMode } from '@/lib/displayPreferences';
 import {
   drawGifFirstFrameToCanvas,
   getCachedGifDetection,
@@ -411,13 +408,10 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
   onAllImagesError,
 }: PostImagesGridProps) {
   getPerfHook()?.onPostImagesGridRender?.();
-  const displayPrefs = useDisplayPreferences();
-  const accessibilityPrefs = useAccessibilityPreferences();
-  const effectiveReduceMotion = useEffectiveReduceMotion();
-  const defaultGifAutoplay =
-    accessibilityPrefs.autoplayGifs && !effectiveReduceMotion;
+  const subscribedMediaDisplayMode = useMediaDisplayMode();
+  const defaultGifAutoplay = useDefaultGifAutoplay();
   const effectiveMediaDisplayMode =
-    mediaDisplayMode ?? displayPrefs.mediaDisplayMode;
+    mediaDisplayMode ?? subscribedMediaDisplayMode;
   const defaultBlurred = shouldBlurMediaByDisplayMode(
     Boolean(isSensitive),
     effectiveMediaDisplayMode,
