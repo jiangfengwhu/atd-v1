@@ -18,7 +18,6 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { DmMessageList } from '@/components/DmMessageList';
 import { EMPTY_HIGHLIGHT_TERMS } from '@/components/DmShared';
 import {
@@ -36,7 +35,6 @@ import {
 } from '@/components/LazyBoundaries';
 import { MessageComposer } from '@/components/MessageComposer';
 import { MessagesConnectionBanner } from '@/components/MessagesConnectionBanner';
-import { NewDmDialog } from '@/components/NewDmDialog';
 import type { ReportTarget } from '@/components/ReportDialog';
 import type { SafetyActionMenuProps } from '@/components/SafetyActionMenu';
 import type { SafetyListsTab } from '@/components/SafetyListsDialog';
@@ -122,8 +120,18 @@ const ImageLightboxDialog = React.lazy(() =>
   })),
 );
 
+const loadConfirmDialog = () => import('@/components/ConfirmDialog');
+const loadNewDmDialog = () => import('@/components/NewDmDialog');
 const loadReportDialog = () => import('@/components/ReportDialog');
 const loadSafetyActionMenu = () => import('@/components/SafetyActionMenu');
+
+const LazyConfirmDialog = React.lazy(() =>
+  loadConfirmDialog().then((m) => ({ default: m.ConfirmDialog })),
+);
+
+const LazyNewDmDialog = React.lazy(() =>
+  loadNewDmDialog().then((m) => ({ default: m.NewDmDialog })),
+);
 
 const LazyReportDialog = React.lazy(() =>
   loadReportDialog().then((m) => ({ default: m.ReportDialog })),
@@ -3212,121 +3220,187 @@ export function MessagesView({
         </div>
       </div>
 
-      <NewDmDialog
-        open={newDmOpen}
-        onOpenChange={setNewDmOpen}
-        onSelectUser={(userId) => {
-          setActivePeerId(userId);
-        }}
-      />
+      {newDmOpen && (
+        <LazyDialogBoundary
+          resetKeys={[newDmOpen]}
+          onClose={() => setNewDmOpen(false)}
+        >
+          <LazyNewDmDialog
+            open={newDmOpen}
+            onOpenChange={setNewDmOpen}
+            onSelectUser={(userId) => {
+              setActivePeerId(userId);
+            }}
+          />
+        </LazyDialogBoundary>
+      )}
 
-      <ConfirmDialog
-        open={confirmDeclineOpen}
-        onOpenChange={(open) => {
-          if (
-            !canChangeConfirmDialogOpen(open, requestActionBusy === 'decline')
-          ) {
-            return;
-          }
-          setConfirmDeclineOpen(open);
-          if (!open) setDeclineError(null);
-        }}
-        title={`确认拒绝 ${activePeer?.nickname || '该用户'} 的私信请求？`}
-        description="拒绝后，对方后续发送的私信将被隐藏且不再提醒你。确认后可在提示中撤销本次操作。"
-        confirmLabel="确认拒绝"
-        cancelLabel="取消"
-        variant="destructive"
-        loading={requestActionBusy === 'decline'}
-        error={declineError}
-        testId="dm-decline-request-confirm-dialog"
-        onConfirm={handleDeclineRequest}
-      />
+      {confirmDeclineOpen && (
+        <LazyDialogBoundary
+          resetKeys={['decline', activePeer?.id]}
+          onClose={() => {
+            if (
+              !canChangeConfirmDialogOpen(
+                false,
+                requestActionBusy === 'decline',
+              )
+            ) {
+              return;
+            }
+            setConfirmDeclineOpen(false);
+            setDeclineError(null);
+          }}
+        >
+          <LazyConfirmDialog
+            open={confirmDeclineOpen}
+            onOpenChange={(open) => {
+              if (
+                !canChangeConfirmDialogOpen(
+                  open,
+                  requestActionBusy === 'decline',
+                )
+              ) {
+                return;
+              }
+              setConfirmDeclineOpen(open);
+              if (!open) setDeclineError(null);
+            }}
+            title={`确认拒绝 ${activePeer?.nickname || '该用户'} 的私信请求？`}
+            description="拒绝后，对方后续发送的私信将被隐藏且不再提醒你。确认后可在提示中撤销本次操作。"
+            confirmLabel="确认拒绝"
+            cancelLabel="取消"
+            variant="destructive"
+            loading={requestActionBusy === 'decline'}
+            error={declineError}
+            testId="dm-decline-request-confirm-dialog"
+            onConfirm={handleDeclineRequest}
+          />
+        </LazyDialogBoundary>
+      )}
 
-      <ConfirmDialog
-        open={confirmBlockOpen}
-        onOpenChange={(open) => {
-          if (!canChangeConfirmDialogOpen(open, blocking)) return;
-          setConfirmBlockOpen(open);
-          if (!open) setBlockError(null);
-        }}
-        title={`确认拉黑 ${activePeer?.nickname || '该用户'}？`}
-        description="拉黑后将解除双方关注关系，阻断后续私信与互动，并从私信列表中隐藏对方。"
-        confirmLabel="确认拉黑"
-        loading={blocking}
-        error={blockError}
-        testId="dm-block-confirm-dialog"
-        onConfirm={async () => {
-          if (!activePeer || blocking) return;
-          setBlocking(true);
-          setBlockError(null);
-          try {
-            await blockUser(activePeer.id);
-            emitSafetySync({
-              userId: activePeer.id,
-              action: 'block',
-              nickname: activePeer.nickname,
-            });
+      {confirmBlockOpen && (
+        <LazyDialogBoundary
+          resetKeys={['block', activePeer?.id]}
+          onClose={() => {
+            if (!canChangeConfirmDialogOpen(false, blocking)) return;
             setConfirmBlockOpen(false);
-          } catch (err) {
-            setBlockError(err instanceof ApiError ? err.message : '拉黑失败');
-          } finally {
-            setBlocking(false);
-          }
-        }}
-      />
+            setBlockError(null);
+          }}
+        >
+          <LazyConfirmDialog
+            open={confirmBlockOpen}
+            onOpenChange={(open) => {
+              if (!canChangeConfirmDialogOpen(open, blocking)) return;
+              setConfirmBlockOpen(open);
+              if (!open) setBlockError(null);
+            }}
+            title={`确认拉黑 ${activePeer?.nickname || '该用户'}？`}
+            description="拉黑后将解除双方关注关系，阻断后续私信与互动，并从私信列表中隐藏对方。"
+            confirmLabel="确认拉黑"
+            loading={blocking}
+            error={blockError}
+            testId="dm-block-confirm-dialog"
+            onConfirm={async () => {
+              if (!activePeer || blocking) return;
+              setBlocking(true);
+              setBlockError(null);
+              try {
+                await blockUser(activePeer.id);
+                emitSafetySync({
+                  userId: activePeer.id,
+                  action: 'block',
+                  nickname: activePeer.nickname,
+                });
+                setConfirmBlockOpen(false);
+              } catch (err) {
+                setBlockError(
+                  err instanceof ApiError ? err.message : '拉黑失败',
+                );
+              } finally {
+                setBlocking(false);
+              }
+            }}
+          />
+        </LazyDialogBoundary>
+      )}
 
-      <ConfirmDialog
-        open={Boolean(deleteTargetMsg)}
-        onOpenChange={(open) => {
-          if (!open && !deletingMsg) {
-            setDeleteTargetMsg(null);
-            setDeleteMsgError(null);
-          }
-        }}
-        title="确认删除这条私信？"
-        description="删除后该消息仅对你自己隐藏且无法恢复，对方聊天记录不受影响。"
-        confirmLabel="确认删除"
-        cancelLabel="取消"
-        variant="destructive"
-        loading={deletingMsg}
-        error={deleteMsgError}
-        testId="dm-delete-confirm-dialog"
-        onConfirm={async () => {
-          if (!deleteTargetMsg || deletingMsg) return;
-          await handleDeleteMessageForSelf(deleteTargetMsg);
-        }}
-      >
-        {deleteTargetMsg && (
-          <div
-            data-testid="dm-delete-confirm-preview"
-            className="rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5 text-xs leading-relaxed text-ink-secondary break-words"
+      {Boolean(deleteTargetMsg) && (
+        <LazyDialogBoundary
+          resetKeys={['delete-msg', deleteTargetMsg?.id]}
+          onClose={() => {
+            if (!deletingMsg) {
+              setDeleteTargetMsg(null);
+              setDeleteMsgError(null);
+            }
+          }}
+        >
+          <LazyConfirmDialog
+            open={Boolean(deleteTargetMsg)}
+            onOpenChange={(open) => {
+              if (!open && !deletingMsg) {
+                setDeleteTargetMsg(null);
+                setDeleteMsgError(null);
+              }
+            }}
+            title="确认删除这条私信？"
+            description="删除后该消息仅对你自己隐藏且无法恢复，对方聊天记录不受影响。"
+            confirmLabel="确认删除"
+            cancelLabel="取消"
+            variant="destructive"
+            loading={deletingMsg}
+            error={deleteMsgError}
+            testId="dm-delete-confirm-dialog"
+            onConfirm={async () => {
+              if (!deleteTargetMsg || deletingMsg) return;
+              await handleDeleteMessageForSelf(deleteTargetMsg);
+            }}
           >
-            {formatMessageDeletePreview(deleteTargetMsg)}
-          </div>
-        )}
-      </ConfirmDialog>
+            {deleteTargetMsg && (
+              <div
+                data-testid="dm-delete-confirm-preview"
+                className="rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5 text-xs leading-relaxed text-ink-secondary break-words"
+              >
+                {formatMessageDeletePreview(deleteTargetMsg)}
+              </div>
+            )}
+          </LazyConfirmDialog>
+        </LazyDialogBoundary>
+      )}
 
-      <ConfirmDialog
-        open={Boolean(leaveTargetPeer)}
-        onOpenChange={(open) => {
-          if (!canChangeConfirmDialogOpen(open, leavingConversation)) {
-            return;
-          }
-          if (!open) {
+      {Boolean(leaveTargetPeer) && (
+        <LazyDialogBoundary
+          resetKeys={['leave-conv', leaveTargetPeer?.id]}
+          onClose={() => {
+            if (!canChangeConfirmDialogOpen(false, leavingConversation)) {
+              return;
+            }
             setLeaveTargetPeer(null);
             setLeaveConversationError(null);
-          }
-        }}
-        title={`确认删除与 ${leaveTargetPeer?.nickname || '该用户'} 的会话？`}
-        description="删除后将清空当前账号中该会话的历史消息并将其移出收件箱，对方聊天记录不受影响。双方后续互发新消息时，会话会重新出现。"
-        confirmLabel="确认删除"
-        cancelLabel="取消"
-        variant="destructive"
-        loading={leavingConversation}
-        error={leaveConversationError}
-        testId="dm-leave-conversation-confirm-dialog"
-        onConfirm={handleConfirmLeaveConversation}
-      />
+          }}
+        >
+          <LazyConfirmDialog
+            open={Boolean(leaveTargetPeer)}
+            onOpenChange={(open) => {
+              if (!canChangeConfirmDialogOpen(open, leavingConversation)) {
+                return;
+              }
+              if (!open) {
+                setLeaveTargetPeer(null);
+                setLeaveConversationError(null);
+              }
+            }}
+            title={`确认删除与 ${leaveTargetPeer?.nickname || '该用户'} 的会话？`}
+            description="删除后将清空当前账号中该会话的历史消息并将其移出收件箱，对方聊天记录不受影响。双方后续互发新消息时，会话会重新出现。"
+            confirmLabel="确认删除"
+            cancelLabel="取消"
+            variant="destructive"
+            loading={leavingConversation}
+            error={leaveConversationError}
+            testId="dm-leave-conversation-confirm-dialog"
+            onConfirm={handleConfirmLeaveConversation}
+          />
+        </LazyDialogBoundary>
+      )}
 
       {Boolean(reportTarget) && (
         <LazyDialogBoundary

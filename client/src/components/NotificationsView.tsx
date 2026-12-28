@@ -28,13 +28,12 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
 import {
   ProtectedSummaryText,
   ProtectedThumbnail,
 } from '@/components/ContentProtectionPrimitives';
+import { LazyDialogBoundary } from '@/components/LazyBoundaries';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
-import { NotificationPreferencesDialog } from '@/components/NotificationPreferencesDialog';
 import type { SafetyListsTab } from '@/components/SafetyListsDialog';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Banner } from '@/components/ui/banner';
@@ -82,6 +81,20 @@ import {
 } from '@/lib/safetySync';
 import { approveFollowRequest, rejectFollowRequest } from '@/lib/userApi';
 import { cn, formatRelativeTime } from '@/lib/utils';
+
+const loadConfirmDialog = () => import('@/components/ConfirmDialog');
+const loadNotificationPreferencesDialog = () =>
+  import('@/components/NotificationPreferencesDialog');
+
+const LazyConfirmDialog = React.lazy(() =>
+  loadConfirmDialog().then((m) => ({ default: m.ConfirmDialog })),
+);
+
+const LazyNotificationPreferencesDialog = React.lazy(() =>
+  loadNotificationPreferencesDialog().then((m) => ({
+    default: m.NotificationPreferencesDialog,
+  })),
+);
 
 type FilterType = 'all' | 'filtered' | NotificationType;
 
@@ -2027,34 +2040,52 @@ export function NotificationsView({
           />
         </div>
       )}
-      <ConfirmDialog
-        open={clearFilteredDialogOpen}
-        onOpenChange={(nextOpen) => {
-          if (clearingFiltered) return;
-          setClearFilteredDialogOpen(nextOpen);
-          if (!nextOpen) {
+      {clearFilteredDialogOpen && (
+        <LazyDialogBoundary
+          resetKeys={[clearFilteredDialogOpen]}
+          onClose={() => {
+            if (clearingFiltered) return;
+            setClearFilteredDialogOpen(false);
             setClearFilteredError(null);
-          }
-        }}
-        testId="clear-filtered-confirm-dialog"
-        variant="destructive"
-        title="确认清空全部已过滤通知？"
-        description={`将永久删除当前 ${Math.max(filteredCount, notifications.length)} 条已过滤通知，清空后无法恢复，且不会移回主通知列表。`}
-        confirmLabel={clearingFiltered ? '清空中...' : '确认清空'}
-        cancelLabel="取消"
-        loading={clearingFiltered}
-        error={clearFilteredError}
-        onConfirm={handleClearAllFiltered}
-      />
-      <NotificationPreferencesDialog
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
-        onOpenUser={(targetUserId) => {
-          setSettingsOpen(false);
-          onOpenUserProfile(targetUserId);
-        }}
-        onToast={onToast}
-      />
+          }}
+        >
+          <LazyConfirmDialog
+            open={clearFilteredDialogOpen}
+            onOpenChange={(nextOpen) => {
+              if (clearingFiltered) return;
+              setClearFilteredDialogOpen(nextOpen);
+              if (!nextOpen) {
+                setClearFilteredError(null);
+              }
+            }}
+            testId="clear-filtered-confirm-dialog"
+            variant="destructive"
+            title="确认清空全部已过滤通知？"
+            description={`将永久删除当前 ${Math.max(filteredCount, notifications.length)} 条已过滤通知，清空后无法恢复，且不会移回主通知列表。`}
+            confirmLabel={clearingFiltered ? '清空中...' : '确认清空'}
+            cancelLabel="取消"
+            loading={clearingFiltered}
+            error={clearFilteredError}
+            onConfirm={handleClearAllFiltered}
+          />
+        </LazyDialogBoundary>
+      )}
+      {settingsOpen && (
+        <LazyDialogBoundary
+          resetKeys={[settingsOpen]}
+          onClose={() => setSettingsOpen(false)}
+        >
+          <LazyNotificationPreferencesDialog
+            open={settingsOpen}
+            onOpenChange={setSettingsOpen}
+            onOpenUser={(targetUserId) => {
+              setSettingsOpen(false);
+              onOpenUserProfile(targetUserId);
+            }}
+            onToast={onToast}
+          />
+        </LazyDialogBoundary>
+      )}
     </div>
   );
 }

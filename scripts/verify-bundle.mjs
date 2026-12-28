@@ -140,10 +140,24 @@ const FORBIDDEN_IN_ENTRY = [
   'WifiOff',
 ];
 
+const LAZY_NOTIFICATIONS_VIEW_CHUNK_PREFIXES = [
+  'ConfirmDialog-',
+  'NotificationPreferencesDialog-',
+  'webPush-',
+];
+
+const LAZY_MESSAGES_VIEW_CHUNK_PREFIXES = [
+  'ConfirmDialog-',
+  'NewDmDialog-',
+  'ReportDialog-',
+  'SafetyActionMenu-',
+];
+
 const REQUIRED_CHUNK_PREFIXES = [
   'vendor-react-',
   'vendor-radix-',
-  'vendor-icons-',
+  'icons-core-',
+  'icons-deferred-',
   'CommunityPage-',
   'AdminPage-',
   'SettingsPage-',
@@ -170,6 +184,8 @@ const REQUIRED_CHUNK_PREFIXES = [
   ...LAZY_COMMUNITY_CHUNK_PREFIXES,
   ...LAZY_POST_DETAIL_CHUNK_PREFIXES,
   ...LAZY_PROFILE_VIEW_CHUNK_PREFIXES,
+  ...LAZY_NOTIFICATIONS_VIEW_CHUNK_PREFIXES,
+  ...LAZY_MESSAGES_VIEW_CHUNK_PREFIXES,
   ...LAZY_POST_COMPOSER_CHUNK_PREFIXES,
 ];
 
@@ -250,6 +266,15 @@ if (forbiddenAggregateApiChunks.length > 0) {
   );
 }
 
+const forbiddenVendorIconsChunks = assetFiles.filter((file) =>
+  file.startsWith('vendor-icons-'),
+);
+if (forbiddenVendorIconsChunks.length > 0) {
+  fail(
+    `Global monolithic vendor-icons chunk must not be emitted: ${forbiddenVendorIconsChunks.join(', ')}. Keep first-screen icons split from deferred icons.`,
+  );
+}
+
 // Verify initial HTML preload scripts (<script type="module"> + <link rel="modulepreload">) stay within budget
 const preloadLinkRe =
   /<link\b[^>]*rel="modulepreload"[^>]*href="\/assets\/([^"]+\.js)"/gi;
@@ -267,6 +292,8 @@ const forbiddenPreloadPrefixes = [
   'SettingsPage-',
   'vendor-radix-',
   'vendor-icons-',
+  'icons-core-',
+  'icons-deferred-',
   'adminApi-',
   'userHoverCardCache-',
 ];
@@ -333,7 +360,11 @@ while (staticQueue.length > 0) {
         `Initial load chunk ${current} statically imports ${importedFile}. Radix UI must be lazy-loaded on demand.`,
       );
     }
-    if (importedFile.startsWith('vendor-icons-')) {
+    if (
+      importedFile.startsWith('vendor-icons-') ||
+      importedFile.startsWith('icons-core-') ||
+      importedFile.startsWith('icons-deferred-')
+    ) {
       fail(
         `Initial load chunk ${current} statically imports ${importedFile}. lucide-react icons must not be statically bundled into the entry graph.`,
       );
@@ -397,6 +428,14 @@ while (communityQueue.length > 0) {
     if (importedFile.startsWith('vendor-radix-')) {
       fail(
         `CommunityPage static graph chunk ${current} statically imports ${importedFile}. Radix UI must be lazy-loaded on demand.`,
+      );
+    }
+    if (
+      importedFile.startsWith('vendor-icons-') ||
+      importedFile.startsWith('icons-deferred-')
+    ) {
+      fail(
+        `CommunityPage static graph chunk ${current} statically imports ${importedFile}. Non-first-screen lucide icons must remain deferred.`,
       );
     }
     if (
@@ -531,7 +570,64 @@ while (profileViewQueue.length > 0) {
   }
 }
 
-// Verify static import graph starting from MessagesView never statically imports aggregate api or unrelated domain APIs
+// Verify static import graph starting from NotificationsView never statically imports vendor-radix, dialog, lazy dialogs, webPush, or unrelated domain APIs
+const notificationsViewFile = assetFiles.find((f) =>
+  f.startsWith('NotificationsView-'),
+);
+const notificationsViewStats = getChunkStats(
+  path.join(assetsDir, notificationsViewFile),
+);
+const visitedNotificationsViewChunks = new Set();
+const notificationsViewQueue = [notificationsViewFile];
+while (notificationsViewQueue.length > 0) {
+  const current = notificationsViewQueue.shift();
+  if (!current || visitedNotificationsViewChunks.has(current)) continue;
+  visitedNotificationsViewChunks.add(current);
+  const currentPath = path.join(assetsDir, current);
+  if (!fs.existsSync(currentPath)) continue;
+  const currentStats = getChunkStats(currentPath);
+  for (const token of FORBIDDEN_NON_DM_ROUTE_API_TOKENS) {
+    if (currentStats.content.includes(token)) {
+      fail(
+        `NotificationsView static graph chunk ${current} must not contain unrelated domain API marker "${token}".`,
+      );
+    }
+  }
+  for (const match of currentStats.content.matchAll(staticImportRe)) {
+    const importedFile = match[1];
+    if (importedFile.startsWith('vendor-radix-')) {
+      fail(
+        `NotificationsView static graph chunk ${current} statically imports ${importedFile}. Radix UI must be lazy-loaded on demand.`,
+      );
+    }
+    if (importedFile.startsWith('dialog-')) {
+      fail(
+        `NotificationsView static graph chunk ${current} statically imports ${importedFile}. Dialog shell must be lazy-loaded on demand.`,
+      );
+    }
+    const matchedForbiddenApi = FORBIDDEN_ROUTE_DOMAIN_API_PREFIXES.find(
+      (prefix) => importedFile.startsWith(prefix),
+    );
+    if (matchedForbiddenApi) {
+      fail(
+        `NotificationsView static graph chunk ${current} statically imports ${importedFile}. Unrelated domain API ${matchedForbiddenApi.slice(0, -1)} must not be statically imported.`,
+      );
+    }
+    const matchedLazyPrefix = LAZY_NOTIFICATIONS_VIEW_CHUNK_PREFIXES.find(
+      (prefix) => importedFile.startsWith(prefix),
+    );
+    if (matchedLazyPrefix) {
+      fail(
+        `NotificationsView static graph chunk ${current} statically imports ${importedFile}. ${matchedLazyPrefix.slice(0, -1)} must be lazy-loaded on demand.`,
+      );
+    }
+    if (!visitedNotificationsViewChunks.has(importedFile)) {
+      notificationsViewQueue.push(importedFile);
+    }
+  }
+}
+
+// Verify static import graph starting from MessagesView never statically imports vendor-radix, dialog, lazy dialogs/menus, aggregate api, or unrelated domain APIs
 const messagesViewFile = assetFiles.find((f) => f.startsWith('MessagesView-'));
 const messagesViewStats = getChunkStats(path.join(assetsDir, messagesViewFile));
 const visitedMessagesViewChunks = new Set();
@@ -552,12 +648,30 @@ while (messagesViewQueue.length > 0) {
   }
   for (const match of currentStats.content.matchAll(staticImportRe)) {
     const importedFile = match[1];
+    if (importedFile.startsWith('vendor-radix-')) {
+      fail(
+        `MessagesView static graph chunk ${current} statically imports ${importedFile}. Radix UI must be lazy-loaded on demand.`,
+      );
+    }
+    if (importedFile.startsWith('dialog-')) {
+      fail(
+        `MessagesView static graph chunk ${current} statically imports ${importedFile}. Dialog shell must be lazy-loaded on demand.`,
+      );
+    }
     const matchedForbiddenApi = FORBIDDEN_ROUTE_DOMAIN_API_PREFIXES.find(
       (prefix) => importedFile.startsWith(prefix),
     );
     if (matchedForbiddenApi) {
       fail(
         `MessagesView static graph chunk ${current} statically imports ${importedFile}. Unrelated domain API ${matchedForbiddenApi.slice(0, -1)} must not be statically imported.`,
+      );
+    }
+    const matchedLazyPrefix = LAZY_MESSAGES_VIEW_CHUNK_PREFIXES.find((prefix) =>
+      importedFile.startsWith(prefix),
+    );
+    if (matchedLazyPrefix) {
+      fail(
+        `MessagesView static graph chunk ${current} statically imports ${importedFile}. ${matchedLazyPrefix.slice(0, -1)} must be lazy-loaded on demand.`,
       );
     }
     if (!visitedMessagesViewChunks.has(importedFile)) {
@@ -639,8 +753,15 @@ if (
 const vendorRadixFile = assetFiles.find((f) => f.startsWith('vendor-radix-'));
 const vendorRadixStats = getChunkStats(path.join(assetsDir, vendorRadixFile));
 
-const vendorIconsFile = assetFiles.find((f) => f.startsWith('vendor-icons-'));
-const vendorIconsStats = getChunkStats(path.join(assetsDir, vendorIconsFile));
+const iconsCoreFile = assetFiles.find((f) => f.startsWith('icons-core-'));
+const iconsCoreStats = getChunkStats(path.join(assetsDir, iconsCoreFile));
+
+const iconsDeferredFile = assetFiles.find((f) =>
+  f.startsWith('icons-deferred-'),
+);
+const iconsDeferredStats = getChunkStats(
+  path.join(assetsDir, iconsDeferredFile),
+);
 
 const lucideMicroChunks = [];
 for (const file of assetFiles) {
@@ -706,6 +827,8 @@ if (preloadManifest.community.length > MAX_PUBLIC_ROUTE_MODULEPRELOADS) {
 const forbiddenManifestPrefixes = [
   'vendor-react-',
   'vendor-radix-',
+  'vendor-icons-',
+  'icons-deferred-',
   'AdminPage-',
   'SettingsPage-',
   'adminApi-',
@@ -715,12 +838,14 @@ const forbiddenManifestPrefixes = [
   ...LAZY_COMMUNITY_CHUNK_PREFIXES,
   ...LAZY_POST_DETAIL_CHUNK_PREFIXES,
   ...LAZY_PROFILE_VIEW_CHUNK_PREFIXES,
+  ...LAZY_NOTIFICATIONS_VIEW_CHUNK_PREFIXES,
+  ...LAZY_MESSAGES_VIEW_CHUNK_PREFIXES,
   ...LAZY_POST_COMPOSER_CHUNK_PREFIXES,
 ];
 const initialPreloadFileSet = new Set(initialPreloadFiles);
 const seenManifestHrefs = new Set();
 let hasCommunityEntryInManifest = false;
-let hasVendorIconsInManifest = false;
+let hasIconsCoreInManifest = false;
 
 for (const href of preloadManifest.community) {
   if (
@@ -741,8 +866,8 @@ for (const href of preloadManifest.community) {
   if (fileName === communityPageFile) {
     hasCommunityEntryInManifest = true;
   }
-  if (fileName === vendorIconsFile) {
-    hasVendorIconsInManifest = true;
+  if (fileName === iconsCoreFile) {
+    hasIconsCoreInManifest = true;
   }
   if (initialPreloadFileSet.has(fileName)) {
     fail(
@@ -769,9 +894,9 @@ if (!hasCommunityEntryInManifest) {
     `Public route preload manifest must include current CommunityPage chunk "/assets/${communityPageFile}".`,
   );
 }
-if (!hasVendorIconsInManifest) {
+if (!hasIconsCoreInManifest) {
   fail(
-    `Public route preload manifest must include current vendor-icons chunk "/assets/${vendorIconsFile}".`,
+    `Public route preload manifest must include current icons-core chunk "/assets/${iconsCoreFile}".`,
   );
 }
 
@@ -792,7 +917,10 @@ console.log(
   `  vendor-radix (${vendorRadixFile}): ${formatKb(vendorRadixStats.rawBytes)} raw | ${formatKb(vendorRadixStats.gzipBytes)} gzip`,
 );
 console.log(
-  `  vendor-icons (${vendorIconsFile}): ${formatKb(vendorIconsStats.rawBytes)} raw | ${formatKb(vendorIconsStats.gzipBytes)} gzip`,
+  `  icons-core (${iconsCoreFile}): ${formatKb(iconsCoreStats.rawBytes)} raw | ${formatKb(iconsCoreStats.gzipBytes)} gzip`,
+);
+console.log(
+  `  icons-deferred (${iconsDeferredFile}): ${formatKb(iconsDeferredStats.rawBytes)} raw | ${formatKb(iconsDeferredStats.gzipBytes)} gzip`,
 );
 console.log(
   `  PostComposer (${postComposerFile}): ${formatKb(postComposerStats.rawBytes)} raw | ${formatKb(postComposerStats.gzipBytes)} gzip | ${postComposerDirectImports.length} direct imports (budget <= ${formatKb(POST_COMPOSER_MAX_RAW_BYTES)} raw / ${formatKb(POST_COMPOSER_MAX_GZIP_BYTES)} gzip / ${POST_COMPOSER_MAX_DIRECT_IMPORTS} imports)`,
@@ -802,6 +930,9 @@ console.log(
 );
 console.log(
   `  ProfileView (${profileViewFile}): ${formatKb(profileViewStats.rawBytes)} raw | ${formatKb(profileViewStats.gzipBytes)} gzip | ${visitedProfileViewChunks.size - 1} static deps`,
+);
+console.log(
+  `  NotificationsView (${notificationsViewFile}): ${formatKb(notificationsViewStats.rawBytes)} raw | ${formatKb(notificationsViewStats.gzipBytes)} gzip | ${visitedNotificationsViewChunks.size - 1} static deps`,
 );
 console.log(
   `  MessagesView (${messagesViewFile}): ${formatKb(messagesViewStats.rawBytes)} raw | ${formatKb(messagesViewStats.gzipBytes)} gzip | ${visitedMessagesViewChunks.size - 1} static deps`,

@@ -1,5 +1,7 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import react from '@vitejs/plugin-react';
+import type { GetModuleInfo } from 'rollup';
 import { defineConfig, type Plugin } from 'vite';
 import {
   PUBLIC_ROUTE_PRELOAD_MANIFEST_FILE,
@@ -10,6 +12,8 @@ import {
 const EXCLUDED_PUBLIC_PRELOAD_PREFIXES = [
   'vendor-react-',
   'vendor-radix-',
+  'vendor-icons-',
+  'icons-deferred-',
   'AdminPage-',
   'SettingsPage-',
   'adminApi-',
@@ -26,6 +30,8 @@ const EXCLUDED_PUBLIC_PRELOAD_PREFIXES = [
   'SharePostMenu-',
   'UserHoverCard-',
   'ConfirmDialog-',
+  'NotificationPreferencesDialog-',
+  'NewDmDialog-',
   'MuteOptionsDialog-',
   'PostEditHistoryDialog-',
   'PostEditorForm-',
@@ -35,6 +41,130 @@ const EXCLUDED_PUBLIC_PRELOAD_PREFIXES = [
   'FeaturedTagsManager-',
   'ProfileQrShareDialog-',
 ];
+
+const LUCIDE_MODULE_RE = /[\\/]node_modules[\\/]lucide-react[\\/]/;
+const LUCIDE_ICON_FILE_RE = /\/lucide-react\/dist\/esm\/icons\/([^/]+)$/;
+
+let cachedLucideAliasMap: Map<string, string> | null = null;
+
+function getLucideAliasToIconFileMap(): Map<string, string> {
+  if (cachedLucideAliasMap) {
+    return cachedLucideAliasMap;
+  }
+  const map = new Map<string, string>();
+  const barrelPath = path.resolve(
+    __dirname,
+    'node_modules/lucide-react/dist/esm/lucide-react.js',
+  );
+  if (fs.existsSync(barrelPath)) {
+    const barrelCode = fs.readFileSync(barrelPath, 'utf8');
+    for (const match of barrelCode.matchAll(
+      /export\s*\{([^}]+)\}\s*from\s*['"]\.\/icons\/([^'"]+)['"]/g,
+    )) {
+      const iconFile = match[2];
+      for (const aliasMatch of match[1].matchAll(/default\s+as\s+(\w+)/g)) {
+        map.set(aliasMatch[1], iconFile);
+      }
+    }
+  }
+  cachedLucideAliasMap = map;
+  return map;
+}
+
+function createLucideIconChunkResolver() {
+  let firstScreenIconFiles: Set<string> | null = null;
+
+  const getFirstScreenIconFiles = (
+    getModuleInfo: GetModuleInfo,
+  ): Set<string> => {
+    if (firstScreenIconFiles) {
+      return firstScreenIconFiles;
+    }
+
+    const aliasMap = getLucideAliasToIconFileMap();
+    const visitedAppModules = new Set<string>();
+    const queue = [
+      path.resolve(__dirname, 'client/src/main.tsx'),
+      path.resolve(__dirname, 'client/src/pages/CommunityPage.tsx'),
+    ];
+
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (
+        !current ||
+        visitedAppModules.has(current) ||
+        LUCIDE_MODULE_RE.test(current)
+      ) {
+        continue;
+      }
+      visitedAppModules.add(current);
+      const info = getModuleInfo(current);
+      if (!info) continue;
+      for (const importedId of info.importedIds) {
+        if (
+          !visitedAppModules.has(importedId) &&
+          !LUCIDE_MODULE_RE.test(importedId)
+        ) {
+          queue.push(importedId);
+        }
+      }
+    }
+
+    const iconFiles = new Set<string>();
+    for (const moduleId of visitedAppModules) {
+      const ast = getModuleInfo(moduleId)?.ast as
+        | {
+            body?: Array<{
+              type?: string;
+              source?: { value?: unknown };
+              specifiers?: Array<{
+                type?: string;
+                imported?: { name?: string };
+              }>;
+            }>;
+          }
+        | null
+        | undefined;
+      if (!ast || !Array.isArray(ast.body)) continue;
+      for (const node of ast.body) {
+        if (
+          node.type === 'ImportDeclaration' &&
+          node.source?.value === 'lucide-react' &&
+          Array.isArray(node.specifiers)
+        ) {
+          for (const spec of node.specifiers) {
+            const importedName =
+              spec.type === 'ImportSpecifier' ? spec.imported?.name : undefined;
+            if (!importedName) continue;
+            const iconFile = aliasMap.get(importedName);
+            if (iconFile) {
+              iconFiles.add(iconFile);
+            }
+          }
+        }
+      }
+    }
+
+    firstScreenIconFiles = iconFiles;
+    return iconFiles;
+  };
+
+  return (id: string, getModuleInfo: GetModuleInfo): string | undefined => {
+    if (!LUCIDE_MODULE_RE.test(id)) {
+      return undefined;
+    }
+    const normalized = id.replace(/\\/g, '/');
+    const iconMatch = normalized.match(LUCIDE_ICON_FILE_RE);
+    if (!iconMatch) {
+      return 'icons-core';
+    }
+    return getFirstScreenIconFiles(getModuleInfo).has(iconMatch[1])
+      ? 'icons-core'
+      : 'icons-deferred';
+  };
+}
+
+const resolveLucideIconChunk = createLucideIconChunkResolver();
 
 function publicRoutePreloadManifestPlugin(): Plugin {
   return {
@@ -142,7 +272,7 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       output: {
-        manualChunks(id) {
+        manualChunks(id, { getModuleInfo }) {
           if (
             /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)
           ) {
@@ -151,12 +281,13 @@ export default defineConfig({
           if (/[\\/]node_modules[\\/]@radix-ui[\\/]/.test(id)) {
             return 'vendor-radix';
           }
-          if (/[\\/]node_modules[\\/]lucide-react[\\/]/.test(id)) {
-            return 'vendor-icons';
+          const lucideChunk = resolveLucideIconChunk(id, getModuleInfo);
+          if (lucideChunk) {
+            return lucideChunk;
           }
           if (
             /[\\/]shared[\\/](languages|hashtags)\.ts$/.test(id) ||
-            /[\\/]client[\\/]src[\\/]lib[\\/](postVisibility|quotePolicy|replyPolicy)\.ts$/.test(
+            /[\\/]client[\\/]src[\\/]lib[\\/](postVisibility|quotePolicy|replyPolicy|languagePreferences|postingDefaults)\.ts$/.test(
               id,
             )
           ) {
