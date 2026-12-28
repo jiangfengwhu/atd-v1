@@ -281,13 +281,18 @@ describe('AddToListDialog exclusive badge, hints, toast, and error retry state',
     });
 
     assert.match(html, /data-testid="add-to-list-error-state"/);
+    assert.match(html, /border-danger-border/);
+    assert.match(html, /bg-danger-bg/);
+    assert.match(html, /text-danger-fg/);
+    assert.doesNotMatch(html, /rose-/);
+    assert.doesNotMatch(html, /data-testid="add-to-list-limit-hint"/);
     assert.match(html, /加载个人列表失败，请稍后重试/);
     assert.match(html, /data-testid="add-to-list-retry-btn"/);
     assert.match(html, /重新加载/);
     assert.doesNotMatch(html, /data-testid="add-to-list-empty-state"/);
     assert.doesNotMatch(html, /还没有任何私密列表/);
     assert.match(html, /暂未获取到列表数量/);
-    assert.doesNotMatch(html, /已创建 0 \/ 20 个私密列表/);
+    assert.doesNotMatch(html, /已创建 0 \/ 20 个列表/);
     // Quick-create input is disabled during load error recovery state
     assert.match(
       html,
@@ -305,9 +310,99 @@ describe('AddToListDialog exclusive badge, hints, toast, and error retry state',
 
     assert.match(html, /data-testid="add-to-list-empty-state"/);
     assert.match(html, /还没有任何私密列表/);
-    assert.match(html, /已创建 0 \/ 20 个私密列表/);
+    assert.match(html, /已创建 0 \/ 20 个列表/);
+    assert.doesNotMatch(html, /已创建 0 \/ 20 个私密列表/);
     assert.doesNotMatch(html, /data-testid="add-to-list-error-state"/);
     assert.doesNotMatch(html, /data-testid="add-to-list-retry-btn"/);
+  });
+
+  it('distinguishes public, unlisted, and private lists with accurate icons, badges, and privacy hints', () => {
+    const publicList: UserListMembershipItem = {
+      ...baseList,
+      id: 'list-pub',
+      name: '前端精选',
+      visibility: 'public',
+      isExclusive: false,
+      isMember: true,
+    };
+    const unlistedList: UserListMembershipItem = {
+      ...baseList,
+      id: 'list-unlisted',
+      name: '小圈子分享',
+      visibility: 'unlisted',
+      isExclusive: false,
+      isMember: false,
+    };
+    const legacyPrivateList: UserListMembershipItem = {
+      ...baseList,
+      id: 'list-priv',
+      name: '日常阅读',
+      visibility: undefined,
+      isExclusive: false,
+      isMember: false,
+    };
+
+    const html = renderAddToListBody({
+      lists: [publicList, unlistedList, legacyPrivateList],
+    });
+
+    assert.match(html, /私密列表仅自己可见，公开列表对外可见/);
+    assert.match(html, /添加或移除成员均不会通知对方/);
+    assert.match(html, /data-testid="add-to-list-public-hint"/);
+    assert.match(html, /成员归属将对外可见/);
+    assert.match(
+      html,
+      /data-testid="add-to-list-item-visibility-icon-public-list-pub"/,
+    );
+    assert.match(html, /data-testid="add-to-list-item-public-badge-list-pub"/);
+    assert.match(
+      html,
+      /data-testid="add-to-list-item-visibility-icon-unlisted-list-unlisted"/,
+    );
+    assert.match(
+      html,
+      /data-testid="add-to-list-item-unlisted-badge-list-unlisted"/,
+    );
+    assert.match(
+      html,
+      /data-testid="add-to-list-item-visibility-icon-private-list-priv"/,
+    );
+    assert.doesNotMatch(
+      html,
+      /data-testid="add-to-list-item-public-badge-list-priv"/,
+    );
+    assert.match(html, /已创建 3 \/ 20 个列表/);
+    assert.doesNotMatch(html, /已创建 3 \/ 20 个私密列表/);
+
+    const privateOnlyHtml = renderAddToListBody({
+      lists: [legacyPrivateList],
+    });
+    assert.doesNotMatch(
+      privateOnlyHtml,
+      /data-testid="add-to-list-public-hint"/,
+    );
+  });
+
+  it('shows limit-reached hint when user reaches 20 lists', () => {
+    const twentyLists: UserListMembershipItem[] = Array.from(
+      { length: 20 },
+      (_, idx) => ({
+        ...baseList,
+        id: `list-${idx + 1}`,
+        name: `列表 ${idx + 1}`,
+        isExclusive: false,
+        isMember: idx === 0,
+      }),
+    );
+
+    const html = renderAddToListBody({
+      lists: twentyLists,
+      newListName: '第21个',
+    });
+
+    assert.match(html, /data-testid="add-to-list-limit-hint"/);
+    assert.match(html, /已达列表上限（最多 20 个）/);
+    assert.match(html, /已创建 20 \/ 20 个列表/);
   });
 });
 
@@ -471,7 +566,14 @@ describe('BookmarkCollectionPickerDialogBody shared skeleton parity & a11y', () 
     });
 
     assert.match(html, /data-testid="picker-error-state"/);
+    assert.match(html, /border-danger-border/);
+    assert.match(html, /bg-danger-bg/);
+    assert.match(html, /text-danger-fg/);
+    assert.doesNotMatch(html, /rose-/);
+    assert.doesNotMatch(html, /data-testid="picker-limit-hint"/);
     assert.match(html, /加载收藏夹失败，请重试/);
+    assert.match(html, /暂未获取到收藏夹数量/);
+    assert.doesNotMatch(html, /已创建 0 \/ 20 个私密收藏夹/);
     assert.match(html, /data-testid="picker-retry-btn"/);
     assert.match(html, /重新加载/);
     assert.doesNotMatch(html, /data-testid="picker-empty-state"/);
@@ -496,11 +598,12 @@ describe('BookmarkCollectionPickerDialogBody shared skeleton parity & a11y', () 
 
     assert.match(html, /data-testid="picker-empty-state"/);
     assert.match(html, /还没有创建任何收藏夹/);
+    assert.match(html, /已创建 0 \/ 20 个私密收藏夹/);
     assert.doesNotMatch(html, /data-testid="picker-error-state"/);
     assert.doesNotMatch(html, /data-testid="picker-retry-btn"/);
   });
 
-  it('disables quick-create input and button when collection count reaches limit 20', () => {
+  it('disables quick-create input and button and displays limit feedback when collection count reaches limit 20', () => {
     const twentyCollections: BookmarkCollectionMembershipItem[] = Array.from(
       { length: 20 },
       (_, idx) => ({
@@ -514,6 +617,7 @@ describe('BookmarkCollectionPickerDialogBody shared skeleton parity & a11y', () 
     const html = renderBookmarkPickerBody({
       collections: twentyCollections,
       newName: '第21个',
+      onClose: () => {},
     });
 
     assert.match(
@@ -524,6 +628,10 @@ describe('BookmarkCollectionPickerDialogBody shared skeleton parity & a11y', () 
       html,
       /data-testid="picker-create-collection-btn"[^>]*disabled=""|disabled=""[^>]*data-testid="picker-create-collection-btn"/,
     );
+    assert.match(html, /data-testid="picker-limit-hint"/);
+    assert.match(html, /已达收藏夹上限（最多 20 个）/);
+    assert.match(html, /已创建 20 \/ 20 个私密收藏夹/);
+    assert.match(html, />完成</);
   });
 
   it('sets aria-pressed on collection rows and disables all rows while toggling any single row', () => {

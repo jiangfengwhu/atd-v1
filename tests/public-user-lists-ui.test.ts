@@ -3,6 +3,8 @@ import { describe, it } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ActivePrivateListBanner } from '@/components/ActivePrivateListBanner';
+import { AddToListDialogBody } from '@/components/AddToListDialog';
+import { Dialog } from '@/components/ui/dialog';
 import type { UserListItem } from '@/lib/apiTypes';
 import {
   buildCuratedListHref,
@@ -157,5 +159,69 @@ describe('ActivePrivateListBanner visibility & subscribed list rendering', () =>
     assert.ok(html.includes('CuratorBob'));
     assert.ok(html.includes('active-list-unsubscribe-btn'));
     assert.ok(!html.includes('active-list-edit-btn'));
+  });
+});
+
+describe('AddToListDialogBody public vs private list presentation', () => {
+  it('renders Globe icon, public badge, and public privacy hint for public lists while preserving Lock icon for private lists', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        Dialog,
+        { open: true },
+        React.createElement(AddToListDialogBody, {
+          targetUser: { id: 'u-target', nickname: 'Alice' },
+          lists: [
+            {
+              ...createListItem({
+                id: 'list-pub',
+                name: '公开前端清单',
+                visibility: 'public',
+              }),
+              isMember: true,
+            },
+            {
+              ...createListItem({
+                id: 'list-priv',
+                name: '私密备忘',
+                visibility: 'private',
+              }),
+              isMember: false,
+            },
+          ],
+          loading: false,
+          error: null,
+          loadFailed: false,
+          togglingId: null,
+          newListName: '',
+          creating: false,
+          onNewListNameChange: () => {},
+          onQuickCreate: () => {},
+          onToggleMembership: () => {},
+          onRetryLoad: () => {},
+          onClose: () => {},
+        }),
+      ),
+    );
+
+    assert.ok(
+      html.includes(
+        'data-testid="add-to-list-item-visibility-icon-public-list-pub"',
+      ),
+    );
+    assert.ok(
+      html.includes('data-testid="add-to-list-item-public-badge-list-pub"'),
+    );
+    assert.ok(
+      html.includes(
+        'data-testid="add-to-list-item-visibility-icon-private-list-priv"',
+      ),
+    );
+    assert.ok(
+      !html.includes('data-testid="add-to-list-item-public-badge-list-priv"'),
+    );
+    assert.ok(html.includes('data-testid="add-to-list-public-hint"'));
+    assert.ok(html.includes('私密列表仅自己可见，公开列表对外可见'));
+    assert.ok(html.includes('已创建 2 / 20 个列表'));
+    assert.ok(!html.includes('已创建 2 / 20 个私密列表'));
   });
 });

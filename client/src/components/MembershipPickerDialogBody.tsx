@@ -19,6 +19,7 @@ export interface MembershipPickerItem {
 export interface MembershipPickerDialogBodyTestIds {
   newNameInput: string;
   createButton: string;
+  limitHint?: string;
   errorState: string;
   retryButton: string;
   emptyState: string;
@@ -28,7 +29,7 @@ export interface MembershipPickerDialogBodyTestIds {
 export interface MembershipPickerDialogFooter {
   loadErrorText: string;
   countText: (count: number, maxItems: number) => string;
-  onClose: () => void;
+  onClose?: () => void;
   closeLabel?: string;
 }
 
@@ -50,6 +51,7 @@ export interface MembershipPickerDialogBodyProps<
   maxItems: number;
   createPlaceholder: string;
   createButtonLabel?: string;
+  limitReachedText?: React.ReactNode;
   loadErrorHint: string;
   retryButtonLabel?: string;
   emptyTitle: React.ReactNode;
@@ -59,6 +61,7 @@ export interface MembershipPickerDialogBodyProps<
   onQuickCreate: (e: React.FormEvent) => void;
   onToggleItem: (item: T) => void;
   onRetryLoad: () => void;
+  renderItemLeadingIcon?: (item: T) => React.ReactNode;
   renderItemHeaderMeta?: (item: T) => React.ReactNode;
   renderItemSubtext?: (item: T) => React.ReactNode;
   footer?: MembershipPickerDialogFooter;
@@ -87,6 +90,7 @@ export function MembershipPickerDialogBody<T extends MembershipPickerItem>({
   maxItems,
   createPlaceholder,
   createButtonLabel = '新建并加入',
+  limitReachedText,
   loadErrorHint,
   retryButtonLabel = '重新加载',
   emptyTitle,
@@ -96,6 +100,7 @@ export function MembershipPickerDialogBody<T extends MembershipPickerItem>({
   onQuickCreate,
   onToggleItem,
   onRetryLoad,
+  renderItemLeadingIcon,
   renderItemHeaderMeta,
   renderItemSubtext,
   footer,
@@ -162,6 +167,17 @@ export function MembershipPickerDialogBody<T extends MembershipPickerItem>({
         </Button>
       </form>
 
+      {isAtItemLimit && (
+        <p
+          role="status"
+          data-testid={testIds.limitHint ?? 'membership-picker-limit-hint'}
+          className="text-[11px] text-warning-fg"
+        >
+          {limitReachedText ??
+            `已达上限（最多 ${maxItems} 个），暂无法继续新建。`}
+        </p>
+      )}
+
       {loading ? (
         <div className={loadingContainerClassName}>
           <Loader2 className={loadingSpinnerClassName} />
@@ -169,11 +185,9 @@ export function MembershipPickerDialogBody<T extends MembershipPickerItem>({
       ) : isLoadErrorEmptyState ? (
         <div
           data-testid={testIds.errorState}
-          className="rounded-xl border border-rose-500/30 bg-rose-500/5 px-4 py-6 text-center"
+          className="rounded-xl border border-danger-border bg-danger-bg px-4 py-6 text-center"
         >
-          <p className="text-xs font-medium text-rose-700 dark:text-rose-300">
-            {error}
-          </p>
+          <p className="text-xs font-medium text-danger-fg">{error}</p>
           <p className="mt-1 text-[11px] text-ink-muted">{loadErrorHint}</p>
           <Button
             type="button"
@@ -217,7 +231,11 @@ export function MembershipPickerDialogBody<T extends MembershipPickerItem>({
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
-                    <Lock className="h-3 w-3 shrink-0 text-ink-muted" />
+                    {renderItemLeadingIcon ? (
+                      renderItemLeadingIcon(item)
+                    ) : (
+                      <Lock className="h-3 w-3 shrink-0 text-ink-muted" />
+                    )}
                     <span className="truncate text-sm font-semibold text-ink-primary">
                       {item.name}
                     </span>
@@ -252,15 +270,17 @@ export function MembershipPickerDialogBody<T extends MembershipPickerItem>({
               ? footer.loadErrorText
               : footer.countText(items.length, maxItems)}
           </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={footer.onClose}
-            className="h-8 px-3"
-          >
-            {footer.closeLabel ?? '完成'}
-          </Button>
+          {footer.onClose && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={footer.onClose}
+              className="h-8 px-3"
+            >
+              {footer.closeLabel ?? '完成'}
+            </Button>
+          )}
         </div>
       )}
     </div>
