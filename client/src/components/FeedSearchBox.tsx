@@ -71,6 +71,7 @@ export interface FeedSearchBoxProps {
   onClearSearch: () => void;
   onClearActiveQueryOnEmpty: () => void;
   onApplyStructuredFilters: (values: StructuredFilterValues) => void;
+  onInsertSyntax?: (snippet: string) => void;
   className?: string;
 }
 
@@ -120,6 +121,7 @@ function FeedSearchBoxInner({
   onClearSearch,
   onClearActiveQueryOnEmpty,
   onApplyStructuredFilters,
+  onInsertSyntax,
   className,
 }: FeedSearchBoxProps) {
   const searchInput = React.useSyncExternalStore(
@@ -157,7 +159,36 @@ function FeedSearchBoxInner({
   const [entitySuggestionsLoading, setEntitySuggestionsLoading] =
     React.useState(false);
   const searchContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const localInputRef = React.useRef<HTMLInputElement | null>(null);
   const suggestionReqSeqRef = React.useRef(0);
+
+  const setMergedInputRef = React.useCallback(
+    (node: HTMLInputElement | null) => {
+      localInputRef.current = node;
+      if (typeof inputRef === 'function') {
+        inputRef(node);
+      } else if (inputRef && 'current' in inputRef) {
+        (inputRef as React.MutableRefObject<HTMLInputElement | null>).current =
+          node;
+      }
+    },
+    [inputRef],
+  );
+
+  const handleInsertSyntax = React.useCallback(
+    (snippet: string) => {
+      if (onInsertSyntax) {
+        onInsertSyntax(snippet);
+        return;
+      }
+      const current = draftStore.getSnapshot();
+      const trimmedEnd = current.trimEnd();
+      const next = trimmedEnd ? `${trimmedEnd} ${snippet}` : snippet;
+      draftStore.setDraft(next);
+      localInputRef.current?.focus();
+    },
+    [draftStore, onInsertSyntax],
+  );
 
   const activeHasCount = hasFilter
     .split(',')
@@ -370,7 +401,7 @@ function FeedSearchBoxInner({
         <form onSubmit={handleFormSubmit} className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
           <Input
-            ref={inputRef}
+            ref={setMergedInputRef}
             value={searchInput}
             onFocus={() => {
               setSuggestionsOpen(true);
@@ -381,8 +412,8 @@ function FeedSearchBoxInner({
             onChange={handleInputChange}
             placeholder={
               isDesktop
-                ? '搜索关键词、#话题、from:作者、lang:en...'
-                : '搜索关键词、#话题、from:作者...'
+                ? '搜索动态、用户、话题、公开列表或关注包...'
+                : '搜索动态、用户、话题、列表或关注包...'
             }
             aria-label="搜索动态"
             aria-expanded={suggestionsOpen}
@@ -483,6 +514,7 @@ function FeedSearchBoxInner({
             mentionsFilter={mentionsFilter}
             domainFilter={domainFilter}
             onApply={onApplyStructuredFilters}
+            onInsertSyntax={handleInsertSyntax}
             onClose={() => setFilterOpen(false)}
           />
         </React.Suspense>

@@ -44,6 +44,7 @@
     "tests/draft-storage.test.ts",
     "tests/embed-post-dialog.test.ts",
     "tests/export-api.test.ts",
+    "tests/feed-filter-panel-ux.test.ts",
     "tests/feed-new-posts-client.test.ts",
     "tests/feed-preferred-languages-stability.test.ts",
     "tests/follow-action-button.test.ts",
