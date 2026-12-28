@@ -197,6 +197,7 @@ import {
   removeRecentSearch,
   subscribeRecentSearches,
 } from '@/lib/searchHistoryStorage';
+import { hasPostOperator } from '@/lib/searchStateMachine';
 import {
   loadAuthGateCard,
   loadProfileView,
@@ -3128,12 +3129,9 @@ export function CommunityPage() {
         });
         return;
       }
-      const hasPostOperator =
-        /(?:^|\s)(?:-?(?:from|has|mentions|domain):|(?:since|until|lang|in):|-(?:#|"|\S))/i.test(
-          trimmed,
-        );
+      const queryHasPostOperator = hasPostOperator(trimmed);
       const targetTab: SearchTab =
-        hasStructured || hasPostOperator
+        hasStructured || queryHasPostOperator
           ? 'posts'
           : activeNavRef.current === 'search'
             ? searchTabRef.current
