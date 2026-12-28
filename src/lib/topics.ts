@@ -7,6 +7,7 @@ import {
   isIndexableTopic,
   type TopicIndexabilityThresholds,
 } from '../../shared/topic-taxonomy';
+import { SEO_INDEXABLE_USER_CLAUSE } from './user-visibility';
 
 export const MAX_FOLLOWED_TOPICS = 100;
 export const DEFAULT_RELATED_TOPICS_LIMIT = 8;
@@ -32,7 +33,7 @@ export interface RelatedTopicItem {
 
 /**
  * Shared SQL query for co-occurring indexable related topics.
- * Caps the self-join to the most recent public posts by active authors via
+ * Caps the self-join to the most recent public posts by SEO-indexable authors via
  * idx_post_tags_tag_created (tag, post_created_at DESC, post_id) and enforces
  * topic_stats.posts_count >= minIndexableTopicPosts.
  */
@@ -43,7 +44,7 @@ export const RELATED_TOPICS_SQL = `WITH recent_topic_posts AS (
   JOIN users u ON u.id = p.author_id
   WHERE pt1.tag = ?
     AND p.visibility = 'public'
-    AND u.status = 'active'
+    AND ${SEO_INDEXABLE_USER_CLAUSE('u')}
   ORDER BY pt1.post_created_at DESC, pt1.post_id ASC
   LIMIT ?
 )

@@ -8647,8 +8647,8 @@ describe('buildPostSeoDocument hidden comments filtering and visible comment cou
     const postQuery = mock.queries.find((q) => q.includes('FROM posts p'));
     assert.ok(postQuery);
     assert.equal(
-      postQuery.includes(
-        '(SELECT COUNT(*) FROM comments vc WHERE vc.post_id = p.id AND vc.hidden_by_author = 0) AS visible_comments_count',
+      /SELECT COUNT\(\*\)\s+FROM comments vc\s+JOIN users cu ON cu\.id = vc\.author_id\s+WHERE vc\.post_id = p\.id\s+AND vc\.hidden_by_author = 0\s+AND cu\.status = 'active' AND COALESCE\(cu\.hide_from_logged_out, 0\) = 0\)\s+AS visible_comments_count/i.test(
+        postQuery,
       ),
       true,
     );
