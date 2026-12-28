@@ -138,6 +138,7 @@ import {
   checkPostViewAccess,
   normalizePostVisibility,
   POST_REPOST_FORBIDDEN_FOLLOWERS_ERROR,
+  type PostVisibility,
   resolvePostViewAccessResultDetails,
 } from '../lib/post-visibility';
 import {
@@ -3354,6 +3355,374 @@ const MIN_THREAD_POSTS = 2;
 const MIN_THREAD_APPEND_POSTS = 1;
 const MAX_THREAD_POSTS = 10;
 
+type ValidatedThreadPostItem = {
+  content: string;
+  images: PostImageItem[];
+  imageUrl: string;
+  tags: string[];
+  contentWarning: string;
+  isSensitive: boolean;
+  hideLinkPreview: boolean;
+  quotedPostId: string | null;
+  pollInput: SanitizedPollInput | null;
+  language: PostLanguageCode | null;
+  mentionTokens: string[];
+};
+
+type ValidateThreadPostItemsResult =
+  | { ok: true; items: ValidatedThreadPostItem[] }
+  | { ok: false; status: 400; error: string };
+
+function validateThreadPostItems(
+  rawPosts: unknown[],
+  options: {
+    fallbackLanguage: PostLanguageCode | null;
+    allowQuoteOnFirst: boolean;
+  },
+): ValidateThreadPostItemsResult {
+  const { fallbackLanguage, allowQuoteOnFirst } = options;
+  const validatedItems: ValidatedThreadPostItem[] = [];
+  for (let i = 0; i < rawPosts.length; i += 1) {
+    const rawItem = rawPosts[i];
+    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+      return { ok: false, status: 400, error: `第 ${i + 1} 条动态格式无效` };
+    }
+    const item = rawItem as {
+      content?: unknown;
+      imageUrl?: unknown;
+      images?: unknown;
+      tags?: unknown;
+      contentWarning?: unknown;
+      isSensitive?: unknown;
+      hideLinkPreview?: unknown;
+      quotedPostId?: unknown;
+      poll?: unknown;
+      language?: unknown;
+    };
+
+    const itemResult = validatePostContentPayload(
+      {
+        ...item,
+        language:
+          item.language !== undefined ? item.language : fallbackLanguage,
+      },
+      {
+        itemNumber: i + 1,
+        allowQuote: allowQuoteOnFirst && i === 0,
+      },
+    );
+    if (!itemResult.ok) {
+      return { ok: false, status: itemResult.status, error: itemResult.error };
+    }
+
+    const {
+      content,
+      images,
+      imageUrl,
+      tags,
+      contentWarning,
+      isSensitive,
+      hideLinkPreview,
+      quotedPostId,
+      poll: pollInput,
+      language,
+    } = itemResult.value;
+    const mentionTokens = extractMentionTokens(content);
+
+    validatedItems.push({
+      content,
+      images,
+      imageUrl,
+      tags,
+      contentWarning,
+      isSensitive,
+      hideLinkPreview,
+      quotedPostId,
+      pollInput,
+      language,
+      mentionTokens,
+    });
+  }
+
+  return { ok: true, items: validatedItems };
+}
+
+type PublishThreadBatchResult =
+  | {
+      ok: true;
+      threadRootId: string;
+      posts: SerializedPost[];
+    }
+  | {
+      ok: false;
+      status: 403 | 404;
+      error: string;
+    };
+
+async function publishThreadBatch(params: {
+  c: Context<AppEnv>;
+  user: AuthUser;
+  validatedItems: ValidatedThreadPostItem[];
+  replyPolicy: ReplyPolicy;
+  quotePolicy: QuotePolicy;
+  visibility: PostVisibility;
+  rootId: string | null;
+  initialParentPostId: string | null;
+  baseThreadPosition: number;
+  totalThreadCount: number;
+  allowFirstQuote: boolean;
+  needsRootBackfill: boolean;
+  notificationLabel: string;
+}): Promise<PublishThreadBatchResult> {
+  const {
+    c,
+    user,
+    validatedItems,
+    replyPolicy,
+    quotePolicy,
+    visibility,
+    rootId,
+    initialParentPostId,
+    baseThreadPosition,
+    totalThreadCount,
+    allowFirstQuote,
+    needsRootBackfill,
+    notificationLabel,
+  } = params;
+
+  const rootQuotedPostId = allowFirstQuote
+    ? (validatedItems[0]?.quotedPostId ?? null)
+    : null;
+  const allMentionTokens = Array.from(
+    new Set(validatedItems.flatMap((item) => item.mentionTokens)),
+  );
+  const preflightResult = await runPostPublishPreflight(c.env.DB, {
+    authorId: user.id,
+    quotedPostId: rootQuotedPostId,
+    visibility,
+    mentionTokens: allMentionTokens,
+  });
+  if (!preflightResult.ok) {
+    return {
+      ok: false,
+      status: preflightResult.status,
+      error: preflightResult.error,
+    };
+  }
+  const {
+    quotedPostRow,
+    quotedPostSummary,
+    mentions: allResolvedMentions,
+    authorIsOfficial,
+  } = preflightResult;
+  const mentionByMatchedLower = new Map<string, ResolvedMention>();
+  for (const m of allResolvedMentions) {
+    mentionByMatchedLower.set(m.matchedText.toLowerCase(), m);
+    mentionByMatchedLower.set(m.nickname.toLowerCase(), m);
+  }
+
+  const postIds = validatedItems.map(() => crypto.randomUUID());
+  const effectiveRootId = rootId ?? postIds[0];
+  const nowIso = new Date().toISOString();
+
+  let cachedUserHash: string | null = null;
+  const statements: D1PreparedStatement[] = [];
+  const createdPosts: SerializedPost[] = [];
+  const feedbackQueuePushes: FeedbackQueuePushItem[] = [];
+  const notificationItems: PostPublishNotificationItem[] = [];
+
+  if (needsRootBackfill) {
+    statements.push(
+      c.env.DB.prepare(
+        'UPDATE posts SET thread_root_id = ? WHERE id = ? AND thread_root_id IS NULL',
+      ).bind(effectiveRootId, effectiveRootId),
+    );
+  }
+
+  for (let i = 0; i < validatedItems.length; i += 1) {
+    const item = validatedItems[i];
+    const postId = postIds[i];
+    const parentPostId = i === 0 ? initialParentPostId : postIds[i - 1];
+    const threadPosition = baseThreadPosition + i;
+    const itemQuotedPostId =
+      allowFirstQuote && i === 0 ? rootQuotedPostId : null;
+
+    const seenMentionUserIds = new Set<string>();
+    const itemMentions: ResolvedMention[] = [];
+    for (const token of item.mentionTokens) {
+      const resolved = mentionByMatchedLower.get(token.toLowerCase());
+      if (resolved && !seenMentionUserIds.has(resolved.userId)) {
+        seenMentionUserIds.add(resolved.userId);
+        itemMentions.push({ ...resolved, matchedText: token });
+      }
+    }
+
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, quoted_post_id, reply_policy, quote_policy, visibility, language, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      ).bind(
+        postId,
+        user.id,
+        item.content,
+        item.imageUrl,
+        JSON.stringify(item.images),
+        JSON.stringify(item.tags),
+        item.contentWarning,
+        item.isSensitive ? 1 : 0,
+        item.hideLinkPreview ? 1 : 0,
+        itemQuotedPostId,
+        replyPolicy,
+        quotePolicy,
+        visibility,
+        item.language,
+        effectiveRootId,
+        parentPostId,
+        threadPosition,
+        nowIso,
+        nowIso,
+      ),
+      ...buildInsertPostTagsStatements(c.env.DB, postId, item.tags, nowIso, {
+        visibility,
+        authorId: user.id,
+      }),
+      ...itemMentions.map((m) =>
+        c.env.DB.prepare(
+          `INSERT OR IGNORE INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
+           VALUES (?, ?, ?, ?)`,
+        ).bind(postId, m.userId, m.matchedText, nowIso),
+      ),
+      ...buildInsertPostLinksStatements(c.env.DB, postId, item.content),
+    );
+
+    let createdPoll: PollSummary | null = null;
+    if (item.pollInput) {
+      const builtPoll = buildCreatePollStatements(
+        c.env.DB,
+        postId,
+        item.pollInput,
+        nowIso,
+      );
+      createdPoll = builtPoll.summary;
+      statements.push(...builtPoll.statements);
+    }
+
+    if (allowFirstQuote && i === 0 && rootQuotedPostId) {
+      statements.push(
+        ...buildQuoteMetricsAndHeatStatements(
+          c.env.DB,
+          rootQuotedPostId,
+          nowIso,
+        ),
+      );
+    }
+
+    let createdTicket: FeedbackTicketSummary | null = null;
+    const officialFeedbackMention = findOfficialFeedbackMention(
+      itemMentions,
+      user.id,
+    );
+    if (officialFeedbackMention) {
+      const builtFeedback = await buildOfficialFeedbackTicketStatements({
+        db: c.env.DB,
+        postId,
+        authorId: user.id,
+        authorNickname: user.nickname,
+        officialUserId: officialFeedbackMention.userId,
+        content: item.content,
+        nowIso,
+        cachedUserHash,
+      });
+      cachedUserHash = builtFeedback.userHash;
+      statements.push(...builtFeedback.statements);
+      createdTicket = builtFeedback.ticket;
+      feedbackQueuePushes.push(builtFeedback.feedbackQueuePush);
+    }
+
+    notificationItems.push({
+      postId,
+      content: item.content,
+      contentWarning: item.contentWarning,
+      mentions: itemMentions,
+      quotedAuthorId:
+        allowFirstQuote && i === 0 ? (quotedPostRow?.author_id ?? null) : null,
+    });
+
+    createdPosts.push({
+      id: postId,
+      content: item.content,
+      imageUrl: item.imageUrl,
+      images: item.images,
+      tags: item.tags,
+      contentWarning: item.contentWarning,
+      isSensitive: item.isSensitive,
+      hideLinkPreview: item.hideLinkPreview,
+      mentions: itemMentions,
+      feedbackTicket: createdTicket,
+      ...(createdPoll ? { poll: createdPoll } : {}),
+      likesCount: 0,
+      commentsCount: 0,
+      viewsCount: 0,
+      bookmarksCount: 0,
+      sharesCount: 0,
+      repostsCount: 0,
+      quotesCount: 0,
+      likedByMe: false,
+      bookmarkedByMe: false,
+      repostedByMe: false,
+      isThreadMuted: false,
+      isPinned: false,
+      quotedPost: allowFirstQuote && i === 0 ? quotedPostSummary : null,
+      replyPolicy,
+      quotePolicy,
+      visibility,
+      language: item.language,
+      canReply: true,
+      replyDisabledReason: null,
+      canQuote: true,
+      quoteDisabledReason: null,
+      threadRootId: effectiveRootId,
+      parentPostId,
+      threadPosition,
+      threadCount: totalThreadCount,
+      author: {
+        id: user.id,
+        nickname: user.nickname,
+        avatarSeed: user.avatarSeed,
+        avatarUrl: user.avatarUrl,
+        isOfficial: authorIsOfficial,
+      },
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      editedAt: null,
+    });
+  }
+
+  statements.push(
+    c.env.DB.prepare(
+      'UPDATE users SET posts_count = posts_count + ? WHERE id = ?',
+    ).bind(validatedItems.length, user.id),
+  );
+
+  await c.env.DB.batch(statements);
+  invalidatePublicPostCountCache();
+
+  await dispatchPostPublishSideEffects({
+    env: c.env,
+    authorId: user.id,
+    notifications: notificationItems,
+    feedbackQueuePushes,
+    backgroundContext: c,
+    notificationLabel,
+  });
+
+  return {
+    ok: true,
+    threadRootId: effectiveRootId,
+    posts: createdPosts,
+  };
+}
+
 postRoutes.post('/threads', async (c) => {
   const user = await getSessionUser(c);
   if (!user) {
@@ -3398,297 +3767,39 @@ postRoutes.post('/threads', async (c) => {
     );
   }
 
-  type ValidatedThreadItem = {
-    content: string;
-    images: PostImageItem[];
-    imageUrl: string;
-    tags: string[];
-    contentWarning: string;
-    isSensitive: boolean;
-    hideLinkPreview: boolean;
-    quotedPostId: string | null;
-    pollInput: SanitizedPollInput | null;
-    language: PostLanguageCode | null;
-    mentionTokens: string[];
-  };
-
-  const validatedItems: ValidatedThreadItem[] = [];
-  for (let i = 0; i < body.posts.length; i += 1) {
-    const rawItem = body.posts[i];
-    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
-      return c.json({ error: `第 ${i + 1} 条动态格式无效` }, 400);
-    }
-    const item = rawItem as {
-      content?: unknown;
-      imageUrl?: unknown;
-      images?: unknown;
-      tags?: unknown;
-      contentWarning?: unknown;
-      isSensitive?: unknown;
-      hideLinkPreview?: unknown;
-      quotedPostId?: unknown;
-      poll?: unknown;
-      language?: unknown;
-    };
-
-    const itemResult = validatePostContentPayload(
-      {
-        ...item,
-        language:
-          item.language !== undefined ? item.language : threadDefaultLanguage,
-      },
-      {
-        itemNumber: i + 1,
-        allowQuote: i === 0,
-      },
-    );
-    if (!itemResult.ok) {
-      return c.json({ error: itemResult.error }, itemResult.status);
-    }
-
-    const {
-      content,
-      images,
-      imageUrl,
-      tags,
-      contentWarning,
-      isSensitive,
-      hideLinkPreview,
-      quotedPostId,
-      poll: pollInput,
-      language,
-    } = itemResult.value;
-    const mentionTokens = extractMentionTokens(content);
-
-    validatedItems.push({
-      content,
-      images,
-      imageUrl,
-      tags,
-      contentWarning,
-      isSensitive,
-      hideLinkPreview,
-      quotedPostId,
-      pollInput,
-      language,
-      mentionTokens,
-    });
-  }
-
-  const rootQuotedPostId = validatedItems[0]?.quotedPostId ?? null;
-  const allMentionTokens = Array.from(
-    new Set(validatedItems.flatMap((item) => item.mentionTokens)),
-  );
-  const preflightResult = await runPostPublishPreflight(c.env.DB, {
-    authorId: user.id,
-    quotedPostId: rootQuotedPostId,
-    visibility,
-    mentionTokens: allMentionTokens,
+  const validationResult = validateThreadPostItems(body.posts, {
+    fallbackLanguage: threadDefaultLanguage,
+    allowQuoteOnFirst: true,
   });
-  if (!preflightResult.ok) {
-    return c.json({ error: preflightResult.error }, preflightResult.status);
-  }
-  const {
-    quotedPostRow,
-    quotedPostSummary,
-    mentions: allResolvedMentions,
-    authorIsOfficial,
-  } = preflightResult;
-  const mentionByMatchedLower = new Map<string, ResolvedMention>();
-  for (const m of allResolvedMentions) {
-    mentionByMatchedLower.set(m.matchedText.toLowerCase(), m);
-    mentionByMatchedLower.set(m.nickname.toLowerCase(), m);
-  }
-  const postIds = validatedItems.map(() => crypto.randomUUID());
-  const rootId = postIds[0];
-  const nowIso = new Date().toISOString();
-  const threadCount = validatedItems.length;
-
-  let cachedUserHash: string | null = null;
-  const statements: D1PreparedStatement[] = [];
-  const createdPosts: SerializedPost[] = [];
-  const feedbackQueuePushes: FeedbackQueuePushItem[] = [];
-  const notificationItems: PostPublishNotificationItem[] = [];
-
-  for (let i = 0; i < validatedItems.length; i += 1) {
-    const item = validatedItems[i];
-    const postId = postIds[i];
-    const parentPostId = i === 0 ? null : postIds[i - 1];
-
-    const seenMentionUserIds = new Set<string>();
-    const itemMentions: ResolvedMention[] = [];
-    for (const token of item.mentionTokens) {
-      const resolved = mentionByMatchedLower.get(token.toLowerCase());
-      if (resolved && !seenMentionUserIds.has(resolved.userId)) {
-        seenMentionUserIds.add(resolved.userId);
-        itemMentions.push({ ...resolved, matchedText: token });
-      }
-    }
-
-    statements.push(
-      c.env.DB.prepare(
-        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, quoted_post_id, reply_policy, quote_policy, visibility, language, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
-      ).bind(
-        postId,
-        user.id,
-        item.content,
-        item.imageUrl,
-        JSON.stringify(item.images),
-        JSON.stringify(item.tags),
-        item.contentWarning,
-        item.isSensitive ? 1 : 0,
-        item.hideLinkPreview ? 1 : 0,
-        item.quotedPostId,
-        replyPolicy,
-        quotePolicy,
-        visibility,
-        item.language,
-        rootId,
-        parentPostId,
-        i,
-        nowIso,
-        nowIso,
-      ),
-      ...buildInsertPostTagsStatements(c.env.DB, postId, item.tags, nowIso, {
-        visibility,
-        authorId: user.id,
-      }),
-      ...itemMentions.map((m) =>
-        c.env.DB.prepare(
-          `INSERT OR IGNORE INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
-           VALUES (?, ?, ?, ?)`,
-        ).bind(postId, m.userId, m.matchedText, nowIso),
-      ),
-      ...buildInsertPostLinksStatements(c.env.DB, postId, item.content),
-    );
-
-    let createdPoll: PollSummary | null = null;
-    if (item.pollInput) {
-      const builtPoll = buildCreatePollStatements(
-        c.env.DB,
-        postId,
-        item.pollInput,
-        nowIso,
-      );
-      createdPoll = builtPoll.summary;
-      statements.push(...builtPoll.statements);
-    }
-
-    if (i === 0 && rootQuotedPostId) {
-      statements.push(
-        ...buildQuoteMetricsAndHeatStatements(
-          c.env.DB,
-          rootQuotedPostId,
-          nowIso,
-        ),
-      );
-    }
-
-    let createdTicket: FeedbackTicketSummary | null = null;
-    const officialFeedbackMention = findOfficialFeedbackMention(
-      itemMentions,
-      user.id,
-    );
-    if (officialFeedbackMention) {
-      const builtFeedback = await buildOfficialFeedbackTicketStatements({
-        db: c.env.DB,
-        postId,
-        authorId: user.id,
-        authorNickname: user.nickname,
-        officialUserId: officialFeedbackMention.userId,
-        content: item.content,
-        nowIso,
-        cachedUserHash,
-      });
-      cachedUserHash = builtFeedback.userHash;
-      statements.push(...builtFeedback.statements);
-      createdTicket = builtFeedback.ticket;
-      feedbackQueuePushes.push(builtFeedback.feedbackQueuePush);
-    }
-
-    notificationItems.push({
-      postId,
-      content: item.content,
-      contentWarning: item.contentWarning,
-      mentions: itemMentions,
-      quotedAuthorId: i === 0 ? (quotedPostRow?.author_id ?? null) : null,
-    });
-
-    createdPosts.push({
-      id: postId,
-      content: item.content,
-      imageUrl: item.imageUrl,
-      images: item.images,
-      tags: item.tags,
-      contentWarning: item.contentWarning,
-      isSensitive: item.isSensitive,
-      hideLinkPreview: item.hideLinkPreview,
-      mentions: itemMentions,
-      feedbackTicket: createdTicket,
-      ...(createdPoll ? { poll: createdPoll } : {}),
-      likesCount: 0,
-      commentsCount: 0,
-      viewsCount: 0,
-      bookmarksCount: 0,
-      sharesCount: 0,
-      repostsCount: 0,
-      quotesCount: 0,
-      likedByMe: false,
-      bookmarkedByMe: false,
-      repostedByMe: false,
-      isThreadMuted: false,
-      isPinned: false,
-      quotedPost: i === 0 ? quotedPostSummary : null,
-      replyPolicy,
-      quotePolicy,
-      visibility,
-      language: item.language,
-      canReply: true,
-      replyDisabledReason: null,
-      canQuote: true,
-      quoteDisabledReason: null,
-      threadRootId: rootId,
-      parentPostId,
-      threadPosition: i,
-      threadCount,
-      author: {
-        id: user.id,
-        nickname: user.nickname,
-        avatarSeed: user.avatarSeed,
-        avatarUrl: user.avatarUrl,
-        isOfficial: authorIsOfficial,
-      },
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      editedAt: null,
-    });
+  if (!validationResult.ok) {
+    return c.json({ error: validationResult.error }, validationResult.status);
   }
 
-  statements.push(
-    c.env.DB.prepare(
-      'UPDATE users SET posts_count = posts_count + ? WHERE id = ?',
-    ).bind(threadCount, user.id),
-  );
-
-  await c.env.DB.batch(statements);
-  invalidatePublicPostCountCache();
-
-  await dispatchPostPublishSideEffects({
-    env: c.env,
-    authorId: user.id,
-    notifications: notificationItems,
-    feedbackQueuePushes,
-    backgroundContext: c,
+  const publishResult = await publishThreadBatch({
+    c,
+    user,
+    validatedItems: validationResult.items,
+    replyPolicy,
+    quotePolicy,
+    visibility,
+    rootId: null,
+    initialParentPostId: null,
+    baseThreadPosition: 0,
+    totalThreadCount: validationResult.items.length,
+    allowFirstQuote: true,
+    needsRootBackfill: false,
     notificationLabel: 'thread-create-notifications',
   });
+  if (!publishResult.ok) {
+    return c.json({ error: publishResult.error }, publishResult.status);
+  }
 
   return c.json(
     {
       ok: true,
-      threadRootId: rootId,
-      post: createdPosts[0],
-      posts: createdPosts,
+      threadRootId: publishResult.threadRootId,
+      post: publishResult.posts[0],
+      posts: publishResult.posts,
     },
     201,
   );
@@ -3833,287 +3944,41 @@ postRoutes.post('/:id/thread', async (c) => {
     ? threadLanguageResult.value
     : normalizeLanguageCode(effectiveRoot.language);
 
-  type ValidatedAppendItem = {
-    content: string;
-    images: PostImageItem[];
-    imageUrl: string;
-    tags: string[];
-    contentWarning: string;
-    isSensitive: boolean;
-    hideLinkPreview: boolean;
-    pollInput: SanitizedPollInput | null;
-    language: PostLanguageCode | null;
-    mentionTokens: string[];
-  };
-
-  const validatedItems: ValidatedAppendItem[] = [];
-  for (let i = 0; i < body.posts.length; i += 1) {
-    const rawItem = body.posts[i];
-    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
-      return c.json({ error: `第 ${i + 1} 条动态格式无效` }, 400);
-    }
-    const item = rawItem as {
-      content?: unknown;
-      imageUrl?: unknown;
-      images?: unknown;
-      tags?: unknown;
-      contentWarning?: unknown;
-      isSensitive?: unknown;
-      hideLinkPreview?: unknown;
-      quotedPostId?: unknown;
-      poll?: unknown;
-      language?: unknown;
-    };
-
-    const itemResult = validatePostContentPayload(
-      {
-        ...item,
-        language:
-          item.language !== undefined ? item.language : fallbackLanguage,
-      },
-      {
-        itemNumber: i + 1,
-        allowQuote: false,
-      },
-    );
-    if (!itemResult.ok) {
-      return c.json({ error: itemResult.error }, itemResult.status);
-    }
-
-    const {
-      content,
-      images,
-      imageUrl,
-      tags,
-      contentWarning,
-      isSensitive,
-      hideLinkPreview,
-      poll: pollInput,
-      language,
-    } = itemResult.value;
-    const mentionTokens = extractMentionTokens(content);
-
-    validatedItems.push({
-      content,
-      images,
-      imageUrl,
-      tags,
-      contentWarning,
-      isSensitive,
-      hideLinkPreview,
-      pollInput,
-      language,
-      mentionTokens,
-    });
-  }
-
-  const allMentionTokens = Array.from(
-    new Set(validatedItems.flatMap((item) => item.mentionTokens)),
-  );
-  const preflightResult = await runPostPublishPreflight(c.env.DB, {
-    authorId: user.id,
-    quotedPostId: null,
-    visibility,
-    mentionTokens: allMentionTokens,
+  const validationResult = validateThreadPostItems(body.posts, {
+    fallbackLanguage,
+    allowQuoteOnFirst: false,
   });
-  if (!preflightResult.ok) {
-    return c.json({ error: preflightResult.error }, preflightResult.status);
-  }
-  const { mentions: allResolvedMentions, authorIsOfficial } = preflightResult;
-  const mentionByMatchedLower = new Map<string, ResolvedMention>();
-  for (const m of allResolvedMentions) {
-    mentionByMatchedLower.set(m.matchedText.toLowerCase(), m);
-    mentionByMatchedLower.set(m.nickname.toLowerCase(), m);
+  if (!validationResult.ok) {
+    return c.json({ error: validationResult.error }, validationResult.status);
   }
 
-  const postIds = validatedItems.map(() => crypto.randomUUID());
-  const nowIso = new Date().toISOString();
-  const newThreadCount = existingCount + validatedItems.length;
-
-  let cachedUserHash: string | null = null;
-  const statements: D1PreparedStatement[] = [];
-  const createdPosts: SerializedPost[] = [];
-  const feedbackQueuePushes: FeedbackQueuePushItem[] = [];
-  const notificationItems: PostPublishNotificationItem[] = [];
-
-  if (needsRootBackfill) {
-    statements.push(
-      c.env.DB.prepare(
-        'UPDATE posts SET thread_root_id = ? WHERE id = ? AND thread_root_id IS NULL',
-      ).bind(rootId, rootId),
-    );
-  }
-
-  for (let i = 0; i < validatedItems.length; i += 1) {
-    const item = validatedItems[i];
-    const postId = postIds[i];
-    const parentPostId = i === 0 ? tailPostId : postIds[i - 1];
-    const threadPosition = basePosition + 1 + i;
-
-    const seenMentionUserIds = new Set<string>();
-    const itemMentions: ResolvedMention[] = [];
-    for (const token of item.mentionTokens) {
-      const resolved = mentionByMatchedLower.get(token.toLowerCase());
-      if (resolved && !seenMentionUserIds.has(resolved.userId)) {
-        seenMentionUserIds.add(resolved.userId);
-        itemMentions.push({ ...resolved, matchedText: token });
-      }
-    }
-
-    statements.push(
-      c.env.DB.prepare(
-        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, quoted_post_id, reply_policy, quote_policy, visibility, language, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
-      ).bind(
-        postId,
-        user.id,
-        item.content,
-        item.imageUrl,
-        JSON.stringify(item.images),
-        JSON.stringify(item.tags),
-        item.contentWarning,
-        item.isSensitive ? 1 : 0,
-        item.hideLinkPreview ? 1 : 0,
-        replyPolicy,
-        quotePolicy,
-        visibility,
-        item.language,
-        rootId,
-        parentPostId,
-        threadPosition,
-        nowIso,
-        nowIso,
-      ),
-      ...buildInsertPostTagsStatements(c.env.DB, postId, item.tags, nowIso, {
-        visibility,
-        authorId: user.id,
-      }),
-      ...itemMentions.map((m) =>
-        c.env.DB.prepare(
-          `INSERT OR IGNORE INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
-           VALUES (?, ?, ?, ?)`,
-        ).bind(postId, m.userId, m.matchedText, nowIso),
-      ),
-      ...buildInsertPostLinksStatements(c.env.DB, postId, item.content),
-    );
-
-    let createdPoll: PollSummary | null = null;
-    if (item.pollInput) {
-      const builtPoll = buildCreatePollStatements(
-        c.env.DB,
-        postId,
-        item.pollInput,
-        nowIso,
-      );
-      createdPoll = builtPoll.summary;
-      statements.push(...builtPoll.statements);
-    }
-
-    let createdTicket: FeedbackTicketSummary | null = null;
-    const officialFeedbackMention = findOfficialFeedbackMention(
-      itemMentions,
-      user.id,
-    );
-    if (officialFeedbackMention) {
-      const builtFeedback = await buildOfficialFeedbackTicketStatements({
-        db: c.env.DB,
-        postId,
-        authorId: user.id,
-        authorNickname: user.nickname,
-        officialUserId: officialFeedbackMention.userId,
-        content: item.content,
-        nowIso,
-        cachedUserHash,
-      });
-      cachedUserHash = builtFeedback.userHash;
-      statements.push(...builtFeedback.statements);
-      createdTicket = builtFeedback.ticket;
-      feedbackQueuePushes.push(builtFeedback.feedbackQueuePush);
-    }
-
-    notificationItems.push({
-      postId,
-      content: item.content,
-      contentWarning: item.contentWarning,
-      mentions: itemMentions,
-      quotedAuthorId: null,
-    });
-
-    createdPosts.push({
-      id: postId,
-      content: item.content,
-      imageUrl: item.imageUrl,
-      images: item.images,
-      tags: item.tags,
-      contentWarning: item.contentWarning,
-      isSensitive: item.isSensitive,
-      hideLinkPreview: item.hideLinkPreview,
-      mentions: itemMentions,
-      feedbackTicket: createdTicket,
-      ...(createdPoll ? { poll: createdPoll } : {}),
-      likesCount: 0,
-      commentsCount: 0,
-      viewsCount: 0,
-      bookmarksCount: 0,
-      sharesCount: 0,
-      repostsCount: 0,
-      quotesCount: 0,
-      likedByMe: false,
-      bookmarkedByMe: false,
-      repostedByMe: false,
-      isThreadMuted: false,
-      isPinned: false,
-      quotedPost: null,
-      replyPolicy,
-      quotePolicy,
-      visibility,
-      language: item.language,
-      canReply: true,
-      replyDisabledReason: null,
-      canQuote: true,
-      quoteDisabledReason: null,
-      threadRootId: rootId,
-      parentPostId,
-      threadPosition,
-      threadCount: newThreadCount,
-      author: {
-        id: user.id,
-        nickname: user.nickname,
-        avatarSeed: user.avatarSeed,
-        avatarUrl: user.avatarUrl,
-        isOfficial: authorIsOfficial,
-      },
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      editedAt: null,
-    });
-  }
-
-  statements.push(
-    c.env.DB.prepare(
-      'UPDATE users SET posts_count = posts_count + ? WHERE id = ?',
-    ).bind(validatedItems.length, user.id),
-  );
-
-  await c.env.DB.batch(statements);
-  invalidatePublicPostCountCache();
-
-  await dispatchPostPublishSideEffects({
-    env: c.env,
-    authorId: user.id,
-    notifications: notificationItems,
-    feedbackQueuePushes,
-    backgroundContext: c,
+  const newThreadCount = existingCount + validationResult.items.length;
+  const publishResult = await publishThreadBatch({
+    c,
+    user,
+    validatedItems: validationResult.items,
+    replyPolicy,
+    quotePolicy,
+    visibility,
+    rootId,
+    initialParentPostId: tailPostId,
+    baseThreadPosition: basePosition + 1,
+    totalThreadCount: newThreadCount,
+    allowFirstQuote: false,
+    needsRootBackfill,
     notificationLabel: 'thread-append-notifications',
   });
+  if (!publishResult.ok) {
+    return c.json({ error: publishResult.error }, publishResult.status);
+  }
 
   return c.json(
     {
       ok: true,
-      threadRootId: rootId,
+      threadRootId: publishResult.threadRootId,
       threadCount: newThreadCount,
-      post: createdPosts[0],
-      posts: createdPosts,
+      post: publishResult.posts[0],
+      posts: publishResult.posts,
     },
     201,
   );
