@@ -640,6 +640,15 @@ export async function buildTranslationRateLimitActorKey(params: {
   return `ip:${ipHash.slice(0, 32)}`;
 }
 
+export interface PreloadedCachedTranslationRow {
+  content_hash: string;
+  source_lang: string | null;
+  target_lang: string;
+  translated_content: string;
+  provider: string;
+  updated_at: string;
+}
+
 export interface TranslatePostRecordParams {
   env: Bindings;
   postId: string;
@@ -649,6 +658,13 @@ export interface TranslatePostRecordParams {
   actorKey: string;
   nowMs?: number;
   fetchImpl?: typeof fetch;
+  /**
+   * Optional preloaded latest translation row for (postId, targetLang):
+   * - `undefined`: caller did not preload; query D1 as usual.
+   * - `null`: caller confirmed no translation row exists for (postId, targetLang); skip D1 cache lookup.
+   * - object: caller preloaded latest row; use directly when `content_hash` matches, otherwise fall back to exact D1 lookup.
+   */
+  preloadedCache?: PreloadedCachedTranslationRow | null;
 }
 
 export type TranslatePostRecordResult =
@@ -749,14 +765,36 @@ export async function translatePostRecord(
 
   const contentHash = await sha256Hex(content);
 
-  const cachedRow = await env.DB.prepare(
-    `SELECT source_lang, target_lang, translated_content, provider, updated_at
-     FROM post_translations
-     WHERE post_id = ? AND content_hash = ? AND target_lang = ?
-     LIMIT 1`,
-  )
-    .bind(postId, contentHash, targetLang)
-    .first<CachedTranslationRow>();
+  let cachedRow: CachedTranslationRow | null = null;
+  if (params.preloadedCache !== undefined) {
+    if (
+      params.preloadedCache !== null &&
+      params.preloadedCache.content_hash === contentHash &&
+      params.preloadedCache.target_lang === targetLang
+    ) {
+      cachedRow = params.preloadedCache;
+    } else if (params.preloadedCache !== null) {
+      // Post may have been edited or reverted while multiple historical cache rows exist;
+      // fall back to exact (post_id, content_hash, target_lang) lookup.
+      cachedRow = await env.DB.prepare(
+        `SELECT source_lang, target_lang, translated_content, provider, updated_at
+         FROM post_translations
+         WHERE post_id = ? AND content_hash = ? AND target_lang = ?
+         LIMIT 1`,
+      )
+        .bind(postId, contentHash, targetLang)
+        .first<CachedTranslationRow>();
+    }
+  } else {
+    cachedRow = await env.DB.prepare(
+      `SELECT source_lang, target_lang, translated_content, provider, updated_at
+       FROM post_translations
+       WHERE post_id = ? AND content_hash = ? AND target_lang = ?
+       LIMIT 1`,
+    )
+      .bind(postId, contentHash, targetLang)
+      .first<CachedTranslationRow>();
+  }
 
   if (cachedRow) {
     const resolvedSource =
