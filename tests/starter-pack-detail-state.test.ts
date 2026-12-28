@@ -11,6 +11,7 @@ import {
   classifyStarterPackLoadError,
   computeStarterPackFollowState,
   DEFAULT_LOAD_ERROR_MESSAGE,
+  DEFAULT_RESTRICTED_STARTER_PACK_MESSAGE,
   shouldSkipViewerReload,
 } from '@/lib/starterPackDetailState';
 
@@ -46,6 +47,38 @@ describe('StarterPackDetailView state machine helpers', () => {
     assert.deepEqual(networkErr, {
       status: 'error',
       errorMessage: DEFAULT_LOAD_ERROR_MESSAGE,
+    });
+  });
+
+  it('classifies 403 requiresAuth/restrictedForLoggedOut ApiError as auth_required and leaves plain 403 as error', () => {
+    const restricted = classifyStarterPackLoadError(
+      new ApiError(
+        403,
+        '该关注包创建者已设置对未登录访客隐藏主页与动态，请登录后查看',
+        'server',
+        { requiresAuth: true, restrictedForLoggedOut: true },
+      ),
+    );
+    assert.deepEqual(restricted, {
+      status: 'auth_required',
+      errorMessage:
+        '该关注包创建者已设置对未登录访客隐藏主页与动态，请登录后查看',
+    });
+
+    const restrictedFallbackMsg = classifyStarterPackLoadError(
+      new ApiError(403, '   ', 'server', { restrictedForLoggedOut: true }),
+    );
+    assert.deepEqual(restrictedFallbackMsg, {
+      status: 'auth_required',
+      errorMessage: DEFAULT_RESTRICTED_STARTER_PACK_MESSAGE,
+    });
+
+    const plainForbidden = classifyStarterPackLoadError(
+      new ApiError(403, '无权访问该关注包'),
+    );
+    assert.deepEqual(plainForbidden, {
+      status: 'error',
+      errorMessage: '无权访问该关注包',
     });
   });
 

@@ -88,6 +88,21 @@ export const AUTH_PROMPT_CONTEXTS = {
     description:
       '该动态作者已设置对未登录访客隐藏内容，完成登录后即可查看完整动态与评论。',
   },
+  restrictedStarterPack: {
+    title: '登录后查看关注包',
+    description:
+      '该关注包创建者已设置对未登录访客隐藏内容，完成登录后即可查看完整关注包与成员。',
+  },
+  restrictedList: {
+    title: '登录后查看精选列表',
+    description:
+      '该列表创建者已设置对未登录访客隐藏内容，完成登录后即可查看列表动态与成员。',
+  },
+  restrictedQuotedPost: {
+    title: '登录后查看引用动态',
+    description:
+      '被引用的动态作者已设置对未登录访客隐藏内容，完成登录后即可查看完整引用动态。',
+  },
 } as const satisfies Record<string, AuthPromptContext>;
 
 export interface ResolvedAuthDialogCopy {

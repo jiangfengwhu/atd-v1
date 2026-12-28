@@ -6236,6 +6236,7 @@ export function CommunityPage() {
                           shareSync={shareSync}
                           postSync={postSync}
                           onRequireAuth={requireAuthThen}
+                          onGoHome={handleGoFeed}
                           onOpenEditProfile={handleOpenEditProfile}
                           onOpenSafetyLists={handleOpenSafetyLists}
                           onOpenAccountSecurity={handleOpenAccountSecurity}

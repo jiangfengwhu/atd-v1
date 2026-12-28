@@ -55,6 +55,7 @@ import {
   LazySectionBoundary,
 } from '@/components/LazyBoundaries';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
+import { LoggedOutRestrictedCard } from '@/components/LoggedOutRestrictedCard';
 import type { MuteTarget } from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostCard } from '@/components/PostCard';
@@ -1239,6 +1240,7 @@ interface ProfileViewProps extends PostCardAuthorAndSafetyCallbacks {
   shareSync?: ShareSyncState | null;
   postSync?: PostSyncState | null;
   onRequireAuth: RequireAuthHandler;
+  onGoHome?: () => void;
   onOpenEditProfile: () => void;
   onOpenSafetyLists?: (tab?: SafetyListsTab) => void;
   onOpenAccountSecurity?: (tab?: 'sessions' | 'email' | 'lifecycle') => void;
@@ -1903,6 +1905,7 @@ function ProfileViewInner({
   shareSync,
   postSync,
   onRequireAuth,
+  onGoHome,
   onOpenEditProfile,
   onOpenSafetyLists,
   onOpenAccountSecurity: _onOpenAccountSecurity,
@@ -3744,44 +3747,19 @@ function ProfileViewInner({
 
   if (profile.restrictedForLoggedOut) {
     return (
-      <section
-        data-testid="profile-logged-out-restricted"
-        className="flex flex-col items-center justify-center rounded-2xl border border-line-subtle bg-surface px-6 py-16 text-center shadow-card space-y-4"
-      >
-        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
-          <Lock className="h-5 w-5" />
-        </div>
-        <div className="space-y-1.5">
-          <h1 className="text-lg font-bold text-ink-primary">
-            该用户主页仅对登录用户可见
-          </h1>
-          <p className="max-w-sm text-sm text-ink-secondary">
-            该用户已开启「对未登录访客隐藏」保护，登录账号后即可查看其主页与动态。
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center justify-center gap-2.5">
-          <Button
-            type="button"
-            size="sm"
-            data-testid="profile-restricted-login-btn"
-            onClick={() =>
-              onRequireAuth(() => {
-                lastLoadedProfileKeyRef.current = null;
-                void loadProfile();
-              }, AUTH_PROMPT_CONTEXTS.restrictedProfile)
-            }
-            className="h-9 rounded-full px-5 text-xs font-semibold"
-          >
-            立即登录
-          </Button>
-          <a
-            href="/"
-            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full border border-line-subtle bg-surface px-5 text-xs font-semibold text-ink-secondary transition-colors hover:bg-surface-subtle hover:text-ink-primary"
-          >
-            返回社区首页
-          </a>
-        </div>
-      </section>
+      <LoggedOutRestrictedCard
+        testId="profile-logged-out-restricted"
+        loginButtonTestId="profile-restricted-login-btn"
+        title="该用户主页仅对登录用户可见"
+        description="该用户已开启「对未登录访客隐藏」保护，登录账号后即可查看其主页与动态。"
+        onLogin={() =>
+          onRequireAuth(() => {
+            lastLoadedProfileKeyRef.current = null;
+            void loadProfile();
+          }, AUTH_PROMPT_CONTEXTS.restrictedProfile)
+        }
+        onGoHome={onGoHome}
+      />
     );
   }
 

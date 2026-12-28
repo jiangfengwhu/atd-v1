@@ -1,16 +1,32 @@
 import type { UserProfile, UserStarterPackMember } from '@/lib/api';
 import { ApiError } from '@/lib/apiClient';
+import {
+  getLoggedOutRestrictedMessage,
+  isLoggedOutRestrictedError,
+} from '@/lib/restrictedAuth';
 
-export type StarterPackLoadStatus = 'loading' | 'ready' | 'not_found' | 'error';
+export type StarterPackLoadStatus =
+  'loading' | 'ready' | 'not_found' | 'auth_required' | 'error';
 
 export const DEFAULT_LOAD_ERROR_MESSAGE = '加载关注包详情失败，请重试';
+export const DEFAULT_RESTRICTED_STARTER_PACK_MESSAGE =
+  '该关注包创建者已设置对未登录访客隐藏主页与动态，请登录后查看';
 
 export function classifyStarterPackLoadError(err: unknown): {
-  status: 'not_found' | 'error';
+  status: 'not_found' | 'auth_required' | 'error';
   errorMessage: string | null;
 } {
   if (err instanceof ApiError && err.status === 404) {
     return { status: 'not_found', errorMessage: null };
+  }
+  if (isLoggedOutRestrictedError(err)) {
+    return {
+      status: 'auth_required',
+      errorMessage: getLoggedOutRestrictedMessage(
+        err,
+        DEFAULT_RESTRICTED_STARTER_PACK_MESSAGE,
+      ),
+    };
   }
   return {
     status: 'error',

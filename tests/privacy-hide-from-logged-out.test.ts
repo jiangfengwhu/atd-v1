@@ -52,6 +52,7 @@ describe('Hide profile & posts from logged-out visitors (hide_from_logged_out)',
   const ownerPackId = `${prefix}_owner_pack`;
   const peerPackId = `${prefix}_peer_pack`;
   const ownerListId = `${prefix}_owner_list`;
+  const ownerPrivateListId = `${prefix}_owner_private_list`;
   const peerListId = `${prefix}_peer_list`;
   const exclusiveTag = `hloex${tagSuffix}`;
   const sharedTag = `hlosh${tagSuffix}`;
@@ -317,17 +318,23 @@ describe('Hide profile & posts from logged-out visitors (hide_from_logged_out)',
       )
       .run();
 
-    // Lists (one public list by owner, one public list by peer containing owner + peer)
+    // Lists (one public list + one private list by owner, one public list by peer containing owner + peer)
     await db
       .prepare(
         `INSERT INTO user_lists (id, owner_id, name, description, visibility, is_pinned, pin_order, is_exclusive, replies_policy, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'public', 0, 0, 0, 'list', ?, ?), (?, ?, ?, ?, 'public', 0, 0, 0, 'list', ?, ?)`,
+         VALUES (?, ?, ?, ?, 'public', 0, 0, 0, 'list', ?, ?), (?, ?, ?, ?, 'private', 0, 0, 0, 'list', ?, ?), (?, ?, ?, ?, 'public', 0, 0, 0, 'list', ?, ?)`,
       )
       .bind(
         ownerListId,
         ownerId,
         `OwnerList_${tagSuffix}`,
         `隐藏作者创建的清单 ${secretTokenWord}`,
+        ownerPostCreatedAt,
+        ownerPostCreatedAt,
+        ownerPrivateListId,
+        ownerId,
+        `OwnerPrivateList_${tagSuffix}`,
+        `隐藏作者创建的私密清单`,
         ownerPostCreatedAt,
         ownerPostCreatedAt,
         peerListId,
@@ -361,12 +368,12 @@ describe('Hide profile & posts from logged-out visitors (hide_from_logged_out)',
   after(async () => {
     try {
       await db
-        .prepare('DELETE FROM user_list_members WHERE list_id IN (?, ?)')
-        .bind(ownerListId, peerListId)
+        .prepare('DELETE FROM user_list_members WHERE list_id IN (?, ?, ?)')
+        .bind(ownerListId, ownerPrivateListId, peerListId)
         .run();
       await db
-        .prepare('DELETE FROM user_lists WHERE id IN (?, ?)')
-        .bind(ownerListId, peerListId)
+        .prepare('DELETE FROM user_lists WHERE id IN (?, ?, ?)')
+        .bind(ownerListId, ownerPrivateListId, peerListId)
         .run();
       await db
         .prepare('DELETE FROM starter_pack_members WHERE pack_id IN (?, ?)')
@@ -737,10 +744,43 @@ describe('Hide profile & posts from logged-out visitors (hide_from_logged_out)',
     assert.ok(!guestPeerPackJson.members.some((m) => m.id === ownerId));
     assert.ok(guestPeerPackJson.members.some((m) => m.id === peerId));
 
-    // 3. Lists: hidden owner's public list is blocked for guest; peer's list filters hidden member
+    // 3. Lists: hidden owner's public list returns 403 with requiresAuth & restrictedForLoggedOut for guest;
+    // private list stays plain 403 without requiresAuth; peer's list filters hidden member
     const guestOwnerList = await req(`/api/lists/${ownerListId}`);
     assert.equal(guestOwnerList.status, 403);
     assert.match(guestOwnerList.headers.get('vary') ?? '', /Cookie/i);
+    const guestOwnerListJson = (await guestOwnerList.json()) as {
+      error?: string;
+      requiresAuth?: boolean;
+      restrictedForLoggedOut?: boolean;
+    };
+    assert.equal(guestOwnerListJson.requiresAuth, true);
+    assert.equal(guestOwnerListJson.restrictedForLoggedOut, true);
+
+    const guestOwnerListMembers = await req(
+      `/api/lists/${ownerListId}/members`,
+    );
+    assert.equal(guestOwnerListMembers.status, 403);
+    const guestOwnerListMembersJson = (await guestOwnerListMembers.json()) as {
+      requiresAuth?: boolean;
+      restrictedForLoggedOut?: boolean;
+    };
+    assert.equal(guestOwnerListMembersJson.requiresAuth, true);
+    assert.equal(guestOwnerListMembersJson.restrictedForLoggedOut, true);
+
+    const guestOwnerPrivateList = await req(`/api/lists/${ownerPrivateListId}`);
+    assert.equal(guestOwnerPrivateList.status, 403);
+    const guestOwnerPrivateListJson = (await guestOwnerPrivateList.json()) as {
+      requiresAuth?: boolean;
+      restrictedForLoggedOut?: boolean;
+    };
+    assert.equal(guestOwnerPrivateListJson.requiresAuth, undefined);
+    assert.equal(guestOwnerPrivateListJson.restrictedForLoggedOut, undefined);
+
+    const authOwnerList = await req(`/api/lists/${ownerListId}`, {
+      token: viewerToken,
+    });
+    assert.equal(authOwnerList.status, 200);
 
     const guestPeerListMembers = await req(`/api/lists/${peerListId}/members`);
     assert.equal(guestPeerListMembers.status, 200);
