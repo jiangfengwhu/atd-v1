@@ -153,7 +153,7 @@ export function PostImageQueueGrid<
                       hasAlt
                         ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
                         : isMissingRequiredAlt
-                          ? 'bg-warning text-white shadow-sm hover:opacity-95'
+                          ? 'bg-warning text-warning-foreground shadow-sm hover:opacity-95'
                           : 'bg-black/80 text-white hover:bg-black',
                     )}
                   >

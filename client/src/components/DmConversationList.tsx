@@ -92,7 +92,7 @@ export const DmConversationItem = React.memo(function DmConversationItem({
                     'transition-opacity group-hover:opacity-0 group-focus-within:opacity-0',
                   conversation.muted || conversation.requestStatus === 'request'
                     ? 'bg-surface-muted text-ink-secondary'
-                    : 'bg-danger text-white',
+                    : 'bg-danger text-danger-foreground',
                 )}
               >
                 {conversation.unreadCount}

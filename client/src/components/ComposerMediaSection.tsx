@@ -186,7 +186,7 @@ export function ComposerMediaSection({
                   autoImageAlt.trim()
                     ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
                     : requireAltText
-                      ? 'bg-warning text-white shadow-sm hover:opacity-95'
+                      ? 'bg-warning text-warning-foreground shadow-sm hover:opacity-95'
                       : 'bg-black/80 text-white hover:bg-black',
                 )}
               >

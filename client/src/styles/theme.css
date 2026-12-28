@@ -24,30 +24,35 @@
 
   /* Semantic Status: Info (Blue) */
   --status-info: 37 99 235;
+  --status-info-foreground: 255 255 255;
   --status-info-bg: 239 246 255;
   --status-info-fg: 29 78 216;
   --status-info-border: 191 219 254;
 
   /* Semantic Status: Success (Emerald) */
   --status-success: 5 150 105;
+  --status-success-foreground: 255 255 255;
   --status-success-bg: 236 253 245;
   --status-success-fg: 4 120 87;
   --status-success-border: 167 243 208;
 
   /* Semantic Status: Warning (Amber) */
   --status-warning: 217 119 6;
+  --status-warning-foreground: 255 255 255;
   --status-warning-bg: 255 251 235;
   --status-warning-fg: 146 64 14;
   --status-warning-border: 253 230 138;
 
   /* Semantic Status: Danger (Rose / Red) */
   --status-danger: 220 38 38;
+  --status-danger-foreground: 255 255 255;
   --status-danger-bg: 255 241 242;
   --status-danger-fg: 190 18 60;
   --status-danger-border: 254 205 211;
 
   /* Semantic Status: Mention (Indigo) */
   --status-mention: 79 70 229;
+  --status-mention-foreground: 255 255 255;
   --status-mention-bg: 238 242 255;
   --status-mention-fg: 67 56 202;
   --status-mention-border: 199 210 254;
@@ -81,30 +86,35 @@ html.dark {
 
   /* Semantic Status: Info (Sky / Blue) */
   --status-info: 59 130 246;
+  --status-info-foreground: 255 255 255;
   --status-info-bg: 23 37 84;
   --status-info-fg: 125 211 252;
   --status-info-border: 59 130 246;
 
   /* Semantic Status: Success (Emerald) */
   --status-success: 16 185 129;
+  --status-success-foreground: 255 255 255;
   --status-success-bg: 2 44 34;
   --status-success-fg: 110 231 183;
   --status-success-border: 16 185 129;
 
   /* Semantic Status: Warning (Amber) */
   --status-warning: 245 158 11;
+  --status-warning-foreground: 255 255 255;
   --status-warning-bg: 69 26 3;
   --status-warning-fg: 252 211 77;
   --status-warning-border: 245 158 11;
 
   /* Semantic Status: Danger (Rose / Red) */
   --status-danger: 239 68 68;
+  --status-danger-foreground: 255 255 255;
   --status-danger-bg: 76 5 25;
   --status-danger-fg: 253 164 175;
   --status-danger-border: 244 63 94;
 
   /* Semantic Status: Mention (Indigo) */
   --status-mention: 99 102 241;
+  --status-mention-foreground: 255 255 255;
   --status-mention-bg: 30 27 75;
   --status-mention-fg: 165 180 252;
   --status-mention-border: 99 102 241;
@@ -138,30 +148,35 @@ html[data-contrast="high"] {
 
   /* Semantic Status: Info (Blue) */
   --status-info: 0 60 179;
+  --status-info-foreground: 255 255 255;
   --status-info-bg: 230 240 255;
   --status-info-fg: 0 43 128;
   --status-info-border: 0 60 179;
 
   /* Semantic Status: Success (Emerald) */
   --status-success: 0 92 56;
+  --status-success-foreground: 255 255 255;
   --status-success-bg: 230 250 240;
   --status-success-fg: 0 77 45;
   --status-success-border: 0 92 56;
 
   /* Semantic Status: Warning (Amber) */
   --status-warning: 128 64 0;
+  --status-warning-foreground: 255 255 255;
   --status-warning-bg: 255 248 225;
   --status-warning-fg: 102 45 0;
   --status-warning-border: 128 64 0;
 
   /* Semantic Status: Danger (Rose / Red) */
   --status-danger: 163 0 28;
+  --status-danger-foreground: 255 255 255;
   --status-danger-bg: 255 235 238;
   --status-danger-fg: 138 0 23;
   --status-danger-border: 163 0 28;
 
   /* Semantic Status: Mention (Indigo) */
   --status-mention: 55 26 168;
+  --status-mention-foreground: 255 255 255;
   --status-mention-bg: 238 235 255;
   --status-mention-fg: 43 18 140;
   --status-mention-border: 55 26 168;
@@ -188,37 +203,42 @@ html.dark[data-contrast="high"] {
 
   /* Primary Accent */
   --accent-primary: 24 72 204;
-  --accent-primary-hover: 37 99 235;
+  --accent-primary-hover: 16 53 160;
   --accent-foreground: 255 255 255;
   --accent-text: 147 197 253;
   --accent-soft: 12 29 66;
 
   /* Semantic Status: Info (Sky / Blue) */
   --status-info: 125 211 252;
+  --status-info-foreground: 0 0 0;
   --status-info-bg: 10 28 58;
   --status-info-fg: 186 230 253;
   --status-info-border: 125 211 252;
 
   /* Semantic Status: Success (Emerald) */
   --status-success: 110 231 183;
+  --status-success-foreground: 0 0 0;
   --status-success-bg: 4 38 26;
   --status-success-fg: 167 243 208;
   --status-success-border: 110 231 183;
 
   /* Semantic Status: Warning (Amber) */
   --status-warning: 253 224 71;
+  --status-warning-foreground: 0 0 0;
   --status-warning-bg: 46 24 0;
   --status-warning-fg: 254 240 138;
   --status-warning-border: 253 224 71;
 
   /* Semantic Status: Danger (Rose / Red) */
   --status-danger: 253 164 175;
+  --status-danger-foreground: 0 0 0;
   --status-danger-bg: 56 6 18;
   --status-danger-fg: 254 205 211;
   --status-danger-border: 253 164 175;
 
   /* Semantic Status: Mention (Indigo) */
   --status-mention: 196 181 253;
+  --status-mention-foreground: 0 0 0;
   --status-mention-bg: 26 18 64;
   --status-mention-fg: 221 214 254;
   --status-mention-border: 196 181 253;

@@ -612,7 +612,7 @@ export function AuthDialog({
                 <button
                   type="button"
                   onClick={() => setCode(devCode)}
-                  className="rounded-full bg-warning px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-warning/90"
+                  className="rounded-full bg-warning px-2.5 py-1 text-[11px] font-semibold text-warning-foreground hover:bg-warning/90"
                 >
                   一键填入
                 </button>

@@ -4472,7 +4472,7 @@ export function PostComposer({
                     <button
                       type="button"
                       onClick={() => setCropTargetId(oversizedGifItem.id)}
-                      className="rounded-full bg-danger px-2.5 py-1 text-[11px] font-semibold text-white transition hover:opacity-90"
+                      className="rounded-full bg-danger px-2.5 py-1 text-[11px] font-semibold text-danger-foreground transition hover:opacity-90"
                     >
                       裁剪为静态图
                     </button>

@@ -115,7 +115,7 @@ export function MediaUploadStatusOverlay({
             type="button"
             data-testid={`${testIdPrefix}-crop-fallback-btn-${index}`}
             onClick={() => onCrop(item.id)}
-            className="inline-flex items-center gap-1 rounded-full bg-danger px-2.5 py-1 text-[11px] font-semibold text-white transition hover:opacity-90"
+            className="inline-flex items-center gap-1 rounded-full bg-danger px-2.5 py-1 text-[11px] font-semibold text-danger-foreground transition hover:opacity-90"
           >
             <Crop className="h-3 w-3" />
             <span>裁剪为静态图</span>
