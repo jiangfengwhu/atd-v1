@@ -145,11 +145,6 @@ export interface ModerationListSubscriptionPatch {
   };
 }
 
-export interface ModerationListUnsubscribePatch {
-  subscribersCount: number;
-  subscription: null;
-}
-
 export function buildModerationListSubscriptionPatch(
   res: ModerationListSubscribeResult,
 ): ModerationListSubscriptionPatch {

@@ -1,6 +1,5 @@
 export const POST_DRAFT_V1_STORAGE_PREFIX = 'dev-community:post-draft:v1';
 export const POST_DRAFTS_V2_STORAGE_PREFIX = 'dev-community:post-drafts:v2';
-export const POST_DRAFT_SYNC_EVENT = 'atd:post-draft-updated';
 
 export interface ComposerInitialHandoff {
   files?: File[];

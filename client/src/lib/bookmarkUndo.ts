@@ -5,12 +5,6 @@ import type {
   ToggleBookmarkResponse,
 } from '@/lib/feedApi';
 
-export interface UnbookmarkSnapshot {
-  post: PostItem;
-  index: number;
-  removedCollectionIds: string[];
-}
-
 export function insertPostAtIndex(
   items: PostItem[],
   post: PostItem,

@@ -3,11 +3,6 @@ export type FontScalePreference = 'sm' | 'md' | 'lg' | 'xl';
 export type FontFamilyPreference = 'default' | 'system';
 export type ContrastModePreference = 'system' | 'high' | 'normal';
 
-export const REDUCE_MOTION_PREFERENCES = ['system', 'on', 'off'] as const;
-export const FONT_SCALE_PREFERENCES = ['sm', 'md', 'lg', 'xl'] as const;
-export const FONT_FAMILY_PREFERENCES = ['default', 'system'] as const;
-export const CONTRAST_MODE_PREFERENCES = ['system', 'high', 'normal'] as const;
-
 export const DEFAULT_AUTOPLAY_GIFS = true;
 export const DEFAULT_REDUCE_MOTION: ReduceMotionPreference = 'system';
 export const DEFAULT_FONT_SCALE: FontScalePreference = 'md';

@@ -137,13 +137,6 @@ export const getMyEndorsements = () =>
     maxLimit: number;
   }>('/api/users/me/endorsements');
 
-export const getUserEndorsements = (userId: string) =>
-  requestJson<{
-    endorsedAccounts: EndorsedAccountItem[];
-    endorsedAccountsCount: number;
-    maxLimit: number;
-  }>(`/api/users/${encodeURIComponent(userId)}/endorsements`);
-
 export const endorseUser = (userId: string) =>
   requestJson<{
     ok: true;

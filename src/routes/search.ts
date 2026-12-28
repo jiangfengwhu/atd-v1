@@ -100,13 +100,6 @@ interface SearchListRow {
   subscription_updated_at?: string | null;
 }
 
-export interface SearchSectionResult<T> {
-  items: T[];
-  total: number;
-  hasMore: boolean;
-  error?: string;
-}
-
 export interface EntitySearchOptions {
   includeTotal?: boolean;
 }
