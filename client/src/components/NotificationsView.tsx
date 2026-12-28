@@ -289,7 +289,7 @@ function getTypeMeta(
   }
 }
 
-interface ExpandedGroupState {
+export interface ExpandedGroupState {
   expanded: boolean;
   actors: NotificationActorSummary[];
   total: number;
@@ -365,7 +365,7 @@ function renderBoxedNotificationPreview(
   );
 }
 
-function NotificationPreview({
+const NotificationPreview = React.memo(function NotificationPreview({
   item,
   isGrouped,
   actorCount,
@@ -440,9 +440,610 @@ function NotificationPreview({
         </p>
       );
   }
+});
+
+export interface NotificationListItemProps {
+  item: NotificationItem;
+  itemKey: string;
+  isOwnPoll: boolean;
+  isFilteredView: boolean;
+  isExpanded: boolean;
+  expandedState?: ExpandedGroupState;
+  filteredBusyAction?: 'approve' | 'dismiss';
+  clearingFiltered: boolean;
+  localDecision?: 'approved' | 'rejected';
+  requestBusyAction?: 'approve' | 'reject';
+  isMutingThread: boolean;
+  onOpenNotification: (item: NotificationItem) => void;
+  onToggleExpandGroup: (item: NotificationItem) => void;
+  onMarkSingleRead: (item: NotificationItem) => Promise<boolean>;
+  onOpenUserProfile: (userId: string) => void;
+  onMuteThread: (item: NotificationItem) => void;
+  onFetchGroupActorsPage: (
+    groupKey: string,
+    offset: number,
+    append: boolean,
+  ) => void;
+  onApproveFiltered: (item: NotificationItem) => void;
+  onDismissFiltered: (item: NotificationItem) => void;
+  onFollowRequestDecision: (
+    item: NotificationItem,
+    decision: 'approve' | 'reject',
+  ) => void;
+  onToast?: ShowToastFn;
 }
 
-export function NotificationsView({
+export const NotificationListItem = React.memo(function NotificationListItem({
+  item,
+  itemKey,
+  isOwnPoll,
+  isFilteredView,
+  isExpanded,
+  expandedState,
+  filteredBusyAction,
+  clearingFiltered,
+  localDecision,
+  requestBusyAction,
+  isMutingThread,
+  onOpenNotification,
+  onToggleExpandGroup,
+  onMarkSingleRead,
+  onOpenUserProfile,
+  onMuteThread,
+  onFetchGroupActorsPage,
+  onApproveFiltered,
+  onDismissFiltered,
+  onFollowRequestDecision,
+  onToast,
+}: NotificationListItemProps) {
+  const meta = getTypeMeta(item.type, item.commentId, isOwnPoll);
+  const Icon = meta.icon;
+  const isDeletedPost =
+    item.type !== 'follow' &&
+    item.type !== 'follow_request' &&
+    item.type !== 'report_resolved' &&
+    !item.post;
+  const isFollowRequest = item.type === 'follow_request';
+  const isFilteredItem = isFilteredView || Boolean(item.filteredReason);
+  const isFilteredBusy = Boolean(filteredBusyAction) || clearingFiltered;
+  const filteredReasonLabel = item.filteredReason
+    ? FILTERED_REASON_LABELS[item.filteredReason]
+    : null;
+  const isRequestPending =
+    isFollowRequest && !localDecision && item.followRequestStatus === 'pending';
+  const isRequestBusy = Boolean(requestBusyAction);
+  const isGrouped = isGroupedNotificationCard(item);
+  const inlineActors = getNotificationInlineActors(item);
+  const actorCount = Math.max(item.actorCount ?? 1, inlineActors.length);
+  const stackedActors = inlineActors.slice(0, 4);
+  const panelId = React.useMemo(
+    () => `notif-group-actors-${itemKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+    [itemKey],
+  );
+  const displayTimestamp = item.latestCreatedAt ?? item.createdAt;
+
+  const handleArticleClick = React.useCallback(
+    (e: React.MouseEvent<HTMLElement>) => {
+      if (
+        (e.target as HTMLElement | null)?.closest(
+          '[data-testid="notification-group-actors-panel"]',
+        )
+      ) {
+        return;
+      }
+      onOpenNotification(item);
+    },
+    [item, onOpenNotification],
+  );
+
+  const handleArticleKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLElement>) => {
+      if (
+        e.target === e.currentTarget &&
+        (e.key === 'Enter' || e.key === ' ')
+      ) {
+        e.preventDefault();
+        onOpenNotification(item);
+      }
+    },
+    [item, onOpenNotification],
+  );
+
+  const handleToggleExpandClick = React.useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      onToggleExpandGroup(item);
+    },
+    [item, onToggleExpandGroup],
+  );
+
+  const handleActorAvatarClick = React.useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (!isFilteredItem) {
+        void onMarkSingleRead(item);
+      }
+      onOpenUserProfile(item.actor.id);
+    },
+    [isFilteredItem, item, onMarkSingleRead, onOpenUserProfile],
+  );
+
+  const handleMuteThreadClick = React.useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      onMuteThread(item);
+    },
+    [item, onMuteThread],
+  );
+
+  const handleRetryGroupActors = React.useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (!item.groupKey || !expandedState) return;
+      const offset = expandedState.loadedRemote
+        ? expandedState.actors.length
+        : 0;
+      onFetchGroupActorsPage(item.groupKey, offset, expandedState.loadedRemote);
+    },
+    [expandedState, item.groupKey, onFetchGroupActorsPage],
+  );
+
+  const handleLoadMoreGroupActors = React.useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (!item.groupKey || !expandedState) return;
+      onFetchGroupActorsPage(item.groupKey, expandedState.actors.length, true);
+    },
+    [expandedState, item.groupKey, onFetchGroupActorsPage],
+  );
+
+  const handleMarkDeletedPostRead = React.useCallback(
+    async (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      const marked = await onMarkSingleRead(item);
+      if (marked) {
+        onToast?.('原动态已被删除，已标为已读');
+      }
+    },
+    [item, onMarkSingleRead, onToast],
+  );
+
+  const handleApproveFilteredClick = React.useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      onApproveFiltered(item);
+    },
+    [item, onApproveFiltered],
+  );
+
+  const handleDismissFilteredClick = React.useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      onDismissFiltered(item);
+    },
+    [item, onDismissFiltered],
+  );
+
+  const handleApproveRequestClick = React.useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      onFollowRequestDecision(item, 'approve');
+    },
+    [item, onFollowRequestDecision],
+  );
+
+  const handleRejectRequestClick = React.useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      onFollowRequestDecision(item, 'reject');
+    },
+    [item, onFollowRequestDecision],
+  );
+
+  const handleViewEditDiffClick = React.useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      onOpenNotification(item);
+    },
+    [item, onOpenNotification],
+  );
+
+  return (
+    <li>
+      <article
+        tabIndex={isDeletedPost ? undefined : 0}
+        role={isDeletedPost ? undefined : 'button'}
+        data-deleted-post={isDeletedPost ? 'true' : undefined}
+        data-grouped-notification={isGrouped ? 'true' : undefined}
+        data-group-key={itemKey}
+        onClick={handleArticleClick}
+        onKeyDown={isDeletedPost ? undefined : handleArticleKeyDown}
+        className={cn(
+          'flex items-start justify-between gap-3 sm:gap-4 rounded-2xl border p-3.5 sm:p-4 transition',
+          isDeletedPost
+            ? item.isRead || isFilteredItem
+              ? 'border-line-subtle bg-surface opacity-70'
+              : 'border-accent/30 bg-surface-elevated opacity-75 shadow-sm'
+            : cn(
+                'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2',
+                item.isRead || isFilteredItem
+                  ? 'border-line-subtle bg-surface hover:border-line-strong hover:bg-surface-subtle'
+                  : 'border-accent/30 bg-surface-elevated shadow-sm hover:border-accent/50',
+              ),
+        )}
+      >
+        <div className="flex min-w-0 flex-1 items-start gap-3 sm:gap-3.5">
+          {isGrouped ? (
+            <button
+              type="button"
+              aria-expanded={isExpanded}
+              aria-controls={panelId}
+              aria-label={
+                isExpanded
+                  ? '收起互动用户列表'
+                  : `展开全部 ${actorCount} 位互动用户`
+              }
+              onClick={handleToggleExpandClick}
+              className="relative mt-0.5 flex shrink-0 items-center -space-x-2.5 rounded-full py-0.5 pr-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
+            >
+              {stackedActors.map((actor, idx) => (
+                <span
+                  key={actor.id}
+                  style={{ zIndex: stackedActors.length - idx }}
+                  className="relative inline-flex rounded-full ring-2 ring-surface-elevated"
+                >
+                  <AvatarBadge
+                    nickname={actor.nickname}
+                    seed={actor.avatarSeed}
+                    avatarUrl={actor.avatarUrl}
+                    size="sm"
+                  />
+                </span>
+              ))}
+              {!item.isRead && (
+                <span
+                  role="img"
+                  aria-label="未读"
+                  className="absolute -left-0.5 -top-0.5 z-20 h-2.5 w-2.5 rounded-full bg-danger ring-2 ring-surface-elevated"
+                />
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label={`查看 ${item.actor.nickname} 的主页`}
+              onClick={handleActorAvatarClick}
+              className="relative shrink-0 mt-0.5 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
+            >
+              <AvatarBadge
+                nickname={item.actor.nickname}
+                seed={item.actor.avatarSeed}
+                avatarUrl={item.actor.avatarUrl}
+                size="md"
+              />
+              {!item.isRead && !isFilteredItem && (
+                <span
+                  role="img"
+                  aria-label="未读"
+                  className="absolute -left-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-danger ring-2 ring-surface-elevated"
+                />
+              )}
+            </button>
+          )}
+
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="text-sm font-bold text-ink-primary">
+                  {isGrouped
+                    ? formatGroupedActorsHeadline(inlineActors, actorCount)
+                    : item.actor.nickname}
+                </span>
+                <Badge variant={meta.variant}>
+                  <Icon className="h-3 w-3" />
+                  {meta.label}
+                </Badge>
+                {filteredReasonLabel && (
+                  <span
+                    data-testid="notification-filtered-reason-badge"
+                    className="inline-flex items-center gap-1 rounded-full border border-line-strong bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+                  >
+                    <ShieldAlert className="h-3 w-3 text-ink-muted" />
+                    已过滤：{filteredReasonLabel}
+                  </span>
+                )}
+                {item.post?.threadCount && item.post.threadCount > 1 && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-muted">
+                    <Layers className="h-3 w-3" />
+                    串联 · 共 {item.post.threadCount} 条
+                  </span>
+                )}
+                <span className="text-[11px] text-ink-muted">
+                  {formatRelativeTime(displayTimestamp)}
+                </span>
+              </div>
+              {!isFilteredItem &&
+                item.type !== 'follow' &&
+                item.type !== 'follow_request' &&
+                item.post && (
+                  <button
+                    type="button"
+                    disabled={isMutingThread}
+                    data-testid="notification-mute-thread-btn"
+                    aria-label="静音此对话"
+                    title="静音此对话通知"
+                    onClick={handleMuteThreadClick}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                  >
+                    {isMutingThread ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <BellOff className="h-3 w-3" />
+                    )}
+                    <span>静音此对话</span>
+                  </button>
+                )}
+            </div>
+
+            <NotificationPreview
+              item={item}
+              isGrouped={isGrouped}
+              actorCount={actorCount}
+            />
+
+            {isGrouped && (
+              <div className="pt-0.5">
+                <button
+                  type="button"
+                  data-testid="notification-group-expand-btn"
+                  aria-expanded={isExpanded}
+                  aria-controls={panelId}
+                  onClick={handleToggleExpandClick}
+                  className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface-subtle px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1"
+                >
+                  <Users className="h-3 w-3" />
+                  <span>
+                    {isExpanded ? '收起互动名单' : `展开全部 ${actorCount} 人`}
+                  </span>
+                  {isExpanded ? (
+                    <ChevronUp className="h-3 w-3" />
+                  ) : (
+                    <ChevronDown className="h-3 w-3" />
+                  )}
+                </button>
+
+                {isExpanded && (
+                  <section
+                    id={panelId}
+                    aria-label="互动用户列表"
+                    data-testid="notification-group-actors-panel"
+                    className="mt-2 rounded-xl border border-line-subtle bg-surface-subtle/80 p-2.5 space-y-2"
+                  >
+                    {expandedState?.loading ? (
+                      <div className="flex items-center justify-center gap-2 py-3 text-xs text-ink-muted">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-text" />
+                        <span>正在加载完整互动名单...</span>
+                      </div>
+                    ) : (
+                      <>
+                        <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                          {(expandedState?.actors ?? inlineActors).map(
+                            (actor) => (
+                              <li key={actor.id}>
+                                <button
+                                  type="button"
+                                  data-testid={`notification-group-actor-${actor.id}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void onMarkSingleRead(item);
+                                    onOpenUserProfile(actor.id);
+                                  }}
+                                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                                >
+                                  <AvatarBadge
+                                    nickname={actor.nickname}
+                                    seed={actor.avatarSeed}
+                                    avatarUrl={actor.avatarUrl}
+                                    size="sm"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-xs font-semibold text-ink-primary">
+                                      {actor.nickname}
+                                    </p>
+                                    {actor.bio?.trim() && (
+                                      <p className="truncate text-[11px] text-ink-muted">
+                                        {actor.bio}
+                                      </p>
+                                    )}
+                                  </div>
+                                </button>
+                              </li>
+                            ),
+                          )}
+                        </ul>
+
+                        {expandedState?.error && (
+                          <div className="flex items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger/5 px-2.5 py-1.5 text-[11px] text-danger-fg">
+                            <span>{expandedState.error}</span>
+                            {item.groupKey && (
+                              <button
+                                type="button"
+                                onClick={handleRetryGroupActors}
+                                className="shrink-0 font-semibold underline hover:opacity-80"
+                              >
+                                重试
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {expandedState?.hasMore && item.groupKey && (
+                          <div className="flex justify-center pt-0.5">
+                            <button
+                              type="button"
+                              data-testid="notification-group-load-more-actors-btn"
+                              disabled={expandedState.loadingMore}
+                              onClick={handleLoadMoreGroupActors}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-3 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                            >
+                              {expandedState.loadingMore && (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              )}
+                              <span>
+                                加载更多用户（已显示{' '}
+                                {expandedState.actors.length} /{' '}
+                                {expandedState.total}）
+                              </span>
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </section>
+                )}
+              </div>
+            )}
+
+            {isDeletedPost && (
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <p className="text-[11px] text-ink-muted">原动态已被删除</p>
+                {!isFilteredItem && !item.isRead && (
+                  <button
+                    type="button"
+                    onClick={handleMarkDeletedPostRead}
+                    className="rounded-full border border-line-strong bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    标为已读
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {isFilteredItem && (
+          <div className="flex shrink-0 items-center gap-2 self-center">
+            <Button
+              type="button"
+              size="sm"
+              data-testid={`notification-approve-filtered-${item.id}`}
+              disabled={isFilteredBusy}
+              onClick={handleApproveFilteredClick}
+              className="h-8 px-3 text-xs"
+            >
+              {filteredBusyAction === 'approve' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Check className="h-3.5 w-3.5" />
+              )}
+              放行
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid={`notification-dismiss-filtered-${item.id}`}
+              disabled={isFilteredBusy}
+              onClick={handleDismissFilteredClick}
+              className="h-8 px-3 text-xs"
+            >
+              {filteredBusyAction === 'dismiss' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <X className="h-3.5 w-3.5" />
+              )}
+              忽略
+            </Button>
+          </div>
+        )}
+
+        {!isFilteredItem && isFollowRequest && (
+          <div className="flex shrink-0 items-center gap-2 self-center">
+            {isRequestPending ? (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid={`notification-approve-request-${item.actor.id}`}
+                  disabled={isRequestBusy}
+                  onClick={handleApproveRequestClick}
+                  className="h-8 px-3.5 text-xs"
+                >
+                  {requestBusyAction === 'approve' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : null}
+                  通过
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid={`notification-reject-request-${item.actor.id}`}
+                  disabled={isRequestBusy}
+                  onClick={handleRejectRequestClick}
+                  className="h-8 px-3.5 text-xs"
+                >
+                  {requestBusyAction === 'reject' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : null}
+                  拒绝
+                </Button>
+              </>
+            ) : localDecision === 'approved' ||
+              item.followRequestStatus === 'approved' ? (
+              <span
+                data-testid={`notification-request-approved-${item.actor.id}`}
+                className="inline-flex items-center gap-1 rounded-lg bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent-text"
+              >
+                <Check className="h-3.5 w-3.5" />
+                已通过
+              </span>
+            ) : (
+              <span
+                data-testid={`notification-request-rejected-${item.actor.id}`}
+                className="inline-flex items-center gap-1 rounded-lg bg-surface-muted px-3 py-1.5 text-xs font-medium text-ink-muted"
+              >
+                <X className="h-3.5 w-3.5" />
+                {localDecision === 'rejected' ? '已拒绝' : '已处理'}
+              </span>
+            )}
+          </div>
+        )}
+
+        {!isFilteredItem &&
+          item.type === 'post_edit' &&
+          !isDeletedPost &&
+          item.post?.id && (
+            <div className="flex shrink-0 items-center self-center">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="notification-view-edit-diff-btn"
+                data-notification-id={item.id}
+                onClick={handleViewEditDiffClick}
+                className="h-8 gap-1.5 rounded-full px-3 text-xs font-medium text-accent-text hover:border-accent/50 hover:bg-accent-soft/40"
+              >
+                <History className="h-3.5 w-3.5" />
+                查看改动
+              </Button>
+            </div>
+          )}
+
+        {item.post?.imageUrl && (
+          <ProtectedThumbnail
+            src={item.post.imageUrl}
+            alt={item.post.contentPreview || '动态配图'}
+            isSensitive={Boolean(item.post.isSensitive)}
+            hasContentWarning={Boolean(item.post.contentWarning?.trim())}
+          />
+        )}
+      </article>
+    </li>
+  );
+});
+
+export const NotificationsView = React.memo(function NotificationsView({
   currentUserId,
   onUnreadUpdated,
   onOpenPost,
@@ -485,6 +1086,20 @@ export function NotificationsView({
   const [expandedGroups, setExpandedGroups] = React.useState<
     Record<string, ExpandedGroupState>
   >({});
+  const expandedGroupsRef =
+    React.useRef<Record<string, ExpandedGroupState>>(expandedGroups);
+  expandedGroupsRef.current = expandedGroups;
+  const mutingThreadIdRef = React.useRef<string | null>(mutingThreadId);
+  mutingThreadIdRef.current = mutingThreadId;
+  const requestActionBusyIdsRef =
+    React.useRef<Record<string, 'approve' | 'reject'>>(requestActionBusyIds);
+  requestActionBusyIdsRef.current = requestActionBusyIds;
+  const filteredActionBusyIdsRef = React.useRef<
+    Record<string, 'approve' | 'dismiss'>
+  >(filteredActionBusyIds);
+  filteredActionBusyIdsRef.current = filteredActionBusyIds;
+  const clearingFilteredRef = React.useRef<boolean>(clearingFiltered);
+  clearingFilteredRef.current = clearingFiltered;
   const isMountedRef = React.useRef(true);
   const markingIdsRef = React.useRef<Set<string>>(new Set());
   const allReadVersionRef = React.useRef(0);
@@ -705,48 +1320,53 @@ export function NotificationsView({
     }
   });
 
-  const handleMuteThreadFromNotification = async (item: NotificationItem) => {
-    if (!item.post || mutingThreadId) return;
-    const targetPostId = item.post.id;
-    const isSeries = Boolean(
-      item.post.threadCount && item.post.threadCount > 1,
-    );
-    setMutingThreadId(item.id);
-    setActionError(null);
-    try {
-      const res = await muteThread(targetPostId);
-      if (!isMountedRef.current) return;
-      setNotifications((prev) =>
-        prev.filter((n) => {
-          if (!n.post) return true;
-          const nRootId = n.post.threadRootId ?? n.post.id;
-          return nRootId !== res.rootPostId && n.post.id !== targetPostId;
-        }),
+  const handleMuteThreadFromNotification = React.useCallback(
+    async (item: NotificationItem) => {
+      if (!item.post || mutingThreadIdRef.current) return;
+      const targetPostId = item.post.id;
+      const isSeries = Boolean(
+        item.post.threadCount && item.post.threadCount > 1,
       );
-      setUnreadCount(res.unreadCount);
-      setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
-      onUnreadUpdated(res.unreadCount);
-      setLastMutedThread({ rootPostId: res.rootPostId, isSeries });
-      emitSafetySync({
-        userId: '',
-        action: 'thread_mute',
-        rootPostId: res.rootPostId,
-        postId: targetPostId,
-        unreadCount: res.unreadCount,
-        unreadByType: res.unreadByType,
-      });
-      onToast?.('已静音此对话通知');
-    } catch (err) {
-      if (!isMountedRef.current) return;
-      setActionError(
-        err instanceof ApiError ? err.message : '静音对话失败，请稍后重试',
-      );
-    } finally {
-      if (isMountedRef.current) {
-        setMutingThreadId(null);
+      mutingThreadIdRef.current = item.id;
+      setMutingThreadId(item.id);
+      setActionError(null);
+      try {
+        const res = await muteThread(targetPostId);
+        if (!isMountedRef.current) return;
+        setNotifications((prev) =>
+          prev.filter((n) => {
+            if (!n.post) return true;
+            const nRootId = n.post.threadRootId ?? n.post.id;
+            return nRootId !== res.rootPostId && n.post.id !== targetPostId;
+          }),
+        );
+        setUnreadCount(res.unreadCount);
+        setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+        onUnreadUpdated(res.unreadCount);
+        setLastMutedThread({ rootPostId: res.rootPostId, isSeries });
+        emitSafetySync({
+          userId: '',
+          action: 'thread_mute',
+          rootPostId: res.rootPostId,
+          postId: targetPostId,
+          unreadCount: res.unreadCount,
+          unreadByType: res.unreadByType,
+        });
+        onToast?.('已静音此对话通知');
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        setActionError(
+          err instanceof ApiError ? err.message : '静音对话失败，请稍后重试',
+        );
+      } finally {
+        mutingThreadIdRef.current = null;
+        if (isMountedRef.current) {
+          setMutingThreadId(null);
+        }
       }
-    }
-  };
+    },
+    [onToast, onUnreadUpdated, setNotifications],
+  );
 
   const handleUndoMuteThread = async () => {
     if (!lastMutedThread || undoingThreadMute) return;
@@ -988,16 +1608,18 @@ export function NotificationsView({
       const groupKey = getNotificationItemKey(item);
       const inlineActors = getNotificationInlineActors(item);
       const actorCount = Math.max(item.actorCount ?? 1, inlineActors.length);
-      const existing = expandedGroups[groupKey];
+      const existing = expandedGroupsRef.current[groupKey];
 
       if (existing?.expanded) {
         setExpandedGroups((prev) => {
           const current = prev[groupKey];
           if (!current) return prev;
-          return {
+          const next = {
             ...prev,
             [groupKey]: { ...current, expanded: false },
           };
+          expandedGroupsRef.current = next;
+          return next;
         });
         return;
       }
@@ -1007,164 +1629,194 @@ export function NotificationsView({
         (Boolean(item.hasMoreActors) || actorCount > inlineActors.length) &&
         !existing?.loadedRemote;
 
-      setExpandedGroups((prev) => ({
-        ...prev,
-        [groupKey]: existing
-          ? { ...existing, expanded: true, error: null }
-          : {
-              expanded: true,
-              actors: inlineActors,
-              total: actorCount,
-              hasMore: Boolean(item.hasMoreActors),
-              loading: needsRemoteFetch,
-              loadingMore: false,
-              loadedRemote: !needsRemoteFetch,
-              error: null,
-            },
-      }));
+      setExpandedGroups((prev) => {
+        const next = {
+          ...prev,
+          [groupKey]: existing
+            ? { ...existing, expanded: true, error: null }
+            : {
+                expanded: true,
+                actors: inlineActors,
+                total: actorCount,
+                hasMore: Boolean(item.hasMoreActors),
+                loading: needsRemoteFetch,
+                loadingMore: false,
+                loadedRemote: !needsRemoteFetch,
+                error: null,
+              },
+        };
+        expandedGroupsRef.current = next;
+        return next;
+      });
 
       if (needsRemoteFetch && item.groupKey) {
         void fetchGroupActorsPage(item.groupKey, 0, false);
       }
     },
-    [expandedGroups, fetchGroupActorsPage],
+    [fetchGroupActorsPage],
   );
 
-  const handleFollowRequestDecision = async (
-    item: NotificationItem,
-    decision: 'approve' | 'reject',
-  ) => {
-    const requesterId = item.actor.id;
-    if (requestActionBusyIds[requesterId]) return;
+  const handleFollowRequestDecision = React.useCallback(
+    async (item: NotificationItem, decision: 'approve' | 'reject') => {
+      const requesterId = item.actor.id;
+      if (requestActionBusyIdsRef.current[requesterId]) return;
 
-    setActionError(null);
-    setRequestActionBusyIds((prev) => ({
-      ...prev,
-      [requesterId]: decision,
-    }));
+      setActionError(null);
+      setRequestActionBusyIds((prev) => {
+        const next = {
+          ...prev,
+          [requesterId]: decision,
+        };
+        requestActionBusyIdsRef.current = next;
+        return next;
+      });
 
-    try {
-      const res =
-        decision === 'approve'
-          ? await approveFollowRequest(requesterId)
-          : await rejectFollowRequest(requesterId);
-      if (!isMountedRef.current) return;
+      try {
+        const res =
+          decision === 'approve'
+            ? await approveFollowRequest(requesterId)
+            : await rejectFollowRequest(requesterId);
+        if (!isMountedRef.current) return;
 
-      const nextStatus = decision === 'approve' ? 'approved' : 'rejected';
-      setRequestDecisions((prev) => ({
-        ...prev,
-        [requesterId]: nextStatus,
-      }));
-      setNotifications((prev) =>
-        prev.map((n) =>
-          n.type === 'follow_request' && n.actor.id === requesterId
-            ? {
-                ...n,
-                isRead: true,
-                followRequestStatus:
-                  decision === 'approve' ? 'approved' : 'resolved',
-              }
-            : n,
-        ),
-      );
-      setUnreadCount(res.unreadCount);
-      setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
-      onUnreadUpdated(res.unreadCount);
-
-      if (decision === 'approve') {
-        onToast?.(
-          res.alreadyHandled
-            ? '该关注申请此前已处理'
-            : `已通过 ${item.actor.nickname} 的关注申请`,
-          'success',
+        const nextStatus = decision === 'approve' ? 'approved' : 'rejected';
+        setRequestDecisions((prev) => ({
+          ...prev,
+          [requesterId]: nextStatus,
+        }));
+        setNotifications((prev) =>
+          prev.map((n) =>
+            n.type === 'follow_request' && n.actor.id === requesterId
+              ? {
+                  ...n,
+                  isRead: true,
+                  followRequestStatus:
+                    decision === 'approve' ? 'approved' : 'resolved',
+                }
+              : n,
+          ),
         );
-      } else {
-        onToast?.(
-          res.alreadyHandled
-            ? '该关注申请此前已处理'
-            : `已拒绝 ${item.actor.nickname} 的关注申请`,
-          'info',
-        );
-      }
-    } catch (err) {
-      if (!isMountedRef.current) return;
-      const msg =
-        err instanceof ApiError ? err.message : '处理关注申请失败，请稍后重试';
-      setActionError(msg);
-      onToast?.(msg, 'error');
-    } finally {
-      if (isMountedRef.current) {
-        setRequestActionBusyIds((prev) => {
-          if (!(requesterId in prev)) return prev;
-          const { [requesterId]: _removed, ...rest } = prev;
-          return rest;
-        });
-      }
-    }
-  };
-
-  const runFilteredNotificationAction = async <
-    TRes extends { filteredCount: number },
-  >(
-    item: NotificationItem,
-    action: 'approve' | 'dismiss',
-    options: {
-      execute: (id: string) => Promise<TRes>;
-      onSuccess: (res: TRes) => void;
-      fallbackErrorMessage: string;
-    },
-  ) => {
-    if (filteredActionBusyIds[item.id] || clearingFiltered) return;
-    setActionError(null);
-    setFilteredActionBusyIds((prev) => ({
-      ...prev,
-      [item.id]: action,
-    }));
-
-    try {
-      const res = await options.execute(item.id);
-      if (!isMountedRef.current) return;
-      setNotifications((prev) => prev.filter((n) => n.id !== item.id));
-      setNotificationsTotal((prev) => Math.max(0, prev - 1));
-      setFilteredCount(res.filteredCount);
-      options.onSuccess(res);
-    } catch (err) {
-      if (!isMountedRef.current) return;
-      const msg =
-        err instanceof ApiError ? err.message : options.fallbackErrorMessage;
-      setActionError(msg);
-      onToast?.(msg, 'error');
-    } finally {
-      if (isMountedRef.current) {
-        setFilteredActionBusyIds((prev) => {
-          if (!(item.id in prev)) return prev;
-          const { [item.id]: _removed, ...rest } = prev;
-          return rest;
-        });
-      }
-    }
-  };
-
-  const handleApproveFilteredNotification = (item: NotificationItem) =>
-    runFilteredNotificationAction(item, 'approve', {
-      execute: (id) => approveFilteredNotification(id),
-      onSuccess: (res) => {
         setUnreadCount(res.unreadCount);
         setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
         onUnreadUpdated(res.unreadCount);
-        onToast?.('已放行至主通知列表', 'success');
-      },
-      fallbackErrorMessage: '放行通知失败，请稍后重试',
-    });
 
-  const handleDismissFilteredNotification = (item: NotificationItem) =>
-    runFilteredNotificationAction(item, 'dismiss', {
-      execute: (id) => dismissFilteredNotification(id),
-      onSuccess: () => {
-        onToast?.('已忽略该通知', 'info');
+        if (decision === 'approve') {
+          onToast?.(
+            res.alreadyHandled
+              ? '该关注申请此前已处理'
+              : `已通过 ${item.actor.nickname} 的关注申请`,
+            'success',
+          );
+        } else {
+          onToast?.(
+            res.alreadyHandled
+              ? '该关注申请此前已处理'
+              : `已拒绝 ${item.actor.nickname} 的关注申请`,
+            'info',
+          );
+        }
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        const msg =
+          err instanceof ApiError
+            ? err.message
+            : '处理关注申请失败，请稍后重试';
+        setActionError(msg);
+        onToast?.(msg, 'error');
+      } finally {
+        if (isMountedRef.current) {
+          setRequestActionBusyIds((prev) => {
+            if (!(requesterId in prev)) return prev;
+            const { [requesterId]: _removed, ...rest } = prev;
+            requestActionBusyIdsRef.current = rest;
+            return rest;
+          });
+        }
+      }
+    },
+    [onToast, onUnreadUpdated, setNotifications],
+  );
+
+  const runFilteredNotificationAction = React.useCallback(
+    async <TRes extends { filteredCount: number }>(
+      item: NotificationItem,
+      action: 'approve' | 'dismiss',
+      options: {
+        execute: (id: string) => Promise<TRes>;
+        onSuccess: (res: TRes) => void;
+        fallbackErrorMessage: string;
       },
-      fallbackErrorMessage: '忽略通知失败，请稍后重试',
-    });
+    ) => {
+      if (
+        filteredActionBusyIdsRef.current[item.id] ||
+        clearingFilteredRef.current
+      ) {
+        return;
+      }
+      setActionError(null);
+      setFilteredActionBusyIds((prev) => {
+        const next = {
+          ...prev,
+          [item.id]: action,
+        };
+        filteredActionBusyIdsRef.current = next;
+        return next;
+      });
+
+      try {
+        const res = await options.execute(item.id);
+        if (!isMountedRef.current) return;
+        setNotifications((prev) => prev.filter((n) => n.id !== item.id));
+        setNotificationsTotal((prev) => Math.max(0, prev - 1));
+        setFilteredCount(res.filteredCount);
+        options.onSuccess(res);
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        const msg =
+          err instanceof ApiError ? err.message : options.fallbackErrorMessage;
+        setActionError(msg);
+        onToast?.(msg, 'error');
+      } finally {
+        if (isMountedRef.current) {
+          setFilteredActionBusyIds((prev) => {
+            if (!(item.id in prev)) return prev;
+            const { [item.id]: _removed, ...rest } = prev;
+            filteredActionBusyIdsRef.current = rest;
+            return rest;
+          });
+        }
+      }
+    },
+    [onToast, setNotifications, setNotificationsTotal],
+  );
+
+  const handleApproveFilteredNotification = React.useCallback(
+    (item: NotificationItem) => {
+      void runFilteredNotificationAction(item, 'approve', {
+        execute: (id) => approveFilteredNotification(id),
+        onSuccess: (res) => {
+          setUnreadCount(res.unreadCount);
+          setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+          onUnreadUpdated(res.unreadCount);
+          onToast?.('已放行至主通知列表', 'success');
+        },
+        fallbackErrorMessage: '放行通知失败，请稍后重试',
+      });
+    },
+    [onToast, onUnreadUpdated, runFilteredNotificationAction],
+  );
+
+  const handleDismissFilteredNotification = React.useCallback(
+    (item: NotificationItem) => {
+      void runFilteredNotificationAction(item, 'dismiss', {
+        execute: (id) => dismissFilteredNotification(id),
+        onSuccess: () => {
+          onToast?.('已忽略该通知', 'info');
+        },
+        fallbackErrorMessage: '忽略通知失败，请稍后重试',
+      });
+    },
+    [onToast, runFilteredNotificationAction],
+  );
 
   const handleOpenClearFilteredDialog = () => {
     if (
@@ -1210,65 +1862,78 @@ export function NotificationsView({
     }
   };
 
-  const handleOpenNotification = async (item: NotificationItem) => {
-    const isFilteredItem =
-      filter === 'filtered' || Boolean(item.filteredReason);
-    const isDeletedPost =
-      item.type !== 'follow' &&
-      item.type !== 'follow_request' &&
-      item.type !== 'report_resolved' &&
-      !item.post;
-    if (isDeletedPost) {
-      if (isFilteredItem) {
-        onToast?.('原动态已被删除，无法跳转查看');
+  const handleOpenNotification = React.useCallback(
+    async (item: NotificationItem) => {
+      const isFilteredItem =
+        filter === 'filtered' || Boolean(item.filteredReason);
+      const isDeletedPost =
+        item.type !== 'follow' &&
+        item.type !== 'follow_request' &&
+        item.type !== 'report_resolved' &&
+        !item.post;
+      if (isDeletedPost) {
+        if (isFilteredItem) {
+          onToast?.('原动态已被删除，无法跳转查看');
+          return;
+        }
+        if (!item.isRead) {
+          const marked = await markSingleNotificationRead(item);
+          if (marked) {
+            onToast?.('原动态已被删除，已标为已读');
+          }
+        } else {
+          onToast?.('原动态已被删除，无法跳转查看');
+        }
         return;
       }
-      if (!item.isRead) {
-        const marked = await markSingleNotificationRead(item);
-        if (marked) {
-          onToast?.('原动态已被删除，已标为已读');
+
+      if (!isFilteredItem) {
+        void markSingleNotificationRead(item);
+      }
+
+      if (item.type === 'follow' && isGroupedNotificationCard(item)) {
+        toggleExpandGroup(item);
+        return;
+      }
+
+      if (item.type === 'report_resolved') {
+        onOpenSafetyLists?.('reports');
+        return;
+      }
+
+      if (item.type === 'follow' || item.type === 'follow_request') {
+        onOpenUserProfile(item.actor.id);
+      } else if (item.post?.id) {
+        const openOptions: {
+          commentId?: string | null;
+          openHistory?: boolean;
+        } = {};
+        if (item.commentId) {
+          openOptions.commentId = item.commentId;
         }
-      } else {
-        onToast?.('原动态已被删除，无法跳转查看');
+        if (item.type === 'post_edit') {
+          openOptions.openHistory = true;
+        }
+        onOpenPost(
+          item.post.id,
+          Object.keys(openOptions).length > 0 ? openOptions : undefined,
+        );
       }
-      return;
-    }
+    },
+    [
+      filter,
+      markSingleNotificationRead,
+      onOpenPost,
+      onOpenSafetyLists,
+      onOpenUserProfile,
+      onToast,
+      toggleExpandGroup,
+    ],
+  );
 
-    if (!isFilteredItem) {
-      void markSingleNotificationRead(item);
-    }
-
-    if (item.type === 'follow' && isGroupedNotificationCard(item)) {
-      toggleExpandGroup(item);
-      return;
-    }
-
-    if (item.type === 'report_resolved') {
-      onOpenSafetyLists?.('reports');
-      return;
-    }
-
-    if (item.type === 'follow' || item.type === 'follow_request') {
-      onOpenUserProfile(item.actor.id);
-    } else if (item.post?.id) {
-      const openOptions: { commentId?: string | null; openHistory?: boolean } =
-        {};
-      if (item.commentId) {
-        openOptions.commentId = item.commentId;
-      }
-      if (item.type === 'post_edit') {
-        openOptions.openHistory = true;
-      }
-      onOpenPost(
-        item.post.id,
-        Object.keys(openOptions).length > 0 ? openOptions : undefined,
-      );
-    }
-  };
-
-  const handleOpenSettings = () => {
+  const handleOpenSettings = React.useCallback(() => {
     setSettingsOpen(true);
-  };
+  }, []);
 
   const getTabUnreadCount = (tab: FilterType) => {
     if (tab === 'all') return unreadCount;
@@ -1504,529 +2169,33 @@ export function NotificationsView({
               const isOwnPoll =
                 item.type === 'poll' &&
                 Boolean(currentUserId && item.actor.id === currentUserId);
-              const meta = getTypeMeta(item.type, item.commentId, isOwnPoll);
-              const Icon = meta.icon;
-              const isDeletedPost =
-                item.type !== 'follow' &&
-                item.type !== 'follow_request' &&
-                item.type !== 'report_resolved' &&
-                !item.post;
-              const isFollowRequest = item.type === 'follow_request';
-              const isFilteredItem =
-                filter === 'filtered' || Boolean(item.filteredReason);
-              const filteredBusyAction = filteredActionBusyIds[item.id];
-              const isFilteredBusy =
-                Boolean(filteredBusyAction) || clearingFiltered;
-              const filteredReasonLabel = item.filteredReason
-                ? FILTERED_REASON_LABELS[item.filteredReason]
-                : null;
-              const localDecision = requestDecisions[item.actor.id];
-              const isRequestPending =
-                isFollowRequest &&
-                !localDecision &&
-                item.followRequestStatus === 'pending';
-              const requestBusyAction = requestActionBusyIds[item.actor.id];
-              const isRequestBusy = Boolean(requestBusyAction);
-              const isGrouped = isGroupedNotificationCard(item);
-              const inlineActors = getNotificationInlineActors(item);
-              const actorCount = Math.max(
-                item.actorCount ?? 1,
-                inlineActors.length,
-              );
-              const stackedActors = inlineActors.slice(0, 4);
               const expandedState = expandedGroups[itemKey];
               const isExpanded = Boolean(expandedState?.expanded);
-              const panelId = `notif-group-actors-${itemKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-              const displayTimestamp = item.latestCreatedAt ?? item.createdAt;
               return (
-                <li key={itemKey}>
-                  <article
-                    tabIndex={isDeletedPost ? undefined : 0}
-                    role={isDeletedPost ? undefined : 'button'}
-                    data-deleted-post={isDeletedPost ? 'true' : undefined}
-                    data-grouped-notification={isGrouped ? 'true' : undefined}
-                    data-group-key={itemKey}
-                    onClick={(e) => {
-                      if (
-                        (e.target as HTMLElement | null)?.closest(
-                          '[data-testid="notification-group-actors-panel"]',
-                        )
-                      ) {
-                        return;
-                      }
-                      handleOpenNotification(item);
-                    }}
-                    onKeyDown={
-                      isDeletedPost
-                        ? undefined
-                        : (e) => {
-                            if (
-                              e.target === e.currentTarget &&
-                              (e.key === 'Enter' || e.key === ' ')
-                            ) {
-                              e.preventDefault();
-                              handleOpenNotification(item);
-                            }
-                          }
-                    }
-                    className={cn(
-                      'flex items-start justify-between gap-3 sm:gap-4 rounded-2xl border p-3.5 sm:p-4 transition',
-                      isDeletedPost
-                        ? item.isRead || isFilteredItem
-                          ? 'border-line-subtle bg-surface opacity-70'
-                          : 'border-accent/30 bg-surface-elevated opacity-75 shadow-sm'
-                        : cn(
-                            'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2',
-                            item.isRead || isFilteredItem
-                              ? 'border-line-subtle bg-surface hover:border-line-strong hover:bg-surface-subtle'
-                              : 'border-accent/30 bg-surface-elevated shadow-sm hover:border-accent/50',
-                          ),
-                    )}
-                  >
-                    <div className="flex min-w-0 flex-1 items-start gap-3 sm:gap-3.5">
-                      {isGrouped ? (
-                        <button
-                          type="button"
-                          aria-expanded={isExpanded}
-                          aria-controls={panelId}
-                          aria-label={
-                            isExpanded
-                              ? '收起互动用户列表'
-                              : `展开全部 ${actorCount} 位互动用户`
-                          }
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleExpandGroup(item);
-                          }}
-                          className="relative mt-0.5 flex shrink-0 items-center -space-x-2.5 rounded-full py-0.5 pr-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
-                        >
-                          {stackedActors.map((actor, idx) => (
-                            <span
-                              key={actor.id}
-                              style={{ zIndex: stackedActors.length - idx }}
-                              className="relative inline-flex rounded-full ring-2 ring-surface-elevated"
-                            >
-                              <AvatarBadge
-                                nickname={actor.nickname}
-                                seed={actor.avatarSeed}
-                                avatarUrl={actor.avatarUrl}
-                                size="sm"
-                              />
-                            </span>
-                          ))}
-                          {!item.isRead && (
-                            <span
-                              role="img"
-                              aria-label="未读"
-                              className="absolute -left-0.5 -top-0.5 z-20 h-2.5 w-2.5 rounded-full bg-danger ring-2 ring-surface-elevated"
-                            />
-                          )}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          aria-label={`查看 ${item.actor.nickname} 的主页`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (!isFilteredItem) {
-                              void markSingleNotificationRead(item);
-                            }
-                            onOpenUserProfile(item.actor.id);
-                          }}
-                          className="relative shrink-0 mt-0.5 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
-                        >
-                          <AvatarBadge
-                            nickname={item.actor.nickname}
-                            seed={item.actor.avatarSeed}
-                            avatarUrl={item.actor.avatarUrl}
-                            size="md"
-                          />
-                          {!item.isRead && !isFilteredItem && (
-                            <span
-                              role="img"
-                              aria-label="未读"
-                              className="absolute -left-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-danger ring-2 ring-surface-elevated"
-                            />
-                          )}
-                        </button>
-                      )}
-
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                            <span className="text-sm font-bold text-ink-primary">
-                              {isGrouped
-                                ? formatGroupedActorsHeadline(
-                                    inlineActors,
-                                    actorCount,
-                                  )
-                                : item.actor.nickname}
-                            </span>
-                            <Badge variant={meta.variant}>
-                              <Icon className="h-3 w-3" />
-                              {meta.label}
-                            </Badge>
-                            {filteredReasonLabel && (
-                              <span
-                                data-testid="notification-filtered-reason-badge"
-                                className="inline-flex items-center gap-1 rounded-full border border-line-strong bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
-                              >
-                                <ShieldAlert className="h-3 w-3 text-ink-muted" />
-                                已过滤：{filteredReasonLabel}
-                              </span>
-                            )}
-                            {item.post?.threadCount &&
-                              item.post.threadCount > 1 && (
-                                <span className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-muted">
-                                  <Layers className="h-3 w-3" />
-                                  串联 · 共 {item.post.threadCount} 条
-                                </span>
-                              )}
-                            <span className="text-[11px] text-ink-muted">
-                              {formatRelativeTime(displayTimestamp)}
-                            </span>
-                          </div>
-                          {!isFilteredItem &&
-                            item.type !== 'follow' &&
-                            item.type !== 'follow_request' &&
-                            item.post && (
-                              <button
-                                type="button"
-                                disabled={mutingThreadId === item.id}
-                                data-testid="notification-mute-thread-btn"
-                                aria-label="静音此对话"
-                                title="静音此对话通知"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void handleMuteThreadFromNotification(item);
-                                }}
-                                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-                              >
-                                {mutingThreadId === item.id ? (
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                ) : (
-                                  <BellOff className="h-3 w-3" />
-                                )}
-                                <span>静音此对话</span>
-                              </button>
-                            )}
-                        </div>
-
-                        <NotificationPreview
-                          item={item}
-                          isGrouped={isGrouped}
-                          actorCount={actorCount}
-                        />
-
-                        {isGrouped && (
-                          <div className="pt-0.5">
-                            <button
-                              type="button"
-                              data-testid="notification-group-expand-btn"
-                              aria-expanded={isExpanded}
-                              aria-controls={panelId}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleExpandGroup(item);
-                              }}
-                              className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface-subtle px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1"
-                            >
-                              <Users className="h-3 w-3" />
-                              <span>
-                                {isExpanded
-                                  ? '收起互动名单'
-                                  : `展开全部 ${actorCount} 人`}
-                              </span>
-                              {isExpanded ? (
-                                <ChevronUp className="h-3 w-3" />
-                              ) : (
-                                <ChevronDown className="h-3 w-3" />
-                              )}
-                            </button>
-
-                            {isExpanded && (
-                              <section
-                                id={panelId}
-                                aria-label="互动用户列表"
-                                data-testid="notification-group-actors-panel"
-                                className="mt-2 rounded-xl border border-line-subtle bg-surface-subtle/80 p-2.5 space-y-2"
-                              >
-                                {expandedState?.loading ? (
-                                  <div className="flex items-center justify-center gap-2 py-3 text-xs text-ink-muted">
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-text" />
-                                    <span>正在加载完整互动名单...</span>
-                                  </div>
-                                ) : (
-                                  <>
-                                    <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                                      {(
-                                        expandedState?.actors ?? inlineActors
-                                      ).map((actor) => (
-                                        <li key={actor.id}>
-                                          <button
-                                            type="button"
-                                            data-testid={`notification-group-actor-${actor.id}`}
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              void markSingleNotificationRead(
-                                                item,
-                                              );
-                                              onOpenUserProfile(actor.id);
-                                            }}
-                                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                                          >
-                                            <AvatarBadge
-                                              nickname={actor.nickname}
-                                              seed={actor.avatarSeed}
-                                              avatarUrl={actor.avatarUrl}
-                                              size="sm"
-                                            />
-                                            <div className="min-w-0 flex-1">
-                                              <p className="truncate text-xs font-semibold text-ink-primary">
-                                                {actor.nickname}
-                                              </p>
-                                              {actor.bio?.trim() && (
-                                                <p className="truncate text-[11px] text-ink-muted">
-                                                  {actor.bio}
-                                                </p>
-                                              )}
-                                            </div>
-                                          </button>
-                                        </li>
-                                      ))}
-                                    </ul>
-
-                                    {expandedState?.error && (
-                                      <div className="flex items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger/5 px-2.5 py-1.5 text-[11px] text-danger-fg">
-                                        <span>{expandedState.error}</span>
-                                        {item.groupKey && (
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              if (!item.groupKey) return;
-                                              const offset =
-                                                expandedState.loadedRemote
-                                                  ? expandedState.actors.length
-                                                  : 0;
-                                              void fetchGroupActorsPage(
-                                                item.groupKey,
-                                                offset,
-                                                expandedState.loadedRemote,
-                                              );
-                                            }}
-                                            className="shrink-0 font-semibold underline hover:opacity-80"
-                                          >
-                                            重试
-                                          </button>
-                                        )}
-                                      </div>
-                                    )}
-
-                                    {expandedState?.hasMore &&
-                                      item.groupKey && (
-                                        <div className="flex justify-center pt-0.5">
-                                          <button
-                                            type="button"
-                                            data-testid="notification-group-load-more-actors-btn"
-                                            disabled={expandedState.loadingMore}
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              if (!item.groupKey) return;
-                                              void fetchGroupActorsPage(
-                                                item.groupKey,
-                                                expandedState.actors.length,
-                                                true,
-                                              );
-                                            }}
-                                            className="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-3 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-                                          >
-                                            {expandedState.loadingMore && (
-                                              <Loader2 className="h-3 w-3 animate-spin" />
-                                            )}
-                                            <span>
-                                              加载更多用户（已显示{' '}
-                                              {expandedState.actors.length} /{' '}
-                                              {expandedState.total}）
-                                            </span>
-                                          </button>
-                                        </div>
-                                      )}
-                                  </>
-                                )}
-                              </section>
-                            )}
-                          </div>
-                        )}
-
-                        {isDeletedPost && (
-                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                            <p className="text-[11px] text-ink-muted">
-                              原动态已被删除
-                            </p>
-                            {!isFilteredItem && !item.isRead && (
-                              <button
-                                type="button"
-                                onClick={async (e) => {
-                                  e.stopPropagation();
-                                  const marked =
-                                    await markSingleNotificationRead(item);
-                                  if (marked) {
-                                    onToast?.('原动态已被删除，已标为已读');
-                                  }
-                                }}
-                                className="rounded-full border border-line-strong bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                              >
-                                标为已读
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {isFilteredItem && (
-                      <div className="flex shrink-0 items-center gap-2 self-center">
-                        <Button
-                          type="button"
-                          size="sm"
-                          data-testid={`notification-approve-filtered-${item.id}`}
-                          disabled={isFilteredBusy}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleApproveFilteredNotification(item);
-                          }}
-                          className="h-8 px-3 text-xs"
-                        >
-                          {filteredBusyAction === 'approve' ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Check className="h-3.5 w-3.5" />
-                          )}
-                          放行
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          data-testid={`notification-dismiss-filtered-${item.id}`}
-                          disabled={isFilteredBusy}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleDismissFilteredNotification(item);
-                          }}
-                          className="h-8 px-3 text-xs"
-                        >
-                          {filteredBusyAction === 'dismiss' ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <X className="h-3.5 w-3.5" />
-                          )}
-                          忽略
-                        </Button>
-                      </div>
-                    )}
-
-                    {!isFilteredItem && isFollowRequest && (
-                      <div className="flex shrink-0 items-center gap-2 self-center">
-                        {isRequestPending ? (
-                          <>
-                            <Button
-                              type="button"
-                              size="sm"
-                              data-testid={`notification-approve-request-${item.actor.id}`}
-                              disabled={isRequestBusy}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleFollowRequestDecision(
-                                  item,
-                                  'approve',
-                                );
-                              }}
-                              className="h-8 px-3.5 text-xs"
-                            >
-                              {requestBusyAction === 'approve' ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : null}
-                              通过
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              data-testid={`notification-reject-request-${item.actor.id}`}
-                              disabled={isRequestBusy}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleFollowRequestDecision(
-                                  item,
-                                  'reject',
-                                );
-                              }}
-                              className="h-8 px-3.5 text-xs"
-                            >
-                              {requestBusyAction === 'reject' ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : null}
-                              拒绝
-                            </Button>
-                          </>
-                        ) : localDecision === 'approved' ||
-                          item.followRequestStatus === 'approved' ? (
-                          <span
-                            data-testid={`notification-request-approved-${item.actor.id}`}
-                            className="inline-flex items-center gap-1 rounded-lg bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent-text"
-                          >
-                            <Check className="h-3.5 w-3.5" />
-                            已通过
-                          </span>
-                        ) : (
-                          <span
-                            data-testid={`notification-request-rejected-${item.actor.id}`}
-                            className="inline-flex items-center gap-1 rounded-lg bg-surface-muted px-3 py-1.5 text-xs font-medium text-ink-muted"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                            {localDecision === 'rejected' ? '已拒绝' : '已处理'}
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    {!isFilteredItem &&
-                      item.type === 'post_edit' &&
-                      !isDeletedPost &&
-                      item.post?.id && (
-                        <div className="flex shrink-0 items-center self-center">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            data-testid="notification-view-edit-diff-btn"
-                            data-notification-id={item.id}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleOpenNotification(item);
-                            }}
-                            className="h-8 gap-1.5 rounded-full px-3 text-xs font-medium text-accent-text hover:border-accent/50 hover:bg-accent-soft/40"
-                          >
-                            <History className="h-3.5 w-3.5" />
-                            查看改动
-                          </Button>
-                        </div>
-                      )}
-
-                    {item.post?.imageUrl && (
-                      <ProtectedThumbnail
-                        src={item.post.imageUrl}
-                        alt={item.post.contentPreview || '动态配图'}
-                        isSensitive={Boolean(item.post.isSensitive)}
-                        hasContentWarning={Boolean(
-                          item.post.contentWarning?.trim(),
-                        )}
-                      />
-                    )}
-                  </article>
-                </li>
+                <NotificationListItem
+                  key={itemKey}
+                  item={item}
+                  itemKey={itemKey}
+                  isOwnPoll={isOwnPoll}
+                  isFilteredView={filter === 'filtered'}
+                  isExpanded={isExpanded}
+                  expandedState={expandedState}
+                  filteredBusyAction={filteredActionBusyIds[item.id]}
+                  clearingFiltered={clearingFiltered}
+                  localDecision={requestDecisions[item.actor.id]}
+                  requestBusyAction={requestActionBusyIds[item.actor.id]}
+                  isMutingThread={mutingThreadId === item.id}
+                  onOpenNotification={handleOpenNotification}
+                  onToggleExpandGroup={toggleExpandGroup}
+                  onMarkSingleRead={markSingleNotificationRead}
+                  onOpenUserProfile={onOpenUserProfile}
+                  onMuteThread={handleMuteThreadFromNotification}
+                  onFetchGroupActorsPage={fetchGroupActorsPage}
+                  onApproveFiltered={handleApproveFilteredNotification}
+                  onDismissFiltered={handleDismissFilteredNotification}
+                  onFollowRequestDecision={handleFollowRequestDecision}
+                  onToast={onToast}
+                />
               );
             })}
           </ul>
@@ -2088,4 +2257,4 @@ export function NotificationsView({
       )}
     </div>
   );
-}
+});
