@@ -17,7 +17,7 @@ export const MIN_STARTER_PACK_TITLE_LENGTH = 1;
 export const MAX_STARTER_PACK_TITLE_LENGTH = 50;
 export const MAX_STARTER_PACK_DESCRIPTION_LENGTH = 200;
 
-interface StarterPackRow {
+export interface StarterPackRow {
   id: string;
   owner_id: string;
   title: string;
@@ -52,12 +52,19 @@ interface StarterPackMemberRow {
   follows_you?: number;
 }
 
-interface StarterPackPreviewMemberRow {
+export interface StarterPackPreviewMemberRow {
   pack_id: string;
   id: string;
   nickname: string;
   avatar_seed: string;
   avatar_url: string;
+}
+
+export interface StarterPackPreviewMember {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
 }
 
 function charLength(value: string): number {
@@ -147,17 +154,12 @@ function serializeCreator(row: StarterPackRow) {
   };
 }
 
-function serializePack(
+export function serializePack(
   row: StarterPackRow,
   viewerId: string | null,
   options?: {
     membersCount?: number;
-    previewMembers?: Array<{
-      id: string;
-      nickname: string;
-      avatarSeed: string;
-      avatarUrl: string;
-    }>;
+    previewMembers?: StarterPackPreviewMember[];
   },
 ) {
   return {
@@ -200,7 +202,7 @@ function serializeMember(row: StarterPackMemberRow, viewerId: string | null) {
   };
 }
 
-const STARTER_PACK_SELECT_COLUMNS = `sp.id, sp.owner_id, sp.title, sp.description, sp.created_at, sp.updated_at,
+export const STARTER_PACK_SELECT_COLUMNS = `sp.id, sp.owner_id, sp.title, sp.description, sp.created_at, sp.updated_at,
               u.nickname AS creator_nickname,
               u.avatar_seed AS creator_avatar_seed,
               COALESCE(up.avatar_url, '') AS creator_avatar_url,
@@ -215,11 +217,13 @@ const STARTER_PACK_SELECT_COLUMNS = `sp.id, sp.owner_id, sp.title, sp.descriptio
                CROSS JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
                WHERE spm.pack_id = sp.id) AS members_count`;
 
-const STARTER_PACK_CREATOR_JOINS = `CROSS JOIN users u ON u.id = sp.owner_id
+export const STARTER_PACK_CREATOR_JOINS = `CROSS JOIN users u ON u.id = sp.owner_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN official_accounts oa ON oa.user_id = u.id`;
 
-function buildBidirectionalUserBlockFilterSql(userAlias: string): string {
+export function buildBidirectionalUserBlockFilterSql(
+  userAlias: string,
+): string {
   return `AND NOT EXISTS (
          SELECT 1
          FROM user_blocks ub
@@ -537,32 +541,13 @@ async function validateMembersForOwner(
   return { ok: true, validUserIds: userIds };
 }
 
-async function loadPreviewMembersMap(
+export function buildPreviewMembersStatement(
   db: D1Database,
   packIds: string[],
   viewerId: string | null,
-): Promise<
-  Map<
-    string,
-    Array<{
-      id: string;
-      nickname: string;
-      avatarSeed: string;
-      avatarUrl: string;
-    }>
-  >
-> {
-  const previewMap = new Map<
-    string,
-    Array<{
-      id: string;
-      nickname: string;
-      avatarSeed: string;
-      avatarUrl: string;
-    }>
-  >();
+): D1PreparedStatement | null {
   if (packIds.length === 0) {
-    return previewMap;
+    return null;
   }
 
   const placeholders = packIds.map(() => '?').join(', ');
@@ -574,7 +559,7 @@ async function loadPreviewMembersMap(
     : 'AND COALESCE(u.hide_from_logged_out, 0) = 0';
   const params = viewerId ? [...packIds, viewerId, viewerId] : packIds;
 
-  const previewRes = await db
+  return db
     .prepare(
       `WITH ranked_members AS (
          SELECT spm.pack_id,
@@ -602,10 +587,15 @@ async function loadPreviewMembersMap(
        WHERE ranked.rn <= ${MAX_PREVIEW_MEMBERS_PER_PACK}
        ORDER BY ranked.pack_id ASC, ranked.rn ASC`,
     )
-    .bind(...params)
-    .all<StarterPackPreviewMemberRow>();
+    .bind(...params);
+}
 
-  for (const member of previewRes.results ?? []) {
+export function groupPreviewMembersByPackId(
+  rows: StarterPackPreviewMemberRow[],
+): Map<string, StarterPackPreviewMember[]> {
+  const previewMap = new Map<string, StarterPackPreviewMember[]>();
+
+  for (const member of rows) {
     const list = previewMap.get(member.pack_id) ?? [];
     if (list.length < MAX_PREVIEW_MEMBERS_PER_PACK) {
       list.push({
@@ -619,6 +609,20 @@ async function loadPreviewMembersMap(
   }
 
   return previewMap;
+}
+
+export async function loadPreviewMembersMap(
+  db: D1Database,
+  packIds: string[],
+  viewerId: string | null,
+): Promise<Map<string, StarterPackPreviewMember[]>> {
+  const stmt = buildPreviewMembersStatement(db, packIds, viewerId);
+  if (!stmt) {
+    return new Map<string, StarterPackPreviewMember[]>();
+  }
+
+  const previewRes = await stmt.all<StarterPackPreviewMemberRow>();
+  return groupPreviewMembersByPackId(previewRes.results ?? []);
 }
 
 async function hydrateStarterPacksWithPreviewsAndHeaders(
