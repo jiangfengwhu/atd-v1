@@ -24,6 +24,7 @@ import {
   buildSitemapIndexXml,
   buildSitemapXml,
   computeWeakRssEtag,
+  computeWeakXmlEtag,
   escapeXml,
   formatRfc2822Date,
   inferImageMimeType,
@@ -2850,6 +2851,392 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
 
       assert.ok(matchCount >= 5);
     } finally {
+      if (originalCaches === undefined) {
+        delete globalRef.caches;
+      } else {
+        globalRef.caches = originalCaches;
+      }
+    }
+  });
+
+  it('returns weak ETag and 304 Not Modified for sitemap endpoints across GET/HEAD and omits ETag on 404/503', async () => {
+    assert.equal(computeWeakRssEtag, computeWeakXmlEtag);
+
+    const { db } = createMockD1({
+      posts: [
+        {
+          id: 'etag-post-1',
+          content: 'Sitemap ETag 测试帖子',
+          image_url: '/api/uploads/etag-img-1',
+          updated_at: '2026-06-12T10:00:00Z',
+          created_at: '2026-06-12T09:00:00Z',
+        },
+      ],
+      users: [
+        {
+          id: 'etag-user-1',
+          updated_at: '2026-06-12T10:00:00Z',
+          created_at: '2026-06-12T09:00:00Z',
+        },
+      ],
+      topics: [{ tag: 'EtagTopic', updated_at: '2026-06-12T10:00:00Z' }],
+    });
+
+    const endpoints = [
+      {
+        url: 'https://etag.example.com/sitemap.xml',
+        cacheControl: SITEMAP_INDEX_CACHE_CONTROL,
+      },
+      {
+        url: 'https://etag.example.com/sitemap-static.xml',
+        cacheControl: SITEMAP_LATEST_CACHE_CONTROL,
+      },
+      {
+        url: 'https://etag.example.com/sitemap-topics.xml',
+        cacheControl: SITEMAP_LATEST_CACHE_CONTROL,
+      },
+      {
+        url: 'https://etag.example.com/sitemap-posts-1.xml',
+        cacheControl: SITEMAP_LATEST_CACHE_CONTROL,
+      },
+      {
+        url: 'https://etag.example.com/sitemap-users-1.xml',
+        cacheControl: SITEMAP_LATEST_CACHE_CONTROL,
+      },
+    ];
+
+    for (const endpoint of endpoints) {
+      // 1. Unconditional GET -> 200 with weak ETag matching computeWeakXmlEtag(xml)
+      const res200 = await app.fetch(new Request(endpoint.url), {
+        DB: db,
+      } as never);
+      assert.equal(res200.status, 200, `Expected 200 for ${endpoint.url}`);
+      assert.equal(
+        res200.headers.get('content-type'),
+        'application/xml; charset=utf-8',
+      );
+      assert.equal(res200.headers.get('cache-control'), endpoint.cacheControl);
+      const etag = res200.headers.get('etag');
+      assert.ok(etag, `Missing ETag for ${endpoint.url}`);
+      assert.ok(
+        etag.startsWith('W/"'),
+        `Expected weak ETag for ${endpoint.url}`,
+      );
+      const xml = await res200.text();
+      assert.equal(etag, await computeWeakXmlEtag(xml));
+
+      // 2. Conditional GET with matching weak ETag -> 304
+      const resWeak304 = await app.fetch(
+        new Request(endpoint.url, {
+          headers: { 'If-None-Match': etag },
+        }),
+        { DB: db } as never,
+      );
+      assert.equal(resWeak304.status, 304);
+      assert.equal(await resWeak304.text(), '');
+      assert.equal(resWeak304.headers.get('etag'), etag);
+      assert.equal(
+        resWeak304.headers.get('cache-control'),
+        endpoint.cacheControl,
+      );
+
+      // 3. Conditional GET with matching strong ETag -> 304
+      const strongEtag = etag.slice(2);
+      const resStrong304 = await app.fetch(
+        new Request(endpoint.url, {
+          headers: { 'If-None-Match': strongEtag },
+        }),
+        { DB: db } as never,
+      );
+      assert.equal(resStrong304.status, 304);
+      assert.equal(await resStrong304.text(), '');
+      assert.equal(resStrong304.headers.get('etag'), etag);
+      assert.equal(
+        resStrong304.headers.get('cache-control'),
+        endpoint.cacheControl,
+      );
+
+      // 4. Conditional GET with wildcard "*" -> 304
+      const resWildcard304 = await app.fetch(
+        new Request(endpoint.url, {
+          headers: { 'If-None-Match': '*' },
+        }),
+        { DB: db } as never,
+      );
+      assert.equal(resWildcard304.status, 304);
+      assert.equal(await resWildcard304.text(), '');
+      assert.equal(resWildcard304.headers.get('etag'), etag);
+      assert.equal(
+        resWildcard304.headers.get('cache-control'),
+        endpoint.cacheControl,
+      );
+
+      // 5. Conditional GET with mismatched ETag -> 200 with full XML body
+      const resMismatch = await app.fetch(
+        new Request(endpoint.url, {
+          headers: { 'If-None-Match': 'W/"stale-sitemap-etag"' },
+        }),
+        { DB: db } as never,
+      );
+      assert.equal(resMismatch.status, 200);
+      assert.equal(resMismatch.headers.get('etag'), etag);
+      assert.equal(await resMismatch.text(), xml);
+
+      // 6. HEAD without If-None-Match -> 200 with empty body and consistent ETag
+      const head200 = await app.fetch(
+        new Request(endpoint.url, { method: 'HEAD' }),
+        { DB: db } as never,
+      );
+      assert.equal(head200.status, 200);
+      assert.equal(await head200.text(), '');
+      assert.equal(head200.headers.get('etag'), etag);
+      assert.equal(head200.headers.get('cache-control'), endpoint.cacheControl);
+      assert.equal(
+        head200.headers.get('content-type'),
+        'application/xml; charset=utf-8',
+      );
+
+      // 7. HEAD with matching If-None-Match -> 304 with empty body and ETag
+      const head304 = await app.fetch(
+        new Request(endpoint.url, {
+          method: 'HEAD',
+          headers: { 'If-None-Match': etag },
+        }),
+        { DB: db } as never,
+      );
+      assert.equal(head304.status, 304);
+      assert.equal(await head304.text(), '');
+      assert.equal(head304.headers.get('etag'), etag);
+      assert.equal(head304.headers.get('cache-control'), endpoint.cacheControl);
+    }
+
+    // 8. 404 responses must omit ETag and never return 304 even with If-None-Match: *
+    for (const url of [
+      'https://etag.example.com/sitemap-posts-99.xml',
+      'https://etag.example.com/sitemap-unknown.xml',
+    ]) {
+      const res404 = await app.fetch(
+        new Request(url, { headers: { 'If-None-Match': '*' } }),
+        { DB: db } as never,
+      );
+      assert.equal(res404.status, 404);
+      assert.equal(res404.headers.get('etag'), null);
+      assert.equal(res404.headers.get('cache-control'), 'no-store');
+      assert.equal(res404.headers.get('x-robots-tag'), 'noindex, nofollow');
+    }
+
+    // 9. 503 degraded responses must omit ETag and never return 304 even with If-None-Match: *
+    const { db: failingDb } = createMockD1({ shouldFail: true });
+    const originalConsoleError = console.error;
+    console.error = () => {};
+    try {
+      for (const url of [
+        'https://etag.example.com/sitemap.xml',
+        'https://etag.example.com/sitemap-static.xml',
+        'https://etag.example.com/sitemap-posts-1.xml',
+      ]) {
+        const res503 = await app.fetch(
+          new Request(url, { headers: { 'If-None-Match': '*' } }),
+          { DB: failingDb } as never,
+        );
+        assert.equal(res503.status, 503);
+        assert.equal(res503.headers.get('etag'), null);
+        assert.equal(res503.headers.get('cache-control'), 'no-store');
+      }
+    } finally {
+      console.error = originalConsoleError;
+    }
+  });
+
+  it('serves 304 fast path from caches.default for sitemaps without querying D1 or recomputing SHA-256', async () => {
+    const store = new Map<string, Response>();
+    let putCount = 0;
+
+    const toCacheKey = (request: RequestInfo | URL): string =>
+      typeof request === 'string'
+        ? request
+        : request instanceof URL
+          ? request.toString()
+          : request.url;
+
+    const mockCache: Cache = {
+      async match(request: RequestInfo | URL): Promise<Response | undefined> {
+        const found = store.get(toCacheKey(request));
+        return found ? found.clone() : undefined;
+      },
+      async put(request: RequestInfo | URL, response: Response): Promise<void> {
+        putCount += 1;
+        store.set(toCacheKey(request), response.clone());
+      },
+      async delete(request: RequestInfo | URL): Promise<boolean> {
+        return store.delete(toCacheKey(request));
+      },
+    };
+
+    const makeExecCtx = () => {
+      const pending: Promise<unknown>[] = [];
+      return {
+        pending,
+        ctx: {
+          waitUntil(promise: Promise<unknown>) {
+            pending.push(promise);
+          },
+          passThroughOnException() {},
+        },
+      };
+    };
+
+    const globalRef = globalThis as unknown as {
+      caches?: { default?: Cache };
+    };
+    const originalCaches = globalRef.caches;
+    globalRef.caches = { default: mockCache };
+
+    let digestCalls = 0;
+    const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+    crypto.subtle.digest = (async (
+      ...args: Parameters<typeof crypto.subtle.digest>
+    ) => {
+      digestCalls += 1;
+      return await originalDigest(...args);
+    }) as typeof crypto.subtle.digest;
+
+    try {
+      const { db, batchCalls, recordedQueries } = createMockD1({
+        posts: [
+          {
+            id: 'fast-path-post-1',
+            content: '边缘缓存 304 快速路径测试',
+            image_url: '/api/uploads/fast-img-1',
+            updated_at: '2026-06-15T10:00:00Z',
+            created_at: '2026-06-15T09:00:00Z',
+          },
+        ],
+        users: [
+          {
+            id: 'fast-path-user-1',
+            updated_at: '2026-06-15T10:00:00Z',
+            created_at: '2026-06-15T09:00:00Z',
+          },
+        ],
+        topics: [{ tag: 'FastPath', updated_at: '2026-06-15T10:00:00Z' }],
+      });
+
+      // 1. /sitemap.xml miss -> put -> 304 fast path (0 extra D1, 0 extra SHA-256)
+      const execIndex = makeExecCtx();
+      const indexMiss = await app.fetch(
+        new Request('https://fast.example.com/sitemap.xml?utm_source=bot'),
+        { DB: db } as never,
+        execIndex.ctx as never,
+      );
+      assert.equal(indexMiss.status, 200);
+      const indexEtag = indexMiss.headers.get('etag');
+      assert.ok(indexEtag);
+      assert.ok(indexEtag.startsWith('W/"'));
+      assert.equal(batchCalls(), 1);
+      assert.equal(digestCalls, 1);
+      await Promise.all(execIndex.pending);
+      assert.equal(putCount, 1);
+      const indexBody = await indexMiss.text();
+
+      for (const ifNoneMatch of [indexEtag, indexEtag.slice(2), '*']) {
+        const index304 = await app.fetch(
+          new Request('https://fast.example.com/sitemap.xml?crawler=bing', {
+            headers: { 'If-None-Match': ifNoneMatch },
+          }),
+          { DB: db } as never,
+        );
+        assert.equal(index304.status, 304);
+        assert.equal(await index304.text(), '');
+        assert.equal(index304.headers.get('etag'), indexEtag);
+        assert.equal(
+          index304.headers.get('cache-control'),
+          SITEMAP_INDEX_CACHE_CONTROL,
+        );
+        assert.equal(
+          batchCalls(),
+          1,
+          '/sitemap.xml 304 fast path must not query D1',
+        );
+        assert.equal(
+          digestCalls,
+          1,
+          '/sitemap.xml 304 fast path must not recompute SHA-256',
+        );
+      }
+
+      const indexMismatch = await app.fetch(
+        new Request('https://fast.example.com/sitemap.xml', {
+          headers: { 'If-None-Match': 'W/"stale-index-etag"' },
+        }),
+        { DB: db } as never,
+      );
+      assert.equal(indexMismatch.status, 200);
+      assert.equal(indexMismatch.headers.get('etag'), indexEtag);
+      assert.equal(await indexMismatch.text(), indexBody);
+      assert.equal(batchCalls(), 1);
+      assert.equal(digestCalls, 1);
+
+      // 2. /sitemap-posts-1.xml miss -> put -> 304 fast path (0 extra D1, 0 extra SHA-256)
+      const queriesBeforeShard = recordedQueries.length;
+      const execShard = makeExecCtx();
+      const shardMiss = await app.fetch(
+        new Request('https://fast.example.com/sitemap-posts-1.xml?v=1'),
+        { DB: db } as never,
+        execShard.ctx as never,
+      );
+      assert.equal(shardMiss.status, 200);
+      const shardEtag = shardMiss.headers.get('etag');
+      assert.ok(shardEtag);
+      assert.ok(shardEtag.startsWith('W/"'));
+      assert.equal(recordedQueries.length, queriesBeforeShard + 1);
+      assert.equal(digestCalls, 2);
+      await Promise.all(execShard.pending);
+      assert.equal(putCount, 2);
+
+      const shard304 = await app.fetch(
+        new Request('https://fast.example.com/sitemap-posts-1.xml?v=2', {
+          headers: { 'If-None-Match': shardEtag },
+        }),
+        { DB: db } as never,
+      );
+      assert.equal(shard304.status, 304);
+      assert.equal(await shard304.text(), '');
+      assert.equal(shard304.headers.get('etag'), shardEtag);
+      assert.equal(
+        shard304.headers.get('cache-control'),
+        SITEMAP_LATEST_CACHE_CONTROL,
+      );
+      assert.equal(
+        recordedQueries.length,
+        queriesBeforeShard + 1,
+        '/sitemap-posts-1.xml 304 fast path must not query D1',
+      );
+      assert.equal(
+        digestCalls,
+        2,
+        '/sitemap-posts-1.xml 304 fast path must not recompute SHA-256',
+      );
+
+      // 3. HEAD bypasses caches.default and still returns consistent ETag / 304
+      const headShard304 = await app.fetch(
+        new Request('https://fast.example.com/sitemap-posts-1.xml', {
+          method: 'HEAD',
+          headers: { 'If-None-Match': shardEtag },
+        }),
+        { DB: db } as never,
+      );
+      assert.equal(headShard304.status, 304);
+      assert.equal(await headShard304.text(), '');
+      assert.equal(headShard304.headers.get('etag'), shardEtag);
+      assert.equal(
+        headShard304.headers.get('cache-control'),
+        SITEMAP_LATEST_CACHE_CONTROL,
+      );
+      assert.equal(recordedQueries.length, queriesBeforeShard + 2);
+      assert.equal(digestCalls, 3);
+    } finally {
+      crypto.subtle.digest = originalDigest;
       if (originalCaches === undefined) {
         delete globalRef.caches;
       } else {
