@@ -2406,4 +2406,75 @@ describe('syncSeoHead description, Open Graph, and JSON-LD synchronization', () 
       ],
     );
   });
+
+  it('returns null description for search view and removes stale public meta description', () => {
+    assert.equal(
+      resolveCommunitySeoDescription({
+        activeNav: 'search',
+        siteName: 'dev社区',
+        activeTag: '',
+      }),
+      null,
+    );
+
+    const { doc, metas } = createMockDocument(
+      [{ rel: 'canonical', href: 'https://dev.example.com/' }],
+      [
+        {
+          name: 'description',
+          content: 'dev社区 - 面向开发者的技术交流、实践心得与动态分享社区。',
+        },
+        { name: 'robots', content: DEFAULT_INDEX_ROBOTS },
+      ],
+    );
+
+    syncSeoHead(
+      {
+        canonicalHref: null,
+        prevHref: null,
+        nextHref: null,
+        robots: NOINDEX_ROBOTS,
+        description: resolveCommunitySeoDescription({
+          activeNav: 'search',
+          siteName: 'dev社区',
+          activeTag: '',
+        }),
+      },
+      doc,
+    );
+
+    assert.equal(
+      metas.some((m) => m.name === 'description'),
+      false,
+      'stale meta[name="description"] should be removed on search view',
+    );
+    assert.equal(
+      metas.find((m) => m.name === 'robots')?.content,
+      NOINDEX_ROBOTS,
+    );
+  });
+
+  it('treats has, exclude, mentions, and domain as non-indexable in client SEO resolvers', () => {
+    for (const [field, value] of [
+      ['has', 'media'],
+      ['exclude', 'spam'],
+      ['mentions', 'alice'],
+      ['domain', 'github.com'],
+    ] as const) {
+      const opts = {
+        activeNav: 'feed' as const,
+        detailPostId: null,
+        viewingUserId: null,
+        [field]: value,
+        page: 2,
+        totalPages: 4,
+      };
+      assert.equal(resolveCanonicalPath(opts), '/');
+      assert.equal(resolveRobotsDirective(opts), NOINDEX_FOLLOW_ROBOTS);
+      assert.deepEqual(resolvePaginationLinks(opts), {
+        prevPath: null,
+        nextPath: null,
+      });
+    }
+  });
 });

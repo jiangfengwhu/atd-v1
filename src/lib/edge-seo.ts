@@ -2,6 +2,10 @@ import type { D1Database, Fetcher } from '@cloudflare/workers-types';
 import type { Context } from 'hono';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
 import {
+  hasNonIndexableFeedSearchParams,
+  NON_INDEXABLE_FEED_FILTER_PARAMS,
+} from '../../shared/feed-seo-filters';
+import {
   DEFAULT_SEO_HTML_LANG,
   DEFAULT_SEO_OG_LOCALE,
   getSeoLanguageMetadata,
@@ -669,26 +673,12 @@ export function parseHomeSeoQuery(searchParams: URLSearchParams): HomeSeoQuery {
   return { sort, page };
 }
 
-const NON_INDEXABLE_FEED_FILTER_PARAMS = [
-  'q',
-  'author',
-  'since',
-  'until',
-  'listId',
-  'lang',
-] as const;
+export { NON_INDEXABLE_FEED_FILTER_PARAMS };
 
 export function hasNonIndexableFeedQuery(
   searchParams: URLSearchParams,
 ): boolean {
-  for (const key of NON_INDEXABLE_FEED_FILTER_PARAMS) {
-    if (searchParams.getAll(key).some((value) => value.trim().length > 0)) {
-      return true;
-    }
-  }
-  return searchParams
-    .getAll('sort')
-    .some((value) => value.trim() === 'following');
+  return hasNonIndexableFeedSearchParams(searchParams);
 }
 
 export function resolveLegacyHomeTagRedirectUrl(reqUrl: URL): string | null {
@@ -1246,7 +1236,7 @@ export async function buildHomeSeoDocument(
       description,
       potentialAction: {
         '@type': 'SearchAction',
-        target: `${normalizedOrigin}/?q={search_term_string}`,
+        target: `${normalizedOrigin}/search?q={search_term_string}`,
         'query-input': 'required name=search_term_string',
       },
     },

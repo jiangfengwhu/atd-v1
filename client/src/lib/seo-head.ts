@@ -808,6 +808,7 @@ export function resolveCommunitySeoDescription(
   }
 
   if (
+    activeNav === 'search' ||
     activeNav === 'bookmarks' ||
     activeNav === 'notifications' ||
     activeNav === 'messages'

@@ -839,7 +839,7 @@ describe('edge-seo helpers', () => {
     assert.equal(doc.twitterCard, 'summary_large_image');
     assert.deepEqual(doc.jsonLd?.potentialAction, {
       '@type': 'SearchAction',
-      target: 'https://dev.example.com/?q={search_term_string}',
+      target: 'https://dev.example.com/search?q={search_term_string}',
       'query-input': 'required name=search_term_string',
     });
 
@@ -1424,9 +1424,17 @@ describe('edge-seo helpers', () => {
       'until=2026-05-31',
       'since=not-a-date',
       'until=2026-02-30',
+      'listId=list-1',
+      'lang=zh',
+      'has=media',
+      'exclude=spam',
+      'mentions=alice',
+      'domain=github.com',
+      'domain=github.com&page=2',
       'sort=following',
       'sort=hot&author=alice&page=2',
       'author=&author=alice',
+      'has=&has=image',
     ]) {
       assert.equal(
         hasNonIndexableFeedQuery(new URLSearchParams(query)),
@@ -1445,6 +1453,10 @@ describe('edge-seo helpers', () => {
       'author=%20%20',
       'since=',
       'until=%20',
+      'has=%20%20',
+      'exclude=',
+      'mentions=%20',
+      'domain=%20%20',
       'sort=invalid&page=0',
     ]) {
       assert.equal(
@@ -1480,6 +1492,12 @@ describe('edge-seo helpers', () => {
       'author=alice',
       'since=2026-05-01',
       'until=2026-05-31',
+      'listId=list-1',
+      'lang=en',
+      'has=media',
+      'exclude=test',
+      'mentions=alice',
+      'domain=github.com&page=2',
       'sort=following',
       'sort=following&page=2',
       'sort=hot&author=alice&page=2',
@@ -4384,6 +4402,34 @@ describe('SEO soft-404, canonical, JSON-LD, and external link hardening', () => 
       listCacheKey?.url,
       'https://dev.example.com/?sort=hot&page=2&__filtered=1&__seo_visitor=crawler',
     );
+
+    for (const [param, value] of [
+      ['has', 'media'],
+      ['exclude', 'spam'],
+      ['mentions', 'alice'],
+      ['domain', 'github.com'],
+    ] as const) {
+      const homeKey = buildEdgeSeoCacheKey(
+        new URL(`https://dev.example.com/?${param}=${value}&page=2`),
+        { kind: 'home' },
+        'crawler',
+      );
+      assert.equal(
+        homeKey?.url,
+        'https://dev.example.com/?page=2&__filtered=1&__seo_visitor=crawler',
+        `Expected filtered home cache key for ${param}`,
+      );
+      const topicKey = buildEdgeSeoCacheKey(
+        new URL(`https://dev.example.com/topics/AI?${param}=${value}&page=2`),
+        { kind: 'topic', tag: 'AI' },
+        'crawler',
+      );
+      assert.equal(
+        topicKey?.url,
+        'https://dev.example.com/topics/AI?page=2&__filtered=1&__seo_visitor=crawler',
+        `Expected filtered topic cache key for ${param}`,
+      );
+    }
   });
 
   it('keeps home WebSite JSON-LD url anchored at root origin on paginated and hot views and converges listId canonical', async () => {

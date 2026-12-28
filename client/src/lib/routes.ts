@@ -1,5 +1,9 @@
 import type * as React from 'react';
 import {
+  hasNonIndexableFeedFilterState,
+  NON_INDEXABLE_FEED_FILTER_PARAMS,
+} from '../../../shared/feed-seo-filters';
+import {
   isIndexableTopic,
   MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
   MIN_INDEXABLE_TOPIC_POSTS,
@@ -527,10 +531,7 @@ export function getBrowserUrlForView(
     return buildSearchBrowserUrl({
       query: feedOpts?.query,
       tab: feedOpts?.searchTab,
-      author: feedOpts?.author,
-      since: feedOpts?.since,
-      until: feedOpts?.until,
-      lang: feedOpts?.lang,
+      ...pickSearchFilterParams(feedOpts),
       sort: feedOpts?.sort,
       page: feedOpts?.page,
     });
@@ -553,10 +554,7 @@ export function getBrowserUrlForView(
     listId: feedOpts?.listId,
     sort: feedOpts?.sort,
     query: feedOpts?.query,
-    author: feedOpts?.author,
-    since: feedOpts?.since,
-    until: feedOpts?.until,
-    lang: feedOpts?.lang,
+    ...pickSearchFilterParams(feedOpts),
     page: feedOpts?.page,
   });
 }
@@ -572,9 +570,13 @@ export function buildCuratedListHref(listId: string): string {
 export const DEFAULT_INDEX_ROBOTS = 'index, follow, max-image-preview:large';
 export const NOINDEX_FOLLOW_ROBOTS = 'noindex, follow';
 export const NOINDEX_ROBOTS = 'noindex, nofollow';
-export { MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS, MIN_INDEXABLE_TOPIC_POSTS };
+export {
+  MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
+  MIN_INDEXABLE_TOPIC_POSTS,
+  NON_INDEXABLE_FEED_FILTER_PARAMS,
+};
 
-export interface CanonicalPathOptions {
+export interface CanonicalPathOptions extends SearchFilterParams {
   activeNav: ActiveNav;
   detailPostId: string | null;
   detailPostNotFound?: boolean;
@@ -591,10 +593,6 @@ export interface CanonicalPathOptions {
   activeTag?: string;
   listId?: string;
   query?: string;
-  author?: string;
-  since?: string;
-  until?: string;
-  lang?: string;
   sort?: FeedSort;
   page?: number;
   totalPages?: number;
@@ -638,16 +636,39 @@ function hasNonIndexableProfileFilter(options: CanonicalPathOptions): boolean {
 }
 
 function hasNonIndexableFeedFilter(options: CanonicalPathOptions): boolean {
-  return Boolean(
-    options.listId?.trim() ||
-      options.query?.trim() ||
-      options.author?.trim() ||
-      options.since?.trim() ||
-      options.until?.trim() ||
-      options.lang?.trim() ||
-      options.sort === 'following' ||
-      options.sort === 'hot',
-  );
+  return hasNonIndexableFeedFilterState(options, { includeHotSort: true });
+}
+
+export interface FeedNextPageHrefOptions extends SearchFilterParams {
+  activeNav: ActiveNav;
+  activeTag?: string;
+  listId?: string;
+  query?: string;
+  sort?: FeedSort;
+  hasMore: boolean;
+  baseOffset: number;
+  loadedCount: number;
+  pageSize: number;
+}
+
+export function buildFeedNextPageHref(
+  options: FeedNextPageHrefOptions,
+): string | null {
+  if (
+    options.activeNav !== 'feed' ||
+    !options.hasMore ||
+    hasNonIndexableFeedFilterState(options, { includeHotSort: true })
+  ) {
+    return null;
+  }
+  const nextPage =
+    Math.floor((options.baseOffset + options.loadedCount) / options.pageSize) +
+    1;
+  return buildFeedHref({
+    tag: options.activeTag,
+    sort: 'latest',
+    page: Math.max(2, nextPage),
+  });
 }
 
 function isNonIndexableNav(activeNav: ActiveNav): boolean {

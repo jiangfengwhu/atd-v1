@@ -132,7 +132,7 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     expect(homeLd['@type']).toBe('WebSite');
     expect(homeLd.potentialAction).toEqual({
       '@type': 'SearchAction',
-      target: 'http://127.0.0.1:8787/?q={search_term_string}',
+      target: 'http://127.0.0.1:8787/search?q={search_term_string}',
       'query-input': 'required name=search_term_string',
     });
 
@@ -1099,5 +1099,122 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
       'rel',
       'ugc nofollow noopener noreferrer',
     );
+  });
+
+  test('enforces shared feed SEO filter contract, /search crawl boundary, description cleanup, and hot-sort load-more button', async ({
+    request,
+    page,
+  }) => {
+    const suffix = Date.now().toString(36).slice(-5);
+    const topicTag = `筛选契约_${suffix}`;
+    await loginUser(
+      request,
+      makeEmail('seo-filter-contract'),
+      `契约作者_${suffix}`,
+    );
+
+    const createPostRes = await request.post('/api/posts', {
+      data: {
+        content: `共享筛选契约 E2E 验证帖子_${suffix} https://github.com/cloudflare/workers-sdk #${topicTag}`,
+        tags: [topicTag],
+      },
+    });
+    expect(createPostRes.status()).toBe(201);
+
+    // 1. Homepage WebSite JSON-LD SearchAction.target points to /search?q={search_term_string}
+    const homeRes = await request.get('/', {
+      headers: { 'User-Agent': CRAWLER_UA },
+    });
+    expect(homeRes.status()).toBe(200);
+    const homeHtml = await homeRes.text();
+    const homeLd = extractJsonLd(homeHtml);
+    expect(homeLd['@type']).toBe('WebSite');
+    expect(homeLd.potentialAction).toEqual({
+      '@type': 'SearchAction',
+      target: 'http://127.0.0.1:8787/search?q={search_term_string}',
+      'query-input': 'required name=search_term_string',
+    });
+
+    // 2. /robots.txt explicitly disallows /search
+    const robotsRes = await request.get('/robots.txt');
+    expect(robotsRes.status()).toBe(200);
+    const robotsBody = await robotsRes.text();
+    expect(robotsBody).toMatch(/^Disallow: \/search$/m);
+
+    // 3. Advanced feed filter params return noindex, follow, clean canonical, and no prev/next
+    for (const filteredPath of [
+      '/?has=media',
+      '/?exclude=test',
+      '/?mentions=alice',
+      '/?domain=github.com&page=2',
+      `/topics/${encodeURIComponent(topicTag)}?has=link&page=2`,
+      `/topics/${encodeURIComponent(topicTag)}?exclude=spam&page=2`,
+      `/topics/${encodeURIComponent(topicTag)}?mentions=alice&page=2`,
+      `/topics/${encodeURIComponent(topicTag)}?domain=github.com&page=2`,
+    ]) {
+      const filteredRes = await request.get(filteredPath, {
+        headers: { 'User-Agent': CRAWLER_UA },
+      });
+      expect(filteredRes.status()).toBe(200);
+      expect(filteredRes.headers()['x-robots-tag']).toBe('noindex, follow');
+      const filteredHtml = await filteredRes.text();
+      expect(filteredHtml).toContain(
+        '<meta name="robots" content="noindex, follow" />',
+      );
+      expect(filteredHtml).not.toContain('<link rel="prev"');
+      expect(filteredHtml).not.toContain('<link rel="next"');
+      const expectedCanonical = filteredPath.startsWith('/topics/')
+        ? `http://127.0.0.1:8787/topics/${encodeURIComponent(topicTag)}`
+        : 'http://127.0.0.1:8787/';
+      expect(filteredHtml).toContain(
+        `<link rel="canonical" href="${expectedCanonical}" />`,
+      );
+    }
+
+    // 4. /search returns noindex, nofollow on SSR and clears meta[name="description"] in browser SPA
+    const searchSsrRes = await request.get(`/search?q=${suffix}`, {
+      headers: { 'User-Agent': BROWSER_UA },
+    });
+    expect(searchSsrRes.status()).toBe(200);
+    expect(searchSsrRes.headers()['x-robots-tag']).toBe('noindex, nofollow');
+    const searchSsrHtml = await searchSsrRes.text();
+    expect(searchSsrHtml).toContain(
+      '<meta name="robots" content="noindex, nofollow" />',
+    );
+
+    await page.goto(`/search?q=${suffix}`, {
+      waitUntil: 'domcontentloaded',
+    });
+    await expect(
+      page.getByText(`共享筛选契约 E2E 验证帖子_${suffix}`).first(),
+    ).toBeVisible();
+    await expect(page.locator('meta[name="description"]')).toHaveCount(0);
+    await expect(page.locator('link[rel="canonical"]')).toHaveCount(0);
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
+      'content',
+      'noindex, nofollow',
+    );
+    await page.screenshot({
+      path: '/tmp/edge-seo-search-route.png',
+      fullPage: false,
+    });
+
+    // 5. Client SPA on /?sort=hot renders a button for loading more without <a rel="next">
+    await page.goto('/?sort=hot', {
+      waitUntil: 'domcontentloaded',
+    });
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
+      'content',
+      'noindex, follow',
+    );
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+      'href',
+      'http://127.0.0.1:8787/',
+    );
+    await expect(page.locator('a[rel="next"]')).toHaveCount(0);
+    await page.screenshot({
+      path: '/tmp/edge-seo-hot-sort.png',
+      fullPage: false,
+    });
   });
 });

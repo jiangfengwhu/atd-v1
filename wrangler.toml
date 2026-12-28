@@ -25,6 +25,7 @@ run_worker_first = [
   "/admin",
   "/admin/*",
   "/bookmarks",
+  "/search",
   "/notifications",
   "/messages",
   "/profile",
