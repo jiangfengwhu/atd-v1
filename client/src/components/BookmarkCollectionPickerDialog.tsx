@@ -1,15 +1,7 @@
-import { Check, FolderPlus, Loader2, Lock, Plus } from 'lucide-react';
+import { FolderPlus } from 'lucide-react';
 import * as React from 'react';
-import { Banner } from '@/components/ui/banner';
-import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
+import { MembershipPickerDialogBody } from '@/components/MembershipPickerDialogBody';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 import type { BookmarkCollectionItem } from '@/lib/api';
 import { ApiError } from '@/lib/apiClient';
 import {
@@ -19,10 +11,168 @@ import {
   removePostFromBookmarkCollection,
 } from '@/lib/feedApi';
 import { isLatestActiveRequest } from '@/lib/requestSeqGuard';
-import { cn } from '@/lib/utils';
 
 const MAX_COLLECTION_NAME_LENGTH = 30;
 const MAX_COLLECTIONS_PER_USER = 20;
+
+export type BookmarkCollectionMembershipItem = BookmarkCollectionItem & {
+  hasPost: boolean;
+};
+
+export interface BookmarkCollectionPickerDialogBodyProps {
+  postPreview?: string;
+  collections: BookmarkCollectionMembershipItem[];
+  loading: boolean;
+  error: string | null;
+  loadFailed?: boolean;
+  togglingId: string | null;
+  newName: string;
+  creating: boolean;
+  onNewNameChange: (value: string) => void;
+  onQuickCreate: (e: React.FormEvent) => void;
+  onToggleCollection: (item: BookmarkCollectionMembershipItem) => void;
+  onRetryLoad: () => void;
+}
+
+export function BookmarkCollectionPickerDialogBody({
+  postPreview,
+  collections,
+  loading,
+  error,
+  loadFailed,
+  togglingId,
+  newName,
+  creating,
+  onNewNameChange,
+  onQuickCreate,
+  onToggleCollection,
+  onRetryLoad,
+}: BookmarkCollectionPickerDialogBodyProps) {
+  const pickerItems = React.useMemo(
+    () => collections.map((item) => ({ ...item, isSelected: item.hasPost })),
+    [collections],
+  );
+
+  return (
+    <MembershipPickerDialogBody
+      headerIcon={<FolderPlus className="h-5 w-5" />}
+      title="整理到收藏夹"
+      description="一条收藏动态可同时归属多个私密收藏夹，移出收藏夹不会取消原动态的收藏状态。"
+      topSlot={
+        postPreview ? (
+          <p className="line-clamp-2 rounded-xl border border-line-subtle bg-surface-muted/70 px-3 py-2 text-xs text-ink-secondary">
+            {postPreview}
+          </p>
+        ) : undefined
+      }
+      items={pickerItems}
+      loading={loading}
+      error={error}
+      loadFailed={loadFailed}
+      togglingId={togglingId}
+      newItemName={newName}
+      creating={creating}
+      maxNameLength={MAX_COLLECTION_NAME_LENGTH}
+      maxItems={MAX_COLLECTIONS_PER_USER}
+      createPlaceholder="输入名称新建私密收藏夹并加入..."
+      loadErrorHint="请重试加载你的私密收藏夹，避免遗漏已有收藏夹或误判收藏夹上限"
+      emptyTitle="还没有创建任何收藏夹"
+      emptyDescription="在上方输入名称（如「AI」「前端」「架构」）即可快速新建并加入"
+      testIds={{
+        newNameInput: 'picker-new-collection-input',
+        createButton: 'picker-create-collection-btn',
+        errorState: 'picker-error-state',
+        retryButton: 'picker-retry-btn',
+        emptyState: 'picker-empty-state',
+        itemRow: (id) => `picker-collection-row-${id}`,
+      }}
+      onNewItemNameChange={onNewNameChange}
+      onQuickCreate={onQuickCreate}
+      onToggleItem={onToggleCollection}
+      onRetryLoad={onRetryLoad}
+      renderItemHeaderMeta={(item) => (
+        <span className="shrink-0 text-[11px] tabular-nums text-ink-muted">
+          {item.itemsCount} 条
+        </span>
+      )}
+      renderItemSubtext={(item) =>
+        item.description ? (
+          <p className="mt-0.5 truncate text-[11px] text-ink-muted">
+            {item.description}
+          </p>
+        ) : null
+      }
+      loadingContainerClassName="flex h-36 items-center justify-center"
+      loadingSpinnerClassName="h-5 w-5 animate-spin text-accent-text"
+      emptyContainerClassName="rounded-xl border border-dashed border-line-strong bg-surface-muted/50 px-4 py-8 text-center"
+      emptyTitleClassName="text-xs font-semibold text-ink-primary"
+      rowPaddingClassName="px-3"
+      selectedRowClassName="border-accent/40 bg-accent-soft/60 text-ink-primary"
+      unselectedRowClassName="border-line-subtle bg-surface hover:border-line-strong hover:bg-surface-muted/60"
+    />
+  );
+}
+
+export interface QuickCreateBookmarkCollectionDeps {
+  createCollection: (payload: {
+    name: string;
+  }) => Promise<{ collection: BookmarkCollectionItem }>;
+  addPost: (
+    collectionId: string,
+    postId: string,
+  ) => Promise<{
+    itemsCount: number;
+    autoBookmarked?: boolean;
+    bookmarksCount?: number;
+  }>;
+}
+
+export async function executeQuickCreateBookmarkCollection(params: {
+  name: string;
+  postId: string;
+  deps: QuickCreateBookmarkCollectionDeps;
+  onCreated: (item: BookmarkCollectionMembershipItem) => void;
+  onAdded: (
+    collection: BookmarkCollectionItem,
+    added: {
+      itemsCount: number;
+      autoBookmarked?: boolean;
+      bookmarksCount?: number;
+    },
+  ) => void;
+  onError: (message: string) => void;
+}): Promise<
+  | { ok: true; collection: BookmarkCollectionItem }
+  | { ok: false; stage: 'create' }
+  | { ok: false; stage: 'add'; collection: BookmarkCollectionItem }
+> {
+  const { name, postId, deps, onCreated, onAdded, onError } = params;
+  let createdCollection: BookmarkCollectionItem;
+  try {
+    const created = await deps.createCollection({ name });
+    createdCollection = created.collection;
+  } catch (err) {
+    onError(err instanceof ApiError ? err.message : '新建收藏夹失败');
+    return { ok: false, stage: 'create' };
+  }
+
+  onCreated({
+    ...createdCollection,
+    hasPost: false,
+  });
+
+  try {
+    const added = await deps.addPost(createdCollection.id, postId);
+    onAdded(createdCollection, added);
+    return { ok: true, collection: createdCollection };
+  } catch (err) {
+    const detail = err instanceof ApiError ? err.message : '加入动态失败';
+    onError(
+      `已创建收藏夹「${createdCollection.name}」，但加入当前动态失败（${detail}），可直接点击下方收藏夹重试`,
+    );
+    return { ok: false, stage: 'add', collection: createdCollection };
+  }
+}
 
 interface BookmarkCollectionPickerDialogProps {
   open: boolean;
@@ -47,10 +197,11 @@ export function BookmarkCollectionPickerDialog({
   onMembershipChanged,
 }: BookmarkCollectionPickerDialogProps) {
   const [collections, setCollections] = React.useState<
-    Array<BookmarkCollectionItem & { hasPost: boolean }>
+    BookmarkCollectionMembershipItem[]
   >([]);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = React.useState(false);
   const [togglingId, setTogglingId] = React.useState<string | null>(null);
   const [newName, setNewName] = React.useState('');
   const [creating, setCreating] = React.useState(false);
@@ -66,6 +217,7 @@ export function BookmarkCollectionPickerDialog({
     setCollections([]);
     setLoading(true);
     setError(null);
+    setLoadFailed(false);
     try {
       const res = await getBookmarkCollectionMemberships(targetPostId);
       if (
@@ -88,6 +240,7 @@ export function BookmarkCollectionPickerDialog({
       ) {
         return;
       }
+      setLoadFailed(true);
       setError(err instanceof ApiError ? err.message : '加载收藏夹失败');
       setCollections([]);
     } finally {
@@ -115,13 +268,12 @@ export function BookmarkCollectionPickerDialog({
     loadRequestSeqRef.current += 1;
     setCollections([]);
     setError(null);
+    setLoadFailed(false);
     setLoading(false);
     setTogglingId(null);
   }, [open, postId, loadMemberships]);
 
-  const handleToggle = async (
-    item: BookmarkCollectionItem & { hasPost: boolean },
-  ) => {
+  const handleToggle = async (item: BookmarkCollectionMembershipItem) => {
     if (!postId || togglingId || creating) return;
     setTogglingId(item.id);
     setError(null);
@@ -165,32 +317,64 @@ export function BookmarkCollectionPickerDialog({
   const handleQuickCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = newName.trim();
-    if (!postId || !trimmed || creating || togglingId) return;
+    if (
+      !postId ||
+      !trimmed ||
+      creating ||
+      togglingId ||
+      (loadFailed && collections.length === 0) ||
+      collections.length >= MAX_COLLECTIONS_PER_USER
+    ) {
+      return;
+    }
+    const targetPostId = postId;
+    const snapshotCollections = collections;
     setCreating(true);
     setError(null);
     try {
-      const created = await createBookmarkCollection({ name: trimmed });
-      const added = await addPostToBookmarkCollection(
-        created.collection.id,
-        postId,
-      );
-      const nextItem: BookmarkCollectionItem & { hasPost: boolean } = {
-        ...created.collection,
-        itemsCount: added.itemsCount,
-        hasPost: true,
-      };
-      const nextCollections = [nextItem, ...collections];
-      setCollections(nextCollections);
-      setNewName('');
-      onMembershipChanged?.(
-        postId,
-        nextCollections.filter((c) => c.hasPost).map((c) => c.id),
-        added.autoBookmarked,
-        added.bookmarksCount,
-      );
-      onToast?.(`已创建收藏夹「${created.collection.name}」并加入`);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : '新建收藏夹失败');
+      await executeQuickCreateBookmarkCollection({
+        name: trimmed,
+        postId: targetPostId,
+        deps: {
+          createCollection: createBookmarkCollection,
+          addPost: addPostToBookmarkCollection,
+        },
+        onCreated: (initialItem) => {
+          setCollections((prev) => [initialItem, ...prev]);
+          setNewName('');
+        },
+        onAdded: (createdCollection, added) => {
+          const nextCollections = [
+            {
+              ...createdCollection,
+              itemsCount: added.itemsCount,
+              hasPost: true,
+            },
+            ...snapshotCollections,
+          ];
+          setCollections((prev) =>
+            prev.map((item) =>
+              item.id === createdCollection.id
+                ? {
+                    ...item,
+                    itemsCount: added.itemsCount,
+                    hasPost: true,
+                  }
+                : item,
+            ),
+          );
+          onMembershipChanged?.(
+            targetPostId,
+            nextCollections.filter((c) => c.hasPost).map((c) => c.id),
+            added.autoBookmarked,
+            added.bookmarksCount,
+          );
+          onToast?.(`已创建收藏夹「${createdCollection.name}」并加入`);
+        },
+        onError: (message) => {
+          setError(message);
+        },
+      });
     } finally {
       setCreating(false);
     }
@@ -202,130 +386,22 @@ export function BookmarkCollectionPickerDialog({
         data-testid="bookmark-collection-picker-dialog"
         className="max-w-md p-6"
       >
-        <div className="space-y-4">
-          <div className="flex items-start gap-3 pr-6">
-            <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
-              <FolderPlus className="h-5 w-5" />
-            </div>
-            <DialogHeader className="min-w-0 flex-1 space-y-1">
-              <DialogTitle>整理到收藏夹</DialogTitle>
-              <DialogDescription>
-                一条收藏动态可同时归属多个私密收藏夹，移出收藏夹不会取消原动态的收藏状态。
-              </DialogDescription>
-            </DialogHeader>
-          </div>
-
-          {postPreview && (
-            <p className="line-clamp-2 rounded-xl border border-line-subtle bg-surface-muted/70 px-3 py-2 text-xs text-ink-secondary">
-              {postPreview}
-            </p>
-          )}
-
-          {error && <Banner variant="danger">{error}</Banner>}
-
-          <form
-            onSubmit={handleQuickCreate}
-            className="flex items-center gap-2"
-          >
-            <Input
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              maxLength={MAX_COLLECTION_NAME_LENGTH}
-              placeholder="输入名称新建私密收藏夹并加入..."
-              data-testid="picker-new-collection-input"
-              disabled={
-                creating || collections.length >= MAX_COLLECTIONS_PER_USER
-              }
-              className="h-9 flex-1 text-xs"
-            />
-            <Button
-              type="submit"
-              variant="gradient"
-              size="sm"
-              data-testid="picker-create-collection-btn"
-              disabled={
-                creating ||
-                !newName.trim() ||
-                collections.length >= MAX_COLLECTIONS_PER_USER
-              }
-              className="h-9 shrink-0 px-3"
-            >
-              {creating ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Plus className="h-3.5 w-3.5" />
-              )}
-              新建并加入
-            </Button>
-          </form>
-
-          {loading ? (
-            <div className="flex h-36 items-center justify-center">
-              <Loader2 className="h-5 w-5 animate-spin text-accent-text" />
-            </div>
-          ) : collections.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-line-strong bg-surface-muted/50 px-4 py-8 text-center">
-              <p className="text-xs font-semibold text-ink-primary">
-                还没有创建任何收藏夹
-              </p>
-              <p className="mt-1 text-[11px] text-ink-muted">
-                在上方输入名称（如「AI」「前端」「架构」）即可快速新建并加入
-              </p>
-            </div>
-          ) : (
-            <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
-              {collections.map((item) => {
-                const isBusy = togglingId === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    data-testid={`picker-collection-row-${item.id}`}
-                    disabled={isBusy || creating}
-                    onClick={() => void handleToggle(item)}
-                    className={cn(
-                      'flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition',
-                      item.hasPost
-                        ? 'border-accent/40 bg-accent-soft/60 text-ink-primary'
-                        : 'border-line-subtle bg-surface hover:border-line-strong hover:bg-surface-muted/60',
-                    )}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <Lock className="h-3 w-3 shrink-0 text-ink-muted" />
-                        <span className="truncate text-sm font-semibold text-ink-primary">
-                          {item.name}
-                        </span>
-                        <span className="shrink-0 text-[11px] tabular-nums text-ink-muted">
-                          {item.itemsCount} 条
-                        </span>
-                      </div>
-                      {item.description && (
-                        <p className="mt-0.5 truncate text-[11px] text-ink-muted">
-                          {item.description}
-                        </p>
-                      )}
-                    </div>
-                    <span
-                      className={cn(
-                        'flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition',
-                        item.hasPost
-                          ? 'border-accent bg-accent text-accent-foreground'
-                          : 'border-line-strong bg-surface',
-                      )}
-                    >
-                      {isBusy ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : item.hasPost ? (
-                        <Check className="h-3.5 w-3.5" />
-                      ) : null}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        <BookmarkCollectionPickerDialogBody
+          postPreview={postPreview}
+          collections={collections}
+          loading={loading}
+          error={error}
+          loadFailed={loadFailed}
+          togglingId={togglingId}
+          newName={newName}
+          creating={creating}
+          onNewNameChange={setNewName}
+          onQuickCreate={(e) => void handleQuickCreate(e)}
+          onToggleCollection={(item) => void handleToggle(item)}
+          onRetryLoad={() => {
+            if (postId) void loadMemberships(postId);
+          }}
+        />
       </DialogContent>
     </Dialog>
   );

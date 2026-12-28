@@ -9,6 +9,12 @@ import {
   formatAddToListMembershipToast,
   type UserListMembershipItem,
 } from '@/components/AddToListDialog';
+import {
+  type BookmarkCollectionMembershipItem,
+  BookmarkCollectionPickerDialogBody,
+  type BookmarkCollectionPickerDialogBodyProps,
+  executeQuickCreateBookmarkCollection,
+} from '@/components/BookmarkCollectionPickerDialog';
 import { FollowingFeedFilterStatusBar } from '@/components/FollowingFeedFilterStatusBar';
 import {
   DEFAULT_LIST_FORM_VALUES,
@@ -17,7 +23,8 @@ import {
   type UserListFormValues,
 } from '@/components/UserListsManagerDialog';
 import { Dialog } from '@/components/ui/dialog';
-import type { UserListItem } from '@/lib/api';
+import type { BookmarkCollectionItem, UserListItem } from '@/lib/api';
+import { ApiError } from '@/lib/apiClient';
 import {
   getUserListRepliesPolicyShortLabel,
   USER_LIST_REPLIES_POLICY_OPTIONS,
@@ -405,5 +412,290 @@ describe('UserListForm shared component & normalizeUserListForm', () => {
     assert.match(editHtml, /列表名称（1-30 个字符，例如：前端开发、核心好友）/);
     assert.match(editHtml, /简介（可选，最多 120 个字符）/);
     assert.match(editHtml, /保存/);
+  });
+});
+
+const baseCollection: BookmarkCollectionItem = {
+  id: 'col-1',
+  ownerId: 'user-1',
+  name: '前端架构',
+  description: '工程化与性能优化',
+  itemsCount: 3,
+  createdAt: '2026-12-25T00:00:00.000Z',
+  updatedAt: '2026-12-25T00:00:00.000Z',
+};
+
+function makeBookmarkPickerBodyProps(
+  overrides: Partial<BookmarkCollectionPickerDialogBodyProps> = {},
+): BookmarkCollectionPickerDialogBodyProps {
+  return {
+    postPreview: '一条值得收藏的技术动态',
+    collections: [],
+    loading: false,
+    error: null,
+    loadFailed: false,
+    togglingId: null,
+    newName: '',
+    creating: false,
+    onNewNameChange: () => {},
+    onQuickCreate: () => {},
+    onToggleCollection: () => {},
+    onRetryLoad: () => {},
+    ...overrides,
+  };
+}
+
+function renderBookmarkPickerBody(
+  overrides: Partial<BookmarkCollectionPickerDialogBodyProps> = {},
+): string {
+  return renderToStaticMarkup(
+    React.createElement(
+      Dialog,
+      { open: true },
+      React.createElement(
+        BookmarkCollectionPickerDialogBody,
+        makeBookmarkPickerBodyProps(overrides),
+      ),
+    ),
+  );
+}
+
+describe('BookmarkCollectionPickerDialogBody shared skeleton parity & a11y', () => {
+  it('renders load-failure retry card and disables quick-create controls instead of falling back to empty state', () => {
+    const html = renderBookmarkPickerBody({
+      collections: [],
+      loading: false,
+      error: '加载收藏夹失败，请重试',
+      loadFailed: true,
+      newName: 'AI',
+    });
+
+    assert.match(html, /data-testid="picker-error-state"/);
+    assert.match(html, /加载收藏夹失败，请重试/);
+    assert.match(html, /data-testid="picker-retry-btn"/);
+    assert.match(html, /重新加载/);
+    assert.doesNotMatch(html, /data-testid="picker-empty-state"/);
+    assert.doesNotMatch(html, /还没有创建任何收藏夹/);
+    assert.match(
+      html,
+      /data-testid="picker-new-collection-input"[^>]*disabled=""|disabled=""[^>]*data-testid="picker-new-collection-input"/,
+    );
+    assert.match(
+      html,
+      /data-testid="picker-create-collection-btn"[^>]*disabled=""|disabled=""[^>]*data-testid="picker-create-collection-btn"/,
+    );
+  });
+
+  it('renders empty state only when load succeeded with zero collections', () => {
+    const html = renderBookmarkPickerBody({
+      collections: [],
+      loading: false,
+      error: null,
+      loadFailed: false,
+    });
+
+    assert.match(html, /data-testid="picker-empty-state"/);
+    assert.match(html, /还没有创建任何收藏夹/);
+    assert.doesNotMatch(html, /data-testid="picker-error-state"/);
+    assert.doesNotMatch(html, /data-testid="picker-retry-btn"/);
+  });
+
+  it('disables quick-create input and button when collection count reaches limit 20', () => {
+    const twentyCollections: BookmarkCollectionMembershipItem[] = Array.from(
+      { length: 20 },
+      (_, idx) => ({
+        ...baseCollection,
+        id: `col-${idx + 1}`,
+        name: `收藏夹 ${idx + 1}`,
+        hasPost: idx === 0,
+      }),
+    );
+
+    const html = renderBookmarkPickerBody({
+      collections: twentyCollections,
+      newName: '第21个',
+    });
+
+    assert.match(
+      html,
+      /data-testid="picker-new-collection-input"[^>]*disabled=""|disabled=""[^>]*data-testid="picker-new-collection-input"/,
+    );
+    assert.match(
+      html,
+      /data-testid="picker-create-collection-btn"[^>]*disabled=""|disabled=""[^>]*data-testid="picker-create-collection-btn"/,
+    );
+  });
+
+  it('sets aria-pressed on collection rows and disables all rows while toggling any single row', () => {
+    const collections: BookmarkCollectionMembershipItem[] = [
+      { ...baseCollection, id: 'col-a', name: '收藏夹A', hasPost: true },
+      { ...baseCollection, id: 'col-b', name: '收藏夹B', hasPost: false },
+    ];
+
+    const idleHtml = renderBookmarkPickerBody({
+      collections,
+      togglingId: null,
+    });
+
+    const rowAMatch = idleHtml.match(
+      /<button[^>]*data-testid="picker-collection-row-col-a"[^>]*>/,
+    );
+    const rowBMatch = idleHtml.match(
+      /<button[^>]*data-testid="picker-collection-row-col-b"[^>]*>/,
+    );
+    assert.ok(rowAMatch, 'expected row A button');
+    assert.ok(rowBMatch, 'expected row B button');
+    assert.match(rowAMatch[0], /aria-pressed="true"/);
+    assert.match(rowAMatch[0], /border-accent\/40/);
+    assert.doesNotMatch(rowAMatch[0], /\bdisabled=""/);
+    assert.match(rowBMatch[0], /aria-pressed="false"/);
+    assert.doesNotMatch(rowBMatch[0], /\bdisabled=""/);
+
+    // When toggling col-a, BOTH col-a and col-b must be disabled
+    const togglingHtml = renderBookmarkPickerBody({
+      collections,
+      togglingId: 'col-a',
+    });
+    const togglingRowA = togglingHtml.match(
+      /<button[^>]*data-testid="picker-collection-row-col-a"[^>]*>/,
+    );
+    const togglingRowB = togglingHtml.match(
+      /<button[^>]*data-testid="picker-collection-row-col-b"[^>]*>/,
+    );
+    assert.ok(togglingRowA);
+    assert.ok(togglingRowB);
+    assert.match(togglingRowA[0], /\bdisabled=""/);
+    assert.match(togglingRowB[0], /\bdisabled=""/);
+  });
+});
+
+describe('executeQuickCreateBookmarkCollection two-phase error recovery', () => {
+  it('backfills newly created collection with hasPost=false and surfaces retry hint when addPost fails', async () => {
+    const createdItems: BookmarkCollectionMembershipItem[] = [];
+    const addedCalls: string[] = [];
+    const errors: string[] = [];
+
+    const newCollection: BookmarkCollectionItem = {
+      ...baseCollection,
+      id: 'col-new',
+      name: 'AI 论文',
+      itemsCount: 0,
+    };
+
+    const result = await executeQuickCreateBookmarkCollection({
+      name: 'AI 论文',
+      postId: 'post-99',
+      deps: {
+        createCollection: async () => ({ collection: newCollection }),
+        addPost: async () => {
+          throw new ApiError(500, '数据库连接超时');
+        },
+      },
+      onCreated: (item) => {
+        createdItems.push(item);
+      },
+      onAdded: (col) => {
+        addedCalls.push(col.id);
+      },
+      onError: (msg) => {
+        errors.push(msg);
+      },
+    });
+
+    assert.deepEqual(result, {
+      ok: false,
+      stage: 'add',
+      collection: newCollection,
+    });
+    assert.equal(createdItems.length, 1);
+    assert.equal(createdItems[0].id, 'col-new');
+    assert.equal(createdItems[0].hasPost, false);
+    assert.deepEqual(addedCalls, []);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], /已创建收藏夹「AI 论文」/);
+    assert.match(errors[0], /数据库连接超时/);
+    assert.match(errors[0], /重试/);
+  });
+
+  it('reports create error without backfilling when createCollection itself fails', async () => {
+    const createdItems: BookmarkCollectionMembershipItem[] = [];
+    const errors: string[] = [];
+
+    const result = await executeQuickCreateBookmarkCollection({
+      name: '重复收藏夹',
+      postId: 'post-99',
+      deps: {
+        createCollection: async () => {
+          throw new ApiError(409, '收藏夹名称已存在');
+        },
+        addPost: async () => {
+          throw new Error('should not be called');
+        },
+      },
+      onCreated: (item) => {
+        createdItems.push(item);
+      },
+      onAdded: () => {},
+      onError: (msg) => {
+        errors.push(msg);
+      },
+    });
+
+    assert.deepEqual(result, { ok: false, stage: 'create' });
+    assert.deepEqual(createdItems, []);
+    assert.deepEqual(errors, ['收藏夹名称已存在']);
+  });
+
+  it('completes both phases and passes added metadata on success', async () => {
+    const createdItems: BookmarkCollectionMembershipItem[] = [];
+    const addedEvents: Array<{
+      id: string;
+      itemsCount: number;
+      autoBookmarked?: boolean;
+      bookmarksCount?: number;
+    }> = [];
+    const errors: string[] = [];
+
+    const newCollection: BookmarkCollectionItem = {
+      ...baseCollection,
+      id: 'col-ok',
+      name: '系统设计',
+      itemsCount: 0,
+    };
+
+    const result = await executeQuickCreateBookmarkCollection({
+      name: '系统设计',
+      postId: 'post-99',
+      deps: {
+        createCollection: async () => ({ collection: newCollection }),
+        addPost: async () => ({
+          itemsCount: 1,
+          autoBookmarked: true,
+          bookmarksCount: 7,
+        }),
+      },
+      onCreated: (item) => {
+        createdItems.push(item);
+      },
+      onAdded: (col, added) => {
+        addedEvents.push({ id: col.id, ...added });
+      },
+      onError: (msg) => {
+        errors.push(msg);
+      },
+    });
+
+    assert.deepEqual(result, { ok: true, collection: newCollection });
+    assert.equal(createdItems.length, 1);
+    assert.equal(createdItems[0].hasPost, false);
+    assert.deepEqual(addedEvents, [
+      {
+        id: 'col-ok',
+        itemsCount: 1,
+        autoBookmarked: true,
+        bookmarksCount: 7,
+      },
+    ]);
+    assert.deepEqual(errors, []);
   });
 });
