@@ -10,7 +10,11 @@ import {
   validateStructuredFilterDates,
 } from '@/components/FeedFilterPanel';
 import { FeedSearchBox } from '@/components/FeedSearchBox';
-import { SearchSuggestionsDropdown } from '@/components/SearchSuggestionsDropdown';
+import {
+  getSearchCriteriaBadges,
+  getSearchSuggestionOptionId,
+  SearchSuggestionsDropdown,
+} from '@/components/SearchSuggestionsDropdown';
 import { createSearchDraftStore } from '@/lib/searchDraftStore';
 
 describe('FeedFilterPanel alias normalization & content type toggle', () => {
@@ -233,5 +237,191 @@ describe('FeedSearchBox and SearchSuggestionsDropdown natural language copy', ()
 
     assert.match(html, /动态、用户、话题、公开列表与关注包/);
     assert.doesNotMatch(html, /from:作者|lang:en|#话题/);
+  });
+
+  it('renders WAI-ARIA combobox attributes and updated global aria-label on FeedSearchBox', () => {
+    const draftStore = createSearchDraftStore('');
+    const html = renderToStaticMarkup(
+      React.createElement(FeedSearchBox, {
+        variant: 'desktop',
+        draftStore,
+        activeQuery: '',
+        authorFilter: '',
+        sinceFilter: '',
+        untilFilter: '',
+        langFilter: '',
+        isAuthenticated: true,
+        onSearchSubmit: () => {},
+        onClearSearch: () => {},
+        onClearActiveQueryOnEmpty: () => {},
+        onApplyStructuredFilters: () => {},
+      }),
+    );
+
+    assert.match(html, /role="combobox"/);
+    assert.match(html, /aria-autocomplete="list"/);
+    assert.match(html, /aria-haspopup="listbox"/);
+    assert.match(html, /aria-expanded="false"/);
+    assert.match(html, /aria-label="全局搜索动态、用户、话题与列表"/);
+    assert.doesNotMatch(html, /aria-label="搜索动态"/);
+  });
+});
+
+describe('SearchSuggestionsDropdown ARIA structure and full criteria badges', () => {
+  it('computes all 8 criteria badges including has multi-value/media alias, exclude, mentions, and domain', () => {
+    const badges = getSearchCriteriaBadges({
+      query: 'Cloudflare',
+      author: 'me',
+      since: '2026-05-01',
+      until: '2026-05-31',
+      lang: 'all',
+      has: 'media, image, link, poll',
+      exclude: '广告',
+      mentions: 'me',
+      domain: 'github.com',
+    });
+
+    assert.deepEqual(badges, [
+      '含图',
+      '含链接',
+      '含投票',
+      '作者:我自己',
+      '排除:广告',
+      '提及:我自己',
+      '域名:github.com',
+      '起始:2026-05-01',
+      '截止:2026-05-31',
+      '语言:全部语言',
+    ]);
+
+    const namedMentionsBadges = getSearchCriteriaBadges({
+      query: '',
+      author: 'alice',
+      since: '',
+      until: '',
+      lang: '',
+      has: 'video',
+      exclude: '',
+      mentions: 'bob',
+      domain: '',
+    });
+    assert.deepEqual(namedMentionsBadges, [
+      '类型:video',
+      '作者:alice',
+      '提及:bob',
+    ]);
+  });
+
+  it('keeps non-option action buttons outside role="listbox" and assigns deterministic option IDs across all 4 groups', () => {
+    const listboxId = 'test-search-listbox';
+    const html = renderToStaticMarkup(
+      React.createElement(SearchSuggestionsDropdown, {
+        open: true,
+        listboxId,
+        searchInput: '',
+        savedSearches: [
+          {
+            id: 'saved-1',
+            query: 'Workers',
+            author: 'me',
+            since: '2026-05-01',
+            until: '',
+            lang: 'en',
+            has: 'media,link',
+            exclude: 'spam',
+            mentions: 'me',
+            domain: 'github.com',
+            label: 'Workers 精选',
+            normalizedKey: 'k1',
+            createdAt: '2026-05-01T00:00:00Z',
+            updatedAt: '2026-05-01T00:00:00Z',
+          },
+        ],
+        recentSearches: [
+          {
+            query: 'Hono',
+            author: '',
+            since: '',
+            until: '',
+            lang: '',
+            has: 'poll',
+            exclude: '推广',
+            mentions: 'alice',
+            domain: 'hono.dev',
+            normalizedKey: 'k2',
+            updatedAt: 1,
+          },
+        ],
+        suggestedUsers: [
+          {
+            id: 'u1',
+            nickname: 'CloudflareDev',
+            avatarSeed: 'seed',
+            avatarUrl: '',
+            bio: 'Workers fan',
+            isPrivate: false,
+            isOfficial: false,
+            isSelf: false,
+            isFollowing: false,
+            hasRequestedFollow: false,
+            followsYou: false,
+            followersCount: 12,
+          },
+        ],
+        suggestedTopics: [
+          { tag: 'workers', postsCount: 5, heatScore: 10, isFollowing: false },
+        ],
+        activeIndex: 2,
+        canSaveCurrentSearch: true,
+        isCurrentSearchSaved: false,
+        onToggleSaveCurrentSearch: () => {},
+        onSelectSavedSearch: () => {},
+        onDeleteSavedSearch: () => {},
+        onSelectRecentSearch: () => {},
+        onRemoveRecentSearch: () => {},
+        onClearRecentSearches: () => {},
+        isAuthenticated: true,
+      }),
+    );
+
+    // Deterministic unique IDs for all 4 groups (flatIndex 0..3)
+    for (let i = 0; i < 4; i++) {
+      const expectedId = getSearchSuggestionOptionId(listboxId, i);
+      const selected = i === 2 ? 'true' : 'false';
+      assert.match(
+        html,
+        new RegExp(
+          `id="${expectedId}"[^>]*role="option"[^>]*aria-selected="${selected}"`,
+        ),
+      );
+    }
+
+    // Full criteria badges rendered in markup
+    assert.match(html, />含图</);
+    assert.match(html, />含链接</);
+    assert.match(html, />含投票</);
+    assert.match(html, />排除:spam</);
+    assert.match(html, />排除:推广</);
+    assert.match(html, />提及:我自己</);
+    assert.match(html, />提及:alice</);
+    assert.match(html, />域名:github\.com</);
+    assert.match(html, />域名:hono\.dev</);
+
+    // Non-option actions ("保存当前搜索" and "清空最近搜索") must be OUTSIDE role="listbox"
+    const listboxStart = html.indexOf(`id="${listboxId}" role="listbox"`);
+    assert.ok(listboxStart > 0, 'listbox container should be rendered');
+    const saveIdx = html.indexOf('保存当前搜索');
+    assert.ok(
+      saveIdx >= 0 && saveIdx < listboxStart,
+      '保存当前搜索 should appear before role="listbox"',
+    );
+    const clearRecentIdx = html.indexOf('aria-label="清空最近搜索"');
+    const lastOptionIdx = html.indexOf(
+      `id="${getSearchSuggestionOptionId(listboxId, 3)}"`,
+    );
+    assert.ok(
+      clearRecentIdx > lastOptionIdx,
+      '清空最近搜索 should appear in footer outside role="listbox"',
+    );
   });
 });

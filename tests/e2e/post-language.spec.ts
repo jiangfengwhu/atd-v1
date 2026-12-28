@@ -245,7 +245,7 @@ test.describe('Post language tagging, structured filter, and preferred reading l
 
     // 9. Keyword search recalls non-preferred Japanese post by default (no need to change account settings)
     const desktopInput = page.locator(
-      'aside[aria-label="发现导航"] input[aria-label="搜索动态"]',
+      'aside[aria-label="发现导航"] input[aria-label="全局搜索动态、用户、话题与列表"]',
     );
     await desktopInput.fill(runTag);
     await desktopInput.press('Enter');

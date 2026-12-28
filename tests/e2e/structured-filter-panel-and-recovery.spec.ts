@@ -115,7 +115,7 @@ test.describe('Structured filter panel, error recovery, empty states, and sort h
     // Combine with keyword and topic tag, then verify sort links preserve all params
     const searchInput = page
       .locator('aside[aria-label="发现导航"]')
-      .getByLabel('搜索动态');
+      .getByLabel('全局搜索动态、用户、话题与列表');
     await searchInput.fill(`结构化筛选命中_${suffix}`);
     await searchInput.press('Enter');
     await expect(page).toHaveURL(
