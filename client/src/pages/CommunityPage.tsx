@@ -183,6 +183,7 @@ import {
   isThreadMuteSafetyAction,
   useSafetySync,
 } from '@/lib/safetySync';
+import { createSavedSearchesStore } from '@/lib/savedSearchesStore';
 import { createSearchDraftStore } from '@/lib/searchDraftStore';
 import {
   clearRecentSearches,
@@ -429,6 +430,10 @@ export function CommunityPage() {
   const searchDraftStore = React.useMemo(
     () => createSearchDraftStore(initialRoute.query),
     [initialRoute.query],
+  );
+  const savedSearchesStore = React.useMemo(
+    () => createSavedSearchesStore(),
+    [],
   );
   const [activeQuery, setActiveQuery] = React.useState(initialRoute.query);
   const [searchTab, setSearchTab] = React.useState<SearchTab>(
@@ -989,23 +994,68 @@ export function CommunityPage() {
     triggerRef: listMenuTriggerRef,
   });
 
+  const unreadSummarySeqRef = React.useRef(0);
+  const userHydrationSeqRef = React.useRef(0);
+  const accountsLoadedUserIdRef = React.useRef<string | null>(null);
+  const accountsInFlightUserIdRef = React.useRef<string | null>(null);
+  const accountsReqSeqRef = React.useRef(0);
+  const userListsLoadedUserIdRef = React.useRef<string | null>(null);
+  const userListsInFlightUserIdRef = React.useRef<string | null>(null);
+  const userListsReqSeqRef = React.useRef(0);
+  const savedSearchesLoadedUserIdRef = React.useRef<string | null>(null);
+  const savedSearchesInFlightUserIdRef = React.useRef<string | null>(null);
+  const savedSearchesReqSeqRef = React.useRef(0);
+
   const loadUserLists = React.useCallback(async () => {
-    if (!userRef.current) {
+    const targetUserId = userRef.current?.id ?? null;
+    if (!targetUserId) {
+      userListsLoadedUserIdRef.current = null;
+      userListsInFlightUserIdRef.current = null;
       setUserLists([]);
       setSubscribedLists([]);
+      setUserListsLoading(false);
       return;
     }
+    const hydrationSeq = userHydrationSeqRef.current;
+    const reqSeq = ++userListsReqSeqRef.current;
+    userListsInFlightUserIdRef.current = targetUserId;
     setUserListsLoading(true);
     try {
       const res = await listUserLists();
+      if (
+        hydrationSeq !== userHydrationSeqRef.current ||
+        reqSeq !== userListsReqSeqRef.current ||
+        userRef.current?.id !== targetUserId
+      ) {
+        return;
+      }
+      userListsLoadedUserIdRef.current = targetUserId;
       setUserLists(res.lists);
       setSubscribedLists(res.subscribedLists ?? []);
     } catch {
       // Ignore transient list fetch errors
     } finally {
-      setUserListsLoading(false);
+      if (reqSeq === userListsReqSeqRef.current) {
+        userListsInFlightUserIdRef.current = null;
+        setUserListsLoading(false);
+      }
     }
   }, []);
+
+  React.useEffect(() => {
+    const uid = user?.id ?? null;
+    if (!uid) return;
+    const needsUserLists =
+      activeNav === 'feed' || Boolean(activeListId) || listMenuOpen;
+    if (!needsUserLists) return;
+    if (
+      userListsLoadedUserIdRef.current === uid ||
+      userListsInFlightUserIdRef.current === uid
+    ) {
+      return;
+    }
+    void loadUserLists();
+  }, [user?.id, activeNav, activeListId, listMenuOpen, loadUserLists]);
 
   const activeList = React.useMemo(
     () =>
@@ -1118,9 +1168,6 @@ export function CommunityPage() {
     [pinningListId, showToast],
   );
 
-  const unreadSummarySeqRef = React.useRef(0);
-  const userHydrationSeqRef = React.useRef(0);
-
   const loadUnreadSummary = React.useCallback(
     async (loggedInUser: UserProfile | null) => {
       const seq = ++unreadSummarySeqRef.current;
@@ -1144,80 +1191,127 @@ export function CommunityPage() {
   const hydrateAuthenticatedUserData = React.useCallback(
     async (loggedInUser: UserProfile | null, existingSeq?: number) => {
       const seq = existingSeq ?? ++userHydrationSeqRef.current;
-      unreadSummarySeqRef.current += 1;
+      const unreadSeq = ++unreadSummarySeqRef.current;
       if (!loggedInUser) {
+        userListsLoadedUserIdRef.current = null;
+        userListsInFlightUserIdRef.current = null;
+        savedSearchesLoadedUserIdRef.current = null;
+        savedSearchesInFlightUserIdRef.current = null;
         setMessagesUnread(0);
         setNotificationsUnread(0);
         setUserLists([]);
         setSubscribedLists([]);
         setUserListsLoading(false);
-        setSavedSearches([]);
-        setSavedSearchesError(null);
-        setSavedSearchesLoading(false);
+        savedSearchesStore.reset();
         return;
       }
-      const [unreadRes, listsRes, savedRes] = await Promise.allSettled([
-        getUnreadCount(),
-        listUserLists(),
-        listSavedSearches(),
-      ]);
-      if (seq !== userHydrationSeqRef.current) return;
-      if (unreadRes.status === 'fulfilled') {
-        setNotificationsUnread(unreadRes.value.notificationsUnread);
-        setMessagesUnread(unreadRes.value.messagesUnread);
+      try {
+        const unreadRes = await getUnreadCount();
+        if (
+          seq !== userHydrationSeqRef.current ||
+          unreadSeq !== unreadSummarySeqRef.current
+        ) {
+          return;
+        }
+        setNotificationsUnread(unreadRes.notificationsUnread);
+        setMessagesUnread(unreadRes.messagesUnread);
+      } catch {
+        // Ignore transient unread summary failures
       }
-      if (listsRes.status === 'fulfilled') {
-        setUserLists(listsRes.value.lists);
-        setSubscribedLists(listsRes.value.subscribedLists ?? []);
-      }
-      setUserListsLoading(false);
-      if (savedRes.status === 'fulfilled') {
-        setSavedSearches(savedRes.value.savedSearches);
-        setSavedSearchesError(null);
-      } else {
-        const err = savedRes.reason;
-        setSavedSearchesError(
-          err instanceof ApiError
-            ? err.message
-            : '加载已保存搜索失败，请稍后重试',
-        );
-      }
-      setSavedSearchesLoading(false);
     },
-    [],
+    [savedSearchesStore],
   );
 
   const refreshAccounts = React.useCallback(async () => {
+    const targetUserId = userRef.current?.id ?? null;
+    if (!targetUserId) {
+      accountsLoadedUserIdRef.current = null;
+      accountsInFlightUserIdRef.current = null;
+      setAccounts([]);
+      return;
+    }
+    const hydrationSeq = userHydrationSeqRef.current;
+    const reqSeq = ++accountsReqSeqRef.current;
+    accountsInFlightUserIdRef.current = targetUserId;
     try {
       const res = await listAccounts();
+      if (
+        hydrationSeq !== userHydrationSeqRef.current ||
+        reqSeq !== accountsReqSeqRef.current ||
+        userRef.current?.id !== targetUserId
+      ) {
+        return;
+      }
+      accountsLoadedUserIdRef.current = targetUserId;
       setAccounts(res.accounts);
     } catch {
+      if (
+        hydrationSeq !== userHydrationSeqRef.current ||
+        reqSeq !== accountsReqSeqRef.current
+      ) {
+        return;
+      }
       setAccounts([]);
+    } finally {
+      if (reqSeq === accountsReqSeqRef.current) {
+        accountsInFlightUserIdRef.current = null;
+      }
     }
   }, []);
+
+  React.useEffect(() => {
+    const uid = user?.id ?? null;
+    if (!uid) return;
+    if (!accountMenuOpen && !mobileAccountOpen) return;
+    if (
+      accountsLoadedUserIdRef.current === uid ||
+      accountsInFlightUserIdRef.current === uid
+    ) {
+      return;
+    }
+    void refreshAccounts();
+  }, [accountMenuOpen, mobileAccountOpen, user?.id, refreshAccounts]);
 
   const loadUser = React.useCallback(async () => {
     const seq = ++userHydrationSeqRef.current;
     unreadSummarySeqRef.current += 1;
     try {
-      const [me, accountsRes] = await Promise.all([
-        fetchCurrentUser(),
-        listAccounts().catch(() => ({
-          activeUserId: null,
-          accounts: [] as AccountSummary[],
-        })),
-      ]);
+      const me = await fetchCurrentUser();
       if (seq !== userHydrationSeqRef.current) return;
       const loadedUser = me.authenticated ? me.user : null;
+      const previousUserId = userRef.current?.id ?? null;
+      userRef.current = loadedUser;
       setUserHoverCardViewer(loadedUser?.id ?? null);
       syncActiveDisplayPreferencesUser(loadedUser);
       syncActiveAccessibilityPreferencesUser(loadedUser);
+      accountsLoadedUserIdRef.current = null;
+      accountsInFlightUserIdRef.current = null;
+      if (!loadedUser) {
+        setAccounts([]);
+      }
+      if (!loadedUser || loadedUser.id !== previousUserId) {
+        userListsLoadedUserIdRef.current = null;
+        userListsInFlightUserIdRef.current = null;
+        savedSearchesLoadedUserIdRef.current = null;
+        savedSearchesInFlightUserIdRef.current = null;
+        if (loadedUser) {
+          setUserLists([]);
+          setSubscribedLists([]);
+          savedSearchesStore.reset();
+        }
+      }
       setUser(loadedUser);
-      setAccounts(accountsRes.accounts);
       setAuthLoaded(true);
-      await hydrateAuthenticatedUserData(loadedUser, seq);
+      void hydrateAuthenticatedUserData(loadedUser, seq);
     } catch {
       if (seq !== userHydrationSeqRef.current) return;
+      userRef.current = null;
+      accountsLoadedUserIdRef.current = null;
+      accountsInFlightUserIdRef.current = null;
+      userListsLoadedUserIdRef.current = null;
+      userListsInFlightUserIdRef.current = null;
+      savedSearchesLoadedUserIdRef.current = null;
+      savedSearchesInFlightUserIdRef.current = null;
       setUserHoverCardViewer(null);
       syncActiveDisplayPreferencesUser(null);
       syncActiveAccessibilityPreferencesUser(null);
@@ -1228,12 +1322,10 @@ export function CommunityPage() {
       setUserLists([]);
       setSubscribedLists([]);
       setUserListsLoading(false);
-      setSavedSearches([]);
-      setSavedSearchesError(null);
-      setSavedSearchesLoading(false);
+      savedSearchesStore.reset();
       setAuthLoaded(true);
     }
-  }, [hydrateAuthenticatedUserData]);
+  }, [hydrateAuthenticatedUserData, savedSearchesStore]);
 
   const {
     items: posts,
@@ -1990,6 +2082,13 @@ export function CommunityPage() {
     return subscribeUnauthorized('community', () => {
       userHydrationSeqRef.current += 1;
       unreadSummarySeqRef.current += 1;
+      userRef.current = null;
+      accountsLoadedUserIdRef.current = null;
+      accountsInFlightUserIdRef.current = null;
+      userListsLoadedUserIdRef.current = null;
+      userListsInFlightUserIdRef.current = null;
+      savedSearchesLoadedUserIdRef.current = null;
+      savedSearchesInFlightUserIdRef.current = null;
       realtimeClient.disconnect();
       setUserHoverCardViewer(null);
       syncActiveDisplayPreferencesUser(null);
@@ -2002,16 +2101,14 @@ export function CommunityPage() {
       setUserLists([]);
       setSubscribedLists([]);
       setUserListsLoading(false);
-      setSavedSearches([]);
-      setSavedSearchesError(null);
-      setSavedSearchesLoading(false);
+      savedSearchesStore.reset();
       showToast('登录状态已过期，请重新登录');
       setPendingAction(null);
       setAuthPromptContext(null);
       setAuthMode('login');
       setAuthOpen(true);
     });
-  }, [showToast]);
+  }, [savedSearchesStore, showToast]);
 
   const clearAuthPromptState = React.useCallback(() => {
     setPendingAction(null);
@@ -2597,40 +2694,71 @@ export function CommunityPage() {
   const [recentSearches, setRecentSearches] = React.useState<
     RecentSearchItem[]
   >(() => readRecentSearches(null));
-  const [savedSearches, setSavedSearches] = React.useState<SavedSearchItem[]>(
-    [],
-  );
-  const [savedSearchesLoading, setSavedSearchesLoading] = React.useState(false);
-  const [savedSearchesError, setSavedSearchesError] = React.useState<
-    string | null
-  >(null);
   const [saveSearchPending, setSaveSearchPending] = React.useState(false);
   const [deletingSavedSearchId, setDeletingSavedSearchId] = React.useState<
     string | null
   >(null);
 
   const loadSavedSearches = React.useCallback(async () => {
-    if (!userRef.current) {
-      setSavedSearches([]);
-      setSavedSearchesError(null);
-      setSavedSearchesLoading(false);
+    const targetUserId = userRef.current?.id ?? null;
+    if (!targetUserId) {
+      savedSearchesLoadedUserIdRef.current = null;
+      savedSearchesInFlightUserIdRef.current = null;
+      savedSearchesStore.reset();
       return;
     }
-    setSavedSearchesLoading(true);
-    setSavedSearchesError(null);
+    const hydrationSeq = userHydrationSeqRef.current;
+    const reqSeq = ++savedSearchesReqSeqRef.current;
+    savedSearchesInFlightUserIdRef.current = targetUserId;
+    savedSearchesStore.setState({ loading: true, error: null });
     try {
       const data = await listSavedSearches();
-      setSavedSearches(data.savedSearches);
+      if (
+        hydrationSeq !== userHydrationSeqRef.current ||
+        reqSeq !== savedSearchesReqSeqRef.current ||
+        userRef.current?.id !== targetUserId
+      ) {
+        return;
+      }
+      savedSearchesLoadedUserIdRef.current = targetUserId;
+      savedSearchesStore.setState({
+        items: data.savedSearches,
+        loading: false,
+        error: null,
+      });
     } catch (err) {
-      setSavedSearchesError(
-        err instanceof ApiError
-          ? err.message
-          : '加载已保存搜索失败，请稍后重试',
-      );
+      if (
+        hydrationSeq !== userHydrationSeqRef.current ||
+        reqSeq !== savedSearchesReqSeqRef.current ||
+        userRef.current?.id !== targetUserId
+      ) {
+        return;
+      }
+      savedSearchesStore.setState({
+        loading: false,
+        error:
+          err instanceof ApiError
+            ? err.message
+            : '加载已保存搜索失败，请稍后重试',
+      });
     } finally {
-      setSavedSearchesLoading(false);
+      if (reqSeq === savedSearchesReqSeqRef.current) {
+        savedSearchesInFlightUserIdRef.current = null;
+      }
     }
-  }, []);
+  }, [savedSearchesStore]);
+
+  const ensureSavedSearchesLoaded = React.useCallback(() => {
+    const uid = userRef.current?.id ?? null;
+    if (!uid) return;
+    if (
+      savedSearchesLoadedUserIdRef.current === uid ||
+      savedSearchesInFlightUserIdRef.current === uid
+    ) {
+      return;
+    }
+    void loadSavedSearches();
+  }, [loadSavedSearches]);
 
   React.useEffect(() => {
     const uid = user?.id ?? null;
@@ -2665,16 +2793,40 @@ export function CommunityPage() {
     ],
   );
 
+  const hasCurrentSearchCriteria = React.useMemo(
+    () => hasSearchCriteria(currentSearchCriteria),
+    [currentSearchCriteria],
+  );
+
   const currentSearchKey = React.useMemo(
     () => buildSavedSearchNormalizedKey(currentSearchCriteria),
     [currentSearchCriteria],
   );
 
-  const matchedSavedSearch = React.useMemo(
+  React.useEffect(() => {
+    const uid = user?.id ?? null;
+    if (!uid) return;
+    const needsSavedSearches =
+      activeNav === 'search' || hasCurrentSearchCriteria;
+    if (!needsSavedSearches) return;
+    ensureSavedSearchesLoaded();
+  }, [
+    user?.id,
+    activeNav,
+    hasCurrentSearchCriteria,
+    ensureSavedSearchesLoaded,
+  ]);
+
+  const matchedSavedSearch = React.useSyncExternalStore(
+    savedSearchesStore.subscribe,
     () =>
-      savedSearches.find((item) => item.normalizedKey === currentSearchKey) ??
-      null,
-    [savedSearches, currentSearchKey],
+      hasCurrentSearchCriteria
+        ? (savedSearchesStore
+            .getSnapshot()
+            .items.find((item) => item.normalizedKey === currentSearchKey) ??
+          null)
+        : null,
+    () => null,
   );
 
   const saveSearchCriteria = React.useCallback(
@@ -2683,7 +2835,7 @@ export function CommunityPage() {
       setSaveSearchPending(true);
       try {
         const res = await saveSearch(criteria);
-        setSavedSearches((prev) => [
+        savedSearchesStore.setItems((prev) => [
           res.savedSearch,
           ...prev.filter((item) => item.id !== res.savedSearch.id),
         ]);
@@ -2700,7 +2852,7 @@ export function CommunityPage() {
         setSaveSearchPending(false);
       }
     },
-    [showToast],
+    [savedSearchesStore, showToast],
   );
 
   const handleDeleteSavedSearch = React.useCallback(
@@ -2708,7 +2860,9 @@ export function CommunityPage() {
       setDeletingSavedSearchId(item.id);
       try {
         await deleteSavedSearch(item.id);
-        setSavedSearches((prev) => prev.filter((s) => s.id !== item.id));
+        savedSearchesStore.setItems((prev) =>
+          prev.filter((s) => s.id !== item.id),
+        );
         showToast('已取消保存该搜索', 'info');
       } catch (err) {
         showToast(
@@ -2721,7 +2875,7 @@ export function CommunityPage() {
         setDeletingSavedSearchId((prev) => (prev === item.id ? null : prev));
       }
     },
-    [showToast],
+    [savedSearchesStore, showToast],
   );
 
   const handleToggleSaveCurrentSearch = React.useCallback(() => {
@@ -3984,23 +4138,35 @@ export function CommunityPage() {
     nextAccounts?: AccountSummary[],
     previousUserId?: string,
   ) => {
+    const seq = ++userHydrationSeqRef.current;
+    userRef.current = nextUser;
     setUserHoverCardViewer(nextUser?.id ?? null);
     syncActiveDisplayPreferencesUser(nextUser);
     syncActiveAccessibilityPreferencesUser(nextUser);
     setUser(nextUser);
-    if (nextAccounts !== undefined) {
+    if (!nextUser) {
+      accountsLoadedUserIdRef.current = null;
+      accountsInFlightUserIdRef.current = null;
+      setAccounts([]);
+    } else if (nextAccounts !== undefined) {
+      accountsLoadedUserIdRef.current = nextUser.id;
+      accountsInFlightUserIdRef.current = null;
       setAccounts(nextAccounts);
     } else {
-      refreshAccounts();
+      accountsLoadedUserIdRef.current = null;
+      void refreshAccounts();
     }
     setMessagePeerId(null);
     if (nextUser?.id !== previousUserId) {
+      userListsLoadedUserIdRef.current = null;
+      userListsInFlightUserIdRef.current = null;
+      savedSearchesLoadedUserIdRef.current = null;
+      savedSearchesInFlightUserIdRef.current = null;
       setMessagesUnread(0);
       setNotificationsUnread(0);
       setUserLists([]);
       setSubscribedLists([]);
-      setSavedSearches([]);
-      setSavedSearchesError(null);
+      savedSearchesStore.reset();
     }
     const shouldClearActiveList =
       !nextUser || (Boolean(previousUserId) && nextUser.id !== previousUserId);
@@ -4034,7 +4200,7 @@ export function CommunityPage() {
         }
       }
     }
-    void hydrateAuthenticatedUserData(nextUser);
+    void hydrateAuthenticatedUserData(nextUser, seq);
     setAuthRevision((r) => r + 1);
     setDiscoverRefreshKey((k) => k + 1);
     setProfileRefreshKey((k) => k + 1);
@@ -4991,8 +5157,14 @@ export function CommunityPage() {
                                 });
                                 return;
                               }
-                              setListMenuOpen((prev) => !prev);
-                              void loadUserLists();
+                              const nextOpen = !listMenuOpen;
+                              setListMenuOpen(nextOpen);
+                              if (
+                                nextOpen &&
+                                userListsInFlightUserIdRef.current !== user.id
+                              ) {
+                                void loadUserLists();
+                              }
                             }}
                             className={cn(
                               'inline-flex h-[44px] max-w-[140px] items-center gap-1.5 rounded-2xl border px-3 text-xs sm:text-sm font-semibold shadow-card transition',
@@ -5400,9 +5572,8 @@ export function CommunityPage() {
                       mentionsFilter={mentionsFilter}
                       domainFilter={domainFilter}
                       isAuthenticated={Boolean(user)}
-                      savedSearches={savedSearches}
-                      savedSearchesLoading={savedSearchesLoading}
-                      savedSearchesError={savedSearchesError}
+                      savedSearchesStore={savedSearchesStore}
+                      onOpenSuggestions={ensureSavedSearchesLoaded}
                       onRetrySavedSearches={loadSavedSearches}
                       recentSearches={recentSearches}
                       onSelectSavedSearch={handleApplySearchSuggestion}
@@ -5796,9 +5967,8 @@ export function CommunityPage() {
                         mentionsFilter,
                         domainFilter,
                         isAuthenticated: Boolean(user),
-                        savedSearches,
-                        savedSearchesLoading,
-                        savedSearchesError,
+                        savedSearchesStore,
+                        onOpenSuggestions: ensureSavedSearchesLoaded,
                         onRetrySavedSearches: loadSavedSearches,
                         recentSearches,
                         onSelectSavedSearch: handleApplySearchSuggestion,
@@ -6123,9 +6293,8 @@ export function CommunityPage() {
                       excludeFilter={excludeFilter}
                       mentionsFilter={mentionsFilter}
                       domainFilter={domainFilter}
-                      savedSearches={savedSearches}
-                      savedSearchesLoading={savedSearchesLoading}
-                      savedSearchesError={savedSearchesError}
+                      savedSearchesStore={savedSearchesStore}
+                      onOpenSuggestions={ensureSavedSearchesLoaded}
                       onRetrySavedSearches={loadSavedSearches}
                       recentSearches={recentSearches}
                       onSelectSavedSearch={handleApplySearchSuggestion}

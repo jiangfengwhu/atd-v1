@@ -7,6 +7,10 @@ import {
 import { Input } from '@/components/ui/input';
 import type { SavedSearchItem } from '@/lib/api';
 import { isLatestActiveRequest } from '@/lib/requestSeqGuard';
+import type {
+  SavedSearchesSnapshot,
+  SavedSearchesStore,
+} from '@/lib/savedSearchesStore';
 import {
   getSearchSuggestions,
   type UnifiedSearchTopicItem,
@@ -44,9 +48,11 @@ export interface FeedSearchBoxProps {
   mentionsFilter?: string;
   domainFilter?: string;
   isAuthenticated: boolean;
+  savedSearchesStore?: SavedSearchesStore;
   savedSearches?: SavedSearchItem[];
   savedSearchesLoading?: boolean;
   savedSearchesError?: string | null;
+  onOpenSuggestions?: () => void;
   onRetrySavedSearches?: () => void;
   recentSearches?: RecentSearchItem[];
   onSelectSavedSearch?: (item: SavedSearchItem) => void;
@@ -68,6 +74,15 @@ export interface FeedSearchBoxProps {
   className?: string;
 }
 
+const NOOP_SAVED_SEARCHES_SNAPSHOT: SavedSearchesSnapshot = {
+  items: [],
+  loading: false,
+  error: null,
+};
+
+const noopSubscribe = () => () => {};
+const getNoopSavedSearchesSnapshot = () => NOOP_SAVED_SEARCHES_SNAPSHOT;
+
 function FeedSearchBoxInner({
   variant,
   draftStore,
@@ -82,9 +97,11 @@ function FeedSearchBoxInner({
   mentionsFilter = '',
   domainFilter = '',
   isAuthenticated,
+  savedSearchesStore,
   savedSearches = [],
   savedSearchesLoading = false,
   savedSearchesError = null,
+  onOpenSuggestions,
   onRetrySavedSearches,
   recentSearches = [],
   onSelectSavedSearch,
@@ -110,6 +127,24 @@ function FeedSearchBoxInner({
     draftStore.getSnapshot,
     draftStore.getSnapshot,
   );
+  const savedSearchesSnapshot = React.useSyncExternalStore(
+    savedSearchesStore ? savedSearchesStore.subscribe : noopSubscribe,
+    savedSearchesStore
+      ? savedSearchesStore.getSnapshot
+      : getNoopSavedSearchesSnapshot,
+    savedSearchesStore
+      ? savedSearchesStore.getSnapshot
+      : getNoopSavedSearchesSnapshot,
+  );
+  const resolvedSavedSearches = savedSearchesStore
+    ? savedSearchesSnapshot.items
+    : savedSearches;
+  const resolvedSavedSearchesLoading = savedSearchesStore
+    ? savedSearchesSnapshot.loading
+    : savedSearchesLoading;
+  const resolvedSavedSearchesError = savedSearchesStore
+    ? savedSearchesSnapshot.error
+    : savedSearchesError;
   const [filterOpen, setFilterOpen] = React.useState(false);
   const [suggestionsOpen, setSuggestionsOpen] = React.useState(false);
   const [activeSuggestionIndex, setActiveSuggestionIndex] = React.useState(-1);
@@ -140,9 +175,19 @@ function FeedSearchBoxInner({
     ].filter(Boolean).length + activeHasCount;
 
   const filteredSuggestions = React.useMemo(
-    () => filterSearchSuggestions(savedSearches, recentSearches, searchInput),
-    [savedSearches, recentSearches, searchInput],
+    () =>
+      filterSearchSuggestions(
+        resolvedSavedSearches,
+        recentSearches,
+        searchInput,
+      ),
+    [resolvedSavedSearches, recentSearches, searchInput],
   );
+
+  React.useEffect(() => {
+    if (!suggestionsOpen || !isAuthenticated) return;
+    onOpenSuggestions?.();
+  }, [suggestionsOpen, isAuthenticated, onOpenSuggestions]);
 
   React.useEffect(() => {
     const trimmed = searchInput.trim();
@@ -374,9 +419,9 @@ function FeedSearchBoxInner({
             <SearchSuggestionsDropdown
               open={suggestionsOpen}
               searchInput={searchInput}
-              savedSearches={savedSearches}
-              savedSearchesLoading={savedSearchesLoading}
-              savedSearchesError={savedSearchesError}
+              savedSearches={resolvedSavedSearches}
+              savedSearchesLoading={resolvedSavedSearchesLoading}
+              savedSearchesError={resolvedSavedSearchesError}
               onRetrySavedSearches={onRetrySavedSearches}
               recentSearches={recentSearches}
               suggestedUsers={suggestedUsers}
