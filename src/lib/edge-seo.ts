@@ -1295,6 +1295,53 @@ function buildNotFoundSeoDocument(
   };
 }
 
+interface LoggedOutRestrictedSeoDocumentOptions {
+  origin: string;
+  siteName: string;
+  includeFallbackHtml: boolean;
+  dataEdgeSeo:
+    | 'post-restricted'
+    | 'user-restricted'
+    | 'starter-pack-restricted'
+    | 'curated-list-restricted';
+  title: string;
+  heading: string;
+  description: string;
+}
+
+function buildLoggedOutRestrictedSeoDocument({
+  origin,
+  siteName,
+  includeFallbackHtml,
+  dataEdgeSeo,
+  title,
+  heading,
+  description,
+}: LoggedOutRestrictedSeoDocumentOptions): SeoDocument {
+  const fallbackHtml = includeFallbackHtml
+    ? [
+        `<main data-edge-seo="${escapeHtml(dataEdgeSeo)}">`,
+        `<h1>${escapeHtml(heading)}</h1>`,
+        `<p>${escapeHtml(description)}</p>`,
+        '<p><a href="/">返回社区首页</a></p>',
+        '</main>',
+      ].join('')
+    : '';
+
+  return {
+    status: 200,
+    title,
+    description,
+    rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
+    robots: NOINDEX_ROBOTS,
+    ogSiteName: siteName,
+    twitterCard: 'summary',
+    fallbackHtml,
+    cacheControl: PRIVATE_CACHE_CONTROL,
+    varyCookie: true,
+  };
+}
+
 export async function buildPostSeoDocument(
   db: D1Database,
   origin: string,
@@ -1437,30 +1484,15 @@ export async function buildPostSeoDocument(
   }
 
   if (post.author_hide_from_logged_out === 1) {
-    const restrictedTitle = `登录查看动态 - ${siteName}`;
-    const restrictedDescription = `该动态作者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看完整内容。`;
-    const restrictedFallbackHtml = includeFallbackHtml
-      ? [
-          '<main data-edge-seo="post-restricted">',
-          '<h1>请登录后查看该动态</h1>',
-          `<p>${escapeHtml(restrictedDescription)}</p>`,
-          '<p><a href="/">返回社区首页</a></p>',
-          '</main>',
-        ].join('')
-      : '';
-
-    return {
-      status: 200,
-      title: restrictedTitle,
-      description: restrictedDescription,
-      rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
-      robots: NOINDEX_ROBOTS,
-      ogSiteName: siteName,
-      twitterCard: 'summary',
-      fallbackHtml: restrictedFallbackHtml,
-      cacheControl: PRIVATE_CACHE_CONTROL,
-      varyCookie: true,
-    };
+    return buildLoggedOutRestrictedSeoDocument({
+      origin,
+      siteName,
+      includeFallbackHtml,
+      dataEdgeSeo: 'post-restricted',
+      title: `登录查看动态 - ${siteName}`,
+      heading: '请登录后查看该动态',
+      description: `该动态作者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看完整内容。`,
+    });
   }
 
   const comments = (commentsResult?.results ?? []) as SeoPostCommentRow[];
@@ -1973,30 +2005,15 @@ export async function buildUserSeoDocument(
   }
 
   if (profile.hide_from_logged_out === 1) {
-    const restrictedTitle = `登录查看用户主页 - ${siteName}`;
-    const restrictedDescription = `该用户已设置对未登录访客隐藏主页与动态，请登录 ${siteName} 后查看。`;
-    const restrictedFallbackHtml = includeFallbackHtml
-      ? [
-          '<main data-edge-seo="user-restricted">',
-          '<h1>请登录后查看该用户主页</h1>',
-          `<p>${escapeHtml(restrictedDescription)}</p>`,
-          '<p><a href="/">返回社区首页</a></p>',
-          '</main>',
-        ].join('')
-      : '';
-
-    return {
-      status: 200,
-      title: restrictedTitle,
-      description: restrictedDescription,
-      rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
-      robots: NOINDEX_ROBOTS,
-      ogSiteName: siteName,
-      twitterCard: 'summary',
-      fallbackHtml: restrictedFallbackHtml,
-      cacheControl: PRIVATE_CACHE_CONTROL,
-      varyCookie: true,
-    };
+    return buildLoggedOutRestrictedSeoDocument({
+      origin,
+      siteName,
+      includeFallbackHtml,
+      dataEdgeSeo: 'user-restricted',
+      title: `登录查看用户主页 - ${siteName}`,
+      heading: '请登录后查看该用户主页',
+      description: `该用户已设置对未登录访客隐藏主页与动态，请登录 ${siteName} 后查看。`,
+    });
   }
 
   if (profile.is_private === 1) {
@@ -2664,6 +2681,112 @@ export function buildStarterPackSeoUrl(origin: string, packId: string): string {
   return `${normalizeOrigin(origin)}/starter-packs/${encodeURIComponent(packId)}`;
 }
 
+interface CollectionPageJsonLdOptions {
+  origin: string;
+  name: string;
+  description: string;
+  url: string;
+  dateCreated: string;
+  dateModified: string;
+  authorName: string;
+  authorUrl: string;
+  membersCount: number;
+  previewMembers: ReadonlyArray<SeoStarterPackMemberRow>;
+}
+
+function buildCollectionPageJsonLd({
+  origin,
+  name,
+  description,
+  url,
+  dateCreated,
+  dateModified,
+  authorName,
+  authorUrl,
+  membersCount,
+  previewMembers,
+}: CollectionPageJsonLdOptions): Record<string, unknown> {
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'CollectionPage',
+    name,
+    description,
+    url,
+    dateCreated,
+    dateModified,
+    author: {
+      '@type': 'Person',
+      name: authorName,
+      url: authorUrl,
+    },
+    mainEntity: {
+      '@type': 'ItemList',
+      numberOfItems: membersCount,
+      itemListElement: previewMembers.map((member, index) => ({
+        '@type': 'ListItem',
+        position: index + 1,
+        url: buildUserSeoUrl(origin, member.id),
+        name: member.nickname,
+      })),
+    },
+  };
+}
+
+interface ThreeStepBreadcrumbJsonLdOptions {
+  normalizedOrigin: string;
+  secondName: string;
+  secondItem: string;
+  thirdName: string;
+  thirdItem: string;
+}
+
+function buildThreeStepBreadcrumbJsonLd({
+  normalizedOrigin,
+  secondName,
+  secondItem,
+  thirdName,
+  thirdItem,
+}: ThreeStepBreadcrumbJsonLdOptions): Record<string, unknown> {
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      {
+        '@type': 'ListItem',
+        position: 1,
+        name: '首页',
+        item: `${normalizedOrigin}/`,
+      },
+      {
+        '@type': 'ListItem',
+        position: 2,
+        name: secondName,
+        item: secondItem,
+      },
+      {
+        '@type': 'ListItem',
+        position: 3,
+        name: thirdName,
+        item: thirdItem,
+      },
+    ],
+  };
+}
+
+function renderPreviewMembersListHtml(
+  previewMembers: ReadonlyArray<SeoStarterPackMemberRow>,
+): string {
+  return previewMembers
+    .map((member) => {
+      const trimmedBio = member.bio.trim();
+      const bioPart = trimmedBio
+        ? ` — ${escapeHtml(makeContentPreview(trimmedBio, 80))}`
+        : '';
+      return `<li><a href="/users/${encodeURIComponent(member.id)}">${escapeHtml(member.nickname)}</a>${bioPart}</li>`;
+    })
+    .join('');
+}
+
 export async function buildStarterPackSeoDocument(
   db: D1Database,
   origin: string,
@@ -2739,29 +2862,15 @@ export async function buildStarterPackSeoDocument(
   }
 
   if (pack.creator_hide_from_logged_out === 1) {
-    const restrictedTitle = `登录查看关注包 - ${siteName}`;
-    const restrictedDescription = `该关注包创建者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看。`;
-    const restrictedFallbackHtml = includeFallbackHtml
-      ? [
-          '<main data-edge-seo="starter-pack-restricted">',
-          '<h1>请登录后查看该关注包</h1>',
-          `<p>${escapeHtml(restrictedDescription)}</p>`,
-          '<p><a href="/">返回社区首页</a></p>',
-          '</main>',
-        ].join('')
-      : '';
-    return {
-      status: 200,
-      title: restrictedTitle,
-      description: restrictedDescription,
-      rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
-      robots: NOINDEX_ROBOTS,
-      ogSiteName: siteName,
-      twitterCard: 'summary',
-      fallbackHtml: restrictedFallbackHtml,
-      cacheControl: PRIVATE_CACHE_CONTROL,
-      varyCookie: true,
-    };
+    return buildLoggedOutRestrictedSeoDocument({
+      origin,
+      siteName,
+      includeFallbackHtml,
+      dataEdgeSeo: 'starter-pack-restricted',
+      title: `登录查看关注包 - ${siteName}`,
+      heading: '请登录后查看该关注包',
+      description: `该关注包创建者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看。`,
+    });
   }
 
   const membersCount = Number(
@@ -2793,66 +2902,30 @@ export async function buildStarterPackSeoDocument(
   const isIndexable =
     !isCreatorNoindex && membersCount > 0 && pack.creator_is_private !== 1;
 
-  const jsonLd: Record<string, unknown> = {
-    '@context': 'https://schema.org',
-    '@type': 'CollectionPage',
+  const jsonLd = buildCollectionPageJsonLd({
+    origin,
     name: pack.title,
     description,
     url: canonicalUrl,
     dateCreated: pack.created_at,
     dateModified: pack.updated_at,
-    author: {
-      '@type': 'Person',
-      name: pack.creator_nickname,
-      url: creatorUrl,
-    },
-    mainEntity: {
-      '@type': 'ItemList',
-      numberOfItems: membersCount,
-      itemListElement: previewMembers.map((member, index) => ({
-        '@type': 'ListItem',
-        position: index + 1,
-        url: buildUserSeoUrl(origin, member.id),
-        name: member.nickname,
-      })),
-    },
-  };
+    authorName: pack.creator_nickname,
+    authorUrl: creatorUrl,
+    membersCount,
+    previewMembers,
+  });
 
-  const breadcrumbJsonLd: Record<string, unknown> = {
-    '@context': 'https://schema.org',
-    '@type': 'BreadcrumbList',
-    itemListElement: [
-      {
-        '@type': 'ListItem',
-        position: 1,
-        name: '首页',
-        item: `${normalizedOrigin}/`,
-      },
-      {
-        '@type': 'ListItem',
-        position: 2,
-        name: '关注包目录',
-        item: directoryUrl,
-      },
-      {
-        '@type': 'ListItem',
-        position: 3,
-        name: pack.title,
-        item: canonicalUrl,
-      },
-    ],
-  };
+  const breadcrumbJsonLd = buildThreeStepBreadcrumbJsonLd({
+    normalizedOrigin,
+    secondName: '关注包目录',
+    secondItem: directoryUrl,
+    thirdName: pack.title,
+    thirdItem: canonicalUrl,
+  });
 
   let fallbackHtml = '';
   if (includeFallbackHtml) {
-    const membersHtml = previewMembers
-      .map((member) => {
-        const bioPart = member.bio.trim()
-          ? ` — ${escapeHtml(makeContentPreview(member.bio.trim(), 80))}`
-          : '';
-        return `<li><a href="/users/${encodeURIComponent(member.id)}">${escapeHtml(member.nickname)}</a>${bioPart}</li>`;
-      })
-      .join('');
+    const membersHtml = renderPreviewMembersListHtml(previewMembers);
 
     fallbackHtml = [
       '<main data-edge-seo="starter-pack">',
@@ -3024,29 +3097,15 @@ export async function buildCuratedListSeoDocument(
   }
 
   if (listRow.creator_hide_from_logged_out === 1) {
-    const restrictedTitle = `登录查看列表 - ${siteName}`;
-    const restrictedDescription = `该列表创建者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看。`;
-    const restrictedFallbackHtml = includeFallbackHtml
-      ? [
-          '<main data-edge-seo="curated-list-restricted">',
-          '<h1>请登录后查看该列表</h1>',
-          `<p>${escapeHtml(restrictedDescription)}</p>`,
-          '<p><a href="/">返回社区首页</a></p>',
-          '</main>',
-        ].join('')
-      : '';
-    return {
-      status: 200,
-      title: restrictedTitle,
-      description: restrictedDescription,
-      rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
-      robots: NOINDEX_ROBOTS,
-      ogSiteName: siteName,
-      twitterCard: 'summary',
-      fallbackHtml: restrictedFallbackHtml,
-      cacheControl: PRIVATE_CACHE_CONTROL,
-      varyCookie: true,
-    };
+    return buildLoggedOutRestrictedSeoDocument({
+      origin,
+      siteName,
+      includeFallbackHtml,
+      dataEdgeSeo: 'curated-list-restricted',
+      title: `登录查看列表 - ${siteName}`,
+      heading: '请登录后查看该列表',
+      description: `该列表创建者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看。`,
+    });
   }
 
   const membersCount = Number(
@@ -3087,68 +3146,32 @@ export async function buildCuratedListSeoDocument(
 
   const jsonLd: Record<string, unknown> | undefined = isUnlisted
     ? undefined
-    : {
-        '@context': 'https://schema.org',
-        '@type': 'CollectionPage',
+    : buildCollectionPageJsonLd({
+        origin,
         name: listRow.name,
         description,
         url: canonicalUrl,
         dateCreated: listRow.created_at,
         dateModified: listRow.updated_at,
-        author: {
-          '@type': 'Person',
-          name: listRow.creator_nickname,
-          url: creatorUrl,
-        },
-        mainEntity: {
-          '@type': 'ItemList',
-          numberOfItems: membersCount,
-          itemListElement: previewMembers.map((member, index) => ({
-            '@type': 'ListItem',
-            position: index + 1,
-            url: buildUserSeoUrl(origin, member.id),
-            name: member.nickname,
-          })),
-        },
-      };
+        authorName: listRow.creator_nickname,
+        authorUrl: creatorUrl,
+        membersCount,
+        previewMembers,
+      });
 
   const breadcrumbJsonLd: Record<string, unknown> | undefined = isUnlisted
     ? undefined
-    : {
-        '@context': 'https://schema.org',
-        '@type': 'BreadcrumbList',
-        itemListElement: [
-          {
-            '@type': 'ListItem',
-            position: 1,
-            name: '首页',
-            item: `${normalizedOrigin}/`,
-          },
-          {
-            '@type': 'ListItem',
-            position: 2,
-            name: listRow.creator_nickname,
-            item: creatorUrl,
-          },
-          {
-            '@type': 'ListItem',
-            position: 3,
-            name: listRow.name,
-            item: canonicalUrl,
-          },
-        ],
-      };
+    : buildThreeStepBreadcrumbJsonLd({
+        normalizedOrigin,
+        secondName: listRow.creator_nickname,
+        secondItem: creatorUrl,
+        thirdName: listRow.name,
+        thirdItem: canonicalUrl,
+      });
 
   let fallbackHtml = '';
   if (includeFallbackHtml) {
-    const membersHtml = previewMembers
-      .map((member) => {
-        const bioPart = member.bio.trim()
-          ? ` — ${escapeHtml(makeContentPreview(member.bio.trim(), 80))}`
-          : '';
-        return `<li><a href="/users/${encodeURIComponent(member.id)}">${escapeHtml(member.nickname)}</a>${bioPart}</li>`;
-      })
-      .join('');
+    const membersHtml = renderPreviewMembersListHtml(previewMembers);
 
     const recentPostsHtml = recentPosts
       .map((post) => {
