@@ -99,7 +99,7 @@ function createMockHomeDb(options: {
           statements.push(record);
           if (sql.includes('FROM topic_stats')) {
             const requested = new Set(
-              record.params.slice(1).map((value) => String(value)),
+              record.params.slice(2).map((value) => String(value)),
             );
             const allowed = options.indexableTags ?? [];
             return {
@@ -269,9 +269,12 @@ function createTopicMockD1(options: {
             };
           }
           if (query.includes('FROM topic_stats')) {
-            const minPosts = Number(params[0] ?? MIN_INDEXABLE_TOPIC_POSTS);
+            const minPosts = Math.min(
+              Number(params[0] ?? MIN_INDEXABLE_TOPIC_POSTS),
+              Number(params[1] ?? MIN_INDEXABLE_TOPIC_POSTS),
+            );
             const requested = new Set(
-              params.slice(1).map((value) => String(value)),
+              params.slice(2).map((value) => String(value)),
             );
             return {
               results: (options.topicStats ?? [])
@@ -834,7 +837,7 @@ describe('edge-seo helpers', () => {
     assert.equal(doc.fallbackHtml.includes('<a href="/">返回首页</a>'), true);
   });
 
-  it('extracts first valid home og:image, switches twitter:card, and emits WebSite SearchAction', async () => {
+  it('extracts first valid home og:image, switches twitter:card, and emits WebSite + Organization JSON-LD without SearchAction', async () => {
     const mock = createMockHomeDb({
       siteName: 'dev社区',
       totalPosts: 3,
@@ -887,11 +890,12 @@ describe('edge-seo helpers', () => {
       'https://dev.example.com/api/uploads/home-cover-1',
     );
     assert.equal(doc.twitterCard, 'summary_large_image');
-    assert.deepEqual(doc.jsonLd?.potentialAction, {
-      '@type': 'SearchAction',
-      target: 'https://dev.example.com/search?q={search_term_string}',
-      'query-input': 'required name=search_term_string',
-    });
+    assert.equal(doc.jsonLd?.['@type'], 'WebSite');
+    assert.equal(doc.jsonLd?.name, 'dev社区');
+    assert.equal(doc.jsonLd?.url, 'https://dev.example.com/');
+    assert.equal(doc.jsonLd?.potentialAction, undefined);
+    assert.equal(doc.extraJsonLd?.[0]?.['@type'], 'Organization');
+    assert.equal(doc.extraJsonLd?.[0]?.name, 'dev社区');
 
     const headHtml = buildHeadTagsHtml(doc);
     assert.equal(
@@ -3360,7 +3364,7 @@ function createUserMockD1(options: {
           statements.push({ sql: query, params });
           if (query.includes('FROM topic_stats')) {
             const requested = new Set(
-              params.slice(1).map((value) => String(value)),
+              params.slice(2).map((value) => String(value)),
             );
             const allowed = options.indexableTags ?? [];
             return {
@@ -8424,11 +8428,13 @@ describe('Profile rel="me" head tags, official entity types, featured tags SSR l
     );
   });
 
-  it('applies noindex, follow and __filtered=1 cache isolation for non-empty ?q= or ?tag= user queries while ignoring blank params', async () => {
+  it('applies noindex, follow and __filtered=1 cache isolation for non-empty ?q=, ?tag=, or ?tab= user queries and ?list= feed queries while ignoring blank params', async () => {
     assert.equal(hasNonIndexableUserQuery(undefined), false);
     assert.equal(hasNonIndexableUserQuery(new URLSearchParams('')), false);
     assert.equal(
-      hasNonIndexableUserQuery(new URLSearchParams('q=&tag=%20&page=2')),
+      hasNonIndexableUserQuery(
+        new URLSearchParams('q=&tag=%20&tab=%20&page=2'),
+      ),
       false,
     );
     assert.equal(
@@ -8436,6 +8442,30 @@ describe('Profile rel="me" head tags, official entity types, featured tags SSR l
       true,
     );
     assert.equal(hasNonIndexableUserQuery(new URLSearchParams('tag=AI')), true);
+    assert.equal(
+      hasNonIndexableUserQuery(new URLSearchParams('tab=likes')),
+      true,
+    );
+    assert.equal(
+      hasNonIndexableFeedQuery(new URLSearchParams('list=123')),
+      true,
+    );
+    assert.equal(
+      buildEdgeSeoCacheKey(
+        new URL('https://dev.example.com/?list=123'),
+        { kind: 'home' },
+        'crawler',
+      )?.url,
+      'https://dev.example.com/?__filtered=1&__seo_visitor=crawler',
+    );
+    assert.equal(
+      buildEdgeSeoCacheKey(
+        new URL('https://dev.example.com/topics/AI?list=123'),
+        { kind: 'topic', tag: 'AI' },
+        'crawler',
+      )?.url,
+      'https://dev.example.com/topics/AI?__filtered=1&__seo_visitor=crawler',
+    );
 
     const makeProfileMock = () =>
       createUserMockD1({
@@ -8483,6 +8513,21 @@ describe('Profile rel="me" head tags, official entity types, featured tags SSR l
     assert.equal(filteredTagDoc.prevUrl, undefined);
     assert.equal(filteredTagDoc.nextUrl, undefined);
 
+    const filteredTabDoc = await buildUserSeoDocument(
+      makeProfileMock().db,
+      'https://dev.example.com',
+      'official_trends',
+      new URLSearchParams('tab=likes'),
+      { visitorMode: 'crawler' },
+    );
+    assert.equal(filteredTabDoc.robots, 'noindex, follow');
+    assert.equal(
+      filteredTabDoc.canonicalUrl,
+      'https://dev.example.com/users/official_trends',
+    );
+    assert.equal(filteredTabDoc.prevUrl, undefined);
+    assert.equal(filteredTabDoc.nextUrl, undefined);
+
     const blankParamsDoc = await buildUserSeoDocument(
       makeProfileMock().db,
       'https://dev.example.com',
@@ -8521,6 +8566,11 @@ describe('Profile rel="me" head tags, official entity types, featured tags SSR l
       { kind: 'user', id: 'official_trends' },
       'crawler',
     );
+    const filteredTabKey = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/users/official_trends?tab=likes'),
+      { kind: 'user', id: 'official_trends' },
+      'crawler',
+    );
     const filteredPage2Key = buildEdgeSeoCacheKey(
       new URL('https://dev.example.com/users/official_trends?page=2&q=test'),
       { kind: 'user', id: 'official_trends' },
@@ -8537,6 +8587,7 @@ describe('Profile rel="me" head tags, official entity types, featured tags SSR l
       'https://dev.example.com/users/official_trends?__filtered=1&__seo_visitor=crawler',
     );
     assert.equal(filteredTagKey?.url, filteredQKey?.url);
+    assert.equal(filteredTabKey?.url, filteredQKey?.url);
     assert.notEqual(filteredQKey?.url, cleanKey?.url);
     assert.equal(
       filteredPage2Key?.url,
@@ -9012,8 +9063,12 @@ describe('orphan topic link interception and alias 301 canonical redirects', () 
       { visitorMode: 'crawler' },
     );
     assert.equal(
-      topicCrawlerMock.queries.filter((q) =>
-        q.includes('SELECT tag, posts_count\n         FROM topic_stats'),
+      topicCrawlerMock.queries.filter(
+        (q) =>
+          q.includes('SELECT ts.tag, ts.posts_count') &&
+          q.includes('FROM topic_stats ts') &&
+          q.includes('EXISTS (') &&
+          q.includes('AND ts.tag IN ('),
       ).length,
       1,
     );
@@ -9713,5 +9768,65 @@ describe('edge SEO metadata, Organization JSON-LD, and official comment author c
     assert.equal(jsonLdComments[0].author.name, 'dev社区官方');
     assert.equal(jsonLdComments[1].author['@type'], 'Person');
     assert.equal(jsonLdComments[1].author.name, '普通用户');
+  });
+
+  it('uses INDEXABLE_TOPICS_FROM_WHERE in fetchIndexableTagsForPosts and keeps batch bind params under D1 100-param limit', async () => {
+    const manyTags = Array.from({ length: 120 }, (_, i) => `批量标签_${i + 1}`);
+    const homeMock = createMockHomeDb({
+      siteName: 'dev社区',
+      totalPosts: 1,
+      posts: [
+        {
+          id: 'p-many-tags',
+          author_id: 'u-1',
+          content: '包含大量标签的测试帖子',
+          tags_json: JSON.stringify(manyTags),
+          likes_count: 1,
+          comments_count: 0,
+          created_at: '2026-12-26T00:00:00.000Z',
+          author_nickname: '作者A',
+        },
+      ],
+      indexableTags: ['批量标签_1', '批量标签_95'],
+    });
+
+    const doc = await buildHomeSeoDocument(
+      homeMock.db,
+      'https://dev.example.com',
+      new URLSearchParams(),
+      { visitorMode: 'crawler' },
+    );
+
+    const tagQueries = homeMock.statements.filter((s) =>
+      s.sql.includes('FROM topic_stats ts'),
+    );
+    assert.equal(tagQueries.length, 2);
+    for (const stmt of tagQueries) {
+      assert.equal(stmt.sql.includes('EXISTS ('), true);
+      assert.equal(stmt.sql.includes('FROM post_tags pt'), true);
+      assert.equal(stmt.sql.includes("p.visibility = 'public'"), true);
+      assert.ok(
+        stmt.params.length < 100,
+        `Expected < 100 D1 bind params, got ${stmt.params.length}`,
+      );
+    }
+    assert.equal(tagQueries[0].params.length, 92);
+    assert.equal(tagQueries[1].params.length, 32);
+    assert.equal(
+      doc.fallbackHtml.includes(
+        `<li><a href="/topics/${encodeURIComponent('批量标签_1')}">#批量标签_1</a></li>`,
+      ),
+      true,
+    );
+    assert.equal(
+      doc.fallbackHtml.includes(
+        `<li><a href="/topics/${encodeURIComponent('批量标签_95')}">#批量标签_95</a></li>`,
+      ),
+      true,
+    );
+    assert.equal(
+      doc.fallbackHtml.includes('<li><span>#批量标签_2</span></li>'),
+      true,
+    );
   });
 });

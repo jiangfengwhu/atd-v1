@@ -130,11 +130,7 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     expect(homeHtml).not.toContain(secretEmail);
     const homeLd = extractJsonLd(homeHtml);
     expect(homeLd['@type']).toBe('WebSite');
-    expect(homeLd.potentialAction).toEqual({
-      '@type': 'SearchAction',
-      target: 'http://127.0.0.1:8787/search?q={search_term_string}',
-      'query-input': 'required name=search_term_string',
-    });
+    expect(homeLd.potentialAction).toBeUndefined();
 
     // Verify /?q= returns noindex, follow on edge SEO response
     const homeSearchRes = await request.get('/?q=Cloudflare', {
@@ -1107,7 +1103,7 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
   }) => {
     const suffix = Date.now().toString(36).slice(-5);
     const topicTag = `筛选契约_${suffix}`;
-    await loginUser(
+    const contractUser = await loginUser(
       request,
       makeEmail('seo-filter-contract'),
       `契约作者_${suffix}`,
@@ -1121,7 +1117,7 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     });
     expect(createPostRes.status()).toBe(201);
 
-    // 1. Homepage WebSite JSON-LD SearchAction.target points to /search?q={search_term_string}
+    // 1. Homepage WebSite JSON-LD omits SearchAction pointing to disallowed /search
     const homeRes = await request.get('/', {
       headers: { 'User-Agent': CRAWLER_UA },
     });
@@ -1129,11 +1125,7 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     const homeHtml = await homeRes.text();
     const homeLd = extractJsonLd(homeHtml);
     expect(homeLd['@type']).toBe('WebSite');
-    expect(homeLd.potentialAction).toEqual({
-      '@type': 'SearchAction',
-      target: 'http://127.0.0.1:8787/search?q={search_term_string}',
-      'query-input': 'required name=search_term_string',
-    });
+    expect(homeLd.potentialAction).toBeUndefined();
 
     // 2. /robots.txt explicitly disallows /search
     const robotsRes = await request.get('/robots.txt');
@@ -1141,12 +1133,14 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     const robotsBody = await robotsRes.text();
     expect(robotsBody).toMatch(/^Disallow: \/search$/m);
 
-    // 3. Advanced feed filter params return noindex, follow, clean canonical, and no prev/next
+    // 3. Feed filter params (including list alias) and user ?tab= return noindex, follow, clean canonical, and no prev/next
     for (const filteredPath of [
+      '/?list=123',
       '/?has=media',
       '/?exclude=test',
       '/?mentions=alice',
       '/?domain=github.com&page=2',
+      `/topics/${encodeURIComponent(topicTag)}?list=123`,
       `/topics/${encodeURIComponent(topicTag)}?has=link&page=2`,
       `/topics/${encodeURIComponent(topicTag)}?exclude=spam&page=2`,
       `/topics/${encodeURIComponent(topicTag)}?mentions=alice&page=2`,
@@ -1170,6 +1164,22 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
         `<link rel="canonical" href="${expectedCanonical}" />`,
       );
     }
+
+    const userTabRes = await request.get(
+      `/users/${encodeURIComponent(contractUser.id)}?tab=likes`,
+      {
+        headers: { 'User-Agent': CRAWLER_UA },
+      },
+    );
+    expect(userTabRes.status()).toBe(200);
+    expect(userTabRes.headers()['x-robots-tag']).toBe('noindex, follow');
+    const userTabHtml = await userTabRes.text();
+    expect(userTabHtml).toContain(
+      '<meta name="robots" content="noindex, follow" />',
+    );
+    expect(userTabHtml).toContain(
+      `<link rel="canonical" href="http://127.0.0.1:8787/users/${encodeURIComponent(contractUser.id)}" />`,
+    );
 
     // 4. /search returns noindex, nofollow on SSR and clears meta[name="description"] in browser SPA
     const searchSsrRes = await request.get(`/search?q=${suffix}`, {

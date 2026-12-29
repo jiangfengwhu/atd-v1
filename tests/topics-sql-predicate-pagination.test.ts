@@ -13,6 +13,7 @@ import {
   type TopicIndexabilityThresholds,
 } from '../shared/topic-taxonomy';
 import {
+  buildHomeSeoDocument,
   buildTopicsIndexSeoDocument,
   TOPICS_INDEX_SEO_PAGE_SIZE,
 } from '../src/lib/edge-seo';
@@ -234,12 +235,32 @@ describe('topics SQL predicate pushdown, CROSS JOIN ordering, and DB-side pagina
       const dirPageQuery = dirBatch[1];
       assert.match(dirCountQuery.sql, /SELECT\s+COUNT\(\*\)\s+AS\s+cnt/i);
       assert.match(dirPageQuery.sql, /\bLIMIT\s+\?\s+OFFSET\s+\?/i);
-      assert.ok(
-        !dirPageQuery.sql.includes('post_tags') &&
-          !dirPageQuery.sql.includes('JOIN'),
-        'Expected /api/discover/topics/directory to query topic_stats only without extra joins',
+      assert.match(
+        dirPageQuery.sql,
+        /EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+post_tags\s+pt/i,
+        'Expected /api/discover/topics/directory to verify public indexable post existence via INDEXABLE_TOPICS_FROM_WHERE',
       );
       assert.deepEqual(dirPageQuery.params.slice(2), [10, 10]);
+
+      for (const [label, q] of [
+        ['/api/discover/topics/directory COUNT', dirCountQuery],
+        ['/api/discover/topics/directory PAGE', dirPageQuery],
+      ] as const) {
+        const plan = explainQueryPlan(memDb, q.sql, q.params);
+        assert.match(
+          plan,
+          /SEARCH pt USING COVERING INDEX idx_post_tags_tag_created/,
+          `Expected ${label} EXISTS to use idx_post_tags_tag_created, got:\n${plan}`,
+        );
+        assert.ok(
+          !plan.includes('idx_posts_visibility_updated_at'),
+          `Expected ${label} NOT to scan idx_posts_visibility_updated_at, got:\n${plan}`,
+        );
+        assert.ok(
+          !plan.includes('USE TEMP B-TREE FOR ORDER BY'),
+          `Expected ${label} NOT to use temp B-tree sort, got:\n${plan}`,
+        );
+      }
 
       const dirPagePlan = explainQueryPlan(
         memDb,
@@ -475,15 +496,7 @@ describe('topics SQL predicate pushdown, CROSS JOIN ordering, and DB-side pagina
           `Mismatch in /topics tags for ${cfg.label}`,
         );
 
-        const expectedDirTags = fixtures
-          .filter((f) => isIndexableTopic(f.tag, f.postsCount, cfg.thresholds))
-          .sort(
-            (a, b) =>
-              b.heatScore - a.heatScore ||
-              b.postsCount - a.postsCount ||
-              a.tag.localeCompare(b.tag),
-          )
-          .map((f) => f.tag);
+        const expectedDirTags = expectedSeoTags;
 
         const dirRes = await app.fetch(
           new Request(
@@ -638,6 +651,74 @@ describe('topics SQL predicate pushdown, CROSS JOIN ordering, and DB-side pagina
       assert.equal(seoOutOfRange.robots, 'noindex, follow');
       assert.equal(seoOutEntity.numberOfItems, 35);
       assert.deepEqual(seoOutEntity.itemListElement, []);
+    } finally {
+      memDb.close();
+    }
+  });
+
+  it('excludes stale topic_stats and noindex-only topics from fetchIndexableTagsForPosts on real migrated SQLite', async () => {
+    const memDb = await openFullMigratedMemoryDb();
+    try {
+      memDb.exec(`
+        DELETE FROM post_tags;
+        DELETE FROM topic_stats;
+        DELETE FROM posts;
+        DELETE FROM users;
+      `);
+
+      const baseTs = '2026-09-01T00:00:00.000Z';
+      memDb.exec(`
+        INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, noindex, hide_from_logged_out, posts_count, created_at, updated_at) VALUES
+          ('u_active', 'a@example.com', 'Active', 's1', 'active', 0, 0, 0, 5, '${baseTs}', '${baseTs}'),
+          ('u_noindex', 'n@example.com', 'NoIndex', 's2', 'active', 0, 1, 0, 5, '${baseTs}', '${baseTs}');
+        INSERT INTO posts (id, author_id, content, tags_json, visibility, created_at, updated_at) VALUES
+          ('p_home', 'u_active', '公开首页帖子', '["有效话题","幽灵话题","不可索引作者话题"]', 'public', '${baseTs}', '${baseTs}'),
+          ('p_noindex', 'u_noindex', '不可索引作者的公开帖', '["不可索引作者话题"]', 'public', '${baseTs}', '${baseTs}');
+        INSERT INTO post_tags (post_id, tag, post_created_at) VALUES
+          ('p_home', '有效话题', '${baseTs}'),
+          ('p_noindex', '不可索引作者话题', '${baseTs}');
+        INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at) VALUES
+          ('有效话题', 6, 100, '${baseTs}'),
+          ('幽灵话题', 12, 200, '${baseTs}'),
+          ('不可索引作者话题', 8, 150, '${baseTs}');
+      `);
+
+      const { db } = createSqliteD1Adapter(memDb);
+      const homeDoc = await buildHomeSeoDocument(
+        db,
+        'https://example.com',
+        new URLSearchParams(),
+        { visitorMode: 'crawler' },
+      );
+
+      assert.equal(
+        homeDoc.fallbackHtml.includes(
+          `<li><a href="/topics/${encodeURIComponent('有效话题')}">#有效话题</a></li>`,
+        ),
+        true,
+      );
+      assert.equal(
+        homeDoc.fallbackHtml.includes('<li><span>#幽灵话题</span></li>'),
+        true,
+      );
+      assert.equal(
+        homeDoc.fallbackHtml.includes(
+          '<li><span>#不可索引作者话题</span></li>',
+        ),
+        true,
+      );
+      assert.equal(
+        homeDoc.fallbackHtml.includes(
+          `/topics/${encodeURIComponent('幽灵话题')}`,
+        ),
+        false,
+      );
+      assert.equal(
+        homeDoc.fallbackHtml.includes(
+          `/topics/${encodeURIComponent('不可索引作者话题')}`,
+        ),
+        false,
+      );
     } finally {
       memDb.close();
     }

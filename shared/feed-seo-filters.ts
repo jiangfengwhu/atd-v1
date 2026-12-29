@@ -4,6 +4,7 @@ export const NON_INDEXABLE_FEED_FILTER_PARAMS = [
   'since',
   'until',
   'listId',
+  'list',
   'lang',
   'has',
   'exclude',
@@ -14,6 +15,11 @@ export const NON_INDEXABLE_FEED_FILTER_PARAMS = [
 export type NonIndexableFeedFilterParam =
   (typeof NON_INDEXABLE_FEED_FILTER_PARAMS)[number];
 
+export const NON_INDEXABLE_USER_FILTER_PARAMS = ['q', 'tag', 'tab'] as const;
+
+export type NonIndexableUserFilterParam =
+  (typeof NON_INDEXABLE_USER_FILTER_PARAMS)[number];
+
 export interface NonIndexableFeedFilterFields {
   q?: string;
   query?: string;
@@ -21,6 +27,7 @@ export interface NonIndexableFeedFilterFields {
   since?: string;
   until?: string;
   listId?: string;
+  list?: string;
   lang?: string;
   has?: string;
   exclude?: string;
@@ -54,6 +61,18 @@ export function hasNonIndexableFeedSearchParams(
   return searchParams
     .getAll('sort')
     .some((value) => value.trim() === 'following');
+}
+
+export function hasNonIndexableUserSearchParams(
+  searchParams?: URLSearchParams,
+): boolean {
+  if (!searchParams) return false;
+  for (const key of NON_INDEXABLE_USER_FILTER_PARAMS) {
+    if (searchParams.getAll(key).some((value) => value.trim().length > 0)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function hasNonIndexableFeedFilterState(
