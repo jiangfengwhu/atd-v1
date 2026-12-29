@@ -478,6 +478,8 @@ export function MessagesView({
   const hasMoreConversationsRef = React.useRef(false);
   hasMoreConversationsRef.current = hasMoreConversations;
   const loadingMoreConversationsRef = React.useRef(false);
+  const togglingUnreadPeerIdRef = React.useRef<string | null>(null);
+  const markingAllReadRef = React.useRef(false);
   const conversationsGenerationRef = React.useRef(0);
   const scrollActionRef = React.useRef<
     | 'bottom-instant'
@@ -494,10 +496,14 @@ export function MessagesView({
     conversationsGenerationRef.current += 1;
     loadingMoreConversationsRef.current = false;
     hasMoreConversationsRef.current = false;
+    togglingUnreadPeerIdRef.current = null;
+    markingAllReadRef.current = false;
     draftsByPeerRef.current = {};
     clearPendingImagesByPeer(pendingImagesByPeerRef.current);
     setHasMoreConversations(false);
     setLoadingMoreConversations(false);
+    setTogglingUnreadPeerId(null);
+    setMarkingAllRead(false);
     setLoadMoreError(null);
     setActiveBox('inbox');
     activeBoxRef.current = 'inbox';
@@ -2377,9 +2383,10 @@ export function MessagesView({
   const handleToggleConversationUnread = React.useCallback(
     async (conversation: ConversationItem) => {
       const peerId = conversation.peer.id;
-      if (togglingUnreadPeerId) return;
+      if (togglingUnreadPeerIdRef.current) return;
       const isCurrentlyUnread =
         conversation.unreadCount > 0 || Boolean(conversation.markedUnread);
+      togglingUnreadPeerIdRef.current = peerId;
       setTogglingUnreadPeerId(peerId);
       try {
         if (isCurrentlyUnread) {
@@ -2435,16 +2442,18 @@ export function MessagesView({
           );
         }
       } finally {
+        togglingUnreadPeerIdRef.current = null;
         if (isMountedRef.current) {
           setTogglingUnreadPeerId(null);
         }
       }
     },
-    [currentUser.id, onUnreadUpdated, showToast, togglingUnreadPeerId],
+    [currentUser.id, onUnreadUpdated, showToast],
   );
 
   const handleMarkAllRead = React.useCallback(async () => {
-    if (markingAllRead || activeBoxRef.current !== 'inbox') return;
+    if (markingAllReadRef.current || activeBoxRef.current !== 'inbox') return;
+    markingAllReadRef.current = true;
     setMarkingAllRead(true);
     try {
       const res = await markAllConversationsRead('inbox');
@@ -2482,11 +2491,12 @@ export function MessagesView({
         );
       }
     } finally {
+      markingAllReadRef.current = false;
       if (isMountedRef.current) {
         setMarkingAllRead(false);
       }
     }
-  }, [currentUser.id, markingAllRead, onUnreadUpdated, showToast]);
+  }, [currentUser.id, onUnreadUpdated, showToast]);
 
   const handleOpenNewDm = React.useCallback(() => {
     setNewDmOpen(true);
@@ -2894,12 +2904,10 @@ export function MessagesView({
           onSwitchBox={handleSwitchBox}
           onToggleUnreadOnly={handleToggleUnreadOnly}
           onClearUnreadFilter={handleClearUnreadFilter}
-          onMarkAllRead={() => void handleMarkAllRead()}
+          onMarkAllRead={handleMarkAllRead}
           onSelectPeer={handleSelectPeer}
           onLeaveConversation={handleLeaveConversationFromList}
-          onToggleConversationUnread={(conv) =>
-            void handleToggleConversationUnread(conv)
-          }
+          onToggleConversationUnread={handleToggleConversationUnread}
           togglingUnreadPeerId={togglingUnreadPeerId}
           onJumpToMessage={jumpToMessage}
           onReloadList={handleReloadList}
