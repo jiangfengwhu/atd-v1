@@ -416,6 +416,19 @@ describe('Unified multi-entity search API (/api/search)', () => {
     // Posts
     const postIds = data.sections.posts.items.map((p) => p.id);
     assert.ok(postIds.includes(postId), 'matching post should be returned');
+
+    // Bounded LIMIT+1 counts: under-limit results must report exact total and hasMore=false
+    assert.equal(data.sections.users.hasMore, false);
+    assert.equal(data.sections.users.total, data.sections.users.items.length);
+    assert.equal(data.sections.topics.hasMore, false);
+    assert.equal(data.sections.topics.total, data.sections.topics.items.length);
+    assert.equal(data.sections.lists.hasMore, false);
+    assert.equal(data.sections.lists.total, data.sections.lists.items.length);
+    assert.equal(data.sections.starter_packs.hasMore, false);
+    assert.equal(
+      data.sections.starter_packs.total,
+      data.sections.starter_packs.items.length,
+    );
   });
 
   it('supports single-entity pagination and structured post filters', async () => {

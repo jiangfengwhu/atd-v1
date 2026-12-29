@@ -12,6 +12,7 @@ import {
 } from '@/components/NotificationsView';
 import {
   SearchAllPostsSection,
+  SearchAllSectionHeader,
   SearchListCard,
   SearchPostSummaryCard,
   SearchResultsView,
@@ -52,7 +53,10 @@ import { createSearchDraftStore } from '@/lib/searchDraftStore';
 import {
   buildSearchCriteriaKey,
   createSearchRequestController,
+  formatSearchSectionCount,
+  formatSearchTabCountBadge,
   getAllPostsSectionError,
+  getVisibleSectionBoundedHasMore,
   getVisibleSectionCounts,
   hasAllTabVisibleContent,
   hasPostOperator,
@@ -595,6 +599,10 @@ describe('SearchResultsView & NotificationsView React.memo isolation and interac
   });
 });
 
+function DummySectionIcon({ className }: { className?: string }) {
+  return React.createElement('svg', { className });
+}
+
 function makeEmptyAllResponse(
   overrides: Partial<UnifiedSearchAllResponse['sections']> = {},
 ): UnifiedSearchAllResponse {
@@ -1003,5 +1011,134 @@ describe('Search state machine: operators, partial posts error, criteria-scoped 
     err.name = 'AbortError';
     assert.equal(isAbortError(err), true);
     assert.equal(isAbortError(new Error('network')), false);
+  });
+
+  it('formats bounded LIMIT+1 counts with + suffix and renders View All when hasMore is true', () => {
+    assert.equal(formatSearchSectionCount(5, true, 5), '5+');
+    assert.equal(formatSearchSectionCount(5, false, 5), '5');
+    assert.equal(formatSearchSectionCount(3, false, 3), '3');
+    assert.equal(formatSearchSectionCount(12, true, 5), '12');
+
+    assert.equal(formatSearchTabCountBadge(5, true), '5+');
+    assert.equal(formatSearchTabCountBadge(5, false), '5');
+    assert.equal(formatSearchTabCountBadge(120, true), '99+');
+
+    const noop = () => {};
+
+    // Bounded hasMore=true with total === itemsCount: must show (5+) and View All button
+    const boundedHtml = renderToStaticMarkup(
+      React.createElement(SearchAllSectionHeader, {
+        icon: DummySectionIcon,
+        title: '用户',
+        total: 5,
+        hasMore: true,
+        itemsCount: 5,
+        viewAllTestId: 'search-section-view-all-users',
+        onViewAll: noop,
+      }),
+    );
+    assert.match(boundedHtml, /\(5\+\)/);
+    assert.match(boundedHtml, /data-testid="search-section-view-all-users"/);
+    assert.match(boundedHtml, /查看全部/);
+
+    // Exact under-limit section: must show (3) and omit View All button
+    const exactHtml = renderToStaticMarkup(
+      React.createElement(SearchAllSectionHeader, {
+        icon: DummySectionIcon,
+        title: '话题',
+        total: 3,
+        hasMore: false,
+        itemsCount: 3,
+        viewAllTestId: 'search-section-view-all-topics',
+        onViewAll: noop,
+      }),
+    );
+    assert.match(exactHtml, /\(3\)/);
+    assert.doesNotMatch(
+      exactHtml,
+      /data-testid="search-section-view-all-topics"/,
+    );
+
+    // State machine tracks boundedHasMore across PRIMARY_ALL_SUCCESS -> PRIMARY_SINGLE_SUCCESS -> LOAD_MORE_SUCCESS
+    const key = buildSearchCriteriaKey({ query: 'nebula' });
+    let state = searchResultsReducer(INITIAL_SEARCH_RESULTS_STATE, {
+      type: 'PRIMARY_ALL_SUCCESS',
+      criteriaKey: key,
+      data: makeEmptyAllResponse({
+        posts: { items: [makeSamplePost('p1')], total: 12, hasMore: true },
+        users: {
+          items: Array.from({ length: 5 }, (_, idx) => ({
+            id: `u${idx}`,
+            nickname: `user${idx}`,
+            avatarSeed: `s${idx}`,
+            avatarUrl: '',
+            bio: '',
+            followersCount: 1,
+            isPrivate: false,
+            isOfficial: false,
+            isSelf: false,
+            isFollowing: false,
+            hasRequestedFollow: false,
+            followsYou: false,
+          })),
+          total: 5,
+          hasMore: true,
+        },
+        topics: {
+          items: [
+            { tag: 'nebula', postsCount: 2, heatScore: 10, isFollowing: false },
+          ],
+          total: 1,
+          hasMore: false,
+        },
+      }),
+    });
+    assert.deepEqual(getVisibleSectionBoundedHasMore(state.scopedCounts, key), {
+      posts: false,
+      users: true,
+      topics: false,
+      lists: false,
+      starter_packs: false,
+    });
+
+    // Loading final page clears boundedHasMore for that tab
+    state = searchResultsReducer(state, {
+      type: 'PRIMARY_SINGLE_SUCCESS',
+      criteriaKey: key,
+      tab: 'users',
+      data: {
+        query: 'nebula',
+        type: 'users',
+        items: [{ id: 'u1' }, { id: 'u2' }],
+        total: 2,
+        hasMore: true,
+        limit: 2,
+        offset: 0,
+      },
+    });
+    assert.equal(
+      getVisibleSectionBoundedHasMore(state.scopedCounts, key).users,
+      true,
+    );
+
+    state = searchResultsReducer(state, {
+      type: 'LOAD_MORE_SUCCESS',
+      criteriaKey: key,
+      tab: 'users',
+      data: {
+        query: 'nebula',
+        type: 'users',
+        items: [{ id: 'u3' }],
+        total: 3,
+        hasMore: false,
+        limit: 2,
+        offset: 2,
+      },
+    });
+    assert.equal(
+      getVisibleSectionBoundedHasMore(state.scopedCounts, key).users,
+      false,
+    );
+    assert.equal(getVisibleSectionCounts(state.scopedCounts, key).users, 3);
   });
 });

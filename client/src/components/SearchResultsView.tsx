@@ -54,7 +54,10 @@ import {
 import {
   buildSearchCriteriaKey,
   createSearchRequestController,
+  formatSearchSectionCount,
+  formatSearchTabCountBadge,
   getAllPostsSectionError,
+  getVisibleSectionBoundedHasMore,
   getVisibleSectionCounts,
   hasAllTabVisibleContent,
   hasStructuredPostFilters as hasStructuredPostFiltersFn,
@@ -602,6 +605,54 @@ export const SearchStarterPackCard = React.memo(function SearchStarterPackCard({
   );
 });
 
+export interface SearchAllSectionHeaderProps {
+  icon: React.ComponentType<{ className?: string }>;
+  title: string;
+  total: number;
+  hasMore: boolean;
+  itemsCount: number;
+  viewAllTestId: string;
+  onViewAll: () => void;
+}
+
+export const SearchAllSectionHeader = React.memo(
+  function SearchAllSectionHeader({
+    icon: Icon,
+    title,
+    total,
+    hasMore,
+    itemsCount,
+    viewAllTestId,
+    onViewAll,
+  }: SearchAllSectionHeaderProps) {
+    const countLabel = formatSearchSectionCount(total, hasMore, itemsCount);
+    const showViewAll = hasMore || total > itemsCount;
+
+    return (
+      <div className="flex items-center justify-between px-1">
+        <h2 className="inline-flex items-center gap-1.5 text-sm font-bold text-ink-primary">
+          <Icon className="h-4 w-4 text-accent-text" />
+          {title}
+          <span className="text-xs font-normal text-ink-muted">
+            ({countLabel})
+          </span>
+        </h2>
+        {showViewAll && (
+          <button
+            type="button"
+            data-testid={viewAllTestId}
+            onClick={onViewAll}
+            className="inline-flex items-center gap-0.5 text-xs font-semibold text-accent-text hover:underline"
+          >
+            查看全部
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+    );
+  },
+);
+
 interface SearchAllPostsSectionProps {
   section: UnifiedSearchSection<PostItem>;
   onSelectPostsTab: () => void;
@@ -640,7 +691,13 @@ export const SearchAllPostsSection = React.memo(function SearchAllPostsSection({
           动态
           {!postsError && (
             <span className="text-xs font-normal text-ink-muted">
-              ({section.total})
+              (
+              {formatSearchSectionCount(
+                section.total,
+                section.hasMore,
+                section.items.length,
+              )}
+              )
             </span>
           )}
         </h2>
@@ -811,6 +868,10 @@ export const SearchResultsView = React.memo(function SearchResultsView({
   );
   const sectionCounts = React.useMemo(
     () => getVisibleSectionCounts(scopedCounts, criteriaKey),
+    [scopedCounts, criteriaKey],
+  );
+  const sectionBoundedHasMore = React.useMemo(
+    () => getVisibleSectionBoundedHasMore(scopedCounts, criteriaKey),
     [scopedCounts, criteriaKey],
   );
 
@@ -1283,6 +1344,8 @@ export const SearchResultsView = React.memo(function SearchResultsView({
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
             const count = tab.id !== 'all' ? sectionCounts[tab.id] : undefined;
+            const isBoundedMore =
+              tab.id !== 'all' ? Boolean(sectionBoundedHasMore[tab.id]) : false;
             return (
               <button
                 key={tab.id}
@@ -1309,7 +1372,7 @@ export const SearchResultsView = React.memo(function SearchResultsView({
                         : 'bg-surface-muted text-ink-muted',
                     )}
                   >
-                    {count > 99 ? '99+' : count}
+                    {formatSearchTabCountBadge(count, isBoundedMore)}
                   </span>
                 )}
                 {isActive && (
@@ -1453,28 +1516,15 @@ export const SearchResultsView = React.memo(function SearchResultsView({
                 data-testid="search-section-users"
                 className="space-y-2.5"
               >
-                <div className="flex items-center justify-between px-1">
-                  <h2 className="inline-flex items-center gap-1.5 text-sm font-bold text-ink-primary">
-                    <Users className="h-4 w-4 text-accent-text" />
-                    用户
-                    <span className="text-xs font-normal text-ink-muted">
-                      ({allData.sections.users.total})
-                    </span>
-                  </h2>
-                  {(allData.sections.users.hasMore ||
-                    allData.sections.users.total >
-                      allData.sections.users.items.length) && (
-                    <button
-                      type="button"
-                      data-testid="search-section-view-all-users"
-                      onClick={() => onSelectTab('users')}
-                      className="inline-flex items-center gap-0.5 text-xs font-semibold text-accent-text hover:underline"
-                    >
-                      查看全部
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
+                <SearchAllSectionHeader
+                  icon={Users}
+                  title="用户"
+                  total={allData.sections.users.total}
+                  hasMore={allData.sections.users.hasMore}
+                  itemsCount={allData.sections.users.items.length}
+                  viewAllTestId="search-section-view-all-users"
+                  onViewAll={() => onSelectTab('users')}
+                />
                 <div className="space-y-2">
                   {allData.sections.users.items.map(renderUserCard)}
                 </div>
@@ -1487,28 +1537,15 @@ export const SearchResultsView = React.memo(function SearchResultsView({
                 data-testid="search-section-topics"
                 className="space-y-2.5"
               >
-                <div className="flex items-center justify-between px-1">
-                  <h2 className="inline-flex items-center gap-1.5 text-sm font-bold text-ink-primary">
-                    <Hash className="h-4 w-4 text-accent-text" />
-                    话题
-                    <span className="text-xs font-normal text-ink-muted">
-                      ({allData.sections.topics.total})
-                    </span>
-                  </h2>
-                  {(allData.sections.topics.hasMore ||
-                    allData.sections.topics.total >
-                      allData.sections.topics.items.length) && (
-                    <button
-                      type="button"
-                      data-testid="search-section-view-all-topics"
-                      onClick={() => onSelectTab('topics')}
-                      className="inline-flex items-center gap-0.5 text-xs font-semibold text-accent-text hover:underline"
-                    >
-                      查看全部
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
+                <SearchAllSectionHeader
+                  icon={Hash}
+                  title="话题"
+                  total={allData.sections.topics.total}
+                  hasMore={allData.sections.topics.hasMore}
+                  itemsCount={allData.sections.topics.items.length}
+                  viewAllTestId="search-section-view-all-topics"
+                  onViewAll={() => onSelectTab('topics')}
+                />
                 <div className="space-y-2">
                   {allData.sections.topics.items.map(renderTopicCard)}
                 </div>
@@ -1521,28 +1558,15 @@ export const SearchResultsView = React.memo(function SearchResultsView({
                 data-testid="search-section-lists"
                 className="space-y-2.5"
               >
-                <div className="flex items-center justify-between px-1">
-                  <h2 className="inline-flex items-center gap-1.5 text-sm font-bold text-ink-primary">
-                    <List className="h-4 w-4 text-accent-text" />
-                    公开列表
-                    <span className="text-xs font-normal text-ink-muted">
-                      ({allData.sections.lists.total})
-                    </span>
-                  </h2>
-                  {(allData.sections.lists.hasMore ||
-                    allData.sections.lists.total >
-                      allData.sections.lists.items.length) && (
-                    <button
-                      type="button"
-                      data-testid="search-section-view-all-lists"
-                      onClick={() => onSelectTab('lists')}
-                      className="inline-flex items-center gap-0.5 text-xs font-semibold text-accent-text hover:underline"
-                    >
-                      查看全部
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
+                <SearchAllSectionHeader
+                  icon={List}
+                  title="公开列表"
+                  total={allData.sections.lists.total}
+                  hasMore={allData.sections.lists.hasMore}
+                  itemsCount={allData.sections.lists.items.length}
+                  viewAllTestId="search-section-view-all-lists"
+                  onViewAll={() => onSelectTab('lists')}
+                />
                 <div className="space-y-2">
                   {allData.sections.lists.items.map(renderListCard)}
                 </div>
@@ -1555,28 +1579,15 @@ export const SearchResultsView = React.memo(function SearchResultsView({
                 data-testid="search-section-starter-packs"
                 className="space-y-2.5"
               >
-                <div className="flex items-center justify-between px-1">
-                  <h2 className="inline-flex items-center gap-1.5 text-sm font-bold text-ink-primary">
-                    <Package className="h-4 w-4 text-accent-text" />
-                    关注包
-                    <span className="text-xs font-normal text-ink-muted">
-                      ({allData.sections.starter_packs.total})
-                    </span>
-                  </h2>
-                  {(allData.sections.starter_packs.hasMore ||
-                    allData.sections.starter_packs.total >
-                      allData.sections.starter_packs.items.length) && (
-                    <button
-                      type="button"
-                      data-testid="search-section-view-all-starter_packs"
-                      onClick={() => onSelectTab('starter_packs')}
-                      className="inline-flex items-center gap-0.5 text-xs font-semibold text-accent-text hover:underline"
-                    >
-                      查看全部
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
+                <SearchAllSectionHeader
+                  icon={Package}
+                  title="关注包"
+                  total={allData.sections.starter_packs.total}
+                  hasMore={allData.sections.starter_packs.hasMore}
+                  itemsCount={allData.sections.starter_packs.items.length}
+                  viewAllTestId="search-section-view-all-starter_packs"
+                  onViewAll={() => onSelectTab('starter_packs')}
+                />
                 <div className="space-y-2">
                   {allData.sections.starter_packs.items.map(
                     renderStarterPackCard,
