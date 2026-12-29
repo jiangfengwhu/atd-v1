@@ -123,6 +123,9 @@ test.describe('Post edit, edit history, and comment/reply deletion', () => {
     await page.screenshot({ path: '/tmp/post-detail-comment-delete.png' });
 
     // 4. Delete reply via UI confirm dialog
+    await detailView
+      .getByTestId(`reply-actions-menu-trigger-${replyId}`)
+      .click();
     await detailView.getByTestId(`delete-reply-btn-${replyId}`).click();
     const replyConfirm = page.getByTestId('delete-reply-confirm-dialog');
     await expect(replyConfirm).toBeVisible();
@@ -132,6 +135,9 @@ test.describe('Post edit, edit history, and comment/reply deletion', () => {
     await expect(detailView.getByText('评论 (1)')).toBeVisible();
 
     // 5. Delete comment via UI confirm dialog
+    await detailView
+      .getByTestId(`comment-actions-menu-trigger-${commentId}`)
+      .click();
     await detailView.getByTestId(`delete-comment-btn-${commentId}`).click();
     const commentConfirm = page.getByTestId('delete-comment-confirm-dialog');
     await expect(commentConfirm).toBeVisible();

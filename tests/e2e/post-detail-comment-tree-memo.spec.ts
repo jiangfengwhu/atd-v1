@@ -582,6 +582,9 @@ test.describe('PostDetailView comment tree memoization', () => {
     // 6. Hide a single reply on comment #1 -> unaffected 49 comments and sibling visible reply rp-tree-1-2 skip re-render
     await page.evaluate(() => window.__ATD_RESET_COMMENT_TREE_METRICS__?.());
     const hideReplyStart = Date.now();
+    await detailView
+      .getByTestId('reply-actions-menu-trigger-rp-tree-1-1')
+      .click();
     await detailView.getByTestId('hide-reply-btn-rp-tree-1-1').click();
     await expect(
       detailView.getByTestId('hidden-reply-item-rp-tree-1-1'),

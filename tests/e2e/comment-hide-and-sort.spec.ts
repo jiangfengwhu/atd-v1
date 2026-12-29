@@ -138,6 +138,9 @@ test.describe
         ).toHaveAttribute('aria-pressed', 'true', { timeout: 15_000 });
 
         // Hide top-level comment c2
+        await authorPage
+          .getByTestId(`comment-actions-menu-trigger-${c2Id}`)
+          .click();
         await authorPage.getByTestId(`hide-comment-btn-${c2Id}`).click();
         await expect(authorPage.locator(`#comment-${c2Id}`)).toHaveCount(0);
         await expect(
@@ -148,6 +151,9 @@ test.describe
         ).toContainText('已隐藏的回复 (1)');
 
         // Hide secondary reply r1 under c1
+        await authorPage
+          .getByTestId(`reply-actions-menu-trigger-${r1Id}`)
+          .click();
         await authorPage.getByTestId(`hide-reply-btn-${r1Id}`).click();
         await expect(
           authorPage.getByTestId(`toggle-hidden-replies-${c1Id}`),
@@ -192,10 +198,14 @@ test.describe
         await expect(
           readerPage.getByTestId('comment-sort-following_first'),
         ).toBeVisible({ timeout: 15_000 });
-        // Reader should NOT see hide button
+        // Reader should NOT see hide button even when opening overflow menu
+        await readerPage
+          .getByTestId(`comment-actions-menu-trigger-${c1Id}`)
+          .click();
         await expect(
           readerPage.getByTestId(`hide-comment-btn-${c1Id}`),
         ).toHaveCount(0);
+        await readerPage.keyboard.press('Escape');
 
         await readerPage.getByTestId('comment-sort-following_first').click();
         await expect(

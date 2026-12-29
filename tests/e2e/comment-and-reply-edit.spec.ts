@@ -122,6 +122,9 @@ test.describe
 
         // Open edit form and cancel
         await commenterPage
+          .getByTestId(`comment-actions-menu-trigger-${commentId}`)
+          .click();
+        await commenterPage
           .getByTestId(`edit-comment-btn-${commentId}`)
           .click();
         const commentTextarea = commenterPage.getByTestId(
@@ -161,6 +164,9 @@ test.describe
         ).toHaveCount(0);
 
         // Open edit form again and save
+        await commenterPage
+          .getByTestId(`comment-actions-menu-trigger-${commentId}`)
+          .click();
         await commenterPage
           .getByTestId(`edit-comment-btn-${commentId}`)
           .click();
@@ -210,6 +216,9 @@ test.describe
           replierPage.getByTestId(`reply-edited-badge-${replyId}`),
         ).toHaveCount(0);
 
+        await replierPage
+          .getByTestId(`reply-actions-menu-trigger-${replyId}`)
+          .click();
         await replierPage.getByTestId(`edit-reply-btn-${replyId}`).click();
         const replyTextarea = replierPage.getByTestId(
           `edit-reply-textarea-${replyId}`,
@@ -334,6 +343,9 @@ test.describe
         await expect(page.getByText('第二条可编辑评论内容')).toBeVisible();
 
         // 1. 打开编辑框后未修改或仅修改首尾空白，保存按钮保持禁用且快捷键不触发 PATCH/Toast
+        await page
+          .getByTestId(`comment-actions-menu-trigger-${comment1Id}`)
+          .click();
         await page.getByTestId(`edit-comment-btn-${comment1Id}`).click();
         const form1 = page.getByTestId(`edit-comment-form-${comment1Id}`);
         const textarea1 = page.getByTestId(
@@ -368,6 +380,9 @@ test.describe
         ).toHaveCount(0);
 
         // 2. 补全浮层打开时按 Escape 仅关闭浮层，不退出评论编辑
+        await page
+          .getByTestId(`comment-actions-menu-trigger-${comment1Id}`)
+          .click();
         await page.getByTestId(`edit-comment-btn-${comment1Id}`).click();
         await expect(textarea1).toBeVisible();
         await textarea1.click();
@@ -401,12 +416,18 @@ test.describe
         await expect(textarea1).toHaveValue(dirtyDraft);
 
         // 4. 脏状态下点击另一条评论的「编辑」弹出确认，先取消保留草稿，再确认切换目标
+        await page
+          .getByTestId(`comment-actions-menu-trigger-${comment2Id}`)
+          .click();
         await page.getByTestId(`edit-comment-btn-${comment2Id}`).click();
         await expect(discardDialog).toBeVisible();
         await discardDialog.getByRole('button', { name: '继续编辑' }).click();
         await expect(discardDialog).toBeHidden();
         await expect(textarea1).toHaveValue(dirtyDraft);
 
+        await page
+          .getByTestId(`comment-actions-menu-trigger-${comment2Id}`)
+          .click();
         await page.getByTestId(`edit-comment-btn-${comment2Id}`).click();
         await expect(discardDialog).toBeVisible();
         await discardDialog.getByRole('button', { name: '放弃修改' }).click();

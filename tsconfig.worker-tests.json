@@ -24,6 +24,7 @@
     "tests/bookmark-undo.test.ts",
     "tests/client-pagination-seo.test.ts",
     "tests/client-seo-head.test.ts",
+    "tests/comment-action-menu.test.ts",
     "tests/comment-deep-link.test.ts",
     "tests/comment-sort-state.test.ts",
     "tests/community-wheel-forwarding.test.ts",
