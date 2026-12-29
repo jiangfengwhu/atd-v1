@@ -35,7 +35,7 @@ const SearchSuggestionsDropdown = React.lazy(() =>
 );
 
 export interface FeedSearchBoxProps {
-  variant: 'desktop' | 'mobile';
+  variant: 'desktop' | 'mobile' | 'modal';
   draftStore: SearchDraftStore;
   inputRef?: React.Ref<HTMLInputElement>;
   activeQuery: string;
@@ -147,8 +147,9 @@ function FeedSearchBoxInner({
   const resolvedSavedSearchesError = savedSearchesStore
     ? savedSearchesSnapshot.error
     : savedSearchesError;
+  const isModal = variant === 'modal';
   const [filterOpen, setFilterOpen] = React.useState(false);
-  const [suggestionsOpen, setSuggestionsOpen] = React.useState(false);
+  const [suggestionsOpen, setSuggestionsOpen] = React.useState(isModal);
   const [activeSuggestionIndex, setActiveSuggestionIndex] = React.useState(-1);
   const [suggestedUsers, setSuggestedUsers] = React.useState<
     UnifiedSearchUserItem[]
@@ -302,7 +303,7 @@ function FeedSearchBoxInner({
   }, [suggestionsOpen, searchInput]);
 
   React.useEffect(() => {
-    if (!suggestionsOpen) return;
+    if (!suggestionsOpen || isModal) return;
     const container = searchContainerRef.current;
     const handleOutsidePointerDown = (event: MouseEvent) => {
       if (container && !container.contains(event.target as Node)) {
@@ -324,7 +325,7 @@ function FeedSearchBoxInner({
       document.removeEventListener('mousedown', handleOutsidePointerDown);
       container?.removeEventListener('focusout', handleFocusOut);
     };
-  }, [suggestionsOpen]);
+  }, [suggestionsOpen, isModal]);
 
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -345,14 +346,19 @@ function FeedSearchBoxInner({
 
   const handleClearClick = () => {
     draftStore.setDraft('');
-    setSuggestionsOpen(false);
+    if (!isModal) {
+      setSuggestionsOpen(false);
+    }
     setActiveSuggestionIndex(-1);
     onClearSearch();
+    if (isModal) {
+      localInputRef.current?.focus();
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
-      if (suggestionsOpen) {
+      if (suggestionsOpen && !isModal) {
         e.preventDefault();
         setSuggestionsOpen(false);
         setActiveSuggestionIndex(-1);
@@ -425,6 +431,67 @@ function FeedSearchBoxInner({
   };
 
   const isDesktop = variant === 'desktop';
+  const showInlineSuggestions = isModal && suggestionsOpen;
+  const showOverlaySuggestions = !isModal && suggestionsOpen;
+
+  const suggestionsDropdownElement = (
+    <React.Suspense fallback={null}>
+      <SearchSuggestionsDropdown
+        open={suggestionsOpen}
+        listboxId={listboxId}
+        searchInput={searchInput}
+        savedSearches={resolvedSavedSearches}
+        savedSearchesLoading={resolvedSavedSearchesLoading}
+        savedSearchesError={resolvedSavedSearchesError}
+        onRetrySavedSearches={onRetrySavedSearches}
+        recentSearches={recentSearches}
+        suggestedUsers={suggestedUsers}
+        suggestedTopics={suggestedTopics}
+        entitySuggestionsLoading={entitySuggestionsLoading}
+        activeIndex={activeSuggestionIndex}
+        onActiveIndexChange={setActiveSuggestionIndex}
+        onSelectSavedSearch={(item) => {
+          onSelectSavedSearch?.(item);
+          setSuggestionsOpen(false);
+          setActiveSuggestionIndex(-1);
+        }}
+        onDeleteSavedSearch={(item) => onDeleteSavedSearch?.(item)}
+        deletingSavedSearchId={deletingSavedSearchId}
+        onSelectRecentSearch={(item) => {
+          onSelectRecentSearch?.(item);
+          setSuggestionsOpen(false);
+          setActiveSuggestionIndex(-1);
+        }}
+        onRemoveRecentSearch={(key) => onRemoveRecentSearch?.(key)}
+        onClearRecentSearches={() => onClearRecentSearches?.()}
+        onSelectSuggestedUser={(user) => {
+          onSelectSuggestedUser?.(user);
+          setSuggestionsOpen(false);
+          setActiveSuggestionIndex(-1);
+        }}
+        onSelectSuggestedTopic={(tag) => {
+          onSelectSuggestedTopic?.(tag);
+          setSuggestionsOpen(false);
+          setActiveSuggestionIndex(-1);
+        }}
+        canSaveCurrentSearch={canSaveCurrentSearch}
+        isCurrentSearchSaved={isCurrentSearchSaved}
+        saveCurrentSearchPending={saveCurrentSearchPending}
+        onToggleSaveCurrentSearch={onToggleSaveCurrentSearch}
+        isAuthenticated={isAuthenticated}
+        className={
+          isModal ? 'static z-auto mt-0 max-h-[48dvh] shadow-none' : undefined
+        }
+        testId={
+          isModal
+            ? 'global-search-modal-suggestions'
+            : isDesktop
+              ? 'desktop-search-suggestions'
+              : 'mobile-search-suggestions'
+        }
+      />
+    </React.Suspense>
+  );
 
   return (
     <div className={className ?? 'space-y-2.5'}>
@@ -436,6 +503,7 @@ function FeedSearchBoxInner({
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
           <Input
             ref={setMergedInputRef}
+            data-testid={isModal ? 'global-search-modal-input' : undefined}
             value={searchInput}
             onFocus={() => {
               setSuggestionsOpen(true);
@@ -445,7 +513,7 @@ function FeedSearchBoxInner({
             onKeyDown={handleKeyDown}
             onChange={handleInputChange}
             placeholder={
-              isDesktop
+              isDesktop || isModal
                 ? '搜索动态、用户、话题、公开列表或关注包...'
                 : '搜索动态、用户、话题、列表或关注包...'
             }
@@ -457,18 +525,20 @@ function FeedSearchBoxInner({
             aria-controls={suggestionsOpen ? listboxId : undefined}
             aria-activedescendant={activeOptionId}
             className={
-              isDesktop
-                ? 'h-10 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card focus:border-accent'
-                : 'h-9 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card'
+              isModal
+                ? 'h-11 rounded-full border-line-subtle bg-surface pl-10 pr-9 text-sm shadow-card focus:border-accent'
+                : isDesktop
+                  ? 'h-10 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card focus:border-accent'
+                  : 'h-9 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card'
             }
           />
-          {(searchInput || activeQuery) && (
+          {(searchInput || (!isModal && activeQuery)) && (
             <button
               type="button"
               onClick={handleClearClick}
               aria-label="清除搜索"
               className={
-                isDesktop
+                isDesktop || isModal
                   ? 'absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-ink-muted hover:bg-surface-muted hover:text-ink-primary'
                   : 'absolute right-3 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary'
               }
@@ -483,59 +553,7 @@ function FeedSearchBoxInner({
           activeCount={activeStructuredFilterCount}
           onToggle={() => setFilterOpen((prev) => !prev)}
         />
-        {suggestionsOpen && (
-          <React.Suspense fallback={null}>
-            <SearchSuggestionsDropdown
-              open={suggestionsOpen}
-              listboxId={listboxId}
-              searchInput={searchInput}
-              savedSearches={resolvedSavedSearches}
-              savedSearchesLoading={resolvedSavedSearchesLoading}
-              savedSearchesError={resolvedSavedSearchesError}
-              onRetrySavedSearches={onRetrySavedSearches}
-              recentSearches={recentSearches}
-              suggestedUsers={suggestedUsers}
-              suggestedTopics={suggestedTopics}
-              entitySuggestionsLoading={entitySuggestionsLoading}
-              activeIndex={activeSuggestionIndex}
-              onActiveIndexChange={setActiveSuggestionIndex}
-              onSelectSavedSearch={(item) => {
-                onSelectSavedSearch?.(item);
-                setSuggestionsOpen(false);
-                setActiveSuggestionIndex(-1);
-              }}
-              onDeleteSavedSearch={(item) => onDeleteSavedSearch?.(item)}
-              deletingSavedSearchId={deletingSavedSearchId}
-              onSelectRecentSearch={(item) => {
-                onSelectRecentSearch?.(item);
-                setSuggestionsOpen(false);
-                setActiveSuggestionIndex(-1);
-              }}
-              onRemoveRecentSearch={(key) => onRemoveRecentSearch?.(key)}
-              onClearRecentSearches={() => onClearRecentSearches?.()}
-              onSelectSuggestedUser={(user) => {
-                onSelectSuggestedUser?.(user);
-                setSuggestionsOpen(false);
-                setActiveSuggestionIndex(-1);
-              }}
-              onSelectSuggestedTopic={(tag) => {
-                onSelectSuggestedTopic?.(tag);
-                setSuggestionsOpen(false);
-                setActiveSuggestionIndex(-1);
-              }}
-              canSaveCurrentSearch={canSaveCurrentSearch}
-              isCurrentSearchSaved={isCurrentSearchSaved}
-              saveCurrentSearchPending={saveCurrentSearchPending}
-              onToggleSaveCurrentSearch={onToggleSaveCurrentSearch}
-              isAuthenticated={isAuthenticated}
-              testId={
-                isDesktop
-                  ? 'desktop-search-suggestions'
-                  : 'mobile-search-suggestions'
-              }
-            />
-          </React.Suspense>
-        )}
+        {showOverlaySuggestions && suggestionsDropdownElement}
       </div>
 
       {filterOpen && (
@@ -558,6 +576,8 @@ function FeedSearchBoxInner({
           />
         </React.Suspense>
       )}
+
+      {showInlineSuggestions && suggestionsDropdownElement}
     </div>
   );
 }

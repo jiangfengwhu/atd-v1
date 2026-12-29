@@ -52,6 +52,7 @@
     "tests/follow-action-button.test.ts",
     "tests/follow-toggle-helpers.test.ts",
     "tests/following-feed-preferences-ui.test.ts",
+    "tests/global-search-modal-and-shortcuts.test.ts",
     "tests/hidden-posts-ui.test.ts",
     "tests/inline-bookmark-collection-picker-ui.test.ts",
     "tests/inline-comment-edit-guard.test.ts",

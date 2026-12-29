@@ -13,7 +13,7 @@ export interface StructuredFilterValues {
 }
 
 export interface FeedFilterTriggerProps {
-  variant: 'desktop' | 'mobile';
+  variant: 'desktop' | 'mobile' | 'modal';
   open: boolean;
   activeCount: number;
   onToggle: () => void;

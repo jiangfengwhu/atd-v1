@@ -33,6 +33,7 @@ import {
   PinOff,
   Plus,
   RefreshCw,
+  Search,
   Settings,
   SlidersHorizontal,
   Terminal,
@@ -530,9 +531,11 @@ export function CommunityPage() {
     React.useState(initialRoute.detailOpenHistory);
   const [focusedPostId, setFocusedPostId] = React.useState<string | null>(null);
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = React.useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = React.useState(false);
+  const [globalSearchRestoreFocusTarget, setGlobalSearchRestoreFocusTarget] =
+    React.useState<HTMLElement | null>(null);
   const desktopSearchInputRef = React.useRef<HTMLInputElement | null>(null);
   const mobileSearchInputRef = React.useRef<HTMLInputElement | null>(null);
-  const pendingFocusSearchRef = React.useRef(false);
   const [detailPostMeta, setDetailPostMeta] = React.useState<{
     postId: string;
     title: string | null;
@@ -818,6 +821,7 @@ export function CommunityPage() {
         clearScrollSnapshot();
       }
 
+      setGlobalSearchOpen(false);
       setActiveNav(parsed.view);
       setViewingUserId(parsed.profileUserId);
       setViewingModerationListId(parsed.moderationListId);
@@ -3588,17 +3592,15 @@ export function CommunityPage() {
     return false;
   }, []);
 
-  React.useEffect(() => {
-    if (!pendingFocusSearchRef.current || activeNav !== 'feed') {
-      return;
-    }
-    const rafId = window.requestAnimationFrame(() => {
-      if (focusVisibleSearchInput()) {
-        pendingFocusSearchRef.current = false;
-      }
-    });
-    return () => window.cancelAnimationFrame(rafId);
-  }, [activeNav, focusVisibleSearchInput]);
+  const openGlobalSearchModal = React.useCallback(() => {
+    const activeEl =
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    setGlobalSearchRestoreFocusTarget(activeEl);
+    setGlobalSearchOpen(true);
+  }, []);
 
   const handleRequestReplyPost = React.useCallback(
     (post: PostItem) => {
@@ -3719,8 +3721,7 @@ export function CommunityPage() {
     },
     onFocusSearch: () => {
       if (!focusVisibleSearchInput()) {
-        pendingFocusSearchRef.current = true;
-        handleGoFeed();
+        openGlobalSearchModal();
       }
     },
     onToggleShortcutsHelp: () => {
@@ -4736,6 +4737,106 @@ export function CommunityPage() {
     ],
   );
 
+  const handleModalClearSearch = React.useCallback(() => {
+    if (activeNavRef.current === 'feed' || activeNavRef.current === 'search') {
+      handleClearSearch();
+      return;
+    }
+    searchDraftStore.setDraft('');
+  }, [handleClearSearch, searchDraftStore]);
+
+  const handleModalClearActiveQueryOnEmpty = React.useCallback(() => {
+    if (activeNavRef.current === 'feed' || activeNavRef.current === 'search') {
+      handleClearActiveQueryOnEmpty();
+    }
+  }, [handleClearActiveQueryOnEmpty]);
+
+  const handleModalApplyStructuredFilters = React.useCallback(
+    (values: StructuredFilterValues) => {
+      if (activeNavRef.current === 'feed') {
+        applyStructuredFilters(values);
+        return;
+      }
+      const draftQuery = searchDraftStore.getSnapshot().trim();
+      const nextAuthor = values.author.trim();
+      const nextSince = values.since.trim();
+      const nextUntil = values.until.trim();
+      const nextLang = values.lang.trim();
+      const nextHas = (values.has ?? '').trim();
+      const nextExclude = (values.exclude ?? '').trim();
+      const nextMentions = (values.mentions ?? '').trim();
+      const nextDomain = (values.domain ?? '').trim();
+
+      setActiveTag('');
+      setActiveQuery(draftQuery);
+      setAuthorFilter(nextAuthor);
+      setSinceFilter(nextSince);
+      setUntilFilter(nextUntil);
+      setLangFilter(nextLang);
+      setHasFilter(nextHas);
+      setExcludeFilter(nextExclude);
+      setMentionsFilter(nextMentions);
+      setDomainFilter(nextDomain);
+
+      if (
+        draftQuery ||
+        nextAuthor ||
+        nextSince ||
+        nextUntil ||
+        nextLang ||
+        nextHas ||
+        nextExclude ||
+        nextMentions ||
+        nextDomain
+      ) {
+        setRecentSearches(
+          recordRecentSearch(userRef.current?.id, {
+            query: draftQuery,
+            author: nextAuthor,
+            since: nextSince,
+            until: nextUntil,
+            lang: nextLang,
+            has: nextHas,
+            exclude: nextExclude,
+            mentions: nextMentions,
+            domain: nextDomain,
+          }),
+        );
+      }
+
+      navigateToSearchView({
+        query: draftQuery,
+        tab: 'posts',
+        author: nextAuthor,
+        since: nextSince,
+        until: nextUntil,
+        lang: nextLang,
+        has: nextHas,
+        exclude: nextExclude,
+        mentions: nextMentions,
+        domain: nextDomain,
+      });
+    },
+    [applyStructuredFilters, navigateToSearchView, searchDraftStore],
+  );
+
+  const globalSearchBoxProps = React.useMemo<
+    Omit<FeedSearchBoxProps, 'variant' | 'inputRef' | 'className'>
+  >(() => {
+    const { inputRef: _unusedInputRef, ...rest } = mobileSearchBoxProps;
+    return {
+      ...rest,
+      onClearSearch: handleModalClearSearch,
+      onClearActiveQueryOnEmpty: handleModalClearActiveQueryOnEmpty,
+      onApplyStructuredFilters: handleModalApplyStructuredFilters,
+    };
+  }, [
+    mobileSearchBoxProps,
+    handleModalClearSearch,
+    handleModalClearActiveQueryOnEmpty,
+    handleModalApplyStructuredFilters,
+  ]);
+
   const sharedDiscoverCardProps = React.useMemo<DiscoverCardsProps>(
     () => ({
       currentUser: user,
@@ -4887,7 +4988,8 @@ export function CommunityPage() {
       (listsManagerOpen && user) ||
       (addToListTarget && user) ||
       (bookmarkCollectionTarget && user) ||
-      shortcutsHelpOpen,
+      shortcutsHelpOpen ||
+      globalSearchOpen,
   );
 
   const hasAnySecondaryViewMounted = Boolean(
@@ -4993,6 +5095,34 @@ export function CommunityPage() {
                   </a>
                 );
               })}
+              <button
+                type="button"
+                data-testid="desktop-nav-search-trigger"
+                aria-haspopup="dialog"
+                aria-expanded={globalSearchOpen}
+                aria-keyshortcuts="/"
+                onClick={openGlobalSearchModal}
+                className={cn(
+                  'flex w-full items-center justify-between rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
+                  activeNav === 'search'
+                    ? 'bg-surface-elevated text-ink-primary shadow-card ring-1 ring-line-subtle font-bold'
+                    : 'text-ink-secondary hover:bg-surface/80 hover:text-ink-primary',
+                )}
+              >
+                <span className="flex items-center gap-3.5">
+                  <Search
+                    className={cn(
+                      'h-5 w-5',
+                      activeNav === 'search' && 'text-accent-text',
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span>搜索</span>
+                </span>
+                <kbd className="hidden lg:inline-flex h-5 min-w-[20px] items-center justify-center rounded-md border border-line-subtle bg-surface-subtle px-1.5 font-mono text-[11px] font-semibold text-ink-muted">
+                  /
+                </kbd>
+              </button>
             </nav>
 
             {/* Compose CTA */}
@@ -5220,6 +5350,21 @@ export function CommunityPage() {
             </a>
 
             <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="mobile-top-search-trigger"
+                aria-label="全局搜索"
+                aria-haspopup="dialog"
+                aria-expanded={globalSearchOpen}
+                onClick={openGlobalSearchModal}
+                className={cn(
+                  'inline-flex h-8 w-8 items-center justify-center rounded-full border border-line-subtle bg-surface-subtle text-ink-primary transition hover:bg-surface-muted active:scale-95 focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2',
+                  activeNav === 'search' &&
+                    'border-accent/40 bg-accent-soft text-accent-text',
+                )}
+              >
+                <Search className="h-4 w-4" aria-hidden="true" />
+              </button>
               <ThemeSwitcher
                 theme={theme}
                 resolvedTheme={resolvedTheme}
@@ -6758,6 +6903,10 @@ export function CommunityPage() {
             }
             shortcutsHelpOpen={shortcutsHelpOpen}
             onShortcutsHelpOpenChange={setShortcutsHelpOpen}
+            globalSearchOpen={globalSearchOpen}
+            onGlobalSearchOpenChange={setGlobalSearchOpen}
+            globalSearchBoxProps={globalSearchBoxProps}
+            globalSearchRestoreFocusTarget={globalSearchRestoreFocusTarget}
             onUserUpdated={setUser}
             onRefreshAccounts={refreshAccounts}
             onLoadUnreadSummary={loadUnreadSummary}
