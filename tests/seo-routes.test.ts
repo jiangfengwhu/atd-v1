@@ -22,6 +22,7 @@ import {
   buildRssItemContentHtml,
   buildRssItemDescription,
   buildSitemapIndexXml,
+  buildSitemapShardLastmodStatements,
   buildSitemapXml,
   computeWeakXmlEtag,
   escapeXml,
@@ -41,6 +42,7 @@ import {
   RSS_CONTENT_TYPE,
   RSS_EMPTY_TOPIC_CACHE_CONTROL,
   RSS_FEED_LIMIT,
+  reduceSitemapShardLastmodResults,
   resolveMinIndexableTopicPosts,
   SITEMAP_ARCHIVE_CACHE_CONTROL,
   SITEMAP_INDEX_CACHE_CONTROL,
@@ -88,7 +90,40 @@ interface MockUserRow {
 interface MockTopicRow {
   tag: string;
   posts_count?: number;
+  heat_score?: number;
   updated_at: string | null;
+}
+
+interface MockStarterPackRow {
+  id: string;
+  updated_at: string | null;
+  created_at: string | null;
+}
+
+interface MockCuratedListRow {
+  id: string;
+  updated_at: string | null;
+  created_at: string | null;
+}
+
+function compareDescString(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): number {
+  const left = a ?? '';
+  const right = b ?? '';
+  if (left === right) return 0;
+  return left < right ? 1 : -1;
+}
+
+function compareAscString(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): number {
+  const left = a ?? '';
+  const right = b ?? '';
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
 }
 
 function computeLatest(
@@ -108,6 +143,8 @@ function createMockD1(options: {
   posts?: MockPostRow[];
   users?: MockUserRow[];
   topics?: MockTopicRow[];
+  starterPacks?: MockStarterPackRow[];
+  lists?: MockCuratedListRow[];
   postsTotal?: number;
   usersTotal?: number;
   topicsTotal?: number;
@@ -118,6 +155,9 @@ function createMockD1(options: {
   topicsLatest?: string | null;
   starterPacksLatest?: string | null;
   listsLatest?: string | null;
+  omitShardPages?: Partial<
+    Record<'posts' | 'users' | 'topics' | 'starter-packs' | 'lists', number[]>
+  >;
   shouldFail?: boolean;
 }): {
   db: D1Database;
@@ -130,6 +170,8 @@ function createMockD1(options: {
   const posts = options.posts ?? [];
   const users = options.users ?? [];
   const validTopics = (options.topics ?? []).filter((t) => t.tag.trim() !== '');
+  const starterPacks = options.starterPacks ?? [];
+  const lists = options.lists ?? [];
 
   const filterUsersForSql = (sql: string): MockUserRow[] => {
     if (sql.includes('posts_count > 0')) {
@@ -182,10 +224,147 @@ function createMockD1(options: {
   const resolveQuery = (sql: string, params: unknown[]): unknown[] => {
     const primaryTable = getPrimaryTable(sql);
     const isAggregateQuery = sql.includes('COUNT(*) AS total');
+    const isShardLastmodQuery =
+      sql.includes('AS shard_page') && sql.includes('GROUP BY shard_page');
     const isStaticLimitOneQuery =
       /\bLIMIT\s+1\b/i.test(sql) &&
       (sql.includes('AS latest_lastmod') ||
         sql.includes('AS latest_updated_at'));
+
+    if (isShardLastmodQuery) {
+      const pageSize =
+        typeof params[params.length - 1] === 'number'
+          ? (params[params.length - 1] as number)
+          : SITEMAP_PAGE_SIZE;
+
+      if (primaryTable === 'posts') {
+        const omitted = new Set(options.omitShardPages?.posts ?? []);
+        const sorted = [...posts].sort(
+          (a, b) =>
+            compareDescString(a.created_at, b.created_at) ||
+            compareDescString(a.id, b.id),
+        );
+        const buckets = new Map<number, MockPostRow[]>();
+        for (let idx = 0; idx < sorted.length; idx += 1) {
+          const shardPage = Math.floor(idx / pageSize) + 1;
+          if (omitted.has(shardPage)) continue;
+          const bucket = buckets.get(shardPage) ?? [];
+          bucket.push(sorted[idx]);
+          buckets.set(shardPage, bucket);
+        }
+        return Array.from(buckets.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([shardPage, bucket]) => ({
+            shard_page: shardPage,
+            latest_updated_at: computeLatest(bucket.map((p) => p.updated_at)),
+            latest_created_at: computeLatest(bucket.map((p) => p.created_at)),
+          }));
+      }
+
+      if (primaryTable === 'users') {
+        const omitted = new Set(options.omitShardPages?.users ?? []);
+        const sorted = [...filterUsersForSql(sql)].sort(
+          (a, b) =>
+            compareDescString(a.created_at, b.created_at) ||
+            compareDescString(a.id, b.id),
+        );
+        const buckets = new Map<number, MockUserRow[]>();
+        for (let idx = 0; idx < sorted.length; idx += 1) {
+          const shardPage = Math.floor(idx / pageSize) + 1;
+          if (omitted.has(shardPage)) continue;
+          const bucket = buckets.get(shardPage) ?? [];
+          bucket.push(sorted[idx]);
+          buckets.set(shardPage, bucket);
+        }
+        return Array.from(buckets.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([shardPage, bucket]) => ({
+            shard_page: shardPage,
+            latest_updated_at: computeLatest(bucket.map((u) => u.updated_at)),
+            latest_created_at: computeLatest(bucket.map((u) => u.created_at)),
+            latest_post_at: computeLatest(bucket.map((u) => u.latest_post_at)),
+          }));
+      }
+
+      if (primaryTable === 'topic_stats') {
+        const omitted = new Set(options.omitShardPages?.topics ?? []);
+        const sorted = [...filterTopicsForSql(sql, params)].sort(
+          (a, b) =>
+            (b.heat_score ?? 0) - (a.heat_score ?? 0) ||
+            (b.posts_count ?? MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS) -
+              (a.posts_count ?? MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS) ||
+            compareAscString(a.tag, b.tag),
+        );
+        const buckets = new Map<number, MockTopicRow[]>();
+        for (let idx = 0; idx < sorted.length; idx += 1) {
+          const shardPage = Math.floor(idx / pageSize) + 1;
+          if (omitted.has(shardPage)) continue;
+          const bucket = buckets.get(shardPage) ?? [];
+          bucket.push(sorted[idx]);
+          buckets.set(shardPage, bucket);
+        }
+        return Array.from(buckets.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([shardPage, bucket]) => ({
+            shard_page: shardPage,
+            latest_lastmod: computeLatest(bucket.map((t) => t.updated_at)),
+          }));
+      }
+
+      if (primaryTable === 'starter_packs') {
+        const omitted = new Set(
+          options.omitShardPages?.['starter-packs'] ?? [],
+        );
+        const sorted = [...starterPacks].sort(
+          (a, b) =>
+            compareDescString(a.updated_at, b.updated_at) ||
+            compareDescString(a.created_at, b.created_at) ||
+            compareDescString(a.id, b.id),
+        );
+        const buckets = new Map<number, MockStarterPackRow[]>();
+        for (let idx = 0; idx < sorted.length; idx += 1) {
+          const shardPage = Math.floor(idx / pageSize) + 1;
+          if (omitted.has(shardPage)) continue;
+          const bucket = buckets.get(shardPage) ?? [];
+          bucket.push(sorted[idx]);
+          buckets.set(shardPage, bucket);
+        }
+        return Array.from(buckets.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([shardPage, bucket]) => ({
+            shard_page: shardPage,
+            latest_updated_at: computeLatest(bucket.map((sp) => sp.updated_at)),
+            latest_created_at: computeLatest(bucket.map((sp) => sp.created_at)),
+          }));
+      }
+
+      if (primaryTable === 'user_lists') {
+        const omitted = new Set(options.omitShardPages?.lists ?? []);
+        const sorted = [...lists].sort(
+          (a, b) =>
+            compareDescString(a.updated_at, b.updated_at) ||
+            compareDescString(a.created_at, b.created_at) ||
+            compareDescString(a.id, b.id),
+        );
+        const buckets = new Map<number, MockCuratedListRow[]>();
+        for (let idx = 0; idx < sorted.length; idx += 1) {
+          const shardPage = Math.floor(idx / pageSize) + 1;
+          if (omitted.has(shardPage)) continue;
+          const bucket = buckets.get(shardPage) ?? [];
+          bucket.push(sorted[idx]);
+          buckets.set(shardPage, bucket);
+        }
+        return Array.from(buckets.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([shardPage, bucket]) => ({
+            shard_page: shardPage,
+            latest_updated_at: computeLatest(bucket.map((ul) => ul.updated_at)),
+            latest_created_at: computeLatest(bucket.map((ul) => ul.created_at)),
+          }));
+      }
+
+      return [];
+    }
 
     if (isAggregateQuery) {
       if (primaryTable === 'posts') {
@@ -247,22 +426,46 @@ function createMockD1(options: {
         ];
       }
       if (primaryTable === 'starter_packs') {
+        const latestUpdated =
+          options.starterPacksLatest !== undefined
+            ? options.starterPacksLatest
+            : computeLatest(starterPacks.map((sp) => sp.updated_at));
+        const latestCreated =
+          options.starterPacksLatest !== undefined
+            ? options.starterPacksLatest
+            : computeLatest(starterPacks.map((sp) => sp.created_at));
+        const latest =
+          options.starterPacksLatest !== undefined
+            ? options.starterPacksLatest
+            : computeLatest([latestUpdated, latestCreated]);
         return [
           {
-            total: options.starterPacksTotal ?? 0,
-            latest_lastmod: options.starterPacksLatest ?? null,
-            latest_updated_at: options.starterPacksLatest ?? null,
-            latest_created_at: options.starterPacksLatest ?? null,
+            total: options.starterPacksTotal ?? starterPacks.length,
+            latest_lastmod: latest,
+            latest_updated_at: latestUpdated,
+            latest_created_at: latestCreated,
           },
         ];
       }
       if (primaryTable === 'user_lists') {
+        const latestUpdated =
+          options.listsLatest !== undefined
+            ? options.listsLatest
+            : computeLatest(lists.map((ul) => ul.updated_at));
+        const latestCreated =
+          options.listsLatest !== undefined
+            ? options.listsLatest
+            : computeLatest(lists.map((ul) => ul.created_at));
+        const latest =
+          options.listsLatest !== undefined
+            ? options.listsLatest
+            : computeLatest([latestUpdated, latestCreated]);
         return [
           {
-            total: options.listsTotal ?? 0,
-            latest_lastmod: options.listsLatest ?? null,
-            latest_updated_at: options.listsLatest ?? null,
-            latest_created_at: options.listsLatest ?? null,
+            total: options.listsTotal ?? lists.length,
+            latest_lastmod: latest,
+            latest_updated_at: latestUpdated,
+            latest_created_at: latestCreated,
           },
         ];
       }
@@ -769,7 +972,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       { DB: db } as never,
     );
     assert.equal(indexRes.status, 200);
-    assert.equal(batchCalls(), 1);
+    assert.equal(batchCalls(), 2);
     const indexXml = await indexRes.text();
 
     assert.ok(
@@ -6842,5 +7045,424 @@ describe('Sitemap topics & curated lists EXPLAIN QUERY PLAN (without sqlite_stat
     } finally {
       memDb.close();
     }
+  });
+
+  it('executes per-shard window aggregation SQL accurately on real SQLite D1 schema across all 5 entity types', async () => {
+    const memDb = await openFullMigratedMemoryDb();
+    try {
+      const { db } = createSqliteD1Adapter(memDb);
+
+      memDb.exec(`
+        DELETE FROM user_list_members;
+        DELETE FROM user_lists;
+        DELETE FROM starter_pack_members;
+        DELETE FROM starter_packs;
+        DELETE FROM post_tags;
+        DELETE FROM topic_stats;
+        DELETE FROM posts;
+        DELETE FROM users;
+
+        INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, noindex, hide_from_logged_out, posts_count, created_at, updated_at) VALUES
+          ('u_1', 'u1@example.com', 'U1', 's1', 'active', 0, 0, 0, 2, '2026-10-05T00:00:00.000Z', '2026-10-05T01:00:00.000Z'),
+          ('u_2', 'u2@example.com', 'U2', 's2', 'active', 0, 0, 0, 2, '2026-10-04T00:00:00.000Z', '2026-10-04T01:00:00.000Z'),
+          ('u_3', 'u3@example.com', 'U3', 's3', 'active', 0, 0, 0, 1, '2026-10-03T00:00:00.000Z', '2026-10-03T01:00:00.000Z'),
+          ('u_4', 'u4@example.com', 'U4', 's4', 'active', 0, 0, 0, 1, '2026-10-02T00:00:00.000Z', '2026-10-02T01:00:00.000Z'),
+          ('u_hidden', 'uh@example.com', 'UH', 'sh', 'active', 0, 1, 0, 1, '2026-10-30T00:00:00.000Z', '2026-10-30T01:00:00.000Z');
+
+        INSERT INTO posts (id, author_id, content, visibility, created_at, updated_at) VALUES
+          ('p_1', 'u_1', 'post 1', 'public', '2026-10-10T10:00:00.000Z', '2026-10-12T10:00:00.000Z'),
+          ('p_2', 'u_2', 'post 2', 'public', '2026-10-09T10:00:00.000Z', '2026-10-09T11:00:00.000Z'),
+          ('p_3', 'u_3', 'post 3', 'public', '2026-10-08T10:00:00.000Z', '2026-10-08T12:00:00.000Z'),
+          ('p_4', 'u_4', 'post 4', 'public', '2026-10-07T10:00:00.000Z', '2026-10-07T12:00:00.000Z'),
+          ('p_5', 'u_1', 'post 5', 'public', '2026-10-06T10:00:00.000Z', '2026-10-06T12:00:00.000Z'),
+          ('p_hidden', 'u_hidden', 'hidden post', 'public', '2026-10-31T10:00:00.000Z', '2026-10-31T10:00:00.000Z');
+
+        INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at) VALUES
+          ('AI', 10, 500, '2026-10-20T00:00:00.000Z'),
+          ('Rust', 8, 400, '2026-10-19T00:00:00.000Z'),
+          ('TypeScript', 6, 300, '2026-10-18T00:00:00.000Z'),
+          ('Go', 5, 200, '2026-10-17T00:00:00.000Z');
+
+        INSERT INTO post_tags (post_id, tag, post_created_at) VALUES
+          ('p_1', 'AI', '2026-10-10T10:00:00.000Z'),
+          ('p_2', 'Rust', '2026-10-09T10:00:00.000Z'),
+          ('p_3', 'TypeScript', '2026-10-08T10:00:00.000Z'),
+          ('p_4', 'Go', '2026-10-07T10:00:00.000Z');
+
+        INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at) VALUES
+          ('sp_1', 'u_1', 'SP 1', '', '2026-10-15T00:00:00.000Z', '2026-10-15T02:00:00.000Z'),
+          ('sp_2', 'u_1', 'SP 2', '', '2026-10-14T00:00:00.000Z', '2026-10-14T02:00:00.000Z'),
+          ('sp_3', 'u_1', 'SP 3', '', '2026-10-13T00:00:00.000Z', '2026-10-13T02:00:00.000Z');
+
+        INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES
+          ('sp_1', 'u_2', '2026-10-15T00:00:00.000Z'),
+          ('sp_2', 'u_2', '2026-10-14T00:00:00.000Z'),
+          ('sp_3', 'u_2', '2026-10-13T00:00:00.000Z');
+
+        INSERT INTO user_lists (id, owner_id, name, description, visibility, created_at, updated_at) VALUES
+          ('ul_1', 'u_1', 'List 1', '', 'public', '2026-10-16T00:00:00.000Z', '2026-10-16T03:00:00.000Z'),
+          ('ul_2', 'u_1', 'List 2', '', 'public', '2026-10-15T00:00:00.000Z', '2026-10-15T03:00:00.000Z'),
+          ('ul_3', 'u_1', 'List 3', '', 'public', '2026-10-14T00:00:00.000Z', '2026-10-14T03:00:00.000Z');
+
+        INSERT INTO user_list_members (list_id, member_user_id, added_at) VALUES
+          ('ul_1', 'u_2', '2026-10-16T00:00:00.000Z'),
+          ('ul_2', 'u_2', '2026-10-15T00:00:00.000Z'),
+          ('ul_3', 'u_2', '2026-10-14T00:00:00.000Z');
+      `);
+
+      const batch = buildSitemapShardLastmodStatements(
+        db as unknown as AppEnv['Bindings']['DB'],
+        {
+          postsPages: 3,
+          usersPages: 2,
+          topicsPages: 2,
+          starterPacksPages: 2,
+          listsPages: 2,
+        },
+        undefined,
+        2,
+      );
+      assert.deepEqual(batch.kinds, [
+        'posts',
+        'users',
+        'topics',
+        'starter-packs',
+        'lists',
+      ]);
+      assert.equal(batch.statements.length, 5);
+
+      const results = await db.batch(
+        batch.statements as unknown as D1PreparedStatement[],
+      );
+      const shardLastmods = reduceSitemapShardLastmodResults(
+        batch.kinds,
+        results,
+      );
+
+      // Posts (pageSize=2): [p_1, p_2], [p_3, p_4], [p_5]; p_hidden excluded
+      assert.equal(shardLastmods.posts.get(1), '2026-10-12T10:00:00.000Z');
+      assert.equal(shardLastmods.posts.get(2), '2026-10-08T12:00:00.000Z');
+      assert.equal(shardLastmods.posts.get(3), '2026-10-06T12:00:00.000Z');
+
+      // Users (pageSize=2): [u_1, u_2] -> max latest_post_at = p_1.created_at (2026-10-10T10:00:00Z)
+      // [u_3, u_4] -> max latest_post_at = p_3.created_at (2026-10-08T10:00:00Z); u_hidden excluded
+      assert.equal(shardLastmods.users.get(1), '2026-10-10T10:00:00.000Z');
+      assert.equal(shardLastmods.users.get(2), '2026-10-08T10:00:00.000Z');
+
+      // Topics (pageSize=2): [AI, Rust], [TypeScript, Go]
+      assert.equal(shardLastmods.topics.get(1), '2026-10-20T00:00:00.000Z');
+      assert.equal(shardLastmods.topics.get(2), '2026-10-18T00:00:00.000Z');
+
+      // Starter packs (pageSize=2): [sp_1, sp_2], [sp_3]
+      assert.equal(
+        shardLastmods.starterPacks.get(1),
+        '2026-10-15T02:00:00.000Z',
+      );
+      assert.equal(
+        shardLastmods.starterPacks.get(2),
+        '2026-10-13T02:00:00.000Z',
+      );
+
+      // Curated lists (pageSize=2): [ul_1, ul_2], [ul_3]
+      assert.equal(shardLastmods.lists.get(1), '2026-10-16T03:00:00.000Z');
+      assert.equal(shardLastmods.lists.get(2), '2026-10-14T03:00:00.000Z');
+    } finally {
+      memDb.close();
+    }
+  });
+});
+
+describe('Per-shard sitemap index lastmod aggregation and single-shard fast path', () => {
+  function extractSitemapLastmod(xml: string, loc: string): string | null {
+    const escapedLoc = loc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = xml.match(
+      new RegExp(
+        `<sitemap>\\s*<loc>${escapedLoc}</loc>\\s*(?:<lastmod>([^<]+)</lastmod>)?\\s*</sitemap>`,
+      ),
+    );
+    return match?.[1] ?? null;
+  }
+
+  function makeDescendingPosts(count: number): MockPostRow[] {
+    const baseMs = Date.parse('2026-06-01T00:00:00.000Z');
+    return Array.from({ length: count }, (_, idx) => {
+      const ts = new Date(baseMs - idx * 60_000).toISOString();
+      return {
+        id: `post-${String(count - idx).padStart(5, '0')}`,
+        content: `Post ${count - idx}`,
+        updated_at: ts,
+        created_at: ts,
+      };
+    });
+  }
+
+  it('preserves single-shard fast path with batchCalls() === 1 and zero shard_page queries when all entities have pageCount <= 1', async () => {
+    const { db, batchCalls, recordedQueries } = createMockD1({
+      posts: makeDescendingPosts(SITEMAP_PAGE_SIZE),
+      users: [
+        {
+          id: 'u-1',
+          updated_at: '2026-06-02T00:00:00.000Z',
+          created_at: '2026-06-01T00:00:00.000Z',
+        },
+      ],
+      topics: [{ tag: 'Rust', updated_at: '2026-06-03T00:00:00.000Z' }],
+      starterPacks: [
+        {
+          id: 'sp-1',
+          updated_at: '2026-06-04T00:00:00.000Z',
+          created_at: '2026-06-01T00:00:00.000Z',
+        },
+      ],
+      lists: [
+        {
+          id: 'ul-1',
+          updated_at: '2026-06-05T00:00:00.000Z',
+          created_at: '2026-06-01T00:00:00.000Z',
+        },
+      ],
+    });
+
+    const res = await app.fetch(
+      new Request('https://single.example.com/sitemap.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(res.status, 200);
+    assert.equal(batchCalls(), 1);
+    assert.equal(
+      recordedQueries.some((q) => q.sql.includes('shard_page')),
+      false,
+      'Single-shard fast path must not issue any shard_page window query',
+    );
+  });
+
+  it('keeps archive shard lastmod and ETag stable when editing page-1 posts, and reflects exact boundary shift on page-1 insert', async () => {
+    const posts = makeDescendingPosts(4200);
+    const expectedP1Initial = posts[0].updated_at;
+    const expectedP2Initial = posts[SITEMAP_PAGE_SIZE].updated_at;
+    const expectedP3Initial = posts[SITEMAP_PAGE_SIZE * 2].updated_at;
+
+    const initialMock = createMockD1({ posts });
+    const initialIndexRes = await app.fetch(
+      new Request('https://shards.example.com/sitemap.xml'),
+      { DB: initialMock.db } as never,
+    );
+    assert.equal(initialIndexRes.status, 200);
+    assert.equal(initialMock.batchCalls(), 2);
+    const initialIndexXml = await initialIndexRes.text();
+
+    assert.equal(
+      extractSitemapLastmod(
+        initialIndexXml,
+        'https://shards.example.com/sitemap-posts-1.xml',
+      ),
+      expectedP1Initial,
+    );
+    assert.equal(
+      extractSitemapLastmod(
+        initialIndexXml,
+        'https://shards.example.com/sitemap-posts-2.xml',
+      ),
+      expectedP2Initial,
+    );
+    assert.equal(
+      extractSitemapLastmod(
+        initialIndexXml,
+        'https://shards.example.com/sitemap-posts-3.xml',
+      ),
+      expectedP3Initial,
+    );
+
+    const p2BeforeRes = await app.fetch(
+      new Request('https://shards.example.com/sitemap-posts-2.xml'),
+      { DB: initialMock.db } as never,
+    );
+    const p3BeforeRes = await app.fetch(
+      new Request('https://shards.example.com/sitemap-posts-3.xml'),
+      { DB: initialMock.db } as never,
+    );
+    const p2EtagBefore = p2BeforeRes.headers.get('etag');
+    const p3EtagBefore = p3BeforeRes.headers.get('etag');
+    assert.ok(p2EtagBefore);
+    assert.ok(p3EtagBefore);
+
+    // 1. Edit a page-1 post -> only page-1 lastmod updates; archive shards 2 & 3 keep exact lastmod and ETag
+    const editedTimestamp = '2026-06-10T12:00:00.000Z';
+    const editedPosts = posts.map((post, idx) =>
+      idx === 5 ? { ...post, updated_at: editedTimestamp } : post,
+    );
+    const editedMock = createMockD1({ posts: editedPosts });
+    const editedIndexRes = await app.fetch(
+      new Request('https://shards.example.com/sitemap.xml'),
+      { DB: editedMock.db } as never,
+    );
+    assert.equal(editedIndexRes.status, 200);
+    assert.equal(editedMock.batchCalls(), 2);
+    const editedIndexXml = await editedIndexRes.text();
+
+    assert.equal(
+      extractSitemapLastmod(
+        editedIndexXml,
+        'https://shards.example.com/sitemap-posts-1.xml',
+      ),
+      editedTimestamp,
+    );
+    assert.equal(
+      extractSitemapLastmod(
+        editedIndexXml,
+        'https://shards.example.com/sitemap-posts-2.xml',
+      ),
+      expectedP2Initial,
+    );
+    assert.equal(
+      extractSitemapLastmod(
+        editedIndexXml,
+        'https://shards.example.com/sitemap-posts-3.xml',
+      ),
+      expectedP3Initial,
+    );
+
+    const p2AfterEditRes = await app.fetch(
+      new Request('https://shards.example.com/sitemap-posts-2.xml'),
+      { DB: editedMock.db } as never,
+    );
+    const p3AfterEditRes = await app.fetch(
+      new Request('https://shards.example.com/sitemap-posts-3.xml'),
+      { DB: editedMock.db } as never,
+    );
+    assert.equal(p2AfterEditRes.headers.get('etag'), p2EtagBefore);
+    assert.equal(p3AfterEditRes.headers.get('etag'), p3EtagBefore);
+
+    // 2. Insert a brand-new post on page 1 -> old #2000 shifts to page 2 (not the new post timestamp),
+    //    and page 3 archive shard still does not adopt the new post timestamp
+    const insertedTimestamp = '2026-06-11T08:00:00.000Z';
+    const boundaryPostMovedToPage2 = posts[SITEMAP_PAGE_SIZE - 1];
+    const boundaryPostMovedToPage3 = posts[SITEMAP_PAGE_SIZE * 2 - 1];
+    const insertedPosts: MockPostRow[] = [
+      {
+        id: 'post-99999',
+        content: 'Brand new post',
+        updated_at: insertedTimestamp,
+        created_at: insertedTimestamp,
+      },
+      ...posts,
+    ];
+    const insertedMock = createMockD1({ posts: insertedPosts });
+    const insertedIndexRes = await app.fetch(
+      new Request('https://shards.example.com/sitemap.xml'),
+      { DB: insertedMock.db } as never,
+    );
+    assert.equal(insertedIndexRes.status, 200);
+    assert.equal(insertedMock.batchCalls(), 2);
+    const insertedIndexXml = await insertedIndexRes.text();
+
+    assert.equal(
+      extractSitemapLastmod(
+        insertedIndexXml,
+        'https://shards.example.com/sitemap-posts-1.xml',
+      ),
+      insertedTimestamp,
+    );
+    assert.equal(
+      extractSitemapLastmod(
+        insertedIndexXml,
+        'https://shards.example.com/sitemap-posts-2.xml',
+      ),
+      boundaryPostMovedToPage2.updated_at,
+    );
+    assert.notEqual(
+      extractSitemapLastmod(
+        insertedIndexXml,
+        'https://shards.example.com/sitemap-posts-2.xml',
+      ),
+      insertedTimestamp,
+    );
+    assert.equal(
+      extractSitemapLastmod(
+        insertedIndexXml,
+        'https://shards.example.com/sitemap-posts-3.xml',
+      ),
+      boundaryPostMovedToPage3.updated_at,
+    );
+    assert.notEqual(
+      extractSitemapLastmod(
+        insertedIndexXml,
+        'https://shards.example.com/sitemap-posts-3.xml',
+      ),
+      insertedTimestamp,
+    );
+  });
+
+  it('isolates per-shard lastmod for users, topics, starter-packs, and lists and falls back safely on missing shard rows or invalid timestamps', async () => {
+    const baseMs = Date.parse('2026-07-01T00:00:00.000Z');
+    const mockUsers: MockUserRow[] = Array.from({ length: 2005 }, (_, idx) => {
+      const ts = new Date(baseMs - idx * 60_000).toISOString();
+      return {
+        id: `user-${String(2005 - idx).padStart(5, '0')}`,
+        posts_count: 1,
+        updated_at: ts,
+        created_at: ts,
+        // Only page-1 active author posts at a much newer timestamp; page-2 users must stay at their own shard timestamp
+        latest_post_at: idx === 0 ? '2026-07-20T09:00:00.000Z' : ts,
+      };
+    });
+
+    const mockPosts = makeDescendingPosts(4100);
+    // Corrupt updated_at on page-2's newest post to verify created_at fallback via extractEntityLastmod
+    mockPosts[SITEMAP_PAGE_SIZE] = {
+      ...mockPosts[SITEMAP_PAGE_SIZE],
+      updated_at: 'not-a-valid-date',
+    };
+
+    const { db, batchCalls } = createMockD1({
+      posts: mockPosts,
+      users: mockUsers,
+      // Simulate concurrent deletion causing shard page 3 of posts to be absent from the second batch
+      omitShardPages: { posts: [3] },
+    });
+
+    const res = await app.fetch(
+      new Request('https://fallback.example.com/sitemap.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(res.status, 200);
+    // All multi-shard entities (posts + users) must be merged into a single second DB.batch call
+    assert.equal(batchCalls(), 2);
+
+    const xml = await res.text();
+
+    // Users page 1 reflects active author's latest_post_at; users page 2 stays isolated
+    assert.equal(
+      extractSitemapLastmod(
+        xml,
+        'https://fallback.example.com/sitemap-users-1.xml',
+      ),
+      '2026-07-20T09:00:00.000Z',
+    );
+    assert.equal(
+      extractSitemapLastmod(
+        xml,
+        'https://fallback.example.com/sitemap-users-2.xml',
+      ),
+      mockUsers[SITEMAP_PAGE_SIZE].updated_at,
+    );
+
+    // Posts page 2 falls back cleanly to created_at when updated_at is malformed
+    assert.equal(
+      extractSitemapLastmod(
+        xml,
+        'https://fallback.example.com/sitemap-posts-2.xml',
+      ),
+      mockPosts[SITEMAP_PAGE_SIZE].created_at,
+    );
+
+    // Posts page 3 was omitted from the second batch -> safely falls back to global postsLastmod
+    assert.equal(
+      extractSitemapLastmod(
+        xml,
+        'https://fallback.example.com/sitemap-posts-3.xml',
+      ),
+      mockPosts[0].updated_at,
+    );
   });
 });
