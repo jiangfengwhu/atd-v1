@@ -259,24 +259,70 @@ describe('profileLinkDiagnostics draft preservation and post-save detection', ()
   it('preserves row keys for plain-text fields and never flags them as failed verification items', () => {
     const synced = syncSavedLinksPreservingKeys(
       [
-        { key: 'text-1', label: '所在地', url: '上海' },
-        { key: 'url-1', label: 'GitHub', url: 'github.com/alice' },
+        { key: 'text-1', label: '所在地', url: '上海', type: 'text' },
+        {
+          key: 'text-2',
+          label: '示例链接文本',
+          url: 'https://example.com',
+          type: 'text',
+        },
+        {
+          key: 'url-1',
+          label: 'GitHub',
+          url: 'github.com/alice',
+          type: 'url',
+        },
       ],
       [
         { label: '所在地', url: '上海', type: 'text' },
+        { label: '示例链接文本', url: 'https://example.com', type: 'text' },
         { label: 'GitHub', url: 'https://github.com/alice' },
       ],
       () => 'k-new',
     );
     assert.equal(synced[0].key, 'text-1');
+    assert.equal(synced[0].type, 'text');
+    assert.equal(synced[0].typeLocked, true);
+    assert.equal(synced[0].savedType, 'text');
     assert.equal(synced[0].verifiedAt, undefined);
-    assert.equal(synced[1].key, 'url-1');
+    assert.equal(synced[1].key, 'text-2');
+    assert.equal(synced[1].type, 'text');
+    assert.equal(synced[1].savedType, 'text');
+    assert.equal(synced[2].key, 'url-1');
+    assert.equal(synced[2].type, 'url');
+    assert.equal(synced[2].savedType, 'url');
 
     const failed = getFailedAddedOrModifiedLinks(
       [],
-      [{ label: '所在地', url: '上海', type: 'text' }],
+      [
+        { label: '技术栈', url: 'Node.js', type: 'text' },
+        { label: '示例', url: 'https://example.com', type: 'text' },
+      ],
       [],
     );
     assert.equal(failed.length, 0);
+
+    // Switching an existing saved URL row to plain text should prevent merging verifiedAt
+    const mergedAfterTypeSwitch = mergeVerifiedLinksIntoDraft(
+      [
+        {
+          key: 'row-url',
+          label: '示例',
+          url: 'https://blog.example.com/',
+          type: 'text',
+          savedUrl: 'https://blog.example.com/',
+          savedType: 'url',
+          verifiedAt: undefined,
+        },
+      ],
+      [
+        {
+          label: '示例',
+          url: 'https://blog.example.com/',
+          verifiedAt: '2026-07-01T12:00:00.000Z',
+        },
+      ],
+    );
+    assert.equal(mergedAfterTypeSwitch[0].verifiedAt, undefined);
   });
 });

@@ -1,5 +1,7 @@
 import {
+  isProfileLinkUrlItem,
   normalizeProfileLinkUrl,
+  type ProfileFieldType,
   type ProfileLink,
 } from '@shared/profile-links';
 import type { UserProfile } from '@/lib/apiTypes';
@@ -8,6 +10,7 @@ import type { EditableProfileLinkRow } from '@/lib/profileLinkDiagnostics';
 export interface NormalizedProfileLink {
   label: string;
   url: string;
+  type?: ProfileFieldType;
 }
 
 export interface ProfileEditorBaseline {
@@ -24,7 +27,7 @@ export interface ProfileEditorDraft {
   bio: string;
   avatarUrl: string;
   bannerUrl: string;
-  links: ReadonlyArray<Pick<EditableProfileLinkRow, 'label' | 'url'>>;
+  links: ReadonlyArray<Pick<EditableProfileLinkRow, 'label' | 'url' | 'type'>>;
   isBot?: boolean;
 }
 
@@ -38,7 +41,7 @@ function normalizeOptionalString(value: string | null | undefined): string {
 }
 
 export function normalizeEditableProfileLinks(
-  links: ReadonlyArray<Pick<ProfileLink, 'label' | 'url'>>,
+  links: ReadonlyArray<Pick<ProfileLink, 'label' | 'url' | 'type'>>,
 ): NormalizedProfileLink[] {
   const result: NormalizedProfileLink[] = [];
   for (const item of links) {
@@ -47,11 +50,35 @@ export function normalizeEditableProfileLinks(
     if (!label && !rawUrl) {
       continue;
     }
+    if (item.type === 'text') {
+      result.push({
+        label,
+        url: rawUrl,
+        type: 'text',
+      });
+      continue;
+    }
+    if (item.type === 'url') {
+      const normalizedUrl = rawUrl ? normalizeProfileLinkUrl(rawUrl) : null;
+      result.push({
+        label,
+        url: normalizedUrl?.ok ? normalizedUrl.url : rawUrl,
+      });
+      continue;
+    }
     const normalizedUrl = rawUrl ? normalizeProfileLinkUrl(rawUrl) : null;
-    result.push({
-      label,
-      url: normalizedUrl?.ok ? normalizedUrl.url : rawUrl,
-    });
+    if (normalizedUrl?.ok) {
+      result.push({
+        label,
+        url: normalizedUrl.url,
+      });
+    } else {
+      result.push({
+        label,
+        url: rawUrl,
+        type: 'text',
+      });
+    }
   }
   return result;
 }
@@ -67,7 +94,13 @@ export function createProfileEditorBaseline(
     bio: normalizeOptionalString(user?.bio),
     avatarUrl: normalizeOptionalString(user?.avatarUrl),
     bannerUrl: normalizeOptionalString(user?.bannerUrl),
-    links: normalizeEditableProfileLinks(user?.links ?? []),
+    links: normalizeEditableProfileLinks(
+      (user?.links ?? []).map((item) => ({
+        label: item.label,
+        url: item.url,
+        type: isProfileLinkUrlItem(item) ? 'url' : 'text',
+      })),
+    ),
     isBot: Boolean(user?.isBot),
   };
 }
@@ -78,7 +111,11 @@ function areNormalizedLinksEqual(
 ): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
-    if (a[i].label !== b[i].label || a[i].url !== b[i].url) {
+    if (
+      a[i].label !== b[i].label ||
+      a[i].url !== b[i].url ||
+      (a[i].type ?? 'url') !== (b[i].type ?? 'url')
+    ) {
       return false;
     }
   }

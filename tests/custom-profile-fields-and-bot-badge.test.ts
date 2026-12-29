@@ -5,6 +5,8 @@ import type { D1Database } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import {
+  hasExplicitProfileUrlPrefix,
+  inferDefaultProfileFieldType,
   isProfileLinkUrlItem,
   parseProfileLinksJson,
   sanitizeProfileLinks,
@@ -33,7 +35,7 @@ describe('shared/profile-links unified custom profile fields', () => {
     const res = sanitizeProfileLinks([
       { label: '所在地', url: '上海 · 浦东' },
       { label: '代词', value: '他 / 她' },
-      { label: 'GitHub', url: 'github.com/botuser' },
+      { label: 'GitHub', url: 'github.com/botuser', type: 'url' },
       { label: '个人博客', url: 'https://blog.example.com/about' },
     ]);
 
@@ -50,6 +52,110 @@ describe('shared/profile-links unified custom profile fields', () => {
       assert.equal(isProfileLinkUrlItem(res.links[2]), true);
       assert.equal(isProfileLinkUrlItem(res.links[3]), true);
     }
+  });
+
+  it('defaults dot-containing plain text without http/https/www prefix to text and honors explicit type overrides', () => {
+    assert.equal(hasExplicitProfileUrlPrefix('Node.js'), false);
+    assert.equal(hasExplicitProfileUrlPrefix('www.example.com'), true);
+    assert.equal(inferDefaultProfileFieldType('Node.js'), 'text');
+    assert.equal(inferDefaultProfileFieldType('Vue.js'), 'text');
+    assert.equal(inferDefaultProfileFieldType('Next.js'), 'text');
+    assert.equal(inferDefaultProfileFieldType('v2.0'), 'text');
+    assert.equal(inferDefaultProfileFieldType('www.example.com'), 'url');
+    assert.equal(inferDefaultProfileFieldType('https://example.com'), 'url');
+
+    // Without explicit type, dot-containing text stays plain text while www./http/https auto-classify as URL
+    const implicitRes = sanitizeProfileLinks([
+      { label: '技术栈', url: 'Node.js' },
+      { label: '框架', url: 'Vue.js' },
+      { label: '版本', url: 'v2.0' },
+      { label: '官网', url: 'www.example.com' },
+    ]);
+    assert.equal(implicitRes.ok, true);
+    if (implicitRes.ok) {
+      assert.deepEqual(implicitRes.links, [
+        { label: '技术栈', url: 'Node.js', type: 'text' },
+        { label: '框架', url: 'Vue.js', type: 'text' },
+        { label: '版本', url: 'v2.0', type: 'text' },
+        { label: '官网', url: 'https://www.example.com/' },
+      ]);
+    }
+
+    // Explicit type='text' keeps https:// text as plain text; explicit type='url' normalizes bare domains
+    const explicitRes = sanitizeProfileLinks([
+      { label: '示例地址', url: 'https://example.com/demo', type: 'text' },
+      { label: '主页', url: 'example.com', type: 'url' },
+    ]);
+    assert.equal(explicitRes.ok, true);
+    if (explicitRes.ok) {
+      assert.deepEqual(explicitRes.links, [
+        { label: '示例地址', url: 'https://example.com/demo', type: 'text' },
+        { label: '主页', url: 'https://example.com/' },
+      ]);
+      assert.equal(isProfileLinkUrlItem(explicitRes.links[0]), false);
+      assert.equal(isProfileLinkUrlItem(explicitRes.links[1]), true);
+    }
+
+    // Security guardrails still apply when type='text'
+    assert.equal(
+      sanitizeProfileLinks([
+        { label: 'XSS', url: 'javascript:alert(1)', type: 'text' },
+      ]).ok,
+      false,
+    );
+    assert.equal(
+      sanitizeProfileLinks([
+        { label: 'Data', url: 'data:text/html,1', type: 'text' },
+      ]).ok,
+      false,
+    );
+    assert.equal(
+      sanitizeProfileLinks([
+        { label: 'Ctrl', url: 'Node.js\u0007', type: 'text' },
+      ]).ok,
+      false,
+    );
+
+    // Invalid explicit type or invalid URL when type='url' is rejected
+    assert.equal(
+      sanitizeProfileLinks([
+        { label: 'BadType', url: 'Node.js', type: 'markdown' },
+      ]).ok,
+      false,
+    );
+    assert.equal(
+      sanitizeProfileLinks([
+        { label: 'BadUrl', url: 'notadomain', type: 'url' },
+      ]).ok,
+      false,
+    );
+
+    // parseProfileLinksJson preserves both legacy https URLs (without type) and explicit text with https://
+    const parsed = parseProfileLinksJson(
+      JSON.stringify([
+        {
+          label: '历史外链',
+          url: 'https://legacy.example.com/',
+          verifiedAt: '2026-06-01T10:00:00.000Z',
+        },
+        {
+          label: '纯文本示例',
+          url: 'https://example.com/demo',
+          type: 'text',
+          verifiedAt: '2026-06-01T10:00:00.000Z',
+        },
+        { label: '技术栈', url: 'Node.js', type: 'text' },
+      ]),
+    );
+    assert.deepEqual(parsed, [
+      {
+        label: '历史外链',
+        url: 'https://legacy.example.com/',
+        verifiedAt: '2026-06-01T10:00:00.000Z',
+      },
+      { label: '纯文本示例', url: 'https://example.com/demo', type: 'text' },
+      { label: '技术栈', url: 'Node.js', type: 'text' },
+    ]);
   });
 
   it('allows plain text with colons/spaces/punctuation while rejecting dangerous schemes, control chars, blank values, and missing plain-text labels', () => {

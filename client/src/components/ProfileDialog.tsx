@@ -1,9 +1,13 @@
 import {
+  hasExplicitProfileUrlPrefix,
+  inferDefaultProfileFieldType,
   isProfileLinkUrlItem,
   MAX_PROFILE_FIELD_VALUE_LENGTH,
   MAX_PROFILE_LINK_LABEL_LENGTH,
   MAX_PROFILE_LINKS,
   normalizeProfileLinkUrl,
+  type ProfileFieldType,
+  type ProfileLink,
   sanitizeProfileLinks,
 } from '@shared/profile-links';
 import {
@@ -91,6 +95,21 @@ function createLinkRowKey(): string {
   return `link-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function mapSavedLinkToEditableRow(item: ProfileLink): EditableLinkRow {
+  const isUrl = isProfileLinkUrlItem(item);
+  const resolvedType: ProfileFieldType = isUrl ? 'url' : 'text';
+  return {
+    key: createLinkRowKey(),
+    label: item.label,
+    url: item.url,
+    type: resolvedType,
+    typeLocked: true,
+    savedUrl: item.url,
+    savedType: resolvedType,
+    verifiedAt: isUrl ? item.verifiedAt : undefined,
+  };
+}
+
 export interface ProfileSettingsPanelProps {
   active: boolean;
   user: UserProfile | null;
@@ -131,13 +150,7 @@ export function ProfileSettingsPanel({
   const [bannerLoadFailed, setBannerLoadFailed] = React.useState(false);
   const [isBot, setIsBot] = React.useState(Boolean(user?.isBot));
   const [links, setLinks] = React.useState<EditableLinkRow[]>(() =>
-    (user?.links ?? []).map((item) => ({
-      key: createLinkRowKey(),
-      label: item.label,
-      url: item.url,
-      savedUrl: item.url,
-      verifiedAt: item.verifiedAt,
-    })),
+    (user?.links ?? []).map(mapSavedLinkToEditableRow),
   );
   const [cropSrc, setCropSrc] = React.useState<string | null>(null);
   const [cropMode, setCropMode] = React.useState<'avatar' | 'banner'>('avatar');
@@ -185,15 +198,7 @@ export function ProfileSettingsPanel({
     setBannerUrl(user.bannerUrl ?? '');
     setBannerLoadFailed(false);
     setIsBot(Boolean(user.isBot));
-    setLinks(
-      (user.links ?? []).map((item) => ({
-        key: createLinkRowKey(),
-        label: item.label,
-        url: item.url,
-        savedUrl: item.url,
-        verifiedAt: item.verifiedAt,
-      })),
-    );
+    setLinks((user.links ?? []).map(mapSavedLinkToEditableRow));
     setVerifyNotice(null);
     setDiagnosticsByUrl({});
     setPostSavePendingClose(false);
@@ -259,7 +264,13 @@ export function ProfileSettingsPanel({
     if (links.length >= MAX_PROFILE_LINKS) return;
     setLinks((prev) => [
       ...prev,
-      { key: createLinkRowKey(), label: '', url: '' },
+      {
+        key: createLinkRowKey(),
+        label: '',
+        url: '',
+        type: 'text',
+        typeLocked: false,
+      },
     ]);
     setError(null);
   };
@@ -270,8 +281,27 @@ export function ProfileSettingsPanel({
     value: string,
   ) => {
     setLinks((prev) =>
-      prev.map((row) => (row.key === key ? { ...row, [field]: value } : row)),
+      prev.map((row) => {
+        if (row.key !== key) return row;
+        if (field === 'url' && !row.typeLocked) {
+          return {
+            ...row,
+            url: value,
+            type: hasExplicitProfileUrlPrefix(value) ? 'url' : 'text',
+          };
+        }
+        return { ...row, [field]: value };
+      }),
     );
+  };
+
+  const handleUpdateLinkType = (key: string, nextType: ProfileFieldType) => {
+    setLinks((prev) =>
+      prev.map((row) =>
+        row.key === key ? { ...row, type: nextType, typeLocked: true } : row,
+      ),
+    );
+    setError(null);
   };
 
   const handleMoveLink = (index: number, direction: -1 | 1) => {
@@ -307,7 +337,11 @@ export function ProfileSettingsPanel({
       (item) => item.label.trim() !== '' || item.url.trim() !== '',
     );
     const sanitized = sanitizeProfileLinks(
-      nonEmptyLinks.map((item) => ({ label: item.label, url: item.url })),
+      nonEmptyLinks.map((item) => ({
+        label: item.label,
+        url: item.url,
+        type: item.type ?? inferDefaultProfileFieldType(item.url),
+      })),
     );
     if (!sanitized.ok) {
       setError(sanitized.error);
@@ -480,15 +514,7 @@ export function ProfileSettingsPanel({
     setBannerUrl(user.bannerUrl ?? '');
     setBannerLoadFailed(false);
     setIsBot(Boolean(user.isBot));
-    setLinks(
-      (user.links ?? []).map((item) => ({
-        key: createLinkRowKey(),
-        label: item.label,
-        url: item.url,
-        savedUrl: item.url,
-        verifiedAt: item.verifiedAt,
-      })),
-    );
+    setLinks((user.links ?? []).map(mapSavedLinkToEditableRow));
     setPostSavePendingClose(false);
     setError(null);
   };
@@ -725,18 +751,22 @@ export function ProfileSettingsPanel({
             <div className="space-y-2" data-testid="profile-dialog-links">
               {links.map((row, index) => {
                 const trimmedVal = row.url.trim();
-                const isUrlValue =
-                  trimmedVal.length > 0 &&
-                  normalizeProfileLinkUrl(trimmedVal).ok;
-                const isPlainTextValue = trimmedVal.length > 0 && !isUrlValue;
+                const rowType: ProfileFieldType =
+                  row.type ?? inferDefaultProfileFieldType(trimmedVal);
+                const isPlainTextType = rowType === 'text';
+                const urlCheck =
+                  !isPlainTextType && trimmedVal.length > 0
+                    ? normalizeProfileLinkUrl(trimmedVal)
+                    : null;
+                const isValidUrlValue = Boolean(urlCheck?.ok);
                 const urlUnchanged = isEditableLinkRowUnchanged(row);
                 const isVerified =
-                  isUrlValue && urlUnchanged && Boolean(row.verifiedAt);
+                  isValidUrlValue && urlUnchanged && Boolean(row.verifiedAt);
                 const savedUrlKey = row.savedUrl
                   ? getNormalizedProfileLinkKey(row.savedUrl)
                   : null;
                 const rowDiagnosticResult =
-                  isUrlValue && urlUnchanged && !isVerified && savedUrlKey
+                  isValidUrlValue && urlUnchanged && !isVerified && savedUrlKey
                     ? diagnosticsByUrl[savedUrlKey]
                     : undefined;
                 const diagnostic = rowDiagnosticResult?.failureCode
@@ -806,19 +836,76 @@ export function ProfileSettingsPanel({
                         handleUpdateLink(row.key, 'url', e.target.value)
                       }
                       maxLength={MAX_PROFILE_FIELD_VALUE_LENGTH}
-                      placeholder="内容文本（如 上海 / TypeScript）或 https://example.com"
+                      placeholder={
+                        isPlainTextType
+                          ? '纯文本内容（如 上海 / Node.js / v2.0）'
+                          : '外链地址（如 https://example.com 或 github.com/alice）'
+                      }
                       aria-label={`自定义字段 ${index + 1} 内容`}
                       className="h-8 text-xs"
                     />
                     <div className="space-y-1.5 text-[11px]">
-                      <div className="flex items-center justify-between gap-2">
-                        {isPlainTextValue ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div
+                          data-testid={`profile-dialog-link-type-${index}`}
+                          className="inline-flex items-center rounded-full border border-line-subtle bg-surface p-0.5"
+                        >
+                          <button
+                            type="button"
+                            data-testid={`profile-dialog-link-type-text-${index}`}
+                            aria-label={`字段 ${index + 1} 设为纯文本`}
+                            aria-pressed={isPlainTextType}
+                            disabled={busy}
+                            onClick={() =>
+                              handleUpdateLinkType(row.key, 'text')
+                            }
+                            className={
+                              isPlainTextType
+                                ? 'rounded-full bg-accent px-2 py-0.5 text-[11px] font-medium text-accent-foreground transition'
+                                : 'rounded-full px-2 py-0.5 text-[11px] text-ink-muted transition hover:text-ink-primary'
+                            }
+                          >
+                            纯文本
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`profile-dialog-link-type-url-${index}`}
+                            aria-label={`字段 ${index + 1} 设为外链`}
+                            aria-pressed={!isPlainTextType}
+                            disabled={busy}
+                            onClick={() => handleUpdateLinkType(row.key, 'url')}
+                            className={
+                              !isPlainTextType
+                                ? 'rounded-full bg-accent px-2 py-0.5 text-[11px] font-medium text-accent-foreground transition'
+                                : 'rounded-full px-2 py-0.5 text-[11px] text-ink-muted transition hover:text-ink-primary'
+                            }
+                          >
+                            外链
+                          </button>
+                        </div>
+                        {isPlainTextType ? (
                           <span
                             data-testid={`profile-dialog-link-status-${index}`}
                             className="inline-flex items-center rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-muted"
                           >
                             纯文本字段
                           </span>
+                        ) : trimmedVal.length === 0 ? (
+                          <span
+                            data-testid={`profile-dialog-link-status-${index}`}
+                            className="inline-flex items-center rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-muted"
+                          >
+                            请输入外链地址
+                          </span>
+                        ) : !isValidUrlValue ? (
+                          <Badge
+                            variant="warning"
+                            data-testid={`profile-dialog-link-status-${index}`}
+                            className="px-2 font-medium"
+                          >
+                            <AlertCircle className="h-3 w-3 shrink-0" />
+                            外链格式无效
+                          </Badge>
                         ) : isVerified && row.verifiedAt ? (
                           <Badge
                             variant="success"
@@ -829,7 +916,7 @@ export function ProfileSettingsPanel({
                             <CheckCircle2 className="h-3 w-3 shrink-0" />
                             已验证
                           </Badge>
-                        ) : isUrlValue && urlUnchanged && diagnostic ? (
+                        ) : urlUnchanged && diagnostic ? (
                           <Badge
                             variant="warning"
                             data-testid={`profile-dialog-link-status-${index}`}
@@ -838,7 +925,7 @@ export function ProfileSettingsPanel({
                             <AlertCircle className="h-3 w-3 shrink-0" />
                             {diagnostic.title}
                           </Badge>
-                        ) : isUrlValue && urlUnchanged ? (
+                        ) : urlUnchanged ? (
                           <span
                             data-testid={`profile-dialog-link-status-${index}`}
                             className="inline-flex items-center rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-muted"
@@ -850,7 +937,7 @@ export function ProfileSettingsPanel({
                             data-testid={`profile-dialog-link-status-${index}`}
                             className="inline-flex items-center rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-muted"
                           >
-                            {isUrlValue ? '保存后自动校验' : '支持纯文本或外链'}
+                            保存后自动校验
                           </span>
                         )}
                       </div>

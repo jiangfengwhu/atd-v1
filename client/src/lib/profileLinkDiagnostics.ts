@@ -1,6 +1,7 @@
 import {
   isProfileLinkUrlItem,
   normalizeProfileLinkUrl,
+  type ProfileFieldType,
   type ProfileLink,
   type ProfileLinkVerificationResult,
   type ProfileLinkVerificationSummary,
@@ -11,7 +12,10 @@ export interface EditableProfileLinkRow {
   key: string;
   label: string;
   url: string;
+  type?: ProfileFieldType;
+  typeLocked?: boolean;
   savedUrl?: string;
+  savedType?: ProfileFieldType;
   verifiedAt?: string;
 }
 
@@ -31,9 +35,15 @@ export function getNormalizedProfileLinkKey(rawUrl: string): string | null {
 }
 
 export function isEditableLinkRowUnchanged(
-  row: Pick<EditableProfileLinkRow, 'url' | 'savedUrl'>,
+  row: Pick<EditableProfileLinkRow, 'url' | 'savedUrl' | 'type' | 'savedType'>,
 ): boolean {
   if (!row.savedUrl) return false;
+  if (row.type && row.savedType && row.type !== row.savedType) {
+    return false;
+  }
+  if (row.type === 'text' || row.savedType === 'text') {
+    return row.url.trim() === row.savedUrl.trim();
+  }
   const currentKey = getNormalizedProfileLinkKey(row.url);
   const savedKey = getNormalizedProfileLinkKey(row.savedUrl);
   if (currentKey && savedKey) {
@@ -166,7 +176,11 @@ export function mergeVerifiedLinksIntoDraft<T extends EditableProfileLinkRow>(
   }
 
   return draftRows.map((row) => {
-    if (!isEditableLinkRowUnchanged(row) || !row.savedUrl) {
+    if (
+      row.type === 'text' ||
+      !isEditableLinkRowUnchanged(row) ||
+      !row.savedUrl
+    ) {
       return row;
     }
     const savedKey = getNormalizedProfileLinkKey(row.savedUrl);
@@ -187,12 +201,15 @@ export function mergeVerifiedLinksIntoDraft<T extends EditableProfileLinkRow>(
 function getRowReconciliationKey(item: {
   label: string;
   url: string;
+  type?: ProfileFieldType;
   savedUrl?: string;
 }): string | null {
-  const urlKey =
-    getNormalizedProfileLinkKey(item.url) ??
-    (item.savedUrl ? getNormalizedProfileLinkKey(item.savedUrl) : null);
-  if (urlKey) return `url:${urlKey}`;
+  if (item.type !== 'text') {
+    const urlKey =
+      getNormalizedProfileLinkKey(item.url) ??
+      (item.savedUrl ? getNormalizedProfileLinkKey(item.savedUrl) : null);
+    if (urlKey) return `url:${urlKey}`;
+  }
   const trimmedLabel = item.label.trim().toLowerCase();
   const trimmedVal = item.url.trim().toLowerCase();
   if (!trimmedLabel && !trimmedVal) return null;
@@ -218,14 +235,23 @@ export function syncSavedLinksPreservingKeys(
   }
 
   return savedLinks.map((item) => {
-    const rowKey = getRowReconciliationKey(item);
+    const isUrl = isProfileLinkUrlItem(item);
+    const resolvedType: ProfileFieldType = isUrl ? 'url' : 'text';
+    const rowKey = getRowReconciliationKey({
+      label: item.label,
+      url: item.url,
+      type: resolvedType,
+    });
     const reusedKey = rowKey ? keysByRowKey.get(rowKey)?.shift() : undefined;
     return {
       key: reusedKey ?? createKey(),
       label: item.label,
       url: item.url,
+      type: resolvedType,
+      typeLocked: true,
       savedUrl: item.url,
-      verifiedAt: isProfileLinkUrlItem(item) ? item.verifiedAt : undefined,
+      savedType: resolvedType,
+      verifiedAt: isUrl ? item.verifiedAt : undefined,
     };
   });
 }
