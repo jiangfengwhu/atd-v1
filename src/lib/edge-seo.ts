@@ -202,10 +202,12 @@ interface SeoPostDetailRow {
   quoted_author_id: string | null;
   quoted_author_nickname: string | null;
   quoted_author_is_official?: number | null;
+  quoted_author_is_bot?: number | null;
   author_nickname: string;
   author_avatar_url: string;
   author_is_official: number;
   author_official_badge: string;
+  author_is_bot?: number | null;
   author_noindex?: number | null;
   author_hide_from_logged_out?: number | null;
 }
@@ -224,6 +226,7 @@ interface SeoPostCommentRow {
   author_id: string;
   author_nickname: string;
   author_is_official?: number | null;
+  author_is_bot?: number | null;
 }
 
 interface SeoPostCommentReplyRow {
@@ -236,6 +239,7 @@ interface SeoPostCommentReplyRow {
   author_id: string;
   author_nickname: string;
   author_is_official?: number | null;
+  author_is_bot?: number | null;
 }
 
 interface SeoPostTagStatRow {
@@ -275,6 +279,7 @@ interface SeoUserProfileRow {
   hide_from_logged_out?: number | null;
   is_official: number;
   official_badge: string;
+  is_bot?: number | null;
 }
 
 interface SeoUserFeaturedTagRow {
@@ -326,6 +331,7 @@ interface SeoStarterPackRow {
   creator_is_private?: number;
   creator_noindex?: number;
   creator_hide_from_logged_out?: number | null;
+  creator_is_official?: number | null;
 }
 
 interface SeoStarterPacksIndexRow {
@@ -486,6 +492,42 @@ function normalizeSeoLikesCount(value: number | null | undefined): number {
   return Math.max(0, Math.floor(numeric));
 }
 
+const SEO_BOT_ADDITIONAL_TYPE = 'https://schema.org/SoftwareApplication';
+
+function buildSeoAuthorJsonLd(options: {
+  name: string;
+  url: string;
+  isOfficial?: boolean;
+  isBot?: boolean;
+}): Record<string, unknown> {
+  const author: Record<string, unknown> = {
+    '@type': options.isOfficial ? 'Organization' : 'Person',
+    name: options.name,
+    url: options.url,
+  };
+  if (options.isBot) {
+    author.additionalType = SEO_BOT_ADDITIONAL_TYPE;
+  }
+  return author;
+}
+
+function renderSeoAuthorBadgesHtml(options: {
+  isOfficial?: boolean;
+  officialBadge?: string | null;
+  isBot?: boolean;
+}): string {
+  const parts: string[] = [];
+  if (options.isOfficial) {
+    parts.push(
+      ` <span>[${escapeHtml(options.officialBadge || '官方')}]</span>`,
+    );
+  }
+  if (options.isBot) {
+    parts.push(' <span>[机器人]</span>');
+  }
+  return parts.join('');
+}
+
 interface NormalizedSeoReply {
   id: string;
   commentId: string;
@@ -497,6 +539,7 @@ interface NormalizedSeoReply {
   authorId: string;
   authorNickname: string;
   authorIsOfficial: boolean;
+  authorIsBot: boolean;
   fallbackImageAlt: string;
 }
 
@@ -510,6 +553,7 @@ interface NormalizedSeoComment {
   authorId: string;
   authorNickname: string;
   authorIsOfficial: boolean;
+  authorIsBot: boolean;
   fallbackImageAlt: string;
   replies: NormalizedSeoReply[];
 }
@@ -524,6 +568,7 @@ function buildSeoCommentJsonLdNode(
     authorId: string;
     authorNickname: string;
     authorIsOfficial: boolean;
+    authorIsBot: boolean;
     fallbackImageAlt: string;
   },
   origin: string,
@@ -538,11 +583,12 @@ function buildSeoCommentJsonLdNode(
   }
   node.datePublished = item.createdAt;
   node.url = url;
-  node.author = {
-    '@type': item.authorIsOfficial ? 'Organization' : 'Person',
+  node.author = buildSeoAuthorJsonLd({
     name: item.authorNickname,
     url: `${origin}/users/${encodeURIComponent(item.authorId)}`,
-  };
+    isOfficial: item.authorIsOfficial,
+    isBot: item.authorIsBot,
+  });
   if (item.images.length > 0) {
     node.image = serializeSeoImageObjects(item.images, item.fallbackImageAlt);
   }
@@ -567,10 +613,12 @@ function renderSeoCommentBodyHtml(item: {
   createdAt: string;
   authorId: string;
   authorNickname: string;
+  authorIsBot?: boolean;
   fallbackImageAlt: string;
 }): string {
   const authorHref = `/users/${encodeURIComponent(item.authorId)}`;
-  const metaHtml = `<p><a href="${escapeHtml(authorHref)}">${escapeHtml(item.authorNickname)}</a> · <time datetime="${escapeHtml(item.createdAt)}">${escapeHtml(item.createdAt)}</time> · ${item.likesCount} 赞</p>`;
+  const badgeHtml = renderSeoAuthorBadgesHtml({ isBot: item.authorIsBot });
+  const metaHtml = `<p><a href="${escapeHtml(authorHref)}">${escapeHtml(item.authorNickname)}</a>${badgeHtml} · <time datetime="${escapeHtml(item.createdAt)}">${escapeHtml(item.createdAt)}</time> · ${item.likesCount} 赞</p>`;
   const textHtml = item.trimmedContent
     ? `<p>${escapeHtml(item.content)}</p>`
     : '';
@@ -1566,10 +1614,12 @@ export async function buildPostSeoDocument(
                 qp.author_id AS quoted_author_id,
                 qu.nickname AS quoted_author_nickname,
                 CASE WHEN qoa.user_id IS NOT NULL THEN 1 ELSE 0 END AS quoted_author_is_official,
+                COALESCE(qu.is_bot, 0) AS quoted_author_is_bot,
                 u.nickname AS author_nickname,
                 COALESCE(up.avatar_url, '') AS author_avatar_url,
                 CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
                 COALESCE(oa.badge_label, '') AS author_official_badge,
+                COALESCE(u.is_bot, 0) AS author_is_bot,
                 COALESCE(u.noindex, 0) AS author_noindex,
                 COALESCE(u.hide_from_logged_out, 0) AS author_hide_from_logged_out
          FROM posts p
@@ -1600,7 +1650,8 @@ export async function buildPostSeoDocument(
                 COALESCE(c.likes_count, 0) AS likes_count,
                 c.created_at,
                 u.id AS author_id, u.nickname AS author_nickname,
-                CASE WHEN coa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official
+                CASE WHEN coa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+                COALESCE(u.is_bot, 0) AS author_is_bot
          FROM comments c
          JOIN users u ON u.id = c.author_id
          LEFT JOIN official_accounts coa ON coa.user_id = u.id
@@ -1638,6 +1689,7 @@ export async function buildPostSeoDocument(
                   r.created_at,
                   u.id AS author_id, u.nickname AS author_nickname,
                   CASE WHEN roa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+                  COALESCE(u.is_bot, 0) AS author_is_bot,
                   ROW_NUMBER() OVER (
                     PARTITION BY r.comment_id
                     ORDER BY r.created_at ASC, r.id ASC
@@ -1651,7 +1703,7 @@ export async function buildPostSeoDocument(
              AND ${GUEST_VISIBLE_USER_CLAUSE('u')}
          )
          SELECT id, comment_id, content, images_json, likes_count, created_at,
-                author_id, author_nickname, author_is_official
+                author_id, author_nickname, author_is_official, author_is_bot
          FROM ranked_replies
          WHERE rn <= ${POST_SEO_REPLIES_PER_COMMENT_LIMIT}
          ORDER BY created_at ASC, id ASC
@@ -1743,6 +1795,7 @@ export async function buildPostSeoDocument(
       authorId: reply.author_id,
       authorNickname: reply.author_nickname,
       authorIsOfficial: reply.author_is_official === 1,
+      authorIsBot: reply.author_is_bot === 1,
       fallbackImageAlt: `${reply.author_nickname} 的回复配图`,
     });
     repliesByCommentId.set(reply.comment_id, existing);
@@ -1766,6 +1819,7 @@ export async function buildPostSeoDocument(
       authorId: comment.author_id,
       authorNickname: comment.author_nickname,
       authorIsOfficial: comment.author_is_official === 1,
+      authorIsBot: comment.author_is_bot === 1,
       fallbackImageAlt: `${comment.author_nickname} 的评论配图`,
       replies,
     });
@@ -1858,11 +1912,12 @@ export async function buildPostSeoDocument(
     text: post.content,
     url: canonicalUrl,
     datePublished: post.created_at,
-    author: {
-      '@type': post.author_is_official === 1 ? 'Organization' : 'Person',
+    author: buildSeoAuthorJsonLd({
       name: post.author_nickname,
       url: authorUrl,
-    },
+      isOfficial: post.author_is_official === 1,
+      isBot: post.author_is_bot === 1,
+    }),
     interactionStatistic: [
       {
         '@type': 'InteractionCounter',
@@ -1907,12 +1962,12 @@ export async function buildPostSeoDocument(
       url: quotedUrl,
       headline: extractPostHeadline(post.quoted_content, 60),
       text: post.quoted_content,
-      author: {
-        '@type':
-          post.quoted_author_is_official === 1 ? 'Organization' : 'Person',
+      author: buildSeoAuthorJsonLd({
         name: post.quoted_author_nickname,
         url: quotedAuthorUrl,
-      },
+        isOfficial: post.quoted_author_is_official === 1,
+        isBot: post.quoted_author_is_bot === 1,
+      }),
     };
     if (post.quoted_created_at?.trim()) {
       sharedContent.datePublished = post.quoted_created_at;
@@ -2042,10 +2097,11 @@ export async function buildPostSeoDocument(
           ].join('')
         : '';
 
-    const badgeHtml =
-      post.author_is_official === 1
-        ? ` <span>[${escapeHtml(post.author_official_badge || '官方')}]</span>`
-        : '';
+    const badgeHtml = renderSeoAuthorBadgesHtml({
+      isOfficial: post.author_is_official === 1,
+      officialBadge: post.author_official_badge,
+      isBot: post.author_is_bot === 1,
+    });
 
     const relatedPostsHtml =
       relatedPosts.length > 0
@@ -2167,7 +2223,8 @@ export async function buildUserSeoDocument(
                 COALESCE(up.banner_url, '') AS banner_url,
                 COALESCE(up.links_json, '[]') AS links_json,
                 CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-                COALESCE(oa.badge_label, '') AS official_badge
+                COALESCE(oa.badge_label, '') AS official_badge,
+                COALESCE(u.is_bot, 0) AS is_bot
          FROM users u
          LEFT JOIN user_profiles up ON up.user_id = u.id
          LEFT JOIN official_accounts oa ON oa.user_id = u.id
@@ -2340,7 +2397,9 @@ export async function buildUserSeoDocument(
   const bio = profile.bio.trim();
   const description = bio
     ? makeContentPreview(bio, 160)
-    : `${profile.nickname}在${siteName}的个人主页，共发布 ${postsCount} 条动态，拥有 ${followersCount} 位关注者。`;
+    : profile.is_bot === 1
+      ? `${profile.nickname}在${siteName}的自动化机器人账号主页，共发布 ${postsCount} 条动态，拥有 ${followersCount} 位关注者。`
+      : `${profile.nickname}在${siteName}的个人主页，共发布 ${postsCount} 条动态，拥有 ${followersCount} 位关注者。`;
   const profileBasePath = buildUserSeoPath(profile.id, 1);
   const profileBaseUrl = buildUserSeoUrl(origin, profile.id, 1);
   const isNonCanonicalView = isOutOfRange || hasFilterQuery;
@@ -2393,6 +2452,9 @@ export async function buildUserSeoDocument(
       },
     ],
   };
+  if (profile.is_bot === 1) {
+    mainEntity.additionalType = SEO_BOT_ADDITIONAL_TYPE;
+  }
   if (sameAsUrls.length > 0) {
     mainEntity.sameAs = sameAsUrls;
   }
@@ -2450,10 +2512,11 @@ export async function buildUserSeoDocument(
       })
       .join('');
 
-    const badgeHtml =
-      profile.is_official === 1
-        ? ` <span>[${escapeHtml(profile.official_badge || '官方')}]</span>`
-        : '';
+    const badgeHtml = renderSeoAuthorBadgesHtml({
+      isOfficial: profile.is_official === 1,
+      officialBadge: profile.official_badge,
+      isBot: profile.is_bot === 1,
+    });
 
     const linksHtml =
       profileLinks.length > 0
@@ -2968,6 +3031,7 @@ interface CollectionPageJsonLdOptions {
   dateModified: string;
   authorName: string;
   authorUrl: string;
+  authorIsOfficial?: boolean;
   membersCount: number;
   previewMembers: ReadonlyArray<SeoStarterPackMemberRow>;
 }
@@ -2981,6 +3045,7 @@ function buildCollectionPageJsonLd({
   dateModified,
   authorName,
   authorUrl,
+  authorIsOfficial,
   membersCount,
   previewMembers,
 }: CollectionPageJsonLdOptions): Record<string, unknown> {
@@ -2993,7 +3058,7 @@ function buildCollectionPageJsonLd({
     dateCreated,
     dateModified,
     author: {
-      '@type': 'Person',
+      '@type': authorIsOfficial ? 'Organization' : 'Person',
       name: authorName,
       url: authorUrl,
     },
@@ -3096,10 +3161,12 @@ export async function buildStarterPackSeoDocument(
                   u.is_private AS creator_is_private,
                   u.noindex AS creator_noindex,
                   COALESCE(u.hide_from_logged_out, 0) AS creator_hide_from_logged_out,
-                  COALESCE(up.avatar_url, '') AS creator_avatar_url
+                  COALESCE(up.avatar_url, '') AS creator_avatar_url,
+                  CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS creator_is_official
            FROM starter_packs sp
            JOIN users u ON u.id = sp.owner_id AND u.status = 'active'
            LEFT JOIN user_profiles up ON up.user_id = u.id
+           LEFT JOIN official_accounts oa ON oa.user_id = u.id
            WHERE sp.id = ?
            LIMIT 1`,
         )
@@ -3189,6 +3256,7 @@ export async function buildStarterPackSeoDocument(
     dateModified: pack.updated_at,
     authorName: pack.creator_nickname,
     authorUrl: creatorUrl,
+    authorIsOfficial: pack.creator_is_official === 1,
     membersCount,
     previewMembers,
   });
@@ -3279,10 +3347,12 @@ export async function buildCuratedListSeoDocument(
                 u.is_private AS creator_is_private,
                 u.noindex AS creator_noindex,
                 COALESCE(u.hide_from_logged_out, 0) AS creator_hide_from_logged_out,
-                COALESCE(up.avatar_url, '') AS creator_avatar_url
+                COALESCE(up.avatar_url, '') AS creator_avatar_url,
+                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS creator_is_official
          FROM user_lists ul
          JOIN users u ON u.id = ul.owner_id AND u.status = 'active'
          LEFT JOIN user_profiles up ON up.user_id = u.id
+         LEFT JOIN official_accounts oa ON oa.user_id = u.id
          WHERE ul.id = ? AND ul.visibility IN ('public', 'unlisted')
          LIMIT 1`,
       )
@@ -3362,6 +3432,7 @@ export async function buildCuratedListSeoDocument(
         creator_noindex?: number;
         creator_hide_from_logged_out?: number;
         creator_avatar_url: string;
+        creator_is_official?: number | null;
       }
     | undefined;
 
@@ -3433,6 +3504,7 @@ export async function buildCuratedListSeoDocument(
         dateModified: listRow.updated_at,
         authorName: listRow.creator_nickname,
         authorUrl: creatorUrl,
+        authorIsOfficial: listRow.creator_is_official === 1,
         membersCount,
         previewMembers,
       });

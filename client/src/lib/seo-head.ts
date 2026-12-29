@@ -568,6 +568,15 @@ function syncOembedLink<
   );
 }
 
+function isSafeHttpRelMeUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function syncRelMeLinks<
   TLink extends SeoLinkElementLike,
   TMeta extends SeoMetaElementLike,
@@ -589,7 +598,7 @@ function syncRelMeLinks<
   const seen = new Set<string>();
   for (const raw of relMeUrls) {
     const trimmed = raw.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
+    if (!trimmed || !isSafeHttpRelMeUrl(trimmed) || seen.has(trimmed)) continue;
     seen.add(trimmed);
     desiredUrls.push(trimmed);
   }

@@ -7,6 +7,7 @@ import {
   MAX_PINNED_POSTS,
 } from '@shared/pinned-posts';
 import { extractPostHeadline } from '@shared/post-headline';
+import { isProfileLinkUrlItem } from '@shared/profile-links';
 import {
   buildSavedSearchNormalizedKey,
   hasSearchCriteria,
@@ -1898,7 +1899,9 @@ export function CommunityPage() {
             title: `${matchedProfileMeta.nickname}的动态 - ${siteName} RSS`,
           };
         }
-        relMeUrls = (matchedProfileMeta.links ?? []).map((link) => link.url);
+        relMeUrls = (matchedProfileMeta.links ?? [])
+          .filter((link) => isProfileLinkUrlItem(link))
+          .map((link) => link.url);
       }
     }
 
