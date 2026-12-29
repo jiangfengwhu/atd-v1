@@ -1157,16 +1157,45 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
 
     const tagA = `单查话题A_${RUN_PREFIX}`;
     const tagB = `单查话题B_${RUN_PREFIX}`;
-    createdTags.push(tagA, tagB);
+    const ghostTag = `幽灵话题_${RUN_PREFIX}`;
+    createdTags.push(tagA, tagB, ghostTag);
+    const postAId = `post_dir_a_${RUN_PREFIX}`;
+    const postBId = `post_dir_b_${RUN_PREFIX}`;
+    createdPostIds.push(postAId, postBId);
     const now = new Date().toISOString();
 
     await db.batch([
       db
         .prepare(
-          `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
-           VALUES (?, 20, 9999999, ?), (?, 18, 9999996, ?)`,
+          `INSERT INTO posts (id, author_id, content, tags_json, visibility, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'public', ?, ?), (?, ?, ?, ?, 'public', ?, ?)`,
         )
-        .bind(tagA, now, tagB, now),
+        .bind(
+          postAId,
+          userA.id,
+          `目录公开帖 A #${tagA}`,
+          JSON.stringify([tagA]),
+          now,
+          now,
+          postBId,
+          userA.id,
+          `目录公开帖 B #${tagB}`,
+          JSON.stringify([tagB]),
+          now,
+          now,
+        ),
+      db
+        .prepare(
+          `INSERT INTO post_tags (post_id, tag, post_created_at)
+           VALUES (?, ?, ?), (?, ?, ?)`,
+        )
+        .bind(postAId, tagA, now, postBId, tagB, now),
+      db
+        .prepare(
+          `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+           VALUES (?, 20, 9999999, ?), (?, 18, 9999996, ?), (?, 25, 9999998, ?)`,
+        )
+        .bind(tagA, now, tagB, now, ghostTag, now),
       db
         .prepare(
           `INSERT INTO user_followed_tags (user_id, tag, created_at)
@@ -1362,6 +1391,11 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
     assert.equal(
       dirAuthABody.topics.find((t) => t.tag === tagB)?.isFollowing,
       false,
+    );
+    assert.equal(
+      dirAuthABody.topics.some((t) => t.tag === ghostTag),
+      false,
+      'Ghost topic without public indexable posts must be excluded from /api/discover/topics/directory',
     );
 
     const dirAuthBStats = createStats();

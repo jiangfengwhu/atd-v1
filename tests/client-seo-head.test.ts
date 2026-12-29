@@ -1402,12 +1402,17 @@ describe('getBrowserUrlForView lang filter preservation', () => {
 });
 
 describe('filtered profile canonical/pagination/robots and topic RSS gating', () => {
-  it('detects non-empty q or tag search params for profile URLs', () => {
+  it('detects non-empty q, tag, or tab search params for profile URLs', () => {
     assert.equal(hasNonIndexableProfileSearch(''), false);
     assert.equal(hasNonIndexableProfileSearch('?page=2'), false);
-    assert.equal(hasNonIndexableProfileSearch('?q=&tag=%20&page=2'), false);
+    assert.equal(
+      hasNonIndexableProfileSearch('?q=&tag=%20&tab=%20&page=2'),
+      false,
+    );
     assert.equal(hasNonIndexableProfileSearch('?q=test&page=2'), true);
     assert.equal(hasNonIndexableProfileSearch('?tag=ai&page=2'), true);
+    assert.equal(hasNonIndexableProfileSearch('?tab=likes'), true);
+    assert.equal(hasNonIndexableProfileSearch('?tab=likes&page=2'), true);
   });
 
   it('converges filtered profile page 2 canonical to page 1, emits noindex follow, and omits prev/next', () => {

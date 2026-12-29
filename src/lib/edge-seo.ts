@@ -3,7 +3,9 @@ import type { Context } from 'hono';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
 import {
   hasNonIndexableFeedSearchParams,
+  hasNonIndexableUserSearchParams,
   NON_INDEXABLE_FEED_FILTER_PARAMS,
+  NON_INDEXABLE_USER_FILTER_PARAMS,
 } from '../../shared/feed-seo-filters';
 import {
   DEFAULT_SEO_HTML_LANG,
@@ -602,7 +604,7 @@ async function fetchIndexableTagsForPosts(
     return new Set<string>();
   }
 
-  const lowerThreshold = getLowerTopicIndexabilityThreshold(thresholds);
+  const thresholdParams = getIndexableTopicThresholdBindParams(thresholds);
   const indexable = new Set<string>();
   for (
     let offset = 0;
@@ -616,12 +618,11 @@ async function fetchIndexableTagsForPosts(
     const placeholders = chunk.map(() => '?').join(', ');
     const result = await db
       .prepare(
-        `SELECT tag, posts_count
-         FROM topic_stats
-         WHERE posts_count >= ?
-           AND tag IN (${placeholders})`,
+        `SELECT ts.tag, ts.posts_count
+         ${INDEXABLE_TOPICS_FROM_WHERE}
+           AND ts.tag IN (${placeholders})`,
       )
-      .bind(lowerThreshold, ...chunk)
+      .bind(...thresholdParams, ...chunk)
       .all<{ tag: string; posts_count?: number | string | null }>();
     for (const row of result?.results ?? []) {
       const tag = (row.tag ?? '').trim();
@@ -678,7 +679,7 @@ export function parseHomeSeoQuery(searchParams: URLSearchParams): HomeSeoQuery {
   return { sort, page };
 }
 
-export { NON_INDEXABLE_FEED_FILTER_PARAMS };
+export { NON_INDEXABLE_FEED_FILTER_PARAMS, NON_INDEXABLE_USER_FILTER_PARAMS };
 
 export function hasNonIndexableFeedQuery(
   searchParams: URLSearchParams,
@@ -742,18 +743,10 @@ function buildFeedSeoUrl(
   return `${normalizeOrigin(origin)}${buildFeedSeoPath(basePath, sort, page)}`;
 }
 
-const NON_INDEXABLE_USER_FILTER_PARAMS = ['q', 'tag'] as const;
-
 export function hasNonIndexableUserQuery(
   searchParams?: URLSearchParams,
 ): boolean {
-  if (!searchParams) return false;
-  for (const key of NON_INDEXABLE_USER_FILTER_PARAMS) {
-    if (searchParams.getAll(key).some((value) => value.trim().length > 0)) {
-      return true;
-    }
-  }
-  return false;
+  return hasNonIndexableUserSearchParams(searchParams);
 }
 
 export function parseUserSeoPage(searchParams?: URLSearchParams): number {
@@ -1274,11 +1267,6 @@ export async function buildHomeSeoDocument(
       name: siteName,
       url: `${normalizedOrigin}/`,
       description,
-      potentialAction: {
-        '@type': 'SearchAction',
-        target: `${normalizedOrigin}/search?q={search_term_string}`,
-        'query-input': 'required name=search_term_string',
-      },
     },
     extraJsonLd: [
       {

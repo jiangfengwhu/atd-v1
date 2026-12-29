@@ -12,8 +12,10 @@ import {
   buildTopicsIndexHref,
   buildUserHref,
   NON_INDEXABLE_FEED_FILTER_PARAMS as CLIENT_NON_INDEXABLE_FEED_FILTER_PARAMS,
+  NON_INDEXABLE_USER_FILTER_PARAMS as CLIENT_NON_INDEXABLE_USER_FILTER_PARAMS,
   DEFAULT_INDEX_ROBOTS,
   getBrowserUrlForView,
+  hasNonIndexableProfileSearch,
   NOINDEX_FOLLOW_ROBOTS,
   NOINDEX_ROBOTS,
   parseRouteLocation,
@@ -21,12 +23,17 @@ import {
   resolvePaginationLinks,
   resolveRobotsDirective,
 } from '../client/src/lib/routes';
-import { NON_INDEXABLE_FEED_FILTER_PARAMS } from '../shared/feed-seo-filters';
+import {
+  NON_INDEXABLE_FEED_FILTER_PARAMS,
+  NON_INDEXABLE_USER_FILTER_PARAMS,
+} from '../shared/feed-seo-filters';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
 import {
   NON_INDEXABLE_FEED_FILTER_PARAMS as EDGE_NON_INDEXABLE_FEED_FILTER_PARAMS,
+  NON_INDEXABLE_USER_FILTER_PARAMS as EDGE_NON_INDEXABLE_USER_FILTER_PARAMS,
   hasNonIndexableFeedQuery,
+  hasNonIndexableUserQuery,
 } from '../src/lib/edge-seo';
 import {
   parsePostSearchQuery,
@@ -170,6 +177,7 @@ describe('frontend route search & filter encoding/decoding', () => {
       'since',
       'until',
       'listId',
+      'list',
       'lang',
       'has',
       'exclude',
@@ -177,7 +185,23 @@ describe('frontend route search & filter encoding/decoding', () => {
       'domain',
     ]);
 
+    assert.deepEqual(
+      EDGE_NON_INDEXABLE_USER_FILTER_PARAMS,
+      NON_INDEXABLE_USER_FILTER_PARAMS,
+    );
+    assert.deepEqual(
+      CLIENT_NON_INDEXABLE_USER_FILTER_PARAMS,
+      NON_INDEXABLE_USER_FILTER_PARAMS,
+    );
+    assert.deepEqual(NON_INDEXABLE_USER_FILTER_PARAMS, ['q', 'tag', 'tab']);
+    assert.equal(
+      hasNonIndexableUserQuery(new URLSearchParams('tab=likes')),
+      true,
+    );
+    assert.equal(hasNonIndexableProfileSearch('?tab=likes'), true);
+
     for (const [field, value] of [
+      ['list', '123'],
       ['has', 'media'],
       ['exclude', 'test'],
       ['mentions', 'alice'],

@@ -9,7 +9,7 @@ import { TOPICS_INDEX_SEO_PAGE_SIZE } from '../lib/edge-seo';
 import { withPublicApiCache } from '../lib/public-api-cache';
 import {
   getIndexableTopicThresholdBindParams,
-  INDEXABLE_TOPIC_STATS_FROM_WHERE,
+  INDEXABLE_TOPICS_FROM_WHERE,
 } from '../lib/topic-indexability-sql';
 import type { AppEnv } from '../types';
 import { getSessionFollowedTags, getSessionUser } from './auth';
@@ -526,11 +526,11 @@ function getCachedTopicsDirectoryResponse(
       const [countRes, rowsRes] = await c.env.DB.batch([
         c.env.DB.prepare(
           `SELECT COUNT(*) AS cnt
-           ${INDEXABLE_TOPIC_STATS_FROM_WHERE}`,
+           ${INDEXABLE_TOPICS_FROM_WHERE}`,
         ).bind(...thresholdParams),
         c.env.DB.prepare(
           `SELECT ts.tag, ts.posts_count, ts.heat_score
-           ${INDEXABLE_TOPIC_STATS_FROM_WHERE}
+           ${INDEXABLE_TOPICS_FROM_WHERE}
            ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC
            LIMIT ? OFFSET ?`,
         ).bind(...thresholdParams, limit, offset),

@@ -1,7 +1,9 @@
 import type * as React from 'react';
 import {
   hasNonIndexableFeedFilterState,
+  hasNonIndexableUserSearchParams,
   NON_INDEXABLE_FEED_FILTER_PARAMS,
+  NON_INDEXABLE_USER_FILTER_PARAMS,
 } from '../../../shared/feed-seo-filters';
 import {
   isIndexableTopic,
@@ -570,6 +572,7 @@ export {
   MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
   MIN_INDEXABLE_TOPIC_POSTS,
   NON_INDEXABLE_FEED_FILTER_PARAMS,
+  NON_INDEXABLE_USER_FILTER_PARAMS,
 };
 
 export interface CanonicalPathOptions extends SearchFilterParams {
@@ -588,6 +591,7 @@ export interface CanonicalPathOptions extends SearchFilterParams {
   currentUserId?: string;
   activeTag?: string;
   listId?: string;
+  list?: string;
   query?: string;
   sort?: FeedSort;
   page?: number;
@@ -617,11 +621,7 @@ function isOutOfRangePage(
 
 export function hasNonIndexableProfileSearch(search: string): boolean {
   if (!search) return false;
-  const params = new URLSearchParams(search);
-  return (
-    params.getAll('q').some((value) => value.trim().length > 0) ||
-    params.getAll('tag').some((value) => value.trim().length > 0)
-  );
+  return hasNonIndexableUserSearchParams(new URLSearchParams(search));
 }
 
 function hasNonIndexableProfileFilter(options: CanonicalPathOptions): boolean {
