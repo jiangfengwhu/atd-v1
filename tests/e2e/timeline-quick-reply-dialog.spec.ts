@@ -1,5 +1,15 @@
 import { type APIRequestContext, expect, test } from '@playwright/test';
 
+const SAMPLE_PNG_BLUE = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPj/HwADBwIAMCbHYQAAAABJRU5ErkJggg==',
+  'base64',
+);
+const SAMPLE_PNG_GREEN = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+const shouldCapture = process.env.CAPTURE_SCREENSHOTS === '1';
+
 function makeEmail(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 7);
   return `${prefix}-${Date.now()}-${rand}@example.com`;
@@ -287,6 +297,241 @@ test.describe('时间线原地快速回复弹窗（QuickReplyDialog）', () => {
     await expect(authDialog).toContainText('登录后继续发表评论');
     await expect(page).not.toHaveURL(/\/posts\//);
     await expect(page.getByTestId('quick-reply-dialog')).not.toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('支持图文与纯图快速回复、强制 Alt 校验及草稿关闭/提交保护', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const suffix = Date.now().toString().slice(-4);
+    await loginUser(
+      page.request,
+      makeEmail('quick-reply-media-guard'),
+      `快回图文${suffix}`,
+    );
+
+    const postRes = await page.request.post('/api/posts', {
+      data: { content: `快速回复图文与守卫测试动态-${Date.now()}` },
+    });
+    expect(postRes.status()).toBe(201);
+    const postId = (await postRes.json()).post.id as string;
+
+    await page.goto('/');
+    const card = page.locator(`article[data-post-id="${postId}"]`);
+    await expect(card).toBeVisible({ timeout: 15000 });
+    const commentBtn = card.locator('button[aria-label="评论"]');
+    await expect(commentBtn).toContainText('0');
+
+    // 1. Clean dialog closes immediately on Esc without showing discard confirmation
+    await commentBtn.click();
+    const dialog = page.getByTestId('quick-reply-dialog');
+    await expect(dialog).toBeVisible({ timeout: 10000 });
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(page.getByTestId('quick-reply-discard-dialog')).toHaveCount(0);
+
+    // 2. Text + Image quick reply sends images array in POST body
+    await commentBtn.click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByTestId('comment-image-file-input').setInputFiles({
+      name: 'quick-reply-1.png',
+      mimeType: 'image/png',
+      buffer: SAMPLE_PNG_BLUE,
+    });
+    await expect(dialog.getByTestId('comment-image-alt-btn-0')).toBeVisible();
+    await dialog.getByTestId('comment-image-alt-btn-0').click();
+    await dialog.getByTestId('comment-alt-textarea').fill('快速回复配图说明');
+    await dialog.getByTestId('comment-alt-done-btn').click();
+    await dialog
+      .getByTestId('comment-mention-textarea')
+      .fill('带图快速回复正文');
+
+    const textAndImgReqPromise = page.waitForRequest(
+      (req) =>
+        req.method() === 'POST' &&
+        req.url().includes(`/api/posts/${postId}/comments`),
+    );
+    const textAndImgResPromise = page.waitForResponse(
+      (res) =>
+        res.request().method() === 'POST' &&
+        res.url().includes(`/api/posts/${postId}/comments`) &&
+        res.status() === 201,
+    );
+    await dialog.getByRole('button', { name: '发送' }).click();
+    const textAndImgReq = await textAndImgReqPromise;
+    await textAndImgResPromise;
+    const textAndImgBody = textAndImgReq.postDataJSON() as {
+      content: string;
+      images?: Array<{ url: string; alt: string }>;
+    };
+    expect(textAndImgBody.content).toBe('带图快速回复正文');
+    expect(textAndImgBody.images?.length).toBe(1);
+    expect(textAndImgBody.images?.[0]?.alt).toBe('快速回复配图说明');
+    await expect(dialog).toBeHidden();
+    await expect(commentBtn).toContainText('1');
+
+    // 3. Image-only quick reply (empty text) succeeds without 400 error
+    await commentBtn.click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByTestId('comment-image-file-input').setInputFiles({
+      name: 'quick-reply-only-img.png',
+      mimeType: 'image/png',
+      buffer: SAMPLE_PNG_GREEN,
+    });
+    await expect(dialog.getByTestId('comment-image-alt-btn-0')).toBeVisible();
+
+    const imgOnlyResPromise = page.waitForResponse(
+      (res) =>
+        res.request().method() === 'POST' &&
+        res.url().includes(`/api/posts/${postId}/comments`),
+    );
+    await dialog.getByRole('button', { name: '发送' }).click();
+    const imgOnlyRes = await imgOnlyResPromise;
+    expect(imgOnlyRes.status()).toBe(201);
+    await expect(dialog).toBeHidden();
+    await expect(commentBtn).toContainText('2');
+
+    // 4. Enable requireAltText -> frontend blocks submission without Alt, highlights & opens editor
+    const prefRes = await page.request.put('/api/users/me/accessibility', {
+      data: { requireAltText: true },
+    });
+    expect(prefRes.status()).toBe(200);
+    await page.reload();
+    await expect(card).toBeVisible({ timeout: 15000 });
+
+    await commentBtn.click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByTestId('comment-image-file-input').setInputFiles({
+      name: 'needs-alt.png',
+      mimeType: 'image/png',
+      buffer: SAMPLE_PNG_BLUE,
+    });
+    await expect(dialog.getByTestId('comment-image-alt-btn-0')).toBeVisible();
+
+    let blockedCommentPostCount = 0;
+    const onRequest = (req: { method: () => string; url: () => string }) => {
+      if (
+        req.method() === 'POST' &&
+        req.url().includes(`/api/posts/${postId}/comments`)
+      ) {
+        blockedCommentPostCount += 1;
+      }
+    };
+    page.on('request', onRequest);
+
+    await dialog.getByRole('button', { name: '发送' }).click();
+    await expect(dialog.getByTestId('comment-image-error')).toBeVisible();
+    await expect(dialog.getByTestId('comment-alt-textarea')).toBeVisible();
+    expect(blockedCommentPostCount).toBe(0);
+
+    if (shouldCapture) {
+      await page.screenshot({
+        path: '/tmp/quick-reply-alt-validation.png',
+        fullPage: false,
+      });
+    }
+    page.off('request', onRequest);
+
+    // 5. Draft close guard: Cancel, Esc (and nested Esc only dismisses ConfirmDialog), and open-detail
+    await dialog.getByRole('button', { name: '取消' }).click();
+    const discardDialog = page.getByTestId('quick-reply-discard-dialog');
+    await expect(discardDialog).toBeVisible();
+
+    if (shouldCapture) {
+      await page.screenshot({
+        path: '/tmp/quick-reply-discard-confirm.png',
+        fullPage: false,
+      });
+    }
+
+    // Pressing Esc while ConfirmDialog is open must only close ConfirmDialog, keeping QuickReplyDialog
+    await page.keyboard.press('Escape');
+    await expect(discardDialog).toBeHidden();
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId('comment-image-alt-btn-0')).toBeVisible();
+
+    // Pressing Esc on dirty QuickReplyDialog opens ConfirmDialog; clicking "继续编辑" keeps draft
+    await page.keyboard.press('Escape');
+    await expect(discardDialog).toBeVisible();
+    await discardDialog.getByRole('button', { name: '继续编辑' }).click();
+    await expect(discardDialog).toBeHidden();
+    await expect(dialog).toBeVisible();
+
+    // Clicking overlay on dirty QuickReplyDialog opens ConfirmDialog
+    // Yield a macrotask so Radix DismissableLayer finishes re-attaching its
+    // outside pointerdown listener after ConfirmDialog unmounts.
+    await page.evaluate(
+      () => new Promise((resolve) => setTimeout(resolve, 50)),
+    );
+    await page.mouse.click(10, 10);
+    await expect(discardDialog).toBeVisible();
+    await discardDialog.getByRole('button', { name: '继续编辑' }).click();
+    await expect(discardDialog).toBeHidden();
+    await expect(dialog).toBeVisible();
+
+    // 6. Submitting guard: in-flight submission blocks Esc & overlay close, preserves draft on error
+    await dialog.getByTestId('comment-alt-textarea').fill('补充无障碍描述');
+    await dialog.getByTestId('comment-alt-done-btn').click();
+    await dialog
+      .getByTestId('comment-mention-textarea')
+      .fill('提交期间不可关闭测试');
+
+    let releaseInFlight!: () => void;
+    const inFlightBlocked = new Promise<void>((resolve) => {
+      releaseInFlight = resolve;
+    });
+    await page.route(
+      `**/api/posts/${encodeURIComponent(postId)}/comments`,
+      async (route) => {
+        if (route.request().method() === 'POST') {
+          await inFlightBlocked;
+          await route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: '提交中模拟失败' }),
+          });
+          return;
+        }
+        await route.continue();
+      },
+    );
+
+    await dialog.getByRole('button', { name: '发送' }).click();
+    // Try Esc & outside click while submitting -> dialog must stay open and no confirm dialog appears
+    await page.keyboard.press('Escape');
+    await page.mouse.click(10, 10);
+    await expect(dialog).toBeVisible();
+    await expect(discardDialog).toBeHidden();
+
+    releaseInFlight();
+    await expect(dialog.getByTestId('quick-reply-error')).toContainText(
+      '提交中模拟失败',
+    );
+    await expect(dialog.getByTestId('comment-mention-textarea')).toHaveValue(
+      '提交期间不可关闭测试',
+    );
+    await page.unroute(`**/api/posts/${encodeURIComponent(postId)}/comments`);
+
+    // 7. Clicking "查看完整详情" with dirty draft prompts confirmation and navigates upon confirm
+    await dialog.getByTestId('quick-reply-open-detail').click();
+    await expect(discardDialog).toBeVisible();
+    await discardDialog.getByRole('button', { name: '放弃并查看详情' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page).toHaveURL(new RegExp(`/posts/${postId}`), {
+      timeout: 10000,
+    });
+    await expect(page.getByTestId('post-detail-view')).toBeVisible({
+      timeout: 10000,
+    });
+    // Both previously submitted image comments should be visible on post detail page
+    await expect(page.locator('[data-testid^="comment-images-"]')).toHaveCount(
+      2,
+    );
 
     expect(pageErrors).toEqual([]);
   });

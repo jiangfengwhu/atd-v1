@@ -9,6 +9,12 @@ import { isReduceMotionEnabled } from '@/lib/accessibilityPreferences';
 import type { PostImageItem } from '@/lib/api';
 import { isSupportedImageFile, MAX_POST_IMAGES } from '@/lib/mediaUploadQueue';
 import { getSubmitShortcutLabel } from '@/lib/platform';
+import {
+  type CommentComposerDirtyState,
+  computeCommentComposerDirtyState,
+} from '@/lib/quickReplyGuard';
+
+export type { CommentComposerDirtyState };
 
 export interface CommentComposerProps {
   submitting: boolean;
@@ -17,6 +23,7 @@ export interface CommentComposerProps {
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
   focusRequestId?: number;
   onFocusRequestConsumed?: () => void;
+  onDirtyStateChange?: (state: CommentComposerDirtyState) => void;
   onSubmitComment: (text: string, images?: PostImageItem[]) => Promise<boolean>;
 }
 
@@ -30,6 +37,7 @@ export const CommentComposer = React.memo(function CommentComposer({
   textareaRef,
   focusRequestId = 0,
   onFocusRequestConsumed,
+  onDirtyStateChange,
   onSubmitComment,
 }: CommentComposerProps) {
   const [commentText, setCommentText] = React.useState('');
@@ -42,8 +50,27 @@ export const CommentComposer = React.memo(function CommentComposer({
   const submitShortcutLabel = React.useMemo(() => getSubmitShortcutLabel(), []);
   const onFocusRequestConsumedRef = React.useRef(onFocusRequestConsumed);
   onFocusRequestConsumedRef.current = onFocusRequestConsumed;
+  const onDirtyStateChangeRef = React.useRef(onDirtyStateChange);
+  onDirtyStateChangeRef.current = onDirtyStateChange;
 
   const uploadQueue = useMediaUploadQueue({ maxImages: MAX_POST_IMAGES });
+
+  const hasText = commentText.trim().length > 0;
+  const imageCount = uploadQueue.items.length;
+  const hasUploadingImages =
+    uploadQueue.hasUploading || uploadQueue.hasCompressing;
+  const hasFailedImages = uploadQueue.hasFailed;
+
+  React.useEffect(() => {
+    onDirtyStateChangeRef.current?.(
+      computeCommentComposerDirtyState({
+        commentText: hasText ? 'x' : '',
+        imageCount,
+        hasUploadingImages,
+        hasFailedImages,
+      }),
+    );
+  }, [hasText, imageCount, hasUploadingImages, hasFailedImages]);
 
   React.useEffect(() => {
     if (!requireAltText) {

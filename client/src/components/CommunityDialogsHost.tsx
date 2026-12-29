@@ -7,6 +7,7 @@ import type { ReportTarget } from '@/components/ReportDialog';
 import { DialogLoadingFallback } from '@/components/ResilienceFallbacks';
 import type { SafetyListsTab } from '@/components/SafetyListsDialog';
 import type { ShowToastFn } from '@/components/ui/toast';
+import { useRequireAltTextPreference } from '@/lib/accessibilityPreferences';
 import type {
   AccountSummary,
   PostItem,
@@ -388,6 +389,7 @@ export function CommunityDialogsHost({
   onOpenModerationList,
   onToast,
 }: CommunityDialogsHostProps) {
+  const requireAltText = useRequireAltTextPreference(user);
   const [feedBlocking, setFeedBlocking] = React.useState(false);
   const [feedBlockError, setFeedBlockError] = React.useState<string | null>(
     null,
@@ -584,6 +586,7 @@ export function CommunityDialogsHost({
             <QuickReplyDialog
               post={replyingPost}
               open={Boolean(replyingPost)}
+              requireAltText={requireAltText}
               onOpenChange={(open) => {
                 if (!open) onCloseReplyingPost();
               }}
