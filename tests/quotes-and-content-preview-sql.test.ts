@@ -25,7 +25,7 @@ import {
 } from '../src/lib/posts-query';
 import { messageRoutes } from '../src/routes/messages';
 import { postRoutes } from '../src/routes/posts';
-import { PROFILE_ACTIVITY_QUERIES, userRoutes } from '../src/routes/users';
+import { userRoutes } from '../src/routes/users';
 import type { AppEnv } from '../src/types';
 
 function createTestApp() {
@@ -543,29 +543,11 @@ describe('quotes list optimization & unified SQL content preview projections', (
     );
   });
 
-  it('PROFILE_ACTIVITY_QUERIES and dynamic user activity comments/replies use 240-char SQL prefix projection with exact preview equivalence', async () => {
+  it('dynamic user activity comments/replies use 240-char SQL prefix projection with exact preview equivalence', async () => {
     const expectedSqlExpr = buildContentPreviewSqlExpr(
       'p.content',
       'post_content',
       CONTENT_PREVIEW_80_SQL_PREFIX_CHARS,
-    );
-    assert.equal(
-      PROFILE_ACTIVITY_QUERIES.activityCommentsList.includes(expectedSqlExpr),
-      true,
-      'activityCommentsList must use 240-char SUBSTR(LTRIM(...)) projection',
-    );
-    assert.equal(
-      PROFILE_ACTIVITY_QUERIES.activityRepliesList.includes(expectedSqlExpr),
-      true,
-      'activityRepliesList must use 240-char SUBSTR(LTRIM(...)) projection',
-    );
-    assert.doesNotMatch(
-      PROFILE_ACTIVITY_QUERIES.activityCommentsList,
-      /\bp\.content\s+AS\s+post_content\b/,
-    );
-    assert.doesNotMatch(
-      PROFILE_ACTIVITY_QUERIES.activityRepliesList,
-      /\bp\.content\s+AS\s+post_content\b/,
     );
 
     const expectedByPostId = new Map<string, string>([

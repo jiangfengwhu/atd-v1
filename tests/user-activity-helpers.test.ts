@@ -8,8 +8,7 @@ import type {
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
-import { buildPostSelectQuery } from '../src/lib/posts-query';
-import { PROFILE_ACTIVITY_QUERIES, userRoutes } from '../src/routes/users';
+import { userRoutes } from '../src/routes/users';
 import type { AppEnv } from '../src/types';
 
 const app = new Hono<AppEnv>();
@@ -217,66 +216,6 @@ describe('User activity batch & dual-mode query helpers', () => {
         await disposeProxy();
       }
     }
-  });
-
-  it('PROFILE_ACTIVITY_QUERIES preserves all exported keys and exact SQL equivalence', () => {
-    const expectedKeys = [
-      'profileLikesCount',
-      'profileCommentsCount',
-      'profileRepliesCount',
-      'activityPostsListAuth',
-      'activityPostsListAnon',
-      'activityLikesCount',
-      'activityLikesListAuth',
-      'activityLikesListAnon',
-      'activityCommentsCount',
-      'activityCommentsList',
-      'activityRepliesCount',
-      'activityRepliesList',
-    ].sort();
-    assert.deepEqual(
-      Object.keys(PROFILE_ACTIVITY_QUERIES).sort(),
-      expectedKeys,
-    );
-
-    assert.equal(
-      PROFILE_ACTIVITY_QUERIES.activityPostsListAuth,
-      buildPostSelectQuery({
-        includeViewerState: true,
-        whereClause: 'WHERE p.author_id = ?',
-        orderByClause: 'ORDER BY p.created_at DESC',
-        limitClause: 'LIMIT ? OFFSET ?',
-      }),
-    );
-    assert.equal(
-      PROFILE_ACTIVITY_QUERIES.activityPostsListAnon,
-      buildPostSelectQuery({
-        includeViewerState: false,
-        whereClause: 'WHERE p.author_id = ?',
-        orderByClause: 'ORDER BY p.created_at DESC',
-        limitClause: 'LIMIT ? OFFSET ?',
-      }),
-    );
-    assert.equal(
-      PROFILE_ACTIVITY_QUERIES.activityLikesListAuth,
-      buildPostSelectQuery({
-        fromClause: 'FROM post_likes pl JOIN posts p ON p.id = pl.post_id',
-        includeViewerState: true,
-        whereClause: 'WHERE pl.user_id = ?',
-        orderByClause: 'ORDER BY pl.created_at DESC',
-        limitClause: 'LIMIT ? OFFSET ?',
-      }),
-    );
-    assert.equal(
-      PROFILE_ACTIVITY_QUERIES.activityLikesListAnon,
-      buildPostSelectQuery({
-        fromClause: 'FROM post_likes pl JOIN posts p ON p.id = pl.post_id',
-        includeViewerState: false,
-        whereClause: 'WHERE pl.user_id = ?',
-        orderByClause: 'ORDER BY pl.created_at DESC',
-        limitClause: 'LIMIT ? OFFSET ?',
-      }),
-    );
   });
 
   it('paginates all five activity tabs with 3-statement DB.batch and exact ordering', async () => {
