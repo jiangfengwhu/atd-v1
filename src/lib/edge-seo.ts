@@ -3888,6 +3888,40 @@ export function appendVaryHeader(headers: Headers, value: string): void {
   headers.set('Vary', [...tokens, value].join(', '));
 }
 
+export function sanitizeVaryHeaderForEdgeCache(headers: Headers): void {
+  const existing = headers.get('Vary');
+  if (!existing) {
+    return;
+  }
+  const tokens = existing
+    .split(',')
+    .map((token) => token.trim())
+    .filter(Boolean);
+  if (tokens.includes('*')) {
+    headers.delete('Vary');
+    return;
+  }
+  const hasAcceptEncoding = tokens.some(
+    (token) => token.toLowerCase() === 'accept-encoding',
+  );
+  if (hasAcceptEncoding) {
+    headers.set('Vary', 'Accept-Encoding');
+  } else {
+    headers.delete('Vary');
+  }
+}
+
+export function buildEdgeSeoCacheResponse(response: Response): Response {
+  const cloned = response.clone();
+  const headers = new Headers(cloned.headers);
+  sanitizeVaryHeaderForEdgeCache(headers);
+  return new Response(cloned.body, {
+    status: cloned.status,
+    statusText: cloned.statusText,
+    headers,
+  });
+}
+
 export interface ApplySeoRewriterOptions {
   injectFallbackHtml?: boolean;
   cacheStatus?: SeoCacheStatus;
@@ -4132,6 +4166,9 @@ export function buildEdgeSeoCacheKey(
 
 function isCacheableSeoDocument(doc: SeoDocument): boolean {
   if (doc.status !== 200) {
+    return false;
+  }
+  if (doc.varyCookie) {
     return false;
   }
   const cc = doc.cacheControl.toLowerCase();
@@ -4442,7 +4479,7 @@ export async function handleEdgeSeoRequest(
   });
 
   if (shouldCache && edgeCache && cacheKey) {
-    const responseToCache = response.clone();
+    const responseToCache = buildEdgeSeoCacheResponse(response);
     await runInBackground(
       c,
       () =>

@@ -11,6 +11,54 @@ import {
 } from '../src/lib/public-api-cache';
 import type { AppEnv } from '../src/types';
 
+function isVaryAllowedByCloudflareCache(res: Response): boolean {
+  const vary = res.headers.get('vary');
+  if (!vary?.trim()) {
+    return true;
+  }
+  const tokens = vary
+    .split(',')
+    .map((token) => token.trim().toLowerCase())
+    .filter(Boolean);
+  return (
+    tokens.length > 0 && tokens.every((token) => token === 'accept-encoding')
+  );
+}
+
+function createCloudflareMockCache() {
+  const edgeStore = new Map<string, Response>();
+  const rejectedPuts: Array<{ url: string; vary: string | null }> = [];
+  const cache = {
+    async match(req: Request | string) {
+      const url = typeof req === 'string' ? req : req.url;
+      const hit = edgeStore.get(url);
+      return hit ? hit.clone() : undefined;
+    },
+    async put(req: Request | string, res: Response) {
+      const url = typeof req === 'string' ? req : req.url;
+      if (!isVaryAllowedByCloudflareCache(res)) {
+        rejectedPuts.push({ url, vary: res.headers.get('vary') });
+        return;
+      }
+      edgeStore.set(url, res.clone());
+    },
+    async delete(req: Request | string) {
+      const url = typeof req === 'string' ? req : req.url;
+      return edgeStore.delete(url);
+    },
+  };
+  return { edgeStore, rejectedPuts, cache };
+}
+
+function clearMemoryCacheOnly(): void {
+  const savedCaches = (globalThis as unknown as { caches?: unknown }).caches;
+  delete (globalThis as unknown as { caches?: unknown }).caches;
+  invalidatePublicApiCache();
+  if (savedCaches !== undefined) {
+    (globalThis as unknown as { caches?: unknown }).caches = savedCaches;
+  }
+}
+
 describe('public-api-cache unit tests', () => {
   const originalCaches = (globalThis as unknown as { caches?: unknown }).caches;
 
@@ -51,23 +99,9 @@ describe('public-api-cache unit tests', () => {
   });
 
   it('reads from caches.default (HIT-EDGE) and populates memory cache', async () => {
-    const edgeStore = new Map<string, Response>();
+    const { edgeStore, cache } = createCloudflareMockCache();
     (globalThis as unknown as { caches?: unknown }).caches = {
-      default: {
-        async match(req: Request | string) {
-          const url = typeof req === 'string' ? req : req.url;
-          const hit = edgeStore.get(url);
-          return hit ? hit.clone() : undefined;
-        },
-        async put(req: Request | string, res: Response) {
-          const url = typeof req === 'string' ? req : req.url;
-          edgeStore.set(url, res.clone());
-        },
-        async delete(req: Request | string) {
-          const url = typeof req === 'string' ? req : req.url;
-          return edgeStore.delete(url);
-        },
-      },
+      default: cache,
     };
 
     let loaderCalls = 0;
@@ -91,7 +125,7 @@ describe('public-api-cache unit tests', () => {
       ),
     );
 
-    // Pre-populate edge cache to simulate another isolate having populated it
+    // Pre-populate edge cache without Vary: Cookie (matching Cloudflare Cache API storage)
     edgeStore.set(
       'https://example.com/api/test?page=1',
       new Response(JSON.stringify({ ok: true, fromEdge: true }), {
@@ -99,7 +133,6 @@ describe('public-api-cache unit tests', () => {
         headers: {
           'Content-Type': 'application/json; charset=UTF-8',
           'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=60',
-          Vary: 'Cookie',
           Age: '5',
         },
       }),
@@ -115,7 +148,119 @@ describe('public-api-cache unit tests', () => {
     // Second request hits L1 memory cache populated by HIT-EDGE
     const memRes = await app.request('https://example.com/api/test?page=1');
     assert.equal(memRes.headers.get('x-cache-status'), 'HIT-MEM');
+    assert.equal(memRes.headers.get('vary'), 'Cookie');
     assert.equal(loaderCalls, 0);
+  });
+
+  it('strips Vary: Cookie when storing into caches.default on MISS and SWR while preserving client Vary across all cache statuses', async () => {
+    const { edgeStore, rejectedPuts, cache } = createCloudflareMockCache();
+    (globalThis as unknown as { caches?: unknown }).caches = {
+      default: cache,
+    };
+
+    let nowMs = 1_700_000_000_000;
+    setPublicApiCacheNowForTest(() => nowMs);
+
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const execCtx = {
+      waitUntil(promise: Promise<unknown>) {
+        waitUntilPromises.push(promise);
+      },
+      passThroughOnException() {},
+    };
+
+    let loaderCalls = 0;
+    const app = new Hono<AppEnv>();
+    app.get('/api/discover/topics/directory', (c) =>
+      withPublicApiCache(
+        c,
+        {
+          prefix: 'discover:topics-directory',
+          routePath: '/api/discover/topics/directory',
+          queryParams: { page: c.req.query('page') ?? '1' },
+          ttlSeconds: 30,
+          swrSeconds: 60,
+          cacheControl: 'public, s-maxage=30, stale-while-revalidate=60',
+          vary: 'Cookie',
+        },
+        async () => {
+          loaderCalls += 1;
+          return c.json({ ok: true, version: loaderCalls });
+        },
+      ),
+    );
+
+    const url = 'https://example.com/api/discover/topics/directory?page=1';
+
+    // 1. Cold MISS writes to caches.default without Vary header, client receives Vary: Cookie
+    const missRes = await app.fetch(
+      new Request(url),
+      {} as never,
+      execCtx as never,
+    );
+    assert.equal(missRes.status, 200);
+    assert.equal(missRes.headers.get('x-cache-status'), 'MISS');
+    assert.equal(missRes.headers.get('vary'), 'Cookie');
+    assert.deepEqual(await missRes.json(), { ok: true, version: 1 });
+    await Promise.all(waitUntilPromises.splice(0));
+
+    assert.equal(rejectedPuts.length, 0);
+    const storedAfterMiss = edgeStore.get(url);
+    assert.ok(storedAfterMiss, 'Expected MISS to be stored in caches.default');
+    assert.equal(storedAfterMiss.headers.get('vary'), null);
+    assert.equal(
+      storedAfterMiss.headers.get('cache-control'),
+      'public, s-maxage=30, stale-while-revalidate=60',
+    );
+
+    // 2. Simulate cold Worker Isolate (clear L1 only) -> hits L2 HIT-EDGE and restores Vary: Cookie
+    clearMemoryCacheOnly();
+    assert.equal(getPublicApiCacheMemorySize(), 0);
+    const edgeHitRes = await app.fetch(
+      new Request(url),
+      {} as never,
+      execCtx as never,
+    );
+    assert.equal(edgeHitRes.status, 200);
+    assert.equal(edgeHitRes.headers.get('x-cache-status'), 'HIT-EDGE');
+    assert.equal(edgeHitRes.headers.get('vary'), 'Cookie');
+    assert.equal(loaderCalls, 1);
+    assert.deepEqual(await edgeHitRes.json(), { ok: true, version: 1 });
+
+    // 3. Advance into SWR window -> returns STALE-MEM with Vary: Cookie and updates L2 without Vary
+    nowMs += 35_000;
+    const staleRes = await app.fetch(
+      new Request(url),
+      {} as never,
+      execCtx as never,
+    );
+    assert.equal(staleRes.status, 200);
+    assert.equal(staleRes.headers.get('x-cache-status'), 'STALE-MEM');
+    assert.equal(staleRes.headers.get('vary'), 'Cookie');
+    assert.deepEqual(await staleRes.json(), { ok: true, version: 1 });
+    await Promise.all(waitUntilPromises.splice(0));
+
+    assert.equal(loaderCalls, 2);
+    assert.equal(rejectedPuts.length, 0);
+    const storedAfterSwr = edgeStore.get(url);
+    assert.ok(
+      storedAfterSwr,
+      'Expected SWR revalidation to update caches.default',
+    );
+    assert.equal(storedAfterSwr.headers.get('vary'), null);
+
+    // 4. Clear L1 again -> hits L2 HIT-EDGE with refreshed SWR payload and Vary: Cookie
+    clearMemoryCacheOnly();
+    const edgeHitAfterSwr = await app.fetch(
+      new Request(url),
+      {} as never,
+      execCtx as never,
+    );
+    assert.equal(edgeHitAfterSwr.status, 200);
+    assert.equal(edgeHitAfterSwr.headers.get('x-cache-status'), 'HIT-EDGE');
+    assert.equal(edgeHitAfterSwr.headers.get('vary'), 'Cookie');
+    assert.equal(loaderCalls, 2);
+    assert.deepEqual(await edgeHitAfterSwr.json(), { ok: true, version: 2 });
   });
 
   it('does not cache non-200 responses or oversized responses, and enforces bounded LRU size', async () => {

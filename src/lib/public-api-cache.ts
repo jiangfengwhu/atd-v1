@@ -152,9 +152,9 @@ function buildEdgeStorageResponse(entry: CachedMemoryEntry): Response {
   const headers = new Headers();
   headers.set('Content-Type', entry.contentType);
   headers.set('Cache-Control', entry.cacheControl);
-  if (entry.vary) {
-    headers.set('Vary', entry.vary);
-  }
+  // Cloudflare Workers Cache API rejects/skips responses with Vary headers other than
+  // Accept-Encoding. Public API cache keys only serve anonymous requests, and
+  // buildClientResponse restores options.vary for downstream clients on HIT-EDGE.
   return new Response(entry.body, {
     status: 200,
     headers,
