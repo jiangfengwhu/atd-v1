@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { isProfileLinkUrlItem, type ProfileLink } from '@shared/profile-links';
 import {
   buildPostHref,
   buildTopicRssHref,
@@ -2481,5 +2482,82 @@ describe('syncSeoHead description, Open Graph, and JSON-LD synchronization', () 
         nextPath: null,
       });
     }
+  });
+
+  it('filters plain text, relative paths, and unsafe protocols in syncRelMeLinks and removes stale rel="me" tags', () => {
+    const { doc, links } = createMockDocument([
+      { rel: 'me', href: 'https://stale.example.com/old' },
+      { rel: 'canonical', href: 'https://dev.example.com/users/alice' },
+    ]);
+
+    // Mixed valid http/https links with plain text, relative paths, and dangerous schemes
+    syncSeoHead(
+      {
+        canonicalHref: 'https://dev.example.com/users/alice',
+        relMeUrls: [
+          ' https://github.com/alice ',
+          'http://alice.dev/blog',
+          '北京 / 全栈工程师',
+          '/users/alice',
+          '//cdn.example.com/alice',
+          'javascript:alert(1)',
+          'data:text/html,<script>alert(1)</script>',
+          'mailto:alice@example.com',
+          'ftp://files.example.com/alice',
+          'https://github.com/alice',
+          '   ',
+        ],
+      },
+      doc,
+    );
+
+    assert.deepEqual(
+      links.filter((l) => l.rel === 'me').map((l) => l.href),
+      ['https://github.com/alice', 'http://alice.dev/blog'],
+    );
+
+    // When only plain-text or unsafe entries remain, stale rel="me" tags must be cleaned up
+    syncSeoHead(
+      {
+        canonicalHref: 'https://dev.example.com/users/bob',
+        relMeUrls: [
+          '纯文本自定义字段',
+          'javascript:void(0)',
+          '/relative/path',
+          'mailto:bob@example.com',
+        ],
+      },
+      doc,
+    );
+
+    assert.equal(links.filter((l) => l.rel === 'me').length, 0);
+
+    // Verify isProfileLinkUrlItem + syncSeoHead integration mirrors CommunityPage behavior
+    const profileFields: ProfileLink[] = [
+      { label: '城市', url: '上海', type: 'text' },
+      {
+        label: '签名',
+        url: 'https://looks-like-url.example.com',
+        type: 'text',
+      },
+      { label: 'GitHub', url: 'https://github.com/bob', type: 'url' },
+      { label: '博客', url: 'http://bob.example.org' },
+    ];
+    const filteredRelMeUrls = profileFields
+      .filter((link) => isProfileLinkUrlItem(link))
+      .map((link) => link.url);
+
+    syncSeoHead(
+      {
+        canonicalHref: 'https://dev.example.com/users/bob',
+        relMeUrls: filteredRelMeUrls,
+      },
+      doc,
+    );
+
+    assert.deepEqual(
+      links.filter((l) => l.rel === 'me').map((l) => l.href),
+      ['https://github.com/bob', 'http://bob.example.org'],
+    );
   });
 });

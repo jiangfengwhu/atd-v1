@@ -2096,10 +2096,12 @@ interface MockPostDetailRow {
   quoted_author_id: string | null;
   quoted_author_nickname: string | null;
   quoted_author_is_official?: number | null;
+  quoted_author_is_bot?: number | null;
   author_nickname: string;
   author_avatar_url: string;
   author_is_official: number;
   author_official_badge: string;
+  author_is_bot?: number | null;
 }
 
 function createPostMockD1(options: {
@@ -2114,6 +2116,7 @@ function createPostMockD1(options: {
     author_id: string;
     author_nickname: string;
     author_is_official?: number | null;
+    author_is_bot?: number | null;
     hidden_by_author?: number;
     author_hide_from_logged_out?: number;
     author_status?: string;
@@ -2128,6 +2131,7 @@ function createPostMockD1(options: {
     author_id: string;
     author_nickname: string;
     author_is_official?: number | null;
+    author_is_bot?: number | null;
     hidden_by_author?: number;
     author_hide_from_logged_out?: number;
     author_status?: string;
@@ -3411,6 +3415,7 @@ function createUserMockD1(options: {
     is_private?: number;
     is_official?: number;
     official_badge?: string;
+    is_bot?: number | null;
   } | null;
   postsCount?: number;
   followersCount?: number;
@@ -10357,5 +10362,240 @@ describe('buildPostSeoDocument rich-media comments and nested second-level repli
     );
     assert.equal(crawlerDoc.fallbackHtml.includes('非法纯图'), false);
     assert.equal(crawlerDoc.fallbackHtml.includes('非法回复图作者'), false);
+  });
+});
+
+describe('Edge SSR bot account disclosure (users.is_bot)', () => {
+  it('renders [机器人] badge and SoftwareApplication additionalType on bot user profiles and preserves Organization for official+bot accounts', async () => {
+    const botMock = createUserMockD1({
+      siteName: 'dev社区',
+      user: {
+        id: 'u-bot',
+        nickname: '新闻速递Bot',
+        bio: '',
+        avatar_url: 'https://cdn.example.com/bot.png',
+        created_at: '2026-05-01T00:00:00.000Z',
+        is_official: 0,
+        official_badge: '',
+        is_bot: 1,
+      },
+      postsCount: 12,
+      followersCount: 34,
+    });
+
+    const botDoc = await buildUserSeoDocument(
+      botMock.db,
+      'https://dev.example.com',
+      'u-bot',
+      { visitorMode: 'crawler' },
+    );
+
+    const userSql = botMock.queries.find((q) => q.includes('FROM users u'));
+    assert.ok(userSql);
+    assert.equal(userSql.includes('COALESCE(u.is_bot, 0) AS is_bot'), true);
+    assert.equal(
+      botDoc.fallbackHtml.includes(
+        '<h1>新闻速递Bot <span>[机器人]</span></h1>',
+      ),
+      true,
+    );
+    assert.equal(botDoc.description.includes('自动化机器人账号主页'), true);
+    const botMainEntity = botDoc.jsonLd?.mainEntity as Record<string, unknown>;
+    assert.equal(botMainEntity['@type'], 'Person');
+    assert.equal(
+      botMainEntity.additionalType,
+      'https://schema.org/SoftwareApplication',
+    );
+
+    // Official + bot account must render both badges and keep @type === 'Organization'
+    const officialBotMock = createUserMockD1({
+      siteName: 'dev社区',
+      user: {
+        id: 'u-official-bot',
+        nickname: '官方发布助手',
+        bio: '自动同步版本更新日志',
+        avatar_url: 'https://cdn.example.com/official-bot.png',
+        created_at: '2026-05-01T00:00:00.000Z',
+        is_official: 1,
+        official_badge: '官方',
+        is_bot: 1,
+      },
+      postsCount: 5,
+      followersCount: 100,
+    });
+
+    const officialBotDoc = await buildUserSeoDocument(
+      officialBotMock.db,
+      'https://dev.example.com',
+      'u-official-bot',
+      { visitorMode: 'crawler' },
+    );
+
+    assert.equal(
+      officialBotDoc.fallbackHtml.includes(
+        '<h1>官方发布助手 <span>[官方]</span> <span>[机器人]</span></h1>',
+      ),
+      true,
+    );
+    const officialMainEntity = officialBotDoc.jsonLd?.mainEntity as Record<
+      string,
+      unknown
+    >;
+    assert.equal(officialMainEntity['@type'], 'Organization');
+    assert.equal(
+      officialMainEntity.additionalType,
+      'https://schema.org/SoftwareApplication',
+    );
+
+    // Missing is_bot field from legacy mock DB safely falls back to 0
+    const humanMock = createUserMockD1({
+      siteName: 'dev社区',
+      user: {
+        id: 'u-human',
+        nickname: '普通用户',
+        bio: '普通开发者',
+        avatar_url: '',
+        created_at: '2026-05-01T00:00:00.000Z',
+        is_official: 0,
+        official_badge: '',
+      },
+    });
+    const humanDoc = await buildUserSeoDocument(
+      humanMock.db,
+      'https://dev.example.com',
+      'u-human',
+      { visitorMode: 'crawler' },
+    );
+    assert.equal(humanDoc.fallbackHtml.includes('[机器人]'), false);
+    const humanMainEntity = humanDoc.jsonLd?.mainEntity as Record<
+      string,
+      unknown
+    >;
+    assert.equal('additionalType' in humanMainEntity, false);
+  });
+
+  it('renders [机器人] badges and JSON-LD additionalType for bot post, quoted post, comment, and second-level reply authors', async () => {
+    const mock = createPostMockD1({
+      siteName: 'dev社区',
+      post: makeBasePostRow({
+        id: 'post-bot-thread',
+        content: '自动化巡检日报已生成。',
+        author_id: 'u-official-bot',
+        author_nickname: '官方巡检Bot',
+        author_is_official: 1,
+        author_official_badge: '官方',
+        author_is_bot: 1,
+        quoted_post_id: 'post-quoted-bot',
+        quoted_id: 'post-quoted-bot',
+        quoted_content: '上游构建流水线已完成。',
+        quoted_created_at: '2026-05-10T09:00:00.000Z',
+        quoted_author_id: 'u-ci-bot',
+        quoted_author_nickname: 'CI机器人',
+        quoted_author_is_official: 0,
+        quoted_author_is_bot: 1,
+        comments_count: 1,
+        visible_comments_count: 1,
+      }),
+      comments: [
+        {
+          id: 'c-bot-1',
+          content: '自动校验通过，无异常告警。',
+          images_json: '[]',
+          likes_count: 2,
+          created_at: '2026-05-10T10:01:00.000Z',
+          author_id: 'u-check-bot',
+          author_nickname: '校验Bot',
+          author_is_official: 0,
+          author_is_bot: 1,
+          hidden_by_author: 0,
+        },
+      ],
+      commentReplies: [
+        {
+          id: 'r-official-bot-1',
+          comment_id: 'c-bot-1',
+          content: '已归档本次构建报告。',
+          images_json: '[]',
+          likes_count: 1,
+          created_at: '2026-05-10T10:02:00.000Z',
+          author_id: 'u-archive-bot',
+          author_nickname: '官方归档Bot',
+          author_is_official: 1,
+          author_is_bot: 1,
+          hidden_by_author: 0,
+        },
+      ],
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-bot-thread',
+      { visitorMode: 'crawler' },
+    );
+
+    const postSql = mock.queries.find((q) => q.includes('FROM posts p'));
+    const commentsSql = mock.queries.find((q) => q.includes('FROM comments c'));
+    const repliesSql = mock.queries.find((q) =>
+      q.includes('FROM comment_replies r'),
+    );
+    assert.ok(postSql?.includes('COALESCE(u.is_bot, 0) AS author_is_bot'));
+    assert.ok(commentsSql?.includes('COALESCE(u.is_bot, 0) AS author_is_bot'));
+    assert.ok(repliesSql?.includes('COALESCE(u.is_bot, 0) AS author_is_bot'));
+
+    // Main post author: official + bot coexist in HTML & JSON-LD
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '作者：<a href="/users/u-official-bot">官方巡检Bot</a> <span>[官方]</span> <span>[机器人]</span>',
+      ),
+      true,
+    );
+    assert.deepEqual(doc.jsonLd?.author, {
+      '@type': 'Organization',
+      name: '官方巡检Bot',
+      url: 'https://dev.example.com/users/u-official-bot',
+      additionalType: 'https://schema.org/SoftwareApplication',
+    });
+
+    // Quoted post author
+    const sharedContent = doc.jsonLd?.sharedContent as Record<string, unknown>;
+    assert.deepEqual(sharedContent.author, {
+      '@type': 'Person',
+      name: 'CI机器人',
+      url: 'https://dev.example.com/users/u-ci-bot',
+      additionalType: 'https://schema.org/SoftwareApplication',
+    });
+
+    // Comment author
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '<a href="/users/u-check-bot">校验Bot</a> <span>[机器人]</span>',
+      ),
+      true,
+    );
+    const jsonLdComments = doc.jsonLd?.comment as Array<
+      Record<string, unknown>
+    >;
+    assert.deepEqual(jsonLdComments[0].author, {
+      '@type': 'Person',
+      name: '校验Bot',
+      url: 'https://dev.example.com/users/u-check-bot',
+      additionalType: 'https://schema.org/SoftwareApplication',
+    });
+
+    // Second-level reply author (official + bot)
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '<a href="/users/u-archive-bot">官方归档Bot</a> <span>[机器人]</span>',
+      ),
+      true,
+    );
+    const replies = jsonLdComments[0].comment as Array<Record<string, unknown>>;
+    assert.deepEqual(replies[0].author, {
+      '@type': 'Organization',
+      name: '官方归档Bot',
+      url: 'https://dev.example.com/users/u-archive-bot',
+      additionalType: 'https://schema.org/SoftwareApplication',
+    });
   });
 });

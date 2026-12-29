@@ -10,6 +10,7 @@ import type {
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import {
+  buildCuratedListSeoDocument,
   buildEdgeSeoCacheKey,
   buildHeadTagsHtml,
   buildHomeSeoDocument,
@@ -34,6 +35,7 @@ function createMockStarterPackDb(options: {
     creator_nickname: string;
     creator_avatar_url: string;
     creator_is_private?: number;
+    creator_is_official?: number;
   } | null;
   membersCount?: number;
   previewMembers?: Array<{ id: string; nickname: string; bio: string }>;
@@ -929,5 +931,199 @@ describe('Starter Packs Edge SEO & Sitemap EXPLAIN QUERY PLAN regressions (local
       { DB: db } as AppEnv['Bindings'],
     );
     assert.equal(res404.status, 404);
+  });
+});
+
+describe('CollectionPage JSON-LD official Organization author type (starter packs & curated lists)', () => {
+  it('outputs author.@type = Organization for official starter pack creators and falls back to Person otherwise', async () => {
+    const capturedSqls: string[] = [];
+    const baseDb = createMockStarterPackDb({
+      siteName: 'dev社区',
+      pack: {
+        id: 'pack-official',
+        owner_id: 'org-1',
+        title: '官方精选开发者',
+        description: '官方团队整理的推荐关注包',
+        created_at: '2026-12-24T00:00:00.000Z',
+        updated_at: '2026-12-24T01:00:00.000Z',
+        creator_nickname: 'dev社区官方',
+        creator_avatar_url: 'https://cdn.example.com/official.png',
+        creator_is_private: 0,
+        creator_is_official: 1,
+      },
+      membersCount: 1,
+      previewMembers: [{ id: 'u1', nickname: '作者一', bio: '开源贡献者' }],
+    });
+    const spyingDb = {
+      prepare: (sql: string) => {
+        capturedSqls.push(sql);
+        return baseDb.prepare(sql);
+      },
+      batch: (stmts: D1PreparedStatement[]) => baseDb.batch(stmts),
+    } as unknown as D1Database;
+
+    const officialDoc = await buildStarterPackSeoDocument(
+      spyingDb,
+      'https://community.example.com',
+      'pack-official',
+      { visitorMode: 'crawler' },
+    );
+
+    const packSql = capturedSqls.find((sql) =>
+      sql.includes('FROM starter_packs sp'),
+    );
+    assert.ok(packSql);
+    assert.equal(
+      packSql.includes('LEFT JOIN official_accounts oa ON oa.user_id = u.id'),
+      true,
+    );
+    assert.equal(packSql.includes('creator_is_official'), true);
+    assert.deepEqual(officialDoc.jsonLd?.author, {
+      '@type': 'Organization',
+      name: 'dev社区官方',
+      url: 'https://community.example.com/users/org-1',
+    });
+
+    // When mock DB omits creator_is_official, safely fall back to Person
+    const legacyDb = createMockStarterPackDb({
+      siteName: 'dev社区',
+      pack: {
+        id: 'pack-person',
+        owner_id: 'user-1',
+        title: '个人关注包',
+        description: '个人整理的关注包',
+        created_at: '2026-12-24T00:00:00.000Z',
+        updated_at: '2026-12-24T01:00:00.000Z',
+        creator_nickname: '普通用户',
+        creator_avatar_url: '',
+      },
+      membersCount: 1,
+      previewMembers: [{ id: 'u1', nickname: '作者一', bio: '' }],
+    });
+    const personDoc = await buildStarterPackSeoDocument(
+      legacyDb,
+      'https://community.example.com',
+      'pack-person',
+      { visitorMode: 'crawler' },
+    );
+    assert.deepEqual(personDoc.jsonLd?.author, {
+      '@type': 'Person',
+      name: '普通用户',
+      url: 'https://community.example.com/users/user-1',
+    });
+  });
+
+  it('outputs author.@type = Organization for official curated list creators and falls back to Person when omitted', async () => {
+    function createCuratedListMockDb(creatorIsOfficial?: number): {
+      db: D1Database;
+      queries: string[];
+    } {
+      const queries: string[] = [];
+      const runQuery = (sql: string): unknown[] => {
+        if (sql.includes('FROM admin_config')) {
+          return [{ site_name: 'dev社区' }];
+        }
+        if (sql.includes('FROM user_lists ul')) {
+          return [
+            {
+              id: 'list-1',
+              owner_id: 'org-curator',
+              name: '官方前端周刊列表',
+              description: '官方精选前端工程师列表',
+              visibility: 'public',
+              created_at: '2026-12-24T00:00:00.000Z',
+              updated_at: '2026-12-25T00:00:00.000Z',
+              creator_nickname: 'dev社区编辑部',
+              creator_is_private: 0,
+              creator_noindex: 0,
+              creator_hide_from_logged_out: 0,
+              creator_avatar_url: 'https://cdn.example.com/org.png',
+              ...(creatorIsOfficial !== undefined
+                ? { creator_is_official: creatorIsOfficial }
+                : {}),
+            },
+          ];
+        }
+        if (sql.includes('COUNT(*) AS cnt')) {
+          return [{ cnt: 2 }];
+        }
+        if (
+          sql.includes('FROM user_list_members ulm') &&
+          sql.includes('ORDER BY ulm.added_at')
+        ) {
+          return [{ id: 'm1', nickname: '成员一', bio: '前端工程师' }];
+        }
+        return [];
+      };
+      const makeStmt = (sql: string): D1PreparedStatement => {
+        const stmt = {
+          __sql: sql,
+          bind: () => stmt,
+          first: async <T = unknown>() =>
+            (runQuery(sql)[0] ?? null) as T | null,
+          all: async <T = unknown>() =>
+            ({
+              results: runQuery(sql) as T[],
+              success: true,
+              meta: {},
+            }) as unknown as D1Result<T>,
+          run: async () => ({ success: true, meta: {} }) as unknown as D1Result,
+          raw: async () => [],
+        };
+        return stmt as unknown as D1PreparedStatement;
+      };
+      const db = {
+        prepare: (sql: string) => {
+          queries.push(sql);
+          return makeStmt(sql);
+        },
+        batch: async (stmts: D1PreparedStatement[]) =>
+          stmts.map((s) => {
+            const sql = (s as unknown as { __sql: string }).__sql;
+            return {
+              results: runQuery(sql),
+              success: true,
+              meta: {},
+            } as unknown as D1Result;
+          }),
+      } as unknown as D1Database;
+      return { db, queries };
+    }
+
+    const officialMock = createCuratedListMockDb(1);
+    const officialDoc = await buildCuratedListSeoDocument(
+      officialMock.db,
+      'https://community.example.com',
+      'list-1',
+      { visitorMode: 'crawler' },
+    );
+
+    const listSql = officialMock.queries.find((sql) =>
+      sql.includes('FROM user_lists ul'),
+    );
+    assert.ok(listSql);
+    assert.equal(
+      listSql.includes('LEFT JOIN official_accounts oa ON oa.user_id = u.id'),
+      true,
+    );
+    assert.equal(listSql.includes('creator_is_official'), true);
+    assert.deepEqual(officialDoc.jsonLd?.author, {
+      '@type': 'Organization',
+      name: 'dev社区编辑部',
+      url: 'https://community.example.com/users/org-curator',
+    });
+
+    const fallbackMock = createCuratedListMockDb(undefined);
+    const fallbackDoc = await buildCuratedListSeoDocument(
+      fallbackMock.db,
+      'https://community.example.com',
+      'list-1',
+      { visitorMode: 'crawler' },
+    );
+    assert.deepEqual(fallbackDoc.jsonLd?.author, {
+      '@type': 'Person',
+      name: 'dev社区编辑部',
+      url: 'https://community.example.com/users/org-curator',
+    });
   });
 });
