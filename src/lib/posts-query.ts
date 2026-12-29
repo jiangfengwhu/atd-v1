@@ -56,6 +56,8 @@ import {
   buildPostWarnMutedWordMatchesStatements,
   type ModerationListSafetyGate,
   type MutedWordContext,
+  matchMutedWord,
+  needsUnicodeWordBoundaryCheck,
   type PostFilterMatch,
   type PostWarnMutedWordMatchRow,
 } from './safety';
@@ -1148,6 +1150,7 @@ export async function fetchPostEnrichments(
     warnMatchPosts?: Array<{
       id: string;
       author_id: string;
+      content?: string;
     }>;
     moderationListGate?: ModerationListSafetyGate;
     mode?: PostSerializationMode;
@@ -1439,6 +1442,22 @@ export async function fetchPostEnrichments(
     if (rows) pollVoteRows.push(...rows);
   }
 
+  const warnContentByPostId = new Map<string, string>();
+  if (options?.warnMatchPosts) {
+    for (const p of options.warnMatchPosts) {
+      if (typeof p.content === 'string') {
+        warnContentByPostId.set(p.id, p.content);
+      }
+    }
+  }
+  if (options?.mode !== 'list') {
+    for (const qRow of rawQuotedRows) {
+      if (typeof qRow.content === 'string') {
+        warnContentByPostId.set(qRow.id, qRow.content);
+      }
+    }
+  }
+
   const warnMatchesByPostId = new Map<string, PostFilterMatch[]>();
   for (let i = 0; i < warnMatchStmts.length; i += 1, cursor += 1) {
     const rows = batchResults[cursor]?.results as
@@ -1446,6 +1465,19 @@ export async function fetchPostEnrichments(
       | undefined;
     if (!rows) continue;
     for (const row of rows) {
+      if (
+        row.whole_word &&
+        !row.tag_matched &&
+        needsUnicodeWordBoundaryCheck(row.keyword)
+      ) {
+        const postContent = warnContentByPostId.get(row.post_id);
+        if (
+          postContent !== undefined &&
+          !matchMutedWord(postContent, row.keyword, true)
+        ) {
+          continue;
+        }
+      }
       const list = warnMatchesByPostId.get(row.post_id);
       const match: PostFilterMatch = {
         ruleId: row.rule_id,

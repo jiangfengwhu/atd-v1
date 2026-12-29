@@ -831,6 +831,7 @@ export interface MutedWordItem {
   action: MutedWordAction;
   contexts: MutedWordContext[];
   muteNotifications: boolean;
+  wholeWord?: boolean;
   expiresAt: string | null;
   createdAt: string;
 }

@@ -127,6 +127,7 @@ export interface MutedWordRule {
   action: MutedWordAction;
   contexts: MutedWordContext[];
   muteNotifications: boolean;
+  wholeWord: boolean;
   expiresAt: string | null;
   createdAt: string;
 }
@@ -145,6 +146,7 @@ export interface MutedWordRow {
   action?: string | null;
   contexts?: string | null;
   mute_notifications: number;
+  whole_word?: number | null;
   expires_at: string | null;
   created_at: string;
 }
@@ -237,9 +239,76 @@ export function serializeMutedWordRow(row: MutedWordRow): MutedWordRule {
     action: normalizeMutedWordAction(row.action),
     contexts: parseMutedWordContexts(row.contexts),
     muteNotifications: Boolean(row.mute_notifications),
+    wholeWord: Boolean(row.whole_word),
     expiresAt: row.expires_at ?? null,
     createdAt: row.created_at,
   };
+}
+
+const ASCII_WORD_CHAR_RE = /^[a-z0-9_]$/i;
+const UNICODE_WORD_CHAR_RE = /^[\p{L}\p{N}_]$/u;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Returns true if the keyword starts or ends with a non-ASCII Unicode word character,
+ * which requires JS-side Unicode boundary verification beyond SQLite ASCII GLOB.
+ */
+export function needsUnicodeWordBoundaryCheck(keyword: string): boolean {
+  const chars = Array.from(keyword.toLowerCase());
+  if (chars.length === 0) return false;
+  const first = chars[0];
+  const last = chars[chars.length - 1];
+  const firstNeedsUnicode =
+    UNICODE_WORD_CHAR_RE.test(first) && !ASCII_WORD_CHAR_RE.test(first);
+  const lastNeedsUnicode =
+    UNICODE_WORD_CHAR_RE.test(last) && !ASCII_WORD_CHAR_RE.test(last);
+  return firstNeedsUnicode || lastNeedsUnicode;
+}
+
+/**
+ * Matches a muted word against text.
+ * - When wholeWord is false, performs case-insensitive substring matching.
+ * - When wholeWord is true, escapes regex metacharacters and applies word-boundary checks
+ *   on each edge that begins/ends with a word character:
+ *   - ASCII word characters ([a-z0-9_]) check against ASCII word neighbors so CJK+Latin
+ *     mixed text (e.g. "聊聊ai") matches "ai" while "聊聊air" and "concatenate" do not.
+ *   - Non-ASCII Unicode word characters ([\p{L}\p{N}_]) check against Unicode word neighbors.
+ *   - Non-word symbols (e.g. "+", "]", "#") impose no boundary constraint on that side.
+ */
+export function matchMutedWord(
+  text: string,
+  keyword: string,
+  wholeWord: boolean,
+): boolean {
+  const lowerKeyword = keyword.toLowerCase();
+  if (!lowerKeyword) return false;
+  const lowerText = text.toLowerCase();
+  if (!lowerText.includes(lowerKeyword)) return false;
+  if (!wholeWord) return true;
+
+  const chars = Array.from(lowerKeyword);
+  const first = chars[0];
+  const last = chars[chars.length - 1];
+
+  const leftBoundary = ASCII_WORD_CHAR_RE.test(first)
+    ? '(?<![a-z0-9_])'
+    : UNICODE_WORD_CHAR_RE.test(first)
+      ? '(?<![\\p{L}\\p{N}_])'
+      : '';
+  const rightBoundary = ASCII_WORD_CHAR_RE.test(last)
+    ? '(?![a-z0-9_])'
+    : UNICODE_WORD_CHAR_RE.test(last)
+      ? '(?![\\p{L}\\p{N}_])'
+      : '';
+
+  const pattern = new RegExp(
+    `${leftBoundary}${escapeRegExp(lowerKeyword)}${rightBoundary}`,
+    'u',
+  );
+  return pattern.test(lowerText);
 }
 
 /**
@@ -275,7 +344,7 @@ export function buildActiveMutedWordsStatement(
 
   return db
     .prepare(
-      `SELECT id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
+      `SELECT id, keyword, target, actor_scope, action, contexts, mute_notifications, whole_word, expires_at, created_at
        FROM user_muted_words
        WHERE user_id = ?
          ${extraClauses.join('\n         ')}
@@ -337,7 +406,6 @@ export function matchPostMutedWordRules(params: {
     return [];
   }
 
-  const lowerContent = content.toLowerCase();
   const lowerTags =
     tags.length > 0 ? new Set(tags.map((tag) => tag.toLowerCase())) : null;
   const matches: PostFilterMatch[] = [];
@@ -354,7 +422,7 @@ export function matchPostMutedWordRules(params: {
 
     const contentMatched =
       (rule.target === 'content' || rule.target === 'both') &&
-      lowerContent.includes(rule.keyword);
+      matchMutedWord(content, rule.keyword, rule.wholeWord);
     const tagMatched =
       !contentMatched &&
       (rule.target === 'tag' || rule.target === 'both') &&
@@ -451,9 +519,35 @@ function buildMutedWordTargetMatchSql(
           )`;
 }
 
+/**
+ * Builds a shared SQL predicate matching a content expression against `mw.keyword`.
+ * - Always runs `INSTR(LOWER(COALESCE(..., '')), mw.keyword) > 0` first as a fast pre-filter.
+ * - When `mw.whole_word = 1`, escapes SQLite GLOB wildcards (`[`, `*`, `?`) in `mw.keyword`
+ *   and applies dynamic `[^a-z0-9_]` boundaries on edges that start/end with ASCII word chars.
+ *
+ * NOTE: `contentExpr` must be a SQL column/alias expression (not a bare `?` bind placeholder),
+ * because it is referenced in both INSTR and GLOB.
+ */
+export function buildMutedWordContentMatchSql(contentExpr: string): string {
+  const lowerExpr = `LOWER(COALESCE(${contentExpr}, ''))`;
+  const escapedKeyword =
+    "REPLACE(REPLACE(REPLACE(mw.keyword, '[', '[[]'), '*', '[*]'), '?', '[?]')";
+  const leftBoundary =
+    "CASE WHEN SUBSTR(mw.keyword, 1, 1) GLOB '[a-z0-9_]' THEN '[^a-z0-9_]' ELSE '' END";
+  const rightBoundary =
+    "CASE WHEN SUBSTR(mw.keyword, LENGTH(mw.keyword), 1) GLOB '[a-z0-9_]' THEN '[^a-z0-9_]' ELSE '' END";
+  return `(
+                INSTR(${lowerExpr}, mw.keyword) > 0
+                AND (
+                  COALESCE(mw.whole_word, 0) = 0
+                  OR (' ' || ${lowerExpr} || ' ') GLOB ('*' || (${leftBoundary}) || ${escapedKeyword} || (${rightBoundary}) || '*')
+                )
+              )`;
+}
+
 function buildPostMutedWordTargetMatchSql(postAlias: string): string {
   return buildMutedWordTargetMatchSql(
-    `INSTR(LOWER(COALESCE(${postAlias}.content, '')), mw.keyword) > 0`,
+    buildMutedWordContentMatchSql(`${postAlias}.content`),
     buildPostTagMutedWordMatchSql(`${postAlias}.id`),
   );
 }
@@ -465,8 +559,8 @@ function buildNotificationMutedWordTargetMatchSql(
 ): string {
   return buildMutedWordTargetMatchSql(
     `(
-                INSTR(LOWER(${previewExpr}), mw.keyword) > 0
-                OR INSTR(LOWER(COALESCE(${postContentExpr}, '')), mw.keyword) > 0
+                ${buildMutedWordContentMatchSql(previewExpr)}
+                OR ${buildMutedWordContentMatchSql(postContentExpr)}
               )`,
     `${postIdExpr} IS NOT NULL
               AND ${buildPostTagMutedWordMatchSql(postIdExpr)}`,
@@ -487,7 +581,7 @@ function buildContentMutedWordsFilter(
     ? [viewerId, viewerId, `"${context}"`, nowIso, viewerId]
     : [viewerId, viewerId, nowIso, viewerId];
   const targetMatchSql = buildMutedWordTargetMatchSql(
-    `INSTR(LOWER(COALESCE(${entityAlias}.content, '')), mw.keyword) > 0`,
+    buildMutedWordContentMatchSql(`${entityAlias}.content`),
     tagMatchSql,
   );
   return {
@@ -538,6 +632,8 @@ export interface PostWarnMutedWordMatchRow {
   rule_id: string;
   keyword: string;
   action: MutedWordAction;
+  whole_word?: number;
+  tag_matched?: number;
 }
 
 const DEFAULT_WARN_MUTED_WORDS_CHUNK_SIZE = 50;
@@ -603,7 +699,17 @@ export function buildPostWarnMutedWordMatchesStatements(
     statements.push(
       db
         .prepare(
-          `SELECT p.id AS post_id, mw.id AS rule_id, mw.keyword, mw.action
+          `SELECT p.id AS post_id,
+                  mw.id AS rule_id,
+                  mw.keyword,
+                  mw.action,
+                  COALESCE(mw.whole_word, 0) AS whole_word,
+                  CASE
+                    WHEN mw.target IN ('tag', 'both')
+                      AND ${buildPostTagMutedWordMatchSql('p.id')}
+                    THEN 1
+                    ELSE 0
+                  END AS tag_matched
            FROM user_muted_words mw
            JOIN posts p ON p.id IN (${placeholders})
            WHERE mw.user_id = ?
@@ -687,36 +793,64 @@ export async function shouldSuppressNotificationByMutedWords(
       : [recipientId, actorId];
 
   const targetMatchSql = buildNotificationMutedWordTargetMatchSql(
-    '?',
+    'np.content_preview',
     'p.content',
     '?',
   );
 
-  const row = await db
+  const res = await db
     .prepare(
-      `SELECT 1 AS ok
+      `SELECT mw.keyword,
+              COALESCE(mw.whole_word, 0) AS whole_word,
+              p.content AS post_content,
+              CASE
+                WHEN mw.target IN ('tag', 'both')
+                  AND ? IS NOT NULL
+                  AND ${buildPostTagMutedWordMatchSql('?')}
+                THEN 1
+                ELSE 0
+              END AS tag_matched
        FROM user_muted_words mw
+       JOIN (SELECT ? AS content_preview) np
        LEFT JOIN posts p ON p.id = ?
        WHERE mw.user_id = ?
          AND mw.mute_notifications = 1
          AND INSTR(mw.contexts, '"notifications"') > 0
          AND (mw.expires_at IS NULL OR mw.expires_at > ?)
          AND ${actorScopeClause}
-         AND ${targetMatchSql}
-       LIMIT 1`,
+         AND ${targetMatchSql}`,
     )
     .bind(
+      postId,
+      postId,
+      contentPreview,
       postId,
       recipientId,
       nowIso,
       ...actorScopeParams,
-      contentPreview,
       postId,
       postId,
     )
-    .first<{ ok: number }>();
+    .all<{
+      keyword: string;
+      whole_word: number;
+      post_content: string | null;
+      tag_matched: number;
+    }>();
 
-  return Boolean(row?.ok);
+  for (const row of res.results ?? []) {
+    if (row.tag_matched || !row.whole_word) {
+      return true;
+    }
+    if (
+      matchMutedWord(contentPreview, row.keyword, true) ||
+      matchMutedWord(row.post_content ?? '', row.keyword, true)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /**

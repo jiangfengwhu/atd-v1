@@ -107,6 +107,7 @@ import {
   DEFAULT_TAB_BY_SAFETY_GROUP,
   formatMutedWordDisplayTerm,
   getCsvImportRefreshTarget,
+  getDefaultMutedWordWholeWord,
   getDefaultTabForSafetyGroup,
   getSafetyGroupForTab,
   getSafetyRemovalConfirmCopy,
@@ -771,6 +772,8 @@ export function SafetyListsPanel({
   const [wordContexts, setWordContexts] = React.useState<MutedWordContext[]>(
     DEFAULT_FORM_CONTEXTS,
   );
+  const [wordWholeWord, setWordWholeWord] = React.useState(false);
+  const [wordWholeWordTouched, setWordWholeWordTouched] = React.useState(false);
   const [wordDurationHours, setWordDurationHours] = React.useState<
     number | null
   >(null);
@@ -785,6 +788,8 @@ export function SafetyListsPanel({
     setWordActorScope('all');
     setWordAction('hide');
     setWordContexts(DEFAULT_FORM_CONTEXTS);
+    setWordWholeWord(false);
+    setWordWholeWordTouched(false);
     setWordDurationHours(null);
     setEditingRuleId(null);
     setWordFormError(null);
@@ -1092,6 +1097,8 @@ export function SafetyListsPanel({
         ? backfilledContexts
         : DEFAULT_FORM_CONTEXTS,
     );
+    setWordWholeWord(Boolean(rule.wholeWord));
+    setWordWholeWordTouched(true);
     setWordDurationHours(inferDurationHours(rule.expiresAt));
     setWordFormError(null);
     setError(null);
@@ -1132,6 +1139,7 @@ export function SafetyListsPanel({
         action: wordAction,
         contexts: wordContexts,
         muteNotifications,
+        wholeWord: wordTarget === 'tag' ? false : wordWholeWord,
         durationHours: wordDurationHours,
       };
       const res = editingRule
@@ -1711,7 +1719,13 @@ export function SafetyListsPanel({
                     type="text"
                     value={wordInput}
                     onChange={(e) => {
-                      setWordInput(e.target.value);
+                      const nextValue = e.target.value;
+                      setWordInput(nextValue);
+                      if (!editingRuleId && !wordWholeWordTouched) {
+                        setWordWholeWord(
+                          getDefaultMutedWordWholeWord(nextValue),
+                        );
+                      }
                       if (wordFormError) setWordFormError(null);
                     }}
                     placeholder="输入关键词或 #话题（如：剧透、#热搜）"
@@ -1871,6 +1885,35 @@ export function SafetyListsPanel({
                   </div>
                 </div>
 
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <label
+                    className={cn(
+                      'inline-flex items-center gap-1.5 text-xs',
+                      wordTarget === 'tag'
+                        ? 'cursor-not-allowed text-ink-muted'
+                        : 'cursor-pointer text-ink-secondary',
+                    )}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={wordTarget === 'tag' ? false : wordWholeWord}
+                      disabled={wordTarget === 'tag'}
+                      onChange={(e) => {
+                        setWordWholeWord(e.target.checked);
+                        setWordWholeWordTouched(true);
+                      }}
+                      data-testid="muted-word-whole-word-checkbox"
+                      className="h-3.5 w-3.5 rounded border-line-strong accent-accent disabled:cursor-not-allowed disabled:opacity-50"
+                    />
+                    仅匹配完整单词
+                  </label>
+                  <span className="text-[11px] text-ink-muted">
+                    {wordTarget === 'tag'
+                      ? '话题标签默认按完整标签精确匹配，整词开关仅对正文生效'
+                      : '避免英文或数字短词误伤更长单词（如 cat 不误伤 concatenate）'}
+                  </span>
+                </div>
+
                 {wordFormError && (
                   <Banner
                     variant="danger"
@@ -1921,6 +1964,14 @@ export function SafetyListsPanel({
                             <span className="rounded-md bg-surface px-1.5 py-0.5 text-ink-secondary">
                               {TARGET_LABELS[rule.target]}
                             </span>
+                            {rule.wholeWord && rule.target !== 'tag' && (
+                              <span
+                                data-testid="muted-word-whole-word-badge"
+                                className="rounded-md bg-surface px-1.5 py-0.5 text-ink-secondary"
+                              >
+                                整词匹配
+                              </span>
+                            )}
                             <span className="rounded-md bg-surface px-1.5 py-0.5 text-ink-secondary">
                               {ACTOR_SCOPE_LABELS[rule.actorScope]}
                             </span>

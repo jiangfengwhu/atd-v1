@@ -15,8 +15,15 @@ import {
   resolveExportConfig,
 } from '../src/lib/data-export';
 import { executeCategoryCsvImport } from '../src/lib/data-import';
-import { createOrUpdateNotification } from '../src/lib/notifications';
-import { MAX_MUTED_WORDS_PER_USER } from '../src/lib/safety';
+import {
+  createOrUpdateNotification,
+  createOrUpdateNotificationsBatch,
+} from '../src/lib/notifications';
+import {
+  MAX_MUTED_WORDS_PER_USER,
+  matchMutedWord,
+  shouldSuppressNotificationByMutedWords,
+} from '../src/lib/safety';
 import { authRoutes } from '../src/routes/auth';
 import { notificationRoutes } from '../src/routes/notifications';
 import { postRoutes } from '../src/routes/posts';
@@ -2380,6 +2387,421 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
       await db
         .prepare('DELETE FROM user_muted_words WHERE user_id IN (?, ?)')
         .bind(viewerId, limitUserId)
+        .run();
+    }
+  });
+
+  it('matches wholeWord consistently across matchMutedWord, API validation, SQL hide/warn/comments/notifications, and export/import', async () => {
+    // 1. Unit checks for matchMutedWord edge cases
+    assert.equal(matchMutedWord('concatenate', 'cat', false), true);
+    assert.equal(matchMutedWord('concatenate', 'cat', true), false);
+    assert.equal(matchMutedWord('cats and bobcat cat_1', 'cat', true), false);
+    assert.equal(matchMutedWord('concatenate the cat', 'cat', true), true);
+    assert.equal(matchMutedWord('hello (CAT)!', 'cat', true), true);
+    assert.equal(matchMutedWord('cat,dog', 'cat', true), true);
+
+    // Chinese-English mixed text
+    assert.equal(matchMutedWord('今天聊聊ai模型', 'ai', true), true);
+    assert.equal(matchMutedWord('聊聊AI', 'ai', true), true);
+    assert.equal(matchMutedWord('聊聊air模型', 'ai', true), false);
+    assert.equal(matchMutedWord('send email now', 'ai', true), false);
+
+    // Special regex / GLOB characters
+    assert.equal(matchMutedWord('learn c++ today', 'c++', true), true);
+    assert.equal(matchMutedWord('使用c++开发', 'c++', true), true);
+    assert.equal(matchMutedWord('abcc++', 'c++', true), false);
+    assert.equal(matchMutedWord('value a*b[1] ok', 'a*b[1]', true), true);
+    assert.equal(matchMutedWord('value axb1 ok', 'a*b[1]', true), false);
+    assert.equal(matchMutedWord('za*b[1] ok', 'a*b[1]', true), false);
+
+    // Non-ASCII Unicode word boundary
+    assert.equal(matchMutedWord('visit café!', 'café', true), true);
+    assert.equal(matchMutedWord('visit cafés!', 'café', true), false);
+
+    // 2. API validation & CRUD persistence for wholeWord
+    await db
+      .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+      .bind(viewerId)
+      .run();
+
+    const wwMarker = `wwm${Date.now().toString(36)}`;
+    try {
+      const invalidWholeWord = await req('/api/users/me/muted-words', {
+        method: 'POST',
+        token: viewerToken,
+        body: { keyword: 'cat', wholeWord: 'true' },
+      });
+      assert.equal(invalidWholeWord.status, 400);
+
+      const defaultWholeWordRes = await req('/api/users/me/muted-words', {
+        method: 'POST',
+        token: viewerToken,
+        body: { keyword: 'cat', target: 'content', action: 'hide' },
+      });
+      assert.equal(defaultWholeWordRes.status, 200);
+      const defaultRule = (
+        (await defaultWholeWordRes.json()) as {
+          rule: { id: string; wholeWord: boolean };
+        }
+      ).rule;
+      assert.equal(defaultRule.wholeWord, false);
+
+      // PATCH toggle to wholeWord: true
+      const patchRes = await req(
+        `/api/users/me/muted-words/${defaultRule.id}`,
+        {
+          method: 'PATCH',
+          token: viewerToken,
+          body: {
+            keyword: 'cat',
+            target: 'content',
+            actorScope: 'all',
+            action: 'hide',
+            contexts: ['home', 'discover', 'profile', 'notifications'],
+            wholeWord: true,
+          },
+        },
+      );
+      assert.equal(patchRes.status, 200);
+      const patchedRule = (
+        (await patchRes.json()) as { rule: { wholeWord: boolean } }
+      ).rule;
+      assert.equal(patchedRule.wholeWord, true);
+
+      // Create additional wholeWord rules: ai, c++, a*b[1], café (notifications + hide/warn)
+      for (const ruleBody of [
+        {
+          keyword: 'ai',
+          target: 'content',
+          action: 'hide',
+          contexts: ['home', 'discover', 'profile', 'notifications'],
+          wholeWord: true,
+        },
+        {
+          keyword: 'c++',
+          target: 'content',
+          action: 'hide',
+          contexts: ['home', 'discover', 'profile'],
+          wholeWord: true,
+        },
+        {
+          keyword: 'a*b[1]',
+          target: 'content',
+          action: 'warn',
+          contexts: ['home', 'discover', 'profile'],
+          wholeWord: true,
+        },
+        {
+          keyword: 'café',
+          target: 'content',
+          action: 'warn',
+          contexts: ['home', 'discover', 'profile', 'notifications'],
+          wholeWord: true,
+        },
+      ]) {
+        const res = await req('/api/users/me/muted-words', {
+          method: 'POST',
+          token: viewerToken,
+          body: ruleBody,
+        });
+        assert.equal(res.status, 200);
+      }
+
+      // 3. Seed posts to verify SQL hide + warn pushdown parity
+      const pConcatenate = `${prefix}_ww_concat`;
+      const pWholeCat = `${prefix}_ww_cat`;
+      const pPunctCat = `${prefix}_ww_punct_cat`;
+      const pMixedAi = `${prefix}_ww_mixed_ai`;
+      const pMixedAir = `${prefix}_ww_mixed_air`;
+      const pCpp = `${prefix}_ww_cpp`;
+      const pAbcCpp = `${prefix}_ww_abccpp`;
+      const pGlobMatch = `${prefix}_ww_glob_match`;
+      const pGlobWildcard = `${prefix}_ww_glob_wild`;
+      const pCafeMatch = `${prefix}_ww_cafe_match`;
+      const pCafesNoMatch = `${prefix}_ww_cafes_nomatch`;
+
+      await seedPost({
+        id: pConcatenate,
+        authorId: strangerId,
+        content: `${wwMarker} concatenate strings`,
+      });
+      await seedPost({
+        id: pWholeCat,
+        authorId: strangerId,
+        content: `${wwMarker} concatenate the cat`,
+      });
+      await seedPost({
+        id: pPunctCat,
+        authorId: strangerId,
+        content: `${wwMarker} cute (cat)!`,
+      });
+      await seedPost({
+        id: pMixedAi,
+        authorId: strangerId,
+        content: `${wwMarker} 今天聊聊ai`,
+      });
+      await seedPost({
+        id: pMixedAir,
+        authorId: strangerId,
+        content: `${wwMarker} 今天聊聊air质量`,
+      });
+      await seedPost({
+        id: pCpp,
+        authorId: strangerId,
+        content: `${wwMarker} learn c++ today`,
+      });
+      await seedPost({
+        id: pAbcCpp,
+        authorId: strangerId,
+        content: `${wwMarker} abcc++ token`,
+      });
+      await seedPost({
+        id: pGlobMatch,
+        authorId: strangerId,
+        content: `${wwMarker} value a*b[1] ok`,
+      });
+      await seedPost({
+        id: pGlobWildcard,
+        authorId: strangerId,
+        content: `${wwMarker} value axb1 ok`,
+      });
+      await seedPost({
+        id: pCafeMatch,
+        authorId: strangerId,
+        content: `${wwMarker} visit café!`,
+      });
+      await seedPost({
+        id: pCafesNoMatch,
+        authorId: strangerId,
+        content: `${wwMarker} visit cafés!`,
+      });
+
+      const searchRes = await req(
+        `/api/posts?q=${encodeURIComponent(wwMarker)}&limit=30`,
+        { token: viewerToken },
+      );
+      assert.equal(searchRes.status, 200);
+      const searchData = (await searchRes.json()) as {
+        posts: Array<{
+          id: string;
+          filteredBy?: Array<{ keyword: string; action: string }>;
+        }>;
+      };
+      const returnedMap = new Map(searchData.posts.map((p) => [p.id, p]));
+
+      // Hidden by wholeWord=true rules
+      assert.equal(returnedMap.has(pWholeCat), false);
+      assert.equal(returnedMap.has(pPunctCat), false);
+      assert.equal(returnedMap.has(pMixedAi), false);
+      assert.equal(returnedMap.has(pCpp), false);
+
+      // NOT falsely hidden
+      assert.equal(returnedMap.has(pConcatenate), true);
+      assert.equal(returnedMap.has(pMixedAir), true);
+      assert.equal(returnedMap.has(pAbcCpp), true);
+
+      // Warn rules with GLOB special chars and non-ASCII Unicode boundary
+      assert.deepEqual(
+        returnedMap.get(pGlobMatch)?.filteredBy?.map((m) => m.keyword),
+        ['a*b[1]'],
+      );
+      assert.equal(returnedMap.get(pGlobWildcard)?.filteredBy?.length ?? 0, 0);
+      assert.deepEqual(
+        returnedMap.get(pCafeMatch)?.filteredBy?.map((m) => m.keyword),
+        ['café'],
+      );
+      assert.equal(returnedMap.get(pCafesNoMatch)?.filteredBy?.length ?? 0, 0);
+
+      // 4. Notification list filtering & real-time push suppression with wholeWord
+      const nConcatId = `${prefix}_ww_notif_concat`;
+      const nCatId = `${prefix}_ww_notif_cat`;
+      await seedNotification({
+        id: nConcatId,
+        recipientId: viewerId,
+        actorId: strangerId,
+        type: 'comment',
+        postId: pConcatenate,
+        contentPreview: 'concatenate preview',
+      });
+      await seedNotification({
+        id: nCatId,
+        recipientId: viewerId,
+        actorId: strangerId,
+        type: 'comment',
+        postId: pWholeCat,
+        contentPreview: 'hello cat!',
+      });
+
+      const notifRes = await req('/api/notifications?limit=50', {
+        token: viewerToken,
+      });
+      assert.equal(notifRes.status, 200);
+      const notifData = (await notifRes.json()) as {
+        notifications: Array<{ id: string }>;
+      };
+      const notifIdSet = new Set(notifData.notifications.map((n) => n.id));
+      assert.equal(notifIdSet.has(nConcatId), true);
+      assert.equal(notifIdSet.has(nCatId), false);
+
+      // Direct suppression checks (including non-ASCII café vs cafés)
+      assert.equal(
+        await shouldSuppressNotificationByMutedWords(db, {
+          recipientId: viewerId,
+          actorId: strangerId,
+          contentPreview: 'concatenate strings',
+          nowIso: now,
+        }),
+        false,
+      );
+      assert.equal(
+        await shouldSuppressNotificationByMutedWords(db, {
+          recipientId: viewerId,
+          actorId: strangerId,
+          contentPreview: '聊聊ai',
+          nowIso: now,
+        }),
+        true,
+      );
+      assert.equal(
+        await shouldSuppressNotificationByMutedWords(db, {
+          recipientId: viewerId,
+          actorId: strangerId,
+          contentPreview: 'visit cafés!',
+          nowIso: now,
+        }),
+        false,
+      );
+      assert.equal(
+        await shouldSuppressNotificationByMutedWords(db, {
+          recipientId: viewerId,
+          actorId: strangerId,
+          contentPreview: 'visit café!',
+          nowIso: now,
+        }),
+        true,
+      );
+
+      // Batch notification suppression with wholeWord
+      const pushedUserIds: string[] = [];
+      const mockDo = {
+        idFromName: (name: string) =>
+          name as unknown as ReturnType<DurableObjectNamespace['idFromName']>,
+        get: (id: unknown) => ({
+          fetch: async () => {
+            pushedUserIds.push(String(id));
+            return new Response('ok');
+          },
+        }),
+      } as unknown as DurableObjectNamespace;
+
+      await createOrUpdateNotificationsBatch(
+        { DB: db, USER_REALTIME: mockDo },
+        {
+          recipientIds: [viewerId],
+          actorId: strangerId,
+          type: 'mention',
+          postId: pConcatenate,
+          contentPreview: 'concatenate strings',
+        },
+      );
+      assert.equal(
+        pushedUserIds.length,
+        1,
+        'batch push must NOT suppress wholeWord=true rule on substring "concatenate"',
+      );
+
+      pushedUserIds.length = 0;
+      await createOrUpdateNotificationsBatch(
+        { DB: db, USER_REALTIME: mockDo },
+        {
+          recipientIds: [viewerId],
+          actorId: strangerId,
+          type: 'mention',
+          postId: pWholeCat,
+          contentPreview: 'concatenate the cat',
+        },
+      );
+      assert.equal(
+        pushedUserIds.length,
+        0,
+        'batch push must suppress wholeWord=true rule on whole word "cat"',
+      );
+
+      // 5. Archive & CSV export / import round-trip preserving wholeWord
+      const exportConfig = resolveExportConfig({});
+      const archive = await buildFullUserArchive(db, viewerId, exportConfig);
+      const exportedCat = archive.safety.mutedWords.find(
+        (r) => r.keyword === 'cat',
+      );
+      assert.equal(exportedCat?.wholeWord, true);
+
+      const csvRes = await buildCategoryCsv(
+        db,
+        viewerId,
+        'muted_words',
+        exportConfig,
+      );
+      assert.ok(csvRes.csv.includes('whole_word'));
+
+      // Wipe and re-import via CSV
+      await db
+        .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+        .bind(viewerId)
+        .run();
+
+      const importRes = await executeCategoryCsvImport(
+        db,
+        viewerId,
+        'muted_words',
+        csvRes.csv,
+        'merge',
+      );
+      assert.equal(importRes.summary.failed, 0);
+      assert.ok(importRes.summary.imported >= 5);
+
+      const listAfterImport = await req('/api/users/me/muted-words', {
+        token: viewerToken,
+      });
+      const importedRules = (
+        (await listAfterImport.json()) as {
+          rules: Array<{ keyword: string; wholeWord: boolean }>;
+        }
+      ).rules;
+      assert.equal(
+        importedRules.find((r) => r.keyword === 'cat')?.wholeWord,
+        true,
+      );
+
+      // Legacy CSV without whole_word column defaults to false; invalid value fails
+      const legacyCsv = [
+        'keyword,target,actor_scope,action,contexts',
+        `${prefix}_legacy_kw,content,all,hide,home|discover`,
+      ].join('\n');
+      const legacyImport = await executeCategoryCsvImport(
+        db,
+        viewerId,
+        'muted_words',
+        legacyCsv,
+        'merge',
+      );
+      assert.equal(legacyImport.summary.imported, 1);
+
+      const badWholeWordCsv = [
+        'keyword,whole_word',
+        `${prefix}_bad_ww,maybe`,
+      ].join('\n');
+      const badImport = await executeCategoryCsvImport(
+        db,
+        viewerId,
+        'muted_words',
+        badWholeWordCsv,
+        'merge',
+      );
+      assert.equal(badImport.summary.failed, 1);
+    } finally {
+      await db
+        .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+        .bind(viewerId)
         .run();
     }
   });

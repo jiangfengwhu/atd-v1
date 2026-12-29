@@ -1625,6 +1625,7 @@ type ParsedMutedWordPayload =
         contexts: MutedWordContext[];
         contextsJson: string;
         muteNotifications: boolean;
+        wholeWord: boolean;
         expiresAt: string | null;
       };
     }
@@ -1642,6 +1643,7 @@ function parseMutedWordPayload(body: unknown): ParsedMutedWordPayload {
     action?: unknown;
     contexts?: unknown;
     muteNotifications?: unknown;
+    wholeWord?: unknown;
     durationHours?: unknown;
   };
 
@@ -1718,6 +1720,14 @@ function parseMutedWordPayload(body: unknown): ParsedMutedWordPayload {
     muteNotifications = record.muteNotifications;
   }
 
+  let wholeWord = false;
+  if (record.wholeWord !== undefined) {
+    if (typeof record.wholeWord !== 'boolean') {
+      return { ok: false, error: '整词匹配参数无效' };
+    }
+    wholeWord = record.wholeWord;
+  }
+
   if (hasExplicitContexts) {
     muteNotifications = contexts.includes('notifications');
   } else if (record.muteNotifications === true) {
@@ -1750,6 +1760,7 @@ function parseMutedWordPayload(body: unknown): ParsedMutedWordPayload {
       contexts,
       contextsJson,
       muteNotifications,
+      wholeWord,
       expiresAt,
     },
   };
@@ -1774,6 +1785,7 @@ userRoutes.post('/me/muted-words', async (c) => {
     action,
     contextsJson,
     muteNotifications,
+    wholeWord,
     expiresAt,
   } = parsed.data;
 
@@ -1810,14 +1822,15 @@ userRoutes.post('/me/muted-words', async (c) => {
 
   const newId = crypto.randomUUID();
   await c.env.DB.prepare(
-    `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, action, contexts, mute_notifications, whole_word, expires_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(user_id, keyword) DO UPDATE SET
        target = excluded.target,
        actor_scope = excluded.actor_scope,
        action = excluded.action,
        contexts = excluded.contexts,
        mute_notifications = excluded.mute_notifications,
+       whole_word = excluded.whole_word,
        expires_at = excluded.expires_at,
        created_at = excluded.created_at`,
   )
@@ -1830,13 +1843,14 @@ userRoutes.post('/me/muted-words', async (c) => {
       action,
       contextsJson,
       muteNotifications ? 1 : 0,
+      wholeWord ? 1 : 0,
       expiresAt,
       nowIso,
     )
     .run();
 
   const savedRow = await c.env.DB.prepare(
-    `SELECT id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
+    `SELECT id, keyword, target, actor_scope, action, contexts, mute_notifications, whole_word, expires_at, created_at
      FROM user_muted_words
      WHERE user_id = ? AND keyword = ?
      LIMIT 1`,
@@ -1879,6 +1893,7 @@ userRoutes.patch('/me/muted-words/:id', async (c) => {
     action,
     contextsJson,
     muteNotifications,
+    wholeWord,
     expiresAt,
   } = parsed.data;
 
@@ -1947,6 +1962,7 @@ userRoutes.patch('/me/muted-words/:id', async (c) => {
          action = ?,
          contexts = ?,
          mute_notifications = ?,
+         whole_word = ?,
          expires_at = ?
      WHERE id = ? AND user_id = ?`,
   ).bind(
@@ -1956,6 +1972,7 @@ userRoutes.patch('/me/muted-words/:id', async (c) => {
     action,
     contextsJson,
     muteNotifications ? 1 : 0,
+    wholeWord ? 1 : 0,
     expiresAt,
     ruleId,
     sessionUser.id,
@@ -1986,7 +2003,7 @@ userRoutes.patch('/me/muted-words/:id', async (c) => {
   }
 
   const savedRow = await c.env.DB.prepare(
-    `SELECT id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
+    `SELECT id, keyword, target, actor_scope, action, contexts, mute_notifications, whole_word, expires_at, created_at
      FROM user_muted_words
      WHERE id = ? AND user_id = ?
      LIMIT 1`,

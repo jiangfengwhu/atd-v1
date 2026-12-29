@@ -49,7 +49,7 @@ const D1_BIDIRECTIONAL_IN_CHUNK_SIZE = 45; // 2 scope params + 45 * 2 = 92 <= 10
 const D1_THREE_COL_VALUES_CHUNK_SIZE = Math.floor(D1_SAFE_BIND_PARAMS / 3); // 30 rows = 90 params
 const D1_FIVE_COL_VALUES_CHUNK_SIZE = Math.floor(D1_SAFE_BIND_PARAMS / 5); // 18 rows = 90 params
 const D1_SIX_COL_VALUES_CHUNK_SIZE = Math.floor(D1_SAFE_BIND_PARAMS / 6); // 15 rows = 90 params
-const D1_TEN_COL_VALUES_CHUNK_SIZE = Math.floor(D1_SAFE_BIND_PARAMS / 10); // 9 rows = 90 params
+const D1_ELEVEN_COL_VALUES_CHUNK_SIZE = Math.floor(D1_SAFE_BIND_PARAMS / 11); // 8 rows = 88 params
 const D1_MAX_BATCH_STATEMENTS = 100;
 
 export const CSV_IMPORT_MODES = ['merge', 'overwrite'] as const;
@@ -660,6 +660,7 @@ interface MutedWordsPlan {
     action: MutedWordAction;
     contexts: MutedWordContext[];
     muteNotifications: boolean;
+    wholeWord: boolean;
     expiresAt: string | null;
     isUpdate: boolean;
   }>;
@@ -1332,11 +1333,15 @@ async function planMutedWordsImport(
     'contexts',
     'context',
   ]);
+  const wholeWordIdx = findColumnIndex(parsed.normalizedHeaders, [
+    'whole_word',
+    'wholeword',
+  ]);
 
   const nowIso = new Date(nowMs).toISOString();
   const existingRes = await db
     .prepare(
-      `SELECT keyword, target, actor_scope, action, contexts, mute_notifications, expires_at
+      `SELECT keyword, target, actor_scope, action, contexts, mute_notifications, whole_word, expires_at
        FROM user_muted_words
        WHERE user_id = ?
          AND (expires_at IS NULL OR expires_at > ?)`,
@@ -1349,6 +1354,7 @@ async function planMutedWordsImport(
       action?: string | null;
       contexts?: string | null;
       mute_notifications: number;
+      whole_word?: number | null;
       expires_at: string | null;
     }>();
 
@@ -1363,6 +1369,7 @@ async function planMutedWordsImport(
           parseMutedWordContexts(r.contexts),
         ),
         muteNotifications: Boolean(r.mute_notifications),
+        wholeWord: Boolean(r.whole_word),
         expiresAt: r.expires_at ?? null,
       },
     ]),
@@ -1378,6 +1385,7 @@ async function planMutedWordsImport(
     action: MutedWordAction;
     contexts: MutedWordContext[];
     muteNotifications: boolean;
+    wholeWord: boolean;
     expiresAt: string | null;
   }> = [];
 
@@ -1521,6 +1529,20 @@ async function planMutedWordsImport(
       continue;
     }
 
+    const wholeWordParsed = parseOptionalBoolean(
+      readCell(row, wholeWordIdx),
+      false,
+    );
+    if (!wholeWordParsed.ok) {
+      issues.push({
+        lineNumber: row.lineNumber,
+        kind: 'failed',
+        identifier: keyword,
+        reason: 'whole_word 无效（支持 true / false / 1 / 0）',
+      });
+      continue;
+    }
+
     const muteNotifications = hasExplicitContexts
       ? contexts.includes('notifications')
       : optionFields.value.muteNotifications;
@@ -1533,6 +1555,7 @@ async function planMutedWordsImport(
       action,
       contexts,
       muteNotifications,
+      wholeWord: wholeWordParsed.value,
       expiresAt: optionFields.value.expiresAt,
     });
   }
@@ -1572,6 +1595,7 @@ async function planMutedWordsImport(
       existing.action === item.action &&
       existing.contextsJson === itemContextsJson &&
       existing.muteNotifications === item.muteNotifications &&
+      existing.wholeWord === item.wholeWord &&
       existing.expiresAt === item.expiresAt
     ) {
       issues.push({
@@ -1595,6 +1619,7 @@ async function planMutedWordsImport(
       action: item.action,
       contexts: item.contexts,
       muteNotifications: item.muteNotifications,
+      wholeWord: item.wholeWord,
       expiresAt: item.expiresAt,
       isUpdate,
     });
@@ -2265,8 +2290,8 @@ export async function executeCategoryCsvImport(
       const upsertStatements = buildMultiRowStatements(
         db,
         plan.toUpsert,
-        D1_TEN_COL_VALUES_CHUNK_SIZE,
-        10,
+        D1_ELEVEN_COL_VALUES_CHUNK_SIZE,
+        11,
         (item, bindings) => {
           bindings.push(
             crypto.randomUUID(),
@@ -2277,13 +2302,14 @@ export async function executeCategoryCsvImport(
             item.action,
             serializeMutedWordContexts(item.contexts),
             item.muteNotifications ? 1 : 0,
+            item.wholeWord ? 1 : 0,
             item.expiresAt,
             nowIso,
           );
         },
         (valuesSql) =>
           `INSERT INTO user_muted_words (
-             id, user_id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
+             id, user_id, keyword, target, actor_scope, action, contexts, mute_notifications, whole_word, expires_at, created_at
            )
            VALUES ${valuesSql}
            ON CONFLICT(user_id, keyword) DO UPDATE SET
@@ -2292,6 +2318,7 @@ export async function executeCategoryCsvImport(
              action = excluded.action,
              contexts = excluded.contexts,
              mute_notifications = excluded.mute_notifications,
+             whole_word = excluded.whole_word,
              expires_at = excluded.expires_at,
              created_at = excluded.created_at`,
       );

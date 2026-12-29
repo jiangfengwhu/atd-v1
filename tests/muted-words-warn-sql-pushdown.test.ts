@@ -1055,4 +1055,110 @@ describe('Warn muted words SQL pushdown, hide/warn gating, EXPLAIN QUERY PLAN, a
       'Hide-only user hydratePosts batch must have 1 fewer statement than warn-enabled user',
     );
   });
+
+  it('matches whole_word=1 warn rules in SQL pushdown with exact parity to matchPostMutedWordRules', async () => {
+    const wwViewerId = `${prefix}_ww_warn_viewer`;
+    await seedUser(wwViewerId, `${prefix}_ww_warn_viewer`);
+
+    const seedWholeWordWarnRule = async (id: string, keyword: string) => {
+      await db
+        .prepare(
+          `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, action, contexts, mute_notifications, whole_word, expires_at, created_at)
+           VALUES (?, ?, ?, 'content', 'all', 'warn', '["discover"]', 0, 1, NULL, ?)`,
+        )
+        .bind(id, wwViewerId, keyword, now)
+        .run();
+    };
+
+    await seedWholeWordWarnRule(`${prefix}_ww_r_cat`, 'cat');
+    await seedWholeWordWarnRule(`${prefix}_ww_r_ai`, 'ai');
+    await seedWholeWordWarnRule(`${prefix}_ww_r_cpp`, 'c++');
+    await seedWholeWordWarnRule(`${prefix}_ww_r_glob`, 'a*b[1]');
+    await seedWholeWordWarnRule(`${prefix}_ww_r_cafe`, 'café');
+
+    const cases = [
+      { id: `${prefix}_ww_p1`, content: 'concatenate strings', expected: [] },
+      {
+        id: `${prefix}_ww_p2`,
+        content: 'concatenate the cat',
+        expected: ['cat'],
+      },
+      { id: `${prefix}_ww_p3`, content: '聊聊ai技术', expected: ['ai'] },
+      { id: `${prefix}_ww_p4`, content: '聊聊air技术', expected: [] },
+      { id: `${prefix}_ww_p5`, content: 'learn c++ today', expected: ['c++'] },
+      { id: `${prefix}_ww_p6`, content: 'abcc++', expected: [] },
+      {
+        id: `${prefix}_ww_p7`,
+        content: 'expr a*b[1] done',
+        expected: ['a*b[1]'],
+      },
+      { id: `${prefix}_ww_p8`, content: 'expr axb1 done', expected: [] },
+      { id: `${prefix}_ww_p9`, content: 'visit café!', expected: ['café'] },
+      { id: `${prefix}_ww_p10`, content: 'visit cafés!', expected: [] },
+    ];
+
+    for (const item of cases) {
+      await seedPost({
+        id: item.id,
+        authorId: strangerId,
+        content: item.content,
+      });
+    }
+
+    const postIds = cases.map((c) => c.id);
+    const placeholders = postIds.map(() => '?').join(', ');
+    const postRowsRes = await db
+      .prepare(
+        buildPostSelectQuery({
+          includeViewerState: false,
+          contentMode: 'full',
+          whereClause: `WHERE p.id IN (${placeholders})`,
+          orderByClause: 'ORDER BY p.created_at DESC',
+        }),
+      )
+      .bind(...postIds)
+      .all<PostRow>();
+    const postRows = postRowsRes.results ?? [];
+
+    const hydrated = await hydratePosts(db, postRows, wwViewerId, {
+      mode: 'full',
+      nowIso: now,
+      viewerHasActiveWarnMutedWords: true,
+      mutedWordsContext: 'discover',
+    });
+
+    const activeRulesRes = await buildActiveMutedWordsStatement(
+      db,
+      wwViewerId,
+      {
+        nowIso: now,
+        action: 'warn',
+        context: 'discover',
+      },
+    ).all<MutedWordRow>();
+    const activeRules = (activeRulesRes.results ?? []).map(
+      serializeMutedWordRow,
+    );
+
+    const hydratedById = new Map(hydrated.map((p) => [p.id, p]));
+    const emptyFollowed = new Set<string>();
+    for (const item of cases) {
+      const actualKeywords = (hydratedById.get(item.id)?.filteredBy ?? []).map(
+        (m) => m.keyword,
+      );
+      const jsKeywords = matchPostMutedWordRules({
+        rules: activeRules,
+        viewerId: wwViewerId,
+        authorId: strangerId,
+        content: item.content,
+        tags: [],
+        followedAuthorIds: emptyFollowed,
+        context: 'discover',
+        action: 'warn',
+      }).map((m) => m.keyword);
+
+      assert.deepEqual(actualKeywords, item.expected);
+      assert.deepEqual(actualKeywords, jsKeywords);
+    }
+  });
 });

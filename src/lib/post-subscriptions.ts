@@ -13,6 +13,7 @@ import {
 } from './realtime';
 import {
   buildModerationListGateSelectColumns,
+  buildMutedWordContentMatchSql,
   buildNotificationRecipientSafetyFilter,
   type ModerationListGateRow,
   mapModerationListGateRow,
@@ -316,13 +317,14 @@ export async function fanOutNewPostNotifications(
          )
          AND NOT EXISTS (
            SELECT 1 FROM user_muted_words mw
+           JOIN (SELECT ? AS content) nc
            WHERE mw.user_id = uf.follower_id
              AND mw.mute_notifications = 1
              AND INSTR(mw.contexts, '"notifications"') > 0
              AND (mw.expires_at IS NULL OR mw.expires_at > ?)
              AND mw.actor_scope = 'all'
              AND (
-               (mw.target IN ('content', 'both') AND INSTR(LOWER(?), mw.keyword) > 0)
+               (mw.target IN ('content', 'both') AND ${buildMutedWordContentMatchSql('nc.content')})
                OR (
                  mw.target IN ('tag', 'both')
                  AND EXISTS (
@@ -342,8 +344,8 @@ export async function fanOutNewPostNotifications(
         ...recipientSafety.params,
         authorId,
         postId,
-        nowIso,
         content,
+        nowIso,
         postId,
         queryLimit,
       )
