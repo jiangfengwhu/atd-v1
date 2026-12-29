@@ -9,7 +9,6 @@ import {
   MAX_PINNED_POSTS,
 } from '@shared/pinned-posts';
 import {
-  AtSign,
   Bookmark,
   ChevronDown,
   ChevronUp,
@@ -20,31 +19,32 @@ import {
   Hash,
   Heart,
   History,
-  Languages,
   Layers,
   Loader2,
-  Lock,
   MessageCircle,
   Pin,
   Repeat2,
-  UserCheck,
-  Users,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { ContentWarningBanner } from '@/components/ContentWarningBanner';
 import { HashtagText } from '@/components/HashtagText';
 import {
   LazyRepostMenu,
   LazySafetyActionMenu,
   LazySharePostMenu,
 } from '@/components/LazyActionMenu';
-import { LazySectionBoundary } from '@/components/LazyBoundaries';
 import { LinkPreview } from '@/components/LinkPreview';
 import {
   normalizePostImages,
   PostImagesGrid,
 } from '@/components/PostImagesGrid';
+import {
+  PostContentWarningGate,
+  PostPollSection,
+  PostReplyPolicyBadge,
+  PostTranslateButton,
+  PostVisibilityBadge,
+} from '@/components/PostMetaPrimitives';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
 import { TicketStatusBadge } from '@/components/TicketStatusBadge';
 import { UserIdentityBadges } from '@/components/UserIdentityBadges';
@@ -67,8 +67,6 @@ import {
   type TranslatePostFn,
   usePostTranslation,
 } from '@/lib/postTranslation';
-import { getPostVisibilityOption } from '@/lib/postVisibility';
-import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
   buildPostHref,
   buildTopicHref,
@@ -76,12 +74,6 @@ import {
   handleClientNavigation,
 } from '@/lib/routes';
 import { cn, formatRelativeTime, isPostEdited } from '@/lib/utils';
-
-const loadPostPollCard = () => import('@/components/PostPollCard');
-
-const LazyPostPollCard = React.lazy(() =>
-  loadPostPollCard().then((m) => ({ default: m.PostPollCard })),
-);
 
 interface PostCardProps extends PostCardAuthorAndSafetyCallbacks {
   post: PostItem;
@@ -674,185 +666,160 @@ export const PostCard = React.memo(function PostCard({
             </div>
           </div>
 
-          {hasMutedWordWarning && (
-            <ContentWarningBanner
-              label="屏蔽词折叠："
-              warning={mutedWordWarningText}
-              expanded={mutedWordExpanded}
-              onToggle={() =>
-                setMutedWordExpandedKey((prev) =>
-                  prev === mutedWordKey ? null : mutedWordKey,
-                )
+          <PostContentWarningGate
+            hasMutedWordWarning={hasMutedWordWarning}
+            mutedWordWarningText={mutedWordWarningText}
+            mutedWordExpanded={mutedWordExpanded}
+            onToggleMutedWord={() =>
+              setMutedWordExpandedKey((prev) =>
+                prev === mutedWordKey ? null : mutedWordKey,
+              )
+            }
+            hasContentWarning={hasContentWarning}
+            contentWarning={contentWarning}
+            contentWarningExpanded={cwExpanded}
+            onToggleContentWarning={() =>
+              setCwOverride({ key: cwKey, expanded: !cwExpanded })
+            }
+          >
+            {/* Post Body with inline clickable #hashtags and @mentions */}
+            <p
+              lang={postTranslation.translatedLangAttr}
+              data-testid={
+                postTranslation.isShowingTranslation
+                  ? 'post-card-translated-content'
+                  : undefined
               }
-              bannerTestId="muted-word-warning-banner"
-              textTestId="muted-word-warning-text"
-              toggleTestId="muted-word-warning-toggle"
-            />
-          )}
-
-          {(!hasMutedWordWarning || mutedWordExpanded) && hasContentWarning && (
-            <ContentWarningBanner
-              warning={contentWarning}
-              expanded={cwExpanded}
-              onToggle={() =>
-                setCwOverride({ key: cwKey, expanded: !cwExpanded })
-              }
-            />
-          )}
-
-          {(!hasMutedWordWarning || mutedWordExpanded) &&
-            (!hasContentWarning || cwExpanded) && (
-              <>
-                {/* Post Body with inline clickable #hashtags and @mentions */}
-                <p
-                  lang={postTranslation.translatedLangAttr}
-                  data-testid={
-                    postTranslation.isShowingTranslation
-                      ? 'post-card-translated-content'
-                      : undefined
+              className={cn(
+                'whitespace-pre-wrap text-[14px] leading-relaxed text-ink-primary',
+                !postTranslation.isShowingTranslation && 'line-clamp-5',
+              )}
+            >
+              {postTranslation.isShowingTranslation &&
+              postTranslation.translation ? (
+                <HashtagText
+                  content={postTranslation.translation.translatedContent}
+                  mentions={post.mentions}
+                  onSelectTag={onSelectTag}
+                  onSelectMention={
+                    onOpenAuthor ? handleSelectMention : undefined
                   }
-                  className={cn(
-                    'whitespace-pre-wrap text-[14px] leading-relaxed text-ink-primary',
-                    !postTranslation.isShowingTranslation && 'line-clamp-5',
-                  )}
+                  onRequireAuth={onRequireAuth}
+                />
+              ) : (
+                <HashtagText
+                  content={post.content}
+                  mentions={post.mentions}
+                  parsedNodes={parsedContent.nodes}
+                  onSelectTag={onSelectTag}
+                  onSelectMention={
+                    onOpenAuthor ? handleSelectMention : undefined
+                  }
+                  onRequireAuth={onRequireAuth}
+                />
+              )}
+            </p>
+
+            {postTranslation.isShowingTranslation &&
+              postTranslation.attributionText && (
+                <p
+                  data-testid="post-translation-meta"
+                  className="text-[11px] text-ink-muted"
                 >
-                  {postTranslation.isShowingTranslation &&
-                  postTranslation.translation ? (
-                    <HashtagText
-                      content={postTranslation.translation.translatedContent}
-                      mentions={post.mentions}
-                      onSelectTag={onSelectTag}
-                      onSelectMention={
-                        onOpenAuthor ? handleSelectMention : undefined
-                      }
-                      onRequireAuth={onRequireAuth}
-                    />
-                  ) : (
-                    <HashtagText
-                      content={post.content}
-                      mentions={post.mentions}
-                      parsedNodes={parsedContent.nodes}
-                      onSelectTag={onSelectTag}
-                      onSelectMention={
-                        onOpenAuthor ? handleSelectMention : undefined
-                      }
-                      onRequireAuth={onRequireAuth}
-                    />
-                  )}
+                  {postTranslation.attributionText}
                 </p>
+              )}
 
-                {postTranslation.isShowingTranslation &&
-                  postTranslation.attributionText && (
-                    <p
-                      data-testid="post-translation-meta"
-                      className="text-[11px] text-ink-muted"
-                    >
-                      {postTranslation.attributionText}
-                    </p>
-                  )}
-
-                {postTranslation.errorMessage && (
-                  <div
-                    role="status"
-                    data-testid="post-translation-error"
-                    className="flex flex-wrap items-center gap-2 text-[11px] text-danger-fg"
-                  >
-                    <span>{postTranslation.errorMessage}</span>
-                    <button
-                      type="button"
-                      data-testid="post-translation-retry-btn"
-                      disabled={postTranslation.isLoading}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void postTranslation.toggleTranslation(e);
-                      }}
-                      className="relative z-[1] inline-flex shrink-0 items-center font-medium underline underline-offset-2 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                      重试
-                    </button>
-                  </div>
-                )}
-
-                {/* Fallback Tags (for legacy posts whose tags weren't written inline) */}
-                {fallbackTags.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {fallbackTags.slice(0, 4).map((tag) => (
-                      <a
-                        key={tag}
-                        href={buildTopicHref(tag)}
-                        onClick={(e) => {
-                          if (!onSelectTag) return;
-                          e.stopPropagation();
-                          handleClientNavigation(e, () => onSelectTag(tag, e));
-                        }}
-                        className="relative z-[1] inline-flex items-center gap-0.5 rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-medium text-accent-text transition hover:bg-accent-soft"
-                      >
-                        <Hash className="h-2.5 w-2.5" />
-                        {tag}
-                      </a>
-                    ))}
-                  </div>
-                )}
-
-                {/* Media Images or Poll */}
-                {post.poll ? (
-                  <LazySectionBoundary
-                    resetKeys={[post.id, post.poll.id]}
-                    title="投票卡片加载失败"
-                    description="该投票模块暂时无法加载，动态正文与其他信息流内容仍可正常浏览。"
-                    fallback={
-                      <div
-                        aria-hidden="true"
-                        className="h-32 animate-pulse rounded-2xl border border-line-subtle bg-surface-subtle"
-                      />
-                    }
-                  >
-                    <LazyPostPollCard
-                      postId={post.id}
-                      poll={post.poll}
-                      isAuthenticated={Boolean(currentUserId)}
-                      onRequireAuth={onRequireAuth}
-                      onPollUpdated={onPollUpdated}
-                      onToast={onToast}
-                    />
-                  </LazySectionBoundary>
-                ) : postImages.length > 0 && !shouldFallbackToLinkPreview ? (
-                  <PostImagesGrid
-                    key={imagesKey || post.id}
-                    images={postImages}
-                    fallbackAlt={post.content.slice(0, 40) || '动态配图'}
-                    variant="card"
-                    isSensitive={Boolean(post.isSensitive)}
-                    mediaDisplayMode={mediaDisplayMode}
-                    isPriorityLcp={isPriorityLcp}
-                    onAllImagesError={handleAllImagesError}
-                    className="relative z-[1]"
-                  />
-                ) : !post.hideLinkPreview && primaryPreviewUrl ? (
-                  <LinkPreview
-                    url={primaryPreviewUrl}
-                    compact
-                    className="relative z-[1]"
-                  />
-                ) : null}
-
-                {/* Embedded Quoted Post (Single-level) */}
-                {post.quotedPost && (
-                  <QuotedPostCard
-                    quotedPost={post.quotedPost}
-                    onOpenPost={onOpen}
-                    quotingPostId={post.id}
-                    quotingPostAuthorId={post.author.id}
-                    currentUserId={currentUserId}
-                    onDetachQuote={onDetachQuote}
-                    onRestoreQuote={onRestoreQuote}
-                    onRequireAuth={onRequireAuth}
-                    alwaysExpandCw={alwaysExpandCw}
-                    mediaDisplayMode={mediaDisplayMode}
-                  />
-                )}
-              </>
+            {postTranslation.errorMessage && (
+              <div
+                role="status"
+                data-testid="post-translation-error"
+                className="flex flex-wrap items-center gap-2 text-[11px] text-danger-fg"
+              >
+                <span>{postTranslation.errorMessage}</span>
+                <button
+                  type="button"
+                  data-testid="post-translation-retry-btn"
+                  disabled={postTranslation.isLoading}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void postTranslation.toggleTranslation(e);
+                  }}
+                  className="relative z-[1] inline-flex shrink-0 items-center font-medium underline underline-offset-2 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  重试
+                </button>
+              </div>
             )}
+
+            {/* Fallback Tags (for legacy posts whose tags weren't written inline) */}
+            {fallbackTags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {fallbackTags.slice(0, 4).map((tag) => (
+                  <a
+                    key={tag}
+                    href={buildTopicHref(tag)}
+                    onClick={(e) => {
+                      if (!onSelectTag) return;
+                      e.stopPropagation();
+                      handleClientNavigation(e, () => onSelectTag(tag, e));
+                    }}
+                    className="relative z-[1] inline-flex items-center gap-0.5 rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-medium text-accent-text transition hover:bg-accent-soft"
+                  >
+                    <Hash className="h-2.5 w-2.5" />
+                    {tag}
+                  </a>
+                ))}
+              </div>
+            )}
+
+            {/* Media Images or Poll */}
+            {post.poll ? (
+              <PostPollSection
+                postId={post.id}
+                poll={post.poll}
+                isAuthenticated={Boolean(currentUserId)}
+                description="该投票模块暂时无法加载，动态正文与其他信息流内容仍可正常浏览。"
+                onRequireAuth={onRequireAuth}
+                onPollUpdated={onPollUpdated}
+                onToast={onToast}
+              />
+            ) : postImages.length > 0 && !shouldFallbackToLinkPreview ? (
+              <PostImagesGrid
+                key={imagesKey || post.id}
+                images={postImages}
+                fallbackAlt={post.content.slice(0, 40) || '动态配图'}
+                variant="card"
+                isSensitive={Boolean(post.isSensitive)}
+                mediaDisplayMode={mediaDisplayMode}
+                isPriorityLcp={isPriorityLcp}
+                onAllImagesError={handleAllImagesError}
+                className="relative z-[1]"
+              />
+            ) : !post.hideLinkPreview && primaryPreviewUrl ? (
+              <LinkPreview
+                url={primaryPreviewUrl}
+                compact
+                className="relative z-[1]"
+              />
+            ) : null}
+
+            {/* Embedded Quoted Post (Single-level) */}
+            {post.quotedPost && (
+              <QuotedPostCard
+                quotedPost={post.quotedPost}
+                onOpenPost={onOpen}
+                quotingPostId={post.id}
+                quotingPostAuthorId={post.author.id}
+                currentUserId={currentUserId}
+                onDetachQuote={onDetachQuote}
+                onRestoreQuote={onRestoreQuote}
+                onRequireAuth={onRequireAuth}
+                alwaysExpandCw={alwaysExpandCw}
+                mediaDisplayMode={mediaDisplayMode}
+              />
+            )}
+          </PostContentWarningGate>
 
           {hasThread && (
             <div className="pt-0.5">
@@ -887,73 +854,25 @@ export const PostCard = React.memo(function PostCard({
                 </span>
               )}
               {showTranslateButton && (
-                <button
-                  type="button"
-                  data-testid="post-translate-btn"
-                  disabled={postTranslation.isLoading}
-                  aria-pressed={postTranslation.isShowingTranslation}
-                  aria-busy={postTranslation.isLoading}
-                  aria-label={postTranslation.buttonAriaLabel}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void postTranslation.toggleTranslation(e);
-                  }}
-                  className={cn(
-                    'relative z-[1] inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60',
-                    postTranslation.isShowingTranslation
-                      ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
-                      : 'bg-surface-muted text-accent-text hover:bg-accent-soft/70',
-                  )}
-                >
-                  {postTranslation.isLoading ? (
-                    <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
-                  ) : (
-                    <Languages className="h-3 w-3 shrink-0" />
-                  )}
-                  <span>{postTranslation.buttonLabel}</span>
-                </button>
+                <PostTranslateButton
+                  translation={postTranslation}
+                  testId="post-translate-btn"
+                  className="relative z-[1]"
+                />
               )}
               {hasVisibilityBadge && post.visibility && (
-                <span
-                  data-testid="post-visibility-badge"
-                  title={getPostVisibilityOption(post.visibility).description}
-                  className={cn(
-                    'relative z-[1] inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
-                    post.visibility === 'followers'
-                      ? 'bg-accent-soft text-accent-text'
-                      : 'bg-surface-muted text-ink-secondary',
-                  )}
-                >
-                  {post.visibility === 'followers' ? (
-                    <Users className="h-3 w-3 shrink-0" />
-                  ) : (
-                    <EyeOff className="h-3 w-3 shrink-0" />
-                  )}
-                  <span>
-                    {getPostVisibilityOption(post.visibility).badgeLabel}
-                  </span>
-                </span>
+                <PostVisibilityBadge
+                  visibility={post.visibility}
+                  testId="post-visibility-badge"
+                  className="relative z-[1]"
+                />
               )}
               {hasReplyPolicyBadge && post.replyPolicy && (
-                <span
-                  data-testid="post-reply-policy-badge"
-                  title={
-                    getReplyPolicyOption(post.replyPolicy).disabledReason ??
-                    getReplyPolicyOption(post.replyPolicy).badgeLabel
-                  }
-                  className="relative z-[1] inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
-                >
-                  {post.replyPolicy === 'following' ? (
-                    <UserCheck className="h-3 w-3 shrink-0" />
-                  ) : post.replyPolicy === 'mentioned' ? (
-                    <AtSign className="h-3 w-3 shrink-0" />
-                  ) : (
-                    <Lock className="h-3 w-3 shrink-0" />
-                  )}
-                  <span>
-                    {getReplyPolicyOption(post.replyPolicy).badgeLabel}
-                  </span>
-                </span>
+                <PostReplyPolicyBadge
+                  replyPolicy={post.replyPolicy}
+                  testId="post-reply-policy-badge"
+                  className="relative z-[1]"
+                />
               )}
               {onManageBookmarkCollections && (
                 <button
