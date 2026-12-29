@@ -15,6 +15,7 @@ import {
   appendVaryHeader,
   applySeoRewriter,
   buildEdgeSeoCacheKey,
+  buildEdgeSeoCacheResponse,
   buildHeadTagsHtml,
   buildHomeSeoDocument,
   buildPostSeoDocument,
@@ -54,6 +55,7 @@ import {
   resolvePublicImageUrl,
   resolvePublicPostImages,
   type SeoDocument,
+  sanitizeVaryHeaderForEdgeCache,
   serializeJsonLd,
   TOPICS_INDEX_SEO_PAGE_SIZE,
   USER_SEO_PAGE_SIZE,
@@ -1743,6 +1745,50 @@ describe('edge-seo helpers', () => {
     const wildcardHeaders = new Headers({ Vary: '*' });
     appendVaryHeader(wildcardHeaders, 'User-Agent');
     assert.equal(wildcardHeaders.get('Vary'), '*');
+  });
+
+  it('sanitizes Vary header for Cloudflare edge cache by keeping only Accept-Encoding and stripping User-Agent/Cookie/*', async () => {
+    const uaOnly = new Headers({ Vary: 'User-Agent' });
+    sanitizeVaryHeaderForEdgeCache(uaOnly);
+    assert.equal(uaOnly.get('Vary'), null);
+
+    const aeAndUa = new Headers({ Vary: 'Accept-Encoding, User-Agent' });
+    sanitizeVaryHeaderForEdgeCache(aeAndUa);
+    assert.equal(aeAndUa.get('Vary'), 'Accept-Encoding');
+
+    const mixedCase = new Headers({
+      Vary: 'accept-encoding, Cookie, User-Agent',
+    });
+    sanitizeVaryHeaderForEdgeCache(mixedCase);
+    assert.equal(mixedCase.get('Vary'), 'Accept-Encoding');
+
+    const wildcardOnly = new Headers({ Vary: '*' });
+    sanitizeVaryHeaderForEdgeCache(wildcardOnly);
+    assert.equal(wildcardOnly.get('Vary'), null);
+
+    const aeWithWildcard = new Headers({ Vary: 'Accept-Encoding, *' });
+    sanitizeVaryHeaderForEdgeCache(aeWithWildcard);
+    assert.equal(aeWithWildcard.get('Vary'), null);
+
+    const noVary = new Headers({ 'Content-Type': 'text/html; charset=utf-8' });
+    sanitizeVaryHeaderForEdgeCache(noVary);
+    assert.equal(noVary.get('Vary'), null);
+
+    const clientResponse = new Response('<html>ok</html>', {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        Vary: 'Accept-Encoding, User-Agent',
+      },
+    });
+    const edgeResponse = buildEdgeSeoCacheResponse(clientResponse);
+    assert.equal(edgeResponse.headers.get('Vary'), 'Accept-Encoding');
+    assert.equal(
+      clientResponse.headers.get('Vary'),
+      'Accept-Encoding, User-Agent',
+    );
+    assert.equal(await edgeResponse.text(), '<html>ok</html>');
+    assert.equal(await clientResponse.text(), '<html>ok</html>');
   });
 
   it('applySeoRewriter injects #root fallbackHtml only for crawlers while preserving head SEO, status, and appending Vary: User-Agent', async () => {
@@ -3936,6 +3982,7 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
       { status: number; headers: [string, string][]; body: string }
     >();
     const cachePutKeys: string[] = [];
+    const rejectedCachePuts: Array<{ key: string; vary: string | null }> = [];
     const mockDefaultCache = {
       async match(req: Request | string): Promise<Response | undefined> {
         const key = typeof req === 'string' ? req : req.url;
@@ -3948,6 +3995,20 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
       },
       async put(req: Request | string, res: Response): Promise<void> {
         const key = typeof req === 'string' ? req : req.url;
+        const vary = res.headers.get('vary');
+        if (vary?.trim()) {
+          const tokens = vary
+            .split(',')
+            .map((token) => token.trim().toLowerCase())
+            .filter(Boolean);
+          const allowed =
+            tokens.length > 0 &&
+            tokens.every((token) => token === 'accept-encoding');
+          if (!allowed) {
+            rejectedCachePuts.push({ key, vary });
+            return;
+          }
+        }
         cachePutKeys.push(key);
         const body = await res.text();
         cacheStore.set(key, {
@@ -3974,6 +4035,7 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
     let assetsFetchCount = 0;
     let dbBatchCount = 0;
     let failDb = false;
+    let baseAssetVary: string | null = null;
 
     const mockAssets = {
       async fetch(input: Request | string) {
@@ -3985,9 +4047,15 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
         if (req.method === 'POST') {
           return new Response('POST passthrough', { status: 200 });
         }
+        const assetHeaders: Record<string, string> = {
+          'Content-Type': 'text/html; charset=utf-8',
+        };
+        if (baseAssetVary) {
+          assetHeaders.Vary = baseAssetVary;
+        }
         return new Response(baseHtml, {
           status: 200,
-          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          headers: assetHeaders,
         });
       },
     } as unknown as Fetcher;
@@ -4101,10 +4169,20 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
       );
 
       await Promise.all(waitUntilPromises.splice(0));
+      assert.equal(rejectedCachePuts.length, 0);
       assert.equal(cachePutKeys.length, 1);
       assert.equal(
         cachePutKeys[0],
         'https://dev.example.com/?__seo_visitor=browser',
+      );
+      const cachedHomeEntry = cacheStore.get(
+        'https://dev.example.com/?__seo_visitor=browser',
+      );
+      assert.ok(cachedHomeEntry);
+      assert.equal(
+        cachedHomeEntry.headers.some(([k]) => k.toLowerCase() === 'vary'),
+        false,
+        'Stored edge cache response should not contain Vary: User-Agent',
       );
 
       // 2. Second browser request (clean URL without utm) hits browser cache with 0 additional D1/ASSETS calls and preserves Vary: User-Agent
@@ -4185,6 +4263,67 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
       assert.equal(dbBatchCount, dbBeforeCrawlerHit);
       const crawlerHtml2 = await crawlerRes2.text();
       assert.ok(crawlerHtml2.includes('data-edge-seo="home"'));
+
+      // 4b. When upstream ASSETS includes Vary: Accept-Encoding, edge cache preserves Accept-Encoding only while client MISS/HIT/HEAD include Vary: Accept-Encoding, User-Agent
+      baseAssetVary = 'Accept-Encoding';
+      try {
+        const aeMissRes = await testApp.fetch(
+          new Request('https://dev.example.com/posts/post-vary-ae', {
+            headers: { 'User-Agent': browserUa },
+          }),
+          { DB: mockDb, ASSETS: mockAssets } as never,
+          execCtx as never,
+        );
+        assert.equal(aeMissRes.status, 200);
+        assert.equal(aeMissRes.headers.get('X-Edge-Seo-Cache'), 'MISS');
+        assert.equal(
+          aeMissRes.headers.get('Vary'),
+          'Accept-Encoding, User-Agent',
+        );
+        await aeMissRes.text();
+        await Promise.all(waitUntilPromises.splice(0));
+
+        assert.equal(rejectedCachePuts.length, 0);
+        const aeCachedEntry = cacheStore.get(
+          'https://dev.example.com/posts/post-vary-ae?__seo_visitor=browser',
+        );
+        assert.ok(aeCachedEntry);
+        const aeCachedVary = aeCachedEntry.headers.find(
+          ([k]) => k.toLowerCase() === 'vary',
+        )?.[1];
+        assert.equal(aeCachedVary, 'Accept-Encoding');
+
+        const aeHitRes = await testApp.fetch(
+          new Request('https://dev.example.com/posts/post-vary-ae', {
+            headers: { 'User-Agent': browserUa },
+          }),
+          { DB: mockDb, ASSETS: mockAssets } as never,
+          execCtx as never,
+        );
+        assert.equal(aeHitRes.status, 200);
+        assert.equal(aeHitRes.headers.get('X-Edge-Seo-Cache'), 'HIT');
+        assert.equal(
+          aeHitRes.headers.get('Vary'),
+          'Accept-Encoding, User-Agent',
+        );
+
+        const aeHeadRes = await testApp.fetch(
+          new Request('https://dev.example.com/posts/post-vary-ae', {
+            method: 'HEAD',
+            headers: { 'User-Agent': browserUa },
+          }),
+          { DB: mockDb, ASSETS: mockAssets } as never,
+          execCtx as never,
+        );
+        assert.equal(aeHeadRes.status, 200);
+        assert.equal(aeHeadRes.headers.get('X-Edge-Seo-Cache'), 'HIT');
+        assert.equal(
+          aeHeadRes.headers.get('Vary'),
+          'Accept-Encoding, User-Agent',
+        );
+      } finally {
+        baseAssetVary = null;
+      }
 
       // 5. HEAD miss on uncached post does NOT write to cache and includes Vary: User-Agent
       const putsBeforeHeadMiss = cachePutKeys.length;
