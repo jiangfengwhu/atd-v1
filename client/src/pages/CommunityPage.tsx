@@ -2127,6 +2127,8 @@ export function CommunityPage() {
       } else if (
         event.type === 'dm:new' ||
         event.type === 'dm:read' ||
+        event.type === 'dm:unread' ||
+        event.type === 'dm:read_all' ||
         event.type === 'dm:recalled' ||
         event.type === 'dm:state_updated'
       ) {

@@ -1,3 +1,4 @@
+import type { DmReadAllBox } from '@shared/dm';
 import { requestJson } from '@/lib/apiClient';
 import type {
   ConversationItem,
@@ -48,11 +49,13 @@ export const listConversations = (
   limit?: number,
   offset?: number,
   box: DmConversationBox = 'inbox',
+  options?: { unreadOnly?: boolean },
 ) => {
   const sp = new URLSearchParams();
   if (limit !== undefined) sp.set('limit', String(limit));
   if (offset !== undefined) sp.set('offset', String(offset));
   if (box && box !== 'inbox') sp.set('box', box);
+  if (options?.unreadOnly) sp.set('unreadOnly', '1');
   const qs = sp.toString();
   return requestJson<{
     conversations: ConversationItem[];
@@ -60,6 +63,7 @@ export const listConversations = (
     requestCount?: number;
     hasMore: boolean;
     box?: DmConversationBox;
+    unreadOnly?: boolean;
   }>(`/api/messages/conversations${qs ? `?${qs}` : ''}`);
 };
 
@@ -259,3 +263,25 @@ export const markConversationRead = (peerId: string) =>
     `/api/messages/with/${encodeURIComponent(peerId)}/read`,
     { method: 'POST' },
   );
+
+export const markConversationUnread = (peerId: string) =>
+  requestJson<{
+    ok: true;
+    peerId: string;
+    markedUnread: boolean;
+    markedUnreadAt: string;
+    totalUnread: number;
+  }>(`/api/messages/with/${encodeURIComponent(peerId)}/unread`, {
+    method: 'POST',
+  });
+
+export const markAllConversationsRead = (box: DmReadAllBox = 'inbox') =>
+  requestJson<{
+    ok: true;
+    box: DmReadAllBox;
+    updatedCount: number;
+    totalUnread: number;
+  }>('/api/messages/read-all', {
+    method: 'POST',
+    body: JSON.stringify({ box }),
+  });

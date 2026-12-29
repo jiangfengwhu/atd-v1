@@ -1,5 +1,6 @@
 import { DM_SEARCH_MAX_QUERY_LENGTH, parseDmSearchTerms } from '@shared/dm';
 import {
+  CheckCheck,
   Loader2,
   MessageSquare,
   MessageSquarePlus,
@@ -40,6 +41,9 @@ export interface DmSidebarPaneProps {
   currentUserId: string;
   activeBox: DmConversationBox;
   requestCount: number;
+  unreadOnly?: boolean;
+  canMarkAllRead?: boolean;
+  markingAllRead?: boolean;
   hasActivePeer: boolean;
   activePeerId: string | null;
   displayConversations: readonly ConversationItem[];
@@ -49,8 +53,13 @@ export interface DmSidebarPaneProps {
   loadingMoreConversations: boolean;
   loadMoreError: string | null;
   onSwitchBox: (box: DmConversationBox) => void;
+  onToggleUnreadOnly?: () => void;
+  onClearUnreadFilter?: () => void;
+  onMarkAllRead?: () => void;
   onSelectPeer: (peerId: string) => void;
   onLeaveConversation?: (conversation: ConversationItem) => void;
+  onToggleConversationUnread?: (conversation: ConversationItem) => void;
+  togglingUnreadPeerId?: string | null;
   onJumpToMessage: (
     peerId: string,
     messageId: string,
@@ -68,6 +77,9 @@ export const DmSidebarPane = React.memo(
         currentUserId,
         activeBox,
         requestCount,
+        unreadOnly = false,
+        canMarkAllRead = false,
+        markingAllRead = false,
         hasActivePeer,
         activePeerId,
         displayConversations,
@@ -77,8 +89,13 @@ export const DmSidebarPane = React.memo(
         loadingMoreConversations,
         loadMoreError,
         onSwitchBox,
+        onToggleUnreadOnly,
+        onClearUnreadFilter,
+        onMarkAllRead,
         onSelectPeer,
         onLeaveConversation,
+        onToggleConversationUnread,
+        togglingUnreadPeerId,
         onJumpToMessage,
         onReloadList,
         onLoadMoreConversations,
@@ -357,13 +374,60 @@ export const DmSidebarPane = React.memo(
                 )}
               </button>
             </div>
-            <div
-              data-testid="messages-conversation-count"
-              className="text-xs font-semibold text-ink-secondary"
-            >
-              {activeBox === 'requests' ? '消息请求' : '会话列表'} (
-              {displayConversations.length}
-              {hasMoreConversations ? '+' : ''})
+            <div className="flex items-center justify-between gap-2">
+              <div
+                data-testid="messages-conversation-count"
+                className="truncate text-xs font-semibold text-ink-secondary"
+              >
+                {activeBox === 'requests'
+                  ? '消息请求'
+                  : unreadOnly
+                    ? '未读会话'
+                    : '会话列表'}{' '}
+                ({displayConversations.length}
+                {hasMoreConversations ? '+' : ''})
+              </div>
+              {activeBox === 'inbox' &&
+                (onToggleUnreadOnly || onMarkAllRead) && (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {onToggleUnreadOnly && (
+                      <button
+                        type="button"
+                        aria-pressed={unreadOnly}
+                        data-testid="messages-unread-filter-toggle"
+                        onClick={onToggleUnreadOnly}
+                        className={cn(
+                          'inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition',
+                          unreadOnly
+                            ? 'border-accent/40 bg-accent-soft text-accent-text'
+                            : 'border-line-subtle bg-surface-subtle text-ink-secondary hover:border-line hover:text-ink-primary',
+                        )}
+                      >
+                        <span>仅看未读</span>
+                      </button>
+                    )}
+                    {onMarkAllRead && (
+                      <button
+                        type="button"
+                        disabled={!canMarkAllRead || markingAllRead}
+                        data-testid="messages-mark-all-read-button"
+                        onClick={onMarkAllRead}
+                        title="将全部收件箱私信标为已读"
+                        className="inline-flex h-6 items-center gap-1 rounded-full border border-line-subtle bg-surface-subtle px-2 text-[11px] font-medium text-ink-secondary transition hover:border-line hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        {markingAllRead ? (
+                          <Loader2
+                            className="h-3 w-3 animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <CheckCheck className="h-3 w-3" aria-hidden="true" />
+                        )}
+                        <span>全部已读</span>
+                      </button>
+                    )}
+                  </div>
+                )}
             </div>
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
@@ -615,17 +679,41 @@ export const DmSidebarPane = React.memo(
               </div>
             )
           ) : sidebarPanelMode === 'empty' ? (
-            <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
+            <div
+              data-testid={
+                unreadOnly && activeBox === 'inbox'
+                  ? 'messages-unread-empty-state'
+                  : 'messages-empty-state'
+              }
+              className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center"
+            >
               <MessageSquare className="h-8 w-8 text-ink-muted" />
               <p className="mt-3 text-sm font-medium text-ink-secondary">
-                {activeBox === 'requests' ? '暂无消息请求' : '还没有私信会话'}
+                {activeBox === 'requests'
+                  ? '暂无消息请求'
+                  : unreadOnly
+                    ? '暂无未读私信'
+                    : '还没有私信会话'}
               </p>
               <p className="mt-1 text-xs text-ink-muted">
                 {activeBox === 'requests'
                   ? '来自未关注用户的私信请求会隔离显示在这里，接受前不会发送已读回执'
-                  : '搜索社区成员昵称，直接发起第一条私信对话'}
+                  : unreadOnly
+                    ? '当前收件箱中的未读会话都已处理完毕'
+                    : '搜索社区成员昵称，直接发起第一条私信对话'}
               </p>
-              {activeBox === 'inbox' && (
+              {activeBox === 'inbox' && unreadOnly && onClearUnreadFilter ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="messages-unread-empty-show-all"
+                  onClick={onClearUnreadFilter}
+                  className="mt-4 h-8 gap-1.5 px-3.5 text-xs"
+                >
+                  查看全部会话
+                </Button>
+              ) : activeBox === 'inbox' ? (
                 <Button
                   type="button"
                   variant="gradient"
@@ -637,7 +725,7 @@ export const DmSidebarPane = React.memo(
                   <MessageSquarePlus className="h-3.5 w-3.5" />
                   发起私信
                 </Button>
-              )}
+              ) : null}
             </div>
           ) : (
             <DmConversationList
@@ -649,6 +737,8 @@ export const DmSidebarPane = React.memo(
               loadMoreError={loadMoreError}
               onSelectPeer={onSelectPeer}
               onLeaveConversation={onLeaveConversation}
+              onToggleConversationUnread={onToggleConversationUnread}
+              togglingUnreadPeerId={togglingUnreadPeerId}
               onLoadMoreConversations={onLoadMoreConversations}
             />
           )}

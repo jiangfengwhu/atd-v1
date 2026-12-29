@@ -73,7 +73,9 @@ import {
   getDmPrivacyPopoverMode,
   getNextDmRecallExpiryDelayMs,
   isScrollNearBottom,
+  markAllConversationsReadLocally,
   markConversationReadLocally,
+  markConversationUnreadLocally,
   markPeerMessagesReadLocally,
   mergeConversationsByPeerId,
   removeConversationByPeerId,
@@ -95,7 +97,9 @@ import {
   getMessagesWith,
   leaveConversation,
   listConversations,
+  markAllConversationsRead,
   markConversationRead,
+  markConversationUnread,
   muteConversation,
   recallMessage,
   removeMessageReaction,
@@ -368,6 +372,12 @@ export function MessagesView({
     null,
   );
   const [activeBox, setActiveBox] = React.useState<DmConversationBox>('inbox');
+  const [unreadOnly, setUnreadOnly] = React.useState(false);
+  const [inboxTotalUnread, setInboxTotalUnread] = React.useState(0);
+  const [markingAllRead, setMarkingAllRead] = React.useState(false);
+  const [togglingUnreadPeerId, setTogglingUnreadPeerId] = React.useState<
+    string | null
+  >(null);
   const [requestCount, setRequestCount] = React.useState(0);
   const [activeRequestStatus, setActiveRequestStatus] =
     React.useState<DmRequestStatus>('accepted');
@@ -433,6 +443,8 @@ export function MessagesView({
   activePeerRef.current = activePeer;
   const activeBoxRef = React.useRef<DmConversationBox>(activeBox);
   activeBoxRef.current = activeBox;
+  const unreadOnlyRef = React.useRef(unreadOnly);
+  unreadOnlyRef.current = unreadOnly;
   const activeRequestStatusRef =
     React.useRef<DmRequestStatus>(activeRequestStatus);
   activeRequestStatusRef.current = activeRequestStatus;
@@ -651,8 +663,16 @@ export function MessagesView({
   };
 
   const loadConversations = React.useCallback(
-    async (silent = false, boxOverride?: DmConversationBox) => {
+    async (
+      silent = false,
+      boxOverride?: DmConversationBox,
+      unreadOnlyOverride?: boolean,
+    ) => {
       const targetBox = boxOverride ?? activeBoxRef.current;
+      const targetUnreadOnly =
+        targetBox === 'inbox'
+          ? (unreadOnlyOverride ?? unreadOnlyRef.current)
+          : false;
       if (!silent) {
         conversationsGenerationRef.current += 1;
         loadingMoreConversationsRef.current = false;
@@ -663,14 +683,17 @@ export function MessagesView({
       }
       const deduper = conversationsDeduperRef.current;
       const { seq, promise, isOwner } = deduper.acquire(() =>
-        listConversations(undefined, undefined, targetBox),
+        listConversations(undefined, undefined, targetBox, {
+          unreadOnly: targetUnreadOnly,
+        }),
       );
       try {
         const res = await promise;
         if (
           !isMountedRef.current ||
           !deduper.isCurrentSeq(seq) ||
-          activeBoxRef.current !== targetBox
+          activeBoxRef.current !== targetBox ||
+          (targetBox === 'inbox' && unreadOnlyRef.current !== targetUnreadOnly)
         ) {
           return;
         }
@@ -687,6 +710,7 @@ export function MessagesView({
             refreshed.conversations,
             res.totalUnread,
             pendingReadPeers,
+            { unreadOnly: targetUnreadOnly },
           );
           conversationsRef.current = applied.conversations;
           hasMoreConversationsRef.current = refreshed.hasMore;
@@ -696,6 +720,7 @@ export function MessagesView({
             setRequestCount(res.requestCount);
           }
           setListError(null);
+          setInboxTotalUnread(applied.totalUnread);
           onUnreadUpdated(applied.totalUnread);
         }
       } catch (err) {
@@ -726,6 +751,10 @@ export function MessagesView({
       conversationsGenerationRef.current += 1;
       loadingMoreConversationsRef.current = false;
       activeBoxRef.current = nextBox;
+      if (nextBox !== 'inbox' && unreadOnlyRef.current) {
+        unreadOnlyRef.current = false;
+        setUnreadOnly(false);
+      }
       conversationsRef.current = [];
       hasMoreConversationsRef.current = false;
       setActiveBox(nextBox);
@@ -733,10 +762,42 @@ export function MessagesView({
       setHasMoreConversations(false);
       setLoadingMoreConversations(false);
       setLoadMoreError(null);
-      void loadConversations(false, nextBox);
+      void loadConversations(
+        false,
+        nextBox,
+        nextBox === 'inbox' ? unreadOnlyRef.current : false,
+      );
     },
     [loadConversations],
   );
+
+  const applyUnreadFilter = React.useCallback(
+    (nextUnreadOnly: boolean) => {
+      if (activeBoxRef.current !== 'inbox') return;
+      if (nextUnreadOnly === unreadOnlyRef.current) return;
+      conversationsDeduperRef.current.invalidate();
+      conversationsGenerationRef.current += 1;
+      loadingMoreConversationsRef.current = false;
+      unreadOnlyRef.current = nextUnreadOnly;
+      conversationsRef.current = [];
+      hasMoreConversationsRef.current = false;
+      setUnreadOnly(nextUnreadOnly);
+      setConversations([]);
+      setHasMoreConversations(false);
+      setLoadingMoreConversations(false);
+      setLoadMoreError(null);
+      void loadConversations(false, 'inbox', nextUnreadOnly);
+    },
+    [loadConversations],
+  );
+
+  const handleToggleUnreadOnly = React.useCallback(() => {
+    applyUnreadFilter(!unreadOnlyRef.current);
+  }, [applyUnreadFilter]);
+
+  const handleClearUnreadFilter = React.useCallback(() => {
+    applyUnreadFilter(false);
+  }, [applyUnreadFilter]);
 
   const handleLoadMoreConversations = React.useCallback(async () => {
     if (
@@ -749,6 +810,8 @@ export function MessagesView({
 
     const generation = conversationsGenerationRef.current;
     const targetBox = activeBoxRef.current;
+    const targetUnreadOnly =
+      targetBox === 'inbox' ? unreadOnlyRef.current : false;
     const offset = conversationsRef.current.length;
     loadingMoreConversationsRef.current = true;
     setLoadingMoreConversations(true);
@@ -759,11 +822,13 @@ export function MessagesView({
         CONVERSATIONS_PAGE_SIZE,
         offset,
         targetBox,
+        { unreadOnly: targetUnreadOnly },
       );
       if (
         !isMountedRef.current ||
         generation !== conversationsGenerationRef.current ||
-        activeBoxRef.current !== targetBox
+        activeBoxRef.current !== targetBox ||
+        (targetBox === 'inbox' && unreadOnlyRef.current !== targetUnreadOnly)
       ) {
         return;
       }
@@ -780,6 +845,7 @@ export function MessagesView({
       if (typeof res.requestCount === 'number') {
         setRequestCount(res.requestCount);
       }
+      setInboxTotalUnread(res.totalUnread);
     } catch (err) {
       if (
         !isMountedRef.current ||
@@ -859,12 +925,14 @@ export function MessagesView({
         const localRead = markConversationReadLocally(
           conversationsRef.current,
           peerId,
+          { removeIfUnreadOnly: unreadOnlyRef.current },
         );
         if (localRead.found) {
           if (localRead.unreadCleared) {
             conversationsRef.current = localRead.conversations;
             setConversations(localRead.conversations);
           }
+          setInboxTotalUnread(localRead.totalUnread);
           onUnreadUpdated(localRead.totalUnread);
         } else {
           options?.onConversationMissing?.();
@@ -881,11 +949,14 @@ export function MessagesView({
             return;
           }
           setConversations((prev) => {
-            const updated = markConversationReadLocally(prev, peerId);
+            const updated = markConversationReadLocally(prev, peerId, {
+              removeIfUnreadOnly: unreadOnlyRef.current,
+            });
             if (!updated.unreadCleared) return prev;
             conversationsRef.current = updated.conversations;
             return updated.conversations;
           });
+          setInboxTotalUnread(readRes.totalUnread);
           onUnreadUpdated(readRes.totalUnread);
         })
         .catch(() => {});
@@ -1564,10 +1635,12 @@ export function MessagesView({
         }
 
         if (!shouldMarkRead) {
+          setInboxTotalUnread(event.totalUnread);
           onUnreadUpdated(event.totalUnread);
         }
       } else if (event.type === 'dm:state_updated') {
         setRequestCount(event.requestCount);
+        setInboxTotalUnread(event.totalUnread);
         onUnreadUpdated(event.totalUnread);
         if (event.left) {
           setConversations((prev) => {
@@ -1623,12 +1696,64 @@ export function MessagesView({
         }
       } else if (event.type === 'dm:read') {
         setConversations((prev) => {
-          const next = prev.map((conv) =>
-            conv.peer.id === event.peerId ? { ...conv, unreadCount: 0 } : conv,
-          );
-          conversationsRef.current = next;
-          return next;
+          const updated = markConversationReadLocally(prev, event.peerId, {
+            removeIfUnreadOnly: unreadOnlyRef.current,
+          });
+          if (!updated.unreadCleared) return prev;
+          conversationsRef.current = updated.conversations;
+          return updated.conversations;
         });
+        setInboxTotalUnread(event.totalUnread);
+        onUnreadUpdated(event.totalUnread);
+      } else if (event.type === 'dm:unread') {
+        const foundInCurrent = conversationsRef.current.some(
+          (conv) => conv.peer.id === event.peerId,
+        );
+        if (foundInCurrent) {
+          setConversations((prev) => {
+            const updated = markConversationUnreadLocally(
+              prev,
+              event.peerId,
+              event.markedUnreadAt,
+            );
+            conversationsRef.current = updated.conversations;
+            return updated.conversations;
+          });
+        } else if (activeBoxRef.current === 'inbox' && unreadOnlyRef.current) {
+          void loadConversations(true, 'inbox', true);
+        }
+        setInboxTotalUnread(event.totalUnread);
+        onUnreadUpdated(event.totalUnread);
+      } else if (event.type === 'dm:read_all') {
+        if (event.box === 'all' || event.box === activeBoxRef.current) {
+          setConversations((prev) => {
+            const next = markAllConversationsReadLocally(prev, {
+              unreadOnly: unreadOnlyRef.current,
+            });
+            conversationsRef.current = next;
+            return next;
+          });
+          if (
+            activePeerIdRef.current &&
+            (event.box === 'all' ||
+              (event.box === 'inbox' &&
+                activeRequestStatusRef.current === 'accepted') ||
+              (event.box === 'requests' &&
+                activeRequestStatusRef.current === 'request'))
+          ) {
+            setMessages((prev) => {
+              const updated = markPeerMessagesReadLocally(
+                prev,
+                activePeerIdRef.current ?? '',
+                currentUser.id,
+              );
+              if (!updated.changed) return prev;
+              messagesRef.current = updated.messages;
+              return updated.messages;
+            });
+          }
+        }
+        setInboxTotalUnread(event.totalUnread);
         onUnreadUpdated(event.totalUnread);
       } else if (event.type === 'dm:peer_read') {
         if (activePeerId === event.peerId) {
@@ -2249,6 +2374,120 @@ export function MessagesView({
     }
   }, [handleReloadList, loadThread]);
 
+  const handleToggleConversationUnread = React.useCallback(
+    async (conversation: ConversationItem) => {
+      const peerId = conversation.peer.id;
+      if (togglingUnreadPeerId) return;
+      const isCurrentlyUnread =
+        conversation.unreadCount > 0 || Boolean(conversation.markedUnread);
+      setTogglingUnreadPeerId(peerId);
+      try {
+        if (isCurrentlyUnread) {
+          const res = await markConversationRead(peerId);
+          if (!isMountedRef.current) return;
+          setConversations((prev) => {
+            const updated = markConversationReadLocally(prev, peerId, {
+              removeIfUnreadOnly: unreadOnlyRef.current,
+            });
+            conversationsRef.current = updated.conversations;
+            return updated.conversations;
+          });
+          if (activePeerIdRef.current === peerId) {
+            setMessages((prev) => {
+              const updated = markPeerMessagesReadLocally(
+                prev,
+                peerId,
+                currentUser.id,
+              );
+              if (!updated.changed) return prev;
+              messagesRef.current = updated.messages;
+              return updated.messages;
+            });
+          }
+          setInboxTotalUnread(res.totalUnread);
+          onUnreadUpdated(res.totalUnread);
+          showToast('已标为已读', { variant: 'info', duration: 2500 });
+        } else {
+          const res = await markConversationUnread(peerId);
+          if (!isMountedRef.current) return;
+          setConversations((prev) => {
+            const updated = markConversationUnreadLocally(
+              prev,
+              peerId,
+              res.markedUnreadAt,
+            );
+            conversationsRef.current = updated.conversations;
+            return updated.conversations;
+          });
+          setInboxTotalUnread(res.totalUnread);
+          onUnreadUpdated(res.totalUnread);
+          showToast('已标为未读', { variant: 'info', duration: 2500 });
+        }
+      } catch (err) {
+        if (isMountedRef.current) {
+          showToast(
+            err instanceof ApiError
+              ? err.message
+              : isCurrentlyUnread
+                ? '标为已读失败，请稍后重试'
+                : '标为未读失败，请稍后重试',
+            { variant: 'error' },
+          );
+        }
+      } finally {
+        if (isMountedRef.current) {
+          setTogglingUnreadPeerId(null);
+        }
+      }
+    },
+    [currentUser.id, onUnreadUpdated, showToast, togglingUnreadPeerId],
+  );
+
+  const handleMarkAllRead = React.useCallback(async () => {
+    if (markingAllRead || activeBoxRef.current !== 'inbox') return;
+    setMarkingAllRead(true);
+    try {
+      const res = await markAllConversationsRead('inbox');
+      if (!isMountedRef.current) return;
+      setConversations((prev) => {
+        const next = markAllConversationsReadLocally(prev, {
+          unreadOnly: unreadOnlyRef.current,
+        });
+        conversationsRef.current = next;
+        return next;
+      });
+      if (
+        activePeerIdRef.current &&
+        activeRequestStatusRef.current === 'accepted'
+      ) {
+        setMessages((prev) => {
+          const updated = markPeerMessagesReadLocally(
+            prev,
+            activePeerIdRef.current ?? '',
+            currentUser.id,
+          );
+          if (!updated.changed) return prev;
+          messagesRef.current = updated.messages;
+          return updated.messages;
+        });
+      }
+      setInboxTotalUnread(res.totalUnread);
+      onUnreadUpdated(res.totalUnread);
+      showToast('已将全部私信标为已读', { variant: 'success', duration: 3000 });
+    } catch (err) {
+      if (isMountedRef.current) {
+        showToast(
+          err instanceof ApiError ? err.message : '全部已读失败，请稍后重试',
+          { variant: 'error' },
+        );
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setMarkingAllRead(false);
+      }
+    }
+  }, [currentUser.id, markingAllRead, onUnreadUpdated, showToast]);
+
   const handleOpenNewDm = React.useCallback(() => {
     setNewDmOpen(true);
   }, []);
@@ -2348,6 +2587,7 @@ export function MessagesView({
   const displayConversations = React.useMemo(() => {
     if (
       activeBox === 'inbox' &&
+      !unreadOnly &&
       activeRequestStatus === 'accepted' &&
       activePeer &&
       shouldInsertSyntheticConversation({
@@ -2383,7 +2623,18 @@ export function MessagesView({
     conversations,
     currentUser.id,
     messages.length,
+    unreadOnly,
   ]);
+
+  const canMarkAllRead = React.useMemo(
+    () =>
+      activeBox === 'inbox' &&
+      (inboxTotalUnread > 0 ||
+        conversations.some(
+          (conv) => conv.unreadCount > 0 || Boolean(conv.markedUnread),
+        )),
+    [activeBox, conversations, inboxTotalUnread],
+  );
 
   const hasActivePeer = Boolean(activePeerId);
 
@@ -2629,6 +2880,9 @@ export function MessagesView({
           currentUserId={currentUser.id}
           activeBox={activeBox}
           requestCount={requestCount}
+          unreadOnly={unreadOnly}
+          canMarkAllRead={canMarkAllRead}
+          markingAllRead={markingAllRead}
           hasActivePeer={hasActivePeer}
           activePeerId={activePeerId}
           displayConversations={displayConversations}
@@ -2638,8 +2892,15 @@ export function MessagesView({
           loadingMoreConversations={loadingMoreConversations}
           loadMoreError={loadMoreError}
           onSwitchBox={handleSwitchBox}
+          onToggleUnreadOnly={handleToggleUnreadOnly}
+          onClearUnreadFilter={handleClearUnreadFilter}
+          onMarkAllRead={() => void handleMarkAllRead()}
           onSelectPeer={handleSelectPeer}
           onLeaveConversation={handleLeaveConversationFromList}
+          onToggleConversationUnread={(conv) =>
+            void handleToggleConversationUnread(conv)
+          }
+          togglingUnreadPeerId={togglingUnreadPeerId}
           onJumpToMessage={jumpToMessage}
           onReloadList={handleReloadList}
           onLoadMoreConversations={handleLoadMoreConversations}

@@ -26,6 +26,7 @@ export function parseDmSearchTerms(rawQuery: string): string[] {
 
 export type DmRequestStatus = 'accepted' | 'request' | 'declined';
 export type DmConversationBox = 'inbox' | 'requests';
+export type DmReadAllBox = DmConversationBox | 'all';
 
 export const DM_REQUEST_STATUSES: readonly DmRequestStatus[] = [
   'accepted',
@@ -45,6 +46,10 @@ export function isValidDmConversationBox(
   value: unknown,
 ): value is DmConversationBox {
   return value === 'inbox' || value === 'requests';
+}
+
+export function isValidDmReadAllBox(value: unknown): value is DmReadAllBox {
+  return value === 'inbox' || value === 'requests' || value === 'all';
 }
 
 export const DM_REACTION_EMOJIS = [
