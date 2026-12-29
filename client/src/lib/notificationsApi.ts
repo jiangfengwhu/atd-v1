@@ -12,6 +12,7 @@ export const listNotifications = (params?: {
   limit?: number;
   offset?: number;
   grouped?: boolean;
+  unreadOnly?: boolean;
 }) => {
   const sp = new URLSearchParams();
   if (params?.type) sp.set('type', params.type);
@@ -19,6 +20,9 @@ export const listNotifications = (params?: {
   if (params?.offset !== undefined) sp.set('offset', String(params.offset));
   if (params?.grouped !== undefined) {
     sp.set('grouped', params.grouped ? 'true' : 'false');
+  }
+  if (params?.unreadOnly) {
+    sp.set('unreadOnly', '1');
   }
   const qs = sp.toString();
   return requestJson<{
@@ -97,6 +101,17 @@ export const markNotificationsRead = (
 ) =>
   requestJson<{ ok: true; unreadCount: number; unreadByType: UnreadByType }>(
     '/api/notifications/read',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const markNotificationsUnread = (
+  payload: { ids: string[] } | { groupKey: string },
+) =>
+  requestJson<{ ok: true; unreadCount: number; unreadByType: UnreadByType }>(
+    '/api/notifications/unread',
     {
       method: 'POST',
       body: JSON.stringify(payload),

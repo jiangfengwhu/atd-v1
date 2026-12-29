@@ -278,3 +278,33 @@ export function applyNotificationReadEvent<T extends NotificationItemLike>(
   }
   return items;
 }
+
+export function applyNotificationUnreadEvent<T extends NotificationItemLike>(
+  items: T[],
+  event: {
+    groupKey?: string;
+    ids?: string[];
+  },
+): T[] {
+  if (event.groupKey) {
+    return items.map((item) =>
+      getNotificationItemKey(item) === event.groupKey && item.isRead
+        ? { ...item, isRead: false }
+        : item,
+    );
+  }
+  if (event.ids && event.ids.length > 0) {
+    const idSet = new Set(event.ids);
+    return items.map((item) => {
+      if (!item.isRead) return item;
+      if (idSet.has(item.id)) {
+        return { ...item, isRead: false };
+      }
+      if (item.notificationIds?.some((nid) => idSet.has(nid))) {
+        return { ...item, isRead: false };
+      }
+      return item;
+    });
+  }
+  return items;
+}

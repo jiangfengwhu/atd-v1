@@ -983,6 +983,7 @@ export async function hydrateGroupedNotificationPage(params: {
   safetyClausesSql: string;
   safetyParams: readonly (string | number)[];
   hasMutedThreads: boolean;
+  unreadOnly?: boolean;
 }): Promise<ReturnType<typeof serializeGroupedNotification>[]> {
   const {
     db,
@@ -994,7 +995,9 @@ export async function hydrateGroupedNotificationPage(params: {
     safetyClausesSql,
     safetyParams,
     hasMutedThreads,
+    unreadOnly = false,
   } = params;
+  const unreadClauseSql = unreadOnly ? ' AND n.is_read = 0' : '';
 
   if (pageGroups.length === 0) {
     return [];
@@ -1077,7 +1080,7 @@ export async function hydrateGroupedNotificationPage(params: {
              WHERE n.recipient_id = ?
                AND n.type = ?
                AND n.post_id IN (${ph})
-               AND n.filtered_reason IS NULL
+               AND n.filtered_reason IS NULL${unreadClauseSql}
                AND ${safetyClausesSql}
              GROUP BY n.post_id`,
           )
@@ -1099,7 +1102,7 @@ export async function hydrateGroupedNotificationPage(params: {
            ${countFromSql}
            WHERE n.recipient_id = ?
              AND n.type = 'follow'
-             AND n.filtered_reason IS NULL
+             AND n.filtered_reason IS NULL${unreadClauseSql}
              AND n.content_preview != ?
              AND n.created_at >= ?
              AND n.created_at < ?
@@ -1127,7 +1130,7 @@ export async function hydrateGroupedNotificationPage(params: {
                WHERE n.recipient_id = ?
                  AND n.type = ?
                  AND n.post_id = ?
-                 AND n.filtered_reason IS NULL
+                 AND n.filtered_reason IS NULL${unreadClauseSql}
                  AND (n.created_at, n.id) < (?, ?)
                  AND ${safetyClausesSql}
                ORDER BY n.created_at DESC, n.id DESC
@@ -1152,7 +1155,7 @@ export async function hydrateGroupedNotificationPage(params: {
                ${countFromSql}
                WHERE n.recipient_id = ?
                  AND n.type = 'follow'
-                 AND n.filtered_reason IS NULL
+                 AND n.filtered_reason IS NULL${unreadClauseSql}
                  AND n.content_preview != ?
                  AND n.created_at >= ?
                  AND n.created_at < ?

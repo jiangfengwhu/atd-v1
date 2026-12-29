@@ -75,6 +75,13 @@ export type RealtimeServerEvent =
         | 'report_resolved';
     }
   | {
+      type: 'notification:unread';
+      unreadCount: number;
+      unreadByType?: RealtimeUnreadByType;
+      ids?: string[];
+      groupKey?: string;
+    }
+  | {
       type: 'dm:new';
       message: {
         id: string;
