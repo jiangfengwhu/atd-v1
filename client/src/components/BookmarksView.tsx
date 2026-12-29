@@ -19,15 +19,8 @@ import { Input } from '@/components/ui/input';
 import { PostCardSkeletonList } from '@/components/ui/skeletons';
 import type { ShowToastFn } from '@/components/ui/toast';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
-import {
-  applyOptimisticToggleInList,
-  applyPostSyncToList,
-  type PostSyncState,
-  patchPostInList,
-  type ShareSyncState,
-  usePostActions,
-} from '@/hooks/usePostActions';
-import { useThreadMuteToggle } from '@/hooks/useThreadMuteToggle';
+import type { PostSyncState, ShareSyncState } from '@/hooks/usePostActions';
+import { usePostListActions } from '@/hooks/usePostListActions';
 import type {
   BookmarkCollectionItem,
   PollSummary,
@@ -43,10 +36,7 @@ import {
   shouldRestorePostIntoCollectionFilter,
 } from '@/lib/bookmarkUndo';
 import { listBookmarkCollections, toggleBookmark } from '@/lib/feedApi';
-import {
-  buildPostCardAuthorAndSafetyProps,
-  type PostCardAuthorAndSafetyCallbacks,
-} from '@/lib/postCardActions';
+import type { PostCardAuthorAndSafetyCallbacks } from '@/lib/postCardActions';
 import {
   applyThreadMuteStateToPosts,
   filterPostsExcludingSafetyUser,
@@ -378,56 +368,35 @@ export const BookmarksView = React.memo(function BookmarksView({
     }
   });
 
-  const { toggleMuteThread: handleToggleMuteThread } = useThreadMuteToggle({
-    currentUser,
-    onRequireAuth,
-    onToast,
-    onSuccess: (res, nextMuted) => {
-      setItems((prev) =>
-        applyThreadMuteStateToPosts(prev, res.rootPostId, nextMuted),
-      );
-    },
-  });
-
-  const handleActionError = React.useCallback(
-    (msg: string) => onToast?.(msg, 'error'),
-    [onToast],
-  );
-
   const {
     handleToggleLike,
     handleToggleBookmark,
     handleToggleRepost,
     handlePostShared,
-  } = usePostActions({
+    handlePollUpdated,
+    postCardAuthorAndSafetyProps,
+  } = usePostListActions({
+    posts: items,
+    setPosts: setItems,
     currentUser,
     shareSync,
     postSync,
     onRequireAuth,
-    onActionError: handleActionError,
-    onLikeOptimistic: (postId) =>
-      applyOptimisticToggleInList(items, setItems, postId, 'like')?.rollback,
-    onBookmarkOptimistic: (postId) =>
-      applyOptimisticToggleInList(items, setItems, postId, 'bookmark')
-        ?.rollback,
-    onRepostOptimistic: (postId, currentlyReposted) =>
-      applyOptimisticToggleInList(
-        items,
-        setItems,
-        postId,
-        'repost',
-        currentlyReposted,
-      )?.rollback,
-    onLikeToggled: (postId, res) => {
-      setItems((prev) =>
-        patchPostInList(prev, postId, {
-          likedByMe: res.liked,
-          likesCount: res.likesCount,
-        }),
-      );
-      onLikeChanged?.(postId, res.liked, res.likesCount);
-    },
-    onBookmarkToggled: (postId, res) => {
+    onToast,
+    onLikeChanged,
+    onBookmarkChanged,
+    onPollUpdated,
+    onPostShared,
+    onAddAuthorToList,
+    onMuteAuthor,
+    onBlockAuthor,
+    onReportPost,
+    onEditPost,
+    onDeleteAndRedraftPost,
+    onDeletePost,
+    onTogglePin,
+    onViewHistory,
+    onBookmarkToggled: (postId, res, applyDefaultPatch) => {
       if (!res.bookmarked) {
         const removedIndex = items.findIndex((item) => item.id === postId);
         const removedPost = removedIndex >= 0 ? items[removedIndex] : null;
@@ -499,29 +468,10 @@ export const BookmarksView = React.memo(function BookmarksView({
           });
         }
       } else {
-        setItems((prev) =>
-          patchPostInList(prev, postId, {
-            bookmarkedByMe: res.bookmarked,
-            bookmarksCount: res.bookmarksCount,
-          }),
-        );
+        applyDefaultPatch();
       }
-      onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
     },
-    onRepostToggled: (postId, res) => {
-      setItems((prev) =>
-        patchPostInList(prev, postId, {
-          repostedByMe: res.reposted,
-          repostsCount: res.repostsCount,
-          quotesCount: res.quotesCount,
-        }),
-      );
-      onToast?.(res.reposted ? '已转发到主页' : '已取消转发');
-    },
-    onShareSynced: (postId, sharesCount) => {
-      setItems((prev) => patchPostInList(prev, postId, { sharesCount }));
-    },
-    onPostSynced: (postId, patch, pinContext) => {
+    onBeforePostSynced: (postId, patch) => {
       if (patch.bookmarkedByMe === false) {
         removeItem(postId, true);
         if (hidden) {
@@ -529,24 +479,11 @@ export const BookmarksView = React.memo(function BookmarksView({
         } else {
           void loadCollections();
         }
-        return;
+        return true;
       }
-      setItems((prev) => applyPostSyncToList(prev, postId, patch, pinContext));
+      return false;
     },
-    onPostShared,
   });
-
-  const handlePollUpdated = React.useCallback(
-    (postId: string, updatedPoll: PollSummary) => {
-      setItems((prev) =>
-        patchPostInList(prev, postId, {
-          poll: updatedPoll,
-        }),
-      );
-      onPollUpdated?.(postId, updatedPoll);
-    },
-    [setItems, onPollUpdated],
-  );
 
   const handleManageBookmarkCollections = React.useCallback(
     (post: PostItem) => {
@@ -606,19 +543,6 @@ export const BookmarksView = React.memo(function BookmarksView({
     },
     [activeCollectionId, loadCollections],
   );
-
-  const postCardAuthorAndSafetyProps = buildPostCardAuthorAndSafetyProps({
-    onAddAuthorToList,
-    onToggleMuteThread: handleToggleMuteThread,
-    onMuteAuthor,
-    onBlockAuthor,
-    onReportPost,
-    onEditPost,
-    onDeleteAndRedraftPost,
-    onDeletePost,
-    onTogglePin,
-    onViewHistory,
-  });
 
   const hasActiveFilters = Boolean(searchInput.trim() || activeCollectionId);
 

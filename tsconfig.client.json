@@ -104,6 +104,7 @@
     "tests/text-diff.test.ts",
     "tests/thread-auto-number-and-submit.test.ts",
     "tests/unified-search-client.test.ts",
+    "tests/use-post-list-actions.test.ts",
     "tests/use-thread-mute-toggle.test.ts",
     "tests/user-candidate-search.test.ts",
     "tests/user-endorsed-accounts-ui.test.ts",
