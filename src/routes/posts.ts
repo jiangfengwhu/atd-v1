@@ -8198,257 +8198,165 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
   );
 });
 
-postRoutes.post('/:id/comments/:commentId/like', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录后再点赞' }, 401);
-  }
+interface LikeCommentTargetRow {
+  post_id: string;
+  post_author_id: string;
+  post_visibility?: string | null;
+  parent_comment_id?: string | null;
+  comment_hidden_by_author: number;
+  reply_hidden_by_author?: number;
+  target_id: string | null;
+  target_author_id: string | null;
+  target_content: string | null;
+  target_likes_count: number;
+  already_liked: number;
+  viewer_follows_post_author: number;
+  viewer_is_mentioned: number;
+  has_block: number;
+}
 
-  const postId = c.req.param('id');
-  const commentId = c.req.param('commentId');
-
-  const row = await c.env.DB.prepare(
-    `SELECT
-       p.id AS post_id,
-       p.author_id AS post_author_id,
-       p.visibility AS post_visibility,
-       c.id AS comment_id,
-       c.author_id AS comment_author_id,
-       c.content AS comment_content,
-       COALESCE(c.hidden_by_author, 0) AS comment_hidden_by_author,
-       COALESCE(c.likes_count, 0) AS comment_likes_count,
-       EXISTS(
-         SELECT 1 FROM comment_likes cl
-         WHERE cl.comment_id = c.id AND cl.user_id = ?
-       ) AS already_liked,
-       CASE
-         WHEN p.visibility = 'followers' THEN EXISTS(
-           SELECT 1 FROM user_follows uf
-           WHERE uf.follower_id = ? AND uf.following_id = p.author_id
-         )
-         ELSE 0
-       END AS viewer_follows_post_author,
-       CASE
-         WHEN p.visibility = 'followers' THEN EXISTS(
-           SELECT 1 FROM post_mentions pm
-           WHERE pm.post_id = p.id AND pm.mentioned_user_id = ?
-         )
-         ELSE 0
-       END AS viewer_is_mentioned,
-       EXISTS(
-         SELECT 1 FROM user_blocks ub
-         WHERE (ub.blocker_id = ? AND ub.blocked_id IN (p.author_id, c.author_id))
-            OR (ub.blocked_id = ? AND ub.blocker_id IN (p.author_id, c.author_id))
-       ) AS has_block
-     FROM posts p
-     LEFT JOIN comments c ON c.id = ? AND c.post_id = p.id
-     WHERE p.id = ?
-     LIMIT 1`,
-  )
-    .bind(user.id, user.id, user.id, user.id, user.id, commentId, postId)
-    .first<{
-      post_id: string;
-      post_author_id: string;
-      post_visibility?: string | null;
-      comment_id: string | null;
-      comment_author_id: string | null;
-      comment_content: string | null;
-      comment_hidden_by_author: number;
-      comment_likes_count: number;
-      already_liked: number;
-      viewer_follows_post_author: number;
-      viewer_is_mentioned: number;
-      has_block: number;
-    }>();
-
-  if (!row) {
-    return c.json({ error: '帖子不存在' }, 404);
-  }
-
-  if (
-    !canViewPostVisibility({
-      visibility: normalizePostVisibility(row.post_visibility),
-      postAuthorId: row.post_author_id,
-      viewerId: user.id,
-      viewerFollowsAuthor: Boolean(row.viewer_follows_post_author),
-      viewerIsMentioned: Boolean(row.viewer_is_mentioned),
-    })
-  ) {
-    return c.json({ error: '帖子不存在' }, 404);
-  }
-
-  if (!row.comment_id || !row.comment_author_id) {
-    return c.json({ error: '评论不存在' }, 404);
-  }
-
-  if (row.has_block) {
-    return c.json({ error: '由于隐私或安全限制，暂时无法点赞该评论' }, 403);
-  }
-
-  if (row.comment_hidden_by_author) {
-    return c.json({ error: '已隐藏的评论无法点赞' }, 403);
-  }
-
-  const alreadyLiked = Boolean(row.already_liked);
-  let liked = !alreadyLiked;
-  let likesCount = Number(row.comment_likes_count ?? 0);
-  const nowIso = new Date().toISOString();
-  const commentAuthorId = row.comment_author_id;
-
-  if (alreadyLiked) {
-    const delRes = await c.env.DB.prepare(
+const LIKE_COMMENT_TARGET_CONFIG = {
+  comment: {
+    notFoundError: '评论不存在',
+    blockedError: '由于隐私或安全限制，暂时无法点赞该评论',
+    hiddenError: '已隐藏的评论无法点赞',
+    deleteLikeSql:
       'DELETE FROM comment_likes WHERE comment_id = ? AND user_id = ?',
-    )
-      .bind(commentId, user.id)
-      .run();
-
-    if (delRes.meta.changes && delRes.meta.changes > 0) {
-      const updatedRow = await c.env.DB.prepare(
-        'UPDATE comments SET likes_count = MAX(0, likes_count - 1) WHERE id = ? RETURNING likes_count',
-      )
-        .bind(commentId)
-        .first<{ likes_count: number }>();
-      likesCount = Number(
-        updatedRow?.likes_count ?? Math.max(0, likesCount - 1),
-      );
-      if (commentAuthorId !== user.id) {
-        runInBackground(
-          c,
-          () =>
-            clearUnreadLikeNotification(c.env, {
-              recipientId: commentAuthorId,
-              actorId: user.id,
-              postId,
-              commentId,
-            }),
-          'comment-unlike-notification',
-        );
-      }
-    }
-    liked = false;
-  } else {
-    const insRes = await c.env.DB.prepare(
+    decrementLikesSql:
+      'UPDATE comments SET likes_count = MAX(0, likes_count - 1) WHERE id = ? RETURNING likes_count',
+    insertLikeSql:
       'INSERT OR IGNORE INTO comment_likes (comment_id, user_id, created_at) VALUES (?, ?, ?)',
-    )
-      .bind(commentId, user.id, nowIso)
-      .run();
+    incrementLikesSql:
+      'UPDATE comments SET likes_count = likes_count + 1 WHERE id = ? RETURNING likes_count',
+    unlikeNotificationTaskLabel: 'comment-unlike-notification',
+    likeNotificationTaskLabel: 'comment-like-notification',
+  },
+  reply: {
+    notFoundError: '回复不存在',
+    blockedError: '由于隐私或安全限制，暂时无法点赞该回复',
+    hiddenError: '已隐藏的回复无法点赞',
+    deleteLikeSql:
+      'DELETE FROM comment_reply_likes WHERE reply_id = ? AND user_id = ?',
+    decrementLikesSql:
+      'UPDATE comment_replies SET likes_count = MAX(0, likes_count - 1) WHERE id = ? RETURNING likes_count',
+    insertLikeSql:
+      'INSERT OR IGNORE INTO comment_reply_likes (reply_id, user_id, created_at) VALUES (?, ?, ?)',
+    incrementLikesSql:
+      'UPDATE comment_replies SET likes_count = likes_count + 1 WHERE id = ? RETURNING likes_count',
+    unlikeNotificationTaskLabel: 'reply-unlike-notification',
+    likeNotificationTaskLabel: 'reply-like-notification',
+  },
+} as const;
 
-    if (insRes.meta.changes && insRes.meta.changes > 0) {
-      const updatedRow = await c.env.DB.prepare(
-        'UPDATE comments SET likes_count = likes_count + 1 WHERE id = ? RETURNING likes_count',
-      )
-        .bind(commentId)
-        .first<{ likes_count: number }>();
-      likesCount = Number(updatedRow?.likes_count ?? likesCount + 1);
-      if (commentAuthorId !== user.id) {
-        const preview = ((row.comment_content ?? '').trim() || '[图片]').slice(
-          0,
-          80,
-        );
-        runInBackground(
-          c,
-          () =>
-            createOrUpdateNotification(c.env, {
-              recipientId: commentAuthorId,
-              actorId: user.id,
-              type: 'like',
-              postId,
-              commentId,
-              contentPreview: preview,
-            }),
-          'comment-like-notification',
-        );
-      }
-    }
-    liked = true;
-  }
-
-  return c.json({
-    ok: true,
-    liked,
-    likesCount,
-  });
-});
-
-postRoutes.post('/:id/comments/:commentId/replies/:replyId/like', async (c) => {
+async function toggleCommentTargetLike(
+  c: Context<AppEnv>,
+  targetType: 'comment' | 'reply',
+): Promise<Response> {
   const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录后再点赞' }, 401);
   }
 
-  const postId = c.req.param('id');
-  const commentId = c.req.param('commentId');
-  const replyId = c.req.param('replyId');
+  const config = LIKE_COMMENT_TARGET_CONFIG[targetType];
+  const postId = c.req.param('id') ?? '';
+  const commentId = c.req.param('commentId') ?? '';
+  const targetId =
+    targetType === 'reply' ? (c.req.param('replyId') ?? '') : commentId;
 
-  const row = await c.env.DB.prepare(
-    `SELECT
-       p.id AS post_id,
-       p.author_id AS post_author_id,
-       p.visibility AS post_visibility,
-       c.id AS comment_id,
-       c.author_id AS comment_author_id,
-       COALESCE(c.hidden_by_author, 0) AS comment_hidden_by_author,
-       r.id AS reply_id,
-       r.author_id AS reply_author_id,
-       r.content AS reply_content,
-       COALESCE(r.hidden_by_author, 0) AS reply_hidden_by_author,
-       COALESCE(r.likes_count, 0) AS reply_likes_count,
-       EXISTS(
-         SELECT 1 FROM comment_reply_likes crl
-         WHERE crl.reply_id = r.id AND crl.user_id = ?
-       ) AS already_liked,
-       CASE
-         WHEN p.visibility = 'followers' THEN EXISTS(
-           SELECT 1 FROM user_follows uf
-           WHERE uf.follower_id = ? AND uf.following_id = p.author_id
-         )
-         ELSE 0
-       END AS viewer_follows_post_author,
-       CASE
-         WHEN p.visibility = 'followers' THEN EXISTS(
-           SELECT 1 FROM post_mentions pm
-           WHERE pm.post_id = p.id AND pm.mentioned_user_id = ?
-         )
-         ELSE 0
-       END AS viewer_is_mentioned,
-       EXISTS(
-         SELECT 1 FROM user_blocks ub
-         WHERE (ub.blocker_id = ? AND ub.blocked_id IN (p.author_id, c.author_id, r.author_id))
-            OR (ub.blocked_id = ? AND ub.blocker_id IN (p.author_id, c.author_id, r.author_id))
-       ) AS has_block
-     FROM posts p
-     LEFT JOIN comments c ON c.id = ? AND c.post_id = p.id
-     LEFT JOIN comment_replies r ON r.id = ? AND r.comment_id = c.id AND r.post_id = p.id
-     WHERE p.id = ?
-     LIMIT 1`,
-  )
-    .bind(
-      user.id,
-      user.id,
-      user.id,
-      user.id,
-      user.id,
-      commentId,
-      replyId,
-      postId,
-    )
-    .first<{
-      post_id: string;
-      post_author_id: string;
-      post_visibility?: string | null;
-      comment_id: string | null;
-      comment_author_id: string | null;
-      comment_hidden_by_author: number;
-      reply_id: string | null;
-      reply_author_id: string | null;
-      reply_content: string | null;
-      reply_hidden_by_author: number;
-      reply_likes_count: number;
-      already_liked: number;
-      viewer_follows_post_author: number;
-      viewer_is_mentioned: number;
-      has_block: number;
-    }>();
+  const row =
+    targetType === 'comment'
+      ? await c.env.DB.prepare(
+          `SELECT
+             p.id AS post_id,
+             p.author_id AS post_author_id,
+             p.visibility AS post_visibility,
+             c.id AS target_id,
+             c.author_id AS target_author_id,
+             c.content AS target_content,
+             COALESCE(c.hidden_by_author, 0) AS comment_hidden_by_author,
+             COALESCE(c.likes_count, 0) AS target_likes_count,
+             EXISTS(
+               SELECT 1 FROM comment_likes cl
+               WHERE cl.comment_id = c.id AND cl.user_id = ?
+             ) AS already_liked,
+             CASE
+               WHEN p.visibility = 'followers' THEN EXISTS(
+                 SELECT 1 FROM user_follows uf
+                 WHERE uf.follower_id = ? AND uf.following_id = p.author_id
+               )
+               ELSE 0
+             END AS viewer_follows_post_author,
+             CASE
+               WHEN p.visibility = 'followers' THEN EXISTS(
+                 SELECT 1 FROM post_mentions pm
+                 WHERE pm.post_id = p.id AND pm.mentioned_user_id = ?
+               )
+               ELSE 0
+             END AS viewer_is_mentioned,
+             EXISTS(
+               SELECT 1 FROM user_blocks ub
+               WHERE (ub.blocker_id = ? AND ub.blocked_id IN (p.author_id, c.author_id))
+                  OR (ub.blocked_id = ? AND ub.blocker_id IN (p.author_id, c.author_id))
+             ) AS has_block
+           FROM posts p
+           LEFT JOIN comments c ON c.id = ? AND c.post_id = p.id
+           WHERE p.id = ?
+           LIMIT 1`,
+        )
+          .bind(user.id, user.id, user.id, user.id, user.id, commentId, postId)
+          .first<LikeCommentTargetRow>()
+      : await c.env.DB.prepare(
+          `SELECT
+             p.id AS post_id,
+             p.author_id AS post_author_id,
+             p.visibility AS post_visibility,
+             c.id AS parent_comment_id,
+             COALESCE(c.hidden_by_author, 0) AS comment_hidden_by_author,
+             r.id AS target_id,
+             r.author_id AS target_author_id,
+             r.content AS target_content,
+             COALESCE(r.hidden_by_author, 0) AS reply_hidden_by_author,
+             COALESCE(r.likes_count, 0) AS target_likes_count,
+             EXISTS(
+               SELECT 1 FROM comment_reply_likes crl
+               WHERE crl.reply_id = r.id AND crl.user_id = ?
+             ) AS already_liked,
+             CASE
+               WHEN p.visibility = 'followers' THEN EXISTS(
+                 SELECT 1 FROM user_follows uf
+                 WHERE uf.follower_id = ? AND uf.following_id = p.author_id
+               )
+               ELSE 0
+             END AS viewer_follows_post_author,
+             CASE
+               WHEN p.visibility = 'followers' THEN EXISTS(
+                 SELECT 1 FROM post_mentions pm
+                 WHERE pm.post_id = p.id AND pm.mentioned_user_id = ?
+               )
+               ELSE 0
+             END AS viewer_is_mentioned,
+             EXISTS(
+               SELECT 1 FROM user_blocks ub
+               WHERE (ub.blocker_id = ? AND ub.blocked_id IN (p.author_id, c.author_id, r.author_id))
+                  OR (ub.blocked_id = ? AND ub.blocker_id IN (p.author_id, c.author_id, r.author_id))
+             ) AS has_block
+           FROM posts p
+           LEFT JOIN comments c ON c.id = ? AND c.post_id = p.id
+           LEFT JOIN comment_replies r ON r.id = ? AND r.comment_id = c.id AND r.post_id = p.id
+           WHERE p.id = ?
+           LIMIT 1`,
+        )
+          .bind(
+            user.id,
+            user.id,
+            user.id,
+            user.id,
+            user.id,
+            commentId,
+            targetId,
+            postId,
+          )
+          .first<LikeCommentTargetRow>();
 
   if (!row) {
     return c.json({ error: '帖子不存在' }, 404);
@@ -8466,71 +8374,70 @@ postRoutes.post('/:id/comments/:commentId/replies/:replyId/like', async (c) => {
     return c.json({ error: '帖子不存在' }, 404);
   }
 
-  if (!row.comment_id || !row.reply_id || !row.reply_author_id) {
-    return c.json({ error: '回复不存在' }, 404);
+  if (
+    (targetType === 'reply' && !row.parent_comment_id) ||
+    !row.target_id ||
+    !row.target_author_id
+  ) {
+    return c.json({ error: config.notFoundError }, 404);
   }
 
   if (row.has_block) {
-    return c.json({ error: '由于隐私或安全限制，暂时无法点赞该回复' }, 403);
+    return c.json({ error: config.blockedError }, 403);
   }
 
-  if (row.comment_hidden_by_author || row.reply_hidden_by_author) {
-    return c.json({ error: '已隐藏的回复无法点赞' }, 403);
+  if (
+    row.comment_hidden_by_author ||
+    (targetType === 'reply' && row.reply_hidden_by_author)
+  ) {
+    return c.json({ error: config.hiddenError }, 403);
   }
 
   const alreadyLiked = Boolean(row.already_liked);
   let liked = !alreadyLiked;
-  let likesCount = Number(row.reply_likes_count ?? 0);
+  let likesCount = Number(row.target_likes_count ?? 0);
   const nowIso = new Date().toISOString();
-  const replyAuthorId = row.reply_author_id;
+  const targetAuthorId = row.target_author_id;
 
   if (alreadyLiked) {
-    const delRes = await c.env.DB.prepare(
-      'DELETE FROM comment_reply_likes WHERE reply_id = ? AND user_id = ?',
-    )
-      .bind(replyId, user.id)
+    const delRes = await c.env.DB.prepare(config.deleteLikeSql)
+      .bind(targetId, user.id)
       .run();
 
     if (delRes.meta.changes && delRes.meta.changes > 0) {
-      const updatedRow = await c.env.DB.prepare(
-        'UPDATE comment_replies SET likes_count = MAX(0, likes_count - 1) WHERE id = ? RETURNING likes_count',
-      )
-        .bind(replyId)
+      const updatedRow = await c.env.DB.prepare(config.decrementLikesSql)
+        .bind(targetId)
         .first<{ likes_count: number }>();
       likesCount = Number(
         updatedRow?.likes_count ?? Math.max(0, likesCount - 1),
       );
-      if (replyAuthorId !== user.id) {
+      if (targetAuthorId !== user.id) {
         runInBackground(
           c,
           () =>
             clearUnreadLikeNotification(c.env, {
-              recipientId: replyAuthorId,
+              recipientId: targetAuthorId,
               actorId: user.id,
               postId,
-              commentId: replyId,
+              commentId: targetId,
             }),
-          'reply-unlike-notification',
+          config.unlikeNotificationTaskLabel,
         );
       }
     }
     liked = false;
   } else {
-    const insRes = await c.env.DB.prepare(
-      'INSERT OR IGNORE INTO comment_reply_likes (reply_id, user_id, created_at) VALUES (?, ?, ?)',
-    )
-      .bind(replyId, user.id, nowIso)
+    const insRes = await c.env.DB.prepare(config.insertLikeSql)
+      .bind(targetId, user.id, nowIso)
       .run();
 
     if (insRes.meta.changes && insRes.meta.changes > 0) {
-      const updatedRow = await c.env.DB.prepare(
-        'UPDATE comment_replies SET likes_count = likes_count + 1 WHERE id = ? RETURNING likes_count',
-      )
-        .bind(replyId)
+      const updatedRow = await c.env.DB.prepare(config.incrementLikesSql)
+        .bind(targetId)
         .first<{ likes_count: number }>();
       likesCount = Number(updatedRow?.likes_count ?? likesCount + 1);
-      if (replyAuthorId !== user.id) {
-        const preview = ((row.reply_content ?? '').trim() || '[图片]').slice(
+      if (targetAuthorId !== user.id) {
+        const preview = ((row.target_content ?? '').trim() || '[图片]').slice(
           0,
           80,
         );
@@ -8538,14 +8445,14 @@ postRoutes.post('/:id/comments/:commentId/replies/:replyId/like', async (c) => {
           c,
           () =>
             createOrUpdateNotification(c.env, {
-              recipientId: replyAuthorId,
+              recipientId: targetAuthorId,
               actorId: user.id,
               type: 'like',
               postId,
-              commentId: replyId,
+              commentId: targetId,
               contentPreview: preview,
             }),
-          'reply-like-notification',
+          config.likeNotificationTaskLabel,
         );
       }
     }
@@ -8557,7 +8464,15 @@ postRoutes.post('/:id/comments/:commentId/replies/:replyId/like', async (c) => {
     liked,
     likesCount,
   });
-});
+}
+
+postRoutes.post('/:id/comments/:commentId/like', (c) =>
+  toggleCommentTargetLike(c, 'comment'),
+);
+
+postRoutes.post('/:id/comments/:commentId/replies/:replyId/like', (c) =>
+  toggleCommentTargetLike(c, 'reply'),
+);
 
 async function countHiddenItemsForPost(
   db: D1Database,
