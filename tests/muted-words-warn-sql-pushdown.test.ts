@@ -1075,6 +1075,8 @@ describe('Warn muted words SQL pushdown, hide/warn gating, EXPLAIN QUERY PLAN, a
     await seedWholeWordWarnRule(`${prefix}_ww_r_cpp`, 'c++');
     await seedWholeWordWarnRule(`${prefix}_ww_r_glob`, 'a*b[1]');
     await seedWholeWordWarnRule(`${prefix}_ww_r_cafe`, 'café');
+    await seedWholeWordWarnRule(`${prefix}_ww_r_ai_art`, 'ai绘画');
+    await seedWholeWordWarnRule(`${prefix}_ww_r_spoiler`, '剧透');
 
     const cases = [
       { id: `${prefix}_ww_p1`, content: 'concatenate strings', expected: [] },
@@ -1094,7 +1096,23 @@ describe('Warn muted words SQL pushdown, hide/warn gating, EXPLAIN QUERY PLAN, a
       },
       { id: `${prefix}_ww_p8`, content: 'expr axb1 done', expected: [] },
       { id: `${prefix}_ww_p9`, content: 'visit café!', expected: ['café'] },
-      { id: `${prefix}_ww_p10`, content: 'visit cafés!', expected: [] },
+      { id: `${prefix}_ww_p10`, content: 'visit cafés!', expected: ['café'] },
+      { id: `${prefix}_ww_p11`, content: 'visit xcafé!', expected: [] },
+      {
+        id: `${prefix}_ww_p12`,
+        content: '聊一下ai绘画怎么样',
+        expected: ['ai', 'ai绘画'],
+      },
+      {
+        id: `${prefix}_ww_p13`,
+        content: '聊一下email绘画怎么样',
+        expected: [],
+      },
+      {
+        id: `${prefix}_ww_p14`,
+        content: '这里有剧透注意',
+        expected: ['剧透'],
+      },
     ];
 
     for (const item of cases) {
