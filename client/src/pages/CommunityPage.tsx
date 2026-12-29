@@ -2118,7 +2118,10 @@ export function CommunityPage() {
         if (shouldSyncNotificationUnread(event)) {
           debouncedUnreadSync.schedule();
         }
-      } else if (event.type === 'notification:read') {
+      } else if (
+        event.type === 'notification:read' ||
+        event.type === 'notification:unread'
+      ) {
         debouncedUnreadSync.cancel();
         setNotificationsUnread(event.unreadCount);
       } else if (

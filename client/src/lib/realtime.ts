@@ -35,6 +35,13 @@ export type RealtimeEvent =
       category?: NotificationType;
     }
   | {
+      type: 'notification:unread';
+      unreadCount: number;
+      unreadByType?: UnreadByType;
+      ids?: string[];
+      groupKey?: string;
+    }
+  | {
       type: 'dm:new';
       message: DirectMessageItem & { conversationKey?: string };
       sender: {

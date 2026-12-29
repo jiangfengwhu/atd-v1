@@ -100,6 +100,12 @@ function parseGroupedParam(raw: string | undefined): boolean | null {
   return null;
 }
 
+function parseUnreadOnlyParam(raw: string | undefined): boolean | null {
+  if (raw === undefined || raw === 'false' || raw === '0') return false;
+  if (raw === 'true' || raw === '1') return true;
+  return null;
+}
+
 type NotificationSessionAuth =
   | ({ ok: true; nowIso: string } & Omit<
       Awaited<ReturnType<typeof getSessionUserForNotifications>>,
@@ -280,6 +286,51 @@ type NotificationReadPushExtra = {
   category?: NotificationType;
 };
 
+type NotificationUnreadPushExtra = {
+  ids?: string[];
+  groupKey?: string;
+};
+
+function resolveGroupKeyFromRequestBody(body: {
+  groupKey?: unknown;
+  type?: unknown;
+  postId?: unknown;
+  windowStart?: unknown;
+}): { ok: true; groupKey: string | null } | { ok: false } {
+  if (body.groupKey !== undefined) {
+    if (typeof body.groupKey !== 'string') {
+      return { ok: false };
+    }
+    return { ok: true, groupKey: body.groupKey.trim() };
+  }
+  if (
+    body.type !== undefined &&
+    (body.postId !== undefined || body.windowStart !== undefined)
+  ) {
+    if (
+      (body.type === 'like' ||
+        body.type === 'repost' ||
+        body.type === 'quote') &&
+      typeof body.postId === 'string' &&
+      body.postId.trim()
+    ) {
+      return { ok: true, groupKey: `${body.type}:${body.postId.trim()}` };
+    }
+    if (
+      body.type === 'follow' &&
+      typeof body.windowStart === 'string' &&
+      body.windowStart.trim().length >= 10
+    ) {
+      return {
+        ok: true,
+        groupKey: `follow:${body.windowStart.trim().slice(0, 10)}`,
+      };
+    }
+    return { ok: false };
+  }
+  return { ok: true, groupKey: null };
+}
+
 async function executeMarkReadAndRespond(
   c: Context<AppEnv>,
   params: {
@@ -313,6 +364,39 @@ async function executeMarkReadAndRespond(
   return c.json({ ok: true, unreadCount, unreadByType });
 }
 
+async function executeMarkUnreadAndRespond(
+  c: Context<AppEnv>,
+  params: {
+    userId: string;
+    updateStmt: D1PreparedStatement;
+    unreadStmt: D1PreparedStatement;
+    pushExtra: NotificationUnreadPushExtra;
+    backgroundTaskLabel: string;
+  },
+) {
+  const [, unreadRes] = await c.env.DB.batch([
+    params.updateStmt,
+    params.unreadStmt,
+  ]);
+  const unreadByType = mapUnreadByTypeRows(
+    unreadRes.results as UnreadByTypeRow[] | undefined,
+  );
+  const unreadCount = sumUnreadByType(unreadByType);
+  runInBackground(
+    c,
+    () =>
+      pushUserEvent(c.env, params.userId, {
+        type: 'notification:unread',
+        unreadCount,
+        unreadByType,
+        ...params.pushExtra,
+      }),
+    params.backgroundTaskLabel,
+  );
+
+  return c.json({ ok: true, unreadCount, unreadByType });
+}
+
 export const notificationRoutes = new Hono<AppEnv>();
 
 notificationRoutes.get('/', async (c) => {
@@ -323,14 +407,21 @@ notificationRoutes.get('/', async (c) => {
   const rawType = c.req.query('type');
   const type = rawType === undefined ? 'all' : rawType;
   const grouped = parseGroupedParam(c.req.query('grouped'));
+  const unreadOnly = parseUnreadOnlyParam(c.req.query('unreadOnly'));
   const pagination = parseNotificationPagination(c, 30);
 
-  if (!VALID_QUERY_TYPES.has(type) || grouped === null || !pagination) {
+  if (
+    !VALID_QUERY_TYPES.has(type) ||
+    grouped === null ||
+    unreadOnly === null ||
+    !pagination
+  ) {
     return c.json({ error: '通知查询参数无效' }, 400);
   }
   const { limit, offset } = pagination;
 
   const isFilteredQuery = type === 'filtered';
+  const effectiveUnreadOnly = unreadOnly && !isFilteredQuery;
   const useGrouped = grouped && !isFilteredQuery;
 
   const safetyParts = buildNotificationSafetyQueryParts(session);
@@ -339,7 +430,7 @@ notificationRoutes.get('/', async (c) => {
     : type === 'all'
       ? 'n.recipient_id = ? AND n.filtered_reason IS NULL'
       : 'n.recipient_id = ? AND n.type = ? AND n.filtered_reason IS NULL';
-  const whereSql = `${baseWhere} AND ${safetyParts.clausesSql}`;
+  const whereSql = `${baseWhere}${effectiveUnreadOnly ? ' AND n.is_read = 0' : ''} AND ${safetyParts.clausesSql}`;
   const filterBindings =
     isFilteredQuery || type === 'all'
       ? [user.id, ...safetyParts.params]
@@ -505,6 +596,7 @@ notificationRoutes.get('/', async (c) => {
     safetyClausesSql: safetyParts.clausesSql,
     safetyParams: safetyParts.params,
     hasMutedThreads,
+    unreadOnly: effectiveUnreadOnly,
   });
 
   const discoveredTotal = accumulator.orderedGroups.length;
@@ -651,34 +743,11 @@ notificationRoutes.post('/read', async (c) => {
   const unreadStmt = buildSessionUnreadByTypeStatement(c.env.DB, session);
 
   // Support group-level mark-as-read via `groupKey` or `{ type, postId, windowStart }`
-  let resolvedGroupKey: string | null = null;
-  if (body.groupKey !== undefined) {
-    if (typeof body.groupKey !== 'string') {
-      return c.json({ error: '通知分组参数无效' }, 400);
-    }
-    resolvedGroupKey = body.groupKey.trim();
-  } else if (
-    body.type !== undefined &&
-    (body.postId !== undefined || body.windowStart !== undefined)
-  ) {
-    if (
-      (body.type === 'like' ||
-        body.type === 'repost' ||
-        body.type === 'quote') &&
-      typeof body.postId === 'string' &&
-      body.postId.trim()
-    ) {
-      resolvedGroupKey = `${body.type}:${body.postId.trim()}`;
-    } else if (
-      body.type === 'follow' &&
-      typeof body.windowStart === 'string' &&
-      body.windowStart.trim().length >= 10
-    ) {
-      resolvedGroupKey = `follow:${body.windowStart.trim().slice(0, 10)}`;
-    } else {
-      return c.json({ error: '通知分组参数无效' }, 400);
-    }
+  const resolvedGroupResult = resolveGroupKeyFromRequestBody(body);
+  if (!resolvedGroupResult.ok) {
+    return c.json({ error: '通知分组参数无效' }, 400);
   }
+  const resolvedGroupKey = resolvedGroupResult.groupKey;
 
   if (resolvedGroupKey !== null) {
     const parsedGroup = parseNotificationGroupKey(resolvedGroupKey);
@@ -777,6 +846,92 @@ notificationRoutes.post('/read', async (c) => {
     unreadStmt,
     pushExtra: { ids: uniqueIds },
     backgroundTaskLabel: 'notifications-read-ids-push',
+  });
+});
+
+notificationRoutes.post('/unread', async (c) => {
+  const session = await requireNotificationSession(c);
+  if (!session.ok) return session.response;
+  const { user } = session;
+
+  const body = await c.req
+    .json<{
+      ids?: unknown;
+      type?: unknown;
+      groupKey?: unknown;
+      postId?: unknown;
+      windowStart?: unknown;
+    }>()
+    .catch(() => null);
+  if (!body || typeof body !== 'object') {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  const unreadStmt = buildSessionUnreadByTypeStatement(c.env.DB, session);
+
+  const resolvedGroupResult = resolveGroupKeyFromRequestBody(body);
+  if (!resolvedGroupResult.ok) {
+    return c.json({ error: '通知分组参数无效' }, 400);
+  }
+  const resolvedGroupKey = resolvedGroupResult.groupKey;
+
+  if (resolvedGroupKey !== null) {
+    const parsedGroup = parseNotificationGroupKey(resolvedGroupKey);
+    if (!parsedGroup) {
+      return c.json({ error: '通知分组参数无效' }, 400);
+    }
+
+    const groupWhere = buildGroupWhereClause(parsedGroup);
+    const updateStmt = c.env.DB.prepare(
+      `UPDATE notifications
+       SET is_read = 0
+       WHERE recipient_id = ? AND is_read = 1 AND filtered_reason IS NULL AND ${groupWhere.clause}`,
+    ).bind(user.id, ...groupWhere.params);
+
+    return executeMarkUnreadAndRespond(c, {
+      userId: user.id,
+      updateStmt,
+      unreadStmt,
+      pushExtra: {
+        groupKey: resolvedGroupKey,
+        ...(parsedGroup.kind === 'single'
+          ? { ids: [parsedGroup.notificationId] }
+          : {}),
+      },
+      backgroundTaskLabel: 'notifications-unread-group-push',
+    });
+  }
+
+  if (
+    !Array.isArray(body.ids) ||
+    body.ids.length < 1 ||
+    body.ids.length > 100
+  ) {
+    return c.json({ error: '请指定要标记未读的通知 ID 或分组' }, 400);
+  }
+
+  const cleanIds: string[] = [];
+  for (const item of body.ids) {
+    if (typeof item !== 'string' || !item.trim()) {
+      return c.json({ error: '通知 ID 格式无效' }, 400);
+    }
+    cleanIds.push(item.trim());
+  }
+  const uniqueIds = Array.from(new Set(cleanIds));
+  const placeholders = uniqueIds.map(() => '?').join(', ');
+
+  const updateStmt = c.env.DB.prepare(
+    `UPDATE notifications
+     SET is_read = 0
+     WHERE recipient_id = ? AND is_read = 1 AND filtered_reason IS NULL AND id IN (${placeholders})`,
+  ).bind(user.id, ...uniqueIds);
+
+  return executeMarkUnreadAndRespond(c, {
+    userId: user.id,
+    updateStmt,
+    unreadStmt,
+    pushExtra: { ids: uniqueIds },
+    backgroundTaskLabel: 'notifications-unread-ids-push',
   });
 });
 

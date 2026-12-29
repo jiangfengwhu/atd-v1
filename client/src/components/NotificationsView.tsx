@@ -7,11 +7,13 @@ import {
   CheckCheck,
   ChevronDown,
   ChevronUp,
+  CircleDot,
   Filter,
   Heart,
   History,
   Layers,
   Loader2,
+  Mail,
   MessageCircle,
   Pencil,
   Quote,
@@ -50,6 +52,7 @@ import type {
 import { ApiError } from '@/lib/apiClient';
 import {
   applyNotificationReadEvent,
+  applyNotificationUnreadEvent,
   formatGroupedActorsHeadline,
   getNotificationInlineActors,
   getNotificationItemKey,
@@ -63,6 +66,7 @@ import {
   listNotificationGroupActors,
   listNotifications,
   markNotificationsRead,
+  markNotificationsUnread,
 } from '@/lib/notificationsApi';
 import { realtimeClient } from '@/lib/realtime';
 import {
@@ -454,9 +458,11 @@ export interface NotificationListItemProps {
   localDecision?: 'approved' | 'rejected';
   requestBusyAction?: 'approve' | 'reject';
   isMutingThread: boolean;
+  isMarkingUnread?: boolean;
   onOpenNotification: (item: NotificationItem) => void;
   onToggleExpandGroup: (item: NotificationItem) => void;
   onMarkSingleRead: (item: NotificationItem) => Promise<boolean>;
+  onMarkSingleUnread?: (item: NotificationItem) => Promise<boolean>;
   onOpenUserProfile: (userId: string) => void;
   onMuteThread: (item: NotificationItem) => void;
   onFetchGroupActorsPage: (
@@ -485,9 +491,11 @@ export const NotificationListItem = React.memo(function NotificationListItem({
   localDecision,
   requestBusyAction,
   isMutingThread,
+  isMarkingUnread = false,
   onOpenNotification,
   onToggleExpandGroup,
   onMarkSingleRead,
+  onMarkSingleUnread,
   onOpenUserProfile,
   onMuteThread,
   onFetchGroupActorsPage,
@@ -574,6 +582,16 @@ export const NotificationListItem = React.memo(function NotificationListItem({
       onMuteThread(item);
     },
     [item, onMuteThread],
+  );
+
+  const handleMarkUnreadClick = React.useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (onMarkSingleUnread) {
+        void onMarkSingleUnread(item);
+      }
+    },
+    [item, onMarkSingleUnread],
   );
 
   const handleRetryGroupActors = React.useCallback(
@@ -763,25 +781,50 @@ export const NotificationListItem = React.memo(function NotificationListItem({
                 </span>
               </div>
               {!isFilteredItem &&
-                item.type !== 'follow' &&
-                item.type !== 'follow_request' &&
-                item.post && (
-                  <button
-                    type="button"
-                    disabled={isMutingThread}
-                    data-testid="notification-mute-thread-btn"
-                    aria-label="静音此对话"
-                    title="静音此对话通知"
-                    onClick={handleMuteThreadClick}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-                  >
-                    {isMutingThread ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <BellOff className="h-3 w-3" />
+                ((item.isRead && Boolean(onMarkSingleUnread)) ||
+                  (item.type !== 'follow' &&
+                    item.type !== 'follow_request' &&
+                    Boolean(item.post))) && (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {item.isRead && onMarkSingleUnread && (
+                      <button
+                        type="button"
+                        disabled={isMarkingUnread}
+                        data-testid="notification-mark-unread-btn"
+                        aria-label="标为未读"
+                        title="标为未读"
+                        onClick={handleMarkUnreadClick}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                      >
+                        {isMarkingUnread ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Mail className="h-3 w-3" />
+                        )}
+                        <span>标为未读</span>
+                      </button>
                     )}
-                    <span>静音此对话</span>
-                  </button>
+                    {item.type !== 'follow' &&
+                      item.type !== 'follow_request' &&
+                      item.post && (
+                        <button
+                          type="button"
+                          disabled={isMutingThread}
+                          data-testid="notification-mute-thread-btn"
+                          aria-label="静音此对话"
+                          title="静音此对话通知"
+                          onClick={handleMuteThreadClick}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                        >
+                          {isMutingThread ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <BellOff className="h-3 w-3" />
+                          )}
+                          <span>静音此对话</span>
+                        </button>
+                      )}
+                  </div>
                 )}
             </div>
 
@@ -1052,6 +1095,12 @@ export const NotificationsView = React.memo(function NotificationsView({
   onToast,
 }: NotificationsViewProps) {
   const [filter, setFilter] = React.useState<FilterType>('all');
+  const [unreadOnly, setUnreadOnly] = React.useState(false);
+  const unreadOnlyRef = React.useRef(unreadOnly);
+  unreadOnlyRef.current = unreadOnly;
+  const [markingUnreadKeys, setMarkingUnreadKeys] = React.useState<
+    Record<string, boolean>
+  >({});
   const [unreadCount, setUnreadCount] = React.useState(0);
   const [unreadByType, setUnreadByType] =
     React.useState<UnreadByType>(EMPTY_UNREAD_BY_TYPE);
@@ -1117,12 +1166,14 @@ export const NotificationsView = React.memo(function NotificationsView({
   }, []);
 
   const createNotificationsPageFetcher = React.useCallback(
-    (selectedFilter: FilterType) =>
+    (selectedFilter: FilterType, onlyUnread = false) =>
       async (offset: number, limit: number, isCurrent: () => boolean) => {
         const res = await listNotifications({
           type: selectedFilter,
           limit,
           offset,
+          unreadOnly:
+            onlyUnread && selectedFilter !== 'filtered' ? true : undefined,
         });
         if (isMountedRef.current && isCurrent()) {
           setUnreadCount(res.unreadCount);
@@ -1158,27 +1209,27 @@ export const NotificationsView = React.memo(function NotificationsView({
     initialLoading: true,
     getId: getNotificationItemKey,
     defaultErrorMessage: '加载通知失败，请稍后重试',
-    fetchPage: createNotificationsPageFetcher(filter),
+    fetchPage: createNotificationsPageFetcher(filter, unreadOnly),
   });
 
   const notificationsRef = React.useRef<NotificationItem[]>(notifications);
   notificationsRef.current = notifications;
 
   const loadNotifications = React.useCallback(
-    async (selectedFilter: FilterType) => {
+    async (selectedFilter: FilterType, onlyUnread = unreadOnlyRef.current) => {
       setActionError(null);
       notificationsRef.current = [];
       await loadInitialNotifications(
-        createNotificationsPageFetcher(selectedFilter),
+        createNotificationsPageFetcher(selectedFilter, onlyUnread),
       );
     },
     [createNotificationsPageFetcher, loadInitialNotifications],
   );
 
   const refreshNotificationsSilently = React.useCallback(
-    async (selectedFilter: FilterType) => {
+    async (selectedFilter: FilterType, onlyUnread = unreadOnlyRef.current) => {
       await refreshSilentNotifications(
-        createNotificationsPageFetcher(selectedFilter),
+        createNotificationsPageFetcher(selectedFilter, onlyUnread),
       );
     },
     [createNotificationsPageFetcher, refreshSilentNotifications],
@@ -1281,12 +1332,50 @@ export const NotificationsView = React.memo(function NotificationsView({
           event.groupKey ||
           (event.ids && event.ids.length > 0)
         ) {
-          const nextItems = applyNotificationReadEvent(
+          const updatedItems = applyNotificationReadEvent(
             notificationsRef.current,
             event,
           );
-          notificationsRef.current = nextItems;
-          setNotifications(nextItems);
+          if (unreadOnly && filter !== 'filtered') {
+            const remainingItems = updatedItems.filter((item) => !item.isRead);
+            const removedCount = updatedItems.length - remainingItems.length;
+            notificationsRef.current = remainingItems;
+            setNotifications(remainingItems);
+            if (removedCount > 0) {
+              setNotificationsTotal((prev) => Math.max(0, prev - removedCount));
+            }
+          } else {
+            notificationsRef.current = updatedItems;
+            setNotifications(updatedItems);
+          }
+        }
+      } else if (event.type === 'notification:unread') {
+        debouncedRefresh.cancel();
+        setUnreadCount(event.unreadCount);
+        if (event.unreadByType) {
+          setUnreadByType(event.unreadByType);
+        }
+        onUnreadUpdated(event.unreadCount);
+        if (event.groupKey) {
+          confirmedReadGroupKeysRef.current.delete(event.groupKey);
+        }
+        if (event.ids && event.ids.length > 0) {
+          for (const id of event.ids) {
+            confirmedReadIdsRef.current.delete(id);
+          }
+        }
+        if (event.groupKey || (event.ids && event.ids.length > 0)) {
+          const prevItems = notificationsRef.current;
+          const nextItems = applyNotificationUnreadEvent(prevItems, event);
+          const changed = nextItems.some(
+            (item, idx) => item !== prevItems[idx],
+          );
+          if (changed) {
+            notificationsRef.current = nextItems;
+            setNotifications(nextItems);
+          } else if (unreadOnly && filter !== 'filtered') {
+            debouncedRefresh.schedule();
+          }
         }
       }
     });
@@ -1296,6 +1385,7 @@ export const NotificationsView = React.memo(function NotificationsView({
     };
   }, [
     filter,
+    unreadOnly,
     onUnreadUpdated,
     refreshNotificationsSilently,
     setNotifications,
@@ -1405,7 +1495,24 @@ export const NotificationsView = React.memo(function NotificationsView({
   const handleSelectFilter = async (nextFilter: FilterType) => {
     setFilter(nextFilter);
     setExpandedGroups({});
-    await loadNotifications(nextFilter);
+    await loadNotifications(nextFilter, unreadOnlyRef.current);
+  };
+
+  const handleToggleUnreadOnly = async () => {
+    if (filter === 'filtered') return;
+    const nextUnreadOnly = !unreadOnly;
+    unreadOnlyRef.current = nextUnreadOnly;
+    setUnreadOnly(nextUnreadOnly);
+    setExpandedGroups({});
+    await loadNotifications(filter, nextUnreadOnly);
+  };
+
+  const handleShowAllNotifications = async () => {
+    if (!unreadOnly) return;
+    unreadOnlyRef.current = false;
+    setUnreadOnly(false);
+    setExpandedGroups({});
+    await loadNotifications(filter, false);
   };
 
   const handleMarkCategoryRead = async () => {
@@ -1426,11 +1533,23 @@ export const NotificationsView = React.memo(function NotificationsView({
       if (!isMountedRef.current) return;
       categoryReadVersionRef.current[targetCategory] =
         (categoryReadVersionRef.current[targetCategory] ?? 0) + 1;
-      setNotifications((prev) =>
-        prev.map((item) =>
-          item.type === targetCategory ? { ...item, isRead: true } : item,
-        ),
-      );
+      if (unreadOnlyRef.current) {
+        const remaining = notificationsRef.current.filter(
+          (item) => item.type !== targetCategory,
+        );
+        const removedCount = notificationsRef.current.length - remaining.length;
+        notificationsRef.current = remaining;
+        setNotifications(remaining);
+        if (removedCount > 0) {
+          setNotificationsTotal((prev) => Math.max(0, prev - removedCount));
+        }
+      } else {
+        setNotifications((prev) =>
+          prev.map((item) =>
+            item.type === targetCategory ? { ...item, isRead: true } : item,
+          ),
+        );
+      }
       setUnreadCount(res.unreadCount);
       setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
       onUnreadUpdated(res.unreadCount);
@@ -1452,9 +1571,15 @@ export const NotificationsView = React.memo(function NotificationsView({
       const res = await markNotificationsRead({ all: true });
       if (!isMountedRef.current) return;
       allReadVersionRef.current += 1;
-      setNotifications((prev) =>
-        prev.map((item) => ({ ...item, isRead: true })),
-      );
+      if (unreadOnlyRef.current && filter !== 'filtered') {
+        notificationsRef.current = [];
+        setNotifications([]);
+        setNotificationsTotal(0);
+      } else {
+        setNotifications((prev) =>
+          prev.map((item) => ({ ...item, isRead: true })),
+        );
+      }
       setUnreadCount(res.unreadCount);
       setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
       onUnreadUpdated(res.unreadCount);
@@ -1484,12 +1609,34 @@ export const NotificationsView = React.memo(function NotificationsView({
       confirmedReadIdsRef.current.delete(item.id);
       confirmedReadGroupKeysRef.current.delete(itemKey);
 
+      const removeFromList = unreadOnlyRef.current;
+      const prevIndex = removeFromList
+        ? notificationsRef.current.findIndex(
+            (n) => getNotificationItemKey(n) === itemKey,
+          )
+        : -1;
+      const removedItem =
+        removeFromList && prevIndex >= 0
+          ? notificationsRef.current[prevIndex]
+          : null;
+
       setActionError(null);
-      setNotifications((prev) =>
-        prev.map((n) =>
-          getNotificationItemKey(n) === itemKey ? { ...n, isRead: true } : n,
-        ),
-      );
+      if (removeFromList) {
+        const nextItems = notificationsRef.current.filter(
+          (n) => getNotificationItemKey(n) !== itemKey,
+        );
+        notificationsRef.current = nextItems;
+        setNotifications(nextItems);
+        if (removedItem) {
+          setNotificationsTotal((prev) => Math.max(0, prev - 1));
+        }
+      } else {
+        setNotifications((prev) =>
+          prev.map((n) =>
+            getNotificationItemKey(n) === itemKey ? { ...n, isRead: true } : n,
+          ),
+        );
+      }
 
       const useGroupRead =
         Boolean(item.groupKey) &&
@@ -1518,15 +1665,93 @@ export const NotificationsView = React.memo(function NotificationsView({
         if (wasConfirmedRead) {
           return true;
         }
-        setNotifications((prev) =>
-          prev.map((n) =>
-            getNotificationItemKey(n) === itemKey ? { ...n, isRead: false } : n,
-          ),
-        );
+        if (removeFromList && removedItem) {
+          setNotifications((prev) => {
+            if (prev.some((n) => getNotificationItemKey(n) === itemKey)) {
+              return prev;
+            }
+            const next = [...prev];
+            next.splice(Math.min(prevIndex, next.length), 0, removedItem);
+            notificationsRef.current = next;
+            return next;
+          });
+          setNotificationsTotal((prev) => prev + 1);
+        } else {
+          setNotifications((prev) =>
+            prev.map((n) =>
+              getNotificationItemKey(n) === itemKey
+                ? { ...n, isRead: false }
+                : n,
+            ),
+          );
+        }
         setActionError(err instanceof ApiError ? err.message : '标记已读失败');
         return false;
       } finally {
         markingIdsRef.current.delete(itemKey);
+      }
+    },
+    [filter, onUnreadUpdated, setNotifications, setNotificationsTotal],
+  );
+
+  const markSingleNotificationUnread = React.useCallback(
+    async (item: NotificationItem): Promise<boolean> => {
+      if (filter === 'filtered' || item.filteredReason || !item.isRead) {
+        return false;
+      }
+      const itemKey = getNotificationItemKey(item);
+      if (markingIdsRef.current.has(itemKey)) return false;
+
+      markingIdsRef.current.add(itemKey);
+      setMarkingUnreadKeys((prev) => ({ ...prev, [itemKey]: true }));
+      setActionError(null);
+
+      setNotifications((prev) => {
+        const next = prev.map((n) =>
+          getNotificationItemKey(n) === itemKey ? { ...n, isRead: false } : n,
+        );
+        notificationsRef.current = next;
+        return next;
+      });
+
+      const useGroupUnread =
+        Boolean(item.groupKey) &&
+        (isGroupedNotificationCard(item) || (item.notificationCount ?? 1) > 1);
+
+      try {
+        const res = await markNotificationsUnread(
+          useGroupUnread && item.groupKey
+            ? { groupKey: item.groupKey }
+            : { ids: [item.id] },
+        );
+        if (isMountedRef.current) {
+          confirmedReadIdsRef.current.delete(item.id);
+          confirmedReadGroupKeysRef.current.delete(itemKey);
+          setUnreadCount(res.unreadCount);
+          if (res.unreadByType) setUnreadByType(res.unreadByType);
+          onUnreadUpdated(res.unreadCount);
+        }
+        return true;
+      } catch (err) {
+        if (!isMountedRef.current) return false;
+        setNotifications((prev) => {
+          const next = prev.map((n) =>
+            getNotificationItemKey(n) === itemKey ? { ...n, isRead: true } : n,
+          );
+          notificationsRef.current = next;
+          return next;
+        });
+        setActionError(err instanceof ApiError ? err.message : '标记未读失败');
+        return false;
+      } finally {
+        markingIdsRef.current.delete(itemKey);
+        if (isMountedRef.current) {
+          setMarkingUnreadKeys((prev) => {
+            if (!(itemKey in prev)) return prev;
+            const { [itemKey]: _removed, ...rest } = prev;
+            return rest;
+          });
+        }
       }
     },
     [filter, onUnreadUpdated, setNotifications],
@@ -1683,18 +1908,31 @@ export const NotificationsView = React.memo(function NotificationsView({
           ...prev,
           [requesterId]: nextStatus,
         }));
-        setNotifications((prev) =>
-          prev.map((n) =>
-            n.type === 'follow_request' && n.actor.id === requesterId
-              ? {
-                  ...n,
-                  isRead: true,
-                  followRequestStatus:
-                    decision === 'approve' ? 'approved' : 'resolved',
-                }
-              : n,
-          ),
-        );
+        if (unreadOnlyRef.current && filter !== 'filtered') {
+          const remaining = notificationsRef.current.filter(
+            (n) => !(n.type === 'follow_request' && n.actor.id === requesterId),
+          );
+          const removedCount =
+            notificationsRef.current.length - remaining.length;
+          notificationsRef.current = remaining;
+          setNotifications(remaining);
+          if (removedCount > 0) {
+            setNotificationsTotal((prev) => Math.max(0, prev - removedCount));
+          }
+        } else {
+          setNotifications((prev) =>
+            prev.map((n) =>
+              n.type === 'follow_request' && n.actor.id === requesterId
+                ? {
+                    ...n,
+                    isRead: true,
+                    followRequestStatus:
+                      decision === 'approve' ? 'approved' : 'resolved',
+                  }
+                : n,
+            ),
+          );
+        }
         setUnreadCount(res.unreadCount);
         setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
         onUnreadUpdated(res.unreadCount);
@@ -1733,7 +1971,7 @@ export const NotificationsView = React.memo(function NotificationsView({
         }
       }
     },
-    [onToast, onUnreadUpdated, setNotifications],
+    [filter, onToast, onUnreadUpdated, setNotifications, setNotificationsTotal],
   );
 
   const runFilteredNotificationAction = React.useCallback(
@@ -1963,6 +2201,18 @@ export const NotificationsView = React.memo(function NotificationsView({
         <div className="flex flex-wrap items-center gap-2">
           {filter !== 'filtered' && (
             <>
+              <Button
+                type="button"
+                variant={unreadOnly ? 'default' : 'outline'}
+                size="sm"
+                aria-pressed={unreadOnly}
+                data-testid="notifications-unread-only-toggle"
+                onClick={handleToggleUnreadOnly}
+                className="h-9 rounded-full px-4 text-xs font-semibold"
+              >
+                <CircleDot className="h-3.5 w-3.5" />
+                仅看未读
+              </Button>
               {filter !== 'all' && getTabUnreadCount(filter) > 0 && (
                 <Button
                   type="button"
@@ -2150,16 +2400,39 @@ export const NotificationsView = React.memo(function NotificationsView({
           </Button>
         </Banner>
       ) : notifications.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
+        <div
+          data-testid={
+            unreadOnly && filter !== 'filtered'
+              ? 'notifications-unread-empty'
+              : undefined
+          }
+          className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center"
+        >
           <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-muted text-ink-muted">
             <Bell className="h-6 w-6" />
           </div>
           <h2 className="mt-4 text-base font-bold text-ink-primary">
-            {EMPTY_STATE_BY_FILTER[filter].title}
+            {unreadOnly && filter !== 'filtered'
+              ? '暂无未读通知'
+              : EMPTY_STATE_BY_FILTER[filter].title}
           </h2>
           <p className="mt-1 text-xs text-ink-muted">
-            {EMPTY_STATE_BY_FILTER[filter].description}
+            {unreadOnly && filter !== 'filtered'
+              ? '所有提醒都已处理完毕，可切换回全部通知查看历史互动'
+              : EMPTY_STATE_BY_FILTER[filter].description}
           </p>
+          {unreadOnly && filter !== 'filtered' && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="notifications-show-all-btn"
+              onClick={() => void handleShowAllNotifications()}
+              className="mt-4 h-9 rounded-full px-4 text-xs font-semibold"
+            >
+              查看全部通知
+            </Button>
+          )}
         </div>
       ) : (
         <div>
@@ -2185,9 +2458,11 @@ export const NotificationsView = React.memo(function NotificationsView({
                   localDecision={requestDecisions[item.actor.id]}
                   requestBusyAction={requestActionBusyIds[item.actor.id]}
                   isMutingThread={mutingThreadId === item.id}
+                  isMarkingUnread={Boolean(markingUnreadKeys[itemKey])}
                   onOpenNotification={handleOpenNotification}
                   onToggleExpandGroup={toggleExpandGroup}
                   onMarkSingleRead={markSingleNotificationRead}
+                  onMarkSingleUnread={markSingleNotificationUnread}
                   onOpenUserProfile={onOpenUserProfile}
                   onMuteThread={handleMuteThreadFromNotification}
                   onFetchGroupActorsPage={fetchGroupActorsPage}

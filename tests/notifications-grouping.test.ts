@@ -10,6 +10,7 @@ import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import {
   applyNotificationReadEvent,
+  applyNotificationUnreadEvent,
   computeClientNotificationGroupKey,
   formatGroupedActorsHeadline,
   getNotificationItemKey,
@@ -934,5 +935,358 @@ describe('Grouped notifications API, actor expansion, groupKey mark-read, and cl
     );
     assert.equal(computeClientNotificationGroupKey(normalLike), 'like:post-99');
     assert.equal(getNotificationItemKey(normalLike), 'like:post-99');
+  });
+
+  it('filters unread notifications with unreadOnly=1 in grouped and ungrouped modes and rejects invalid values', async () => {
+    await clearRecipientNotifications();
+    realtime.clear();
+
+    const readCommentId = `${prefix}_uo_c_read`;
+    const unreadCommentId = `${prefix}_uo_c_unread`;
+    const readLikeIds = [`${prefix}_uo_l_read_1`, `${prefix}_uo_l_read_2`];
+    const unreadLikeIds = [
+      `${prefix}_uo_l_unread_1`,
+      `${prefix}_uo_l_unread_2`,
+      `${prefix}_uo_l_unread_3`,
+    ];
+    const readRepostId = `${prefix}_uo_r_read`;
+    const filteredReadId = `${prefix}_uo_f_read`;
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'comment', ?, NULL, '已读评论', 1, '2026-07-10T10:01:00.000Z')`,
+        )
+        .bind(readCommentId, recipientId, actorIds[0], hotPostId),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'comment', ?, NULL, '未读评论', 0, '2026-07-10T10:02:00.000Z')`,
+        )
+        .bind(unreadCommentId, recipientId, actorIds[1], hotPostId),
+      ...readLikeIds.map((id, idx) =>
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+             VALUES (?, ?, ?, 'like', ?, NULL, '热门测试动态正文', 1, ?)`,
+          )
+          .bind(
+            id,
+            recipientId,
+            actorIds[10 + idx],
+            hotPostId,
+            `2026-07-10T10:03:0${idx}.000Z`,
+          ),
+      ),
+      ...unreadLikeIds.map((id, idx) =>
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+             VALUES (?, ?, ?, 'like', ?, NULL, '热门测试动态正文', 0, ?)`,
+          )
+          .bind(
+            id,
+            recipientId,
+            actorIds[20 + idx],
+            hotPostId,
+            `2026-07-10T10:04:0${idx}.000Z`,
+          ),
+      ),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'repost', ?, NULL, '热门测试动态正文', 1, '2026-07-10T10:05:00.000Z')`,
+        )
+        .bind(readRepostId, recipientId, actorIds[30], hotPostId),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at, filtered_reason)
+           VALUES (?, ?, ?, 'comment', ?, NULL, '已过滤已读评论', 1, '2026-07-10T10:06:00.000Z', 'not_following')`,
+        )
+        .bind(filteredReadId, recipientId, actorIds[31], hotPostId),
+    ]);
+
+    // Invalid unreadOnly parameter -> 400
+    const invalidRes = await req('/api/notifications?unreadOnly=maybe');
+    assert.equal(invalidRes.status, 400);
+
+    // Grouped mode with unreadOnly=1: excludes fully-read repost & read comment,
+    // and only aggregates the 3 unread likes in the hotPostId like group
+    const groupedUnreadRes = await req(
+      '/api/notifications?type=all&grouped=true&unreadOnly=1',
+    );
+    assert.equal(groupedUnreadRes.status, 200);
+    const groupedUnreadData = (await groupedUnreadRes.json()) as {
+      notifications: GroupedNotifResponseItem[];
+      total: number;
+      unreadCount: number;
+      unreadByType: UnreadByType;
+    };
+    assert.equal(groupedUnreadData.total, 2);
+    assert.equal(groupedUnreadData.unreadCount, 4);
+    assert.equal(groupedUnreadData.unreadByType.like, 3);
+    assert.equal(groupedUnreadData.unreadByType.comment, 1);
+    assert.equal(groupedUnreadData.notifications.length, 2);
+    for (const item of groupedUnreadData.notifications) {
+      assert.equal(item.isRead, false);
+    }
+    const unreadLikeGroup = groupedUnreadData.notifications.find(
+      (n) => n.groupKey === `like:${hotPostId}`,
+    );
+    assert.ok(unreadLikeGroup);
+    assert.equal(unreadLikeGroup.actorCount, 3);
+    assert.equal(unreadLikeGroup.notificationCount, 3);
+
+    // Ungrouped mode with unreadOnly=true
+    const ungroupedUnreadRes = await req(
+      '/api/notifications?type=all&grouped=false&unreadOnly=true',
+    );
+    assert.equal(ungroupedUnreadRes.status, 200);
+    const ungroupedUnreadData = (await ungroupedUnreadRes.json()) as {
+      notifications: GroupedNotifResponseItem[];
+      total: number;
+    };
+    assert.equal(ungroupedUnreadData.total, 4);
+    assert.equal(ungroupedUnreadData.notifications.length, 4);
+    assert.ok(ungroupedUnreadData.notifications.every((n) => !n.isRead));
+
+    // Category filter combined with unreadOnly=1
+    const commentUnreadRes = await req(
+      '/api/notifications?type=comment&grouped=true&unreadOnly=1',
+    );
+    assert.equal(commentUnreadRes.status, 200);
+    const commentUnreadData = (await commentUnreadRes.json()) as {
+      notifications: GroupedNotifResponseItem[];
+      total: number;
+    };
+    assert.equal(commentUnreadData.total, 1);
+    assert.equal(commentUnreadData.notifications[0]?.id, unreadCommentId);
+
+    // Filtered inbox ignores unreadOnly=1 so isolated notifications remain visible
+    const filteredRes = await req(
+      '/api/notifications?type=filtered&unreadOnly=1',
+    );
+    assert.equal(filteredRes.status, 200);
+    const filteredData = (await filteredRes.json()) as {
+      notifications: GroupedNotifResponseItem[];
+      total: number;
+    };
+    assert.equal(filteredData.total, 1);
+    assert.equal(filteredData.notifications[0]?.id, filteredReadId);
+  });
+
+  it('marks notifications unread via POST /api/notifications/unread (ids & groupKey), isolates users and filtered items, and pushes notification:unread', async () => {
+    await clearRecipientNotifications();
+    realtime.clear();
+
+    const otherUserId = actorIds[0];
+    const readCommentId = `${prefix}_mu_comment_1`;
+    const readLikeIds = [`${prefix}_mu_like_1`, `${prefix}_mu_like_2`];
+    const otherUserNotifId = `${prefix}_mu_other_user`;
+    const filteredReadNotifId = `${prefix}_mu_filtered_read`;
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'comment', ?, NULL, '可标未读评论', 1, '2026-07-10T11:00:00.000Z')`,
+        )
+        .bind(readCommentId, recipientId, actorIds[1], hotPostId),
+      ...readLikeIds.map((id, idx) =>
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+             VALUES (?, ?, ?, 'like', ?, NULL, '热门测试动态正文', 1, ?)`,
+          )
+          .bind(
+            id,
+            recipientId,
+            actorIds[2 + idx],
+            hotPostId,
+            `2026-07-10T11:01:0${idx}.000Z`,
+          ),
+      ),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'comment', ?, NULL, '他人通知', 1, '2026-07-10T11:02:00.000Z')`,
+        )
+        .bind(otherUserNotifId, otherUserId, actorIds[4], hotPostId),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at, filtered_reason)
+           VALUES (?, ?, ?, 'comment', ?, NULL, '已过滤通知', 1, '2026-07-10T11:03:00.000Z', 'not_following')`,
+        )
+        .bind(filteredReadNotifId, recipientId, actorIds[5], hotPostId),
+    ]);
+
+    try {
+      // Validation errors -> 400
+      assert.equal(
+        (await req('/api/notifications/unread', { method: 'POST', body: {} }))
+          .status,
+        400,
+      );
+      assert.equal(
+        (
+          await req('/api/notifications/unread', {
+            method: 'POST',
+            body: { ids: [] },
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await req('/api/notifications/unread', {
+            method: 'POST',
+            body: { groupKey: 'bad:key' },
+          })
+        ).status,
+        400,
+      );
+
+      // Mark single notification unread by ids (including cross-user & filtered IDs that must be ignored)
+      const byIdsRes = await req('/api/notifications/unread', {
+        method: 'POST',
+        body: {
+          ids: [readCommentId, otherUserNotifId, filteredReadNotifId],
+        },
+      });
+      assert.equal(byIdsRes.status, 200);
+      const byIdsData = (await byIdsRes.json()) as {
+        ok: true;
+        unreadCount: number;
+        unreadByType: UnreadByType;
+      };
+      assert.equal(byIdsData.ok, true);
+      assert.equal(byIdsData.unreadCount, 1);
+      assert.equal(byIdsData.unreadByType.comment, 1);
+
+      // Verify cross-user & filtered rows remain is_read = 1
+      const isolatedRows = await db
+        .prepare('SELECT id, is_read FROM notifications WHERE id IN (?, ?)')
+        .bind(otherUserNotifId, filteredReadNotifId)
+        .all<{ id: string; is_read: number }>();
+      for (const row of isolatedRows.results ?? []) {
+        assert.equal(row.is_read, 1);
+      }
+
+      // Verify realtime notification:unread event pushed for ids
+      const idsEvent = realtime.pushedEvents.find(
+        (e) =>
+          e.userId === recipientId &&
+          (e.payload as { type?: string }).type === 'notification:unread',
+      );
+      assert.ok(idsEvent);
+      assert.equal(
+        (idsEvent.payload as { unreadCount?: number }).unreadCount,
+        1,
+      );
+      assert.deepEqual((idsEvent.payload as { ids?: string[] }).ids, [
+        readCommentId,
+        otherUserNotifId,
+        filteredReadNotifId,
+      ]);
+
+      // Idempotent repeat call keeps unreadCount accurate
+      const repeatRes = await req('/api/notifications/unread', {
+        method: 'POST',
+        body: { ids: [readCommentId] },
+      });
+      assert.equal(repeatRes.status, 200);
+      const repeatData = (await repeatRes.json()) as { unreadCount: number };
+      assert.equal(repeatData.unreadCount, 1);
+
+      // Mark grouped likes unread by groupKey
+      realtime.clear();
+      const groupKey = `like:${hotPostId}`;
+      const byGroupRes = await req('/api/notifications/unread', {
+        method: 'POST',
+        body: { groupKey },
+      });
+      assert.equal(byGroupRes.status, 200);
+      const byGroupData = (await byGroupRes.json()) as {
+        ok: true;
+        unreadCount: number;
+        unreadByType: UnreadByType;
+      };
+      assert.equal(byGroupData.unreadCount, 3);
+      assert.equal(byGroupData.unreadByType.like, 2);
+      assert.equal(byGroupData.unreadByType.comment, 1);
+
+      const groupEvent = realtime.pushedEvents.find(
+        (e) =>
+          e.userId === recipientId &&
+          (e.payload as { type?: string }).type === 'notification:unread' &&
+          (e.payload as { groupKey?: string }).groupKey === groupKey,
+      );
+      assert.ok(groupEvent);
+      assert.equal(
+        (groupEvent.payload as { unreadCount?: number }).unreadCount,
+        3,
+      );
+    } finally {
+      await db
+        .prepare('DELETE FROM notifications WHERE id = ?')
+        .bind(otherUserNotifId)
+        .run();
+    }
+  });
+
+  it('applies notification:unread events by groupKey and ids on client', () => {
+    const items: NotificationItemLike[] = [
+      {
+        id: 'n-like-2',
+        groupKey: 'like:post-1',
+        type: 'like',
+        isRead: true,
+        contentPreview: '测试',
+        createdAt: '2026-07-10T10:05:00.000Z',
+        actorCount: 2,
+        notificationCount: 2,
+        notificationIds: ['n-like-2', 'n-like-1'],
+        actor: { id: 'u2', nickname: '用户B', avatarSeed: 's2', avatarUrl: '' },
+        post: { id: 'post-1' },
+      },
+      {
+        id: 'n-comment-1',
+        groupKey: 'single:n-comment-1',
+        type: 'comment',
+        isRead: true,
+        contentPreview: '评论内容',
+        createdAt: '2026-07-10T10:04:00.000Z',
+        actor: { id: 'u3', nickname: '用户C', avatarSeed: 's3', avatarUrl: '' },
+        post: { id: 'post-1' },
+      },
+    ];
+
+    // By groupKey
+    const afterGroupUnread = applyNotificationUnreadEvent(items, {
+      groupKey: 'like:post-1',
+    });
+    assert.equal(afterGroupUnread[0]?.isRead, false);
+    assert.equal(afterGroupUnread[1]?.isRead, true);
+
+    // By direct id
+    const afterIdUnread = applyNotificationUnreadEvent(items, {
+      ids: ['n-comment-1'],
+    });
+    assert.equal(afterIdUnread[0]?.isRead, true);
+    assert.equal(afterIdUnread[1]?.isRead, false);
+
+    // By member id inside grouped notificationIds
+    const afterMemberIdUnread = applyNotificationUnreadEvent(items, {
+      ids: ['n-like-1'],
+    });
+    assert.equal(afterMemberIdUnread[0]?.isRead, false);
+    assert.equal(afterMemberIdUnread[1]?.isRead, true);
+
+    // No-op when already unread returns same object reference
+    const alreadyUnread = applyNotificationUnreadEvent(afterGroupUnread, {
+      groupKey: 'like:post-1',
+    });
+    assert.strictEqual(alreadyUnread[0], afterGroupUnread[0]);
   });
 });
