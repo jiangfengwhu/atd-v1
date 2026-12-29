@@ -36,6 +36,7 @@ export interface NotificationItemLike {
   notificationIds?: string[];
   hasMoreActors?: boolean;
   post: { id: string } | null;
+  commentId?: string | null;
 }
 
 export const FOLLOW_REQUEST_APPROVED_PREVIEW = '通过了你的关注申请';
@@ -49,6 +50,7 @@ export function computeClientNotificationGroupKey(
     | 'groupKey'
     | 'type'
     | 'post'
+    | 'commentId'
     | 'contentPreview'
     | 'createdAt'
     | 'filteredReason'
@@ -56,6 +58,9 @@ export function computeClientNotificationGroupKey(
 ): string {
   if (item.filteredReason) return `single:${item.id}`;
   if (item.groupKey) return item.groupKey;
+  if (item.type === 'like' && item.post?.id && item.commentId) {
+    return `comment_like:${item.post.id}:${item.commentId}`;
+  }
   if (
     (item.type === 'like' || item.type === 'repost' || item.type === 'quote') &&
     item.post?.id

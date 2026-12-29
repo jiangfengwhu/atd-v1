@@ -72,7 +72,19 @@ function buildGroupWhereClause(
   tableAlias = '',
 ): { clause: string; params: string[] } {
   const col = (name: string) => (tableAlias ? `${tableAlias}.${name}` : name);
+  if (parsed.kind === 'comment_like') {
+    return {
+      clause: `${col('type')} = 'like' AND ${col('post_id')} = ? AND ${col('comment_id')} = ?`,
+      params: [parsed.postId, parsed.commentId],
+    };
+  }
   if (parsed.kind === 'post') {
+    if (parsed.type === 'like') {
+      return {
+        clause: `${col('type')} = 'like' AND ${col('post_id')} = ? AND ${col('comment_id')} IS NULL`,
+        params: [parsed.postId],
+      };
+    }
     return {
       clause: `${col('type')} = ? AND ${col('post_id')} = ?`,
       params: [parsed.type, parsed.postId],

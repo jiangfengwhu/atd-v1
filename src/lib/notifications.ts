@@ -442,6 +442,8 @@ export const GROUPED_NOTIFICATION_IDS_LIMIT = 20;
  * - comment / mention / follow_request / approved follow -> `single:<id>`
  */
 export const NOTIFICATION_GROUP_KEY_SQL = `CASE
+  WHEN n.type = 'like' AND n.post_id IS NOT NULL AND n.comment_id IS NOT NULL
+    THEN 'comment_like:' || n.post_id || ':' || n.comment_id
   WHEN n.type IN ('like', 'repost', 'quote') AND n.post_id IS NOT NULL
     THEN n.type || ':' || n.post_id
   WHEN n.type = 'follow' AND n.content_preview != '${FOLLOW_REQUEST_APPROVED_PREVIEW}'
@@ -454,6 +456,12 @@ export type ParsedNotificationGroupKey =
       kind: 'post';
       type: 'like' | 'repost' | 'quote';
       postId: string;
+    }
+  | {
+      kind: 'comment_like';
+      type: 'like';
+      postId: string;
+      commentId: string;
     }
   | {
       kind: 'follow_window';
@@ -497,9 +505,13 @@ export function buildNotificationGroupKey(params: {
   id: string;
   type: NotificationType;
   postId?: string | null;
+  commentId?: string | null;
   contentPreview?: string | null;
   createdAt: string;
 }): string {
+  if (params.type === 'like' && params.postId && params.commentId) {
+    return `comment_like:${params.postId}:${params.commentId}`;
+  }
   if (
     (params.type === 'like' ||
       params.type === 'repost' ||
@@ -531,6 +543,17 @@ export function parseNotificationGroupKey(
   const value = trimmed.slice(sepIndex + 1);
   if (!value) return null;
 
+  if (prefix === 'comment_like') {
+    const commentSepIndex = value.lastIndexOf(':');
+    if (commentSepIndex > 0 && commentSepIndex < value.length - 1) {
+      const postId = value.slice(0, commentSepIndex);
+      const commentId = value.slice(commentSepIndex + 1);
+      if (postId && commentId) {
+        return { kind: 'comment_like', type: 'like', postId, commentId };
+      }
+    }
+    return null;
+  }
   if (prefix === 'like' || prefix === 'repost' || prefix === 'quote') {
     return { kind: 'post', type: prefix, postId: value };
   }
@@ -607,7 +630,7 @@ export function serializeNotification(row: NotificationRow) {
       })
     : null;
   const isPostDerivedPreview =
-    row.type === 'like' ||
+    (row.type === 'like' && !row.comment_id) ||
     row.type === 'repost' ||
     row.type === 'quote' ||
     row.type === 'new_post' ||
@@ -634,6 +657,7 @@ export function serializeNotification(row: NotificationRow) {
         id: row.id,
         type: row.type,
         postId: row.post_id,
+        commentId: row.comment_id,
         contentPreview: row.content_preview,
         createdAt: row.created_at,
       });
@@ -841,6 +865,7 @@ export function accumulateGroupedNotificationRows(
       id: row.id,
       type: row.type,
       postId: row.post_id,
+      commentId: row.comment_id,
       contentPreview: row.content_preview,
       createdAt: row.created_at,
     });
@@ -1905,10 +1930,22 @@ export async function createOrUpdateNotification(
   }
 
   let existingUnreadIndex: number | null = null;
-  if (
-    (type === 'like' || type === 'repost' || type === 'post_edit') &&
-    postId
-  ) {
+  if (type === 'like' && postId) {
+    existingUnreadIndex = precheckStatements.length;
+    precheckStatements.push(
+      commentId
+        ? env.DB.prepare(
+            `SELECT id FROM notifications
+               WHERE recipient_id = ? AND actor_id = ? AND type = ? AND post_id = ? AND comment_id = ? AND is_read = 0
+               LIMIT 1`,
+          ).bind(recipientId, actorId, type, postId, commentId)
+        : env.DB.prepare(
+            `SELECT id FROM notifications
+               WHERE recipient_id = ? AND actor_id = ? AND type = ? AND post_id = ? AND comment_id IS NULL AND is_read = 0
+               LIMIT 1`,
+          ).bind(recipientId, actorId, type, postId),
+    );
+  } else if ((type === 'repost' || type === 'post_edit') && postId) {
     existingUnreadIndex = precheckStatements.length;
     precheckStatements.push(
       env.DB.prepare(
@@ -3563,19 +3600,38 @@ async function clearUnreadNotificationByCondition(
     actorId: string;
     type: 'like' | 'repost' | 'follow' | 'follow_request';
     postId?: string;
+    commentId?: string | null;
   },
 ): Promise<void> {
   if (params.recipientId === params.actorId) return;
-  const stmt =
-    params.postId !== undefined
+  let stmt: D1PreparedStatement;
+  if (params.type === 'like' && params.postId !== undefined) {
+    stmt = params.commentId
       ? env.DB.prepare(
           `DELETE FROM notifications
-     WHERE recipient_id = ? AND actor_id = ? AND type = ? AND post_id = ? AND is_read = 0`,
-        ).bind(params.recipientId, params.actorId, params.type, params.postId)
+     WHERE recipient_id = ? AND actor_id = ? AND type = ? AND post_id = ? AND comment_id = ? AND is_read = 0`,
+        ).bind(
+          params.recipientId,
+          params.actorId,
+          params.type,
+          params.postId,
+          params.commentId,
+        )
       : env.DB.prepare(
           `DELETE FROM notifications
+     WHERE recipient_id = ? AND actor_id = ? AND type = ? AND post_id = ? AND comment_id IS NULL AND is_read = 0`,
+        ).bind(params.recipientId, params.actorId, params.type, params.postId);
+  } else if (params.postId !== undefined) {
+    stmt = env.DB.prepare(
+      `DELETE FROM notifications
+     WHERE recipient_id = ? AND actor_id = ? AND type = ? AND post_id = ? AND is_read = 0`,
+    ).bind(params.recipientId, params.actorId, params.type, params.postId);
+  } else {
+    stmt = env.DB.prepare(
+      `DELETE FROM notifications
      WHERE recipient_id = ? AND actor_id = ? AND type = ? AND is_read = 0`,
-        ).bind(params.recipientId, params.actorId, params.type);
+    ).bind(params.recipientId, params.actorId, params.type);
+  }
 
   const res = await stmt.run();
 
@@ -3594,7 +3650,12 @@ async function clearUnreadNotificationByCondition(
 
 export async function clearUnreadLikeNotification(
   env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
-  params: { recipientId: string; actorId: string; postId: string },
+  params: {
+    recipientId: string;
+    actorId: string;
+    postId: string;
+    commentId?: string | null;
+  },
 ): Promise<void> {
   return clearUnreadNotificationByCondition(env, { ...params, type: 'like' });
 }

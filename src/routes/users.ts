@@ -3108,7 +3108,7 @@ userRoutes.put('/me/comment-preferences', async (c) => {
     return c.json(
       {
         error:
-          'defaultCommentSort 参数无效，仅支持 oldest、newest、following_first',
+          'defaultCommentSort 参数无效，仅支持 oldest、newest、following_first、most_liked',
       },
       400,
     );

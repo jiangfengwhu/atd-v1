@@ -243,6 +243,7 @@ interface CommentRow {
   edited_at?: string | null;
   hidden_by_author?: number | null;
   hidden_at?: string | null;
+  likes_count?: number | null;
   is_followed?: number | null;
   author_id: string;
   author_nickname: string;
@@ -262,6 +263,8 @@ interface CommentReplyRow {
   edited_at?: string | null;
   hidden_by_author?: number | null;
   hidden_at?: string | null;
+  likes_count?: number | null;
+  liked_by_me?: number | null;
   author_id: string;
   author_nickname: string;
   author_avatar_seed: string;
@@ -292,6 +295,7 @@ interface DecodedCommentCursor {
   id: string;
   sort?: CommentSortMode;
   isFollowed?: 0 | 1;
+  likesCount?: number;
 }
 
 export function encodeCommentCursor(
@@ -300,6 +304,7 @@ export function encodeCommentCursor(
   options?: {
     sort?: CommentSortMode;
     isFollowed?: 0 | 1;
+    likesCount?: number;
   },
 ): string {
   const payload: DecodedCommentCursor = { createdAt, id };
@@ -308,6 +313,12 @@ export function encodeCommentCursor(
   }
   if (options?.sort === 'following_first') {
     payload.isFollowed = options.isFollowed === 1 ? 1 : 0;
+  }
+  if (options?.sort === 'most_liked') {
+    const rawLikes = Number(options.likesCount ?? 0);
+    payload.likesCount = Number.isFinite(rawLikes)
+      ? Math.max(0, Math.floor(rawLikes))
+      : 0;
   }
   const bytes = new TextEncoder().encode(JSON.stringify(payload));
   let binary = '';
@@ -346,6 +357,7 @@ export function decodeCommentCursor(raw: string): DecodedCommentCursor | null {
       id: string;
       sort?: unknown;
       isFollowed?: unknown;
+      likesCount?: unknown;
     };
     const createdAt = rawObj.createdAt.trim();
     const id = rawObj.id.trim();
@@ -358,6 +370,16 @@ export function decodeCommentCursor(raw: string): DecodedCommentCursor | null {
     if (rawObj.isFollowed !== undefined) {
       if (rawObj.isFollowed !== 0 && rawObj.isFollowed !== 1) return null;
       result.isFollowed = rawObj.isFollowed;
+    }
+    if (rawObj.likesCount !== undefined) {
+      if (
+        typeof rawObj.likesCount !== 'number' ||
+        !Number.isInteger(rawObj.likesCount) ||
+        rawObj.likesCount < 0
+      ) {
+        return null;
+      }
+      result.likesCount = rawObj.likesCount;
     }
     return result;
   } catch {
@@ -382,6 +404,7 @@ function buildRepliesStatementsForCommentIds(
   commentIds: string[],
   replySafety: { clauses: string[]; params: string[] } | null = null,
   maxRepliesPerComment = MAX_REPLIES_PER_COMMENT,
+  viewerUserId?: string | null,
 ): D1PreparedStatement[] {
   const uniqueIds = Array.from(new Set(commentIds));
   if (uniqueIds.length === 0) return [];
@@ -390,10 +413,13 @@ function buildRepliesStatementsForCommentIds(
     ? ` AND ${replySafety.clauses.join(' AND ')}`
     : '';
   const safetyParams = replySafety ? replySafety.params : [];
+  const likedSelectSql = viewerUserId
+    ? 'CASE WHEN EXISTS (SELECT 1 FROM comment_reply_likes crl WHERE crl.reply_id = r.id AND crl.user_id = ?) THEN 1 ELSE 0 END AS liked_by_me'
+    : '0 AS liked_by_me';
   // Keep total bound parameters per statement <= D1_REPLIES_IN_CHUNK_SIZE (50)
   const chunkSize = Math.max(
     1,
-    D1_REPLIES_IN_CHUNK_SIZE - safetyParams.length - 1,
+    D1_REPLIES_IN_CHUNK_SIZE - safetyParams.length - 1 - (viewerUserId ? 1 : 0),
   );
 
   const statements: D1PreparedStatement[] = [];
@@ -403,11 +429,14 @@ function buildRepliesStatementsForCommentIds(
       chunk.length === 1
         ? 'r.comment_id = ?'
         : `r.comment_id IN (${chunk.map(() => '?').join(', ')})`;
+    const bindParams: unknown[] = viewerUserId
+      ? [viewerUserId, ...chunk, ...safetyParams, maxRepliesPerComment]
+      : [...chunk, ...safetyParams, maxRepliesPerComment];
     statements.push(
       db
         .prepare(
           `SELECT id, comment_id, post_id, content, images_json, created_at, edited_at,
-                  hidden_by_author, hidden_at,
+                  hidden_by_author, hidden_at, likes_count, liked_by_me,
                   author_id, author_nickname, author_avatar_seed, author_avatar_url,
                   author_is_official, author_official_badge,
                   reply_to_user_id, reply_to_nickname
@@ -415,6 +444,8 @@ function buildRepliesStatementsForCommentIds(
              SELECT r.id, r.comment_id, r.post_id, r.content, r.images_json, r.created_at, r.edited_at,
                     COALESCE(r.hidden_by_author, 0) AS hidden_by_author,
                     r.hidden_at,
+                    COALESCE(r.likes_count, 0) AS likes_count,
+                    ${likedSelectSql},
                     u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
                     COALESCE(up.avatar_url, '') AS author_avatar_url,
                     CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -434,7 +465,34 @@ function buildRepliesStatementsForCommentIds(
            )
            WHERE rn <= ?`,
         )
-        .bind(...chunk, ...safetyParams, maxRepliesPerComment),
+        .bind(...bindParams),
+    );
+  }
+  return statements;
+}
+
+function buildCommentLikesStatementsForCommentIds(
+  db: D1Database,
+  commentIds: string[],
+  viewerUserId?: string | null,
+): D1PreparedStatement[] {
+  if (!viewerUserId) return [];
+  const uniqueIds = Array.from(new Set(commentIds));
+  if (uniqueIds.length === 0) return [];
+  const chunkSize = Math.max(1, D1_REPLIES_IN_CHUNK_SIZE - 1);
+  const statements: D1PreparedStatement[] = [];
+  for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+    const chunk = uniqueIds.slice(i, i + chunkSize);
+    const whereClause =
+      chunk.length === 1
+        ? 'comment_id = ?'
+        : `comment_id IN (${chunk.map(() => '?').join(', ')})`;
+    statements.push(
+      db
+        .prepare(
+          `SELECT comment_id FROM comment_likes WHERE user_id = ? AND ${whereClause}`,
+        )
+        .bind(viewerUserId, ...chunk),
     );
   }
   return statements;
@@ -445,6 +503,7 @@ interface CommentHydrationPlan {
   replyCount: number;
   mentionCount: number;
   ticketEventCount: number;
+  commentLikeCount: number;
 }
 
 function buildCommentHydrationStatements(
@@ -464,6 +523,7 @@ function buildCommentHydrationStatements(
       replyCount: 0,
       mentionCount: 0,
       ticketEventCount: 0,
+      commentLikeCount: 0,
     };
   }
 
@@ -492,6 +552,8 @@ function buildCommentHydrationStatements(
     db,
     commentIds,
     replySafety,
+    MAX_REPLIES_PER_COMMENT,
+    viewerUserId,
   );
   const commentMentionStmts = buildCommentMentionsStatementsForCommentIds(
     db,
@@ -502,12 +564,23 @@ function buildCommentHydrationStatements(
     db,
     commentIds,
   );
+  const commentLikeStmts = buildCommentLikesStatementsForCommentIds(
+    db,
+    commentIds,
+    viewerUserId,
+  );
 
   return {
-    statements: [...replyStmts, ...commentMentionStmts, ...ticketEventStmts],
+    statements: [
+      ...replyStmts,
+      ...commentMentionStmts,
+      ...ticketEventStmts,
+      ...commentLikeStmts,
+    ],
     replyCount: replyStmts.length,
     mentionCount: commentMentionStmts.length,
     ticketEventCount: ticketEventStmts.length,
+    commentLikeCount: commentLikeStmts.length,
   };
 }
 
@@ -523,6 +596,7 @@ function assembleHydratedComments(
   const replyEnd = plan.replyCount;
   const mentionEnd = replyEnd + plan.mentionCount;
   const ticketEnd = mentionEnd + plan.ticketEventCount;
+  const commentLikeEnd = ticketEnd + plan.commentLikeCount;
 
   const replyRows: CommentReplyRow[] = [];
   for (let i = 0; i < replyEnd; i += 1) {
@@ -542,6 +616,18 @@ function assembleHydratedComments(
       | CommentTicketEventRow[]
       | undefined;
     if (rows) ticketEventRows.push(...rows);
+  }
+
+  const likedCommentIds = new Set<string>();
+  for (let i = ticketEnd; i < commentLikeEnd; i += 1) {
+    const rows = batchResults[i]?.results as
+      | Array<{ comment_id: string }>
+      | undefined;
+    if (rows) {
+      for (const row of rows) {
+        if (row.comment_id) likedCommentIds.add(row.comment_id);
+      }
+    }
   }
 
   const { commentMentions, replyMentions } =
@@ -566,6 +652,8 @@ function assembleHydratedComments(
         officialBadge?: string;
       };
       replyToUser: { id: string; nickname: string } | null;
+      likesCount: number;
+      likedByMe: boolean;
       hiddenByAuthor: boolean;
       hiddenAt: string | null;
       editedAt: string | null;
@@ -597,6 +685,8 @@ function assembleHydratedComments(
         r.reply_to_user_id && r.reply_to_nickname
           ? { id: r.reply_to_user_id, nickname: r.reply_to_nickname }
           : null,
+      likesCount: Number(r.likes_count ?? 0),
+      likedByMe: Boolean(r.liked_by_me),
       hiddenByAuthor: Boolean(r.hidden_by_author),
       hiddenAt: r.hidden_at ?? null,
       editedAt: r.edited_at ?? null,
@@ -624,6 +714,8 @@ function assembleHydratedComments(
       },
       ticketEvent: ticketEventsMap.get(cm.id) ?? null,
       replies: repliesByComment.get(cm.id) ?? [],
+      likesCount: Number(cm.likes_count ?? 0),
+      likedByMe: likedCommentIds.has(cm.id),
       hiddenByAuthor: Boolean(cm.hidden_by_author),
       hiddenAt: cm.hidden_at ?? null,
       editedAt: cm.edited_at ?? null,
@@ -718,6 +810,7 @@ function buildTopLevelCommentStatements({
   const baseCommentSelectSql = `SELECT c.id, c.post_id, c.content, c.images_json, c.created_at, c.edited_at,
               COALESCE(c.hidden_by_author, 0) AS hidden_by_author,
               c.hidden_at,
+              COALESCE(c.likes_count, 0) AS likes_count,
               u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -814,7 +907,11 @@ function buildTopLevelCommentStatements({
     let cursorSql = '';
     const cursorParams: unknown[] = [];
     if (cursor) {
-      if (sort === 'newest') {
+      if (sort === 'most_liked') {
+        cursorSql =
+          '\n           AND (c.likes_count, c.created_at, c.id) < (?, ?, ?)';
+        cursorParams.push(cursor.likesCount ?? 0, cursor.createdAt, cursor.id);
+      } else if (sort === 'newest') {
         cursorSql = '\n           AND (c.created_at, c.id) < (?, ?)';
         cursorParams.push(cursor.createdAt, cursor.id);
       } else if (sort === 'following_first') {
@@ -831,9 +928,11 @@ function buildTopLevelCommentStatements({
     }
 
     const orderBySql =
-      sort === 'newest' || sort === 'following_first'
-        ? 'ORDER BY c.created_at DESC, c.id DESC'
-        : 'ORDER BY c.created_at ASC, c.id ASC';
+      sort === 'most_liked'
+        ? 'ORDER BY c.likes_count DESC, c.created_at DESC, c.id DESC'
+        : sort === 'newest' || sort === 'following_first'
+          ? 'ORDER BY c.created_at DESC, c.id DESC'
+          : 'ORDER BY c.created_at ASC, c.id ASC';
 
     commentsSql = `${baseCommentSelectSql}${followSelectSql}
        ${baseCommentFromSql}
@@ -890,6 +989,7 @@ function sliceCommentPage(
       ? encodeCommentCursor(lastComment.created_at, lastComment.id, {
           sort,
           isFollowed: lastComment.is_followed ? 1 : 0,
+          likesCount: Number(lastComment.likes_count ?? 0),
         })
       : null;
   const visibleTotal = Number(totalRow?.visible_total ?? 0);
@@ -4011,6 +4111,12 @@ postRoutes.get('/:id/comments', async (c) => {
     ) {
       return c.json({ error: '评论分页游标无效' }, 400);
     }
+    if (
+      effectiveSort === 'most_liked' &&
+      decodedCursor.likesCount === undefined
+    ) {
+      return c.json({ error: '评论分页游标无效' }, 400);
+    }
   }
 
   const postExistsStmt = c.env.DB.prepare(
@@ -4168,6 +4274,7 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
     `SELECT c.id, c.post_id, c.content, c.images_json, c.created_at, c.edited_at,
             COALESCE(c.hidden_by_author, 0) AS hidden_by_author,
             c.hidden_at,
+            COALESCE(c.likes_count, 0) AS likes_count,
             u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
             COALESCE(up.avatar_url, '') AS author_avatar_url,
             CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -4184,6 +4291,7 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
     `SELECT c.id, c.post_id, c.content, c.images_json, c.created_at, c.edited_at,
             COALESCE(c.hidden_by_author, 0) AS hidden_by_author,
             c.hidden_at,
+            COALESCE(c.likes_count, 0) AS likes_count,
             u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
             COALESCE(up.avatar_url, '') AS author_avatar_url,
             CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -7681,6 +7789,8 @@ postRoutes.post('/:id/comments', async (c) => {
         author: commentAuthor,
         ticketEvent: null,
         replies: [],
+        likesCount: 0,
+        likedByMe: false,
         editedAt: null,
         createdAt: nowIso,
       },
@@ -8061,6 +8171,8 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
           avatarUrl: user.avatarUrl,
         },
         replyToUser,
+        likesCount: 0,
+        likedByMe: false,
         hiddenByAuthor: false,
         hiddenAt: null,
         editedAt: null,
@@ -8069,6 +8181,367 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
     },
     201,
   );
+});
+
+postRoutes.post('/:id/comments/:commentId/like', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再点赞' }, 401);
+  }
+
+  const postId = c.req.param('id');
+  const commentId = c.req.param('commentId');
+
+  const row = await c.env.DB.prepare(
+    `SELECT
+       p.id AS post_id,
+       p.author_id AS post_author_id,
+       p.visibility AS post_visibility,
+       c.id AS comment_id,
+       c.author_id AS comment_author_id,
+       c.content AS comment_content,
+       COALESCE(c.hidden_by_author, 0) AS comment_hidden_by_author,
+       COALESCE(c.likes_count, 0) AS comment_likes_count,
+       EXISTS(
+         SELECT 1 FROM comment_likes cl
+         WHERE cl.comment_id = c.id AND cl.user_id = ?
+       ) AS already_liked,
+       CASE
+         WHEN p.visibility = 'followers' THEN EXISTS(
+           SELECT 1 FROM user_follows uf
+           WHERE uf.follower_id = ? AND uf.following_id = p.author_id
+         )
+         ELSE 0
+       END AS viewer_follows_post_author,
+       CASE
+         WHEN p.visibility = 'followers' THEN EXISTS(
+           SELECT 1 FROM post_mentions pm
+           WHERE pm.post_id = p.id AND pm.mentioned_user_id = ?
+         )
+         ELSE 0
+       END AS viewer_is_mentioned,
+       EXISTS(
+         SELECT 1 FROM user_blocks ub
+         WHERE (ub.blocker_id = ? AND ub.blocked_id IN (p.author_id, c.author_id))
+            OR (ub.blocked_id = ? AND ub.blocker_id IN (p.author_id, c.author_id))
+       ) AS has_block
+     FROM posts p
+     LEFT JOIN comments c ON c.id = ? AND c.post_id = p.id
+     WHERE p.id = ?
+     LIMIT 1`,
+  )
+    .bind(user.id, user.id, user.id, user.id, user.id, commentId, postId)
+    .first<{
+      post_id: string;
+      post_author_id: string;
+      post_visibility?: string | null;
+      comment_id: string | null;
+      comment_author_id: string | null;
+      comment_content: string | null;
+      comment_hidden_by_author: number;
+      comment_likes_count: number;
+      already_liked: number;
+      viewer_follows_post_author: number;
+      viewer_is_mentioned: number;
+      has_block: number;
+    }>();
+
+  if (!row) {
+    return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (
+    !canViewPostVisibility({
+      visibility: normalizePostVisibility(row.post_visibility),
+      postAuthorId: row.post_author_id,
+      viewerId: user.id,
+      viewerFollowsAuthor: Boolean(row.viewer_follows_post_author),
+      viewerIsMentioned: Boolean(row.viewer_is_mentioned),
+    })
+  ) {
+    return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (!row.comment_id || !row.comment_author_id) {
+    return c.json({ error: '评论不存在' }, 404);
+  }
+
+  if (row.has_block) {
+    return c.json({ error: '由于隐私或安全限制，暂时无法点赞该评论' }, 403);
+  }
+
+  if (row.comment_hidden_by_author) {
+    return c.json({ error: '已隐藏的评论无法点赞' }, 403);
+  }
+
+  const alreadyLiked = Boolean(row.already_liked);
+  let liked = !alreadyLiked;
+  let likesCount = Number(row.comment_likes_count ?? 0);
+  const nowIso = new Date().toISOString();
+  const commentAuthorId = row.comment_author_id;
+
+  if (alreadyLiked) {
+    const delRes = await c.env.DB.prepare(
+      'DELETE FROM comment_likes WHERE comment_id = ? AND user_id = ?',
+    )
+      .bind(commentId, user.id)
+      .run();
+
+    if (delRes.meta.changes && delRes.meta.changes > 0) {
+      const updatedRow = await c.env.DB.prepare(
+        'UPDATE comments SET likes_count = MAX(0, likes_count - 1) WHERE id = ? RETURNING likes_count',
+      )
+        .bind(commentId)
+        .first<{ likes_count: number }>();
+      likesCount = Number(
+        updatedRow?.likes_count ?? Math.max(0, likesCount - 1),
+      );
+      if (commentAuthorId !== user.id) {
+        runInBackground(
+          c,
+          () =>
+            clearUnreadLikeNotification(c.env, {
+              recipientId: commentAuthorId,
+              actorId: user.id,
+              postId,
+              commentId,
+            }),
+          'comment-unlike-notification',
+        );
+      }
+    }
+    liked = false;
+  } else {
+    const insRes = await c.env.DB.prepare(
+      'INSERT OR IGNORE INTO comment_likes (comment_id, user_id, created_at) VALUES (?, ?, ?)',
+    )
+      .bind(commentId, user.id, nowIso)
+      .run();
+
+    if (insRes.meta.changes && insRes.meta.changes > 0) {
+      const updatedRow = await c.env.DB.prepare(
+        'UPDATE comments SET likes_count = likes_count + 1 WHERE id = ? RETURNING likes_count',
+      )
+        .bind(commentId)
+        .first<{ likes_count: number }>();
+      likesCount = Number(updatedRow?.likes_count ?? likesCount + 1);
+      if (commentAuthorId !== user.id) {
+        const preview = ((row.comment_content ?? '').trim() || '[图片]').slice(
+          0,
+          80,
+        );
+        runInBackground(
+          c,
+          () =>
+            createOrUpdateNotification(c.env, {
+              recipientId: commentAuthorId,
+              actorId: user.id,
+              type: 'like',
+              postId,
+              commentId,
+              contentPreview: preview,
+            }),
+          'comment-like-notification',
+        );
+      }
+    }
+    liked = true;
+  }
+
+  return c.json({
+    ok: true,
+    liked,
+    likesCount,
+  });
+});
+
+postRoutes.post('/:id/comments/:commentId/replies/:replyId/like', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再点赞' }, 401);
+  }
+
+  const postId = c.req.param('id');
+  const commentId = c.req.param('commentId');
+  const replyId = c.req.param('replyId');
+
+  const row = await c.env.DB.prepare(
+    `SELECT
+       p.id AS post_id,
+       p.author_id AS post_author_id,
+       p.visibility AS post_visibility,
+       c.id AS comment_id,
+       c.author_id AS comment_author_id,
+       COALESCE(c.hidden_by_author, 0) AS comment_hidden_by_author,
+       r.id AS reply_id,
+       r.author_id AS reply_author_id,
+       r.content AS reply_content,
+       COALESCE(r.hidden_by_author, 0) AS reply_hidden_by_author,
+       COALESCE(r.likes_count, 0) AS reply_likes_count,
+       EXISTS(
+         SELECT 1 FROM comment_reply_likes crl
+         WHERE crl.reply_id = r.id AND crl.user_id = ?
+       ) AS already_liked,
+       CASE
+         WHEN p.visibility = 'followers' THEN EXISTS(
+           SELECT 1 FROM user_follows uf
+           WHERE uf.follower_id = ? AND uf.following_id = p.author_id
+         )
+         ELSE 0
+       END AS viewer_follows_post_author,
+       CASE
+         WHEN p.visibility = 'followers' THEN EXISTS(
+           SELECT 1 FROM post_mentions pm
+           WHERE pm.post_id = p.id AND pm.mentioned_user_id = ?
+         )
+         ELSE 0
+       END AS viewer_is_mentioned,
+       EXISTS(
+         SELECT 1 FROM user_blocks ub
+         WHERE (ub.blocker_id = ? AND ub.blocked_id IN (p.author_id, c.author_id, r.author_id))
+            OR (ub.blocked_id = ? AND ub.blocker_id IN (p.author_id, c.author_id, r.author_id))
+       ) AS has_block
+     FROM posts p
+     LEFT JOIN comments c ON c.id = ? AND c.post_id = p.id
+     LEFT JOIN comment_replies r ON r.id = ? AND r.comment_id = c.id AND r.post_id = p.id
+     WHERE p.id = ?
+     LIMIT 1`,
+  )
+    .bind(
+      user.id,
+      user.id,
+      user.id,
+      user.id,
+      user.id,
+      commentId,
+      replyId,
+      postId,
+    )
+    .first<{
+      post_id: string;
+      post_author_id: string;
+      post_visibility?: string | null;
+      comment_id: string | null;
+      comment_author_id: string | null;
+      comment_hidden_by_author: number;
+      reply_id: string | null;
+      reply_author_id: string | null;
+      reply_content: string | null;
+      reply_hidden_by_author: number;
+      reply_likes_count: number;
+      already_liked: number;
+      viewer_follows_post_author: number;
+      viewer_is_mentioned: number;
+      has_block: number;
+    }>();
+
+  if (!row) {
+    return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (
+    !canViewPostVisibility({
+      visibility: normalizePostVisibility(row.post_visibility),
+      postAuthorId: row.post_author_id,
+      viewerId: user.id,
+      viewerFollowsAuthor: Boolean(row.viewer_follows_post_author),
+      viewerIsMentioned: Boolean(row.viewer_is_mentioned),
+    })
+  ) {
+    return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (!row.comment_id || !row.reply_id || !row.reply_author_id) {
+    return c.json({ error: '回复不存在' }, 404);
+  }
+
+  if (row.has_block) {
+    return c.json({ error: '由于隐私或安全限制，暂时无法点赞该回复' }, 403);
+  }
+
+  if (row.comment_hidden_by_author || row.reply_hidden_by_author) {
+    return c.json({ error: '已隐藏的回复无法点赞' }, 403);
+  }
+
+  const alreadyLiked = Boolean(row.already_liked);
+  let liked = !alreadyLiked;
+  let likesCount = Number(row.reply_likes_count ?? 0);
+  const nowIso = new Date().toISOString();
+  const replyAuthorId = row.reply_author_id;
+
+  if (alreadyLiked) {
+    const delRes = await c.env.DB.prepare(
+      'DELETE FROM comment_reply_likes WHERE reply_id = ? AND user_id = ?',
+    )
+      .bind(replyId, user.id)
+      .run();
+
+    if (delRes.meta.changes && delRes.meta.changes > 0) {
+      const updatedRow = await c.env.DB.prepare(
+        'UPDATE comment_replies SET likes_count = MAX(0, likes_count - 1) WHERE id = ? RETURNING likes_count',
+      )
+        .bind(replyId)
+        .first<{ likes_count: number }>();
+      likesCount = Number(
+        updatedRow?.likes_count ?? Math.max(0, likesCount - 1),
+      );
+      if (replyAuthorId !== user.id) {
+        runInBackground(
+          c,
+          () =>
+            clearUnreadLikeNotification(c.env, {
+              recipientId: replyAuthorId,
+              actorId: user.id,
+              postId,
+              commentId: replyId,
+            }),
+          'reply-unlike-notification',
+        );
+      }
+    }
+    liked = false;
+  } else {
+    const insRes = await c.env.DB.prepare(
+      'INSERT OR IGNORE INTO comment_reply_likes (reply_id, user_id, created_at) VALUES (?, ?, ?)',
+    )
+      .bind(replyId, user.id, nowIso)
+      .run();
+
+    if (insRes.meta.changes && insRes.meta.changes > 0) {
+      const updatedRow = await c.env.DB.prepare(
+        'UPDATE comment_replies SET likes_count = likes_count + 1 WHERE id = ? RETURNING likes_count',
+      )
+        .bind(replyId)
+        .first<{ likes_count: number }>();
+      likesCount = Number(updatedRow?.likes_count ?? likesCount + 1);
+      if (replyAuthorId !== user.id) {
+        const preview = ((row.reply_content ?? '').trim() || '[图片]').slice(
+          0,
+          80,
+        );
+        runInBackground(
+          c,
+          () =>
+            createOrUpdateNotification(c.env, {
+              recipientId: replyAuthorId,
+              actorId: user.id,
+              type: 'like',
+              postId,
+              commentId: replyId,
+              contentPreview: preview,
+            }),
+          'reply-like-notification',
+        );
+      }
+    }
+    liked = true;
+  }
+
+  return c.json({
+    ok: true,
+    liked,
+    likesCount,
+  });
 });
 
 async function countHiddenItemsForPost(

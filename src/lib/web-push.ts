@@ -686,8 +686,12 @@ export function buildNotificationWebPushPayload(notification: {
       url = '/notifications';
       break;
     case 'like':
-      title = `${actorName} 赞了你的动态`;
-      body = previewText || '点击查看动态';
+      title = notification.commentId
+        ? `${actorName} 赞了你的评论`
+        : `${actorName} 赞了你的动态`;
+      body =
+        previewText ||
+        (notification.commentId ? '点击查看评论' : '点击查看动态');
       break;
     case 'repost':
       title = `${actorName} 转发了你的动态`;
