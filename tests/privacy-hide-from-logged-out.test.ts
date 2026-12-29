@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
@@ -14,11 +18,15 @@ import {
   buildTopicSeoDocument,
   buildUserSeoDocument,
 } from '../src/lib/edge-seo';
+import { invalidatePublicApiCache } from '../src/lib/public-api-cache';
 import { authRoutes } from '../src/routes/auth';
 import { discoverRoutes } from '../src/routes/discover';
 import { listRoutes } from '../src/routes/lists';
 import { oembedRoutes } from '../src/routes/oembed';
-import { postRoutes } from '../src/routes/posts';
+import {
+  invalidatePublicPostCountCache,
+  postRoutes,
+} from '../src/routes/posts';
 import { searchRoutes } from '../src/routes/search';
 import { seoRoutes } from '../src/routes/seo';
 import { starterPackRoutes } from '../src/routes/starter-packs';
@@ -35,6 +43,76 @@ app.route('/api/starter-packs', starterPackRoutes);
 app.route('/api/lists', listRoutes);
 app.route('/', oembedRoutes);
 app.route('/', seoRoutes);
+
+interface CapturedQuery {
+  sql: string;
+  params: unknown[];
+}
+
+function createTracingD1(
+  rawDb: D1Database,
+  captured: CapturedQuery[],
+): D1Database {
+  function wrapStmt(
+    stmt: D1PreparedStatement,
+    sql: string,
+    params: unknown[] = [],
+  ): D1PreparedStatement {
+    return new Proxy(stmt, {
+      get(target, prop, receiver) {
+        if (prop === 'bind') {
+          return (...values: unknown[]) =>
+            wrapStmt(target.bind(...values), sql, values);
+        }
+        if (
+          prop === 'first' ||
+          prop === 'all' ||
+          prop === 'run' ||
+          prop === 'raw'
+        ) {
+          return (...args: unknown[]) => {
+            captured.push({ sql, params });
+            return (target[prop] as (...a: unknown[]) => unknown)(...args);
+          };
+        }
+        if (prop === '__rawStmt') return target;
+        if (prop === '__sql') return sql;
+        if (prop === '__params') return params;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  }
+
+  return new Proxy(rawDb, {
+    get(target, prop, receiver) {
+      if (prop === 'prepare') {
+        return (sql: string) => wrapStmt(target.prepare(sql), sql, []);
+      }
+      if (prop === 'batch') {
+        return <T = unknown>(
+          statements: D1PreparedStatement[],
+        ): Promise<D1Result<T>[]> => {
+          const rawStatements = statements.map((s) => {
+            const wrapped = s as unknown as {
+              __rawStmt?: D1PreparedStatement;
+              __sql?: string;
+              __params?: unknown[];
+            };
+            captured.push({
+              sql: wrapped.__sql ?? '',
+              params: wrapped.__params ?? [],
+            });
+            return wrapped.__rawStmt ?? s;
+          });
+          return target.batch<T>(rawStatements);
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
+}
 
 describe('Hide profile & posts from logged-out visitors (hide_from_logged_out)', () => {
   let disposeProxy: (() => Promise<void>) | undefined;
@@ -69,7 +147,12 @@ describe('Hide profile & posts from logged-out visitors (hide_from_logged_out)',
 
   async function req(
     pathname: string,
-    options: { method?: string; token?: string; body?: unknown } = {},
+    options: {
+      method?: string;
+      token?: string;
+      body?: unknown;
+      dbOverride?: D1Database;
+    } = {},
   ): Promise<Response> {
     const headers: Record<string, string> = {};
     if (options.token) {
@@ -85,8 +168,18 @@ describe('Hide profile & posts from logged-out visitors (hide_from_logged_out)',
         body:
           options.body !== undefined ? JSON.stringify(options.body) : undefined,
       }),
-      { DB: db } as AppEnv['Bindings'],
+      { DB: options.dbOverride ?? db } as AppEnv['Bindings'],
     );
+  }
+
+  async function explainPlan(
+    sql: string,
+    params: unknown[],
+  ): Promise<string[]> {
+    const stmt = db.prepare(`EXPLAIN QUERY PLAN ${sql}`);
+    const bound = params.length > 0 ? stmt.bind(...params) : stmt;
+    const res = await bound.all<{ detail: string }>();
+    return (res.results ?? []).map((row) => row.detail);
   }
 
   before(async () => {
@@ -898,6 +991,228 @@ describe('Hide profile & posts from logged-out visitors (hide_from_logged_out)',
 
     const embedRes = await req(`/embed/posts/${ownerPostId}`);
     assert.equal(embedRes.status, 404);
+  });
+
+  it('reuses joined users table in guest GET /api/posts home, tag, search, and out-of-bounds fallbackCountQuery without correlated users subquery', async () => {
+    invalidatePublicApiCache();
+    invalidatePublicPostCountCache();
+
+    const expectedGuestPublicCountRow = await db
+      .prepare(
+        "SELECT COUNT(*) AS total FROM posts p JOIN users u ON u.id = p.author_id WHERE p.visibility = 'public' AND p.parent_post_id IS NULL AND COALESCE(u.hide_from_logged_out, 0) = 0",
+      )
+      .first<{ total: number }>();
+    const expectedGuestPublicTotal = Number(
+      expectedGuestPublicCountRow?.total ?? 0,
+    );
+
+    const assertSingleUsersIndexLookupWithoutCorrelatedUsersSubquery = (
+      planLines: string[],
+      label: string,
+    ) => {
+      const planText = planLines.join('\n');
+      const usersAutoindexMatches =
+        planText.match(/sqlite_autoindex_users_1/g) ?? [];
+      assert.equal(
+        usersAutoindexMatches.length,
+        1,
+        `${label}: expected sqlite_autoindex_users_1 to appear once, got ${usersAutoindexMatches.length}:\n${planText}`,
+      );
+      assert.doesNotMatch(
+        planText,
+        /CORRELATED SCALAR SUBQUERY[\s\S]*sqlite_autoindex_users_1|u_hlo/i,
+        `${label}: unexpected correlated users subquery in plan:\n${planText}`,
+      );
+    };
+
+    // 1. Guest home feed
+    const homeCaptured: CapturedQuery[] = [];
+    const homeRes = await req('/api/posts?limit=20', {
+      dbOverride: createTracingD1(db, homeCaptured),
+    });
+    assert.equal(homeRes.status, 200);
+    const homeJson = (await homeRes.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+    };
+    assert.ok(!homeJson.posts.some((p) => p.id === ownerPostId));
+    assert.ok(homeJson.posts.some((p) => p.id === peerPostId));
+    assert.ok(homeJson.posts.some((p) => p.id === peerQuotePostId));
+    assert.equal(homeJson.total, expectedGuestPublicTotal);
+
+    const homeListQueries = homeCaptured.filter(
+      (q) =>
+        q.sql.includes('JOIN users u ON u.id = p.author_id') &&
+        q.sql.includes('ORDER BY p.created_at DESC'),
+    );
+    assert.equal(homeListQueries.length, 1);
+    assert.match(
+      homeListQueries[0].sql,
+      /COALESCE\(u\.hide_from_logged_out,\s*0\)\s*=\s*0/,
+    );
+    assert.doesNotMatch(homeListQueries[0].sql, /u_hlo/);
+    const homePlan = await explainPlan(
+      homeListQueries[0].sql,
+      homeListQueries[0].params,
+    );
+    assertSingleUsersIndexLookupWithoutCorrelatedUsersSubquery(
+      homePlan,
+      'guest home listQuery',
+    );
+
+    // 2. Guest tag feed
+    invalidatePublicApiCache();
+    const tagCaptured: CapturedQuery[] = [];
+    const tagRes = await req(`/api/posts?tag=${sharedTag}&limit=20`, {
+      dbOverride: createTracingD1(db, tagCaptured),
+    });
+    assert.equal(tagRes.status, 200);
+    const tagJson = (await tagRes.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+    };
+    assert.ok(!tagJson.posts.some((p) => p.id === ownerPostId));
+    assert.ok(tagJson.posts.some((p) => p.id === peerPostId));
+    assert.ok(tagJson.posts.some((p) => p.id === peerQuotePostId));
+    assert.equal(tagJson.total, 2);
+
+    const tagListQueries = tagCaptured.filter(
+      (q) =>
+        q.sql.includes('JOIN users u ON u.id = p.author_id') &&
+        q.sql.includes('ORDER BY pt.post_created_at DESC'),
+    );
+    assert.equal(tagListQueries.length, 1);
+    assert.match(
+      tagListQueries[0].sql,
+      /COALESCE\(u\.hide_from_logged_out,\s*0\)\s*=\s*0/,
+    );
+    assert.doesNotMatch(tagListQueries[0].sql, /u_hlo/);
+    const tagPlan = await explainPlan(
+      tagListQueries[0].sql,
+      tagListQueries[0].params,
+    );
+    assertSingleUsersIndexLookupWithoutCorrelatedUsersSubquery(
+      tagPlan,
+      'guest tag listQuery',
+    );
+
+    // 3. Guest keyword search (triggers useWindowCount)
+    const searchCaptured: CapturedQuery[] = [];
+    const searchRes = await req(
+      `/api/posts?q=${encodeURIComponent(sharedTag)}&limit=20`,
+      { dbOverride: createTracingD1(db, searchCaptured) },
+    );
+    assert.equal(searchRes.status, 200);
+    const searchJson = (await searchRes.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+    };
+    assert.ok(!searchJson.posts.some((p) => p.id === ownerPostId));
+    assert.ok(searchJson.posts.some((p) => p.id === peerPostId));
+    assert.ok(searchJson.posts.some((p) => p.id === peerQuotePostId));
+    assert.equal(searchJson.total, 2);
+
+    const searchListQueries = searchCaptured.filter(
+      (q) =>
+        q.sql.includes('COUNT(*) OVER() AS total_count') &&
+        q.sql.includes('JOIN users u ON u.id = p.author_id'),
+    );
+    assert.equal(searchListQueries.length, 1);
+    assert.doesNotMatch(searchListQueries[0].sql, /u_hlo/);
+    const searchPlan = await explainPlan(
+      searchListQueries[0].sql,
+      searchListQueries[0].params,
+    );
+    assertSingleUsersIndexLookupWithoutCorrelatedUsersSubquery(
+      searchPlan,
+      'guest search listQuery',
+    );
+
+    // Hidden-author-only keyword returns 0 for guest, 1 for logged-in viewer
+    const secretGuestSearch = await req(
+      `/api/posts?q=${encodeURIComponent(secretTokenWord)}&limit=20`,
+    );
+    assert.equal(secretGuestSearch.status, 200);
+    const secretGuestJson = (await secretGuestSearch.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+    };
+    assert.equal(secretGuestJson.posts.length, 0);
+    assert.equal(secretGuestJson.total, 0);
+
+    const secretAuthSearch = await req(
+      `/api/posts?q=${encodeURIComponent(secretTokenWord)}&limit=20`,
+      { token: viewerToken },
+    );
+    assert.equal(secretAuthSearch.status, 200);
+    const secretAuthJson = (await secretAuthSearch.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+    };
+    assert.ok(secretAuthJson.posts.some((p) => p.id === ownerPostId));
+    assert.equal(secretAuthJson.total, 1);
+
+    // 4. Guest out-of-bounds pagination triggers fallbackCountQuery (useWindowCount + offset > 0 + empty page)
+    const fallbackCaptured: CapturedQuery[] = [];
+    const fallbackRes = await req(
+      `/api/posts?q=${encodeURIComponent(sharedTag)}&limit=20&offset=50`,
+      { dbOverride: createTracingD1(db, fallbackCaptured) },
+    );
+    assert.equal(fallbackRes.status, 200);
+    const fallbackJson = (await fallbackRes.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+      hasMore: boolean;
+    };
+    assert.equal(fallbackJson.posts.length, 0);
+    assert.equal(fallbackJson.hasMore, false);
+    assert.equal(fallbackJson.total, 2);
+
+    const fallbackCountQueries = fallbackCaptured.filter((q) =>
+      q.sql.startsWith('SELECT COUNT(*) AS total FROM'),
+    );
+    assert.equal(
+      fallbackCountQueries.length,
+      1,
+      `Expected 1 fallbackCountQuery, got ${fallbackCountQueries.length}`,
+    );
+    assert.match(
+      fallbackCountQueries[0].sql,
+      /JOIN users u ON u\.id = p\.author_id/,
+    );
+    assert.match(
+      fallbackCountQueries[0].sql,
+      /COALESCE\(u\.hide_from_logged_out,\s*0\)\s*=\s*0/,
+    );
+    assert.doesNotMatch(fallbackCountQueries[0].sql, /u_hlo/);
+    const fallbackPlan = await explainPlan(
+      fallbackCountQueries[0].sql,
+      fallbackCountQueries[0].params,
+    );
+    const fallbackPlanText = fallbackPlan.join('\n');
+    assert.doesNotMatch(
+      fallbackPlanText,
+      /CORRELATED SCALAR SUBQUERY/i,
+      `fallbackCountQuery should not have CORRELATED SCALAR SUBQUERY:\n${fallbackPlanText}`,
+    );
+    assertSingleUsersIndexLookupWithoutCorrelatedUsersSubquery(
+      fallbackPlan,
+      'guest fallbackCountQuery',
+    );
+
+    // 5. Guest out-of-bounds pagination with tag + keyword also joins users u cleanly
+    const tagFallbackRes = await req(
+      `/api/posts?tag=${sharedTag}&q=${encodeURIComponent(sharedTag)}&limit=20&offset=50`,
+    );
+    assert.equal(tagFallbackRes.status, 200);
+    const tagFallbackJson = (await tagFallbackRes.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+      hasMore: boolean;
+    };
+    assert.equal(tagFallbackJson.posts.length, 0);
+    assert.equal(tagFallbackJson.hasMore, false);
+    assert.equal(tagFallbackJson.total, 2);
   });
 
   it('restores guest visibility when hideFromLoggedOut is toggled back to false', async () => {

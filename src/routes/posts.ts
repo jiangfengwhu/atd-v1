@@ -1073,6 +1073,8 @@ const PUBLIC_FEED_CACHE_CONTROL =
 const PRIVATE_FEED_CACHE_CONTROL = 'private, no-store';
 const GUEST_VISIBLE_POST_AUTHOR_CLAUSE =
   'NOT EXISTS (SELECT 1 FROM users u_hlo WHERE u_hlo.id = p.author_id AND COALESCE(u_hlo.hide_from_logged_out, 0) = 1)';
+const GUEST_VISIBLE_JOINED_USER_CLAUSE =
+  'COALESCE(u.hide_from_logged_out, 0) = 0';
 
 let cachedPublicPostCount: { value: number; expiresAt: number } | null = null;
 
@@ -2403,7 +2405,7 @@ postRoutes.get('/', async (c) => {
       }
 
       if (!user) {
-        visibilityConditions.push(GUEST_VISIBLE_POST_AUTHOR_CLAUSE);
+        visibilityConditions.push(GUEST_VISIBLE_JOINED_USER_CLAUSE);
       }
 
       // Unary `+` on parent_post_id IS NULL prevents SQLite (without sqlite_stat1)
@@ -2447,6 +2449,10 @@ postRoutes.get('/', async (c) => {
         !parsedSearch.requireCurrentUser &&
         offset === 0;
 
+      const countFromPostsSql = !user
+        ? `${fromPostsSql} JOIN users u ON u.id = p.author_id`
+        : fromPostsSql;
+
       if (isPublicUnfilteredFirstPage) {
         cachedCountValue = getCachedPublicPostCount();
         if (cachedCountValue === null) {
@@ -2457,7 +2463,7 @@ postRoutes.get('/', async (c) => {
         }
       } else if (isTagOnlyFirstPage && tag) {
         if (viewerHasActiveHideMutedWords) {
-          countQuery = `SELECT COUNT(*) AS total ${fromPostsSql} ${publicWhereSql}`;
+          countQuery = `SELECT COUNT(*) AS total ${countFromPostsSql} ${publicWhereSql}`;
           countBindings = [...publicWhereBindings];
         } else {
           countQuery =
@@ -2467,7 +2473,7 @@ postRoutes.get('/', async (c) => {
       }
 
       if (useWindowCount) {
-        fallbackCountQuery = `SELECT COUNT(*) AS total ${fromPostsSql} ${publicWhereSql}`;
+        fallbackCountQuery = `SELECT COUNT(*) AS total ${countFromPostsSql} ${publicWhereSql}`;
         fallbackCountBindings = [...publicWhereBindings];
       }
 
