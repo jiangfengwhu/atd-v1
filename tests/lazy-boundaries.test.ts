@@ -496,6 +496,10 @@ describe('Composer, editor, lightbox, feed poll & mention hover lazy boundaries'
     path.join(repoRoot, 'client/src/components/PostCard.tsx'),
     'utf8',
   );
+  const postMetaPrimitivesSource = fs.readFileSync(
+    path.join(repoRoot, 'client/src/components/PostMetaPrimitives.tsx'),
+    'utf8',
+  );
   const hashtagTextSource = fs.readFileSync(
     path.join(repoRoot, 'client/src/components/HashtagText.tsx'),
     'utf8',
@@ -551,10 +555,14 @@ describe('Composer, editor, lightbox, feed poll & mention hover lazy boundaries'
     );
   });
 
-  it('wraps LazyPostPollCard in PostCard with LazySectionBoundary and preserves skeleton fallback and resetKeys', () => {
+  it('wraps LazyPostPollCard in PostPollSection (used by PostCard) with LazySectionBoundary and preserves skeleton fallback and resetKeys', () => {
     assert.match(
       postCardSource,
-      /<LazySectionBoundary[\s\S]*?resetKeys=\{\[post\.id, post\.poll\.id\]\}[\s\S]*?title="投票卡片加载失败"[\s\S]*?fallback=\{[\s\S]*?animate-pulse[\s\S]*?\}[\s\S]*?<LazyPostPollCard/,
+      /<PostPollSection[\s\S]*?postId=\{post\.id\}[\s\S]*?poll=\{post\.poll\}/,
+    );
+    assert.match(
+      postMetaPrimitivesSource,
+      /<LazySectionBoundary[\s\S]*?resetKeys=\{\[postId, poll\.id\]\}[\s\S]*?title="投票卡片加载失败"[\s\S]*?fallback=\{[\s\S]*?animate-pulse[\s\S]*?\}[\s\S]*?<LazyPostPollCard/,
     );
     assert.equal((postCardSource.match(/<React\.Suspense\b/g) ?? []).length, 0);
   });

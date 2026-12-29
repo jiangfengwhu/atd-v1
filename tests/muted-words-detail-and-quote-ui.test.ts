@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { PostCard } from '@/components/PostCard';
+import { PostContentWarningGate } from '@/components/PostMetaPrimitives';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
 import type { PostItem, QuotedPostSummary } from '@/lib/api';
 
@@ -183,5 +184,87 @@ describe('PostCard muted word warning alignment', () => {
       false,
       'post images must stay collapsed by default',
     );
+  });
+});
+
+describe('PostContentWarningGate two-stage folding order', () => {
+  it('hides author content warning and body until muted word gate is expanded, then gates body behind author CW', () => {
+    const stage1Html = renderToStaticMarkup(
+      React.createElement(
+        PostContentWarningGate,
+        {
+          hasMutedWordWarning: true,
+          mutedWordWarningText: '已命中屏蔽词「剧透」',
+          mutedWordExpanded: false,
+          onToggleMutedWord: () => {},
+          hasContentWarning: true,
+          contentWarning: '剧情关键转折警告',
+          contentWarningExpanded: false,
+          onToggleContentWarning: () => {},
+        },
+        React.createElement('p', null, '双层折叠后的真实正文内容'),
+      ),
+    );
+
+    assert.ok(stage1Html.includes('data-testid="muted-word-warning-banner"'));
+    assert.ok(stage1Html.includes('data-testid="muted-word-warning-text"'));
+    assert.ok(stage1Html.includes('data-testid="muted-word-warning-toggle"'));
+    assert.equal(
+      stage1Html.includes('data-testid="content-warning-banner"'),
+      false,
+      'author CW banner must stay hidden before muted-word gate is expanded',
+    );
+    assert.equal(
+      stage1Html.includes('双层折叠后的真实正文内容'),
+      false,
+      'body must stay hidden while muted-word gate is collapsed',
+    );
+
+    const stage2Html = renderToStaticMarkup(
+      React.createElement(
+        PostContentWarningGate,
+        {
+          hasMutedWordWarning: true,
+          mutedWordWarningText: '已命中屏蔽词「剧透」',
+          mutedWordExpanded: true,
+          onToggleMutedWord: () => {},
+          hasContentWarning: true,
+          contentWarning: '剧情关键转折警告',
+          contentWarningExpanded: false,
+          onToggleContentWarning: () => {},
+        },
+        React.createElement('p', null, '双层折叠后的真实正文内容'),
+      ),
+    );
+
+    assert.ok(stage2Html.includes('data-testid="muted-word-warning-banner"'));
+    assert.ok(stage2Html.includes('data-testid="content-warning-banner"'));
+    assert.ok(stage2Html.includes('剧情关键转折警告'));
+    assert.equal(
+      stage2Html.includes('双层折叠后的真实正文内容'),
+      false,
+      'body must stay hidden while author CW gate is still collapsed',
+    );
+
+    const stage3Html = renderToStaticMarkup(
+      React.createElement(
+        PostContentWarningGate,
+        {
+          hasMutedWordWarning: true,
+          mutedWordWarningText: '已命中屏蔽词「剧透」',
+          mutedWordExpanded: true,
+          onToggleMutedWord: () => {},
+          hasContentWarning: true,
+          contentWarning: '剧情关键转折警告',
+          contentWarningExpanded: true,
+          onToggleContentWarning: () => {},
+        },
+        React.createElement('p', null, '双层折叠后的真实正文内容'),
+      ),
+    );
+
+    assert.ok(stage3Html.includes('data-testid="muted-word-warning-banner"'));
+    assert.ok(stage3Html.includes('data-testid="content-warning-banner"'));
+    assert.ok(stage3Html.includes('双层折叠后的真实正文内容'));
   });
 });
