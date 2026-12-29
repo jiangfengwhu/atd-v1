@@ -1625,5 +1625,228 @@ describe('Grouped notifications API, actor expansion, groupKey mark-read, and cl
       ['n-comment-1'],
     );
     assert.deepEqual(applyNotificationDeletedEvent(items, { all: true }), []);
+
+    const mixedReadItems: NotificationItemLike[] = [
+      {
+        ...items[0],
+        id: 'n-like-unread',
+        groupKey: 'like:post-unread',
+        isRead: false,
+      },
+      {
+        ...items[0],
+        id: 'n-like-read',
+        groupKey: 'like:post-read',
+        isRead: true,
+      },
+      {
+        ...items[1],
+        id: 'n-comment-unread',
+        groupKey: 'single:n-comment-unread',
+        isRead: false,
+      },
+      {
+        ...items[1],
+        id: 'n-comment-read',
+        groupKey: 'single:n-comment-read',
+        isRead: true,
+      },
+    ];
+    assert.deepEqual(
+      applyNotificationDeletedEvent(mixedReadItems, {
+        category: 'like',
+        unreadOnly: true,
+      }).map((i) => i.id),
+      ['n-like-read', 'n-comment-unread', 'n-comment-read'],
+    );
+    assert.deepEqual(
+      applyNotificationDeletedEvent(mixedReadItems, {
+        all: true,
+        unreadOnly: true,
+      }).map((i) => i.id),
+      ['n-like-read', 'n-comment-read'],
+    );
+  });
+
+  it('supports DELETE /api/notifications?unreadOnly=true (category & all) while preserving read history and filtered records', async () => {
+    await db
+      .prepare('DELETE FROM notifications WHERE recipient_id = ?')
+      .bind(recipientId)
+      .run();
+
+    const unreadCommentId = `${prefix}_uo_unread_comment`;
+    const readCommentId = `${prefix}_uo_read_comment`;
+    const unreadLikeId = `${prefix}_uo_unread_like`;
+    const readLikeId = `${prefix}_uo_read_like`;
+    const unreadFilteredId = `${prefix}_uo_unread_filtered`;
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, content_preview, is_read, filtered_reason, created_at)
+           VALUES (?, ?, ?, 'comment', ?, '未读评论', 0, NULL, ?)`,
+        )
+        .bind(
+          unreadCommentId,
+          recipientId,
+          actorIds[0],
+          hotPostId,
+          '2026-07-11T10:01:00.000Z',
+        ),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, content_preview, is_read, filtered_reason, created_at)
+           VALUES (?, ?, ?, 'comment', ?, '已读历史评论', 1, NULL, ?)`,
+        )
+        .bind(
+          readCommentId,
+          recipientId,
+          actorIds[1],
+          hotPostId,
+          '2026-07-11T10:02:00.000Z',
+        ),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, content_preview, is_read, filtered_reason, created_at)
+           VALUES (?, ?, ?, 'like', ?, '未读点赞', 0, NULL, ?)`,
+        )
+        .bind(
+          unreadLikeId,
+          recipientId,
+          actorIds[2],
+          hotPostId,
+          '2026-07-11T10:03:00.000Z',
+        ),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, content_preview, is_read, filtered_reason, created_at)
+           VALUES (?, ?, ?, 'like', ?, '已读历史点赞', 1, NULL, ?)`,
+        )
+        .bind(
+          readLikeId,
+          recipientId,
+          actorIds[3],
+          hotPostId,
+          '2026-07-11T10:04:00.000Z',
+        ),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, content_preview, is_read, filtered_reason, created_at)
+           VALUES (?, ?, ?, 'comment', ?, '已过滤未读评论', 0, 'non_followers', ?)`,
+        )
+        .bind(
+          unreadFilteredId,
+          recipientId,
+          actorIds[4],
+          hotPostId,
+          '2026-07-11T10:05:00.000Z',
+        ),
+    ]);
+
+    // Reject invalid unreadOnly parameter
+    const invalidRes = await req('/api/notifications?unreadOnly=maybe', {
+      method: 'DELETE',
+    });
+    assert.equal(invalidRes.status, 400);
+
+    // 1) Clear unread only in category=comment -> deletes unreadCommentId only, keeps readCommentId & others
+    realtime.clear();
+    const clearCommentUnreadRes = await req(
+      '/api/notifications?type=comment&unreadOnly=true',
+      { method: 'DELETE' },
+    );
+    assert.equal(clearCommentUnreadRes.status, 200);
+    const clearCommentUnreadData = (await clearCommentUnreadRes.json()) as {
+      ok: true;
+      deletedCount: number;
+      unreadCount: number;
+      unreadByType: UnreadByType;
+    };
+    assert.equal(clearCommentUnreadData.deletedCount, 1);
+    assert.equal(clearCommentUnreadData.unreadCount, 1);
+    assert.equal(clearCommentUnreadData.unreadByType.comment, 0);
+    assert.equal(clearCommentUnreadData.unreadByType.like, 1);
+
+    const commentUnreadEvent = realtime.pushedEvents.find(
+      (e) =>
+        e.userId === recipientId &&
+        (e.payload as { type?: string }).type === 'notification:deleted' &&
+        (e.payload as { category?: string }).category === 'comment' &&
+        (e.payload as { unreadOnly?: boolean }).unreadOnly === true,
+    );
+    assert.ok(commentUnreadEvent);
+
+    // 2) Clear all unread -> deletes unreadLikeId only, preserves readCommentId, readLikeId, and unreadFilteredId
+    realtime.clear();
+    const clearAllUnreadRes = await req('/api/notifications?unreadOnly=true', {
+      method: 'DELETE',
+    });
+    assert.equal(clearAllUnreadRes.status, 200);
+    const clearAllUnreadData = (await clearAllUnreadRes.json()) as {
+      ok: true;
+      deletedCount: number;
+      unreadCount: number;
+      unreadByType: UnreadByType;
+    };
+    assert.equal(clearAllUnreadData.deletedCount, 1);
+    assert.equal(clearAllUnreadData.unreadCount, 0);
+    assert.equal(clearAllUnreadData.unreadByType.like, 0);
+
+    const allUnreadEvent = realtime.pushedEvents.find(
+      (e) =>
+        e.userId === recipientId &&
+        (e.payload as { type?: string }).type === 'notification:deleted' &&
+        (e.payload as { all?: boolean }).all === true &&
+        (e.payload as { unreadOnly?: boolean }).unreadOnly === true,
+    );
+    assert.ok(allUnreadEvent);
+
+    // Verify all read history + filtered notification survived intact
+    const survivingRows = await db
+      .prepare(
+        'SELECT id FROM notifications WHERE recipient_id = ? ORDER BY id ASC',
+      )
+      .bind(recipientId)
+      .all<{ id: string }>();
+    assert.deepEqual(
+      (survivingRows.results ?? []).map((r) => r.id).sort(),
+      [readCommentId, readLikeId, unreadFilteredId].sort(),
+    );
+
+    // 3) Backwards compatibility: unreadOnly=false clears all main notifications including read history
+    realtime.clear();
+    const clearAllCompatRes = await req('/api/notifications?unreadOnly=false', {
+      method: 'DELETE',
+    });
+    assert.equal(clearAllCompatRes.status, 200);
+    const clearAllCompatData = (await clearAllCompatRes.json()) as {
+      ok: true;
+      deletedCount: number;
+      unreadCount: number;
+    };
+    assert.equal(clearAllCompatData.deletedCount, 2);
+    assert.equal(clearAllCompatData.unreadCount, 0);
+
+    const compatEvent = realtime.pushedEvents.find(
+      (e) =>
+        e.userId === recipientId &&
+        (e.payload as { type?: string }).type === 'notification:deleted' &&
+        (e.payload as { all?: boolean }).all === true,
+    );
+    assert.ok(compatEvent);
+    assert.equal(
+      (compatEvent.payload as { unreadOnly?: boolean }).unreadOnly,
+      undefined,
+    );
+
+    // Filtered notification still survives
+    const filteredSurviving = await db
+      .prepare('SELECT id FROM notifications WHERE recipient_id = ?')
+      .bind(recipientId)
+      .all<{ id: string }>();
+    assert.deepEqual(
+      (filteredSurviving.results ?? []).map((r) => r.id),
+      [unreadFilteredId],
+    );
   });
 });

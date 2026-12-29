@@ -115,10 +115,14 @@ export const dismissNotification = (
 
 export const clearNotifications = (params?: {
   type?: 'all' | NotificationType;
+  unreadOnly?: boolean;
 }) => {
   const sp = new URLSearchParams();
   if (params?.type && params.type !== 'all') {
     sp.set('type', params.type);
+  }
+  if (params?.unreadOnly) {
+    sp.set('unreadOnly', 'true');
   }
   const qs = sp.toString();
   return requestJson<{

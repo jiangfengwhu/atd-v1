@@ -88,6 +88,7 @@ export type RealtimeServerEvent =
       id?: string;
       groupKey?: string;
       all?: boolean;
+      unreadOnly?: boolean;
       category?:
         | 'comment'
         | 'like'
