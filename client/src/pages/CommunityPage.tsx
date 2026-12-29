@@ -621,6 +621,7 @@ export function CommunityPage() {
     string | null
   >(null);
   const [shareDmPost, setShareDmPost] = React.useState<PostItem | null>(null);
+  const [replyingPost, setReplyingPost] = React.useState<PostItem | null>(null);
   const [quotingPost, setQuotingPost] = React.useState<PostItem | null>(null);
   const [feedReportTarget, setFeedReportTarget] =
     React.useState<ReportTarget | null>(null);
@@ -3589,6 +3590,70 @@ export function CommunityPage() {
     return () => window.cancelAnimationFrame(rafId);
   }, [activeNav, focusVisibleSearchInput]);
 
+  const handleRequestReplyPost = React.useCallback(
+    (post: PostItem) => {
+      const currentUserId = userRef.current?.id ?? null;
+      const isReplyRestricted = (() => {
+        if (post.canReply === false) return true;
+        if (post.canReply === true) return false;
+        const policy = post.replyPolicy;
+        if (!policy || policy === 'everyone') return false;
+        if (currentUserId && currentUserId === post.author.id) return false;
+        if (policy === 'mentioned') {
+          return !(
+            currentUserId &&
+            post.mentions?.some((m) => m.userId === currentUserId)
+          );
+        }
+        return true;
+      })();
+
+      if (isReplyRestricted) {
+        openPostDetail(post.id);
+        return;
+      }
+      if (!userRef.current) {
+        requireAuthThen(() => {
+          setReplyingPost(post);
+        }, AUTH_PROMPT_CONTEXTS.comment);
+        return;
+      }
+      setReplyingPost(post);
+    },
+    [openPostDetail, requireAuthThen],
+  );
+
+  const handleQuickReplyOptimisticStart = React.useCallback(
+    (post: PostItem): number => {
+      const currentPost = postsRef.current.find((p) => p.id === post.id);
+      const previousCount = currentPost?.commentsCount ?? post.commentsCount;
+      const nextCount = previousCount + 1;
+      setPosts((prev) =>
+        patchPostInList(prev, post.id, { commentsCount: nextCount }),
+      );
+      emitPostSync(post.id, { commentsCount: nextCount });
+      return previousCount;
+    },
+    [emitPostSync, setPosts],
+  );
+
+  const handleQuickReplyOptimisticRollback = React.useCallback(
+    (postId: string, previousCount: number) => {
+      setPosts((prev) =>
+        patchPostInList(prev, postId, { commentsCount: previousCount }),
+      );
+      emitPostSync(postId, { commentsCount: previousCount });
+    },
+    [emitPostSync, setPosts],
+  );
+
+  const handleQuickReplySucceeded = React.useCallback(
+    (_post: PostItem) => {
+      showToast('回复已发布');
+    },
+    [showToast],
+  );
+
   useGlobalKeyboardShortcuts({
     isFeedActive: activeNav === 'feed',
     isPostDetailActive: activeNav === 'post' && Boolean(detailPostId),
@@ -3625,17 +3690,11 @@ export function CommunityPage() {
     onReplyFocusedPost: () => {
       if (!focusedPostId) return;
       const targetPost = posts.find((p) => p.id === focusedPostId);
-      if (targetPost?.canReply === false) {
-        openPostDetail(focusedPostId);
+      if (!targetPost) {
+        openPostDetail(focusedPostId, { focusReply: true });
         return;
       }
-      if (!user) {
-        requireAuthThen(() =>
-          openPostDetail(focusedPostId, { focusReply: true }),
-        );
-        return;
-      }
-      openPostDetail(focusedPostId, { focusReply: true });
+      handleRequestReplyPost(targetPost);
     },
     onFocusDetailReply: () => {
       if (!user) {
@@ -4782,6 +4841,7 @@ export function CommunityPage() {
       (onboardingOpen && user) ||
       composeOpen ||
       shareDmPost ||
+      replyingPost ||
       profileOpen ||
       mobileAccountOpen ||
       (user && safetyListsOpen) ||
@@ -6054,6 +6114,7 @@ export function CommunityPage() {
                         nextPageHref={nextPageHref}
                         onLoadMore={loadMorePosts}
                         onOpen={openPostDetail}
+                        onReplyPost={handleRequestReplyPost}
                         onToggleLike={handleToggleLike}
                         onToggleBookmark={handleToggleBookmark}
                         onManageBookmarkCollections={
@@ -6524,6 +6585,11 @@ export function CommunityPage() {
             shareDmPost={shareDmPost}
             onCloseShareDm={() => setShareDmPost(null)}
             onPostSharedCount={handlePostSharedCount}
+            replyingPost={replyingPost}
+            onCloseReplyingPost={() => setReplyingPost(null)}
+            onQuickReplyOptimisticStart={handleQuickReplyOptimisticStart}
+            onQuickReplyOptimisticRollback={handleQuickReplyOptimisticRollback}
+            onQuickReplySucceeded={handleQuickReplySucceeded}
             profileOpen={profileOpen}
             onProfileOpenChange={setProfileOpen}
             mobileAccountOpen={mobileAccountOpen}

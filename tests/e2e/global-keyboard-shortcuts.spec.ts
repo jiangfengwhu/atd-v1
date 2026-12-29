@@ -154,21 +154,33 @@ test.describe('全局键盘快捷键与快捷键帮助弹窗', () => {
     await expect(firstCard).toBeVisible();
     await expect(firstCard).toHaveAttribute('data-keyboard-focused', 'true');
 
-    // 4. r opens detail and focuses comment composer; pressing r inside detail refocuses it
+    // 4. r opens QuickReplyDialog in feed and focuses comment composer; pressing r inside detail refocuses detail composer
     await page.keyboard.press('r');
-    await expect(detailView).toBeVisible({ timeout: 10000 });
-    const commentTextarea = detailView.getByTestId('comment-mention-textarea');
-    await expect(commentTextarea).toBeVisible({ timeout: 10000 });
-    await expect(commentTextarea).toBeFocused({ timeout: 5000 });
+    const quickReplyDialog = page.getByTestId('quick-reply-dialog');
+    await expect(quickReplyDialog).toBeVisible({ timeout: 10000 });
+    await expect(detailView).not.toBeVisible();
+    const quickReplyTextarea = quickReplyDialog.getByTestId(
+      'comment-mention-textarea',
+    );
+    await expect(quickReplyTextarea).toBeVisible({ timeout: 10000 });
+    await expect(quickReplyTextarea).toBeFocused({ timeout: 5000 });
 
-    // Input guard in comment textarea: typing shortcut characters inserts text without opening dialogs
+    // Input guard in quick reply textarea: typing shortcut characters inserts text without opening dialogs
     await page.keyboard.type('jn/?');
-    await expect(commentTextarea).toHaveValue('jn/?');
+    await expect(quickReplyTextarea).toHaveValue('jn/?');
     await expect(
       page.getByTestId('keyboard-shortcuts-dialog'),
     ).not.toBeVisible();
 
-    // Blur textarea, press r while in detail view to refocus
+    await page.keyboard.press('Escape');
+    await expect(quickReplyDialog).toBeHidden();
+    await expect(firstCard).toBeVisible();
+
+    // Enter opens detail view, then pressing r inside detail refocuses detail comment composer
+    await page.keyboard.press('Enter');
+    await expect(detailView).toBeVisible({ timeout: 10000 });
+    const commentTextarea = detailView.getByTestId('comment-mention-textarea');
+    await expect(commentTextarea).toBeVisible({ timeout: 10000 });
     await page.evaluate(() => {
       (document.activeElement as HTMLElement | null)?.blur();
     });
@@ -225,6 +237,7 @@ test.describe('全局键盘快捷键与快捷键帮助弹窗', () => {
     await expect(shortcutsDialog).toContainText('浏览导航');
     await expect(shortcutsDialog).toContainText('动态互动');
     await expect(shortcutsDialog).toContainText('全局操作');
+    await expect(shortcutsDialog).toContainText('原地快速回复当前聚焦动态');
 
     // While dialog is open, pressing n must not open compose dialog
     await page.keyboard.press('n');
