@@ -28,7 +28,6 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
-  Flag,
   FolderPlus,
   Globe,
   Hash,
@@ -76,6 +75,7 @@ import {
   normalizePostImages,
   PostImagesGrid,
 } from '@/components/PostImagesGrid';
+import { CommentActionMenu } from '@/components/post-detail/CommentActionMenu';
 import {
   getPostSummaryTitle,
   RelatedPostsList,
@@ -396,8 +396,14 @@ const CommentMetaHeader = React.memo(function CommentMetaHeader({
       <div
         className={
           compact
-            ? cn('flex flex-wrap items-center', isHidden ? 'gap-1.5' : 'gap-1')
-            : cn('flex min-w-0 items-center gap-1.5', isHidden && 'flex-wrap')
+            ? cn(
+                'flex min-w-0 flex-1 flex-wrap items-center',
+                isHidden ? 'gap-1.5' : 'gap-x-1 gap-y-0.5',
+              )
+            : cn(
+                'flex min-w-0 flex-1 items-center gap-1.5',
+                isHidden && 'flex-wrap',
+              )
         }
       >
         <a
@@ -406,7 +412,7 @@ const CommentMetaHeader = React.memo(function CommentMetaHeader({
           className={
             compact
               ? cn(
-                  'font-semibold hover:text-accent-text',
+                  'max-w-full truncate font-semibold hover:text-accent-text',
                   isHidden ? 'text-ink-secondary' : 'text-ink-primary',
                 )
               : cn(
@@ -425,17 +431,19 @@ const CommentMetaHeader = React.memo(function CommentMetaHeader({
         {isHidden && (
           <span
             data-testid={hiddenBadgeTestId}
-            className="inline-flex items-center gap-0.5 rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-medium text-ink-muted"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-medium text-ink-muted"
           >
             <EyeOff className="h-2.5 w-2.5" />
             作者已隐藏
           </span>
         )}
         {replyToUser && (
-          <span className="text-ink-muted">回复 @{replyToUser.nickname}</span>
+          <span className="max-w-full truncate text-ink-muted">
+            回复 @{replyToUser.nickname}
+          </span>
         )}
       </div>
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex shrink-0 items-center gap-1.5">
         <time dateTime={createdAt} className="text-[11px] text-ink-muted">
           {formatRelativeTime(createdAt)}
         </time>
@@ -532,96 +540,40 @@ const ReplyItemRow = React.memo(function ReplyItemRow({
         onClick={() => {
           void onUnhideReply?.(commentId, reply.id);
         }}
-        className="inline-flex items-center gap-0.5 text-[11px] font-medium text-accent-text transition-colors hover:underline disabled:opacity-50"
+        className="inline-flex min-h-[32px] items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-accent-text transition-colors hover:bg-accent-soft/70 disabled:opacity-50"
       >
-        <Eye className="h-3 w-3" />
+        <Eye className="h-3 w-3" aria-hidden="true" />
         <span>取消隐藏</span>
       </button>
     ) : null
   ) : (
-    <>
-      {onToggleLikeReply && (
-        <button
-          type="button"
-          data-testid={`like-reply-btn-${reply.id}`}
-          disabled={isLiking}
-          aria-pressed={Boolean(reply.likedByMe)}
-          aria-label={reply.likedByMe ? '取消点赞回复' : '点赞回复'}
-          onClick={() => {
-            void onToggleLikeReply(commentId, reply);
-          }}
-          className={cn(
-            'inline-flex items-center gap-1 text-[11px] font-medium transition-colors disabled:opacity-50',
-            reply.likedByMe
-              ? 'text-danger-fg'
-              : 'text-ink-muted hover:text-danger-fg',
-          )}
-        >
-          <Heart className={cn('h-3 w-3', reply.likedByMe && 'fill-current')} />
-          <span>{(reply.likesCount ?? 0) > 0 ? reply.likesCount : '赞'}</span>
-        </button>
-      )}
-      <button
-        type="button"
-        disabled={!canReply}
-        title={replyDisabledTitle}
-        onClick={() =>
-          onOpenReply?.(commentId, reply.author.nickname, reply.author.id)
-        }
-        className={cn(
-          'text-[11px] font-medium',
-          !canReply
-            ? 'cursor-not-allowed text-ink-muted opacity-50'
-            : 'text-ink-secondary hover:text-accent-text',
-        )}
-      >
-        回复
-      </button>
-      {canEditReply && !isEditing && onStartEditReply && (
-        <button
-          type="button"
-          data-testid={`edit-reply-btn-${reply.id}`}
-          onClick={() => onStartEditReply(commentId, reply.id)}
-          className="text-[11px] font-medium text-ink-muted transition-colors hover:text-accent-text"
-        >
-          编辑
-        </button>
-      )}
-      {currentUserId !== reply.author.id && (
-        <button
-          type="button"
-          onClick={() => onReport?.(reply)}
-          className="text-[11px] font-medium text-ink-muted hover:text-danger-fg"
-        >
-          举报
-        </button>
-      )}
-      {canModerateHidden && (
-        <button
-          type="button"
-          data-testid={`hide-reply-btn-${reply.id}`}
-          disabled={isTogglingHidden}
-          onClick={() => {
-            void onHideReply?.(commentId, reply.id);
-          }}
-          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink-primary disabled:opacity-50"
-          aria-label="隐藏回复"
-        >
-          <EyeOff className="h-3 w-3" />
-          <span>隐藏</span>
-        </button>
-      )}
-      {canDelete && (
-        <button
-          type="button"
-          data-testid={`delete-reply-btn-${reply.id}`}
-          onClick={() => onRequestDeleteReply?.(commentId, reply.id)}
-          className="text-[11px] font-medium text-ink-muted transition-colors hover:text-danger-fg"
-        >
-          删除
-        </button>
-      )}
-    </>
+    <CommentActionMenu
+      targetKind="reply"
+      targetId={reply.id}
+      isTogglingHidden={isTogglingHidden}
+      onEdit={
+        canEditReply && !isEditing && onStartEditReply
+          ? () => onStartEditReply(commentId, reply.id)
+          : undefined
+      }
+      onReport={
+        currentUserId !== reply.author.id && onReport
+          ? () => onReport(reply)
+          : undefined
+      }
+      onHide={
+        canModerateHidden && onHideReply
+          ? () => {
+              void onHideReply(commentId, reply.id);
+            }
+          : undefined
+      }
+      onDelete={
+        canDelete && onRequestDeleteReply
+          ? () => onRequestDeleteReply(commentId, reply.id)
+          : undefined
+      }
+    />
   );
 
   return (
@@ -712,6 +664,59 @@ const ReplyItemRow = React.memo(function ReplyItemRow({
               fallbackAlt={`${reply.author.nickname} 的回复配图`}
               variant="compact"
             />
+          </div>
+        )}
+        {!isHidden && (
+          <div
+            data-testid={`reply-action-bar-${reply.id}`}
+            className="mt-1 -ml-2 flex items-center gap-1 text-xs text-ink-muted"
+          >
+            {onToggleLikeReply && (
+              <button
+                type="button"
+                data-testid={`like-reply-btn-${reply.id}`}
+                disabled={isLiking}
+                aria-pressed={Boolean(reply.likedByMe)}
+                aria-label={reply.likedByMe ? '取消点赞回复' : '点赞回复'}
+                onClick={() => {
+                  void onToggleLikeReply(commentId, reply);
+                }}
+                className={cn(
+                  'inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-50',
+                  reply.likedByMe
+                    ? 'bg-danger-bg font-semibold text-danger-fg'
+                    : 'text-ink-muted hover:bg-danger-bg hover:text-danger-fg',
+                )}
+              >
+                <Heart
+                  className={cn(
+                    'h-3.5 w-3.5',
+                    reply.likedByMe && 'fill-current',
+                  )}
+                  aria-hidden="true"
+                />
+                <span className="tabular-nums">
+                  {(reply.likesCount ?? 0) > 0 ? reply.likesCount : '赞'}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!canReply}
+              title={replyDisabledTitle}
+              onClick={() =>
+                onOpenReply?.(commentId, reply.author.nickname, reply.author.id)
+              }
+              className={cn(
+                'inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors',
+                !canReply
+                  ? 'cursor-not-allowed text-ink-muted opacity-50'
+                  : 'text-ink-secondary hover:bg-info-bg hover:text-info-fg',
+              )}
+            >
+              <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>回复</span>
+            </button>
           </div>
         )}
       </div>
@@ -868,103 +873,40 @@ const CommentItemRow = React.memo(function CommentItemRow({
         onClick={() => {
           void onUnhideComment(comment);
         }}
-        className="inline-flex items-center gap-0.5 text-xs font-medium text-accent-text transition-colors hover:underline disabled:opacity-50"
+        className="inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-accent-text transition-colors hover:bg-accent-soft/70 disabled:opacity-50"
       >
-        <Eye className="h-3 w-3" />
+        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
         <span>取消隐藏</span>
       </button>
     ) : null
   ) : (
-    <>
-      {onToggleLikeComment && (
-        <button
-          type="button"
-          data-testid={`like-comment-btn-${comment.id}`}
-          disabled={isLikingComment}
-          aria-pressed={Boolean(comment.likedByMe)}
-          aria-label={comment.likedByMe ? '取消点赞评论' : '点赞评论'}
-          onClick={() => {
-            void onToggleLikeComment(comment);
-          }}
-          className={cn(
-            'inline-flex items-center gap-1 text-xs font-medium transition-colors disabled:opacity-50',
-            comment.likedByMe
-              ? 'text-danger-fg'
-              : 'text-ink-muted hover:text-danger-fg',
-          )}
-        >
-          <Heart
-            className={cn('h-3.5 w-3.5', comment.likedByMe && 'fill-current')}
-          />
-          <span>
-            {(comment.likesCount ?? 0) > 0 ? comment.likesCount : '赞'}
-          </span>
-        </button>
-      )}
-      <button
-        type="button"
-        disabled={!canReply}
-        title={replyDisabledTitle}
-        onClick={() =>
-          onOpenReply?.(comment.id, comment.author.nickname, comment.author.id)
-        }
-        className={cn(
-          'text-xs font-medium transition-colors',
-          !canReply
-            ? 'cursor-not-allowed text-ink-muted opacity-50'
-            : 'text-ink-secondary hover:text-accent-text',
-        )}
-      >
-        回复
-      </button>
-      {canEditComment && !isEditingComment && onStartEditComment && (
-        <button
-          type="button"
-          data-testid={`edit-comment-btn-${comment.id}`}
-          onClick={() => onStartEditComment(comment.id)}
-          className="text-xs font-medium text-ink-muted transition-colors hover:text-accent-text"
-        >
-          编辑
-        </button>
-      )}
-      {currentUserId !== comment.author.id && onReport && (
-        <button
-          type="button"
-          data-testid={`report-comment-btn-${comment.id}`}
-          onClick={() => onReport(comment)}
-          className="inline-flex items-center gap-0.5 text-xs font-medium text-ink-muted transition-colors hover:text-danger-fg"
-          aria-label="举报评论"
-        >
-          <Flag className="h-3 w-3" />
-          <span>举报</span>
-        </button>
-      )}
-      {canHideComment && onHideComment && (
-        <button
-          type="button"
-          data-testid={`hide-comment-btn-${comment.id}`}
-          disabled={isTogglingHidden}
-          onClick={() => {
-            void onHideComment(comment);
-          }}
-          className="inline-flex items-center gap-0.5 text-xs font-medium text-ink-muted transition-colors hover:text-ink-primary disabled:opacity-50"
-          aria-label="隐藏评论"
-        >
-          <EyeOff className="h-3 w-3" />
-          <span>隐藏</span>
-        </button>
-      )}
-      {canDeleteComment && onRequestDeleteComment && (
-        <button
-          type="button"
-          data-testid={`delete-comment-btn-${comment.id}`}
-          onClick={() => onRequestDeleteComment(comment.id, totalRepliesCount)}
-          className="text-xs font-medium text-ink-muted transition-colors hover:text-danger-fg"
-        >
-          删除
-        </button>
-      )}
-    </>
+    <CommentActionMenu
+      targetKind="comment"
+      targetId={comment.id}
+      isTogglingHidden={isTogglingHidden}
+      onEdit={
+        canEditComment && !isEditingComment && onStartEditComment
+          ? () => onStartEditComment(comment.id)
+          : undefined
+      }
+      onReport={
+        currentUserId !== comment.author.id && onReport
+          ? () => onReport(comment)
+          : undefined
+      }
+      onHide={
+        canHideComment && onHideComment
+          ? () => {
+              void onHideComment(comment);
+            }
+          : undefined
+      }
+      onDelete={
+        canDeleteComment && onRequestDeleteComment
+          ? () => onRequestDeleteComment(comment.id, totalRepliesCount)
+          : undefined
+      }
+    />
   );
 
   return (
@@ -1071,6 +1013,63 @@ const CommentItemRow = React.memo(function CommentItemRow({
                 fallbackAlt={`${comment.author.nickname} 的评论配图`}
                 variant="compact"
               />
+            </div>
+          )}
+          {!isHidden && (
+            <div
+              data-testid={`comment-action-bar-${comment.id}`}
+              className="mt-1.5 -ml-2 flex items-center gap-1 text-xs text-ink-muted"
+            >
+              {onToggleLikeComment && (
+                <button
+                  type="button"
+                  data-testid={`like-comment-btn-${comment.id}`}
+                  disabled={isLikingComment}
+                  aria-pressed={Boolean(comment.likedByMe)}
+                  aria-label={comment.likedByMe ? '取消点赞评论' : '点赞评论'}
+                  onClick={() => {
+                    void onToggleLikeComment(comment);
+                  }}
+                  className={cn(
+                    'inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-50',
+                    comment.likedByMe
+                      ? 'bg-danger-bg font-semibold text-danger-fg'
+                      : 'text-ink-muted hover:bg-danger-bg hover:text-danger-fg',
+                  )}
+                >
+                  <Heart
+                    className={cn(
+                      'h-3.5 w-3.5',
+                      comment.likedByMe && 'fill-current',
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span className="tabular-nums">
+                    {(comment.likesCount ?? 0) > 0 ? comment.likesCount : '赞'}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!canReply}
+                title={replyDisabledTitle}
+                onClick={() =>
+                  onOpenReply?.(
+                    comment.id,
+                    comment.author.nickname,
+                    comment.author.id,
+                  )
+                }
+                className={cn(
+                  'inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors',
+                  !canReply
+                    ? 'cursor-not-allowed text-ink-muted opacity-50'
+                    : 'text-ink-secondary hover:bg-info-bg hover:text-info-fg',
+                )}
+              >
+                <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>回复</span>
+              </button>
             </div>
           )}
         </div>

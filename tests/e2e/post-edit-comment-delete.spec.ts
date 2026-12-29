@@ -145,6 +145,9 @@ test.describe('Post inline edit and comment/reply deletion E2E', () => {
     await expect(page.getByRole('heading', { name: '评论 (6)' })).toBeVisible();
 
     // 5. Delete a single secondary reply first
+    await page
+      .getByTestId(`reply-actions-menu-trigger-${singleReply.id}`)
+      .click();
     const deleteSingleReplyBtn = page.getByTestId(
       `delete-reply-btn-${singleReply.id}`,
     );
@@ -160,6 +163,9 @@ test.describe('Post inline edit and comment/reply deletion E2E', () => {
     await expect(page.getByRole('heading', { name: '评论 (5)' })).toBeVisible();
 
     // 6. Click delete on the parent comment with 3 replies
+    await page
+      .getByTestId(`comment-actions-menu-trigger-${parentCm.id}`)
+      .click();
     const deleteParentBtn = page.getByTestId(
       `delete-comment-btn-${parentCm.id}`,
     );
