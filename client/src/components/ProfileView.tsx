@@ -45,7 +45,6 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { BotBadge } from '@/components/BotBadge';
 import { ProtectedSummaryText } from '@/components/ContentProtectionPrimitives';
 import { FollowActionButton } from '@/components/FollowActionButton';
 import { GifAwareImage } from '@/components/GifAwareImage';
@@ -63,6 +62,7 @@ import { ProfileCustomFields } from '@/components/ProfileCustomFields';
 import type { ProfileFollowsModalType } from '@/components/ProfileFollowsDialog';
 import type { ReportTarget } from '@/components/ReportDialog';
 import type { SafetyListsTab } from '@/components/SafetyListsDialog';
+import { UserIdentityBadges } from '@/components/UserIdentityBadges';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -4233,10 +4233,13 @@ function ProfileViewInner({
                   私密账号
                 </span>
               )}
-              {profile.isOfficial && (
-                <OfficialBadge label={profile.officialBadge} size="lg" />
-              )}
-              {profile.isBot && <BotBadge size="md" />}
+              <UserIdentityBadges
+                isOfficial={profile.isOfficial}
+                officialBadge={profile.officialBadge}
+                isBot={profile.isBot}
+                officialSize="lg"
+                botSize="md"
+              />
               {!profile.isSelf &&
                 !profile.isBlockedByMe &&
                 !profile.hasBlockedMe &&

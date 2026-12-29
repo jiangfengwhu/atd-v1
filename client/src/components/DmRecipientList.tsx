@@ -1,7 +1,7 @@
 import { Loader2, Lock, Search, Users, X } from 'lucide-react';
 import type * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { OfficialBadge } from '@/components/OfficialBadge';
+import { UserIdentityBadges } from '@/components/UserIdentityBadges';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { getRelationshipTag } from '@/hooks/useDmRecipientSearch';
@@ -159,13 +159,16 @@ export function DmRecipientList({
                         size="sm"
                       />
                       <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-xs font-semibold text-ink-primary">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="min-w-0 truncate text-xs font-semibold text-ink-primary">
                             {candidate.nickname}
                           </span>
-                          {candidate.isOfficial && (
-                            <OfficialBadge label={candidate.officialBadge} />
-                          )}
+                          <UserIdentityBadges
+                            isOfficial={candidate.isOfficial}
+                            officialBadge={candidate.officialBadge}
+                            isBot={candidate.isBot}
+                            size="sm"
+                          />
                           {relTag && (
                             <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-medium text-ink-secondary">
                               {relTag}

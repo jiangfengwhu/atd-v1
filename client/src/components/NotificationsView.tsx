@@ -37,6 +37,7 @@ import {
 import { LazyDialogBoundary } from '@/components/LazyBoundaries';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import type { SafetyListsTab } from '@/components/SafetyListsDialog';
+import { UserIdentityBadges } from '@/components/UserIdentityBadges';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
@@ -856,6 +857,14 @@ export const NotificationListItem = React.memo(function NotificationListItem({
                     ? formatGroupedActorsHeadline(inlineActors, actorCount)
                     : item.actor.nickname}
                 </span>
+                {!isGrouped && (
+                  <UserIdentityBadges
+                    isOfficial={item.actor.isOfficial}
+                    officialBadge={item.actor.officialBadge}
+                    isBot={item.actor.isBot}
+                    size="sm"
+                  />
+                )}
                 <Badge variant={meta.variant}>
                   <Icon className="h-3 w-3" />
                   {meta.label}
@@ -1029,9 +1038,17 @@ export const NotificationListItem = React.memo(function NotificationListItem({
                                     size="sm"
                                   />
                                   <div className="min-w-0 flex-1">
-                                    <p className="truncate text-xs font-semibold text-ink-primary">
-                                      {actor.nickname}
-                                    </p>
+                                    <div className="flex min-w-0 items-center gap-1.5">
+                                      <p className="min-w-0 truncate text-xs font-semibold text-ink-primary">
+                                        {actor.nickname}
+                                      </p>
+                                      <UserIdentityBadges
+                                        isOfficial={actor.isOfficial}
+                                        officialBadge={actor.officialBadge}
+                                        isBot={actor.isBot}
+                                        size="sm"
+                                      />
+                                    </div>
                                     {actor.bio?.trim() && (
                                       <p className="truncate text-[11px] text-ink-muted">
                                         {actor.bio}

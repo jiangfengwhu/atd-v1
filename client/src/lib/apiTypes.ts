@@ -992,6 +992,7 @@ export interface ShareRecipientItem {
   bio: string;
   isOfficial: boolean;
   officialBadge?: string;
+  isBot?: boolean;
   isFollowing: boolean;
   isFollower: boolean;
   isMutualFollow: boolean;
@@ -1024,6 +1025,7 @@ export interface ConversationItem {
     avatarSeed: string;
     avatarUrl: string;
     bio: string;
+    isBot?: boolean;
   };
   lastMessage: {
     id: string;
@@ -1062,6 +1064,7 @@ export interface DmSearchMessageItem {
     avatarSeed: string;
     avatarUrl: string;
     bio: string;
+    isBot?: boolean;
   };
   senderId: string;
   receiverId: string;

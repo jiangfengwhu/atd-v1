@@ -17,7 +17,7 @@ import {
   ProtectedThumbnail,
 } from '@/components/ContentProtectionPrimitives';
 import { EMPTY_HIGHLIGHT_TERMS, HighlightedText } from '@/components/DmShared';
-import { OfficialBadge } from '@/components/OfficialBadge';
+import { UserIdentityBadges } from '@/components/UserIdentityBadges';
 import type { DirectMessageItem, DmRequestStatus } from '@/lib/api';
 import {
   canReactToDmMessage,
@@ -383,14 +383,15 @@ export const DmMessageItem = React.memo(function DmMessageItem({
                         size="sm"
                       />
                     )}
-                    <span className="truncate text-xs font-bold text-ink-primary">
+                    <span className="min-w-0 truncate text-xs font-bold text-ink-primary">
                       {msg.sharedPost.author?.nickname || '社区用户'}
                     </span>
-                    {msg.sharedPost.author?.isOfficial && (
-                      <OfficialBadge
-                        label={msg.sharedPost.author.officialBadge}
-                      />
-                    )}
+                    <UserIdentityBadges
+                      isOfficial={msg.sharedPost.author?.isOfficial}
+                      officialBadge={msg.sharedPost.author?.officialBadge}
+                      isBot={msg.sharedPost.author?.isBot}
+                      size="sm"
+                    />
                   </div>
                   <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium text-accent-text opacity-80 group-hover:opacity-100">
                     查看动态

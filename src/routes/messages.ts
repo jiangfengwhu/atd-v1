@@ -168,6 +168,7 @@ interface PeerRow {
   dm_policy?: string | null;
   is_official?: number;
   official_badge?: string;
+  is_bot?: number;
 }
 
 interface ShareRecipientRow {
@@ -179,6 +180,7 @@ interface ShareRecipientRow {
   dm_policy: string | null;
   is_official: number;
   official_badge: string;
+  is_bot?: number;
   is_following: number;
   is_follower: number;
   last_dm_at: string | null;
@@ -255,7 +257,8 @@ SELECT
   u.nickname AS peer_nickname,
   u.avatar_seed AS peer_avatar_seed,
   COALESCE(up.avatar_url, '') AS peer_avatar_url,
-  COALESCE(up.bio, '') AS peer_bio
+  COALESCE(up.bio, '') AS peer_bio,
+  COALESCE(u.is_bot, 0) AS peer_is_bot
 FROM conv_agg ca
 INNER JOIN direct_messages dm ON dm.id = ca.last_message_id
 LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
@@ -353,7 +356,8 @@ SELECT
   u.nickname AS peer_nickname,
   u.avatar_seed AS peer_avatar_seed,
   COALESCE(uprof.avatar_url, '') AS peer_avatar_url,
-  COALESCE(uprof.bio, '') AS peer_bio
+  COALESCE(uprof.bio, '') AS peer_bio,
+  COALESCE(u.is_bot, 0) AS peer_is_bot
 FROM candidate_conversations cc
 INNER JOIN direct_messages dm ON dm.id = cc.last_message_id
 LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
@@ -398,6 +402,7 @@ function buildDmSearchConversationsQuery(
          u.id AS peer_id,
          u.nickname AS peer_nickname,
          u.avatar_seed AS peer_avatar_seed,
+         COALESCE(u.is_bot, 0) AS peer_is_bot,
          ${requestStatusSelect},
          CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
          dcs.marked_unread_at AS marked_unread_at,
@@ -443,7 +448,8 @@ function buildDmSearchConversationsQuery(
        cp.peer_nickname,
        cp.peer_avatar_seed,
        COALESCE(up.avatar_url, '') AS peer_avatar_url,
-       COALESCE(up.bio, '') AS peer_bio
+       COALESCE(up.bio, '') AS peer_bio,
+       cp.peer_is_bot
      FROM candidate_peers cp
      INNER JOIN direct_messages dm ON dm.id = cp.last_message_id
      LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
@@ -471,6 +477,7 @@ interface DmConversationRow {
   peer_avatar_seed: string;
   peer_avatar_url: string;
   peer_bio: string;
+  peer_is_bot?: number;
 }
 
 interface DmThreadRow {
@@ -497,6 +504,7 @@ interface DmThreadRow {
   post_author_avatar_url: string | null;
   post_author_is_official: number | null;
   post_author_official_badge: string | null;
+  post_author_is_bot?: number | null;
   post_author_blocked: number | null;
   post_viewer_follows_author: number | null;
   post_viewer_is_mentioned: number | null;
@@ -529,6 +537,7 @@ function serializeDmConversationRow(row: DmConversationRow) {
       avatarSeed: row.peer_avatar_seed,
       avatarUrl: row.peer_avatar_url ?? '',
       bio: row.peer_bio ?? '',
+      ...(row.peer_is_bot ? { isBot: true } : {}),
     },
     lastMessage: {
       id: row.id,
@@ -639,6 +648,7 @@ function serializeSharedPost(
       ...(isOfficial
         ? { officialBadge: row.post_author_official_badge || '官方' }
         : {}),
+      ...(row.post_author_is_bot ? { isBot: true } : {}),
     },
     createdAt: row.post_created_at ?? null,
   };
@@ -667,6 +677,7 @@ const SHARE_RECIPIENTS_SELECT_COLUMNS = `SELECT
     COALESCE(up.dm_policy, 'everyone') AS dm_policy,
     CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
     COALESCE(oa.badge_label, '') AS official_badge,
+    COALESCE(u.is_bot, 0) AS is_bot,
     CASE WHEN uf_out.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
     CASE WHEN uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END AS is_follower,
     dp.last_dm_at AS last_dm_at,
@@ -880,6 +891,7 @@ messageRoutes.get('/share-recipients', async (c) => {
         bio: r.bio ?? '',
         isOfficial,
         ...(isOfficial ? { officialBadge: r.official_badge || '官方' } : {}),
+        ...(r.is_bot ? { isBot: true } : {}),
         isFollowing,
         isFollower,
         isMutualFollow: isFollowing && isFollower,
@@ -1076,6 +1088,7 @@ interface DmSearchMessageRow {
   peer_avatar_seed: string;
   peer_avatar_url: string;
   peer_bio: string;
+  peer_is_bot?: number;
 }
 
 function parseDmSearchCursor(
@@ -1118,6 +1131,7 @@ const DM_THREAD_SELECT_FROM = `SELECT dm.id, dm.conversation_key, dm.sender_id, 
               COALESCE(pup.avatar_url, '') AS post_author_avatar_url,
               CASE WHEN poa.user_id IS NOT NULL THEN 1 ELSE 0 END AS post_author_is_official,
               COALESCE(poa.badge_label, '') AS post_author_official_badge,
+              COALESCE(pu.is_bot, 0) AS post_author_is_bot,
               CASE
                 WHEN p.id IS NOT NULL AND p.author_id != ? AND (
                   EXISTS (
@@ -1177,7 +1191,8 @@ function buildDmSearchSelectColumns(msgAlias: string): string {
              u.nickname AS peer_nickname,
              u.avatar_seed AS peer_avatar_seed,
              COALESCE(up.avatar_url, '') AS peer_avatar_url,
-             COALESCE(up.bio, '') AS peer_bio`;
+             COALESCE(up.bio, '') AS peer_bio,
+             COALESCE(u.is_bot, 0) AS peer_is_bot`;
 }
 
 function buildDmSearchMessagesStatement(
@@ -1452,6 +1467,7 @@ messageRoutes.get('/search', async (c) => {
       avatarSeed: row.peer_avatar_seed,
       avatarUrl: row.peer_avatar_url ?? '',
       bio: row.peer_bio ?? '',
+      ...(row.peer_is_bot ? { isBot: true } : {}),
     },
     senderId: row.sender_id,
     receiverId: row.receiver_id,
@@ -1663,7 +1679,8 @@ messageRoutes.get('/with/:peerId', async (c) => {
               COALESCE(up.bio, '') AS bio,
               COALESCE(up.dm_policy, 'everyone') AS dm_policy,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-              COALESCE(oa.badge_label, '') AS official_badge
+              COALESCE(oa.badge_label, '') AS official_badge,
+              COALESCE(u.is_bot, 0) AS is_bot
        FROM users u
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
@@ -1878,6 +1895,7 @@ messageRoutes.get('/with/:peerId', async (c) => {
       ...(peerIsOfficial
         ? { officialBadge: peer.official_badge || '官方' }
         : {}),
+      ...(peer.is_bot ? { isBot: true } : {}),
     },
     blockState,
     canMessage: dmPermission.canMessage,

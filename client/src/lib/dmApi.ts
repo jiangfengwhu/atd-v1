@@ -112,6 +112,7 @@ export const getMessagesWith = (
       bio: string;
       isOfficial?: boolean;
       officialBadge?: string;
+      isBot?: boolean;
     };
     blockState?: MessageBlockState;
     canMessage?: boolean;

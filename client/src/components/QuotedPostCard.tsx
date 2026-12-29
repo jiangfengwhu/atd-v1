@@ -15,8 +15,8 @@ import {
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { GifAwareImage } from '@/components/GifAwareImage';
-import { OfficialBadge } from '@/components/OfficialBadge';
 import { normalizePostImages } from '@/components/PostImagesGrid';
+import { UserIdentityBadges } from '@/components/UserIdentityBadges';
 import type { PostItem, QuotedPostSummary } from '@/lib/api';
 import {
   AUTH_PROMPT_CONTEXTS,
@@ -532,10 +532,15 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
         avatarUrl={author.avatarUrl}
         size="sm"
       />
-      <span className="truncate text-xs font-bold text-ink-primary">
+      <span className="min-w-0 truncate text-xs font-bold text-ink-primary">
         {author.nickname}
       </span>
-      {author.isOfficial && <OfficialBadge label={author.officialBadge} />}
+      <UserIdentityBadges
+        isOfficial={author.isOfficial}
+        officialBadge={author.officialBadge}
+        isBot={author.isBot}
+        size="sm"
+      />
       {quotedPost.createdAt && (
         <span className="shrink-0 text-[11px] text-ink-muted">
           ·{' '}

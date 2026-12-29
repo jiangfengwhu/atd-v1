@@ -12,6 +12,7 @@ export interface SharedPostAuthorSummary {
   avatarUrl: string;
   isOfficial: boolean;
   officialBadge?: string;
+  isBot?: boolean;
 }
 
 export interface SharedPostSummary {

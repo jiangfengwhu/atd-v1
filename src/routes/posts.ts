@@ -6923,7 +6923,8 @@ postRoutes.post('/:id/share-dm', async (c) => {
               u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-              COALESCE(oa.badge_label, '') AS author_official_badge
+              COALESCE(oa.badge_label, '') AS author_official_badge,
+              COALESCE(u.is_bot, 0) AS author_is_bot
        FROM posts p
        JOIN users u ON u.id = p.author_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -6951,6 +6952,7 @@ postRoutes.post('/:id/share-dm', async (c) => {
         author_avatar_url: string;
         author_is_official: number;
         author_official_badge: string;
+        author_is_bot?: number | null;
       }
     | undefined;
 
@@ -7252,6 +7254,7 @@ postRoutes.post('/:id/share-dm', async (c) => {
       ...(authorIsOfficial
         ? { officialBadge: postRow.author_official_badge || '官方' }
         : {}),
+      ...(postRow.author_is_bot ? { isBot: true } : {}),
     },
     createdAt: postRow.created_at,
   };
