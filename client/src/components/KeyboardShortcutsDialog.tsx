@@ -40,7 +40,7 @@ const SHORTCUT_GROUPS: ReadonlyArray<ShortcutGroup> = [
     title: '全局操作',
     items: [
       { keys: ['n'], description: '打开发布动态弹窗' },
-      { keys: ['/'], description: '聚焦搜索输入框' },
+      { keys: ['/'], description: '聚焦搜索框或打开全局搜索浮层' },
       { keys: ['?'], description: '打开键盘快捷键帮助' },
       { keys: ['Esc'], description: '关闭当前弹窗、菜单或浮层' },
     ],

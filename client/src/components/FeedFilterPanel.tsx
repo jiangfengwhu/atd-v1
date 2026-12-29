@@ -183,7 +183,7 @@ export function validateStructuredFilterDates(
 }
 
 export interface FeedFilterPanelProps {
-  variant: 'desktop' | 'mobile';
+  variant: 'desktop' | 'mobile' | 'modal';
   open: boolean;
   isAuthenticated: boolean;
   authorFilter: string;

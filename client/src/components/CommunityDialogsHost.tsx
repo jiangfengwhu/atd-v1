@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { AccountSecurityTab } from '@/components/AccountSecurityDialog';
 import type { DiscoverCardsProps } from '@/components/DiscoverSidebar';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import type { FeedSearchBoxProps } from '@/components/FeedSearchBox';
 import type { MuteTarget } from '@/components/MuteOptionsDialog';
 import type { ReportTarget } from '@/components/ReportDialog';
 import { DialogLoadingFallback } from '@/components/ResilienceFallbacks';
@@ -123,6 +124,11 @@ const BookmarkCollectionPickerDialog = React.lazy(() =>
 const KeyboardShortcutsDialog = React.lazy(() =>
   import('@/components/KeyboardShortcutsDialog').then((m) => ({
     default: m.KeyboardShortcutsDialog,
+  })),
+);
+const GlobalSearchModal = React.lazy(() =>
+  import('@/components/GlobalSearchModal').then((m) => ({
+    default: m.GlobalSearchModal,
   })),
 );
 
@@ -259,6 +265,14 @@ export interface CommunityDialogsHostProps {
   shortcutsHelpOpen: boolean;
   onShortcutsHelpOpenChange: (open: boolean) => void;
 
+  globalSearchOpen: boolean;
+  onGlobalSearchOpenChange: (open: boolean) => void;
+  globalSearchBoxProps: Omit<
+    FeedSearchBoxProps,
+    'variant' | 'inputRef' | 'className'
+  >;
+  globalSearchRestoreFocusTarget?: HTMLElement | null;
+
   onUserUpdated: React.Dispatch<React.SetStateAction<UserProfile | null>>;
   onRefreshAccounts: () => void;
   onLoadUnreadSummary: (loggedInUser: UserProfile | null) => Promise<void>;
@@ -375,6 +389,10 @@ export function CommunityDialogsHost({
   onBookmarkCollectionMembershipChanged,
   shortcutsHelpOpen,
   onShortcutsHelpOpenChange,
+  globalSearchOpen,
+  onGlobalSearchOpenChange,
+  globalSearchBoxProps,
+  globalSearchRestoreFocusTarget,
   onUserUpdated,
   onRefreshAccounts,
   onLoadUnreadSummary,
@@ -1132,6 +1150,23 @@ export function CommunityDialogsHost({
             <KeyboardShortcutsDialog
               open={shortcutsHelpOpen}
               onOpenChange={onShortcutsHelpOpenChange}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {globalSearchOpen && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[globalSearchOpen, activeNav]}
+          onClose={() => onGlobalSearchOpenChange(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <GlobalSearchModal
+              open={globalSearchOpen}
+              onOpenChange={onGlobalSearchOpenChange}
+              searchBoxProps={globalSearchBoxProps}
+              restoreFocusTarget={globalSearchRestoreFocusTarget}
             />
           </React.Suspense>
         </ErrorBoundary>
