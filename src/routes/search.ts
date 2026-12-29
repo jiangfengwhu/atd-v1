@@ -58,6 +58,7 @@ interface SearchUserRow {
   bio: string;
   followers_count: number;
   is_private: number;
+  is_bot?: number;
   is_official: number;
   official_badge: string;
   official_handle: string;
@@ -278,6 +279,7 @@ function prepareUsersSearchPlan(
                     u.avatar_seed,
                     u.followers_count,
                     u.is_private,
+                    COALESCE(u.is_bot, 0) AS is_bot,
                     u.created_at,
                     1 AS is_official,
                     COALESCE(oa.badge_label, '') AS official_badge,
@@ -306,6 +308,7 @@ function prepareUsersSearchPlan(
                     u.avatar_seed,
                     u.followers_count,
                     u.is_private,
+                    COALESCE(u.is_bot, 0) AS is_bot,
                     u.created_at,
                     0 AS is_official,
                     '' AS official_badge,
@@ -341,6 +344,7 @@ function prepareUsersSearchPlan(
                   COALESCE(up.bio, '') AS bio,
                   ru.followers_count,
                   ru.is_private,
+                  ru.is_bot,
                   ru.is_official,
                   ru.official_badge,
                   ru.official_handle
@@ -382,6 +386,7 @@ function prepareUsersSearchPlan(
                   COALESCE(up.bio, '') AS bio,
                   u.followers_count,
                   u.is_private,
+                  COALESCE(u.is_bot, 0) AS is_bot,
                   CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
                   COALESCE(oa.badge_label, '') AS official_badge,
                   COALESCE(oa.handle, '') AS official_handle
@@ -429,6 +434,7 @@ function prepareUsersSearchPlan(
                   u.avatar_seed,
                   u.followers_count,
                   u.is_private,
+                  COALESCE(u.is_bot, 0) AS is_bot,
                   u.created_at
            FROM users u
            LEFT JOIN official_accounts oa ON oa.user_id = u.id
@@ -450,6 +456,7 @@ function prepareUsersSearchPlan(
                 COALESCE(up.bio, '') AS bio,
                 iu.followers_count,
                 iu.is_private,
+                iu.is_bot,
                 0 AS is_official,
                 '' AS official_badge,
                 '' AS official_handle
@@ -491,6 +498,7 @@ function mapSearchUserRows(rows: SearchUserRow[], viewerId: string | null) {
       bio: u.bio ?? '',
       followersCount: Number(u.followers_count ?? 0),
       isPrivate: Boolean(u.is_private),
+      isBot: Boolean(u.is_bot),
       isOfficial,
       ...(isOfficial ? { officialBadge: u.official_badge || '官方' } : {}),
       isSelf,

@@ -232,4 +232,34 @@ describe('profileEditorState dirty detection and normalization', () => {
       { isDirty: true, hasMediaChanges: false },
     );
   });
+
+  it('tracks isBot toggle changes in dirty state without falsely flagging unchanged drafts', () => {
+    const user = makeUser({ isBot: false });
+    const cleanDraft = makeCleanDraft(user, { isBot: false });
+
+    assert.deepEqual(getProfileEditorDirtyState(user, cleanDraft), {
+      isDirty: false,
+      hasMediaChanges: false,
+    });
+
+    assert.deepEqual(
+      getProfileEditorDirtyState(user, { ...cleanDraft, isBot: true }),
+      {
+        isDirty: true,
+        hasMediaChanges: false,
+      },
+    );
+
+    const botUser = makeUser({ isBot: true });
+    assert.deepEqual(
+      getProfileEditorDirtyState(
+        botUser,
+        makeCleanDraft(botUser, { isBot: true }),
+      ),
+      {
+        isDirty: false,
+        hasMediaChanges: false,
+      },
+    );
+  });
 });

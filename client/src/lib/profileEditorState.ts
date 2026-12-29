@@ -16,6 +16,7 @@ export interface ProfileEditorBaseline {
   avatarUrl: string;
   bannerUrl: string;
   links: NormalizedProfileLink[];
+  isBot: boolean;
 }
 
 export interface ProfileEditorDraft {
@@ -24,6 +25,7 @@ export interface ProfileEditorDraft {
   avatarUrl: string;
   bannerUrl: string;
   links: ReadonlyArray<Pick<EditableProfileLinkRow, 'label' | 'url'>>;
+  isBot?: boolean;
 }
 
 export interface ProfileDirtyState {
@@ -57,7 +59,7 @@ export function normalizeEditableProfileLinks(
 export function createProfileEditorBaseline(
   user: Pick<
     UserProfile,
-    'nickname' | 'bio' | 'avatarUrl' | 'bannerUrl' | 'links'
+    'nickname' | 'bio' | 'avatarUrl' | 'bannerUrl' | 'links' | 'isBot'
   > | null,
 ): ProfileEditorBaseline {
   return {
@@ -66,6 +68,7 @@ export function createProfileEditorBaseline(
     avatarUrl: normalizeOptionalString(user?.avatarUrl),
     bannerUrl: normalizeOptionalString(user?.bannerUrl),
     links: normalizeEditableProfileLinks(user?.links ?? []),
+    isBot: Boolean(user?.isBot),
   };
 }
 
@@ -85,7 +88,7 @@ function areNormalizedLinksEqual(
 export function getProfileEditorDirtyState(
   user: Pick<
     UserProfile,
-    'nickname' | 'bio' | 'avatarUrl' | 'bannerUrl' | 'links'
+    'nickname' | 'bio' | 'avatarUrl' | 'bannerUrl' | 'links' | 'isBot'
   > | null,
   draft: ProfileEditorDraft,
 ): ProfileDirtyState {
@@ -99,6 +102,8 @@ export function getProfileEditorDirtyState(
   const draftAvatarUrl = normalizeOptionalString(draft.avatarUrl);
   const draftBannerUrl = normalizeOptionalString(draft.bannerUrl);
   const draftLinks = normalizeEditableProfileLinks(draft.links);
+  const draftIsBot =
+    draft.isBot !== undefined ? Boolean(draft.isBot) : baseline.isBot;
 
   const hasMediaChanges =
     draftAvatarUrl !== baseline.avatarUrl ||
@@ -108,6 +113,7 @@ export function getProfileEditorDirtyState(
     hasMediaChanges ||
     draftNickname !== baseline.nickname ||
     draftBio !== baseline.bio ||
+    draftIsBot !== baseline.isBot ||
     !areNormalizedLinksEqual(draftLinks, baseline.links);
 
   return { isDirty, hasMediaChanges };

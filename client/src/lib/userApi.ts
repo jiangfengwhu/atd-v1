@@ -43,6 +43,7 @@ export const updateProfile = (payload: {
   avatarUrl?: string;
   bannerUrl?: string;
   links?: ProfileLink[];
+  isBot?: boolean;
 }) =>
   requestJson<{
     ok: true;

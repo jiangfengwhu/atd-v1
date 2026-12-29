@@ -9,11 +9,13 @@ import {
   sanitizeImageFocus,
 } from '../../shared/image-focus';
 import {
+  isProfileLinkUrlItem,
   parseProfileLinksJson,
   sanitizeProfileLinks,
 } from '../../shared/profile-links';
 
 export {
+  isProfileLinkUrlItem,
   MAX_HASHTAG_LENGTH,
   type PostImageFocus,
   parseProfileLinksJson,

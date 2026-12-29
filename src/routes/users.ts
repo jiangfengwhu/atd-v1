@@ -550,6 +550,7 @@ interface UserProfileRow {
   dm_policy: string | null;
   pinned_post_id: string | null;
   pinned_post_visibility?: string | null;
+  is_bot?: number;
   is_private: number;
   hide_collections?: number;
   noindex?: number;
@@ -739,6 +740,7 @@ interface BasicAccountSummaryRow {
   avatar_seed: string;
   avatar_url: string;
   bio: string;
+  is_bot?: number;
   is_official: number;
   official_badge: string;
 }
@@ -751,6 +753,7 @@ function serializeBasicAccountSummary(row: BasicAccountSummaryRow) {
     avatarSeed: row.avatar_seed,
     avatarUrl: row.avatar_url ?? '',
     bio: row.bio ?? '',
+    ...(row.is_bot ? { isBot: true } : {}),
     isOfficial,
     ...(isOfficial ? { officialBadge: row.official_badge || '官方' } : {}),
   };
@@ -983,6 +986,7 @@ interface UserHoverCardRow {
   avatar_seed: string;
   avatar_url: string;
   bio: string;
+  is_bot?: number;
   is_private: number;
   hide_collections?: number;
   hide_from_logged_out?: number;
@@ -1305,6 +1309,7 @@ function buildKnownFollowersListStatement(
       `SELECT u.id, u.nickname, u.avatar_seed,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
+              COALESCE(u.is_bot, 0) AS is_bot,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge,
               COALESCE(u.is_private, 0) AS is_private,
@@ -4443,6 +4448,7 @@ userRoutes.get('/:id/card', async (c) => {
       `SELECT u.id, u.nickname, u.avatar_seed,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
+              COALESCE(u.is_bot, 0) AS is_bot,
               COALESCE(u.is_private, 0) AS is_private,
               COALESCE(u.hide_collections, 0) AS hide_collections,
               COALESCE(u.hide_from_logged_out, 0) AS hide_from_logged_out,
@@ -4540,6 +4546,7 @@ userRoutes.get('/:id/card', async (c) => {
     avatarSeed: row.avatar_seed,
     avatarUrl: row.avatar_url ?? '',
     bio: row.bio ?? '',
+    isBot: Boolean(row.is_bot),
     isOfficial,
     ...(isOfficial
       ? {
@@ -4603,6 +4610,7 @@ userRoutes.get('/:id', async (c) => {
               COALESCE(up.dm_policy, 'everyone') AS dm_policy,
               pp.id AS pinned_post_id,
               pp.visibility AS pinned_post_visibility,
+              COALESCE(u.is_bot, 0) AS is_bot,
               COALESCE(u.is_private, 0) AS is_private,
               COALESCE(u.hide_collections, 0) AS hide_collections,
               COALESCE(u.noindex, 0) AS noindex,
@@ -4775,6 +4783,7 @@ WHERE ${profileVisFilter.clause}`,
         links: [],
         pinnedPostId: null,
         pinnedPostIds: [],
+        isBot: false,
         isOfficial: false,
         createdAt: '',
         postsCount: 0,
@@ -4981,6 +4990,7 @@ WHERE ${profileVisFilter.clause}`,
     links: parseProfileLinksJson(row.links_json),
     pinnedPostId: visiblePinnedPostId,
     pinnedPostIds: visiblePinnedPostIds,
+    isBot: Boolean(row.is_bot),
     isOfficial,
     ...(isOfficial
       ? {
@@ -5874,6 +5884,7 @@ userRoutes.get('/:id/follows', async (c) => {
       `SELECT u.id, u.nickname, u.avatar_seed,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
+              COALESCE(u.is_bot, 0) AS is_bot,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge,
               COALESCE(u.is_private, 0) AS is_private,

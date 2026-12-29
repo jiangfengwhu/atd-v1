@@ -1,4 +1,5 @@
 import {
+  isProfileLinkUrlItem,
   normalizeProfileLinkUrl,
   type ProfileLink,
   type ProfileLinkVerificationResult,
@@ -159,6 +160,7 @@ export function mergeVerifiedLinksIntoDraft<T extends EditableProfileLinkRow>(
 ): T[] {
   const verifiedByKey = new Map<string, ProfileLink>();
   for (const item of verifiedLinks) {
+    if (!isProfileLinkUrlItem(item)) continue;
     const key = getNormalizedProfileLinkKey(item.url) ?? item.url.toLowerCase();
     verifiedByKey.set(key, item);
   }
@@ -167,8 +169,10 @@ export function mergeVerifiedLinksIntoDraft<T extends EditableProfileLinkRow>(
     if (!isEditableLinkRowUnchanged(row) || !row.savedUrl) {
       return row;
     }
-    const savedKey =
-      getNormalizedProfileLinkKey(row.savedUrl) ?? row.savedUrl.toLowerCase();
+    const savedKey = getNormalizedProfileLinkKey(row.savedUrl);
+    if (!savedKey) {
+      return row;
+    }
     const matched = verifiedByKey.get(savedKey);
     if (!matched) {
       return row;
@@ -180,6 +184,21 @@ export function mergeVerifiedLinksIntoDraft<T extends EditableProfileLinkRow>(
   });
 }
 
+function getRowReconciliationKey(item: {
+  label: string;
+  url: string;
+  savedUrl?: string;
+}): string | null {
+  const urlKey =
+    getNormalizedProfileLinkKey(item.url) ??
+    (item.savedUrl ? getNormalizedProfileLinkKey(item.savedUrl) : null);
+  if (urlKey) return `url:${urlKey}`;
+  const trimmedLabel = item.label.trim().toLowerCase();
+  const trimmedVal = item.url.trim().toLowerCase();
+  if (!trimmedLabel && !trimmedVal) return null;
+  return `text:${trimmedLabel}\u0000${trimmedVal}`;
+}
+
 /**
  * Synchronizes local editable rows with persisted links returned by PATCH /profile
  * while preserving existing row keys for stable React reconciliation.
@@ -189,27 +208,24 @@ export function syncSavedLinksPreservingKeys(
   savedLinks: ProfileLink[],
   createKey: () => string,
 ): EditableProfileLinkRow[] {
-  const keysByUrl = new Map<string, string[]>();
+  const keysByRowKey = new Map<string, string[]>();
   for (const row of draftRows) {
-    const key =
-      getNormalizedProfileLinkKey(row.url) ??
-      (row.savedUrl ? getNormalizedProfileLinkKey(row.savedUrl) : null);
+    const key = getRowReconciliationKey(row);
     if (!key) continue;
-    const queue = keysByUrl.get(key) ?? [];
+    const queue = keysByRowKey.get(key) ?? [];
     queue.push(row.key);
-    keysByUrl.set(key, queue);
+    keysByRowKey.set(key, queue);
   }
 
   return savedLinks.map((item) => {
-    const urlKey =
-      getNormalizedProfileLinkKey(item.url) ?? item.url.toLowerCase();
-    const reusedKey = keysByUrl.get(urlKey)?.shift();
+    const rowKey = getRowReconciliationKey(item);
+    const reusedKey = rowKey ? keysByRowKey.get(rowKey)?.shift() : undefined;
     return {
       key: reusedKey ?? createKey(),
       label: item.label,
       url: item.url,
       savedUrl: item.url,
-      verifiedAt: item.verifiedAt,
+      verifiedAt: isProfileLinkUrlItem(item) ? item.verifiedAt : undefined,
     };
   });
 }
@@ -237,12 +253,16 @@ export function getFailedAddedOrModifiedLinks(
   verificationResults: ProfileLinkVerificationResult[] | undefined,
 ): ProfileLinkVerificationResult[] {
   const prevUrlKeys = new Set(
-    prevSavedLinks.map(
-      (item) => getNormalizedProfileLinkKey(item.url) ?? item.url.toLowerCase(),
-    ),
+    prevSavedLinks
+      .filter((item) => isProfileLinkUrlItem(item))
+      .map(
+        (item) =>
+          getNormalizedProfileLinkKey(item.url) ?? item.url.toLowerCase(),
+      ),
   );
   const addedOrModifiedKeys = new Set<string>();
   for (const item of nextSavedLinks) {
+    if (!isProfileLinkUrlItem(item)) continue;
     const key = getNormalizedProfileLinkKey(item.url) ?? item.url.toLowerCase();
     if (!prevUrlKeys.has(key)) {
       addedOrModifiedKeys.add(key);

@@ -250,6 +250,7 @@ interface CommentRow {
   author_avatar_url?: string | null;
   author_is_official?: number | null;
   author_official_badge?: string | null;
+  author_is_bot?: number | null;
 }
 
 interface CommentReplyRow {
@@ -268,6 +269,7 @@ interface CommentReplyRow {
   author_avatar_url?: string | null;
   author_is_official?: number | null;
   author_official_badge?: string | null;
+  author_is_bot?: number | null;
   reply_to_user_id: string | null;
   reply_to_nickname: string | null;
 }
@@ -409,7 +411,7 @@ function buildRepliesStatementsForCommentIds(
           `SELECT id, comment_id, post_id, content, images_json, created_at, edited_at,
                   hidden_by_author, hidden_at,
                   author_id, author_nickname, author_avatar_seed, author_avatar_url,
-                  author_is_official, author_official_badge,
+                  author_is_official, author_official_badge, author_is_bot,
                   reply_to_user_id, reply_to_nickname
            FROM (
              SELECT r.id, r.comment_id, r.post_id, r.content, r.images_json, r.created_at, r.edited_at,
@@ -419,6 +421,7 @@ function buildRepliesStatementsForCommentIds(
                     COALESCE(up.avatar_url, '') AS author_avatar_url,
                     CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
                     COALESCE(oa.badge_label, '') AS author_official_badge,
+                    COALESCE(u.is_bot, 0) AS author_is_bot,
                     r.reply_to_user_id,
                     ru.nickname AS reply_to_nickname,
                     ROW_NUMBER() OVER (
@@ -564,6 +567,7 @@ function assembleHydratedComments(
         avatarUrl: string;
         isOfficial: boolean;
         officialBadge?: string;
+        isBot?: boolean;
       };
       replyToUser: { id: string; nickname: string } | null;
       hiddenByAuthor: boolean;
@@ -592,6 +596,7 @@ function assembleHydratedComments(
         ...(isOfficial
           ? { officialBadge: r.author_official_badge || '官方' }
           : {}),
+        ...(r.author_is_bot ? { isBot: true } : {}),
       },
       replyToUser:
         r.reply_to_user_id && r.reply_to_nickname
@@ -621,6 +626,7 @@ function assembleHydratedComments(
         ...(isOfficial
           ? { officialBadge: cm.author_official_badge || '官方' }
           : {}),
+        ...(cm.author_is_bot ? { isBot: true } : {}),
       },
       ticketEvent: ticketEventsMap.get(cm.id) ?? null,
       replies: repliesByComment.get(cm.id) ?? [],
@@ -721,7 +727,8 @@ function buildTopLevelCommentStatements({
               u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-              COALESCE(oa.badge_label, '') AS author_official_badge`;
+              COALESCE(oa.badge_label, '') AS author_official_badge,
+              COALESCE(u.is_bot, 0) AS author_is_bot`;
   const baseCommentFromSql = `FROM comments c
        JOIN users u ON u.id = c.author_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -4171,7 +4178,8 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
             u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
             COALESCE(up.avatar_url, '') AS author_avatar_url,
             CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-            COALESCE(oa.badge_label, '') AS author_official_badge
+            COALESCE(oa.badge_label, '') AS author_official_badge,
+            COALESCE(u.is_bot, 0) AS author_is_bot
      FROM comments c
      JOIN users u ON u.id = c.author_id
      LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -4188,6 +4196,7 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
             COALESCE(up.avatar_url, '') AS author_avatar_url,
             CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
             COALESCE(oa.badge_label, '') AS author_official_badge,
+            COALESCE(u.is_bot, 0) AS author_is_bot,
             COALESCE(r.hidden_by_author, 0) AS target_reply_hidden_by_author
      FROM comment_replies r${replyAuthorJoinSql}
      JOIN comments c ON c.id = r.comment_id AND c.post_id = r.post_id

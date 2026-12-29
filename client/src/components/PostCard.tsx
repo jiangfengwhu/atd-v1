@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { BotBadge } from '@/components/BotBadge';
 import { ContentWarningBanner } from '@/components/ContentWarningBanner';
 import { HashtagText } from '@/components/HashtagText';
 import {
@@ -559,6 +560,7 @@ export const PostCard = React.memo(function PostCard({
                 {post.author.isOfficial && (
                   <OfficialBadge label={post.author.officialBadge} />
                 )}
+                {post.author.isBot && <BotBadge size="sm" />}
               </a>
               <a
                 href={postHref}

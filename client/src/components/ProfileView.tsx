@@ -4,6 +4,7 @@ import {
   formatPinReorderAnnouncement,
   MAX_PINNED_POSTS,
 } from '@shared/pinned-posts';
+import { isProfileLinkUrlItem } from '@shared/profile-links';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -46,6 +47,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { BotBadge } from '@/components/BotBadge';
 import { ProtectedSummaryText } from '@/components/ContentProtectionPrimitives';
 import { FollowActionButton } from '@/components/FollowActionButton';
 import { GifAwareImage } from '@/components/GifAwareImage';
@@ -4231,6 +4233,7 @@ function ProfileViewInner({
               {profile.isOfficial && (
                 <OfficialBadge label={profile.officialBadge} size="lg" />
               )}
+              {profile.isBot && <BotBadge size="md" />}
               {!profile.isSelf &&
                 !profile.isBlockedByMe &&
                 !profile.hasBlockedMe &&
@@ -4337,6 +4340,30 @@ function ProfileViewInner({
               className="mt-3 flex flex-wrap items-center gap-2"
             >
               {profile.links.map((link) => {
+                if (!isProfileLinkUrlItem(link)) {
+                  return (
+                    <div
+                      key={`text-${link.label}-${link.url}`}
+                      data-testid="profile-custom-field-text"
+                      title={`${link.label}：${link.url}`}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-line-subtle bg-surface-subtle px-3 py-1 text-xs text-ink-secondary"
+                    >
+                      <span className="shrink-0 font-semibold text-ink-muted">
+                        {link.label}
+                      </span>
+                      <span
+                        aria-hidden="true"
+                        className="text-line-strong select-none"
+                      >
+                        ·
+                      </span>
+                      <span className="max-w-[240px] truncate font-medium text-ink-primary">
+                        {link.url}
+                      </span>
+                    </div>
+                  );
+                }
+
                 const isVerified = Boolean(link.verifiedAt);
                 const verifiedTimeLabel = link.verifiedAt
                   ? (() => {
