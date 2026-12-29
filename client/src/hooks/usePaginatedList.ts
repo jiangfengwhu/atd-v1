@@ -50,6 +50,7 @@ export interface UsePaginatedListReturn<T> {
   reset: () => void;
   setItems: React.Dispatch<React.SetStateAction<T[]>>;
   setTotal: React.Dispatch<React.SetStateAction<number>>;
+  setHasMore: React.Dispatch<React.SetStateAction<boolean>>;
   prependItem: (item: T, incrementTotal?: boolean) => void;
   insertItemAt: (item: T, index: number, incrementTotal?: boolean) => void;
   removeItem: (id: string, decrementTotal?: boolean) => void;
@@ -84,7 +85,7 @@ export function usePaginatedList<T>({
   const [items, setItemsState] = React.useState<T[]>([]);
   const [total, setTotalState] = React.useState(0);
   const [baseOffset, setBaseOffset] = React.useState(0);
-  const [hasMore, setHasMore] = React.useState(false);
+  const [hasMore, setHasMoreState] = React.useState(false);
   const [hasLoaded, setHasLoaded] = React.useState(false);
   const [loading, setLoading] = React.useState(initialLoading);
   const [loadingMore, setLoadingMore] = React.useState(false);
@@ -140,6 +141,21 @@ export function usePaginatedList<T>({
       });
     }, []);
 
+  const setHasMore: React.Dispatch<React.SetStateAction<boolean>> =
+    React.useCallback((updater) => {
+      if (typeof updater === 'boolean') {
+        hasMoreRef.current = updater;
+      }
+      setHasMoreState((prev) => {
+        const next =
+          typeof updater === 'function'
+            ? (updater as (p: boolean) => boolean)(prev)
+            : updater;
+        hasMoreRef.current = next;
+        return next;
+      });
+    }, []);
+
   const reset = React.useCallback(() => {
     requestSeqRef.current += 1;
     itemsRef.current = [];
@@ -152,7 +168,7 @@ export function usePaginatedList<T>({
     setItemsState([]);
     setTotalState(0);
     setBaseOffset(0);
-    setHasMore(false);
+    setHasMoreState(false);
     setHasLoaded(false);
     setLoading(false);
     setLoadingMore(false);
@@ -183,7 +199,7 @@ export function usePaginatedList<T>({
       setItemsState([]);
       setTotalState(0);
       setBaseOffset(safeOffset);
-      setHasMore(false);
+      setHasMoreState(false);
       setHasLoaded(false);
       setLoading(true);
       setLoadingMore(false);
@@ -209,7 +225,7 @@ export function usePaginatedList<T>({
         hasLoadedRef.current = true;
         setItemsState(deduped);
         setTotalState(nextTotal);
-        setHasMore(nextHasMore);
+        setHasMoreState(nextHasMore);
         setHasLoaded(true);
       } catch (err) {
         if (seq !== requestSeqRef.current) return;
@@ -262,7 +278,7 @@ export function usePaginatedList<T>({
         hasMoreRef.current = nextHasMore;
         setItemsState(merged);
         setTotalState(nextTotal);
-        setHasMore(nextHasMore);
+        setHasMoreState(nextHasMore);
         setError(null);
         setErrorStatus(null);
         return true;
@@ -309,7 +325,7 @@ export function usePaginatedList<T>({
       hasMoreRef.current = nextHasMore;
       setItemsState(merged);
       setTotalState(nextTotal);
-      setHasMore(nextHasMore);
+      setHasMoreState(nextHasMore);
     } catch (err) {
       if (seq !== requestSeqRef.current) return;
       setLoadMoreError(
@@ -394,7 +410,7 @@ export function usePaginatedList<T>({
       setTotalState(nextTotal);
       if (baseOffsetRef.current + nextItems.length >= nextTotal) {
         hasMoreRef.current = false;
-        setHasMore(false);
+        setHasMoreState(false);
       }
     }
   }, []);
@@ -416,6 +432,7 @@ export function usePaginatedList<T>({
     reset,
     setItems,
     setTotal,
+    setHasMore,
     prependItem,
     insertItemAt,
     removeItem,

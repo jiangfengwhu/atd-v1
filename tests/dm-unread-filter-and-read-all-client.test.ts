@@ -12,6 +12,8 @@ import {
   markAllConversationsReadLocally,
   markConversationReadLocally,
   markConversationUnreadLocally,
+  resolveSidebarPanelMode,
+  shouldAutoLoadMoreConversations,
   shouldMarkThreadRead,
 } from '../client/src/lib/dm-state';
 import {
@@ -186,6 +188,176 @@ describe('DM unread filter, mark-as-unread, and read-all client helpers & UI', (
     assert.match(activeHtml, /data-testid="messages-unread-empty-state"/);
     assert.match(activeHtml, /data-testid="messages-unread-empty-show-all"/);
     assert.match(activeHtml, /查看全部会话/);
+  });
+
+  it('keeps DmConversationList pagination loading & retry UI mounted when unreadOnly list is empty but hasMoreConversations is true', () => {
+    const loadingMoreHtml = renderToStaticMarkup(
+      React.createElement(DmSidebarPane, {
+        currentUserId: 'me',
+        activeBox: 'inbox',
+        requestCount: 0,
+        unreadOnly: true,
+        canMarkAllRead: true,
+        markingAllRead: false,
+        hasActivePeer: false,
+        activePeerId: null,
+        displayConversations: [],
+        loadingList: false,
+        listError: null,
+        hasMoreConversations: true,
+        loadingMoreConversations: true,
+        loadMoreError: null,
+        onSwitchBox: () => {},
+        onToggleUnreadOnly: () => {},
+        onClearUnreadFilter: () => {},
+        onMarkAllRead: () => {},
+        onSelectPeer: () => {},
+        onJumpToMessage: () => {},
+        onReloadList: () => {},
+        onLoadMoreConversations: () => {},
+        onOpenNewDm: () => {},
+      }),
+    );
+
+    assert.doesNotMatch(
+      loadingMoreHtml,
+      /data-testid="messages-unread-empty-state"/,
+    );
+    assert.match(
+      loadingMoreHtml,
+      /data-testid="messages-load-more-conversations"/,
+    );
+    assert.match(loadingMoreHtml, /加载中\.\.\./);
+
+    const retryHtml = renderToStaticMarkup(
+      React.createElement(DmSidebarPane, {
+        currentUserId: 'me',
+        activeBox: 'inbox',
+        requestCount: 0,
+        unreadOnly: true,
+        canMarkAllRead: true,
+        markingAllRead: false,
+        hasActivePeer: false,
+        activePeerId: null,
+        displayConversations: [],
+        loadingList: false,
+        listError: null,
+        hasMoreConversations: true,
+        loadingMoreConversations: false,
+        loadMoreError: '网络异常，请重试',
+        onSwitchBox: () => {},
+        onToggleUnreadOnly: () => {},
+        onClearUnreadFilter: () => {},
+        onMarkAllRead: () => {},
+        onSelectPeer: () => {},
+        onJumpToMessage: () => {},
+        onReloadList: () => {},
+        onLoadMoreConversations: () => {},
+        onOpenNewDm: () => {},
+      }),
+    );
+
+    assert.doesNotMatch(retryHtml, /data-testid="messages-unread-empty-state"/);
+    assert.match(
+      retryHtml,
+      /data-testid="messages-load-more-conversations-error"/,
+    );
+    assert.match(
+      retryHtml,
+      /data-testid="messages-load-more-conversations-retry"/,
+    );
+    assert.match(retryHtml, /网络异常，请重试/);
+    assert.match(retryHtml, /重试加载更多/);
+  });
+
+  it('guards DM auto-load-more on unreadOnly empty page against re-entrancy, context changes, and hasMore=false', () => {
+    assert.equal(
+      resolveSidebarPanelMode({
+        loadingList: false,
+        listError: null,
+        conversationSearch: '',
+        conversationCount: 0,
+        hasMoreConversations: true,
+        loadingMoreConversations: false,
+      }),
+      'list',
+    );
+    assert.equal(
+      shouldAutoLoadMoreConversations({
+        activeBox: 'inbox',
+        unreadOnly: true,
+        conversationCount: 0,
+        hasMoreConversations: true,
+        loadingList: false,
+        loadingMoreConversations: false,
+        expectedBox: 'inbox',
+        expectedUnreadOnly: true,
+      }),
+      true,
+    );
+    // Re-entrancy guard when already loadingMore
+    assert.equal(
+      shouldAutoLoadMoreConversations({
+        activeBox: 'inbox',
+        unreadOnly: true,
+        conversationCount: 0,
+        hasMoreConversations: true,
+        loadingList: false,
+        loadingMoreConversations: true,
+      }),
+      false,
+    );
+    // Context mismatch: user switched box or turned off unreadOnly
+    assert.equal(
+      shouldAutoLoadMoreConversations({
+        activeBox: 'requests',
+        unreadOnly: true,
+        conversationCount: 0,
+        hasMoreConversations: true,
+        loadingList: false,
+        loadingMoreConversations: false,
+        expectedBox: 'inbox',
+        expectedUnreadOnly: true,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldAutoLoadMoreConversations({
+        activeBox: 'inbox',
+        unreadOnly: false,
+        conversationCount: 0,
+        hasMoreConversations: true,
+        loadingList: false,
+        loadingMoreConversations: false,
+        expectedBox: 'inbox',
+        expectedUnreadOnly: true,
+      }),
+      false,
+    );
+    // Terminates when hasMoreConversations is false
+    assert.equal(
+      shouldAutoLoadMoreConversations({
+        activeBox: 'inbox',
+        unreadOnly: true,
+        conversationCount: 0,
+        hasMoreConversations: false,
+        loadingList: false,
+        loadingMoreConversations: false,
+      }),
+      false,
+    );
+    // Does not trigger when items still remain locally
+    assert.equal(
+      shouldAutoLoadMoreConversations({
+        activeBox: 'inbox',
+        unreadOnly: true,
+        conversationCount: 1,
+        hasMoreConversations: true,
+        loadingList: false,
+        loadingMoreConversations: false,
+      }),
+      false,
+    );
   });
 
   it('renders DmConversationList manual unread dot and accessible mark-unread/read toggle alongside delete button', () => {
