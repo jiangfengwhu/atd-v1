@@ -58,6 +58,7 @@ interface DmSearchPerfMetrics {
   threadSearchRenders: number;
   conversationListRenders: number;
   conversationItemRenders: number;
+  renderedConversationPeerIds: string[];
   messageListRenders: number;
   messageItemRenders: number;
   renderedMessageIds: string[];
@@ -115,6 +116,7 @@ async function setupDmSearchPerfMocks(page: Page) {
       threadSearchRenders: 0,
       conversationListRenders: 0,
       conversationItemRenders: 0,
+      renderedConversationPeerIds: [],
       messageListRenders: 0,
       messageItemRenders: 0,
       renderedMessageIds: [],
@@ -126,6 +128,7 @@ async function setupDmSearchPerfMocks(page: Page) {
       metrics.threadSearchRenders = 0;
       metrics.conversationListRenders = 0;
       metrics.conversationItemRenders = 0;
+      metrics.renderedConversationPeerIds = [];
       metrics.messageListRenders = 0;
       metrics.messageItemRenders = 0;
       metrics.renderedMessageIds = [];
@@ -143,8 +146,9 @@ async function setupDmSearchPerfMocks(page: Page) {
       onConversationListRender: () => {
         metrics.conversationListRenders += 1;
       },
-      onConversationItemRender: () => {
+      onConversationItemRender: (peerId: string) => {
         metrics.conversationItemRenders += 1;
+        metrics.renderedConversationPeerIds.push(peerId);
       },
       onMessageListRender: () => {
         metrics.messageListRenders += 1;
@@ -367,11 +371,72 @@ async function setupDmSearchPerfMocks(page: Page) {
     });
   });
 
+  let unreadToggleGate: Promise<void> | null = null;
+  let releaseUnreadToggle: (() => void) | null = null;
+  const pauseNextUnreadToggle = () => {
+    unreadToggleGate = new Promise<void>((resolve) => {
+      releaseUnreadToggle = resolve;
+    });
+    return () => {
+      releaseUnreadToggle?.();
+      releaseUnreadToggle = null;
+      unreadToggleGate = null;
+    };
+  };
+
+  await page.route('**/api/messages/with/*/unread', async (route) => {
+    const url = new URL(route.request().url());
+    const parts = url.pathname.split('/');
+    const peerId = parts[parts.length - 2] ?? '';
+    if (unreadToggleGate) {
+      await unreadToggleGate;
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        peerId,
+        markedUnread: true,
+        markedUnreadAt: new Date().toISOString(),
+        totalUnread: 1,
+      }),
+    });
+  });
+
+  await page.route('**/api/messages/with/*/read', async (route) => {
+    if (unreadToggleGate) {
+      await unreadToggleGate;
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        totalUnread: 0,
+      }),
+    });
+  });
+
+  await page.route('**/api/messages/read-all', async (route) => {
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        box: 'inbox',
+        updatedCount: 1,
+        totalUnread: 0,
+      }),
+    });
+  });
+
   return {
     peerA,
     peerB,
     hitMsgEarlyId: `msg-${peerA.id}-200`,
     hitMsgLatestId: `msg-${peerA.id}-215`,
+    pauseNextUnreadToggle,
   };
 }
 
@@ -395,7 +460,9 @@ test.describe('DM search isolation & React.memo boundaries', () => {
     await expect(listPane).toBeVisible();
 
     // Open Peer A (220 messages) with 50 conversations in sidebar
-    await listPane.getByRole('button', { name: /长会话联系人Alpha/ }).click();
+    await listPane
+      .getByRole('button', { name: new RegExp(`^${peerA.nickname}\\s`) })
+      .click();
     await expect(chatPane.locator('[data-testid^="dm-message-"]')).toHaveCount(
       220,
     );
@@ -451,9 +518,12 @@ test.describe('DM search isolation & React.memo boundaries', () => {
     const afterOpenThreadSearch = await page.evaluate(() => ({
       ...window.__ATD_DM_SEARCH_METRICS__,
     }));
+    expect(afterOpenThreadSearch.messagesViewRenders).toBeGreaterThanOrEqual(1);
+    expect(afterOpenThreadSearch.sidebarSearchRenders).toBe(0);
+    expect(afterOpenThreadSearch.conversationListRenders).toBe(0);
+    expect(afterOpenThreadSearch.conversationItemRenders).toBe(0);
     expect(afterOpenThreadSearch.messageListRenders).toBe(0);
     expect(afterOpenThreadSearch.messageItemRenders).toBe(0);
-    expect(afterOpenThreadSearch.conversationItemRenders).toBe(0);
 
     // Type 20 chars sequentially in thread search -> 0 MessagesView renders, 0 message item renders
     await page.evaluate(() => window.__ATD_RESET_DM_SEARCH_METRICS__?.());
@@ -493,6 +563,8 @@ test.describe('DM search isolation & React.memo boundaries', () => {
     expect(afterThreadHighlight.renderedMessageIds).toEqual(
       expect.arrayContaining([hitMsgEarlyId, hitMsgLatestId]),
     );
+    expect(afterThreadHighlight.sidebarSearchRenders).toBe(0);
+    expect(afterThreadHighlight.conversationListRenders).toBe(0);
     expect(afterThreadHighlight.conversationItemRenders).toBe(0);
 
     await expect(
@@ -518,6 +590,9 @@ test.describe('DM search isolation & React.memo boundaries', () => {
     }));
     expect(afterJumpFirst.messageItemRenders).toBe(1);
     expect(afterJumpFirst.renderedMessageIds).toEqual([hitMsgLatestId]);
+    expect(afterJumpFirst.sidebarSearchRenders).toBe(0);
+    expect(afterJumpFirst.conversationListRenders).toBe(0);
+    expect(afterJumpFirst.conversationItemRenders).toBe(0);
 
     await threadSearchInput.press('Shift+Enter');
     await expect(page.getByTestId('dm-thread-search-count')).toContainText(
@@ -539,6 +614,9 @@ test.describe('DM search isolation & React.memo boundaries', () => {
       ...window.__ATD_DM_SEARCH_METRICS__,
     }));
     expect(afterEscape.messageItemRenders).toBe(2);
+    expect(afterEscape.sidebarSearchRenders).toBe(0);
+    expect(afterEscape.conversationListRenders).toBe(0);
+    expect(afterEscape.conversationItemRenders).toBe(0);
 
     // 4. Switching activePeerId closes thread search; switching inbox/requests resets sidebar search
     await page.getByTestId('dm-header-search-button').click();
@@ -557,8 +635,96 @@ test.describe('DM search isolation & React.memo boundaries', () => {
     await expect(sidebarSearch).toHaveValue('');
     await page.getByTestId('messages-tab-inbox').click();
     await expect(
-      listPane.getByRole('button', { name: new RegExp(peerA.nickname) }),
+      listPane.getByRole('button', {
+        name: new RegExp(`^${peerA.nickname}\\s`),
+      }),
     ).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('toggling single conversation unread/read re-renders only the target DmConversationItem while preserving loading state', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const { peerB, pauseNextUnreadToggle } = await setupDmSearchPerfMocks(page);
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/messages');
+
+    const listPane = page.getByTestId('messages-conversation-list');
+    await expect(listPane).toBeVisible();
+
+    const peerBRowBtn = listPane.getByRole('button', {
+      name: new RegExp(`^${peerB.nickname}\\s`),
+    });
+    await expect(peerBRowBtn).toBeVisible();
+
+    const toggleUnreadBtn = page.getByTestId(
+      `dm-conversation-toggle-unread-${peerB.id}`,
+    );
+
+    // 1. Mark peerB as unread: verify loading/disabled state and that ONLY peerB re-renders (0 renders for the other 49 rows)
+    await page.evaluate(() => window.__ATD_RESET_DM_SEARCH_METRICS__?.());
+    const releaseMarkUnread = pauseNextUnreadToggle();
+    await peerBRowBtn.hover();
+    await toggleUnreadBtn.click();
+
+    await expect(toggleUnreadBtn).toBeDisabled();
+    await expect(toggleUnreadBtn.locator('svg.animate-spin')).toBeVisible();
+
+    releaseMarkUnread();
+
+    await expect(toggleUnreadBtn).toBeEnabled();
+    await expect(
+      page.getByTestId(`dm-conversation-marked-unread-${peerB.id}`),
+    ).toBeVisible();
+
+    const afterMarkUnread = await page.evaluate(() => ({
+      ...window.__ATD_DM_SEARCH_METRICS__,
+    }));
+    const uniquePeerIdsAfterUnread = Array.from(
+      new Set(afterMarkUnread.renderedConversationPeerIds ?? []),
+    );
+    console.log(
+      `[PERF-DM-UNREAD] mark unread (50 convs): conversationItemRenders=${afterMarkUnread.conversationItemRenders}, uniquePeers=${uniquePeerIdsAfterUnread.join(',')}`,
+    );
+    expect(uniquePeerIdsAfterUnread).toEqual([peerB.id]);
+
+    if (shouldCapture) {
+      await page.screenshot({
+        path: '/tmp/dm-sidebar-unread-toggle-isolation.png',
+      });
+    }
+
+    // 2. Mark peerB back to read: verify loading/disabled state and that ONLY peerB re-renders (0 renders for the other 49 rows)
+    await page.evaluate(() => window.__ATD_RESET_DM_SEARCH_METRICS__?.());
+    const releaseMarkRead = pauseNextUnreadToggle();
+    await peerBRowBtn.hover();
+    await toggleUnreadBtn.click();
+
+    await expect(toggleUnreadBtn).toBeDisabled();
+    await expect(toggleUnreadBtn.locator('svg.animate-spin')).toBeVisible();
+
+    releaseMarkRead();
+
+    await expect(toggleUnreadBtn).toBeEnabled();
+    await expect(
+      page.getByTestId(`dm-conversation-marked-unread-${peerB.id}`),
+    ).toBeHidden();
+
+    const afterMarkRead = await page.evaluate(() => ({
+      ...window.__ATD_DM_SEARCH_METRICS__,
+    }));
+    const uniquePeerIdsAfterRead = Array.from(
+      new Set(afterMarkRead.renderedConversationPeerIds ?? []),
+    );
+    console.log(
+      `[PERF-DM-UNREAD] mark read (50 convs): conversationItemRenders=${afterMarkRead.conversationItemRenders}, uniquePeers=${uniquePeerIdsAfterRead.join(',')}`,
+    );
+    expect(uniquePeerIdsAfterRead).toEqual([peerB.id]);
 
     expect(pageErrors).toEqual([]);
   });
