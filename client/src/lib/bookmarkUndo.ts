@@ -1,27 +1,8 @@
 import { ApiError } from '@/lib/apiClient';
-import type { PostItem } from '@/lib/apiTypes';
 import type {
   ToggleBookmarkOptions,
   ToggleBookmarkResponse,
 } from '@/lib/feedApi';
-
-export function insertPostAtIndex(
-  items: PostItem[],
-  post: PostItem,
-  index: number,
-): { items: PostItem[]; inserted: boolean } {
-  const existingIdx = items.findIndex((item) => item.id === post.id);
-  if (existingIdx >= 0) {
-    const next = [...items];
-    next[existingIdx] = post;
-    return { items: next, inserted: false };
-  }
-  const safeIndex = Math.max(0, Math.min(index, items.length));
-  return {
-    items: [...items.slice(0, safeIndex), post, ...items.slice(safeIndex)],
-    inserted: true,
-  };
-}
 
 export function formatUnbookmarkToastMessage(
   removedCollectionIds: readonly string[],

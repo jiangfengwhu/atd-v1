@@ -16,7 +16,6 @@ import {
   buildNotificationsFilteredCountStatement,
   GROUPED_NOTIFICATION_IDS_LIMIT,
   GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT,
-  NOTIFICATION_GROUP_KEY_SQL,
   NOTIFICATION_POST_CONTENT_PREVIEW_SQL,
   type UnreadByType,
 } from '../src/lib/notifications';
@@ -1054,7 +1053,15 @@ describe('Notifications materialized single-pass grouped query & filtered coveri
          SELECT
            n.id, n.recipient_id, n.actor_id, n.type, n.post_id, n.comment_id,
            n.content_preview, n.is_read, n.created_at,
-           ${NOTIFICATION_GROUP_KEY_SQL} AS group_key
+           CASE
+             WHEN n.type = 'like' AND n.post_id IS NOT NULL AND n.comment_id IS NOT NULL
+               THEN 'comment_like:' || n.post_id || ':' || n.comment_id
+             WHEN n.type IN ('like', 'repost', 'quote') AND n.post_id IS NOT NULL
+               THEN n.type || ':' || n.post_id
+             WHEN n.type = 'follow' AND n.content_preview != '通过了你的关注申请'
+               THEN 'follow:' || SUBSTR(n.created_at, 1, 10)
+             ELSE 'single:' || n.id
+           END AS group_key
          FROM notifications n
          WHERE n.recipient_id = ? AND n.filtered_reason IS NULL AND ${safety.clauses.join(' AND ')}
        ),

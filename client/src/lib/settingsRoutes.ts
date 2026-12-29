@@ -84,10 +84,6 @@ export const DEFAULT_SETTINGS_SECTION: SettingsSectionId = 'profile';
 
 const VALID_SECTIONS = new Set<string>(SETTINGS_SECTIONS.map((s) => s.id));
 
-export function isSettingsPath(pathname: string): boolean {
-  return pathname === '/settings' || pathname.startsWith('/settings/');
-}
-
 export function matchSettingsSection(
   pathname: string,
 ): SettingsSectionId | null {
@@ -108,10 +104,6 @@ export function matchSettingsSection(
     }
   }
   return null;
-}
-
-export function parseSettingsSection(pathname: string): SettingsSectionId {
-  return matchSettingsSection(pathname) ?? DEFAULT_SETTINGS_SECTION;
 }
 
 export function getSettingsSectionPath(

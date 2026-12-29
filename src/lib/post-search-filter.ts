@@ -420,28 +420,6 @@ export async function resolvePostSearchUserFilters(
   );
 }
 
-export async function resolvePostSearchAuthors(
-  db: D1Database,
-  parsedSearch: Pick<ParsedPostSearchQuery, 'authors' | 'requireCurrentUser'>,
-  currentUserId?: string | null,
-): Promise<string[] | null> {
-  if (parsedSearch.authors.length === 0) {
-    return null;
-  }
-
-  const plan = buildAuthorLookupBatchPlan(db, parsedSearch.authors);
-  const batchResults = await db.batch(plan.statements);
-  return resolveAuthorIntersectionFromBatch(
-    parsedSearch.authors,
-    batchResults,
-    plan,
-    {
-      requireCurrentUser: parsedSearch.requireCurrentUser,
-      currentUserId,
-    },
-  );
-}
-
 export function canUsePostFts5Keyword(keyword: string): boolean {
   return Array.from(keyword).length >= 3;
 }

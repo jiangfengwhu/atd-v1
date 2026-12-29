@@ -443,10 +443,6 @@ export function buildSearchBrowserUrl(
   return search ? `/search?${search}` : '/search';
 }
 
-export function buildSearchHref(options?: SearchBrowserUrlOptions): string {
-  return buildSearchBrowserUrl(options);
-}
-
 export function buildFeedBrowserUrl(options?: FeedBrowserUrlOptions): string {
   return serializeFeedUrl({
     tag: options?.tag,

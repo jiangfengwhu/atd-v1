@@ -6,7 +6,6 @@ import {
   createUndoUnbookmarkHandler,
   formatRestoreBookmarkToastMessage,
   formatUnbookmarkToastMessage,
-  insertPostAtIndex,
   shouldRestorePostIntoCollectionFilter,
 } from '@/lib/bookmarkUndo';
 import type {
@@ -52,39 +51,6 @@ function makePost(overrides: Partial<PostItem> & { id: string }): PostItem {
     ...rest,
   };
 }
-
-test('insertPostAtIndex: restores post at original index, clamps bounds, and deduplicates existing', () => {
-  const p1 = makePost({ id: 'p1' });
-  const p2 = makePost({ id: 'p2' });
-  const p3 = makePost({ id: 'p3' });
-
-  const restored = insertPostAtIndex([p1, p3], p2, 1);
-  assert.equal(restored.inserted, true);
-  assert.deepEqual(
-    restored.items.map((item) => item.id),
-    ['p1', 'p2', 'p3'],
-  );
-
-  const clampedHigh = insertPostAtIndex([p1], p3, 99);
-  assert.equal(clampedHigh.inserted, true);
-  assert.deepEqual(
-    clampedHigh.items.map((item) => item.id),
-    ['p1', 'p3'],
-  );
-
-  const clampedLow = insertPostAtIndex([p2], p1, -5);
-  assert.equal(clampedLow.inserted, true);
-  assert.deepEqual(
-    clampedLow.items.map((item) => item.id),
-    ['p1', 'p2'],
-  );
-
-  const updatedP2 = makePost({ id: 'p2', bookmarksCount: 5 });
-  const deduped = insertPostAtIndex([p1, p2, p3], updatedP2, 0);
-  assert.equal(deduped.inserted, false);
-  assert.equal(deduped.items.length, 3);
-  assert.equal(deduped.items[1]?.bookmarksCount, 5);
-});
 
 test('toast message formatters reflect collection membership presence', () => {
   assert.equal(formatUnbookmarkToastMessage([]), '已取消收藏');
@@ -144,11 +110,11 @@ test('createUndoUnbookmarkHandler: restores post and multiple collections at ori
       };
     },
     onRestored: (res, restoredIds) => {
-      list = insertPostAtIndex(
-        list,
+      list = [
+        ...list.slice(0, 1),
         { ...p2, bookmarkedByMe: true, bookmarksCount: res.bookmarksCount },
-        1,
-      ).items;
+        ...list.slice(1),
+      ];
       collectionIdsByPost.p2 = restoredIds;
     },
     onError: (msg) => errors.push(msg),

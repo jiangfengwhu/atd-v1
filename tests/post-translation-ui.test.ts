@@ -12,7 +12,6 @@ import {
 import type { PostItem } from '@/lib/api';
 import { ApiError } from '@/lib/apiClient';
 import {
-  detectDominantTextScript,
   extractTranslationErrorMessage,
   formatTranslationAttribution,
   getTranslationTargetBcp47,
@@ -65,35 +64,6 @@ describe('client/src/lib/postTranslation helpers', () => {
   });
 
   it('uses lightweight script heuristics for unlabeled posts without adding noise to native posts', () => {
-    // Dominant script detection
-    assert.equal(
-      detectDominantTextScript('Hello world from Cloudflare'),
-      'latin',
-    );
-    assert.equal(detectDominantTextScript('日本語のテスト投稿です'), 'kana');
-    assert.equal(detectDominantTextScript('日本語のテスト投稿'), 'kana');
-    assert.equal(
-      detectDominantTextScript('안녕하세요 오늘 날씨가 좋네요'),
-      'hangul',
-    );
-    assert.equal(detectDominantTextScript('Привет мир, это тест'), 'cyrillic');
-    assert.equal(
-      detectDominantTextScript('مرحبا بالعالم هذا اختبار'),
-      'arabic',
-    );
-    assert.equal(
-      detectDominantTextScript(
-        '推荐一个开源工具 React Router v7，支持 SSR 和 TypeScript',
-      ),
-      'han',
-    );
-    assert.equal(
-      detectDominantTextScript(
-        'https://example.com #Cloudflare @alice 12345 🎉',
-      ),
-      null,
-    );
-
     // Unlabeled foreign posts should offer translation for zh-preferred users
     assert.equal(
       shouldOfferPostTranslation(
