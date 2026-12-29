@@ -522,6 +522,22 @@ export const toggleLike = (id: string) =>
     { method: 'POST' },
   );
 
+export const toggleCommentLike = (postId: string, commentId: string) =>
+  requestJson<{ ok: true; liked: boolean; likesCount: number }>(
+    `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/like`,
+    { method: 'POST' },
+  );
+
+export const toggleReplyLike = (
+  postId: string,
+  commentId: string,
+  replyId: string,
+) =>
+  requestJson<{ ok: true; liked: boolean; likesCount: number }>(
+    `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/replies/${encodeURIComponent(replyId)}/like`,
+    { method: 'POST' },
+  );
+
 export const recordPostView = (id: string) =>
   requestJson<{ ok: true; viewsCount: number }>(
     `/api/posts/${encodeURIComponent(id)}/view`,

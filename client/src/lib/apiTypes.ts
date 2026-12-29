@@ -534,6 +534,8 @@ export interface CommentReplyItem {
   mentions?: PostMentionItem[];
   author: PostAuthor;
   replyToUser: { id: string; nickname: string } | null;
+  likesCount?: number;
+  likedByMe?: boolean;
   hiddenByAuthor?: boolean;
   hiddenAt?: string | null;
   editedAt?: string | null;
@@ -548,6 +550,8 @@ export interface CommentItem {
   author: PostAuthor;
   ticketEvent?: CommentTicketEvent | null;
   replies?: CommentReplyItem[];
+  likesCount?: number;
+  likedByMe?: boolean;
   hiddenByAuthor?: boolean;
   hiddenAt?: string | null;
   editedAt?: string | null;

@@ -241,7 +241,7 @@ function getTypeMeta(
       };
     case 'like':
       return {
-        label: '赞了你的动态',
+        label: commentId ? '赞了你的评论' : '赞了你的动态',
         icon: Heart,
         variant: 'danger',
       };

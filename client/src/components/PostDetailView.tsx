@@ -154,6 +154,8 @@ import {
   listPosts,
   pinMyPost,
   recordPostView,
+  toggleCommentLike,
+  toggleReplyLike,
   unhideComment,
   unhideCommentReply,
   unpinMyPost,
@@ -282,6 +284,7 @@ const COMMENT_SORT_OPTIONS: Array<{
 }> = [
   { value: 'oldest', label: '最早' },
   { value: 'newest', label: '最新' },
+  { value: 'most_liked', label: '最热' },
   { value: 'following_first', label: '关注优先' },
 ];
 
@@ -465,6 +468,7 @@ interface ReplyItemRowProps {
   canModerateHidden: boolean;
   canDelete: boolean;
   isTogglingHidden: boolean;
+  isLiking?: boolean;
   onAuthorLinkClick: (userId: string, e?: React.MouseEvent) => void;
   onSelectTag: (tag: string) => void;
   onSelectMention: (mention: { userId: string }) => void;
@@ -473,6 +477,10 @@ interface ReplyItemRowProps {
     replyToNickname: string,
     replyToUserId?: string,
   ) => void;
+  onToggleLikeReply?: (
+    commentId: string,
+    reply: CommentReplyItem,
+  ) => void | Promise<void>;
   onReport?: (item: ReportableCommentItem) => void;
   onHideReply?: (commentId: string, replyId: string) => void | Promise<void>;
   onUnhideReply?: (commentId: string, replyId: string) => void | Promise<void>;
@@ -497,10 +505,12 @@ const ReplyItemRow = React.memo(function ReplyItemRow({
   canModerateHidden,
   canDelete,
   isTogglingHidden,
+  isLiking = false,
   onAuthorLinkClick,
   onSelectTag,
   onSelectMention,
   onOpenReply,
+  onToggleLikeReply,
   onReport,
   onHideReply,
   onUnhideReply,
@@ -530,6 +540,27 @@ const ReplyItemRow = React.memo(function ReplyItemRow({
     ) : null
   ) : (
     <>
+      {onToggleLikeReply && (
+        <button
+          type="button"
+          data-testid={`like-reply-btn-${reply.id}`}
+          disabled={isLiking}
+          aria-pressed={Boolean(reply.likedByMe)}
+          aria-label={reply.likedByMe ? '取消点赞回复' : '点赞回复'}
+          onClick={() => {
+            void onToggleLikeReply(commentId, reply);
+          }}
+          className={cn(
+            'inline-flex items-center gap-1 text-[11px] font-medium transition-colors disabled:opacity-50',
+            reply.likedByMe
+              ? 'text-danger-fg'
+              : 'text-ink-muted hover:text-danger-fg',
+          )}
+        >
+          <Heart className={cn('h-3 w-3', reply.likedByMe && 'fill-current')} />
+          <span>{(reply.likesCount ?? 0) > 0 ? reply.likesCount : '赞'}</span>
+        </button>
+      )}
       <button
         type="button"
         disabled={!canReply}
@@ -701,6 +732,8 @@ interface CommentItemRowProps {
   canModerateHidden: boolean;
   isTogglingHidden: boolean;
   togglingHiddenReplyIds?: ReadonlySet<string>;
+  isLikingComment?: boolean;
+  likingReplyIds?: ReadonlySet<string>;
   hiddenRepliesExpanded?: boolean;
   activeReplyTarget?: CommentReplyTarget | null;
   submittingReply?: boolean;
@@ -717,6 +750,11 @@ interface CommentItemRowProps {
     replyToNickname: string,
     replyToUserId?: string,
   ) => void;
+  onToggleLikeComment?: (comment: CommentItem) => void | Promise<void>;
+  onToggleLikeReply?: (
+    commentId: string,
+    reply: CommentReplyItem,
+  ) => void | Promise<void>;
   onReport?: (item: ReportableCommentItem) => void;
   onHideComment?: (comment: CommentItem) => void | Promise<void>;
   onUnhideComment?: (comment: CommentItem) => void | Promise<void>;
@@ -750,6 +788,8 @@ const CommentItemRow = React.memo(function CommentItemRow({
   canModerateHidden,
   isTogglingHidden,
   togglingHiddenReplyIds = EMPTY_STRING_SET,
+  isLikingComment = false,
+  likingReplyIds = EMPTY_STRING_SET,
   hiddenRepliesExpanded = false,
   activeReplyTarget = null,
   submittingReply = false,
@@ -762,6 +802,8 @@ const CommentItemRow = React.memo(function CommentItemRow({
   onSelectTag,
   onSelectMention,
   onOpenReply,
+  onToggleLikeComment,
+  onToggleLikeReply,
   onReport,
   onHideComment,
   onUnhideComment,
@@ -834,6 +876,31 @@ const CommentItemRow = React.memo(function CommentItemRow({
     ) : null
   ) : (
     <>
+      {onToggleLikeComment && (
+        <button
+          type="button"
+          data-testid={`like-comment-btn-${comment.id}`}
+          disabled={isLikingComment}
+          aria-pressed={Boolean(comment.likedByMe)}
+          aria-label={comment.likedByMe ? '取消点赞评论' : '点赞评论'}
+          onClick={() => {
+            void onToggleLikeComment(comment);
+          }}
+          className={cn(
+            'inline-flex items-center gap-1 text-xs font-medium transition-colors disabled:opacity-50',
+            comment.likedByMe
+              ? 'text-danger-fg'
+              : 'text-ink-muted hover:text-danger-fg',
+          )}
+        >
+          <Heart
+            className={cn('h-3.5 w-3.5', comment.likedByMe && 'fill-current')}
+          />
+          <span>
+            {(comment.likesCount ?? 0) > 0 ? comment.likesCount : '赞'}
+          </span>
+        </button>
+      )}
       <button
         type="button"
         disabled={!canReply}
@@ -1035,10 +1102,12 @@ const CommentItemRow = React.memo(function CommentItemRow({
                     canModerateHidden={canModerateHidden}
                     canDelete={canDeleteReply}
                     isTogglingHidden={togglingHiddenReplyIds.has(rp.id)}
+                    isLiking={likingReplyIds.has(rp.id)}
                     onAuthorLinkClick={onAuthorLinkClick}
                     onSelectTag={onSelectTag}
                     onSelectMention={onSelectMention}
                     onOpenReply={onOpenReply}
+                    onToggleLikeReply={onToggleLikeReply}
                     onReport={onReport}
                     onHideReply={onHideReply}
                     onUnhideReply={onUnhideReply}
@@ -1349,6 +1418,12 @@ export function PostDetailView({
   const [togglingHiddenReplyIds, setTogglingHiddenReplyIds] = React.useState<
     Set<string>
   >(() => new Set());
+  const [likingCommentIds, setLikingCommentIds] = React.useState<Set<string>>(
+    () => new Set(),
+  );
+  const [likingReplyIds, setLikingReplyIds] = React.useState<Set<string>>(
+    () => new Set(),
+  );
   const [expandedHiddenReplyCommentIds, setExpandedHiddenReplyCommentIds] =
     React.useState<Set<string>>(() => new Set());
   const [loading, setLoading] = React.useState(true);
@@ -2895,12 +2970,183 @@ export function PostDetailView({
   togglingHiddenCommentIdsRef.current = togglingHiddenCommentIds;
   const togglingHiddenReplyIdsRef = React.useRef(togglingHiddenReplyIds);
   togglingHiddenReplyIdsRef.current = togglingHiddenReplyIds;
+  const likingCommentIdsRef = React.useRef(likingCommentIds);
+  likingCommentIdsRef.current = likingCommentIds;
+  const likingReplyIdsRef = React.useRef(likingReplyIds);
+  likingReplyIdsRef.current = likingReplyIds;
   const hiddenCommentsLoadedRef = React.useRef(hiddenCommentsLoaded);
   hiddenCommentsLoadedRef.current = hiddenCommentsLoaded;
   const hiddenDrawerOpenRef = React.useRef(hiddenDrawerOpen);
   hiddenDrawerOpenRef.current = hiddenDrawerOpen;
   const commentSortRef = React.useRef(commentSort);
   commentSortRef.current = commentSort;
+
+  const handleToggleCommentLike = React.useCallback(
+    async (target: CommentItem) => {
+      const currentPost = postRef.current;
+      if (!currentPost || likingCommentIdsRef.current.has(target.id)) {
+        return;
+      }
+      if (!currentUserRef.current) {
+        onRequireAuthRef.current(undefined, AUTH_PROMPT_CONTEXTS.like);
+        return;
+      }
+      const requestPostId = currentPost.id;
+      const prevLiked = Boolean(target.likedByMe);
+      const prevCount = Number(target.likesCount ?? 0);
+      const optimisticLiked = !prevLiked;
+      const optimisticCount = Math.max(
+        0,
+        prevCount + (optimisticLiked ? 1 : -1),
+      );
+
+      setLikingCommentIds((prev) => new Set(prev).add(target.id));
+      setActionError(null);
+      setComments((prev) =>
+        prev.map((item) =>
+          item.id === target.id
+            ? {
+                ...item,
+                likedByMe: optimisticLiked,
+                likesCount: optimisticCount,
+              }
+            : item,
+        ),
+      );
+      try {
+        const res = await toggleCommentLike(requestPostId, target.id);
+        if (activePostIdRef.current !== requestPostId) return;
+        setComments((prev) =>
+          prev.map((item) =>
+            item.id === target.id
+              ? {
+                  ...item,
+                  likedByMe: res.liked,
+                  likesCount: res.likesCount,
+                }
+              : item,
+          ),
+        );
+      } catch (err) {
+        if (activePostIdRef.current !== requestPostId) return;
+        setComments((prev) =>
+          prev.map((item) =>
+            item.id === target.id
+              ? {
+                  ...item,
+                  likedByMe: prevLiked,
+                  likesCount: prevCount,
+                }
+              : item,
+          ),
+        );
+        setActionError(
+          err instanceof ApiError ? err.message : '点赞评论失败，请稍后重试',
+        );
+      } finally {
+        setLikingCommentIds((prev) => {
+          const next = new Set(prev);
+          next.delete(target.id);
+          return next;
+        });
+      }
+    },
+    [],
+  );
+
+  const handleToggleReplyLike = React.useCallback(
+    async (commentId: string, target: CommentReplyItem) => {
+      const currentPost = postRef.current;
+      if (!currentPost || likingReplyIdsRef.current.has(target.id)) {
+        return;
+      }
+      if (!currentUserRef.current) {
+        onRequireAuthRef.current(undefined, AUTH_PROMPT_CONTEXTS.like);
+        return;
+      }
+      const requestPostId = currentPost.id;
+      const prevLiked = Boolean(target.likedByMe);
+      const prevCount = Number(target.likesCount ?? 0);
+      const optimisticLiked = !prevLiked;
+      const optimisticCount = Math.max(
+        0,
+        prevCount + (optimisticLiked ? 1 : -1),
+      );
+
+      setLikingReplyIds((prev) => new Set(prev).add(target.id));
+      setActionError(null);
+      setComments((prev) =>
+        prev.map((item) =>
+          item.id === commentId
+            ? {
+                ...item,
+                replies: (item.replies ?? []).map((rp) =>
+                  rp.id === target.id
+                    ? {
+                        ...rp,
+                        likedByMe: optimisticLiked,
+                        likesCount: optimisticCount,
+                      }
+                    : rp,
+                ),
+              }
+            : item,
+        ),
+      );
+      try {
+        const res = await toggleReplyLike(requestPostId, commentId, target.id);
+        if (activePostIdRef.current !== requestPostId) return;
+        setComments((prev) =>
+          prev.map((item) =>
+            item.id === commentId
+              ? {
+                  ...item,
+                  replies: (item.replies ?? []).map((rp) =>
+                    rp.id === target.id
+                      ? {
+                          ...rp,
+                          likedByMe: res.liked,
+                          likesCount: res.likesCount,
+                        }
+                      : rp,
+                  ),
+                }
+              : item,
+          ),
+        );
+      } catch (err) {
+        if (activePostIdRef.current !== requestPostId) return;
+        setComments((prev) =>
+          prev.map((item) =>
+            item.id === commentId
+              ? {
+                  ...item,
+                  replies: (item.replies ?? []).map((rp) =>
+                    rp.id === target.id
+                      ? {
+                          ...rp,
+                          likedByMe: prevLiked,
+                          likesCount: prevCount,
+                        }
+                      : rp,
+                  ),
+                }
+              : item,
+          ),
+        );
+        setActionError(
+          err instanceof ApiError ? err.message : '点赞回复失败，请稍后重试',
+        );
+      } finally {
+        setLikingReplyIds((prev) => {
+          const next = new Set(prev);
+          next.delete(target.id);
+          return next;
+        });
+      }
+    },
+    [],
+  );
 
   const handleHideComment = React.useCallback(async (target: CommentItem) => {
     const currentPost = postRef.current;
@@ -5426,6 +5672,13 @@ export function PostDetailView({
                       canModerateHidden={canModerateHidden}
                       isTogglingHidden={togglingHiddenCommentIds.has(cm.id)}
                       togglingHiddenReplyIds={commentTogglingHiddenReplyIds}
+                      isLikingComment={likingCommentIds.has(cm.id)}
+                      likingReplyIds={
+                        likingReplyIds.size > 0 &&
+                        cm.replies?.some((rp) => likingReplyIds.has(rp.id))
+                          ? likingReplyIds
+                          : EMPTY_STRING_SET
+                      }
                       hiddenRepliesExpanded={expandedHiddenReplyCommentIds.has(
                         cm.id,
                       )}
@@ -5448,6 +5701,8 @@ export function PostDetailView({
                       onSelectTag={handleSelectTag}
                       onSelectMention={handleSelectMention}
                       onOpenReply={handleOpenReply}
+                      onToggleLikeComment={handleToggleCommentLike}
+                      onToggleLikeReply={handleToggleReplyLike}
                       onReport={handleReportCommentItem}
                       onHideComment={handleHideComment}
                       onRequestDeleteComment={handleRequestDeleteComment}

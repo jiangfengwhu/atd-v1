@@ -423,6 +423,24 @@ export function buildDeleteUserAccountStatements(
       )
       .bind(userId),
     db.prepare('DELETE FROM post_likes WHERE user_id = ?').bind(userId),
+    db
+      .prepare(
+        `UPDATE comments
+         SET likes_count = MAX(0, likes_count - 1)
+         WHERE id IN (SELECT comment_id FROM comment_likes WHERE user_id = ?)`,
+      )
+      .bind(userId),
+    db.prepare('DELETE FROM comment_likes WHERE user_id = ?').bind(userId),
+    db
+      .prepare(
+        `UPDATE comment_replies
+         SET likes_count = MAX(0, likes_count - 1)
+         WHERE id IN (SELECT reply_id FROM comment_reply_likes WHERE user_id = ?)`,
+      )
+      .bind(userId),
+    db
+      .prepare('DELETE FROM comment_reply_likes WHERE user_id = ?')
+      .bind(userId),
     db.prepare('DELETE FROM post_bookmarks WHERE user_id = ?').bind(userId),
     db
       .prepare(
@@ -469,6 +487,12 @@ export function buildDeleteUserAccountStatements(
          WHERE id IN (SELECT DISTINCT post_id FROM comment_replies WHERE author_id = ?)`,
       )
       .bind(userId, userId),
+    db
+      .prepare(
+        `DELETE FROM comment_reply_likes
+         WHERE reply_id IN (SELECT id FROM comment_replies WHERE author_id = ?)`,
+      )
+      .bind(userId),
     db.prepare('DELETE FROM comment_replies WHERE author_id = ?').bind(userId),
     db
       .prepare(
@@ -492,7 +516,22 @@ export function buildDeleteUserAccountStatements(
       .bind(userId, userId, userId),
     db
       .prepare(
+        `DELETE FROM comment_reply_likes
+         WHERE reply_id IN (
+           SELECT id FROM comment_replies
+           WHERE comment_id IN (SELECT id FROM comments WHERE author_id = ?)
+         )`,
+      )
+      .bind(userId),
+    db
+      .prepare(
         `DELETE FROM comment_replies
+         WHERE comment_id IN (SELECT id FROM comments WHERE author_id = ?)`,
+      )
+      .bind(userId),
+    db
+      .prepare(
+        `DELETE FROM comment_likes
          WHERE comment_id IN (SELECT id FROM comments WHERE author_id = ?)`,
       )
       .bind(userId),
@@ -602,6 +641,24 @@ export function buildDeleteUserAccountStatements(
     db
       .prepare(
         'DELETE FROM post_likes WHERE post_id IN (SELECT id FROM posts WHERE author_id = ?)',
+      )
+      .bind(userId),
+    db
+      .prepare(
+        `DELETE FROM comment_reply_likes
+         WHERE reply_id IN (
+           SELECT id FROM comment_replies
+           WHERE post_id IN (SELECT id FROM posts WHERE author_id = ?)
+         )`,
+      )
+      .bind(userId),
+    db
+      .prepare(
+        `DELETE FROM comment_likes
+         WHERE comment_id IN (
+           SELECT id FROM comments
+           WHERE post_id IN (SELECT id FROM posts WHERE author_id = ?)
+         )`,
       )
       .bind(userId),
     db

@@ -133,6 +133,22 @@ export function buildDeletePostsCascadeStatements(
       .prepare(`DELETE FROM post_likes WHERE post_id IN (${placeholders})`)
       .bind(...uniqueIds),
     db
+      .prepare(
+        `DELETE FROM comment_reply_likes
+         WHERE reply_id IN (
+           SELECT id FROM comment_replies WHERE post_id IN (${placeholders})
+         )`,
+      )
+      .bind(...uniqueIds),
+    db
+      .prepare(
+        `DELETE FROM comment_likes
+         WHERE comment_id IN (
+           SELECT id FROM comments WHERE post_id IN (${placeholders})
+         )`,
+      )
+      .bind(...uniqueIds),
+    db
       .prepare(`DELETE FROM comment_replies WHERE post_id IN (${placeholders})`)
       .bind(...uniqueIds),
     db
@@ -319,9 +335,16 @@ export async function deleteCommentCascade(
     env.DB.prepare(
       `SELECT DISTINCT recipient_id
        FROM notifications
-       WHERE post_id = ? AND comment_id = ? AND is_read = 0`,
+       WHERE post_id = ?
+         AND is_read = 0
+         AND (
+           comment_id = ?
+           OR comment_id IN (
+             SELECT id FROM comment_replies WHERE comment_id = ? AND post_id = ?
+           )
+         )`,
     )
-      .bind(postId, commentId)
+      .bind(postId, commentId, commentId, postId)
       .all<{ recipient_id: string }>(),
   ]);
 
@@ -330,78 +353,97 @@ export async function deleteCommentCascade(
   );
   const nowIso = new Date().toISOString();
 
-  const [updatePostRes, , , , , , , delRepliesRes, delCommentRes] =
-    await env.DB.batch([
-      env.DB.prepare(
-        `UPDATE posts
-         SET comments_count = MAX(
-           0,
-           comments_count - (
-             1 + (SELECT COUNT(*) FROM comment_replies WHERE comment_id = ? AND post_id = ?)
-           )
+  const batchResults = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE posts
+       SET comments_count = MAX(
+         0,
+         comments_count - (
+           1 + (SELECT COUNT(*) FROM comment_replies WHERE comment_id = ? AND post_id = ?)
          )
-         WHERE id = ?
-           AND EXISTS (SELECT 1 FROM comments WHERE id = ? AND post_id = ?)
-         RETURNING comments_count`,
-      ).bind(commentId, postId, postId, commentId, postId),
-      env.DB.prepare(
-        `UPDATE topic_stats
-         SET heat_score = MAX(
-               0,
-               heat_score - (
-                 ? * (
-                   1 + (SELECT COUNT(*) FROM comment_replies WHERE comment_id = ? AND post_id = ?)
-                 )
+       )
+       WHERE id = ?
+         AND EXISTS (SELECT 1 FROM comments WHERE id = ? AND post_id = ?)
+       RETURNING comments_count`,
+    ).bind(commentId, postId, postId, commentId, postId),
+    env.DB.prepare(
+      `UPDATE topic_stats
+       SET heat_score = MAX(
+             0,
+             heat_score - (
+               ? * (
+                 1 + (SELECT COUNT(*) FROM comment_replies WHERE comment_id = ? AND post_id = ?)
                )
-             ),
-             updated_at = ?
-         WHERE tag IN (
-           SELECT pt.tag
-           FROM post_tags pt
-           JOIN posts p ON p.id = pt.post_id
-           WHERE pt.post_id = ?
-             AND p.visibility = 'public'
-         )
-           AND EXISTS (SELECT 1 FROM comments WHERE id = ? AND post_id = ?)`,
-      ).bind(
-        TOPIC_HEAT_WEIGHTS.comment,
-        commentId,
-        postId,
-        nowIso,
-        postId,
-        commentId,
-        postId,
-      ),
-      env.DB.prepare(
-        `DELETE FROM comment_mentions
-         WHERE target_type = 'reply'
-           AND target_id IN (
+             )
+           ),
+           updated_at = ?
+       WHERE tag IN (
+         SELECT pt.tag
+         FROM post_tags pt
+         JOIN posts p ON p.id = pt.post_id
+         WHERE pt.post_id = ?
+           AND p.visibility = 'public'
+       )
+         AND EXISTS (SELECT 1 FROM comments WHERE id = ? AND post_id = ?)`,
+    ).bind(
+      TOPIC_HEAT_WEIGHTS.comment,
+      commentId,
+      postId,
+      nowIso,
+      postId,
+      commentId,
+      postId,
+    ),
+    env.DB.prepare(
+      `DELETE FROM comment_mentions
+       WHERE target_type = 'reply'
+         AND target_id IN (
+           SELECT id FROM comment_replies WHERE comment_id = ? AND post_id = ?
+         )`,
+    ).bind(commentId, postId),
+    env.DB.prepare(
+      `DELETE FROM comment_mentions
+       WHERE target_type = 'comment' AND target_id = ?`,
+    ).bind(commentId),
+    env.DB.prepare(
+      `DELETE FROM comment_reply_likes
+       WHERE reply_id IN (
+         SELECT id FROM comment_replies WHERE comment_id = ? AND post_id = ?
+       )`,
+    ).bind(commentId, postId),
+    env.DB.prepare('DELETE FROM comment_likes WHERE comment_id = ?').bind(
+      commentId,
+    ),
+    env.DB.prepare(
+      'DELETE FROM comment_ticket_events WHERE comment_id = ?',
+    ).bind(commentId),
+    env.DB.prepare(
+      `UPDATE feedback_tickets
+       SET last_reply_comment_id = NULL
+       WHERE post_id = ? AND last_reply_comment_id = ?`,
+    ).bind(postId, commentId),
+    env.DB.prepare(
+      `DELETE FROM notifications
+       WHERE post_id = ?
+         AND (
+           comment_id = ?
+           OR comment_id IN (
              SELECT id FROM comment_replies WHERE comment_id = ? AND post_id = ?
-           )`,
-      ).bind(commentId, postId),
-      env.DB.prepare(
-        `DELETE FROM comment_mentions
-         WHERE target_type = 'comment' AND target_id = ?`,
-      ).bind(commentId),
-      env.DB.prepare(
-        'DELETE FROM comment_ticket_events WHERE comment_id = ?',
-      ).bind(commentId),
-      env.DB.prepare(
-        `UPDATE feedback_tickets
-         SET last_reply_comment_id = NULL
-         WHERE post_id = ? AND last_reply_comment_id = ?`,
-      ).bind(postId, commentId),
-      env.DB.prepare(
-        'DELETE FROM notifications WHERE post_id = ? AND comment_id = ?',
-      ).bind(postId, commentId),
-      env.DB.prepare(
-        'DELETE FROM comment_replies WHERE comment_id = ? AND post_id = ?',
-      ).bind(commentId, postId),
-      env.DB.prepare('DELETE FROM comments WHERE id = ? AND post_id = ?').bind(
-        commentId,
-        postId,
-      ),
-    ]);
+           )
+         )`,
+    ).bind(postId, commentId, commentId, postId),
+    env.DB.prepare(
+      'DELETE FROM comment_replies WHERE comment_id = ? AND post_id = ?',
+    ).bind(commentId, postId),
+    env.DB.prepare('DELETE FROM comments WHERE id = ? AND post_id = ?').bind(
+      commentId,
+      postId,
+    ),
+  ]);
+
+  const updatePostRes = batchResults[0];
+  const delRepliesRes = batchResults[batchResults.length - 2];
+  const delCommentRes = batchResults[batchResults.length - 1];
 
   const deletedComments = Number(delCommentRes.meta.changes ?? 0);
   const deletedReplies = Number(
@@ -460,13 +502,21 @@ export async function deleteCommentReplyCascade(
     `SELECT DISTINCT recipient_id
      FROM notifications
      WHERE post_id = ?
-       AND comment_id = ?
-       AND actor_id = ?
-       AND content_preview = ?
-       AND type IN ('comment', 'mention')
-       AND is_read = 0`,
+       AND is_read = 0
+       AND (
+         (
+           comment_id = ?
+           AND actor_id = ?
+           AND content_preview = ?
+           AND type IN ('comment', 'mention')
+         )
+         OR (
+           comment_id = ?
+           AND type = 'like'
+         )
+       )`,
   )
-    .bind(postId, commentId, replyAuthorId, contentPreview)
+    .bind(postId, commentId, replyAuthorId, contentPreview, replyId)
     .all<{ recipient_id: string }>();
 
   const affectedRecipients = (recipientRows.results ?? []).map(
@@ -474,7 +524,7 @@ export async function deleteCommentReplyCascade(
   );
   const nowIso = new Date().toISOString();
 
-  const [updatePostRes, , , , delReplyRes] = await env.DB.batch([
+  const batchResults = await env.DB.batch([
     env.DB.prepare(
       `UPDATE posts
        SET comments_count = MAX(0, comments_count - 1)
@@ -512,18 +562,32 @@ export async function deleteCommentReplyCascade(
       `DELETE FROM comment_mentions
        WHERE target_type = 'reply' AND target_id = ?`,
     ).bind(replyId),
+    env.DB.prepare('DELETE FROM comment_reply_likes WHERE reply_id = ?').bind(
+      replyId,
+    ),
     env.DB.prepare(
       `DELETE FROM notifications
        WHERE post_id = ?
-         AND comment_id = ?
-         AND actor_id = ?
-         AND content_preview = ?
-         AND type IN ('comment', 'mention')`,
-    ).bind(postId, commentId, replyAuthorId, contentPreview),
+         AND (
+           (
+             comment_id = ?
+             AND actor_id = ?
+             AND content_preview = ?
+             AND type IN ('comment', 'mention')
+           )
+           OR (
+             comment_id = ?
+             AND type = 'like'
+           )
+         )`,
+    ).bind(postId, commentId, replyAuthorId, contentPreview, replyId),
     env.DB.prepare(
       'DELETE FROM comment_replies WHERE id = ? AND comment_id = ? AND post_id = ?',
     ).bind(replyId, commentId, postId),
   ]);
+
+  const updatePostRes = batchResults[0];
+  const delReplyRes = batchResults[batchResults.length - 1];
 
   const deletedCount = Number(delReplyRes.meta.changes ?? 0);
   let commentsCount = Number(

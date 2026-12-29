@@ -1,4 +1,5 @@
-export type CommentSortMode = 'oldest' | 'newest' | 'following_first';
+export type CommentSortMode =
+  'oldest' | 'newest' | 'following_first' | 'most_liked';
 
 export type CommentContextStatus =
   'visible' | 'hidden_reply' | 'hidden_top_level' | 'not_found';
@@ -9,7 +10,10 @@ export const MAX_HIDDEN_REPLIES_PER_POST = 100;
 
 export function isValidCommentSort(value: unknown): value is CommentSortMode {
   return (
-    value === 'oldest' || value === 'newest' || value === 'following_first'
+    value === 'oldest' ||
+    value === 'newest' ||
+    value === 'following_first' ||
+    value === 'most_liked'
   );
 }
 
@@ -29,7 +33,7 @@ export function mergeCommentsBySort<T extends SortableCommentLike>(
   sort: CommentSortMode = DEFAULT_COMMENT_SORT,
   options?: { prependForCustomSort?: boolean },
 ): T[] {
-  if (sort === 'following_first') {
+  if (sort === 'following_first' || sort === 'most_liked') {
     const ordered = options?.prependForCustomSort
       ? [...incoming, ...existing]
       : [...existing, ...incoming];
