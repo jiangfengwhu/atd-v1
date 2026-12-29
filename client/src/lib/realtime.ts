@@ -42,6 +42,15 @@ export type RealtimeEvent =
       groupKey?: string;
     }
   | {
+      type: 'notification:deleted';
+      unreadCount: number;
+      unreadByType?: UnreadByType;
+      id?: string;
+      groupKey?: string;
+      all?: boolean;
+      category?: NotificationType;
+    }
+  | {
       type: 'dm:new';
       message: DirectMessageItem & { conversationKey?: string };
       sender: {

@@ -2120,7 +2120,8 @@ export function CommunityPage() {
         }
       } else if (
         event.type === 'notification:read' ||
-        event.type === 'notification:unread'
+        event.type === 'notification:unread' ||
+        event.type === 'notification:deleted'
       ) {
         debouncedUnreadSync.cancel();
         setNotificationsUnread(event.unreadCount);

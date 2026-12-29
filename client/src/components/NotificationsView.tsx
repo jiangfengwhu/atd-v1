@@ -51,6 +51,7 @@ import type {
 } from '@/lib/api';
 import { ApiError } from '@/lib/apiClient';
 import {
+  applyNotificationDeletedEvent,
   applyNotificationReadEvent,
   applyNotificationUnreadEvent,
   formatGroupedActorsHeadline,
@@ -62,7 +63,9 @@ import {
 import {
   approveFilteredNotification,
   clearFilteredNotifications,
+  clearNotifications,
   dismissFilteredNotification,
+  dismissNotification,
   listNotificationGroupActors,
   listNotifications,
   markNotificationsRead,
@@ -459,10 +462,13 @@ export interface NotificationListItemProps {
   requestBusyAction?: 'approve' | 'reject';
   isMutingThread: boolean;
   isMarkingUnread?: boolean;
+  isDismissing?: boolean;
+  clearingNotifications?: boolean;
   onOpenNotification: (item: NotificationItem) => void;
   onToggleExpandGroup: (item: NotificationItem) => void;
   onMarkSingleRead: (item: NotificationItem) => Promise<boolean>;
   onMarkSingleUnread?: (item: NotificationItem) => Promise<boolean>;
+  onDismissNotification?: (item: NotificationItem) => void;
   onOpenUserProfile: (userId: string) => void;
   onMuteThread: (item: NotificationItem) => void;
   onFetchGroupActorsPage: (
@@ -492,10 +498,13 @@ export const NotificationListItem = React.memo(function NotificationListItem({
   requestBusyAction,
   isMutingThread,
   isMarkingUnread = false,
+  isDismissing = false,
+  clearingNotifications = false,
   onOpenNotification,
   onToggleExpandGroup,
   onMarkSingleRead,
   onMarkSingleUnread,
+  onDismissNotification,
   onOpenUserProfile,
   onMuteThread,
   onFetchGroupActorsPage,
@@ -592,6 +601,14 @@ export const NotificationListItem = React.memo(function NotificationListItem({
       }
     },
     [item, onMarkSingleUnread],
+  );
+
+  const handleDismissNotificationClick = React.useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      onDismissNotification?.(item);
+    },
+    [item, onDismissNotification],
   );
 
   const handleRetryGroupActors = React.useCallback(
@@ -784,12 +801,17 @@ export const NotificationListItem = React.memo(function NotificationListItem({
                 ((item.isRead && Boolean(onMarkSingleUnread)) ||
                   (item.type !== 'follow' &&
                     item.type !== 'follow_request' &&
-                    Boolean(item.post))) && (
+                    Boolean(item.post)) ||
+                  Boolean(onDismissNotification)) && (
                   <div className="flex shrink-0 items-center gap-1.5">
                     {item.isRead && onMarkSingleUnread && (
                       <button
                         type="button"
-                        disabled={isMarkingUnread}
+                        disabled={
+                          isMarkingUnread ||
+                          isDismissing ||
+                          clearingNotifications
+                        }
                         data-testid="notification-mark-unread-btn"
                         aria-label="标为未读"
                         title="标为未读"
@@ -809,7 +831,11 @@ export const NotificationListItem = React.memo(function NotificationListItem({
                       item.post && (
                         <button
                           type="button"
-                          disabled={isMutingThread}
+                          disabled={
+                            isMutingThread ||
+                            isDismissing ||
+                            clearingNotifications
+                          }
                           data-testid="notification-mute-thread-btn"
                           aria-label="静音此对话"
                           title="静音此对话通知"
@@ -824,6 +850,23 @@ export const NotificationListItem = React.memo(function NotificationListItem({
                           <span>静音此对话</span>
                         </button>
                       )}
+                    {onDismissNotification && (
+                      <button
+                        type="button"
+                        disabled={isDismissing || clearingNotifications}
+                        data-testid={`notification-dismiss-${item.id}`}
+                        aria-label="移除通知"
+                        title="移除此通知"
+                        onClick={handleDismissNotificationClick}
+                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-transparent text-ink-muted transition hover:border-danger/35 hover:bg-danger-bg hover:text-danger-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                      >
+                        {isDismissing ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <X className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
                   </div>
                 )}
             </div>
@@ -1101,6 +1144,16 @@ export const NotificationsView = React.memo(function NotificationsView({
   const [markingUnreadKeys, setMarkingUnreadKeys] = React.useState<
     Record<string, boolean>
   >({});
+  const [dismissingKeys, setDismissingKeys] = React.useState<
+    Record<string, boolean>
+  >({});
+  const [clearingNotifications, setClearingNotifications] =
+    React.useState(false);
+  const [clearNotificationsDialogOpen, setClearNotificationsDialogOpen] =
+    React.useState(false);
+  const [clearNotificationsError, setClearNotificationsError] = React.useState<
+    string | null
+  >(null);
   const [unreadCount, setUnreadCount] = React.useState(0);
   const [unreadByType, setUnreadByType] =
     React.useState<UnreadByType>(EMPTY_UNREAD_BY_TYPE);
@@ -1149,6 +1202,11 @@ export const NotificationsView = React.memo(function NotificationsView({
   filteredActionBusyIdsRef.current = filteredActionBusyIds;
   const clearingFilteredRef = React.useRef<boolean>(clearingFiltered);
   clearingFilteredRef.current = clearingFiltered;
+  const dismissingKeysRef =
+    React.useRef<Record<string, boolean>>(dismissingKeys);
+  dismissingKeysRef.current = dismissingKeys;
+  const clearingNotificationsRef = React.useRef<boolean>(clearingNotifications);
+  clearingNotificationsRef.current = clearingNotifications;
   const isMountedRef = React.useRef(true);
   const markingIdsRef = React.useRef<Set<string>>(new Set());
   const allReadVersionRef = React.useRef(0);
@@ -1375,6 +1433,38 @@ export const NotificationsView = React.memo(function NotificationsView({
             setNotifications(nextItems);
           } else if (unreadOnly && filter !== 'filtered') {
             debouncedRefresh.schedule();
+          }
+        }
+      } else if (event.type === 'notification:deleted') {
+        debouncedRefresh.cancel();
+        setUnreadCount(event.unreadCount);
+        if (event.unreadByType) {
+          setUnreadByType(event.unreadByType);
+        } else if (event.all) {
+          setUnreadByType(EMPTY_UNREAD_BY_TYPE);
+        }
+        onUnreadUpdated(event.unreadCount);
+        if (filter !== 'filtered') {
+          const prevItems = notificationsRef.current;
+          const nextItems = applyNotificationDeletedEvent(prevItems, event);
+          const removedCount = prevItems.length - nextItems.length;
+          if (removedCount > 0) {
+            notificationsRef.current = nextItems;
+            setNotifications(nextItems);
+            setNotificationsTotal((prev) => Math.max(0, prev - removedCount));
+          }
+          if (event.all || (event.category && filter === event.category)) {
+            notificationsRef.current = [];
+            setNotifications([]);
+            setNotificationsTotal(0);
+            setExpandedGroups({});
+          } else if (event.groupKey) {
+            const deletedGroupKey = event.groupKey;
+            setExpandedGroups((prev) => {
+              if (!(deletedGroupKey in prev)) return prev;
+              const { [deletedGroupKey]: _removed, ...rest } = prev;
+              return rest;
+            });
           }
         }
       }
@@ -2100,6 +2190,133 @@ export const NotificationsView = React.memo(function NotificationsView({
     }
   };
 
+  const handleDismissNotification = React.useCallback(
+    async (item: NotificationItem) => {
+      if (filter === 'filtered' || item.filteredReason) {
+        return;
+      }
+      const itemKey = getNotificationItemKey(item);
+      if (
+        dismissingKeysRef.current[itemKey] ||
+        clearingNotificationsRef.current
+      ) {
+        return;
+      }
+      setActionError(null);
+      setDismissingKeys((prev) => {
+        const next = { ...prev, [itemKey]: true };
+        dismissingKeysRef.current = next;
+        return next;
+      });
+
+      const useGroupDismiss =
+        Boolean(item.groupKey) &&
+        (isGroupedNotificationCard(item) || (item.notificationCount ?? 1) > 1);
+
+      try {
+        const res = await dismissNotification(
+          item.id,
+          useGroupDismiss && item.groupKey
+            ? { groupKey: item.groupKey }
+            : undefined,
+        );
+        if (!isMountedRef.current) return;
+        const prevItems = notificationsRef.current;
+        const nextItems = prevItems.filter(
+          (n) => getNotificationItemKey(n) !== itemKey,
+        );
+        const removedCount = prevItems.length - nextItems.length;
+        notificationsRef.current = nextItems;
+        setNotifications(nextItems);
+        if (removedCount > 0) {
+          setNotificationsTotal((prev) => Math.max(0, prev - removedCount));
+        }
+        setExpandedGroups((prev) => {
+          if (!(itemKey in prev)) return prev;
+          const { [itemKey]: _removed, ...rest } = prev;
+          return rest;
+        });
+        setUnreadCount(res.unreadCount);
+        setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+        onUnreadUpdated(res.unreadCount);
+        onToast?.('已移除该通知', 'info');
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        const msg =
+          err instanceof ApiError ? err.message : '移除通知失败，请稍后重试';
+        setActionError(msg);
+        onToast?.(msg, 'error');
+      } finally {
+        if (isMountedRef.current) {
+          setDismissingKeys((prev) => {
+            if (!(itemKey in prev)) return prev;
+            const { [itemKey]: _removed, ...rest } = prev;
+            dismissingKeysRef.current = rest;
+            return rest;
+          });
+        }
+      }
+    },
+    [filter, onToast, onUnreadUpdated, setNotifications, setNotificationsTotal],
+  );
+
+  const handleOpenClearNotificationsDialog = () => {
+    if (
+      filter === 'filtered' ||
+      clearingNotifications ||
+      loading ||
+      (notifications.length === 0 && total === 0)
+    ) {
+      return;
+    }
+    setClearNotificationsError(null);
+    setClearNotificationsDialogOpen(true);
+  };
+
+  const handleClearNotifications = async () => {
+    if (filter === 'filtered' || clearingNotifications) {
+      return;
+    }
+    const targetType = filter;
+    const currentTabLabel =
+      FILTER_TABS.find((tab) => tab.value === targetType)?.label ?? '当前分类';
+    setClearingNotifications(true);
+    clearingNotificationsRef.current = true;
+    setClearNotificationsError(null);
+    setActionError(null);
+    try {
+      const res = await clearNotifications(
+        targetType === 'all' ? undefined : { type: targetType },
+      );
+      if (!isMountedRef.current) return;
+      notificationsRef.current = [];
+      setNotifications([]);
+      setNotificationsTotal(0);
+      setExpandedGroups({});
+      setUnreadCount(res.unreadCount);
+      setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+      onUnreadUpdated(res.unreadCount);
+      setClearNotificationsDialogOpen(false);
+      onToast?.(
+        targetType === 'all'
+          ? '已清空全部通知'
+          : `已清空全部「${currentTabLabel}」通知`,
+        'info',
+      );
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      const msg =
+        err instanceof ApiError ? err.message : '清空通知失败，请稍后重试';
+      setClearNotificationsError(msg);
+      onToast?.(msg, 'error');
+    } finally {
+      clearingNotificationsRef.current = false;
+      if (isMountedRef.current) {
+        setClearingNotifications(false);
+      }
+    }
+  };
+
   const handleOpenNotification = React.useCallback(
     async (item: NotificationItem) => {
       const isFilteredItem =
@@ -2234,7 +2451,12 @@ export const NotificationsView = React.memo(function NotificationsView({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={unreadCount === 0 || markingAll || markingCategory}
+                disabled={
+                  unreadCount === 0 ||
+                  markingAll ||
+                  markingCategory ||
+                  clearingNotifications
+                }
                 onClick={handleMarkAllRead}
                 className="h-9 rounded-full px-4 text-xs font-semibold"
               >
@@ -2244,6 +2466,28 @@ export const NotificationsView = React.memo(function NotificationsView({
                   <CheckCheck className="h-3.5 w-3.5" />
                 )}
                 全部标为已读
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="notifications-clear-all-btn"
+                disabled={
+                  clearingNotifications ||
+                  markingAll ||
+                  markingCategory ||
+                  loading ||
+                  (notifications.length === 0 && total === 0)
+                }
+                onClick={handleOpenClearNotificationsDialog}
+                className="h-9 rounded-full border-danger/35 px-4 text-xs font-semibold text-danger-fg hover:border-danger/60 hover:bg-danger-bg hover:text-danger-fg"
+              >
+                {clearingNotifications ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                清空通知
               </Button>
             </>
           )}
@@ -2459,10 +2703,13 @@ export const NotificationsView = React.memo(function NotificationsView({
                   requestBusyAction={requestActionBusyIds[item.actor.id]}
                   isMutingThread={mutingThreadId === item.id}
                   isMarkingUnread={Boolean(markingUnreadKeys[itemKey])}
+                  isDismissing={Boolean(dismissingKeys[itemKey])}
+                  clearingNotifications={clearingNotifications}
                   onOpenNotification={handleOpenNotification}
                   onToggleExpandGroup={toggleExpandGroup}
                   onMarkSingleRead={markSingleNotificationRead}
                   onMarkSingleUnread={markSingleNotificationUnread}
+                  onDismissNotification={handleDismissNotification}
                   onOpenUserProfile={onOpenUserProfile}
                   onMuteThread={handleMuteThreadFromNotification}
                   onFetchGroupActorsPage={fetchGroupActorsPage}
@@ -2483,6 +2730,52 @@ export const NotificationsView = React.memo(function NotificationsView({
             onLoadMore={loadMoreNotifications}
           />
         </div>
+      )}
+      {clearNotificationsDialogOpen && filter !== 'filtered' && (
+        <LazyDialogBoundary
+          resetKeys={[clearNotificationsDialogOpen]}
+          onClose={() => {
+            if (clearingNotifications) return;
+            setClearNotificationsDialogOpen(false);
+            setClearNotificationsError(null);
+          }}
+        >
+          {(() => {
+            const currentTabLabel =
+              FILTER_TABS.find((tab) => tab.value === filter)?.label ??
+              '当前分类';
+            const isAllScope = filter === 'all';
+            return (
+              <LazyConfirmDialog
+                open={clearNotificationsDialogOpen}
+                onOpenChange={(nextOpen) => {
+                  if (clearingNotifications) return;
+                  setClearNotificationsDialogOpen(nextOpen);
+                  if (!nextOpen) {
+                    setClearNotificationsError(null);
+                  }
+                }}
+                testId="clear-notifications-confirm-dialog"
+                variant="destructive"
+                title={
+                  isAllScope
+                    ? '确认清空全部通知？'
+                    : `确认清空全部「${currentTabLabel}」通知？`
+                }
+                description={
+                  isAllScope
+                    ? '将永久清空主通知流中的全部通知，清空后无法恢复，已过滤通知不受影响。'
+                    : `将永久清空主通知流中的全部「${currentTabLabel}」通知，清空后无法恢复，其他分类与已过滤通知不受影响。`
+                }
+                confirmLabel={clearingNotifications ? '清空中...' : '确认清空'}
+                cancelLabel="取消"
+                loading={clearingNotifications}
+                error={clearNotificationsError}
+                onConfirm={handleClearNotifications}
+              />
+            );
+          })()}
+        </LazyDialogBoundary>
       )}
       {clearFilteredDialogOpen && (
         <LazyDialogBoundary

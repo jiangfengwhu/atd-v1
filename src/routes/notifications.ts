@@ -1412,3 +1412,141 @@ notificationRoutes.delete('/push-subscription', async (c) => {
     deleted: Number(deleteRes.meta.changes ?? 0) > 0,
   });
 });
+
+notificationRoutes.delete('/:id', async (c) => {
+  const session = await requireNotificationSession(c);
+  if (!session.ok) return session.response;
+  const { user } = session;
+
+  const notificationId = c.req.param('id')?.trim();
+  if (!notificationId) {
+    return c.json({ error: '通知 ID 无效' }, 400);
+  }
+
+  const rawGroupKey = c.req.query('groupKey');
+  let resolvedGroupKey: string | undefined;
+  let parsedGroup: ParsedNotificationGroupKey | null = null;
+  if (rawGroupKey !== undefined) {
+    const trimmed = rawGroupKey.trim();
+    parsedGroup = trimmed ? parseNotificationGroupKey(trimmed) : null;
+    if (!parsedGroup) {
+      return c.json({ error: '通知分组参数无效' }, 400);
+    }
+    resolvedGroupKey = trimmed;
+  }
+
+  const deleteStmt = parsedGroup
+    ? (() => {
+        const groupWhere = buildGroupWhereClause(parsedGroup);
+        return c.env.DB.prepare(
+          `DELETE FROM notifications
+           WHERE recipient_id = ? AND filtered_reason IS NULL AND ${groupWhere.clause}`,
+        ).bind(user.id, ...groupWhere.params);
+      })()
+    : c.env.DB.prepare(
+        `DELETE FROM notifications
+         WHERE id = ? AND recipient_id = ? AND filtered_reason IS NULL`,
+      ).bind(notificationId, user.id);
+
+  const [deleteRes, unreadRes] = await c.env.DB.batch([
+    deleteStmt,
+    buildSessionUnreadByTypeStatement(c.env.DB, session),
+  ]);
+
+  const deletedCount = Number(deleteRes.meta?.changes ?? 0);
+  if (deletedCount === 0) {
+    return c.json({ error: '通知不存在或已移除' }, 404);
+  }
+
+  const unreadByType = mapUnreadByTypeRows(
+    unreadRes.results as UnreadByTypeRow[] | undefined,
+  );
+  const unreadCount = sumUnreadByType(unreadByType);
+
+  runInBackground(
+    c,
+    () =>
+      pushUserEvent(c.env, user.id, {
+        type: 'notification:deleted',
+        unreadCount,
+        unreadByType,
+        ...(resolvedGroupKey
+          ? {
+              groupKey: resolvedGroupKey,
+              ...(parsedGroup?.kind === 'single'
+                ? { id: parsedGroup.notificationId }
+                : {}),
+            }
+          : { id: notificationId }),
+      }),
+    resolvedGroupKey
+      ? 'notifications-delete-group-push'
+      : 'notifications-delete-single-push',
+  );
+
+  return c.json({
+    ok: true,
+    id: notificationId,
+    ...(resolvedGroupKey ? { groupKey: resolvedGroupKey } : {}),
+    deletedCount,
+    unreadCount,
+    unreadByType,
+  });
+});
+
+notificationRoutes.delete('/', async (c) => {
+  const session = await requireNotificationSession(c);
+  if (!session.ok) return session.response;
+  const { user } = session;
+
+  const rawType = c.req.query('type');
+  const type = rawType === undefined ? 'all' : rawType.trim();
+  if (!VALID_TYPES.has(type)) {
+    return c.json({ error: '通知分类参数无效' }, 400);
+  }
+
+  const deleteStmt =
+    type === 'all'
+      ? c.env.DB.prepare(
+          `DELETE FROM notifications
+           WHERE recipient_id = ? AND filtered_reason IS NULL`,
+        ).bind(user.id)
+      : c.env.DB.prepare(
+          `DELETE FROM notifications
+           WHERE recipient_id = ? AND type = ? AND filtered_reason IS NULL`,
+        ).bind(user.id, type);
+
+  const [deleteRes, unreadRes] = await c.env.DB.batch([
+    deleteStmt,
+    buildSessionUnreadByTypeStatement(c.env.DB, session),
+  ]);
+
+  const deletedCount = Number(deleteRes.meta?.changes ?? 0);
+  const unreadByType = mapUnreadByTypeRows(
+    unreadRes.results as UnreadByTypeRow[] | undefined,
+  );
+  const unreadCount = sumUnreadByType(unreadByType);
+
+  runInBackground(
+    c,
+    () =>
+      pushUserEvent(c.env, user.id, {
+        type: 'notification:deleted',
+        unreadCount,
+        unreadByType,
+        ...(type === 'all'
+          ? { all: true }
+          : { category: type as NotificationType }),
+      }),
+    type === 'all'
+      ? 'notifications-clear-all-push'
+      : 'notifications-clear-category-push',
+  );
+
+  return c.json({
+    ok: true,
+    deletedCount,
+    unreadCount,
+    unreadByType,
+  });
+});
