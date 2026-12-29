@@ -28,6 +28,7 @@ export interface FeedPostListProps extends PostCardAuthorAndSafetyCallbacks {
   nextPageHref: string | null;
   onLoadMore: () => void;
   onOpen: (postId: string) => void;
+  onReplyPost?: (post: PostItem) => void;
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark: (postId: string, e: React.MouseEvent) => void;
   onManageBookmarkCollections?: (post: PostItem, e: React.MouseEvent) => void;
@@ -85,6 +86,7 @@ function areFeedPostListPropsEqual(
     prev.nextPageHref === next.nextPageHref &&
     prev.onLoadMore === next.onLoadMore &&
     prev.onOpen === next.onOpen &&
+    prev.onReplyPost === next.onReplyPost &&
     prev.onToggleLike === next.onToggleLike &&
     prev.onToggleBookmark === next.onToggleBookmark &&
     prev.onManageBookmarkCollections === next.onManageBookmarkCollections &&
@@ -144,6 +146,7 @@ export const FeedPostList = React.memo(function FeedPostList({
   nextPageHref,
   onLoadMore,
   onOpen,
+  onReplyPost,
   onToggleLike,
   onToggleBookmark,
   onManageBookmarkCollections,
@@ -205,6 +208,7 @@ export const FeedPostList = React.memo(function FeedPostList({
           isHidden={hiddenPostIds?.has(post.id) ?? false}
           hidePending={pendingHidePostIds?.has(post.id) ?? false}
           onOpen={onOpen}
+          onReplyPost={onReplyPost}
           onToggleLike={onToggleLike}
           onToggleBookmark={onToggleBookmark}
           onManageBookmarkCollections={

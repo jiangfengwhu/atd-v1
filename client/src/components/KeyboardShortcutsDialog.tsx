@@ -30,7 +30,10 @@ const SHORTCUT_GROUPS: ReadonlyArray<ShortcutGroup> = [
     title: '动态互动',
     items: [
       { keys: ['l'], description: '点赞或取消点赞当前聚焦动态' },
-      { keys: ['r'], description: '回复当前聚焦动态（详情页直接聚焦评论框）' },
+      {
+        keys: ['r'],
+        description: '原地快速回复当前聚焦动态（详情页直接聚焦评论框）',
+      },
     ],
   },
   {

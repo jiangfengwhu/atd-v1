@@ -214,7 +214,7 @@ test.describe
         .locator('article')
         .filter({ has: topCard })
         .first();
-      await topArticle.getByRole('button', { name: '评论' }).click();
+      await topArticle.locator('a[href^="/posts/"]').first().click();
       await expect(page).toHaveURL(/\/posts\//, { timeout: 10_000 });
 
       const detailPreview = page

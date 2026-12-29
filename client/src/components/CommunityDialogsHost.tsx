@@ -44,6 +44,11 @@ const ShareViaDmDialog = React.lazy(() =>
     default: m.ShareViaDmDialog,
   })),
 );
+const QuickReplyDialog = React.lazy(() =>
+  import('@/components/QuickReplyDialog').then((m) => ({
+    default: m.QuickReplyDialog,
+  })),
+);
 const ProfileDialog = React.lazy(() =>
   import('@/components/ProfileDialog').then((m) => ({
     default: m.ProfileDialog,
@@ -162,6 +167,15 @@ export interface CommunityDialogsHostProps {
   shareDmPost: PostItem | null;
   onCloseShareDm: () => void;
   onPostSharedCount: (postId: string, sharesCount: number) => void;
+
+  replyingPost: PostItem | null;
+  onCloseReplyingPost: () => void;
+  onQuickReplyOptimisticStart: (post: PostItem) => number;
+  onQuickReplyOptimisticRollback: (
+    postId: string,
+    previousCount: number,
+  ) => void;
+  onQuickReplySucceeded: (post: PostItem) => void;
 
   profileOpen: boolean;
   onProfileOpenChange: (open: boolean) => void;
@@ -304,6 +318,11 @@ export function CommunityDialogsHost({
   shareDmPost,
   onCloseShareDm,
   onPostSharedCount,
+  replyingPost,
+  onCloseReplyingPost,
+  onQuickReplyOptimisticStart,
+  onQuickReplyOptimisticRollback,
+  onQuickReplySucceeded,
   profileOpen,
   onProfileOpenChange,
   mobileAccountOpen,
@@ -550,6 +569,28 @@ export function CommunityDialogsHost({
               }}
               onShared={onPostSharedCount}
               onToast={onToast}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {Boolean(replyingPost) && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[replyingPost?.id]}
+          onClose={onCloseReplyingPost}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <QuickReplyDialog
+              post={replyingPost}
+              open={Boolean(replyingPost)}
+              onOpenChange={(open) => {
+                if (!open) onCloseReplyingPost();
+              }}
+              onOpenPostDetail={onOpenPostDetail}
+              onOptimisticReplyStart={onQuickReplyOptimisticStart}
+              onOptimisticReplyRollback={onQuickReplyOptimisticRollback}
+              onReplySucceeded={onQuickReplySucceeded}
             />
           </React.Suspense>
         </ErrorBoundary>

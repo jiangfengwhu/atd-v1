@@ -94,6 +94,7 @@ interface PostCardProps extends PostCardAuthorAndSafetyCallbacks {
   isHidden?: boolean;
   hidePending?: boolean;
   onOpen: (postId: string) => void;
+  onReplyPost?: (post: PostItem) => void;
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark?: (postId: string, e: React.MouseEvent) => void;
   onManageBookmarkCollections?: (post: PostItem, e: React.MouseEvent) => void;
@@ -140,6 +141,7 @@ export const PostCard = React.memo(function PostCard({
   isHidden = false,
   hidePending = false,
   onOpen,
+  onReplyPost,
   onToggleLike,
   onToggleBookmark,
   onManageBookmarkCollections,
@@ -1019,7 +1021,11 @@ export const PostCard = React.memo(function PostCard({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onOpen(post.id);
+                if (onReplyPost) {
+                  onReplyPost(post);
+                } else {
+                  onOpen(post.id);
+                }
               }}
               aria-label="评论"
               className="relative z-[1] inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-info-bg hover:text-info-fg"
