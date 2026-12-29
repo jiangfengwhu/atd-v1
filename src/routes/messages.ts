@@ -9,9 +9,11 @@ import {
   DM_SEARCH_MAX_LIMIT,
   DM_SEARCH_MAX_QUERY_LENGTH,
   type DmConversationBox,
+  type DmReadAllBox,
   type DmRequestStatus,
   isValidDmConversationBox,
   isValidDmReactionEmoji,
+  isValidDmReadAllBox,
   isWithinDmRecallWindow,
   normalizeDmRequestStatus,
   parseDmSearchTerms,
@@ -78,18 +80,43 @@ const DM_UNREAD_FILTER_CONDITIONS = `direct_messages.is_read = 0
              AND (dcs.request_status IN ('request', 'declined') OR dcs.muted_at IS NOT NULL)
          )`;
 
+const DM_MANUAL_UNREAD_FILTER_CONDITIONS = `dcs.request_status = 'accepted'
+         AND dcs.muted_at IS NULL
+         AND dcs.marked_unread_at IS NOT NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE ub.blocker_id = dcs.user_id
+             AND ub.blocked_id = dcs.peer_id
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM direct_messages dm
+           WHERE dm.receiver_id = dcs.user_id
+             AND dm.sender_id = dcs.peer_id
+             AND dm.is_read = 0
+             AND dm.deleted_by_receiver = 0
+             AND dm.recalled_at IS NULL
+         )`;
+
 export function buildMessagesUnreadCountStatement(
   db: D1Database,
   userId: string,
 ): D1PreparedStatement {
   return db
     .prepare(
-      `SELECT COUNT(*) AS cnt
-       FROM direct_messages
-       WHERE direct_messages.receiver_id = ?
-         AND ${DM_UNREAD_FILTER_CONDITIONS}`,
+      `SELECT
+        (
+          SELECT COUNT(*)
+          FROM direct_messages
+          WHERE direct_messages.receiver_id = ?
+            AND ${DM_UNREAD_FILTER_CONDITIONS}
+        ) + (
+          SELECT COUNT(*)
+          FROM dm_conversation_states dcs
+          WHERE dcs.user_id = ?
+            AND ${DM_MANUAL_UNREAD_FILTER_CONDITIONS}
+        ) AS cnt`,
     )
-    .bind(userId);
+    .bind(userId, userId);
 }
 
 export function buildMessagesUnreadCountsBatchStatement(
@@ -103,13 +130,23 @@ export function buildMessagesUnreadCountsBatchStatement(
   const placeholders = uniqueUserIds.map(() => '?').join(', ');
   return db
     .prepare(
-      `SELECT direct_messages.receiver_id AS user_id, COUNT(*) AS cnt
-       FROM direct_messages
-       WHERE direct_messages.receiver_id IN (${placeholders})
-         AND ${DM_UNREAD_FILTER_CONDITIONS}
-       GROUP BY direct_messages.receiver_id`,
+      `SELECT user_id, SUM(cnt) AS cnt
+       FROM (
+         SELECT direct_messages.receiver_id AS user_id, COUNT(*) AS cnt
+         FROM direct_messages
+         WHERE direct_messages.receiver_id IN (${placeholders})
+           AND ${DM_UNREAD_FILTER_CONDITIONS}
+         GROUP BY direct_messages.receiver_id
+         UNION ALL
+         SELECT dcs.user_id AS user_id, COUNT(*) AS cnt
+         FROM dm_conversation_states dcs
+         WHERE dcs.user_id IN (${placeholders})
+           AND ${DM_MANUAL_UNREAD_FILTER_CONDITIONS}
+         GROUP BY dcs.user_id
+       )
+       GROUP BY user_id`,
     )
-    .bind(...uniqueUserIds);
+    .bind(...uniqueUserIds, ...uniqueUserIds);
 }
 
 export async function getMessagesUnreadCount(
@@ -150,11 +187,24 @@ interface ShareRecipientRow {
 
 const UNICODE_PREFIX_UPPER_SUFFIX = '\u{10FFFF}';
 
-function buildDmConversationsQuery(box: DmConversationBox): string {
+function buildDmConversationsQuery(
+  box: DmConversationBox,
+  unreadOnly = false,
+): string {
   const isRequests = box === 'requests';
   const totalUnreadSelect = isRequests
     ? '0 AS total_unread'
-    : 'SUM(CASE WHEN dcs.muted_at IS NULL THEN ca.unread_count ELSE 0 END) OVER () AS total_unread';
+    : `SUM(
+    CASE
+      WHEN dcs.muted_at IS NULL THEN
+        CASE
+          WHEN ca.unread_count > 0 THEN ca.unread_count
+          WHEN dcs.marked_unread_at IS NOT NULL THEN 1
+          ELSE 0
+        END
+      ELSE 0
+    END
+  ) OVER () AS total_unread`;
   const requestStatusSelect = isRequests
     ? 'dcs.request_status AS request_status'
     : "COALESCE(dcs.request_status, 'accepted') AS request_status";
@@ -164,6 +214,9 @@ function buildDmConversationsQuery(box: DmConversationBox): string {
   const boxWhereClause = isRequests
     ? ''
     : "\n  AND (dcs.request_status IS NULL OR dcs.request_status = 'accepted')";
+  const unreadWhereClause = unreadOnly
+    ? '\n  AND (ca.unread_count > 0 OR dcs.marked_unread_at IS NOT NULL)'
+    : '';
 
   return `WITH per_direction AS (
   SELECT
@@ -203,6 +256,7 @@ SELECT
   COUNT(*) OVER () AS total_conversations,
   ${requestStatusSelect},
   CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
+  dcs.marked_unread_at AS marked_unread_at,
   u.id AS peer_id,
   u.nickname AS peer_nickname,
   u.avatar_seed AS peer_avatar_seed,
@@ -217,15 +271,27 @@ ${stateJoin}
 WHERE NOT EXISTS (
   SELECT 1 FROM user_blocks ub
   WHERE ub.blocker_id = ?1 AND ub.blocked_id = u.id
-)${boxWhereClause}
+)${boxWhereClause}${unreadWhereClause}
 ORDER BY dm.created_at DESC, dm.id DESC
 LIMIT ? OFFSET ?`;
 }
 
-export const DM_CONVERSATIONS_QUERY = buildDmConversationsQuery('inbox');
+export const DM_CONVERSATIONS_QUERY = buildDmConversationsQuery('inbox', false);
 
-export const DM_REQUEST_CONVERSATIONS_QUERY =
-  buildDmConversationsQuery('requests');
+export const DM_UNREAD_CONVERSATIONS_QUERY = buildDmConversationsQuery(
+  'inbox',
+  true,
+);
+
+export const DM_REQUEST_CONVERSATIONS_QUERY = buildDmConversationsQuery(
+  'requests',
+  false,
+);
+
+export const DM_UNREAD_REQUEST_CONVERSATIONS_QUERY = buildDmConversationsQuery(
+  'requests',
+  true,
+);
 
 function buildDmSearchConversationsQuery(
   box: DmConversationBox | null,
@@ -253,6 +319,7 @@ function buildDmSearchConversationsQuery(
          u.avatar_seed AS peer_avatar_seed,
          ${requestStatusSelect},
          CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
+         dcs.marked_unread_at AS marked_unread_at,
          (
            SELECT dm_last.id
            FROM direct_messages dm_last
@@ -290,6 +357,7 @@ function buildDmSearchConversationsQuery(
        0 AS total_conversations,
        cp.request_status,
        cp.is_muted,
+       cp.marked_unread_at,
        cp.peer_id,
        cp.peer_nickname,
        cp.peer_avatar_seed,
@@ -316,6 +384,7 @@ interface DmConversationRow {
   total_conversations: number;
   request_status: string | null;
   is_muted: number;
+  marked_unread_at?: string | null;
   peer_id: string;
   peer_nickname: string;
   peer_avatar_seed: string;
@@ -371,6 +440,7 @@ function serializeDmConversationRow(row: DmConversationRow) {
   const imagesCount = isRecalled
     ? 0
     : parseDmImagesJson(row.images_json).length;
+  const markedUnreadAt = row.marked_unread_at ?? null;
   return {
     peer: {
       id: row.peer_id,
@@ -391,6 +461,8 @@ function serializeDmConversationRow(row: DmConversationRow) {
     unreadCount: Number(row.unread_count ?? 0),
     requestStatus: normalizeDmRequestStatus(row.request_status),
     muted: Boolean(row.is_muted),
+    markedUnread: Boolean(markedUnreadAt),
+    markedUnreadAt,
   };
 }
 
@@ -770,6 +842,63 @@ function buildDmVisibleToUserClause(alias?: string): string {
   return `((${prefix}sender_id = ? AND ${prefix}deleted_by_sender = 0) OR (${prefix}receiver_id = ? AND ${prefix}deleted_by_receiver = 0))`;
 }
 
+function parseDmUnreadFilterParams(
+  c: Context<AppEnv>,
+): { ok: true; unreadOnly: boolean } | { ok: false; response: Response } {
+  const unreadOnlyRaw = c.req.query('unreadOnly');
+  const readStateRaw = c.req.query('readState');
+
+  let parsedUnreadOnly: boolean | null = null;
+  if (unreadOnlyRaw !== undefined && unreadOnlyRaw !== '') {
+    if (unreadOnlyRaw === '1' || unreadOnlyRaw === 'true') {
+      parsedUnreadOnly = true;
+    } else if (unreadOnlyRaw === '0' || unreadOnlyRaw === 'false') {
+      parsedUnreadOnly = false;
+    } else {
+      return {
+        ok: false,
+        response: c.json(
+          { error: 'unreadOnly 参数无效，仅支持 1/0 或 true/false' },
+          400,
+        ),
+      };
+    }
+  }
+
+  let parsedReadState: boolean | null = null;
+  if (readStateRaw !== undefined && readStateRaw !== '') {
+    if (readStateRaw === 'unread') {
+      parsedReadState = true;
+    } else if (readStateRaw === 'all') {
+      parsedReadState = false;
+    } else {
+      return {
+        ok: false,
+        response: c.json(
+          { error: 'readState 参数无效，仅支持 unread 或 all' },
+          400,
+        ),
+      };
+    }
+  }
+
+  if (
+    parsedUnreadOnly !== null &&
+    parsedReadState !== null &&
+    parsedUnreadOnly !== parsedReadState
+  ) {
+    return {
+      ok: false,
+      response: c.json({ error: 'unreadOnly 与 readState 参数冲突' }, 400),
+    };
+  }
+
+  return {
+    ok: true,
+    unreadOnly: parsedUnreadOnly ?? parsedReadState ?? false,
+  };
+}
+
 messageRoutes.get('/conversations', async (c) => {
   const user = await getSessionUser(c);
   if (!user) {
@@ -785,6 +914,12 @@ messageRoutes.get('/conversations', async (c) => {
     box = boxRaw;
   }
 
+  const unreadFilter = parseDmUnreadFilterParams(c);
+  if (!unreadFilter.ok) {
+    return unreadFilter.response;
+  }
+  const { unreadOnly } = unreadFilter;
+
   const pagination = parseDmPaginationParams(c);
   if (!pagination.ok) {
     return pagination.response;
@@ -793,9 +928,13 @@ messageRoutes.get('/conversations', async (c) => {
 
   const querySql =
     box === 'requests'
-      ? DM_REQUEST_CONVERSATIONS_QUERY
-      : DM_CONVERSATIONS_QUERY;
-  const needsFallbackUnread = box === 'requests' || offset > 0;
+      ? unreadOnly
+        ? DM_UNREAD_REQUEST_CONVERSATIONS_QUERY
+        : DM_REQUEST_CONVERSATIONS_QUERY
+      : unreadOnly
+        ? DM_UNREAD_CONVERSATIONS_QUERY
+        : DM_CONVERSATIONS_QUERY;
+  const needsFallbackUnread = box === 'requests' || unreadOnly || offset > 0;
   const batchStatements: D1PreparedStatement[] = [
     c.env.DB.prepare(querySql).bind(user.id, user.id, user.id, limit, offset),
     buildDmRequestCountStatement(c.env.DB, user.id),
@@ -818,7 +957,7 @@ messageRoutes.get('/conversations', async (c) => {
     ? ((batchResults[2]?.results?.[0] as { cnt?: number } | undefined) ?? null)
     : null;
   const totalUnread =
-    box === 'requests'
+    box === 'requests' || unreadOnly
       ? Number(fallbackUnreadRow?.cnt ?? 0)
       : rows.length > 0
         ? Number(rows[0].total_unread ?? 0)
@@ -834,6 +973,7 @@ messageRoutes.get('/conversations', async (c) => {
     requestCount,
     hasMore,
     box,
+    unreadOnly,
   });
 });
 
@@ -1720,16 +1860,21 @@ messageRoutes.post('/with/:peerId/read', async (c) => {
   }
 
   const convKey = buildConversationKey(user.id, peerId);
-  const readRes = await c.env.DB.prepare(
-    'UPDATE direct_messages SET is_read = 1 WHERE conversation_key = ? AND receiver_id = ? AND is_read = 0 AND deleted_by_receiver = 0',
-  )
-    .bind(convKey, user.id)
-    .run();
+  const readAt = new Date().toISOString();
+  const [readRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      'UPDATE direct_messages SET is_read = 1 WHERE conversation_key = ? AND receiver_id = ? AND is_read = 0 AND deleted_by_receiver = 0',
+    ).bind(convKey, user.id),
+    c.env.DB.prepare(
+      `UPDATE dm_conversation_states
+       SET marked_unread_at = NULL, updated_at = ?
+       WHERE user_id = ? AND peer_id = ? AND marked_unread_at IS NOT NULL`,
+    ).bind(readAt, user.id, peerId),
+  ]);
 
   const totalUnread = await getMessagesUnreadCount(c.env.DB, user.id);
-  const readAt = new Date().toISOString();
   const hasNewlyRead = Boolean(
-    readRes.meta.changes && readRes.meta.changes > 0,
+    readRes?.meta?.changes && readRes.meta.changes > 0,
   );
   runInBackground(
     c,
@@ -1756,6 +1901,174 @@ messageRoutes.post('/with/:peerId/read', async (c) => {
   );
 
   return c.json({ ok: true, totalUnread });
+});
+
+messageRoutes.post('/with/:peerId/unread', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const peerId = c.req.param('peerId');
+  if (peerId === user.id) {
+    return c.json({ error: '不能与自己建立私信会话' }, 400);
+  }
+
+  const peerRow = await c.env.DB.prepare(
+    `SELECT u.id, dcs.request_status
+     FROM users u
+     LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ? AND dcs.peer_id = u.id
+     WHERE u.id = ?
+     LIMIT 1`,
+  )
+    .bind(user.id, peerId)
+    .first<{ id: string; request_status?: string | null }>();
+  if (!peerRow) {
+    return c.json({ error: '用户不存在' }, 404);
+  }
+
+  const requestStatus = normalizeDmRequestStatus(peerRow.request_status);
+  if (requestStatus !== 'accepted') {
+    return c.json({ error: '仅可将已接受的私信会话标为未读' }, 409);
+  }
+
+  const markedUnreadAt = new Date().toISOString();
+  await c.env.DB.prepare(
+    `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, marked_unread_at, updated_at)
+     VALUES (?, ?, 'accepted', NULL, ?, ?)
+     ON CONFLICT(user_id, peer_id) DO UPDATE SET
+       marked_unread_at = excluded.marked_unread_at,
+       updated_at = excluded.updated_at`,
+  )
+    .bind(user.id, peerId, markedUnreadAt, markedUnreadAt)
+    .run();
+
+  const totalUnread = await getMessagesUnreadCount(c.env.DB, user.id);
+
+  runInBackground(
+    c,
+    async () => {
+      await pushUserEvent(c.env, user.id, {
+        type: 'dm:unread',
+        peerId,
+        markedUnreadAt,
+        totalUnread,
+      });
+    },
+    'dm-mark-unread-push',
+  );
+
+  return c.json({
+    ok: true,
+    peerId,
+    markedUnread: true,
+    markedUnreadAt,
+    totalUnread,
+  });
+});
+
+messageRoutes.post('/read-all', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req.json<{ box?: unknown }>().catch(() => null);
+  let box: DmReadAllBox = 'inbox';
+  if (body?.box !== undefined && body?.box !== null && body?.box !== '') {
+    if (!isValidDmReadAllBox(body.box)) {
+      return c.json(
+        { error: 'box 参数无效，仅支持 inbox、requests 或 all' },
+        400,
+      );
+    }
+    box = body.box;
+  }
+
+  const nowIso = new Date().toISOString();
+  const messageBoxClause =
+    box === 'requests'
+      ? `AND EXISTS (
+           SELECT 1 FROM dm_conversation_states dcs
+           WHERE dcs.user_id = direct_messages.receiver_id
+             AND dcs.peer_id = direct_messages.sender_id
+             AND dcs.request_status = 'request'
+         )`
+      : box === 'all'
+        ? `AND NOT EXISTS (
+             SELECT 1 FROM dm_conversation_states dcs
+             WHERE dcs.user_id = direct_messages.receiver_id
+               AND dcs.peer_id = direct_messages.sender_id
+               AND dcs.request_status = 'declined'
+           )`
+        : `AND NOT EXISTS (
+             SELECT 1 FROM dm_conversation_states dcs
+             WHERE dcs.user_id = direct_messages.receiver_id
+               AND dcs.peer_id = direct_messages.sender_id
+               AND dcs.request_status IN ('request', 'declined')
+           )`;
+
+  const stateBoxClause =
+    box === 'requests'
+      ? "AND request_status = 'request'"
+      : box === 'all'
+        ? "AND request_status != 'declined'"
+        : "AND request_status = 'accepted'";
+
+  const [msgRes, stateRes, unreadRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE direct_messages
+       SET is_read = 1
+       WHERE receiver_id = ?
+         AND is_read = 0
+         AND deleted_by_receiver = 0
+         AND recalled_at IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE ub.blocker_id = direct_messages.receiver_id
+             AND ub.blocked_id = direct_messages.sender_id
+         )
+         ${messageBoxClause}`,
+    ).bind(user.id),
+    c.env.DB.prepare(
+      `UPDATE dm_conversation_states
+       SET marked_unread_at = NULL, updated_at = ?
+       WHERE user_id = ?
+         AND marked_unread_at IS NOT NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE ub.blocker_id = dm_conversation_states.user_id
+             AND ub.blocked_id = dm_conversation_states.peer_id
+         )
+         ${stateBoxClause}`,
+    ).bind(nowIso, user.id),
+    buildMessagesUnreadCountStatement(c.env.DB, user.id),
+  ]);
+
+  const updatedCount =
+    Number(msgRes?.meta?.changes ?? 0) + Number(stateRes?.meta?.changes ?? 0);
+  const unreadRow =
+    (unreadRes?.results?.[0] as { cnt?: number } | undefined) ?? null;
+  const totalUnread = Number(unreadRow?.cnt ?? 0);
+
+  runInBackground(
+    c,
+    async () => {
+      await pushUserEvent(c.env, user.id, {
+        type: 'dm:read_all',
+        box,
+        totalUnread,
+      });
+    },
+    'dm-read-all-push',
+  );
+
+  return c.json({
+    ok: true,
+    box,
+    updatedCount,
+    totalUnread,
+  });
 });
 
 type DmConversationStateSnapshot = Awaited<
@@ -1881,10 +2194,11 @@ messageRoutes.post('/with/:peerId/decline', (c) =>
       await db.batch([
         db
           .prepare(
-            `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, updated_at)
-             VALUES (?, ?, 'declined', NULL, ?)
+            `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, marked_unread_at, updated_at)
+             VALUES (?, ?, 'declined', NULL, NULL, ?)
              ON CONFLICT(user_id, peer_id) DO UPDATE SET
                request_status = 'declined',
+               marked_unread_at = NULL,
                updated_at = excluded.updated_at`,
           )
           .bind(userId, peerId, nowIso),
@@ -2007,10 +2321,11 @@ messageRoutes.delete('/with/:peerId', (c) =>
           .bind(userId, convKey),
         db
           .prepare(
-            `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, cleared_at, updated_at)
-             VALUES (?, ?, 'accepted', NULL, ?, ?)
+            `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, cleared_at, marked_unread_at, updated_at)
+             VALUES (?, ?, 'accepted', NULL, ?, NULL, ?)
              ON CONFLICT(user_id, peer_id) DO UPDATE SET
                cleared_at = excluded.cleared_at,
+               marked_unread_at = NULL,
                updated_at = excluded.updated_at`,
           )
           .bind(userId, peerId, nowIso, nowIso),

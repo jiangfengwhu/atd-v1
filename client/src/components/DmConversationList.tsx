@@ -1,4 +1,11 @@
-import { BellOff, Loader2, RefreshCw, Trash2 } from 'lucide-react';
+import {
+  BellOff,
+  Loader2,
+  Mail,
+  MailOpen,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { formatConversationPreview } from '@/components/DmShared';
@@ -13,6 +20,8 @@ export interface DmConversationItemProps {
   selected: boolean;
   onSelectPeer: (peerId: string) => void;
   onLeaveConversation?: (conversation: ConversationItem) => void;
+  onToggleConversationUnread?: (conversation: ConversationItem) => void;
+  togglingUnread?: boolean;
 }
 
 export const DmConversationItem = React.memo(function DmConversationItem({
@@ -21,6 +30,8 @@ export const DmConversationItem = React.memo(function DmConversationItem({
   selected,
   onSelectPeer,
   onLeaveConversation,
+  onToggleConversationUnread,
+  togglingUnread = false,
 }: DmConversationItemProps) {
   getPerfHook()?.onConversationItemRender?.(conversation.peer.id);
 
@@ -35,6 +46,20 @@ export const DmConversationItem = React.memo(function DmConversationItem({
     },
     [conversation, onLeaveConversation],
   );
+
+  const handleToggleUnreadClick = React.useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      onToggleConversationUnread?.(conversation);
+    },
+    [conversation, onToggleConversationUnread],
+  );
+
+  const isAccepted = (conversation.requestStatus ?? 'accepted') === 'accepted';
+  const isUnread =
+    conversation.unreadCount > 0 || Boolean(conversation.markedUnread);
+  const canToggleUnread = Boolean(onToggleConversationUnread && isAccepted);
+  const hasQuickActions = Boolean(onLeaveConversation || canToggleUnread);
 
   return (
     <li className="group relative">
@@ -69,7 +94,7 @@ export const DmConversationItem = React.memo(function DmConversationItem({
             <span
               className={cn(
                 'shrink-0 text-[10px] text-ink-muted',
-                onLeaveConversation &&
+                hasQuickActions &&
                   'transition-opacity group-hover:opacity-0 group-focus-within:opacity-0',
               )}
             >
@@ -77,18 +102,25 @@ export const DmConversationItem = React.memo(function DmConversationItem({
             </span>
           </div>
           <div className="mt-0.5 flex items-center justify-between gap-2">
-            <p className="truncate text-xs text-ink-secondary">
+            <p
+              className={cn(
+                'truncate text-xs',
+                isUnread
+                  ? 'font-medium text-ink-primary'
+                  : 'text-ink-secondary',
+              )}
+            >
               {formatConversationPreview(
                 conversation.lastMessage,
                 currentUserId,
               )}
             </p>
-            {conversation.unreadCount > 0 && (
+            {conversation.unreadCount > 0 ? (
               <span
                 data-testid={`dm-conversation-unread-${conversation.peer.id}`}
                 className={cn(
                   'inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full px-1.5 text-[10px] font-bold',
-                  onLeaveConversation &&
+                  hasQuickActions &&
                     'transition-opacity group-hover:opacity-0 group-focus-within:opacity-0',
                   conversation.muted || conversation.requestStatus === 'request'
                     ? 'bg-surface-muted text-ink-secondary'
@@ -97,21 +129,66 @@ export const DmConversationItem = React.memo(function DmConversationItem({
               >
                 {conversation.unreadCount}
               </span>
-            )}
+            ) : conversation.markedUnread ? (
+              <span
+                data-testid={`dm-conversation-marked-unread-${conversation.peer.id}`}
+                role="img"
+                aria-label="已标为未读"
+                title="已标为未读"
+                className={cn(
+                  'inline-block h-2.5 w-2.5 shrink-0 rounded-full',
+                  hasQuickActions &&
+                    'transition-opacity group-hover:opacity-0 group-focus-within:opacity-0',
+                  conversation.muted || conversation.requestStatus === 'request'
+                    ? 'bg-ink-muted'
+                    : 'bg-danger',
+                )}
+              />
+            ) : null}
           </div>
         </div>
       </button>
-      {onLeaveConversation && (
-        <button
-          type="button"
-          data-testid={`dm-conversation-leave-${conversation.peer.id}`}
-          aria-label={`删除与 ${conversation.peer.nickname} 的会话`}
-          title="删除会话"
-          onClick={handleLeaveClick}
-          className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-full border border-line-subtle bg-surface/95 text-ink-muted opacity-0 shadow-sm backdrop-blur-sm transition hover:border-danger/30 hover:bg-danger-bg hover:text-danger-fg focus:opacity-100 focus:outline-none focus:ring-2 focus:ring-accent group-hover:opacity-100 group-focus-within:opacity-100"
-        >
-          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
+      {hasQuickActions && (
+        <div className="pointer-events-none absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-1 opacity-0 transition group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+          {canToggleUnread && (
+            <button
+              type="button"
+              disabled={togglingUnread}
+              data-testid={`dm-conversation-toggle-unread-${conversation.peer.id}`}
+              aria-label={
+                isUnread
+                  ? `将与 ${conversation.peer.nickname} 的会话标为已读`
+                  : `将与 ${conversation.peer.nickname} 的会话标为未读`
+              }
+              title={isUnread ? '标为已读' : '标为未读'}
+              onClick={handleToggleUnreadClick}
+              className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-full border border-line-subtle bg-surface/95 text-ink-muted shadow-sm backdrop-blur-sm transition hover:border-accent/40 hover:bg-accent-soft hover:text-accent-text focus:opacity-100 focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50"
+            >
+              {togglingUnread ? (
+                <Loader2
+                  className="h-3.5 w-3.5 animate-spin"
+                  aria-hidden="true"
+                />
+              ) : isUnread ? (
+                <MailOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+          )}
+          {onLeaveConversation && (
+            <button
+              type="button"
+              data-testid={`dm-conversation-leave-${conversation.peer.id}`}
+              aria-label={`删除与 ${conversation.peer.nickname} 的会话`}
+              title="删除会话"
+              onClick={handleLeaveClick}
+              className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-full border border-line-subtle bg-surface/95 text-ink-muted shadow-sm backdrop-blur-sm transition hover:border-danger/30 hover:bg-danger-bg hover:text-danger-fg focus:opacity-100 focus:outline-none focus:ring-2 focus:ring-accent"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
       )}
     </li>
   );
@@ -126,6 +203,8 @@ export interface DmConversationListProps {
   loadMoreError: string | null;
   onSelectPeer: (peerId: string) => void;
   onLeaveConversation?: (conversation: ConversationItem) => void;
+  onToggleConversationUnread?: (conversation: ConversationItem) => void;
+  togglingUnreadPeerId?: string | null;
   onLoadMoreConversations: () => void;
 }
 
@@ -138,6 +217,8 @@ export const DmConversationList = React.memo(function DmConversationList({
   loadMoreError,
   onSelectPeer,
   onLeaveConversation,
+  onToggleConversationUnread,
+  togglingUnreadPeerId,
   onLoadMoreConversations,
 }: DmConversationListProps) {
   getPerfHook()?.onConversationListRender?.();
@@ -152,6 +233,8 @@ export const DmConversationList = React.memo(function DmConversationList({
           selected={conv.peer.id === activePeerId}
           onSelectPeer={onSelectPeer}
           onLeaveConversation={onLeaveConversation}
+          onToggleConversationUnread={onToggleConversationUnread}
+          togglingUnread={togglingUnreadPeerId === conv.peer.id}
         />
       ))}
       {hasMoreConversations && (

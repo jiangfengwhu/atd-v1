@@ -1,3 +1,4 @@
+import type { DmReadAllBox } from '@shared/dm';
 import type {
   DirectMessageItem,
   DmReactionItem,
@@ -76,6 +77,17 @@ export type RealtimeEvent =
       requestCount: number;
     }
   | { type: 'dm:read'; peerId: string; totalUnread: number }
+  | {
+      type: 'dm:unread';
+      peerId: string;
+      markedUnreadAt: string;
+      totalUnread: number;
+    }
+  | {
+      type: 'dm:read_all';
+      box: DmReadAllBox;
+      totalUnread: number;
+    }
   | { type: 'dm:peer_read'; peerId: string; readAt: string }
   | {
       type: 'dm:reaction';

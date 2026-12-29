@@ -14,6 +14,8 @@ export interface DmConversationStateRecord {
   muted: boolean;
   mutedAt: string | null;
   clearedAt: string | null;
+  markedUnread: boolean;
+  markedUnreadAt: string | null;
   exists: boolean;
 }
 
@@ -116,7 +118,7 @@ export async function getDmConversationState(
 ): Promise<DmConversationStateRecord> {
   const row = await db
     .prepare(
-      `SELECT request_status, muted_at, cleared_at
+      `SELECT request_status, muted_at, cleared_at, marked_unread_at
        FROM dm_conversation_states
        WHERE user_id = ? AND peer_id = ?
        LIMIT 1`,
@@ -126,6 +128,7 @@ export async function getDmConversationState(
       request_status?: string | null;
       muted_at?: string | null;
       cleared_at?: string | null;
+      marked_unread_at?: string | null;
     }>();
 
   if (!row) {
@@ -134,17 +137,22 @@ export async function getDmConversationState(
       muted: false,
       mutedAt: null,
       clearedAt: null,
+      markedUnread: false,
+      markedUnreadAt: null,
       exists: false,
     };
   }
 
   const mutedAt = row.muted_at ?? null;
   const clearedAt = row.cleared_at ?? null;
+  const markedUnreadAt = row.marked_unread_at ?? null;
   return {
     requestStatus: normalizeDmRequestStatus(row.request_status),
     muted: Boolean(mutedAt),
     mutedAt,
     clearedAt,
+    markedUnread: Boolean(markedUnreadAt),
+    markedUnreadAt,
     exists: true,
   };
 }
@@ -346,14 +354,15 @@ export function prepareDmConversationStateWrites(
   const writeStatements: D1PreparedStatement[] = [];
 
   for (const recipientId of uniqueRecipientIds) {
-    // Sender's own state always becomes 'accepted' (preserving sender's muted_at)
+    // Sender's own state always becomes 'accepted' (preserving sender's muted_at) and clears manual unread
     writeStatements.push(
       db
         .prepare(
-          `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, updated_at)
-           VALUES (?, ?, 'accepted', NULL, ?)
+          `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, marked_unread_at, updated_at)
+           VALUES (?, ?, 'accepted', NULL, NULL, ?)
            ON CONFLICT(user_id, peer_id) DO UPDATE SET
              request_status = 'accepted',
+             marked_unread_at = NULL,
              updated_at = excluded.updated_at`,
         )
         .bind(senderId, recipientId, nowIso),

@@ -1,4 +1,4 @@
-import type { DmRequestStatus } from '../../shared/dm';
+import type { DmReadAllBox, DmRequestStatus } from '../../shared/dm';
 import { PRESENCE_REGISTRY_DO_NAME } from '../realtime/presence';
 import type { Bindings } from '../types';
 
@@ -139,6 +139,17 @@ export type RealtimeServerEvent =
       requestCount: number;
     }
   | { type: 'dm:read'; peerId: string; totalUnread: number }
+  | {
+      type: 'dm:unread';
+      peerId: string;
+      markedUnreadAt: string;
+      totalUnread: number;
+    }
+  | {
+      type: 'dm:read_all';
+      box: DmReadAllBox;
+      totalUnread: number;
+    }
   | {
       type: 'dm:peer_read';
       peerId: string;

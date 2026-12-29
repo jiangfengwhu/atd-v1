@@ -1029,6 +1029,8 @@ export interface ConversationItem {
   unreadCount: number;
   requestStatus?: DmRequestStatus;
   muted?: boolean;
+  markedUnread?: boolean;
+  markedUnreadAt?: string | null;
 }
 
 export interface DirectMessageItem {

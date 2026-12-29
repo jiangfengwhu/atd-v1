@@ -18,7 +18,10 @@ export function shouldMarkThreadRead(params: {
   activePeerId: string | null;
   currentUserId: string;
   messages: readonly Pick<DirectMessageItem, 'receiverId' | 'isRead'>[];
-  conversations: readonly Pick<ConversationItem, 'peer' | 'unreadCount'>[];
+  conversations: readonly Pick<
+    ConversationItem,
+    'peer' | 'unreadCount' | 'markedUnread'
+  >[];
   silent: boolean;
   requestStatus?: DmRequestStatus;
   isDocumentVisible?: boolean;
@@ -53,7 +56,9 @@ export function shouldMarkThreadRead(params: {
   const conversation = params.conversations.find(
     (c) => c.peer.id === params.peerId,
   );
-  return (conversation?.unreadCount ?? 0) > 0;
+  return (
+    (conversation?.unreadCount ?? 0) > 0 || Boolean(conversation?.markedUnread)
+  );
 }
 
 export function shouldMarkRealtimeDmRead(params: {
@@ -196,11 +201,15 @@ export function applyRealtimeDmToConversations(
 
   const existing = conversations[idx];
   const isDuplicateMessage = existing.lastMessage.id === message.id;
+  const shouldClearManualUnread = !isIncoming || shouldMarkRead;
   const updatedItem: ConversationItem = {
     ...existing,
     lastMessage,
     requestStatus: resolvedStatus,
     ...(isMuted !== undefined ? { muted: isMuted } : {}),
+    ...(shouldClearManualUnread
+      ? { markedUnread: false, markedUnreadAt: null }
+      : {}),
     unreadCount: isIncoming
       ? shouldMarkRead
         ? 0
@@ -255,7 +264,7 @@ export interface LocalReadResult {
 export function computeTotalUnread(
   conversations: readonly Pick<
     ConversationItem,
-    'unreadCount' | 'muted' | 'requestStatus'
+    'unreadCount' | 'muted' | 'requestStatus' | 'markedUnread'
   >[],
 ): number {
   let total = 0;
@@ -264,6 +273,8 @@ export function computeTotalUnread(
     if (conv.requestStatus && conv.requestStatus !== 'accepted') continue;
     if (conv.unreadCount > 0) {
       total += conv.unreadCount;
+    } else if (conv.markedUnread) {
+      total += 1;
     }
   }
   return total;
@@ -272,6 +283,7 @@ export function computeTotalUnread(
 export function markConversationReadLocally(
   conversations: ConversationItem[],
   peerId: string,
+  options?: { removeIfUnreadOnly?: boolean },
 ): LocalReadResult {
   const index = conversations.findIndex((conv) => conv.peer.id === peerId);
   if (index === -1) {
@@ -284,7 +296,7 @@ export function markConversationReadLocally(
   }
 
   const target = conversations[index];
-  if (target.unreadCount === 0) {
+  if (target.unreadCount === 0 && !target.markedUnread) {
     return {
       conversations,
       found: true,
@@ -293,9 +305,18 @@ export function markConversationReadLocally(
     };
   }
 
-  const nextConversations = conversations.map((conv) =>
-    conv.peer.id === peerId ? { ...conv, unreadCount: 0 } : conv,
-  );
+  const nextConversations = options?.removeIfUnreadOnly
+    ? conversations.filter((conv) => conv.peer.id !== peerId)
+    : conversations.map((conv) =>
+        conv.peer.id === peerId
+          ? {
+              ...conv,
+              unreadCount: 0,
+              markedUnread: false,
+              markedUnreadAt: null,
+            }
+          : conv,
+      );
   return {
     conversations: nextConversations,
     found: true,
@@ -304,10 +325,64 @@ export function markConversationReadLocally(
   };
 }
 
+export function markConversationUnreadLocally(
+  conversations: ConversationItem[],
+  peerId: string,
+  markedUnreadAt: string,
+): {
+  conversations: ConversationItem[];
+  found: boolean;
+  totalUnread: number;
+} {
+  const index = conversations.findIndex((conv) => conv.peer.id === peerId);
+  if (index === -1) {
+    return {
+      conversations,
+      found: false,
+      totalUnread: computeTotalUnread(conversations),
+    };
+  }
+
+  const nextConversations = conversations.map((conv) =>
+    conv.peer.id === peerId
+      ? { ...conv, markedUnread: true, markedUnreadAt }
+      : conv,
+  );
+  return {
+    conversations: nextConversations,
+    found: true,
+    totalUnread: computeTotalUnread(nextConversations),
+  };
+}
+
+export function markAllConversationsReadLocally(
+  conversations: ConversationItem[],
+  options?: { unreadOnly?: boolean },
+): ConversationItem[] {
+  if (options?.unreadOnly) {
+    return [];
+  }
+  let changed = false;
+  const next = conversations.map((conv) => {
+    if (conv.unreadCount > 0 || conv.markedUnread) {
+      changed = true;
+      return {
+        ...conv,
+        unreadCount: 0,
+        markedUnread: false,
+        markedUnreadAt: null,
+      };
+    }
+    return conv;
+  });
+  return changed ? next : conversations;
+}
+
 export function applyPendingReadPeers(
   conversations: ConversationItem[],
   serverTotalUnread: number,
   readPeerIds: ReadonlySet<string>,
+  options?: { unreadOnly?: boolean },
 ): {
   conversations: ConversationItem[];
   totalUnread: number;
@@ -321,19 +396,31 @@ export function applyPendingReadPeers(
 
   let clearedUnread = 0;
   let changed = false;
-  const nextConversations = conversations.map((conv) => {
-    if (readPeerIds.has(conv.peer.id) && conv.unreadCount > 0) {
+  const nextConversations: ConversationItem[] = [];
+  for (const conv of conversations) {
+    if (
+      readPeerIds.has(conv.peer.id) &&
+      (conv.unreadCount > 0 || conv.markedUnread)
+    ) {
       if (
         !conv.muted &&
         (!conv.requestStatus || conv.requestStatus === 'accepted')
       ) {
-        clearedUnread += conv.unreadCount;
+        clearedUnread += conv.unreadCount > 0 ? conv.unreadCount : 1;
       }
       changed = true;
-      return { ...conv, unreadCount: 0 };
+      if (!options?.unreadOnly) {
+        nextConversations.push({
+          ...conv,
+          unreadCount: 0,
+          markedUnread: false,
+          markedUnreadAt: null,
+        });
+      }
+    } else {
+      nextConversations.push(conv);
     }
-    return conv;
-  });
+  }
 
   return {
     conversations: changed ? nextConversations : conversations,
