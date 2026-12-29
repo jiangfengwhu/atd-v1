@@ -629,4 +629,165 @@ test.describe
         }
       }
     });
+
+    test('6. 主通知流支持单条卡片移除、清空通知二次确认弹窗取消与确认及未读角标同步', async ({
+      page,
+      browser,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const actorCtx = await browser.newContext();
+      try {
+        const userA = await loginUser(
+          page.request,
+          makeEmail('notif-dismiss-a'),
+          '通知清理接收者',
+        );
+        await loginUser(
+          actorCtx.request,
+          makeEmail('notif-dismiss-b'),
+          '通知清理互动者',
+        );
+
+        const postRes = await page.request.post('/api/posts', {
+          data: { content: `通知移除与清空测试帖-${Date.now()}` },
+        });
+        expect(postRes.status()).toBe(201);
+        const postId = (await postRes.json()).post.id as string;
+
+        expect(
+          (
+            await actorCtx.request.post(`/api/users/${userA.id}/follow`)
+          ).status(),
+        ).toBe(200);
+        expect(
+          (await actorCtx.request.post(`/api/posts/${postId}/like`)).status(),
+        ).toBe(200);
+        const commentText = `待移除单条评论-${Date.now()}`;
+        expect(
+          (
+            await actorCtx.request.post(`/api/posts/${postId}/comments`, {
+              data: { content: commentText },
+            })
+          ).status(),
+        ).toBe(201);
+
+        await page.goto('/notifications');
+        await expect(page.getByText(commentText)).toBeVisible({
+          timeout: 10000,
+        });
+        await expect(page.getByText('3 条未读', { exact: true })).toBeVisible();
+
+        const clearBtn = page.getByTestId('notifications-clear-all-btn');
+        await expect(clearBtn).toBeEnabled();
+
+        await page.screenshot({
+          path: '/tmp/notifications-before-dismiss.png',
+          fullPage: false,
+        });
+
+        // 1) 点击单条评论通知卡片上的移除按钮：不触发跳转、卡片消失、未读数同步减 1
+        const commentCard = page
+          .locator('article')
+          .filter({ hasText: commentText })
+          .first();
+        const dismissRespPromise = page.waitForResponse(
+          (res) =>
+            res.url().includes('/api/notifications/') &&
+            res.request().method() === 'DELETE',
+        );
+        await commentCard
+          .locator('[data-testid^="notification-dismiss-"]')
+          .click();
+        expect((await dismissRespPromise).status()).toBe(200);
+
+        await expect(page).toHaveURL(/\/notifications/);
+        await expect(page.getByText(commentText)).toHaveCount(0);
+        await expect(page.getByText('2 条未读', { exact: true })).toBeVisible();
+
+        // 2) 点击顶部「清空通知」弹出破坏性二次确认框，点击取消不发送 DELETE
+        const deleteRequests: string[] = [];
+        const trackDelete = (req: {
+          method: () => string;
+          url: () => string;
+        }) => {
+          if (
+            req.method() === 'DELETE' &&
+            req.url().includes('/api/notifications')
+          ) {
+            deleteRequests.push(req.url());
+          }
+        };
+        page.on('request', trackDelete);
+
+        await clearBtn.click();
+        const confirmDialog = page.getByTestId(
+          'clear-notifications-confirm-dialog',
+        );
+        await expect(confirmDialog).toBeVisible();
+        await expect(confirmDialog).toContainText('确认清空全部通知？');
+        await expect(confirmDialog).toContainText('清空后无法恢复');
+        expect(deleteRequests).toEqual([]);
+
+        await page.screenshot({
+          path: '/tmp/notifications-clear-confirm-dialog.png',
+          fullPage: false,
+        });
+
+        await confirmDialog.getByRole('button', { name: '取消' }).click();
+        await expect(confirmDialog).toBeHidden();
+        expect(deleteRequests).toEqual([]);
+        page.off('request', trackDelete);
+
+        // 3) 切换到「点赞」分类并清空本分类：仅清空点赞，保留关注通知
+        await page.getByTestId('notifications-tab-like').click();
+        await expect(
+          page.locator('article').filter({ hasText: '赞了你的动态' }).first(),
+        ).toBeVisible();
+
+        await clearBtn.click();
+        await expect(confirmDialog).toBeVisible();
+        await expect(confirmDialog).toContainText('确认清空全部「点赞」通知？');
+
+        const clearLikePromise = page.waitForResponse(
+          (res) =>
+            res.url().includes('/api/notifications?type=like') &&
+            res.request().method() === 'DELETE',
+        );
+        await confirmDialog.getByRole('button', { name: '确认清空' }).click();
+        expect((await clearLikePromise).status()).toBe(200);
+        await expect(confirmDialog).toBeHidden();
+        await expect(page.getByText('暂无点赞通知')).toBeVisible();
+        await expect(page.getByText('1 条未读', { exact: true })).toBeVisible();
+        await expect(clearBtn).toBeDisabled();
+
+        // 4) 切回「全部」确认关注通知仍在，再执行全部清空
+        await page.getByTestId('notifications-tab-all').click();
+        await expect(
+          page.locator('article').filter({ hasText: '关注了你' }).first(),
+        ).toBeVisible();
+        await expect(clearBtn).toBeEnabled();
+
+        await clearBtn.click();
+        await expect(confirmDialog).toBeVisible();
+        const clearAllPromise = page.waitForResponse(
+          (res) =>
+            /\/api\/notifications$/.test(new URL(res.url()).pathname) &&
+            res.request().method() === 'DELETE',
+        );
+        await confirmDialog.getByRole('button', { name: '确认清空' }).click();
+        expect((await clearAllPromise).status()).toBe(200);
+        await expect(confirmDialog).toBeHidden();
+
+        await expect(page.getByText('暂无相关通知')).toBeVisible();
+        await expect(clearBtn).toBeDisabled();
+        await expect(page.getByText(/^\d+ 条未读$/)).toHaveCount(0);
+
+        const unreadAfterClear = await (
+          await page.request.get('/api/notifications/unread-count')
+        ).json();
+        expect(unreadAfterClear.notificationsUnread).toBe(0);
+      } finally {
+        await actorCtx.close();
+      }
+    });
   });

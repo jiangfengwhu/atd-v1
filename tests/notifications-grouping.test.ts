@@ -9,6 +9,7 @@ import type {
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import {
+  applyNotificationDeletedEvent,
   applyNotificationReadEvent,
   applyNotificationUnreadEvent,
   computeClientNotificationGroupKey,
@@ -1288,5 +1289,341 @@ describe('Grouped notifications API, actor expansion, groupKey mark-read, and cl
       groupKey: 'like:post-1',
     });
     assert.strictEqual(alreadyUnread[0], afterGroupUnread[0]);
+  });
+
+  it('supports DELETE /api/notifications/:id (single & groupKey) and DELETE /api/notifications (category & all) without touching filtered or other users', async () => {
+    await clearRecipientNotifications();
+    realtime.clear();
+
+    const singleCommentId = `${prefix}_del_comment_1`;
+    const groupedLike1Id = `${prefix}_del_like_1`;
+    const groupedLike2Id = `${prefix}_del_like_2`;
+    const followId = `${prefix}_del_follow_1`;
+    const filteredNotifId = `${prefix}_del_filtered_1`;
+    const otherUserNotifId = `${prefix}_del_other_user_1`;
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, content_preview, is_read, filtered_reason, created_at)
+           VALUES (?, ?, ?, 'comment', ?, '待删除单条评论', 0, NULL, ?)`,
+        )
+        .bind(
+          singleCommentId,
+          recipientId,
+          actorIds[0],
+          hotPostId,
+          '2026-07-10T11:00:00.000Z',
+        ),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, content_preview, is_read, filtered_reason, created_at)
+           VALUES (?, ?, ?, 'like', ?, '点赞1', 0, NULL, ?)`,
+        )
+        .bind(
+          groupedLike1Id,
+          recipientId,
+          actorIds[1],
+          hotPostId,
+          '2026-07-10T11:01:00.000Z',
+        ),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, content_preview, is_read, filtered_reason, created_at)
+           VALUES (?, ?, ?, 'like', ?, '点赞2', 0, NULL, ?)`,
+        )
+        .bind(
+          groupedLike2Id,
+          recipientId,
+          actorIds[2],
+          hotPostId,
+          '2026-07-10T11:02:00.000Z',
+        ),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, content_preview, is_read, filtered_reason, created_at)
+           VALUES (?, ?, ?, 'follow', NULL, '', 0, NULL, ?)`,
+        )
+        .bind(followId, recipientId, actorIds[3], '2026-07-10T11:03:00.000Z'),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, content_preview, is_read, filtered_reason, created_at)
+           VALUES (?, ?, ?, 'like', ?, '已过滤点赞', 0, 'not_following', ?)`,
+        )
+        .bind(
+          filteredNotifId,
+          recipientId,
+          actorIds[4],
+          hotPostId,
+          '2026-07-10T11:04:00.000Z',
+        ),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, content_preview, is_read, filtered_reason, created_at)
+           VALUES (?, ?, ?, 'comment', ?, '其他用户的通知', 0, NULL, ?)`,
+        )
+        .bind(
+          otherUserNotifId,
+          actorIds[5],
+          actorIds[0],
+          hotPostId,
+          '2026-07-10T11:05:00.000Z',
+        ),
+    ]);
+
+    try {
+      // 1) Invalid groupKey returns 400
+      const badGroupRes = await req(
+        `/api/notifications/${singleCommentId}?groupKey=invalid:key`,
+        { method: 'DELETE' },
+      );
+      assert.equal(badGroupRes.status, 400);
+
+      // 2) Cannot delete another user's notification or a filtered notification via DELETE /:id
+      const otherUserRes = await req(`/api/notifications/${otherUserNotifId}`, {
+        method: 'DELETE',
+      });
+      assert.equal(otherUserRes.status, 404);
+
+      const filteredViaMainRes = await req(
+        `/api/notifications/${filteredNotifId}`,
+        { method: 'DELETE' },
+      );
+      assert.equal(filteredViaMainRes.status, 404);
+
+      // 3) Delete single main notification
+      const singleRes = await req(`/api/notifications/${singleCommentId}`, {
+        method: 'DELETE',
+      });
+      assert.equal(singleRes.status, 200);
+      const singleData = (await singleRes.json()) as {
+        ok: true;
+        id: string;
+        deletedCount: number;
+        unreadCount: number;
+        unreadByType: UnreadByType;
+      };
+      assert.equal(singleData.ok, true);
+      assert.equal(singleData.id, singleCommentId);
+      assert.equal(singleData.deletedCount, 1);
+      assert.equal(singleData.unreadCount, 3);
+      assert.equal(singleData.unreadByType.comment, 0);
+      assert.equal(singleData.unreadByType.like, 2);
+      assert.equal(singleData.unreadByType.follow, 1);
+
+      const singleEvent = realtime.pushedEvents.find(
+        (e) =>
+          e.userId === recipientId &&
+          (e.payload as { type?: string }).type === 'notification:deleted' &&
+          (e.payload as { id?: string }).id === singleCommentId,
+      );
+      assert.ok(singleEvent);
+      assert.equal(
+        (singleEvent.payload as { unreadCount?: number }).unreadCount,
+        3,
+      );
+
+      // Repeating delete returns 404
+      const repeatSingleRes = await req(
+        `/api/notifications/${singleCommentId}`,
+        { method: 'DELETE' },
+      );
+      assert.equal(repeatSingleRes.status, 404);
+
+      // 4) Delete grouped likes via groupKey (must not delete filtered like on same post!)
+      realtime.clear();
+      const groupKey = `like:${hotPostId}`;
+      const groupRes = await req(
+        `/api/notifications/${groupedLike2Id}?groupKey=${encodeURIComponent(groupKey)}`,
+        { method: 'DELETE' },
+      );
+      assert.equal(groupRes.status, 200);
+      const groupData = (await groupRes.json()) as {
+        ok: true;
+        groupKey: string;
+        deletedCount: number;
+        unreadCount: number;
+        unreadByType: UnreadByType;
+      };
+      assert.equal(groupData.ok, true);
+      assert.equal(groupData.groupKey, groupKey);
+      assert.equal(groupData.deletedCount, 2);
+      assert.equal(groupData.unreadCount, 1);
+      assert.equal(groupData.unreadByType.like, 0);
+      assert.equal(groupData.unreadByType.follow, 1);
+
+      const groupEvent = realtime.pushedEvents.find(
+        (e) =>
+          e.userId === recipientId &&
+          (e.payload as { type?: string }).type === 'notification:deleted' &&
+          (e.payload as { groupKey?: string }).groupKey === groupKey,
+      );
+      assert.ok(groupEvent);
+
+      // 5) Validate DELETE / rejects type=filtered and invalid type
+      const filteredTypeRes = await req('/api/notifications?type=filtered', {
+        method: 'DELETE',
+      });
+      assert.equal(filteredTypeRes.status, 400);
+
+      const invalidTypeRes = await req('/api/notifications?type=unknown', {
+        method: 'DELETE',
+      });
+      assert.equal(invalidTypeRes.status, 400);
+
+      // Seed one comment + one mention to test category clear vs full clear
+      const catCommentId = `${prefix}_del_cat_comment`;
+      const catMentionId = `${prefix}_del_cat_mention`;
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, content_preview, is_read, filtered_reason, created_at)
+             VALUES (?, ?, ?, 'comment', ?, '分类清空评论', 0, NULL, ?)`,
+          )
+          .bind(
+            catCommentId,
+            recipientId,
+            actorIds[0],
+            hotPostId,
+            '2026-07-10T11:06:00.000Z',
+          ),
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, content_preview, is_read, filtered_reason, created_at)
+             VALUES (?, ?, ?, 'mention', ?, '分类保留提及', 0, NULL, ?)`,
+          )
+          .bind(
+            catMentionId,
+            recipientId,
+            actorIds[1],
+            hotPostId,
+            '2026-07-10T11:07:00.000Z',
+          ),
+      ]);
+
+      // 6) Clear single category (comment)
+      realtime.clear();
+      const clearCatRes = await req('/api/notifications?type=comment', {
+        method: 'DELETE',
+      });
+      assert.equal(clearCatRes.status, 200);
+      const clearCatData = (await clearCatRes.json()) as {
+        ok: true;
+        deletedCount: number;
+        unreadCount: number;
+        unreadByType: UnreadByType;
+      };
+      assert.equal(clearCatData.deletedCount, 1);
+      assert.equal(clearCatData.unreadCount, 2);
+      assert.equal(clearCatData.unreadByType.comment, 0);
+      assert.equal(clearCatData.unreadByType.mention, 1);
+      assert.equal(clearCatData.unreadByType.follow, 1);
+
+      const catEvent = realtime.pushedEvents.find(
+        (e) =>
+          e.userId === recipientId &&
+          (e.payload as { type?: string }).type === 'notification:deleted' &&
+          (e.payload as { category?: string }).category === 'comment',
+      );
+      assert.ok(catEvent);
+
+      // 7) Clear all remaining main notifications
+      realtime.clear();
+      const clearAllRes = await req('/api/notifications', {
+        method: 'DELETE',
+      });
+      assert.equal(clearAllRes.status, 200);
+      const clearAllData = (await clearAllRes.json()) as {
+        ok: true;
+        deletedCount: number;
+        unreadCount: number;
+        unreadByType: UnreadByType;
+      };
+      assert.equal(clearAllData.deletedCount, 2);
+      assert.equal(clearAllData.unreadCount, 0);
+      assert.equal(clearAllData.unreadByType.mention, 0);
+      assert.equal(clearAllData.unreadByType.follow, 0);
+
+      const allEvent = realtime.pushedEvents.find(
+        (e) =>
+          e.userId === recipientId &&
+          (e.payload as { type?: string }).type === 'notification:deleted' &&
+          (e.payload as { all?: boolean }).all === true,
+      );
+      assert.ok(allEvent);
+
+      // 8) Verify filtered notification and other user's notification were NOT deleted
+      const surviving = await db
+        .prepare('SELECT id FROM notifications WHERE id IN (?, ?)')
+        .bind(filteredNotifId, otherUserNotifId)
+        .all<{ id: string }>();
+      assert.equal(surviving.results?.length, 2);
+
+      // 9) Verify static DELETE /api/notifications/filtered still routes to filtered clear
+      const clearFilteredRes = await req('/api/notifications/filtered', {
+        method: 'DELETE',
+      });
+      assert.equal(clearFilteredRes.status, 200);
+      const clearFilteredData = (await clearFilteredRes.json()) as {
+        ok: true;
+        deletedCount: number;
+        filteredCount: number;
+      };
+      assert.equal(clearFilteredData.deletedCount, 1);
+      assert.equal(clearFilteredData.filteredCount, 0);
+    } finally {
+      await db
+        .prepare('DELETE FROM notifications WHERE id = ?')
+        .bind(otherUserNotifId)
+        .run();
+    }
+  });
+
+  it('applies notification:deleted events by id, groupKey, category, and all on client', () => {
+    const items: NotificationItemLike[] = [
+      {
+        id: 'n-like-2',
+        groupKey: 'like:post-1',
+        type: 'like',
+        isRead: false,
+        contentPreview: '测试',
+        createdAt: '2026-07-10T10:05:00.000Z',
+        actorCount: 2,
+        notificationCount: 2,
+        notificationIds: ['n-like-2', 'n-like-1'],
+        actor: { id: 'u2', nickname: '用户B', avatarSeed: 's2', avatarUrl: '' },
+        post: { id: 'post-1' },
+      },
+      {
+        id: 'n-comment-1',
+        groupKey: 'single:n-comment-1',
+        type: 'comment',
+        isRead: false,
+        contentPreview: '评论内容',
+        createdAt: '2026-07-10T10:04:00.000Z',
+        actor: { id: 'u3', nickname: '用户C', avatarSeed: 's3', avatarUrl: '' },
+        post: { id: 'post-1' },
+      },
+    ];
+
+    assert.deepEqual(
+      applyNotificationDeletedEvent(items, { id: 'n-comment-1' }).map(
+        (i) => i.id,
+      ),
+      ['n-like-2'],
+    );
+    assert.deepEqual(
+      applyNotificationDeletedEvent(items, { groupKey: 'like:post-1' }).map(
+        (i) => i.id,
+      ),
+      ['n-comment-1'],
+    );
+    assert.deepEqual(
+      applyNotificationDeletedEvent(items, { category: 'like' }).map(
+        (i) => i.id,
+      ),
+      ['n-comment-1'],
+    );
+    assert.deepEqual(applyNotificationDeletedEvent(items, { all: true }), []);
   });
 });

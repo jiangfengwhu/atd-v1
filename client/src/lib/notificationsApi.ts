@@ -92,6 +92,45 @@ export const clearFilteredNotifications = () =>
     method: 'DELETE',
   });
 
+export const dismissNotification = (
+  id: string,
+  options?: { groupKey?: string },
+) => {
+  const sp = new URLSearchParams();
+  if (options?.groupKey) {
+    sp.set('groupKey', options.groupKey);
+  }
+  const qs = sp.toString();
+  return requestJson<{
+    ok: true;
+    id: string;
+    groupKey?: string;
+    deletedCount: number;
+    unreadCount: number;
+    unreadByType: UnreadByType;
+  }>(`/api/notifications/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`, {
+    method: 'DELETE',
+  });
+};
+
+export const clearNotifications = (params?: {
+  type?: 'all' | NotificationType;
+}) => {
+  const sp = new URLSearchParams();
+  if (params?.type && params.type !== 'all') {
+    sp.set('type', params.type);
+  }
+  const qs = sp.toString();
+  return requestJson<{
+    ok: true;
+    deletedCount: number;
+    unreadCount: number;
+    unreadByType: UnreadByType;
+  }>(`/api/notifications${qs ? `?${qs}` : ''}`, {
+    method: 'DELETE',
+  });
+};
+
 export const markNotificationsRead = (
   payload:
     | { all: true }

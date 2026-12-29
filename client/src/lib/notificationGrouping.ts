@@ -308,3 +308,29 @@ export function applyNotificationUnreadEvent<T extends NotificationItemLike>(
   }
   return items;
 }
+
+export function applyNotificationDeletedEvent<T extends NotificationItemLike>(
+  items: T[],
+  event: {
+    all?: boolean;
+    category?: NotificationGroupType;
+    groupKey?: string;
+    id?: string;
+  },
+): T[] {
+  if (event.all) {
+    return [];
+  }
+  if (event.category) {
+    return items.filter((item) => item.type !== event.category);
+  }
+  if (event.groupKey) {
+    return items.filter(
+      (item) => getNotificationItemKey(item) !== event.groupKey,
+    );
+  }
+  if (event.id) {
+    return items.filter((item) => item.id !== event.id);
+  }
+  return items;
+}

@@ -82,6 +82,26 @@ export type RealtimeServerEvent =
       groupKey?: string;
     }
   | {
+      type: 'notification:deleted';
+      unreadCount: number;
+      unreadByType?: RealtimeUnreadByType;
+      id?: string;
+      groupKey?: string;
+      all?: boolean;
+      category?:
+        | 'comment'
+        | 'like'
+        | 'follow'
+        | 'follow_request'
+        | 'mention'
+        | 'repost'
+        | 'quote'
+        | 'new_post'
+        | 'poll'
+        | 'post_edit'
+        | 'report_resolved';
+    }
+  | {
       type: 'dm:new';
       message: {
         id: string;
