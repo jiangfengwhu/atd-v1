@@ -37,6 +37,7 @@ export const MAX_PROFILE_LINK_URL_LENGTH = 300;
 export const MAX_PROFILE_FIELD_VALUE_LENGTH = MAX_PROFILE_LINK_URL_LENGTH;
 
 const SCHEME_REGEX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const EXPLICIT_URL_PREFIX_REGEX = /^(?:https?:\/\/|www\.)/i;
 
 function hasControlCharacter(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -69,11 +70,29 @@ function extractUriScheme(raw: string): string | null {
   return match[0].slice(0, -1).toLowerCase();
 }
 
+export function hasExplicitProfileUrlPrefix(raw: string): boolean {
+  return EXPLICIT_URL_PREFIX_REGEX.test(raw.trim());
+}
+
+export function inferDefaultProfileFieldType(raw: string): ProfileFieldType {
+  const trimmed = raw.trim();
+  if (!trimmed || !EXPLICIT_URL_PREFIX_REGEX.test(trimmed)) {
+    return 'text';
+  }
+  return normalizeProfileLinkUrl(trimmed).ok ? 'url' : 'text';
+}
+
 export function isProfileLinkUrlItem(
   item: Pick<ProfileLink, 'url' | 'type'>,
 ): boolean {
   if (item.type === 'text') return false;
-  return normalizeProfileLinkUrl(item.url).ok;
+  if (item.type === 'url') {
+    return normalizeProfileLinkUrl(item.url).ok;
+  }
+  return (
+    hasExplicitProfileUrlPrefix(item.url) &&
+    normalizeProfileLinkUrl(item.url).ok
+  );
 }
 
 function normalizeVerifiedAt(raw: unknown): string | undefined {
@@ -156,6 +175,7 @@ type NormalizedProfileFieldItemResult =
 
 function normalizeProfileFieldValue(
   raw: string,
+  explicitType?: ProfileFieldType,
 ): NormalizedProfileFieldItemResult {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -179,8 +199,15 @@ function normalizeProfileFieldValue(
     return { ok: false, error: '外链仅支持 http:// 或 https:// 协议' };
   }
 
-  const urlResult = normalizeProfileLinkUrl(trimmed);
-  if (urlResult.ok) {
+  if (explicitType === 'text') {
+    return { ok: true, kind: 'text', value: trimmed };
+  }
+
+  if (explicitType === 'url') {
+    const urlResult = normalizeProfileLinkUrl(trimmed);
+    if (!urlResult.ok) {
+      return { ok: false, error: urlResult.error };
+    }
     return {
       ok: true,
       kind: 'url',
@@ -189,8 +216,20 @@ function normalizeProfileFieldValue(
     };
   }
 
-  if (scheme === 'http' || scheme === 'https') {
-    return { ok: false, error: urlResult.error };
+  if (EXPLICIT_URL_PREFIX_REGEX.test(trimmed)) {
+    const urlResult = normalizeProfileLinkUrl(trimmed);
+    if (urlResult.ok) {
+      return {
+        ok: true,
+        kind: 'url',
+        url: urlResult.url,
+        hostname: urlResult.hostname,
+      };
+    }
+
+    if (scheme === 'http' || scheme === 'https') {
+      return { ok: false, error: urlResult.error };
+    }
   }
 
   return { ok: true, kind: 'text', value: trimmed };
@@ -221,14 +260,23 @@ export function sanitizeProfileLinks(raw: unknown): SanitizeProfileLinksResult {
       label?: unknown;
       url?: unknown;
       value?: unknown;
+      type?: unknown;
     };
+
+    let explicitType: ProfileFieldType | undefined;
+    if (record.type !== undefined && record.type !== null) {
+      if (record.type !== 'url' && record.type !== 'text') {
+        return { ok: false, error: '自定义资料字段类型无效' };
+      }
+      explicitType = record.type;
+    }
 
     const rawValue = record.url !== undefined ? record.url : record.value;
     if (typeof rawValue !== 'string') {
       return { ok: false, error: '请填写有效的资料内容或链接地址' };
     }
 
-    const valueResult = normalizeProfileFieldValue(rawValue);
+    const valueResult = normalizeProfileFieldValue(rawValue, explicitType);
     if (!valueResult.ok) {
       return { ok: false, error: valueResult.error };
     }
@@ -305,7 +353,11 @@ export function parseProfileLinksJson(
       const rawValue = record.url !== undefined ? record.url : record.value;
       if (typeof rawValue !== 'string') continue;
 
-      const valueResult = normalizeProfileFieldValue(rawValue);
+      const explicitType: ProfileFieldType | undefined =
+        record.type === 'text' || record.type === 'url'
+          ? record.type
+          : undefined;
+      const valueResult = normalizeProfileFieldValue(rawValue, explicitType);
       if (!valueResult.ok) continue;
 
       const rawLabel =

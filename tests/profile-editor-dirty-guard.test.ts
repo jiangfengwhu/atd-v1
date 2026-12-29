@@ -262,4 +262,54 @@ describe('profileEditorState dirty detection and normalization', () => {
       },
     );
   });
+
+  it('detects explicit field type switches and preserves dot-containing plain-text fields without URL coercion', () => {
+    const user = makeUser({
+      links: [
+        { label: '技术栈', url: 'Node.js', type: 'text' },
+        { label: '博客', url: 'https://blog.example.com/' },
+      ],
+    });
+    const cleanDraft = makeCleanDraft(user, {
+      links: [
+        { label: '技术栈', url: 'Node.js', type: 'text' },
+        { label: '博客', url: 'https://blog.example.com/', type: 'url' },
+      ],
+    });
+
+    assert.deepEqual(getProfileEditorDirtyState(user, cleanDraft), {
+      isDirty: false,
+      hasMediaChanges: false,
+    });
+
+    // Switching saved URL row to plain text marks form dirty
+    assert.deepEqual(
+      getProfileEditorDirtyState(user, {
+        ...cleanDraft,
+        links: [
+          { label: '技术栈', url: 'Node.js', type: 'text' },
+          { label: '博客', url: 'https://blog.example.com/', type: 'text' },
+        ],
+      }),
+      {
+        isDirty: true,
+        hasMediaChanges: false,
+      },
+    );
+
+    // Switching saved plain-text dot value to URL marks form dirty
+    assert.deepEqual(
+      getProfileEditorDirtyState(user, {
+        ...cleanDraft,
+        links: [
+          { label: '技术栈', url: 'Node.js', type: 'url' },
+          { label: '博客', url: 'https://blog.example.com/', type: 'url' },
+        ],
+      }),
+      {
+        isDirty: true,
+        hasMediaChanges: false,
+      },
+    );
+  });
 });

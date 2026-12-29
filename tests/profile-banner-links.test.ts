@@ -290,7 +290,7 @@ describe('Profile banner & structured links API (PATCH /api/auth/profile, /api/a
       token: aliceToken,
       body: {
         links: [
-          { label: 'GitHub', url: 'github.com/alice' },
+          { label: 'GitHub', url: 'github.com/alice', type: 'url' },
           { label: '个人博客', url: 'https://blog.example.com/posts' },
           { label: '重复项', url: 'https://github.com/alice' },
         ],

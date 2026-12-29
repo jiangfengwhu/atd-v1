@@ -4,7 +4,6 @@ import {
   formatPinReorderAnnouncement,
   MAX_PINNED_POSTS,
 } from '@shared/pinned-posts';
-import { isProfileLinkUrlItem } from '@shared/profile-links';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -13,7 +12,6 @@ import {
   BellRing,
   Bookmark,
   Camera,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -61,6 +59,7 @@ import { LoggedOutRestrictedCard } from '@/components/LoggedOutRestrictedCard';
 import type { MuteTarget } from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostCard } from '@/components/PostCard';
+import { ProfileCustomFields } from '@/components/ProfileCustomFields';
 import type { ProfileFollowsModalType } from '@/components/ProfileFollowsDialog';
 import type { ReportTarget } from '@/components/ReportDialog';
 import type { SafetyListsTab } from '@/components/SafetyListsDialog';
@@ -4335,93 +4334,7 @@ function ProfileViewInner({
           </p>
 
           {profile.links && profile.links.length > 0 && (
-            <div
-              data-testid="profile-links-list"
-              className="mt-3 flex flex-wrap items-center gap-2"
-            >
-              {profile.links.map((link) => {
-                if (!isProfileLinkUrlItem(link)) {
-                  return (
-                    <div
-                      key={`text-${link.label}-${link.url}`}
-                      data-testid="profile-custom-field-text"
-                      title={`${link.label}：${link.url}`}
-                      className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-line-subtle bg-surface-subtle px-3 py-1 text-xs text-ink-secondary"
-                    >
-                      <span className="shrink-0 font-semibold text-ink-muted">
-                        {link.label}
-                      </span>
-                      <span
-                        aria-hidden="true"
-                        className="text-line-strong select-none"
-                      >
-                        ·
-                      </span>
-                      <span className="max-w-[240px] truncate font-medium text-ink-primary">
-                        {link.url}
-                      </span>
-                    </div>
-                  );
-                }
-
-                const isVerified = Boolean(link.verifiedAt);
-                const verifiedTimeLabel = link.verifiedAt
-                  ? (() => {
-                      const d = new Date(link.verifiedAt);
-                      return Number.isNaN(d.getTime())
-                        ? link.verifiedAt
-                        : d.toLocaleString('zh-CN', {
-                            year: 'numeric',
-                            month: '2-digit',
-                            day: '2-digit',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          });
-                    })()
-                  : '';
-                return (
-                  <a
-                    key={link.url}
-                    href={link.url}
-                    target="_blank"
-                    rel={
-                      isVerified
-                        ? 'me noopener noreferrer'
-                        : 'me nofollow ugc noopener noreferrer'
-                    }
-                    data-verified={isVerified ? 'true' : 'false'}
-                    aria-label={
-                      isVerified
-                        ? `${link.label}（已验证外链，验证时间 ${verifiedTimeLabel}）`
-                        : `${link.label}（外部链接）`
-                    }
-                    title={
-                      isVerified
-                        ? `已验证外链 · 验证于 ${verifiedTimeLabel} (${link.url})`
-                        : `${link.label} (${link.url})`
-                    }
-                    className={
-                      isVerified
-                        ? 'inline-flex max-w-full items-center gap-1.5 rounded-full border border-success-border/50 bg-success-bg/75 px-3 py-1 text-xs font-medium text-success-fg transition hover:border-success-border/80 hover:bg-success-bg'
-                        : 'inline-flex max-w-full items-center gap-1.5 rounded-full border border-line-subtle bg-surface-subtle px-3 py-1 text-xs font-medium text-ink-secondary transition hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent-text'
-                    }
-                  >
-                    {isVerified ? (
-                      <CheckCircle2
-                        className="h-3.5 w-3.5 shrink-0 text-success-fg"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <ExternalLink
-                        className="h-3 w-3 shrink-0 opacity-75"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className="max-w-[200px] truncate">{link.label}</span>
-                  </a>
-                );
-              })}
-            </div>
+            <ProfileCustomFields links={profile.links} />
           )}
 
           {currentUser && !profile.isSelf && (
