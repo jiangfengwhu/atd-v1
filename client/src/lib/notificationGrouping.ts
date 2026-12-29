@@ -318,16 +318,20 @@ export function applyNotificationDeletedEvent<T extends NotificationItemLike>(
   items: T[],
   event: {
     all?: boolean;
+    unreadOnly?: boolean;
     category?: NotificationGroupType;
     groupKey?: string;
     id?: string;
   },
 ): T[] {
   if (event.all) {
-    return [];
+    return event.unreadOnly ? items.filter((item) => item.isRead) : [];
   }
   if (event.category) {
-    return items.filter((item) => item.type !== event.category);
+    return items.filter((item) => {
+      if (item.type !== event.category) return true;
+      return Boolean(event.unreadOnly && item.isRead);
+    });
   }
   if (event.groupKey) {
     return items.filter(

@@ -49,6 +49,7 @@ export type RealtimeEvent =
       id?: string;
       groupKey?: string;
       all?: boolean;
+      unreadOnly?: boolean;
       category?: NotificationType;
     }
   | {

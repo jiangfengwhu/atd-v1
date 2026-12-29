@@ -1520,15 +1520,21 @@ notificationRoutes.delete('/', async (c) => {
     return c.json({ error: '通知分类参数无效' }, 400);
   }
 
+  const unreadOnly = parseUnreadOnlyParam(c.req.query('unreadOnly'));
+  if (unreadOnly === null) {
+    return c.json({ error: '通知查询参数无效' }, 400);
+  }
+
+  const unreadCondition = unreadOnly ? ' AND is_read = 0' : '';
   const deleteStmt =
     type === 'all'
       ? c.env.DB.prepare(
           `DELETE FROM notifications
-           WHERE recipient_id = ? AND filtered_reason IS NULL`,
+           WHERE recipient_id = ? AND filtered_reason IS NULL${unreadCondition}`,
         ).bind(user.id)
       : c.env.DB.prepare(
           `DELETE FROM notifications
-           WHERE recipient_id = ? AND type = ? AND filtered_reason IS NULL`,
+           WHERE recipient_id = ? AND type = ? AND filtered_reason IS NULL${unreadCondition}`,
         ).bind(user.id, type);
 
   const [deleteRes, unreadRes] = await c.env.DB.batch([
@@ -1549,13 +1555,18 @@ notificationRoutes.delete('/', async (c) => {
         type: 'notification:deleted',
         unreadCount,
         unreadByType,
+        ...(unreadOnly ? { unreadOnly: true } : {}),
         ...(type === 'all'
           ? { all: true }
           : { category: type as NotificationType }),
       }),
     type === 'all'
-      ? 'notifications-clear-all-push'
-      : 'notifications-clear-category-push',
+      ? unreadOnly
+        ? 'notifications-clear-all-unread-push'
+        : 'notifications-clear-all-push'
+      : unreadOnly
+        ? 'notifications-clear-category-unread-push'
+        : 'notifications-clear-category-push',
   );
 
   return c.json({
