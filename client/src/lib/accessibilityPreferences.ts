@@ -36,6 +36,11 @@ import {
   subscribeAccessibilitySyncEvent,
   syncAccessibilityDomPreferences,
 } from '@/lib/accessibilityBoot';
+import {
+  createUserPreferencesStore,
+  noopSubscribe,
+  useExplicitUserPreferencesSnapshotGetter,
+} from '@/lib/createUserPreferencesStore';
 
 export {
   ACCESSIBILITY_PREFERENCES_SYNC_EVENT,
@@ -49,7 +54,6 @@ export {
 
 const REQUIRE_ALT_TEXT_STORAGE_PREFIX = 'atd_require_alt_text';
 const REQUIRE_ALT_TEXT_USER_STORAGE_PREFIX = `${REQUIRE_ALT_TEXT_STORAGE_PREFIX}:`;
-const ACCESSIBILITY_PREFERENCES_USER_STORAGE_PREFIX = `${ACCESSIBILITY_PREFERENCES_STORAGE_PREFIX}:`;
 const GUEST_SNAPSHOT_KEY = '__guest__';
 
 export interface AccessibilityPreferences {
@@ -86,26 +90,8 @@ export const DEFAULT_ACCESSIBILITY_PREFERENCES: AccessibilityPreferences = {
   contrastMode: DEFAULT_CONTRAST_MODE,
 };
 
-interface UserSnapshotEntry {
-  prefs: AccessibilityPreferences;
-  version: number;
-}
-
-let activeUserId: string | null = null;
-let activeUserInitialized = false;
-let activePreferences: AccessibilityPreferences =
-  DEFAULT_ACCESSIBILITY_PREFERENCES;
 let cachedBootPreferences: AccessibilityPreferences =
   DEFAULT_ACCESSIBILITY_PREFERENCES;
-
-const storeListeners = new Set<() => void>();
-const explicitUserSnapshots = new Map<string, UserSnapshotEntry>();
-let unsubscribeWindowSync: (() => void) | null = null;
-let unsubscribeWindowStorage: (() => void) | null = null;
-
-function getUserSnapshotKey(userId: string | null): string {
-  return userId ?? GUEST_SNAPSHOT_KEY;
-}
 
 function areAccessibilityPreferencesEqual(
   a: AccessibilityPreferences,
@@ -140,26 +126,17 @@ function normalizeAccessibilityPreferences(
     : normalized;
 }
 
-function notifyStoreListeners(): void {
-  for (const listener of storeListeners) {
-    listener();
-  }
-}
-
-function upsertExplicitUserSnapshot(
-  userId: string | null,
-  nextPrefs: AccessibilityPreferences,
+function hasServerAccessibilityPreferenceFields(
+  user?: AccessibilityPreferencesUserLike | null,
 ): boolean {
-  const key = getUserSnapshotKey(userId);
-  const existing = explicitUserSnapshots.get(key);
-  if (existing && areAccessibilityPreferencesEqual(existing.prefs, nextPrefs)) {
-    return false;
-  }
-  explicitUserSnapshots.set(key, {
-    prefs: nextPrefs,
-    version: (existing?.version ?? 0) + 1,
-  });
-  return true;
+  return (
+    typeof user?.requireAltText === 'boolean' ||
+    typeof user?.autoplayGifs === 'boolean' ||
+    isValidReduceMotionPreference(user?.reduceMotion) ||
+    isValidFontScalePreference(user?.fontScale) ||
+    isValidFontFamilyPreference(user?.fontFamily) ||
+    isValidContrastModePreference(user?.contrastMode)
+  );
 }
 
 function getStableBootPreferences(): AccessibilityPreferences {
@@ -173,204 +150,6 @@ function getStableBootPreferences(): AccessibilityPreferences {
       : currentBoot;
   }
   return cachedBootPreferences;
-}
-
-function handleWindowSyncEvent(event: Event): void {
-  const detail = (event as CustomEvent<AccessibilityPreferencesSyncDetail>)
-    .detail;
-  if (!detail) return;
-
-  const targetUserId = detail.userId ?? null;
-  const nextPrefs = normalizeAccessibilityPreferences({
-    requireAltText: Boolean(detail.requireAltText),
-    autoplayGifs: normalizeAutoplayGifs(detail.autoplayGifs),
-    reduceMotion: normalizeReduceMotionPreference(detail.reduceMotion),
-    fontScale: normalizeFontScalePreference(detail.fontScale),
-    fontFamily: normalizeFontFamilyPreference(detail.fontFamily),
-    contrastMode: normalizeContrastModePreference(detail.contrastMode),
-  });
-
-  let changed = false;
-
-  if (upsertExplicitUserSnapshot(targetUserId, nextPrefs)) {
-    changed = true;
-  }
-
-  if (detail.activeUserChanged || targetUserId === activeUserId) {
-    const prevActive = getActiveAccessibilityPreferences();
-    if (detail.activeUserChanged) {
-      activeUserId = targetUserId;
-    }
-    activeUserInitialized = true;
-    if (!areAccessibilityPreferencesEqual(prevActive, nextPrefs)) {
-      activePreferences = nextPrefs;
-      changed = true;
-    } else {
-      activePreferences = prevActive;
-    }
-    syncAccessibilityDomPreferences(activePreferences, {
-      managedByStore: true,
-    });
-  }
-
-  if (changed) {
-    notifyStoreListeners();
-  }
-}
-
-function handleWindowStorageEvent(event: StorageEvent): void {
-  const key = event.key;
-  if (!key) return;
-
-  if (
-    key === ACCESSIBILITY_PREFERENCES_STORAGE_PREFIX ||
-    key.startsWith(ACCESSIBILITY_PREFERENCES_USER_STORAGE_PREFIX)
-  ) {
-    const targetUserId =
-      key === ACCESSIBILITY_PREFERENCES_STORAGE_PREFIX
-        ? null
-        : key.slice(ACCESSIBILITY_PREFERENCES_USER_STORAGE_PREFIX.length);
-    const parsed =
-      parseCachedAccessibilityPreferences(event.newValue) ??
-      DEFAULT_ACCESSIBILITY_PREFERENCES;
-    const nextPrefs = areAccessibilityPreferencesEqual(
-      parsed,
-      DEFAULT_ACCESSIBILITY_PREFERENCES,
-    )
-      ? DEFAULT_ACCESSIBILITY_PREFERENCES
-      : parsed;
-
-    let changed = false;
-
-    if (upsertExplicitUserSnapshot(targetUserId, nextPrefs)) {
-      changed = true;
-    }
-
-    if (targetUserId === activeUserId) {
-      const prevActive = getActiveAccessibilityPreferences();
-      activeUserInitialized = true;
-      if (!areAccessibilityPreferencesEqual(prevActive, nextPrefs)) {
-        activePreferences = nextPrefs;
-        changed = true;
-      } else {
-        activePreferences = prevActive;
-      }
-      syncAccessibilityDomPreferences(activePreferences, {
-        managedByStore: true,
-      });
-    }
-
-    if (changed) {
-      notifyStoreListeners();
-    }
-    return;
-  }
-
-  if (key.startsWith(REQUIRE_ALT_TEXT_USER_STORAGE_PREFIX)) {
-    const targetUserId = key.slice(REQUIRE_ALT_TEXT_USER_STORAGE_PREFIX.length);
-    if (!targetUserId) return;
-    const nextRequireAltText =
-      event.newValue === '1' || event.newValue === 'true';
-
-    let changed = false;
-
-    const existingEntry = explicitUserSnapshots.get(
-      getUserSnapshotKey(targetUserId),
-    );
-    const baseExplicit =
-      existingEntry?.prefs ??
-      getCachedAccessibilityPreferences(targetUserId) ??
-      DEFAULT_ACCESSIBILITY_PREFERENCES;
-    if (baseExplicit.requireAltText !== nextRequireAltText) {
-      const nextExplicit = normalizeAccessibilityPreferences({
-        ...baseExplicit,
-        requireAltText: nextRequireAltText,
-      });
-      if (upsertExplicitUserSnapshot(targetUserId, nextExplicit)) {
-        changed = true;
-      }
-    }
-
-    if (targetUserId === activeUserId) {
-      const prevActive = getActiveAccessibilityPreferences();
-      if (prevActive.requireAltText !== nextRequireAltText) {
-        activePreferences = normalizeAccessibilityPreferences({
-          ...prevActive,
-          requireAltText: nextRequireAltText,
-        });
-        activeUserInitialized = true;
-        changed = true;
-      }
-    }
-
-    if (changed) {
-      notifyStoreListeners();
-    }
-  }
-}
-
-function attachWindowListeners(): void {
-  if (typeof window === 'undefined') return;
-  if (!unsubscribeWindowSync) {
-    unsubscribeWindowSync = subscribeAccessibilitySyncEvent(
-      handleWindowSyncEvent,
-    );
-  }
-  if (!unsubscribeWindowStorage) {
-    unsubscribeWindowStorage = subscribeAccessibilityStorageEvent(
-      handleWindowStorageEvent,
-    );
-  }
-}
-
-function detachWindowListeners(): void {
-  if (unsubscribeWindowSync) {
-    unsubscribeWindowSync();
-    unsubscribeWindowSync = null;
-  }
-  if (unsubscribeWindowStorage) {
-    unsubscribeWindowStorage();
-    unsubscribeWindowStorage = null;
-  }
-}
-
-function subscribeAccessibilityPreferences(listener: () => void): () => void {
-  if (storeListeners.size === 0) {
-    attachWindowListeners();
-  }
-  storeListeners.add(listener);
-  return () => {
-    storeListeners.delete(listener);
-    if (storeListeners.size === 0 && !activeUserInitialized) {
-      detachWindowListeners();
-    }
-  };
-}
-
-function subscribeAccessibilityWithReducedMotion(
-  listener: () => void,
-): () => void {
-  const unsubA11y = subscribeAccessibilityPreferences(listener);
-  const unsubMedia = reducedMotionMediaStore.subscribe(listener);
-  return () => {
-    unsubA11y();
-    unsubMedia();
-  };
-}
-
-function subscribeAccessibilityWithHighContrast(
-  listener: () => void,
-): () => void {
-  const unsubA11y = subscribeAccessibilityPreferences(listener);
-  const unsubMedia = highContrastMediaStore.subscribe(listener);
-  return () => {
-    unsubA11y();
-    unsubMedia();
-  };
-}
-
-function noopSubscribe(): () => void {
-  return () => {};
 }
 
 export function getRequireAltTextStorageKey(userId?: string | null): string {
@@ -495,87 +274,6 @@ function writeBootCache(prefs: AccessibilityPreferences): void {
   }
 }
 
-function dispatchAccessibilityPreferencesSync(
-  detail: AccessibilityPreferencesSyncDetail,
-): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.dispatchEvent(
-      new CustomEvent<AccessibilityPreferencesSyncDetail>(
-        ACCESSIBILITY_PREFERENCES_SYNC_EVENT,
-        { detail },
-      ),
-    );
-  } catch {
-    // Ignore event dispatch errors
-  }
-}
-
-export function setCachedAccessibilityPreferences(
-  prefs: AccessibilityPreferences,
-  userId?: string | null,
-  options?: { emitEvent?: boolean },
-): void {
-  const normalized = normalizeAccessibilityPreferences(prefs);
-  const targetUserId = userId ?? null;
-  let changed = false;
-
-  if (targetUserId === activeUserId) {
-    const prevActive = getActiveAccessibilityPreferences();
-    activeUserInitialized = true;
-    if (!areAccessibilityPreferencesEqual(prevActive, normalized)) {
-      activePreferences = normalized;
-      changed = true;
-    } else {
-      activePreferences = prevActive;
-    }
-    syncAccessibilityDomPreferences(activePreferences, {
-      managedByStore: true,
-    });
-  }
-
-  const snapshotKey = getUserSnapshotKey(targetUserId);
-  if (options?.emitEvent !== false) {
-    if (upsertExplicitUserSnapshot(targetUserId, normalized)) {
-      changed = true;
-    }
-  } else if (!explicitUserSnapshots.has(snapshotKey)) {
-    explicitUserSnapshots.set(snapshotKey, { prefs: normalized, version: 0 });
-  }
-
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.setItem(
-        getAccessibilityPreferencesStorageKey(targetUserId),
-        JSON.stringify(normalized),
-      );
-      if (targetUserId) {
-        window.localStorage.setItem(
-          getRequireAltTextStorageKey(targetUserId),
-          normalized.requireAltText ? '1' : '0',
-        );
-      }
-    } catch {
-      // Ignore storage access errors
-    }
-    if (targetUserId === activeUserId || !activeUserInitialized) {
-      writeBootCache(normalized);
-    }
-  }
-
-  if (options?.emitEvent !== false) {
-    if (changed) {
-      notifyStoreListeners();
-    }
-    dispatchAccessibilityPreferencesSync({
-      userId: targetUserId,
-      ...normalized,
-    });
-  } else if (changed) {
-    notifyStoreListeners();
-  }
-}
-
 export function resolveAccessibilityPreferences(
   user?: AccessibilityPreferencesUserLike | null,
 ): AccessibilityPreferences {
@@ -621,87 +319,139 @@ export function resolveAccessibilityPreferences(
     : resolved;
 }
 
+const accessibilityPreferencesStore = createUserPreferencesStore<
+  AccessibilityPreferences,
+  AccessibilityPreferencesUserLike,
+  AccessibilityPreferencesSyncDetail
+>({
+  storagePrefix: ACCESSIBILITY_PREFERENCES_STORAGE_PREFIX,
+  syncEventName: ACCESSIBILITY_PREFERENCES_SYNC_EVENT,
+  defaultPreferences: DEFAULT_ACCESSIBILITY_PREFERENCES,
+  guestSnapshotKey: GUEST_SNAPSHOT_KEY,
+  areEqual: areAccessibilityPreferencesEqual,
+  normalize: normalizeAccessibilityPreferences,
+  parseCached: parseCachedAccessibilityPreferences,
+  resolvePreferences: resolveAccessibilityPreferences,
+  hasServerPreferenceFields: hasServerAccessibilityPreferenceFields,
+  getServerFieldsKey: (user) =>
+    `${String(user?.requireAltText)}|${String(user?.autoplayGifs)}|${String(user?.reduceMotion)}|${String(user?.fontScale)}|${String(user?.fontFamily)}|${String(user?.contrastMode)}`,
+  getStorageKey: getAccessibilityPreferencesStorageKey,
+  getUninitializedActivePreferences: getStableBootPreferences,
+  subscribeSyncEvent: subscribeAccessibilitySyncEvent,
+  subscribeStorageEvent: subscribeAccessibilityStorageEvent,
+  shouldKeepWindowListenersAttached: ({ activeUserInitialized }) =>
+    activeUserInitialized,
+  attachListenersOnSyncActiveUser: true,
+  onActivePreferencesApplied: (prefs) => {
+    syncAccessibilityDomPreferences(prefs, {
+      managedByStore: true,
+    });
+  },
+  onWriteExtraStorage: (prefs, targetUserId) => {
+    if (targetUserId) {
+      window.localStorage.setItem(
+        getRequireAltTextStorageKey(targetUserId),
+        prefs.requireAltText ? '1' : '0',
+      );
+    }
+  },
+  onAfterCacheWrite: (prefs, _targetUserId, state) => {
+    if (state.isActiveUser || !state.activeUserInitialized) {
+      writeBootCache(prefs);
+    }
+  },
+  onSyncActiveUserWithoutServerFields: writeBootCache,
+  onExtraStorageEvent: (event, ctx) => {
+    const key = event.key;
+    if (!key?.startsWith(REQUIRE_ALT_TEXT_USER_STORAGE_PREFIX)) {
+      return;
+    }
+    const targetUserId = key.slice(REQUIRE_ALT_TEXT_USER_STORAGE_PREFIX.length);
+    if (!targetUserId) return;
+    const nextRequireAltText =
+      event.newValue === '1' || event.newValue === 'true';
+
+    let changed = false;
+
+    const baseExplicit =
+      ctx.getExplicitSnapshot(targetUserId) ??
+      getCachedAccessibilityPreferences(targetUserId) ??
+      DEFAULT_ACCESSIBILITY_PREFERENCES;
+    if (baseExplicit.requireAltText !== nextRequireAltText) {
+      const nextExplicit = normalizeAccessibilityPreferences({
+        ...baseExplicit,
+        requireAltText: nextRequireAltText,
+      });
+      if (ctx.upsertExplicitUserSnapshot(targetUserId, nextExplicit)) {
+        changed = true;
+      }
+    }
+
+    if (targetUserId === ctx.getActiveUserId()) {
+      const prevActive = ctx.getActivePreferences();
+      if (prevActive.requireAltText !== nextRequireAltText) {
+        ctx.setActivePreferences(
+          normalizeAccessibilityPreferences({
+            ...prevActive,
+            requireAltText: nextRequireAltText,
+          }),
+        );
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      ctx.notifyStoreListeners();
+    }
+  },
+  onResetForTests: () => {
+    cachedBootPreferences = DEFAULT_ACCESSIBILITY_PREFERENCES;
+    resetAccessibilityBootStateForTests();
+  },
+});
+
+function subscribeAccessibilityWithReducedMotion(
+  listener: () => void,
+): () => void {
+  const unsubA11y = accessibilityPreferencesStore.subscribe(listener);
+  const unsubMedia = reducedMotionMediaStore.subscribe(listener);
+  return () => {
+    unsubA11y();
+    unsubMedia();
+  };
+}
+
+function subscribeAccessibilityWithHighContrast(
+  listener: () => void,
+): () => void {
+  const unsubA11y = accessibilityPreferencesStore.subscribe(listener);
+  const unsubMedia = highContrastMediaStore.subscribe(listener);
+  return () => {
+    unsubA11y();
+    unsubMedia();
+  };
+}
+
+export function setCachedAccessibilityPreferences(
+  prefs: AccessibilityPreferences,
+  userId?: string | null,
+  options?: { emitEvent?: boolean },
+): void {
+  accessibilityPreferencesStore.setCached(prefs, userId, options);
+}
+
 export function getActiveAccessibilityPreferences(): AccessibilityPreferences {
-  if (!activeUserInitialized) {
-    return getStableBootPreferences();
-  }
-  return activePreferences;
+  return accessibilityPreferencesStore.getActive();
 }
 
 export function syncActiveAccessibilityPreferencesUser(
   user?: AccessibilityPreferencesUserLike | null,
 ): AccessibilityPreferences {
-  const prevEffective = getActiveAccessibilityPreferences();
-  const nextUserId = user?.id ?? null;
-  const nextPrefs = resolveAccessibilityPreferences(user);
-  const userChanged = !activeUserInitialized || activeUserId !== nextUserId;
-  const prefsChanged = !areAccessibilityPreferencesEqual(
-    prevEffective,
-    nextPrefs,
-  );
-
-  activeUserId = nextUserId;
-  activeUserInitialized = true;
-  activePreferences = prefsChanged ? nextPrefs : prevEffective;
-  attachWindowListeners();
-  syncAccessibilityDomPreferences(activePreferences, {
-    managedByStore: true,
-  });
-
-  const snapshotKey = getUserSnapshotKey(nextUserId);
-  const existing = explicitUserSnapshots.get(snapshotKey);
-  if (!existing) {
-    explicitUserSnapshots.set(snapshotKey, {
-      prefs: activePreferences,
-      version: 0,
-    });
-  } else if (
-    !areAccessibilityPreferencesEqual(existing.prefs, activePreferences)
-  ) {
-    explicitUserSnapshots.set(snapshotKey, {
-      prefs: activePreferences,
-      version: existing.version + 1,
-    });
-  }
-
-  if (
-    nextUserId &&
-    (typeof user?.requireAltText === 'boolean' ||
-      typeof user?.autoplayGifs === 'boolean' ||
-      isValidReduceMotionPreference(user?.reduceMotion) ||
-      isValidFontScalePreference(user?.fontScale) ||
-      isValidFontFamilyPreference(user?.fontFamily) ||
-      isValidContrastModePreference(user?.contrastMode))
-  ) {
-    setCachedAccessibilityPreferences(activePreferences, nextUserId, {
-      emitEvent: false,
-    });
-  } else {
-    writeBootCache(activePreferences);
-  }
-
-  if (prefsChanged) {
-    notifyStoreListeners();
-    dispatchAccessibilityPreferencesSync({
-      userId: nextUserId,
-      ...activePreferences,
-      activeUserChanged: userChanged,
-    });
-  }
-
-  return activePreferences;
+  return accessibilityPreferencesStore.syncActiveUser(user);
 }
 
 export function resetAccessibilityPreferencesStateForTests(): void {
-  activeUserId = null;
-  activeUserInitialized = false;
-  activePreferences = DEFAULT_ACCESSIBILITY_PREFERENCES;
-  cachedBootPreferences = DEFAULT_ACCESSIBILITY_PREFERENCES;
-  explicitUserSnapshots.clear();
-  if (storeListeners.size === 0) {
-    detachWindowListeners();
-  }
-  resetAccessibilityBootStateForTests();
+  accessibilityPreferencesStore.resetForTests();
 }
 
 export function isReduceMotionEnabled(
@@ -720,110 +470,15 @@ export function isReduceMotionEnabled(
   );
 }
 
-function useExplicitAccessibilitySnapshotGetter(
-  user?: AccessibilityPreferencesUserLike | null,
-): {
-  hasExplicitUser: boolean;
-  getPrefsSnapshot: () => AccessibilityPreferences;
-} {
-  const hasExplicitUser = user !== undefined;
-  const explicitUserId = hasExplicitUser ? (user?.id ?? null) : null;
-  const serverRequireAltText = hasExplicitUser
-    ? user?.requireAltText
-    : undefined;
-  const serverAutoplayGifs = hasExplicitUser ? user?.autoplayGifs : undefined;
-  const serverReduceMotion = hasExplicitUser ? user?.reduceMotion : undefined;
-  const serverFontScale = hasExplicitUser ? user?.fontScale : undefined;
-  const serverFontFamily = hasExplicitUser ? user?.fontFamily : undefined;
-  const serverContrastMode = hasExplicitUser ? user?.contrastMode : undefined;
-
-  React.useEffect(() => {
-    if (!hasExplicitUser || !explicitUserId) return;
-    const resolved = resolveAccessibilityPreferences({
-      id: explicitUserId,
-      requireAltText: serverRequireAltText,
-      autoplayGifs: serverAutoplayGifs,
-      reduceMotion: serverReduceMotion,
-      fontScale: serverFontScale,
-      fontFamily: serverFontFamily,
-      contrastMode: serverContrastMode,
-    });
-    if (
-      typeof serverRequireAltText === 'boolean' ||
-      typeof serverAutoplayGifs === 'boolean' ||
-      isValidReduceMotionPreference(serverReduceMotion) ||
-      isValidFontScalePreference(serverFontScale) ||
-      isValidFontFamilyPreference(serverFontFamily) ||
-      isValidContrastModePreference(serverContrastMode)
-    ) {
-      setCachedAccessibilityPreferences(resolved, explicitUserId, {
-        emitEvent: false,
-      });
-    }
-  }, [
-    hasExplicitUser,
-    explicitUserId,
-    serverRequireAltText,
-    serverAutoplayGifs,
-    serverReduceMotion,
-    serverFontScale,
-    serverFontFamily,
-    serverContrastMode,
-  ]);
-
-  const explicitRef = React.useRef<{
-    propKey: string;
-    baseVersion: number;
-    resolved: AccessibilityPreferences;
-  } | null>(null);
-
-  const getPrefsSnapshot = (): AccessibilityPreferences => {
-    if (!hasExplicitUser) {
-      return getActiveAccessibilityPreferences();
-    }
-    const snapshotKey = getUserSnapshotKey(explicitUserId);
-    const propKey = `${snapshotKey}|${String(serverRequireAltText)}|${String(serverAutoplayGifs)}|${String(serverReduceMotion)}|${String(serverFontScale)}|${String(serverFontFamily)}|${String(serverContrastMode)}`;
-    const storeEntry = explicitUserSnapshots.get(snapshotKey);
-    const currentVersion = storeEntry?.version ?? 0;
-
-    if (!explicitRef.current || explicitRef.current.propKey !== propKey) {
-      const resolved = resolveAccessibilityPreferences({
-        id: explicitUserId,
-        requireAltText: serverRequireAltText,
-        autoplayGifs: serverAutoplayGifs,
-        reduceMotion: serverReduceMotion,
-        fontScale: serverFontScale,
-        fontFamily: serverFontFamily,
-        contrastMode: serverContrastMode,
-      });
-      explicitRef.current = {
-        propKey,
-        baseVersion: currentVersion,
-        resolved,
-      };
-    }
-
-    if (storeEntry && storeEntry.version > explicitRef.current.baseVersion) {
-      return areAccessibilityPreferencesEqual(
-        storeEntry.prefs,
-        explicitRef.current.resolved,
-      )
-        ? explicitRef.current.resolved
-        : storeEntry.prefs;
-    }
-
-    return explicitRef.current.resolved;
-  };
-
-  return { hasExplicitUser, getPrefsSnapshot };
-}
-
 export function useAccessibilityPreferences(
   user?: AccessibilityPreferencesUserLike | null,
 ): AccessibilityPreferences {
-  const { getPrefsSnapshot } = useExplicitAccessibilitySnapshotGetter(user);
+  const { getPrefsSnapshot } = useExplicitUserPreferencesSnapshotGetter(
+    accessibilityPreferencesStore,
+    user,
+  );
   return React.useSyncExternalStore(
-    subscribeAccessibilityPreferences,
+    accessibilityPreferencesStore.subscribe,
     getPrefsSnapshot,
     getPrefsSnapshot,
   );
@@ -832,7 +487,10 @@ export function useAccessibilityPreferences(
 export function useEffectiveReduceMotion(
   user?: AccessibilityPreferencesUserLike | null,
 ): boolean {
-  const { getPrefsSnapshot } = useExplicitAccessibilitySnapshotGetter(user);
+  const { getPrefsSnapshot } = useExplicitUserPreferencesSnapshotGetter(
+    accessibilityPreferencesStore,
+    user,
+  );
 
   const getSnapshot = () =>
     resolveEffectiveReduceMotion(
@@ -856,7 +514,10 @@ export function useEffectiveReduceMotion(
 export function useEffectiveHighContrast(
   user?: AccessibilityPreferencesUserLike | null,
 ): boolean {
-  const { getPrefsSnapshot } = useExplicitAccessibilitySnapshotGetter(user);
+  const { getPrefsSnapshot } = useExplicitUserPreferencesSnapshotGetter(
+    accessibilityPreferencesStore,
+    user,
+  );
 
   const getSnapshot = () =>
     resolveEffectiveHighContrast(
@@ -880,7 +541,10 @@ export function useEffectiveHighContrast(
 export function useDefaultGifAutoplay(
   user?: AccessibilityPreferencesUserLike | null,
 ): boolean {
-  const { getPrefsSnapshot } = useExplicitAccessibilitySnapshotGetter(user);
+  const { getPrefsSnapshot } = useExplicitUserPreferencesSnapshotGetter(
+    accessibilityPreferencesStore,
+    user,
+  );
 
   const getSnapshot = () => {
     const prefs = getPrefsSnapshot();
@@ -915,10 +579,13 @@ export function useRequireAltTextPreference(
   user?: { id?: string | null; requireAltText?: boolean } | null,
 ): boolean {
   const hasUserId = Boolean(user?.id);
-  const { getPrefsSnapshot } = useExplicitAccessibilitySnapshotGetter(user);
+  const { getPrefsSnapshot } = useExplicitUserPreferencesSnapshotGetter(
+    accessibilityPreferencesStore,
+    user,
+  );
 
   const subscribe = hasUserId
-    ? subscribeAccessibilityPreferences
+    ? accessibilityPreferencesStore.subscribe
     : noopSubscribe;
 
   const getSnapshot = () =>
