@@ -182,34 +182,55 @@ function createMockD1(options: {
 
   const resolveQuery = (sql: string, params: unknown[]): unknown[] => {
     const primaryTable = getPrimaryTable(sql);
-    if (
-      sql.includes('COUNT(*) AS total') ||
-      sql.includes('AS latest_lastmod')
-    ) {
+    const isAggregateQuery = sql.includes('COUNT(*) AS total');
+    const isStaticLimitOneQuery =
+      /\bLIMIT\s+1\b/i.test(sql) &&
+      (sql.includes('AS latest_lastmod') ||
+        sql.includes('AS latest_updated_at'));
+
+    if (isAggregateQuery) {
       if (primaryTable === 'posts') {
+        const latestUpdated =
+          options.postsLatest !== undefined
+            ? options.postsLatest
+            : computeLatest(posts.map((p) => p.updated_at));
+        const latestCreated =
+          options.postsLatest !== undefined
+            ? options.postsLatest
+            : computeLatest(posts.map((p) => p.created_at));
         const latest =
           options.postsLatest !== undefined
             ? options.postsLatest
-            : computeLatest(posts.map((p) => p.updated_at || p.created_at));
+            : computeLatest([latestUpdated, latestCreated]);
         return [
           {
             total: options.postsTotal ?? posts.length,
             latest_lastmod: latest,
+            latest_updated_at: latestUpdated,
+            latest_created_at: latestCreated,
           },
         ];
       }
       if (primaryTable === 'users') {
         const matchedUsers = filterUsersForSql(sql);
+        const latestUpdated =
+          options.usersLatest !== undefined
+            ? options.usersLatest
+            : computeLatest(matchedUsers.map((u) => u.updated_at));
+        const latestCreated =
+          options.usersLatest !== undefined
+            ? options.usersLatest
+            : computeLatest(matchedUsers.map((u) => u.created_at));
         const latest =
           options.usersLatest !== undefined
             ? options.usersLatest
-            : computeLatest(
-                matchedUsers.map((u) => u.updated_at || u.created_at),
-              );
+            : computeLatest([latestUpdated, latestCreated]);
         return [
           {
             total: options.usersTotal ?? matchedUsers.length,
             latest_lastmod: latest,
+            latest_updated_at: latestUpdated,
+            latest_created_at: latestCreated,
           },
         ];
       }
@@ -231,6 +252,8 @@ function createMockD1(options: {
           {
             total: options.starterPacksTotal ?? 0,
             latest_lastmod: options.starterPacksLatest ?? null,
+            latest_updated_at: options.starterPacksLatest ?? null,
+            latest_created_at: options.starterPacksLatest ?? null,
           },
         ];
       }
@@ -239,6 +262,76 @@ function createMockD1(options: {
           {
             total: options.listsTotal ?? 0,
             latest_lastmod: options.listsLatest ?? null,
+            latest_updated_at: options.listsLatest ?? null,
+            latest_created_at: options.listsLatest ?? null,
+          },
+        ];
+      }
+    }
+
+    if (isStaticLimitOneQuery) {
+      if (primaryTable === 'posts') {
+        const latest =
+          options.postsLatest !== undefined
+            ? options.postsLatest
+            : sql.includes('ORDER BY p.created_at DESC')
+              ? computeLatest(posts.map((p) => p.created_at))
+              : computeLatest(posts.map((p) => p.updated_at));
+        if (latest === null && (options.postsTotal ?? posts.length) === 0) {
+          return [];
+        }
+        return [{ latest_lastmod: latest }];
+      }
+      if (primaryTable === 'users') {
+        const matchedUsers = filterUsersForSql(sql);
+        const latest =
+          options.usersLatest !== undefined
+            ? options.usersLatest
+            : sql.includes('ORDER BY u.created_at DESC')
+              ? computeLatest(matchedUsers.map((u) => u.created_at))
+              : computeLatest(matchedUsers.map((u) => u.updated_at));
+        if (
+          latest === null &&
+          (options.usersTotal ?? matchedUsers.length) === 0
+        ) {
+          return [];
+        }
+        return [{ latest_lastmod: latest }];
+      }
+      if (primaryTable === 'topic_stats') {
+        const matchedTopics = filterTopicsForSql(sql, params);
+        const latest =
+          options.topicsLatest !== undefined
+            ? options.topicsLatest
+            : computeLatest(matchedTopics.map((t) => t.updated_at));
+        if (
+          latest === null &&
+          (options.topicsTotal ?? matchedTopics.length) === 0
+        ) {
+          return [];
+        }
+        return [{ latest_lastmod: latest }];
+      }
+      if (primaryTable === 'starter_packs') {
+        if ((options.starterPacksTotal ?? 0) <= 0) {
+          return [];
+        }
+        return [
+          {
+            latest_updated_at: options.starterPacksLatest ?? null,
+            latest_created_at: options.starterPacksLatest ?? null,
+          },
+        ];
+      }
+      if (primaryTable === 'user_lists') {
+        if (
+          (options.listsTotal ?? 0) <= 0 &&
+          options.listsLatest === undefined
+        ) {
+          return [];
+        }
+        return [
+          {
             latest_updated_at: options.listsLatest ?? null,
             latest_created_at: options.listsLatest ?? null,
           },
@@ -4857,7 +4950,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       `Expected deferred latest_post_at subquery to use covering index idx_posts_author_visibility_created_at, got:\n${shardPlanText}`,
     );
 
-    // 3. Verify /sitemap.xml usersLastmod MAX queries hit the new partial indexes
+    // 3. Verify /sitemap.xml merged users aggregate and /sitemap-static.xml short-circuit queries hit the partial indexes
     const beforeIndexCount = capturedQueries.length;
     const indexRes = await app.fetch(
       new Request('https://eqp.example.com/sitemap.xml'),
@@ -4866,52 +4959,93 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     assert.equal(indexRes.status, 200);
 
     const indexQueries = capturedQueries.slice(beforeIndexCount);
-    const maxUpdatedQuery = indexQueries.find(
+    const mergedUsersQuery = indexQueries.find(
       (q) =>
-        q.sql.includes('MAX(u.updated_at)') && q.sql.includes('u.noindex = 0'),
-    );
-    const maxCreatedQuery = indexQueries.find(
-      (q) =>
-        q.sql.includes('MAX(u.created_at)') && q.sql.includes('u.noindex = 0'),
+        q.sql.includes('COUNT(*) AS total') &&
+        q.sql.includes('MAX(u.updated_at)') &&
+        q.sql.includes('MAX(u.created_at)') &&
+        q.sql.includes('u.noindex = 0'),
     );
     assert.ok(
-      maxUpdatedQuery,
-      'Expected MAX(u.updated_at) query in /sitemap.xml',
-    );
-    assert.ok(
-      maxCreatedQuery,
-      'Expected MAX(u.created_at) query in /sitemap.xml',
+      mergedUsersQuery,
+      'Expected single merged users aggregate query in /sitemap.xml',
     );
 
-    const maxUpdatedPlan = (
+    const mergedUsersPlan = (
       (
         await rawDb
-          .prepare(`EXPLAIN QUERY PLAN ${maxUpdatedQuery.sql}`)
-          .bind(...maxUpdatedQuery.params)
+          .prepare(`EXPLAIN QUERY PLAN ${mergedUsersQuery.sql}`)
+          .bind(...mergedUsersQuery.params)
           .all<{ detail: string }>()
       ).results ?? []
     )
       .map((r) => r.detail)
       .join(' | ');
     assert.match(
-      maxUpdatedPlan,
+      mergedUsersPlan,
+      /idx_users_sitemap_indexable_(updated|created)_at \(status=\? AND is_private=\? AND noindex=\? AND hide_from_logged_out=\?\)/i,
+    );
+
+    const beforeStaticCount = capturedQueries.length;
+    const staticRes = await app.fetch(
+      new Request('https://eqp.example.com/sitemap-static.xml'),
+      { DB: capturingDb } as never,
+    );
+    assert.equal(staticRes.status, 200);
+
+    const staticQueries = capturedQueries.slice(beforeStaticCount);
+    const staticUpdatedQuery = staticQueries.find(
+      (q) =>
+        q.sql.includes('ORDER BY u.updated_at DESC') &&
+        q.sql.includes('LIMIT 1') &&
+        q.sql.includes('u.noindex = 0'),
+    );
+    const staticCreatedQuery = staticQueries.find(
+      (q) =>
+        q.sql.includes('ORDER BY u.created_at DESC') &&
+        q.sql.includes('LIMIT 1') &&
+        q.sql.includes('u.noindex = 0'),
+    );
+    assert.ok(
+      staticUpdatedQuery,
+      'Expected ORDER BY u.updated_at DESC LIMIT 1 query in /sitemap-static.xml',
+    );
+    assert.ok(
+      staticCreatedQuery,
+      'Expected ORDER BY u.created_at DESC LIMIT 1 query in /sitemap-static.xml',
+    );
+
+    const staticUpdatedPlan = (
+      (
+        await rawDb
+          .prepare(`EXPLAIN QUERY PLAN ${staticUpdatedQuery.sql}`)
+          .bind(...staticUpdatedQuery.params)
+          .all<{ detail: string }>()
+      ).results ?? []
+    )
+      .map((r) => r.detail)
+      .join(' | ');
+    assert.match(
+      staticUpdatedPlan,
       /idx_users_sitemap_indexable_updated_at \(status=\? AND is_private=\? AND noindex=\? AND hide_from_logged_out=\?\)/i,
     );
+    assert.ok(!/USE TEMP B-TREE FOR ORDER BY/i.test(staticUpdatedPlan));
 
-    const maxCreatedPlan = (
+    const staticCreatedPlan = (
       (
         await rawDb
-          .prepare(`EXPLAIN QUERY PLAN ${maxCreatedQuery.sql}`)
-          .bind(...maxCreatedQuery.params)
+          .prepare(`EXPLAIN QUERY PLAN ${staticCreatedQuery.sql}`)
+          .bind(...staticCreatedQuery.params)
           .all<{ detail: string }>()
       ).results ?? []
     )
       .map((r) => r.detail)
       .join(' | ');
     assert.match(
-      maxCreatedPlan,
+      staticCreatedPlan,
       /idx_users_sitemap_indexable_created_at \(status=\? AND is_private=\? AND noindex=\? AND hide_from_logged_out=\?\)/i,
     );
+    assert.ok(!/USE TEMP B-TREE FOR ORDER BY/i.test(staticCreatedPlan));
   });
 
   it('keeps /sitemap-users-:page.xml functionally equivalent to legacy SQL across active, private, noindex, non-public-only users and multi-page boundaries', async () => {
@@ -6414,6 +6548,292 @@ describe('Sitemap topics & curated lists EXPLAIN QUERY PLAN (without sqlite_stat
         'https://eq.example.com/lists/list_tie_a',
         'https://eq.example.com/lists/list_newer_created',
       ]);
+    } finally {
+      memDb.close();
+    }
+  });
+
+  it('batches exactly 5 single-table aggregates for /sitemap.xml and 7 zero-COUNT index short-circuit queries for /sitemap-static.xml', async () => {
+    const memDb = await openFullMigratedMemoryDb();
+    try {
+      const { db, batchHistory } = createSqliteD1Adapter(memDb);
+
+      const indexRes = await app.fetch(
+        new Request('https://opt.example.com/sitemap.xml'),
+        { DB: db } as never,
+      );
+      assert.equal(indexRes.status, 200);
+
+      const staticRes = await app.fetch(
+        new Request('https://opt.example.com/sitemap-static.xml'),
+        { DB: db } as never,
+      );
+      assert.equal(staticRes.status, 200);
+
+      assert.equal(batchHistory.length, 2);
+      const sitemapIndexBatch = batchHistory[0];
+      const sitemapStaticBatch = batchHistory[1];
+
+      // 1. /sitemap.xml must send strictly 5 statements (1 per core table)
+      assert.equal(
+        sitemapIndexBatch.length,
+        5,
+        `Expected /sitemap.xml DB.batch to contain exactly 5 statements, got ${sitemapIndexBatch.length}`,
+      );
+
+      const expectedSingleTablePatterns: Array<[string, RegExp]> = [
+        ['posts', /\bAS\s+latest_created_at\s+FROM\s+posts\s+p\b/i],
+        ['users', /\bAS\s+latest_created_at\s+FROM\s+users\s+u\b/i],
+        ['topic_stats', /\bAS\s+latest_lastmod\s+FROM\s+topic_stats\s+ts\b/i],
+        [
+          'starter_packs',
+          /\bAS\s+latest_created_at\s+FROM\s+starter_packs\s+sp\b/i,
+        ],
+        ['user_lists', /\bAS\s+latest_created_at\s+FROM\s+user_lists\s+ul\b/i],
+      ];
+
+      for (const [tableName, pattern] of expectedSingleTablePatterns) {
+        const matched = sitemapIndexBatch.filter((q) => pattern.test(q.sql));
+        assert.equal(
+          matched.length,
+          1,
+          `Expected /sitemap.xml to scan ${tableName} exactly once, got ${matched.length}`,
+        );
+        assert.ok(
+          matched[0].sql.includes('COUNT(*) AS total'),
+          `Expected ${tableName} aggregate in /sitemap.xml to compute COUNT(*) AS total`,
+        );
+        assert.ok(
+          matched[0].sql.includes('MAX('),
+          `Expected ${tableName} aggregate in /sitemap.xml to compute MAX(...)`,
+        );
+      }
+
+      // 2. /sitemap-static.xml must execute 0 COUNT(*) statements and use ORDER BY ... DESC LIMIT 1 on existing indexes
+      assert.equal(
+        sitemapStaticBatch.length,
+        7,
+        `Expected /sitemap-static.xml DB.batch to contain 7 short-circuit statements, got ${sitemapStaticBatch.length}`,
+      );
+
+      const explain = (sql: string, params: unknown[]): string =>
+        memDb
+          .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+          .all(...params)
+          .map((row) => String(row.detail ?? ''))
+          .join('\n');
+
+      const expectedStaticIndexes = [
+        'idx_posts_visibility_updated_at',
+        'idx_posts_visibility_created_at',
+        'idx_users_sitemap_indexable_updated_at',
+        'idx_users_sitemap_indexable_created_at',
+        'idx_topic_stats_updated_at',
+        'idx_starter_packs_updated_created_id',
+        'idx_user_lists_visibility_updated_created_id',
+      ];
+
+      for (let i = 0; i < sitemapStaticBatch.length; i += 1) {
+        const stmt = sitemapStaticBatch[i];
+        const expectedIndex = expectedStaticIndexes[i];
+        assert.ok(
+          !/\bCOUNT\s*\(/i.test(stmt.sql),
+          `Expected /sitemap-static.xml statement #${i + 1} not to execute COUNT(*), got:\n${stmt.sql}`,
+        );
+        assert.ok(
+          /\bORDER\s+BY\b[\s\S]+\bDESC\b[\s\S]+\bLIMIT\s+1\b/i.test(stmt.sql),
+          `Expected /sitemap-static.xml statement #${i + 1} to use ORDER BY ... DESC LIMIT 1, got:\n${stmt.sql}`,
+        );
+
+        const plan = explain(stmt.sql, stmt.params);
+        assert.ok(
+          plan.includes(expectedIndex),
+          `Expected /sitemap-static.xml statement #${i + 1} to hit ${expectedIndex}, got:\n${plan}`,
+        );
+        assert.ok(
+          !/USE TEMP B-TREE FOR ORDER BY/i.test(plan),
+          `Expected /sitemap-static.xml statement #${i + 1} to avoid TEMP B-TREE sort, got:\n${plan}`,
+        );
+      }
+    } finally {
+      memDb.close();
+    }
+  });
+
+  it('produces byte-identical /sitemap.xml and /sitemap-static.xml across privacy, noindex, hidden, empty, and mixed timestamp boundaries', async () => {
+    const memDb = await openFullMigratedMemoryDb();
+    try {
+      const clearAll = () => {
+        memDb.exec(`
+          DELETE FROM user_list_members;
+          DELETE FROM user_lists;
+          DELETE FROM starter_pack_members;
+          DELETE FROM starter_packs;
+          DELETE FROM post_tags;
+          DELETE FROM topic_stats;
+          DELETE FROM posts;
+          DELETE FROM users;
+        `);
+      };
+
+      const { db } = createSqliteD1Adapter(memDb);
+
+      // Scenario 1: Completely empty database -> only /sitemap-static.xml, no /starter-packs, no lastmod
+      clearAll();
+      const emptyIndexRes = await app.fetch(
+        new Request('https://boundary.example.com/sitemap.xml'),
+        { DB: db } as never,
+      );
+      assert.equal(emptyIndexRes.status, 200);
+      assert.equal(
+        await emptyIndexRes.text(),
+        buildSitemapIndexXml([
+          { loc: 'https://boundary.example.com/sitemap-static.xml' },
+        ]),
+      );
+
+      const emptyStaticRes = await app.fetch(
+        new Request('https://boundary.example.com/sitemap-static.xml'),
+        { DB: db } as never,
+      );
+      assert.equal(emptyStaticRes.status, 200);
+      assert.equal(
+        await emptyStaticRes.text(),
+        buildSitemapXml([
+          { loc: 'https://boundary.example.com/' },
+          { loc: 'https://boundary.example.com/topics' },
+        ]),
+      );
+
+      // Scenario 2: Rich boundary dataset where the newest records on every table are non-indexable,
+      // forcing ORDER BY ... DESC LIMIT 1 to skip non-indexable rows and match MAX(...) exactly.
+      memDb.exec(`
+        INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, noindex, hide_from_logged_out, posts_count, created_at, updated_at) VALUES
+          ('u_pub_1', 'u1@example.com', 'Pub1', 's1', 'active', 0, 0, 0, 3, '2026-09-05T10:00:00.000Z', '2026-09-02T10:00:00.000Z'),
+          ('u_pub_2', 'u2@example.com', 'Pub2', 's2', 'active', 0, 0, 0, 1, '2026-09-01T10:00:00.000Z', '2026-09-04T10:00:00.000Z'),
+          ('u_private', 'up@example.com', 'Priv', 'sp', 'active', 1, 0, 0, 5, '2026-09-20T10:00:00.000Z', '2026-09-20T10:00:00.000Z'),
+          ('u_noindex', 'un@example.com', 'NoIdx', 'sn', 'active', 0, 1, 0, 5, '2026-09-21T10:00:00.000Z', '2026-09-21T10:00:00.000Z'),
+          ('u_hidden', 'uh@example.com', 'Hidden', 'sh', 'active', 0, 0, 1, 5, '2026-09-22T10:00:00.000Z', '2026-09-22T10:00:00.000Z'),
+          ('u_banned', 'ub@example.com', 'Banned', 'sb', 'suspended', 0, 0, 0, 5, '2026-09-23T10:00:00.000Z', '2026-09-23T10:00:00.000Z'),
+          ('u_no_pub_post', 'u0@example.com', 'NoPub', 's0', 'active', 0, 0, 0, 2, '2026-09-24T10:00:00.000Z', '2026-09-24T10:00:00.000Z');
+
+        INSERT INTO posts (id, author_id, content, visibility, created_at, updated_at) VALUES
+          ('p_pub_1', 'u_pub_1', 'Public post 1', 'public', '2026-09-06T08:00:00.000Z', ''),
+          ('p_pub_2', 'u_pub_2', 'Public post 2', 'public', '2026-09-03T08:00:00.000Z', '2026-09-07T08:00:00.000Z'),
+          ('p_unlisted', 'u_pub_1', 'Unlisted newest', 'unlisted', '2026-09-25T08:00:00.000Z', '2026-09-25T08:00:00.000Z'),
+          ('p_noindex', 'u_noindex', 'Noindex newest', 'public', '2026-09-26T08:00:00.000Z', '2026-09-26T08:00:00.000Z'),
+          ('p_hidden', 'u_hidden', 'Hidden newest', 'public', '2026-09-27T08:00:00.000Z', '2026-09-27T08:00:00.000Z'),
+          ('p_only_followers', 'u_no_pub_post', 'Followers only', 'followers', '2026-09-28T08:00:00.000Z', '2026-09-28T08:00:00.000Z');
+
+        INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at) VALUES
+          ('AI', 5, 100, '2026-09-08T09:00:00.000Z'),
+          ('HiddenTopic', 10, 200, '2026-09-29T09:00:00.000Z'),
+          ('ThinTopic', 1, 50, '2026-09-28T09:00:00.000Z');
+
+        INSERT INTO post_tags (post_id, tag, post_created_at) VALUES
+          ('p_pub_1', 'AI', '2026-09-06T08:00:00.000Z'),
+          ('p_hidden', 'HiddenTopic', '2026-09-27T08:00:00.000Z'),
+          ('p_pub_2', 'ThinTopic', '2026-09-03T08:00:00.000Z');
+
+        INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at) VALUES
+          ('sp_empty', 'u_pub_1', 'Empty Pack', '', '2026-09-28T10:00:00.000Z', '2026-09-28T10:00:00.000Z'),
+          ('sp_hidden_owner', 'u_hidden', 'Hidden Owner Pack', '', '2026-09-29T10:00:00.000Z', '2026-09-29T10:00:00.000Z'),
+          ('sp_valid', 'u_pub_1', 'Valid Pack', '', '2026-09-09T10:00:00.000Z', '2026-09-09T10:00:00.000Z');
+
+        INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES
+          ('sp_hidden_owner', 'u_pub_2', '2026-09-29T10:00:00.000Z'),
+          ('sp_valid', 'u_pub_2', '2026-09-09T10:00:00.000Z');
+
+        INSERT INTO user_lists (id, owner_id, name, description, visibility, created_at, updated_at) VALUES
+          ('ul_private', 'u_pub_1', 'Private List', '', 'private', '2026-09-29T11:00:00.000Z', '2026-09-29T11:00:00.000Z'),
+          ('ul_empty', 'u_pub_1', 'Empty List', '', 'public', '2026-09-28T11:00:00.000Z', '2026-09-28T11:00:00.000Z'),
+          ('ul_valid', 'u_pub_1', 'Valid List', '', 'public', '2026-09-10T11:00:00.000Z', '2026-09-10T11:00:00.000Z');
+
+        INSERT INTO user_list_members (list_id, member_user_id, added_at) VALUES
+          ('ul_private', 'u_pub_2', '2026-09-29T11:00:00.000Z'),
+          ('ul_valid', 'u_pub_2', '2026-09-10T11:00:00.000Z');
+      `);
+
+      const boundaryIndexRes = await app.fetch(
+        new Request('https://boundary.example.com/sitemap.xml'),
+        { DB: db } as never,
+      );
+      assert.equal(boundaryIndexRes.status, 200);
+      assert.equal(
+        await boundaryIndexRes.text(),
+        buildSitemapIndexXml([
+          {
+            loc: 'https://boundary.example.com/sitemap-static.xml',
+            lastmod: '2026-09-10T11:00:00.000Z',
+          },
+          {
+            loc: 'https://boundary.example.com/sitemap-topics.xml',
+            lastmod: '2026-09-08T09:00:00.000Z',
+          },
+          {
+            loc: 'https://boundary.example.com/sitemap-starter-packs-1.xml',
+            lastmod: '2026-09-09T10:00:00.000Z',
+          },
+          {
+            loc: 'https://boundary.example.com/sitemap-lists-1.xml',
+            lastmod: '2026-09-10T11:00:00.000Z',
+          },
+          {
+            loc: 'https://boundary.example.com/sitemap-users-1.xml',
+            lastmod: '2026-09-07T08:00:00.000Z',
+          },
+          {
+            loc: 'https://boundary.example.com/sitemap-posts-1.xml',
+            lastmod: '2026-09-07T08:00:00.000Z',
+          },
+        ]),
+      );
+
+      const boundaryStaticRes = await app.fetch(
+        new Request('https://boundary.example.com/sitemap-static.xml'),
+        { DB: db } as never,
+      );
+      assert.equal(boundaryStaticRes.status, 200);
+      assert.equal(
+        await boundaryStaticRes.text(),
+        buildSitemapXml([
+          {
+            loc: 'https://boundary.example.com/',
+            lastmod: '2026-09-10T11:00:00.000Z',
+          },
+          {
+            loc: 'https://boundary.example.com/topics',
+            lastmod: '2026-09-08T09:00:00.000Z',
+          },
+          {
+            loc: 'https://boundary.example.com/starter-packs',
+            lastmod: '2026-09-09T10:00:00.000Z',
+          },
+        ]),
+      );
+
+      // Scenario 3: Removing the only active member from sp_valid must omit /starter-packs from /sitemap-static.xml
+      memDb.exec(
+        "DELETE FROM starter_pack_members WHERE pack_id = 'sp_valid';",
+      );
+      const noPackStaticRes = await app.fetch(
+        new Request('https://boundary.example.com/sitemap-static.xml'),
+        { DB: db } as never,
+      );
+      assert.equal(noPackStaticRes.status, 200);
+      assert.equal(
+        await noPackStaticRes.text(),
+        buildSitemapXml([
+          {
+            loc: 'https://boundary.example.com/',
+            lastmod: '2026-09-10T11:00:00.000Z',
+          },
+          {
+            loc: 'https://boundary.example.com/topics',
+            lastmod: '2026-09-08T09:00:00.000Z',
+          },
+        ]),
+      );
     } finally {
       memDb.close();
     }
