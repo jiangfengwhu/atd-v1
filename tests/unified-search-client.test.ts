@@ -10,11 +10,11 @@ import {
   type NotificationListItemProps,
   NotificationsView,
 } from '@/components/NotificationsView';
+import { PostCard } from '@/components/PostCard';
 import {
   SearchAllPostsSection,
   SearchAllSectionHeader,
   SearchListCard,
-  SearchPostSummaryCard,
   SearchResultsView,
   SearchStarterPackCard,
   SearchTopicCard,
@@ -249,10 +249,11 @@ test('isLatestActiveRequest guards stale debounced entity suggestion responses',
 });
 
 describe('SearchResultsView & NotificationsView React.memo isolation and interaction regressions', () => {
-  it('wraps SearchResultsView, all search entity cards, NotificationsView, and NotificationListItem with React.memo', () => {
+  it('wraps SearchResultsView, PostCard, SearchAllPostsSection, all search entity cards, NotificationsView, and NotificationListItem with React.memo', () => {
     const memoComponents: Array<[string, unknown]> = [
       ['SearchResultsView', SearchResultsView],
-      ['SearchPostSummaryCard', SearchPostSummaryCard],
+      ['PostCard', PostCard],
+      ['SearchAllPostsSection', SearchAllPostsSection],
       ['SearchUserCard', SearchUserCard],
       ['SearchTopicCard', SearchTopicCard],
       ['SearchListCard', SearchListCard],
@@ -298,33 +299,37 @@ describe('SearchResultsView & NotificationsView React.memo isolation and interac
     );
   });
 
-  it('isolates SearchPostSummaryCard, SearchUserCard, SearchTopicCard, SearchListCard, and SearchStarterPackCard renders via shallow prop equality', () => {
+  it('isolates PostCard, SearchUserCard, SearchTopicCard, SearchListCard, and SearchStarterPackCard renders via shallow prop equality', () => {
     const posts = [
       makeSamplePost('p1'),
       makeSamplePost('p2'),
       makeSamplePost('p3'),
     ];
     const onOpenPost = () => {};
+    const onToggleLike = () => {};
     const onOpenUserProfile = () => {};
     const onOpenTopic = () => {};
+    const onSelectTag = () => {};
     const onToggleFollowUser = () => {};
     const onToggleTopicFollow = () => {};
     const onOpenCuratedList = () => {};
     const onToggleListSubscription = () => {};
     const onOpenStarterPack = () => {};
 
-    // Simulate unrelated parent state change: all SearchPostSummaryCard props remain identical -> 0 re-renders
+    // Simulate unrelated parent state change: all PostCard props remain identical -> 0 re-renders
     const prevPostProps = posts.map((post) => ({
       post,
-      onOpenPost,
-      onOpenUserProfile,
-      onOpenTopic,
+      onOpen: onOpenPost,
+      onToggleLike,
+      onOpenAuthor: onOpenUserProfile,
+      onSelectTag,
     }));
     const nextPostProps = posts.map((post) => ({
       post,
-      onOpenPost,
-      onOpenUserProfile,
-      onOpenTopic,
+      onOpen: onOpenPost,
+      onToggleLike,
+      onOpenAuthor: onOpenUserProfile,
+      onSelectTag,
     }));
     let postRerenders = 0;
     for (let i = 0; i < posts.length; i += 1) {
@@ -336,9 +341,9 @@ describe('SearchResultsView & NotificationsView React.memo isolation and interac
 
     // Verify SSR markup for all memoized search entity cards
     const postHtml = renderToStaticMarkup(
-      React.createElement(SearchPostSummaryCard, prevPostProps[0]),
+      React.createElement(PostCard, prevPostProps[0]),
     );
-    assert.match(postHtml, /data-testid="search-post-card-p1"/);
+    assert.match(postHtml, /data-testid="post-card-action-bar"/);
     assert.match(postHtml, /搜索结果测试动态 p1/);
 
     const sampleUser: UnifiedSearchUserItem = {
@@ -1140,5 +1145,300 @@ describe('Search state machine: operators, partial posts error, criteria-scoped 
       false,
     );
     assert.equal(getVisibleSectionCounts(state.scopedCounts, key).users, 3);
+  });
+});
+
+describe('SearchResultsView PostCard reuse & local/cross-view interaction sync', () => {
+  it('removes SearchPostSummaryCard dead code and reuses standard PostCard in both All and Posts tabs', () => {
+    const searchViewSource = fs.readFileSync(
+      path.join(repoRoot, 'client/src/components/SearchResultsView.tsx'),
+      'utf8',
+    );
+    assert.doesNotMatch(
+      searchViewSource,
+      /SearchPostSummaryCard/,
+      'SearchPostSummaryCard dead code must be removed from SearchResultsView.tsx',
+    );
+    assert.doesNotMatch(
+      searchViewSource,
+      /alt="动态配图"/,
+      'SearchResultsView.tsx must not hardcode alt="动态配图"',
+    );
+    assert.match(
+      searchViewSource,
+      /import \{ PostCard \} from '@\/components\/PostCard';/,
+    );
+    const postCardRenderMatches = searchViewSource.match(/<PostCard\b/g) ?? [];
+    assert.equal(
+      postCardRenderMatches.length,
+      2,
+      'Both SearchAllPostsSection (all tab) and posts tab must render standard PostCard',
+    );
+  });
+
+  it('wires full interaction, safety, and cross-view sync props from CommunityPage to SearchResultsView', () => {
+    const communitySource = fs.readFileSync(
+      path.join(repoRoot, 'client/src/pages/CommunityPage.tsx'),
+      'utf8',
+    );
+    const searchViewBlockMatch = communitySource.match(
+      /<SearchResultsView[\s\S]*?\/>/,
+    );
+    assert.ok(
+      searchViewBlockMatch,
+      'CommunityPage must render SearchResultsView',
+    );
+    const jsx = searchViewBlockMatch[0];
+
+    const requiredStableProps = [
+      'currentUser={user}',
+      'preferredLanguages={activePreferredLanguages}',
+      'hiddenPostIds={hiddenPostIds}',
+      'pendingHidePostIds={pendingHidePostIds}',
+      'shareSync={shareSync}',
+      'postSync={postSync}',
+      'deletedPostSync={deletedPostSync}',
+      'onReplyPost={handleRequestReplyPost}',
+      'onManageBookmarkCollections={',
+      'handleManageBookmarkCollections',
+      'onQuotePost={handleRequestQuotePost}',
+      'onDetachQuote={handleDetachQuote}',
+      'onRestoreQuote={handleRestoreQuote}',
+      'onShareViaDm={handleRequestShareViaDm}',
+      'onPostShared={handlePostSharedCount}',
+      'onLikeChanged={handlePostLikeChanged}',
+      'onBookmarkChanged={handlePostBookmarkChanged}',
+      'onRepostChanged={handlePostRepostChanged}',
+      'onPollUpdated={handlePollUpdated}',
+      'onAddAuthorToList={handleAddAuthorToList}',
+      'onToggleMuteThread={handleToggleMuteThread}',
+      'onHidePost={handleHidePost}',
+      'onUnhidePost={handleUnhidePost}',
+      'onMuteAuthor={handleMuteAuthor}',
+      'onBlockAuthor={handleBlockAuthor}',
+      'onReportPost={handleReportPost}',
+      'onEditPost={handleEditPost}',
+      'onDeleteAndRedraftPost={handleDeleteAndRedraftPost}',
+      'onDeletePost={handleDeletePost}',
+      'onTogglePin={handleTogglePin}',
+      'onViewHistory={handleViewHistory}',
+      'onRequireAuth={requireAuthThen}',
+    ];
+    for (const token of requiredStableProps) {
+      assert.ok(
+        jsx.includes(token),
+        `SearchResultsView in CommunityPage.tsx must pass ${token}`,
+      );
+    }
+    assert.doesNotMatch(
+      jsx,
+      /=\{\([^)]*\)\s*=>/,
+      'SearchResultsView must not receive inline arrow function props',
+    );
+  });
+
+  it('renders PostCard with CW banner, sensitive multi-image real alt text, muted-word filter, quoted post, and interactive action bar in SearchAllPostsSection', () => {
+    const cwPost: PostItem = {
+      ...makeSamplePost('cw-1'),
+      content: '剧透正文内容，默认应被折叠隐藏',
+      contentWarning: '剧透警告：结局讨论',
+    };
+    const sensitiveMediaPost: PostItem = {
+      ...makeSamplePost('media-1'),
+      content: '敏感多图动态',
+      isSensitive: true,
+      images: [
+        {
+          url: 'https://example.com/photo-1.jpg',
+          alt: '傍晚港口灯塔实拍',
+          focus: { x: 0.5, y: 0.5 },
+        },
+        {
+          url: 'https://example.com/photo-2.jpg',
+          alt: '海面日落远景',
+          focus: { x: 0.3, y: 0.7 },
+        },
+      ],
+    };
+    const mutedWordPost: PostItem = {
+      ...makeSamplePost('muted-1'),
+      content: '包含屏蔽关键词的正文',
+      filteredBy: [
+        {
+          ruleId: 'rule-1',
+          keyword: '屏蔽词测试',
+          action: 'warn',
+        },
+      ],
+    };
+    const quotedPostItem: PostItem = {
+      ...makeSamplePost('quote-1'),
+      content: '转发并点评这条动态',
+      quotedPost: {
+        id: 'orig-1',
+        unavailable: false,
+        content: '被引用动态的原始内容',
+        imageUrl: '',
+        images: [],
+        createdAt: '2026-12-26T08:00:00.000Z',
+        author: {
+          id: 'orig-author',
+          nickname: '原作者',
+          avatarSeed: 'orig-seed',
+          avatarUrl: '',
+          isOfficial: false,
+        },
+      },
+    };
+
+    const noop = () => {};
+    const html = renderToStaticMarkup(
+      React.createElement(SearchAllPostsSection, {
+        section: {
+          items: [cwPost, sensitiveMediaPost, mutedWordPost, quotedPostItem],
+          total: 4,
+          hasMore: false,
+        },
+        currentUserId: 'viewer-1',
+        onSelectPostsTab: noop,
+        onRetrySearch: noop,
+        onOpenPost: noop,
+        onOpenUserProfile: noop,
+        onOpenTopic: noop,
+        onReplyPost: noop,
+        onToggleLike: noop,
+        onToggleBookmark: noop,
+        onManageBookmarkCollections: noop,
+        onToggleRepost: noop,
+        onQuotePost: noop,
+        onShareViaDm: noop,
+        onRequireAuth: noop,
+        onToast: noop,
+      }),
+    );
+
+    // 1. CW banner shown and body collapsed by default
+    assert.match(html, /剧透警告：结局讨论/);
+    assert.doesNotMatch(html, /剧透正文内容，默认应被折叠隐藏/);
+
+    // 2. Sensitive media blur overlay + real alt text, no hardcoded alt="动态配图"
+    assert.match(html, /傍晚港口灯塔实拍/);
+    assert.match(html, /海面日落远景/);
+    assert.doesNotMatch(html, /alt="动态配图"/);
+    assert.match(html, /敏感内容/);
+
+    // 3. Muted word warning banner
+    assert.match(html, /已命中屏蔽词「屏蔽词测试」/);
+    assert.doesNotMatch(html, /包含屏蔽关键词的正文/);
+
+    // 4. Quoted post rendered
+    assert.match(html, /被引用动态的原始内容/);
+
+    // 5. Standard interactive PostCard action bar rendered
+    assert.match(html, /data-testid="post-card-action-bar"/);
+  });
+
+  it('updates and removes posts locally in searchResultsReducer while preserving untouched item references', () => {
+    const p1 = makeSamplePost('p1');
+    const p2 = makeSamplePost('p2');
+    const p3: PostItem = {
+      ...makeSamplePost('p3'),
+      author: {
+        ...makeSamplePost('p3').author,
+        id: 'blocked-author',
+        nickname: '被拉黑作者',
+      },
+    };
+    const key = buildSearchCriteriaKey({ query: 'react' });
+
+    let state = searchResultsReducer(INITIAL_SEARCH_RESULTS_STATE, {
+      type: 'PRIMARY_ALL_SUCCESS',
+      criteriaKey: key,
+      data: makeEmptyAllResponse({
+        posts: { items: [p1, p2, p3], total: 3, hasMore: false },
+      }),
+    });
+    state = searchResultsReducer(state, {
+      type: 'PRIMARY_SINGLE_SUCCESS',
+      criteriaKey: key,
+      tab: 'posts',
+      data: {
+        query: 'react',
+        type: 'posts',
+        items: [p1, p2, p3],
+        total: 3,
+        hasMore: false,
+        limit: 20,
+        offset: 0,
+      },
+    });
+
+    // 1. PATCH_POST updates only p1 in both allData and singleItems, keeping p2/p3 references identical
+    const afterLike = searchResultsReducer(state, {
+      type: 'PATCH_POST',
+      activeTab: 'posts',
+      postId: 'p1',
+      patch: { likedByMe: true, likesCount: 5 },
+    });
+    assert.equal(afterLike.allData?.sections.posts.items[0].likedByMe, true);
+    assert.equal(afterLike.allData?.sections.posts.items[0].likesCount, 5);
+    assert.equal(afterLike.allData?.sections.posts.items[1], p2);
+    assert.equal((afterLike.singleItems as PostItem[])[0].likedByMe, true);
+    assert.equal((afterLike.singleItems as PostItem[])[1], p2);
+
+    // 2. APPLY_POST_SYNC updates commentsCount and quotedPost
+    const afterSync = searchResultsReducer(afterLike, {
+      type: 'APPLY_POST_SYNC',
+      activeTab: 'posts',
+      postId: 'p2',
+      patch: { commentsCount: 9 },
+    });
+    assert.equal((afterSync.singleItems as PostItem[])[1].commentsCount, 9);
+    assert.equal(afterSync.allData?.sections.posts.items[1].commentsCount, 9);
+
+    // 3. APPLY_THREAD_MUTE updates isThreadMuted on matching thread root
+    const afterThreadMute = searchResultsReducer(afterSync, {
+      type: 'APPLY_THREAD_MUTE',
+      activeTab: 'posts',
+      rootPostId: 'p1',
+      isThreadMuted: true,
+    });
+    assert.equal(
+      (afterThreadMute.singleItems as PostItem[])[0].isThreadMuted,
+      true,
+    );
+    assert.equal(
+      afterThreadMute.allData?.sections.posts.items[0].isThreadMuted,
+      true,
+    );
+
+    // 4. REMOVE_POSTS_BY_SAFETY_USER removes p3 and decrements counts once
+    const afterBlock = searchResultsReducer(afterThreadMute, {
+      type: 'REMOVE_POSTS_BY_SAFETY_USER',
+      activeTab: 'posts',
+      userId: 'blocked-author',
+    });
+    assert.equal((afterBlock.singleItems as PostItem[]).length, 2);
+    assert.equal(afterBlock.allData?.sections.posts.items.length, 2);
+    assert.equal(afterBlock.singleTotal, 2);
+    assert.equal(afterBlock.allData?.sections.posts.total, 2);
+    assert.equal(afterBlock.scopedCounts.counts.posts, 2);
+
+    // 5. REMOVE_POST removes p2 and decrements counts once
+    const afterDelete = searchResultsReducer(afterBlock, {
+      type: 'REMOVE_POST',
+      activeTab: 'posts',
+      postId: 'p2',
+    });
+    assert.deepEqual(
+      (afterDelete.singleItems as PostItem[]).map((p) => p.id),
+      ['p1'],
+    );
+    assert.deepEqual(
+      afterDelete.allData?.sections.posts.items.map((p) => p.id),
+      ['p1'],
+    );
+    assert.equal(afterDelete.singleTotal, 1);
+    assert.equal(afterDelete.scopedCounts.counts.posts, 1);
   });
 });

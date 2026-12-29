@@ -1,5 +1,15 @@
-import type { UserListItem } from '@/lib/api';
+import type { PostItem, UserListItem } from '@/lib/api';
+import {
+  applyPostSyncToList,
+  type PostSyncPatch,
+  type PostSyncPinContext,
+  patchPostInList,
+} from '@/lib/postSync';
 import type { FeedSort, SearchTab } from '@/lib/routes';
+import {
+  applyThreadMuteStateToPosts,
+  filterPostsExcludingSafetyUser,
+} from '@/lib/safetySync';
 import type {
   UnifiedSearchAllResponse,
   UnifiedSearchSingleResponse,
@@ -309,6 +319,35 @@ export type SearchResultsAction =
       type: 'PATCH_LIST';
       activeTab: SearchTab;
       patch: (list: UserListItem) => UserListItem;
+    }
+  | {
+      type: 'PATCH_POST';
+      activeTab: SearchTab;
+      postId: string;
+      patch: Partial<PostItem>;
+    }
+  | {
+      type: 'APPLY_POST_SYNC';
+      activeTab: SearchTab;
+      postId: string;
+      patch: PostSyncPatch;
+      pinContext?: PostSyncPinContext;
+    }
+  | {
+      type: 'APPLY_THREAD_MUTE';
+      activeTab: SearchTab;
+      rootPostId: string;
+      isThreadMuted: boolean;
+    }
+  | {
+      type: 'REMOVE_POST';
+      activeTab: SearchTab;
+      postId: string;
+    }
+  | {
+      type: 'REMOVE_POSTS_BY_SAFETY_USER';
+      activeTab: SearchTab;
+      userId: string;
     };
 
 export function searchResultsReducer(
@@ -446,6 +485,282 @@ export function searchResultsReducer(
             ? (state.singleItems as UserListItem[]).map(action.patch)
             : state.singleItems,
       };
+
+    case 'PATCH_POST': {
+      const nextAllPosts = state.allData
+        ? patchPostInList(
+            state.allData.sections.posts.items,
+            action.postId,
+            action.patch,
+          )
+        : null;
+      const allChanged = Boolean(
+        state.allData &&
+          nextAllPosts &&
+          nextAllPosts !== state.allData.sections.posts.items,
+      );
+      const nextSinglePosts =
+        action.activeTab === 'posts'
+          ? patchPostInList(
+              state.singleItems as PostItem[],
+              action.postId,
+              action.patch,
+            )
+          : state.singleItems;
+      const singleChanged = nextSinglePosts !== state.singleItems;
+      if (!allChanged && !singleChanged) {
+        return state;
+      }
+      return {
+        ...state,
+        allData:
+          allChanged && state.allData && nextAllPosts
+            ? {
+                ...state.allData,
+                sections: {
+                  ...state.allData.sections,
+                  posts: {
+                    ...state.allData.sections.posts,
+                    items: nextAllPosts,
+                  },
+                },
+              }
+            : state.allData,
+        singleItems: nextSinglePosts,
+      };
+    }
+
+    case 'APPLY_POST_SYNC': {
+      const nextAllPosts = state.allData
+        ? applyPostSyncToList(
+            state.allData.sections.posts.items,
+            action.postId,
+            action.patch,
+            action.pinContext,
+          )
+        : null;
+      const allChanged = Boolean(
+        state.allData &&
+          nextAllPosts &&
+          nextAllPosts !== state.allData.sections.posts.items,
+      );
+      const nextSinglePosts =
+        action.activeTab === 'posts'
+          ? applyPostSyncToList(
+              state.singleItems as PostItem[],
+              action.postId,
+              action.patch,
+              action.pinContext,
+            )
+          : state.singleItems;
+      const singleChanged = nextSinglePosts !== state.singleItems;
+      if (!allChanged && !singleChanged) {
+        return state;
+      }
+      return {
+        ...state,
+        allData:
+          allChanged && state.allData && nextAllPosts
+            ? {
+                ...state.allData,
+                sections: {
+                  ...state.allData.sections,
+                  posts: {
+                    ...state.allData.sections.posts,
+                    items: nextAllPosts,
+                  },
+                },
+              }
+            : state.allData,
+        singleItems: nextSinglePosts,
+      };
+    }
+
+    case 'APPLY_THREAD_MUTE': {
+      const nextAllPosts = state.allData
+        ? applyThreadMuteStateToPosts(
+            state.allData.sections.posts.items,
+            action.rootPostId,
+            action.isThreadMuted,
+          )
+        : null;
+      const allChanged = Boolean(
+        state.allData &&
+          nextAllPosts &&
+          nextAllPosts !== state.allData.sections.posts.items,
+      );
+      const nextSinglePosts =
+        action.activeTab === 'posts'
+          ? applyThreadMuteStateToPosts(
+              state.singleItems as PostItem[],
+              action.rootPostId,
+              action.isThreadMuted,
+            )
+          : state.singleItems;
+      const singleChanged = nextSinglePosts !== state.singleItems;
+      if (!allChanged && !singleChanged) {
+        return state;
+      }
+      return {
+        ...state,
+        allData:
+          allChanged && state.allData && nextAllPosts
+            ? {
+                ...state.allData,
+                sections: {
+                  ...state.allData.sections,
+                  posts: {
+                    ...state.allData.sections.posts,
+                    items: nextAllPosts,
+                  },
+                },
+              }
+            : state.allData,
+        singleItems: nextSinglePosts,
+      };
+    }
+
+    case 'REMOVE_POST': {
+      const prevAllPosts = state.allData?.sections.posts.items ?? null;
+      const nextAllPosts = prevAllPosts
+        ? prevAllPosts.filter((post) => post.id !== action.postId)
+        : null;
+      const allRemoved =
+        prevAllPosts && nextAllPosts
+          ? prevAllPosts.length - nextAllPosts.length
+          : 0;
+
+      const prevSinglePosts =
+        action.activeTab === 'posts' ? (state.singleItems as PostItem[]) : null;
+      const nextSinglePosts = prevSinglePosts
+        ? prevSinglePosts.filter((post) => post.id !== action.postId)
+        : null;
+      const singleRemoved =
+        prevSinglePosts && nextSinglePosts
+          ? prevSinglePosts.length - nextSinglePosts.length
+          : 0;
+
+      if (allRemoved === 0 && singleRemoved === 0) {
+        return state;
+      }
+
+      const activeRemoved =
+        action.activeTab === 'posts' ? singleRemoved : allRemoved;
+      const nextScopedCounts =
+        activeRemoved > 0 && state.scopedCounts.counts.posts !== undefined
+          ? {
+              ...state.scopedCounts,
+              counts: {
+                ...state.scopedCounts.counts,
+                posts: Math.max(
+                  0,
+                  state.scopedCounts.counts.posts - activeRemoved,
+                ),
+              },
+            }
+          : state.scopedCounts;
+
+      return {
+        ...state,
+        allData:
+          allRemoved > 0 && state.allData && nextAllPosts
+            ? {
+                ...state.allData,
+                sections: {
+                  ...state.allData.sections,
+                  posts: {
+                    ...state.allData.sections.posts,
+                    items: nextAllPosts,
+                    total: Math.max(
+                      0,
+                      state.allData.sections.posts.total - allRemoved,
+                    ),
+                  },
+                },
+              }
+            : state.allData,
+        singleItems:
+          singleRemoved > 0 && nextSinglePosts
+            ? nextSinglePosts
+            : state.singleItems,
+        singleTotal:
+          singleRemoved > 0
+            ? Math.max(0, state.singleTotal - singleRemoved)
+            : state.singleTotal,
+        scopedCounts: nextScopedCounts,
+      };
+    }
+
+    case 'REMOVE_POSTS_BY_SAFETY_USER': {
+      const prevAllPosts = state.allData?.sections.posts.items ?? null;
+      const nextAllPosts = prevAllPosts
+        ? filterPostsExcludingSafetyUser(prevAllPosts, action.userId)
+        : null;
+      const allRemoved =
+        prevAllPosts && nextAllPosts
+          ? prevAllPosts.length - nextAllPosts.length
+          : 0;
+
+      const prevSinglePosts =
+        action.activeTab === 'posts' ? (state.singleItems as PostItem[]) : null;
+      const nextSinglePosts = prevSinglePosts
+        ? filterPostsExcludingSafetyUser(prevSinglePosts, action.userId)
+        : null;
+      const singleRemoved =
+        prevSinglePosts && nextSinglePosts
+          ? prevSinglePosts.length - nextSinglePosts.length
+          : 0;
+
+      if (allRemoved === 0 && singleRemoved === 0) {
+        return state;
+      }
+
+      const activeRemoved =
+        action.activeTab === 'posts' ? singleRemoved : allRemoved;
+      const nextScopedCounts =
+        activeRemoved > 0 && state.scopedCounts.counts.posts !== undefined
+          ? {
+              ...state.scopedCounts,
+              counts: {
+                ...state.scopedCounts.counts,
+                posts: Math.max(
+                  0,
+                  state.scopedCounts.counts.posts - activeRemoved,
+                ),
+              },
+            }
+          : state.scopedCounts;
+
+      return {
+        ...state,
+        allData:
+          allRemoved > 0 && state.allData && nextAllPosts
+            ? {
+                ...state.allData,
+                sections: {
+                  ...state.allData.sections,
+                  posts: {
+                    ...state.allData.sections.posts,
+                    items: nextAllPosts,
+                    total: Math.max(
+                      0,
+                      state.allData.sections.posts.total - allRemoved,
+                    ),
+                  },
+                },
+              }
+            : state.allData,
+        singleItems:
+          singleRemoved > 0 && nextSinglePosts
+            ? nextSinglePosts
+            : state.singleItems,
+        singleTotal:
+          singleRemoved > 0
+            ? Math.max(0, state.singleTotal - singleRemoved)
+            : state.singleTotal,
+        scopedCounts: nextScopedCounts,
+      };
+    }
   }
 }
 
