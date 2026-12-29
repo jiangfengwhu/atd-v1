@@ -391,7 +391,8 @@ const PostImageTile = React.memo(function PostImageTile({
 export interface PostImagesGridProps {
   images: PostImageItem[];
   fallbackAlt: string;
-  variant: 'card' | 'detail';
+  variant: 'card' | 'detail' | 'compact';
+  className?: string;
   isSensitive?: boolean;
   mediaDisplayMode?: MediaDisplayMode;
   isPriorityLcp?: boolean;
@@ -402,6 +403,7 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
   images,
   fallbackAlt,
   variant,
+  className,
   isSensitive = false,
   mediaDisplayMode,
   isPriorityLcp = false,
@@ -620,7 +622,9 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
           0,
           variant === 'detail'
             ? 'w-full aspect-[16/10] max-h-[560px]'
-            : 'w-full aspect-[16/10] max-h-[400px]',
+            : variant === 'compact'
+              ? 'w-full aspect-[16/10] max-h-[240px]'
+              : 'w-full aspect-[16/10] max-h-[400px]',
           variant === 'detail'
             ? 'h-full w-full object-contain'
             : 'h-full w-full object-cover',
@@ -642,7 +646,9 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
             idx,
             variant === 'detail'
               ? 'aspect-[4/3] max-h-[360px]'
-              : 'aspect-[4/3] max-h-[260px]',
+              : variant === 'compact'
+                ? 'aspect-[4/3] max-h-[160px]'
+                : 'aspect-[4/3] max-h-[260px]',
             'h-full w-full object-cover',
           ),
         )}
@@ -655,7 +661,9 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
           'grid grid-cols-2 grid-rows-2 gap-1 overflow-hidden border border-line-subtle bg-line-subtle',
           variant === 'detail'
             ? 'h-[320px] sm:h-[380px] rounded-2xl'
-            : 'h-[240px] sm:h-[280px] rounded-xl',
+            : variant === 'compact'
+              ? 'h-[180px] sm:h-[210px] rounded-xl'
+              : 'h-[240px] sm:h-[280px] rounded-xl',
         )}
       >
         {renderTile(
@@ -682,7 +690,9 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
             idx,
             variant === 'detail'
               ? 'aspect-[4/3] max-h-[260px]'
-              : 'aspect-[4/3] max-h-[200px]',
+              : variant === 'compact'
+                ? 'aspect-[4/3] max-h-[140px]'
+                : 'aspect-[4/3] max-h-[200px]',
             'h-full w-full object-cover',
           ),
         )}
@@ -695,6 +705,7 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
         className={cn(
           'relative',
           variant === 'detail' ? 'rounded-2xl' : 'rounded-xl',
+          className,
         )}
       >
         {gridContent}

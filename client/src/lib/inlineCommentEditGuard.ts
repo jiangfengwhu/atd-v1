@@ -16,15 +16,19 @@ export function canSubmitInlineCommentDraft({
   initialContent,
   submitting,
   maxLength = INLINE_COMMENT_MAX_LENGTH,
+  allowEmpty = false,
 }: {
   draft: string;
   initialContent: string;
   submitting: boolean;
   maxLength?: number;
+  allowEmpty?: boolean;
 }): boolean {
   if (submitting) return false;
   const trimmed = draft.trim();
-  if (trimmed.length < 1 || trimmed.length > maxLength) return false;
+  if ((!allowEmpty && trimmed.length < 1) || trimmed.length > maxLength) {
+    return false;
+  }
   return trimmed !== initialContent.trim();
 }
 

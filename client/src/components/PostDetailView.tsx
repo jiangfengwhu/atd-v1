@@ -101,7 +101,10 @@ import {
   usePostActions,
 } from '@/hooks/usePostActions';
 import { useThreadMuteToggle } from '@/hooks/useThreadMuteToggle';
-import { isReduceMotionEnabled } from '@/lib/accessibilityPreferences';
+import {
+  isReduceMotionEnabled,
+  useRequireAltTextPreference,
+} from '@/lib/accessibilityPreferences';
 import { adminMe } from '@/lib/adminApi';
 import type {
   CommentItem,
@@ -110,6 +113,7 @@ import type {
   FeedbackTicketStatus,
   PollSummary,
   PostAuthor,
+  PostImageItem,
   PostInteractionTab,
   PostItem,
   PostMentionItem,
@@ -641,6 +645,7 @@ const ReplyItemRow = React.memo(function ReplyItemRow({
               initialContent={reply.content}
               targetKind="reply"
               targetId={reply.id}
+              hasImages={Boolean(reply.images && reply.images.length > 0)}
               submitting={savingEdit}
               error={editError}
               onDirtyChange={onEditDirtyChange}
@@ -648,7 +653,7 @@ const ReplyItemRow = React.memo(function ReplyItemRow({
               onSave={onSaveEdit}
             />
           </LazySectionBoundary>
-        ) : (
+        ) : reply.content.trim().length > 0 ? (
           <p
             className={cn(
               'mt-0.5 whitespace-pre-wrap break-words',
@@ -662,6 +667,21 @@ const ReplyItemRow = React.memo(function ReplyItemRow({
               onSelectMention={onSelectMention}
             />
           </p>
+        ) : null}
+        {reply.images && reply.images.length > 0 && (
+          <div
+            data-testid={`reply-images-${reply.id}`}
+            className={cn(
+              'mt-1.5 w-full max-w-[300px] sm:max-w-[360px]',
+              isHidden && 'opacity-75',
+            )}
+          >
+            <PostImagesGrid
+              images={reply.images}
+              fallbackAlt={`${reply.author.nickname} 的回复配图`}
+              variant="compact"
+            />
+          </div>
         )}
       </div>
     </li>
@@ -684,6 +704,7 @@ interface CommentItemRowProps {
   hiddenRepliesExpanded?: boolean;
   activeReplyTarget?: CommentReplyTarget | null;
   submittingReply?: boolean;
+  requireAltText?: boolean;
   isEditingComment?: boolean;
   editingReplyId?: string | null;
   savingEdit?: boolean;
@@ -705,7 +726,10 @@ interface CommentItemRowProps {
   onUnhideReply?: (commentId: string, replyId: string) => void | Promise<void>;
   onRequestDeleteReply?: (commentId: string, replyId: string) => void;
   onCancelReply?: () => void;
-  onSubmitReply?: (rawText: string) => Promise<boolean>;
+  onSubmitReply?: (
+    rawText: string,
+    images?: PostImageItem[],
+  ) => Promise<boolean>;
   onStartEditComment?: (commentId: string) => void;
   onStartEditReply?: (commentId: string, replyId: string) => void;
   onEditDirtyChange?: (dirty: boolean) => void;
@@ -729,6 +753,7 @@ const CommentItemRow = React.memo(function CommentItemRow({
   hiddenRepliesExpanded = false,
   activeReplyTarget = null,
   submittingReply = false,
+  requireAltText = false,
   isEditingComment = false,
   editingReplyId = null,
   savingEdit = false,
@@ -943,6 +968,7 @@ const CommentItemRow = React.memo(function CommentItemRow({
                 initialContent={comment.content}
                 targetKind="comment"
                 targetId={comment.id}
+                hasImages={Boolean(comment.images && comment.images.length > 0)}
                 submitting={savingEdit}
                 error={editError}
                 onDirtyChange={onEditDirtyChange}
@@ -950,7 +976,7 @@ const CommentItemRow = React.memo(function CommentItemRow({
                 onSave={onSaveEdit}
               />
             </LazySectionBoundary>
-          ) : (
+          ) : comment.content.trim().length > 0 ? (
             <p
               className={cn(
                 'mt-1 whitespace-pre-wrap break-words',
@@ -964,6 +990,21 @@ const CommentItemRow = React.memo(function CommentItemRow({
                 onSelectMention={onSelectMention}
               />
             </p>
+          ) : null}
+          {comment.images && comment.images.length > 0 && (
+            <div
+              data-testid={`comment-images-${comment.id}`}
+              className={cn(
+                'mt-2 w-full max-w-[420px]',
+                isHidden && 'opacity-75',
+              )}
+            >
+              <PostImagesGrid
+                images={comment.images}
+                fallbackAlt={`${comment.author.nickname} 的评论配图`}
+                variant="compact"
+              />
+            </div>
           )}
         </div>
       </div>
@@ -1086,6 +1127,7 @@ const CommentItemRow = React.memo(function CommentItemRow({
               key={`${activeReplyTarget.commentId}:${activeReplyTarget.replyToUserId ?? ''}`}
               replyToNickname={activeReplyTarget.replyToNickname}
               submitting={submittingReply}
+              requireAltText={requireAltText}
               onCancel={onCancelReply}
               onSubmitReply={onSubmitReply}
             />
@@ -1270,6 +1312,7 @@ export function PostDetailView({
     React.useState(false);
   const { alwaysExpandCw, mediaDisplayMode } =
     useDisplayPreferences(currentUser);
+  const requireAltText = useRequireAltTextPreference(currentUser);
   const [siblingCwOverrides, setSiblingCwOverrides] = React.useState<
     Record<string, boolean>
   >({});
@@ -2546,7 +2589,7 @@ export function PostDetailView({
   }, [imagesKey]);
 
   const submitComment = React.useCallback(
-    async (rawText: string): Promise<boolean> => {
+    async (rawText: string, images?: PostImageItem[]): Promise<boolean> => {
       if (!post || submittingComment) return false;
       const canAdminUpdate = Boolean(
         isAdmin && post.feedbackTicket && selectedTicketStatus,
@@ -2559,21 +2602,21 @@ export function PostDetailView({
         return false;
       }
       const text = rawText.trim();
-      if (!text) return false;
+      const hasImages = Boolean(images && images.length > 0);
+      if (!text && !hasImages) return false;
 
       setSubmittingComment(true);
       setActionError(null);
       try {
-        const res = await addComment(
-          post.id,
-          text,
-          canAdminUpdate && selectedTicketStatus
+        const res = await addComment(post.id, text, {
+          ...(hasImages ? { images } : {}),
+          ...(canAdminUpdate && selectedTicketStatus
             ? {
                 ticketStatus: selectedTicketStatus,
                 ...(post.canReply === false ? { asOfficial: true } : {}),
               }
-            : undefined,
-        );
+            : {}),
+        });
         setComments((prev) =>
           mergeCommentsBySort(
             prev,
@@ -3181,23 +3224,35 @@ export function PostDetailView({
         return false;
       }
       const text = rawText.trim();
-      if (!text || text.length > 1000) {
+      const targetComment = commentsRef.current.find(
+        (cm) => cm.id === target.commentId,
+      );
+      const targetReply =
+        target.kind === 'reply'
+          ? targetComment?.replies?.find((rp) => rp.id === target.replyId)
+          : undefined;
+      const targetHasImages = Boolean(
+        target.kind === 'comment'
+          ? targetComment?.images && targetComment.images.length > 0
+          : targetReply?.images && targetReply.images.length > 0,
+      );
+      if (targetHasImages ? text.length > 1000 : !text || text.length > 1000) {
         setCommentEditError(
           target.kind === 'comment'
-            ? '评论内容需在 1 到 1000 字之间'
-            : '回复内容需在 1 到 1000 字之间',
+            ? targetHasImages
+              ? '评论内容不能超过 1000 字'
+              : '评论内容需在 1 到 1000 字之间'
+            : targetHasImages
+              ? '回复内容不能超过 1000 字'
+              : '回复内容需在 1 到 1000 字之间',
         );
         return false;
       }
 
-      const targetComment = commentsRef.current.find(
-        (cm) => cm.id === target.commentId,
-      );
       const originalContent =
         target.kind === 'comment'
           ? targetComment?.content
-          : targetComment?.replies?.find((rp) => rp.id === target.replyId)
-              ?.content;
+          : targetReply?.content;
       if (originalContent !== undefined && text === originalContent.trim()) {
         return false;
       }
@@ -3274,7 +3329,7 @@ export function PostDetailView({
   );
 
   const submitReply = React.useCallback(
-    async (rawText: string): Promise<boolean> => {
+    async (rawText: string, images?: PostImageItem[]): Promise<boolean> => {
       const currentPost = postRef.current;
       const currentReplyTarget = replyTargetRef.current;
       if (!currentPost || !currentReplyTarget || submittingReplyRef.current) {
@@ -3285,7 +3340,8 @@ export function PostDetailView({
         return false;
       }
       const text = rawText.trim();
-      if (!text) return false;
+      const hasImages = Boolean(images && images.length > 0);
+      if (!text && !hasImages) return false;
 
       const requestPostId = currentPost.id;
       setSubmittingReply(true);
@@ -3296,6 +3352,7 @@ export function PostDetailView({
           currentReplyTarget.commentId,
           text,
           currentReplyTarget.replyToUserId,
+          hasImages ? { images } : undefined,
         );
         if (activePostIdRef.current !== requestPostId) return false;
         setComments((prev) =>
@@ -5297,7 +5354,8 @@ export function PostDetailView({
                     onFocusReplyConsumedRef.current?.();
                   }}
                   submitting={submittingComment}
-                  placeholder="写下你的评论或补充建议，支持换行与 @提及..."
+                  requireAltText={requireAltText}
+                  placeholder="写下你的评论或补充建议，支持换行、图片与 @提及..."
                   onSubmitComment={submitComment}
                 />
               </LazySectionBoundary>
@@ -5377,6 +5435,7 @@ export function PostDetailView({
                       submittingReply={
                         isReplyingThisComment ? submittingReply : false
                       }
+                      requireAltText={requireAltText}
                       isEditingComment={isEditingThisComment}
                       editingReplyId={editingReplyIdForComment}
                       savingEdit={

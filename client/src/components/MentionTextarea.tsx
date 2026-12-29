@@ -11,6 +11,7 @@ export interface MentionTextareaProps {
   onChange: (nextValue: string) => void;
   onSubmitShortcut?: () => void;
   onEscape?: () => void;
+  onPaste?: React.ClipboardEventHandler<HTMLTextAreaElement>;
   onMentionInserted?: (candidate: MentionCandidateItem) => void;
   placeholder?: string;
   maxLength?: number;
@@ -33,6 +34,7 @@ export function MentionTextarea({
   onChange,
   onSubmitShortcut,
   onEscape,
+  onPaste,
   onMentionInserted,
   placeholder,
   maxLength = 1000,
@@ -119,6 +121,7 @@ export function MentionTextarea({
         onKeyUp={handleKeyUp}
         onClick={handleClick}
         onBlur={handleBlur}
+        onPaste={onPaste}
         onCompositionStart={handleCompositionStart}
         onCompositionEnd={handleCompositionEnd}
         style={{ minHeight: `${minHeight}px`, maxHeight: `${maxHeight}px` }}

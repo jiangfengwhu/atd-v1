@@ -585,7 +585,11 @@ export const sharePost = (id: string, channel?: ShareChannel) =>
 export const addComment = (
   id: string,
   content: string,
-  options?: { ticketStatus?: FeedbackTicketStatus; asOfficial?: boolean },
+  options?: {
+    images?: PostImageItem[];
+    ticketStatus?: FeedbackTicketStatus;
+    asOfficial?: boolean;
+  },
 ) =>
   requestJson<{
     ok: true;
@@ -595,6 +599,9 @@ export const addComment = (
     method: 'POST',
     body: JSON.stringify({
       content,
+      ...(options?.images && options.images.length > 0
+        ? { images: options.images }
+        : {}),
       ...(options?.ticketStatus ? { ticketStatus: options.ticketStatus } : {}),
       ...(options?.asOfficial !== undefined
         ? { asOfficial: options.asOfficial }
@@ -607,6 +614,7 @@ export const addReply = (
   commentId: string,
   content: string,
   replyToUserId?: string,
+  options?: { images?: PostImageItem[] },
 ) =>
   requestJson<{ ok: true; reply: CommentReplyItem }>(
     `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/replies`,
@@ -615,6 +623,9 @@ export const addReply = (
       body: JSON.stringify({
         content,
         ...(replyToUserId ? { replyToUserId } : {}),
+        ...(options?.images && options.images.length > 0
+          ? { images: options.images }
+          : {}),
       }),
     },
   );
@@ -630,6 +641,7 @@ export const updateComment = (
       id: string;
       postId: string;
       content: string;
+      images?: PostImageItem[];
       mentions: PostMentionItem[];
       editedAt: string | null;
       createdAt: string;

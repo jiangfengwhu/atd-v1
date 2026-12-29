@@ -238,6 +238,7 @@ interface CommentRow {
   id: string;
   post_id: string;
   content: string;
+  images_json?: string | null;
   created_at: string;
   edited_at?: string | null;
   hidden_by_author?: number | null;
@@ -256,6 +257,7 @@ interface CommentReplyRow {
   comment_id: string;
   post_id: string;
   content: string;
+  images_json?: string | null;
   created_at: string;
   edited_at?: string | null;
   hidden_by_author?: number | null;
@@ -404,13 +406,13 @@ function buildRepliesStatementsForCommentIds(
     statements.push(
       db
         .prepare(
-          `SELECT id, comment_id, post_id, content, created_at, edited_at,
+          `SELECT id, comment_id, post_id, content, images_json, created_at, edited_at,
                   hidden_by_author, hidden_at,
                   author_id, author_nickname, author_avatar_seed, author_avatar_url,
                   author_is_official, author_official_badge,
                   reply_to_user_id, reply_to_nickname
            FROM (
-             SELECT r.id, r.comment_id, r.post_id, r.content, r.created_at, r.edited_at,
+             SELECT r.id, r.comment_id, r.post_id, r.content, r.images_json, r.created_at, r.edited_at,
                     COALESCE(r.hidden_by_author, 0) AS hidden_by_author,
                     r.hidden_at,
                     u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
@@ -553,6 +555,7 @@ function assembleHydratedComments(
       commentId: string;
       postId: string;
       content: string;
+      images: PostImageItem[];
       mentions: ResolvedMention[];
       author: {
         id: string;
@@ -578,6 +581,7 @@ function assembleHydratedComments(
       commentId: r.comment_id,
       postId: r.post_id,
       content: r.content,
+      images: parsePostImages(r.images_json, null),
       mentions: replyMentions.get(r.id) ?? [],
       author: {
         id: r.author_id,
@@ -606,6 +610,7 @@ function assembleHydratedComments(
     return {
       id: cm.id,
       content: cm.content,
+      images: parsePostImages(cm.images_json, null),
       mentions: commentMentions.get(cm.id) ?? [],
       author: {
         id: cm.author_id,
@@ -710,7 +715,7 @@ function buildTopLevelCommentStatements({
     : '';
   const commentSafetyParams = commentSafety ? commentSafety.params : [];
 
-  const baseCommentSelectSql = `SELECT c.id, c.post_id, c.content, c.created_at, c.edited_at,
+  const baseCommentSelectSql = `SELECT c.id, c.post_id, c.content, c.images_json, c.created_at, c.edited_at,
               COALESCE(c.hidden_by_author, 0) AS hidden_by_author,
               c.hidden_at,
               u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
@@ -4160,7 +4165,7 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
   ).bind(postId);
 
   const topCommentStmt = c.env.DB.prepare(
-    `SELECT c.id, c.post_id, c.content, c.created_at, c.edited_at,
+    `SELECT c.id, c.post_id, c.content, c.images_json, c.created_at, c.edited_at,
             COALESCE(c.hidden_by_author, 0) AS hidden_by_author,
             c.hidden_at,
             u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
@@ -4176,7 +4181,7 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
   ).bind(postId, commentId, ...commentSafetyParams);
 
   const replyParentStmt = c.env.DB.prepare(
-    `SELECT c.id, c.post_id, c.content, c.created_at, c.edited_at,
+    `SELECT c.id, c.post_id, c.content, c.images_json, c.created_at, c.edited_at,
             COALESCE(c.hidden_by_author, 0) AS hidden_by_author,
             c.hidden_at,
             u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
@@ -7314,7 +7319,12 @@ postRoutes.post('/:id/comments', async (c) => {
   ]);
 
   const body = await c.req
-    .json<{ content?: unknown; ticketStatus?: unknown; asOfficial?: unknown }>()
+    .json<{
+      content?: unknown;
+      images?: unknown;
+      ticketStatus?: unknown;
+      asOfficial?: unknown;
+    }>()
     .catch(() => null);
   if (!body || typeof body !== 'object') {
     return c.json({ error: '请求格式错误' }, 400);
@@ -7338,10 +7348,22 @@ postRoutes.post('/:id/comments', async (c) => {
 
   const postId = c.req.param('id');
   const content = typeof body.content === 'string' ? body.content.trim() : '';
-  const contentIsValid = content.length >= 1 && content.length <= 1000;
+  const sanitizedImages = sanitizePostImages(body.images);
+  const images = sanitizedImages.ok ? sanitizedImages.images : [];
+  const hasImages = images.length > 0;
+  const contentLengthValid = hasImages
+    ? content.length <= 1000
+    : content.length >= 1 && content.length <= 1000;
   const actAsOfficial = Boolean(
     hasTicketStatusUpdate && (!user || body.asOfficial === true),
   );
+  const missingRequiredAltText = Boolean(
+    !actAsOfficial &&
+      user?.requireAltText &&
+      images.some((img) => !img.alt.trim()),
+  );
+  const contentIsValid =
+    sanitizedImages.ok && contentLengthValid && !missingRequiredAltText;
   const officialUserPlan =
     !actAsOfficial && user && contentIsValid
       ? buildIsOfficialUserIdStatement(c.env.DB, user.id)
@@ -7465,8 +7487,29 @@ postRoutes.post('/:id/comments', async (c) => {
     resolvedViewerIsMentioned = viewDetails.viewerIsMentioned;
   }
 
-  if (!contentIsValid) {
-    return c.json({ error: '评论内容长度需在 1 到 1000 个字符之间' }, 400);
+  if (!sanitizedImages.ok) {
+    return c.json({ error: sanitizedImages.error }, 400);
+  }
+
+  if (!contentLengthValid) {
+    return c.json(
+      {
+        error: hasImages
+          ? '评论内容长度不能超过 1000 个字符'
+          : '评论内容长度需在 1 到 1000 个字符之间',
+      },
+      400,
+    );
+  }
+
+  if (missingRequiredAltText) {
+    return c.json(
+      {
+        error:
+          '您已开启强制图片替代文本（Alt）偏好，请为所有图片填写替代文本后再提交',
+      },
+      400,
+    );
   }
 
   if (hasTicketStatusUpdate && !ticketRow) {
@@ -7532,6 +7575,8 @@ postRoutes.post('/:id/comments', async (c) => {
       !m.isFeedbackAccount,
   );
 
+  const imagesJson = JSON.stringify(images);
+
   if (
     hasTicketStatusUpdate &&
     ticketRow &&
@@ -7541,6 +7586,7 @@ postRoutes.post('/:id/comments', async (c) => {
       ticket: ticketRow,
       postAuthorId: post.author_id,
       content,
+      imagesJson,
       toStatus: rawTicketStatus,
       actorType: 'admin',
       author: commentAuthor,
@@ -7573,6 +7619,7 @@ postRoutes.post('/:id/comments', async (c) => {
           id: transition.commentId,
           postId,
           content,
+          images,
           mentions,
           author: transition.author,
           ticketEvent: transition.ticketEvent,
@@ -7591,8 +7638,8 @@ postRoutes.post('/:id/comments', async (c) => {
 
   await c.env.DB.batch([
     c.env.DB.prepare(
-      'INSERT INTO comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
-    ).bind(commentId, postId, commentAuthor.id, content, nowIso),
+      'INSERT INTO comments (id, post_id, author_id, content, images_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).bind(commentId, postId, commentAuthor.id, content, imagesJson, nowIso),
     c.env.DB.prepare(
       'UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?',
     ).bind(postId),
@@ -7617,7 +7664,7 @@ postRoutes.post('/:id/comments', async (c) => {
     postAuthorId: post.author_id,
     actorId: commentAuthor.id,
     commentId,
-    contentPreview: content,
+    contentPreview: content || '[图片]',
     mentionRecipients: commentMentionRecipients,
     label: 'comment-notifications',
   });
@@ -7629,6 +7676,7 @@ postRoutes.post('/:id/comments', async (c) => {
         id: commentId,
         postId,
         content,
+        images,
         mentions,
         author: commentAuthor,
         ticketEvent: null,
@@ -7653,15 +7701,34 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
   // Parse body upfront so valid replyToUserId and @mention lookups can be batched in Phase 1,
   // while strictly preserving error status precedence (404 post/comment & 403 permissions first).
   const body = await c.req
-    .json<{ content?: unknown; replyToUserId?: unknown }>()
+    .json<{ content?: unknown; images?: unknown; replyToUserId?: unknown }>()
     .catch(() => null);
   const hasValidBody = Boolean(body && typeof body === 'object');
   const content =
     body && typeof body === 'object' && typeof body.content === 'string'
       ? body.content.trim()
       : '';
+  const sanitizedImages =
+    hasValidBody && body
+      ? sanitizePostImages(body.images)
+      : {
+          ok: true as const,
+          images: [] as PostImageItem[],
+          primaryImageUrl: '',
+        };
+  const images = sanitizedImages.ok ? sanitizedImages.images : [];
+  const hasImages = images.length > 0;
+  const contentLengthValid = hasImages
+    ? content.length <= 1000
+    : content.length >= 1 && content.length <= 1000;
+  const missingRequiredAltText = Boolean(
+    user.requireAltText && images.some((img) => !img.alt.trim()),
+  );
   const contentIsValid =
-    hasValidBody && content.length >= 1 && content.length <= 1000;
+    hasValidBody &&
+    sanitizedImages.ok &&
+    contentLengthValid &&
+    !missingRequiredAltText;
   const targetId =
     contentIsValid &&
     body &&
@@ -7835,8 +7902,29 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
     return c.json({ error: '请求格式错误' }, 400);
   }
 
-  if (!contentIsValid) {
-    return c.json({ error: '回复内容长度需在 1 到 1000 个字符之间' }, 400);
+  if (!sanitizedImages.ok) {
+    return c.json({ error: sanitizedImages.error }, 400);
+  }
+
+  if (!contentLengthValid) {
+    return c.json(
+      {
+        error: hasImages
+          ? '回复内容长度不能超过 1000 个字符'
+          : '回复内容长度需在 1 到 1000 个字符之间',
+      },
+      400,
+    );
+  }
+
+  if (missingRequiredAltText) {
+    return c.json(
+      {
+        error:
+          '您已开启强制图片替代文本（Alt）偏好，请为所有图片填写替代文本后再提交',
+      },
+      400,
+    );
   }
 
   let replyToUser: { id: string; nickname: string } | null = null;
@@ -7873,10 +7961,12 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
         )
       : [];
 
+  const imagesJson = JSON.stringify(images);
+
   await c.env.DB.batch([
     c.env.DB.prepare(
-      `INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, images_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       replyId,
       commentId,
@@ -7884,6 +7974,7 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
       user.id,
       replyToUser ? replyToUser.id : null,
       content,
+      imagesJson,
       nowIso,
     ),
     c.env.DB.prepare(
@@ -7919,6 +8010,8 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
       !recipientIds.has(m.userId),
   );
 
+  const replyNotificationPreview = content || '[图片]';
+
   if (recipientIds.size > 0 || replyMentionRecipients.length > 0) {
     const commentRecipientList = Array.from(recipientIds);
     runInBackground(
@@ -7932,7 +8025,7 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
               type: 'comment',
               postId,
               commentId,
-              contentPreview: content,
+              contentPreview: replyNotificationPreview,
             }),
           ),
           ...replyMentionRecipients.map((m) =>
@@ -7942,7 +8035,7 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
               type: 'mention',
               postId,
               commentId,
-              contentPreview: content,
+              contentPreview: replyNotificationPreview,
             }),
           ),
         ]);
@@ -7959,6 +8052,7 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
         commentId,
         postId,
         content,
+        images,
         mentions,
         author: {
           id: user.id,
@@ -8378,7 +8472,7 @@ postRoutes.patch('/:id/comments/:commentId', async (c) => {
       .bind(postId)
       .first<{ id: string; author_id: string }>(),
     c.env.DB.prepare(
-      `SELECT id, post_id, author_id, content, created_at, edited_at
+      `SELECT id, post_id, author_id, content, images_json, created_at, edited_at
        FROM comments
        WHERE id = ? AND post_id = ?
        LIMIT 1`,
@@ -8389,6 +8483,7 @@ postRoutes.patch('/:id/comments/:commentId', async (c) => {
         post_id: string;
         author_id: string;
         content: string;
+        images_json: string | null;
         created_at: string;
         edited_at: string | null;
       }>(),
@@ -8414,9 +8509,22 @@ postRoutes.patch('/:id/comments/:commentId', async (c) => {
     return c.json({ error: '请求格式错误' }, 400);
   }
 
+  const existingImages = parsePostImages(existing.images_json, null);
   const content = typeof body.content === 'string' ? body.content.trim() : '';
-  if (content.length < 1 || content.length > 1000) {
-    return c.json({ error: '评论内容需在 1 到 1000 字之间' }, 400);
+  if (
+    existingImages.length > 0
+      ? content.length > 1000
+      : content.length < 1 || content.length > 1000
+  ) {
+    return c.json(
+      {
+        error:
+          existingImages.length > 0
+            ? '评论内容不能超过 1000 字'
+            : '评论内容需在 1 到 1000 字之间',
+      },
+      400,
+    );
   }
 
   if (content === existing.content) {
@@ -8431,6 +8539,7 @@ postRoutes.patch('/:id/comments/:commentId', async (c) => {
         id: existing.id,
         postId: existing.post_id,
         content: existing.content,
+        images: existingImages,
         mentions: currentMentions,
         editedAt: existing.edited_at ?? null,
         createdAt: existing.created_at,
@@ -8514,6 +8623,7 @@ postRoutes.patch('/:id/comments/:commentId', async (c) => {
       id: existing.id,
       postId: existing.post_id,
       content,
+      images: existingImages,
       mentions,
       editedAt: editedAtIso,
       createdAt: existing.created_at,
@@ -8536,7 +8646,7 @@ postRoutes.patch('/:id/comments/:commentId/replies/:replyId', async (c) => {
       .bind(postId)
       .first<{ id: string; author_id: string }>(),
     c.env.DB.prepare(
-      `SELECT id, comment_id, post_id, author_id, content, created_at, edited_at
+      `SELECT id, comment_id, post_id, author_id, content, images_json, created_at, edited_at
        FROM comment_replies
        WHERE id = ? AND comment_id = ? AND post_id = ?
        LIMIT 1`,
@@ -8548,6 +8658,7 @@ postRoutes.patch('/:id/comments/:commentId/replies/:replyId', async (c) => {
         post_id: string;
         author_id: string;
         content: string;
+        images_json: string | null;
         created_at: string;
         edited_at: string | null;
       }>(),
@@ -8565,9 +8676,22 @@ postRoutes.patch('/:id/comments/:commentId/replies/:replyId', async (c) => {
     return c.json({ error: '请求格式错误' }, 400);
   }
 
+  const existingImages = parsePostImages(existing.images_json, null);
   const content = typeof body.content === 'string' ? body.content.trim() : '';
-  if (content.length < 1 || content.length > 1000) {
-    return c.json({ error: '回复内容需在 1 到 1000 字之间' }, 400);
+  if (
+    existingImages.length > 0
+      ? content.length > 1000
+      : content.length < 1 || content.length > 1000
+  ) {
+    return c.json(
+      {
+        error:
+          existingImages.length > 0
+            ? '回复内容不能超过 1000 字'
+            : '回复内容需在 1 到 1000 字之间',
+      },
+      400,
+    );
   }
 
   if (content === existing.content) {
@@ -8583,6 +8707,7 @@ postRoutes.patch('/:id/comments/:commentId/replies/:replyId', async (c) => {
         commentId: existing.comment_id,
         postId: existing.post_id,
         content: existing.content,
+        images: existingImages,
         mentions: currentMentions,
         editedAt: existing.edited_at ?? null,
         createdAt: existing.created_at,
@@ -8667,6 +8792,7 @@ postRoutes.patch('/:id/comments/:commentId/replies/:replyId', async (c) => {
       commentId: existing.comment_id,
       postId: existing.post_id,
       content,
+      images: existingImages,
       mentions,
       editedAt: editedAtIso,
       createdAt: existing.created_at,

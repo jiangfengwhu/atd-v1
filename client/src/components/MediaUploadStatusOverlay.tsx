@@ -4,7 +4,7 @@ import type { MediaUploadItem } from '@/lib/mediaUploadQueue';
 interface MediaUploadStatusOverlayProps {
   item: MediaUploadItem;
   index: number;
-  testIdPrefix: 'composer-image' | 'edit-image';
+  testIdPrefix: string;
   onCancel: (id: string) => void;
   onRetry: (id: string) => void;
   onCrop?: (id: string) => void;

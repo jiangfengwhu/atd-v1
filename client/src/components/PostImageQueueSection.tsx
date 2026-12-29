@@ -19,8 +19,8 @@ export function isMediaUploadItemUploading(item: MediaUploadItem): boolean {
 export interface PostImageQueueSectionProps {
   items: MediaUploadItem[];
   editingAltId: string | null;
-  testIdPrefix: 'composer' | 'edit';
-  overlayTestIdPrefix?: 'composer-image' | 'edit-image';
+  testIdPrefix: string;
+  overlayTestIdPrefix?: string;
   altEditorTestIdPrefix?: string;
   disabled?: boolean;
   removeDisabled?: boolean;

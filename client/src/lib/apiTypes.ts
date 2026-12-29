@@ -528,6 +528,7 @@ export interface CommentReplyItem {
   commentId: string;
   postId: string;
   content: string;
+  images?: PostImageItem[];
   mentions?: PostMentionItem[];
   author: PostAuthor;
   replyToUser: { id: string; nickname: string } | null;
@@ -540,6 +541,7 @@ export interface CommentReplyItem {
 export interface CommentItem {
   id: string;
   content: string;
+  images?: PostImageItem[];
   mentions?: PostMentionItem[];
   author: PostAuthor;
   ticketEvent?: CommentTicketEvent | null;

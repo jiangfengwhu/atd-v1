@@ -4,6 +4,7 @@ import type {
 } from '@cloudflare/workers-types';
 import { serializeCsv } from './csv';
 import { type DmPolicy, normalizeDmPolicy } from './dm-privacy';
+import { type PostImageItem, parsePostImages } from './posts-query';
 import {
   type MutedWordAction,
   type MutedWordContext,
@@ -160,6 +161,7 @@ export interface PersonalDataArchive {
       id: string;
       postId: string;
       content: string;
+      images: PostImageItem[];
       createdAt: string;
     }>;
     commentReplies: Array<{
@@ -168,6 +170,7 @@ export interface PersonalDataArchive {
       postId: string;
       replyToUserId: string | null;
       content: string;
+      images: PostImageItem[];
       createdAt: string;
     }>;
     bookmarks: Array<{
@@ -666,6 +669,7 @@ interface CommentExportRow {
   id: string;
   post_id: string;
   content: string;
+  images_json: string | null;
   created_at: string;
 }
 
@@ -675,6 +679,7 @@ interface CommentReplyExportRow {
   post_id: string;
   reply_to_user_id: string | null;
   content: string;
+  images_json: string | null;
   created_at: string;
 }
 
@@ -1013,7 +1018,7 @@ function createCommentsSpec(
   return {
     preparePage: createKeysetPagePreparer(
       db,
-      `SELECT id, post_id, content, created_at
+      `SELECT id, post_id, content, images_json, created_at
        FROM comments
        WHERE author_id = ?`,
       [userId],
@@ -1024,6 +1029,7 @@ function createCommentsSpec(
       id: r.id,
       postId: r.post_id,
       content: r.content,
+      images: parsePostImages(r.images_json, null),
       createdAt: r.created_at,
     }),
   };
@@ -1040,7 +1046,7 @@ function createCommentRepliesSpec(
   return {
     preparePage: createKeysetPagePreparer(
       db,
-      `SELECT id, comment_id, post_id, reply_to_user_id, content, created_at
+      `SELECT id, comment_id, post_id, reply_to_user_id, content, images_json, created_at
        FROM comment_replies
        WHERE author_id = ?`,
       [userId],
@@ -1053,6 +1059,7 @@ function createCommentRepliesSpec(
       postId: r.post_id,
       replyToUserId: r.reply_to_user_id ?? null,
       content: r.content,
+      images: parsePostImages(r.images_json, null),
       createdAt: r.created_at,
     }),
   };
