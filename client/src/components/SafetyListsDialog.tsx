@@ -109,6 +109,7 @@ import {
   getCsvImportRefreshTarget,
   getDefaultMutedWordWholeWord,
   getDefaultTabForSafetyGroup,
+  getMutedWordWholeWordHint,
   getSafetyGroupForTab,
   getSafetyRemovalConfirmCopy,
   getVisibleSafetyGroups,
@@ -1907,10 +1908,11 @@ export function SafetyListsPanel({
                     />
                     仅匹配完整单词
                   </label>
-                  <span className="text-[11px] text-ink-muted">
-                    {wordTarget === 'tag'
-                      ? '话题标签默认按完整标签精确匹配，整词开关仅对正文生效'
-                      : '避免英文或数字短词误伤更长单词（如 cat 不误伤 concatenate）'}
+                  <span
+                    data-testid="muted-word-whole-word-hint"
+                    className="text-[11px] text-ink-muted"
+                  >
+                    {getMutedWordWholeWordHint(wordInput, wordTarget)}
                   </span>
                 </div>
 

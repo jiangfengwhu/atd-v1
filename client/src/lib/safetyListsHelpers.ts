@@ -204,14 +204,52 @@ export function normalizeMutedWordInput(input: string): string {
   return input.trim().replace(/^#+/, '').trim().toLowerCase();
 }
 
+const ASCII_WORD_CHAR_RE = /[a-z0-9_]/i;
+const NON_ASCII_LETTER_OR_NUM_RE = /(?![a-z0-9])[\p{L}\p{N}]/iu;
+
 /**
- * Returns true when the normalized muted word contains at least one ASCII word character
- * ([a-z0-9_]), so newly created English/alphanumeric rules default to whole-word matching
- * while pure CJK phrases default to substring matching.
+ * Returns true only when the normalized muted word contains at least one ASCII word character
+ * ([a-z0-9_]) and contains no CJK/non-ASCII letters or digits, so pure English/alphanumeric
+ * rules default to whole-word matching while pure CJK and CJK-English mixed phrases default
+ * to substring matching.
  */
 export function getDefaultMutedWordWholeWord(input: string): boolean {
   const normalized = normalizeMutedWordInput(input);
-  return /[a-z0-9_]/i.test(normalized);
+  return (
+    ASCII_WORD_CHAR_RE.test(normalized) &&
+    !NON_ASCII_LETTER_OR_NUM_RE.test(normalized)
+  );
+}
+
+/**
+ * Returns contextual Chinese guidance for the "仅匹配完整单词" toggle based on
+ * the current target mode and normalized keyword shape (tag, pure English/digits,
+ * CJK-English mixed, pure Chinese/non-ASCII, or symbols).
+ */
+export function getMutedWordWholeWordHint(
+  input: string,
+  target: MutedWordItem['target'],
+): string {
+  if (target === 'tag') {
+    return '话题标签默认按完整标签精确匹配，整词开关仅对正文生效';
+  }
+  const normalized = normalizeMutedWordInput(input);
+  if (!normalized) {
+    return '仅对英文或数字短词生效，可避免误伤更长单词（如 cat 不误伤 concatenate）';
+  }
+  const hasAsciiWord = ASCII_WORD_CHAR_RE.test(normalized);
+  const hasNonAsciiLetterOrNum = NON_ASCII_LETTER_OR_NUM_RE.test(normalized);
+
+  if (hasAsciiWord && !hasNonAsciiLetterOrNum) {
+    return '纯英文或数字词默认开启，可避免误伤更长单词（如 cat 不误伤 concatenate）';
+  }
+  if (hasAsciiWord && hasNonAsciiLetterOrNum) {
+    return '中英混排词默认关闭；开启后仅约束英文或数字一侧边界（如 ai绘画 不误伤 email绘画）';
+  }
+  if (hasNonAsciiLetterOrNum) {
+    return '纯中文词默认按连续片段匹配，整词开关仅对英文或数字边界生效';
+  }
+  return '纯符号词按连续片段匹配，整词开关仅对英文或数字边界生效';
 }
 
 export function formatMutedWordDisplayTerm(rule: {

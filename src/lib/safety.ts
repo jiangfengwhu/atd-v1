@@ -246,13 +246,11 @@ export function serializeMutedWordRow(row: MutedWordRow): MutedWordRule {
 }
 
 const ASCII_WORD_CHAR_RE = /^[a-z0-9_]$/i;
-const UNICODE_WORD_CHAR_RE = /^[\p{L}\p{N}_]$/u;
 
 export const MUTED_WORD_CACHE_MAX_ENTRIES = 512;
 const MUTED_WORD_CACHE_MAX_KEYWORD_LENGTH = MAX_MUTED_WORD_LENGTH * 2;
 
 interface CompiledMutedWordEntry {
-  needsUnicodeBoundary: boolean;
   firstChar: string;
   lastChar: string;
   wholeWordRegex: RegExp | null;
@@ -270,12 +268,7 @@ function createCompiledMutedWordEntry(
   const chars = Array.from(lowerKeyword);
   const firstChar = chars[0] ?? '';
   const lastChar = chars[chars.length - 1] ?? '';
-  const firstNeedsUnicode =
-    UNICODE_WORD_CHAR_RE.test(firstChar) && !ASCII_WORD_CHAR_RE.test(firstChar);
-  const lastNeedsUnicode =
-    UNICODE_WORD_CHAR_RE.test(lastChar) && !ASCII_WORD_CHAR_RE.test(lastChar);
   return {
-    needsUnicodeBoundary: firstNeedsUnicode || lastNeedsUnicode,
     firstChar,
     lastChar,
     wholeWordRegex: null,
@@ -314,14 +307,10 @@ function getWholeWordRegex(
   }
   const leftBoundary = ASCII_WORD_CHAR_RE.test(entry.firstChar)
     ? '(?<![a-z0-9_])'
-    : UNICODE_WORD_CHAR_RE.test(entry.firstChar)
-      ? '(?<![\\p{L}\\p{N}_])'
-      : '';
+    : '';
   const rightBoundary = ASCII_WORD_CHAR_RE.test(entry.lastChar)
     ? '(?![a-z0-9_])'
-    : UNICODE_WORD_CHAR_RE.test(entry.lastChar)
-      ? '(?![\\p{L}\\p{N}_])'
-      : '';
+    : '';
 
   // Stateless regex: only 'u' flag (never 'g' or 'y') so it is safe to reuse across calls.
   const regex = new RegExp(
@@ -355,14 +344,12 @@ export function clearMutedWordCache(): void {
 }
 
 /**
- * Returns true if the keyword starts or ends with a non-ASCII Unicode word character,
- * which requires JS-side Unicode boundary verification beyond SQLite ASCII GLOB.
+ * Retained for compatibility: JS and SQL whole-word matching now both enforce
+ * ASCII [a-z0-9_] edge boundaries exclusively, so no keyword requires extra
+ * JS-side Unicode boundary verification beyond SQLite ASCII GLOB.
  */
-export function needsUnicodeWordBoundaryCheck(keyword: string): boolean {
-  if (!keyword) return false;
-  const lowerKeyword = keyword.toLowerCase();
-  if (!lowerKeyword) return false;
-  return getCompiledMutedWordEntry(lowerKeyword).needsUnicodeBoundary;
+export function needsUnicodeWordBoundaryCheck(_keyword: string): boolean {
+  return false;
 }
 
 /**
@@ -387,12 +374,13 @@ export function matchMutedWordLower(
 /**
  * Matches a muted word against text.
  * - When wholeWord is false, performs case-insensitive substring matching.
- * - When wholeWord is true, escapes regex metacharacters and applies word-boundary checks
- *   on each edge that begins/ends with a word character:
- *   - ASCII word characters ([a-z0-9_]) check against ASCII word neighbors so CJK+Latin
- *     mixed text (e.g. "聊聊ai") matches "ai" while "聊聊air" and "concatenate" do not.
- *   - Non-ASCII Unicode word characters ([\p{L}\p{N}_]) check against Unicode word neighbors.
- *   - Non-word symbols (e.g. "+", "]", "#") impose no boundary constraint on that side.
+ * - When wholeWord is true, escapes regex metacharacters and applies ASCII word-boundary checks
+ *   strictly mirroring buildMutedWordContentMatchSql:
+ *   - Leading/trailing ASCII word characters ([a-z0-9_]) apply (?<![a-z0-9_]) / (?![a-z0-9_])
+ *     so CJK+Latin mixed text (e.g. "聊聊ai", "聊一下ai绘画怎么样") matches while
+ *     "聊聊air", "concatenate", and "email绘画" do not.
+ *   - Non-ASCII characters (e.g. CJK) and non-word symbols (e.g. "+", "]", "#") impose
+ *     no boundary constraint on that side.
  */
 export function matchMutedWord(
   text: string,

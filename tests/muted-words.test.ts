@@ -2422,9 +2422,26 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
     assert.equal(matchMutedWord('value axb1 ok', 'a*b[1]', true), false);
     assert.equal(matchMutedWord('za*b[1] ok', 'a*b[1]', true), false);
 
-    // Non-ASCII Unicode word boundary
+    // Mixed CJK-English & pure Chinese with ASCII-only edge boundaries
+    assert.equal(matchMutedWord('聊一下ai绘画怎么样', 'ai绘画', true), true);
+    assert.equal(
+      matchMutedWord('聊一下「ai绘画」怎么样', 'ai绘画', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWord('聊一下email绘画怎么样', 'ai绘画', true),
+      false,
+    );
+    assert.equal(matchMutedWord('看看gpt4评测报告', 'gpt4评测', true), true);
+    assert.equal(matchMutedWord('看看mygpt4评测报告', 'gpt4评测', true), false);
+    assert.equal(matchMutedWord('今天聊聊ai趋势', '聊聊ai', true), true);
+    assert.equal(matchMutedWord('今天聊聊air趋势', '聊聊ai', true), false);
+    assert.equal(matchMutedWord('这里有剧透注意', '剧透', true), true);
+
+    // Non-ASCII edge imposes no boundary constraint (mirrors SQLite ASCII GLOB)
     assert.equal(matchMutedWord('visit café!', 'café', true), true);
-    assert.equal(matchMutedWord('visit cafés!', 'café', true), false);
+    assert.equal(matchMutedWord('visit cafés!', 'café', true), true);
+    assert.equal(matchMutedWord('visit xcafé!', 'café', true), false);
 
     // 2. API validation & CRUD persistence for wholeWord
     await db
@@ -2618,7 +2635,11 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
         returnedMap.get(pCafeMatch)?.filteredBy?.map((m) => m.keyword),
         ['café'],
       );
-      assert.equal(returnedMap.get(pCafesNoMatch)?.filteredBy?.length ?? 0, 0);
+      // Right edge 'é' is non-ASCII, so ASCII-only boundary matches both JS and SQL consistently
+      assert.deepEqual(
+        returnedMap.get(pCafesNoMatch)?.filteredBy?.map((m) => m.keyword),
+        ['café'],
+      );
 
       // 4. Notification list filtering & real-time push suppression with wholeWord
       const nConcatId = `${prefix}_ww_notif_concat`;
@@ -2674,10 +2695,19 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
         await shouldSuppressNotificationByMutedWords(db, {
           recipientId: viewerId,
           actorId: strangerId,
-          contentPreview: 'visit cafés!',
+          contentPreview: 'visit xcafé!',
           nowIso: now,
         }),
         false,
+      );
+      assert.equal(
+        await shouldSuppressNotificationByMutedWords(db, {
+          recipientId: viewerId,
+          actorId: strangerId,
+          contentPreview: 'visit cafés!',
+          nowIso: now,
+        }),
+        true,
       );
       assert.equal(
         await shouldSuppressNotificationByMutedWords(db, {
@@ -2829,14 +2859,16 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
     assert.equal(matchMutedWordLower('anything', '', true), false);
     assert.equal(getMutedWordCacheStats().size, 0);
 
-    // 2. needsUnicodeWordBoundaryCheck populates cache entry without compiling regex
+    // 2. needsUnicodeWordBoundaryCheck always returns false under unified ASCII-only boundaries
     assert.equal(needsUnicodeWordBoundaryCheck('cat'), false);
     assert.equal(needsUnicodeWordBoundaryCheck('CAT'), false);
-    assert.equal(needsUnicodeWordBoundaryCheck('café'), true);
-    assert.equal(needsUnicodeWordBoundaryCheck('CAFÉ'), true);
+    assert.equal(needsUnicodeWordBoundaryCheck('café'), false);
+    assert.equal(needsUnicodeWordBoundaryCheck('CAFÉ'), false);
+    assert.equal(needsUnicodeWordBoundaryCheck('ai绘画'), false);
+    assert.equal(needsUnicodeWordBoundaryCheck('剧透'), false);
     assert.equal(needsUnicodeWordBoundaryCheck('c++'), false);
     assert.deepEqual(getMutedWordCacheStats(), {
-      size: 3,
+      size: 0,
       maxEntries: MUTED_WORD_CACHE_MAX_ENTRIES,
       compiledRegexCount: 0,
     });
@@ -2851,11 +2883,16 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
     assert.equal(matchMutedWord('the CAT sat', 'CAT', true), true);
     assert.equal(matchMutedWord('concatenate', 'cat', true), false);
     assert.equal(matchMutedWord('visit café!', 'CAFÉ', true), true);
-    assert.equal(matchMutedWord('visit cafés!', 'café', true), false);
+    assert.equal(matchMutedWord('visit xcafé!', 'café', true), false);
+    assert.equal(matchMutedWord('聊一下ai绘画怎么样', 'AI绘画', true), true);
+    assert.equal(
+      matchMutedWord('聊一下email绘画怎么样', 'ai绘画', true),
+      false,
+    );
     assert.deepEqual(getMutedWordCacheStats(), {
       size: 3,
       maxEntries: MUTED_WORD_CACHE_MAX_ENTRIES,
-      compiledRegexCount: 2,
+      compiledRegexCount: 3,
     });
 
     // Repeated calls on identical/different texts remain stateless (no g/y lastIndex drift)
@@ -2879,11 +2916,11 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
     assert.equal(matchMutedWord('wow🔥ai!', '🔥ai', true), true);
     assert.equal(matchMutedWord('wow🔥air!', '🔥ai', true), false);
 
-    // Surrogate-pair CJK Extension B character (U+20000 '𠀀', Unicode letter \p{L})
-    assert.equal(needsUnicodeWordBoundaryCheck('𠀀'), true);
+    // Surrogate-pair CJK Extension B character (U+20000 '𠀀' -> non-ASCII, no boundary constraint)
+    assert.equal(needsUnicodeWordBoundaryCheck('𠀀'), false);
     assert.equal(matchMutedWord('a 𠀀 b', '𠀀', true), true);
-    assert.equal(matchMutedWord('a 𠀀字 b', '𠀀', true), false);
-    assert.equal(matchMutedWord('a 字𠀀 b', '𠀀', true), false);
+    assert.equal(matchMutedWord('a 𠀀字 b', '𠀀', true), true);
+    assert.equal(matchMutedWord('a 字𠀀 b', '𠀀', true), true);
 
     // 6. Oversized keywords (> MAX_MUTED_WORD_LENGTH * 2) skip cache while matching accurately
     const sizeBeforeOversized = getMutedWordCacheStats().size;
@@ -2900,13 +2937,17 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
     assert.equal(getMutedWordCacheStats().size, sizeBeforeOversized);
 
     const oversizedUnicode = `é${'a'.repeat(MAX_MUTED_WORD_LENGTH * 2)}`;
-    assert.equal(needsUnicodeWordBoundaryCheck(oversizedUnicode), true);
+    assert.equal(needsUnicodeWordBoundaryCheck(oversizedUnicode), false);
     assert.equal(
       matchMutedWord(`!${oversizedUnicode}!`, oversizedUnicode, true),
       true,
     );
     assert.equal(
       matchMutedWord(`a${oversizedUnicode}!`, oversizedUnicode, true),
+      true,
+    );
+    assert.equal(
+      matchMutedWord(`!${oversizedUnicode}a`, oversizedUnicode, true),
       false,
     );
     assert.equal(getMutedWordCacheStats().size, sizeBeforeOversized);
@@ -3013,5 +3054,253 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
       }),
       [],
     );
+  });
+
+  it('guarantees exact JS/SQL parity across hide, warn, and notification suppression for pure Chinese, pure English, mixed CJK-English, and punctuation-adjacent text', async () => {
+    const parityMarker = `pm${Date.now().toString(36)}`;
+    const cases: Array<{
+      id: string;
+      keyword: string;
+      content: string;
+      expected: boolean;
+    }> = [
+      // Pure Chinese with wholeWord=true
+      {
+        id: 'zh_sentence',
+        keyword: '剧透',
+        content: `${parityMarker} 这里有剧透注意避雷`,
+        expected: true,
+      },
+      {
+        id: 'zh_punct',
+        keyword: '剧透',
+        content: `${parityMarker} 【剧透】大结局`,
+        expected: true,
+      },
+      // Mixed CJK-English starting with ASCII
+      {
+        id: 'mixed_ai_match',
+        keyword: 'ai绘画',
+        content: `${parityMarker} 聊一下ai绘画怎么样`,
+        expected: true,
+      },
+      {
+        id: 'mixed_ai_punct',
+        keyword: 'ai绘画',
+        content: `${parityMarker} 分享「AI绘画」作品！`,
+        expected: true,
+      },
+      {
+        id: 'mixed_ai_nomatch',
+        keyword: 'ai绘画',
+        content: `${parityMarker} 聊一下email绘画怎么样`,
+        expected: false,
+      },
+      {
+        id: 'mixed_gpt4_match',
+        keyword: 'gpt4评测',
+        content: `${parityMarker} 最新gpt4评测出炉`,
+        expected: true,
+      },
+      {
+        id: 'mixed_gpt4_nomatch',
+        keyword: 'gpt4评测',
+        content: `${parityMarker} 最新mygpt4评测出炉`,
+        expected: false,
+      },
+      // Mixed CJK-English ending with ASCII
+      {
+        id: 'mixed_suffix_match',
+        keyword: '聊聊ai',
+        content: `${parityMarker} 今天聊聊ai趋势`,
+        expected: true,
+      },
+      {
+        id: 'mixed_suffix_nomatch',
+        keyword: '聊聊ai',
+        content: `${parityMarker} 今天聊聊air趋势`,
+        expected: false,
+      },
+      // Pure English short word in Chinese & English sentences
+      {
+        id: 'en_in_zh',
+        keyword: 'ai',
+        content: `${parityMarker} 今天聊聊ai趋势`,
+        expected: true,
+      },
+      {
+        id: 'en_punct',
+        keyword: 'cat',
+        content: `${parityMarker} cute (CAT)!`,
+        expected: true,
+      },
+      {
+        id: 'en_nomatch',
+        keyword: 'cat',
+        content: `${parityMarker} concatenate strings`,
+        expected: false,
+      },
+    ];
+
+    for (const tc of cases) {
+      await seedPost({
+        id: `${prefix}_${tc.id}`,
+        authorId: strangerId,
+        content: tc.content,
+      });
+    }
+
+    const keywords = [...new Set(cases.map((c) => c.keyword))];
+    const pushedUserIds: string[] = [];
+    const mockDo = {
+      idFromName: (name: string) =>
+        name as unknown as ReturnType<DurableObjectNamespace['idFromName']>,
+      get: (id: unknown) => ({
+        fetch: async () => {
+          pushedUserIds.push(String(id));
+          return new Response('ok');
+        },
+      }),
+    } as unknown as DurableObjectNamespace;
+
+    try {
+      for (const keyword of keywords) {
+        const keywordCases = cases.filter((c) => c.keyword === keyword);
+
+        // 1. JS matchMutedWord check
+        for (const tc of keywordCases) {
+          assert.equal(
+            matchMutedWord(tc.content, keyword, true),
+            tc.expected,
+            `JS matchMutedWord mismatch for keyword="${keyword}" content="${tc.content}"`,
+          );
+        }
+
+        // 2. SQL hide mode check
+        await db
+          .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+          .bind(viewerId)
+          .run();
+        const hideCreateRes = await req('/api/users/me/muted-words', {
+          method: 'POST',
+          token: viewerToken,
+          body: {
+            keyword,
+            target: 'content',
+            action: 'hide',
+            contexts: ['home', 'discover', 'profile', 'notifications'],
+            muteNotifications: true,
+            wholeWord: true,
+          },
+        });
+        assert.equal(hideCreateRes.status, 200);
+        const ruleId = (
+          (await hideCreateRes.json()) as { rule: { id: string } }
+        ).rule.id;
+
+        const hideSearchRes = await req(
+          `/api/posts?q=${encodeURIComponent(parityMarker)}&limit=50`,
+          { token: viewerToken },
+        );
+        assert.equal(hideSearchRes.status, 200);
+        const hidePosts = (
+          (await hideSearchRes.json()) as { posts: Array<{ id: string }> }
+        ).posts;
+        const hideVisibleIds = new Set(hidePosts.map((p) => p.id));
+
+        for (const tc of keywordCases) {
+          const postId = `${prefix}_${tc.id}`;
+          assert.equal(
+            !hideVisibleIds.has(postId),
+            tc.expected,
+            `SQL hide mismatch for keyword="${keyword}" content="${tc.content}"`,
+          );
+        }
+
+        // 3. Switch same rule to warn mode + verify warn & notification suppression parity
+        const warnPatchRes = await req(`/api/users/me/muted-words/${ruleId}`, {
+          method: 'PATCH',
+          token: viewerToken,
+          body: {
+            keyword,
+            target: 'content',
+            actorScope: 'all',
+            action: 'warn',
+            contexts: ['home', 'discover', 'profile', 'notifications'],
+            muteNotifications: true,
+            wholeWord: true,
+          },
+        });
+        assert.equal(warnPatchRes.status, 200);
+
+        const warnSearchRes = await req(
+          `/api/posts?q=${encodeURIComponent(parityMarker)}&limit=50`,
+          { token: viewerToken },
+        );
+        assert.equal(warnSearchRes.status, 200);
+        const warnPosts = (
+          (await warnSearchRes.json()) as {
+            posts: Array<{
+              id: string;
+              filteredBy?: Array<{ keyword: string; action: string }>;
+            }>;
+          }
+        ).posts;
+        const warnMap = new Map(warnPosts.map((p) => [p.id, p]));
+
+        for (const tc of keywordCases) {
+          const postId = `${prefix}_${tc.id}`;
+          const warnMatched = Boolean(
+            warnMap
+              .get(postId)
+              ?.filteredBy?.some(
+                (m) => m.keyword === keyword && m.action === 'warn',
+              ),
+          );
+          assert.equal(
+            warnMatched,
+            tc.expected,
+            `SQL+JS warn mismatch for keyword="${keyword}" content="${tc.content}"`,
+          );
+
+          // Direct notification suppression check
+          const suppressed = await shouldSuppressNotificationByMutedWords(db, {
+            recipientId: viewerId,
+            actorId: strangerId,
+            postId,
+            contentPreview: tc.content,
+            nowIso: now,
+          });
+          assert.equal(
+            suppressed,
+            tc.expected,
+            `Notification suppression mismatch for keyword="${keyword}" content="${tc.content}"`,
+          );
+
+          // Batch notification fanout suppression check
+          pushedUserIds.length = 0;
+          await createOrUpdateNotificationsBatch(
+            { DB: db, USER_REALTIME: mockDo },
+            {
+              recipientIds: [viewerId],
+              actorId: strangerId,
+              type: 'mention',
+              postId,
+              contentPreview: tc.content,
+            },
+          );
+          assert.equal(
+            pushedUserIds.length === 0,
+            tc.expected,
+            `Batch notification suppression mismatch for keyword="${keyword}" content="${tc.content}"`,
+          );
+        }
+      }
+    } finally {
+      await db
+        .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+        .bind(viewerId)
+        .run();
+    }
   });
 });

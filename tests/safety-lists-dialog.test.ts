@@ -17,6 +17,7 @@ import {
   getCsvImportRefreshTarget,
   getDefaultMutedWordWholeWord,
   getDefaultTabForSafetyGroup,
+  getMutedWordWholeWordHint,
   getSafetyGroupForTab,
   getSafetyRemovalConfirmCopy,
   getVisibleSafetyGroups,
@@ -459,20 +460,51 @@ describe('SafetyListsDialog grouped navigation & lazy-load state helpers', () =>
     assert.equal(getCsvImportRefreshTarget('follows', 'blocks', states), null);
   });
 
-  it('defaults wholeWord to true for keywords with ASCII word chars and false for pure CJK or empty input', () => {
+  it('defaults wholeWord to true only for pure ASCII alphanumeric keywords and false for pure CJK, mixed CJK-English, or empty input', () => {
     assert.equal(getDefaultMutedWordWholeWord('cat'), true);
     assert.equal(getDefaultMutedWordWholeWord('AI'), true);
     assert.equal(getDefaultMutedWordWholeWord('gpt4'), true);
     assert.equal(getDefaultMutedWordWholeWord('c++'), true);
-    assert.equal(getDefaultMutedWordWholeWord('聊聊ai'), true);
     assert.equal(getDefaultMutedWordWholeWord('#Rust'), true);
+    assert.equal(getDefaultMutedWordWholeWord('ai绘画'), false);
+    assert.equal(getDefaultMutedWordWholeWord('gpt4评测'), false);
+    assert.equal(getDefaultMutedWordWholeWord('聊聊ai'), false);
+    assert.equal(getDefaultMutedWordWholeWord('café'), false);
     assert.equal(getDefaultMutedWordWholeWord('剧透'), false);
     assert.equal(getDefaultMutedWordWholeWord('#热搜'), false);
+    assert.equal(getDefaultMutedWordWholeWord('***'), false);
     assert.equal(getDefaultMutedWordWholeWord('   '), false);
     assert.equal(getDefaultMutedWordWholeWord(''), false);
   });
 
-  it('renders whole-word matching checkbox in SafetyListsPanel words tab', () => {
+  it('returns accurate dynamic whole-word hint copy for tag, pure English, mixed CJK-English, pure Chinese, symbol, and empty inputs', () => {
+    assert.ok(getMutedWordWholeWordHint('cat', 'tag').includes('话题标签'));
+    assert.ok(getMutedWordWholeWordHint('', 'both').includes('英文或数字短词'));
+    assert.ok(
+      getMutedWordWholeWordHint('cat', 'both').includes('纯英文或数字词'),
+    );
+    assert.ok(
+      getMutedWordWholeWordHint('gpt4', 'content').includes('纯英文或数字词'),
+    );
+    assert.ok(
+      getMutedWordWholeWordHint('ai绘画', 'both').includes('中英混排词'),
+    );
+    assert.ok(
+      getMutedWordWholeWordHint('ai绘画', 'both').includes(
+        '仅约束英文或数字一侧边界',
+      ),
+    );
+    assert.ok(
+      getMutedWordWholeWordHint('gpt4评测', 'both').includes('中英混排词'),
+    );
+    assert.ok(getMutedWordWholeWordHint('剧透', 'both').includes('纯中文词'));
+    assert.ok(
+      getMutedWordWholeWordHint('剧透', 'both').includes('连续片段匹配'),
+    );
+    assert.ok(getMutedWordWholeWordHint('🔥', 'both').includes('纯符号词'));
+  });
+
+  it('renders whole-word matching checkbox and dynamic hint in SafetyListsPanel words tab', () => {
     const html = renderToStaticMarkup(
       React.createElement(SafetyListsPanel, {
         active: true,
@@ -480,6 +512,7 @@ describe('SafetyListsDialog grouped navigation & lazy-load state helpers', () =>
       }),
     );
     assert.ok(html.includes('data-testid="muted-word-whole-word-checkbox"'));
+    assert.ok(html.includes('data-testid="muted-word-whole-word-hint"'));
     assert.ok(html.includes('仅匹配完整单词'));
   });
 });
