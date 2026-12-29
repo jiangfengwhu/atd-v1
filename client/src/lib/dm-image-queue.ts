@@ -2,6 +2,7 @@ import { DM_MAX_IMAGES } from '@shared/dm';
 import { ApiError } from '@/lib/apiClient';
 
 export const MAX_DM_IMAGE_BYTES = 2 * 1024 * 1024;
+export const DM_IMAGE_UPLOAD_CONCURRENCY = 2;
 export const ALLOWED_DM_IMAGE_TYPES = new Set([
   'image/png',
   'image/jpeg',
@@ -142,6 +143,7 @@ export interface DmImageQueueUploadContext {
   uploadImage: (file: File) => Promise<{ url: string }>;
   onError: (message: string | null) => void;
   createPreviewUrl?: (file: File) => string;
+  maxConcurrency?: number;
 }
 
 export async function enqueueAndUploadDmImages(
@@ -179,61 +181,91 @@ export async function enqueueAndUploadDmImages(
     ctx.onError(null);
   }
 
-  for (const item of newItems) {
-    if (!ctx.isActiveSession()) return false;
-    const stillQueued = ctx
-      .getPeerItems(targetPeerId)
-      .some((entry) => entry.id === item.id);
-    if (!stillQueued || !item.file) {
-      continue;
-    }
+  const rawConcurrency = ctx.maxConcurrency ?? DM_IMAGE_UPLOAD_CONCURRENCY;
+  const concurrency = Number.isFinite(rawConcurrency)
+    ? Math.max(1, Math.floor(rawConcurrency))
+    : DM_IMAGE_UPLOAD_CONCURRENCY;
 
-    try {
-      const res = await ctx.uploadImage(item.file);
-      if (!ctx.isActiveSession()) return false;
-      ctx.updatePeerItems(targetPeerId, (prev) => {
-        if (!prev.some((entry) => entry.id === item.id)) {
-          return prev;
+  let nextIndex = 0;
+  let sessionActive = true;
+
+  const runWorker = async (): Promise<void> => {
+    while (sessionActive) {
+      if (!ctx.isActiveSession()) {
+        sessionActive = false;
+        return;
+      }
+
+      const currentIndex = nextIndex;
+      if (currentIndex >= newItems.length) {
+        return;
+      }
+      nextIndex += 1;
+
+      const item = newItems[currentIndex];
+      const stillQueued = ctx
+        .getPeerItems(targetPeerId)
+        .some((entry) => entry.id === item.id);
+      if (!stillQueued || !item.file) {
+        continue;
+      }
+
+      try {
+        const res = await ctx.uploadImage(item.file);
+        if (!ctx.isActiveSession()) {
+          sessionActive = false;
+          return;
         }
-        return prev.map((entry) =>
-          entry.id === item.id
-            ? {
-                ...entry,
-                status: 'uploaded',
-                remoteUrl: res.url,
-                file: null,
-                errorMessage: null,
-              }
-            : entry,
-        );
-      });
-    } catch (err) {
-      if (!ctx.isActiveSession()) return false;
-      const errorMessage = extractDmImageUploadError(err);
-      let itemStillExists = false;
-      ctx.updatePeerItems(targetPeerId, (prev) => {
-        if (!prev.some((entry) => entry.id === item.id)) {
-          return prev;
+        ctx.updatePeerItems(targetPeerId, (prev) => {
+          if (!prev.some((entry) => entry.id === item.id)) {
+            return prev;
+          }
+          return prev.map((entry) =>
+            entry.id === item.id
+              ? {
+                  ...entry,
+                  status: 'uploaded',
+                  remoteUrl: res.url,
+                  file: null,
+                  errorMessage: null,
+                }
+              : entry,
+          );
+        });
+      } catch (err) {
+        if (!ctx.isActiveSession()) {
+          sessionActive = false;
+          return;
         }
-        itemStillExists = true;
-        return prev.map((entry) =>
-          entry.id === item.id
-            ? {
-                ...entry,
-                status: 'failed',
-                remoteUrl: null,
-                errorMessage,
-              }
-            : entry,
-        );
-      });
-      if (itemStillExists && ctx.getActivePeerId() === targetPeerId) {
-        ctx.onError(errorMessage);
+        const errorMessage = extractDmImageUploadError(err);
+        let itemStillExists = false;
+        ctx.updatePeerItems(targetPeerId, (prev) => {
+          if (!prev.some((entry) => entry.id === item.id)) {
+            return prev;
+          }
+          itemStillExists = true;
+          return prev.map((entry) =>
+            entry.id === item.id
+              ? {
+                  ...entry,
+                  status: 'failed',
+                  remoteUrl: null,
+                  errorMessage,
+                }
+              : entry,
+          );
+        });
+        if (itemStillExists && ctx.getActivePeerId() === targetPeerId) {
+          ctx.onError(errorMessage);
+        }
       }
     }
-  }
+  };
 
-  return true;
+  const workerCount = Math.min(concurrency, newItems.length);
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+  return sessionActive && ctx.isActiveSession();
 }
 
 export async function retryDmPendingImage(

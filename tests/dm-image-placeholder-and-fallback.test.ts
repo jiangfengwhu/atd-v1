@@ -19,6 +19,7 @@ import { MessageComposer } from '@/components/MessageComposer';
 import type { DirectMessageItem } from '@/lib/api';
 import {
   clearPendingImagesByPeer,
+  DM_IMAGE_UPLOAD_CONCURRENCY,
   type DmPendingImagesMap,
   enqueueAndUploadDmImages,
   getDmImageSubmitBlockReason,
@@ -550,5 +551,351 @@ describe('DM composer per-peer image upload queue and cross-peer isolation', () 
       /<button[^>]*data-testid="dm-image-upload-button"[^>]*disabled=""/,
     );
     assert.doesNotMatch(htmlPeerB, /<button[^>]*type="submit"[^>]*disabled=""/);
+  });
+
+  it('bounds 4-image uploads to DM_IMAGE_UPLOAD_CONCURRENCY (2) and preserves original URL order on out-of-order completion', async () => {
+    const queueByPeer: DmPendingImagesMap = {};
+    const startedOrder: string[] = [];
+    const deferredByName = new Map<
+      string,
+      {
+        resolve: (value: { url: string }) => void;
+        reject: (err: Error) => void;
+      }
+    >();
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const flushMicrotasks = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    const updatePeerItems = (
+      peerId: string,
+      updater: (prev: DmPendingImagesMap[string]) => DmPendingImagesMap[string],
+    ) => {
+      const next = updater(queueByPeer[peerId] ?? []);
+      if (next.length === 0) {
+        delete queueByPeer[peerId];
+      } else {
+        queueByPeer[peerId] = next;
+      }
+    };
+
+    const files = [
+      makeImageFile('img-1.png'),
+      makeImageFile('img-2.png'),
+      makeImageFile('img-3.png'),
+      makeImageFile('img-4.png'),
+    ];
+
+    const uploadPromise = enqueueAndUploadDmImages('peer-a', files, {
+      getPeerItems: (peerId) => queueByPeer[peerId] ?? [],
+      updatePeerItems,
+      getActivePeerId: () => 'peer-a',
+      isActiveSession: () => true,
+      createPreviewUrl: (file) => `blob:preview-${file.name}`,
+      uploadImage: (file) => {
+        startedOrder.push(file.name);
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        return new Promise<{ url: string }>((resolve, reject) => {
+          deferredByName.set(file.name, {
+            resolve: (value) => {
+              inFlight -= 1;
+              resolve(value);
+            },
+            reject: (err) => {
+              inFlight -= 1;
+              reject(err);
+            },
+          });
+        });
+      },
+      onError: () => {},
+    });
+
+    await flushMicrotasks();
+    assert.equal(DM_IMAGE_UPLOAD_CONCURRENCY, 2);
+    assert.equal(inFlight, 2);
+    assert.equal(maxInFlight, 2);
+    assert.deepEqual(startedOrder, ['img-1.png', 'img-2.png']);
+
+    // Complete #2 before #1 -> #3 should immediately fill the freed slot
+    deferredByName.get('img-2.png')?.resolve({
+      url: 'https://cdn.example.com/img-2.png',
+    });
+    await flushMicrotasks();
+    assert.equal(inFlight, 2);
+    assert.equal(maxInFlight, 2);
+    assert.deepEqual(startedOrder, ['img-1.png', 'img-2.png', 'img-3.png']);
+
+    // Complete #3 before #1 -> #4 should immediately fill the freed slot
+    deferredByName.get('img-3.png')?.resolve({
+      url: 'https://cdn.example.com/img-3.png',
+    });
+    await flushMicrotasks();
+    assert.equal(inFlight, 2);
+    assert.equal(maxInFlight, 2);
+    assert.deepEqual(startedOrder, [
+      'img-1.png',
+      'img-2.png',
+      'img-3.png',
+      'img-4.png',
+    ]);
+
+    // Complete #4 next, and #1 last (strictly out-of-order completion)
+    deferredByName.get('img-4.png')?.resolve({
+      url: 'https://cdn.example.com/img-4.png',
+    });
+    await flushMicrotasks();
+    assert.equal(inFlight, 1);
+
+    deferredByName.get('img-1.png')?.resolve({
+      url: 'https://cdn.example.com/img-1.png',
+    });
+
+    const completed = await uploadPromise;
+    assert.equal(completed, true);
+    assert.equal(inFlight, 0);
+    assert.equal(maxInFlight, DM_IMAGE_UPLOAD_CONCURRENCY);
+    assert.deepEqual(getPeerUploadedImageUrls(queueByPeer['peer-a'] ?? []), [
+      'https://cdn.example.com/img-1.png',
+      'https://cdn.example.com/img-2.png',
+      'https://cdn.example.com/img-3.png',
+      'https://cdn.example.com/img-4.png',
+    ]);
+  });
+
+  it('skips queued items removed mid-flight and continues uploading remaining items', async () => {
+    const queueByPeer: DmPendingImagesMap = {};
+    const startedOrder: string[] = [];
+    const deferredByName = new Map<
+      string,
+      { resolve: (value: { url: string }) => void }
+    >();
+
+    const flushMicrotasks = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    const updatePeerItems = (
+      peerId: string,
+      updater: (prev: DmPendingImagesMap[string]) => DmPendingImagesMap[string],
+    ) => {
+      const next = updater(queueByPeer[peerId] ?? []);
+      if (next.length === 0) {
+        delete queueByPeer[peerId];
+      } else {
+        queueByPeer[peerId] = next;
+      }
+    };
+
+    const files = [
+      makeImageFile('img-1.png'),
+      makeImageFile('img-2.png'),
+      makeImageFile('img-3.png'),
+      makeImageFile('img-4.png'),
+    ];
+
+    const uploadPromise = enqueueAndUploadDmImages('peer-a', files, {
+      getPeerItems: (peerId) => queueByPeer[peerId] ?? [],
+      updatePeerItems,
+      getActivePeerId: () => 'peer-a',
+      isActiveSession: () => true,
+      createPreviewUrl: (file) => `blob:preview-${file.name}`,
+      uploadImage: (file) => {
+        startedOrder.push(file.name);
+        return new Promise<{ url: string }>((resolve) => {
+          deferredByName.set(file.name, { resolve });
+        });
+      },
+      onError: () => {},
+    });
+
+    await flushMicrotasks();
+    assert.deepEqual(startedOrder, ['img-1.png', 'img-2.png']);
+
+    // Remove #3 while it is still waiting in the queue
+    const thirdItemId = queueByPeer['peer-a']?.[2]?.id;
+    assert.ok(thirdItemId);
+    removeDmPendingImage('peer-a', thirdItemId, updatePeerItems);
+
+    // Finish #1 -> worker should skip #3 and immediately start #4
+    deferredByName.get('img-1.png')?.resolve({
+      url: 'https://cdn.example.com/img-1.png',
+    });
+    await flushMicrotasks();
+    assert.deepEqual(startedOrder, ['img-1.png', 'img-2.png', 'img-4.png']);
+
+    deferredByName.get('img-2.png')?.resolve({
+      url: 'https://cdn.example.com/img-2.png',
+    });
+    deferredByName.get('img-4.png')?.resolve({
+      url: 'https://cdn.example.com/img-4.png',
+    });
+
+    const completed = await uploadPromise;
+    assert.equal(completed, true);
+    assert.deepEqual(startedOrder, ['img-1.png', 'img-2.png', 'img-4.png']);
+    assert.deepEqual(getPeerUploadedImageUrls(queueByPeer['peer-a'] ?? []), [
+      'https://cdn.example.com/img-1.png',
+      'https://cdn.example.com/img-2.png',
+      'https://cdn.example.com/img-4.png',
+    ]);
+  });
+
+  it('stops scheduling remaining items and returns false when session becomes inactive mid-upload', async () => {
+    const queueByPeer: DmPendingImagesMap = {};
+    const startedOrder: string[] = [];
+    const errors: Array<string | null> = [];
+    const deferredByName = new Map<
+      string,
+      {
+        resolve: (value: { url: string }) => void;
+        reject: (err: Error) => void;
+      }
+    >();
+    let activeSession = true;
+
+    const flushMicrotasks = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    const updatePeerItems = (
+      peerId: string,
+      updater: (prev: DmPendingImagesMap[string]) => DmPendingImagesMap[string],
+    ) => {
+      const next = updater(queueByPeer[peerId] ?? []);
+      if (next.length === 0) {
+        delete queueByPeer[peerId];
+      } else {
+        queueByPeer[peerId] = next;
+      }
+    };
+
+    const files = [
+      makeImageFile('img-1.png'),
+      makeImageFile('img-2.png'),
+      makeImageFile('img-3.png'),
+      makeImageFile('img-4.png'),
+    ];
+
+    const uploadPromise = enqueueAndUploadDmImages('peer-a', files, {
+      getPeerItems: (peerId) => queueByPeer[peerId] ?? [],
+      updatePeerItems,
+      getActivePeerId: () => 'peer-a',
+      isActiveSession: () => activeSession,
+      createPreviewUrl: (file) => `blob:preview-${file.name}`,
+      uploadImage: (file) => {
+        startedOrder.push(file.name);
+        return new Promise<{ url: string }>((resolve, reject) => {
+          deferredByName.set(file.name, { resolve, reject });
+        });
+      },
+      onError: (message) => errors.push(message),
+    });
+
+    await flushMicrotasks();
+    assert.deepEqual(startedOrder, ['img-1.png', 'img-2.png']);
+
+    // Invalidate session while #1 and #2 are in flight
+    activeSession = false;
+    deferredByName.get('img-1.png')?.resolve({
+      url: 'https://cdn.example.com/img-1.png',
+    });
+    deferredByName.get('img-2.png')?.reject(new Error('网络中断'));
+
+    const completed = await uploadPromise;
+    assert.equal(completed, false);
+    assert.deepEqual(startedOrder, ['img-1.png', 'img-2.png']);
+    assert.deepEqual(errors, [null]);
+    assert.deepEqual(
+      (queueByPeer['peer-a'] ?? []).map((item) => item.status),
+      ['uploading', 'uploading', 'uploading', 'uploading'],
+    );
+  });
+
+  it('clamps maxConcurrency to at least 1 when given a non-positive value', async () => {
+    const queueByPeer: DmPendingImagesMap = {};
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const deferredByName = new Map<
+      string,
+      { resolve: (value: { url: string }) => void }
+    >();
+
+    const flushMicrotasks = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    const updatePeerItems = (
+      peerId: string,
+      updater: (prev: DmPendingImagesMap[string]) => DmPendingImagesMap[string],
+    ) => {
+      const next = updater(queueByPeer[peerId] ?? []);
+      if (next.length === 0) {
+        delete queueByPeer[peerId];
+      } else {
+        queueByPeer[peerId] = next;
+      }
+    };
+
+    const uploadPromise = enqueueAndUploadDmImages(
+      'peer-a',
+      [makeImageFile('img-1.png'), makeImageFile('img-2.png')],
+      {
+        getPeerItems: (peerId) => queueByPeer[peerId] ?? [],
+        updatePeerItems,
+        getActivePeerId: () => 'peer-a',
+        isActiveSession: () => true,
+        createPreviewUrl: (file) => `blob:preview-${file.name}`,
+        maxConcurrency: 0,
+        uploadImage: (file) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return new Promise<{ url: string }>((resolve) => {
+            deferredByName.set(file.name, {
+              resolve: (value) => {
+                inFlight -= 1;
+                resolve(value);
+              },
+            });
+          });
+        },
+        onError: () => {},
+      },
+    );
+
+    await flushMicrotasks();
+    assert.equal(inFlight, 1);
+    assert.equal(maxInFlight, 1);
+
+    deferredByName.get('img-1.png')?.resolve({
+      url: 'https://cdn.example.com/img-1.png',
+    });
+    await flushMicrotasks();
+    assert.equal(inFlight, 1);
+    assert.equal(maxInFlight, 1);
+
+    deferredByName.get('img-2.png')?.resolve({
+      url: 'https://cdn.example.com/img-2.png',
+    });
+
+    const completed = await uploadPromise;
+    assert.equal(completed, true);
+    assert.equal(maxInFlight, 1);
+    assert.deepEqual(getPeerUploadedImageUrls(queueByPeer['peer-a'] ?? []), [
+      'https://cdn.example.com/img-1.png',
+      'https://cdn.example.com/img-2.png',
+    ]);
   });
 });
