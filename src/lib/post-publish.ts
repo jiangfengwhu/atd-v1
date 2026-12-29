@@ -310,7 +310,8 @@ export const QUOTED_POST_SELECT_BASE_SQL = `SELECT p.id, p.author_id, p.content,
               u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-              COALESCE(oa.badge_label, '') AS author_official_badge
+              COALESCE(oa.badge_label, '') AS author_official_badge,
+              COALESCE(u.is_bot, 0) AS author_is_bot
        FROM posts p
        JOIN users u ON u.id = p.author_id
        LEFT JOIN user_profiles up ON up.user_id = u.id

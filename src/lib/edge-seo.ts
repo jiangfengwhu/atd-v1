@@ -53,6 +53,7 @@ import {
   SEO_INDEXABLE_USER_CLAUSE,
 } from './user-visibility';
 import {
+  isProfileLinkUrlItem,
   isValidImageUrl,
   makeContentPreview,
   parseProfileLinksJson,
@@ -2085,6 +2086,9 @@ export async function buildUserSeoDocument(
   const rasterAvatarUrl = isRasterOgImageUrl(avatarUrl) ? avatarUrl : null;
   const defaultOgImage = `${normalizedOrigin}${DEFAULT_OG_IMAGE_PATH}`;
   const profileLinks = parseProfileLinksJson(profile.links_json);
+  const sameAsUrls = profileLinks
+    .filter((link) => isProfileLinkUrlItem(link))
+    .map((link) => link.url);
   const ogImage = rasterBannerUrl ?? rasterAvatarUrl ?? defaultOgImage;
   const ogImageAlt = rasterBannerUrl
     ? `${profile.nickname}的主页横幅 - ${siteName}`
@@ -2113,8 +2117,8 @@ export async function buildUserSeoDocument(
       },
     ],
   };
-  if (profileLinks.length > 0) {
-    mainEntity.sameAs = profileLinks.map((link) => link.url);
+  if (sameAsUrls.length > 0) {
+    mainEntity.sameAs = sameAsUrls;
   }
 
   const jsonLd: Record<string, unknown> = {
@@ -2179,6 +2183,9 @@ export async function buildUserSeoDocument(
       profileLinks.length > 0
         ? `<ul aria-label="外部链接">${profileLinks
             .map((link) => {
+              if (!isProfileLinkUrlItem(link)) {
+                return `<li><span>${escapeHtml(link.label)}：${escapeHtml(link.url)}</span></li>`;
+              }
               const relAttr = link.verifiedAt
                 ? 'me noopener noreferrer'
                 : 'me nofollow ugc noopener noreferrer';
@@ -2326,10 +2333,7 @@ export async function buildUserSeoDocument(
           buildSiteRssFeedLink(origin, siteName),
           buildUserRssFeedLink(origin, siteName, profile.id, profile.nickname),
         ],
-    relMeUrls:
-      profileLinks.length > 0
-        ? profileLinks.map((link) => link.url)
-        : undefined,
+    relMeUrls: sameAsUrls.length > 0 ? sameAsUrls : undefined,
     robots: isNoindexUser
       ? NOINDEX_ROBOTS
       : postsCount === 0 || isOutOfRange || hasFilterQuery

@@ -1,8 +1,9 @@
-import type {
-  ProfileLink,
-  ProfileLinkVerificationResult,
-  ProfileLinkVerificationSummary,
-  ProfileLinkVerifyFailureCode,
+import {
+  isProfileLinkUrlItem,
+  type ProfileLink,
+  type ProfileLinkVerificationResult,
+  type ProfileLinkVerificationSummary,
+  type ProfileLinkVerifyFailureCode,
 } from '../../shared/profile-links';
 import {
   decodeHtmlEntities,
@@ -218,6 +219,7 @@ export async function verifyProfileLinksRelMe(
   const existingByUrl = new Map<string, ProfileLink>();
   if (!options.forceReverify && options.existingLinks) {
     for (const existing of options.existingLinks) {
+      if (!isProfileLinkUrlItem(existing)) continue;
       existingByUrl.set(existing.url.toLowerCase(), existing);
     }
   }
@@ -231,8 +233,15 @@ export async function verifyProfileLinksRelMe(
         link,
       ): Promise<{
         link: ProfileLink;
-        diagnostic: ProfileLinkVerificationResult;
+        diagnostic: ProfileLinkVerificationResult | null;
       }> => {
+        if (!isProfileLinkUrlItem(link)) {
+          return {
+            link: { label: link.label, url: link.url, type: 'text' },
+            diagnostic: null,
+          };
+        }
+
         if (!options.forceReverify) {
           const existing = existingByUrl.get(link.url.toLowerCase());
           if (existing) {
@@ -301,18 +310,20 @@ export async function verifyProfileLinksRelMe(
   );
 
   const persistedLinks = outcomes.map((item) => item.link);
-  const verificationResults = outcomes.map((item) => item.diagnostic);
-  const verifiedCount = persistedLinks.filter((l) =>
-    Boolean(l.verifiedAt),
+  const verificationResults = outcomes
+    .map((item) => item.diagnostic)
+    .filter((item): item is ProfileLinkVerificationResult => item !== null);
+  const verifiedCount = verificationResults.filter(
+    (item) => item.verified,
   ).length;
 
   return {
     links: persistedLinks,
     verificationResults,
     summary: {
-      total: persistedLinks.length,
+      total: verificationResults.length,
       verified: verifiedCount,
-      unverified: persistedLinks.length - verifiedCount,
+      unverified: verificationResults.length - verifiedCount,
     },
   };
 }

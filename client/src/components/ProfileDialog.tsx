@@ -1,13 +1,16 @@
 import {
+  isProfileLinkUrlItem,
+  MAX_PROFILE_FIELD_VALUE_LENGTH,
   MAX_PROFILE_LINK_LABEL_LENGTH,
-  MAX_PROFILE_LINK_URL_LENGTH,
   MAX_PROFILE_LINKS,
+  normalizeProfileLinkUrl,
   sanitizeProfileLinks,
 } from '@shared/profile-links';
 import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
+  Bot,
   Camera,
   Check,
   CheckCircle2,
@@ -126,6 +129,7 @@ export function ProfileSettingsPanel({
   const [avatarUrl, setAvatarUrl] = React.useState(user?.avatarUrl ?? '');
   const [bannerUrl, setBannerUrl] = React.useState(user?.bannerUrl ?? '');
   const [bannerLoadFailed, setBannerLoadFailed] = React.useState(false);
+  const [isBot, setIsBot] = React.useState(Boolean(user?.isBot));
   const [links, setLinks] = React.useState<EditableLinkRow[]>(() =>
     (user?.links ?? []).map((item) => ({
       key: createLinkRowKey(),
@@ -180,6 +184,7 @@ export function ProfileSettingsPanel({
     setAvatarUrl(user.avatarUrl ?? '');
     setBannerUrl(user.bannerUrl ?? '');
     setBannerLoadFailed(false);
+    setIsBot(Boolean(user.isBot));
     setLinks(
       (user.links ?? []).map((item) => ({
         key: createLinkRowKey(),
@@ -319,6 +324,7 @@ export function ProfileSettingsPanel({
         avatarUrl,
         bannerUrl,
         links: sanitized.links,
+        isBot,
       });
       const savedLinks = res.user.links ?? [];
       setNickname(res.user.nickname);
@@ -326,6 +332,7 @@ export function ProfileSettingsPanel({
       setAvatarUrl(res.user.avatarUrl ?? '');
       setBannerUrl(res.user.bannerUrl ?? '');
       setBannerLoadFailed(false);
+      setIsBot(Boolean(res.user.isBot));
       setLinks((prev) =>
         syncSavedLinksPreservingKeys(prev, savedLinks, createLinkRowKey),
       );
@@ -341,14 +348,19 @@ export function ProfileSettingsPanel({
       onUpdated(res.user);
 
       if (failedNewOrModified.length > 0) {
+        const savedUrlCount = savedLinks.filter((item) =>
+          isProfileLinkUrlItem(item),
+        ).length;
         const verifiedCount =
           res.summary?.verified ??
-          savedLinks.filter((item) => Boolean(item.verifiedAt)).length;
+          savedLinks.filter(
+            (item) => isProfileLinkUrlItem(item) && Boolean(item.verifiedAt),
+          ).length;
         setVerifyNotice(
           buildPostSaveUnverifiedNotice(
             failedNewOrModified.length,
             verifiedCount,
-            savedLinks.length,
+            res.summary?.total ?? savedUrlCount,
           ),
         );
         setPostSavePendingClose(true);
@@ -369,7 +381,10 @@ export function ProfileSettingsPanel({
   };
 
   const handleVerifyLinks = async () => {
-    if (verifyingLinks || saving || (user?.links?.length ?? 0) === 0) return;
+    const savedUrlCount = (user?.links ?? []).filter((item) =>
+      isProfileLinkUrlItem(item),
+    ).length;
+    if (verifyingLinks || saving || savedUrlCount === 0) return;
     setVerifyingLinks(true);
     setError(null);
     setVerifyNotice(null);
@@ -414,7 +429,9 @@ export function ProfileSettingsPanel({
     }
   };
 
-  const hasSavedLinks = (user?.links?.length ?? 0) > 0;
+  const hasSavedLinks = (user?.links ?? []).some((item) =>
+    isProfileLinkUrlItem(item),
+  );
   const busy = saving || uploadingAvatar || uploadingBanner || verifyingLinks;
   const { isDirty, hasMediaChanges } = React.useMemo(
     () =>
@@ -424,8 +441,9 @@ export function ProfileSettingsPanel({
         avatarUrl,
         bannerUrl,
         links,
+        isBot,
       }),
-    [user, nickname, bio, avatarUrl, bannerUrl, links],
+    [user, nickname, bio, avatarUrl, bannerUrl, links, isBot],
   );
 
   React.useEffect(() => {
@@ -461,6 +479,7 @@ export function ProfileSettingsPanel({
     setAvatarUrl(user.avatarUrl ?? '');
     setBannerUrl(user.bannerUrl ?? '');
     setBannerLoadFailed(false);
+    setIsBot(Boolean(user.isBot));
     setLinks(
       (user.links ?? []).map((item) => ({
         key: createLinkRowKey(),
@@ -609,13 +628,42 @@ export function ProfileSettingsPanel({
           </p>
         </div>
 
-        {/* Structured External Links */}
+        {/* Automated Bot Account Toggle */}
+        <div className="rounded-xl border border-line-subtle bg-surface-subtle p-3">
+          <label
+            htmlFor="profile-is-bot"
+            className="flex cursor-pointer items-start justify-between gap-3"
+          >
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5">
+                <Bot className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                <span className="text-xs font-semibold text-ink-primary">
+                  这是一个自动化（机器人）账号
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-ink-muted">
+                开启后将在个人主页、动态流、悬浮名片和搜索结果昵称旁显示「机器人」徽章，帮助社区成员识别自动化发布的账号。
+              </p>
+            </div>
+            <input
+              id="profile-is-bot"
+              type="checkbox"
+              data-testid="profile-dialog-is-bot-toggle"
+              checked={isBot}
+              onChange={(e) => setIsBot(e.target.checked)}
+              disabled={busy}
+              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-line-strong accent-accent"
+            />
+          </label>
+        </div>
+
+        {/* Custom Profile Fields (Mixed Plain Text & External Links) */}
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <Link2 className="h-3.5 w-3.5 text-ink-muted" />
               <span className="text-xs font-semibold text-ink-secondary">
-                外部链接
+                自定义资料字段
               </span>
               <span className="text-[11px] text-ink-muted tabular-nums">
                 {links.length}/{MAX_PROFILE_LINKS}
@@ -652,7 +700,7 @@ export function ProfileSettingsPanel({
                 className="h-7 gap-1 px-2.5 text-xs"
               >
                 <Plus className="h-3.5 w-3.5" />
-                添加链接
+                添加字段
               </Button>
             </div>
           </div>
@@ -670,19 +718,25 @@ export function ProfileSettingsPanel({
           {links.length === 0 ? (
             <p className="rounded-xl border border-dashed border-line-subtle bg-surface-subtle px-3 py-2.5 text-xs text-ink-muted">
               可添加最多 {MAX_PROFILE_LINKS}{' '}
-              个常用外链（如博客、GitHub、作品集），按顺序展示在个人主页。
+              组自定义资料字段（支持所在地、代词、技术栈等纯文本，或博客、GitHub
+              等 http/https 外链），按顺序展示在个人主页。
             </p>
           ) : (
             <div className="space-y-2" data-testid="profile-dialog-links">
               {links.map((row, index) => {
+                const trimmedVal = row.url.trim();
+                const isUrlValue =
+                  trimmedVal.length > 0 &&
+                  normalizeProfileLinkUrl(trimmedVal).ok;
+                const isPlainTextValue = trimmedVal.length > 0 && !isUrlValue;
                 const urlUnchanged = isEditableLinkRowUnchanged(row);
-                const isVerified = urlUnchanged && Boolean(row.verifiedAt);
+                const isVerified =
+                  isUrlValue && urlUnchanged && Boolean(row.verifiedAt);
                 const savedUrlKey = row.savedUrl
-                  ? (getNormalizedProfileLinkKey(row.savedUrl) ??
-                    row.savedUrl.toLowerCase())
+                  ? getNormalizedProfileLinkKey(row.savedUrl)
                   : null;
                 const rowDiagnosticResult =
-                  urlUnchanged && !isVerified && savedUrlKey
+                  isUrlValue && urlUnchanged && !isVerified && savedUrlKey
                     ? diagnosticsByUrl[savedUrlKey]
                     : undefined;
                 const diagnostic = rowDiagnosticResult?.failureCode
@@ -707,8 +761,8 @@ export function ProfileSettingsPanel({
                           handleUpdateLink(row.key, 'label', e.target.value)
                         }
                         maxLength={MAX_PROFILE_LINK_LABEL_LENGTH}
-                        placeholder="名称（如 GitHub、个人博客）"
-                        aria-label={`外部链接 ${index + 1} 名称`}
+                        placeholder="标签（如 所在地、技术栈、GitHub）"
+                        aria-label={`自定义字段 ${index + 1} 标签`}
                         className="h-8 flex-1 text-xs"
                       />
                       <div className="flex items-center gap-0.5 shrink-0">
@@ -716,7 +770,7 @@ export function ProfileSettingsPanel({
                           type="button"
                           size="icon"
                           variant="ghost"
-                          aria-label={`上移链接 ${index + 1}`}
+                          aria-label={`上移字段 ${index + 1}`}
                           disabled={index === 0}
                           onClick={() => handleMoveLink(index, -1)}
                           className="h-7 w-7 text-ink-muted hover:text-ink-primary"
@@ -727,7 +781,7 @@ export function ProfileSettingsPanel({
                           type="button"
                           size="icon"
                           variant="ghost"
-                          aria-label={`下移链接 ${index + 1}`}
+                          aria-label={`下移字段 ${index + 1}`}
                           disabled={index === links.length - 1}
                           onClick={() => handleMoveLink(index, 1)}
                           className="h-7 w-7 text-ink-muted hover:text-ink-primary"
@@ -738,7 +792,7 @@ export function ProfileSettingsPanel({
                           type="button"
                           size="icon"
                           variant="ghost"
-                          aria-label={`删除链接 ${index + 1}`}
+                          aria-label={`删除字段 ${index + 1}`}
                           onClick={() => handleRemoveLink(row.key)}
                           className="h-7 w-7 text-ink-muted hover:text-danger-fg"
                         >
@@ -751,14 +805,21 @@ export function ProfileSettingsPanel({
                       onChange={(e) =>
                         handleUpdateLink(row.key, 'url', e.target.value)
                       }
-                      maxLength={MAX_PROFILE_LINK_URL_LENGTH}
-                      placeholder="https://example.com"
-                      aria-label={`外部链接 ${index + 1} 地址`}
+                      maxLength={MAX_PROFILE_FIELD_VALUE_LENGTH}
+                      placeholder="内容文本（如 上海 / TypeScript）或 https://example.com"
+                      aria-label={`自定义字段 ${index + 1} 内容`}
                       className="h-8 text-xs"
                     />
                     <div className="space-y-1.5 text-[11px]">
                       <div className="flex items-center justify-between gap-2">
-                        {isVerified && row.verifiedAt ? (
+                        {isPlainTextValue ? (
+                          <span
+                            data-testid={`profile-dialog-link-status-${index}`}
+                            className="inline-flex items-center rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-muted"
+                          >
+                            纯文本字段
+                          </span>
+                        ) : isVerified && row.verifiedAt ? (
                           <Badge
                             variant="success"
                             data-testid={`profile-dialog-link-status-${index}`}
@@ -768,7 +829,7 @@ export function ProfileSettingsPanel({
                             <CheckCircle2 className="h-3 w-3 shrink-0" />
                             已验证
                           </Badge>
-                        ) : urlUnchanged && diagnostic ? (
+                        ) : isUrlValue && urlUnchanged && diagnostic ? (
                           <Badge
                             variant="warning"
                             data-testid={`profile-dialog-link-status-${index}`}
@@ -777,7 +838,7 @@ export function ProfileSettingsPanel({
                             <AlertCircle className="h-3 w-3 shrink-0" />
                             {diagnostic.title}
                           </Badge>
-                        ) : urlUnchanged ? (
+                        ) : isUrlValue && urlUnchanged ? (
                           <span
                             data-testid={`profile-dialog-link-status-${index}`}
                             className="inline-flex items-center rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-muted"
@@ -789,7 +850,7 @@ export function ProfileSettingsPanel({
                             data-testid={`profile-dialog-link-status-${index}`}
                             className="inline-flex items-center rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-muted"
                           >
-                            保存后自动校验
+                            {isUrlValue ? '保存后自动校验' : '支持纯文本或外链'}
                           </span>
                         )}
                       </div>

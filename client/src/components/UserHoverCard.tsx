@@ -2,6 +2,7 @@ import { Clock, ExternalLink, Loader2, Lock } from 'lucide-react';
 import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { BotBadge } from '@/components/BotBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import type { UserHoverCardProfile } from '@/lib/api';
 import {
@@ -38,6 +39,7 @@ interface HoverInitialUser {
   bio?: string;
   isOfficial?: boolean;
   officialBadge?: string;
+  isBot?: boolean;
   isPrivate?: boolean;
   handle?: string;
 }
@@ -418,6 +420,7 @@ export function UserHoverCard({
   const displayIsOfficial =
     profile?.isOfficial ?? initialUser?.isOfficial ?? false;
   const displayBadge = profile?.officialBadge ?? initialUser?.officialBadge;
+  const displayIsBot = profile?.isBot ?? initialUser?.isBot ?? false;
   const displayIsPrivate =
     profile?.isPrivate ?? initialUser?.isPrivate ?? false;
   const displayHandle = profile?.handle ?? initialUser?.handle;
@@ -489,6 +492,7 @@ export function UserHoverCard({
                     {displayIsOfficial && (
                       <OfficialBadge label={displayBadge} />
                     )}
+                    {displayIsBot && <BotBadge size="sm" />}
                     {profile &&
                       !profile.isSelf &&
                       !profile.isBlockedByMe &&

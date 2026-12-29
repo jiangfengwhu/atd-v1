@@ -99,6 +99,7 @@ export interface UserProfile {
   mediaDisplayMode?: MediaDisplayMode;
   isOfficial?: boolean;
   officialBadge?: string;
+  isBot?: boolean;
   pinnedPostIds?: string[];
   createdAt?: string;
 }
@@ -207,6 +208,7 @@ export interface PostAuthor {
   avatarUrl?: string;
   isOfficial?: boolean;
   officialBadge?: string;
+  isBot?: boolean;
   noindex?: boolean;
 }
 
@@ -585,6 +587,7 @@ export interface UserHoverCardProfile {
   bio: string;
   isOfficial?: boolean;
   officialBadge?: string;
+  isBot?: boolean;
   handle?: string;
   isPrivate?: boolean;
   hideCollections?: boolean;
@@ -622,6 +625,7 @@ export interface PublicUserProfile {
   email?: string;
   isOfficial?: boolean;
   officialBadge?: string;
+  isBot?: boolean;
   handle?: string;
   createdAt: string;
   postsCount: number;

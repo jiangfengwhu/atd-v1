@@ -100,6 +100,7 @@ export interface AuthUser {
   mediaDisplayMode?: MediaDisplayMode;
   isOfficial?: boolean;
   officialBadge?: string;
+  isBot?: boolean;
   pinnedPostIds?: string[];
   createdAt: string;
 }

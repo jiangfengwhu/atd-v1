@@ -119,6 +119,7 @@ export interface QuotedPostRow {
   author_avatar_url?: string | null;
   author_is_official?: number | null;
   author_official_badge?: string | null;
+  author_is_bot?: number | null;
   author_hide_from_logged_out?: number | null;
 }
 
@@ -157,6 +158,7 @@ export interface PostRow {
   author_avatar_url?: string | null;
   author_is_official?: number | null;
   author_official_badge?: string | null;
+  author_is_bot?: number | null;
   author_noindex?: number | null;
   author_hide_from_logged_out?: number | null;
   liked_by_me?: number;
@@ -578,6 +580,7 @@ export function serializeQuotedPost(
     ...(isOfficial
       ? { officialBadge: row.author_official_badge || '官方' }
       : {}),
+    ...(row.author_is_bot ? { isBot: true } : {}),
   };
 
   if (options?.mode === 'list') {
@@ -786,6 +789,7 @@ export function serializePost(
             officialBadge: row.author_official_badge || '官方',
           }
         : {}),
+      ...(row.author_is_bot ? { isBot: true } : {}),
       ...(row.author_noindex ? { noindex: true } : {}),
     };
 
@@ -920,6 +924,9 @@ export function serializePost(
       ...(isOfficial
         ? { officialBadge: row.author_official_badge || '官方' }
         : {}),
+      ...(row.author_is_bot !== undefined
+        ? { isBot: Boolean(row.author_is_bot) }
+        : {}),
       ...(row.author_noindex !== undefined
         ? { noindex: Boolean(row.author_noindex) }
         : {}),
@@ -1000,6 +1007,7 @@ export function buildPostSelectQuery(
     "       COALESCE(up.avatar_url, '') AS author_avatar_url,",
     '       CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,',
     "       COALESCE(oa.badge_label, '') AS author_official_badge,",
+    '       COALESCE(u.is_bot, 0) AS author_is_bot,',
     `       ${likedByMeExpr},`,
     `       ${selectTail}`,
     fromSql,
@@ -1114,6 +1122,7 @@ export function buildQuotedPostsStatementsForIds(
                   COALESCE(up.avatar_url, '') AS author_avatar_url,
                   CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
                   COALESCE(oa.badge_label, '') AS author_official_badge,
+                  COALESCE(u.is_bot, 0) AS author_is_bot,
                   COALESCE(u.hide_from_logged_out, 0) AS author_hide_from_logged_out
            FROM posts p
            JOIN users u ON u.id = p.author_id

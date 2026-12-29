@@ -21,6 +21,7 @@ import {
 import * as React from 'react';
 import { ActiveFeedFilterBar } from '@/components/ActiveFeedFilterBar';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { BotBadge } from '@/components/BotBadge';
 import {
   FeedSearchBox,
   type FeedSearchBoxProps,
@@ -201,6 +202,7 @@ export const SearchPostSummaryCard = React.memo(function SearchPostSummaryCard({
               {post.author.isOfficial && (
                 <OfficialBadge label={post.author.officialBadge} />
               )}
+              {post.author.isBot && <BotBadge size="sm" />}
             </div>
           </div>
         </a>
@@ -320,6 +322,7 @@ export const SearchUserCard = React.memo(function SearchUserCard({
               {user.nickname}
             </span>
             {user.isOfficial && <OfficialBadge label={user.officialBadge} />}
+            {user.isBot && <BotBadge size="sm" />}
             {user.handle && (
               <span className="truncate text-xs text-ink-muted">
                 @{user.handle}

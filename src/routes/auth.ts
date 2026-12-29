@@ -81,6 +81,7 @@ import {
   verifyUserSecondFactor,
 } from '../lib/totp-2fa';
 import {
+  isProfileLinkUrlItem,
   isValidEmail,
   isValidImageUrl,
   parseProfileLinksJson,
@@ -104,6 +105,7 @@ export function getSessionModerationListGate(
 }
 
 const AUTH_USER_SELECT_COLUMNS = `u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
+  COALESCE(u.is_bot, 0) AS is_bot,
   COALESCE(u.is_private, 0) AS is_private,
   COALESCE(u.hide_collections, 0) AS hide_collections,
   COALESCE(u.noindex, 0) AS noindex,
@@ -152,6 +154,7 @@ interface UserRow {
   banner_url?: string | null;
   links_json?: string | null;
   dm_policy?: string | null;
+  is_bot?: number | null;
   is_private?: number | null;
   hide_collections?: number | null;
   noindex?: number | null;
@@ -216,6 +219,7 @@ function mapUserRow(row: UserRow): AuthUser {
     bannerUrl: row.banner_url ?? '',
     links: parseProfileLinksJson(row.links_json),
     dmPolicy: normalizeDmPolicy(row.dm_policy),
+    isBot: Boolean(row.is_bot),
     isPrivate: Boolean(row.is_private),
     hideCollections: Boolean(row.hide_collections),
     noindex: Boolean(row.noindex),
@@ -262,6 +266,7 @@ function serializeAuthUser(
     bannerUrl: merged.bannerUrl,
     links: merged.links,
     dmPolicy: merged.dmPolicy ?? 'everyone',
+    isBot: Boolean(merged.isBot),
     isPrivate: Boolean(merged.isPrivate),
     hideCollections: Boolean(merged.hideCollections),
     noindex: Boolean(merged.noindex),
@@ -1818,6 +1823,8 @@ authRoutes.patch('/profile', async (c) => {
       avatarUrl?: unknown;
       bannerUrl?: unknown;
       links?: unknown;
+      fields?: unknown;
+      isBot?: unknown;
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object') {
@@ -1828,9 +1835,18 @@ authRoutes.patch('/profile', async (c) => {
   const hasBio = body.bio !== undefined;
   const hasAvatarUrl = body.avatarUrl !== undefined;
   const hasBannerUrl = body.bannerUrl !== undefined;
-  const hasLinks = body.links !== undefined;
+  const rawLinksPayload = body.links !== undefined ? body.links : body.fields;
+  const hasLinks = body.links !== undefined || body.fields !== undefined;
+  const hasIsBot = body.isBot !== undefined;
 
-  if (!hasNickname && !hasBio && !hasAvatarUrl && !hasBannerUrl && !hasLinks) {
+  if (
+    !hasNickname &&
+    !hasBio &&
+    !hasAvatarUrl &&
+    !hasBannerUrl &&
+    !hasLinks &&
+    !hasIsBot
+  ) {
     return c.json({ error: '请至少提供一项需要更新的资料字段' }, 400);
   }
 
@@ -1894,6 +1910,14 @@ authRoutes.patch('/profile', async (c) => {
     nextBannerUrl = trimmed;
   }
 
+  let nextIsBot = Boolean(user.isBot);
+  if (hasIsBot) {
+    if (typeof body.isBot !== 'boolean') {
+      return c.json({ error: '自动化账号标记格式无效' }, 400);
+    }
+    nextIsBot = body.isBot;
+  }
+
   let nextLinks = user.links;
   let linkVerification:
     | {
@@ -1903,13 +1927,14 @@ authRoutes.patch('/profile', async (c) => {
     | undefined;
   const linksToVerify: ProfileLink[] = [];
   if (hasLinks) {
-    const sanitizedLinks = sanitizeProfileLinks(body.links);
+    const sanitizedLinks = sanitizeProfileLinks(rawLinksPayload);
     if (!sanitizedLinks.ok) {
       return c.json({ error: sanitizedLinks.error }, 400);
     }
 
     const existingByUrl = new Map<string, ProfileLink>();
     for (const existing of user.links) {
+      if (!isProfileLinkUrlItem(existing)) continue;
       existingByUrl.set(existing.url.toLowerCase(), existing);
     }
 
@@ -1918,6 +1943,10 @@ authRoutes.patch('/profile', async (c) => {
     let verifiedCount = 0;
 
     for (const link of sanitizedLinks.links) {
+      if (!isProfileLinkUrlItem(link)) {
+        mergedLinks.push({ label: link.label, url: link.url, type: 'text' });
+        continue;
+      }
       const existing = existingByUrl.get(link.url.toLowerCase());
       if (existing) {
         if (existing.verifiedAt) {
@@ -1957,20 +1986,38 @@ authRoutes.patch('/profile', async (c) => {
     linkVerification = {
       verificationResults,
       summary: {
-        total: mergedLinks.length,
+        total: verificationResults.length,
         verified: verifiedCount,
-        unverified: mergedLinks.length - verifiedCount,
+        unverified: verificationResults.length - verifiedCount,
       },
     };
   }
 
   const nowIso = new Date().toISOString();
   const statements = [];
-  if (hasNickname) {
+  if (hasNickname && hasIsBot) {
+    statements.push(
+      c.env.DB.prepare(
+        'UPDATE users SET nickname = ?, nickname_lower = ?, is_bot = ?, updated_at = ? WHERE id = ?',
+      ).bind(
+        nextNickname,
+        nextNickname.toLowerCase(),
+        nextIsBot ? 1 : 0,
+        nowIso,
+        user.id,
+      ),
+    );
+  } else if (hasNickname) {
     statements.push(
       c.env.DB.prepare(
         'UPDATE users SET nickname = ?, nickname_lower = ?, updated_at = ? WHERE id = ?',
       ).bind(nextNickname, nextNickname.toLowerCase(), nowIso, user.id),
+    );
+  } else if (hasIsBot) {
+    statements.push(
+      c.env.DB.prepare(
+        'UPDATE users SET is_bot = ?, updated_at = ? WHERE id = ?',
+      ).bind(nextIsBot ? 1 : 0, nowIso, user.id),
     );
   }
   if (hasBio || hasAvatarUrl || hasBannerUrl || hasLinks) {
@@ -2032,7 +2079,7 @@ authRoutes.patch('/profile', async (c) => {
           const latestLinks = parseProfileLinksJson(row.links_json);
           let changed = false;
           const updatedLinks = latestLinks.map((item) => {
-            if (item.verifiedAt) return item;
+            if (!isProfileLinkUrlItem(item) || item.verifiedAt) return item;
             const verifiedAt = verifiedAtByUrl.get(item.url.toLowerCase());
             if (!verifiedAt) return item;
             changed = true;
@@ -2072,6 +2119,7 @@ authRoutes.patch('/profile', async (c) => {
       bio: nextBio,
       bannerUrl: nextBannerUrl,
       links: nextLinks,
+      isBot: nextIsBot,
     }),
     ...(linkVerification
       ? {
@@ -2091,10 +2139,11 @@ authRoutes.post('/profile/links/verify', async (c) => {
     return c.json({ error: '官方系统账号资料不可修改' }, 403);
   }
 
-  if (user.links.length === 0) {
+  const hasUrlLinks = user.links.some((link) => isProfileLinkUrlItem(link));
+  if (!hasUrlLinks) {
     return c.json({
       ok: true,
-      user: serializeAuthUser(user, { links: [] }),
+      user: serializeAuthUser(user, { links: user.links }),
       verificationResults: [],
       summary: {
         total: 0,

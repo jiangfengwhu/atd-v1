@@ -1,6 +1,9 @@
+export type ProfileFieldType = 'url' | 'text';
+
 export interface ProfileLink {
   label: string;
   url: string;
+  type?: ProfileFieldType;
   verifiedAt?: string;
 }
 
@@ -31,10 +34,47 @@ export interface ProfileLinkVerificationSummary {
 export const MAX_PROFILE_LINKS = 4;
 export const MAX_PROFILE_LINK_LABEL_LENGTH = 30;
 export const MAX_PROFILE_LINK_URL_LENGTH = 300;
+export const MAX_PROFILE_FIELD_VALUE_LENGTH = MAX_PROFILE_LINK_URL_LENGTH;
 
 const SCHEME_REGEX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+const UNSAFE_OR_UNSUPPORTED_SCHEMES = new Set([
+  'javascript',
+  'vbscript',
+  'data',
+  'file',
+  'ftp',
+  'ftps',
+  'blob',
+  'about',
+  'view-source',
+  'chrome',
+  'edge',
+]);
 const ISO_TIMESTAMP_REGEX =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function extractUriScheme(raw: string): string | null {
+  const match = SCHEME_REGEX.exec(raw);
+  if (!match) return null;
+  return match[0].slice(0, -1).toLowerCase();
+}
+
+export function isProfileLinkUrlItem(
+  item: Pick<ProfileLink, 'url' | 'type'>,
+): boolean {
+  if (item.type === 'text') return false;
+  return normalizeProfileLinkUrl(item.url).ok;
+}
 
 function normalizeVerifiedAt(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
@@ -109,65 +149,133 @@ export function normalizeProfileLinkUrl(
   return { ok: true, url: normalizedUrl, hostname };
 }
 
+type NormalizedProfileFieldItemResult =
+  | { ok: true; kind: 'url'; url: string; hostname: string }
+  | { ok: true; kind: 'text'; value: string }
+  | { ok: false; error: string };
+
+function normalizeProfileFieldValue(
+  raw: string,
+): NormalizedProfileFieldItemResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, error: '请填写有效的资料内容或链接地址' };
+  }
+  if (trimmed.length > MAX_PROFILE_FIELD_VALUE_LENGTH) {
+    return {
+      ok: false,
+      error: `字段内容长度不能超过 ${MAX_PROFILE_FIELD_VALUE_LENGTH} 个字符`,
+    };
+  }
+  if (hasControlCharacter(trimmed)) {
+    return { ok: false, error: '字段内容不能包含控制字符' };
+  }
+  if (trimmed.startsWith('//')) {
+    return { ok: false, error: '外链仅支持 http:// 或 https:// 协议' };
+  }
+
+  const scheme = extractUriScheme(trimmed);
+  if (scheme && UNSAFE_OR_UNSUPPORTED_SCHEMES.has(scheme)) {
+    return { ok: false, error: '外链仅支持 http:// 或 https:// 协议' };
+  }
+
+  const urlResult = normalizeProfileLinkUrl(trimmed);
+  if (urlResult.ok) {
+    return {
+      ok: true,
+      kind: 'url',
+      url: urlResult.url,
+      hostname: urlResult.hostname,
+    };
+  }
+
+  if (scheme === 'http' || scheme === 'https') {
+    return { ok: false, error: urlResult.error };
+  }
+
+  return { ok: true, kind: 'text', value: trimmed };
+}
+
 export type SanitizeProfileLinksResult =
   { ok: true; links: ProfileLink[] } | { ok: false; error: string };
 
 export function sanitizeProfileLinks(raw: unknown): SanitizeProfileLinksResult {
   if (!Array.isArray(raw)) {
-    return { ok: false, error: '外部链接参数必须为数组格式' };
+    return { ok: false, error: '自定义资料字段参数必须为数组格式' };
   }
   if (raw.length > MAX_PROFILE_LINKS) {
     return {
       ok: false,
-      error: `外部链接最多支持添加 ${MAX_PROFILE_LINKS} 组`,
+      error: `自定义资料字段最多支持添加 ${MAX_PROFILE_LINKS} 组`,
     };
   }
 
-  const seenUrls = new Set<string>();
+  const seenKeys = new Set<string>();
   const links: ProfileLink[] = [];
 
   for (const item of raw) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      return { ok: false, error: '外部链接项格式无效' };
+      return { ok: false, error: '自定义资料字段项格式无效' };
     }
-    const record = item as { label?: unknown; url?: unknown };
+    const record = item as {
+      label?: unknown;
+      url?: unknown;
+      value?: unknown;
+    };
 
-    if (typeof record.url !== 'string') {
-      return { ok: false, error: '请填写有效的链接地址' };
+    const rawValue = record.url !== undefined ? record.url : record.value;
+    if (typeof rawValue !== 'string') {
+      return { ok: false, error: '请填写有效的资料内容或链接地址' };
     }
 
-    const urlResult = normalizeProfileLinkUrl(record.url);
-    if (!urlResult.ok) {
-      return { ok: false, error: urlResult.error };
+    const valueResult = normalizeProfileFieldValue(rawValue);
+    if (!valueResult.ok) {
+      return { ok: false, error: valueResult.error };
     }
 
     let label = '';
     if (record.label !== undefined && record.label !== null) {
       if (typeof record.label !== 'string') {
-        return { ok: false, error: '链接名称格式无效' };
+        return { ok: false, error: '字段标签格式无效' };
       }
       label = record.label.trim();
+      if (hasControlCharacter(label)) {
+        return { ok: false, error: '字段标签不能包含控制字符' };
+      }
       if (label.length > MAX_PROFILE_LINK_LABEL_LENGTH) {
         return {
           ok: false,
-          error: `链接名称不能超过 ${MAX_PROFILE_LINK_LABEL_LENGTH} 个字符`,
+          error: `字段标签不能超过 ${MAX_PROFILE_LINK_LABEL_LENGTH} 个字符`,
         };
       }
     }
 
-    if (!label) {
-      label = urlResult.hostname
-        .replace(/^www\./, '')
-        .slice(0, MAX_PROFILE_LINK_LABEL_LENGTH);
-    }
+    if (valueResult.kind === 'url') {
+      if (!label) {
+        label = valueResult.hostname
+          .replace(/^www\./, '')
+          .slice(0, MAX_PROFILE_LINK_LABEL_LENGTH);
+      }
 
-    const dedupKey = urlResult.url.toLowerCase();
-    if (seenUrls.has(dedupKey)) {
-      continue;
+      const dedupKey = `url:${valueResult.url.toLowerCase()}`;
+      if (seenKeys.has(dedupKey)) {
+        continue;
+      }
+      seenKeys.add(dedupKey);
+      // Always strip any client-supplied verifiedAt to prevent verification spoofing.
+      links.push({ label, url: valueResult.url });
+    } else {
+      if (!label) {
+        return { ok: false, error: '纯文本资料字段请填写标签名称' };
+      }
+      const dedupKey = `text:${label.toLowerCase()}\u0000${valueResult.value.toLowerCase()}`;
+      if (seenKeys.has(dedupKey)) {
+        continue;
+      }
+      seenKeys.add(dedupKey);
+      // Plain-text fields never carry verifiedAt.
+      links.push({ label, url: valueResult.value, type: 'text' });
     }
-    seenUrls.add(dedupKey);
-    // Always strip any client-supplied verifiedAt to prevent verification spoofing.
-    links.push({ label, url: urlResult.url });
   }
 
   return { ok: true, links };
@@ -182,7 +290,7 @@ export function parseProfileLinksJson(
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (!Array.isArray(parsed)) return [];
-    const seenUrls = new Set<string>();
+    const seenKeys = new Set<string>();
     const links: ProfileLink[] = [];
     for (const item of parsed) {
       if (links.length >= MAX_PROFILE_LINKS) break;
@@ -190,25 +298,43 @@ export function parseProfileLinksJson(
       const record = item as {
         label?: unknown;
         url?: unknown;
+        value?: unknown;
+        type?: unknown;
         verifiedAt?: unknown;
       };
-      if (typeof record.url !== 'string') continue;
-      const urlResult = normalizeProfileLinkUrl(record.url);
-      if (!urlResult.ok) continue;
+      const rawValue = record.url !== undefined ? record.url : record.value;
+      if (typeof rawValue !== 'string') continue;
+
+      const valueResult = normalizeProfileFieldValue(rawValue);
+      if (!valueResult.ok) continue;
+
       const rawLabel =
         typeof record.label === 'string' ? record.label.trim() : '';
-      const label = (
-        rawLabel || urlResult.hostname.replace(/^www\./, '')
-      ).slice(0, MAX_PROFILE_LINK_LABEL_LENGTH);
-      const dedupKey = urlResult.url.toLowerCase();
-      if (seenUrls.has(dedupKey)) continue;
-      seenUrls.add(dedupKey);
-      const verifiedAt = normalizeVerifiedAt(record.verifiedAt);
-      links.push(
-        verifiedAt
-          ? { label, url: urlResult.url, verifiedAt }
-          : { label, url: urlResult.url },
-      );
+      if (hasControlCharacter(rawLabel)) continue;
+
+      if (valueResult.kind === 'url' && record.type !== 'text') {
+        const label = (
+          rawLabel || valueResult.hostname.replace(/^www\./, '')
+        ).slice(0, MAX_PROFILE_LINK_LABEL_LENGTH);
+        const dedupKey = `url:${valueResult.url.toLowerCase()}`;
+        if (seenKeys.has(dedupKey)) continue;
+        seenKeys.add(dedupKey);
+        const verifiedAt = normalizeVerifiedAt(record.verifiedAt);
+        links.push(
+          verifiedAt
+            ? { label, url: valueResult.url, verifiedAt }
+            : { label, url: valueResult.url },
+        );
+      } else {
+        const textValue =
+          valueResult.kind === 'text' ? valueResult.value : rawValue.trim();
+        const label = rawLabel.slice(0, MAX_PROFILE_LINK_LABEL_LENGTH);
+        if (!label || !textValue) continue;
+        const dedupKey = `text:${label.toLowerCase()}\u0000${textValue.toLowerCase()}`;
+        if (seenKeys.has(dedupKey)) continue;
+        seenKeys.add(dedupKey);
+        links.push({ label, url: textValue, type: 'text' });
+      }
     }
     return links;
   } catch {

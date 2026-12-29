@@ -255,4 +255,28 @@ describe('profileLinkDiagnostics draft preservation and post-save detection', ()
     assert.equal(synced[0].savedUrl, 'https://blog.example.com/');
     assert.equal(synced[0].verifiedAt, '2026-07-01T12:00:00.000Z');
   });
+
+  it('preserves row keys for plain-text fields and never flags them as failed verification items', () => {
+    const synced = syncSavedLinksPreservingKeys(
+      [
+        { key: 'text-1', label: '所在地', url: '上海' },
+        { key: 'url-1', label: 'GitHub', url: 'github.com/alice' },
+      ],
+      [
+        { label: '所在地', url: '上海', type: 'text' },
+        { label: 'GitHub', url: 'https://github.com/alice' },
+      ],
+      () => 'k-new',
+    );
+    assert.equal(synced[0].key, 'text-1');
+    assert.equal(synced[0].verifiedAt, undefined);
+    assert.equal(synced[1].key, 'url-1');
+
+    const failed = getFailedAddedOrModifiedLinks(
+      [],
+      [{ label: '所在地', url: '上海', type: 'text' }],
+      [],
+    );
+    assert.equal(failed.length, 0);
+  });
 });

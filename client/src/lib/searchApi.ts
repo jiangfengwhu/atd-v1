@@ -15,6 +15,7 @@ export interface UnifiedSearchUserItem {
   bio: string;
   followersCount: number;
   isPrivate: boolean;
+  isBot?: boolean;
   isOfficial: boolean;
   officialBadge?: string;
   isSelf: boolean;
