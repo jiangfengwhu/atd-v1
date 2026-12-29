@@ -187,10 +187,7 @@ interface ShareRecipientRow {
 
 const UNICODE_PREFIX_UPPER_SUFFIX = '\u{10FFFF}';
 
-function buildDmConversationsQuery(
-  box: DmConversationBox,
-  unreadOnly = false,
-): string {
+function buildDmConversationsQuery(box: DmConversationBox): string {
   const isRequests = box === 'requests';
   const totalUnreadSelect = isRequests
     ? '0 AS total_unread'
@@ -214,9 +211,6 @@ function buildDmConversationsQuery(
   const boxWhereClause = isRequests
     ? ''
     : "\n  AND (dcs.request_status IS NULL OR dcs.request_status = 'accepted')";
-  const unreadWhereClause = unreadOnly
-    ? '\n  AND (ca.unread_count > 0 OR dcs.marked_unread_at IS NOT NULL)'
-    : '';
 
   return `WITH per_direction AS (
   SELECT
@@ -271,27 +265,114 @@ ${stateJoin}
 WHERE NOT EXISTS (
   SELECT 1 FROM user_blocks ub
   WHERE ub.blocker_id = ?1 AND ub.blocked_id = u.id
-)${boxWhereClause}${unreadWhereClause}
+)${boxWhereClause}
 ORDER BY dm.created_at DESC, dm.id DESC
 LIMIT ? OFFSET ?`;
 }
 
-export const DM_CONVERSATIONS_QUERY = buildDmConversationsQuery('inbox', false);
+function buildDmUnreadConversationsQuery(box: DmConversationBox): string {
+  const isRequests = box === 'requests';
+  const requestStatusSelect = isRequests
+    ? 'dcs.request_status AS request_status'
+    : "COALESCE(dcs.request_status, 'accepted') AS request_status";
+  const stateJoin = isRequests
+    ? "INNER JOIN dm_conversation_states dcs ON dcs.user_id = ?1 AND dcs.peer_id = up.peer_id AND dcs.request_status = 'request'"
+    : 'LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ?1 AND dcs.peer_id = up.peer_id';
+  const boxWhereClause = isRequests
+    ? ''
+    : "\n    AND (dcs.request_status IS NULL OR dcs.request_status = 'accepted')";
 
-export const DM_UNREAD_CONVERSATIONS_QUERY = buildDmConversationsQuery(
-  'inbox',
-  true,
-);
+  return `WITH unread_peer_sources AS (
+  SELECT
+    sender_id AS peer_id,
+    COUNT(*) AS unread_count
+  FROM direct_messages
+  WHERE receiver_id = ?1
+    AND is_read = 0
+    AND deleted_by_receiver = 0
+    AND recalled_at IS NULL
+  GROUP BY sender_id
+  UNION ALL
+  SELECT
+    peer_id,
+    0 AS unread_count
+  FROM dm_conversation_states
+  WHERE user_id = ?1
+    AND marked_unread_at IS NOT NULL
+),
+unread_peers AS (
+  SELECT
+    peer_id,
+    SUM(unread_count) AS unread_count
+  FROM unread_peer_sources
+  GROUP BY peer_id
+),
+candidate_conversations AS MATERIALIZED (
+  SELECT
+    up.peer_id,
+    up.unread_count,
+    ${requestStatusSelect},
+    CASE WHEN dcs.muted_at IS NOT NULL THEN 1 ELSE 0 END AS is_muted,
+    dcs.marked_unread_at AS marked_unread_at,
+    (
+      SELECT dm_last.id
+      FROM direct_messages dm_last
+      WHERE dm_last.conversation_key = CASE
+        WHEN ?1 < up.peer_id THEN ?1 || ':' || up.peer_id
+        ELSE up.peer_id || ':' || ?1
+      END
+        AND (
+          (dm_last.sender_id = ?1 AND dm_last.deleted_by_sender = 0)
+          OR (dm_last.receiver_id = ?1 AND dm_last.deleted_by_receiver = 0)
+        )
+      ORDER BY dm_last.created_at DESC, dm_last.id DESC
+      LIMIT 1
+    ) AS last_message_id
+  FROM unread_peers up
+  ${stateJoin}
+  WHERE NOT EXISTS (
+    SELECT 1 FROM user_blocks ub
+    WHERE ub.blocker_id = ?1 AND ub.blocked_id = up.peer_id
+  )${boxWhereClause}
+)
+SELECT
+  dm.id,
+  dm.sender_id,
+  dm.content,
+  dm.images_json,
+  dm.recalled_at,
+  dmps.post_id AS shared_post_id,
+  dm.created_at,
+  cc.unread_count,
+  0 AS total_unread,
+  COUNT(*) OVER () AS total_conversations,
+  cc.request_status,
+  cc.is_muted,
+  cc.marked_unread_at,
+  u.id AS peer_id,
+  u.nickname AS peer_nickname,
+  u.avatar_seed AS peer_avatar_seed,
+  COALESCE(uprof.avatar_url, '') AS peer_avatar_url,
+  COALESCE(uprof.bio, '') AS peer_bio
+FROM candidate_conversations cc
+INNER JOIN direct_messages dm ON dm.id = cc.last_message_id
+LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
+INNER JOIN users u ON u.id = cc.peer_id
+LEFT JOIN user_profiles uprof ON uprof.user_id = u.id
+ORDER BY dm.created_at DESC, dm.id DESC
+LIMIT ?2 OFFSET ?3`;
+}
 
-export const DM_REQUEST_CONVERSATIONS_QUERY = buildDmConversationsQuery(
-  'requests',
-  false,
-);
+export const DM_CONVERSATIONS_QUERY = buildDmConversationsQuery('inbox');
 
-export const DM_UNREAD_REQUEST_CONVERSATIONS_QUERY = buildDmConversationsQuery(
-  'requests',
-  true,
-);
+export const DM_UNREAD_CONVERSATIONS_QUERY =
+  buildDmUnreadConversationsQuery('inbox');
+
+export const DM_REQUEST_CONVERSATIONS_QUERY =
+  buildDmConversationsQuery('requests');
+
+export const DM_UNREAD_REQUEST_CONVERSATIONS_QUERY =
+  buildDmUnreadConversationsQuery('requests');
 
 function buildDmSearchConversationsQuery(
   box: DmConversationBox | null,
@@ -935,8 +1016,11 @@ messageRoutes.get('/conversations', async (c) => {
         ? DM_UNREAD_CONVERSATIONS_QUERY
         : DM_CONVERSATIONS_QUERY;
   const needsFallbackUnread = box === 'requests' || unreadOnly || offset > 0;
+  const conversationsStmt = unreadOnly
+    ? c.env.DB.prepare(querySql).bind(user.id, limit, offset)
+    : c.env.DB.prepare(querySql).bind(user.id, user.id, user.id, limit, offset);
   const batchStatements: D1PreparedStatement[] = [
-    c.env.DB.prepare(querySql).bind(user.id, user.id, user.id, limit, offset),
+    conversationsStmt,
     buildDmRequestCountStatement(c.env.DB, user.id),
   ];
   if (needsFallbackUnread) {
