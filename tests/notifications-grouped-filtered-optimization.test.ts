@@ -1390,4 +1390,690 @@ describe('Notifications materialized single-pass grouped query & filtered coveri
       ]);
     }
   });
+
+  it('EXPLAIN QUERY PLAN confirms unreadOnly=true hits unread main-inbox partial indexes across grouped, cursor, muted-filter JOIN, and ungrouped paths', async () => {
+    // 0. Verify sqlite_master contains both unread main-inbox partial indexes
+    const indexRows = await db
+      .prepare(
+        `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'notifications'`,
+      )
+      .all<{ name: string }>();
+    const indexNames = new Set((indexRows.results ?? []).map((r) => r.name));
+    for (const required of [
+      'idx_notifications_recipient_unread_main_created_id',
+      'idx_notifications_recipient_type_unread_main_created_id',
+    ]) {
+      assert.ok(
+        indexNames.has(required),
+        `Expected unread main-inbox partial index ${required} to exist`,
+      );
+    }
+
+    const assertNoBadPlan = (plan: string, label: string) => {
+      assert.doesNotMatch(
+        plan,
+        /\bidx_notifications_recipient_main_created_id\b/,
+        `${label} must not fall back to full main-inbox index:\n${plan}`,
+      );
+      assert.doesNotMatch(
+        plan,
+        /\bidx_notifications_recipient_type_main_created_id\b/,
+        `${label} must not fall back to full type main-inbox index:\n${plan}`,
+      );
+      assert.doesNotMatch(
+        plan,
+        /\bidx_notifications_recipient_unread\b/,
+        `${label} must not fall back to legacy idx_notifications_recipient_unread:\n${plan}`,
+      );
+      assert.doesNotMatch(
+        plan,
+        /USE TEMP B-TREE/i,
+        `${label} must not use temp B-tree:\n${plan}`,
+      );
+      assert.doesNotMatch(
+        plan,
+        /AUTOMATIC (?:PARTIAL )?COVERING INDEX/i,
+        `${label} must not build automatic covering index:\n${plan}`,
+      );
+    };
+
+    // 1. Grouped type=all & unreadOnly=1
+    const groupedAllTrace: QueryTrace = {
+      batches: [],
+      singles: [],
+      totalRowsRead: 0,
+      statementsExecuted: 0,
+    };
+    const groupedAllRes = await req(
+      '/api/notifications?unreadOnly=1&limit=20&offset=0',
+      viewerToken,
+      createTracingD1(db, groupedAllTrace),
+    );
+    assert.equal(groupedAllRes.status, 200);
+    const stage1UnreadAllStmt = groupedAllTrace.batches[0]?.[2];
+    assert.ok(stage1UnreadAllStmt);
+    const stage1UnreadAllPlan = (
+      await getQueryPlan(
+        db,
+        stage1UnreadAllStmt.sql,
+        stage1UnreadAllStmt.params,
+      )
+    ).join('\n');
+    assert.match(
+      stage1UnreadAllPlan,
+      /USING INDEX idx_notifications_recipient_unread_main_created_id/,
+      `Expected grouped unreadOnly type=all to hit idx_notifications_recipient_unread_main_created_id:\n${stage1UnreadAllPlan}`,
+    );
+    assertNoBadPlan(stage1UnreadAllPlan, 'Grouped unreadOnly type=all');
+
+    // 2. Grouped type=like & unreadOnly=1
+    const groupedLikeTrace: QueryTrace = {
+      batches: [],
+      singles: [],
+      totalRowsRead: 0,
+      statementsExecuted: 0,
+    };
+    const groupedLikeRes = await req(
+      '/api/notifications?type=like&unreadOnly=1&limit=20&offset=0',
+      viewerToken,
+      createTracingD1(db, groupedLikeTrace),
+    );
+    assert.equal(groupedLikeRes.status, 200);
+    const stage1UnreadLikeStmt = groupedLikeTrace.batches[0]?.[2];
+    assert.ok(stage1UnreadLikeStmt);
+    const stage1UnreadLikePlan = (
+      await getQueryPlan(
+        db,
+        stage1UnreadLikeStmt.sql,
+        stage1UnreadLikeStmt.params,
+      )
+    ).join('\n');
+    assert.match(
+      stage1UnreadLikePlan,
+      /USING INDEX idx_notifications_recipient_type_unread_main_created_id/,
+      `Expected grouped unreadOnly type=like to hit idx_notifications_recipient_type_unread_main_created_id:\n${stage1UnreadLikePlan}`,
+    );
+    assertNoBadPlan(stage1UnreadLikePlan, 'Grouped unreadOnly type=like');
+
+    // 3. Cursor-expanded Stage 1 queries for both type=all and type=like with is_read = 0
+    const safety = buildNotificationVisibilityFilter(
+      'n.actor_id',
+      viewerId,
+      now,
+    );
+    const cursorUnreadAll = buildGroupedNotificationsStage1WindowQuery({
+      fromSql: 'FROM notifications n',
+      whereSql: `n.recipient_id = ? AND n.filtered_reason IS NULL AND n.is_read = 0 AND ${safety.clauses.join(' AND ')}`,
+      filterBindings: [viewerId, ...safety.params],
+      windowLimit: 200,
+      cursor: { createdAt: '2026-08-01T12:00:00.000Z', id: `${prefix}_cur` },
+    });
+    const cursorUnreadAllPlan = (
+      await getQueryPlan(db, cursorUnreadAll.sql, cursorUnreadAll.params)
+    ).join('\n');
+    assert.match(
+      cursorUnreadAllPlan,
+      /USING INDEX idx_notifications_recipient_unread_main_created_id/,
+      `Expected cursor Stage 1 unreadOnly type=all to hit idx_notifications_recipient_unread_main_created_id:\n${cursorUnreadAllPlan}`,
+    );
+    assertNoBadPlan(cursorUnreadAllPlan, 'Cursor Stage 1 unreadOnly type=all');
+
+    const cursorUnreadLike = buildGroupedNotificationsStage1WindowQuery({
+      fromSql: 'FROM notifications n',
+      whereSql: `n.recipient_id = ? AND n.type = ? AND n.filtered_reason IS NULL AND n.is_read = 0 AND ${safety.clauses.join(' AND ')}`,
+      filterBindings: [viewerId, 'like', ...safety.params],
+      windowLimit: 200,
+      cursor: { createdAt: '2026-08-01T12:00:00.000Z', id: `${prefix}_cur` },
+    });
+    const cursorUnreadLikePlan = (
+      await getQueryPlan(db, cursorUnreadLike.sql, cursorUnreadLike.params)
+    ).join('\n');
+    assert.match(
+      cursorUnreadLikePlan,
+      /USING INDEX idx_notifications_recipient_type_unread_main_created_id/,
+      `Expected cursor Stage 1 unreadOnly type=like to hit idx_notifications_recipient_type_unread_main_created_id:\n${cursorUnreadLikePlan}`,
+    );
+    assertNoBadPlan(
+      cursorUnreadLikePlan,
+      'Cursor Stage 1 unreadOnly type=like',
+    );
+
+    // 4. Ungrouped path (grouped=false & unreadOnly=1) for type=all and type=like
+    const ungroupedAllTrace: QueryTrace = {
+      batches: [],
+      singles: [],
+      totalRowsRead: 0,
+      statementsExecuted: 0,
+    };
+    const ungroupedAllRes = await req(
+      '/api/notifications?grouped=false&unreadOnly=1&limit=20&offset=0',
+      viewerToken,
+      createTracingD1(db, ungroupedAllTrace),
+    );
+    assert.equal(ungroupedAllRes.status, 200);
+    const ungroupedAllCountStmt = ungroupedAllTrace.batches[0]?.[0];
+    const ungroupedAllRowsStmt = ungroupedAllTrace.batches[0]?.[2];
+    assert.ok(ungroupedAllCountStmt);
+    assert.ok(ungroupedAllRowsStmt);
+
+    const ungroupedAllCountPlan = (
+      await getQueryPlan(
+        db,
+        ungroupedAllCountStmt.sql,
+        ungroupedAllCountStmt.params,
+      )
+    ).join('\n');
+    assert.match(
+      ungroupedAllCountPlan,
+      /USING (?:COVERING )?INDEX idx_notifications_recipient_unread_(?:main_created_id|type_actor)/,
+      `Expected ungrouped unreadOnly type=all COUNT(*) to use unread partial index:\n${ungroupedAllCountPlan}`,
+    );
+    assertNoBadPlan(
+      ungroupedAllCountPlan,
+      'Ungrouped unreadOnly type=all COUNT(*)',
+    );
+
+    const ungroupedAllRowsPlan = (
+      await getQueryPlan(
+        db,
+        ungroupedAllRowsStmt.sql,
+        ungroupedAllRowsStmt.params,
+      )
+    ).join('\n');
+    assert.match(
+      ungroupedAllRowsPlan,
+      /USING INDEX idx_notifications_recipient_unread_main_created_id/,
+      `Expected ungrouped unreadOnly type=all rows to hit idx_notifications_recipient_unread_main_created_id:\n${ungroupedAllRowsPlan}`,
+    );
+    assertNoBadPlan(ungroupedAllRowsPlan, 'Ungrouped unreadOnly type=all rows');
+
+    const ungroupedLikeTrace: QueryTrace = {
+      batches: [],
+      singles: [],
+      totalRowsRead: 0,
+      statementsExecuted: 0,
+    };
+    const ungroupedLikeRes = await req(
+      '/api/notifications?type=like&grouped=false&unreadOnly=1&limit=20&offset=0',
+      viewerToken,
+      createTracingD1(db, ungroupedLikeTrace),
+    );
+    assert.equal(ungroupedLikeRes.status, 200);
+    const ungroupedLikeCountStmt = ungroupedLikeTrace.batches[0]?.[0];
+    const ungroupedLikeRowsStmt = ungroupedLikeTrace.batches[0]?.[2];
+    assert.ok(ungroupedLikeCountStmt);
+    assert.ok(ungroupedLikeRowsStmt);
+
+    const ungroupedLikeCountPlan = (
+      await getQueryPlan(
+        db,
+        ungroupedLikeCountStmt.sql,
+        ungroupedLikeCountStmt.params,
+      )
+    ).join('\n');
+    assert.match(
+      ungroupedLikeCountPlan,
+      /USING (?:COVERING )?INDEX idx_notifications_recipient_(?:type_unread_main_created_id|unread_type_actor)/,
+      `Expected ungrouped unreadOnly type=like COUNT(*) to use unread partial index:\n${ungroupedLikeCountPlan}`,
+    );
+    assertNoBadPlan(
+      ungroupedLikeCountPlan,
+      'Ungrouped unreadOnly type=like COUNT(*)',
+    );
+
+    const ungroupedLikeRowsPlan = (
+      await getQueryPlan(
+        db,
+        ungroupedLikeRowsStmt.sql,
+        ungroupedLikeRowsStmt.params,
+      )
+    ).join('\n');
+    assert.match(
+      ungroupedLikeRowsPlan,
+      /USING INDEX idx_notifications_recipient_type_unread_main_created_id/,
+      `Expected ungrouped unreadOnly type=like rows to hit idx_notifications_recipient_type_unread_main_created_id:\n${ungroupedLikeRowsPlan}`,
+    );
+    assertNoBadPlan(
+      ungroupedLikeRowsPlan,
+      'Ungrouped unreadOnly type=like rows',
+    );
+
+    // 5. Muted words + muted threads LEFT JOIN posts path with unreadOnly=1
+    const mutedUserId = `${prefix}_unread_muted`;
+    const mutedToken = `${prefix}_unread_muted_tok`;
+    const mutedHash = await sha256Hex(mutedToken);
+    const mutedThreadPostId = `${prefix}_um_thread_post`;
+    const mutedWordPostId = `${prefix}_um_word_post`;
+    const cleanPostId = `${prefix}_um_clean_post`;
+    const mutedKw = `mute_${prefix.slice(-5)}`;
+
+    try {
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            mutedUserId,
+            `${mutedUserId}@example.com`,
+            mutedUserId,
+            mutedUserId.toLowerCase(),
+            `seed_${mutedUserId}`,
+            now,
+            now,
+          ),
+        db
+          .prepare(
+            `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+          .bind(crypto.randomUUID(), mutedUserId, mutedHash, futureIso, now),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, created_at, updated_at)
+             VALUES (?, ?, '静音帖子内容', '', '[]', ?, ?)`,
+          )
+          .bind(mutedThreadPostId, mutedUserId, now, now),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, created_at, updated_at)
+             VALUES (?, ?, ?, '', '[]', ?, ?)`,
+          )
+          .bind(
+            mutedWordPostId,
+            mutedUserId,
+            `包含屏蔽词 ${mutedKw}`,
+            now,
+            now,
+          ),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, created_at, updated_at)
+             VALUES (?, ?, '正常帖子内容', '', '[]', ?, ?)`,
+          )
+          .bind(cleanPostId, mutedUserId, now, now),
+        db
+          .prepare(
+            `INSERT INTO user_muted_threads (user_id, root_post_id, created_at)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(mutedUserId, mutedThreadPostId, now),
+        db
+          .prepare(
+            `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at)
+             VALUES (?, ?, ?, 'content', 'all', 1, NULL, ?)`,
+          )
+          .bind(`${prefix}_um_kw`, mutedUserId, mutedKw, now),
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+             VALUES (?, ?, ?, 'like', ?, NULL, '正常未读点赞', 0, '2026-08-01T12:20:00.000Z')`,
+          )
+          .bind(`${prefix}_um_n_ok`, mutedUserId, actor1Id, cleanPostId),
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+             VALUES (?, ?, ?, 'like', ?, NULL, '静音帖子未读点赞', 0, '2026-08-01T12:21:00.000Z')`,
+          )
+          .bind(
+            `${prefix}_um_n_thread`,
+            mutedUserId,
+            actor2Id,
+            mutedThreadPostId,
+          ),
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+             VALUES (?, ?, ?, 'comment', ?, 'c_um_kw', ?, 0, '2026-08-01T12:22:00.000Z')`,
+          )
+          .bind(
+            `${prefix}_um_n_word`,
+            mutedUserId,
+            actor3Id,
+            mutedWordPostId,
+            `触发屏蔽词 ${mutedKw}`,
+          ),
+      ]);
+
+      const mutedAllTrace: QueryTrace = {
+        batches: [],
+        singles: [],
+        totalRowsRead: 0,
+        statementsExecuted: 0,
+      };
+      const mutedAllRes = await req(
+        '/api/notifications?unreadOnly=1&limit=20&offset=0',
+        mutedToken,
+        createTracingD1(db, mutedAllTrace),
+      );
+      assert.equal(mutedAllRes.status, 200);
+      const mutedAllData = (await mutedAllRes.json()) as {
+        notifications: Array<{ id: string }>;
+        total: number;
+      };
+      assert.equal(mutedAllData.total, 1);
+      assert.equal(mutedAllData.notifications.length, 1);
+      assert.equal(mutedAllData.notifications[0]?.id, `${prefix}_um_n_ok`);
+
+      const mutedAllStage1 = mutedAllTrace.batches[0]?.[2];
+      assert.ok(mutedAllStage1);
+      assert.match(
+        mutedAllStage1.sql,
+        /LEFT JOIN posts p ON p\.id = n\.post_id/,
+        'Expected muted words/threads query to join posts',
+      );
+      const mutedAllPlan = (
+        await getQueryPlan(db, mutedAllStage1.sql, mutedAllStage1.params)
+      ).join('\n');
+      assert.match(
+        mutedAllPlan,
+        /USING INDEX idx_notifications_recipient_unread_main_created_id/,
+        `Expected muted-filter JOIN unreadOnly type=all to keep notifications driving via unread partial index:\n${mutedAllPlan}`,
+      );
+      assertNoBadPlan(mutedAllPlan, 'Muted-filter JOIN unreadOnly type=all');
+
+      const mutedLikeTrace: QueryTrace = {
+        batches: [],
+        singles: [],
+        totalRowsRead: 0,
+        statementsExecuted: 0,
+      };
+      const mutedLikeRes = await req(
+        '/api/notifications?type=like&unreadOnly=1&limit=20&offset=0',
+        mutedToken,
+        createTracingD1(db, mutedLikeTrace),
+      );
+      assert.equal(mutedLikeRes.status, 200);
+      const mutedLikeData = (await mutedLikeRes.json()) as {
+        notifications: Array<{ id: string }>;
+        total: number;
+      };
+      assert.equal(mutedLikeData.total, 1);
+      assert.equal(mutedLikeData.notifications[0]?.id, `${prefix}_um_n_ok`);
+
+      const mutedLikeStage1 = mutedLikeTrace.batches[0]?.[2];
+      assert.ok(mutedLikeStage1);
+      const mutedLikePlan = (
+        await getQueryPlan(db, mutedLikeStage1.sql, mutedLikeStage1.params)
+      ).join('\n');
+      assert.match(
+        mutedLikePlan,
+        /USING INDEX idx_notifications_recipient_type_unread_main_created_id/,
+        `Expected muted-filter JOIN unreadOnly type=like to keep notifications driving via type unread partial index:\n${mutedLikePlan}`,
+      );
+      assertNoBadPlan(mutedLikePlan, 'Muted-filter JOIN unreadOnly type=like');
+    } finally {
+      await db.batch([
+        db
+          .prepare('DELETE FROM notifications WHERE recipient_id = ?')
+          .bind(mutedUserId),
+        db
+          .prepare('DELETE FROM user_muted_threads WHERE user_id = ?')
+          .bind(mutedUserId),
+        db
+          .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+          .bind(mutedUserId),
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(mutedUserId),
+        db
+          .prepare('DELETE FROM posts WHERE id IN (?, ?, ?)')
+          .bind(mutedThreadPostId, mutedWordPostId, cleanPostId),
+        db.prepare('DELETE FROM users WHERE id = ?').bind(mutedUserId),
+      ]);
+    }
+
+    // 6. Verify type=filtered ignores unreadOnly and still hits filtered indexes
+    const filteredTrace: QueryTrace = {
+      batches: [],
+      singles: [],
+      totalRowsRead: 0,
+      statementsExecuted: 0,
+    };
+    const filteredRes = await req(
+      '/api/notifications?type=filtered&unreadOnly=1&limit=20&offset=0',
+      viewerToken,
+      createTracingD1(db, filteredTrace),
+    );
+    assert.equal(filteredRes.status, 200);
+    const filteredRowsStmt = filteredTrace.batches[0]?.[2];
+    assert.ok(filteredRowsStmt);
+    const filteredRowsPlan = (
+      await getQueryPlan(db, filteredRowsStmt.sql, filteredRowsStmt.params)
+    ).join('\n');
+    assert.match(
+      filteredRowsPlan,
+      /USING INDEX idx_notifications_recipient_filtered_created/,
+      `Expected type=filtered to continue using idx_notifications_recipient_filtered_created:\n${filteredRowsPlan}`,
+    );
+  });
+
+  it('bounds unreadOnly=true rows_read to O(N_unread) across 2,000 historical read notifications + 5 unread notifications', async () => {
+    const unreadBenchUserId = `${prefix}_unread_bench`;
+    const unreadBenchToken = `${prefix}_unread_bench_tok`;
+    const unreadBenchHash = await sha256Hex(unreadBenchToken);
+    const unreadPostA = `${prefix}_ub_post_a`;
+    const unreadPostB = `${prefix}_ub_post_b`;
+
+    try {
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            unreadBenchUserId,
+            `${unreadBenchUserId}@example.com`,
+            unreadBenchUserId,
+            unreadBenchUserId.toLowerCase(),
+            `seed_${unreadBenchUserId}`,
+            now,
+            now,
+          ),
+        db
+          .prepare(
+            `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            crypto.randomUUID(),
+            unreadBenchUserId,
+            unreadBenchHash,
+            futureIso,
+            now,
+          ),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, created_at, updated_at)
+             VALUES (?, ?, '未读基准测试帖子 A', '', '[]', ?, ?)`,
+          )
+          .bind(unreadPostA, unreadBenchUserId, now, now),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, created_at, updated_at)
+             VALUES (?, ?, '未读基准测试帖子 B', '', '[]', ?, ?)`,
+          )
+          .bind(unreadPostB, unreadBenchUserId, now, now),
+      ]);
+
+      // Seed 2,000 historical read notifications (is_read = 1) with newer timestamps than unread items
+      // so a scan over the full main-inbox index would have to traverse all 2,000 read rows first.
+      const types = ['like', 'comment', 'follow', 'mention', 'repost'] as const;
+      const actors = [actor1Id, actor2Id, actor3Id];
+      for (let off = 0; off < 2000; off += 250) {
+        const batch: D1PreparedStatement[] = [];
+        const end = Math.min(off + 250, 2000);
+        for (let i = off; i < end; i++) {
+          const ts = new Date(Date.UTC(2026, 7, 10, 0, 0, i)).toISOString();
+          const t = types[i % types.length];
+          const pid =
+            t === 'follow' ? null : i % 2 === 0 ? unreadPostA : unreadPostB;
+          batch.push(
+            db
+              .prepare(
+                `INSERT INTO notifications
+                 (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+                 VALUES (?, ?, ?, ?, ?, NULL, ?, 1, ?)`,
+              )
+              .bind(
+                `${prefix}_ub_read_${i}`,
+                unreadBenchUserId,
+                actors[i % actors.length],
+                t,
+                pid,
+                `read history ${i}`,
+                ts,
+              ),
+          );
+        }
+        await db.batch(batch);
+      }
+
+      // Seed 5 older unread notifications (3 likes across 2 posts + 2 comments)
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+             VALUES (?, ?, ?, 'like', ?, NULL, '未读点赞 1', 0, '2026-08-01T08:00:05.000Z')`,
+          )
+          .bind(`${prefix}_ub_u1`, unreadBenchUserId, actor1Id, unreadPostA),
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+             VALUES (?, ?, ?, 'like', ?, NULL, '未读点赞 2', 0, '2026-08-01T08:00:04.000Z')`,
+          )
+          .bind(`${prefix}_ub_u2`, unreadBenchUserId, actor2Id, unreadPostA),
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+             VALUES (?, ?, ?, 'like', ?, NULL, '未读点赞 3', 0, '2026-08-01T08:00:03.000Z')`,
+          )
+          .bind(`${prefix}_ub_u3`, unreadBenchUserId, actor3Id, unreadPostB),
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+             VALUES (?, ?, ?, 'comment', ?, 'ub_c1', '未读评论 1', 0, '2026-08-01T08:00:02.000Z')`,
+          )
+          .bind(`${prefix}_ub_u4`, unreadBenchUserId, actor1Id, unreadPostA),
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+             VALUES (?, ?, ?, 'comment', ?, 'ub_c2', '未读评论 2', 0, '2026-08-01T08:00:01.000Z')`,
+          )
+          .bind(`${prefix}_ub_u5`, unreadBenchUserId, actor2Id, unreadPostB),
+      ]);
+
+      // 1. Grouped type=all & unreadOnly=1 -> 4 groups (like:A, like:B, comment1, comment2)
+      const groupedAllTrace: QueryTrace = {
+        batches: [],
+        singles: [],
+        totalRowsRead: 0,
+        statementsExecuted: 0,
+      };
+      const groupedAllRes = await req(
+        '/api/notifications?unreadOnly=1&limit=20&offset=0',
+        unreadBenchToken,
+        createTracingD1(db, groupedAllTrace),
+      );
+      assert.equal(groupedAllRes.status, 200);
+      const groupedAllData = (await groupedAllRes.json()) as {
+        notifications: Array<{ groupKey: string; notificationCount?: number }>;
+        total: number;
+        unreadCount: number;
+      };
+      assert.equal(groupedAllData.unreadCount, 5);
+      assert.equal(groupedAllData.total, 4);
+      assert.equal(groupedAllData.notifications.length, 4);
+      assert.equal(
+        groupedAllData.notifications[0]?.groupKey,
+        `like:${unreadPostA}`,
+      );
+      assert.equal(groupedAllData.notifications[0]?.notificationCount, 2);
+      assert.ok(
+        groupedAllTrace.totalRowsRead > 0 &&
+          groupedAllTrace.totalRowsRead < 150,
+        `Expected grouped unreadOnly type=all totalRowsRead to stay bounded by O(N_unread) (<< 2,000 read rows), got ${groupedAllTrace.totalRowsRead}`,
+      );
+
+      // 2. Grouped type=like & unreadOnly=1 -> 2 like groups
+      const groupedLikeTrace: QueryTrace = {
+        batches: [],
+        singles: [],
+        totalRowsRead: 0,
+        statementsExecuted: 0,
+      };
+      const groupedLikeRes = await req(
+        '/api/notifications?type=like&unreadOnly=1&limit=20&offset=0',
+        unreadBenchToken,
+        createTracingD1(db, groupedLikeTrace),
+      );
+      assert.equal(groupedLikeRes.status, 200);
+      const groupedLikeData = (await groupedLikeRes.json()) as {
+        notifications: Array<{ groupKey: string }>;
+        total: number;
+      };
+      assert.equal(groupedLikeData.total, 2);
+      assert.equal(groupedLikeData.notifications.length, 2);
+      assert.ok(
+        groupedLikeTrace.totalRowsRead > 0 &&
+          groupedLikeTrace.totalRowsRead < 150,
+        `Expected grouped unreadOnly type=like totalRowsRead to stay bounded by O(N_unread) (<< 2,000 read rows), got ${groupedLikeTrace.totalRowsRead}`,
+      );
+
+      // 3. Ungrouped type=all & unreadOnly=1 -> 5 unread rows
+      const ungroupedTrace: QueryTrace = {
+        batches: [],
+        singles: [],
+        totalRowsRead: 0,
+        statementsExecuted: 0,
+      };
+      const ungroupedRes = await req(
+        '/api/notifications?grouped=false&unreadOnly=1&limit=20&offset=0',
+        unreadBenchToken,
+        createTracingD1(db, ungroupedTrace),
+      );
+      assert.equal(ungroupedRes.status, 200);
+      const ungroupedData = (await ungroupedRes.json()) as {
+        notifications: Array<{ id: string }>;
+        total: number;
+        unreadCount: number;
+      };
+      assert.equal(ungroupedData.total, 5);
+      assert.equal(ungroupedData.unreadCount, 5);
+      assert.equal(ungroupedData.notifications.length, 5);
+      assert.equal(ungroupedData.notifications[0]?.id, `${prefix}_ub_u1`);
+      assert.ok(
+        ungroupedTrace.totalRowsRead > 0 && ungroupedTrace.totalRowsRead < 150,
+        `Expected ungrouped unreadOnly type=all totalRowsRead to stay bounded by O(N_unread) (<< 2,000 read rows), got ${ungroupedTrace.totalRowsRead}`,
+      );
+
+      // 4. Verify unreadOnly=false still returns full main-inbox history normally
+      const fullRes = await req(
+        '/api/notifications?unreadOnly=0&limit=20&offset=0',
+        unreadBenchToken,
+      );
+      assert.equal(fullRes.status, 200);
+      const fullData = (await fullRes.json()) as {
+        notifications: unknown[];
+        total: number;
+        unreadCount: number;
+      };
+      assert.equal(fullData.unreadCount, 5);
+      assert.equal(fullData.notifications.length, 20);
+      assert.ok(fullData.total > 20);
+    } finally {
+      await db.batch([
+        db
+          .prepare('DELETE FROM notifications WHERE recipient_id = ?')
+          .bind(unreadBenchUserId),
+        db
+          .prepare('DELETE FROM sessions WHERE user_id = ?')
+          .bind(unreadBenchUserId),
+        db
+          .prepare('DELETE FROM posts WHERE id IN (?, ?)')
+          .bind(unreadPostA, unreadPostB),
+        db.prepare('DELETE FROM users WHERE id = ?').bind(unreadBenchUserId),
+      ]);
+    }
+  });
 });

@@ -469,6 +469,9 @@ notificationRoutes.get('/', async (c) => {
     const rowsBindings = hasMutedThreads
       ? [user.id, ...filterBindings, limit, offset]
       : [...filterBindings, limit, offset];
+    const ungroupedOrderBySql = isFilteredQuery
+      ? 'ORDER BY n.created_at DESC'
+      : 'ORDER BY n.created_at DESC, n.id DESC';
     const rowsStmt = c.env.DB.prepare(
       `SELECT n.id, n.recipient_id, n.actor_id, n.type, n.post_id, n.comment_id,
               n.content_preview, n.is_read, n.created_at, n.filtered_reason,
@@ -490,7 +493,7 @@ notificationRoutes.get('/', async (c) => {
        LEFT JOIN follow_requests fr ON n.type = 'follow_request' AND fr.target_id = n.recipient_id AND fr.requester_id = n.actor_id
        LEFT JOIN user_follows uf_req ON n.type = 'follow_request' AND uf_req.following_id = n.recipient_id AND uf_req.follower_id = n.actor_id
        WHERE ${whereSql}
-       ORDER BY n.created_at DESC
+       ${ungroupedOrderBySql}
        LIMIT ? OFFSET ?`,
     ).bind(...rowsBindings);
 
