@@ -277,6 +277,53 @@ describe('DM history search client helpers & API contract', () => {
         'list',
       );
     });
+
+    it('keeps list mode instead of empty when conversationCount is 0 but hasMoreConversations or loadingMoreConversations is true', () => {
+      assert.equal(
+        resolveSidebarPanelMode({
+          loadingList: false,
+          listError: null,
+          conversationSearch: '',
+          conversationCount: 0,
+          hasMoreConversations: true,
+          loadingMoreConversations: false,
+        }),
+        'list',
+      );
+      assert.equal(
+        resolveSidebarPanelMode({
+          loadingList: false,
+          listError: null,
+          conversationSearch: '',
+          conversationCount: 0,
+          hasMoreConversations: false,
+          loadingMoreConversations: true,
+        }),
+        'list',
+      );
+      assert.equal(
+        resolveSidebarPanelMode({
+          loadingList: false,
+          listError: null,
+          conversationSearch: '',
+          conversationCount: 0,
+          hasMoreConversations: true,
+          loadingMoreConversations: true,
+        }),
+        'list',
+      );
+      assert.equal(
+        resolveSidebarPanelMode({
+          loadingList: false,
+          listError: null,
+          conversationSearch: '',
+          conversationCount: 0,
+          hasMoreConversations: false,
+          loadingMoreConversations: false,
+        }),
+        'empty',
+      );
+    });
   });
 
   describe('doesMessageMatchHighlightTerms', () => {

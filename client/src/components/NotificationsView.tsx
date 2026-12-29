@@ -115,6 +115,63 @@ const LazyNotificationPreferencesDialog = React.lazy(() =>
 
 type FilterType = 'all' | 'filtered' | NotificationType;
 
+export type NotificationsListViewMode =
+  'loading' | 'error' | 'empty' | 'loading-more-empty' | 'list';
+
+export function resolveNotificationsListViewMode(params: {
+  loading: boolean;
+  error: string | null;
+  notificationCount: number;
+  hasMore: boolean;
+  loadingMore: boolean;
+}): NotificationsListViewMode {
+  if (params.loading) return 'loading';
+  if (params.error) return 'error';
+  if (
+    params.notificationCount === 0 &&
+    !params.hasMore &&
+    !params.loadingMore
+  ) {
+    return 'empty';
+  }
+  if (params.notificationCount === 0 && params.loadingMore) {
+    return 'loading-more-empty';
+  }
+  return 'list';
+}
+
+export function shouldAutoLoadMoreNotifications(params: {
+  filter: string;
+  unreadOnly: boolean;
+  notificationCount: number;
+  hasMore: boolean;
+  loading: boolean;
+  loadingMore: boolean;
+  expectedFilter?: string;
+  expectedUnreadOnly?: boolean;
+}): boolean {
+  if (
+    params.expectedFilter !== undefined &&
+    params.filter !== params.expectedFilter
+  ) {
+    return false;
+  }
+  if (
+    params.expectedUnreadOnly !== undefined &&
+    params.unreadOnly !== params.expectedUnreadOnly
+  ) {
+    return false;
+  }
+  return (
+    params.filter !== 'filtered' &&
+    params.unreadOnly &&
+    params.notificationCount === 0 &&
+    params.hasMore &&
+    !params.loading &&
+    !params.loadingMore
+  );
+}
+
 interface NotificationsViewProps {
   currentUserId?: string | null;
   onUnreadUpdated: (unreadCount: number) => void;
@@ -1176,9 +1233,14 @@ export const NotificationsView = React.memo(function NotificationsView({
   onToast,
 }: NotificationsViewProps) {
   const [filter, setFilter] = React.useState<FilterType>('all');
+  const filterRef = React.useRef<FilterType>(filter);
+  filterRef.current = filter;
   const [unreadOnly, setUnreadOnly] = React.useState(false);
   const unreadOnlyRef = React.useRef(unreadOnly);
   unreadOnlyRef.current = unreadOnly;
+  const [autoLoadingMore, setAutoLoadingMore] = React.useState(false);
+  const contextSeqRef = React.useRef(0);
+  const autoLoadInFlightRef = React.useRef(false);
   const [markingUnreadKeys, setMarkingUnreadKeys] = React.useState<
     Record<string, boolean>
   >({});
@@ -1334,9 +1396,17 @@ export const NotificationsView = React.memo(function NotificationsView({
             setFilteredCount(res.filteredCount);
           }
         }
+        const pendingKey = pendingDismissRef.current?.itemKey;
+        const visibleItems = pendingKey
+          ? res.notifications.filter(
+              (item) => getNotificationItemKey(item) !== pendingKey,
+            )
+          : res.notifications;
+        const filteredPendingCount =
+          res.notifications.length - visibleItems.length;
         return {
-          items: res.notifications,
-          total: res.total,
+          items: visibleItems,
+          total: Math.max(0, res.total - filteredPendingCount),
         };
       },
     [applyServerUnreadCounts],
@@ -1355,6 +1425,7 @@ export const NotificationsView = React.memo(function NotificationsView({
     loadMore: loadMoreNotifications,
     setItems: setNotifications,
     setTotal: setNotificationsTotal,
+    setHasMore: setNotificationsHasMore,
   } = usePaginatedList<NotificationItem>({
     pageSize: 50,
     initialLoading: true,
@@ -1365,6 +1436,51 @@ export const NotificationsView = React.memo(function NotificationsView({
 
   const notificationsRef = React.useRef<NotificationItem[]>(notifications);
   notificationsRef.current = notifications;
+  const hasMoreRef = React.useRef(hasMore);
+  hasMoreRef.current = hasMore;
+  const loadingRef = React.useRef(loading);
+  loadingRef.current = loading;
+  const loadingMoreRef = React.useRef(loadingMore);
+  loadingMoreRef.current = loadingMore;
+  const loadMoreErrorRef = React.useRef(loadMoreError);
+  loadMoreErrorRef.current = loadMoreError;
+
+  const maybeAutoLoadMoreNotifications = React.useCallback(
+    async (expected: {
+      contextSeq: number;
+      filter: FilterType;
+      unreadOnly: boolean;
+    }): Promise<void> => {
+      if (
+        !isMountedRef.current ||
+        expected.contextSeq !== contextSeqRef.current ||
+        autoLoadInFlightRef.current
+      ) {
+        return;
+      }
+      if (
+        !shouldAutoLoadMoreNotifications({
+          filter: filterRef.current,
+          unreadOnly: unreadOnlyRef.current,
+          notificationCount: notificationsRef.current.length,
+          hasMore: hasMoreRef.current,
+          loading: loadingRef.current,
+          loadingMore: loadingMoreRef.current,
+          expectedFilter: expected.filter,
+          expectedUnreadOnly: expected.unreadOnly,
+        })
+      ) {
+        return;
+      }
+      autoLoadInFlightRef.current = true;
+      try {
+        await loadMoreNotifications();
+      } finally {
+        autoLoadInFlightRef.current = false;
+      }
+    },
+    [loadMoreNotifications],
+  );
 
   const commitPendingDismiss = React.useCallback(
     async (
@@ -1384,6 +1500,11 @@ export const NotificationsView = React.memo(function NotificationsView({
           return next;
         });
       }
+      const startContext = {
+        contextSeq: contextSeqRef.current,
+        filter: filterRef.current,
+        unreadOnly: unreadOnlyRef.current,
+      };
       try {
         const res = await dismissNotification(
           target.item.id,
@@ -1396,6 +1517,9 @@ export const NotificationsView = React.memo(function NotificationsView({
           res.unreadCount,
           res.unreadByType ?? EMPTY_UNREAD_BY_TYPE,
         );
+        if (!loadMoreErrorRef.current) {
+          void maybeAutoLoadMoreNotifications(startContext);
+        }
       } catch (err) {
         if (!isMountedRef.current) return;
         if (err instanceof ApiError && err.status === 404) {
@@ -1442,6 +1566,7 @@ export const NotificationsView = React.memo(function NotificationsView({
     [
       applyServerUnreadCounts,
       clearPendingDismissTimers,
+      maybeAutoLoadMoreNotifications,
       onToast,
       onUnreadUpdated,
       setNotifications,
@@ -1478,6 +1603,9 @@ export const NotificationsView = React.memo(function NotificationsView({
 
   const loadNotifications = React.useCallback(
     async (selectedFilter: FilterType, onlyUnread = unreadOnlyRef.current) => {
+      contextSeqRef.current += 1;
+      autoLoadInFlightRef.current = false;
+      setAutoLoadingMore(false);
       setActionError(null);
       notificationsRef.current = [];
       await loadInitialNotifications(
@@ -1605,6 +1733,15 @@ export const NotificationsView = React.memo(function NotificationsView({
             if (removedCount > 0) {
               setNotificationsTotal((prev) => Math.max(0, prev - removedCount));
             }
+            if (event.all || (event.category && filter === event.category)) {
+              setNotificationsHasMore(false);
+            } else if (remainingItems.length === 0 && removedCount > 0) {
+              void maybeAutoLoadMoreNotifications({
+                contextSeq: contextSeqRef.current,
+                filter: filterRef.current,
+                unreadOnly: unreadOnlyRef.current,
+              });
+            }
           } else {
             notificationsRef.current = updatedItems;
             setNotifications(updatedItems);
@@ -1661,7 +1798,14 @@ export const NotificationsView = React.memo(function NotificationsView({
             notificationsRef.current = [];
             setNotifications([]);
             setNotificationsTotal(0);
+            setNotificationsHasMore(false);
             setExpandedGroups({});
+          } else if (unreadOnly && nextItems.length === 0 && removedCount > 0) {
+            void maybeAutoLoadMoreNotifications({
+              contextSeq: contextSeqRef.current,
+              filter: filterRef.current,
+              unreadOnly: unreadOnlyRef.current,
+            });
           } else if (
             event.unreadOnly &&
             !unreadOnly &&
@@ -1686,10 +1830,12 @@ export const NotificationsView = React.memo(function NotificationsView({
   }, [
     applyServerUnreadCounts,
     filter,
+    maybeAutoLoadMoreNotifications,
     unreadOnly,
     onUnreadUpdated,
     refreshNotificationsSilently,
     setNotifications,
+    setNotificationsHasMore,
     setNotificationsTotal,
   ]);
 
@@ -1847,6 +1993,9 @@ export const NotificationsView = React.memo(function NotificationsView({
         if (removedCount > 0) {
           setNotificationsTotal((prev) => Math.max(0, prev - removedCount));
         }
+        if (filterRef.current === targetCategory) {
+          setNotificationsHasMore(false);
+        }
       } else {
         setNotifications((prev) =>
           prev.map((item) =>
@@ -1879,6 +2028,7 @@ export const NotificationsView = React.memo(function NotificationsView({
         notificationsRef.current = [];
         setNotifications([]);
         setNotificationsTotal(0);
+        setNotificationsHasMore(false);
       } else {
         setNotifications((prev) =>
           prev.map((item) => ({ ...item, isRead: true })),
@@ -1913,7 +2063,10 @@ export const NotificationsView = React.memo(function NotificationsView({
       confirmedReadIdsRef.current.delete(item.id);
       confirmedReadGroupKeysRef.current.delete(itemKey);
 
-      const removeFromList = unreadOnlyRef.current;
+      const startContextSeq = contextSeqRef.current;
+      const startFilter = filterRef.current;
+      const startUnreadOnly = unreadOnlyRef.current;
+      const removeFromList = startUnreadOnly;
       const prevIndex = removeFromList
         ? notificationsRef.current.findIndex(
             (n) => getNotificationItemKey(n) === itemKey,
@@ -1924,6 +2077,7 @@ export const NotificationsView = React.memo(function NotificationsView({
           ? notificationsRef.current[prevIndex]
           : null;
 
+      let willAutoLoadAfterRead = false;
       setActionError(null);
       if (removeFromList) {
         const nextItems = notificationsRef.current.filter(
@@ -1933,6 +2087,19 @@ export const NotificationsView = React.memo(function NotificationsView({
         setNotifications(nextItems);
         if (removedItem) {
           setNotificationsTotal((prev) => Math.max(0, prev - 1));
+        }
+        if (
+          shouldAutoLoadMoreNotifications({
+            filter: startFilter,
+            unreadOnly: startUnreadOnly,
+            notificationCount: nextItems.length,
+            hasMore: hasMoreRef.current,
+            loading: loadingRef.current,
+            loadingMore: loadingMoreRef.current,
+          })
+        ) {
+          willAutoLoadAfterRead = true;
+          setAutoLoadingMore(true);
         }
       } else {
         setNotifications((prev) =>
@@ -1957,6 +2124,13 @@ export const NotificationsView = React.memo(function NotificationsView({
           if (res.unreadByType) setUnreadByType(res.unreadByType);
           onUnreadUpdated(res.unreadCount);
         }
+        if (willAutoLoadAfterRead) {
+          await maybeAutoLoadMoreNotifications({
+            contextSeq: startContextSeq,
+            filter: startFilter,
+            unreadOnly: startUnreadOnly,
+          });
+        }
         return true;
       } catch (err) {
         if (!isMountedRef.current) return false;
@@ -1969,33 +2143,48 @@ export const NotificationsView = React.memo(function NotificationsView({
         if (wasConfirmedRead) {
           return true;
         }
-        if (removeFromList && removedItem) {
-          setNotifications((prev) => {
-            if (prev.some((n) => getNotificationItemKey(n) === itemKey)) {
-              return prev;
-            }
-            const next = [...prev];
-            next.splice(Math.min(prevIndex, next.length), 0, removedItem);
-            notificationsRef.current = next;
-            return next;
-          });
-          setNotificationsTotal((prev) => prev + 1);
-        } else {
-          setNotifications((prev) =>
-            prev.map((n) =>
-              getNotificationItemKey(n) === itemKey
-                ? { ...n, isRead: false }
-                : n,
-            ),
-          );
+        if (contextSeqRef.current === startContextSeq) {
+          if (removeFromList && removedItem) {
+            setNotifications((prev) => {
+              if (prev.some((n) => getNotificationItemKey(n) === itemKey)) {
+                return prev;
+              }
+              const next = [...prev];
+              next.splice(Math.min(prevIndex, next.length), 0, removedItem);
+              notificationsRef.current = next;
+              return next;
+            });
+            setNotificationsTotal((prev) => prev + 1);
+          } else {
+            setNotifications((prev) =>
+              prev.map((n) =>
+                getNotificationItemKey(n) === itemKey
+                  ? { ...n, isRead: false }
+                  : n,
+              ),
+            );
+          }
         }
         setActionError(err instanceof ApiError ? err.message : '标记已读失败');
         return false;
       } finally {
         markingIdsRef.current.delete(itemKey);
+        if (
+          willAutoLoadAfterRead &&
+          isMountedRef.current &&
+          contextSeqRef.current === startContextSeq
+        ) {
+          setAutoLoadingMore(false);
+        }
       }
     },
-    [filter, onUnreadUpdated, setNotifications, setNotificationsTotal],
+    [
+      filter,
+      maybeAutoLoadMoreNotifications,
+      onUnreadUpdated,
+      setNotifications,
+      setNotificationsTotal,
+    ],
   );
 
   const markSingleNotificationUnread = React.useCallback(
@@ -2223,6 +2412,13 @@ export const NotificationsView = React.memo(function NotificationsView({
           if (removedCount > 0) {
             setNotificationsTotal((prev) => Math.max(0, prev - removedCount));
           }
+          if (remaining.length === 0 && removedCount > 0) {
+            void maybeAutoLoadMoreNotifications({
+              contextSeq: contextSeqRef.current,
+              filter: filterRef.current,
+              unreadOnly: unreadOnlyRef.current,
+            });
+          }
         } else {
           setNotifications((prev) =>
             prev.map((n) =>
@@ -2275,7 +2471,14 @@ export const NotificationsView = React.memo(function NotificationsView({
         }
       }
     },
-    [filter, onToast, onUnreadUpdated, setNotifications, setNotificationsTotal],
+    [
+      filter,
+      maybeAutoLoadMoreNotifications,
+      onToast,
+      onUnreadUpdated,
+      setNotifications,
+      setNotificationsTotal,
+    ],
   );
 
   const runFilteredNotificationAction = React.useCallback(
@@ -2502,11 +2705,20 @@ export const NotificationsView = React.memo(function NotificationsView({
       dismissTimerRef.current = setTimeout(() => {
         void commitPendingDismiss(nextPending);
       }, DISMISS_UNDO_DELAY_MS);
+
+      if (nextItems.length === 0) {
+        void maybeAutoLoadMoreNotifications({
+          contextSeq: contextSeqRef.current,
+          filter: filterRef.current,
+          unreadOnly: unreadOnlyRef.current,
+        });
+      }
     },
     [
       clearPendingDismissTimers,
       commitPendingDismiss,
       filter,
+      maybeAutoLoadMoreNotifications,
       onUnreadUpdated,
       setNotifications,
       setNotificationsTotal,
@@ -2606,6 +2818,7 @@ export const NotificationsView = React.memo(function NotificationsView({
       notificationsRef.current = [];
       setNotifications([]);
       setNotificationsTotal(0);
+      setNotificationsHasMore(false);
       setExpandedGroups({});
       unreadCountRef.current = res.unreadCount;
       unreadByTypeRef.current = res.unreadByType ?? EMPTY_UNREAD_BY_TYPE;
@@ -2962,114 +3175,155 @@ export const NotificationsView = React.memo(function NotificationsView({
         </Banner>
       )}
 
-      {loading ? (
-        <div className="flex h-60 items-center justify-center rounded-2xl border border-line-subtle bg-surface shadow-card">
-          <Loader2 className="h-6 w-6 animate-spin text-accent-text" />
-        </div>
-      ) : error ? (
-        <Banner
-          variant="danger"
-          className="flex flex-col items-center justify-center rounded-2xl bg-surface py-14 px-6 text-center shadow-card"
-        >
-          <p className="text-sm font-medium text-danger-fg">{error}</p>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => loadNotifications(filter)}
-            className="mt-4"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            重新加载
-          </Button>
-        </Banner>
-      ) : notifications.length === 0 ? (
-        <div
-          data-testid={
-            unreadOnly && filter !== 'filtered'
-              ? 'notifications-unread-empty'
-              : undefined
-          }
-          className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center"
-        >
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-muted text-ink-muted">
-            <Bell className="h-6 w-6" />
-          </div>
-          <h2 className="mt-4 text-base font-bold text-ink-primary">
-            {unreadOnly && filter !== 'filtered'
-              ? '暂无未读通知'
-              : EMPTY_STATE_BY_FILTER[filter].title}
-          </h2>
-          <p className="mt-1 text-xs text-ink-muted">
-            {unreadOnly && filter !== 'filtered'
-              ? '所有提醒都已处理完毕，可切换回全部通知查看历史互动'
-              : EMPTY_STATE_BY_FILTER[filter].description}
-          </p>
-          {unreadOnly && filter !== 'filtered' && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              data-testid="notifications-show-all-btn"
-              onClick={() => void handleShowAllNotifications()}
-              className="mt-4 h-9 rounded-full px-4 text-xs font-semibold"
+      {(() => {
+        const listViewMode = resolveNotificationsListViewMode({
+          loading,
+          error,
+          notificationCount: notifications.length,
+          hasMore,
+          loadingMore: loadingMore || autoLoadingMore,
+        });
+
+        if (listViewMode === 'loading') {
+          return (
+            <div className="flex h-60 items-center justify-center rounded-2xl border border-line-subtle bg-surface shadow-card">
+              <Loader2 className="h-6 w-6 animate-spin text-accent-text" />
+            </div>
+          );
+        }
+
+        if (listViewMode === 'error') {
+          return (
+            <Banner
+              variant="danger"
+              className="flex flex-col items-center justify-center rounded-2xl bg-surface py-14 px-6 text-center shadow-card"
             >
-              查看全部通知
-            </Button>
-          )}
-        </div>
-      ) : (
-        <div>
-          <ul className="space-y-2.5">
-            {notifications.map((item) => {
-              const itemKey = getNotificationItemKey(item);
-              const isOwnPoll =
-                item.type === 'poll' &&
-                Boolean(currentUserId && item.actor.id === currentUserId);
-              const expandedState = expandedGroups[itemKey];
-              const isExpanded = Boolean(expandedState?.expanded);
-              return (
-                <NotificationListItem
-                  key={itemKey}
-                  item={item}
-                  itemKey={itemKey}
-                  isOwnPoll={isOwnPoll}
-                  isFilteredView={filter === 'filtered'}
-                  isExpanded={isExpanded}
-                  expandedState={expandedState}
-                  filteredBusyAction={filteredActionBusyIds[item.id]}
-                  clearingFiltered={clearingFiltered}
-                  localDecision={requestDecisions[item.actor.id]}
-                  requestBusyAction={requestActionBusyIds[item.actor.id]}
-                  isMutingThread={mutingThreadId === item.id}
-                  isMarkingUnread={Boolean(markingUnreadKeys[itemKey])}
-                  isDismissing={Boolean(dismissingKeys[itemKey])}
-                  clearingNotifications={clearingNotifications}
-                  onOpenNotification={handleOpenNotification}
-                  onToggleExpandGroup={toggleExpandGroup}
-                  onMarkSingleRead={markSingleNotificationRead}
-                  onMarkSingleUnread={markSingleNotificationUnread}
-                  onDismissNotification={handleDismissNotification}
-                  onOpenUserProfile={onOpenUserProfile}
-                  onMuteThread={handleMuteThreadFromNotification}
-                  onFetchGroupActorsPage={fetchGroupActorsPage}
-                  onApproveFiltered={handleApproveFilteredNotification}
-                  onDismissFiltered={handleDismissFilteredNotification}
-                  onFollowRequestDecision={handleFollowRequestDecision}
-                  onToast={onToast}
-                />
-              );
-            })}
-          </ul>
-          <LoadMoreFooter
-            loadedCount={notifications.length}
-            total={total}
-            hasMore={hasMore}
-            loadingMore={loadingMore}
-            error={loadMoreError}
-            onLoadMore={loadMoreNotifications}
-          />
-        </div>
-      )}
+              <p className="text-sm font-medium text-danger-fg">{error}</p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => loadNotifications(filter)}
+                className="mt-4"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                重新加载
+              </Button>
+            </Banner>
+          );
+        }
+
+        if (listViewMode === 'empty') {
+          return (
+            <div
+              data-testid={
+                unreadOnly && filter !== 'filtered'
+                  ? 'notifications-unread-empty'
+                  : undefined
+              }
+              className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center"
+            >
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-muted text-ink-muted">
+                <Bell className="h-6 w-6" />
+              </div>
+              <h2 className="mt-4 text-base font-bold text-ink-primary">
+                {unreadOnly && filter !== 'filtered'
+                  ? '暂无未读通知'
+                  : EMPTY_STATE_BY_FILTER[filter].title}
+              </h2>
+              <p className="mt-1 text-xs text-ink-muted">
+                {unreadOnly && filter !== 'filtered'
+                  ? '所有提醒都已处理完毕，可切换回全部通知查看历史互动'
+                  : EMPTY_STATE_BY_FILTER[filter].description}
+              </p>
+              {unreadOnly && filter !== 'filtered' && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="notifications-show-all-btn"
+                  onClick={() => void handleShowAllNotifications()}
+                  className="mt-4 h-9 rounded-full px-4 text-xs font-semibold"
+                >
+                  查看全部通知
+                </Button>
+              )}
+            </div>
+          );
+        }
+
+        if (listViewMode === 'loading-more-empty') {
+          return (
+            <div
+              data-testid="notifications-loading-more-state"
+              className="flex h-48 flex-col items-center justify-center gap-2.5 rounded-2xl border border-line-subtle bg-surface shadow-card"
+            >
+              <Loader2 className="h-5 w-5 animate-spin text-accent-text" />
+              <p className="text-xs text-ink-muted">
+                {unreadOnly && filter !== 'filtered'
+                  ? '正在加载更多未读通知...'
+                  : '正在加载更多通知...'}
+              </p>
+            </div>
+          );
+        }
+
+        return (
+          <div>
+            {notifications.length > 0 && (
+              <ul className="space-y-2.5">
+                {notifications.map((item) => {
+                  const itemKey = getNotificationItemKey(item);
+                  const isOwnPoll =
+                    item.type === 'poll' &&
+                    Boolean(currentUserId && item.actor.id === currentUserId);
+                  const expandedState = expandedGroups[itemKey];
+                  const isExpanded = Boolean(expandedState?.expanded);
+                  return (
+                    <NotificationListItem
+                      key={itemKey}
+                      item={item}
+                      itemKey={itemKey}
+                      isOwnPoll={isOwnPoll}
+                      isFilteredView={filter === 'filtered'}
+                      isExpanded={isExpanded}
+                      expandedState={expandedState}
+                      filteredBusyAction={filteredActionBusyIds[item.id]}
+                      clearingFiltered={clearingFiltered}
+                      localDecision={requestDecisions[item.actor.id]}
+                      requestBusyAction={requestActionBusyIds[item.actor.id]}
+                      isMutingThread={mutingThreadId === item.id}
+                      isMarkingUnread={Boolean(markingUnreadKeys[itemKey])}
+                      isDismissing={Boolean(dismissingKeys[itemKey])}
+                      clearingNotifications={clearingNotifications}
+                      onOpenNotification={handleOpenNotification}
+                      onToggleExpandGroup={toggleExpandGroup}
+                      onMarkSingleRead={markSingleNotificationRead}
+                      onMarkSingleUnread={markSingleNotificationUnread}
+                      onDismissNotification={handleDismissNotification}
+                      onOpenUserProfile={onOpenUserProfile}
+                      onMuteThread={handleMuteThreadFromNotification}
+                      onFetchGroupActorsPage={fetchGroupActorsPage}
+                      onApproveFiltered={handleApproveFilteredNotification}
+                      onDismissFiltered={handleDismissFilteredNotification}
+                      onFollowRequestDecision={handleFollowRequestDecision}
+                      onToast={onToast}
+                    />
+                  );
+                })}
+              </ul>
+            )}
+            <LoadMoreFooter
+              loadedCount={notifications.length}
+              total={total}
+              hasMore={hasMore}
+              loadingMore={loadingMore}
+              error={loadMoreError}
+              showWhenEmpty={hasMore || Boolean(loadMoreError)}
+              onLoadMore={loadMoreNotifications}
+            />
+          </div>
+        );
+      })()}
       {clearNotificationsDialogOpen && filter !== 'filtered' && (
         <LazyDialogBoundary
           resetKeys={[clearNotificationsDialogOpen]}

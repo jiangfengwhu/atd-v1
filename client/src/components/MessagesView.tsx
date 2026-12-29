@@ -82,6 +82,7 @@ import {
   resolveConversationsRefresh,
   resolveDmJumpAction,
   resolveIncomingMessagesScrollState,
+  shouldAutoLoadMoreConversations,
   shouldFetchDmPrivacy,
   shouldInsertSyntheticConversation,
   shouldMarkRealtimeDmRead,
@@ -477,6 +478,8 @@ export function MessagesView({
   const highlightTimerRef = React.useRef<number | null>(null);
   const hasMoreConversationsRef = React.useRef(false);
   hasMoreConversationsRef.current = hasMoreConversations;
+  const loadingListRef = React.useRef(loadingList);
+  loadingListRef.current = loadingList;
   const loadingMoreConversationsRef = React.useRef(false);
   const togglingUnreadPeerIdRef = React.useRef<string | null>(null);
   const markingAllReadRef = React.useRef(false);
@@ -684,6 +687,7 @@ export function MessagesView({
         loadingMoreConversationsRef.current = false;
         setLoadingMoreConversations(false);
         setLoadMoreError(null);
+        loadingListRef.current = true;
         setLoadingList(true);
         setListError(null);
       }
@@ -743,6 +747,7 @@ export function MessagesView({
           deduper.release(seq);
         }
         if (!silent && isMountedRef.current && deduper.isCurrentSeq(seq)) {
+          loadingListRef.current = false;
           setLoadingList(false);
         }
       }
@@ -807,7 +812,7 @@ export function MessagesView({
 
   const handleLoadMoreConversations = React.useCallback(async () => {
     if (
-      loadingList ||
+      loadingListRef.current ||
       loadingMoreConversationsRef.current ||
       !hasMoreConversationsRef.current
     ) {
@@ -871,7 +876,39 @@ export function MessagesView({
         setLoadingMoreConversations(false);
       }
     }
-  }, [loadingList]);
+  }, []);
+
+  const maybeAutoLoadMoreConversations = React.useCallback(
+    (expected?: {
+      generation: number;
+      box: DmConversationBox;
+      unreadOnly: boolean;
+    }) => {
+      if (!isMountedRef.current) return;
+      if (
+        expected &&
+        expected.generation !== conversationsGenerationRef.current
+      ) {
+        return;
+      }
+      if (
+        !shouldAutoLoadMoreConversations({
+          activeBox: activeBoxRef.current,
+          unreadOnly: unreadOnlyRef.current,
+          conversationCount: conversationsRef.current.length,
+          hasMoreConversations: hasMoreConversationsRef.current,
+          loadingList: loadingListRef.current,
+          loadingMoreConversations: loadingMoreConversationsRef.current,
+          expectedBox: expected?.box,
+          expectedUnreadOnly: expected?.unreadOnly,
+        })
+      ) {
+        return;
+      }
+      void handleLoadMoreConversations();
+    },
+    [handleLoadMoreConversations],
+  );
 
   const handleHighlightTermsChange = React.useCallback(
     (nextTerms: readonly string[]) => {
@@ -946,6 +983,11 @@ export function MessagesView({
       }
 
       const requestUserId = currentUser.id;
+      const startContext = {
+        generation: conversationsGenerationRef.current,
+        box: activeBoxRef.current,
+        unreadOnly: unreadOnlyRef.current,
+      };
       void markConversationRead(peerId)
         .then((readRes) => {
           if (
@@ -954,20 +996,32 @@ export function MessagesView({
           ) {
             return;
           }
-          setConversations((prev) => {
-            const updated = markConversationReadLocally(prev, peerId, {
-              removeIfUnreadOnly: unreadOnlyRef.current,
-            });
-            if (!updated.unreadCleared) return prev;
-            conversationsRef.current = updated.conversations;
-            return updated.conversations;
-          });
+          if (
+            startContext.generation === conversationsGenerationRef.current &&
+            activeBoxRef.current === startContext.box &&
+            unreadOnlyRef.current === startContext.unreadOnly
+          ) {
+            const updated = markConversationReadLocally(
+              conversationsRef.current,
+              peerId,
+              {
+                removeIfUnreadOnly: unreadOnlyRef.current,
+              },
+            );
+            if (updated.unreadCleared) {
+              conversationsRef.current = updated.conversations;
+              setConversations(updated.conversations);
+            }
+            if (updated.conversations.length === 0) {
+              maybeAutoLoadMoreConversations(startContext);
+            }
+          }
           setInboxTotalUnread(readRes.totalUnread);
           onUnreadUpdated(readRes.totalUnread);
         })
         .catch(() => {});
     },
-    [currentUser.id, onUnreadUpdated],
+    [currentUser.id, maybeAutoLoadMoreConversations, onUnreadUpdated],
   );
 
   const loadThread = React.useCallback(
@@ -1649,11 +1703,17 @@ export function MessagesView({
         setInboxTotalUnread(event.totalUnread);
         onUnreadUpdated(event.totalUnread);
         if (event.left) {
-          setConversations((prev) => {
-            const next = removeConversationByPeerId(prev, event.peerId);
+          const next = removeConversationByPeerId(
+            conversationsRef.current,
+            event.peerId,
+          );
+          if (next !== conversationsRef.current) {
             conversationsRef.current = next;
-            return next;
-          });
+            setConversations(next);
+            if (next.length === 0) {
+              maybeAutoLoadMoreConversations();
+            }
+          }
           sidebarPaneRef.current?.removeConversationByPeerId(event.peerId);
           if (activePeerIdRef.current === event.peerId) {
             setActivePeerId(null);
@@ -1676,11 +1736,15 @@ export function MessagesView({
           );
           if (!belongsToCurrentBox) {
             if (existingInList) {
-              setConversations((prev) => {
-                const next = removeConversationByPeerId(prev, event.peerId);
-                conversationsRef.current = next;
-                return next;
-              });
+              const next = removeConversationByPeerId(
+                conversationsRef.current,
+                event.peerId,
+              );
+              conversationsRef.current = next;
+              setConversations(next);
+              if (next.length === 0) {
+                maybeAutoLoadMoreConversations();
+              }
             }
           } else if (existingInList) {
             setConversations((prev) => {
@@ -1701,14 +1765,20 @@ export function MessagesView({
           }
         }
       } else if (event.type === 'dm:read') {
-        setConversations((prev) => {
-          const updated = markConversationReadLocally(prev, event.peerId, {
+        const updated = markConversationReadLocally(
+          conversationsRef.current,
+          event.peerId,
+          {
             removeIfUnreadOnly: unreadOnlyRef.current,
-          });
-          if (!updated.unreadCleared) return prev;
+          },
+        );
+        if (updated.unreadCleared) {
           conversationsRef.current = updated.conversations;
-          return updated.conversations;
-        });
+          setConversations(updated.conversations);
+          if (updated.conversations.length === 0) {
+            maybeAutoLoadMoreConversations();
+          }
+        }
         setInboxTotalUnread(event.totalUnread);
         onUnreadUpdated(event.totalUnread);
       } else if (event.type === 'dm:unread') {
@@ -1732,13 +1802,19 @@ export function MessagesView({
         onUnreadUpdated(event.totalUnread);
       } else if (event.type === 'dm:read_all') {
         if (event.box === 'all' || event.box === activeBoxRef.current) {
-          setConversations((prev) => {
-            const next = markAllConversationsReadLocally(prev, {
+          const next = markAllConversationsReadLocally(
+            conversationsRef.current,
+            {
               unreadOnly: unreadOnlyRef.current,
-            });
-            conversationsRef.current = next;
-            return next;
-          });
+            },
+          );
+          conversationsRef.current = next;
+          setConversations(next);
+          if (unreadOnlyRef.current) {
+            hasMoreConversationsRef.current = false;
+            setHasMoreConversations(false);
+            setLoadMoreError(null);
+          }
           if (
             activePeerIdRef.current &&
             (event.box === 'all' ||
@@ -1853,6 +1929,7 @@ export function MessagesView({
     currentUser.id,
     loadConversations,
     loadThread,
+    maybeAutoLoadMoreConversations,
     onUnreadUpdated,
     syncConversationReadReceipt,
   ]);
@@ -2147,11 +2224,15 @@ export function MessagesView({
       setLeaveConversationError(null);
       setRequestCount(res.requestCount);
       onUnreadUpdated(res.totalUnread);
-      setConversations((prev) => {
-        const next = removeConversationByPeerId(prev, target.id);
-        conversationsRef.current = next;
-        return next;
-      });
+      const next = removeConversationByPeerId(
+        conversationsRef.current,
+        target.id,
+      );
+      conversationsRef.current = next;
+      setConversations(next);
+      if (next.length === 0) {
+        maybeAutoLoadMoreConversations();
+      }
       sidebarPaneRef.current?.removeConversationByPeerId(target.id);
       if (activePeerIdRef.current === target.id) {
         setActivePeerId(null);
@@ -2168,7 +2249,13 @@ export function MessagesView({
         setLeavingConversation(false);
       }
     }
-  }, [leaveTargetPeer, leavingConversation, onUnreadUpdated, showToast]);
+  }, [
+    leaveTargetPeer,
+    leavingConversation,
+    maybeAutoLoadMoreConversations,
+    onUnreadUpdated,
+    showToast,
+  ]);
 
   const isThreadReady = Boolean(
     activePeerId &&
@@ -2386,19 +2473,35 @@ export function MessagesView({
       if (togglingUnreadPeerIdRef.current) return;
       const isCurrentlyUnread =
         conversation.unreadCount > 0 || Boolean(conversation.markedUnread);
+      const startContext = {
+        generation: conversationsGenerationRef.current,
+        box: activeBoxRef.current,
+        unreadOnly: unreadOnlyRef.current,
+      };
       togglingUnreadPeerIdRef.current = peerId;
       setTogglingUnreadPeerId(peerId);
       try {
         if (isCurrentlyUnread) {
           const res = await markConversationRead(peerId);
           if (!isMountedRef.current) return;
-          setConversations((prev) => {
-            const updated = markConversationReadLocally(prev, peerId, {
-              removeIfUnreadOnly: unreadOnlyRef.current,
-            });
+          if (
+            startContext.generation === conversationsGenerationRef.current &&
+            activeBoxRef.current === startContext.box &&
+            unreadOnlyRef.current === startContext.unreadOnly
+          ) {
+            const updated = markConversationReadLocally(
+              conversationsRef.current,
+              peerId,
+              {
+                removeIfUnreadOnly: unreadOnlyRef.current,
+              },
+            );
             conversationsRef.current = updated.conversations;
-            return updated.conversations;
-          });
+            setConversations(updated.conversations);
+            if (updated.conversations.length === 0) {
+              maybeAutoLoadMoreConversations(startContext);
+            }
+          }
           if (activePeerIdRef.current === peerId) {
             setMessages((prev) => {
               const updated = markPeerMessagesReadLocally(
@@ -2417,15 +2520,19 @@ export function MessagesView({
         } else {
           const res = await markConversationUnread(peerId);
           if (!isMountedRef.current) return;
-          setConversations((prev) => {
+          if (
+            startContext.generation === conversationsGenerationRef.current &&
+            activeBoxRef.current === startContext.box &&
+            unreadOnlyRef.current === startContext.unreadOnly
+          ) {
             const updated = markConversationUnreadLocally(
-              prev,
+              conversationsRef.current,
               peerId,
               res.markedUnreadAt,
             );
             conversationsRef.current = updated.conversations;
-            return updated.conversations;
-          });
+            setConversations(updated.conversations);
+          }
           setInboxTotalUnread(res.totalUnread);
           onUnreadUpdated(res.totalUnread);
           showToast('已标为未读', { variant: 'info', duration: 2500 });
@@ -2448,7 +2555,12 @@ export function MessagesView({
         }
       }
     },
-    [currentUser.id, onUnreadUpdated, showToast],
+    [
+      currentUser.id,
+      maybeAutoLoadMoreConversations,
+      onUnreadUpdated,
+      showToast,
+    ],
   );
 
   const handleMarkAllRead = React.useCallback(async () => {
@@ -2458,13 +2570,16 @@ export function MessagesView({
     try {
       const res = await markAllConversationsRead('inbox');
       if (!isMountedRef.current) return;
-      setConversations((prev) => {
-        const next = markAllConversationsReadLocally(prev, {
-          unreadOnly: unreadOnlyRef.current,
-        });
-        conversationsRef.current = next;
-        return next;
+      const next = markAllConversationsReadLocally(conversationsRef.current, {
+        unreadOnly: unreadOnlyRef.current,
       });
+      conversationsRef.current = next;
+      setConversations(next);
+      if (unreadOnlyRef.current) {
+        hasMoreConversationsRef.current = false;
+        setHasMoreConversations(false);
+        setLoadMoreError(null);
+      }
       if (
         activePeerIdRef.current &&
         activeRequestStatusRef.current === 'accepted'

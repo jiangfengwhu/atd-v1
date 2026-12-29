@@ -941,12 +941,52 @@ export function resolveSidebarPanelMode(params: {
   listError: string | null;
   conversationSearch: string;
   conversationCount: number;
+  hasMoreConversations?: boolean;
+  loadingMoreConversations?: boolean;
 }): DmSidebarPanelMode {
   if (params.loadingList) return 'loading';
   if (params.listError) return 'error';
   if (params.conversationSearch.trim().length > 0) return 'search';
-  if (params.conversationCount === 0) return 'empty';
+  if (
+    params.conversationCount === 0 &&
+    !params.hasMoreConversations &&
+    !params.loadingMoreConversations
+  ) {
+    return 'empty';
+  }
   return 'list';
+}
+
+export function shouldAutoLoadMoreConversations(params: {
+  activeBox: 'inbox' | 'requests';
+  unreadOnly: boolean;
+  conversationCount: number;
+  hasMoreConversations: boolean;
+  loadingList: boolean;
+  loadingMoreConversations: boolean;
+  expectedBox?: 'inbox' | 'requests';
+  expectedUnreadOnly?: boolean;
+}): boolean {
+  if (
+    params.expectedBox !== undefined &&
+    params.activeBox !== params.expectedBox
+  ) {
+    return false;
+  }
+  if (
+    params.expectedUnreadOnly !== undefined &&
+    params.unreadOnly !== params.expectedUnreadOnly
+  ) {
+    return false;
+  }
+  return (
+    params.activeBox === 'inbox' &&
+    params.unreadOnly &&
+    params.conversationCount === 0 &&
+    params.hasMoreConversations &&
+    !params.loadingList &&
+    !params.loadingMoreConversations
+  );
 }
 
 export function doesMessageMatchHighlightTerms(

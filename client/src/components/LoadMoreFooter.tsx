@@ -14,6 +14,7 @@ interface LoadMoreFooterProps {
   onLoadMore: () => void;
   nextPageHref?: string | null;
   compact?: boolean;
+  showWhenEmpty?: boolean;
   className?: string;
 }
 
@@ -27,9 +28,11 @@ export function LoadMoreFooter({
   onLoadMore,
   nextPageHref,
   compact = false,
+  showWhenEmpty = false,
   className,
 }: LoadMoreFooterProps) {
-  if (loadedCount === 0) return null;
+  if (loadedCount === 0 && !showWhenEmpty) return null;
+  if (loadedCount === 0 && !hasMore && !error) return null;
 
   const loadedThrough = baseOffset + loadedCount;
   const displayTotal = Math.max(total, loadedThrough);
@@ -78,9 +81,13 @@ export function LoadMoreFooter({
           className,
         )}
       >
-        <p className="text-xs tabular-nums text-ink-muted">
-          已加载 {loadedThrough} / {displayTotal}
-        </p>
+        {loadedThrough > 0 ? (
+          <p className="text-xs tabular-nums text-ink-muted">
+            已加载 {loadedThrough} / {displayTotal}
+          </p>
+        ) : (
+          <p className="text-xs text-ink-muted">还有更多内容可加载</p>
+        )}
         {nextPageHref ? (
           <a
             href={nextPageHref}

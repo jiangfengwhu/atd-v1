@@ -314,6 +314,8 @@ export const DmSidebarPane = React.memo(
         listError,
         conversationSearch,
         conversationCount: displayConversations.length,
+        hasMoreConversations,
+        loadingMoreConversations,
       });
 
       return (
