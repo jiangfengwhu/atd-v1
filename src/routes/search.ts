@@ -116,6 +116,24 @@ interface StandardEntityPlan {
   rowsStmt: D1PreparedStatement;
 }
 
+interface EntitySearchTermSpec {
+  qLower: string;
+  prefixUpper: string;
+  likePattern: string;
+}
+
+interface SearchUserVisibilityFilter {
+  blockClause: string;
+  loggedOutClause: string;
+  params: string[];
+}
+
+interface EntitySearchPage<TItem> {
+  items: TItem[];
+  total: number;
+  hasMore: boolean;
+}
+
 /**
  * Truncates a string to fit within a UTF-8 byte budget without splitting surrogate pairs.
  * Local D1 enforces SQLITE_MAX_LIKE_PATTERN_LENGTH (~50 UTF-8 bytes).
@@ -194,6 +212,102 @@ function finalizeBoundedPage<T>(
   };
 }
 
+function buildEntitySearchTermSpec(
+  rawTerm: string,
+  stripPrefixPattern?: RegExp,
+): EntitySearchTermSpec | null {
+  const stripped = stripPrefixPattern
+    ? rawTerm.replace(stripPrefixPattern, '')
+    : rawTerm;
+  const normalized = stripped.trim();
+  if (!normalized) {
+    return null;
+  }
+  const qLower = truncateUtf8Bytes(
+    normalized.toLowerCase(),
+    MAX_LIKE_TERM_UTF8_BYTES,
+  );
+  const likePattern = buildSafeLikePattern(normalized);
+  if (!qLower || !likePattern) {
+    return null;
+  }
+  return {
+    qLower,
+    prefixUpper: `${qLower}${UNICODE_PREFIX_UPPER_SUFFIX}`,
+    likePattern,
+  };
+}
+
+function buildSearchUserVisibilityFilter(
+  viewerId: string | null,
+  userAlias = 'u',
+): SearchUserVisibilityFilter {
+  if (viewerId) {
+    return {
+      blockClause: buildBidirectionalUserBlockFilterSql(userAlias),
+      loggedOutClause: '',
+      params: [viewerId, viewerId],
+    };
+  }
+  return {
+    blockClause: '',
+    loggedOutClause: `AND COALESCE(${userAlias}.hide_from_logged_out, 0) = 0`,
+    params: [],
+  };
+}
+
+async function executePrefixFallbackEntitySearch<TRow, TItem>(
+  plan: PrefixFallbackEntityPlan | null,
+  limit: number,
+  offset: number,
+  mapRows: (rows: TRow[]) => TItem[] | Promise<TItem[]>,
+): Promise<EntitySearchPage<TItem>> {
+  if (!plan) {
+    return { items: [], total: 0, hasMore: false };
+  }
+
+  const rowsRes = await plan.rowsStmt.all<TRow>();
+  let rows = rowsRes.results ?? [];
+
+  if (plan.usePrefixFirst && rows.length < plan.fetchLimit) {
+    const fallbackRes = await plan
+      .buildInfixFallbackStmt(plan.fetchLimit - rows.length)
+      .all<TRow>();
+    rows = [...rows, ...(fallbackRes.results ?? [])];
+  }
+
+  const { pageRows, total, hasMore } = finalizeBoundedPage(rows, limit, offset);
+  const items = await mapRows(pageRows);
+
+  return {
+    items,
+    total,
+    hasMore,
+  };
+}
+
+async function executeStandardEntitySearch<TRow, TItem>(
+  plan: StandardEntityPlan | null,
+  limit: number,
+  offset: number,
+  mapRows: (rows: TRow[]) => TItem[] | Promise<TItem[]>,
+): Promise<EntitySearchPage<TItem>> {
+  if (!plan) {
+    return { items: [], total: 0, hasMore: false };
+  }
+
+  const rowsRes = await plan.rowsStmt.all<TRow>();
+  const rows = rowsRes.results ?? [];
+  const { pageRows, total, hasMore } = finalizeBoundedPage(rows, limit, offset);
+  const items = await mapRows(pageRows);
+
+  return {
+    items,
+    total,
+    hasMore,
+  };
+}
+
 function setSearchCacheHeaders(
   c: Context<AppEnv>,
   _viewerId: string | null,
@@ -210,29 +324,21 @@ function prepareUsersSearchPlan(
   offset: number,
   options?: EntitySearchOptions,
 ): PrefixFallbackEntityPlan | null {
-  const normalized = rawTerm.replace(/^@+/, '').trim();
-  if (!normalized) {
+  const termSpec = buildEntitySearchTermSpec(rawTerm, /^@+/);
+  if (!termSpec) {
     return null;
   }
-  const qLower = truncateUtf8Bytes(
-    normalized.toLowerCase(),
-    MAX_LIKE_TERM_UTF8_BYTES,
-  );
-  const prefixUpper = `${qLower}${UNICODE_PREFIX_UPPER_SUFFIX}`;
-  const likePattern = buildSafeLikePattern(normalized);
-  if (!likePattern) {
-    return null;
-  }
+  const { qLower, prefixUpper, likePattern } = termSpec;
 
   const probeMore = options?.probeMore ?? true;
   const fetchLimit = probeMore ? limit + 1 : limit;
   const usePrefixFirst = offset === 0;
 
-  const blockClause = viewerId ? buildBidirectionalUserBlockFilterSql('u') : '';
-  const loggedOutClause = viewerId
-    ? ''
-    : 'AND COALESCE(u.hide_from_logged_out, 0) = 0';
-  const blockParams = viewerId ? [viewerId, viewerId] : [];
+  const {
+    blockClause,
+    loggedOutClause,
+    params: blockParams,
+  } = buildSearchUserVisibilityFilter(viewerId);
 
   const viewerSelect = viewerId
     ? `,
@@ -515,28 +621,12 @@ async function searchUsers(
     offset,
     options,
   );
-  if (!plan) {
-    return { items: [], total: 0, hasMore: false };
-  }
-
-  const rowsRes = await plan.rowsStmt.all<SearchUserRow>();
-  let rows = rowsRes.results ?? [];
-
-  if (plan.usePrefixFirst && rows.length < plan.fetchLimit) {
-    const fallbackRes = await plan
-      .buildInfixFallbackStmt(plan.fetchLimit - rows.length)
-      .all<SearchUserRow>();
-    rows = [...rows, ...(fallbackRes.results ?? [])];
-  }
-
-  const { pageRows, total, hasMore } = finalizeBoundedPage(rows, limit, offset);
-  const items = mapSearchUserRows(pageRows, viewerId);
-
-  return {
-    items,
-    total,
-    hasMore,
-  };
+  return executePrefixFallbackEntitySearch(
+    plan,
+    limit,
+    offset,
+    (pageRows: SearchUserRow[]) => mapSearchUserRows(pageRows, viewerId),
+  );
 }
 
 function prepareTopicsSearchPlan(
@@ -547,19 +637,11 @@ function prepareTopicsSearchPlan(
   offset: number,
   options?: EntitySearchOptions,
 ): PrefixFallbackEntityPlan | null {
-  const normalized = rawTerm.replace(/^#+/, '').trim();
-  if (!normalized) {
+  const termSpec = buildEntitySearchTermSpec(rawTerm, /^#+/);
+  if (!termSpec) {
     return null;
   }
-  const qLower = truncateUtf8Bytes(
-    normalized.toLowerCase(),
-    MAX_LIKE_TERM_UTF8_BYTES,
-  );
-  const prefixUpper = `${qLower}${UNICODE_PREFIX_UPPER_SUFFIX}`;
-  const likePattern = buildSafeLikePattern(normalized);
-  if (!likePattern) {
-    return null;
-  }
+  const { qLower, prefixUpper, likePattern } = termSpec;
 
   const probeMore = options?.probeMore ?? true;
   const fetchLimit = probeMore ? limit + 1 : limit;
@@ -689,28 +771,12 @@ async function searchTopics(
     offset,
     options,
   );
-  if (!plan) {
-    return { items: [], total: 0, hasMore: false };
-  }
-
-  const rowsRes = await plan.rowsStmt.all<SearchTopicRow>();
-  let rows = rowsRes.results ?? [];
-
-  if (plan.usePrefixFirst && rows.length < plan.fetchLimit) {
-    const fallbackRes = await plan
-      .buildInfixFallbackStmt(plan.fetchLimit - rows.length)
-      .all<SearchTopicRow>();
-    rows = [...rows, ...(fallbackRes.results ?? [])];
-  }
-
-  const { pageRows, total, hasMore } = finalizeBoundedPage(rows, limit, offset);
-  const items = mapSearchTopicRows(pageRows);
-
-  return {
-    items,
-    total,
-    hasMore,
-  };
+  return executePrefixFallbackEntitySearch(
+    plan,
+    limit,
+    offset,
+    (pageRows: SearchTopicRow[]) => mapSearchTopicRows(pageRows),
+  );
 }
 
 function preparePublicListsSearchPlan(
@@ -720,18 +786,17 @@ function preparePublicListsSearchPlan(
   limit: number,
   offset: number,
 ): StandardEntityPlan | null {
-  const likePattern = buildSafeLikePattern(rawTerm);
-  if (!likePattern) {
+  const termSpec = buildEntitySearchTermSpec(rawTerm);
+  if (!termSpec) {
     return null;
   }
-  const qLower = truncateUtf8Bytes(
-    rawTerm.trim().toLowerCase(),
-    MAX_LIKE_TERM_UTF8_BYTES,
-  );
-  const prefixUpper = `${qLower}${UNICODE_PREFIX_UPPER_SUFFIX}`;
+  const { qLower, prefixUpper, likePattern } = termSpec;
 
-  const blockClause = viewerId ? buildBidirectionalUserBlockFilterSql('u') : '';
-  const blockParams = viewerId ? [viewerId, viewerId] : [];
+  const {
+    blockClause,
+    loggedOutClause,
+    params: blockParams,
+  } = buildSearchUserVisibilityFilter(viewerId);
   const subSelect = viewerId
     ? `,
        sub.is_pinned AS subscription_is_pinned,
@@ -747,7 +812,7 @@ function preparePublicListsSearchPlan(
 
   const whereClause = `ul.visibility = 'public'
     AND u.status = 'active'
-    ${viewerId ? '' : 'AND COALESCE(u.hide_from_logged_out, 0) = 0'}
+    ${loggedOutClause}
     ${blockClause}
     AND (
       LOWER(ul.name) LIKE ? ESCAPE '\\'
@@ -905,20 +970,12 @@ async function searchPublicLists(
     limit,
     offset,
   );
-  if (!plan) {
-    return { items: [], total: 0, hasMore: false };
-  }
-
-  const rowsRes = await plan.rowsStmt.all<SearchListRow>();
-  const rows = rowsRes.results ?? [];
-  const { pageRows, total, hasMore } = finalizeBoundedPage(rows, limit, offset);
-  const items = mapSearchListRows(pageRows, viewerId);
-
-  return {
-    items,
-    total,
-    hasMore,
-  };
+  return executeStandardEntitySearch(
+    plan,
+    limit,
+    offset,
+    (pageRows: SearchListRow[]) => mapSearchListRows(pageRows, viewerId),
+  );
 }
 
 function prepareStarterPacksSearchPlan(
@@ -928,22 +985,21 @@ function prepareStarterPacksSearchPlan(
   limit: number,
   offset: number,
 ): StandardEntityPlan | null {
-  const likePattern = buildSafeLikePattern(rawTerm);
-  if (!likePattern) {
+  const termSpec = buildEntitySearchTermSpec(rawTerm);
+  if (!termSpec) {
     return null;
   }
-  const qLower = truncateUtf8Bytes(
-    rawTerm.trim().toLowerCase(),
-    MAX_LIKE_TERM_UTF8_BYTES,
-  );
-  const prefixUpper = `${qLower}${UNICODE_PREFIX_UPPER_SUFFIX}`;
+  const { qLower, prefixUpper, likePattern } = termSpec;
 
-  const blockClause = viewerId ? buildBidirectionalUserBlockFilterSql('u') : '';
-  const blockParams = viewerId ? [viewerId, viewerId] : [];
+  const {
+    blockClause,
+    loggedOutClause,
+    params: blockParams,
+  } = buildSearchUserVisibilityFilter(viewerId);
 
   const baseWhereClause = `u.status = 'active'
     AND u.is_private = 0
-    ${viewerId ? '' : 'AND COALESCE(u.hide_from_logged_out, 0) = 0'}
+    ${loggedOutClause}
     ${blockClause}
     AND (
       LOWER(sp.title) LIKE ? ESCAPE '\\'
@@ -1054,25 +1110,19 @@ async function searchStarterPacks(
     limit,
     offset,
   );
-  if (!plan) {
-    return { items: [], total: 0, hasMore: false };
-  }
-
-  const rowsRes = await plan.rowsStmt.all<StarterPackRow>();
-  const rows = rowsRes.results ?? [];
-  const { pageRows, total, hasMore } = finalizeBoundedPage(rows, limit, offset);
-  const previewMap = await loadPreviewMembersMap(
-    db,
-    pageRows.map((row) => row.id),
-    viewerId,
+  return executeStandardEntitySearch(
+    plan,
+    limit,
+    offset,
+    async (pageRows: StarterPackRow[]) => {
+      const previewMap = await loadPreviewMembersMap(
+        db,
+        pageRows.map((row) => row.id),
+        viewerId,
+      );
+      return mapSearchStarterPackRows(pageRows, previewMap, viewerId);
+    },
   );
-  const items = mapSearchStarterPackRows(pageRows, previewMap, viewerId);
-
-  return {
-    items,
-    total,
-    hasMore,
-  };
 }
 
 async function searchAllEntitiesBatched(
