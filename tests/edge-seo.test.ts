@@ -8400,11 +8400,12 @@ describe('windowed pagination navigation in edge SEO', () => {
       async batch() {
         return [
           { results: [{ site_name: 'dev社区' }] },
+          { results: [{ cnt: TOPICS_INDEX_SEO_PAGE_SIZE * 11 }] },
           {
             results: Array.from(
-              { length: TOPICS_INDEX_SEO_PAGE_SIZE * 11 },
+              { length: TOPICS_INDEX_SEO_PAGE_SIZE },
               (_, idx) => ({
-                tag: idx === 0 ? 'AI' : `Topic_${idx + 1}`,
+                tag: `Topic_${TOPICS_INDEX_SEO_PAGE_SIZE * 5 + idx + 1}`,
                 posts_count: 10,
                 heat_score: 500 - idx,
                 updated_at: '2026-05-01T00:00:00.000Z',

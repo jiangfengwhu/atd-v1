@@ -243,6 +243,21 @@ describe('tiered topic indexing across sitemap, edge SSR, discover, and topics r
       },
     ];
 
+    const filterMockTopicRows = (sql: string, params: unknown[]) => {
+      if (sql.includes('CASE') && params.length >= 2) {
+        const pillarMin = Number(params[0] ?? 2);
+        const nonPillarMin = Number(params[1] ?? 5);
+        return topicRows.filter((r) =>
+          isIndexableTopic(r.tag, r.posts_count, {
+            pillarMinPosts: pillarMin,
+            nonPillarMinPosts: nonPillarMin,
+          }),
+        );
+      }
+      const minPosts = Number(params[0] ?? 1);
+      return topicRows.filter((r) => r.posts_count >= minPosts);
+    };
+
     const db = {
       prepare(sql: string) {
         const makeStmt = (params: unknown[]) => ({
@@ -273,11 +288,20 @@ describe('tiered topic indexing across sitemap, edge SSR, discover, and topics r
               };
             }
             if (sql.includes('FROM topic_stats')) {
-              const minPosts = Number(params[0] ?? 1);
+              const filtered = filterMockTopicRows(sql, params);
+              if (sql.includes('LIMIT ? OFFSET ?')) {
+                const limit = Number(
+                  params[params.length - 2] ?? filtered.length,
+                );
+                const offset = Number(params[params.length - 1] ?? 0);
+                return {
+                  results: filtered.slice(offset, offset + limit) as T[],
+                  success: true,
+                  meta: {} as D1Result['meta'],
+                };
+              }
               return {
-                results: topicRows.filter(
-                  (r) => r.posts_count >= minPosts,
-                ) as T[],
+                results: filtered as T[],
                 success: true,
                 meta: {} as D1Result['meta'],
               };
@@ -303,6 +327,32 @@ describe('tiered topic indexing across sitemap, edge SSR, discover, and topics r
               meta: {} as D1Result['meta'],
             };
           }
+          if (raw.sql.includes('FROM topic_stats')) {
+            const filtered = filterMockTopicRows(raw.sql, raw.params);
+            if (raw.sql.includes('COUNT(*) AS cnt')) {
+              return {
+                results: [{ cnt: filtered.length }] as T[],
+                success: true,
+                meta: {} as D1Result['meta'],
+              };
+            }
+            if (raw.sql.includes('LIMIT ? OFFSET ?')) {
+              const limit = Number(
+                raw.params[raw.params.length - 2] ?? filtered.length,
+              );
+              const offset = Number(raw.params[raw.params.length - 1] ?? 0);
+              return {
+                results: filtered.slice(offset, offset + limit) as T[],
+                success: true,
+                meta: {} as D1Result['meta'],
+              };
+            }
+            return {
+              results: filtered as T[],
+              success: true,
+              meta: {} as D1Result['meta'],
+            };
+          }
           if (raw.sql.includes('COUNT(*) AS cnt')) {
             const tag = String(raw.params[0] ?? '');
             const found = topicRows.find((r) => r.tag === tag);
@@ -315,16 +365,6 @@ describe('tiered topic indexing across sitemap, edge SSR, discover, and topics r
           if (raw.sql.includes('co_occurrence_count')) {
             return {
               results: relatedRows as T[],
-              success: true,
-              meta: {} as D1Result['meta'],
-            };
-          }
-          if (raw.sql.includes('FROM topic_stats')) {
-            const minPosts = Number(raw.params[0] ?? 1);
-            return {
-              results: topicRows.filter(
-                (r) => r.posts_count >= minPosts,
-              ) as T[],
               success: true,
               meta: {} as D1Result['meta'],
             };

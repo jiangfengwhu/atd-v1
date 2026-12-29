@@ -40,6 +40,10 @@ import { runInBackground } from './background';
 import { parsePostImages } from './posts-query';
 import { getDefaultEdgeCache } from './public-edge-cache';
 import {
+  getIndexableTopicThresholdBindParams,
+  INDEXABLE_TOPICS_FROM_WHERE,
+} from './topic-indexability-sql';
+import {
   buildRelatedTopicsStatement,
   DEFAULT_RELATED_TOPICS_LIMIT,
   filterIndexableRelatedTopics,
@@ -48,10 +52,7 @@ import {
   type RelatedTopicRow,
   resolveRelatedTopicsCandidateLimit,
 } from './topics';
-import {
-  GUEST_VISIBLE_USER_CLAUSE,
-  SEO_INDEXABLE_USER_CLAUSE,
-} from './user-visibility';
+import { GUEST_VISIBLE_USER_CLAUSE } from './user-visibility';
 import {
   isProfileLinkUrlItem,
   isValidImageUrl,
@@ -3566,52 +3567,37 @@ export async function buildTopicsIndexSeoDocument(
     minIndexableTopicPosts: options?.minIndexableTopicPosts,
     minIndexableNonPillarTopicPosts: options?.minIndexableNonPillarTopicPosts,
   });
-  const lowerTopicThreshold =
-    getLowerTopicIndexabilityThreshold(topicThresholds);
+  const thresholdParams = getIndexableTopicThresholdBindParams(topicThresholds);
   const effectiveParams = searchParams ?? new URLSearchParams();
   const page = parseTopicsIndexSeoPage(effectiveParams);
   const hasFilterQuery = hasNonIndexableTopicsIndexQuery(effectiveParams);
   const offset = (page - 1) * TOPICS_INDEX_SEO_PAGE_SIZE;
 
-  const [siteResult, topicsResult] = await db.batch([
+  const [siteResult, countResult, topicsResult] = await db.batch([
     db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
     db
       .prepare(
-        `SELECT ts.tag, ts.posts_count, ts.heat_score, ts.updated_at
-         FROM topic_stats ts
-         WHERE ts.posts_count >= ?
-           AND TRIM(ts.tag) != ''
-           AND EXISTS (
-             SELECT 1
-             FROM post_tags pt
-             JOIN posts p ON p.id = pt.post_id
-             JOIN users u ON u.id = p.author_id
-             WHERE pt.tag = ts.tag
-               AND p.visibility = 'public'
-               AND ${SEO_INDEXABLE_USER_CLAUSE('u')}
-           )
-         ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC`,
+        `SELECT COUNT(*) AS cnt
+         ${INDEXABLE_TOPICS_FROM_WHERE}`,
       )
-      .bind(lowerTopicThreshold),
+      .bind(...thresholdParams),
+    db
+      .prepare(
+        `SELECT ts.tag, ts.posts_count, ts.heat_score, ts.updated_at
+         ${INDEXABLE_TOPICS_FROM_WHERE}
+         ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC
+         LIMIT ? OFFSET ?`,
+      )
+      .bind(...thresholdParams, TOPICS_INDEX_SEO_PAGE_SIZE, offset),
   ]);
 
   const siteName = normalizeSiteName(
     siteResult?.results?.[0] as SiteNameRow | undefined,
   );
-  const indexableTopics = (
-    (topicsResult?.results ?? []) as SeoTopicsIndexRow[]
-  ).filter((topic) =>
-    isIndexableTopic(
-      topic.tag,
-      Number(topic.posts_count ?? 0),
-      topicThresholds,
-    ),
+  const totalTopics = Number(
+    (countResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0,
   );
-  const totalTopics = indexableTopics.length;
-  const pageRows = indexableTopics.slice(
-    offset,
-    offset + TOPICS_INDEX_SEO_PAGE_SIZE,
-  );
+  const pageRows = (topicsResult?.results ?? []) as SeoTopicsIndexRow[];
 
   return buildDirectoryIndexSeoDocument<SeoTopicsIndexRow>({
     origin,
