@@ -580,6 +580,7 @@ export interface NotificationActorSummary {
   avatarSeed: string;
   avatarUrl: string;
   bio?: string;
+  isBot?: boolean;
 }
 
 export interface NotificationRow {
@@ -597,6 +598,7 @@ export interface NotificationRow {
   actor_avatar_seed: string;
   actor_avatar_url: string | null;
   actor_bio?: string | null;
+  actor_is_bot?: number | null;
   follow_request_pending?: number | null;
   follow_request_approved?: number | null;
   joined_post_id: string | null;
@@ -681,6 +683,7 @@ export function serializeNotification(row: NotificationRow) {
       ...(typeof row.actor_bio === 'string' && row.actor_bio
         ? { bio: row.actor_bio }
         : {}),
+      ...(row.actor_is_bot ? { isBot: true } : {}),
     },
     post:
       row.joined_post_id && projection
@@ -713,6 +716,7 @@ interface RawGroupedActorJson {
   avatarSeed: string;
   avatarUrl?: string;
   bio?: string;
+  isBot?: boolean;
   rn?: number;
 }
 
@@ -742,6 +746,7 @@ export function serializeGroupedNotification(row: GroupedNotificationRow) {
             ...(typeof item.bio === 'string' && item.bio
               ? { bio: item.bio }
               : {}),
+            ...(item.isBot ? { isBot: true } : {}),
           });
         }
         if (deduped.length > 0) {
@@ -969,6 +974,7 @@ interface HydratedUserRow {
   avatar_seed: string;
   avatar_url: string;
   bio: string;
+  is_bot?: number | null;
 }
 
 interface HydratedPostRow {
@@ -1214,7 +1220,8 @@ export async function hydrateGroupedNotificationPage(params: {
         .prepare(
           `SELECT u.id, u.nickname, u.avatar_seed,
                   COALESCE(up.avatar_url, '') AS avatar_url,
-                  COALESCE(up.bio, '') AS bio
+                  COALESCE(up.bio, '') AS bio,
+                  COALESCE(u.is_bot, 0) AS is_bot
            FROM users u
            LEFT JOIN user_profiles up ON up.user_id = u.id
            WHERE u.id IN (${ph})`,
@@ -1466,7 +1473,8 @@ export async function hydrateGroupedNotificationPage(params: {
           .prepare(
             `SELECT u.id, u.nickname, u.avatar_seed,
                     COALESCE(up.avatar_url, '') AS avatar_url,
-                    COALESCE(up.bio, '') AS bio
+                    COALESCE(up.bio, '') AS bio,
+                    COALESCE(u.is_bot, 0) AS is_bot
              FROM users u
              LEFT JOIN user_profiles up ON up.user_id = u.id
              WHERE u.id IN (${ph})`,
@@ -1504,6 +1512,7 @@ export async function hydrateGroupedNotificationPage(params: {
           avatarSeed: u.avatar_seed,
           avatarUrl: u.avatar_url ?? '',
           bio: u.bio ?? '',
+          ...(u.is_bot ? { isBot: true } : {}),
           rn: idx + 1,
         };
       })
@@ -1536,6 +1545,7 @@ export async function hydrateGroupedNotificationPage(params: {
       actor_avatar_seed: repUser.avatar_seed,
       actor_avatar_url: repUser.avatar_url ?? '',
       actor_bio: repUser.bio ?? '',
+      actor_is_bot: repUser.is_bot ?? 0,
       follow_request_pending:
         isFollowRequest && pendingFollowRequestActors.has(rep.actor_id) ? 1 : 0,
       follow_request_approved:
@@ -1823,6 +1833,7 @@ export function buildSerializedNotificationStatement(
               u.nickname AS actor_nickname, u.avatar_seed AS actor_avatar_seed,
               COALESCE(up.avatar_url, '') AS actor_avatar_url,
               COALESCE(up.bio, '') AS actor_bio,
+              COALESCE(u.is_bot, 0) AS actor_is_bot,
               CASE WHEN fr.requester_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_pending,
               CASE WHEN uf_req.follower_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_approved,
               p.id AS joined_post_id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL}, p.image_url AS post_image_url,
@@ -2158,6 +2169,7 @@ interface BatchActorAndPostRow extends ModerationListGateRow {
   created_at: string | null;
   avatar_url: string;
   bio: string;
+  is_bot?: number | null;
   joined_post_id: string | null;
   post_content: string | null;
   post_image_url: string | null;
@@ -2260,6 +2272,7 @@ function buildBatchActorAndPostStatement(
         `SELECT u.id, u.nickname, u.avatar_seed, u.created_at,
                 COALESCE(up.avatar_url, '') AS avatar_url,
                 COALESCE(up.bio, '') AS bio,
+                COALESCE(u.is_bot, 0) AS is_bot,
                 p.id AS joined_post_id,
                 ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL},
                 p.image_url AS post_image_url,
@@ -2284,6 +2297,7 @@ function buildBatchActorAndPostStatement(
       `SELECT u.id, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
+              COALESCE(u.is_bot, 0) AS is_bot,
               NULL AS joined_post_id,
               NULL AS post_content,
               NULL AS post_image_url,
@@ -2874,6 +2888,7 @@ function serializeSyntheticBatchNotification(params: {
     actor_avatar_seed: actorRow.avatar_seed,
     actor_avatar_url: actorRow.avatar_url,
     actor_bio: actorRow.bio,
+    actor_is_bot: actorRow.is_bot ?? 0,
     follow_request_pending: plan.followRequestPending ? 1 : 0,
     follow_request_approved: plan.actorFollowsRecipient ? 1 : 0,
     joined_post_id: actorRow.joined_post_id,

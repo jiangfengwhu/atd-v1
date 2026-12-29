@@ -32,7 +32,6 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { BotBadge } from '@/components/BotBadge';
 import { ContentWarningBanner } from '@/components/ContentWarningBanner';
 import { HashtagText } from '@/components/HashtagText';
 import {
@@ -42,13 +41,13 @@ import {
 } from '@/components/LazyActionMenu';
 import { LazySectionBoundary } from '@/components/LazyBoundaries';
 import { LinkPreview } from '@/components/LinkPreview';
-import { OfficialBadge } from '@/components/OfficialBadge';
 import {
   normalizePostImages,
   PostImagesGrid,
 } from '@/components/PostImagesGrid';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
 import { TicketStatusBadge } from '@/components/TicketStatusBadge';
+import { UserIdentityBadges } from '@/components/UserIdentityBadges';
 import type { ShowToastFn } from '@/components/ui/toast';
 import type {
   PollSummary,
@@ -523,10 +522,12 @@ export const PostCard = React.memo(function PostCard({
                 <span className="truncate text-sm font-bold text-ink-primary">
                   {post.author.nickname}
                 </span>
-                {post.author.isOfficial && (
-                  <OfficialBadge label={post.author.officialBadge} />
-                )}
-                {post.author.isBot && <BotBadge size="sm" />}
+                <UserIdentityBadges
+                  isOfficial={post.author.isOfficial}
+                  officialBadge={post.author.officialBadge}
+                  isBot={post.author.isBot}
+                  size="sm"
+                />
               </a>
               <a
                 href={postHref}

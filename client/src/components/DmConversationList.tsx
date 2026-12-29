@@ -9,6 +9,7 @@ import {
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { formatConversationPreview } from '@/components/DmShared';
+import { UserIdentityBadges } from '@/components/UserIdentityBadges';
 import { Button } from '@/components/ui/button';
 import type { ConversationItem } from '@/lib/api';
 import { getPerfHook } from '@/lib/perfHook';
@@ -85,9 +86,10 @@ export const DmConversationItem = React.memo(function DmConversationItem({
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <span className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-sm font-semibold text-ink-primary">
+              <span className="min-w-0 truncate text-sm font-semibold text-ink-primary">
                 {conversation.peer.nickname}
               </span>
+              <UserIdentityBadges isBot={conversation.peer.isBot} size="sm" />
               {conversation.muted && (
                 <BellOff
                   data-testid={`dm-conversation-muted-icon-${conversation.peer.id}`}

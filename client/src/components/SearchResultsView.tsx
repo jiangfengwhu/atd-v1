@@ -19,14 +19,13 @@ import {
 import * as React from 'react';
 import { ActiveFeedFilterBar } from '@/components/ActiveFeedFilterBar';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { BotBadge } from '@/components/BotBadge';
 import {
   FeedSearchBox,
   type FeedSearchBoxProps,
 } from '@/components/FeedSearchBox';
 import { FollowActionButton } from '@/components/FollowActionButton';
-import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostCard } from '@/components/PostCard';
+import { UserIdentityBadges } from '@/components/UserIdentityBadges';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { ListCardSkeleton } from '@/components/ui/skeletons';
@@ -249,8 +248,12 @@ export const SearchUserCard = React.memo(function SearchUserCard({
             <span className="truncate text-sm font-bold text-ink-primary">
               {user.nickname}
             </span>
-            {user.isOfficial && <OfficialBadge label={user.officialBadge} />}
-            {user.isBot && <BotBadge size="sm" />}
+            <UserIdentityBadges
+              isOfficial={user.isOfficial}
+              officialBadge={user.officialBadge}
+              isBot={user.isBot}
+              size="sm"
+            />
             {user.handle && (
               <span className="truncate text-xs text-ink-muted">
                 @{user.handle}

@@ -2,8 +2,7 @@ import { Clock, ExternalLink, Loader2, Lock } from 'lucide-react';
 import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { BotBadge } from '@/components/BotBadge';
-import { OfficialBadge } from '@/components/OfficialBadge';
+import { UserIdentityBadges } from '@/components/UserIdentityBadges';
 import type { UserHoverCardProfile } from '@/lib/api';
 import {
   AUTH_PROMPT_CONTEXTS,
@@ -489,10 +488,12 @@ export function UserHoverCard({
                         私密账号
                       </span>
                     )}
-                    {displayIsOfficial && (
-                      <OfficialBadge label={displayBadge} />
-                    )}
-                    {displayIsBot && <BotBadge size="sm" />}
+                    <UserIdentityBadges
+                      isOfficial={displayIsOfficial}
+                      officialBadge={displayBadge}
+                      isBot={displayIsBot}
+                      size="sm"
+                    />
                     {profile &&
                       !profile.isSelf &&
                       !profile.isBlockedByMe &&

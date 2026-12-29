@@ -677,6 +677,7 @@ notificationRoutes.get('/', async (c) => {
               u.nickname AS actor_nickname, u.avatar_seed AS actor_avatar_seed,
               COALESCE(up.avatar_url, '') AS actor_avatar_url,
               COALESCE(up.bio, '') AS actor_bio,
+              COALESCE(u.is_bot, 0) AS actor_is_bot,
               CASE WHEN fr.requester_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_pending,
               CASE WHEN uf_req.follower_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_approved,
               p.id AS joined_post_id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL}, p.image_url AS post_image_url,
@@ -871,12 +872,13 @@ notificationRoutes.get('/groups/:groupKey/actors', async (c) => {
        u.avatar_seed,
        COALESCE(up.avatar_url, '') AS avatar_url,
        COALESCE(up.bio, '') AS bio,
+       COALESCE(u.is_bot, 0) AS is_bot,
        MAX(n.created_at) AS latest_created_at
      ${fromSql}
      JOIN users u ON u.id = n.actor_id
      LEFT JOIN user_profiles up ON up.user_id = u.id
      WHERE ${whereSql}
-     GROUP BY n.actor_id, u.nickname, u.avatar_seed, up.avatar_url, up.bio
+     GROUP BY n.actor_id, u.nickname, u.avatar_seed, up.avatar_url, up.bio, u.is_bot
      ORDER BY latest_created_at DESC, n.actor_id ASC
      LIMIT ? OFFSET ?`,
   ).bind(...params, limit, offset);
@@ -889,6 +891,7 @@ notificationRoutes.get('/groups/:groupKey/actors', async (c) => {
     avatar_seed: string;
     avatar_url: string;
     bio: string;
+    is_bot?: number | null;
     latest_created_at: string;
   }>;
 
@@ -898,6 +901,7 @@ notificationRoutes.get('/groups/:groupKey/actors', async (c) => {
     avatarSeed: r.avatar_seed,
     avatarUrl: r.avatar_url ?? '',
     ...(r.bio ? { bio: r.bio } : {}),
+    ...(r.is_bot ? { isBot: true } : {}),
     latestCreatedAt: r.latest_created_at,
   }));
 

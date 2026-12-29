@@ -2,8 +2,8 @@ import { AlertTriangle, ExternalLink, MessageCircle } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { OfficialBadge } from '@/components/OfficialBadge';
 import { CommentComposer } from '@/components/post-detail/CommentComposer';
+import { UserIdentityBadges } from '@/components/UserIdentityBadges';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -255,13 +255,16 @@ export function QuickReplyDialog({
                   className="mt-0.5 shrink-0"
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate text-xs font-bold text-ink-primary">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="min-w-0 truncate text-xs font-bold text-ink-primary">
                       {post.author.nickname}
                     </span>
-                    {post.author.isOfficial && (
-                      <OfficialBadge label={post.author.officialBadge} />
-                    )}
+                    <UserIdentityBadges
+                      isOfficial={post.author.isOfficial}
+                      officialBadge={post.author.officialBadge}
+                      isBot={post.author.isBot}
+                      size="sm"
+                    />
                   </div>
 
                   {trimmedContentWarning && (

@@ -38,6 +38,7 @@ import { MessagesConnectionBanner } from '@/components/MessagesConnectionBanner'
 import type { ReportTarget } from '@/components/ReportDialog';
 import type { SafetyActionMenuProps } from '@/components/SafetyActionMenu';
 import type { SafetyListsTab } from '@/components/SafetyListsDialog';
+import { UserIdentityBadges } from '@/components/UserIdentityBadges';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/components/ui/toast-context';
@@ -229,6 +230,7 @@ interface PeerSummary {
   bio: string;
   isOfficial?: boolean;
   officialBadge?: string;
+  isBot?: boolean;
 }
 
 interface MessagesViewProps {
@@ -3158,9 +3160,17 @@ export function MessagesView({
                         size="md"
                       />
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-ink-primary">
-                          {activePeer.nickname}
-                        </p>
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <p className="min-w-0 truncate text-sm font-bold text-ink-primary">
+                            {activePeer.nickname}
+                          </p>
+                          <UserIdentityBadges
+                            isOfficial={activePeer.isOfficial}
+                            officialBadge={activePeer.officialBadge}
+                            isBot={activePeer.isBot}
+                            size="sm"
+                          />
+                        </div>
                         <p className="truncate text-[11px] text-ink-muted md:max-w-[260px]">
                           {activePeer.bio || '点击查看个人主页'}
                         </p>

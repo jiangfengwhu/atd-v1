@@ -66,7 +66,6 @@ import {
 import { LinkPreview } from '@/components/LinkPreview';
 import { LoggedOutRestrictedCard } from '@/components/LoggedOutRestrictedCard';
 import type { MuteTarget } from '@/components/MuteOptionsDialog';
-import { OfficialBadge } from '@/components/OfficialBadge';
 import type {
   AppendToThreadContext,
   ThreadAppendResult,
@@ -90,6 +89,7 @@ import {
   TICKET_STATUS_META,
   TicketStatusBadge,
 } from '@/components/TicketStatusBadge';
+import { UserIdentityBadges } from '@/components/UserIdentityBadges';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { PostDetailSkeleton } from '@/components/ui/skeletons';
@@ -426,9 +426,12 @@ const CommentMetaHeader = React.memo(function CommentMetaHeader({
         >
           {author.nickname}
         </a>
-        {showOfficialBadge && author.isOfficial && (
-          <OfficialBadge label={author.officialBadge} />
-        )}
+        <UserIdentityBadges
+          isOfficial={showOfficialBadge && author.isOfficial}
+          officialBadge={author.officialBadge}
+          isBot={author.isBot}
+          size="sm"
+        />
         {isHidden && (
           <span
             data-testid={hiddenBadgeTestId}
@@ -4060,9 +4063,12 @@ export function PostDetailView({
                           >
                             {item.author.nickname}
                           </a>
-                          {item.author.isOfficial && (
-                            <OfficialBadge label={item.author.officialBadge} />
-                          )}
+                          <UserIdentityBadges
+                            isOfficial={item.author.isOfficial}
+                            officialBadge={item.author.officialBadge}
+                            isBot={item.author.isBot}
+                            size="sm"
+                          />
                           <span className="text-xs text-ink-muted">·</span>
                           <a
                             href={buildPostHref(item.id)}
@@ -4390,11 +4396,12 @@ export function PostDetailView({
                               >
                                 {post.author.nickname}
                               </a>
-                              {post.author.isOfficial && (
-                                <OfficialBadge
-                                  label={post.author.officialBadge}
-                                />
-                              )}
+                              <UserIdentityBadges
+                                isOfficial={post.author.isOfficial}
+                                officialBadge={post.author.officialBadge}
+                                isBot={post.author.isBot}
+                                size="sm"
+                              />
                               {post.isPinned && (
                                 <span
                                   data-testid="post-detail-pinned-badge"

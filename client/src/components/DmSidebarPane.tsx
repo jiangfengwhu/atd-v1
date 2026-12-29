@@ -15,6 +15,7 @@ import {
   formatConversationPreview,
   HighlightedText,
 } from '@/components/DmShared';
+import { UserIdentityBadges } from '@/components/UserIdentityBadges';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import type {
@@ -569,10 +570,16 @@ export const DmSidebarPane = React.memo(
                               />
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="truncate text-xs font-semibold text-ink-primary">
-                                    <HighlightedText
-                                      text={conv.peer.nickname}
-                                      terms={sidebarSearchTerms}
+                                  <span className="flex min-w-0 items-center gap-1.5">
+                                    <span className="min-w-0 truncate text-xs font-semibold text-ink-primary">
+                                      <HighlightedText
+                                        text={conv.peer.nickname}
+                                        terms={sidebarSearchTerms}
+                                      />
+                                    </span>
+                                    <UserIdentityBadges
+                                      isBot={conv.peer.isBot}
+                                      size="sm"
                                     />
                                   </span>
                                   <span className="shrink-0 text-[10px] text-ink-muted">
@@ -632,8 +639,14 @@ export const DmSidebarPane = React.memo(
                               />
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="truncate text-xs font-semibold text-ink-primary">
-                                    {item.peer.nickname}
+                                  <span className="flex min-w-0 items-center gap-1.5">
+                                    <span className="min-w-0 truncate text-xs font-semibold text-ink-primary">
+                                      {item.peer.nickname}
+                                    </span>
+                                    <UserIdentityBadges
+                                      isBot={item.peer.isBot}
+                                      size="sm"
+                                    />
                                   </span>
                                   <span className="shrink-0 text-[10px] text-ink-muted">
                                     {formatRelativeTime(item.createdAt)}
