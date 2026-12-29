@@ -153,12 +153,15 @@ interface SiteNameRow {
   site_name: string | null;
 }
 
-interface SeoHomePostRow {
+interface SeoHomeImageRow {
+  image_url?: string | null;
+  images_json?: string | null;
+}
+
+interface SeoHomePostRow extends SeoHomeImageRow {
   id: string;
   author_id: string;
   content: string;
-  image_url?: string | null;
-  images_json?: string | null;
   tags_json: string;
   likes_count: number;
   comments_count: number;
@@ -1111,20 +1114,27 @@ export async function buildHomeSeoDocument(
       ? 'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC'
       : 'ORDER BY p.created_at DESC';
 
-  const [siteResult, countResult, postsResult] = await db.batch([
-    db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-    db.prepare(
-      `SELECT COUNT(*) AS cnt
+  let siteName: string;
+  let totalPages: number;
+  let isOutOfRange: boolean;
+  let posts: SeoHomePostRow[] = [];
+  let ogImageRows: ReadonlyArray<SeoHomeImageRow> = [];
+
+  if (includeFallbackHtml) {
+    const [siteResult, countResult, postsResult] = await db.batch([
+      db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+      db.prepare(
+        `SELECT COUNT(*) AS cnt
        FROM posts p
        JOIN users u ON u.id = p.author_id
        WHERE p.visibility = 'public'
          AND u.status = 'active'
          AND u.noindex = 0
          AND u.hide_from_logged_out = 0`,
-    ),
-    db
-      .prepare(
-        `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
+      ),
+      db
+        .prepare(
+          `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
                 p.likes_count, p.comments_count, p.created_at,
                 u.nickname AS author_nickname
          FROM posts p
@@ -1135,21 +1145,49 @@ export async function buildHomeSeoDocument(
            AND u.hide_from_logged_out = 0
          ${orderByClause}
          LIMIT ? OFFSET ?`,
-      )
-      .bind(HOME_SEO_PAGE_SIZE, offset),
-  ]);
+        )
+        .bind(HOME_SEO_PAGE_SIZE, offset),
+    ]);
 
-  const siteName = normalizeSiteName(
-    siteResult?.results?.[0] as SiteNameRow | undefined,
-  );
-  const totalPosts = Number(
-    (countResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0,
-  );
-  const totalPages = Math.max(1, Math.ceil(totalPosts / HOME_SEO_PAGE_SIZE));
-  const isOutOfRange = page > 1 && page > totalPages;
-  const posts = isOutOfRange
-    ? []
-    : ((postsResult?.results ?? []) as SeoHomePostRow[]);
+    siteName = normalizeSiteName(
+      siteResult?.results?.[0] as SiteNameRow | undefined,
+    );
+    const totalPosts = Number(
+      (countResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0,
+    );
+    totalPages = Math.max(1, Math.ceil(totalPosts / HOME_SEO_PAGE_SIZE));
+    isOutOfRange = page > 1 && page > totalPages;
+    posts = isOutOfRange
+      ? []
+      : ((postsResult?.results ?? []) as SeoHomePostRow[]);
+    ogImageRows = posts;
+  } else {
+    const [siteResult, postsResult] = await db.batch([
+      db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+      db
+        .prepare(
+          `SELECT p.image_url, p.images_json
+         FROM posts p
+         JOIN users u ON u.id = p.author_id
+         WHERE p.visibility = 'public'
+           AND u.status = 'active'
+           AND u.noindex = 0
+           AND u.hide_from_logged_out = 0
+         ${orderByClause}
+         LIMIT ? OFFSET ?`,
+        )
+        .bind(HOME_SEO_PAGE_SIZE + 1, offset),
+    ]);
+
+    siteName = normalizeSiteName(
+      siteResult?.results?.[0] as SiteNameRow | undefined,
+    );
+    const rawRows = (postsResult?.results ?? []) as SeoHomeImageRow[];
+    const hasNextPage = rawRows.length > HOME_SEO_PAGE_SIZE;
+    isOutOfRange = page > 1 && rawRows.length === 0;
+    totalPages = isOutOfRange ? 1 : hasNextPage ? page + 1 : page;
+    ogImageRows = isOutOfRange ? [] : rawRows.slice(0, HOME_SEO_PAGE_SIZE);
+  }
 
   const feedCtx: FeedListContext = {
     basePath: '/',
@@ -1181,7 +1219,7 @@ export async function buildHomeSeoDocument(
   const normalizedOrigin = normalizeOrigin(origin);
   let fallbackHtml = '';
   const defaultHomeOgImage = `${normalizedOrigin}${DEFAULT_OG_IMAGE_PATH}`;
-  const firstHomeOgImage = findFirstPublicOgImage(posts, origin);
+  const firstHomeOgImage = findFirstPublicOgImage(ogImageRows, origin);
   const homeOgImage = firstHomeOgImage?.url ?? defaultHomeOgImage;
   const homeOgImageAlt =
     firstHomeOgImage?.alt.trim() || `${siteName} - 开发者技术社区`;

@@ -125,17 +125,65 @@ function createMockHomeDb(options: {
       for (const s of batchStmts) {
         statements.push(s._record);
       }
-      return [
-        {
-          results: options.siteName ? [{ site_name: options.siteName }] : [],
-        },
-        {
-          results: [{ cnt: options.totalPosts }],
-        },
-        {
-          results: options.posts,
-        },
-      ];
+      return batchStmts.map((s) => {
+        const { sql, params } = s._record;
+        if (sql.includes('FROM admin_config')) {
+          return {
+            results: options.siteName ? [{ site_name: options.siteName }] : [],
+          };
+        }
+        if (sql.includes('COUNT(*)')) {
+          return {
+            results: [{ cnt: options.totalPosts }],
+          };
+        }
+        if (sql.includes('FROM posts p')) {
+          const limit = Number(params[0] ?? HOME_SEO_PAGE_SIZE);
+          const offset = Number(params[1] ?? 0);
+          const isProjectedImageQuery =
+            !sql.includes('p.content') && !sql.includes('p.tags_json');
+          const projectRows = (
+            rows: ReadonlyArray<{
+              image_url?: string | null;
+              images_json?: string | null;
+            }>,
+          ) =>
+            isProjectedImageQuery
+              ? rows.map((row) => ({
+                  image_url: row.image_url ?? null,
+                  images_json: row.images_json ?? null,
+                }))
+              : rows;
+
+          if (options.posts.length > HOME_SEO_PAGE_SIZE) {
+            return {
+              results: projectRows(options.posts.slice(offset, offset + limit)),
+            };
+          }
+
+          if (offset >= options.totalPosts || options.posts.length === 0) {
+            return { results: [] };
+          }
+
+          if (!isProjectedImageQuery) {
+            return { results: options.posts };
+          }
+
+          const expectedCount = Math.min(
+            limit,
+            Math.max(0, options.totalPosts - offset),
+          );
+          const rows: Array<{
+            image_url?: string | null;
+            images_json?: string | null;
+          }> = options.posts.slice(0, expectedCount);
+          while (rows.length < expectedCount) {
+            rows.push({ image_url: null, images_json: null });
+          }
+          return { results: projectRows(rows) };
+        }
+        return { results: [] };
+      });
     },
   } as unknown as D1Database;
 
@@ -3459,6 +3507,269 @@ describe('visitor-mode metadata parity for browser vs crawler', () => {
     );
     assert.equal(page999Doc.twitterCard, 'summary_large_image');
     assert.equal(page999Doc.fallbackHtml, '');
+  });
+
+  it('home browser mode eliminates COUNT(*), projects only image columns with LIMIT+1, and matches crawler metadata across pagination and sentinel boundaries', async () => {
+    const makeHomePost = (
+      index: number,
+      overrides?: Partial<{
+        image_url: string | null;
+        images_json: string | null;
+      }>,
+    ) => ({
+      id: `p-home-${index}`,
+      author_id: 'u-1',
+      content: `第 ${index} 条首页测试动态正文，包含大量不需要在浏览器模式拉取的文本内容。`,
+      image_url: overrides?.image_url ?? null,
+      images_json: overrides?.images_json ?? null,
+      tags_json: JSON.stringify(['Cloudflare', 'D1']),
+      likes_count: 100 - index,
+      comments_count: 10,
+      created_at: `2026-04-${String(Math.max(1, 28 - Math.floor(index / 2))).padStart(2, '0')}T08:00:00.000Z`,
+      author_nickname: '架构师A',
+    });
+
+    const assertHomeMetadataParity = (
+      browserDoc: SeoDocument,
+      crawlerDoc: SeoDocument,
+    ) => {
+      assert.equal(browserDoc.status, crawlerDoc.status);
+      assert.equal(browserDoc.title, crawlerDoc.title);
+      assert.equal(browserDoc.description, crawlerDoc.description);
+      assert.equal(browserDoc.canonicalUrl, crawlerDoc.canonicalUrl);
+      assert.equal(browserDoc.prevUrl, crawlerDoc.prevUrl);
+      assert.equal(browserDoc.nextUrl, crawlerDoc.nextUrl);
+      assert.equal(browserDoc.robots, crawlerDoc.robots);
+      assert.equal(browserDoc.ogImage, crawlerDoc.ogImage);
+      assert.equal(browserDoc.ogImageAlt, crawlerDoc.ogImageAlt);
+      assert.equal(browserDoc.twitterCard, crawlerDoc.twitterCard);
+      assert.deepEqual(browserDoc.jsonLd, crawlerDoc.jsonLd);
+      assert.deepEqual(browserDoc.extraJsonLd, crawlerDoc.extraJsonLd);
+      assert.equal(browserDoc.fallbackHtml, '');
+      assert.ok(crawlerDoc.fallbackHtml.includes('data-edge-seo="home"'));
+    };
+
+    const assertBrowserQueryShape = (
+      mock: ReturnType<typeof createMockHomeDb>,
+      expectedOffset: number,
+    ) => {
+      assert.equal(mock.getBatchCalls(), 1);
+      assert.equal(mock.statements.length, 2);
+      assert.equal(
+        mock.statements.some((s) => s.sql.includes('COUNT(*)')),
+        false,
+        'browser mode must not run COUNT(*)',
+      );
+      const postsStmt = mock.statements.find((s) =>
+        s.sql.includes('FROM posts p'),
+      );
+      assert.ok(postsStmt, 'expected lightweight posts projection statement');
+      assert.ok(postsStmt.sql.includes('p.image_url'));
+      assert.ok(postsStmt.sql.includes('p.images_json'));
+      assert.equal(
+        postsStmt.sql.includes('p.content'),
+        false,
+        'browser mode must not select p.content',
+      );
+      assert.equal(
+        postsStmt.sql.includes('p.tags_json'),
+        false,
+        'browser mode must not select p.tags_json',
+      );
+      assert.deepEqual(postsStmt.params, [
+        HOME_SEO_PAGE_SIZE + 1,
+        expectedOffset,
+      ]);
+    };
+
+    // 1. Multi-page feed (45 posts): page 1, middle page 2, last page 3, out-of-range page 999
+    const totalMultiPage = HOME_SEO_PAGE_SIZE * 2 + 5;
+    const multiPagePosts = Array.from({ length: totalMultiPage }, (_, idx) => {
+      if (idx === 0) {
+        return makeHomePost(idx + 1, {
+          images_json: JSON.stringify([
+            { url: '/api/uploads/p1-hero', alt: '第1页封面说明' },
+          ]),
+        });
+      }
+      if (idx === HOME_SEO_PAGE_SIZE) {
+        return makeHomePost(idx + 1, {
+          image_url: '/api/uploads/p2-hero',
+        });
+      }
+      if (idx === HOME_SEO_PAGE_SIZE * 2 + 1) {
+        return makeHomePost(idx + 1, {
+          images_json: JSON.stringify([
+            { url: '/api/uploads/p3-hero', alt: '末页封面说明' },
+          ]),
+        });
+      }
+      return makeHomePost(idx + 1);
+    });
+
+    for (const [pageNum, expectedPrev, expectedNext, expectedRobots] of [
+      [1, undefined, 'https://dev.example.com/?page=2', undefined],
+      [
+        2,
+        'https://dev.example.com/',
+        'https://dev.example.com/?page=3',
+        undefined,
+      ],
+      [3, 'https://dev.example.com/?page=2', undefined, undefined],
+      [999, undefined, undefined, 'noindex, follow'],
+    ] as const) {
+      const params =
+        pageNum === 1
+          ? new URLSearchParams()
+          : new URLSearchParams(`page=${pageNum}`);
+      const browserMock = createMockHomeDb({
+        siteName: '极客社区',
+        totalPosts: totalMultiPage,
+        posts: multiPagePosts,
+      });
+      const crawlerMock = createMockHomeDb({
+        siteName: '极客社区',
+        totalPosts: totalMultiPage,
+        posts: multiPagePosts,
+      });
+
+      const browserDoc = await buildHomeSeoDocument(
+        browserMock.db,
+        'https://dev.example.com',
+        params,
+        { visitorMode: 'browser' },
+      );
+      const crawlerDoc = await buildHomeSeoDocument(
+        crawlerMock.db,
+        'https://dev.example.com',
+        params,
+        { visitorMode: 'crawler' },
+      );
+
+      assertBrowserQueryShape(browserMock, (pageNum - 1) * HOME_SEO_PAGE_SIZE);
+      assert.equal(
+        crawlerMock.statements.some((s) => s.sql.includes('COUNT(*)')),
+        true,
+        'crawler mode should keep COUNT(*) for full pagination navigation',
+      );
+      assertHomeMetadataParity(browserDoc, crawlerDoc);
+      assert.equal(browserDoc.prevUrl, expectedPrev);
+      assert.equal(browserDoc.nextUrl, expectedNext);
+      assert.equal(browserDoc.robots, expectedRobots);
+    }
+
+    // 2. Exact page size (20 posts): must NOT emit nextUrl
+    const exactPagePosts = Array.from({ length: HOME_SEO_PAGE_SIZE }, (_, i) =>
+      makeHomePost(i + 1),
+    );
+    const exactBrowserMock = createMockHomeDb({
+      siteName: '极客社区',
+      totalPosts: HOME_SEO_PAGE_SIZE,
+      posts: exactPagePosts,
+    });
+    const exactCrawlerMock = createMockHomeDb({
+      siteName: '极客社区',
+      totalPosts: HOME_SEO_PAGE_SIZE,
+      posts: exactPagePosts,
+    });
+    const exactBrowserDoc = await buildHomeSeoDocument(
+      exactBrowserMock.db,
+      'https://dev.example.com',
+      new URLSearchParams(),
+      { visitorMode: 'browser' },
+    );
+    const exactCrawlerDoc = await buildHomeSeoDocument(
+      exactCrawlerMock.db,
+      'https://dev.example.com',
+      new URLSearchParams(),
+      { visitorMode: 'crawler' },
+    );
+    assertBrowserQueryShape(exactBrowserMock, 0);
+    assertHomeMetadataParity(exactBrowserDoc, exactCrawlerDoc);
+    assert.equal(exactBrowserDoc.nextUrl, undefined);
+
+    // 3. 21st sentinel row has an image while rows 1..20 have none: must slice before findFirstPublicOgImage
+    const sentinelPosts = Array.from(
+      { length: HOME_SEO_PAGE_SIZE + 1 },
+      (_, i) =>
+        i === HOME_SEO_PAGE_SIZE
+          ? makeHomePost(i + 1, {
+              image_url: '/api/uploads/sentinel-21st-only',
+            })
+          : makeHomePost(i + 1),
+    );
+    const sentinelBrowserMock = createMockHomeDb({
+      siteName: '极客社区',
+      totalPosts: HOME_SEO_PAGE_SIZE + 1,
+      posts: sentinelPosts,
+    });
+    const sentinelCrawlerMock = createMockHomeDb({
+      siteName: '极客社区',
+      totalPosts: HOME_SEO_PAGE_SIZE + 1,
+      posts: sentinelPosts,
+    });
+    const sentinelBrowserDoc = await buildHomeSeoDocument(
+      sentinelBrowserMock.db,
+      'https://dev.example.com',
+      new URLSearchParams(),
+      { visitorMode: 'browser' },
+    );
+    const sentinelCrawlerDoc = await buildHomeSeoDocument(
+      sentinelCrawlerMock.db,
+      'https://dev.example.com',
+      new URLSearchParams(),
+      { visitorMode: 'crawler' },
+    );
+    assertBrowserQueryShape(sentinelBrowserMock, 0);
+    assertHomeMetadataParity(sentinelBrowserDoc, sentinelCrawlerDoc);
+    assert.equal(sentinelBrowserDoc.nextUrl, 'https://dev.example.com/?page=2');
+    assert.equal(
+      sentinelBrowserDoc.ogImage,
+      `https://dev.example.com${DEFAULT_OG_IMAGE_PATH}`,
+      '21st sentinel row image must not leak into page 1 ogImage',
+    );
+
+    // 4. Empty feed: page 1 is indexable with default OG image; page 2 is out-of-range noindex
+    for (const [pageQuery, expectedRobots] of [
+      ['', undefined],
+      ['page=2', 'noindex, follow'],
+    ] as const) {
+      const emptyBrowserMock = createMockHomeDb({
+        siteName: '极客社区',
+        totalPosts: 0,
+        posts: [],
+      });
+      const emptyCrawlerMock = createMockHomeDb({
+        siteName: '极客社区',
+        totalPosts: 0,
+        posts: [],
+      });
+      const emptyBrowserDoc = await buildHomeSeoDocument(
+        emptyBrowserMock.db,
+        'https://dev.example.com',
+        new URLSearchParams(pageQuery),
+        { visitorMode: 'browser' },
+      );
+      const emptyCrawlerDoc = await buildHomeSeoDocument(
+        emptyCrawlerMock.db,
+        'https://dev.example.com',
+        new URLSearchParams(pageQuery),
+        { visitorMode: 'crawler' },
+      );
+      assertBrowserQueryShape(
+        emptyBrowserMock,
+        pageQuery ? HOME_SEO_PAGE_SIZE : 0,
+      );
+      assertHomeMetadataParity(emptyBrowserDoc, emptyCrawlerDoc);
+      assert.equal(emptyBrowserDoc.robots, expectedRobots);
+      assert.equal(emptyBrowserDoc.canonicalUrl, 'https://dev.example.com/');
+      assert.equal(emptyBrowserDoc.prevUrl, undefined);
+      assert.equal(emptyBrowserDoc.nextUrl, undefined);
+      assert.equal(
+        emptyBrowserDoc.ogImage,
+        `https://dev.example.com${DEFAULT_OG_IMAGE_PATH}`,
+      );
+    }
   });
 
   it('produces identical post detail head metadata and JSON-LD (including sharedContent and comments) in browser and crawler modes while omitting fallbackHtml for browsers', async () => {
