@@ -2468,7 +2468,12 @@ export function MessagesView({
   }, [handleReloadList, loadThread]);
 
   const handleToggleConversationUnread = React.useCallback(
-    async (conversation: ConversationItem) => {
+    async (
+      conversation: Pick<
+        ConversationItem,
+        'peer' | 'unreadCount' | 'markedUnread'
+      >,
+    ) => {
       const peerId = conversation.peer.id;
       if (togglingUnreadPeerIdRef.current) return;
       const isCurrentlyUnread =
@@ -2530,8 +2535,19 @@ export function MessagesView({
               peerId,
               res.markedUnreadAt,
             );
-            conversationsRef.current = updated.conversations;
-            setConversations(updated.conversations);
+            if (updated.found) {
+              conversationsRef.current = updated.conversations;
+              setConversations(updated.conversations);
+            } else if (
+              activeBoxRef.current === 'inbox' &&
+              unreadOnlyRef.current
+            ) {
+              void loadConversations(true, 'inbox', true);
+            }
+          }
+          if (activePeerIdRef.current === peerId) {
+            activePeerIdRef.current = null;
+            setActivePeerId(null);
           }
           setInboxTotalUnread(res.totalUnread);
           onUnreadUpdated(res.totalUnread);
@@ -2557,6 +2573,7 @@ export function MessagesView({
     },
     [
       currentUser.id,
+      loadConversations,
       maybeAutoLoadMoreConversations,
       onUnreadUpdated,
       showToast,
@@ -2760,6 +2777,44 @@ export function MessagesView({
         )),
     [activeBox, conversations, inboxTotalUnread],
   );
+
+  const activeConversation = React.useMemo(
+    () =>
+      activePeer
+        ? (conversations.find((conv) => conv.peer.id === activePeer.id) ?? null)
+        : null,
+    [activePeer, conversations],
+  );
+
+  const canToggleActiveConversationUnread = Boolean(
+    activePeer &&
+      activeRequestStatus === 'accepted' &&
+      (activeConversation || messages.length > 0),
+  );
+
+  const isActiveConversationUnread = Boolean(
+    (activeConversation &&
+      (activeConversation.unreadCount > 0 ||
+        activeConversation.markedUnread)) ||
+      messages.some((m) => m.receiverId === currentUser.id && !m.isRead),
+  );
+
+  const handleToggleActiveConversationUnread = React.useCallback(() => {
+    if (!activePeer || !canToggleActiveConversationUnread) return;
+    void handleToggleConversationUnread(
+      activeConversation ?? {
+        peer: activePeer,
+        unreadCount: isActiveConversationUnread ? 1 : 0,
+        markedUnread: false,
+      },
+    );
+  }, [
+    activeConversation,
+    activePeer,
+    canToggleActiveConversationUnread,
+    handleToggleConversationUnread,
+    isActiveConversationUnread,
+  ]);
 
   const hasActivePeer = Boolean(activePeerId);
 
@@ -3141,6 +3196,23 @@ export function MessagesView({
                     <LazyDmSafetyActionMenu
                       ariaLabel="会话安全操作"
                       triggerTestId="dm-safety-menu"
+                      threadUnreadTestId="dm-safety-menu-toggle-unread"
+                      isThreadUnread={isActiveConversationUnread}
+                      threadUnreadDisabled={
+                        togglingUnreadPeerId === activePeer.id
+                      }
+                      threadMarkUnreadLabel="标为未读"
+                      threadMarkReadLabel="标为已读"
+                      onMarkThreadUnread={
+                        canToggleActiveConversationUnread
+                          ? handleToggleActiveConversationUnread
+                          : undefined
+                      }
+                      onMarkThreadRead={
+                        canToggleActiveConversationUnread
+                          ? handleToggleActiveConversationUnread
+                          : undefined
+                      }
                       threadMuteTestId="dm-safety-menu-mute"
                       isThreadMuted={activeConversationMuted}
                       threadMuteLabel="消息免打扰"

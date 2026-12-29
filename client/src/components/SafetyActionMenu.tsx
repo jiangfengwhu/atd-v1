@@ -13,6 +13,8 @@ import {
   EyeOff,
   Flag,
   ListPlus,
+  Mail,
+  MailOpen,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -41,6 +43,7 @@ export interface SafetyActionMenuProps {
   copyRssTestId?: string;
   openRssTestId?: string;
   rssHref?: string;
+  threadUnreadTestId?: string;
   threadMuteTestId?: string;
   hidePostTestId?: string;
   deleteTestId?: string;
@@ -50,6 +53,8 @@ export interface SafetyActionMenuProps {
   isMuted?: boolean;
   isBlocked?: boolean;
   isEndorsed?: boolean;
+  isThreadUnread?: boolean;
+  threadUnreadDisabled?: boolean;
   isThreadMuted?: boolean;
   isHiddenPost?: boolean;
   isPinned?: boolean;
@@ -58,6 +63,8 @@ export interface SafetyActionMenuProps {
   hideReposts?: boolean;
   hideBlock?: boolean;
   reportLabel?: string;
+  threadMarkUnreadLabel?: string;
+  threadMarkReadLabel?: string;
   threadMuteLabel?: string;
   threadUnmuteLabel?: string;
   hidePostLabel?: string;
@@ -70,6 +77,8 @@ export interface SafetyActionMenuProps {
   onCopyRss?: () => void;
   onHideReposts?: () => void;
   onShowReposts?: () => void;
+  onMarkThreadUnread?: () => void;
+  onMarkThreadRead?: () => void;
   onMuteThread?: () => void;
   onUnmuteThread?: () => void;
   onHidePost?: () => void;
@@ -96,6 +105,7 @@ export function SafetyActionMenu({
   copyRssTestId = 'safety-menu-copy-rss',
   openRssTestId = 'safety-menu-open-rss',
   rssHref,
+  threadUnreadTestId,
   threadMuteTestId,
   hidePostTestId,
   deleteTestId = 'post-card-delete-action',
@@ -105,6 +115,8 @@ export function SafetyActionMenu({
   isMuted = false,
   isBlocked = false,
   isEndorsed = false,
+  isThreadUnread = false,
+  threadUnreadDisabled = false,
   isThreadMuted = false,
   isHiddenPost = false,
   isPinned = false,
@@ -113,6 +125,8 @@ export function SafetyActionMenu({
   hideReposts = false,
   hideBlock = false,
   reportLabel = '举报',
+  threadMarkUnreadLabel = '标为未读',
+  threadMarkReadLabel = '标为已读',
   threadMuteLabel = '静音此对话',
   threadUnmuteLabel = '取消静音对话',
   hidePostLabel = '隐藏此动态',
@@ -125,6 +139,8 @@ export function SafetyActionMenu({
   onCopyRss,
   onHideReposts,
   onShowReposts,
+  onMarkThreadUnread,
+  onMarkThreadRead,
   onMuteThread,
   onUnmuteThread,
   onHidePost,
@@ -172,6 +188,9 @@ export function SafetyActionMenu({
   const hasHideRepostsAction = hideReposts
     ? Boolean(onShowReposts)
     : Boolean(onHideReposts);
+  const hasThreadUnreadAction = isThreadUnread
+    ? Boolean(onMarkThreadRead)
+    : Boolean(onMarkThreadUnread);
   const hasThreadMuteAction = isThreadMuted
     ? Boolean(onUnmuteThread)
     : Boolean(onMuteThread);
@@ -187,6 +206,7 @@ export function SafetyActionMenu({
     hasEndorseAction ||
     Boolean(onCopyRss) ||
     hasHideRepostsAction ||
+    hasThreadUnreadAction ||
     hasThreadMuteAction ||
     hasHidePostAction ||
     Boolean(onTogglePin) ||
@@ -233,6 +253,48 @@ export function SafetyActionMenu({
             align === 'left' ? 'left-0' : 'right-0',
           )}
         >
+          {hasThreadUnreadAction && (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={threadUnreadDisabled}
+              data-testid={
+                threadUnreadTestId ??
+                (isThreadUnread
+                  ? 'safety-menu-mark-thread-read'
+                  : 'safety-menu-mark-thread-unread')
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                if (threadUnreadDisabled) return;
+                setOpen(false);
+                if (isThreadUnread) {
+                  onMarkThreadRead?.();
+                } else {
+                  onMarkThreadUnread?.();
+                }
+              }}
+              className={cn(
+                'flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50',
+                isThreadUnread
+                  ? 'text-accent-text hover:bg-accent-soft/70'
+                  : 'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
+              )}
+            >
+              {isThreadUnread ? (
+                <>
+                  <MailOpen className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                  <span>{threadMarkReadLabel}</span>
+                </>
+              ) : (
+                <>
+                  <Mail className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                  <span>{threadMarkUnreadLabel}</span>
+                </>
+              )}
+            </button>
+          )}
+
           {hasThreadMuteAction && (
             <button
               type="button"

@@ -219,6 +219,23 @@
   }
 }
 
+@media (hover: none), (pointer: coarse) {
+  .dm-conv-quick-actions {
+    position: static;
+    transform: none;
+    opacity: 1;
+    pointer-events: auto;
+    padding-right: 0.75rem;
+  }
+  .dm-conv-main-btn {
+    padding-right: 0.5rem;
+  }
+  .group:hover .dm-conv-meta-fade,
+  .group:focus-within .dm-conv-meta-fade {
+    opacity: 1;
+  }
+}
+
 html[data-reduce-motion="true"] {
   scroll-behavior: auto !important;
 }

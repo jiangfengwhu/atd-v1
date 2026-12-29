@@ -62,13 +62,18 @@ export const DmConversationItem = React.memo(function DmConversationItem({
   const hasQuickActions = Boolean(onLeaveConversation || canToggleUnread);
 
   return (
-    <li className="group relative">
+    <li
+      className={cn(
+        'group relative flex items-center transition',
+        selected ? 'bg-accent-soft' : 'hover:bg-surface-subtle',
+      )}
+    >
       <button
         type="button"
         onClick={handleClick}
         className={cn(
-          'flex w-full items-center gap-3 px-4 py-3.5 text-left transition',
-          selected ? 'bg-accent-soft' : 'hover:bg-surface-subtle',
+          'flex min-w-0 flex-1 items-center gap-3 py-3.5 pl-4 text-left',
+          hasQuickActions ? 'dm-conv-main-btn pr-2 md:pr-4' : 'pr-4',
         )}
       >
         <AvatarBadge
@@ -95,7 +100,7 @@ export const DmConversationItem = React.memo(function DmConversationItem({
               className={cn(
                 'shrink-0 text-[10px] text-ink-muted',
                 hasQuickActions &&
-                  'transition-opacity group-hover:opacity-0 group-focus-within:opacity-0',
+                  'dm-conv-meta-fade transition-opacity md:group-hover:opacity-0 md:group-focus-within:opacity-0',
               )}
             >
               {formatRelativeTime(conversation.lastMessage.createdAt)}
@@ -121,7 +126,7 @@ export const DmConversationItem = React.memo(function DmConversationItem({
                 className={cn(
                   'inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full px-1.5 text-[10px] font-bold',
                   hasQuickActions &&
-                    'transition-opacity group-hover:opacity-0 group-focus-within:opacity-0',
+                    'dm-conv-meta-fade transition-opacity md:group-hover:opacity-0 md:group-focus-within:opacity-0',
                   conversation.muted || conversation.requestStatus === 'request'
                     ? 'bg-surface-muted text-ink-secondary'
                     : 'bg-danger text-danger-foreground',
@@ -138,7 +143,7 @@ export const DmConversationItem = React.memo(function DmConversationItem({
                 className={cn(
                   'inline-block h-2.5 w-2.5 shrink-0 rounded-full',
                   hasQuickActions &&
-                    'transition-opacity group-hover:opacity-0 group-focus-within:opacity-0',
+                    'dm-conv-meta-fade transition-opacity md:group-hover:opacity-0 md:group-focus-within:opacity-0',
                   conversation.muted || conversation.requestStatus === 'request'
                     ? 'bg-ink-muted'
                     : 'bg-danger',
@@ -149,7 +154,7 @@ export const DmConversationItem = React.memo(function DmConversationItem({
         </div>
       </button>
       {hasQuickActions && (
-        <div className="pointer-events-none absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-1 opacity-0 transition group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+        <div className="dm-conv-quick-actions pointer-events-auto flex shrink-0 items-center gap-1 pr-3 opacity-100 transition md:pointer-events-none md:absolute md:right-2.5 md:top-1/2 md:-translate-y-1/2 md:pr-0 md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100">
           {canToggleUnread && (
             <button
               type="button"
