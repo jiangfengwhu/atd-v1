@@ -86,6 +86,7 @@ export function ProfileListsTab({
         )
       }
       loading={loading}
+      loadingLabel="正在加载公开列表..."
       error={error}
       onRetry={() => void loadLists()}
       isEmpty={lists.length === 0}

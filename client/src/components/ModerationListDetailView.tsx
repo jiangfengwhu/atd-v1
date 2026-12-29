@@ -18,6 +18,7 @@ import { OfficialBadge } from '@/components/OfficialBadge';
 import type { ReportTarget } from '@/components/ReportDialog';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import { ListCardSkeleton } from '@/components/ui/skeletons';
 import {
   type ModerationListMembersCopy,
   useModerationListMembers,
@@ -268,9 +269,11 @@ export function ModerationListDetailView({
       </div>
 
       {loading ? (
-        <div className="flex min-h-[240px] items-center justify-center rounded-2xl border border-line-subtle bg-surface shadow-card">
-          <Loader2 className="h-5 w-5 animate-spin text-accent" />
-        </div>
+        <ListCardSkeleton
+          variant="detail"
+          count={3}
+          label="正在加载治理名单详情..."
+        />
       ) : notFound || !list ? (
         <div
           data-testid="moderation-list-not-found"
@@ -295,7 +298,25 @@ export function ModerationListDetailView({
         </div>
       ) : (
         <>
-          {error && <Banner variant="danger">{error}</Banner>}
+          {error && (
+            <Banner
+              variant="danger"
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={loading}
+                  onClick={() => void loadDetail()}
+                >
+                  重试
+                </Button>
+              }
+              onDismiss={() => setError(null)}
+            >
+              {error}
+            </Banner>
+          )}
 
           {/* Header Card */}
           <section className="space-y-4 rounded-2xl border border-line-subtle bg-surface p-5 shadow-card">

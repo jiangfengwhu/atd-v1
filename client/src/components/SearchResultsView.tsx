@@ -29,6 +29,7 @@ import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostCard } from '@/components/PostCard';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import { ListCardSkeleton } from '@/components/ui/skeletons';
 import type { ShowToastFn } from '@/components/ui/toast';
 import {
   computeOptimisticPostToggle,
@@ -1755,22 +1756,11 @@ export const SearchResultsView = React.memo(function SearchResultsView({
           </p>
         </div>
       ) : loading ? (
-        <div data-testid="search-loading-state" className="space-y-3">
-          {[1, 2, 3].map((idx) => (
-            <div
-              key={idx}
-              className="rounded-2xl border border-line-subtle bg-surface p-4 shadow-card"
-            >
-              <div className="flex items-center gap-3">
-                <div className="h-9 w-9 animate-pulse rounded-full bg-surface-muted" />
-                <div className="flex-1 space-y-2">
-                  <div className="h-3.5 w-36 animate-pulse rounded bg-surface-muted" />
-                  <div className="h-3 w-56 animate-pulse rounded bg-surface-muted" />
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
+        <ListCardSkeleton
+          count={3}
+          data-testid="search-loading-state"
+          label="正在搜索..."
+        />
       ) : error ? (
         <Banner
           variant="danger"

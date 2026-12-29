@@ -2,7 +2,6 @@ import {
   Bookmark,
   Folder,
   FolderPlus,
-  Loader2,
   Lock,
   Plus,
   RefreshCw,
@@ -17,6 +16,7 @@ import { PostCard } from '@/components/PostCard';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { PostCardSkeletonList } from '@/components/ui/skeletons';
 import type { ShowToastFn } from '@/components/ui/toast';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
@@ -807,9 +807,7 @@ export const BookmarksView = React.memo(function BookmarksView({
       </div>
 
       {loading ? (
-        <div className="flex h-56 items-center justify-center rounded-2xl border border-line-subtle bg-surface shadow-card">
-          <Loader2 className="h-6 w-6 animate-spin text-accent-text" />
-        </div>
+        <PostCardSkeletonList count={3} label="正在加载收藏动态..." />
       ) : error ? (
         <Banner
           variant="danger"

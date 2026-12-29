@@ -103,6 +103,7 @@
     "tests/share-post-menu.test.ts",
     "tests/shared-controls-a11y.test.ts",
     "tests/shared-parsing.test.ts",
+    "tests/shared-skeletons-and-error-banners.test.ts",
     "tests/starter-pack-detail-state.test.ts",
     "tests/text-diff.test.ts",
     "tests/thread-auto-number-and-submit.test.ts",

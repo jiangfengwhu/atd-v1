@@ -92,6 +92,7 @@ import {
 } from '@/components/TicketStatusBadge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import { PostDetailSkeleton } from '@/components/ui/skeletons';
 import type { ShowToastFn } from '@/components/ui/toast';
 import {
   applyOptimisticToggleOnPost,
@@ -3970,10 +3971,7 @@ export function PostDetailView({
       </div>
 
       {loading ? (
-        <div className="flex min-h-[320px] flex-col items-center justify-center gap-3 rounded-2xl border border-line-subtle bg-surface p-10 shadow-card">
-          <Loader2 className="h-6 w-6 animate-spin text-accent" />
-          <p className="text-xs text-ink-secondary">正在加载动态详情...</p>
-        </div>
+        <PostDetailSkeleton label="正在加载动态详情..." />
       ) : post ? (
         <>
           {(() => {

@@ -157,6 +157,7 @@ export function ProfileStarterPacksTab({
         </Button>
       }
       loading={loading}
+      loadingLabel="正在加载新手包..."
       error={error}
       onRetry={() => void loadPacks()}
       isEmpty={packs.length === 0}

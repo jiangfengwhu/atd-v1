@@ -26,6 +26,10 @@ import { PostCard } from '@/components/PostCard';
 import { Badge } from '@/components/ui/badge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import {
+  ListCardSkeleton,
+  PostCardSkeletonList,
+} from '@/components/ui/skeletons';
 import type { ShowToastFn } from '@/components/ui/toast';
 import {
   applyOptimisticToggleInList,
@@ -218,6 +222,7 @@ export function CuratedListDetailView({
   const [copied, setCopied] = React.useState(false);
 
   const loadSeqRef = React.useRef(0);
+  const postsSeqRef = React.useRef(0);
   const membersSeqRef = React.useRef(0);
   const onListMetaChangeRef = React.useRef(onListMetaChange);
   onListMetaChangeRef.current = onListMetaChange;
@@ -229,6 +234,7 @@ export function CuratedListDetailView({
 
   const loadListAndPosts = React.useCallback(async () => {
     const seq = ++loadSeqRef.current;
+    postsSeqRef.current += 1;
     membersSeqRef.current += 1;
     setLoading(true);
     setPostsLoading(true);
@@ -360,6 +366,34 @@ export function CuratedListDetailView({
     membersLoading,
     loadMembersPage,
   ]);
+
+  const reloadPostsFirstPage = React.useCallback(async () => {
+    if (postsLoading) return;
+    const seq = ++postsSeqRef.current;
+    setPostsLoading(true);
+    setPostsError(null);
+    try {
+      const postsRes = await listPosts({
+        listId,
+        sort: 'latest',
+        limit: POSTS_PAGE_SIZE,
+        offset: 0,
+      });
+      if (seq !== postsSeqRef.current) return;
+      setPosts(postsRes.posts);
+      setPostsOffset(postsRes.posts.length);
+      setPostsHasMore(Boolean(postsRes.hasMore));
+    } catch (err) {
+      if (seq !== postsSeqRef.current) return;
+      setPostsError(
+        err instanceof ApiError ? err.message : '加载列表动态失败，请重试',
+      );
+    } finally {
+      if (seq === postsSeqRef.current) {
+        setPostsLoading(false);
+      }
+    }
+  }, [listId, postsLoading]);
 
   const handleLoadMorePosts = async () => {
     if (postsLoadingMore || !postsHasMore) return;
@@ -659,12 +693,12 @@ export function CuratedListDetailView({
 
   if (loading) {
     return (
-      <div
+      <ListCardSkeleton
+        variant="detail"
+        count={3}
         data-testid="curated-list-loading"
-        className="flex h-64 items-center justify-center rounded-3xl border border-line-subtle bg-surface shadow-card"
-      >
-        <Loader2 className="h-6 w-6 animate-spin text-accent" />
-      </div>
+        label="正在加载精选列表..."
+      />
     );
   }
 
@@ -1001,11 +1035,24 @@ export function CuratedListDetailView({
           className="space-y-3 outline-none"
         >
           {postsLoading ? (
-            <div className="flex h-44 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
-              <Loader2 className="h-5 w-5 animate-spin text-accent" />
-            </div>
+            <PostCardSkeletonList count={3} label="正在加载列表动态..." />
           ) : postsError && posts.length === 0 ? (
-            <Banner variant="danger">{postsError}</Banner>
+            <Banner
+              variant="danger"
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={postsLoading}
+                  onClick={() => void reloadPostsFirstPage()}
+                >
+                  重试
+                </Button>
+              }
+            >
+              {postsError}
+            </Banner>
           ) : posts.length === 0 ? (
             <div
               data-testid="curated-list-posts-empty"
@@ -1057,7 +1104,24 @@ export function CuratedListDetailView({
                   {...postCardAuthorAndSafetyProps}
                 />
               ))}
-              {postsError && <Banner variant="danger">{postsError}</Banner>}
+              {postsError && (
+                <Banner
+                  variant="danger"
+                  action={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={postsLoadingMore}
+                      onClick={() => void handleLoadMorePosts()}
+                    >
+                      重试
+                    </Button>
+                  }
+                >
+                  {postsError}
+                </Banner>
+              )}
               {postsHasMore && (
                 <div className="flex justify-center pt-2">
                   <Button
@@ -1084,23 +1148,23 @@ export function CuratedListDetailView({
           className="space-y-3 outline-none"
         >
           {membersLoading ? (
-            <div className="flex h-44 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
-              <Loader2 className="h-5 w-5 animate-spin text-accent" />
-            </div>
+            <ListCardSkeleton count={4} label="正在加载列表成员..." />
           ) : membersError && members.length === 0 ? (
             <Banner
               variant="danger"
-              className="flex items-center justify-between"
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={membersLoading}
+                  onClick={() => void loadMembersPage(0, false)}
+                >
+                  重试
+                </Button>
+              }
             >
-              <span>{membersError}</span>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void loadMembersPage(0, false)}
-              >
-                重试
-              </Button>
+              {membersError}
             </Banner>
           ) : members.length === 0 ? (
             <div

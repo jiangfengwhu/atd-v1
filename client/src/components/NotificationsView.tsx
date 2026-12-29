@@ -40,6 +40,7 @@ import type { SafetyListsTab } from '@/components/SafetyListsDialog';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import { NotificationListSkeleton } from '@/components/ui/skeletons';
 import type { ShowToastFn } from '@/components/ui/toast';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import type {
@@ -3170,7 +3171,11 @@ export const NotificationsView = React.memo(function NotificationsView({
       )}
 
       {actionError && (
-        <Banner variant="danger" className="rounded-2xl px-4">
+        <Banner
+          variant="danger"
+          className="rounded-2xl px-4"
+          onDismiss={() => setActionError(null)}
+        >
           {actionError}
         </Banner>
       )}
@@ -3185,11 +3190,7 @@ export const NotificationsView = React.memo(function NotificationsView({
         });
 
         if (listViewMode === 'loading') {
-          return (
-            <div className="flex h-60 items-center justify-center rounded-2xl border border-line-subtle bg-surface shadow-card">
-              <Loader2 className="h-6 w-6 animate-spin text-accent-text" />
-            </div>
-          );
+          return <NotificationListSkeleton count={5} label="正在加载通知..." />;
         }
 
         if (listViewMode === 'error') {
