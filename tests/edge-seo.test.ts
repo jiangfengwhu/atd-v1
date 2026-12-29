@@ -2108,11 +2108,29 @@ function createPostMockD1(options: {
   comments?: Array<{
     id: string;
     content: string;
+    images_json?: string | null;
+    likes_count?: number | null;
     created_at: string;
     author_id: string;
     author_nickname: string;
     author_is_official?: number | null;
     hidden_by_author?: number;
+    author_hide_from_logged_out?: number;
+    author_status?: string;
+  }>;
+  commentReplies?: Array<{
+    id: string;
+    comment_id: string;
+    content: string;
+    images_json?: string | null;
+    likes_count?: number | null;
+    created_at: string;
+    author_id: string;
+    author_nickname: string;
+    author_is_official?: number | null;
+    hidden_by_author?: number;
+    author_hide_from_logged_out?: number;
+    author_status?: string;
   }>;
   topicStats?: Array<{
     tag: string;
@@ -2132,6 +2150,43 @@ function createPostMockD1(options: {
 }): { db: D1Database; batchCalls: () => number; queries: string[] } {
   let batchCount = 0;
   const queries: string[] = [];
+
+  const getVisibleComments = (sql: string) => {
+    const allComments = options.comments ?? [];
+    const filtered = allComments.filter((comment) => {
+      if (
+        (sql.includes('c.hidden_by_author = 0') ||
+          sql.includes('pc.hidden_by_author = 0')) &&
+        (comment.hidden_by_author ?? 0) !== 0
+      ) {
+        return false;
+      }
+      if (
+        (sql.includes("u.status = 'active'") ||
+          sql.includes("cu.status = 'active'")) &&
+        (comment.author_status ?? 'active') !== 'active'
+      ) {
+        return false;
+      }
+      if (
+        (sql.includes('COALESCE(u.hide_from_logged_out, 0) = 0') ||
+          sql.includes('COALESCE(cu.hide_from_logged_out, 0) = 0')) &&
+        (comment.author_hide_from_logged_out ?? 0) !== 0
+      ) {
+        return false;
+      }
+      return true;
+    });
+    return filtered
+      .slice()
+      .sort((a, b) => {
+        if (a.created_at !== b.created_at) {
+          return a.created_at.localeCompare(b.created_at);
+        }
+        return a.id.localeCompare(b.id);
+      })
+      .slice(0, 15);
+  };
 
   const db = {
     prepare(query: string) {
@@ -2163,13 +2218,52 @@ function createPostMockD1(options: {
           results = [{ site_name: options.siteName ?? 'dev社区' }];
         } else if (sql.includes('FROM posts p')) {
           results = options.post ? [options.post] : [];
+        } else if (sql.includes('FROM comment_replies r')) {
+          const visibleCommentIds = new Set(
+            getVisibleComments(sql).map((comment) => comment.id),
+          );
+          const allReplies = options.commentReplies ?? [];
+          const filtered = allReplies
+            .filter((reply) => {
+              if (!visibleCommentIds.has(reply.comment_id)) return false;
+              if (
+                sql.includes('r.hidden_by_author = 0') &&
+                (reply.hidden_by_author ?? 0) !== 0
+              ) {
+                return false;
+              }
+              if (
+                sql.includes("u.status = 'active'") &&
+                (reply.author_status ?? 'active') !== 'active'
+              ) {
+                return false;
+              }
+              if (
+                sql.includes('COALESCE(u.hide_from_logged_out, 0) = 0') &&
+                (reply.author_hide_from_logged_out ?? 0) !== 0
+              ) {
+                return false;
+              }
+              return true;
+            })
+            .sort((a, b) => {
+              if (a.created_at !== b.created_at) {
+                return a.created_at.localeCompare(b.created_at);
+              }
+              return a.id.localeCompare(b.id);
+            });
+          const perCommentCounts = new Map<string, number>();
+          const bounded: typeof filtered = [];
+          for (const reply of filtered) {
+            const count = perCommentCounts.get(reply.comment_id) ?? 0;
+            if (count >= 3) continue;
+            perCommentCounts.set(reply.comment_id, count + 1);
+            bounded.push(reply);
+            if (bounded.length >= 45) break;
+          }
+          results = bounded;
         } else if (sql.includes('FROM comments c')) {
-          const allComments = options.comments ?? [];
-          results = sql.includes('c.hidden_by_author = 0')
-            ? allComments.filter(
-                (comment) => (comment.hidden_by_author ?? 0) === 0,
-              )
-            : allComments;
+          results = getVisibleComments(sql);
         } else if (sql.includes('JOIN topic_stats ts')) {
           results = options.topicStats ?? [];
         } else if (sql.includes('FROM post_tags pt1')) {
@@ -7653,6 +7747,13 @@ describe('SEO JSON-LD structured fields and raster OG share image fallbacks', ()
         name: 'Alice',
         url: 'https://dev.example.com/users/u-alice',
       },
+      interactionStatistic: [
+        {
+          '@type': 'InteractionCounter',
+          interactionType: 'https://schema.org/LikeAction',
+          userInteractionCount: 0,
+        },
+      ],
     });
     assert.equal('dateCreated' in comments[0], false);
     assert.equal(
@@ -9194,7 +9295,7 @@ describe('buildPostSeoDocument hidden comments filtering and visible comment cou
     );
 
     assert.equal(mock.batchCalls(), 1);
-    assert.equal(mock.queries.length, 5);
+    assert.equal(mock.queries.length, 6);
 
     const postQuery = mock.queries.find((q) => q.includes('FROM posts p'));
     assert.ok(postQuery);
@@ -9828,5 +9929,433 @@ describe('edge SEO metadata, Organization JSON-LD, and official comment author c
       doc.fallbackHtml.includes('<li><span>#批量标签_2</span></li>'),
       true,
     );
+  });
+});
+
+describe('buildPostSeoDocument rich-media comments and nested second-level replies', () => {
+  it('serializes pure-image, mixed-media, text-only comments and nested replies in JSON-LD and crawler SSR HTML in a single db.batch', async () => {
+    const mock = createPostMockD1({
+      siteName: 'dev社区',
+      post: makeBasePostRow({
+        id: 'post-rich-comments',
+        content: '评论富媒体与楼中楼 SEO 测试主帖。',
+        likes_count: 20,
+        comments_count: 3,
+        visible_comments_count: 3,
+      }),
+      comments: [
+        {
+          id: 'c-pure-img',
+          content: '   ',
+          images_json: JSON.stringify([
+            { url: '/api/uploads/comment-only.png', alt: '' },
+            {
+              url: 'https://cdn.example.com/comment-alt.webp',
+              alt: '架构图 <v2>',
+            },
+          ]),
+          likes_count: 9,
+          created_at: '2026-05-10T10:00:00.000Z',
+          author_id: 'u-img',
+          author_nickname: '图评作者',
+          hidden_by_author: 0,
+        },
+        {
+          id: 'c-mixed',
+          content: '图文评论正文内容',
+          images_json: JSON.stringify([
+            { url: 'https://cdn.example.com/mixed.jpg', alt: '实测截图' },
+          ]),
+          likes_count: 4,
+          created_at: '2026-05-10T10:05:00.000Z',
+          author_id: 'u-mix',
+          author_nickname: '图文作者',
+          hidden_by_author: 0,
+        },
+        {
+          id: 'c-text-only',
+          content: '纯文本评论内容',
+          images_json: '[]',
+          likes_count: 0,
+          created_at: '2026-05-10T10:10:00.000Z',
+          author_id: 'u-txt',
+          author_nickname: '文本作者',
+          hidden_by_author: 0,
+        },
+      ],
+      commentReplies: [
+        {
+          id: 'r-2',
+          comment_id: 'c-mixed',
+          content: '',
+          images_json: JSON.stringify([
+            { url: '/api/uploads/reply-pure.png', alt: '' },
+          ]),
+          likes_count: 3,
+          created_at: '2026-05-10T10:07:00.000Z',
+          author_id: 'u-reply-2',
+          author_nickname: '官方小助手',
+          author_is_official: 1,
+          hidden_by_author: 0,
+        },
+        {
+          id: 'r-1',
+          comment_id: 'c-mixed',
+          content: '补充说明与截图',
+          images_json: JSON.stringify([
+            { url: 'https://cdn.example.com/reply-1.png', alt: '回复配图说明' },
+          ]),
+          likes_count: 5,
+          created_at: '2026-05-10T10:06:00.000Z',
+          author_id: 'u-reply-1',
+          author_nickname: '回复者A',
+          author_is_official: 0,
+          hidden_by_author: 0,
+        },
+        {
+          id: 'r-3',
+          comment_id: 'c-mixed',
+          content: '第三条回复',
+          images_json: '[]',
+          likes_count: 1,
+          created_at: '2026-05-10T10:08:00.000Z',
+          author_id: 'u-reply-3',
+          author_nickname: '回复者C',
+          hidden_by_author: 0,
+        },
+        {
+          id: 'r-4-overflow',
+          comment_id: 'c-mixed',
+          content: '第四条超出每条评论上限的回复不应出现',
+          images_json: '[]',
+          likes_count: 99,
+          created_at: '2026-05-10T10:09:00.000Z',
+          author_id: 'u-reply-4',
+          author_nickname: '回复者D',
+          hidden_by_author: 0,
+        },
+      ],
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-rich-comments',
+      { visitorMode: 'crawler' },
+    );
+
+    assert.equal(mock.batchCalls(), 1);
+    const commentsSql = mock.queries.find((q) => q.includes('FROM comments c'));
+    const repliesSql = mock.queries.find((q) =>
+      q.includes('FROM comment_replies r'),
+    );
+    assert.ok(commentsSql);
+    assert.ok(repliesSql);
+    assert.equal(commentsSql.includes('c.images_json'), true);
+    assert.equal(
+      commentsSql.includes('COALESCE(c.likes_count, 0) AS likes_count'),
+      true,
+    );
+    assert.equal(commentsSql.includes('LIMIT 15'), true);
+    assert.equal(repliesSql.includes('r.hidden_by_author = 0'), true);
+    assert.equal(repliesSql.includes('ROW_NUMBER() OVER'), true);
+    assert.equal(repliesSql.includes('WHERE rn <= 3'), true);
+    assert.equal(repliesSql.includes('LIMIT 45'), true);
+
+    const jsonLdComments = doc.jsonLd?.comment as Array<
+      Record<string, unknown>
+    >;
+    assert.equal(jsonLdComments.length, 3);
+
+    // 1. Pure-image comment: no empty text field, ImageObject with non-empty caption/description, LikeAction
+    const pureImgComment = jsonLdComments[0];
+    assert.equal('text' in pureImgComment, false);
+    assert.deepEqual(pureImgComment.image, [
+      {
+        '@type': 'ImageObject',
+        url: 'https://dev.example.com/api/uploads/comment-only.png',
+        caption: '图评作者 的评论配图',
+        description: '图评作者 的评论配图',
+      },
+      {
+        '@type': 'ImageObject',
+        url: 'https://cdn.example.com/comment-alt.webp',
+        caption: '架构图 <v2>',
+        description: '架构图 <v2>',
+      },
+    ]);
+    assert.deepEqual(pureImgComment.interactionStatistic, [
+      {
+        '@type': 'InteractionCounter',
+        interactionType: 'https://schema.org/LikeAction',
+        userInteractionCount: 9,
+      },
+    ]);
+
+    // 2. Mixed-media comment with nested chronological replies capped at 3
+    const mixedComment = jsonLdComments[1];
+    assert.equal(mixedComment.text, '图文评论正文内容');
+    assert.deepEqual(mixedComment.image, [
+      {
+        '@type': 'ImageObject',
+        url: 'https://cdn.example.com/mixed.jpg',
+        caption: '实测截图',
+        description: '实测截图',
+      },
+    ]);
+    assert.deepEqual(mixedComment.interactionStatistic, [
+      {
+        '@type': 'InteractionCounter',
+        interactionType: 'https://schema.org/LikeAction',
+        userInteractionCount: 4,
+      },
+    ]);
+    const nestedReplies = mixedComment.comment as Array<
+      Record<string, unknown>
+    >;
+    assert.ok(Array.isArray(nestedReplies));
+    assert.equal(nestedReplies.length, 3);
+    assert.equal(nestedReplies[0].text, '补充说明与截图');
+    assert.equal(
+      nestedReplies[0].url,
+      'https://dev.example.com/posts/post-rich-comments?commentId=c-mixed#reply-r-1',
+    );
+    assert.deepEqual(nestedReplies[0].image, [
+      {
+        '@type': 'ImageObject',
+        url: 'https://cdn.example.com/reply-1.png',
+        caption: '回复配图说明',
+        description: '回复配图说明',
+      },
+    ]);
+    assert.deepEqual(nestedReplies[0].interactionStatistic, [
+      {
+        '@type': 'InteractionCounter',
+        interactionType: 'https://schema.org/LikeAction',
+        userInteractionCount: 5,
+      },
+    ]);
+    // Second reply is pure-image + official Organization author
+    assert.equal('text' in nestedReplies[1], false);
+    assert.deepEqual(nestedReplies[1].author, {
+      '@type': 'Organization',
+      name: '官方小助手',
+      url: 'https://dev.example.com/users/u-reply-2',
+    });
+    assert.deepEqual(nestedReplies[1].image, [
+      {
+        '@type': 'ImageObject',
+        url: 'https://dev.example.com/api/uploads/reply-pure.png',
+        caption: '官方小助手 的回复配图',
+        description: '官方小助手 的回复配图',
+      },
+    ]);
+    assert.equal(nestedReplies[2].text, '第三条回复');
+
+    // 3. Text-only comment omits image
+    const textOnlyComment = jsonLdComments[2];
+    assert.equal(textOnlyComment.text, '纯文本评论内容');
+    assert.equal('image' in textOnlyComment, false);
+    assert.equal('comment' in textOnlyComment, false);
+
+    // SSR HTML assertions
+    assert.equal(doc.fallbackHtml.includes('<p></p>'), false);
+    assert.equal(doc.fallbackHtml.includes('<p>   </p>'), false);
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '<figure><img src="https://dev.example.com/api/uploads/comment-only.png" alt="图评作者 的评论配图" referrerpolicy="no-referrer" decoding="async" loading="lazy" /></figure>',
+      ),
+      true,
+    );
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '<figure><img src="https://cdn.example.com/comment-alt.webp" alt="架构图 &lt;v2&gt;" referrerpolicy="no-referrer" decoding="async" loading="lazy" /></figure>',
+      ),
+      true,
+    );
+    assert.equal(doc.fallbackHtml.includes('· 9 赞</p>'), true);
+    assert.equal(doc.fallbackHtml.includes('<ul aria-label="评论回复">'), true);
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '<figure><img src="https://dev.example.com/api/uploads/reply-pure.png" alt="官方小助手 的回复配图" referrerpolicy="no-referrer" decoding="async" loading="lazy" /></figure>',
+      ),
+      true,
+    );
+    assert.equal(doc.fallbackHtml.includes('· 5 赞</p>'), true);
+    assert.equal(
+      doc.fallbackHtml.includes('第四条超出每条评论上限的回复不应出现'),
+      false,
+    );
+  });
+
+  it('filters hidden replies, hide_from_logged_out authors, invalid image URLs, and keeps browser mode parity', async () => {
+    const snapshot = {
+      siteName: 'dev社区',
+      post: makeBasePostRow({
+        id: 'post-filter-comments',
+        content: '评论与回复隐私和非法图片过滤测试。',
+        likes_count: 7,
+        comments_count: 5,
+        visible_comments_count: 2,
+      }),
+      comments: [
+        {
+          id: 'c-ok',
+          content: '正常可见评论',
+          images_json: JSON.stringify([
+            { url: 'javascript:alert(1)', alt: '恶意协议' },
+            { url: 'data:image/png;base64,AAAA', alt: 'data协议' },
+            { url: 'https://cdn.example.com/safe.png', alt: '合法图片' },
+          ]),
+          likes_count: 2,
+          created_at: '2026-05-11T08:00:00.000Z',
+          author_id: 'u-ok',
+          author_nickname: '正常用户',
+          hidden_by_author: 0,
+        },
+        {
+          id: 'c-invalid-img-only',
+          content: '',
+          images_json: JSON.stringify([
+            { url: 'javascript:alert(2)', alt: '非法纯图' },
+          ]),
+          likes_count: 1,
+          created_at: '2026-05-11T08:01:00.000Z',
+          author_id: 'u-bad-img',
+          author_nickname: '非法图用户',
+          hidden_by_author: 0,
+        },
+        {
+          id: 'c-restricted-author',
+          content: '对未登录隐藏的评论作者内容',
+          created_at: '2026-05-11T08:02:00.000Z',
+          author_id: 'u-restricted',
+          author_nickname: '隐私用户',
+          author_hide_from_logged_out: 1,
+        },
+        {
+          id: 'c-hidden-parent',
+          content: '被隐藏的父评论',
+          created_at: '2026-05-11T08:03:00.000Z',
+          author_id: 'u-hidden',
+          author_nickname: '隐藏父评作者',
+          hidden_by_author: 1,
+        },
+      ],
+      commentReplies: [
+        {
+          id: 'r-visible',
+          comment_id: 'c-ok',
+          content: '可见回复内容',
+          images_json: JSON.stringify([
+            { url: 'javascript:void(0)', alt: '非法回复图' },
+          ]),
+          likes_count: 1,
+          created_at: '2026-05-11T08:05:00.000Z',
+          author_id: 'u-r-ok',
+          author_nickname: '可见回复者',
+          hidden_by_author: 0,
+        },
+        {
+          id: 'r-hidden',
+          comment_id: 'c-ok',
+          content: '被隐藏的回复不应泄露',
+          created_at: '2026-05-11T08:06:00.000Z',
+          author_id: 'u-r-hidden',
+          author_nickname: '隐藏回复者',
+          hidden_by_author: 1,
+        },
+        {
+          id: 'r-restricted-author',
+          comment_id: 'c-ok',
+          content: '未登录隐藏用户的回复不应泄露',
+          created_at: '2026-05-11T08:07:00.000Z',
+          author_id: 'u-r-restricted',
+          author_nickname: '隐私回复者',
+          author_hide_from_logged_out: 1,
+        },
+        {
+          id: 'r-under-hidden-parent',
+          comment_id: 'c-hidden-parent',
+          content: '挂在隐藏父评论下的回复不应泄露',
+          created_at: '2026-05-11T08:08:00.000Z',
+          author_id: 'u-r-orphan',
+          author_nickname: '孤立回复者',
+          hidden_by_author: 0,
+        },
+        {
+          id: 'r-invalid-img-only',
+          comment_id: 'c-ok',
+          content: '   ',
+          images_json: JSON.stringify([
+            { url: 'data:text/html,<script>alert(1)</script>', alt: '非法' },
+          ]),
+          created_at: '2026-05-11T08:09:00.000Z',
+          author_id: 'u-r-bad',
+          author_nickname: '非法回复图作者',
+          hidden_by_author: 0,
+        },
+      ],
+    };
+
+    const crawlerMock = createPostMockD1(snapshot);
+    const browserMock = createPostMockD1(snapshot);
+
+    const crawlerDoc = await buildPostSeoDocument(
+      crawlerMock.db,
+      'https://dev.example.com',
+      'post-filter-comments',
+      { visitorMode: 'crawler' },
+    );
+    const browserDoc = await buildPostSeoDocument(
+      browserMock.db,
+      'https://dev.example.com',
+      'post-filter-comments',
+      { visitorMode: 'browser' },
+    );
+
+    assert.equal(crawlerMock.batchCalls(), 1);
+    assert.equal(browserMock.batchCalls(), 1);
+    assert.deepEqual(browserDoc.jsonLd, crawlerDoc.jsonLd);
+    assert.equal(browserDoc.fallbackHtml, '');
+
+    const jsonLdComments = crawlerDoc.jsonLd?.comment as Array<
+      Record<string, unknown>
+    >;
+    assert.equal(jsonLdComments.length, 1);
+    assert.equal(jsonLdComments[0].text, '正常可见评论');
+    assert.deepEqual(jsonLdComments[0].image, [
+      {
+        '@type': 'ImageObject',
+        url: 'https://cdn.example.com/safe.png',
+        caption: '合法图片',
+        description: '合法图片',
+      },
+    ]);
+    const replies = jsonLdComments[0].comment as Array<Record<string, unknown>>;
+    assert.equal(replies.length, 1);
+    assert.equal(replies[0].text, '可见回复内容');
+    assert.equal('image' in replies[0], false);
+
+    assert.equal(crawlerDoc.fallbackHtml.includes('javascript:'), false);
+    assert.equal(crawlerDoc.fallbackHtml.includes('data:image'), false);
+    assert.equal(
+      crawlerDoc.fallbackHtml.includes('对未登录隐藏的评论作者内容'),
+      false,
+    );
+    assert.equal(
+      crawlerDoc.fallbackHtml.includes('被隐藏的回复不应泄露'),
+      false,
+    );
+    assert.equal(
+      crawlerDoc.fallbackHtml.includes('未登录隐藏用户的回复不应泄露'),
+      false,
+    );
+    assert.equal(
+      crawlerDoc.fallbackHtml.includes('挂在隐藏父评论下的回复不应泄露'),
+      false,
+    );
+    assert.equal(crawlerDoc.fallbackHtml.includes('非法纯图'), false);
+    assert.equal(crawlerDoc.fallbackHtml.includes('非法回复图作者'), false);
   });
 });
