@@ -84,6 +84,7 @@
     "tests/profile-semantic-links.test.ts",
     "tests/public-user-lists-ui.test.ts",
     "tests/push-alerts-queue.test.ts",
+    "tests/quick-reply-dialog-guard.test.ts",
     "tests/quote-inline-restore-ui.test.ts",
     "tests/quoted-post-cw-and-stretched-link-ui.test.ts",
     "tests/realtime-client.test.ts",
