@@ -72,6 +72,7 @@ export interface MutedWordPayload {
   action?: MutedWordAction;
   contexts?: MutedWordContext[];
   muteNotifications?: boolean;
+  wholeWord?: boolean;
   durationHours?: number | null;
 }
 

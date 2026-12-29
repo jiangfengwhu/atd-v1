@@ -1583,7 +1583,7 @@ describe('Data export keyset pagination, controlled concurrency, and edit histor
         blocks: 'user_id,nickname,blocked_at',
         mutes: 'user_id,nickname,mute_notifications,expires_at,muted_at',
         muted_words:
-          'keyword,target,actor_scope,mute_notifications,expires_at,created_at,action,contexts',
+          'keyword,target,actor_scope,mute_notifications,expires_at,created_at,action,contexts,whole_word',
         lists:
           'list_id,list_name,list_description,member_user_id,member_nickname,added_at',
       };

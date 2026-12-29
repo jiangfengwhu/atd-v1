@@ -204,6 +204,16 @@ export function normalizeMutedWordInput(input: string): string {
   return input.trim().replace(/^#+/, '').trim().toLowerCase();
 }
 
+/**
+ * Returns true when the normalized muted word contains at least one ASCII word character
+ * ([a-z0-9_]), so newly created English/alphanumeric rules default to whole-word matching
+ * while pure CJK phrases default to substring matching.
+ */
+export function getDefaultMutedWordWholeWord(input: string): boolean {
+  const normalized = normalizeMutedWordInput(input);
+  return /[a-z0-9_]/i.test(normalized);
+}
+
 export function formatMutedWordDisplayTerm(rule: {
   keyword: string;
   target: MutedWordItem['target'];

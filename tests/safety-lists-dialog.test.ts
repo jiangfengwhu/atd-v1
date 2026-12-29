@@ -15,6 +15,7 @@ import { updateMutedWord } from '@/lib/safetyApi';
 import {
   createInitialLazySafetyListStates,
   getCsvImportRefreshTarget,
+  getDefaultMutedWordWholeWord,
   getDefaultTabForSafetyGroup,
   getSafetyGroupForTab,
   getSafetyRemovalConfirmCopy,
@@ -456,5 +457,29 @@ describe('SafetyListsDialog grouped navigation & lazy-load state helpers', () =>
     );
     // Unrelated CSV categories do not refresh any safety list
     assert.equal(getCsvImportRefreshTarget('follows', 'blocks', states), null);
+  });
+
+  it('defaults wholeWord to true for keywords with ASCII word chars and false for pure CJK or empty input', () => {
+    assert.equal(getDefaultMutedWordWholeWord('cat'), true);
+    assert.equal(getDefaultMutedWordWholeWord('AI'), true);
+    assert.equal(getDefaultMutedWordWholeWord('gpt4'), true);
+    assert.equal(getDefaultMutedWordWholeWord('c++'), true);
+    assert.equal(getDefaultMutedWordWholeWord('聊聊ai'), true);
+    assert.equal(getDefaultMutedWordWholeWord('#Rust'), true);
+    assert.equal(getDefaultMutedWordWholeWord('剧透'), false);
+    assert.equal(getDefaultMutedWordWholeWord('#热搜'), false);
+    assert.equal(getDefaultMutedWordWholeWord('   '), false);
+    assert.equal(getDefaultMutedWordWholeWord(''), false);
+  });
+
+  it('renders whole-word matching checkbox in SafetyListsPanel words tab', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(SafetyListsPanel, {
+        active: true,
+        initialTab: 'words',
+      }),
+    );
+    assert.ok(html.includes('data-testid="muted-word-whole-word-checkbox"'));
+    assert.ok(html.includes('仅匹配完整单词'));
   });
 });

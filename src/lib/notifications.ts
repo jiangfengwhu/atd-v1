@@ -24,6 +24,7 @@ import {
   buildIsThreadMutedStatement,
   buildModerationListGateSelectColumns,
   buildModerationListGateStatement,
+  buildMutedWordContentMatchSql,
   buildNotificationMutedWordsFilter,
   buildNotificationRecipientSafetyFilter,
   buildNotificationSuppressionStatement,
@@ -33,6 +34,7 @@ import {
   type ModerationListGateRow,
   type ModerationListSafetyGate,
   mapModerationListGateRow,
+  matchMutedWord,
   shouldSuppressNotificationByMutedWords,
 } from './safety';
 import {
@@ -2563,10 +2565,28 @@ function buildBatchMutedWordSuppressionStatement(
   },
 ): D1PreparedStatement {
   const mwPlaceholders = params.userIds.map(() => '?').join(', ');
+  const previewMatchSql = buildMutedWordContentMatchSql('np.content_preview');
+  const postContentMatchSql = buildMutedWordContentMatchSql('p.content');
   return db
     .prepare(
-      `SELECT DISTINCT mw.user_id
+      `SELECT mw.user_id,
+              mw.keyword,
+              COALESCE(mw.whole_word, 0) AS whole_word,
+              p.content AS post_content,
+              CASE
+                WHEN mw.target IN ('tag', 'both')
+                  AND ? IS NOT NULL
+                  AND EXISTS (
+                    SELECT 1
+                    FROM post_tags pt_mw
+                    WHERE pt_mw.post_id = ?
+                      AND LOWER(pt_mw.tag) = mw.keyword
+                  )
+                THEN 1
+                ELSE 0
+              END AS tag_matched
        FROM user_muted_words mw
+       JOIN (SELECT ? AS content_preview) np
        LEFT JOIN posts p ON p.id = ?
        WHERE mw.user_id IN (${mwPlaceholders})
          AND mw.mute_notifications = 1
@@ -2585,8 +2605,8 @@ function buildBatchMutedWordSuppressionStatement(
            (
              mw.target IN ('content', 'both')
              AND (
-               INSTR(LOWER(?), mw.keyword) > 0
-               OR INSTR(LOWER(COALESCE(p.content, '')), mw.keyword) > 0
+               ${previewMatchSql}
+               OR ${postContentMatchSql}
              )
            )
            OR (
@@ -2603,10 +2623,12 @@ function buildBatchMutedWordSuppressionStatement(
     )
     .bind(
       params.postId,
+      params.postId,
+      params.contentPreview,
+      params.postId,
       ...params.userIds,
       params.nowIso,
       params.actorId,
-      params.contentPreview,
       params.postId,
       params.postId,
     );
@@ -2724,9 +2746,22 @@ function collectBatchPushTargets(
     const mwRows = (writeResults[mutedWordResultIndex]?.results ??
       []) as Array<{
       user_id: string;
+      keyword?: string;
+      whole_word?: number;
+      post_content?: string | null;
+      tag_matched?: number;
     }>;
     for (const row of mwRows) {
-      if (row.user_id) {
+      if (!row.user_id) continue;
+      if (row.tag_matched || !row.whole_word) {
+        mutedWordSuppressedIds.add(row.user_id);
+        continue;
+      }
+      if (
+        row.keyword &&
+        (matchMutedWord(contentPreview, row.keyword, true) ||
+          matchMutedWord(row.post_content ?? '', row.keyword, true))
+      ) {
         mutedWordSuppressedIds.add(row.user_id);
       }
     }
