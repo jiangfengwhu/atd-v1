@@ -451,8 +451,6 @@ export async function computeWeakXmlEtag(xml: string): Promise<string> {
   return `W/"${hex.slice(0, 32)}"`;
 }
 
-export const computeWeakRssEtag = computeWeakXmlEtag;
-
 function buildConditionalNotModifiedResponse(
   etag: string,
   cacheControl: string,

@@ -7,7 +7,6 @@ import {
 } from '../client/src/lib/routes';
 import {
   matchSettingsSection,
-  parseSettingsSection,
   SETTINGS_SECTIONS,
 } from '../client/src/lib/settingsRoutes';
 
@@ -91,8 +90,5 @@ describe('settings list deep-link route compatibility', () => {
         `expected null for ${invalidPath}`,
       );
     }
-
-    // Legacy parseSettingsSection continues to default to profile
-    assert.equal(parseSettingsSection('/settings/unknown'), 'profile');
   });
 });

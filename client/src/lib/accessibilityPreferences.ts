@@ -484,33 +484,6 @@ export function useAccessibilityPreferences(
   );
 }
 
-export function useEffectiveReduceMotion(
-  user?: AccessibilityPreferencesUserLike | null,
-): boolean {
-  const { getPrefsSnapshot } = useExplicitUserPreferencesSnapshotGetter(
-    accessibilityPreferencesStore,
-    user,
-  );
-
-  const getSnapshot = () =>
-    resolveEffectiveReduceMotion(
-      getPrefsSnapshot().reduceMotion,
-      reducedMotionMediaStore.getSnapshot(),
-    );
-
-  const getServerSnapshot = () =>
-    resolveEffectiveReduceMotion(
-      getPrefsSnapshot().reduceMotion,
-      reducedMotionMediaStore.getServerSnapshot(),
-    );
-
-  return React.useSyncExternalStore(
-    subscribeAccessibilityWithReducedMotion,
-    getSnapshot,
-    getServerSnapshot,
-  );
-}
-
 export function useEffectiveHighContrast(
   user?: AccessibilityPreferencesUserLike | null,
 ): boolean {

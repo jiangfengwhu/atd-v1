@@ -120,28 +120,6 @@ function getWeightedScriptScores(
   };
 }
 
-export function detectDominantTextScript(
-  content: string | null | undefined,
-): TextScript | null {
-  if (!content) {
-    return null;
-  }
-  const scores = getWeightedScriptScores(content);
-  if (!scores) {
-    return null;
-  }
-
-  let bestScript: TextScript | null = null;
-  let bestScore = 0;
-  for (const script of Object.keys(scores) as TextScript[]) {
-    if (scores[script] > bestScore) {
-      bestScore = scores[script];
-      bestScript = script;
-    }
-  }
-  return bestScore >= 3 ? bestScript : null;
-}
-
 export function shouldOfferPostTranslation(
   postLanguage: string | null | undefined,
   preferredLanguages?: readonly PostLanguageCode[] | null,

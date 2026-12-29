@@ -435,22 +435,6 @@ export const FOLLOW_REQUEST_APPROVED_PREVIEW = '通过了你的关注申请';
 export const GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT = 5;
 export const GROUPED_NOTIFICATION_IDS_LIMIT = 20;
 
-/**
- * SQL expression computing the grouping key for a notification row aliased as `n`:
- * - like / repost / quote with a post_id -> `<type>:<post_id>`
- * - normal follow (excluding follow-request-approved notices) -> `follow:<YYYY-MM-DD>` (UTC day bucket)
- * - comment / mention / follow_request / approved follow -> `single:<id>`
- */
-export const NOTIFICATION_GROUP_KEY_SQL = `CASE
-  WHEN n.type = 'like' AND n.post_id IS NOT NULL AND n.comment_id IS NOT NULL
-    THEN 'comment_like:' || n.post_id || ':' || n.comment_id
-  WHEN n.type IN ('like', 'repost', 'quote') AND n.post_id IS NOT NULL
-    THEN n.type || ':' || n.post_id
-  WHEN n.type = 'follow' AND n.content_preview != '${FOLLOW_REQUEST_APPROVED_PREVIEW}'
-    THEN 'follow:' || SUBSTR(n.created_at, 1, 10)
-  ELSE 'single:' || n.id
-END`;
-
 export type ParsedNotificationGroupKey =
   | {
       kind: 'post';

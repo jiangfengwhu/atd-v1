@@ -23,7 +23,6 @@ import {
   buildRssItemDescription,
   buildSitemapIndexXml,
   buildSitemapXml,
-  computeWeakRssEtag,
   computeWeakXmlEtag,
   escapeXml,
   formatRfc2822Date,
@@ -1962,7 +1961,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       assert.ok(siteEtag.startsWith('W/"'));
 
       const siteXml = await siteRes.text();
-      assert.equal(siteEtag, await computeWeakRssEtag(siteXml));
+      assert.equal(siteEtag, await computeWeakXmlEtag(siteXml));
 
       // 1b. Conditional GET on /rss.xml -> 304 on match, 200 on mismatch
       const site304Res = await app.fetch(
@@ -2064,7 +2063,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       assert.ok(zhTopicEtag.startsWith('W/"'));
 
       const zhTopicXml = await zhTopicRes.text();
-      assert.equal(zhTopicEtag, await computeWeakRssEtag(zhTopicXml));
+      assert.equal(zhTopicEtag, await computeWeakXmlEtag(zhTopicXml));
 
       // 2b. Conditional GET on /topics/:tag/rss.xml -> 304 on match, 200 on mismatch
       const zhTopic304Res = await app.fetch(
@@ -2247,7 +2246,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     assert.equal(normalizeUserIdParam('a%2Fb'), null);
     assert.equal(normalizeUserIdParam('a'.repeat(129)), null);
 
-    const etag = await computeWeakRssEtag('<rss version="2.0"></rss>');
+    const etag = await computeWeakXmlEtag('<rss version="2.0"></rss>');
     assert.match(etag, /^W\/"[0-9a-f]{32}"$/);
     assert.equal(matchesIfNoneMatch(etag, etag), true);
     assert.equal(matchesIfNoneMatch(etag.slice(2), etag), true);
@@ -2957,8 +2956,6 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
   });
 
   it('returns weak ETag and 304 Not Modified for sitemap endpoints across GET/HEAD and omits ETag on 404/503', async () => {
-    assert.equal(computeWeakRssEtag, computeWeakXmlEtag);
-
     const { db } = createMockD1({
       posts: [
         {

@@ -8,8 +8,7 @@ import { getActiveFollowingFeedFilters } from '@/lib/followingFeedFilters';
 import {
   getSettingsSectionMeta,
   getSettingsSectionPath,
-  isSettingsPath,
-  parseSettingsSection,
+  matchSettingsSection,
   SETTINGS_SECTIONS,
 } from '@/lib/settingsRoutes';
 
@@ -24,9 +23,8 @@ describe('Following feed preferences settings route registration', () => {
   });
 
   it('parses /settings/feed and trailing slash variants correctly', () => {
-    assert.equal(isSettingsPath('/settings/feed'), true);
-    assert.equal(parseSettingsSection('/settings/feed'), 'feed');
-    assert.equal(parseSettingsSection('/settings/feed/'), 'feed');
+    assert.equal(matchSettingsSection('/settings/feed'), 'feed');
+    assert.equal(matchSettingsSection('/settings/feed/'), 'feed');
     assert.equal(getSettingsSectionPath('feed'), '/settings/feed');
     assert.equal(getSettingsSectionMeta('feed').id, 'feed');
   });

@@ -26,7 +26,6 @@ import {
   MAX_MUTED_WORDS_PER_USER,
   MUTED_WORD_CACHE_MAX_ENTRIES,
   type MutedWordRule,
-  matchMutedWord,
   matchMutedWordLower,
   matchPostMutedWordRules,
   needsUnicodeWordBoundaryCheck,
@@ -2399,49 +2398,129 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
     }
   });
 
-  it('matches wholeWord consistently across matchMutedWord, API validation, SQL hide/warn/comments/notifications, and export/import', async () => {
-    // 1. Unit checks for matchMutedWord edge cases
-    assert.equal(matchMutedWord('concatenate', 'cat', false), true);
-    assert.equal(matchMutedWord('concatenate', 'cat', true), false);
-    assert.equal(matchMutedWord('cats and bobcat cat_1', 'cat', true), false);
-    assert.equal(matchMutedWord('concatenate the cat', 'cat', true), true);
-    assert.equal(matchMutedWord('hello (CAT)!', 'cat', true), true);
-    assert.equal(matchMutedWord('cat,dog', 'cat', true), true);
-
-    // Chinese-English mixed text
-    assert.equal(matchMutedWord('今天聊聊ai模型', 'ai', true), true);
-    assert.equal(matchMutedWord('聊聊AI', 'ai', true), true);
-    assert.equal(matchMutedWord('聊聊air模型', 'ai', true), false);
-    assert.equal(matchMutedWord('send email now', 'ai', true), false);
-
-    // Special regex / GLOB characters
-    assert.equal(matchMutedWord('learn c++ today', 'c++', true), true);
-    assert.equal(matchMutedWord('使用c++开发', 'c++', true), true);
-    assert.equal(matchMutedWord('abcc++', 'c++', true), false);
-    assert.equal(matchMutedWord('value a*b[1] ok', 'a*b[1]', true), true);
-    assert.equal(matchMutedWord('value axb1 ok', 'a*b[1]', true), false);
-    assert.equal(matchMutedWord('za*b[1] ok', 'a*b[1]', true), false);
-
-    // Mixed CJK-English & pure Chinese with ASCII-only edge boundaries
-    assert.equal(matchMutedWord('聊一下ai绘画怎么样', 'ai绘画', true), true);
+  it('matches wholeWord consistently across matchMutedWordLower, API validation, SQL hide/warn/comments/notifications, and export/import', async () => {
+    // 1. Unit checks for matchMutedWordLower edge cases
     assert.equal(
-      matchMutedWord('聊一下「ai绘画」怎么样', 'ai绘画', true),
+      matchMutedWordLower('concatenate'.toLowerCase(), 'cat', false),
       true,
     );
     assert.equal(
-      matchMutedWord('聊一下email绘画怎么样', 'ai绘画', true),
+      matchMutedWordLower('concatenate'.toLowerCase(), 'cat', true),
       false,
     );
-    assert.equal(matchMutedWord('看看gpt4评测报告', 'gpt4评测', true), true);
-    assert.equal(matchMutedWord('看看mygpt4评测报告', 'gpt4评测', true), false);
-    assert.equal(matchMutedWord('今天聊聊ai趋势', '聊聊ai', true), true);
-    assert.equal(matchMutedWord('今天聊聊air趋势', '聊聊ai', true), false);
-    assert.equal(matchMutedWord('这里有剧透注意', '剧透', true), true);
+    assert.equal(
+      matchMutedWordLower('cats and bobcat cat_1'.toLowerCase(), 'cat', true),
+      false,
+    );
+    assert.equal(
+      matchMutedWordLower('concatenate the cat'.toLowerCase(), 'cat', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('hello (CAT)!'.toLowerCase(), 'cat', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('cat,dog'.toLowerCase(), 'cat', true),
+      true,
+    );
+
+    // Chinese-English mixed text
+    assert.equal(
+      matchMutedWordLower('今天聊聊ai模型'.toLowerCase(), 'ai', true),
+      true,
+    );
+    assert.equal(matchMutedWordLower('聊聊AI'.toLowerCase(), 'ai', true), true);
+    assert.equal(
+      matchMutedWordLower('聊聊air模型'.toLowerCase(), 'ai', true),
+      false,
+    );
+    assert.equal(
+      matchMutedWordLower('send email now'.toLowerCase(), 'ai', true),
+      false,
+    );
+
+    // Special regex / GLOB characters
+    assert.equal(
+      matchMutedWordLower('learn c++ today'.toLowerCase(), 'c++', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('使用c++开发'.toLowerCase(), 'c++', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('abcc++'.toLowerCase(), 'c++', true),
+      false,
+    );
+    assert.equal(
+      matchMutedWordLower('value a*b[1] ok'.toLowerCase(), 'a*b[1]', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('value axb1 ok'.toLowerCase(), 'a*b[1]', true),
+      false,
+    );
+    assert.equal(
+      matchMutedWordLower('za*b[1] ok'.toLowerCase(), 'a*b[1]', true),
+      false,
+    );
+
+    // Mixed CJK-English & pure Chinese with ASCII-only edge boundaries
+    assert.equal(
+      matchMutedWordLower('聊一下ai绘画怎么样'.toLowerCase(), 'ai绘画', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower(
+        '聊一下「ai绘画」怎么样'.toLowerCase(),
+        'ai绘画',
+        true,
+      ),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower(
+        '聊一下email绘画怎么样'.toLowerCase(),
+        'ai绘画',
+        true,
+      ),
+      false,
+    );
+    assert.equal(
+      matchMutedWordLower('看看gpt4评测报告'.toLowerCase(), 'gpt4评测', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('看看mygpt4评测报告'.toLowerCase(), 'gpt4评测', true),
+      false,
+    );
+    assert.equal(
+      matchMutedWordLower('今天聊聊ai趋势'.toLowerCase(), '聊聊ai', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('今天聊聊air趋势'.toLowerCase(), '聊聊ai', true),
+      false,
+    );
+    assert.equal(
+      matchMutedWordLower('这里有剧透注意'.toLowerCase(), '剧透', true),
+      true,
+    );
 
     // Non-ASCII edge imposes no boundary constraint (mirrors SQLite ASCII GLOB)
-    assert.equal(matchMutedWord('visit café!', 'café', true), true);
-    assert.equal(matchMutedWord('visit cafés!', 'café', true), true);
-    assert.equal(matchMutedWord('visit xcafé!', 'café', true), false);
+    assert.equal(
+      matchMutedWordLower('visit café!'.toLowerCase(), 'café', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('visit cafés!'.toLowerCase(), 'café', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('visit xcafé!'.toLowerCase(), 'café', true),
+      false,
+    );
 
     // 2. API validation & CRUD persistence for wholeWord
     await db
@@ -2854,9 +2933,14 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
 
     // 1. Empty keyword returns false and never pollutes cache
     assert.equal(needsUnicodeWordBoundaryCheck(''), false);
-    assert.equal(matchMutedWord('anything', '', true), false);
-    assert.equal(matchMutedWord('anything', '', false), false);
-    assert.equal(matchMutedWordLower('anything', '', true), false);
+    assert.equal(
+      matchMutedWordLower('anything'.toLowerCase(), '', true),
+      false,
+    );
+    assert.equal(
+      matchMutedWordLower('anything'.toLowerCase(), '', false),
+      false,
+    );
     assert.equal(getMutedWordCacheStats().size, 0);
 
     // 2. needsUnicodeWordBoundaryCheck always returns false under unified ASCII-only boundaries
@@ -2874,19 +2958,47 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
     });
 
     // 3. Substring match (wholeWord=false) and non-matching precheck do not compile regex
-    assert.equal(matchMutedWord('concatenate', 'cat', false), true);
-    assert.equal(matchMutedWord('no match here', 'cat', true), false);
+    assert.equal(
+      matchMutedWordLower('concatenate'.toLowerCase(), 'cat', false),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('no match here'.toLowerCase(), 'cat', true),
+      false,
+    );
     assert.equal(getMutedWordCacheStats().compiledRegexCount, 0);
 
     // 4. Whole-word match lazily compiles stateless regex and reuses across repeated calls & case variants
-    assert.equal(matchMutedWord('the cat sat', 'cat', true), true);
-    assert.equal(matchMutedWord('the CAT sat', 'CAT', true), true);
-    assert.equal(matchMutedWord('concatenate', 'cat', true), false);
-    assert.equal(matchMutedWord('visit café!', 'CAFÉ', true), true);
-    assert.equal(matchMutedWord('visit xcafé!', 'café', true), false);
-    assert.equal(matchMutedWord('聊一下ai绘画怎么样', 'AI绘画', true), true);
     assert.equal(
-      matchMutedWord('聊一下email绘画怎么样', 'ai绘画', true),
+      matchMutedWordLower('the cat sat'.toLowerCase(), 'cat', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('the CAT sat'.toLowerCase(), 'CAT', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('concatenate'.toLowerCase(), 'cat', true),
+      false,
+    );
+    assert.equal(
+      matchMutedWordLower('visit café!'.toLowerCase(), 'CAFÉ', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('visit xcafé!'.toLowerCase(), 'café', true),
+      false,
+    );
+    assert.equal(
+      matchMutedWordLower('聊一下ai绘画怎么样'.toLowerCase(), 'AI绘画', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower(
+        '聊一下email绘画怎么样'.toLowerCase(),
+        'ai绘画',
+        true,
+      ),
       false,
     );
     assert.deepEqual(getMutedWordCacheStats(), {
@@ -2897,41 +3009,82 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
 
     // Repeated calls on identical/different texts remain stateless (no g/y lastIndex drift)
     for (let i = 0; i < 5; i += 1) {
-      assert.equal(matchMutedWord('hello cat world', 'cat', true), true);
-      assert.equal(matchMutedWord('hello cats world', 'cat', true), false);
+      assert.equal(
+        matchMutedWordLower('hello cat world'.toLowerCase(), 'cat', true),
+        true,
+      );
+      assert.equal(
+        matchMutedWordLower('hello cats world'.toLowerCase(), 'cat', true),
+        false,
+      );
       assert.equal(matchMutedWordLower('聊聊ai模型', 'AI', true), true);
       assert.equal(matchMutedWordLower('聊聊air模型', 'AI', true), false);
     }
 
     // 5. Regex metacharacters, CJK+Latin mixed text, and surrogate pairs (emoji & CJK Extension B)
-    assert.equal(matchMutedWord('learn c++ now', 'c++', true), true);
-    assert.equal(matchMutedWord('abcc++', 'c++', true), false);
-    assert.equal(matchMutedWord('value (a*b[1]) ok', 'a*b[1]', true), true);
-    assert.equal(matchMutedWord('value za*b[1] ok', 'a*b[1]', true), false);
+    assert.equal(
+      matchMutedWordLower('learn c++ now'.toLowerCase(), 'c++', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('abcc++'.toLowerCase(), 'c++', true),
+      false,
+    );
+    assert.equal(
+      matchMutedWordLower('value (a*b[1]) ok'.toLowerCase(), 'a*b[1]', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('value za*b[1] ok'.toLowerCase(), 'a*b[1]', true),
+      false,
+    );
 
     // Surrogate-pair emoji (non-word symbol -> no boundary constraint on emoji side)
     assert.equal(needsUnicodeWordBoundaryCheck('🔥'), false);
-    assert.equal(matchMutedWord('hot🔥sale', '🔥', true), true);
+    assert.equal(
+      matchMutedWordLower('hot🔥sale'.toLowerCase(), '🔥', true),
+      true,
+    );
     assert.equal(needsUnicodeWordBoundaryCheck('🔥ai'), false);
-    assert.equal(matchMutedWord('wow🔥ai!', '🔥ai', true), true);
-    assert.equal(matchMutedWord('wow🔥air!', '🔥ai', true), false);
+    assert.equal(
+      matchMutedWordLower('wow🔥ai!'.toLowerCase(), '🔥ai', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('wow🔥air!'.toLowerCase(), '🔥ai', true),
+      false,
+    );
 
     // Surrogate-pair CJK Extension B character (U+20000 '𠀀' -> non-ASCII, no boundary constraint)
     assert.equal(needsUnicodeWordBoundaryCheck('𠀀'), false);
-    assert.equal(matchMutedWord('a 𠀀 b', '𠀀', true), true);
-    assert.equal(matchMutedWord('a 𠀀字 b', '𠀀', true), true);
-    assert.equal(matchMutedWord('a 字𠀀 b', '𠀀', true), true);
+    assert.equal(matchMutedWordLower('a 𠀀 b'.toLowerCase(), '𠀀', true), true);
+    assert.equal(
+      matchMutedWordLower('a 𠀀字 b'.toLowerCase(), '𠀀', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower('a 字𠀀 b'.toLowerCase(), '𠀀', true),
+      true,
+    );
 
     // 6. Oversized keywords (> MAX_MUTED_WORD_LENGTH * 2) skip cache while matching accurately
     const sizeBeforeOversized = getMutedWordCacheStats().size;
     const oversizedAscii = 'a'.repeat(MAX_MUTED_WORD_LENGTH * 2 + 1);
     assert.equal(needsUnicodeWordBoundaryCheck(oversizedAscii), false);
     assert.equal(
-      matchMutedWord(`prefix ${oversizedAscii} suffix`, oversizedAscii, true),
+      matchMutedWordLower(
+        `prefix ${oversizedAscii} suffix`.toLowerCase(),
+        oversizedAscii,
+        true,
+      ),
       true,
     );
     assert.equal(
-      matchMutedWord(`prefix${oversizedAscii}suffix`, oversizedAscii, true),
+      matchMutedWordLower(
+        `prefix${oversizedAscii}suffix`.toLowerCase(),
+        oversizedAscii,
+        true,
+      ),
       false,
     );
     assert.equal(getMutedWordCacheStats().size, sizeBeforeOversized);
@@ -2939,15 +3092,27 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
     const oversizedUnicode = `é${'a'.repeat(MAX_MUTED_WORD_LENGTH * 2)}`;
     assert.equal(needsUnicodeWordBoundaryCheck(oversizedUnicode), false);
     assert.equal(
-      matchMutedWord(`!${oversizedUnicode}!`, oversizedUnicode, true),
+      matchMutedWordLower(
+        `!${oversizedUnicode}!`.toLowerCase(),
+        oversizedUnicode,
+        true,
+      ),
       true,
     );
     assert.equal(
-      matchMutedWord(`a${oversizedUnicode}!`, oversizedUnicode, true),
+      matchMutedWordLower(
+        `a${oversizedUnicode}!`.toLowerCase(),
+        oversizedUnicode,
+        true,
+      ),
       true,
     );
     assert.equal(
-      matchMutedWord(`!${oversizedUnicode}a`, oversizedUnicode, true),
+      matchMutedWordLower(
+        `!${oversizedUnicode}a`.toLowerCase(),
+        oversizedUnicode,
+        true,
+      ),
       false,
     );
     assert.equal(getMutedWordCacheStats().size, sizeBeforeOversized);
@@ -2956,7 +3121,10 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
     clearMutedWordCache();
     for (let i = 0; i < MUTED_WORD_CACHE_MAX_ENTRIES; i += 1) {
       const kw = `kw_${i}`;
-      assert.equal(matchMutedWord(`text ${kw} end`, kw, true), true);
+      assert.equal(
+        matchMutedWordLower(`text ${kw} end`.toLowerCase(), kw, true),
+        true,
+      );
     }
     assert.equal(getMutedWordCacheStats().size, MUTED_WORD_CACHE_MAX_ENTRIES);
     assert.equal(
@@ -2965,9 +3133,16 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
     );
 
     // Touch kw_0 so it becomes most-recently-used before adding one more keyword
-    assert.equal(matchMutedWord('text kw_0 end', 'kw_0', true), true);
     assert.equal(
-      matchMutedWord('text kw_overflow end', 'kw_overflow', true),
+      matchMutedWordLower('text kw_0 end'.toLowerCase(), 'kw_0', true),
+      true,
+    );
+    assert.equal(
+      matchMutedWordLower(
+        'text kw_overflow end'.toLowerCase(),
+        'kw_overflow',
+        true,
+      ),
       true,
     );
     assert.equal(getMutedWordCacheStats().size, MUTED_WORD_CACHE_MAX_ENTRIES);
@@ -2975,8 +3150,14 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
     // Inserting many more keywords keeps cache strictly bounded and results accurate
     for (let i = 0; i < 64; i += 1) {
       const kw = `extra_${i}`;
-      assert.equal(matchMutedWord(`hello ${kw}!`, kw, true), true);
-      assert.equal(matchMutedWord(`hello ${kw}x!`, kw, true), false);
+      assert.equal(
+        matchMutedWordLower(`hello ${kw}!`.toLowerCase(), kw, true),
+        true,
+      );
+      assert.equal(
+        matchMutedWordLower(`hello ${kw}x!`.toLowerCase(), kw, true),
+        false,
+      );
     }
     assert.equal(getMutedWordCacheStats().size, MUTED_WORD_CACHE_MAX_ENTRIES);
 
@@ -3167,12 +3348,12 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
       for (const keyword of keywords) {
         const keywordCases = cases.filter((c) => c.keyword === keyword);
 
-        // 1. JS matchMutedWord check
+        // 1. JS matchMutedWordLower check
         for (const tc of keywordCases) {
           assert.equal(
-            matchMutedWord(tc.content, keyword, true),
+            matchMutedWordLower(tc.content.toLowerCase(), keyword, true),
             tc.expected,
-            `JS matchMutedWord mismatch for keyword="${keyword}" content="${tc.content}"`,
+            `JS matchMutedWordLower mismatch for keyword="${keyword}" content="${tc.content}"`,
           );
         }
 

@@ -372,26 +372,6 @@ export function matchMutedWordLower(
 }
 
 /**
- * Matches a muted word against text.
- * - When wholeWord is false, performs case-insensitive substring matching.
- * - When wholeWord is true, escapes regex metacharacters and applies ASCII word-boundary checks
- *   strictly mirroring buildMutedWordContentMatchSql:
- *   - Leading/trailing ASCII word characters ([a-z0-9_]) apply (?<![a-z0-9_]) / (?![a-z0-9_])
- *     so CJK+Latin mixed text (e.g. "聊聊ai", "聊一下ai绘画怎么样") matches while
- *     "聊聊air", "concatenate", and "email绘画" do not.
- *   - Non-ASCII characters (e.g. CJK) and non-word symbols (e.g. "+", "]", "#") impose
- *     no boundary constraint on that side.
- */
-export function matchMutedWord(
-  text: string,
-  keyword: string,
-  wholeWord: boolean,
-): boolean {
-  if (!keyword) return false;
-  return matchMutedWordLower(text.toLowerCase(), keyword, wholeWord);
-}
-
-/**
  * Builds a prepared statement for active (non-expired) muted word rules of a user.
  */
 export function buildActiveMutedWordsStatement(

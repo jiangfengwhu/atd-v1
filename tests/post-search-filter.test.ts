@@ -14,7 +14,6 @@ import {
   buildPostFts5OrMatchQuery,
   canUsePostFts5Keyword,
   resolveAuthorIntersectionFromBatch,
-  resolvePostSearchAuthors,
   resolvePostSearchUserFilters,
 } from '../src/lib/post-search-filter';
 import type { ParsedPostSearchQuery } from '../src/lib/search-query';
@@ -211,36 +210,6 @@ describe('post-search-filter author batch planning and intersection', () => {
       }),
       [],
     );
-  });
-
-  it('resolvePostSearchAuthors skips D1 when authors is empty and executes chunked batch otherwise', async () => {
-    const { db, batches } = createMockDb((records) =>
-      records.map((rec) => {
-        if (rec.sql.includes('nickname_lower')) {
-          return {
-            results: [{ id: 'u_1', nickname_lower: 'alice' }],
-          };
-        }
-        return { results: [] };
-      }),
-    );
-
-    const noAuthors = await resolvePostSearchAuthors(
-      db,
-      makeParsedSearch({ requireCurrentUser: true }),
-      'u_me',
-    );
-    assert.equal(noAuthors, null);
-    assert.equal(batches.length, 0);
-
-    const matched = await resolvePostSearchAuthors(
-      db,
-      makeParsedSearch({ authors: ['Alice'] }),
-      'u_me',
-    );
-    assert.deepEqual(matched, ['u_1']);
-    assert.equal(batches.length, 1);
-    assert.equal(batches[0].length, 2);
   });
 });
 

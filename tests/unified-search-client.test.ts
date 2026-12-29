@@ -33,7 +33,6 @@ import {
 import { isLatestActiveRequest } from '@/lib/requestSeqGuard';
 import {
   buildSearchBrowserUrl,
-  buildSearchHref,
   getBrowserUrlForView,
   NOINDEX_ROBOTS,
   parseRouteLocation,
@@ -180,8 +179,8 @@ test('parseRouteLocation keeps legacy /?q=... links backward compatible with fee
   assert.equal(legacy.searchTab, 'all');
 });
 
-test('buildSearchHref and getBrowserUrlForView serialize /search URLs accurately', () => {
-  const url = buildSearchHref({
+test('buildSearchBrowserUrl and getBrowserUrlForView serialize /search URLs accurately', () => {
+  const url = buildSearchBrowserUrl({
     query: 'Cloudflare',
     tab: 'starter_packs',
     author: 'alice',
