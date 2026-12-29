@@ -287,11 +287,18 @@ export default defineConfig({
           }
           if (
             /[\\/]shared[\\/](languages|hashtags)\.ts$/.test(id) ||
-            /[\\/]client[\\/]src[\\/]lib[\\/](postVisibility|quotePolicy|replyPolicy|languagePreferences|postingDefaults)\.ts$/.test(
+            /[\\/]client[\\/]src[\\/]lib[\\/](postVisibility|quotePolicy|replyPolicy|languagePreferences)\.ts$/.test(
               id,
             )
           ) {
             return 'post-policies';
+          }
+          if (
+            /[\\/]client[\\/]src[\\/]components[\\/]ui[\\/](button|input|banner)\.tsx$/.test(
+              id,
+            )
+          ) {
+            return 'ui-primitives';
           }
           return undefined;
         },

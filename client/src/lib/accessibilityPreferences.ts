@@ -19,17 +19,38 @@ import {
   type ReduceMotionPreference,
 } from '@shared/accessibility-preferences';
 import * as React from 'react';
+import {
+  ACCESSIBILITY_PREFERENCES_BOOT_KEY,
+  ACCESSIBILITY_PREFERENCES_STORAGE_PREFIX,
+  ACCESSIBILITY_PREFERENCES_SYNC_EVENT,
+  applyReadingAccessibilityAttributes,
+  applyReduceMotionAttribute,
+  getSystemPrefersHighContrast,
+  getSystemPrefersReducedMotion,
+  highContrastMediaStore,
+  reducedMotionMediaStore,
+  resetAccessibilityBootStateForTests,
+  resolveEffectiveHighContrast,
+  resolveEffectiveReduceMotion,
+  subscribeAccessibilityStorageEvent,
+  subscribeAccessibilitySyncEvent,
+  syncAccessibilityDomPreferences,
+} from '@/lib/accessibilityBoot';
+
+export {
+  ACCESSIBILITY_PREFERENCES_SYNC_EVENT,
+  applyReadingAccessibilityAttributes,
+  applyReduceMotionAttribute,
+  getSystemPrefersHighContrast,
+  getSystemPrefersReducedMotion,
+  resolveEffectiveHighContrast,
+  resolveEffectiveReduceMotion,
+};
 
 const REQUIRE_ALT_TEXT_STORAGE_PREFIX = 'atd_require_alt_text';
 const REQUIRE_ALT_TEXT_USER_STORAGE_PREFIX = `${REQUIRE_ALT_TEXT_STORAGE_PREFIX}:`;
-const ACCESSIBILITY_PREFERENCES_STORAGE_PREFIX =
-  'atd_accessibility_preferences';
 const ACCESSIBILITY_PREFERENCES_USER_STORAGE_PREFIX = `${ACCESSIBILITY_PREFERENCES_STORAGE_PREFIX}:`;
-const ACCESSIBILITY_PREFERENCES_BOOT_KEY = 'atd_accessibility_preferences_boot';
 const GUEST_SNAPSHOT_KEY = '__guest__';
-
-export const ACCESSIBILITY_PREFERENCES_SYNC_EVENT =
-  'atd:accessibility-preferences-sync';
 
 export interface AccessibilityPreferences {
   requireAltText: boolean;
@@ -79,7 +100,8 @@ let cachedBootPreferences: AccessibilityPreferences =
 
 const storeListeners = new Set<() => void>();
 const explicitUserSnapshots = new Map<string, UserSnapshotEntry>();
-let windowListenersAttached = false;
+let unsubscribeWindowSync: (() => void) | null = null;
+let unsubscribeWindowStorage: (() => void) | null = null;
 
 function getUserSnapshotKey(userId: string | null): string {
   return userId ?? GUEST_SNAPSHOT_KEY;
@@ -186,6 +208,9 @@ function handleWindowSyncEvent(event: Event): void {
     } else {
       activePreferences = prevActive;
     }
+    syncAccessibilityDomPreferences(activePreferences, {
+      managedByStore: true,
+    });
   }
 
   if (changed) {
@@ -230,6 +255,9 @@ function handleWindowStorageEvent(event: StorageEvent): void {
       } else {
         activePreferences = prevActive;
       }
+      syncAccessibilityDomPreferences(activePreferences, {
+        managedByStore: true,
+      });
     }
 
     if (changed) {
@@ -282,23 +310,28 @@ function handleWindowStorageEvent(event: StorageEvent): void {
 }
 
 function attachWindowListeners(): void {
-  if (typeof window === 'undefined' || windowListenersAttached) return;
-  window.addEventListener(
-    ACCESSIBILITY_PREFERENCES_SYNC_EVENT,
-    handleWindowSyncEvent,
-  );
-  window.addEventListener('storage', handleWindowStorageEvent);
-  windowListenersAttached = true;
+  if (typeof window === 'undefined') return;
+  if (!unsubscribeWindowSync) {
+    unsubscribeWindowSync = subscribeAccessibilitySyncEvent(
+      handleWindowSyncEvent,
+    );
+  }
+  if (!unsubscribeWindowStorage) {
+    unsubscribeWindowStorage = subscribeAccessibilityStorageEvent(
+      handleWindowStorageEvent,
+    );
+  }
 }
 
 function detachWindowListeners(): void {
-  if (typeof window === 'undefined' || !windowListenersAttached) return;
-  window.removeEventListener(
-    ACCESSIBILITY_PREFERENCES_SYNC_EVENT,
-    handleWindowSyncEvent,
-  );
-  window.removeEventListener('storage', handleWindowStorageEvent);
-  windowListenersAttached = false;
+  if (unsubscribeWindowSync) {
+    unsubscribeWindowSync();
+    unsubscribeWindowSync = null;
+  }
+  if (unsubscribeWindowStorage) {
+    unsubscribeWindowStorage();
+    unsubscribeWindowStorage = null;
+  }
 }
 
 function subscribeAccessibilityPreferences(listener: () => void): () => void {
@@ -308,116 +341,11 @@ function subscribeAccessibilityPreferences(listener: () => void): () => void {
   storeListeners.add(listener);
   return () => {
     storeListeners.delete(listener);
-    if (storeListeners.size === 0) {
+    if (storeListeners.size === 0 && !activeUserInitialized) {
       detachWindowListeners();
     }
   };
 }
-
-function createMediaQueryStore(query: string) {
-  const listeners = new Set<() => void>();
-  let mediaQuery: MediaQueryList | null = null;
-  let currentMatches = false;
-
-  const readLiveMatches = (): boolean => {
-    if (
-      typeof window === 'undefined' ||
-      typeof window.matchMedia !== 'function'
-    ) {
-      return false;
-    }
-    try {
-      return window.matchMedia(query).matches;
-    } catch {
-      return false;
-    }
-  };
-
-  const handleChange = (event: MediaQueryListEvent): void => {
-    const nextMatches = Boolean(event.matches);
-    if (nextMatches === currentMatches) return;
-    currentMatches = nextMatches;
-    for (const listener of listeners) {
-      listener();
-    }
-  };
-
-  const attach = (): void => {
-    if (
-      mediaQuery !== null ||
-      typeof window === 'undefined' ||
-      typeof window.matchMedia !== 'function'
-    ) {
-      currentMatches = false;
-      return;
-    }
-    try {
-      const mql = window.matchMedia(query);
-      mediaQuery = mql;
-      currentMatches = Boolean(mql.matches);
-      if (typeof mql.addEventListener === 'function') {
-        mql.addEventListener('change', handleChange);
-      } else if (typeof mql.addListener === 'function') {
-        mql.addListener(handleChange);
-      }
-    } catch {
-      mediaQuery = null;
-      currentMatches = false;
-    }
-  };
-
-  const detach = (): void => {
-    if (!mediaQuery) return;
-    const mql = mediaQuery;
-    mediaQuery = null;
-    try {
-      if (typeof mql.removeEventListener === 'function') {
-        mql.removeEventListener('change', handleChange);
-      } else if (typeof mql.removeListener === 'function') {
-        mql.removeListener(handleChange);
-      }
-    } catch {
-      // Ignore detach errors
-    }
-  };
-
-  return {
-    subscribe(listener: () => void): () => void {
-      if (listeners.size === 0) {
-        attach();
-      }
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-        if (listeners.size === 0) {
-          detach();
-        }
-      };
-    },
-    getSnapshot(): boolean {
-      if (mediaQuery !== null) {
-        return currentMatches;
-      }
-      return readLiveMatches();
-    },
-    getServerSnapshot(): boolean {
-      return readLiveMatches();
-    },
-    resetForTests(): void {
-      if (listeners.size === 0) {
-        detach();
-        currentMatches = false;
-      }
-    },
-  };
-}
-
-const reducedMotionMediaStore = createMediaQueryStore(
-  '(prefers-reduced-motion: reduce)',
-);
-const highContrastMediaStore = createMediaQueryStore(
-  '(prefers-contrast: more)',
-);
 
 function subscribeAccessibilityWithReducedMotion(
   listener: () => void,
@@ -601,6 +529,9 @@ export function setCachedAccessibilityPreferences(
     } else {
       activePreferences = prevActive;
     }
+    syncAccessibilityDomPreferences(activePreferences, {
+      managedByStore: true,
+    });
   }
 
   const snapshotKey = getUserSnapshotKey(targetUserId);
@@ -712,6 +643,10 @@ export function syncActiveAccessibilityPreferencesUser(
   activeUserId = nextUserId;
   activeUserInitialized = true;
   activePreferences = prefsChanged ? nextPrefs : prevEffective;
+  attachWindowListeners();
+  syncAccessibilityDomPreferences(activePreferences, {
+    managedByStore: true,
+  });
 
   const snapshotKey = getUserSnapshotKey(nextUserId);
   const existing = explicitUserSnapshots.get(snapshotKey);
@@ -766,79 +701,7 @@ export function resetAccessibilityPreferencesStateForTests(): void {
   if (storeListeners.size === 0) {
     detachWindowListeners();
   }
-  reducedMotionMediaStore.resetForTests();
-  highContrastMediaStore.resetForTests();
-}
-
-export function getSystemPrefersReducedMotion(): boolean {
-  if (
-    typeof window === 'undefined' ||
-    typeof window.matchMedia !== 'function'
-  ) {
-    return false;
-  }
-  try {
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  } catch {
-    return false;
-  }
-}
-
-export function resolveEffectiveReduceMotion(
-  reduceMotion: ReduceMotionPreference,
-  systemPrefersReducedMotion?: boolean,
-): boolean {
-  if (reduceMotion === 'on') return true;
-  if (reduceMotion === 'off') return false;
-  return systemPrefersReducedMotion !== undefined
-    ? systemPrefersReducedMotion
-    : getSystemPrefersReducedMotion();
-}
-
-export function applyReduceMotionAttribute(effective: boolean): void {
-  if (typeof document === 'undefined' || !document.documentElement) return;
-  document.documentElement.dataset.reduceMotion = effective ? 'true' : 'false';
-}
-
-export function getSystemPrefersHighContrast(): boolean {
-  if (
-    typeof window === 'undefined' ||
-    typeof window.matchMedia !== 'function'
-  ) {
-    return false;
-  }
-  try {
-    return window.matchMedia('(prefers-contrast: more)').matches;
-  } catch {
-    return false;
-  }
-}
-
-export function resolveEffectiveHighContrast(
-  contrastMode: ContrastModePreference,
-  systemPrefersHighContrast?: boolean,
-): boolean {
-  if (contrastMode === 'high') return true;
-  if (contrastMode === 'normal') return false;
-  return systemPrefersHighContrast !== undefined
-    ? systemPrefersHighContrast
-    : getSystemPrefersHighContrast();
-}
-
-export function applyReadingAccessibilityAttributes(options: {
-  fontScale: FontScalePreference;
-  fontFamily: FontFamilyPreference;
-  highContrast: boolean;
-}): void {
-  if (typeof document === 'undefined' || !document.documentElement) return;
-  const root = document.documentElement;
-  root.dataset.fontScale = normalizeFontScalePreference(options.fontScale);
-  root.dataset.fontFamily = normalizeFontFamilyPreference(options.fontFamily);
-  if (options.highContrast) {
-    root.dataset.contrast = 'high';
-  } else {
-    delete root.dataset.contrast;
-  }
+  resetAccessibilityBootStateForTests();
 }
 
 export function isReduceMotionEnabled(
