@@ -56,7 +56,7 @@ import {
   buildPostWarnMutedWordMatchesStatements,
   type ModerationListSafetyGate,
   type MutedWordContext,
-  matchMutedWord,
+  matchMutedWordLower,
   needsUnicodeWordBoundaryCheck,
   type PostFilterMatch,
   type PostWarnMutedWordMatchRow,
@@ -1467,6 +1467,7 @@ export async function fetchPostEnrichments(
     }
   }
 
+  const warnLowerContentByPostId = new Map<string, string>();
   const warnMatchesByPostId = new Map<string, PostFilterMatch[]>();
   for (let i = 0; i < warnMatchStmts.length; i += 1, cursor += 1) {
     const rows = batchResults[cursor]?.results as
@@ -1480,11 +1481,15 @@ export async function fetchPostEnrichments(
         needsUnicodeWordBoundaryCheck(row.keyword)
       ) {
         const postContent = warnContentByPostId.get(row.post_id);
-        if (
-          postContent !== undefined &&
-          !matchMutedWord(postContent, row.keyword, true)
-        ) {
-          continue;
+        if (postContent !== undefined) {
+          let lowerPostContent = warnLowerContentByPostId.get(row.post_id);
+          if (lowerPostContent === undefined) {
+            lowerPostContent = postContent.toLowerCase();
+            warnLowerContentByPostId.set(row.post_id, lowerPostContent);
+          }
+          if (!matchMutedWordLower(lowerPostContent, row.keyword, true)) {
+            continue;
+          }
         }
       }
       const list = warnMatchesByPostId.get(row.post_id);

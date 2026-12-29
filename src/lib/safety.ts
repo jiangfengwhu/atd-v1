@@ -248,8 +248,110 @@ export function serializeMutedWordRow(row: MutedWordRow): MutedWordRule {
 const ASCII_WORD_CHAR_RE = /^[a-z0-9_]$/i;
 const UNICODE_WORD_CHAR_RE = /^[\p{L}\p{N}_]$/u;
 
+export const MUTED_WORD_CACHE_MAX_ENTRIES = 512;
+const MUTED_WORD_CACHE_MAX_KEYWORD_LENGTH = MAX_MUTED_WORD_LENGTH * 2;
+
+interface CompiledMutedWordEntry {
+  needsUnicodeBoundary: boolean;
+  firstChar: string;
+  lastChar: string;
+  wholeWordRegex: RegExp | null;
+}
+
+const mutedWordCache = new Map<string, CompiledMutedWordEntry>();
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function createCompiledMutedWordEntry(
+  lowerKeyword: string,
+): CompiledMutedWordEntry {
+  const chars = Array.from(lowerKeyword);
+  const firstChar = chars[0] ?? '';
+  const lastChar = chars[chars.length - 1] ?? '';
+  const firstNeedsUnicode =
+    UNICODE_WORD_CHAR_RE.test(firstChar) && !ASCII_WORD_CHAR_RE.test(firstChar);
+  const lastNeedsUnicode =
+    UNICODE_WORD_CHAR_RE.test(lastChar) && !ASCII_WORD_CHAR_RE.test(lastChar);
+  return {
+    needsUnicodeBoundary: firstNeedsUnicode || lastNeedsUnicode,
+    firstChar,
+    lastChar,
+    wholeWordRegex: null,
+  };
+}
+
+function getCompiledMutedWordEntry(
+  lowerKeyword: string,
+): CompiledMutedWordEntry {
+  if (lowerKeyword.length > MUTED_WORD_CACHE_MAX_KEYWORD_LENGTH) {
+    return createCompiledMutedWordEntry(lowerKeyword);
+  }
+  const cached = mutedWordCache.get(lowerKeyword);
+  if (cached) {
+    mutedWordCache.delete(lowerKeyword);
+    mutedWordCache.set(lowerKeyword, cached);
+    return cached;
+  }
+  const entry = createCompiledMutedWordEntry(lowerKeyword);
+  if (mutedWordCache.size >= MUTED_WORD_CACHE_MAX_ENTRIES) {
+    const oldestKey = mutedWordCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      mutedWordCache.delete(oldestKey);
+    }
+  }
+  mutedWordCache.set(lowerKeyword, entry);
+  return entry;
+}
+
+function getWholeWordRegex(
+  lowerKeyword: string,
+  entry: CompiledMutedWordEntry,
+): RegExp {
+  if (entry.wholeWordRegex) {
+    return entry.wholeWordRegex;
+  }
+  const leftBoundary = ASCII_WORD_CHAR_RE.test(entry.firstChar)
+    ? '(?<![a-z0-9_])'
+    : UNICODE_WORD_CHAR_RE.test(entry.firstChar)
+      ? '(?<![\\p{L}\\p{N}_])'
+      : '';
+  const rightBoundary = ASCII_WORD_CHAR_RE.test(entry.lastChar)
+    ? '(?![a-z0-9_])'
+    : UNICODE_WORD_CHAR_RE.test(entry.lastChar)
+      ? '(?![\\p{L}\\p{N}_])'
+      : '';
+
+  // Stateless regex: only 'u' flag (never 'g' or 'y') so it is safe to reuse across calls.
+  const regex = new RegExp(
+    `${leftBoundary}${escapeRegExp(lowerKeyword)}${rightBoundary}`,
+    'u',
+  );
+  entry.wholeWordRegex = regex;
+  return regex;
+}
+
+export function getMutedWordCacheStats(): {
+  size: number;
+  maxEntries: number;
+  compiledRegexCount: number;
+} {
+  let compiledRegexCount = 0;
+  for (const entry of mutedWordCache.values()) {
+    if (entry.wholeWordRegex !== null) {
+      compiledRegexCount += 1;
+    }
+  }
+  return {
+    size: mutedWordCache.size,
+    maxEntries: MUTED_WORD_CACHE_MAX_ENTRIES,
+    compiledRegexCount,
+  };
+}
+
+export function clearMutedWordCache(): void {
+  mutedWordCache.clear();
 }
 
 /**
@@ -257,15 +359,29 @@ function escapeRegExp(value: string): string {
  * which requires JS-side Unicode boundary verification beyond SQLite ASCII GLOB.
  */
 export function needsUnicodeWordBoundaryCheck(keyword: string): boolean {
-  const chars = Array.from(keyword.toLowerCase());
-  if (chars.length === 0) return false;
-  const first = chars[0];
-  const last = chars[chars.length - 1];
-  const firstNeedsUnicode =
-    UNICODE_WORD_CHAR_RE.test(first) && !ASCII_WORD_CHAR_RE.test(first);
-  const lastNeedsUnicode =
-    UNICODE_WORD_CHAR_RE.test(last) && !ASCII_WORD_CHAR_RE.test(last);
-  return firstNeedsUnicode || lastNeedsUnicode;
+  if (!keyword) return false;
+  const lowerKeyword = keyword.toLowerCase();
+  if (!lowerKeyword) return false;
+  return getCompiledMutedWordEntry(lowerKeyword).needsUnicodeBoundary;
+}
+
+/**
+ * Internal helper that matches a muted word against already-lowercased text.
+ * Uses the bounded module-level regex cache when wholeWord is true.
+ */
+export function matchMutedWordLower(
+  lowerText: string,
+  keyword: string,
+  wholeWord: boolean,
+): boolean {
+  if (!keyword) return false;
+  const lowerKeyword = keyword.toLowerCase();
+  if (!lowerKeyword) return false;
+  if (!lowerText.includes(lowerKeyword)) return false;
+  if (!wholeWord) return true;
+
+  const entry = getCompiledMutedWordEntry(lowerKeyword);
+  return getWholeWordRegex(lowerKeyword, entry).test(lowerText);
 }
 
 /**
@@ -283,32 +399,8 @@ export function matchMutedWord(
   keyword: string,
   wholeWord: boolean,
 ): boolean {
-  const lowerKeyword = keyword.toLowerCase();
-  if (!lowerKeyword) return false;
-  const lowerText = text.toLowerCase();
-  if (!lowerText.includes(lowerKeyword)) return false;
-  if (!wholeWord) return true;
-
-  const chars = Array.from(lowerKeyword);
-  const first = chars[0];
-  const last = chars[chars.length - 1];
-
-  const leftBoundary = ASCII_WORD_CHAR_RE.test(first)
-    ? '(?<![a-z0-9_])'
-    : UNICODE_WORD_CHAR_RE.test(first)
-      ? '(?<![\\p{L}\\p{N}_])'
-      : '';
-  const rightBoundary = ASCII_WORD_CHAR_RE.test(last)
-    ? '(?![a-z0-9_])'
-    : UNICODE_WORD_CHAR_RE.test(last)
-      ? '(?![\\p{L}\\p{N}_])'
-      : '';
-
-  const pattern = new RegExp(
-    `${leftBoundary}${escapeRegExp(lowerKeyword)}${rightBoundary}`,
-    'u',
-  );
-  return pattern.test(lowerText);
+  if (!keyword) return false;
+  return matchMutedWordLower(text.toLowerCase(), keyword, wholeWord);
 }
 
 /**
@@ -408,6 +500,7 @@ export function matchPostMutedWordRules(params: {
 
   const lowerTags =
     tags.length > 0 ? new Set(tags.map((tag) => tag.toLowerCase())) : null;
+  let lowerContent: string | null = null;
   const matches: PostFilterMatch[] = [];
 
   for (const rule of rules) {
@@ -420,9 +513,17 @@ export function matchPostMutedWordRules(params: {
       continue;
     }
 
-    const contentMatched =
-      (rule.target === 'content' || rule.target === 'both') &&
-      matchMutedWord(content, rule.keyword, rule.wholeWord);
+    let contentMatched = false;
+    if (rule.target === 'content' || rule.target === 'both') {
+      if (lowerContent === null) {
+        lowerContent = content.toLowerCase();
+      }
+      contentMatched = matchMutedWordLower(
+        lowerContent,
+        rule.keyword,
+        rule.wholeWord,
+      );
+    }
     const tagMatched =
       !contentMatched &&
       (rule.target === 'tag' || rule.target === 'both') &&
@@ -838,15 +939,29 @@ export async function shouldSuppressNotificationByMutedWords(
       tag_matched: number;
     }>();
 
+  let lowerContentPreview: string | null = null;
+  let cachedPostContent: string | null = null;
+  let lowerPostContent = '';
+
   for (const row of res.results ?? []) {
     if (row.tag_matched || !row.whole_word) {
       return true;
     }
-    if (
-      matchMutedWord(contentPreview, row.keyword, true) ||
-      matchMutedWord(row.post_content ?? '', row.keyword, true)
-    ) {
+    if (lowerContentPreview === null) {
+      lowerContentPreview = contentPreview.toLowerCase();
+    }
+    if (matchMutedWordLower(lowerContentPreview, row.keyword, true)) {
       return true;
+    }
+    const postContent = row.post_content ?? '';
+    if (postContent) {
+      if (cachedPostContent !== postContent) {
+        cachedPostContent = postContent;
+        lowerPostContent = postContent.toLowerCase();
+      }
+      if (matchMutedWordLower(lowerPostContent, row.keyword, true)) {
+        return true;
+      }
     }
   }
 

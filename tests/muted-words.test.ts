@@ -20,8 +20,16 @@ import {
   createOrUpdateNotificationsBatch,
 } from '../src/lib/notifications';
 import {
+  clearMutedWordCache,
+  getMutedWordCacheStats,
+  MAX_MUTED_WORD_LENGTH,
   MAX_MUTED_WORDS_PER_USER,
+  MUTED_WORD_CACHE_MAX_ENTRIES,
+  type MutedWordRule,
   matchMutedWord,
+  matchMutedWordLower,
+  matchPostMutedWordRules,
+  needsUnicodeWordBoundaryCheck,
   shouldSuppressNotificationByMutedWords,
 } from '../src/lib/safety';
 import { authRoutes } from '../src/routes/auth';
@@ -2804,5 +2812,206 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
         .bind(viewerId)
         .run();
     }
+  });
+
+  it('caches boundary metadata and compiled whole-word regexes with bounded LRU eviction and preserves Unicode/multi-rule semantics', () => {
+    clearMutedWordCache();
+    assert.deepEqual(getMutedWordCacheStats(), {
+      size: 0,
+      maxEntries: MUTED_WORD_CACHE_MAX_ENTRIES,
+      compiledRegexCount: 0,
+    });
+
+    // 1. Empty keyword returns false and never pollutes cache
+    assert.equal(needsUnicodeWordBoundaryCheck(''), false);
+    assert.equal(matchMutedWord('anything', '', true), false);
+    assert.equal(matchMutedWord('anything', '', false), false);
+    assert.equal(matchMutedWordLower('anything', '', true), false);
+    assert.equal(getMutedWordCacheStats().size, 0);
+
+    // 2. needsUnicodeWordBoundaryCheck populates cache entry without compiling regex
+    assert.equal(needsUnicodeWordBoundaryCheck('cat'), false);
+    assert.equal(needsUnicodeWordBoundaryCheck('CAT'), false);
+    assert.equal(needsUnicodeWordBoundaryCheck('café'), true);
+    assert.equal(needsUnicodeWordBoundaryCheck('CAFÉ'), true);
+    assert.equal(needsUnicodeWordBoundaryCheck('c++'), false);
+    assert.deepEqual(getMutedWordCacheStats(), {
+      size: 3,
+      maxEntries: MUTED_WORD_CACHE_MAX_ENTRIES,
+      compiledRegexCount: 0,
+    });
+
+    // 3. Substring match (wholeWord=false) and non-matching precheck do not compile regex
+    assert.equal(matchMutedWord('concatenate', 'cat', false), true);
+    assert.equal(matchMutedWord('no match here', 'cat', true), false);
+    assert.equal(getMutedWordCacheStats().compiledRegexCount, 0);
+
+    // 4. Whole-word match lazily compiles stateless regex and reuses across repeated calls & case variants
+    assert.equal(matchMutedWord('the cat sat', 'cat', true), true);
+    assert.equal(matchMutedWord('the CAT sat', 'CAT', true), true);
+    assert.equal(matchMutedWord('concatenate', 'cat', true), false);
+    assert.equal(matchMutedWord('visit café!', 'CAFÉ', true), true);
+    assert.equal(matchMutedWord('visit cafés!', 'café', true), false);
+    assert.deepEqual(getMutedWordCacheStats(), {
+      size: 3,
+      maxEntries: MUTED_WORD_CACHE_MAX_ENTRIES,
+      compiledRegexCount: 2,
+    });
+
+    // Repeated calls on identical/different texts remain stateless (no g/y lastIndex drift)
+    for (let i = 0; i < 5; i += 1) {
+      assert.equal(matchMutedWord('hello cat world', 'cat', true), true);
+      assert.equal(matchMutedWord('hello cats world', 'cat', true), false);
+      assert.equal(matchMutedWordLower('聊聊ai模型', 'AI', true), true);
+      assert.equal(matchMutedWordLower('聊聊air模型', 'AI', true), false);
+    }
+
+    // 5. Regex metacharacters, CJK+Latin mixed text, and surrogate pairs (emoji & CJK Extension B)
+    assert.equal(matchMutedWord('learn c++ now', 'c++', true), true);
+    assert.equal(matchMutedWord('abcc++', 'c++', true), false);
+    assert.equal(matchMutedWord('value (a*b[1]) ok', 'a*b[1]', true), true);
+    assert.equal(matchMutedWord('value za*b[1] ok', 'a*b[1]', true), false);
+
+    // Surrogate-pair emoji (non-word symbol -> no boundary constraint on emoji side)
+    assert.equal(needsUnicodeWordBoundaryCheck('🔥'), false);
+    assert.equal(matchMutedWord('hot🔥sale', '🔥', true), true);
+    assert.equal(needsUnicodeWordBoundaryCheck('🔥ai'), false);
+    assert.equal(matchMutedWord('wow🔥ai!', '🔥ai', true), true);
+    assert.equal(matchMutedWord('wow🔥air!', '🔥ai', true), false);
+
+    // Surrogate-pair CJK Extension B character (U+20000 '𠀀', Unicode letter \p{L})
+    assert.equal(needsUnicodeWordBoundaryCheck('𠀀'), true);
+    assert.equal(matchMutedWord('a 𠀀 b', '𠀀', true), true);
+    assert.equal(matchMutedWord('a 𠀀字 b', '𠀀', true), false);
+    assert.equal(matchMutedWord('a 字𠀀 b', '𠀀', true), false);
+
+    // 6. Oversized keywords (> MAX_MUTED_WORD_LENGTH * 2) skip cache while matching accurately
+    const sizeBeforeOversized = getMutedWordCacheStats().size;
+    const oversizedAscii = 'a'.repeat(MAX_MUTED_WORD_LENGTH * 2 + 1);
+    assert.equal(needsUnicodeWordBoundaryCheck(oversizedAscii), false);
+    assert.equal(
+      matchMutedWord(`prefix ${oversizedAscii} suffix`, oversizedAscii, true),
+      true,
+    );
+    assert.equal(
+      matchMutedWord(`prefix${oversizedAscii}suffix`, oversizedAscii, true),
+      false,
+    );
+    assert.equal(getMutedWordCacheStats().size, sizeBeforeOversized);
+
+    const oversizedUnicode = `é${'a'.repeat(MAX_MUTED_WORD_LENGTH * 2)}`;
+    assert.equal(needsUnicodeWordBoundaryCheck(oversizedUnicode), true);
+    assert.equal(
+      matchMutedWord(`!${oversizedUnicode}!`, oversizedUnicode, true),
+      true,
+    );
+    assert.equal(
+      matchMutedWord(`a${oversizedUnicode}!`, oversizedUnicode, true),
+      false,
+    );
+    assert.equal(getMutedWordCacheStats().size, sizeBeforeOversized);
+
+    // 7. Bounded LRU capacity eviction at MUTED_WORD_CACHE_MAX_ENTRIES
+    clearMutedWordCache();
+    for (let i = 0; i < MUTED_WORD_CACHE_MAX_ENTRIES; i += 1) {
+      const kw = `kw_${i}`;
+      assert.equal(matchMutedWord(`text ${kw} end`, kw, true), true);
+    }
+    assert.equal(getMutedWordCacheStats().size, MUTED_WORD_CACHE_MAX_ENTRIES);
+    assert.equal(
+      getMutedWordCacheStats().compiledRegexCount,
+      MUTED_WORD_CACHE_MAX_ENTRIES,
+    );
+
+    // Touch kw_0 so it becomes most-recently-used before adding one more keyword
+    assert.equal(matchMutedWord('text kw_0 end', 'kw_0', true), true);
+    assert.equal(
+      matchMutedWord('text kw_overflow end', 'kw_overflow', true),
+      true,
+    );
+    assert.equal(getMutedWordCacheStats().size, MUTED_WORD_CACHE_MAX_ENTRIES);
+
+    // Inserting many more keywords keeps cache strictly bounded and results accurate
+    for (let i = 0; i < 64; i += 1) {
+      const kw = `extra_${i}`;
+      assert.equal(matchMutedWord(`hello ${kw}!`, kw, true), true);
+      assert.equal(matchMutedWord(`hello ${kw}x!`, kw, true), false);
+    }
+    assert.equal(getMutedWordCacheStats().size, MUTED_WORD_CACHE_MAX_ENTRIES);
+
+    // 8. matchPostMutedWordRules multi-rule consistency with hoisted lowercasing
+    const makeRule = (
+      overrides: Partial<MutedWordRule> & { id: string; keyword: string },
+    ): MutedWordRule => ({
+      target: 'content',
+      actorScope: 'all',
+      action: 'warn',
+      contexts: ['home', 'discover', 'profile', 'notifications'],
+      muteNotifications: true,
+      wholeWord: true,
+      expiresAt: null,
+      createdAt: '2026-01-01T00:00:00Z',
+      ...overrides,
+    });
+
+    const multiRules: MutedWordRule[] = [
+      makeRule({ id: 'r_cat', keyword: 'cat', wholeWord: true }),
+      makeRule({ id: 'r_ai', keyword: 'ai', wholeWord: true }),
+      makeRule({ id: 'r_cafe', keyword: 'café', wholeWord: true }),
+      makeRule({ id: 'r_cpp', keyword: 'c++', wholeWord: true }),
+      makeRule({ id: 'r_sub', keyword: 'spoiler', wholeWord: false }),
+      makeRule({
+        id: 'r_tag',
+        keyword: 'news',
+        target: 'tag',
+        wholeWord: true,
+      }),
+      makeRule({
+        id: 'r_excl_follow',
+        keyword: 'café',
+        actorScope: 'exclude_following',
+      }),
+      makeRule({
+        id: 'r_wrong_ctx',
+        keyword: 'ai',
+        contexts: ['profile'],
+      }),
+      makeRule({
+        id: 'r_hide',
+        keyword: 'ai',
+        action: 'hide',
+      }),
+    ];
+
+    const matched = matchPostMutedWordRules({
+      rules: multiRules,
+      viewerId: 'viewer_1',
+      authorId: 'author_1',
+      content: 'Concatenate 聊聊AI模型 at CAFÉ using C++ (SPOILERALERT)',
+      tags: ['NEWS', 'Tech'],
+      followedAuthorIds: new Set(['author_1']),
+      context: 'home',
+      action: 'warn',
+    });
+
+    assert.deepEqual(
+      matched.map((m) => m.ruleId),
+      ['r_ai', 'r_cafe', 'r_cpp', 'r_sub', 'r_tag'],
+    );
+
+    // Self-authored post is always exempt
+    assert.deepEqual(
+      matchPostMutedWordRules({
+        rules: multiRules,
+        viewerId: 'author_1',
+        authorId: 'author_1',
+        content: 'AI CAFÉ C++',
+        tags: ['news'],
+        followedAuthorIds: new Set(),
+        context: 'home',
+        action: 'warn',
+      }),
+      [],
+    );
   });
 });

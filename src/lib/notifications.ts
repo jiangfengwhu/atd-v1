@@ -34,7 +34,7 @@ import {
   type ModerationListGateRow,
   type ModerationListSafetyGate,
   mapModerationListGateRow,
-  matchMutedWord,
+  matchMutedWordLower,
   shouldSuppressNotificationByMutedWords,
 } from './safety';
 import {
@@ -2791,18 +2791,32 @@ function collectBatchPushTargets(
       post_content?: string | null;
       tag_matched?: number;
     }>;
+    let lowerContentPreview: string | null = null;
+    let cachedPostContent: string | null = null;
+    let lowerPostContent = '';
     for (const row of mwRows) {
-      if (!row.user_id) continue;
+      if (!row.user_id || mutedWordSuppressedIds.has(row.user_id)) continue;
       if (row.tag_matched || !row.whole_word) {
         mutedWordSuppressedIds.add(row.user_id);
         continue;
       }
-      if (
-        row.keyword &&
-        (matchMutedWord(contentPreview, row.keyword, true) ||
-          matchMutedWord(row.post_content ?? '', row.keyword, true))
-      ) {
+      if (!row.keyword) continue;
+      if (lowerContentPreview === null) {
+        lowerContentPreview = contentPreview.toLowerCase();
+      }
+      if (matchMutedWordLower(lowerContentPreview, row.keyword, true)) {
         mutedWordSuppressedIds.add(row.user_id);
+        continue;
+      }
+      const postContent = row.post_content ?? '';
+      if (postContent) {
+        if (cachedPostContent !== postContent) {
+          cachedPostContent = postContent;
+          lowerPostContent = postContent.toLowerCase();
+        }
+        if (matchMutedWordLower(lowerPostContent, row.keyword, true)) {
+          mutedWordSuppressedIds.add(row.user_id);
+        }
       }
     }
   }
