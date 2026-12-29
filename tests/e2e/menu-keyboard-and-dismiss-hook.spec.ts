@@ -144,13 +144,13 @@ test.describe('菜单键盘导航迁移与浮层轻量关闭 Hook 验收', () =>
     await page.goto('/');
 
     const ownCard = page
-      .locator('article[role="button"]')
+      .locator('article[data-post-id]')
       .filter({ hasText: ownMarker })
       .first();
     await expect(ownCard).toBeVisible({ timeout: 15000 });
 
     const otherCard = page
-      .locator('article[role="button"]')
+      .locator('article[data-post-id]')
       .filter({ hasText: otherMarker })
       .first();
     await expect(otherCard).toBeVisible({ timeout: 15000 });

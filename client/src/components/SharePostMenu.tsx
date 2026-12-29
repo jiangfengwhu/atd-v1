@@ -264,7 +264,7 @@ export function SharePostMenu({
         className={cn(
           triggerVariant === 'detail'
             ? 'inline-flex h-8 items-center gap-1 rounded-full border border-line-strong bg-surface px-2.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary'
-            : 'inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
+            : 'relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
           copied
             ? triggerVariant === 'detail'
               ? 'border-success-border bg-success-bg text-success-fg'

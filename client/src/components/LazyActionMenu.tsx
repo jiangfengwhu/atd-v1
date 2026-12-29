@@ -181,7 +181,7 @@ export function LazySharePostMenu(props: LazySharePostMenuProps) {
   const buttonClassName = cn(
     triggerVariant === 'detail'
       ? 'inline-flex h-8 items-center gap-1 rounded-full border border-line-strong bg-surface px-2.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary'
-      : 'inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-info-bg hover:text-info-fg',
+      : 'relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-info-bg hover:text-info-fg',
   );
   const iconClassName = triggerVariant === 'detail' ? 'h-3.5 w-3.5' : 'h-4 w-4';
 

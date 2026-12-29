@@ -5207,6 +5207,7 @@ export function PostDetailView({
                             size="sm"
                             variant="outline"
                             onClick={() => handleToggleBookmark(post.id)}
+                            aria-pressed={Boolean(post.bookmarkedByMe)}
                             aria-label={
                               post.bookmarkedByMe ? '取消收藏' : '收藏'
                             }
