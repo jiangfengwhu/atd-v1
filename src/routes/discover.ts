@@ -1,14 +1,16 @@
 import { type Context, Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import {
-  getLowerTopicIndexabilityThreshold,
-  isIndexableTopic,
   resolveTopicIndexabilityThresholds,
   type TopicIndexabilityThresholds,
 } from '../../shared/topic-taxonomy';
 import { USER_SESSION_COOKIE, USER_SESSION_VAULT_COOKIE } from '../lib/cookies';
 import { TOPICS_INDEX_SEO_PAGE_SIZE } from '../lib/edge-seo';
 import { withPublicApiCache } from '../lib/public-api-cache';
+import {
+  getIndexableTopicThresholdBindParams,
+  INDEXABLE_TOPIC_STATS_FROM_WHERE,
+} from '../lib/topic-indexability-sql';
 import type { AppEnv } from '../types';
 import { getSessionFollowedTags, getSessionUser } from './auth';
 
@@ -502,7 +504,7 @@ function getCachedTopicsDirectoryResponse(
   limit: number,
   thresholds: TopicIndexabilityThresholds,
 ): Promise<Response> {
-  const lowerThreshold = getLowerTopicIndexabilityThreshold(thresholds);
+  const thresholdParams = getIndexableTopicThresholdBindParams(thresholds);
   return withPublicApiCache(
     c,
     {
@@ -521,24 +523,27 @@ function getCachedTopicsDirectoryResponse(
     },
     async () => {
       const offset = (page - 1) * limit;
-      const rowsRes = await c.env.DB.prepare(
-        `SELECT tag, posts_count, heat_score
-         FROM topic_stats
-         WHERE posts_count >= ? AND TRIM(tag) != ''
-         ORDER BY heat_score DESC, posts_count DESC, tag ASC`,
-      )
-        .bind(lowerThreshold)
-        .all<TopicAggregateRow>();
+      const [countRes, rowsRes] = await c.env.DB.batch([
+        c.env.DB.prepare(
+          `SELECT COUNT(*) AS cnt
+           ${INDEXABLE_TOPIC_STATS_FROM_WHERE}`,
+        ).bind(...thresholdParams),
+        c.env.DB.prepare(
+          `SELECT ts.tag, ts.posts_count, ts.heat_score
+           ${INDEXABLE_TOPIC_STATS_FROM_WHERE}
+           ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC
+           LIMIT ? OFFSET ?`,
+        ).bind(...thresholdParams, limit, offset),
+      ]);
 
-      const indexableRows = (rowsRes?.results ?? []).filter((row) =>
-        isIndexableTopic(row.tag, Number(row.posts_count ?? 0), thresholds),
+      const total = Number(
+        (countRes?.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0,
       );
-      const total = indexableRows.length;
       const totalPages = Math.max(1, Math.ceil(total / limit));
       const isOutOfRange = page > 1 && page > totalPages;
       const rows = isOutOfRange
         ? []
-        : indexableRows.slice(offset, offset + limit);
+        : ((rowsRes?.results ?? []) as TopicAggregateRow[]);
       const topics: BaseDiscoverTopic[] = rows.map((r) => ({
         tag: r.tag,
         postsCount: Number(r.posts_count ?? 0),

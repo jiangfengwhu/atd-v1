@@ -2,7 +2,6 @@ import type { Context, MiddlewareHandler } from 'hono';
 import { Hono } from 'hono';
 import { extractPostHeadline } from '../../shared/post-headline';
 import {
-  CANONICAL_PILLAR_TOPICS,
   isIndexableTopic,
   MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
   MIN_INDEXABLE_TOPIC_POSTS,
@@ -22,6 +21,10 @@ import {
   matchesIfNoneMatch,
   withPublicEdgeCache,
 } from '../lib/public-edge-cache';
+import {
+  getIndexableTopicThresholdBindParams,
+  INDEXABLE_TOPICS_FROM_WHERE,
+} from '../lib/topic-indexability-sql';
 import { MAX_HASHTAG_LENGTH } from '../lib/validation';
 import type { AppEnv } from '../types';
 
@@ -852,35 +855,6 @@ WHERE u.status = 'active'
     WHERE p.author_id = u.id AND p.visibility = 'public'
   )`;
 
-const CANONICAL_PILLAR_TOPICS_SQL_LIST = CANONICAL_PILLAR_TOPICS.map(
-  (topic) => `'${topic.toLowerCase().replaceAll("'", "''")}'`,
-).join(', ');
-
-const INDEXABLE_TOPIC_THRESHOLD_PREDICATE =
-  CANONICAL_PILLAR_TOPICS_SQL_LIST.length > 0
-    ? `ts.posts_count >= CASE
-    WHEN LOWER(TRIM(LTRIM(TRIM(ts.tag), '#'))) IN (${CANONICAL_PILLAR_TOPICS_SQL_LIST}) THEN ?
-    ELSE ?
-  END`
-    : 'ts.posts_count >= CASE WHEN 0 = 1 THEN ? ELSE ? END';
-
-const INDEXABLE_TOPICS_FROM_WHERE = `FROM topic_stats ts
-WHERE ts.posts_count > 0
-  AND TRIM(ts.tag) != ''
-  AND TRIM(LTRIM(TRIM(ts.tag), '#')) != ''
-  AND ${INDEXABLE_TOPIC_THRESHOLD_PREDICATE}
-  AND EXISTS (
-    SELECT 1
-    FROM post_tags pt
-    CROSS JOIN posts p ON p.id = pt.post_id
-    CROSS JOIN users u ON u.id = p.author_id
-    WHERE pt.tag = ts.tag
-      AND p.visibility = 'public'
-      AND u.status = 'active'
-      AND u.noindex = 0
-      AND u.hide_from_logged_out = 0
-  )`;
-
 const INDEXABLE_STARTER_PACKS_FROM_WHERE = `FROM starter_packs sp
 CROSS JOIN users u ON u.id = sp.owner_id
 WHERE u.status = 'active'
@@ -924,7 +898,7 @@ async function handleTopicsShard(
           ${INDEXABLE_TOPICS_FROM_WHERE}
           ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC
           LIMIT ? OFFSET ?`,
-    params: [thresholds.pillarMinPosts, thresholds.nonPillarMinPosts],
+    params: getIndexableTopicThresholdBindParams(thresholds),
     mapRow(topic, origin) {
       const tag = topic.tag?.trim();
       if (!tag) {
@@ -1109,7 +1083,7 @@ function buildSitemapLastmodStatements(
         `SELECT COUNT(*) AS total, MAX(ts.updated_at) AS latest_lastmod
          ${INDEXABLE_TOPICS_FROM_WHERE}`,
       )
-      .bind(thresholds.pillarMinPosts, thresholds.nonPillarMinPosts),
+      .bind(...getIndexableTopicThresholdBindParams(thresholds)),
     db.prepare(
       `SELECT MAX(sp.updated_at) AS latest_lastmod
        ${INDEXABLE_STARTER_PACKS_FROM_WHERE}`,
