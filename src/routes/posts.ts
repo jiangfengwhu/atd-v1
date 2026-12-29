@@ -203,7 +203,10 @@ import {
   serializeMutedWordRow,
 } from '../lib/safety';
 import { parsePostSearchQuery } from '../lib/search-query';
-import { GUEST_VISIBLE_USER_CLAUSE } from '../lib/user-visibility';
+import {
+  GUEST_VISIBLE_USER_CLAUSE,
+  type UserVisibilityTableAlias,
+} from '../lib/user-visibility';
 import {
   isValidImageUrl,
   mergePostTags,
@@ -1062,6 +1065,132 @@ async function finalizePostCommentPage({
     comments,
     commentPagination,
   };
+}
+
+interface PostVisibilityGateRow {
+  id: string;
+  author_id: string;
+  visibility?: string | null;
+  author_hide_from_logged_out?: number | null;
+}
+
+function preparePostVisibilityGateStatement(
+  db: D1Database,
+  postId: string,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `SELECT p.id, p.author_id, p.visibility, COALESCE(u.hide_from_logged_out, 0) AS author_hide_from_logged_out
+     FROM posts p
+     LEFT JOIN users u ON u.id = p.author_id
+     WHERE p.id = ?
+     LIMIT 1`,
+    )
+    .bind(postId);
+}
+
+async function enforcePostCommentsVisibilityGate(
+  c: Context<AppEnv>,
+  {
+    postId,
+    postRow,
+    viewerId,
+  }: {
+    postId: string;
+    postRow: PostVisibilityGateRow | undefined;
+    viewerId?: string | null;
+  },
+): Promise<Response | null> {
+  if (!postRow) {
+    return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (!viewerId && postRow.author_hide_from_logged_out) {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
+    return c.json(
+      {
+        error: '该动态仅登录用户可见，请登录后查看',
+        requiresAuth: true,
+        restrictedForLoggedOut: true,
+      },
+      403,
+    );
+  }
+
+  const postVisibility = normalizePostVisibility(postRow.visibility);
+  if (postVisibility === 'followers') {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: postRow.author_id,
+      visibility: postVisibility,
+      viewerId: viewerId ?? null,
+    });
+    if (!canView) {
+      c.header('Vary', 'Cookie');
+      c.header('Cache-Control', 'private, no-store');
+      return c.json({ error: '帖子不存在' }, 404);
+    }
+  }
+  if (postVisibility !== 'public') {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
+  }
+
+  return null;
+}
+
+function buildCommentEntitySafetyFilter({
+  tableAlias,
+  userAlias,
+  userId,
+  nowIso,
+  viewerHasActiveMutedWords,
+  moderationListGate,
+}: {
+  tableAlias: string;
+  userAlias: UserVisibilityTableAlias;
+  userId?: string | null;
+  nowIso: string;
+  viewerHasActiveMutedWords: boolean;
+  moderationListGate?: ModerationListSafetyGate;
+}): {
+  sql: string;
+  params: string[];
+} {
+  const safety = userId
+    ? buildAuthorVisibilityFilter(
+        `${tableAlias}.author_id`,
+        userId,
+        nowIso,
+        moderationListGate,
+      )
+    : {
+        clauses: [GUEST_VISIBLE_USER_CLAUSE(userAlias)],
+        params: [],
+      };
+  if (safety && userId && viewerHasActiveMutedWords) {
+    const mutedWords = buildCommentMutedWordsFilter(tableAlias, userId, nowIso);
+    safety.clauses.push(...mutedWords.clauses);
+    safety.params.push(...mutedWords.params);
+  }
+  return {
+    sql:
+      safety.clauses.length > 0 ? ` AND ${safety.clauses.join(' AND ')}` : '',
+    params: safety.params,
+  };
+}
+
+function commentContextNotFoundResponse(
+  c: Context<AppEnv>,
+  commentId: string,
+): Response {
+  return c.json({
+    status: 'not_found' satisfies CommentContextStatus,
+    comment: null,
+    targetCommentId: commentId,
+    parentCommentId: null,
+  });
 }
 
 const PUBLIC_POST_COUNT_CACHE_TTL_MS = 15_000;
@@ -4132,13 +4261,7 @@ postRoutes.get('/:id/comments', async (c) => {
     }
   }
 
-  const postExistsStmt = c.env.DB.prepare(
-    `SELECT p.id, p.author_id, p.visibility, COALESCE(u.hide_from_logged_out, 0) AS author_hide_from_logged_out
-     FROM posts p
-     LEFT JOIN users u ON u.id = p.author_id
-     WHERE p.id = ?
-     LIMIT 1`,
-  ).bind(postId);
+  const postExistsStmt = preparePostVisibilityGateStatement(c.env.DB, postId);
   const { commentsStmt, totalCommentsStmt } = buildTopLevelCommentStatements({
     db: c.env.DB,
     postId,
@@ -4158,48 +4281,13 @@ postRoutes.get('/:id/comments', async (c) => {
     totalCommentsStmt,
   ]);
 
-  const postExistsRow = postExistsRes.results?.[0] as
-    | {
-        id: string;
-        author_id: string;
-        visibility?: string | null;
-        author_hide_from_logged_out?: number | null;
-      }
-    | undefined;
-  if (!postExistsRow) {
-    return c.json({ error: '帖子不存在' }, 404);
-  }
-
-  if (!user && postExistsRow.author_hide_from_logged_out) {
-    c.header('Vary', 'Cookie');
-    c.header('Cache-Control', 'private, no-store');
-    return c.json(
-      {
-        error: '该动态仅登录用户可见，请登录后查看',
-        requiresAuth: true,
-        restrictedForLoggedOut: true,
-      },
-      403,
-    );
-  }
-
-  const postVisibility = normalizePostVisibility(postExistsRow.visibility);
-  if (postVisibility === 'followers') {
-    const canView = await checkPostViewAccess(c.env.DB, {
-      postId,
-      postAuthorId: postExistsRow.author_id,
-      visibility: postVisibility,
-      viewerId: user?.id ?? null,
-    });
-    if (!canView) {
-      c.header('Vary', 'Cookie');
-      c.header('Cache-Control', 'private, no-store');
-      return c.json({ error: '帖子不存在' }, 404);
-    }
-  }
-  if (postVisibility !== 'public') {
-    c.header('Vary', 'Cookie');
-    c.header('Cache-Control', 'private, no-store');
+  const visibilityGateResponse = await enforcePostCommentsVisibilityGate(c, {
+    postId,
+    postRow: postExistsRes.results?.[0] as PostVisibilityGateRow | undefined,
+    viewerId: user?.id,
+  });
+  if (visibilityGateResponse) {
+    return visibilityGateResponse;
   }
 
   const commentPage = await finalizePostCommentPage({
@@ -4230,58 +4318,29 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
     moderationListGate,
   } = await getSessionUserForFeed(c, nowIso);
 
-  const commentSafety = user
-    ? buildAuthorVisibilityFilter(
-        'c.author_id',
-        user.id,
-        nowIso,
-        moderationListGate,
-      )
-    : {
-        clauses: [GUEST_VISIBLE_USER_CLAUSE('u')],
-        params: [],
-      };
-  if (commentSafety && user && viewerHasActiveMutedWords) {
-    const mutedWords = buildCommentMutedWordsFilter('c', user.id, nowIso);
-    commentSafety.clauses.push(...mutedWords.clauses);
-    commentSafety.params.push(...mutedWords.params);
-  }
-  const commentSafetySql = commentSafety
-    ? ` AND ${commentSafety.clauses.join(' AND ')}`
-    : '';
-  const commentSafetyParams = commentSafety ? commentSafety.params : [];
-
-  const replySafety = user
-    ? buildAuthorVisibilityFilter(
-        'r.author_id',
-        user.id,
-        nowIso,
-        moderationListGate,
-      )
-    : {
-        clauses: [GUEST_VISIBLE_USER_CLAUSE('ru')],
-        params: [],
-      };
-  if (replySafety && user && viewerHasActiveMutedWords) {
-    const mutedWords = buildCommentMutedWordsFilter('r', user.id, nowIso);
-    replySafety.clauses.push(...mutedWords.clauses);
-    replySafety.params.push(...mutedWords.params);
-  }
-  const replySafetySql = replySafety
-    ? ` AND ${replySafety.clauses.join(' AND ')}`
-    : '';
-  const replySafetyParams = replySafety ? replySafety.params : [];
+  const { sql: commentSafetySql, params: commentSafetyParams } =
+    buildCommentEntitySafetyFilter({
+      tableAlias: 'c',
+      userAlias: 'u',
+      userId: user?.id,
+      nowIso,
+      viewerHasActiveMutedWords,
+      moderationListGate,
+    });
+  const { sql: replySafetySql, params: replySafetyParams } =
+    buildCommentEntitySafetyFilter({
+      tableAlias: 'r',
+      userAlias: 'ru',
+      userId: user?.id,
+      nowIso,
+      viewerHasActiveMutedWords,
+      moderationListGate,
+    });
   const replyAuthorJoinSql = user
     ? ''
     : '\n     JOIN users ru ON ru.id = r.author_id';
 
-  const postExistsStmt = c.env.DB.prepare(
-    `SELECT p.id, p.author_id, p.visibility, COALESCE(u.hide_from_logged_out, 0) AS author_hide_from_logged_out
-     FROM posts p
-     LEFT JOIN users u ON u.id = p.author_id
-     WHERE p.id = ?
-     LIMIT 1`,
-  ).bind(postId);
+  const postExistsStmt = preparePostVisibilityGateStatement(c.env.DB, postId);
 
   const topCommentStmt = c.env.DB.prepare(
     `SELECT c.id, c.post_id, c.content, c.images_json, c.created_at, c.edited_at,
@@ -4327,48 +4386,13 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
     replyParentStmt,
   ]);
 
-  const postExistsRow = postExistsRes.results?.[0] as
-    | {
-        id: string;
-        author_id: string;
-        visibility?: string | null;
-        author_hide_from_logged_out?: number | null;
-      }
-    | undefined;
-  if (!postExistsRow) {
-    return c.json({ error: '帖子不存在' }, 404);
-  }
-
-  if (!user && postExistsRow.author_hide_from_logged_out) {
-    c.header('Vary', 'Cookie');
-    c.header('Cache-Control', 'private, no-store');
-    return c.json(
-      {
-        error: '该动态仅登录用户可见，请登录后查看',
-        requiresAuth: true,
-        restrictedForLoggedOut: true,
-      },
-      403,
-    );
-  }
-
-  const postVisibility = normalizePostVisibility(postExistsRow.visibility);
-  if (postVisibility === 'followers') {
-    const canView = await checkPostViewAccess(c.env.DB, {
-      postId,
-      postAuthorId: postExistsRow.author_id,
-      visibility: postVisibility,
-      viewerId: user?.id ?? null,
-    });
-    if (!canView) {
-      c.header('Vary', 'Cookie');
-      c.header('Cache-Control', 'private, no-store');
-      return c.json({ error: '帖子不存在' }, 404);
-    }
-  }
-  if (postVisibility !== 'public') {
-    c.header('Vary', 'Cookie');
-    c.header('Cache-Control', 'private, no-store');
+  const visibilityGateResponse = await enforcePostCommentsVisibilityGate(c, {
+    postId,
+    postRow: postExistsRes.results?.[0] as PostVisibilityGateRow | undefined,
+    viewerId: user?.id,
+  });
+  if (visibilityGateResponse) {
+    return visibilityGateResponse;
   }
 
   const topCommentRow = topCommentRes.results?.[0] as CommentRow | undefined;
@@ -4378,12 +4402,7 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
 
   const matchedTopLevelRow = topCommentRow ?? replyParentRow ?? null;
   if (!matchedTopLevelRow) {
-    return c.json({
-      status: 'not_found' satisfies CommentContextStatus,
-      comment: null,
-      targetCommentId: commentId,
-      parentCommentId: null,
-    });
+    return commentContextNotFoundResponse(c, commentId);
   }
 
   const [hydratedComment] = await hydrateCommentPage(
@@ -4399,12 +4418,7 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
   );
 
   if (!hydratedComment) {
-    return c.json({
-      status: 'not_found' satisfies CommentContextStatus,
-      comment: null,
-      targetCommentId: commentId,
-      parentCommentId: null,
-    });
+    return commentContextNotFoundResponse(c, commentId);
   }
 
   let status: CommentContextStatus;
@@ -4417,12 +4431,7 @@ postRoutes.get('/:id/comments/:commentId/context', async (c) => {
       (rp) => rp.id === commentId,
     );
     if (!matchedReply) {
-      return c.json({
-        status: 'not_found' satisfies CommentContextStatus,
-        comment: null,
-        targetCommentId: commentId,
-        parentCommentId: null,
-      });
+      return commentContextNotFoundResponse(c, commentId);
     }
     if (hydratedComment.hiddenByAuthor) {
       status = 'hidden_top_level';
