@@ -1,3 +1,4 @@
+import type { PostLanguageCode } from '@shared/languages';
 import {
   ArrowLeft,
   ArrowRight,
@@ -5,15 +6,12 @@ import {
   ChevronRight,
   FileText,
   Hash,
-  Heart,
   Info,
   List,
   Loader2,
-  MessageCircle,
   Package,
   Plus,
   RefreshCw,
-  Repeat2,
   Search,
   Sparkles,
   Users,
@@ -28,15 +26,32 @@ import {
 } from '@/components/FeedSearchBox';
 import { FollowActionButton } from '@/components/FollowActionButton';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import { PostCard } from '@/components/PostCard';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import type { ShowToastFn } from '@/components/ui/toast';
-import type { PostItem, UserListItem, UserStarterPackItem } from '@/lib/api';
+import {
+  computeOptimisticPostToggle,
+  type PostSyncState,
+  type ShareSyncState,
+  usePostActions,
+} from '@/hooks/usePostActions';
+import type {
+  PollSummary,
+  PostItem,
+  ShareChannel,
+  UserListItem,
+  UserProfile,
+  UserStarterPackItem,
+} from '@/lib/api';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
 import { subscribeUserList, unsubscribeUserList } from '@/lib/feedApi';
 import {
+  buildPostCardAuthorAndSafetyProps,
+  type PostCardAuthorAndSafetyCallbacks,
+} from '@/lib/postCardActions';
+import {
   buildCuratedListHref,
-  buildPostHref,
   buildStarterPackHref,
   buildTopicHref,
   buildUserHref,
@@ -44,6 +59,13 @@ import {
   handleClientNavigation,
   type SearchTab,
 } from '@/lib/routes';
+import {
+  isBulkSafetyImportAction,
+  isModerationListSafetyAction,
+  isMutedWordSafetyAction,
+  isThreadMuteSafetyAction,
+  useSafetySync,
+} from '@/lib/safetySync';
 import {
   searchAllEntities,
   searchSingleEntity,
@@ -85,7 +107,15 @@ const TAB_META: ReadonlyArray<{
 const SINGLE_TAB_PAGE_SIZE = 20;
 const ALL_TAB_PREVIEW_LIMIT = 5;
 
-export interface SearchResultsViewProps {
+export interface DeletedPostSyncState {
+  postId: string;
+  seq: number;
+}
+
+const NOOP_TOGGLE_LIKE = () => {};
+
+export interface SearchResultsViewProps
+  extends PostCardAuthorAndSafetyCallbacks {
   query: string;
   activeTab: SearchTab;
   authorFilter: string;
@@ -98,7 +128,15 @@ export interface SearchResultsViewProps {
   domainFilter?: string;
   sort: FeedSort;
   isAuthenticated: boolean;
+  currentUser?: UserProfile | null;
   currentUserId: string | null;
+  preferredLanguages?: readonly PostLanguageCode[];
+  currentUserPinnedCount?: number;
+  hiddenPostIds?: ReadonlySet<string>;
+  pendingHidePostIds?: ReadonlySet<string>;
+  shareSync?: ShareSyncState | null;
+  postSync?: PostSyncState | null;
+  deletedPostSync?: DeletedPostSyncState | null;
   authRevision: number;
   isCurrentSearchSaved: boolean;
   saveCurrentSearchDisabled: boolean;
@@ -124,6 +162,36 @@ export interface SearchResultsViewProps {
   onResetAllFilters: () => void;
   onBackToFeed: () => void;
   onOpenPost: (postId: string) => void;
+  onReplyPost?: (post: PostItem) => void;
+  onManageBookmarkCollections?: (post: PostItem, e: React.MouseEvent) => void;
+  onQuotePost?: (post: PostItem) => void;
+  onDetachQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
+  onRestoreQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
+  onShareViaDm?: (post: PostItem) => void;
+  onPostShared?: (
+    postId: string,
+    sharesCount: number,
+    channel?: ShareChannel,
+  ) => void;
+  onLikeChanged?: (postId: string, liked: boolean, likesCount: number) => void;
+  onBookmarkChanged?: (
+    postId: string,
+    bookmarked: boolean,
+    bookmarksCount: number,
+  ) => void;
+  onRepostChanged?: (
+    postId: string,
+    reposted: boolean,
+    repostsCount: number,
+    quotesCount: number,
+  ) => void;
+  onPollUpdated?: (postId: string, poll: PollSummary) => void;
   onOpenUserProfile: (userId: string) => void;
   onOpenTopic: (tag: string) => void;
   onOpenCuratedList: (listId: string) => void;
@@ -132,150 +200,6 @@ export interface SearchResultsViewProps {
   onRequireAuth: RequireAuthHandler;
   onToast: ShowToastFn;
 }
-
-function formatRelativeDate(iso: string): string {
-  if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  const diffMs = Date.now() - date.getTime();
-  const diffMin = Math.floor(diffMs / 60_000);
-  if (diffMin < 1) return '刚刚';
-  if (diffMin < 60) return `${diffMin} 分钟前`;
-  const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour} 小时前`;
-  const diffDay = Math.floor(diffHour / 24);
-  if (diffDay < 30) return `${diffDay} 天前`;
-  return date.toLocaleDateString('zh-CN');
-}
-
-export interface SearchPostSummaryCardProps {
-  post: PostItem;
-  onOpenPost: (postId: string) => void;
-  onOpenUserProfile: (userId: string) => void;
-  onOpenTopic: (tag: string) => void;
-}
-
-export const SearchPostSummaryCard = React.memo(function SearchPostSummaryCard({
-  post,
-  onOpenPost,
-  onOpenUserProfile,
-  onOpenTopic,
-}: SearchPostSummaryCardProps) {
-  const firstImage =
-    post.images && post.images.length > 0
-      ? post.images[0]?.url
-      : post.imageUrl || '';
-
-  const handleOpenAuthor = React.useCallback(
-    (e: React.MouseEvent<HTMLAnchorElement>) => {
-      handleClientNavigation(e, () => onOpenUserProfile(post.author.id));
-    },
-    [onOpenUserProfile, post.author.id],
-  );
-
-  const handleOpenPostClick = React.useCallback(
-    (e: React.MouseEvent<HTMLAnchorElement>) => {
-      handleClientNavigation(e, () => onOpenPost(post.id));
-    },
-    [onOpenPost, post.id],
-  );
-
-  return (
-    <article
-      data-testid={`search-post-card-${post.id}`}
-      className="rounded-2xl border border-line-subtle bg-surface p-4 shadow-card transition-colors hover:border-line-strong"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <a
-          href={buildUserHref(post.author.id)}
-          onClick={handleOpenAuthor}
-          className="flex min-w-0 items-center gap-2 hover:opacity-85"
-        >
-          <AvatarBadge
-            nickname={post.author.nickname}
-            seed={post.author.avatarSeed}
-            avatarUrl={post.author.avatarUrl}
-            size="sm"
-          />
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="truncate text-xs font-bold text-ink-primary">
-                {post.author.nickname}
-              </span>
-              {post.author.isOfficial && (
-                <OfficialBadge label={post.author.officialBadge} />
-              )}
-              {post.author.isBot && <BotBadge size="sm" />}
-            </div>
-          </div>
-        </a>
-        <span className="shrink-0 text-[11px] text-ink-muted">
-          {formatRelativeDate(post.createdAt)}
-        </span>
-      </div>
-
-      <a
-        href={buildPostHref(post.id)}
-        onClick={handleOpenPostClick}
-        className="mt-2.5 block text-left"
-      >
-        <p className="line-clamp-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-ink-primary">
-          {post.content}
-        </p>
-        {firstImage && (
-          <div className="mt-2.5 overflow-hidden rounded-xl border border-line-subtle bg-surface-subtle">
-            <img
-              src={firstImage}
-              alt="动态配图"
-              loading="lazy"
-              className="max-h-48 w-full object-cover"
-            />
-          </div>
-        )}
-      </a>
-
-      {post.tags && post.tags.length > 0 && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-          {post.tags.slice(0, 5).map((tag) => (
-            <a
-              key={tag}
-              href={buildTopicHref(tag)}
-              onClick={(e) => handleClientNavigation(e, () => onOpenTopic(tag))}
-              className="inline-flex items-center rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-accent-text hover:bg-accent/10"
-            >
-              #{tag}
-            </a>
-          ))}
-        </div>
-      )}
-
-      <div className="mt-3 flex items-center justify-between border-t border-line-subtle pt-2.5 text-xs text-ink-muted">
-        <div className="flex items-center gap-4">
-          <span className="inline-flex items-center gap-1">
-            <Heart className="h-3.5 w-3.5" />
-            {post.likesCount}
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <MessageCircle className="h-3.5 w-3.5" />
-            {post.commentsCount}
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <Repeat2 className="h-3.5 w-3.5" />
-            {post.repostsCount}
-          </span>
-        </div>
-        <a
-          href={buildPostHref(post.id)}
-          onClick={handleOpenPostClick}
-          className="inline-flex items-center gap-0.5 text-xs font-semibold text-accent-text hover:underline"
-        >
-          查看详情
-          <ChevronRight className="h-3.5 w-3.5" />
-        </a>
-      </div>
-    </article>
-  );
-});
 
 export interface SearchUserCardProps {
   user: UnifiedSearchUserItem;
@@ -653,27 +577,91 @@ export const SearchAllSectionHeader = React.memo(
   },
 );
 
-interface SearchAllPostsSectionProps {
+export interface SearchAllPostsSectionProps {
   section: UnifiedSearchSection<PostItem>;
+  currentUserId?: string | null;
+  preferredLanguages?: readonly PostLanguageCode[];
+  currentUserPinnedCount?: number;
+  hiddenPostIds?: ReadonlySet<string>;
+  pendingHidePostIds?: ReadonlySet<string>;
   onSelectPostsTab: () => void;
   onRetrySearch: () => void;
   onOpenPost: (postId: string) => void;
   onOpenUserProfile: (userId: string) => void;
   onOpenTopic: (tag: string) => void;
+  onSelectTag?: (tag: string, e: React.MouseEvent) => void;
+  onReplyPost?: (post: PostItem) => void;
+  onToggleLike?: (postId: string, e: React.MouseEvent) => void;
+  onToggleBookmark?: (postId: string, e: React.MouseEvent) => void;
+  onManageBookmarkCollections?: (post: PostItem, e: React.MouseEvent) => void;
+  onToggleRepost?: (
+    postId: string,
+    currentlyReposted: boolean,
+    e?: React.MouseEvent,
+  ) => void;
+  onQuotePost?: (post: PostItem) => void;
+  onDetachQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
+  onRestoreQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
+  onShareViaDm?: (post: PostItem) => void;
+  onPostShared?: (
+    postId: string,
+    sharesCount: number,
+    channel: ShareChannel,
+  ) => void;
+  onPollUpdated?: (postId: string, poll: PollSummary) => void;
+  onRequireAuth?: RequireAuthHandler;
+  onToast?: ShowToastFn;
+  authorAndSafetyProps?: PostCardAuthorAndSafetyCallbacks;
 }
 
 export const SearchAllPostsSection = React.memo(function SearchAllPostsSection({
   section,
+  currentUserId = null,
+  preferredLanguages,
+  currentUserPinnedCount,
+  hiddenPostIds,
+  pendingHidePostIds,
   onSelectPostsTab,
   onRetrySearch,
   onOpenPost,
   onOpenUserProfile,
   onOpenTopic,
+  onSelectTag,
+  onReplyPost,
+  onToggleLike,
+  onToggleBookmark,
+  onManageBookmarkCollections,
+  onToggleRepost,
+  onQuotePost,
+  onDetachQuote,
+  onRestoreQuote,
+  onShareViaDm,
+  onPostShared,
+  onPollUpdated,
+  onRequireAuth,
+  onToast,
+  authorAndSafetyProps,
 }: SearchAllPostsSectionProps) {
   const postsError =
     typeof section.error === 'string' && section.error.trim().length > 0
       ? section.error.trim()
       : null;
+
+  const fallbackSelectTag = React.useCallback(
+    (tag: string, e: React.MouseEvent) => {
+      e.stopPropagation();
+      onOpenTopic(tag);
+    },
+    [onOpenTopic],
+  );
+  const resolvedSelectTag = onSelectTag ?? fallbackSelectTag;
+  const resolvedToggleLike = onToggleLike ?? NOOP_TOGGLE_LIKE;
 
   if (!postsError && section.items.length === 0) {
     return null;
@@ -736,12 +724,35 @@ export const SearchAllPostsSection = React.memo(function SearchAllPostsSection({
       ) : (
         <div className="space-y-2.5">
           {section.items.map((post) => (
-            <SearchPostSummaryCard
+            <PostCard
               key={post.id}
               post={post}
-              onOpenPost={onOpenPost}
-              onOpenUserProfile={onOpenUserProfile}
-              onOpenTopic={onOpenTopic}
+              currentUserId={currentUserId}
+              preferredLanguages={preferredLanguages}
+              currentUserPinnedCount={currentUserPinnedCount}
+              isHidden={hiddenPostIds?.has(post.id) ?? false}
+              hidePending={pendingHidePostIds?.has(post.id) ?? false}
+              onOpen={onOpenPost}
+              onReplyPost={onReplyPost}
+              onToggleLike={resolvedToggleLike}
+              onToggleBookmark={onToggleBookmark}
+              onManageBookmarkCollections={
+                currentUserId && post.bookmarkedByMe
+                  ? onManageBookmarkCollections
+                  : undefined
+              }
+              onToggleRepost={onToggleRepost}
+              onQuotePost={onQuotePost}
+              onDetachQuote={onDetachQuote}
+              onRestoreQuote={onRestoreQuote}
+              onShareViaDm={onShareViaDm}
+              onPostShared={onPostShared}
+              onPollUpdated={onPollUpdated}
+              onOpenAuthor={onOpenUserProfile}
+              onSelectTag={resolvedSelectTag}
+              onRequireAuth={onRequireAuth}
+              onToast={onToast}
+              {...authorAndSafetyProps}
             />
           ))}
         </div>
@@ -763,7 +774,15 @@ export const SearchResultsView = React.memo(function SearchResultsView({
   domainFilter = '',
   sort,
   isAuthenticated,
+  currentUser = null,
   currentUserId,
+  preferredLanguages,
+  currentUserPinnedCount,
+  hiddenPostIds,
+  pendingHidePostIds,
+  shareSync,
+  postSync,
+  deletedPostSync,
   authRevision,
   isCurrentSearchSaved,
   saveCurrentSearchDisabled,
@@ -786,11 +805,34 @@ export const SearchResultsView = React.memo(function SearchResultsView({
   onResetAllFilters,
   onBackToFeed,
   onOpenPost,
+  onReplyPost,
+  onManageBookmarkCollections,
+  onQuotePost,
+  onDetachQuote,
+  onRestoreQuote,
+  onShareViaDm,
+  onPostShared,
+  onLikeChanged,
+  onBookmarkChanged,
+  onRepostChanged,
+  onPollUpdated,
   onOpenUserProfile,
   onOpenTopic,
   onOpenCuratedList,
   onOpenStarterPack,
   onListSubscriptionChanged,
+  onAddAuthorToList,
+  onToggleMuteThread,
+  onHidePost,
+  onUnhidePost,
+  onMuteAuthor,
+  onBlockAuthor,
+  onReportPost,
+  onEditPost,
+  onDeleteAndRedraftPost,
+  onDeletePost,
+  onTogglePin,
+  onViewHistory,
   onRequireAuth,
   onToast,
 }: SearchResultsViewProps) {
@@ -825,6 +867,268 @@ export const SearchResultsView = React.memo(function SearchResultsView({
   pendingListSubIdsRef.current = pendingListSubIds;
 
   const requestControllerRef = React.useRef(createSearchRequestController());
+  const stateRef = React.useRef(state);
+  stateRef.current = state;
+  const activeTabRef = React.useRef(activeTab);
+  activeTabRef.current = activeTab;
+
+  const findLoadedPost = React.useCallback(
+    (postId: string): PostItem | null => {
+      const currentState = stateRef.current;
+      const primaryList =
+        activeTabRef.current === 'posts'
+          ? (currentState.singleItems as PostItem[])
+          : (currentState.allData?.sections.posts.items ?? []);
+      const primaryMatch = primaryList.find((post) => post.id === postId);
+      if (primaryMatch) return primaryMatch;
+      const fallbackList =
+        activeTabRef.current === 'posts'
+          ? (currentState.allData?.sections.posts.items ?? [])
+          : [];
+      return fallbackList.find((post) => post.id === postId) ?? null;
+    },
+    [],
+  );
+
+  const handlePostActionError = React.useCallback(
+    (msg: string) => onToast(msg, 'error'),
+    [onToast],
+  );
+
+  const {
+    handleToggleLike,
+    handleToggleBookmark,
+    handleToggleRepost,
+    handlePostShared,
+  } = usePostActions({
+    currentUser,
+    shareSync,
+    postSync,
+    onRequireAuth,
+    onActionError: handlePostActionError,
+    onLikeOptimistic: (postId) => {
+      const target = findLoadedPost(postId);
+      if (!target) return undefined;
+      const transition = computeOptimisticPostToggle(target, 'like');
+      dispatch({
+        type: 'PATCH_POST',
+        activeTab: activeTabRef.current,
+        postId,
+        patch: transition.optimisticPatch,
+      });
+      return () => {
+        dispatch({
+          type: 'PATCH_POST',
+          activeTab: activeTabRef.current,
+          postId,
+          patch: transition.rollbackPatch,
+        });
+      };
+    },
+    onBookmarkOptimistic: (postId) => {
+      const target = findLoadedPost(postId);
+      if (!target) return undefined;
+      const transition = computeOptimisticPostToggle(target, 'bookmark');
+      dispatch({
+        type: 'PATCH_POST',
+        activeTab: activeTabRef.current,
+        postId,
+        patch: transition.optimisticPatch,
+      });
+      return () => {
+        dispatch({
+          type: 'PATCH_POST',
+          activeTab: activeTabRef.current,
+          postId,
+          patch: transition.rollbackPatch,
+        });
+      };
+    },
+    onRepostOptimistic: (postId, currentlyReposted) => {
+      const target = findLoadedPost(postId);
+      if (!target) return undefined;
+      const transition = computeOptimisticPostToggle(
+        target,
+        'repost',
+        currentlyReposted,
+      );
+      dispatch({
+        type: 'PATCH_POST',
+        activeTab: activeTabRef.current,
+        postId,
+        patch: transition.optimisticPatch,
+      });
+      return () => {
+        dispatch({
+          type: 'PATCH_POST',
+          activeTab: activeTabRef.current,
+          postId,
+          patch: transition.rollbackPatch,
+        });
+      };
+    },
+    onLikeToggled: (postId, res) => {
+      dispatch({
+        type: 'PATCH_POST',
+        activeTab: activeTabRef.current,
+        postId,
+        patch: {
+          likedByMe: res.liked,
+          likesCount: res.likesCount,
+        },
+      });
+      onLikeChanged?.(postId, res.liked, res.likesCount);
+    },
+    onBookmarkToggled: (postId, res) => {
+      dispatch({
+        type: 'PATCH_POST',
+        activeTab: activeTabRef.current,
+        postId,
+        patch: {
+          bookmarkedByMe: res.bookmarked,
+          bookmarksCount: res.bookmarksCount,
+        },
+      });
+      onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
+    },
+    onRepostToggled: (postId, res) => {
+      dispatch({
+        type: 'PATCH_POST',
+        activeTab: activeTabRef.current,
+        postId,
+        patch: {
+          repostedByMe: res.reposted,
+          repostsCount: res.repostsCount,
+          quotesCount: res.quotesCount,
+        },
+      });
+      onRepostChanged?.(
+        postId,
+        res.reposted,
+        res.repostsCount,
+        res.quotesCount,
+      );
+      onToast(res.reposted ? '已转发到主页' : '已取消转发');
+    },
+    onShareSynced: (postId, sharesCount) => {
+      dispatch({
+        type: 'PATCH_POST',
+        activeTab: activeTabRef.current,
+        postId,
+        patch: { sharesCount },
+      });
+    },
+    onPostSynced: (postId, patch, pinContext) => {
+      dispatch({
+        type: 'APPLY_POST_SYNC',
+        activeTab: activeTabRef.current,
+        postId,
+        patch,
+        pinContext,
+      });
+    },
+    onPostShared,
+  });
+
+  React.useEffect(() => {
+    if (!deletedPostSync?.postId) return;
+    dispatch({
+      type: 'REMOVE_POST',
+      activeTab: activeTabRef.current,
+      postId: deletedPostSync.postId,
+    });
+  }, [deletedPostSync]);
+
+  useSafetySync((event) => {
+    if (isThreadMuteSafetyAction(event.action) && event.rootPostId) {
+      dispatch({
+        type: 'APPLY_THREAD_MUTE',
+        activeTab: activeTabRef.current,
+        rootPostId: event.rootPostId,
+        isThreadMuted: event.action === 'thread_mute',
+      });
+      return;
+    }
+
+    if (event.action === 'block' || event.action === 'mute') {
+      if (event.userId) {
+        dispatch({
+          type: 'REMOVE_POSTS_BY_SAFETY_USER',
+          activeTab: activeTabRef.current,
+          userId: event.userId,
+        });
+      }
+      return;
+    }
+
+    if (
+      event.action === 'unblock' ||
+      event.action === 'unmute' ||
+      isBulkSafetyImportAction(event.action) ||
+      isMutedWordSafetyAction(event.action) ||
+      isModerationListSafetyAction(event.action)
+    ) {
+      setReloadNonce((n) => n + 1);
+    }
+  });
+
+  const handlePollUpdated = React.useCallback(
+    (postId: string, updatedPoll: PollSummary) => {
+      dispatch({
+        type: 'PATCH_POST',
+        activeTab: activeTabRef.current,
+        postId,
+        patch: { poll: updatedPoll },
+      });
+      onPollUpdated?.(postId, updatedPoll);
+    },
+    [onPollUpdated],
+  );
+
+  const handleSelectPostTag = React.useCallback(
+    (tag: string, e: React.MouseEvent) => {
+      e.stopPropagation();
+      onOpenTopic(tag);
+    },
+    [onOpenTopic],
+  );
+
+  const resolvedPreferredLanguages =
+    preferredLanguages ?? currentUser?.preferredLanguages;
+  const resolvedPinnedCount =
+    currentUserPinnedCount ?? currentUser?.pinnedPostIds?.length;
+
+  const authorAndSafetyProps = React.useMemo(
+    () =>
+      buildPostCardAuthorAndSafetyProps({
+        onAddAuthorToList,
+        onToggleMuteThread,
+        onHidePost,
+        onUnhidePost,
+        onMuteAuthor,
+        onBlockAuthor,
+        onReportPost,
+        onEditPost,
+        onDeleteAndRedraftPost,
+        onDeletePost,
+        onTogglePin,
+        onViewHistory,
+      }),
+    [
+      onAddAuthorToList,
+      onToggleMuteThread,
+      onHidePost,
+      onUnhidePost,
+      onMuteAuthor,
+      onBlockAuthor,
+      onReportPost,
+      onEditPost,
+      onDeleteAndRedraftPost,
+      onDeletePost,
+      onTogglePin,
+      onViewHistory,
+    ],
+  );
 
   const trimmedQuery = query.trim();
   const criteria = React.useMemo(
@@ -1601,11 +1905,31 @@ export const SearchResultsView = React.memo(function SearchResultsView({
                 allPostsSectionError) && (
                 <SearchAllPostsSection
                   section={allData.sections.posts}
+                  currentUserId={currentUserId}
+                  preferredLanguages={resolvedPreferredLanguages}
+                  currentUserPinnedCount={resolvedPinnedCount}
+                  hiddenPostIds={hiddenPostIds}
+                  pendingHidePostIds={pendingHidePostIds}
                   onSelectPostsTab={handleSelectPostsTab}
                   onRetrySearch={handleRetrySearch}
                   onOpenPost={onOpenPost}
                   onOpenUserProfile={onOpenUserProfile}
                   onOpenTopic={onOpenTopic}
+                  onSelectTag={handleSelectPostTag}
+                  onReplyPost={onReplyPost}
+                  onToggleLike={handleToggleLike}
+                  onToggleBookmark={handleToggleBookmark}
+                  onManageBookmarkCollections={onManageBookmarkCollections}
+                  onToggleRepost={handleToggleRepost}
+                  onQuotePost={onQuotePost}
+                  onDetachQuote={onDetachQuote}
+                  onRestoreQuote={onRestoreQuote}
+                  onShareViaDm={onShareViaDm}
+                  onPostShared={handlePostShared}
+                  onPollUpdated={handlePollUpdated}
+                  onRequireAuth={onRequireAuth}
+                  onToast={onToast}
+                  authorAndSafetyProps={authorAndSafetyProps}
                 />
               )}
           </div>
@@ -1637,12 +1961,35 @@ export const SearchResultsView = React.memo(function SearchResultsView({
           <div className="space-y-2.5">
             {activeTab === 'posts' &&
               (singleItems as PostItem[]).map((post) => (
-                <SearchPostSummaryCard
+                <PostCard
                   key={post.id}
                   post={post}
-                  onOpenPost={onOpenPost}
-                  onOpenUserProfile={onOpenUserProfile}
-                  onOpenTopic={onOpenTopic}
+                  currentUserId={currentUserId}
+                  preferredLanguages={resolvedPreferredLanguages}
+                  currentUserPinnedCount={resolvedPinnedCount}
+                  isHidden={hiddenPostIds?.has(post.id) ?? false}
+                  hidePending={pendingHidePostIds?.has(post.id) ?? false}
+                  onOpen={onOpenPost}
+                  onReplyPost={onReplyPost}
+                  onToggleLike={handleToggleLike}
+                  onToggleBookmark={handleToggleBookmark}
+                  onManageBookmarkCollections={
+                    currentUserId && post.bookmarkedByMe
+                      ? onManageBookmarkCollections
+                      : undefined
+                  }
+                  onToggleRepost={handleToggleRepost}
+                  onQuotePost={onQuotePost}
+                  onDetachQuote={onDetachQuote}
+                  onRestoreQuote={onRestoreQuote}
+                  onShareViaDm={onShareViaDm}
+                  onPostShared={handlePostShared}
+                  onPollUpdated={handlePollUpdated}
+                  onOpenAuthor={onOpenUserProfile}
+                  onSelectTag={handleSelectPostTag}
+                  onRequireAuth={onRequireAuth}
+                  onToast={onToast}
+                  {...authorAndSafetyProps}
                 />
               ))}
             {activeTab === 'users' &&

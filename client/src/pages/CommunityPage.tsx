@@ -642,6 +642,10 @@ export function CommunityPage() {
   hiddenPostIdsRef.current = hiddenPostIds;
   const [shareSync, setShareSync] = React.useState<ShareSyncState | null>(null);
   const [postSync, setPostSync] = React.useState<PostSyncState | null>(null);
+  const [deletedPostSync, setDeletedPostSync] = React.useState<{
+    postId: string;
+    seq: number;
+  } | null>(null);
   const accountMenuRef = React.useRef<HTMLDivElement | null>(null);
   const accountMenuListRef = React.useRef<HTMLDivElement | null>(null);
   const accountMenuTriggerRef = React.useRef<HTMLButtonElement | null>(null);
@@ -4083,6 +4087,25 @@ export function CommunityPage() {
     [setPosts, emitPostSync],
   );
 
+  const handlePostRepostChanged = React.useCallback(
+    (
+      postId: string,
+      reposted: boolean,
+      repostsCount: number,
+      quotesCount: number,
+    ) => {
+      const patch = {
+        repostedByMe: reposted,
+        repostsCount,
+        quotesCount,
+      };
+      setPosts((prev) => patchPostInList(prev, postId, patch));
+      emitPostSync(postId, patch);
+      setProfileRefreshKey((k) => k + 1);
+    },
+    [setPosts, emitPostSync],
+  );
+
   const syncUpdatedPost = React.useCallback(
     (
       updated: PostItem,
@@ -6169,7 +6192,17 @@ export function CommunityPage() {
                       domainFilter={domainFilter}
                       sort={sort}
                       isAuthenticated={isAuthenticated}
+                      currentUser={user}
                       currentUserId={user?.id ?? null}
+                      preferredLanguages={activePreferredLanguages}
+                      currentUserPinnedCount={
+                        user ? myPinnedPostIds.length : undefined
+                      }
+                      hiddenPostIds={hiddenPostIds}
+                      pendingHidePostIds={pendingHidePostIds}
+                      shareSync={shareSync}
+                      postSync={postSync}
+                      deletedPostSync={deletedPostSync}
                       authRevision={authRevision}
                       isCurrentSearchSaved={isCurrentSearchSaved}
                       saveCurrentSearchDisabled={saveCurrentSearchPending}
@@ -6192,6 +6225,19 @@ export function CommunityPage() {
                       onResetAllFilters={resetAllFilters}
                       onBackToFeed={handleGoFeed}
                       onOpenPost={openPostDetail}
+                      onReplyPost={handleRequestReplyPost}
+                      onManageBookmarkCollections={
+                        handleManageBookmarkCollections
+                      }
+                      onQuotePost={handleRequestQuotePost}
+                      onDetachQuote={handleDetachQuote}
+                      onRestoreQuote={handleRestoreQuote}
+                      onShareViaDm={handleRequestShareViaDm}
+                      onPostShared={handlePostSharedCount}
+                      onLikeChanged={handlePostLikeChanged}
+                      onBookmarkChanged={handlePostBookmarkChanged}
+                      onRepostChanged={handlePostRepostChanged}
+                      onPollUpdated={handlePollUpdated}
                       onOpenUserProfile={goUserProfile}
                       onOpenTopic={selectTopicTag}
                       onOpenCuratedList={goCuratedList}
@@ -6199,6 +6245,18 @@ export function CommunityPage() {
                       onListSubscriptionChanged={
                         handleSearchListSubscriptionChanged
                       }
+                      onAddAuthorToList={handleAddAuthorToList}
+                      onToggleMuteThread={handleToggleMuteThread}
+                      onHidePost={handleHidePost}
+                      onUnhidePost={handleUnhidePost}
+                      onMuteAuthor={handleMuteAuthor}
+                      onBlockAuthor={handleBlockAuthor}
+                      onReportPost={handleReportPost}
+                      onEditPost={handleEditPost}
+                      onDeleteAndRedraftPost={handleDeleteAndRedraftPost}
+                      onDeletePost={handleDeletePost}
+                      onTogglePin={handleTogglePin}
+                      onViewHistory={handleViewHistory}
                       onRequireAuth={requireAuthThen}
                       onToast={showToast}
                     />
@@ -6254,6 +6312,10 @@ export function CommunityPage() {
                         );
                       }
                       removePost(deletedId, true);
+                      setDeletedPostSync((prev) => ({
+                        postId: deletedId,
+                        seq: (prev?.seq ?? 0) + 1,
+                      }));
                       setBookmarksRefreshKey((k) => k + 1);
                       setCuratedListRefreshKey((k) => k + 1);
                       setProfileRefreshKey((k) => k + 1);
@@ -6653,6 +6715,10 @@ export function CommunityPage() {
                 );
               }
               removePost(deletedId, true);
+              setDeletedPostSync((prev) => ({
+                postId: deletedId,
+                seq: (prev?.seq ?? 0) + 1,
+              }));
               setBookmarksRefreshKey((k) => k + 1);
               setCuratedListRefreshKey((k) => k + 1);
               setProfileRefreshKey((k) => k + 1);
