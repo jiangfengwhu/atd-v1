@@ -343,15 +343,55 @@ function resolveGroupKeyFromRequestBody(body: {
   return { ok: true, groupKey: null };
 }
 
-async function executeMarkReadAndRespond(
+type NotificationDeletedPushExtra = {
+  id?: string;
+  groupKey?: string;
+  all?: boolean;
+  unreadOnly?: boolean;
+  category?: NotificationType;
+};
+
+type NotificationReadStateMutationParams = {
+  userId: string;
+  updateStmt: D1PreparedStatement;
+  unreadStmt: D1PreparedStatement;
+  backgroundTaskLabel: string;
+} & (
+  | {
+      eventType: 'notification:read';
+      pushExtra: NotificationReadPushExtra;
+    }
+  | {
+      eventType: 'notification:unread';
+      pushExtra: NotificationUnreadPushExtra;
+    }
+  | {
+      eventType: 'notification:read' | 'notification:unread';
+      pushExtra: NotificationUnreadPushExtra;
+    }
+);
+
+function parseNotificationIdsInput(
+  rawIds: unknown,
+  missingError: string,
+): { ok: true; ids: string[] } | { ok: false; error: string } {
+  if (!Array.isArray(rawIds) || rawIds.length < 1 || rawIds.length > 100) {
+    return { ok: false, error: missingError };
+  }
+
+  const cleanIds: string[] = [];
+  for (const item of rawIds) {
+    if (typeof item !== 'string' || !item.trim()) {
+      return { ok: false, error: '通知 ID 格式无效' };
+    }
+    cleanIds.push(item.trim());
+  }
+  return { ok: true, ids: Array.from(new Set(cleanIds)) };
+}
+
+async function executeReadStateMutationAndRespond(
   c: Context<AppEnv>,
-  params: {
-    userId: string;
-    updateStmt: D1PreparedStatement;
-    unreadStmt: D1PreparedStatement;
-    pushExtra: NotificationReadPushExtra;
-    backgroundTaskLabel: string;
-  },
+  params: NotificationReadStateMutationParams,
 ) {
   const [, unreadRes] = await c.env.DB.batch([
     params.updateStmt,
@@ -361,44 +401,60 @@ async function executeMarkReadAndRespond(
     unreadRes.results as UnreadByTypeRow[] | undefined,
   );
   const unreadCount = sumUnreadByType(unreadByType);
+  const event =
+    params.eventType === 'notification:read'
+      ? {
+          type: 'notification:read' as const,
+          unreadCount,
+          unreadByType,
+          ...params.pushExtra,
+        }
+      : {
+          type: 'notification:unread' as const,
+          unreadCount,
+          unreadByType,
+          ...params.pushExtra,
+        };
   runInBackground(
     c,
-    () =>
-      pushUserEvent(c.env, params.userId, {
-        type: 'notification:read',
-        unreadCount,
-        unreadByType,
-        ...params.pushExtra,
-      }),
+    () => pushUserEvent(c.env, params.userId, event),
     params.backgroundTaskLabel,
   );
 
   return c.json({ ok: true, unreadCount, unreadByType });
 }
 
-async function executeMarkUnreadAndRespond(
+async function executeDeleteMutationAndRespond(
   c: Context<AppEnv>,
   params: {
-    userId: string;
-    updateStmt: D1PreparedStatement;
-    unreadStmt: D1PreparedStatement;
-    pushExtra: NotificationUnreadPushExtra;
+    session: NotificationSession;
+    deleteStmt: D1PreparedStatement;
+    pushExtra: NotificationDeletedPushExtra;
     backgroundTaskLabel: string;
+    notFoundError?: string;
+    responseExtra?: Record<string, unknown>;
   },
 ) {
-  const [, unreadRes] = await c.env.DB.batch([
-    params.updateStmt,
-    params.unreadStmt,
+  const [deleteRes, unreadRes] = await c.env.DB.batch([
+    params.deleteStmt,
+    buildSessionUnreadByTypeStatement(c.env.DB, params.session),
   ]);
+
+  const deletedCount = Number(deleteRes.meta?.changes ?? 0);
+  if (params.notFoundError && deletedCount === 0) {
+    return c.json({ error: params.notFoundError }, 404);
+  }
+
   const unreadByType = mapUnreadByTypeRows(
     unreadRes.results as UnreadByTypeRow[] | undefined,
   );
   const unreadCount = sumUnreadByType(unreadByType);
+
   runInBackground(
     c,
     () =>
-      pushUserEvent(c.env, params.userId, {
-        type: 'notification:unread',
+      pushUserEvent(c.env, params.session.user.id, {
+        type: 'notification:deleted',
         unreadCount,
         unreadByType,
         ...params.pushExtra,
@@ -406,7 +462,150 @@ async function executeMarkUnreadAndRespond(
     params.backgroundTaskLabel,
   );
 
-  return c.json({ ok: true, unreadCount, unreadByType });
+  return c.json({
+    ok: true,
+    ...params.responseExtra,
+    deletedCount,
+    unreadCount,
+    unreadByType,
+  });
+}
+
+async function handleNotificationReadStateMutation(
+  c: Context<AppEnv>,
+  mode: 'read' | 'unread',
+) {
+  const session = await requireNotificationSession(c);
+  if (!session.ok) return session.response;
+  const { user } = session;
+
+  const body = await c.req
+    .json<{
+      all?: unknown;
+      ids?: unknown;
+      type?: unknown;
+      groupKey?: unknown;
+      postId?: unknown;
+      windowStart?: unknown;
+    }>()
+    .catch(() => null);
+  if (!body || typeof body !== 'object') {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  const unreadStmt = buildSessionUnreadByTypeStatement(c.env.DB, session);
+  const isReadMode = mode === 'read';
+  const targetIsRead = isReadMode ? 1 : 0;
+  const currentIsRead = isReadMode ? 0 : 1;
+  const eventType = isReadMode ? 'notification:read' : 'notification:unread';
+
+  // Support group-level read/unread mutation via `groupKey` or `{ type, postId, windowStart }`
+  const resolvedGroupResult = resolveGroupKeyFromRequestBody(body);
+  if (!resolvedGroupResult.ok) {
+    return c.json({ error: '通知分组参数无效' }, 400);
+  }
+  const resolvedGroupKey = resolvedGroupResult.groupKey;
+
+  if (resolvedGroupKey !== null) {
+    const parsedGroup = parseNotificationGroupKey(resolvedGroupKey);
+    if (!parsedGroup) {
+      return c.json({ error: '通知分组参数无效' }, 400);
+    }
+
+    const groupWhere = buildGroupWhereClause(parsedGroup);
+    const updateStmt = c.env.DB.prepare(
+      `UPDATE notifications
+       SET is_read = ${targetIsRead}
+       WHERE recipient_id = ? AND is_read = ${currentIsRead} AND filtered_reason IS NULL AND ${groupWhere.clause}`,
+    ).bind(user.id, ...groupWhere.params);
+
+    return executeReadStateMutationAndRespond(c, {
+      eventType,
+      userId: user.id,
+      updateStmt,
+      unreadStmt,
+      pushExtra: {
+        groupKey: resolvedGroupKey,
+        ...(parsedGroup.kind === 'single'
+          ? { ids: [parsedGroup.notificationId] }
+          : {}),
+      },
+      backgroundTaskLabel: isReadMode
+        ? 'notifications-read-group-push'
+        : 'notifications-unread-group-push',
+    });
+  }
+
+  if (isReadMode) {
+    if (body.type !== undefined) {
+      if (typeof body.type !== 'string' || !VALID_TYPES.has(body.type)) {
+        return c.json({ error: '通知分类参数无效' }, 400);
+      }
+    }
+
+    if (body.type === 'all' || (body.type === undefined && body.all === true)) {
+      const updateStmt = c.env.DB.prepare(
+        'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND is_read = 0 AND filtered_reason IS NULL',
+      ).bind(user.id);
+
+      return executeReadStateMutationAndRespond(c, {
+        eventType: 'notification:read',
+        userId: user.id,
+        updateStmt,
+        unreadStmt,
+        pushExtra: { all: true },
+        backgroundTaskLabel:
+          body.type === 'all'
+            ? 'notifications-read-by-type-push'
+            : 'notifications-read-all-push',
+      });
+    }
+
+    if (body.type !== undefined) {
+      const updateStmt = c.env.DB.prepare(
+        'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND type = ? AND is_read = 0 AND filtered_reason IS NULL',
+      ).bind(user.id, body.type);
+
+      return executeReadStateMutationAndRespond(c, {
+        eventType: 'notification:read',
+        userId: user.id,
+        updateStmt,
+        unreadStmt,
+        pushExtra: { category: body.type as NotificationType },
+        backgroundTaskLabel: 'notifications-read-by-type-push',
+      });
+    }
+  }
+
+  const parsedIds = parseNotificationIdsInput(
+    body.ids,
+    isReadMode
+      ? '请指定要标记已读的通知 ID、分组、分类或设置 all: true'
+      : '请指定要标记未读的通知 ID 或分组',
+  );
+  if (!parsedIds.ok) {
+    return c.json({ error: parsedIds.error }, 400);
+  }
+
+  const uniqueIds = parsedIds.ids;
+  const placeholders = uniqueIds.map(() => '?').join(', ');
+
+  const updateStmt = c.env.DB.prepare(
+    `UPDATE notifications
+     SET is_read = ${targetIsRead}
+     WHERE recipient_id = ? AND is_read = ${currentIsRead} AND filtered_reason IS NULL AND id IN (${placeholders})`,
+  ).bind(user.id, ...uniqueIds);
+
+  return executeReadStateMutationAndRespond(c, {
+    eventType,
+    userId: user.id,
+    updateStmt,
+    unreadStmt,
+    pushExtra: { ids: uniqueIds },
+    backgroundTaskLabel: isReadMode
+      ? 'notifications-read-ids-push'
+      : 'notifications-unread-ids-push',
+  });
 }
 
 export const notificationRoutes = new Hono<AppEnv>();
@@ -736,219 +935,13 @@ notificationRoutes.get('/unread-count', async (c) => {
   });
 });
 
-notificationRoutes.post('/read', async (c) => {
-  const session = await requireNotificationSession(c);
-  if (!session.ok) return session.response;
-  const { user } = session;
+notificationRoutes.post('/read', (c) =>
+  handleNotificationReadStateMutation(c, 'read'),
+);
 
-  const body = await c.req
-    .json<{
-      all?: unknown;
-      ids?: unknown;
-      type?: unknown;
-      groupKey?: unknown;
-      postId?: unknown;
-      windowStart?: unknown;
-    }>()
-    .catch(() => null);
-  if (!body || typeof body !== 'object') {
-    return c.json({ error: '请求格式错误' }, 400);
-  }
-
-  const unreadStmt = buildSessionUnreadByTypeStatement(c.env.DB, session);
-
-  // Support group-level mark-as-read via `groupKey` or `{ type, postId, windowStart }`
-  const resolvedGroupResult = resolveGroupKeyFromRequestBody(body);
-  if (!resolvedGroupResult.ok) {
-    return c.json({ error: '通知分组参数无效' }, 400);
-  }
-  const resolvedGroupKey = resolvedGroupResult.groupKey;
-
-  if (resolvedGroupKey !== null) {
-    const parsedGroup = parseNotificationGroupKey(resolvedGroupKey);
-    if (!parsedGroup) {
-      return c.json({ error: '通知分组参数无效' }, 400);
-    }
-
-    const groupWhere = buildGroupWhereClause(parsedGroup);
-    const updateStmt = c.env.DB.prepare(
-      `UPDATE notifications
-       SET is_read = 1
-       WHERE recipient_id = ? AND is_read = 0 AND filtered_reason IS NULL AND ${groupWhere.clause}`,
-    ).bind(user.id, ...groupWhere.params);
-
-    return executeMarkReadAndRespond(c, {
-      userId: user.id,
-      updateStmt,
-      unreadStmt,
-      pushExtra: {
-        groupKey: resolvedGroupKey,
-        ...(parsedGroup.kind === 'single'
-          ? { ids: [parsedGroup.notificationId] }
-          : {}),
-      },
-      backgroundTaskLabel: 'notifications-read-group-push',
-    });
-  }
-
-  if (body.type !== undefined) {
-    if (typeof body.type !== 'string' || !VALID_TYPES.has(body.type)) {
-      return c.json({ error: '通知分类参数无效' }, 400);
-    }
-  }
-
-  if (body.type === 'all' || (body.type === undefined && body.all === true)) {
-    const updateStmt = c.env.DB.prepare(
-      'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND is_read = 0 AND filtered_reason IS NULL',
-    ).bind(user.id);
-
-    return executeMarkReadAndRespond(c, {
-      userId: user.id,
-      updateStmt,
-      unreadStmt,
-      pushExtra: { all: true },
-      backgroundTaskLabel:
-        body.type === 'all'
-          ? 'notifications-read-by-type-push'
-          : 'notifications-read-all-push',
-    });
-  }
-
-  if (body.type !== undefined) {
-    const updateStmt = c.env.DB.prepare(
-      'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND type = ? AND is_read = 0 AND filtered_reason IS NULL',
-    ).bind(user.id, body.type);
-
-    return executeMarkReadAndRespond(c, {
-      userId: user.id,
-      updateStmt,
-      unreadStmt,
-      pushExtra: { category: body.type as NotificationType },
-      backgroundTaskLabel: 'notifications-read-by-type-push',
-    });
-  }
-
-  if (
-    !Array.isArray(body.ids) ||
-    body.ids.length < 1 ||
-    body.ids.length > 100
-  ) {
-    return c.json(
-      { error: '请指定要标记已读的通知 ID、分组、分类或设置 all: true' },
-      400,
-    );
-  }
-
-  const cleanIds: string[] = [];
-  for (const item of body.ids) {
-    if (typeof item !== 'string' || !item.trim()) {
-      return c.json({ error: '通知 ID 格式无效' }, 400);
-    }
-    cleanIds.push(item.trim());
-  }
-  const uniqueIds = Array.from(new Set(cleanIds));
-  const placeholders = uniqueIds.map(() => '?').join(', ');
-
-  const updateStmt = c.env.DB.prepare(
-    `UPDATE notifications
-     SET is_read = 1
-     WHERE recipient_id = ? AND is_read = 0 AND filtered_reason IS NULL AND id IN (${placeholders})`,
-  ).bind(user.id, ...uniqueIds);
-
-  return executeMarkReadAndRespond(c, {
-    userId: user.id,
-    updateStmt,
-    unreadStmt,
-    pushExtra: { ids: uniqueIds },
-    backgroundTaskLabel: 'notifications-read-ids-push',
-  });
-});
-
-notificationRoutes.post('/unread', async (c) => {
-  const session = await requireNotificationSession(c);
-  if (!session.ok) return session.response;
-  const { user } = session;
-
-  const body = await c.req
-    .json<{
-      ids?: unknown;
-      type?: unknown;
-      groupKey?: unknown;
-      postId?: unknown;
-      windowStart?: unknown;
-    }>()
-    .catch(() => null);
-  if (!body || typeof body !== 'object') {
-    return c.json({ error: '请求格式错误' }, 400);
-  }
-
-  const unreadStmt = buildSessionUnreadByTypeStatement(c.env.DB, session);
-
-  const resolvedGroupResult = resolveGroupKeyFromRequestBody(body);
-  if (!resolvedGroupResult.ok) {
-    return c.json({ error: '通知分组参数无效' }, 400);
-  }
-  const resolvedGroupKey = resolvedGroupResult.groupKey;
-
-  if (resolvedGroupKey !== null) {
-    const parsedGroup = parseNotificationGroupKey(resolvedGroupKey);
-    if (!parsedGroup) {
-      return c.json({ error: '通知分组参数无效' }, 400);
-    }
-
-    const groupWhere = buildGroupWhereClause(parsedGroup);
-    const updateStmt = c.env.DB.prepare(
-      `UPDATE notifications
-       SET is_read = 0
-       WHERE recipient_id = ? AND is_read = 1 AND filtered_reason IS NULL AND ${groupWhere.clause}`,
-    ).bind(user.id, ...groupWhere.params);
-
-    return executeMarkUnreadAndRespond(c, {
-      userId: user.id,
-      updateStmt,
-      unreadStmt,
-      pushExtra: {
-        groupKey: resolvedGroupKey,
-        ...(parsedGroup.kind === 'single'
-          ? { ids: [parsedGroup.notificationId] }
-          : {}),
-      },
-      backgroundTaskLabel: 'notifications-unread-group-push',
-    });
-  }
-
-  if (
-    !Array.isArray(body.ids) ||
-    body.ids.length < 1 ||
-    body.ids.length > 100
-  ) {
-    return c.json({ error: '请指定要标记未读的通知 ID 或分组' }, 400);
-  }
-
-  const cleanIds: string[] = [];
-  for (const item of body.ids) {
-    if (typeof item !== 'string' || !item.trim()) {
-      return c.json({ error: '通知 ID 格式无效' }, 400);
-    }
-    cleanIds.push(item.trim());
-  }
-  const uniqueIds = Array.from(new Set(cleanIds));
-  const placeholders = uniqueIds.map(() => '?').join(', ');
-
-  const updateStmt = c.env.DB.prepare(
-    `UPDATE notifications
-     SET is_read = 0
-     WHERE recipient_id = ? AND is_read = 1 AND filtered_reason IS NULL AND id IN (${placeholders})`,
-  ).bind(user.id, ...uniqueIds);
-
-  return executeMarkUnreadAndRespond(c, {
-    userId: user.id,
-    updateStmt,
-    unreadStmt,
-    pushExtra: { ids: uniqueIds },
-    backgroundTaskLabel: 'notifications-unread-ids-push',
-  });
-});
+notificationRoutes.post('/unread', (c) =>
+  handleNotificationReadStateMutation(c, 'unread'),
+);
 
 notificationRoutes.post('/:id/approve', async (c) => {
   const session = await requireNotificationSession(c);
@@ -1463,49 +1456,25 @@ notificationRoutes.delete('/:id', async (c) => {
          WHERE id = ? AND recipient_id = ? AND filtered_reason IS NULL`,
       ).bind(notificationId, user.id);
 
-  const [deleteRes, unreadRes] = await c.env.DB.batch([
+  return executeDeleteMutationAndRespond(c, {
+    session,
     deleteStmt,
-    buildSessionUnreadByTypeStatement(c.env.DB, session),
-  ]);
-
-  const deletedCount = Number(deleteRes.meta?.changes ?? 0);
-  if (deletedCount === 0) {
-    return c.json({ error: '通知不存在或已移除' }, 404);
-  }
-
-  const unreadByType = mapUnreadByTypeRows(
-    unreadRes.results as UnreadByTypeRow[] | undefined,
-  );
-  const unreadCount = sumUnreadByType(unreadByType);
-
-  runInBackground(
-    c,
-    () =>
-      pushUserEvent(c.env, user.id, {
-        type: 'notification:deleted',
-        unreadCount,
-        unreadByType,
-        ...(resolvedGroupKey
-          ? {
-              groupKey: resolvedGroupKey,
-              ...(parsedGroup?.kind === 'single'
-                ? { id: parsedGroup.notificationId }
-                : {}),
-            }
-          : { id: notificationId }),
-      }),
-    resolvedGroupKey
+    notFoundError: '通知不存在或已移除',
+    pushExtra: resolvedGroupKey
+      ? {
+          groupKey: resolvedGroupKey,
+          ...(parsedGroup?.kind === 'single'
+            ? { id: parsedGroup.notificationId }
+            : {}),
+        }
+      : { id: notificationId },
+    backgroundTaskLabel: resolvedGroupKey
       ? 'notifications-delete-group-push'
       : 'notifications-delete-single-push',
-  );
-
-  return c.json({
-    ok: true,
-    id: notificationId,
-    ...(resolvedGroupKey ? { groupKey: resolvedGroupKey } : {}),
-    deletedCount,
-    unreadCount,
-    unreadByType,
+    responseExtra: {
+      id: notificationId,
+      ...(resolvedGroupKey ? { groupKey: resolvedGroupKey } : {}),
+    },
   });
 });
 
@@ -1537,42 +1506,22 @@ notificationRoutes.delete('/', async (c) => {
            WHERE recipient_id = ? AND type = ? AND filtered_reason IS NULL${unreadCondition}`,
         ).bind(user.id, type);
 
-  const [deleteRes, unreadRes] = await c.env.DB.batch([
+  return executeDeleteMutationAndRespond(c, {
+    session,
     deleteStmt,
-    buildSessionUnreadByTypeStatement(c.env.DB, session),
-  ]);
-
-  const deletedCount = Number(deleteRes.meta?.changes ?? 0);
-  const unreadByType = mapUnreadByTypeRows(
-    unreadRes.results as UnreadByTypeRow[] | undefined,
-  );
-  const unreadCount = sumUnreadByType(unreadByType);
-
-  runInBackground(
-    c,
-    () =>
-      pushUserEvent(c.env, user.id, {
-        type: 'notification:deleted',
-        unreadCount,
-        unreadByType,
-        ...(unreadOnly ? { unreadOnly: true } : {}),
-        ...(type === 'all'
-          ? { all: true }
-          : { category: type as NotificationType }),
-      }),
-    type === 'all'
-      ? unreadOnly
-        ? 'notifications-clear-all-unread-push'
-        : 'notifications-clear-all-push'
-      : unreadOnly
-        ? 'notifications-clear-category-unread-push'
-        : 'notifications-clear-category-push',
-  );
-
-  return c.json({
-    ok: true,
-    deletedCount,
-    unreadCount,
-    unreadByType,
+    pushExtra: {
+      ...(unreadOnly ? { unreadOnly: true } : {}),
+      ...(type === 'all'
+        ? { all: true }
+        : { category: type as NotificationType }),
+    },
+    backgroundTaskLabel:
+      type === 'all'
+        ? unreadOnly
+          ? 'notifications-clear-all-unread-push'
+          : 'notifications-clear-all-push'
+        : unreadOnly
+          ? 'notifications-clear-category-unread-push'
+          : 'notifications-clear-category-push',
   });
 });
