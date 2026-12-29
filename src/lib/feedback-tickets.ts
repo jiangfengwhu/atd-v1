@@ -210,6 +210,7 @@ export interface ReplyAndTransitionFeedbackTicketParams {
   toStatus: FeedbackTicketStatus;
   actorType: FeedbackTicketActorType;
   author: FeedbackTicketAuthor;
+  imagesJson?: string;
   skipNotification?: boolean;
   extraStatements?: (ctx: {
     commentId: string;
@@ -247,6 +248,7 @@ export async function replyAndTransitionFeedbackTicket(
     toStatus,
     actorType,
     author,
+    imagesJson = '[]',
     skipNotification,
     extraStatements,
   } = params;
@@ -262,8 +264,8 @@ export async function replyAndTransitionFeedbackTicket(
 
   const statements: D1PreparedStatement[] = [
     env.DB.prepare(
-      'INSERT INTO comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
-    ).bind(commentId, ticket.post_id, author.id, content, nowIso),
+      'INSERT INTO comments (id, post_id, author_id, content, images_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).bind(commentId, ticket.post_id, author.id, content, imagesJson, nowIso),
     env.DB.prepare(
       'UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?',
     ).bind(ticket.post_id),
@@ -290,7 +292,7 @@ export async function replyAndTransitionFeedbackTicket(
       `UPDATE feedback_tickets
        SET status = ?, status_note = ?, last_reply_comment_id = ?, updated_by_admin = 1, updated_at = ?
        WHERE id = ?`,
-    ).bind(toStatus, content, commentId, nowIso, ticket.id),
+    ).bind(toStatus, content || '[图片]', commentId, nowIso, ticket.id),
     ...(extraStatements ? extraStatements({ commentId, nowIso }) : []),
   ];
 
@@ -298,7 +300,7 @@ export async function replyAndTransitionFeedbackTicket(
 
   const fromStatusLabel = getFeedbackTicketStatusLabel(fromStatus);
   const toStatusLabel = getFeedbackTicketStatusLabel(toStatus);
-  const notificationPreview = `[工单${toStatusLabel}] ${content}`;
+  const notificationPreview = `[工单${toStatusLabel}] ${content || '[图片]'}`;
 
   if (!skipNotification) {
     await createOrUpdateNotification(env, {

@@ -13,6 +13,7 @@ export interface InlineCommentEditorProps {
   initialContent: string;
   targetKind: 'comment' | 'reply';
   targetId: string;
+  hasImages?: boolean;
   submitting: boolean;
   error?: string | null;
   onDirtyChange?: (dirty: boolean) => void;
@@ -24,6 +25,7 @@ export const InlineCommentEditor = React.memo(function InlineCommentEditor({
   initialContent,
   targetKind,
   targetId,
+  hasImages = false,
   submitting,
   error,
   onDirtyChange,
@@ -40,6 +42,7 @@ export const InlineCommentEditor = React.memo(function InlineCommentEditor({
     draft,
     initialContent,
     submitting,
+    allowEmpty: hasImages,
   });
 
   React.useEffect(() => {

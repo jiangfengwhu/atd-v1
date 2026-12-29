@@ -64,6 +64,36 @@ describe('inline comment draft dirty & submit validation', () => {
       false,
     );
   });
+
+  it('allows saving empty content when allowEmpty is true (comment/reply with images)', () => {
+    assert.equal(
+      canSubmitInlineCommentDraft({
+        draft: '   ',
+        initialContent: '原始带图评论',
+        submitting: false,
+        allowEmpty: true,
+      }),
+      true,
+    );
+    assert.equal(
+      canSubmitInlineCommentDraft({
+        draft: '',
+        initialContent: '',
+        submitting: false,
+        allowEmpty: true,
+      }),
+      false,
+    );
+    assert.equal(
+      canSubmitInlineCommentDraft({
+        draft: '字'.repeat(1001),
+        initialContent: '原始带图评论',
+        submitting: false,
+        allowEmpty: true,
+      }),
+      false,
+    );
+  });
 });
 
 describe('shouldTriggerEscapeCancel (MentionTextarea Escape priority)', () => {
