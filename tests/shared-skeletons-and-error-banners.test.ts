@@ -10,6 +10,9 @@ import { CuratedListDetailView } from '@/components/CuratedListDetailView';
 import { ModerationListDetailView } from '@/components/ModerationListDetailView';
 import { NotificationsView } from '@/components/NotificationsView';
 import { PostDetailView } from '@/components/PostDetailView';
+import { ProfileCollectionTabShell } from '@/components/ProfileCollectionTabShell';
+import { ProfileListsTab } from '@/components/ProfileListsTab';
+import { ProfileStarterPacksTab } from '@/components/ProfileStarterPacksTab';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -241,6 +244,56 @@ test('Secondary views render shared skeleton primitives on initial loading state
   assert.match(moderationListHtml, /data-testid="moderation-list-detail-view"/);
   assert.match(moderationListHtml, /aria-busy="true"/);
   assert.match(moderationListHtml, /正在加载治理名单详情\.\.\./);
+
+  const collectionShellHtml = renderToStaticMarkup(
+    React.createElement(ProfileCollectionTabShell, {
+      panelTestId: 'profile-collection-loading-panel',
+      showOverviewBar: false,
+      overviewTitle: '列表',
+      overviewSubtitle: '',
+      loading: true,
+      loadingLabel: '正在加载集合...',
+      error: null,
+      onRetry: noop,
+      isEmpty: false,
+      emptyTestId: 'empty',
+      emptyIcon: null,
+      emptyTitle: '',
+      emptyDescription: '',
+    }),
+  );
+  assert.match(collectionShellHtml, /role="status"/);
+  assert.match(collectionShellHtml, /aria-busy="true"/);
+  assert.match(collectionShellHtml, /正在加载集合\.\.\./);
+  assert.match(collectionShellHtml, /animate-pulse motion-reduce:animate-none/);
+  assert.doesNotMatch(collectionShellHtml, /animate-spin/);
+
+  const profileListsHtml = renderToStaticMarkup(
+    React.createElement(ProfileListsTab, {
+      profileUserId: 'u1',
+      isSelf: false,
+      onOpenCuratedList: noop,
+    }),
+  );
+  assert.match(profileListsHtml, /data-testid="profile-lists-panel"/);
+  assert.match(profileListsHtml, /aria-busy="true"/);
+  assert.match(profileListsHtml, /正在加载公开列表\.\.\./);
+  assert.doesNotMatch(profileListsHtml, /animate-spin/);
+
+  const profileStarterPacksHtml = renderToStaticMarkup(
+    React.createElement(ProfileStarterPacksTab, {
+      profileUserId: 'u1',
+      isSelf: false,
+      onOpenStarterPack: noop,
+    }),
+  );
+  assert.match(
+    profileStarterPacksHtml,
+    /data-testid="profile-starter-packs-panel"/,
+  );
+  assert.match(profileStarterPacksHtml, /aria-busy="true"/);
+  assert.match(profileStarterPacksHtml, /正在加载新手包\.\.\./);
+  assert.doesNotMatch(profileStarterPacksHtml, /animate-spin/);
 });
 
 test('Recoverable error banners wire retry actions with loading guards and dismiss handlers across secondary views', () => {

@@ -8946,50 +8946,89 @@ function computeNextEditedAtIso(
     : new Date(nowMs).toISOString();
 }
 
-postRoutes.patch('/:id/comments/:commentId', async (c) => {
+interface EditableCommentTargetRow {
+  id: string;
+  comment_id?: string;
+  post_id: string;
+  author_id: string;
+  content: string;
+  images_json: string | null;
+  created_at: string;
+  edited_at: string | null;
+}
+
+const EDIT_COMMENT_TARGET_CONFIG = {
+  comment: {
+    unauthorizedError: '请先登录后再编辑评论',
+    notFoundError: '帖子或评论不存在',
+    forbiddenError: '仅评论作者本人可编辑',
+    contentTooLongError: '评论内容不能超过 1000 字',
+    contentLengthError: '评论内容需在 1 到 1000 字之间',
+    notificationTaskLabel: 'comment-edit-mention-notifications',
+  },
+  reply: {
+    unauthorizedError: '请先登录后再编辑回复',
+    notFoundError: '帖子或回复不存在',
+    forbiddenError: '仅回复作者本人可编辑',
+    contentTooLongError: '回复内容不能超过 1000 字',
+    contentLengthError: '回复内容需在 1 到 1000 字之间',
+    notificationTaskLabel: 'reply-edit-mention-notifications',
+  },
+} as const;
+
+async function editCommentTarget(
+  c: Context<AppEnv>,
+  targetType: 'comment' | 'reply',
+): Promise<Response> {
+  const config = EDIT_COMMENT_TARGET_CONFIG[targetType];
   const user = await getSessionUser(c);
   if (!user) {
-    return c.json({ error: '请先登录后再编辑评论' }, 401);
+    return c.json({ error: config.unauthorizedError }, 401);
   }
 
-  const postId = c.req.param('id');
-  const commentId = c.req.param('commentId');
+  const postId = c.req.param('id') ?? '';
+  const commentId = c.req.param('commentId') ?? '';
+  const targetId =
+    targetType === 'reply' ? (c.req.param('replyId') ?? '') : commentId;
 
   const [post, existing, ticketEvent] = await Promise.all([
     c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
       .bind(postId)
       .first<{ id: string; author_id: string }>(),
-    c.env.DB.prepare(
-      `SELECT id, post_id, author_id, content, images_json, created_at, edited_at
-       FROM comments
-       WHERE id = ? AND post_id = ?
-       LIMIT 1`,
-    )
-      .bind(commentId, postId)
-      .first<{
-        id: string;
-        post_id: string;
-        author_id: string;
-        content: string;
-        images_json: string | null;
-        created_at: string;
-        edited_at: string | null;
-      }>(),
-    c.env.DB.prepare(
-      'SELECT id FROM comment_ticket_events WHERE comment_id = ? LIMIT 1',
-    )
-      .bind(commentId)
-      .first<{ id: string }>(),
+    targetType === 'comment'
+      ? c.env.DB.prepare(
+          `SELECT id, post_id, author_id, content, images_json, created_at, edited_at
+           FROM comments
+           WHERE id = ? AND post_id = ?
+           LIMIT 1`,
+        )
+          .bind(commentId, postId)
+          .first<EditableCommentTargetRow>()
+      : c.env.DB.prepare(
+          `SELECT id, comment_id, post_id, author_id, content, images_json, created_at, edited_at
+           FROM comment_replies
+           WHERE id = ? AND comment_id = ? AND post_id = ?
+           LIMIT 1`,
+        )
+          .bind(targetId, commentId, postId)
+          .first<EditableCommentTargetRow>(),
+    targetType === 'comment'
+      ? c.env.DB.prepare(
+          'SELECT id FROM comment_ticket_events WHERE comment_id = ? LIMIT 1',
+        )
+          .bind(commentId)
+          .first<{ id: string }>()
+      : Promise.resolve(null),
   ]);
 
   if (!post || !existing) {
-    return c.json({ error: '帖子或评论不存在' }, 404);
+    return c.json({ error: config.notFoundError }, 404);
   }
   if (ticketEvent) {
     return c.json({ error: '该评论关联了官方工单状态记录，暂不支持编辑' }, 403);
   }
   if (existing.author_id !== user.id) {
-    return c.json({ error: '仅评论作者本人可编辑' }, 403);
+    return c.json({ error: config.forbiddenError }, 403);
   }
 
   const body = await c.req.json<{ content?: unknown }>().catch(() => null);
@@ -9008,31 +9047,58 @@ postRoutes.patch('/:id/comments/:commentId', async (c) => {
       {
         error:
           existingImages.length > 0
-            ? '评论内容不能超过 1000 字'
-            : '评论内容需在 1 到 1000 字之间',
+            ? config.contentTooLongError
+            : config.contentLengthError,
       },
       400,
     );
   }
 
+  const buildResponsePayload = (
+    nextContent: string,
+    nextMentions: ResolvedMention[],
+    nextEditedAt: string | null,
+  ) =>
+    targetType === 'comment'
+      ? {
+          ok: true,
+          comment: {
+            id: existing.id,
+            postId: existing.post_id,
+            content: nextContent,
+            images: existingImages,
+            mentions: nextMentions,
+            editedAt: nextEditedAt,
+            createdAt: existing.created_at,
+          },
+        }
+      : {
+          ok: true,
+          reply: {
+            id: existing.id,
+            commentId: existing.comment_id ?? commentId,
+            postId: existing.post_id,
+            content: nextContent,
+            images: existingImages,
+            mentions: nextMentions,
+            editedAt: nextEditedAt,
+            createdAt: existing.created_at,
+          },
+        };
+
   if (content === existing.content) {
     const currentMentions = await loadExistingCommentTargetMentions(
       c.env.DB,
-      'comment',
-      commentId,
+      targetType,
+      targetId,
     );
-    return c.json({
-      ok: true,
-      comment: {
-        id: existing.id,
-        postId: existing.post_id,
-        content: existing.content,
-        images: existingImages,
-        mentions: currentMentions,
-        editedAt: existing.edited_at ?? null,
-        createdAt: existing.created_at,
-      },
-    });
+    return c.json(
+      buildResponsePayload(
+        existing.content,
+        currentMentions,
+        existing.edited_at ?? null,
+      ),
+    );
   }
 
   const mentionTokens = extractMentionTokens(content);
@@ -9041,9 +9107,9 @@ postRoutes.patch('/:id/comments/:commentId', async (c) => {
     c.env.DB.prepare(
       `SELECT mentioned_user_id
        FROM comment_mentions
-       WHERE target_type = 'comment' AND target_id = ?`,
+       WHERE target_type = ? AND target_id = ?`,
     )
-      .bind(commentId)
+      .bind(targetType, targetId)
       .all<{ mentioned_user_id: string }>(),
   ]);
 
@@ -9055,20 +9121,29 @@ postRoutes.patch('/:id/comments/:commentId', async (c) => {
     existing.edited_at,
   );
 
+  const updateTargetStatement =
+    targetType === 'comment'
+      ? c.env.DB.prepare(
+          `UPDATE comments
+           SET content = ?, edited_at = ?
+           WHERE id = ? AND post_id = ?`,
+        ).bind(content, editedAtIso, commentId, postId)
+      : c.env.DB.prepare(
+          `UPDATE comment_replies
+           SET content = ?, edited_at = ?
+           WHERE id = ? AND comment_id = ? AND post_id = ?`,
+        ).bind(content, editedAtIso, targetId, commentId, postId);
+
   await c.env.DB.batch([
-    c.env.DB.prepare(
-      `UPDATE comments
-       SET content = ?, edited_at = ?
-       WHERE id = ? AND post_id = ?`,
-    ).bind(content, editedAtIso, commentId, postId),
+    updateTargetStatement,
     c.env.DB.prepare(
       `DELETE FROM comment_mentions
-       WHERE target_type = 'comment' AND target_id = ?`,
-    ).bind(commentId),
+       WHERE target_type = ? AND target_id = ?`,
+    ).bind(targetType, targetId),
     ...buildInsertCommentMentionsStatements(
       c.env.DB,
-      'comment',
-      commentId,
+      targetType,
+      targetId,
       postId,
       mentions,
       editedAtIso,
@@ -9101,192 +9176,20 @@ postRoutes.patch('/:id/comments/:commentId', async (c) => {
           ),
         );
       },
-      'comment-edit-mention-notifications',
+      config.notificationTaskLabel,
     );
   }
 
-  return c.json({
-    ok: true,
-    comment: {
-      id: existing.id,
-      postId: existing.post_id,
-      content,
-      images: existingImages,
-      mentions,
-      editedAt: editedAtIso,
-      createdAt: existing.created_at,
-    },
-  });
-});
+  return c.json(buildResponsePayload(content, mentions, editedAtIso));
+}
 
-postRoutes.patch('/:id/comments/:commentId/replies/:replyId', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录后再编辑回复' }, 401);
-  }
+postRoutes.patch('/:id/comments/:commentId', (c) =>
+  editCommentTarget(c, 'comment'),
+);
 
-  const postId = c.req.param('id');
-  const commentId = c.req.param('commentId');
-  const replyId = c.req.param('replyId');
-
-  const [post, existing] = await Promise.all([
-    c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
-      .bind(postId)
-      .first<{ id: string; author_id: string }>(),
-    c.env.DB.prepare(
-      `SELECT id, comment_id, post_id, author_id, content, images_json, created_at, edited_at
-       FROM comment_replies
-       WHERE id = ? AND comment_id = ? AND post_id = ?
-       LIMIT 1`,
-    )
-      .bind(replyId, commentId, postId)
-      .first<{
-        id: string;
-        comment_id: string;
-        post_id: string;
-        author_id: string;
-        content: string;
-        images_json: string | null;
-        created_at: string;
-        edited_at: string | null;
-      }>(),
-  ]);
-
-  if (!post || !existing) {
-    return c.json({ error: '帖子或回复不存在' }, 404);
-  }
-  if (existing.author_id !== user.id) {
-    return c.json({ error: '仅回复作者本人可编辑' }, 403);
-  }
-
-  const body = await c.req.json<{ content?: unknown }>().catch(() => null);
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    return c.json({ error: '请求格式错误' }, 400);
-  }
-
-  const existingImages = parsePostImages(existing.images_json, null);
-  const content = typeof body.content === 'string' ? body.content.trim() : '';
-  if (
-    existingImages.length > 0
-      ? content.length > 1000
-      : content.length < 1 || content.length > 1000
-  ) {
-    return c.json(
-      {
-        error:
-          existingImages.length > 0
-            ? '回复内容不能超过 1000 字'
-            : '回复内容需在 1 到 1000 字之间',
-      },
-      400,
-    );
-  }
-
-  if (content === existing.content) {
-    const currentMentions = await loadExistingCommentTargetMentions(
-      c.env.DB,
-      'reply',
-      replyId,
-    );
-    return c.json({
-      ok: true,
-      reply: {
-        id: existing.id,
-        commentId: existing.comment_id,
-        postId: existing.post_id,
-        content: existing.content,
-        images: existingImages,
-        mentions: currentMentions,
-        editedAt: existing.edited_at ?? null,
-        createdAt: existing.created_at,
-      },
-    });
-  }
-
-  const mentionTokens = extractMentionTokens(content);
-  const [mentions, existingMentionRows] = await Promise.all([
-    resolveMentionedUsers(c.env.DB, mentionTokens),
-    c.env.DB.prepare(
-      `SELECT mentioned_user_id
-       FROM comment_mentions
-       WHERE target_type = 'reply' AND target_id = ?`,
-    )
-      .bind(replyId)
-      .all<{ mentioned_user_id: string }>(),
-  ]);
-
-  const existingMentionIds = new Set(
-    (existingMentionRows.results ?? []).map((r) => r.mentioned_user_id),
-  );
-  const editedAtIso = computeNextEditedAtIso(
-    existing.created_at,
-    existing.edited_at,
-  );
-
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `UPDATE comment_replies
-       SET content = ?, edited_at = ?
-       WHERE id = ? AND comment_id = ? AND post_id = ?`,
-    ).bind(content, editedAtIso, replyId, commentId, postId),
-    c.env.DB.prepare(
-      `DELETE FROM comment_mentions
-       WHERE target_type = 'reply' AND target_id = ?`,
-    ).bind(replyId),
-    ...buildInsertCommentMentionsStatements(
-      c.env.DB,
-      'reply',
-      replyId,
-      postId,
-      mentions,
-      editedAtIso,
-    ),
-  ]);
-
-  invalidatePublicApiCache('posts:');
-
-  const newMentionRecipients = mentions.filter(
-    (m) =>
-      !existingMentionIds.has(m.userId) &&
-      m.userId !== user.id &&
-      !m.isOfficial &&
-      !m.isFeedbackAccount,
-  );
-  if (newMentionRecipients.length > 0) {
-    runInBackground(
-      c,
-      async () => {
-        await Promise.all(
-          newMentionRecipients.map((m) =>
-            createOrUpdateNotification(c.env, {
-              recipientId: m.userId,
-              actorId: user.id,
-              type: 'mention',
-              postId,
-              commentId,
-              contentPreview: content,
-            }),
-          ),
-        );
-      },
-      'reply-edit-mention-notifications',
-    );
-  }
-
-  return c.json({
-    ok: true,
-    reply: {
-      id: existing.id,
-      commentId: existing.comment_id,
-      postId: existing.post_id,
-      content,
-      images: existingImages,
-      mentions,
-      editedAt: editedAtIso,
-      createdAt: existing.created_at,
-    },
-  });
-});
+postRoutes.patch('/:id/comments/:commentId/replies/:replyId', (c) =>
+  editCommentTarget(c, 'reply'),
+);
 
 postRoutes.delete('/:id/comments/:commentId', async (c) => {
   const ctx = await loadCommentModerationContext(c, {

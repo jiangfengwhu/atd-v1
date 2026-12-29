@@ -78,6 +78,7 @@
     "tests/posting-defaults-ui.test.ts",
     "tests/privacy-hide-collections-noindex-ui.test.ts",
     "tests/privacy-hide-from-logged-out-ui.test.ts",
+    "tests/profile-collection-tab-shell.test.ts",
     "tests/profile-custom-fields-ui.test.ts",
     "tests/profile-editor-dirty-guard.test.ts",
     "tests/profile-link-diagnostics.test.ts",
