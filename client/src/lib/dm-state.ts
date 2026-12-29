@@ -56,9 +56,10 @@ export function shouldMarkThreadRead(params: {
   const conversation = params.conversations.find(
     (c) => c.peer.id === params.peerId,
   );
-  return (
-    (conversation?.unreadCount ?? 0) > 0 || Boolean(conversation?.markedUnread)
-  );
+  if ((conversation?.unreadCount ?? 0) > 0) {
+    return true;
+  }
+  return !params.silent && Boolean(conversation?.markedUnread);
 }
 
 export function shouldMarkRealtimeDmRead(params: {

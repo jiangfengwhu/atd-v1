@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DmConversationList } from '../client/src/components/DmConversationList';
 import { DmSidebarPane } from '../client/src/components/DmSidebarPane';
+import { SafetyActionMenu } from '../client/src/components/SafetyActionMenu';
 import type { ConversationItem } from '../client/src/lib/apiTypes';
 import {
   applyPendingReadPeers,
@@ -65,7 +68,7 @@ describe('DM unread filter, mark-as-unread, and read-all client helpers & UI', (
     assert.equal(computeTotalUnread(convs), 4);
   });
 
-  it('triggers shouldMarkThreadRead when a conversation is manually marked unread even with 0 unread messages', () => {
+  it('triggers shouldMarkThreadRead on explicit open for markedUnread, but never on silent refresh/visibility/scroll when no unread messages exist', () => {
     const convs = [makeConv('p1', { unreadCount: 0, markedUnread: true })];
     assert.equal(
       shouldMarkThreadRead({
@@ -76,6 +79,43 @@ describe('DM unread filter, mark-as-unread, and read-all client helpers & UI', (
         conversations: convs,
         silent: false,
         requestStatus: 'accepted',
+      }),
+      true,
+    );
+    assert.equal(
+      shouldMarkThreadRead({
+        peerId: 'p1',
+        activePeerId: 'p1',
+        currentUserId: 'me',
+        messages: [{ receiverId: 'me', isRead: true }],
+        conversations: convs,
+        silent: true,
+        requestStatus: 'accepted',
+        isDocumentVisible: true,
+        scrollMetrics: {
+          scrollHeight: 1000,
+          scrollTop: 500,
+          clientHeight: 500,
+        },
+      }),
+      false,
+    );
+    // Still returns true on silent refresh when actual unread messages exist
+    assert.equal(
+      shouldMarkThreadRead({
+        peerId: 'p1',
+        activePeerId: 'p1',
+        currentUserId: 'me',
+        messages: [{ receiverId: 'me', isRead: false }],
+        conversations: convs,
+        silent: true,
+        requestStatus: 'accepted',
+        isDocumentVisible: true,
+        scrollMetrics: {
+          scrollHeight: 1000,
+          scrollTop: 500,
+          clientHeight: 500,
+        },
       }),
       true,
     );
@@ -386,7 +426,83 @@ describe('DM unread filter, mark-as-unread, and read-all client helpers & UI', (
     assert.match(html, /将与 User_p_manual 的会话标为已读/);
     assert.match(html, /將|将与 User_p_read 的会话标为未读/);
     assert.match(html, /data-testid="dm-conversation-leave-p_manual"/);
+    assert.match(html, /dm-conv-quick-actions/);
+    assert.match(html, /dm-conv-meta-fade/);
+    assert.match(html, /md:group-hover:opacity-100/);
     assert.match(html, /group-focus-within:opacity-100/);
+  });
+
+  it('renders mark-unread / mark-read item in SafetyActionMenu only when handlers are provided', () => {
+    const markUnreadHtml = renderToStaticMarkup(
+      React.createElement(SafetyActionMenu, {
+        defaultOpen: true,
+        triggerTestId: 'dm-safety-menu',
+        threadUnreadTestId: 'dm-safety-menu-toggle-unread',
+        isThreadUnread: false,
+        onMarkThreadUnread: () => {},
+        onMarkThreadRead: () => {},
+      }),
+    );
+    assert.match(markUnreadHtml, /data-testid="dm-safety-menu-toggle-unread"/);
+    assert.match(markUnreadHtml, /标为未读/);
+
+    const markReadHtml = renderToStaticMarkup(
+      React.createElement(SafetyActionMenu, {
+        defaultOpen: true,
+        triggerTestId: 'dm-safety-menu',
+        threadUnreadTestId: 'dm-safety-menu-toggle-unread',
+        isThreadUnread: true,
+        threadUnreadDisabled: true,
+        onMarkThreadUnread: () => {},
+        onMarkThreadRead: () => {},
+      }),
+    );
+    assert.match(markReadHtml, /data-testid="dm-safety-menu-toggle-unread"/);
+    assert.match(markReadHtml, /标为已读/);
+    assert.match(markReadHtml, /disabled=""/);
+
+    const omittedHtml = renderToStaticMarkup(
+      React.createElement(SafetyActionMenu, {
+        defaultOpen: true,
+        triggerTestId: 'dm-safety-menu',
+        threadUnreadTestId: 'dm-safety-menu-toggle-unread',
+        onDelete: () => {},
+      }),
+    );
+    assert.doesNotMatch(
+      omittedHtml,
+      /data-testid="dm-safety-menu-toggle-unread"/,
+    );
+  });
+
+  it('enforces active-thread exit on mark-unread, header menu wiring, and touch CSS fallback', () => {
+    const messagesViewSource = readFileSync(
+      path.resolve(process.cwd(), 'client/src/components/MessagesView.tsx'),
+      'utf8',
+    );
+    assert.equal(
+      messagesViewSource.includes(
+        'threadUnreadTestId="dm-safety-menu-toggle-unread"',
+      ),
+      true,
+    );
+    assert.equal(
+      messagesViewSource.includes("activeRequestStatus === 'accepted'"),
+      true,
+    );
+    assert.equal(
+      messagesViewSource.includes(
+        'activePeerIdRef.current = null;\n            setActivePeerId(null);',
+      ),
+      true,
+    );
+
+    const indexCssSource = readFileSync(
+      path.resolve(process.cwd(), 'client/src/index.css'),
+      'utf8',
+    );
+    assert.match(indexCssSource, /@media \(hover: none\), \(pointer: coarse\)/);
+    assert.match(indexCssSource, /\.dm-conv-quick-actions/);
   });
 
   it('serializes dmApi unreadOnly, markConversationUnread, and markAllConversationsRead requests', async () => {
