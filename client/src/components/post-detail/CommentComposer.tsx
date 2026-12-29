@@ -2,12 +2,12 @@ import { AtSign, ImagePlus, Loader2, Send } from 'lucide-react';
 import * as React from 'react';
 import { LazyEmojiPickerPopover } from '@/components/LazyEmojiPickerPopover';
 import { MentionTextarea } from '@/components/MentionTextarea';
-import { PostImageQueueSection } from '@/components/PostImageQueueSection';
+import { ComposerImageAttachments } from '@/components/post-detail/ComposerImageAttachments';
+import { useComposerImageAttachments } from '@/components/post-detail/useComposerImageAttachments';
 import { Button } from '@/components/ui/button';
-import { useMediaUploadQueue } from '@/hooks/useMediaUploadQueue';
 import { isReduceMotionEnabled } from '@/lib/accessibilityPreferences';
 import type { PostImageItem } from '@/lib/api';
-import { isSupportedImageFile, MAX_POST_IMAGES } from '@/lib/mediaUploadQueue';
+import { MAX_POST_IMAGES } from '@/lib/mediaUploadQueue';
 import { getSubmitShortcutLabel } from '@/lib/platform';
 import {
   type CommentComposerDirtyState,
@@ -27,9 +27,6 @@ export interface CommentComposerProps {
   onSubmitComment: (text: string, images?: PostImageItem[]) => Promise<boolean>;
 }
 
-const MISSING_ALT_ERROR =
-  '已开启强制图片替代文本（Alt）偏好，请为所有图片填写替代文本后再发送';
-
 export const CommentComposer = React.memo(function CommentComposer({
   submitting,
   placeholder,
@@ -41,11 +38,7 @@ export const CommentComposer = React.memo(function CommentComposer({
   onSubmitComment,
 }: CommentComposerProps) {
   const [commentText, setCommentText] = React.useState('');
-  const [editingAltId, setEditingAltId] = React.useState<string | null>(null);
-  const [highlightMissingAlt, setHighlightMissingAlt] = React.useState(false);
-  const [imageError, setImageError] = React.useState<string | null>(null);
   const internalTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
-  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const commentTextareaRef = textareaRef ?? internalTextareaRef;
   const submitShortcutLabel = React.useMemo(() => getSubmitShortcutLabel(), []);
   const onFocusRequestConsumedRef = React.useRef(onFocusRequestConsumed);
@@ -53,7 +46,26 @@ export const CommentComposer = React.memo(function CommentComposer({
   const onDirtyStateChangeRef = React.useRef(onDirtyStateChange);
   onDirtyStateChangeRef.current = onDirtyStateChange;
 
-  const uploadQueue = useMediaUploadQueue({ maxImages: MAX_POST_IMAGES });
+  const {
+    uploadQueue,
+    fileInputRef,
+    editingAltId,
+    highlightMissingAlt,
+    imageError,
+    readyImages,
+    remainingSlots,
+    handleFileInputChange,
+    handlePaste,
+    handleRemoveImage,
+    handleToggleAlt,
+    handleDoneAlt,
+    openFilePicker,
+    validateRequiredAlt,
+    resetAttachments,
+  } = useComposerImageAttachments({
+    requireAltText,
+    maxImagesErrorMessage: `单条评论最多支持 ${MAX_POST_IMAGES} 张图片`,
+  });
 
   const hasText = commentText.trim().length > 0;
   const imageCount = uploadQueue.items.length;
@@ -71,44 +83,6 @@ export const CommentComposer = React.memo(function CommentComposer({
       }),
     );
   }, [hasText, imageCount, hasUploadingImages, hasFailedImages]);
-
-  React.useEffect(() => {
-    if (!requireAltText) {
-      setHighlightMissingAlt(false);
-    }
-  }, [requireAltText]);
-
-  const readyImages = React.useMemo<PostImageItem[]>(
-    () =>
-      uploadQueue.items
-        .filter(
-          (item) => item.status === 'uploaded' && Boolean(item.uploadedUrl),
-        )
-        .map((item) => ({
-          url: item.uploadedUrl as string,
-          alt: item.alt.trim(),
-          ...(item.focus ? { focus: item.focus } : {}),
-        })),
-    [uploadQueue.items],
-  );
-
-  const hasMissingRequiredAlt = React.useMemo(
-    () =>
-      requireAltText &&
-      uploadQueue.items.some(
-        (item) => item.status === 'uploaded' && !item.alt.trim(),
-      ),
-    [requireAltText, uploadQueue.items],
-  );
-
-  React.useEffect(() => {
-    if (!hasMissingRequiredAlt && highlightMissingAlt) {
-      setHighlightMissingAlt(false);
-      if (imageError === MISSING_ALT_ERROR) {
-        setImageError(null);
-      }
-    }
-  }, [hasMissingRequiredAlt, highlightMissingAlt, imageError]);
 
   React.useEffect(() => {
     if (focusRequestId <= 0) return;
@@ -129,79 +103,6 @@ export const CommentComposer = React.memo(function CommentComposer({
     };
   }, [focusRequestId, commentTextareaRef]);
 
-  const enqueueImageFiles = React.useCallback(
-    (files: File[]) => {
-      if (files.length === 0) return;
-      const supported: File[] = [];
-      let unsupportedCount = 0;
-      for (const file of files) {
-        if (isSupportedImageFile(file)) {
-          supported.push(file);
-        } else {
-          unsupportedCount += 1;
-        }
-      }
-      const messages: string[] = [];
-      if (unsupportedCount > 0) {
-        messages.push('仅支持 PNG、JPEG、WebP 或 GIF 格式图片');
-      }
-      if (supported.length > 0) {
-        const result = uploadQueue.enqueueFiles(supported);
-        if (result.oversizedGifMessages.length > 0) {
-          messages.push(result.oversizedGifMessages[0]);
-        }
-        if (result.rejectedOversizedCount > 0) {
-          messages.push('部分图片超过大小限制，已跳过');
-        }
-        if (result.truncatedCount > 0) {
-          messages.push(`单条评论最多支持 ${MAX_POST_IMAGES} 张图片`);
-        }
-      }
-      setImageError(messages.length > 0 ? messages.join('；') : null);
-    },
-    [uploadQueue],
-  );
-
-  const handleFileInputChange = React.useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const files = Array.from(e.target.files ?? []);
-      e.target.value = '';
-      enqueueImageFiles(files);
-    },
-    [enqueueImageFiles],
-  );
-
-  const handlePaste = React.useCallback(
-    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      const clipboardItems = Array.from(e.clipboardData?.items ?? []);
-      const imageFiles: File[] = [];
-      for (const item of clipboardItems) {
-        if (item.kind === 'file' && item.type.startsWith('image/')) {
-          const file = item.getAsFile();
-          if (file) imageFiles.push(file);
-        }
-      }
-      if (imageFiles.length > 0) {
-        e.preventDefault();
-        enqueueImageFiles(imageFiles);
-      }
-    },
-    [enqueueImageFiles],
-  );
-
-  const handleRemoveImage = React.useCallback(
-    (id: string) => {
-      uploadQueue.removeItem(id);
-      setEditingAltId((prev) => (prev === id ? null : prev));
-      setImageError(null);
-    },
-    [uploadQueue],
-  );
-
-  const handleToggleAlt = React.useCallback((id: string) => {
-    setEditingAltId((prev) => (prev === id ? null : id));
-  }, []);
-
   const canSubmit =
     !submitting &&
     !uploadQueue.hasUploading &&
@@ -213,17 +114,7 @@ export const CommentComposer = React.memo(function CommentComposer({
     const text = commentText.trim();
     if (!text && readyImages.length === 0) return;
 
-    if (requireAltText) {
-      const firstMissing = uploadQueue.items.find(
-        (item) => item.status === 'uploaded' && !item.alt.trim(),
-      );
-      if (firstMissing) {
-        setHighlightMissingAlt(true);
-        setEditingAltId(firstMissing.id);
-        setImageError(MISSING_ALT_ERROR);
-        return;
-      }
-    }
+    if (!validateRequiredAlt()) return;
 
     const succeeded = await onSubmitComment(
       text,
@@ -231,18 +122,17 @@ export const CommentComposer = React.memo(function CommentComposer({
     );
     if (succeeded) {
       setCommentText('');
-      uploadQueue.reset();
-      setEditingAltId(null);
-      setHighlightMissingAlt(false);
-      setImageError(null);
+      resetAttachments();
     }
   }, [
     commentText,
     onSubmitComment,
     readyImages,
-    requireAltText,
+    resetAttachments,
     submitting,
-    uploadQueue,
+    uploadQueue.hasFailed,
+    uploadQueue.hasUploading,
+    validateRequiredAlt,
   ]);
 
   const handleSubmit = React.useCallback(
@@ -278,8 +168,6 @@ export const CommentComposer = React.memo(function CommentComposer({
     void submitDraft();
   }, [submitDraft]);
 
-  const remainingSlots = MAX_POST_IMAGES - uploadQueue.items.length;
-
   return (
     <form onSubmit={handleSubmit}>
       <div className="rounded-2xl border border-line-strong bg-surface-subtle p-3 transition-colors focus-within:border-accent focus-within:bg-surface focus-within:ring-2 focus-within:ring-accent/20">
@@ -300,61 +188,34 @@ export const CommentComposer = React.memo(function CommentComposer({
           popoverClassName="mt-14"
         />
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/png,image/jpeg,image/webp,image/gif"
-          multiple
-          data-testid="comment-image-file-input"
-          className="hidden"
-          onChange={handleFileInputChange}
-          disabled={submitting || remainingSlots <= 0}
+        <ComposerImageAttachments
+          fileInputRef={fileInputRef}
+          items={uploadQueue.items}
+          editingAltId={editingAltId}
+          requireAltText={requireAltText}
+          highlightMissingAlt={highlightMissingAlt}
+          imageError={imageError}
+          hasFailed={uploadQueue.hasFailed}
+          disabled={submitting}
+          remainingSlots={remainingSlots}
+          testIdPrefix="comment"
+          overlayTestIdPrefix="comment-image"
+          altEditorTestIdPrefix="comment-alt"
+          fileInputTestId="comment-image-file-input"
+          errorTestId="comment-image-error"
+          failedHintTestId="comment-image-failed-hint"
+          singleImageClassName="max-h-44 object-cover"
+          multiImageClassName="h-28 object-cover sm:h-32"
+          queueWrapperClassName="mt-2.5"
+          errorClassName="mt-2 text-xs text-danger-fg"
+          onFileInputChange={handleFileInputChange}
+          onRemove={handleRemoveImage}
+          onRetry={uploadQueue.retryItem}
+          onToggleAlt={handleToggleAlt}
+          onChangeAlt={uploadQueue.updateItemAlt}
+          onDoneAlt={handleDoneAlt}
+          onMove={uploadQueue.moveItem}
         />
-
-        {uploadQueue.items.length > 0 && (
-          <div className="mt-2.5">
-            <PostImageQueueSection
-              items={uploadQueue.items}
-              editingAltId={editingAltId}
-              testIdPrefix="comment"
-              overlayTestIdPrefix="comment-image"
-              altEditorTestIdPrefix="comment-alt"
-              disabled={submitting}
-              requireAltText={requireAltText}
-              highlightMissingAlt={highlightMissingAlt}
-              altErrorMessage={highlightMissingAlt ? MISSING_ALT_ERROR : null}
-              singleImageClassName="max-h-44 object-cover"
-              multiImageClassName="h-28 object-cover sm:h-32"
-              onRemove={handleRemoveImage}
-              onCancel={handleRemoveImage}
-              onRetry={uploadQueue.retryItem}
-              onToggleAlt={handleToggleAlt}
-              onChangeAlt={uploadQueue.updateItemAlt}
-              onDoneAlt={() => setEditingAltId(null)}
-              onMove={uploadQueue.moveItem}
-            />
-          </div>
-        )}
-
-        {imageError && (
-          <p
-            role="alert"
-            data-testid="comment-image-error"
-            className="mt-2 text-xs text-danger-fg"
-          >
-            {imageError}
-          </p>
-        )}
-
-        {!imageError && uploadQueue.hasFailed && (
-          <p
-            role="status"
-            data-testid="comment-image-failed-hint"
-            className="mt-2 text-xs text-danger-fg"
-          >
-            有图片上传失败，请重试或移除后再发送
-          </p>
-        )}
 
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-2.5">
           <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
@@ -362,7 +223,7 @@ export const CommentComposer = React.memo(function CommentComposer({
               type="button"
               data-testid="comment-image-upload-btn"
               disabled={submitting || remainingSlots <= 0}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={openFilePicker}
               aria-label="添加图片"
               className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-accent-text disabled:cursor-not-allowed disabled:opacity-50"
             >
