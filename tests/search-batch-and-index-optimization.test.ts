@@ -654,10 +654,10 @@ describe('Search batching, session reuse, and prefix-first index optimization', 
       `expected exactly 1 sessions query for logged-in type=all, got ${sessionQueries.length}`,
     );
 
-    // Verify all 4 non-post entity initial queries were merged into 1 db.batch of 8 statements
+    // Verify all 4 non-post entity initial queries were merged into 1 db.batch of 4 statements (no standalone COUNT(*) queries)
     const mergedEntityBatch = recorder.batchCalls.find(
       (batch) =>
-        batch.length === 8 &&
+        batch.length === 4 &&
         batch.some((q) => q.sql.includes('FROM users u')) &&
         batch.some((q) => q.sql.includes('FROM topic_stats ts')) &&
         batch.some((q) => q.sql.includes('FROM user_lists ul')) &&
@@ -665,34 +665,68 @@ describe('Search batching, session reuse, and prefix-first index optimization', 
     );
     assert.ok(
       mergedEntityBatch,
-      'expected a single db.batch combining users, topics, lists, and starter_packs initial queries',
+      `expected a single 4-statement db.batch combining users, topics, lists, and starter_packs rows queries, got batch sizes: ${recorder.batchCalls.map((b) => b.length).join(', ')}`,
     );
 
-    // Verify EXPLAIN QUERY PLAN for public lists count & rows queries hit visibility index
-    const listCountQuery = mergedEntityBatch.find(
+    // Ensure zero standalone SELECT COUNT(*) queries ran against the 4 entity tables
+    const entityCountQueries = recorder.queries.filter(
       (q) =>
-        q.sql.includes('FROM user_lists ul') &&
-        /\bSELECT\s+COUNT\s*\(/i.test(q.sql),
+        /^\s*SELECT\s+COUNT\s*\(/i.test(q.sql) &&
+        /\bFROM\s+(?:users|topic_stats|user_lists|starter_packs)\b/i.test(
+          q.sql,
+        ),
     );
+    assert.equal(
+      entityCountQueries.length,
+      0,
+      `expected 0 standalone entity COUNT(*) queries, got ${entityCountQueries.length}`,
+    );
+
+    // Verify EXPLAIN QUERY PLAN for users prefix-first query
+    const userRowsQuery = mergedEntityBatch.find(
+      (q) =>
+        q.sql.includes('FROM users u') && q.sql.includes('WITH matched_users'),
+    );
+    assert.ok(userRowsQuery, 'expected user rows query in merged batch');
+    const userRowsPlan = await explainQueryPlan(
+      rawDb,
+      userRowsQuery.sql,
+      userRowsQuery.params,
+    );
+    assert.ok(
+      userRowsPlan.some((line) => line.includes('official_accounts')) &&
+        userRowsPlan.some((line) =>
+          line.includes('idx_users_nickname_lower_rank'),
+        ),
+      `expected user rows query to use official_accounts and idx_users_nickname_lower_rank, got:\n${userRowsPlan.join('\n')}`,
+    );
+
+    // Verify EXPLAIN QUERY PLAN for topics prefix-first query
+    const topicRowsQuery = mergedEntityBatch.find((q) =>
+      q.sql.includes('FROM topic_stats ts'),
+    );
+    assert.ok(topicRowsQuery, 'expected topic rows query in merged batch');
+    const topicRowsPlan = await explainQueryPlan(
+      rawDb,
+      topicRowsQuery.sql,
+      topicRowsQuery.params,
+    );
+    assert.ok(
+      topicRowsPlan.some(
+        (line) =>
+          line.includes('SEARCH ts') &&
+          line.includes('idx_topic_stats_tag_lower_posts'),
+      ),
+      `expected topic rows query to range-search idx_topic_stats_tag_lower_posts, got:\n${topicRowsPlan.join('\n')}`,
+    );
+
+    // Verify EXPLAIN QUERY PLAN for public lists rows query hits visibility index once
     const listRowsQuery = mergedEntityBatch.find(
       (q) =>
         q.sql.includes('FROM user_lists ul') &&
         q.sql.includes('WITH matched_lists'),
     );
-    assert.ok(listCountQuery, 'expected list count query in merged batch');
     assert.ok(listRowsQuery, 'expected list rows query in merged batch');
-
-    const listCountPlan = await explainQueryPlan(
-      rawDb,
-      listCountQuery.sql,
-      listCountQuery.params,
-    );
-    assert.ok(
-      listCountPlan.some((line) =>
-        line.includes('idx_user_lists_visibility_updated_created_id'),
-      ),
-      `expected public list count query to use idx_user_lists_visibility_updated_created_id, got:\n${listCountPlan.join('\n')}`,
-    );
 
     const listRowsPlan = await explainQueryPlan(
       rawDb,
@@ -729,10 +763,10 @@ describe('Search batching, session reuse, and prefix-first index optimization', 
       'expected starter pack rows query with merged CTE',
     );
     assert.ok(
-      !/\bEXISTS\s*\(\s*SELECT\s+1\s+FROM\s+starter_pack_members/i.test(
-        packRowsQuery.sql,
+      !recorder.queries.some((q) =>
+        /\bEXISTS\s*\(\s*SELECT\s+1\s+FROM\s+starter_pack_members/i.test(q.sql),
       ),
-      'starter pack rows query must not duplicate EXISTS alongside COUNT(*)',
+      'starter pack search must never execute correlated EXISTS against starter_pack_members',
     );
     const packRowsPlan = await explainQueryPlan(
       rawDb,
@@ -746,6 +780,284 @@ describe('Search batching, session reuse, and prefix-first index optimization', 
         ),
       `expected matched_packs and active_member_counts CTEs to be materialized once, got:\n${packRowsPlan.join('\n')}`,
     );
+  });
+
+  it('GET /api/search?type=all skips infix fallback on prefix-saturated queries and returns bounded LIMIT+1 pagination metadata', async () => {
+    const { env, recorder } = makeTracedEnv();
+    const res = await app.fetch(
+      new Request(
+        `http://localhost/api/search?q=${encodeURIComponent(keyword)}&type=all&limit=2`,
+      ),
+      env,
+    );
+    assert.equal(res.status, 200);
+    const data = (await res.json()) as {
+      sections: {
+        users: {
+          items: Array<{ id: string }>;
+          total: number;
+          hasMore: boolean;
+        };
+        topics: {
+          items: Array<{ tag: string }>;
+          total: number;
+          hasMore: boolean;
+        };
+        lists: {
+          items: Array<{ id: string }>;
+          total: number;
+          hasMore: boolean;
+        };
+        starter_packs: {
+          items: Array<{ id: string }>;
+          total: number;
+          hasMore: boolean;
+        };
+      };
+    };
+
+    // Prefix-saturated: 4 prefix/official users >= limit+1 (3), 3 prefix topics >= limit+1 (3)
+    assert.deepEqual(
+      data.sections.users.items.map((u) => u.id),
+      [officialId, exactUserId],
+    );
+    assert.equal(data.sections.users.hasMore, true);
+    assert.equal(data.sections.users.total, 2);
+
+    assert.deepEqual(
+      data.sections.topics.items.map((t) => t.tag),
+      [exactTopic, prefixTopicHigh],
+    );
+    assert.equal(data.sections.topics.hasMore, true);
+    assert.equal(data.sections.topics.total, 2);
+
+    // Exact fits (<= limit): hasMore=false and total equals exact item count
+    assert.deepEqual(
+      data.sections.lists.items.map((l) => l.id),
+      [listTopSubId, listLowSubId],
+    );
+    assert.equal(data.sections.lists.hasMore, false);
+    assert.equal(data.sections.lists.total, 2);
+
+    assert.deepEqual(
+      data.sections.starter_packs.items.map((p) => p.id),
+      [packActiveId],
+    );
+    assert.equal(data.sections.starter_packs.hasMore, false);
+    assert.equal(data.sections.starter_packs.total, 1);
+
+    // Confirm no infix fallback queries ran for users or topics
+    const infixFallbackQueries = recorder.queries.filter(
+      (q) =>
+        q.sql.includes('WITH infix_users') ||
+        q.sql.includes('LOWER(ts.tag) < ? OR LOWER(ts.tag) >= ?'),
+    );
+    assert.equal(
+      infixFallbackQueries.length,
+      0,
+      'prefix-saturated limit=2 search must skip infix fallback queries',
+    );
+
+    // Confirm 4-statement initial entity batch and zero entity COUNT(*) queries
+    const mergedEntityBatch = recorder.batchCalls.find(
+      (batch) =>
+        batch.length === 4 &&
+        batch.some((q) => q.sql.includes('FROM users u')) &&
+        batch.some((q) => q.sql.includes('FROM topic_stats ts')) &&
+        batch.some((q) => q.sql.includes('FROM user_lists ul')) &&
+        batch.some((q) => q.sql.includes('FROM starter_packs sp')),
+    );
+    assert.ok(mergedEntityBatch, 'expected 4-statement entity batch');
+    const entityCountQueries = recorder.queries.filter(
+      (q) =>
+        /^\s*SELECT\s+COUNT\s*\(/i.test(q.sql) &&
+        /\bFROM\s+(?:users|topic_stats|user_lists|starter_packs)\b/i.test(
+          q.sql,
+        ),
+    );
+    assert.equal(
+      entityCountQueries.length,
+      0,
+      `expected 0 entity COUNT(*) queries, got: ${entityCountQueries.map((q) => q.sql).join('\n---\n')}`,
+    );
+  });
+
+  it('enforces LIMIT+1 pagination boundaries without COUNT(*) across single-entity users, topics, lists, and starter_packs', async () => {
+    // Users: page 1 (limit=2, offset=0) -> prefix-saturated, 1 query only, hasMore=true, total=2
+    {
+      const { env, recorder } = makeTracedEnv();
+      const res = await app.fetch(
+        new Request(
+          `http://localhost/api/search?q=${encodeURIComponent(keyword)}&type=users&limit=2&offset=0`,
+        ),
+        env,
+      );
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as {
+        items: Array<{ id: string }>;
+        total: number;
+        hasMore: boolean;
+      };
+      assert.deepEqual(
+        data.items.map((u) => u.id),
+        [officialId, exactUserId],
+      );
+      assert.equal(data.hasMore, true);
+      assert.equal(data.total, 2);
+      assert.equal(recorder.queries.length, 1);
+    }
+
+    // Users: last page (limit=2, offset=4) -> 1 item, hasMore=false, total=5 (exact = offset + items.length)
+    {
+      const { env, recorder } = makeTracedEnv();
+      const res = await app.fetch(
+        new Request(
+          `http://localhost/api/search?q=${encodeURIComponent(keyword)}&type=users&limit=2&offset=4`,
+        ),
+        env,
+      );
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as {
+        items: Array<{ id: string }>;
+        total: number;
+        hasMore: boolean;
+      };
+      assert.deepEqual(
+        data.items.map((u) => u.id),
+        [infixUserId],
+      );
+      assert.equal(data.hasMore, false);
+      assert.equal(data.total, 5);
+      assert.equal(recorder.queries.length, 1);
+    }
+
+    // Topics: page 1 (limit=2, offset=0) -> prefix-saturated, 1 query, hasMore=true, total=2
+    {
+      const { env, recorder } = makeTracedEnv();
+      const res = await app.fetch(
+        new Request(
+          `http://localhost/api/search?q=${encodeURIComponent(keyword)}&type=topics&limit=2&offset=0`,
+        ),
+        env,
+      );
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as {
+        items: Array<{ tag: string }>;
+        total: number;
+        hasMore: boolean;
+      };
+      assert.deepEqual(
+        data.items.map((t) => t.tag),
+        [exactTopic, prefixTopicHigh],
+      );
+      assert.equal(data.hasMore, true);
+      assert.equal(data.total, 2);
+      assert.equal(recorder.queries.length, 1);
+    }
+
+    // Topics: page 2 (limit=2, offset=2) -> 2 items, hasMore=false, total=4
+    {
+      const { env, recorder } = makeTracedEnv();
+      const res = await app.fetch(
+        new Request(
+          `http://localhost/api/search?q=${encodeURIComponent(keyword)}&type=topics&limit=2&offset=2`,
+        ),
+        env,
+      );
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as {
+        items: Array<{ tag: string }>;
+        total: number;
+        hasMore: boolean;
+      };
+      assert.deepEqual(
+        data.items.map((t) => t.tag),
+        [prefixTopicLow, infixTopic],
+      );
+      assert.equal(data.hasMore, false);
+      assert.equal(data.total, 4);
+      assert.equal(recorder.queries.length, 1);
+    }
+
+    // Public lists: limit=1, offset=0 -> 1 query, hasMore=true, total=1; offset=1 -> hasMore=false, total=2
+    {
+      const { env, recorder } = makeTracedEnv();
+      const page1Res = await app.fetch(
+        new Request(
+          `http://localhost/api/search?q=${encodeURIComponent(keyword)}&type=lists&limit=1&offset=0`,
+        ),
+        env,
+      );
+      assert.equal(page1Res.status, 200);
+      const page1 = (await page1Res.json()) as {
+        items: Array<{ id: string }>;
+        total: number;
+        hasMore: boolean;
+      };
+      assert.deepEqual(
+        page1.items.map((l) => l.id),
+        [listTopSubId],
+      );
+      assert.equal(page1.hasMore, true);
+      assert.equal(page1.total, 1);
+      assert.equal(recorder.queries.length, 1);
+
+      const page2Res = await app.fetch(
+        new Request(
+          `http://localhost/api/search?q=${encodeURIComponent(keyword)}&type=lists&limit=1&offset=1`,
+        ),
+        env,
+      );
+      assert.equal(page2Res.status, 200);
+      const page2 = (await page2Res.json()) as {
+        items: Array<{ id: string }>;
+        total: number;
+        hasMore: boolean;
+      };
+      assert.deepEqual(
+        page2.items.map((l) => l.id),
+        [listLowSubId],
+      );
+      assert.equal(page2.hasMore, false);
+      assert.equal(page2.total, 2);
+      assert.equal(recorder.queries.length, 2);
+    }
+
+    // Starter packs: single rows query + preview query, no COUNT(*) and no correlated EXISTS
+    {
+      const { env, recorder } = makeTracedEnv();
+      const res = await app.fetch(
+        new Request(
+          `http://localhost/api/search?q=${encodeURIComponent(keyword)}&type=starter_packs&limit=1&offset=0`,
+        ),
+        env,
+      );
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as {
+        items: Array<{ id: string }>;
+        total: number;
+        hasMore: boolean;
+      };
+      assert.deepEqual(
+        data.items.map((p) => p.id),
+        [packActiveId],
+      );
+      assert.equal(data.hasMore, false);
+      assert.equal(data.total, 1);
+      assert.equal(
+        recorder.queries.filter((q) => /\bSELECT\s+COUNT\s*\(/i.test(q.sql))
+          .length,
+        0,
+      );
+      assert.equal(
+        recorder.queries.filter((q) =>
+          /\bEXISTS\s*\(\s*SELECT\s+1\s+FROM\s+starter_pack_members/i.test(
+            q.sql,
+          ),
+        ).length,
+        0,
+      );
+    }
   });
 
   it('supports single-entity pagination across prefix and infix boundary and single session query on type=posts', async () => {

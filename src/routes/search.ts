@@ -1,7 +1,6 @@
 import type {
   D1Database,
   D1PreparedStatement,
-  D1Result,
 } from '@cloudflare/workers-types';
 import { type Context, Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
@@ -103,18 +102,17 @@ interface SearchListRow {
 }
 
 export interface EntitySearchOptions {
-  includeTotal?: boolean;
+  probeMore?: boolean;
 }
 
 interface PrefixFallbackEntityPlan {
-  countStmt: D1PreparedStatement | null;
   rowsStmt: D1PreparedStatement;
   usePrefixFirst: boolean;
+  fetchLimit: number;
   buildInfixFallbackStmt: (remainingLimit: number) => D1PreparedStatement;
 }
 
 interface StandardEntityPlan {
-  countStmt: D1PreparedStatement;
   rowsStmt: D1PreparedStatement;
 }
 
@@ -182,13 +180,18 @@ function buildViewerFollowJoinsSql(userAlias: string): string {
          ON uf_rev.follower_id = ${userAlias}.id AND uf_rev.following_id = ?`;
 }
 
-function extractTotalCount(res: D1Result | undefined): number {
-  return Math.max(
-    0,
-    Number(
-      (res?.results?.[0] as { cnt?: number | string } | undefined)?.cnt ?? 0,
-    ),
-  );
+function finalizeBoundedPage<T>(
+  rows: T[],
+  limit: number,
+  offset: number,
+): { pageRows: T[]; total: number; hasMore: boolean } {
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  return {
+    pageRows,
+    total: offset + pageRows.length,
+    hasMore,
+  };
 }
 
 function setSearchCacheHeaders(
@@ -221,7 +224,8 @@ function prepareUsersSearchPlan(
     return null;
   }
 
-  const includeTotal = options?.includeTotal ?? true;
+  const probeMore = options?.probeMore ?? true;
+  const fetchLimit = probeMore ? limit + 1 : limit;
   const usePrefixFirst = offset === 0;
 
   const blockClause = viewerId ? buildBidirectionalUserBlockFilterSql('u') : '';
@@ -255,20 +259,6 @@ function prepareUsersSearchPlan(
     likePattern,
     likePattern,
   ];
-
-  const countStmt = includeTotal
-    ? db
-        .prepare(
-          `SELECT COUNT(*) AS cnt
-           FROM users u
-           LEFT JOIN official_accounts oa ON oa.user_id = u.id
-           WHERE u.status = 'active'
-             ${loggedOutClause}
-             ${blockClause}
-             AND ${matchWhere}`,
-        )
-        .bind(...blockParams, ...matchParams)
-    : null;
 
   const rowsStmt = usePrefixFirst
     ? db
@@ -374,7 +364,7 @@ function prepareUsersSearchPlan(
           qLower,
           prefixUpper,
           ...blockParams,
-          limit,
+          fetchLimit,
           ...viewerJoinParams,
         )
     : db
@@ -421,7 +411,7 @@ function prepareUsersSearchPlan(
           prefixUpper,
           qLower,
           prefixUpper,
-          limit,
+          fetchLimit,
           offset,
         );
 
@@ -478,9 +468,9 @@ function prepareUsersSearchPlan(
       );
 
   return {
-    countStmt,
     rowsStmt,
     usePrefixFirst,
+    fetchLimit,
     buildInfixFallbackStmt,
   };
 }
@@ -529,36 +519,23 @@ async function searchUsers(
     return { items: [], total: 0, hasMore: false };
   }
 
-  let total = 0;
-  let rows: SearchUserRow[] = [];
+  const rowsRes = await plan.rowsStmt.all<SearchUserRow>();
+  let rows = rowsRes.results ?? [];
 
-  if (plan.countStmt) {
-    const [countRes, rowsRes] = await db.batch([plan.countStmt, plan.rowsStmt]);
-    total = extractTotalCount(countRes);
-    rows = (rowsRes?.results ?? []) as SearchUserRow[];
-  } else {
-    const rowsRes = await plan.rowsStmt.all<SearchUserRow>();
-    rows = rowsRes.results ?? [];
-  }
-
-  if (
-    plan.usePrefixFirst &&
-    rows.length < limit &&
-    (!plan.countStmt || total > rows.length)
-  ) {
+  if (plan.usePrefixFirst && rows.length < plan.fetchLimit) {
     const fallbackRes = await plan
-      .buildInfixFallbackStmt(limit - rows.length)
+      .buildInfixFallbackStmt(plan.fetchLimit - rows.length)
       .all<SearchUserRow>();
     rows = [...rows, ...(fallbackRes.results ?? [])];
   }
 
-  const items = mapSearchUserRows(rows, viewerId);
-  const effectiveTotal = plan.countStmt ? total : items.length;
+  const { pageRows, total, hasMore } = finalizeBoundedPage(rows, limit, offset);
+  const items = mapSearchUserRows(pageRows, viewerId);
 
   return {
     items,
-    total: effectiveTotal,
-    hasMore: plan.countStmt ? offset + items.length < total : false,
+    total,
+    hasMore,
   };
 }
 
@@ -584,7 +561,8 @@ function prepareTopicsSearchPlan(
     return null;
   }
 
-  const includeTotal = options?.includeTotal ?? true;
+  const probeMore = options?.probeMore ?? true;
+  const fetchLimit = probeMore ? limit + 1 : limit;
   const usePrefixFirst = offset === 0;
 
   const viewerSelect = viewerId
@@ -601,14 +579,6 @@ function prepareTopicsSearchPlan(
       OR LOWER(ts.tag) LIKE ? ESCAPE '\\'
     )`;
   const fullWhereParams = [qLower, prefixUpper, likePattern];
-
-  const countStmt = includeTotal
-    ? db
-        .prepare(
-          `SELECT COUNT(*) AS cnt FROM topic_stats ts WHERE ${fullWhereClause}`,
-        )
-        .bind(...fullWhereParams)
-    : null;
 
   const rowsStmt = usePrefixFirst
     ? db
@@ -631,7 +601,7 @@ function prepareTopicsSearchPlan(
                     ts.tag ASC
            LIMIT ?`,
         )
-        .bind(...viewerJoinParams, qLower, prefixUpper, qLower, limit)
+        .bind(...viewerJoinParams, qLower, prefixUpper, qLower, fetchLimit)
     : db
         .prepare(
           `SELECT ts.tag,
@@ -657,7 +627,7 @@ function prepareTopicsSearchPlan(
           qLower,
           qLower,
           prefixUpper,
-          limit,
+          fetchLimit,
           offset,
         );
 
@@ -687,9 +657,9 @@ function prepareTopicsSearchPlan(
       );
 
   return {
-    countStmt,
     rowsStmt,
     usePrefixFirst,
+    fetchLimit,
     buildInfixFallbackStmt,
   };
 }
@@ -723,36 +693,23 @@ async function searchTopics(
     return { items: [], total: 0, hasMore: false };
   }
 
-  let total = 0;
-  let rows: SearchTopicRow[] = [];
+  const rowsRes = await plan.rowsStmt.all<SearchTopicRow>();
+  let rows = rowsRes.results ?? [];
 
-  if (plan.countStmt) {
-    const [countRes, rowsRes] = await db.batch([plan.countStmt, plan.rowsStmt]);
-    total = extractTotalCount(countRes);
-    rows = (rowsRes?.results ?? []) as SearchTopicRow[];
-  } else {
-    const rowsRes = await plan.rowsStmt.all<SearchTopicRow>();
-    rows = rowsRes.results ?? [];
-  }
-
-  if (
-    plan.usePrefixFirst &&
-    rows.length < limit &&
-    (!plan.countStmt || total > rows.length)
-  ) {
+  if (plan.usePrefixFirst && rows.length < plan.fetchLimit) {
     const fallbackRes = await plan
-      .buildInfixFallbackStmt(limit - rows.length)
+      .buildInfixFallbackStmt(plan.fetchLimit - rows.length)
       .all<SearchTopicRow>();
     rows = [...rows, ...(fallbackRes.results ?? [])];
   }
 
-  const items = mapSearchTopicRows(rows);
-  const effectiveTotal = plan.countStmt ? total : items.length;
+  const { pageRows, total, hasMore } = finalizeBoundedPage(rows, limit, offset);
+  const items = mapSearchTopicRows(pageRows);
 
   return {
     items,
-    total: effectiveTotal,
-    hasMore: plan.countStmt ? offset + items.length < total : false,
+    total,
+    hasMore,
   };
 }
 
@@ -799,15 +756,7 @@ function preparePublicListsSearchPlan(
   const whereParams = [...blockParams, likePattern, likePattern];
 
   // Drive from user_lists via idx_user_lists_visibility_updated_created_id using CROSS JOIN users.
-  const countStmt = db
-    .prepare(
-      `SELECT COUNT(*) AS cnt
-       FROM user_lists ul
-       CROSS JOIN users u ON u.id = ul.owner_id
-       WHERE ${whereClause}`,
-    )
-    .bind(...whereParams);
-
+  const fetchLimit = limit + 1;
   const rowsStmt = db
     .prepare(
       `WITH matched_lists AS MATERIALIZED (
@@ -893,12 +842,12 @@ function preparePublicListsSearchPlan(
       prefixUpper,
       likePattern,
       ...whereParams,
-      limit,
+      fetchLimit,
       offset,
       ...subJoinParams,
     );
 
-  return { countStmt, rowsStmt };
+  return { rowsStmt };
 }
 
 function mapSearchListRows(rows: SearchListRow[], viewerId: string | null) {
@@ -960,15 +909,15 @@ async function searchPublicLists(
     return { items: [], total: 0, hasMore: false };
   }
 
-  const [countRes, rowsRes] = await db.batch([plan.countStmt, plan.rowsStmt]);
-  const total = extractTotalCount(countRes);
-  const rows = (rowsRes?.results ?? []) as SearchListRow[];
-  const items = mapSearchListRows(rows, viewerId);
+  const rowsRes = await plan.rowsStmt.all<SearchListRow>();
+  const rows = rowsRes.results ?? [];
+  const { pageRows, total, hasMore } = finalizeBoundedPage(rows, limit, offset);
+  const items = mapSearchListRows(pageRows, viewerId);
 
   return {
     items,
     total,
-    hasMore: offset + items.length < total,
+    hasMore,
   };
 }
 
@@ -1005,21 +954,7 @@ function prepareStarterPacksSearchPlan(
     ? "mu.status = 'active'"
     : GUEST_VISIBLE_USER_CLAUSE('mu');
 
-  const countStmt = db
-    .prepare(
-      `SELECT COUNT(*) AS cnt
-       FROM starter_packs sp
-       CROSS JOIN users u ON u.id = sp.owner_id
-       WHERE ${baseWhereClause}
-         AND EXISTS (
-           SELECT 1
-           FROM starter_pack_members spm
-           CROSS JOIN users mu ON mu.id = spm.member_user_id AND ${memberVisibilityClause}
-           WHERE spm.pack_id = sp.id
-         )`,
-    )
-    .bind(...baseWhereParams);
-
+  const fetchLimit = limit + 1;
   const rowsStmt = db
     .prepare(
       `WITH matched_packs AS MATERIALIZED (
@@ -1086,11 +1021,11 @@ function prepareStarterPacksSearchPlan(
       prefixUpper,
       likePattern,
       ...baseWhereParams,
-      limit,
+      fetchLimit,
       offset,
     );
 
-  return { countStmt, rowsStmt };
+  return { rowsStmt };
 }
 
 function mapSearchStarterPackRows(
@@ -1123,20 +1058,20 @@ async function searchStarterPacks(
     return { items: [], total: 0, hasMore: false };
   }
 
-  const [countRes, rowsRes] = await db.batch([plan.countStmt, plan.rowsStmt]);
-  const total = extractTotalCount(countRes);
-  const rows = (rowsRes?.results ?? []) as StarterPackRow[];
+  const rowsRes = await plan.rowsStmt.all<StarterPackRow>();
+  const rows = rowsRes.results ?? [];
+  const { pageRows, total, hasMore } = finalizeBoundedPage(rows, limit, offset);
   const previewMap = await loadPreviewMembersMap(
     db,
-    rows.map((row) => row.id),
+    pageRows.map((row) => row.id),
     viewerId,
   );
-  const items = mapSearchStarterPackRows(rows, previewMap, viewerId);
+  const items = mapSearchStarterPackRows(pageRows, previewMap, viewerId);
 
   return {
     items,
     total,
-    hasMore: offset + items.length < total,
+    hasMore,
   };
 }
 
@@ -1156,16 +1091,13 @@ async function searchAllEntitiesBatched(
     };
   }
 
-  const usersPlan = prepareUsersSearchPlan(db, entityTerm, viewerId, limit, 0, {
-    includeTotal: true,
-  });
+  const usersPlan = prepareUsersSearchPlan(db, entityTerm, viewerId, limit, 0);
   const topicsPlan = prepareTopicsSearchPlan(
     db,
     entityTerm,
     viewerId,
     limit,
     0,
-    { includeTotal: true },
   );
   const listsPlan = preparePublicListsSearchPlan(
     db,
@@ -1183,40 +1115,24 @@ async function searchAllEntitiesBatched(
   );
 
   const initialStmts: D1PreparedStatement[] = [];
-  let usersCountIdx = -1;
   let usersRowsIdx = -1;
-  let topicsCountIdx = -1;
   let topicsRowsIdx = -1;
-  let listsCountIdx = -1;
   let listsRowsIdx = -1;
-  let packsCountIdx = -1;
   let packsRowsIdx = -1;
 
   if (usersPlan) {
-    if (usersPlan.countStmt) {
-      usersCountIdx = initialStmts.length;
-      initialStmts.push(usersPlan.countStmt);
-    }
     usersRowsIdx = initialStmts.length;
     initialStmts.push(usersPlan.rowsStmt);
   }
   if (topicsPlan) {
-    if (topicsPlan.countStmt) {
-      topicsCountIdx = initialStmts.length;
-      initialStmts.push(topicsPlan.countStmt);
-    }
     topicsRowsIdx = initialStmts.length;
     initialStmts.push(topicsPlan.rowsStmt);
   }
   if (listsPlan) {
-    listsCountIdx = initialStmts.length;
-    initialStmts.push(listsPlan.countStmt);
     listsRowsIdx = initialStmts.length;
     initialStmts.push(listsPlan.rowsStmt);
   }
   if (starterPacksPlan) {
-    packsCountIdx = initialStmts.length;
-    initialStmts.push(starterPacksPlan.countStmt);
     packsRowsIdx = initialStmts.length;
     initialStmts.push(starterPacksPlan.rowsStmt);
   }
@@ -1232,33 +1148,25 @@ async function searchAllEntitiesBatched(
 
   const initialResults = await db.batch(initialStmts);
 
-  const usersTotal =
-    usersCountIdx >= 0 ? extractTotalCount(initialResults[usersCountIdx]) : 0;
   let userRows =
     usersRowsIdx >= 0
       ? ((initialResults[usersRowsIdx]?.results ?? []) as SearchUserRow[])
       : [];
-
-  const topicsTotal =
-    topicsCountIdx >= 0 ? extractTotalCount(initialResults[topicsCountIdx]) : 0;
   let topicRows =
     topicsRowsIdx >= 0
       ? ((initialResults[topicsRowsIdx]?.results ?? []) as SearchTopicRow[])
       : [];
-
-  const listsTotal =
-    listsCountIdx >= 0 ? extractTotalCount(initialResults[listsCountIdx]) : 0;
   const listRows =
     listsRowsIdx >= 0
       ? ((initialResults[listsRowsIdx]?.results ?? []) as SearchListRow[])
       : [];
-
-  const packsTotal =
-    packsCountIdx >= 0 ? extractTotalCount(initialResults[packsCountIdx]) : 0;
   const packRows =
     packsRowsIdx >= 0
       ? ((initialResults[packsRowsIdx]?.results ?? []) as StarterPackRow[])
       : [];
+
+  const listsPage = finalizeBoundedPage(listRows, limit, 0);
+  const packsPage = finalizeBoundedPage(packRows, limit, 0);
 
   // Batch any required follow-up queries (infix fallbacks + starter pack preview members) into a single round-trip.
   const followUpStmts: D1PreparedStatement[] = [];
@@ -1266,29 +1174,23 @@ async function searchAllEntitiesBatched(
   let topicsFallbackIdx = -1;
   let packsPreviewIdx = -1;
 
-  if (
-    usersPlan?.usePrefixFirst &&
-    userRows.length < limit &&
-    usersTotal > userRows.length
-  ) {
+  if (usersPlan?.usePrefixFirst && userRows.length < usersPlan.fetchLimit) {
     usersFallbackIdx = followUpStmts.length;
     followUpStmts.push(
-      usersPlan.buildInfixFallbackStmt(limit - userRows.length),
+      usersPlan.buildInfixFallbackStmt(usersPlan.fetchLimit - userRows.length),
     );
   }
-  if (
-    topicsPlan?.usePrefixFirst &&
-    topicRows.length < limit &&
-    topicsTotal > topicRows.length
-  ) {
+  if (topicsPlan?.usePrefixFirst && topicRows.length < topicsPlan.fetchLimit) {
     topicsFallbackIdx = followUpStmts.length;
     followUpStmts.push(
-      topicsPlan.buildInfixFallbackStmt(limit - topicRows.length),
+      topicsPlan.buildInfixFallbackStmt(
+        topicsPlan.fetchLimit - topicRows.length,
+      ),
     );
   }
   const previewStmt = buildPreviewMembersStatement(
     db,
-    packRows.map((row) => row.id),
+    packsPage.pageRows.map((row) => row.id),
     viewerId,
   );
   if (previewStmt) {
@@ -1319,11 +1221,14 @@ async function searchAllEntitiesBatched(
     }
   }
 
-  const userItems = mapSearchUserRows(userRows, viewerId);
-  const topicItems = mapSearchTopicRows(topicRows);
-  const listItems = mapSearchListRows(listRows, viewerId);
+  const usersPage = finalizeBoundedPage(userRows, limit, 0);
+  const topicsPage = finalizeBoundedPage(topicRows, limit, 0);
+
+  const userItems = mapSearchUserRows(usersPage.pageRows, viewerId);
+  const topicItems = mapSearchTopicRows(topicsPage.pageRows);
+  const listItems = mapSearchListRows(listsPage.pageRows, viewerId);
   const packItems = mapSearchStarterPackRows(
-    packRows,
+    packsPage.pageRows,
     groupPreviewMembersByPackId(previewRows),
     viewerId,
   );
@@ -1331,23 +1236,23 @@ async function searchAllEntitiesBatched(
   return {
     users: {
       items: userItems,
-      total: usersTotal,
-      hasMore: userItems.length < usersTotal,
+      total: usersPage.total,
+      hasMore: usersPage.hasMore,
     },
     topics: {
       items: topicItems,
-      total: topicsTotal,
-      hasMore: topicItems.length < topicsTotal,
+      total: topicsPage.total,
+      hasMore: topicsPage.hasMore,
     },
     lists: {
       items: listItems,
-      total: listsTotal,
-      hasMore: listItems.length < listsTotal,
+      total: listsPage.total,
+      hasMore: listsPage.hasMore,
     },
     starterPacks: {
       items: packItems,
-      total: packsTotal,
-      hasMore: packItems.length < packsTotal,
+      total: packsPage.total,
+      hasMore: packsPage.hasMore,
     },
   };
 }
@@ -1490,7 +1395,7 @@ searchRoutes.get('/suggestions', async (c) => {
     viewerId,
     limit,
     0,
-    { includeTotal: false },
+    { probeMore: false },
   );
   const topicsPlan = prepareTopicsSearchPlan(
     c.env.DB,
@@ -1498,7 +1403,7 @@ searchRoutes.get('/suggestions', async (c) => {
     viewerId,
     limit,
     0,
-    { includeTotal: false },
+    { probeMore: false },
   );
 
   const initialStmts: D1PreparedStatement[] = [];
@@ -1747,9 +1652,7 @@ searchRoutes.get('/', async (c) => {
 
   if (searchType === 'users') {
     const res = entityTerm
-      ? await searchUsers(c.env.DB, entityTerm, viewerId, limit, offset, {
-          includeTotal: true,
-        })
+      ? await searchUsers(c.env.DB, entityTerm, viewerId, limit, offset)
       : { items: [], total: 0, hasMore: false };
     return c.json({
       query: rawQuery,
@@ -1762,9 +1665,7 @@ searchRoutes.get('/', async (c) => {
 
   if (searchType === 'topics') {
     const res = entityTerm
-      ? await searchTopics(c.env.DB, entityTerm, viewerId, limit, offset, {
-          includeTotal: true,
-        })
+      ? await searchTopics(c.env.DB, entityTerm, viewerId, limit, offset)
       : { items: [], total: 0, hasMore: false };
     return c.json({
       query: rawQuery,

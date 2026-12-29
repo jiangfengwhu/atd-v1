@@ -9,10 +9,40 @@ import type {
 export type SingleSearchTab = Exclude<SearchTab, 'all'>;
 
 export type SectionCountsMap = Partial<Record<SingleSearchTab, number>>;
+export type SectionHasMoreMap = Partial<Record<SingleSearchTab, boolean>>;
 
 export interface ScopedSectionCounts {
   criteriaKey: string;
   counts: SectionCountsMap;
+  boundedHasMore?: SectionHasMoreMap;
+}
+
+export function isBoundedCountSection(
+  total: number,
+  hasMore: boolean,
+  loadedCount?: number,
+): boolean {
+  return Boolean(
+    hasMore && (loadedCount === undefined || total <= loadedCount),
+  );
+}
+
+export function formatSearchSectionCount(
+  total: number,
+  hasMore: boolean,
+  loadedCount?: number,
+): string {
+  return isBoundedCountSection(total, hasMore, loadedCount)
+    ? `${total}+`
+    : String(total);
+}
+
+export function formatSearchTabCountBadge(
+  count: number,
+  isBoundedMore: boolean,
+): string {
+  if (count > 99) return '99+';
+  return isBoundedMore ? `${count}+` : String(count);
 }
 
 export interface SearchCriteriaInput {
@@ -125,6 +155,16 @@ export function getVisibleSectionCounts(
   return scoped.counts;
 }
 
+export function getVisibleSectionBoundedHasMore(
+  scoped: ScopedSectionCounts,
+  currentCriteriaKey: string,
+): SectionHasMoreMap {
+  if (!currentCriteriaKey || scoped.criteriaKey !== currentCriteriaKey) {
+    return {};
+  }
+  return scoped.boundedHasMore ?? {};
+}
+
 export function reconcileSectionCountsForCriteria(
   scoped: ScopedSectionCounts,
   nextCriteriaKey: string,
@@ -135,6 +175,7 @@ export function reconcileSectionCountsForCriteria(
   return {
     criteriaKey: nextCriteriaKey,
     counts: {},
+    boundedHasMore: {},
   };
 }
 
@@ -149,12 +190,40 @@ export function applyAllSearchSectionCounts(
     lists: response.sections.lists.total,
     starter_packs: response.sections.starter_packs.total,
   };
+  const boundedHasMore: SectionHasMoreMap = {
+    users: isBoundedCountSection(
+      response.sections.users.total,
+      response.sections.users.hasMore,
+      response.sections.users.items.length,
+    ),
+    topics: isBoundedCountSection(
+      response.sections.topics.total,
+      response.sections.topics.hasMore,
+      response.sections.topics.items.length,
+    ),
+    lists: isBoundedCountSection(
+      response.sections.lists.total,
+      response.sections.lists.hasMore,
+      response.sections.lists.items.length,
+    ),
+    starter_packs: isBoundedCountSection(
+      response.sections.starter_packs.total,
+      response.sections.starter_packs.hasMore,
+      response.sections.starter_packs.items.length,
+    ),
+  };
   if (!postsError) {
     counts.posts = response.sections.posts.total;
+    boundedHasMore.posts = isBoundedCountSection(
+      response.sections.posts.total,
+      response.sections.posts.hasMore,
+      response.sections.posts.items.length,
+    );
   }
   return {
     criteriaKey,
     counts,
+    boundedHasMore,
   };
 }
 
@@ -163,13 +232,21 @@ export function applySingleSearchSectionCount(
   criteriaKey: string,
   tab: SingleSearchTab,
   total: number,
+  hasMore = false,
+  loadedCount?: number,
 ): ScopedSectionCounts {
-  const baseCounts = scoped.criteriaKey === criteriaKey ? scoped.counts : {};
+  const sameCriteria = scoped.criteriaKey === criteriaKey;
+  const baseCounts = sameCriteria ? scoped.counts : {};
+  const baseBoundedHasMore = sameCriteria ? (scoped.boundedHasMore ?? {}) : {};
   return {
     criteriaKey,
     counts: {
       ...baseCounts,
       [tab]: total,
+    },
+    boundedHasMore: {
+      ...baseBoundedHasMore,
+      [tab]: isBoundedCountSection(total, hasMore, loadedCount),
     },
   };
 }
@@ -190,6 +267,7 @@ export const INITIAL_SEARCH_RESULTS_STATE: SearchResultsState = {
   scopedCounts: {
     criteriaKey: '',
     counts: {},
+    boundedHasMore: {},
   },
   singleItems: [],
   singleTotal: 0,
@@ -280,6 +358,8 @@ export function searchResultsReducer(
           action.criteriaKey,
           action.tab,
           action.data.total,
+          action.data.hasMore,
+          action.data.items.length,
         ),
         loading: false,
         loadingMore: false,
@@ -300,10 +380,11 @@ export function searchResultsReducer(
         loadingMore: true,
       };
 
-    case 'LOAD_MORE_SUCCESS':
+    case 'LOAD_MORE_SUCCESS': {
+      const nextItems = [...state.singleItems, ...action.data.items];
       return {
         ...state,
-        singleItems: [...state.singleItems, ...action.data.items],
+        singleItems: nextItems,
         singleTotal: action.data.total,
         singleHasMore: action.data.hasMore,
         scopedCounts: applySingleSearchSectionCount(
@@ -311,9 +392,12 @@ export function searchResultsReducer(
           action.criteriaKey,
           action.tab,
           action.data.total,
+          action.data.hasMore,
+          nextItems.length,
         ),
         loadingMore: false,
       };
+    }
 
     case 'LOAD_MORE_END':
       return {
