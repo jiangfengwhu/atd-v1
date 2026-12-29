@@ -72,7 +72,7 @@ test.describe
 
       await page.goto('/');
       const card = page
-        .locator('article[role="button"]')
+        .locator('article[data-post-id]')
         .filter({ hasText: marker })
         .first();
       await expect(card).toBeVisible({ timeout: 15000 });
@@ -209,7 +209,7 @@ test.describe
         });
         await touchPage.goto('/');
         const touchCard = touchPage
-          .locator('article[role="button"]')
+          .locator('article[data-post-id]')
           .filter({ hasText: marker })
           .first();
         await expect(touchCard).toBeVisible({ timeout: 15000 });

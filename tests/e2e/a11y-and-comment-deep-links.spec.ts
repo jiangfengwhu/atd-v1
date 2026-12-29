@@ -61,12 +61,17 @@ test.describe
 
       await page.goto('/');
       const card = page
-        .locator('article[role="button"]')
+        .locator('article[data-post-id]')
         .filter({ hasText: marker })
         .first();
       await expect(card).toBeVisible({ timeout: 15000 });
-      await expect(card).toHaveAttribute('tabindex', '0');
-      await expect(card).toHaveClass(/focus-visible:ring-2/);
+      await expect(card).not.toHaveAttribute('role', 'button');
+      await expect(card).not.toHaveAttribute('tabindex', '0');
+
+      const primaryLink = card.getByTestId('post-card-primary-link');
+      await expect(primaryLink).toBeVisible();
+      await expect(primaryLink).toHaveClass(/focus-visible:ring-2/);
+      await expect(primaryLink).toHaveClass(/after:absolute/);
 
       // HashtagText 焦点环检查
       const tagLink = card.locator('a', { hasText: '#键盘话题' }).first();

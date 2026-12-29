@@ -232,6 +232,11 @@ const loadScheduledPostsUtils = createCachedLoader(
   () => import('@/lib/scheduledPosts'),
 );
 
+const TOOLBAR_HIT_TARGET_CLASS =
+  'group/toolbtn inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 sm:min-h-0 sm:min-w-0';
+const TOOLBAR_PILL_BASE_CLASS =
+  'inline-flex h-8 items-center justify-center gap-1 rounded-full border text-xs font-medium transition group-active/toolbtn:scale-[0.98] group-focus-visible/toolbtn:ring-2 group-focus-visible/toolbtn:ring-accent group-focus-visible/toolbtn:ring-offset-1 sm:w-auto sm:px-2.5';
+
 const loadComposerAutocompleteController = () =>
   import('@/components/ComposerAutocompleteController');
 const LazyComposerAutocompleteController = lazyNamed(
@@ -4560,9 +4565,9 @@ export function PostComposer({
 
                   <div
                     data-testid="composer-primary-toolbar"
-                    className="flex flex-wrap items-center justify-between gap-1 sm:gap-2"
+                    className="flex flex-wrap items-center justify-between gap-x-1 gap-y-1 sm:gap-2"
                   >
-                    <div className="flex min-w-0 items-center gap-0.5 sm:gap-1.5">
+                    <div className="flex min-w-0 items-center gap-0 sm:gap-1.5">
                       <input
                         ref={fileInputRef}
                         type="file"
@@ -4592,27 +4597,35 @@ export function PostComposer({
                         }
                         data-testid="composer-image-picker-button"
                         aria-label="添加图片"
-                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1 rounded-full border border-line-subtle bg-surface text-xs font-medium text-ink-primary transition hover:bg-surface-subtle active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:h-8 sm:w-auto sm:px-2.5"
+                        className={TOOLBAR_HIT_TARGET_CLASS}
                       >
-                        {uploadingImages ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-                        ) : (
-                          <ImagePlus className="h-3.5 w-3.5 text-ink-secondary" />
-                        )}
-                        <span className="sr-only sm:not-sr-only">
-                          <span className="sr-only">添加</span>图片
-                          {images.length > 0
-                            ? ` (${images.length}/${MAX_POST_IMAGES})`
-                            : ''}
-                        </span>
-                        {images.length > 0 && (
-                          <span
-                            aria-hidden="true"
-                            className="text-[10px] font-semibold tabular-nums text-accent-text sm:hidden"
-                          >
-                            {images.length}
+                        <span
+                          className={cn(
+                            TOOLBAR_PILL_BASE_CLASS,
+                            'min-w-[32px] border-line-subtle bg-surface text-ink-primary group-hover/toolbtn:bg-surface-subtle',
+                            images.length > 0 ? 'px-2' : 'w-8',
+                          )}
+                        >
+                          {uploadingImages ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                          ) : (
+                            <ImagePlus className="h-3.5 w-3.5 text-ink-secondary" />
+                          )}
+                          <span className="sr-only sm:not-sr-only">
+                            <span className="sr-only">添加</span>图片
+                            {images.length > 0
+                              ? ` (${images.length}/${MAX_POST_IMAGES})`
+                              : ''}
                           </span>
-                        )}
+                          {images.length > 0 && (
+                            <span
+                              aria-hidden="true"
+                              className="text-[10px] font-semibold tabular-nums text-accent-text sm:hidden"
+                            >
+                              {images.length}
+                            </span>
+                          )}
+                        </span>
                       </button>
 
                       <button
@@ -4657,16 +4670,21 @@ export function PostComposer({
                         data-testid="composer-poll-toggle-button"
                         aria-label={pollEnabled ? '收起投票' : '添加投票'}
                         aria-pressed={pollEnabled}
-                        className={cn(
-                          'inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1 rounded-full border text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:h-8 sm:w-auto sm:px-2.5',
-                          pollEnabled
-                            ? 'border-accent bg-accent-soft text-accent-text'
-                            : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
-                        )}
+                        className={TOOLBAR_HIT_TARGET_CLASS}
                       >
-                        <BarChart3 className="h-3.5 w-3.5" />
-                        <span className="sr-only sm:not-sr-only">
-                          {pollEnabled ? '已添投票' : '投票'}
+                        <span
+                          className={cn(
+                            TOOLBAR_PILL_BASE_CLASS,
+                            'w-8',
+                            pollEnabled
+                              ? 'border-accent bg-accent-soft text-accent-text'
+                              : 'border-line-subtle bg-surface text-ink-primary group-hover/toolbtn:bg-surface-subtle',
+                          )}
+                        >
+                          <BarChart3 className="h-3.5 w-3.5" />
+                          <span className="sr-only sm:not-sr-only">
+                            {pollEnabled ? '已添投票' : '投票'}
+                          </span>
                         </span>
                       </button>
 
@@ -4687,22 +4705,27 @@ export function PostComposer({
                             return next;
                           });
                         }}
-                        className={cn(
-                          'inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1 rounded-full border text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:h-8 sm:w-auto sm:px-2.5',
-                          cwEnabled
-                            ? 'border-warning-border bg-warning-bg text-warning-fg'
-                            : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
-                        )}
+                        className={TOOLBAR_HIT_TARGET_CLASS}
                       >
-                        <AlertTriangle
+                        <span
                           className={cn(
-                            'h-3.5 w-3.5',
+                            TOOLBAR_PILL_BASE_CLASS,
+                            'w-8',
                             cwEnabled
-                              ? 'text-warning-fg'
-                              : 'text-ink-secondary',
+                              ? 'border-warning-border bg-warning-bg text-warning-fg'
+                              : 'border-line-subtle bg-surface text-ink-primary group-hover/toolbtn:bg-surface-subtle',
                           )}
-                        />
-                        <span className="sr-only sm:not-sr-only">CW</span>
+                        >
+                          <AlertTriangle
+                            className={cn(
+                              'h-3.5 w-3.5',
+                              cwEnabled
+                                ? 'text-warning-fg'
+                                : 'text-ink-secondary',
+                            )}
+                          />
+                          <span className="sr-only sm:not-sr-only">CW</span>
+                        </span>
                       </button>
 
                       <button
@@ -4725,20 +4748,26 @@ export function PostComposer({
                         }
                         data-testid="composer-add-thread-post-button"
                         aria-label="添加下一条串联"
-                        className={cn(
-                          'inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1 rounded-full border text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:h-8 sm:w-auto sm:px-2.5',
-                          showThreadControls
-                            ? 'border-accent/50 bg-accent-soft/60 text-accent-text'
-                            : 'border-line-subtle bg-surface text-ink-primary hover:border-accent/50 hover:bg-accent-soft hover:text-accent-text',
-                        )}
+                        className={TOOLBAR_HIT_TARGET_CLASS}
                       >
-                        <Plus className="h-3.5 w-3.5" />
-                        <span className="sr-only sm:not-sr-only">串联</span>
-                        {showThreadControls && (
-                          <span className="text-[10px] font-semibold tabular-nums">
-                            {threadPosts.length}
-                          </span>
-                        )}
+                        <span
+                          className={cn(
+                            TOOLBAR_PILL_BASE_CLASS,
+                            'min-w-[32px]',
+                            showThreadControls ? 'px-2' : 'w-8',
+                            showThreadControls
+                              ? 'border-accent/50 bg-accent-soft/60 text-accent-text'
+                              : 'border-line-subtle bg-surface text-ink-primary group-hover/toolbtn:border-accent/50 group-hover/toolbtn:bg-accent-soft group-hover/toolbtn:text-accent-text',
+                          )}
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span className="sr-only sm:not-sr-only">串联</span>
+                          {showThreadControls && (
+                            <span className="text-[10px] font-semibold tabular-nums">
+                              {threadPosts.length}
+                            </span>
+                          )}
+                        </span>
                       </button>
 
                       <LazyEmojiPickerPopover
@@ -4756,7 +4785,7 @@ export function PostComposer({
                       />
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+                    <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:ml-0 sm:gap-2">
                       <div
                         title={
                           language
@@ -4764,28 +4793,34 @@ export function PostComposer({
                             : '标记动态语言，用于语言筛选与按语言搜索'
                         }
                         className={cn(
-                          'relative inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-full border px-1.5 text-xs font-medium transition focus-within:ring-2 focus-within:ring-accent/40 sm:h-8 sm:px-2.5',
+                          'group/lang relative inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full sm:min-h-0 sm:min-w-0',
                           submitting && 'pointer-events-none opacity-50',
-                          language
-                            ? 'border-accent/50 bg-accent-soft/70 text-accent-text'
-                            : 'border-line-subtle bg-surface text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
                         )}
                       >
-                        <Globe
-                          aria-hidden="true"
-                          className="h-3.5 w-3.5 shrink-0"
-                        />
                         <span
                           className={cn(
-                            'whitespace-nowrap',
+                            'inline-flex h-8 min-w-[32px] items-center justify-center gap-1 rounded-full border px-2 text-xs font-medium transition group-focus-within/lang:ring-2 group-focus-within/lang:ring-accent/40 sm:h-8 sm:px-2.5',
                             language
-                              ? 'text-[11px] font-semibold'
-                              : 'sr-only sm:not-sr-only',
+                              ? 'border-accent/50 bg-accent-soft/70 text-accent-text'
+                              : 'border-line-subtle bg-surface text-ink-secondary group-hover/lang:bg-surface-subtle group-hover/lang:text-ink-primary',
                           )}
                         >
-                          {language
-                            ? formatLanguageShortLabel(language)
-                            : '语言'}
+                          <Globe
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5 shrink-0"
+                          />
+                          <span
+                            className={cn(
+                              'whitespace-nowrap',
+                              language
+                                ? 'text-[11px] font-semibold'
+                                : 'sr-only sm:not-sr-only',
+                            )}
+                          >
+                            {language
+                              ? formatLanguageShortLabel(language)
+                              : '语言'}
+                          </span>
                         </span>
                         <select
                           aria-label="动态语言"
@@ -4832,25 +4867,30 @@ export function PostComposer({
                           aria-haspopup="dialog"
                           aria-expanded={publishSettingsOpen}
                           title="发布设置（可见范围、评论与引用权限、定时发布）"
-                          className={cn(
-                            'inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-full border px-1.5 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:h-8 sm:px-2.5',
-                            publishSettingsOpen || activeSettingsCount > 0
-                              ? 'border-accent/50 bg-accent-soft/70 text-accent-text'
-                              : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
-                          )}
+                          className={TOOLBAR_HIT_TARGET_CLASS}
                         >
-                          <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-                          <span className="sr-only sm:not-sr-only">
-                            <span className="sr-only">发帖</span>设置
-                          </span>
-                          {activeSettingsCount > 0 && (
-                            <span
-                              data-testid="composer-publish-settings-count"
-                              className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold tabular-nums text-accent-foreground"
-                            >
-                              {activeSettingsCount}
+                          <span
+                            className={cn(
+                              TOOLBAR_PILL_BASE_CLASS,
+                              'min-w-[32px] px-2',
+                              publishSettingsOpen || activeSettingsCount > 0
+                                ? 'border-accent/50 bg-accent-soft/70 text-accent-text'
+                                : 'border-line-subtle bg-surface text-ink-primary group-hover/toolbtn:bg-surface-subtle',
+                            )}
+                          >
+                            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                            <span className="sr-only sm:not-sr-only">
+                              <span className="sr-only">发帖</span>设置
                             </span>
-                          )}
+                            {activeSettingsCount > 0 && (
+                              <span
+                                data-testid="composer-publish-settings-count"
+                                className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold tabular-nums text-accent-foreground"
+                              >
+                                {activeSettingsCount}
+                              </span>
+                            )}
+                          </span>
                         </button>
                       )}
 

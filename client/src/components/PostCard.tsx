@@ -75,7 +75,6 @@ import {
   buildTopicHref,
   buildUserHref,
   handleClientNavigation,
-  isModifiedClick,
 } from '@/lib/routes';
 import { cn, formatRelativeTime, isPostEdited } from '@/lib/utils';
 
@@ -360,44 +359,11 @@ export const PostCard = React.memo(function PostCard({
   }
 
   return (
-    // biome-ignore lint/a11y/useSemanticElements: Interactive post card contains nested links and buttons
     <article
-      tabIndex={0}
-      // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: Interactive post card supports keyboard activation alongside nested controls
-      role="button"
       data-post-id={post.id}
       data-keyboard-focused={isKeyboardFocused ? 'true' : undefined}
-      aria-label={`打开 ${post.author.nickname} 的动态`}
-      onClick={(e) => {
-        const interactiveEl =
-          e.target instanceof Element
-            ? e.target.closest(
-                'a, button, [role="button"], [role="menu"], [role="dialog"], [data-poll-card="true"]',
-              )
-            : null;
-        if (interactiveEl && interactiveEl !== e.currentTarget) {
-          return;
-        }
-        if (window.getSelection()?.toString()) {
-          return;
-        }
-        if (isModifiedClick(e)) {
-          window.open(postHref, '_blank', 'noopener,noreferrer');
-          return;
-        }
-        onOpen(post.id);
-      }}
-      onKeyDown={(e) => {
-        if (
-          e.target === e.currentTarget &&
-          (e.key === 'Enter' || e.key === ' ')
-        ) {
-          e.preventDefault();
-          onOpen(post.id);
-        }
-      }}
       className={cn(
-        'relative group cursor-pointer rounded-2xl border border-line-subtle bg-surface px-4 py-3.5 shadow-card transition-[border-color,box-shadow] duration-150 hover:border-line-strong hover:shadow-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2',
+        'relative group rounded-2xl border border-line-subtle bg-surface px-4 py-3.5 shadow-card transition-[border-color,box-shadow] duration-150 hover:border-line-strong hover:shadow-soft',
         isKeyboardFocused && 'ring-2 ring-accent ring-offset-2',
       )}
     >
@@ -420,7 +386,7 @@ export const PostCard = React.memo(function PostCard({
                 data-testid={`pin-reorder-controls-${post.id}`}
                 onClick={(e) => e.stopPropagation()}
                 onKeyDown={(e) => e.stopPropagation()}
-                className="-my-2 -mr-1.5 flex items-center gap-2"
+                className="relative z-[1] -my-2 -mr-1.5 flex items-center gap-2"
               >
                 <button
                   type="button"
@@ -483,7 +449,7 @@ export const PostCard = React.memo(function PostCard({
                 onOpenAuthor(post.repostedBy!.userId),
               );
             }}
-            className="truncate hover:text-ink-primary hover:underline"
+            className="relative z-[1] truncate hover:text-ink-primary hover:underline"
           >
             由 {post.repostedBy.nickname} 转发
           </a>
@@ -505,7 +471,7 @@ export const PostCard = React.memo(function PostCard({
                 e.stopPropagation();
                 handleClientNavigation(e, () => onSelectTag(matchedTag, e));
               }}
-              className="font-semibold text-accent-text hover:underline"
+              className="relative z-[1] font-semibold text-accent-text hover:underline"
             >
               #{post.matchedTopicTag}
             </a>
@@ -522,7 +488,7 @@ export const PostCard = React.memo(function PostCard({
               e.stopPropagation();
               handleClientNavigation(e, () => onOpenAuthor(post.author.id));
             }}
-            className="shrink-0 transition-opacity hover:opacity-80"
+            className="relative z-[1] shrink-0 transition-opacity hover:opacity-80"
             aria-label={`查看 ${post.author.nickname} 的主页`}
           >
             <AvatarBadge
@@ -552,7 +518,7 @@ export const PostCard = React.memo(function PostCard({
                   e.stopPropagation();
                   handleClientNavigation(e, () => onOpenAuthor(post.author.id));
                 }}
-                className="flex min-w-0 items-center gap-1.5 text-left transition-opacity hover:opacity-80"
+                className="relative z-[1] flex min-w-0 items-center gap-1.5 text-left transition-opacity hover:opacity-80"
               >
                 <span className="truncate text-sm font-bold text-ink-primary">
                   {post.author.nickname}
@@ -564,12 +530,17 @@ export const PostCard = React.memo(function PostCard({
               </a>
               <a
                 href={postHref}
+                data-testid="post-card-primary-link"
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (window.getSelection()?.toString()) {
+                    e.preventDefault();
+                    return;
+                  }
                   handleClientNavigation(e, () => onOpen(post.id));
                 }}
                 aria-label={`查看 ${post.author.nickname} 的动态详情`}
-                className="shrink-0 text-xs text-ink-muted transition-colors hover:text-accent-text hover:underline"
+                className="shrink-0 rounded-sm text-xs text-ink-muted transition-colors hover:text-accent-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 after:absolute after:inset-0 after:z-0 after:rounded-2xl after:content-['']"
               >
                 ·{' '}
                 <time dateTime={post.createdAt}>
@@ -593,7 +564,7 @@ export const PostCard = React.memo(function PostCard({
                       ? `最近编辑于 ${formatRelativeTime(post.editedAt || post.updatedAt || post.createdAt)}，点击查看编辑历史`
                       : '已编辑，点击查看编辑历史'
                   }
-                  className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-surface-subtle px-1.5 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-accent-text"
+                  className="relative z-[1] inline-flex shrink-0 items-center gap-0.5 rounded-full bg-surface-subtle px-1.5 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-accent-text"
                 >
                   <History className="h-2.5 w-2.5" />
                   <span data-testid="post-edited-badge">已编辑</span>
@@ -854,6 +825,7 @@ export const PostCard = React.memo(function PostCard({
                     mediaDisplayMode={mediaDisplayMode}
                     isPriorityLcp={isPriorityLcp}
                     onAllImagesError={handleAllImagesError}
+                    className="relative z-[1]"
                   />
                 ) : !post.hideLinkPreview && primaryPreviewUrl ? (
                   <LinkPreview
@@ -1071,6 +1043,7 @@ export const PostCard = React.memo(function PostCard({
                   onToggleBookmark(post.id, e);
                 }
               }}
+              aria-pressed={Boolean(post.bookmarkedByMe)}
               aria-label={post.bookmarkedByMe ? '取消收藏' : '收藏'}
               className={cn(
                 'relative z-[1] inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
@@ -1086,12 +1059,11 @@ export const PostCard = React.memo(function PostCard({
             </button>
 
             <span
-              role="status"
               title="浏览数"
-              aria-label={`浏览 ${post.viewsCount ?? 0}`}
               className="relative z-[1] hidden shrink-0 items-center gap-1.5 px-2 py-1 text-ink-muted sm:inline-flex"
             >
-              <Eye className="h-4 w-4" />
+              <Eye aria-hidden="true" className="h-4 w-4" />
+              <span className="sr-only">浏览 </span>
               <span className="tabular-nums">{post.viewsCount ?? 0}</span>
             </span>
 

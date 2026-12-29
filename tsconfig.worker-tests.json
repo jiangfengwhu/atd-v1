@@ -68,6 +68,7 @@
     "tests/pinned-posts-ux-helpers.test.ts",
     "tests/poll-timer.test.ts",
     "tests/post-actions-optimistic.test.ts",
+    "tests/post-card-and-composer-a11y.test.ts",
     "tests/post-detail-orchestration.test.ts",
     "tests/post-edit-history-image-diff.test.ts",
     "tests/post-editor-dirty-guard.test.ts",

@@ -33,7 +33,7 @@ async function loginUser(
 const shouldCapture = process.env.CAPTURE_SCREENSHOTS === '1';
 
 test.describe('PostComposer toolbar refactor, publish settings popover, and thread/schedule mutual exclusion', () => {
-  test('375px mobile toolbar stays single-row without wrapping and static hint is removed', async ({
+  test('375px mobile toolbar meets 44x44px touch targets without overlap or horizontal overflow and static hint is removed', async ({
     page,
   }) => {
     const pageErrors: string[] = [];
@@ -53,29 +53,76 @@ test.describe('PostComposer toolbar refactor, publish settings popover, and thre
     const toolbar = form.getByTestId('composer-primary-toolbar');
     await expect(toolbar).toBeVisible();
 
-    // Verify all primary toolbar buttons sit on the same single horizontal row
-    const metrics = await toolbar.evaluate((el) => {
-      const buttons = Array.from(el.querySelectorAll('button'));
-      const rects = buttons.map((b) => {
-        const r = b.getBoundingClientRect();
+    // Verify all 6 primary mobile controls meet >= 44x44px touch target without overlap or clipping
+    const targetTestIds = [
+      'composer-image-picker-button',
+      'composer-poll-toggle-button',
+      'composer-cw-toggle-button',
+      'composer-add-thread-post-button',
+      'composer-language-select',
+      'composer-publish-settings-button',
+    ];
+
+    const metrics = await toolbar.evaluate((el, ids) => {
+      const rects = ids.map((id) => {
+        const node = el.querySelector(`[data-testid="${id}"]`);
+        if (!node) {
+          throw new Error(`Missing toolbar control: ${id}`);
+        }
+        const r = node.getBoundingClientRect();
         return {
-          testId: b.getAttribute('data-testid') || b.type,
+          testId: id,
+          width: Math.round(r.width),
+          height: Math.round(r.height),
           top: Math.round(r.top),
           bottom: Math.round(r.bottom),
           left: Math.round(r.left),
           right: Math.round(r.right),
         };
       });
+      const submitBtn = el.querySelector('button[type="submit"]');
+      const submitRect = submitBtn?.getBoundingClientRect();
       const overflow =
         document.documentElement.scrollWidth -
         document.documentElement.clientWidth;
-      return { rects, overflow };
-    });
+      return {
+        rects,
+        submitRect: submitRect
+          ? {
+              width: Math.round(submitRect.width),
+              height: Math.round(submitRect.height),
+              left: Math.round(submitRect.left),
+              right: Math.round(submitRect.right),
+            }
+          : null,
+        overflow,
+      };
+    }, targetTestIds);
 
-    expect(metrics.rects.length).toBeGreaterThanOrEqual(6);
-    const minTop = Math.min(...metrics.rects.map((r) => r.top));
-    const maxTop = Math.max(...metrics.rects.map((r) => r.top));
-    expect(maxTop - minTop).toBeLessThanOrEqual(4);
+    expect(metrics.rects).toHaveLength(6);
+    for (const r of metrics.rects) {
+      expect(r.width, `${r.testId} width >= 44`).toBeGreaterThanOrEqual(44);
+      expect(r.height, `${r.testId} height >= 44`).toBeGreaterThanOrEqual(44);
+      expect(r.left, `${r.testId} left >= 0`).toBeGreaterThanOrEqual(0);
+      expect(r.right, `${r.testId} right <= 375`).toBeLessThanOrEqual(375);
+    }
+    for (let i = 0; i < metrics.rects.length; i += 1) {
+      for (let j = i + 1; j < metrics.rects.length; j += 1) {
+        const a = metrics.rects[i];
+        const b = metrics.rects[j];
+        const overlaps =
+          a.left < b.right &&
+          a.right > b.left &&
+          a.top < b.bottom &&
+          a.bottom > b.top;
+        expect(overlaps, `${a.testId} overlaps ${b.testId}`).toBe(false);
+      }
+    }
+    expect(metrics.submitRect).not.toBeNull();
+    if (metrics.submitRect) {
+      expect(metrics.submitRect.width).toBeGreaterThanOrEqual(44);
+      expect(metrics.submitRect.right).toBeLessThanOrEqual(375);
+    }
     expect(metrics.overflow).toBeLessThanOrEqual(2);
 
     if (shouldCapture) {
