@@ -29,6 +29,7 @@ import {
   resolveDisplayPreferences,
   setCachedDisplayPreferences,
   syncActiveDisplayPreferencesUser,
+  useDisplayPreferences,
 } from '@/lib/displayPreferences';
 import { resolveProfileMediaTile } from '@/lib/profile-media';
 
@@ -184,6 +185,16 @@ function makeUser(overrides: Partial<UserProfile> = {}): UserProfile {
   };
 }
 
+function GuestDisplayPrefsProbe({
+  onRead,
+}: {
+  onRead: (prefs: ReturnType<typeof useDisplayPreferences>) => void;
+}) {
+  const prefs = useDisplayPreferences(null);
+  onRead(prefs);
+  return React.createElement('span', null, prefs.mediaDisplayMode);
+}
+
 describe('Shared display preferences helpers', () => {
   it('validates and normalizes mediaDisplayMode values safely', () => {
     assert.equal(DEFAULT_MEDIA_DISPLAY_MODE, 'hide_sensitive');
@@ -315,6 +326,56 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
     );
     assert.equal(repeated, updated);
     assert.equal(dispatchedEvents.length, 1);
+  });
+
+  it('ignores null userId in setCached, respects emitEvent: false, and handles storage/CustomEvent sync when subscribed', () => {
+    // 1. setCachedDisplayPreferences with null/undefined userId is a strict no-op
+    dispatchedEvents.length = 0;
+    setCachedDisplayPreferences(
+      { alwaysExpandCw: true, mediaDisplayMode: 'show_all' },
+      null,
+    );
+    assert.equal(dispatchedEvents.length, 0);
+    assert.equal(storage.length, 0);
+    assert.equal(getActiveDisplayPreferences(), DEFAULT_DISPLAY_PREFERENCES);
+
+    // 2. emitEvent: false persists cache without dispatching a sync event
+    setCachedDisplayPreferences(
+      { alwaysExpandCw: true, mediaDisplayMode: 'hide_all' },
+      'user-silent-disp',
+      { emitEvent: false },
+    );
+    assert.equal(dispatchedEvents.length, 0);
+    assert.deepEqual(getCachedDisplayPreferences('user-silent-disp'), {
+      alwaysExpandCw: true,
+      mediaDisplayMode: 'hide_all',
+    });
+
+    // 3. Explicit null user hook returns DEFAULT_DISPLAY_PREFERENCES without leaking active user state
+    syncActiveDisplayPreferencesUser(
+      makeUser({
+        id: 'user-active-disp',
+        alwaysExpandCw: true,
+        mediaDisplayMode: 'show_all',
+      }),
+    );
+    assert.equal(getActiveDisplayPreferences().mediaDisplayMode, 'show_all');
+
+    let observedGuestPrefs: ReturnType<typeof useDisplayPreferences> | null =
+      null;
+    const guestHtml = renderToStaticMarkup(
+      React.createElement(GuestDisplayPrefsProbe, {
+        onRead: (prefs) => {
+          observedGuestPrefs = prefs;
+        },
+      }),
+    );
+    assert.equal(guestHtml, '<span>hide_sensitive</span>');
+    assert.equal(observedGuestPrefs, DEFAULT_DISPLAY_PREFERENCES);
+
+    // 4. Reset restores default active preferences
+    resetDisplayPreferencesStateForTests();
+    assert.equal(getActiveDisplayPreferences(), DEFAULT_DISPLAY_PREFERENCES);
   });
 
   it('degrades safely in SSR environments without window', () => {

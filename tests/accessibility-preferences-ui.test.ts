@@ -1019,6 +1019,84 @@ describe('GIF detection, Canvas first-frame drawing & PostImagesGrid controls', 
     assert.equal(dispatchedEvents.length, 1);
   });
 
+  it('syncs active user and legacy atd_require_alt_text keys via storage and CustomEvent and cleans up on reset', () => {
+    const user = makeUser({ id: 'user-sync-a11y' });
+    syncActiveAccessibilityPreferencesUser(user);
+    assert.equal(getActiveAccessibilityPreferences().fontScale, 'md');
+    assert.equal(getActiveAccessibilityPreferences().requireAltText, false);
+
+    // 1. Cross-tab storage event on primary user key updates active snapshot & DOM
+    const storageEvent = Object.assign(new Event('storage'), {
+      key: 'atd_accessibility_preferences:user-sync-a11y',
+      newValue: JSON.stringify({
+        requireAltText: false,
+        autoplayGifs: false,
+        reduceMotion: 'on',
+        fontScale: 'xl',
+        fontFamily: 'system',
+        contrastMode: 'high',
+      }),
+    });
+    window.dispatchEvent(storageEvent);
+    assert.equal(getActiveAccessibilityPreferences().fontScale, 'xl');
+    assert.equal(getActiveAccessibilityPreferences().contrastMode, 'high');
+    assert.equal(mockDataset.fontScale, 'xl');
+    assert.equal(mockDataset.contrast, 'high');
+
+    // 2. Cross-tab storage event on legacy atd_require_alt_text:<userId> key updates requireAltText
+    const legacyEvent = Object.assign(new Event('storage'), {
+      key: 'atd_require_alt_text:user-sync-a11y',
+      newValue: '1',
+    });
+    window.dispatchEvent(legacyEvent);
+    assert.equal(getActiveAccessibilityPreferences().requireAltText, true);
+
+    // 3. Same-tab CustomEvent with activeUserChanged switches active user and updates snapshot
+    window.dispatchEvent(
+      new CustomEvent<AccessibilityPreferencesSyncDetail>(
+        ACCESSIBILITY_PREFERENCES_SYNC_EVENT,
+        {
+          detail: {
+            userId: 'user-sync-a11y-2',
+            activeUserChanged: true,
+            requireAltText: false,
+            autoplayGifs: true,
+            reduceMotion: 'off',
+            fontScale: 'sm',
+            fontFamily: 'default',
+            contrastMode: 'normal',
+          },
+        },
+      ),
+    );
+    assert.equal(getActiveAccessibilityPreferences().fontScale, 'sm');
+    assert.equal(getActiveAccessibilityPreferences().requireAltText, false);
+    assert.equal(mockDataset.fontScale, 'sm');
+
+    // 4. emitEvent: false writes cache without dispatching a sync event
+    dispatchedEvents.length = 0;
+    setCachedAccessibilityPreferences(
+      {
+        ...DEFAULT_ACCESSIBILITY_PREFERENCES,
+        fontScale: 'lg',
+      },
+      'user-silent-a11y',
+      { emitEvent: false },
+    );
+    assert.equal(dispatchedEvents.length, 0);
+    assert.equal(
+      getCachedAccessibilityPreferences('user-silent-a11y')?.fontScale,
+      'lg',
+    );
+
+    // 5. resetAccessibilityPreferencesStateForTests clears state and detaches listeners
+    resetAccessibilityPreferencesStateForTests();
+    assert.equal(
+      getActiveAccessibilityPreferences(),
+      DEFAULT_ACCESSIBILITY_PREFERENCES,
+    );
+  });
+
   it('degrades safely in SSR environments without window or document', () => {
     const savedWindow = globalThis.window;
     const savedDocument = globalThis.document;
