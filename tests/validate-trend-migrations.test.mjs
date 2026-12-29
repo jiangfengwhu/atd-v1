@@ -3012,3 +3012,280 @@ VALUES ('ghost_deleted_post', 'example.com', 'com.example', 'https://example.com
     );
   });
 });
+
+describe('0145 historical non-pillar topic consolidation, 0146 Cajamar 406 cover fix, and canonical pillar CI gate', () => {
+  test('0145 consolidates all 104 non-pillar topics, eliminates zero-pillar official_trends posts without touching posts.content, and is strictly two-pass idempotent', () => {
+    const files = fs
+      .readdirSync(REPO_MIGRATIONS_DIR)
+      .filter((name) => name.endsWith('.sql'))
+      .sort();
+    const taxonomy = JSON.parse(
+      fs.readFileSync(
+        path.resolve(__dirname, '..', 'shared', 'topic-taxonomy.json'),
+        'utf8',
+      ),
+    );
+    const pillarSet = new Set(taxonomy.pillarTopics);
+
+    const db = new DatabaseSync(':memory:');
+    try {
+      let contentBefore0145 = null;
+      let contentAfter0145 = null;
+      for (const file of files) {
+        const is0145 =
+          file === '0145_consolidate_historical_non_pillar_topics.sql';
+        if (is0145) {
+          contentBefore0145 = db
+            .prepare('SELECT id, content FROM posts ORDER BY id')
+            .all();
+          db.exec(`
+            INSERT OR IGNORE INTO user_followed_tags (user_id, tag, created_at)
+            VALUES
+              ('cons_user_1', '数据中心', '2026-12-20T00:00:00.000Z'),
+              ('cons_user_1', 'AI算力', '2026-12-21T00:00:00.000Z'),
+              ('cons_user_2', '沙丘3', '2026-12-20T00:00:00.000Z'),
+              ('cons_user_2', '迪士尼', '2026-12-20T00:00:00.000Z');
+          `);
+        }
+        db.exec(fs.readFileSync(path.join(REPO_MIGRATIONS_DIR, file), 'utf8'));
+        if (is0145) {
+          contentAfter0145 = db
+            .prepare('SELECT id, content FROM posts ORDER BY id')
+            .all();
+        }
+      }
+
+      assert.deepEqual(contentAfter0145, contentBefore0145);
+
+      const readSnapshot = () => ({
+        posts: Number(db.prepare('SELECT COUNT(*) AS c FROM posts').get().c),
+        post_tags: Number(
+          db.prepare('SELECT COUNT(*) AS c FROM post_tags').get().c,
+        ),
+        topic_stats: db
+          .prepare(
+            'SELECT tag, posts_count, heat_score, updated_at FROM topic_stats ORDER BY tag',
+          )
+          .all(),
+        user_tag_stats: db
+          .prepare(
+            'SELECT author_id, tag, public_unlisted_posts_count, total_posts_count, last_used_at FROM user_tag_stats ORDER BY author_id, tag',
+          )
+          .all(),
+        user_followed_tags: db
+          .prepare(
+            'SELECT user_id, tag, created_at FROM user_followed_tags ORDER BY user_id, tag',
+          )
+          .all(),
+      });
+
+      const pass1 = readSnapshot();
+      const nonPillarStats = pass1.topic_stats.filter(
+        (row) => !pillarSet.has(row.tag),
+      );
+      assert.equal(
+        nonPillarStats.length,
+        0,
+        `Expected 0 non-pillar topic_stats rows, got: ${JSON.stringify(nonPillarStats)}`,
+      );
+
+      const publicTrendPosts = db
+        .prepare(
+          `SELECT id, tags_json FROM posts WHERE author_id = 'official_trends' AND visibility = 'public'`,
+        )
+        .all();
+      const zeroPillarPosts = publicTrendPosts.filter((row) => {
+        const tags = JSON.parse(row.tags_json || '[]');
+        return !tags.some((t) => pillarSet.has(t));
+      });
+      assert.equal(
+        zeroPillarPosts.length,
+        0,
+        `Expected 0 zero-pillar official_trends posts, got: ${JSON.stringify(zeroPillarPosts)}`,
+      );
+
+      // Verify user_followed_tags consolidation preserved earliest created_at on conflict
+      const consUser1Row = db
+        .prepare(
+          `SELECT created_at FROM user_followed_tags WHERE user_id = 'cons_user_1' AND tag = 'AI算力'`,
+        )
+        .get();
+      assert.equal(consUser1Row?.created_at, '2026-12-21T00:00:00.000Z');
+      const consUser2Tags = db
+        .prepare(
+          `SELECT tag FROM user_followed_tags WHERE user_id = 'cons_user_2' ORDER BY tag`,
+        )
+        .all()
+        .map((r) => r.tag);
+      assert.deepEqual(consUser2Tags, ['影视工业', '流媒体']);
+
+      // Re-run 0145 a second time to assert strict two-pass idempotency
+      db.exec(
+        fs.readFileSync(
+          path.join(
+            REPO_MIGRATIONS_DIR,
+            '0145_consolidate_historical_non_pillar_topics.sql',
+          ),
+          'utf8',
+        ),
+      );
+      const pass2 = readSnapshot();
+      assert.deepEqual(pass2, pass1);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('0146 replaces the HTTP 406 Cajamar cover, preserves alt and manual edits, and is two-pass idempotent', () => {
+    const files = fs
+      .readdirSync(REPO_MIGRATIONS_DIR)
+      .filter((name) => name.endsWith('.sql'))
+      .sort();
+    const sql0146 = fs.readFileSync(
+      path.join(REPO_MIGRATIONS_DIR, '0146_fix_cajamar_406_trend_covers.sql'),
+      'utf8',
+    );
+    const db = new DatabaseSync(':memory:');
+    try {
+      for (const file of files) {
+        db.exec(fs.readFileSync(path.join(REPO_MIGRATIONS_DIR, file), 'utf8'));
+      }
+      const post1 = db
+        .prepare(
+          `SELECT image_url, images_json, updated_at FROM posts WHERE id = 'trend_20261222_2000_cajamar_bank_security_incident'`,
+        )
+        .get();
+      assert.equal(
+        post1.image_url,
+        'https://www.bcc.es/frontend/img/inicial/facebook/dispositivos-nueva-web.jpg',
+      );
+      const imgs = JSON.parse(post1.images_json);
+      assert.equal(imgs.length, 1);
+      assert.equal(imgs[0].url, post1.image_url);
+      assert.equal(
+        imgs[0].alt,
+        '西班牙 Cajamar 银行集团确认遭遇网络安全事件：紧急启动隔离协议并上报监管，核心账户未受波及相关配图',
+      );
+
+      // Pass 2 idempotency
+      db.exec(sql0146);
+      const post2 = db
+        .prepare(
+          `SELECT image_url, images_json, updated_at FROM posts WHERE id = 'trend_20261222_2000_cajamar_bank_security_incident'`,
+        )
+        .get();
+      assert.deepEqual(post2, post1);
+
+      // Manual edit guard: changing image_url should NOT be overwritten by 0146
+      db.exec(`
+        UPDATE posts
+        SET image_url = 'https://cdn.example.com/manual-override.jpg'
+        WHERE id = 'trend_20261222_2000_cajamar_bank_security_incident';
+      `);
+      db.exec(sql0146);
+      const postManual = db
+        .prepare(
+          `SELECT image_url FROM posts WHERE id = 'trend_20261222_2000_cajamar_bank_security_incident'`,
+        )
+        .get();
+      assert.equal(
+        postManual.image_url,
+        'https://cdn.example.com/manual-override.jpg',
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  test('validateTrendMigrations rejects public official_trends posts with zero canonical pillar topics', () => {
+    const baseSql = `
+${BASE_SCHEMA_SQL}
+ALTER TABLE posts ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public';
+ALTER TABLE posts ADD COLUMN language TEXT NOT NULL DEFAULT 'zh';
+`;
+    const nonPillarSeed1 = buildTrendSeedSql({
+      postId: 'trend_no_pillar_1',
+      topicId: 'tt_no_pillar_1',
+      refUrl: 'https://example.com/no-pillar-1',
+      imageUrl: 'https://cdn.example.com/no-pillar-1-1600x900.jpg',
+      imagesJson:
+        '[{"url":"https://cdn.example.com/no-pillar-1-1600x900.jpg","alt":"无核心支柱测试图一"}]',
+      tag: '临时冷门话题',
+    });
+    const nonPillarSeed2 = buildTrendSeedSql({
+      postId: 'trend_no_pillar_2',
+      topicId: 'tt_no_pillar_2',
+      refUrl: 'https://example.com/no-pillar-2',
+      imageUrl: 'https://cdn.example.com/no-pillar-2-1600x900.jpg',
+      imagesJson:
+        '[{"url":"https://cdn.example.com/no-pillar-2-1600x900.jpg","alt":"无核心支柱测试图二"}]',
+      tag: '临时冷门话题',
+    });
+
+    const badDir = createFixtureDir({
+      '0001_schema.sql': baseSql,
+      '0067_seed_trends_no_pillar_1.sql': nonPillarSeed1,
+      '0068_seed_trends_no_pillar_2.sql': nonPillarSeed2,
+    });
+    const badRes = validateTrendMigrations({
+      migrationsDir: badDir,
+      legacyBaselinePrefix: 0,
+      languageRequiredAfterPrefix: 9999,
+      taxonomyRequiredAfterPrefix: 66,
+      strictTrendContentAfterPrefix: 9999,
+    });
+    assert.equal(badRes.ok, false);
+    assert.ok(
+      badRes.errors.some(
+        (e) =>
+          e.rule === 'missing-canonical-pillar-topic' &&
+          e.postId === 'trend_no_pillar_1',
+      ),
+      `Expected missing-canonical-pillar-topic for trend_no_pillar_1, got: ${JSON.stringify(badRes.errors)}`,
+    );
+    assert.ok(
+      badRes.errors.some(
+        (e) =>
+          e.rule === 'missing-canonical-pillar-topic' &&
+          e.postId === 'trend_no_pillar_2',
+      ),
+      `Expected missing-canonical-pillar-topic for trend_no_pillar_2, got: ${JSON.stringify(badRes.errors)}`,
+    );
+
+    const goodSeed = buildTrendSeedSql({
+      postId: 'trend_with_pillar_1',
+      topicId: 'tt_with_pillar_1',
+      refUrl: 'https://example.com/with-pillar-1',
+      imageUrl: 'https://cdn.example.com/with-pillar-1-1600x900.jpg',
+      imagesJson:
+        '[{"url":"https://cdn.example.com/with-pillar-1-1600x900.jpg","alt":"含核心支柱测试图"}]',
+      tag: '网络安全',
+    });
+    const goodSeed2 = buildTrendSeedSql({
+      postId: 'trend_with_pillar_2',
+      topicId: 'tt_with_pillar_2',
+      refUrl: 'https://example.com/with-pillar-2',
+      imageUrl: 'https://cdn.example.com/with-pillar-2-1600x900.jpg',
+      imagesJson:
+        '[{"url":"https://cdn.example.com/with-pillar-2-1600x900.jpg","alt":"含核心支柱测试图二"}]',
+      tag: '网络安全',
+    });
+    const goodDir = createFixtureDir({
+      '0001_schema.sql': baseSql,
+      '0067_seed_trends_with_pillar_1.sql': goodSeed,
+      '0068_seed_trends_with_pillar_2.sql': goodSeed2,
+    });
+    const goodRes = validateTrendMigrations({
+      migrationsDir: goodDir,
+      legacyBaselinePrefix: 0,
+      languageRequiredAfterPrefix: 9999,
+      taxonomyRequiredAfterPrefix: 66,
+      strictTrendContentAfterPrefix: 9999,
+    });
+    assert.equal(
+      goodRes.ok,
+      true,
+      `Expected pillar-tagged batch to pass, got: ${JSON.stringify(goodRes.errors)}`,
+    );
+  });
+});

@@ -292,7 +292,7 @@ export function buildRssItemContentHtml(
   for (const img of images) {
     const alt = img.alt?.trim() || defaultAlt;
     parts.push(
-      `<p><img src="${escapeXml(img.url)}" alt="${escapeXml(alt)}" /></p>`,
+      `<p><img src="${escapeXml(img.url)}" alt="${escapeXml(alt)}" referrerpolicy="no-referrer" /></p>`,
     );
   }
   return parts.join('\n');

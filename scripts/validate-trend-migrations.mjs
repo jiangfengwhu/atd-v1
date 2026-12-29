@@ -19,6 +19,9 @@ const topicTaxonomyData = JSON.parse(
 export const CANONICAL_PILLAR_TOPICS = Object.freeze([
   ...topicTaxonomyData.pillarTopics,
 ]);
+export const CANONICAL_PILLAR_TOPICS_LOWER_SET = new Set(
+  CANONICAL_PILLAR_TOPICS.map((topic) => topic.toLowerCase()),
+);
 export const TOPIC_ALIAS_MAP = Object.freeze({
   ...topicTaxonomyData.aliasMap,
 });
@@ -182,7 +185,7 @@ export const LEGACY_NARROW_COVER_ALLOWLIST = new Map([
 const MIGRATION_PREFIX_RE = /^(\d{4})_.+\.sql$/;
 const TREND_MIGRATION_RE = /seed_trends/i;
 const TAXONOMY_MIGRATION_RE =
-  /(?:normalize_(?:historical_)?trend_topics|consolidate_historical_topic_aliases)/i;
+  /(?:normalize_(?:historical_)?trend_topics|consolidate_historical_(?:topic_aliases|non_pillar_topics))/i;
 const ORPHAN_CLEANUP_MIGRATION_RE = /cleanup_orphans/i;
 const TRACKING_PARAM_RE =
   /^(utm_[a-z0-9_]+|fbclid|gclid|mc_cid|mc_eid|igshid|spm|ref|ref_src|from|si)$/i;
@@ -1523,6 +1526,17 @@ export function validateTrendMigrations(options = {}) {
               file: fileLabel,
               postId: post.id,
               message: `Post "${post.id}" in ${fileLabel} has no indexable topic (posts_count >= ${minIndexableTopicPosts}); tags=${JSON.stringify(postTableTags)}. Include at least 1 canonical pillar or reused topic.`,
+            });
+          }
+          const hasCanonicalPillarTopic = postTableTags.some((tag) =>
+            CANONICAL_PILLAR_TOPICS_LOWER_SET.has(tag.toLowerCase()),
+          );
+          if (!hasCanonicalPillarTopic) {
+            errors.push({
+              rule: 'missing-canonical-pillar-topic',
+              file: fileLabel,
+              postId: post.id,
+              message: `Post "${post.id}" in ${fileLabel} has no canonical pillar topic in CANONICAL_PILLAR_TOPICS; tags=${JSON.stringify(postTableTags)}. Include at least 1 canonical pillar topic.`,
             });
           }
           if (enforcePostReplayOrphanCleanup) {
