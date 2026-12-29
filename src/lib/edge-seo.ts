@@ -210,9 +210,28 @@ interface SeoPostDetailRow {
   author_hide_from_logged_out?: number | null;
 }
 
+const POST_SEO_COMMENT_LIMIT = 15;
+const POST_SEO_REPLIES_PER_COMMENT_LIMIT = 3;
+const POST_SEO_REPLIES_TOTAL_LIMIT =
+  POST_SEO_COMMENT_LIMIT * POST_SEO_REPLIES_PER_COMMENT_LIMIT;
+
 interface SeoPostCommentRow {
   id: string;
   content: string;
+  images_json?: string | null;
+  likes_count?: number | null;
+  created_at: string;
+  author_id: string;
+  author_nickname: string;
+  author_is_official?: number | null;
+}
+
+interface SeoPostCommentReplyRow {
+  id: string;
+  comment_id: string;
+  content: string;
+  images_json?: string | null;
+  likes_count?: number | null;
   created_at: string;
   author_id: string;
   author_nickname: string;
@@ -422,6 +441,144 @@ export function resolvePublicPostImages(
   }
 
   return [];
+}
+
+export function serializeSeoImageObjects(
+  images: readonly ResolvedPublicPostImage[],
+  fallbackAlt?: string,
+): Array<Record<string, unknown>> {
+  const normalizedFallbackAlt = fallbackAlt?.trim() || '';
+  return images.map((img) => {
+    const imageObject: Record<string, unknown> = {
+      '@type': 'ImageObject',
+      url: img.url,
+    };
+    const caption = img.alt.trim() || normalizedFallbackAlt;
+    if (caption) {
+      imageObject.caption = caption;
+      imageObject.description = caption;
+    }
+    return imageObject;
+  });
+}
+
+export function renderSeoFigureImagesHtml(
+  images: readonly ResolvedPublicPostImage[],
+  fallbackAlt: string,
+  options: { prioritizeFirst?: boolean } = {},
+): string {
+  const prioritizeFirst = options.prioritizeFirst === true;
+  return images
+    .map((img, index) => {
+      const alt = img.alt.trim() || fallbackAlt;
+      const loadingAttr =
+        prioritizeFirst && index === 0
+          ? ' fetchpriority="high"'
+          : ' loading="lazy"';
+      return `<figure><img src="${escapeHtml(img.url)}" alt="${escapeHtml(alt)}" referrerpolicy="no-referrer" decoding="async"${loadingAttr} /></figure>`;
+    })
+    .join('');
+}
+
+function normalizeSeoLikesCount(value: number | null | undefined): number {
+  const numeric = Number(value ?? 0);
+  if (!Number.isFinite(numeric)) return 0;
+  return Math.max(0, Math.floor(numeric));
+}
+
+interface NormalizedSeoReply {
+  id: string;
+  commentId: string;
+  content: string;
+  trimmedContent: string;
+  images: ResolvedPublicPostImage[];
+  likesCount: number;
+  createdAt: string;
+  authorId: string;
+  authorNickname: string;
+  authorIsOfficial: boolean;
+  fallbackImageAlt: string;
+}
+
+interface NormalizedSeoComment {
+  id: string;
+  content: string;
+  trimmedContent: string;
+  images: ResolvedPublicPostImage[];
+  likesCount: number;
+  createdAt: string;
+  authorId: string;
+  authorNickname: string;
+  authorIsOfficial: boolean;
+  fallbackImageAlt: string;
+  replies: NormalizedSeoReply[];
+}
+
+function buildSeoCommentJsonLdNode(
+  item: {
+    content: string;
+    trimmedContent: string;
+    images: ResolvedPublicPostImage[];
+    likesCount: number;
+    createdAt: string;
+    authorId: string;
+    authorNickname: string;
+    authorIsOfficial: boolean;
+    fallbackImageAlt: string;
+  },
+  origin: string,
+  url: string,
+  nestedReplies?: Array<Record<string, unknown>>,
+): Record<string, unknown> {
+  const node: Record<string, unknown> = {
+    '@type': 'Comment',
+  };
+  if (item.trimmedContent) {
+    node.text = item.content;
+  }
+  node.datePublished = item.createdAt;
+  node.url = url;
+  node.author = {
+    '@type': item.authorIsOfficial ? 'Organization' : 'Person',
+    name: item.authorNickname,
+    url: `${origin}/users/${encodeURIComponent(item.authorId)}`,
+  };
+  if (item.images.length > 0) {
+    node.image = serializeSeoImageObjects(item.images, item.fallbackImageAlt);
+  }
+  node.interactionStatistic = [
+    {
+      '@type': 'InteractionCounter',
+      interactionType: 'https://schema.org/LikeAction',
+      userInteractionCount: item.likesCount,
+    },
+  ];
+  if (nestedReplies && nestedReplies.length > 0) {
+    node.comment = nestedReplies;
+  }
+  return node;
+}
+
+function renderSeoCommentBodyHtml(item: {
+  content: string;
+  trimmedContent: string;
+  images: ResolvedPublicPostImage[];
+  likesCount: number;
+  createdAt: string;
+  authorId: string;
+  authorNickname: string;
+  fallbackImageAlt: string;
+}): string {
+  const authorHref = `/users/${encodeURIComponent(item.authorId)}`;
+  const metaHtml = `<p><a href="${escapeHtml(authorHref)}">${escapeHtml(item.authorNickname)}</a> · <time datetime="${escapeHtml(item.createdAt)}">${escapeHtml(item.createdAt)}</time> · ${item.likesCount} 赞</p>`;
+  const textHtml = item.trimmedContent
+    ? `<p>${escapeHtml(item.content)}</p>`
+    : '';
+  const imagesHtml =
+    item.images.length > 0
+      ? renderSeoFigureImagesHtml(item.images, item.fallbackImageAlt)
+      : '';
+  return `${metaHtml}${textHtml}${imagesHtml}`;
 }
 
 function parseTagsJson(raw: string): string[] {
@@ -1439,7 +1596,9 @@ export async function buildPostSeoDocument(
       .bind(postId),
     db
       .prepare(
-        `SELECT c.id, c.content, c.created_at,
+        `SELECT c.id, c.content, c.images_json,
+                COALESCE(c.likes_count, 0) AS likes_count,
+                c.created_at,
                 u.id AS author_id, u.nickname AS author_nickname,
                 CASE WHEN coa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official
          FROM comments c
@@ -1449,7 +1608,7 @@ export async function buildPostSeoDocument(
            AND c.hidden_by_author = 0
            AND ${GUEST_VISIBLE_USER_CLAUSE('u')}
          ORDER BY c.created_at ASC, c.id ASC
-         LIMIT 15`,
+         LIMIT ${POST_SEO_COMMENT_LIMIT}`,
       )
       .bind(postId),
     db
@@ -1461,6 +1620,44 @@ export async function buildPostSeoDocument(
          ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC`,
       )
       .bind(postId),
+    db
+      .prepare(
+        `WITH visible_comments AS (
+           SELECT pc.id
+           FROM comments pc
+           JOIN users cu ON cu.id = pc.author_id
+           WHERE pc.post_id = ?
+             AND pc.hidden_by_author = 0
+             AND ${GUEST_VISIBLE_USER_CLAUSE('cu')}
+           ORDER BY pc.created_at ASC, pc.id ASC
+           LIMIT ${POST_SEO_COMMENT_LIMIT}
+         ),
+         ranked_replies AS (
+           SELECT r.id, r.comment_id, r.content, r.images_json,
+                  COALESCE(r.likes_count, 0) AS likes_count,
+                  r.created_at,
+                  u.id AS author_id, u.nickname AS author_nickname,
+                  CASE WHEN roa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY r.comment_id
+                    ORDER BY r.created_at ASC, r.id ASC
+                  ) AS rn
+           FROM comment_replies r
+           JOIN visible_comments vc ON vc.id = r.comment_id
+           JOIN users u ON u.id = r.author_id
+           LEFT JOIN official_accounts roa ON roa.user_id = u.id
+           WHERE r.post_id = ?
+             AND r.hidden_by_author = 0
+             AND ${GUEST_VISIBLE_USER_CLAUSE('u')}
+         )
+         SELECT id, comment_id, content, images_json, likes_count, created_at,
+                author_id, author_nickname, author_is_official
+         FROM ranked_replies
+         WHERE rn <= ${POST_SEO_REPLIES_PER_COMMENT_LIMIT}
+         ORDER BY created_at ASC, id ASC
+         LIMIT ${POST_SEO_REPLIES_TOTAL_LIMIT}`,
+      )
+      .bind(postId, postId),
   ];
 
   if (includeFallbackHtml) {
@@ -1492,6 +1689,7 @@ export async function buildPostSeoDocument(
     postResult,
     commentsResult,
     topicStatsResult,
+    commentRepliesResult,
     relatedPostsResult,
   ] = await db.batch(batchStatements);
 
@@ -1522,6 +1720,56 @@ export async function buildPostSeoDocument(
   }
 
   const comments = (commentsResult?.results ?? []) as SeoPostCommentRow[];
+  const commentReplies = (commentRepliesResult?.results ??
+    []) as SeoPostCommentReplyRow[];
+  const visibleCommentIds = new Set(comments.map((comment) => comment.id));
+  const repliesByCommentId = new Map<string, NormalizedSeoReply[]>();
+  for (const reply of commentReplies) {
+    if (!reply.comment_id || !visibleCommentIds.has(reply.comment_id)) continue;
+    const existing = repliesByCommentId.get(reply.comment_id) ?? [];
+    if (existing.length >= POST_SEO_REPLIES_PER_COMMENT_LIMIT) continue;
+    const content = reply.content ?? '';
+    const trimmedContent = content.trim();
+    const images = resolvePublicPostImages(reply.images_json, null, origin);
+    if (!trimmedContent && images.length === 0) continue;
+    existing.push({
+      id: reply.id,
+      commentId: reply.comment_id,
+      content,
+      trimmedContent,
+      images,
+      likesCount: normalizeSeoLikesCount(reply.likes_count),
+      createdAt: reply.created_at,
+      authorId: reply.author_id,
+      authorNickname: reply.author_nickname,
+      authorIsOfficial: reply.author_is_official === 1,
+      fallbackImageAlt: `${reply.author_nickname} 的回复配图`,
+    });
+    repliesByCommentId.set(reply.comment_id, existing);
+  }
+  const normalizedComments: NormalizedSeoComment[] = [];
+  for (const comment of comments) {
+    const content = comment.content ?? '';
+    const trimmedContent = content.trim();
+    const images = resolvePublicPostImages(comment.images_json, null, origin);
+    const replies = repliesByCommentId.get(comment.id) ?? [];
+    if (!trimmedContent && images.length === 0 && replies.length === 0) {
+      continue;
+    }
+    normalizedComments.push({
+      id: comment.id,
+      content,
+      trimmedContent,
+      images,
+      likesCount: normalizeSeoLikesCount(comment.likes_count),
+      createdAt: comment.created_at,
+      authorId: comment.author_id,
+      authorNickname: comment.author_nickname,
+      authorIsOfficial: comment.author_is_official === 1,
+      fallbackImageAlt: `${comment.author_nickname} 的评论配图`,
+      replies,
+    });
+  }
   const visibleCommentsCount =
     typeof post.visible_comments_count === 'number' &&
     Number.isFinite(post.visible_comments_count)
@@ -1636,18 +1884,7 @@ export async function buildPostSeoDocument(
     jsonLd.dateModified = modifiedAt;
   }
   if (postImages.length > 0) {
-    jsonLd.image = postImages.map((img) => {
-      const imageObject: Record<string, unknown> = {
-        '@type': 'ImageObject',
-        url: img.url,
-      };
-      const trimmedAlt = img.alt.trim();
-      if (trimmedAlt) {
-        imageObject.caption = trimmedAlt;
-        imageObject.description = trimmedAlt;
-      }
-      return imageObject;
-    });
+    jsonLd.image = serializeSeoImageObjects(postImages);
   }
   const citationUrls = extractCitationUrlsFromContent(post.content);
   if (citationUrls.length > 0) {
@@ -1682,18 +1919,23 @@ export async function buildPostSeoDocument(
     }
     jsonLd.sharedContent = sharedContent;
   }
-  if (comments.length > 0) {
-    jsonLd.comment = comments.map((comment) => ({
-      '@type': 'Comment',
-      text: comment.content,
-      datePublished: comment.created_at,
-      url: `${canonicalUrl}?commentId=${encodeURIComponent(comment.id)}`,
-      author: {
-        '@type': comment.author_is_official === 1 ? 'Organization' : 'Person',
-        name: comment.author_nickname,
-        url: `${origin}/users/${encodeURIComponent(comment.author_id)}`,
-      },
-    }));
+  if (normalizedComments.length > 0) {
+    jsonLd.comment = normalizedComments.map((comment) => {
+      const commentUrl = `${canonicalUrl}?commentId=${encodeURIComponent(comment.id)}`;
+      const nestedReplies = comment.replies.map((reply) =>
+        buildSeoCommentJsonLdNode(
+          reply,
+          origin,
+          `${commentUrl}#reply-${encodeURIComponent(reply.id)}`,
+        ),
+      );
+      return buildSeoCommentJsonLdNode(
+        comment,
+        origin,
+        commentUrl,
+        nestedReplies,
+      );
+    });
   }
 
   const breadcrumbItems: Array<Record<string, unknown>> = [
@@ -1771,23 +2013,30 @@ export async function buildPostSeoDocument(
         '<blockquote><p>引用的原帖已删除或不可见</p></blockquote>';
     }
 
-    const imageHtml = postImages
-      .map(
-        (img, index) =>
-          `<figure><img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.alt || headline)}" referrerpolicy="no-referrer" decoding="async"${index === 0 ? ' fetchpriority="high"' : ' loading="lazy"'} /></figure>`,
-      )
-      .join('');
+    const imageHtml = renderSeoFigureImagesHtml(postImages, headline, {
+      prioritizeFirst: true,
+    });
 
     const commentsHtml =
-      comments.length > 0
+      normalizedComments.length > 0
         ? [
             '<section aria-label="评论列表">',
             `<h2>评论（${visibleCommentsCount}）</h2>`,
             '<ul>',
-            ...comments.map(
-              (comment) =>
-                `<li><article><p><a href="${escapeHtml(`/users/${encodeURIComponent(comment.author_id)}`)}">${escapeHtml(comment.author_nickname)}</a> · <time datetime="${escapeHtml(comment.created_at)}">${escapeHtml(comment.created_at)}</time></p><p>${escapeHtml(comment.content)}</p></article></li>`,
-            ),
+            ...normalizedComments.map((comment) => {
+              const repliesHtml =
+                comment.replies.length > 0
+                  ? [
+                      '<ul aria-label="评论回复">',
+                      ...comment.replies.map(
+                        (reply) =>
+                          `<li><article id="reply-${escapeHtml(reply.id)}">${renderSeoCommentBodyHtml(reply)}</article></li>`,
+                      ),
+                      '</ul>',
+                    ].join('')
+                  : '';
+              return `<li><article id="comment-${escapeHtml(comment.id)}">${renderSeoCommentBodyHtml(comment)}${repliesHtml}</article></li>`;
+            }),
             '</ul>',
             '</section>',
           ].join('')
