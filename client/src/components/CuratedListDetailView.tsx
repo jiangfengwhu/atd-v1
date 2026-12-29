@@ -31,15 +31,8 @@ import {
   PostCardSkeletonList,
 } from '@/components/ui/skeletons';
 import type { ShowToastFn } from '@/components/ui/toast';
-import {
-  applyOptimisticToggleInList,
-  applyPostSyncToList,
-  type PostSyncState,
-  patchPostInList,
-  type ShareSyncState,
-  usePostActions,
-} from '@/hooks/usePostActions';
-import { useThreadMuteToggle } from '@/hooks/useThreadMuteToggle';
+import type { PostSyncState, ShareSyncState } from '@/hooks/usePostActions';
+import { usePostListActions } from '@/hooks/usePostListActions';
 import type {
   PollSummary,
   PostItem,
@@ -64,10 +57,7 @@ import {
   updateUserList,
   updateUserListSubscription,
 } from '@/lib/feedApi';
-import {
-  buildPostCardAuthorAndSafetyProps,
-  type PostCardAuthorAndSafetyCallbacks,
-} from '@/lib/postCardActions';
+import type { PostCardAuthorAndSafetyCallbacks } from '@/lib/postCardActions';
 import {
   getLoggedOutRestrictedMessage,
   isLoggedOutRestrictedError,
@@ -589,98 +579,26 @@ export function CuratedListDetailView({
     }
   });
 
-  const { toggleMuteThread: handleToggleMuteThread } = useThreadMuteToggle({
-    currentUser: user,
-    onRequireAuth,
-    onToast,
-    onSuccess: (res, nextMuted) => {
-      setPosts((prev) =>
-        applyThreadMuteStateToPosts(prev, res.rootPostId, nextMuted),
-      );
-    },
-  });
-
-  const handleActionError = React.useCallback(
-    (msg: string) => onToast?.(msg, 'error'),
-    [onToast],
-  );
-
   const {
     handleToggleLike,
     handleToggleBookmark,
     handleToggleRepost,
     handlePostShared,
-  } = usePostActions({
+    handlePollUpdated,
+    postCardAuthorAndSafetyProps,
+  } = usePostListActions({
+    posts,
+    setPosts,
     currentUser: user,
     shareSync,
     postSync,
     onRequireAuth,
-    onActionError: handleActionError,
-    onLikeOptimistic: (postId) =>
-      applyOptimisticToggleInList(posts, setPosts, postId, 'like')?.rollback,
-    onBookmarkOptimistic: (postId) =>
-      applyOptimisticToggleInList(posts, setPosts, postId, 'bookmark')
-        ?.rollback,
-    onRepostOptimistic: (postId, currentlyReposted) =>
-      applyOptimisticToggleInList(
-        posts,
-        setPosts,
-        postId,
-        'repost',
-        currentlyReposted,
-      )?.rollback,
-    onLikeToggled: (postId, res) => {
-      setPosts((prev) =>
-        patchPostInList(prev, postId, {
-          likedByMe: res.liked,
-          likesCount: res.likesCount,
-        }),
-      );
-      onLikeChanged?.(postId, res.liked, res.likesCount);
-    },
-    onBookmarkToggled: (postId, res) => {
-      setPosts((prev) =>
-        patchPostInList(prev, postId, {
-          bookmarkedByMe: res.bookmarked,
-          bookmarksCount: res.bookmarksCount,
-        }),
-      );
-      onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
-    },
-    onRepostToggled: (postId, res) => {
-      setPosts((prev) =>
-        patchPostInList(prev, postId, {
-          repostedByMe: res.reposted,
-          repostsCount: res.repostsCount,
-          quotesCount: res.quotesCount,
-        }),
-      );
-      onToast?.(res.reposted ? '已转发到主页' : '已取消转发');
-    },
-    onShareSynced: (postId, sharesCount) => {
-      setPosts((prev) => patchPostInList(prev, postId, { sharesCount }));
-    },
-    onPostSynced: (postId, patch, pinContext) => {
-      setPosts((prev) => applyPostSyncToList(prev, postId, patch, pinContext));
-    },
+    onToast,
+    onLikeChanged,
+    onBookmarkChanged,
+    onPollUpdated,
     onPostShared,
-  });
-
-  const handlePollUpdated = React.useCallback(
-    (postId: string, updatedPoll: PollSummary) => {
-      setPosts((prev) =>
-        patchPostInList(prev, postId, {
-          poll: updatedPoll,
-        }),
-      );
-      onPollUpdated?.(postId, updatedPoll);
-    },
-    [onPollUpdated],
-  );
-
-  const postCardAuthorAndSafetyProps = buildPostCardAuthorAndSafetyProps({
     onAddAuthorToList,
-    onToggleMuteThread: handleToggleMuteThread,
     onMuteAuthor,
     onBlockAuthor,
     onReportPost,
