@@ -2022,12 +2022,12 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       assert.ok(siteXml.includes('<content:encoded><![CDATA['));
       assert.ok(
         siteXml.includes(
-          '<img src="https://cdn.example.com/cover-1.webp" alt="量子首图" />',
+          '<img src="https://cdn.example.com/cover-1.webp" alt="量子首图" referrerpolicy="no-referrer" />',
         ),
       );
       assert.ok(
         siteXml.includes(
-          '<img src="https://cdn.example.com/cover-2.png" alt="次图" />',
+          '<img src="https://cdn.example.com/cover-2.png" alt="次图" referrerpolicy="no-referrer" />',
         ),
       );
       assert.ok(
@@ -5944,10 +5944,18 @@ describe('Sitemap & RSS protocol compliance (no image:title, no enclosure length
       [
         '<p>第一段 &lt;script&gt;alert(1)&lt;/script&gt; &amp; ]]&gt; 测试<br />第二行</p>',
         '<p>第二段</p>',
-        '<p><img src="https://cdn.example.com/a.webp?x=1&amp;y=2" alt="图 &quot;A&quot; &amp; &lt;B&gt;" /></p>',
-        '<p><img src="https://cdn.example.com/b.png" alt="默认标题" /></p>',
+        '<p><img src="https://cdn.example.com/a.webp?x=1&amp;y=2" alt="图 &quot;A&quot; &amp; &lt;B&gt;" referrerpolicy="no-referrer" /></p>',
+        '<p><img src="https://cdn.example.com/b.png" alt="默认标题" referrerpolicy="no-referrer" /></p>',
       ].join('\n'),
     );
+    const imgTags = html.match(/<img\b[^>]*>/g) ?? [];
+    assert.equal(imgTags.length, 2);
+    for (const imgTag of imgTags) {
+      assert.ok(
+        imgTag.includes('referrerpolicy="no-referrer"'),
+        `Expected RSS <img> to include referrerpolicy="no-referrer", got: ${imgTag}`,
+      );
+    }
     assert.equal(buildRssItemContentHtml('   \n  ', []), '');
 
     const xml = buildRssFeedXml({
