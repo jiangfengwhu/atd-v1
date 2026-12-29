@@ -3,17 +3,11 @@ import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { NetworkStatusBanner } from '@/components/NetworkStatusBanner';
 import { ToastProvider } from '@/components/ui/toast-context';
 import {
-  applyReadingAccessibilityAttributes,
-  applyReduceMotionAttribute,
-  getBootCachedAccessibilityPreferences,
-  resolveEffectiveHighContrast,
-  resolveEffectiveReduceMotion,
-  useAccessibilityPreferences,
-  useEffectiveHighContrast,
-  useEffectiveReduceMotion,
-} from '@/lib/accessibilityPreferences';
+  applyBootAccessibilityAttributes,
+  startAccessibilityBootSync,
+} from '@/lib/accessibilityBoot';
 import { APP_NAVIGATE_EVENT } from '@/lib/navigation';
-import { preloadSecondaryViewForPath } from '@/lib/secondaryViewRegistry';
+import { matchSecondaryViewRoute } from '@/lib/secondaryViewRouteMatch';
 
 function isAdminPath(pathname: string): boolean {
   return pathname === '/admin' || pathname === '/admin/';
@@ -40,15 +34,7 @@ function loadCommunityPage() {
 }
 
 if (typeof window !== 'undefined') {
-  const bootPrefs = getBootCachedAccessibilityPreferences();
-  applyReduceMotionAttribute(
-    resolveEffectiveReduceMotion(bootPrefs.reduceMotion),
-  );
-  applyReadingAccessibilityAttributes({
-    fontScale: bootPrefs.fontScale,
-    fontFamily: bootPrefs.fontFamily,
-    highContrast: resolveEffectiveHighContrast(bootPrefs.contrastMode),
-  });
+  applyBootAccessibilityAttributes();
 }
 
 if (
@@ -57,7 +43,12 @@ if (
   !isSettingsPath(window.location.pathname)
 ) {
   void loadCommunityPage().catch(() => {});
-  preloadSecondaryViewForPath(window.location.pathname);
+  const initialPathname = window.location.pathname;
+  if (matchSecondaryViewRoute(initialPathname)) {
+    void import('@/lib/secondaryViewRegistry')
+      .then((m) => m.preloadSecondaryViewForPath(initialPathname))
+      .catch(() => {});
+  }
 }
 
 const CommunityPage = React.lazy(loadCommunityPage);
@@ -81,28 +72,11 @@ function RouteFallback() {
 }
 
 export function App() {
-  const accessibilityPrefs = useAccessibilityPreferences();
-  const effectiveReduceMotion = useEffectiveReduceMotion();
-  const effectiveHighContrast = useEffectiveHighContrast();
   const [pathname, setPathname] = React.useState(
     () => window.location.pathname,
   );
 
-  React.useLayoutEffect(() => {
-    applyReduceMotionAttribute(effectiveReduceMotion);
-  }, [effectiveReduceMotion]);
-
-  React.useLayoutEffect(() => {
-    applyReadingAccessibilityAttributes({
-      fontScale: accessibilityPrefs.fontScale,
-      fontFamily: accessibilityPrefs.fontFamily,
-      highContrast: effectiveHighContrast,
-    });
-  }, [
-    accessibilityPrefs.fontScale,
-    accessibilityPrefs.fontFamily,
-    effectiveHighContrast,
-  ]);
+  React.useEffect(() => startAccessibilityBootSync(), []);
 
   React.useEffect(() => {
     const syncPath = () => setPathname(window.location.pathname);

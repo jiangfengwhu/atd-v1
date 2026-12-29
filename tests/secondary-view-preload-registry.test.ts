@@ -256,18 +256,22 @@ describe('routeDataPrefetch cache and auth-gated route guardrails', () => {
 });
 
 describe('Flattened CommunitySecondaryViews & App.tsx wiring invariants', () => {
-  it('wires App.tsx startup preload to preloadSecondaryViewForPath alongside loadCommunityPage', () => {
+  it('wires App.tsx startup preload to matchSecondaryViewRoute and lazily loads secondaryViewRegistry only on secondary routes', () => {
     const appSource = fs.readFileSync(
       path.join(repoRoot, 'client/src/App.tsx'),
       'utf8',
     );
     assert.match(
       appSource,
-      /import\s*\{\s*preloadSecondaryViewForPath\s*\}\s*from\s*['"]@\/lib\/secondaryViewRegistry['"]/,
+      /import\s*\{\s*matchSecondaryViewRoute\s*\}\s*from\s*['"]@\/lib\/secondaryViewRouteMatch['"]/,
+    );
+    assert.doesNotMatch(
+      appSource,
+      /import\s*\{[^}]*\}\s*from\s*['"]@\/lib\/secondaryViewRegistry['"]/,
     );
     assert.match(
       appSource,
-      /loadCommunityPage\(\)\.catch\(\(\) => \{\}\);\s*preloadSecondaryViewForPath\(window\.location\.pathname\);/,
+      /if\s*\(matchSecondaryViewRoute\(initialPathname\)\)\s*\{\s*void\s+import\(['"]@\/lib\/secondaryViewRegistry['"]\)\s*\.then\(\(m\)\s*=>\s*m\.preloadSecondaryViewForPath\(initialPathname\)\)/,
     );
   });
 

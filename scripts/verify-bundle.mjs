@@ -17,9 +17,9 @@ const PUBLIC_ROUTE_PRELOAD_HREF_RE = /^\/assets\/[A-Za-z0-9._-]+\.js$/;
 const LUCIDE_MICRO_CHUNK_MAX_RAW_BYTES = 1.2 * 1024;
 const LUCIDE_LICENSE_MARKER = '@license lucide-react';
 
-const ENTRY_MAX_RAW_BYTES = 40 * 1024;
+const ENTRY_MAX_RAW_BYTES = 25 * 1024;
 const ENTRY_MAX_GZIP_BYTES = 16 * 1024;
-const INITIAL_PRELOAD_MAX_RAW_BYTES = 200 * 1024;
+const INITIAL_PRELOAD_MAX_RAW_BYTES = 175 * 1024;
 const INITIAL_PRELOAD_MAX_GZIP_BYTES = 65 * 1024;
 const POST_COMPOSER_MAX_RAW_BYTES = 80 * 1024;
 const POST_COMPOSER_MAX_GZIP_BYTES = 25 * 1024;
@@ -296,6 +296,7 @@ const forbiddenPreloadPrefixes = [
   'icons-deferred-',
   'adminApi-',
   'userHoverCardCache-',
+  'post-policies-',
 ];
 let initialPreloadRawBytes = 0;
 let initialPreloadGzipBytes = 0;
@@ -384,6 +385,11 @@ while (staticQueue.length > 0) {
     ) {
       fail(
         `Initial load chunk ${current} statically imports ${importedFile}. PostComposer and useMentionAutocomplete must be lazy-loaded on demand.`,
+      );
+    }
+    if (importedFile.startsWith('post-policies-')) {
+      fail(
+        `Initial load chunk ${current} statically imports ${importedFile}. Post policy modules must not be statically bundled into the entry graph.`,
       );
     }
     const matchedLazyPrefix = LAZY_COMMUNITY_CHUNK_PREFIXES.find((prefix) =>
