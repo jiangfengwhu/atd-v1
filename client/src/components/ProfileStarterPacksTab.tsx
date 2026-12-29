@@ -14,6 +14,7 @@ import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import { ListCardSkeleton } from '@/components/ui/skeletons';
 import type { ShowToastFn } from '@/components/ui/toast';
 import type { UserStarterPackItem, UserStarterPackMember } from '@/lib/api';
 import { ApiError } from '@/lib/apiClient';
@@ -210,9 +211,7 @@ export function ProfileStarterPacksTab({
       )}
 
       {loading ? (
-        <div className="flex h-44 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
-          <Loader2 className="h-6 w-6 animate-spin text-accent" />
-        </div>
+        <ListCardSkeleton count={3} label="正在加载新手包..." />
       ) : error ? (
         <Banner
           variant="danger"

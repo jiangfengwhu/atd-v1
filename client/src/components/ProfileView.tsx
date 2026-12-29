@@ -65,6 +65,10 @@ import type { ReportTarget } from '@/components/ReportDialog';
 import type { SafetyListsTab } from '@/components/SafetyListsDialog';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import {
+  ListCardSkeleton,
+  PostCardSkeletonList,
+} from '@/components/ui/skeletons';
 import type { ShowToastFn } from '@/components/ui/toast';
 import {
   computeOptimisticFollowState,
@@ -4906,9 +4910,7 @@ function ProfileViewInner({
                 title="新手包列表加载失败"
                 description="新手包标签页加载异常，你可以重试或切换其他标签继续浏览。"
                 fallback={
-                  <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
-                    <Loader2 className="h-6 w-6 animate-spin text-accent" />
-                  </div>
+                  <ListCardSkeleton count={3} label="正在加载新手包..." />
                 }
               >
                 <ProfileStarterPacksTab
@@ -4945,9 +4947,7 @@ function ProfileViewInner({
                 title="公开列表加载失败"
                 description="列表标签页加载异常，你可以重试或切换其他标签继续浏览。"
                 fallback={
-                  <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
-                    <Loader2 className="h-6 w-6 animate-spin text-accent" />
-                  </div>
+                  <ListCardSkeleton count={3} label="正在加载公开列表..." />
                 }
               >
                 <ProfileListsTab
@@ -4974,9 +4974,7 @@ function ProfileViewInner({
               </LazySectionBoundary>
             </div>
           ) : activity.loading || loadedTab !== effectiveTab ? (
-            <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
-              <Loader2 className="h-6 w-6 animate-spin text-accent" />
-            </div>
+            <PostCardSkeletonList count={3} label="正在加载动态..." />
           ) : activity.error ? (
             <Banner
               variant="danger"

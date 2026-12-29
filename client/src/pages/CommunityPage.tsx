@@ -68,6 +68,7 @@ import type { SafetyListsTab } from '@/components/SafetyListsDialog';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import { PostCardSkeletonList } from '@/components/ui/skeletons';
 import { useToast } from '@/components/ui/toast';
 import { useFeedNewPostsPoller } from '@/hooks/useFeedNewPostsPoller';
 import { useGlobalKeyboardShortcuts } from '@/hooks/useGlobalKeyboardShortcuts';
@@ -6122,24 +6123,10 @@ export function CommunityPage() {
                         onLogin={() => requireAuthThen()}
                       />
                     ) : loading ? (
-                      <div className="space-y-2.5">
-                        {[140, 180, 120, 160].map((h) => (
-                          <div
-                            key={h}
-                            className="overflow-hidden rounded-2xl border border-line-subtle bg-surface p-4 shadow-card"
-                          >
-                            <div className="flex items-center gap-3">
-                              <div className="h-8 w-8 animate-pulse rounded-full bg-surface-muted" />
-                              <div className="h-3.5 w-28 animate-pulse rounded bg-surface-muted" />
-                            </div>
-                            <div className="mt-3 h-3.5 w-3/4 animate-pulse rounded bg-surface-muted" />
-                            <div
-                              className="mt-3 w-full animate-pulse rounded-xl bg-surface-subtle"
-                              style={{ height: `${h}px` }}
-                            />
-                          </div>
-                        ))}
-                      </div>
+                      <PostCardSkeletonList
+                        heights={[140, 180, 120, 160]}
+                        label="正在加载动态..."
+                      />
                     ) : error ? (
                       <Banner
                         variant="danger"
