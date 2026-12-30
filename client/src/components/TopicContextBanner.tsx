@@ -1,4 +1,13 @@
-import { Check, Hash, Loader2, PenSquare, Plus, Rss } from 'lucide-react';
+import {
+  Check,
+  Hash,
+  Loader2,
+  PenSquare,
+  Pin,
+  PinOff,
+  Plus,
+  Rss,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import type { RelatedTopicItem } from '@/lib/api';
@@ -13,8 +22,11 @@ export interface TopicContextBannerProps {
   isAuthenticated: boolean;
   isFollowing?: boolean;
   followPending?: boolean;
+  isPinnedToHome?: boolean;
+  pinToHomePending?: boolean;
   relatedTopics?: RelatedTopicItem[];
   onToggleFollow?: () => void;
+  onTogglePinToHome?: () => void;
   onSelectTopic?: (tag: string) => void;
   onComposeInTopic: () => void;
   onClearTopic: () => void;
@@ -28,8 +40,11 @@ export function TopicContextBanner({
   isAuthenticated,
   isFollowing = false,
   followPending = false,
+  isPinnedToHome = false,
+  pinToHomePending = false,
   relatedTopics: controlledRelatedTopics,
   onToggleFollow,
+  onTogglePinToHome,
   onSelectTopic,
   onComposeInTopic,
   onClearTopic,
@@ -114,6 +129,27 @@ export function TopicContextBanner({
                 <Plus className="h-3.5 w-3.5" />
               )}
               <span>{isFollowing ? '已关注' : '关注话题'}</span>
+            </Button>
+          )}
+          {isAuthenticated && onTogglePinToHome && (
+            <Button
+              type="button"
+              variant={isPinnedToHome ? 'default' : 'outline'}
+              size="sm"
+              data-testid="topic-pin-home-btn"
+              aria-pressed={isPinnedToHome}
+              disabled={pinToHomePending || followPending}
+              onClick={onTogglePinToHome}
+              className="h-8 shrink-0 px-2.5 text-xs font-semibold"
+            >
+              {pinToHomePending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : isPinnedToHome ? (
+                <PinOff className="h-3.5 w-3.5" />
+              ) : (
+                <Pin className="h-3.5 w-3.5" />
+              )}
+              <span>{isPinnedToHome ? '已固定首页' : '固定到首页'}</span>
             </Button>
           )}
           <a

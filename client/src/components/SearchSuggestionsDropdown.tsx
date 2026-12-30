@@ -9,6 +9,8 @@ import {
   Clock,
   Hash,
   Loader2,
+  Pin,
+  PinOff,
   RefreshCw,
   Trash2,
   Users,
@@ -45,6 +47,9 @@ export interface SearchSuggestionsDropdownProps {
   onSelectSavedSearch: (item: SavedSearchItem) => void;
   onDeleteSavedSearch: (item: SavedSearchItem) => void;
   deletingSavedSearchId?: string | null;
+  isSavedSearchPinnedToHome?: (id: string) => boolean;
+  isSavedSearchPinPending?: (id: string) => boolean;
+  onTogglePinSavedSearchToHome?: (item: SavedSearchItem) => void;
   onSelectRecentSearch: (item: RecentSearchItem) => void;
   onRemoveRecentSearch: (normalizedKey: string) => void;
   onClearRecentSearches: () => void;
@@ -158,6 +163,9 @@ export function SearchSuggestionsDropdown({
   onSelectSavedSearch,
   onDeleteSavedSearch,
   deletingSavedSearchId = null,
+  isSavedSearchPinnedToHome,
+  isSavedSearchPinPending,
+  onTogglePinSavedSearchToHome,
   onSelectRecentSearch,
   onRemoveRecentSearch,
   onClearRecentSearches,
@@ -382,6 +390,43 @@ export function SearchSuggestionsDropdown({
                         </span>
                         {renderCriteriaBadges(item)}
                       </button>
+                      {isAuthenticated && onTogglePinSavedSearchToHome && (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          data-testid={`saved-search-pin-home-btn-${item.id}`}
+                          disabled={isSavedSearchPinPending?.(item.id) ?? false}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onTogglePinSavedSearchToHome(item);
+                          }}
+                          aria-label={
+                            isSavedSearchPinnedToHome?.(item.id)
+                              ? `取消固定搜索 ${summary}`
+                              : `固定搜索 ${summary} 到首页`
+                          }
+                          title={
+                            isSavedSearchPinnedToHome?.(item.id)
+                              ? '取消固定到首页'
+                              : '固定到首页'
+                          }
+                          className={cn(
+                            'shrink-0 rounded-full p-1 transition-colors disabled:opacity-50',
+                            isSavedSearchPinnedToHome?.(item.id)
+                              ? 'text-accent-text hover:bg-accent-soft'
+                              : 'text-ink-muted hover:bg-surface hover:text-ink-primary',
+                          )}
+                        >
+                          {isSavedSearchPinPending?.(item.id) ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : isSavedSearchPinnedToHome?.(item.id) ? (
+                            <PinOff className="h-3 w-3" />
+                          ) : (
+                            <Pin className="h-3 w-3" />
+                          )}
+                        </button>
+                      )}
                       <button
                         type="button"
                         tabIndex={-1}

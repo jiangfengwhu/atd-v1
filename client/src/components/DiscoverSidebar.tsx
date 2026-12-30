@@ -4,6 +4,8 @@ import {
   Hash,
   Keyboard,
   Loader2,
+  Pin,
+  PinOff,
   RefreshCw,
   Rss,
   Sparkles,
@@ -66,6 +68,9 @@ export interface DiscoverCardsProps {
   onReloadFollowedTopics?: () => void;
   isTopicFollowed?: (tag: string) => boolean;
   isTopicFollowPending?: (tag: string) => boolean;
+  isTopicPinnedToHome?: (tag: string) => boolean;
+  isTopicPinPending?: (tag: string) => boolean;
+  onTogglePinTopicToHome?: (tag: string) => void;
   onToggleTopicFollow?: (
     tag: string,
     options?: {
@@ -104,6 +109,9 @@ function DiscoverCardsInner({
   onReloadFollowedTopics,
   isTopicFollowed,
   isTopicFollowPending,
+  isTopicPinnedToHome,
+  isTopicPinPending,
+  onTogglePinTopicToHome,
   onToggleTopicFollow,
   users: sharedUsers,
   usersLoading: sharedUsersLoading,
@@ -478,32 +486,66 @@ function DiscoverCardsInner({
                           : '暂无动态'}
                       </p>
                     </a>
-                    <button
-                      type="button"
-                      data-testid="followed-topic-unfollow-btn"
-                      aria-busy={pending}
-                      disabled={pending}
-                      onClick={() =>
-                        onToggleTopicFollow(item.tag, {
-                          postsCount: item.postsCount,
-                          heatScore: item.heatScore,
-                          forceFollowing: false,
-                        })
-                      }
-                      className="relative inline-flex shrink-0 items-center justify-center rounded-lg px-2 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-danger-fg disabled:opacity-50"
-                    >
-                      <span className={cn(pending && 'opacity-0')}>
-                        取消关注
-                      </span>
-                      {pending && (
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                    <div className="flex shrink-0 items-center gap-1">
+                      {onTogglePinTopicToHome && (
+                        <button
+                          type="button"
+                          data-testid={`followed-topic-pin-btn-${item.tag}`}
+                          aria-label={
+                            isTopicPinnedToHome?.(item.tag)
+                              ? `取消固定话题 #${item.tag}`
+                              : `固定话题 #${item.tag} 到首页`
+                          }
+                          title={
+                            isTopicPinnedToHome?.(item.tag)
+                              ? '取消固定到首页'
+                              : '固定到首页'
+                          }
+                          disabled={isTopicPinPending?.(item.tag) ?? false}
+                          onClick={() => onTogglePinTopicToHome(item.tag)}
+                          className={cn(
+                            'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-50',
+                            isTopicPinnedToHome?.(item.tag)
+                              ? 'text-accent-text hover:bg-accent-soft'
+                              : 'text-ink-muted hover:bg-surface-muted hover:text-ink-primary',
+                          )}
                         >
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        </span>
+                          {isTopicPinPending?.(item.tag) ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : isTopicPinnedToHome?.(item.tag) ? (
+                            <PinOff className="h-3 w-3" />
+                          ) : (
+                            <Pin className="h-3 w-3" />
+                          )}
+                        </button>
                       )}
-                    </button>
+                      <button
+                        type="button"
+                        data-testid="followed-topic-unfollow-btn"
+                        aria-busy={pending}
+                        disabled={pending}
+                        onClick={() =>
+                          onToggleTopicFollow(item.tag, {
+                            postsCount: item.postsCount,
+                            heatScore: item.heatScore,
+                            forceFollowing: false,
+                          })
+                        }
+                        className="relative inline-flex shrink-0 items-center justify-center rounded-lg px-2 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-danger-fg disabled:opacity-50"
+                      >
+                        <span className={cn(pending && 'opacity-0')}>
+                          取消关注
+                        </span>
+                        {pending && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                          >
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          </span>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -831,6 +873,9 @@ export interface DiscoverSidebarProps extends DiscoverCardsProps {
   onSelectSavedSearch?: (item: SavedSearchItem) => void;
   onDeleteSavedSearch?: (item: SavedSearchItem) => void;
   deletingSavedSearchId?: string | null;
+  isSavedSearchPinnedToHome?: (id: string) => boolean;
+  isSavedSearchPinPending?: (id: string) => boolean;
+  onTogglePinSavedSearchToHome?: (item: SavedSearchItem) => void;
   onSelectRecentSearch?: (item: RecentSearchItem) => void;
   onRemoveRecentSearch?: (normalizedKey: string) => void;
   onClearRecentSearches?: () => void;
@@ -868,6 +913,9 @@ function DiscoverSidebarInner({
   onSelectSavedSearch,
   onDeleteSavedSearch,
   deletingSavedSearchId = null,
+  isSavedSearchPinnedToHome,
+  isSavedSearchPinPending,
+  onTogglePinSavedSearchToHome,
   onSelectRecentSearch,
   onRemoveRecentSearch,
   onClearRecentSearches,
@@ -919,6 +967,9 @@ function DiscoverSidebarInner({
         onSelectSavedSearch={onSelectSavedSearch}
         onDeleteSavedSearch={onDeleteSavedSearch}
         deletingSavedSearchId={deletingSavedSearchId}
+        isSavedSearchPinnedToHome={isSavedSearchPinnedToHome}
+        isSavedSearchPinPending={isSavedSearchPinPending}
+        onTogglePinSavedSearchToHome={onTogglePinSavedSearchToHome}
         onSelectRecentSearch={onSelectRecentSearch}
         onRemoveRecentSearch={onRemoveRecentSearch}
         onClearRecentSearches={onClearRecentSearches}
