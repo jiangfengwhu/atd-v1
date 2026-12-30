@@ -1,3 +1,4 @@
+import type { ReadingMarker } from '@shared/reading-markers';
 import {
   AtSign,
   BarChart3,
@@ -36,6 +37,10 @@ import {
 } from '@/components/ContentProtectionPrimitives';
 import { LazyDialogBoundary } from '@/components/LazyBoundaries';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
+import {
+  ReadingMarkerDivider,
+  ReadingMarkerJumpBanner,
+} from '@/components/ReadingMarkerDivider';
 import type { SafetyListsTab } from '@/components/SafetyListsDialog';
 import { UserIdentityBadges } from '@/components/UserIdentityBadges';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
@@ -52,6 +57,11 @@ import type {
   UnreadByType,
 } from '@/lib/api';
 import { ApiError } from '@/lib/apiClient';
+import {
+  getReadingMarkers,
+  sendReadingMarkersBeacon,
+  updateReadingMarkers,
+} from '@/lib/markersApi';
 import {
   applyUnreadDelta,
   computeDismissUnreadDelta,
@@ -83,6 +93,10 @@ import {
   markNotificationsRead,
   markNotificationsUnread,
 } from '@/lib/notificationsApi';
+import {
+  ReadingMarkerTracker,
+  resolveReadingMarkerDivider,
+} from '@/lib/readingMarkers';
 import { realtimeClient } from '@/lib/realtime';
 import {
   createDebouncedTask,
@@ -767,7 +781,7 @@ export const NotificationListItem = React.memo(function NotificationListItem({
   );
 
   return (
-    <li>
+    <li data-notification-id={item.id}>
       <article
         tabIndex={isDeletedPost ? undefined : 0}
         role={isDeletedPost ? undefined : 'button'}
@@ -1463,6 +1477,230 @@ export const NotificationsView = React.memo(function NotificationsView({
   const loadMoreErrorRef = React.useRef(loadMoreError);
   loadMoreErrorRef.current = loadMoreError;
 
+  const [notificationsMarkerSnapshot, setNotificationsMarkerSnapshot] =
+    React.useState<ReadingMarker | null>(null);
+  const [
+    notificationsMarkerBannerDismissed,
+    setNotificationsMarkerBannerDismissed,
+  ] = React.useState(false);
+  const [notificationsMarkerJumping, setNotificationsMarkerJumping] =
+    React.useState(false);
+  const notificationsMarkerTrackerRef =
+    React.useRef<ReadingMarkerTracker | null>(null);
+  const notificationsListRef = React.useRef<HTMLUListElement | null>(null);
+
+  const isNotificationsMarkerActive =
+    Boolean(currentUserId) && filter === 'all' && !unreadOnly;
+
+  // Fetch and track server reading marker for notifications
+  React.useEffect(() => {
+    if (!currentUserId) {
+      notificationsMarkerTrackerRef.current?.dispose();
+      notificationsMarkerTrackerRef.current = null;
+      setNotificationsMarkerSnapshot(null);
+      setNotificationsMarkerBannerDismissed(false);
+      return;
+    }
+
+    let cancelled = false;
+    setNotificationsMarkerSnapshot(null);
+    setNotificationsMarkerBannerDismissed(false);
+
+    const tracker = new ReadingMarkerTracker({
+      timeline: 'notifications',
+      sendUpdate: updateReadingMarkers,
+      sendBeacon: sendReadingMarkersBeacon,
+    });
+    notificationsMarkerTrackerRef.current = tracker;
+
+    void getReadingMarkers(['notifications'])
+      .then((markers) => {
+        if (cancelled) return;
+        const serverMarker = markers.notifications ?? null;
+        if (serverMarker) {
+          tracker.seedFromServer(serverMarker);
+          setNotificationsMarkerSnapshot(serverMarker);
+        }
+      })
+      .catch(() => {
+        // Silent fallback when markers endpoint is unavailable
+      });
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void tracker.flush({ useBeacon: true });
+      }
+    };
+    const handlePageHide = () => {
+      void tracker.flush({ useBeacon: true });
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+      tracker.dispose({ flushWithBeacon: true });
+      if (notificationsMarkerTrackerRef.current === tracker) {
+        notificationsMarkerTrackerRef.current = null;
+      }
+    };
+  }, [currentUserId]);
+
+  // Observe visible notifications in viewport and throttle cursor updates
+  React.useEffect(() => {
+    if (
+      !isNotificationsMarkerActive ||
+      loading ||
+      notifications.length === 0 ||
+      typeof IntersectionObserver === 'undefined'
+    ) {
+      return;
+    }
+
+    const listEl = notificationsListRef.current;
+    const tracker = notificationsMarkerTrackerRef.current;
+    if (!listEl || !tracker) return;
+
+    const byId = new Map<string, NotificationItem>();
+    for (const item of notifications) {
+      byId.set(item.id, item);
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const notifId = (entry.target as HTMLElement).getAttribute(
+            'data-notification-id',
+          );
+          if (!notifId) continue;
+          const item = byId.get(notifId);
+          if (!item) continue;
+          tracker.observe({
+            lastReadId: item.id,
+            lastReadAt: item.createdAt,
+          });
+        }
+      },
+      { root: null, threshold: 0.35 },
+    );
+
+    const itemNodes = listEl.querySelectorAll('[data-notification-id]');
+    for (const node of itemNodes) {
+      observer.observe(node);
+    }
+
+    return () => {
+      observer.disconnect();
+    };
+  }, [isNotificationsMarkerActive, loading, notifications]);
+
+  const notificationsMarkerResolution = React.useMemo(() => {
+    if (!isNotificationsMarkerActive) {
+      return null;
+    }
+    return resolveReadingMarkerDivider(
+      notifications,
+      notificationsMarkerSnapshot,
+      {
+        getId: (item) => item.id,
+        getCreatedAt: (item) => item.createdAt,
+        hasMore,
+      },
+    );
+  }, [
+    isNotificationsMarkerActive,
+    notifications,
+    notificationsMarkerSnapshot,
+    hasMore,
+  ]);
+
+  const scrollToNotificationAnchor = React.useCallback((targetId: string) => {
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const behavior: ScrollBehavior = prefersReducedMotion ? 'auto' : 'smooth';
+    const dividerEl = document.querySelector(
+      '[data-testid="notifications-reading-marker-divider"]',
+    );
+    if (dividerEl instanceof HTMLElement) {
+      dividerEl.scrollIntoView({ behavior, block: 'center' });
+      return;
+    }
+    const itemEl = document.querySelector(
+      `[data-notification-id="${CSS.escape(targetId)}"]`,
+    );
+    if (itemEl instanceof HTMLElement) {
+      itemEl.scrollIntoView({ behavior, block: 'center' });
+    }
+  }, []);
+
+  const handleJumpToNotificationsMarker = React.useCallback(async () => {
+    if (!notificationsMarkerSnapshot) return;
+    if (
+      notificationsMarkerResolution &&
+      !notificationsMarkerResolution.offPage
+    ) {
+      scrollToNotificationAnchor(notificationsMarkerResolution.targetItemId);
+      return;
+    }
+
+    setNotificationsMarkerJumping(true);
+    try {
+      const maxPagesToScan = 3;
+      for (let attempt = 0; attempt < maxPagesToScan; attempt += 1) {
+        if (!hasMoreRef.current) break;
+        await loadMoreNotifications();
+        const resolved = resolveReadingMarkerDivider(
+          notificationsRef.current,
+          notificationsMarkerSnapshot,
+          {
+            getId: (item) => item.id,
+            getCreatedAt: (item) => item.createdAt,
+            hasMore: hasMoreRef.current,
+          },
+        );
+        if (resolved && !resolved.offPage) {
+          requestAnimationFrame(() => {
+            scrollToNotificationAnchor(resolved.targetItemId);
+          });
+          return;
+        }
+      }
+      const finalResolved = resolveReadingMarkerDivider(
+        notificationsRef.current,
+        notificationsMarkerSnapshot,
+        {
+          getId: (item) => item.id,
+          getCreatedAt: (item) => item.createdAt,
+          hasMore: false,
+        },
+      );
+      if (finalResolved) {
+        requestAnimationFrame(() => {
+          scrollToNotificationAnchor(finalResolved.targetItemId);
+        });
+      } else {
+        setNotificationsMarkerBannerDismissed(true);
+        onToast?.('上次阅读的通知已不可见，已为你展示最新通知');
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setNotificationsMarkerJumping(false);
+      }
+    }
+  }, [
+    notificationsMarkerSnapshot,
+    notificationsMarkerResolution,
+    scrollToNotificationAnchor,
+    loadMoreNotifications,
+    onToast,
+  ]);
+
   const maybeAutoLoadMoreNotifications = React.useCallback(
     async (expected: {
       contextSeq: number;
@@ -2024,6 +2262,15 @@ export const NotificationsView = React.memo(function NotificationsView({
       setUnreadCount(res.unreadCount);
       setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
       onUnreadUpdated(res.unreadCount);
+      const newestCategoryItem = notificationsRef.current.find(
+        (item) => item.type === targetCategory,
+      );
+      if (newestCategoryItem) {
+        notificationsMarkerTrackerRef.current?.observe({
+          lastReadId: newestCategoryItem.id,
+          lastReadAt: newestCategoryItem.createdAt,
+        });
+      }
     } catch (err) {
       if (!isMountedRef.current) return;
       setActionError(err instanceof ApiError ? err.message : '标记已读失败');
@@ -2055,6 +2302,13 @@ export const NotificationsView = React.memo(function NotificationsView({
       setUnreadCount(res.unreadCount);
       setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
       onUnreadUpdated(res.unreadCount);
+      const newestNotification = notificationsRef.current[0];
+      if (newestNotification) {
+        notificationsMarkerTrackerRef.current?.observe({
+          lastReadId: newestNotification.id,
+          lastReadAt: newestNotification.createdAt,
+        });
+      }
     } catch (err) {
       if (!isMountedRef.current) return;
       setActionError(err instanceof ApiError ? err.message : '标记已读失败');
@@ -2141,6 +2395,10 @@ export const NotificationsView = React.memo(function NotificationsView({
           setUnreadCount(res.unreadCount);
           if (res.unreadByType) setUnreadByType(res.unreadByType);
           onUnreadUpdated(res.unreadCount);
+          notificationsMarkerTrackerRef.current?.observe({
+            lastReadId: item.id,
+            lastReadAt: item.createdAt,
+          });
         }
         if (willAutoLoadAfterRead) {
           await maybeAutoLoadMoreNotifications({
@@ -3287,8 +3545,26 @@ export const NotificationsView = React.memo(function NotificationsView({
 
         return (
           <div>
+            {isNotificationsMarkerActive &&
+              notificationsMarkerResolution &&
+              !notificationsMarkerBannerDismissed &&
+              (notificationsMarkerResolution.offPage ||
+                notificationsMarkerResolution.index > 0) && (
+                <ReadingMarkerJumpBanner
+                  testId="notifications-reading-marker-jump-banner"
+                  loading={notificationsMarkerJumping}
+                  newerCount={
+                    !notificationsMarkerResolution.offPage &&
+                    notificationsMarkerResolution.index > 0
+                      ? notificationsMarkerResolution.index
+                      : undefined
+                  }
+                  onJump={handleJumpToNotificationsMarker}
+                  onDismiss={() => setNotificationsMarkerBannerDismissed(true)}
+                />
+              )}
             {notifications.length > 0 && (
-              <ul className="space-y-2.5">
+              <ul ref={notificationsListRef} className="space-y-2.5">
                 {notifications.map((item) => {
                   const itemKey = getNotificationItemKey(item);
                   const isOwnPoll =
@@ -3296,36 +3572,58 @@ export const NotificationsView = React.memo(function NotificationsView({
                     Boolean(currentUserId && item.actor.id === currentUserId);
                   const expandedState = expandedGroups[itemKey];
                   const isExpanded = Boolean(expandedState?.expanded);
+                  const showReadingMarkerDivider = Boolean(
+                    notificationsMarkerResolution &&
+                      !notificationsMarkerResolution.offPage &&
+                      notificationsMarkerResolution.targetItemId === item.id,
+                  );
                   return (
-                    <NotificationListItem
-                      key={itemKey}
-                      item={item}
-                      itemKey={itemKey}
-                      isOwnPoll={isOwnPoll}
-                      isFilteredView={filter === 'filtered'}
-                      isExpanded={isExpanded}
-                      expandedState={expandedState}
-                      filteredBusyAction={filteredActionBusyIds[item.id]}
-                      clearingFiltered={clearingFiltered}
-                      localDecision={requestDecisions[item.actor.id]}
-                      requestBusyAction={requestActionBusyIds[item.actor.id]}
-                      isMutingThread={mutingThreadId === item.id}
-                      isMarkingUnread={Boolean(markingUnreadKeys[itemKey])}
-                      isDismissing={Boolean(dismissingKeys[itemKey])}
-                      clearingNotifications={clearingNotifications}
-                      onOpenNotification={handleOpenNotification}
-                      onToggleExpandGroup={toggleExpandGroup}
-                      onMarkSingleRead={markSingleNotificationRead}
-                      onMarkSingleUnread={markSingleNotificationUnread}
-                      onDismissNotification={handleDismissNotification}
-                      onOpenUserProfile={onOpenUserProfile}
-                      onMuteThread={handleMuteThreadFromNotification}
-                      onFetchGroupActorsPage={fetchGroupActorsPage}
-                      onApproveFiltered={handleApproveFilteredNotification}
-                      onDismissFiltered={handleDismissFilteredNotification}
-                      onFollowRequestDecision={handleFollowRequestDecision}
-                      onToast={onToast}
-                    />
+                    <React.Fragment key={itemKey}>
+                      {showReadingMarkerDivider && (
+                        <li role="presentation">
+                          <ReadingMarkerDivider
+                            testId="notifications-reading-marker-divider"
+                            fallbackByTimestamp={
+                              notificationsMarkerResolution?.fallbackByTimestamp
+                            }
+                            newerCount={
+                              notificationsMarkerResolution &&
+                              notificationsMarkerResolution.index > 0
+                                ? notificationsMarkerResolution.index
+                                : undefined
+                            }
+                          />
+                        </li>
+                      )}
+                      <NotificationListItem
+                        item={item}
+                        itemKey={itemKey}
+                        isOwnPoll={isOwnPoll}
+                        isFilteredView={filter === 'filtered'}
+                        isExpanded={isExpanded}
+                        expandedState={expandedState}
+                        filteredBusyAction={filteredActionBusyIds[item.id]}
+                        clearingFiltered={clearingFiltered}
+                        localDecision={requestDecisions[item.actor.id]}
+                        requestBusyAction={requestActionBusyIds[item.actor.id]}
+                        isMutingThread={mutingThreadId === item.id}
+                        isMarkingUnread={Boolean(markingUnreadKeys[itemKey])}
+                        isDismissing={Boolean(dismissingKeys[itemKey])}
+                        clearingNotifications={clearingNotifications}
+                        onOpenNotification={handleOpenNotification}
+                        onToggleExpandGroup={toggleExpandGroup}
+                        onMarkSingleRead={markSingleNotificationRead}
+                        onMarkSingleUnread={markSingleNotificationUnread}
+                        onDismissNotification={handleDismissNotification}
+                        onOpenUserProfile={onOpenUserProfile}
+                        onMuteThread={handleMuteThreadFromNotification}
+                        onFetchGroupActorsPage={fetchGroupActorsPage}
+                        onApproveFiltered={handleApproveFilteredNotification}
+                        onDismissFiltered={handleDismissFilteredNotification}
+                        onFollowRequestDecision={handleFollowRequestDecision}
+                        onToast={onToast}
+                      />
+                    </React.Fragment>
                   );
                 })}
               </ul>

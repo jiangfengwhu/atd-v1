@@ -8,6 +8,7 @@ import {
 } from '@shared/pinned-posts';
 import { extractPostHeadline } from '@shared/post-headline';
 import { isProfileLinkUrlItem } from '@shared/profile-links';
+import type { ReadingMarker } from '@shared/reading-markers';
 import {
   buildSavedSearchNormalizedKey,
   hasSearchCriteria,
@@ -59,6 +60,7 @@ import {
 } from '@/components/FeedSearchBox';
 import { InlinePostComposerFacade } from '@/components/InlinePostComposerFacade';
 import type { MuteTarget } from '@/components/MuteOptionsDialog';
+import { ReadingMarkerJumpBanner } from '@/components/ReadingMarkerDivider';
 import type { ReportTarget } from '@/components/ReportDialog';
 import {
   DialogLoadingFallback,
@@ -130,10 +132,12 @@ import {
   deleteSavedSearch,
   detachQuote,
   getDiscoverTopics,
+  getPostAnchorContext,
   getRecommendedUsers,
   listPosts,
   listSavedSearches,
   listUserLists,
+  type PostAnchorContextResponse,
   pinMyPost,
   restoreQuote,
   saveSearch,
@@ -146,11 +150,20 @@ import {
   type ComposerInitialHandoff,
   hasLocalInlineComposerDraft,
 } from '@/lib/inlineComposerDraftCheck';
+import {
+  getReadingMarkers,
+  sendReadingMarkersBeacon,
+  updateReadingMarkers,
+} from '@/lib/markersApi';
 import { navigateToPath } from '@/lib/navigation';
 import { getUnreadCount } from '@/lib/notificationsApi';
 import { getPerfHook } from '@/lib/perfHook';
 import { getAdminSessionCacheKey } from '@/lib/postDetailOrchestration';
 import type { PostRedraftPayload } from '@/lib/postRedraft';
+import {
+  ReadingMarkerTracker,
+  resolveReadingMarkerDivider,
+} from '@/lib/readingMarkers';
 import { realtimeClient } from '@/lib/realtime';
 import {
   createDebouncedTask,
@@ -1562,6 +1575,239 @@ export function CommunityPage() {
     onRefreshError: handleNewPostsRefreshError,
     onScrollToTop: scrollFeedToTopSmooth,
   });
+
+  const [homeMarkerSnapshot, setHomeMarkerSnapshot] =
+    React.useState<ReadingMarker | null>(null);
+  const [homeMarkerBannerDismissed, setHomeMarkerBannerDismissed] =
+    React.useState(false);
+  const [homeAnchorContext, setHomeAnchorContext] =
+    React.useState<PostAnchorContextResponse | null>(null);
+  const [homeAnchorLoading, setHomeAnchorLoading] = React.useState(false);
+  const homeMarkerTrackerRef = React.useRef<ReadingMarkerTracker | null>(null);
+
+  const isHomeReadingMarkerActive =
+    Boolean(user) &&
+    activeNav === 'feed' &&
+    !activeListId &&
+    !activeTag &&
+    !activeQuery &&
+    !authorFilter &&
+    !sinceFilter &&
+    !untilFilter &&
+    !langFilter &&
+    !hasFilter &&
+    !excludeFilter &&
+    !mentionsFilter &&
+    !domainFilter &&
+    sort === 'latest' &&
+    page === 1;
+
+  // Reset anchor context when switching feed view/sort/filters/account
+  React.useEffect(() => {
+    void currentFeedKey;
+    setHomeAnchorContext(null);
+  }, [currentFeedKey]);
+
+  // Initialize tracker and fetch server home marker only for authenticated users
+  React.useEffect(() => {
+    const userId = user?.id ?? null;
+    if (!userId) {
+      homeMarkerTrackerRef.current?.dispose();
+      homeMarkerTrackerRef.current = null;
+      setHomeMarkerSnapshot(null);
+      setHomeMarkerBannerDismissed(false);
+      setHomeAnchorContext(null);
+      return;
+    }
+
+    let cancelled = false;
+    setHomeMarkerSnapshot(null);
+    setHomeMarkerBannerDismissed(false);
+    setHomeAnchorContext(null);
+
+    const tracker = new ReadingMarkerTracker({
+      timeline: 'home',
+      sendUpdate: updateReadingMarkers,
+      sendBeacon: sendReadingMarkersBeacon,
+    });
+    homeMarkerTrackerRef.current = tracker;
+
+    void getReadingMarkers(['home'])
+      .then((markers) => {
+        if (cancelled) return;
+        const serverHome = markers.home ?? null;
+        if (serverHome) {
+          tracker.seedFromServer(serverHome);
+          setHomeMarkerSnapshot(serverHome);
+        }
+      })
+      .catch(() => {
+        // Silent graceful degradation to normal top load
+      });
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void tracker.flush({ useBeacon: true });
+      }
+    };
+    const handlePageHide = () => {
+      void tracker.flush({ useBeacon: true });
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+      tracker.dispose({ flushWithBeacon: true });
+      if (homeMarkerTrackerRef.current === tracker) {
+        homeMarkerTrackerRef.current = null;
+      }
+    };
+  }, [user?.id]);
+
+  // Observe visible posts on home timeline and report reading cursor with throttling
+  React.useEffect(() => {
+    if (
+      !isHomeReadingMarkerActive ||
+      loading ||
+      posts.length === 0 ||
+      homeAnchorContext !== null ||
+      typeof IntersectionObserver === 'undefined'
+    ) {
+      return;
+    }
+
+    const container = mainRef.current;
+    const tracker = homeMarkerTrackerRef.current;
+    if (!container || !tracker) return;
+
+    const postById = new Map<string, PostItem>();
+    for (const post of posts) {
+      postById.set(post.id, post);
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const postId = (entry.target as HTMLElement).getAttribute(
+            'data-post-id',
+          );
+          if (!postId) continue;
+          const post = postById.get(postId);
+          if (!post) continue;
+          tracker.observe({
+            lastReadId: post.id,
+            lastReadAt: post.createdAt,
+          });
+        }
+      },
+      {
+        root: null,
+        threshold: 0.35,
+      },
+    );
+
+    const cardNodes = container.querySelectorAll('[data-post-id]');
+    for (const node of cardNodes) {
+      observer.observe(node);
+    }
+
+    return () => {
+      observer.disconnect();
+    };
+  }, [isHomeReadingMarkerActive, loading, posts, homeAnchorContext]);
+
+  const homeMarkerResolution = React.useMemo(() => {
+    if (!isHomeReadingMarkerActive || homeAnchorContext) {
+      return null;
+    }
+    return resolveReadingMarkerDivider(posts, homeMarkerSnapshot, {
+      getId: (p) => p.id,
+      getCreatedAt: (p) => p.createdAt,
+      hasMore,
+    });
+  }, [
+    isHomeReadingMarkerActive,
+    homeAnchorContext,
+    posts,
+    homeMarkerSnapshot,
+    hasMore,
+  ]);
+
+  const scrollToHomeReadingAnchor = React.useCallback(
+    (targetPostId: string) => {
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const behavior: ScrollBehavior = prefersReducedMotion ? 'auto' : 'smooth';
+      const dividerEl = document.querySelector(
+        '[data-testid="home-reading-marker-divider"]',
+      );
+      if (dividerEl instanceof HTMLElement) {
+        dividerEl.scrollIntoView({ behavior, block: 'center' });
+        return;
+      }
+      const postEl = document.querySelector(
+        `[data-post-id="${CSS.escape(targetPostId)}"]`,
+      );
+      if (postEl instanceof HTMLElement) {
+        postEl.scrollIntoView({ behavior, block: 'center' });
+      }
+    },
+    [],
+  );
+
+  const handleJumpToHomeMarker = React.useCallback(async () => {
+    if (!homeMarkerSnapshot) return;
+
+    if (homeMarkerResolution && !homeMarkerResolution.offPage) {
+      scrollToHomeReadingAnchor(homeMarkerResolution.targetItemId);
+      return;
+    }
+
+    setHomeAnchorLoading(true);
+    try {
+      const ctx = await getPostAnchorContext({
+        anchorId: homeMarkerSnapshot.last_read_id,
+        anchorAt: homeMarkerSnapshot.last_read_at,
+        sort: 'latest',
+      });
+      if (ctx.posts.length > 0 && ctx.resolvedAnchorId) {
+        setHomeAnchorContext(ctx);
+        requestAnimationFrame(() => {
+          scrollToHomeReadingAnchor(ctx.resolvedAnchorId as string);
+        });
+        if (!ctx.anchorFound && ctx.fallbackByTimestamp) {
+          showToast('上次阅读的动态已删除，已定位至最接近时间点');
+        }
+      } else {
+        setHomeMarkerBannerDismissed(true);
+        scrollFeedToTopSmooth();
+        showToast('上次阅读的动态已不可见，已为你展示最新动态');
+      }
+    } catch {
+      showErrorToast('定位上次阅读位置失败，请稍后重试');
+    } finally {
+      setHomeAnchorLoading(false);
+    }
+  }, [
+    homeMarkerSnapshot,
+    homeMarkerResolution,
+    scrollToHomeReadingAnchor,
+    showToast,
+    showErrorToast,
+    scrollFeedToTopSmooth,
+  ]);
+
+  const handleReturnFromHomeAnchorContext = React.useCallback(() => {
+    setHomeAnchorContext(null);
+    scrollFeedToTopSmooth();
+  }, [scrollFeedToTopSmooth]);
 
   React.useEffect(() => {
     setDetailPostMeta((prev) =>
@@ -6207,6 +6453,39 @@ export function CommunityPage() {
                       </React.Suspense>
                     )}
 
+                    {/* Home Timeline Reading Marker Jump Banner */}
+                    {isHomeReadingMarkerActive &&
+                      !loading &&
+                      !error &&
+                      (homeAnchorContext ? (
+                        <ReadingMarkerJumpBanner
+                          testId="home-reading-marker-jump-banner"
+                          inAnchorContext
+                          hasNewerInContext={homeAnchorContext.hasNewer}
+                          newerCount={homeAnchorContext.newerCount}
+                          returnTopLabel="返回最新动态"
+                          onJump={handleJumpToHomeMarker}
+                          onReturnToLatest={handleReturnFromHomeAnchorContext}
+                          onDismiss={handleReturnFromHomeAnchorContext}
+                        />
+                      ) : homeMarkerResolution &&
+                        !homeMarkerBannerDismissed &&
+                        (homeMarkerResolution.offPage ||
+                          homeMarkerResolution.index > 0) ? (
+                        <ReadingMarkerJumpBanner
+                          testId="home-reading-marker-jump-banner"
+                          loading={homeAnchorLoading}
+                          newerCount={
+                            !homeMarkerResolution.offPage &&
+                            homeMarkerResolution.index > 0
+                              ? homeMarkerResolution.index
+                              : undefined
+                          }
+                          onJump={handleJumpToHomeMarker}
+                          onDismiss={() => setHomeMarkerBannerDismissed(true)}
+                        />
+                      ) : null)}
+
                     {/* Feed Content */}
                     {activeListId && authLoaded && !user ? (
                       <AuthGateCard
@@ -6364,22 +6643,50 @@ export function CommunityPage() {
                       </React.Suspense>
                     ) : (
                       <FeedPostList
-                        posts={posts}
+                        posts={
+                          homeAnchorContext ? homeAnchorContext.posts : posts
+                        }
                         currentUserId={user?.id ?? null}
                         preferredLanguages={activePreferredLanguages}
                         currentUserPinnedCount={
                           user ? myPinnedPostIds.length : undefined
                         }
                         focusedPostId={focusedPostId}
+                        readingMarkerDividerPostId={
+                          homeAnchorContext
+                            ? homeAnchorContext.resolvedAnchorId
+                            : homeMarkerResolution &&
+                                !homeMarkerResolution.offPage
+                              ? homeMarkerResolution.targetItemId
+                              : null
+                        }
+                        readingMarkerFallbackByTimestamp={
+                          homeAnchorContext
+                            ? homeAnchorContext.fallbackByTimestamp
+                            : Boolean(homeMarkerResolution?.fallbackByTimestamp)
+                        }
+                        readingMarkerNewerCount={
+                          homeAnchorContext
+                            ? homeAnchorContext.newerCount
+                            : homeMarkerResolution &&
+                                !homeMarkerResolution.offPage &&
+                                homeMarkerResolution.index > 0
+                              ? homeMarkerResolution.index
+                              : undefined
+                        }
                         hiddenPostIds={hiddenPostIds}
                         pendingHidePostIds={pendingHidePostIds}
                         hidden={activeNav !== 'feed'}
-                        total={total}
-                        baseOffset={baseOffset}
-                        hasMore={hasMore}
-                        loadingMore={loadingMore}
-                        loadMoreError={loadMoreError}
-                        nextPageHref={nextPageHref}
+                        total={
+                          homeAnchorContext
+                            ? homeAnchorContext.posts.length
+                            : total
+                        }
+                        baseOffset={homeAnchorContext ? 0 : baseOffset}
+                        hasMore={homeAnchorContext ? false : hasMore}
+                        loadingMore={homeAnchorContext ? false : loadingMore}
+                        loadMoreError={homeAnchorContext ? null : loadMoreError}
+                        nextPageHref={homeAnchorContext ? null : nextPageHref}
                         onLoadMore={loadMorePosts}
                         onOpen={openPostDetail}
                         onReplyPost={handleRequestReplyPost}

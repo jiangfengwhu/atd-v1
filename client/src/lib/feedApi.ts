@@ -219,6 +219,37 @@ export const listPosts = (params: {
   }>(`/api/posts${qs ? `?${qs}` : ''}`, { skipUnauthorizedEvent: true });
 };
 
+export interface PostAnchorContextResponse {
+  posts: PostItem[];
+  anchorId: string | null;
+  anchorFound: boolean;
+  fallbackByTimestamp: boolean;
+  resolvedAnchorId: string | null;
+  hasNewer: boolean;
+  hasOlder: boolean;
+  newerCount: number;
+}
+
+export const getPostAnchorContext = (params: {
+  anchorId?: string;
+  anchorAt?: string;
+  sort?: 'latest' | 'following';
+  before?: number;
+  after?: number;
+}) => {
+  const sp = new URLSearchParams();
+  if (params.anchorId) sp.set('anchorId', params.anchorId);
+  if (params.anchorAt) sp.set('anchorAt', params.anchorAt);
+  if (params.sort) sp.set('sort', params.sort);
+  if (params.before !== undefined) sp.set('before', String(params.before));
+  if (params.after !== undefined) sp.set('after', String(params.after));
+  const qs = sp.toString();
+  return requestJson<PostAnchorContextResponse>(
+    `/api/posts/anchor-context${qs ? `?${qs}` : ''}`,
+    { skipUnauthorizedEvent: true },
+  );
+};
+
 export interface FeedNewPostsHeadItem {
   id: string;
   createdAt: string;

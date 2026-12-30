@@ -3351,6 +3351,340 @@ postRoutes.get('/new-count', async (c) => {
   });
 });
 
+postRoutes.get('/anchor-context', async (c) => {
+  const anchorIdRaw = (c.req.query('anchorId') || '').trim();
+  const anchorAtRaw = (c.req.query('anchorAt') || '').trim();
+  const sort = c.req.query('sort') || 'latest';
+  const beforeRaw = c.req.query('before');
+  const afterRaw = c.req.query('after');
+
+  if (sort !== 'latest' && sort !== 'following') {
+    return c.json({ error: '排序参数无效' }, 400);
+  }
+  if (!anchorIdRaw && !anchorAtRaw) {
+    return c.json({ error: '请提供 anchorId 或 anchorAt 参数' }, 400);
+  }
+  if (anchorIdRaw.length > 128) {
+    return c.json({ error: 'anchorId 参数无效' }, 400);
+  }
+  let anchorAtIso: string | null = null;
+  if (anchorAtRaw) {
+    const parsedMs = Date.parse(anchorAtRaw);
+    if (anchorAtRaw.length > 64 || Number.isNaN(parsedMs)) {
+      return c.json({ error: 'anchorAt 参数无效' }, 400);
+    }
+    anchorAtIso = new Date(parsedMs).toISOString();
+  }
+
+  const before = beforeRaw !== undefined ? Number(beforeRaw) : 5;
+  const after = afterRaw !== undefined ? Number(afterRaw) : 14;
+  if (
+    !Number.isInteger(before) ||
+    before < 0 ||
+    before > 20 ||
+    !Number.isInteger(after) ||
+    after < 0 ||
+    after > 30
+  ) {
+    return c.json({ error: '上下文窗口参数无效' }, 400);
+  }
+
+  const nowIso = new Date().toISOString();
+  const hasAnySessionCookie = Boolean(
+    getCookie(c, USER_SESSION_COOKIE) ||
+      getCookie(c, USER_SESSION_VAULT_COOKIE),
+  );
+  const {
+    user,
+    hasActiveHideMutedWords: viewerHasActiveHideMutedWords,
+    hasActiveWarnMutedWords: viewerHasActiveWarnMutedWords,
+    moderationListGate,
+  } = hasAnySessionCookie
+    ? await getSessionUserForFeed(c, nowIso)
+    : {
+        user: null,
+        hasActiveHideMutedWords: false,
+        hasActiveWarnMutedWords: false,
+        moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
+      };
+
+  if (sort === 'following' && !user) {
+    return c.json({ error: '请先登录后再查看我的关注动态' }, 401);
+  }
+
+  const baseConditions: string[] = [];
+  const baseParams: (string | number)[] = [];
+  const mutedWordsContext = sort === 'following' ? 'home' : 'discover';
+
+  if (sort === 'following' && user) {
+    if (user.followingHideReplies) {
+      baseConditions.push('p.parent_post_id IS NULL');
+    }
+    baseConditions.push(`(
+      p.author_id = ?
+      OR EXISTS (
+        SELECT 1 FROM user_follows uf_anchor
+        WHERE uf_anchor.follower_id = ? AND uf_anchor.following_id = p.author_id
+      )
+    )`);
+    baseParams.push(user.id, user.id);
+    baseConditions.push(`(
+      p.visibility IN ('public', 'unlisted')
+      OR (
+        p.visibility = 'followers'
+        AND (
+          p.author_id = ?
+          OR EXISTS (
+            SELECT 1 FROM user_follows uf_vis
+            WHERE uf_vis.follower_id = ? AND uf_vis.following_id = p.author_id
+          )
+        )
+      )
+    )`);
+    baseParams.push(user.id, user.id);
+  } else {
+    baseConditions.push("p.visibility = 'public'");
+    baseConditions.push('p.parent_post_id IS NULL');
+    if (!user) {
+      baseConditions.push(GUEST_VISIBLE_JOINED_USER_CLAUSE);
+    }
+  }
+
+  const activePreferredLanguages =
+    user && (user.preferredLanguages?.length ?? 0) > 0
+      ? user.preferredLanguages
+      : null;
+  const preferredLanguageClause = buildPreferredLanguagesClause(
+    activePreferredLanguages,
+  );
+  if (preferredLanguageClause) {
+    baseConditions.push(preferredLanguageClause.clause);
+    baseParams.push(...preferredLanguageClause.params);
+  }
+
+  if (user) {
+    const viewerSafety = buildAuthorVisibilityFilter(
+      'p.author_id',
+      user.id,
+      nowIso,
+      moderationListGate,
+    );
+    baseConditions.push(...viewerSafety.clauses);
+    baseParams.push(...viewerSafety.params);
+
+    const viewerHiddenPosts = buildHiddenPostFilter('p.id', user.id);
+    baseConditions.push(...viewerHiddenPosts.clauses);
+    baseParams.push(...viewerHiddenPosts.params);
+
+    if (viewerHasActiveHideMutedWords) {
+      const viewerMutedWords = buildPostMutedWordsFilter(
+        'p',
+        user.id,
+        nowIso,
+        mutedWordsContext,
+      );
+      baseConditions.push(...viewerMutedWords.clauses);
+      baseParams.push(...viewerMutedWords.params);
+    }
+  }
+
+  const viewerPrefixParams = user
+    ? [user.id, user.id, user.id, user.id]
+    : ([] as string[]);
+
+  const runPostSelect = async (
+    extraConditions: string[],
+    extraParams: (string | number)[],
+    orderByClause: string,
+    limitCount: number,
+  ): Promise<PostRow[]> => {
+    const allConditions = [...baseConditions, ...extraConditions];
+    const query = buildPostSelectQuery({
+      fromClause: 'FROM posts p',
+      includeViewerState: Boolean(user),
+      contentMode: 'list',
+      whereClause: `WHERE ${allConditions.join(' AND ')}`,
+      orderByClause,
+      limitClause: 'LIMIT ?',
+    });
+    const res = await c.env.DB.prepare(query)
+      .bind(...viewerPrefixParams, ...baseParams, ...extraParams, limitCount)
+      .all<PostRow>();
+    return res.results ?? [];
+  };
+
+  let anchorRow: PostRow | null = null;
+  let anchorFound = false;
+  let fallbackByTimestamp = false;
+
+  if (anchorIdRaw) {
+    const exactRows = await runPostSelect(
+      ['p.id = ?'],
+      [anchorIdRaw],
+      'ORDER BY p.created_at DESC, p.id DESC',
+      1,
+    );
+    if (exactRows[0]) {
+      anchorRow = exactRows[0];
+      anchorFound = true;
+    }
+  }
+
+  if (!anchorRow && anchorAtIso) {
+    const atOrBeforeRows = await runPostSelect(
+      ['p.created_at <= ?'],
+      [anchorAtIso],
+      'ORDER BY p.created_at DESC, p.id DESC',
+      1,
+    );
+    if (atOrBeforeRows[0]) {
+      anchorRow = atOrBeforeRows[0];
+      fallbackByTimestamp = true;
+    }
+  }
+
+  if (!anchorRow) {
+    const topRows = await runPostSelect(
+      [],
+      [],
+      'ORDER BY p.created_at DESC, p.id DESC',
+      Math.max(1, before + after + 1),
+    );
+    const hydratedTop = await hydratePosts(c.env.DB, topRows, user?.id, {
+      mode: 'list',
+      nowIso,
+      viewerHasActiveHideMutedWords,
+      viewerHasActiveWarnMutedWords,
+      mutedWordsContext,
+      moderationListGate,
+    });
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', PRIVATE_FEED_CACHE_CONTROL);
+    return c.json({
+      posts: hydratedTop,
+      anchorId: anchorIdRaw || null,
+      anchorFound: false,
+      fallbackByTimestamp: false,
+      resolvedAnchorId: null,
+      hasNewer: false,
+      hasOlder: false,
+      newerCount: 0,
+    });
+  }
+
+  const pivotAt = anchorRow.created_at;
+  const pivotId = anchorRow.id;
+
+  const newerConditions = [
+    ...baseConditions,
+    '(p.created_at > ? OR (p.created_at = ? AND p.id > ?))',
+  ];
+  const olderConditions = [
+    ...baseConditions,
+    '(p.created_at < ? OR (p.created_at = ? AND p.id < ?))',
+  ];
+
+  const batchStmts: D1PreparedStatement[] = [];
+  let newerIdx = -1;
+  let olderIdx = -1;
+
+  if (before > 0) {
+    newerIdx = batchStmts.length;
+    const newerQuery = buildPostSelectQuery({
+      fromClause: 'FROM posts p',
+      includeViewerState: Boolean(user),
+      contentMode: 'list',
+      whereClause: `WHERE ${newerConditions.join(' AND ')}`,
+      orderByClause: 'ORDER BY p.created_at ASC, p.id ASC',
+      limitClause: 'LIMIT ?',
+    });
+    batchStmts.push(
+      c.env.DB.prepare(newerQuery).bind(
+        ...viewerPrefixParams,
+        ...baseParams,
+        pivotAt,
+        pivotAt,
+        pivotId,
+        before + 1,
+      ),
+    );
+  }
+
+  if (after > 0) {
+    olderIdx = batchStmts.length;
+    const olderQuery = buildPostSelectQuery({
+      fromClause: 'FROM posts p',
+      includeViewerState: Boolean(user),
+      contentMode: 'list',
+      whereClause: `WHERE ${olderConditions.join(' AND ')}`,
+      orderByClause: 'ORDER BY p.created_at DESC, p.id DESC',
+      limitClause: 'LIMIT ?',
+    });
+    batchStmts.push(
+      c.env.DB.prepare(olderQuery).bind(
+        ...viewerPrefixParams,
+        ...baseParams,
+        pivotAt,
+        pivotAt,
+        pivotId,
+        after + 1,
+      ),
+    );
+  }
+
+  const newerCountIdx = batchStmts.length;
+  const newerCountFrom = !user
+    ? 'FROM posts p JOIN users u ON u.id = p.author_id'
+    : 'FROM posts p';
+  batchStmts.push(
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS count ${newerCountFrom} WHERE ${newerConditions.join(' AND ')}`,
+    ).bind(...baseParams, pivotAt, pivotAt, pivotId),
+  );
+
+  const batchResults = await c.env.DB.batch(batchStmts);
+
+  const rawNewer =
+    newerIdx >= 0 ? ((batchResults[newerIdx]?.results ?? []) as PostRow[]) : [];
+  const hasNewer = rawNewer.length > before;
+  const newerRowsDesc = (
+    hasNewer ? rawNewer.slice(0, before) : rawNewer
+  ).reverse();
+
+  const rawOlder =
+    olderIdx >= 0 ? ((batchResults[olderIdx]?.results ?? []) as PostRow[]) : [];
+  const hasOlder = rawOlder.length > after;
+  const olderRows = hasOlder ? rawOlder.slice(0, after) : rawOlder;
+
+  const newerCountRow = batchResults[newerCountIdx]?.results?.[0] as
+    | { count: number }
+    | undefined;
+  const newerCount = Number(newerCountRow?.count ?? newerRowsDesc.length);
+
+  const combinedRows = [...newerRowsDesc, anchorRow, ...olderRows];
+  const posts = await hydratePosts(c.env.DB, combinedRows, user?.id, {
+    mode: 'list',
+    nowIso,
+    viewerHasActiveHideMutedWords,
+    viewerHasActiveWarnMutedWords,
+    mutedWordsContext,
+    moderationListGate,
+  });
+
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', PRIVATE_FEED_CACHE_CONTROL);
+  return c.json({
+    posts,
+    anchorId: anchorIdRaw || null,
+    anchorFound,
+    fallbackByTimestamp,
+    resolvedAnchorId: anchorRow.id,
+    hasNewer: hasNewer || newerCount > newerRowsDesc.length,
+    hasOlder,
+    newerCount,
+  });
+});
+
 postRoutes.post('/', async (c) => {
   const user = await getSessionUser(c);
   if (!user) {
