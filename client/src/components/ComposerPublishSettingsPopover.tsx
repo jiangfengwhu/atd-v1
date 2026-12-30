@@ -10,14 +10,24 @@ import {
   X,
 } from 'lucide-react';
 import * as React from 'react';
-import { PostPolicySelectPill } from '@/components/PostPolicySelectPill';
-import type { PostVisibility, QuotePolicy, ReplyPolicy } from '@/lib/api';
+import {
+  PostPolicySelectPill,
+  type ReplyRuleUserListOption,
+} from '@/components/PostPolicySelectPill';
+import type {
+  PostVisibility,
+  QuotePolicy,
+  ReplyPolicy,
+  ReplyRule,
+} from '@/lib/api';
 import { ApiError } from '@/lib/apiClient';
+import { listUserLists } from '@/lib/feedApi';
 import { broadcastPostingDefaultsUpdated } from '@/lib/postingDefaults';
 import {
   getPostVisibilityOption,
   POST_VISIBILITY_OPTIONS,
 } from '@/lib/postVisibility';
+import { areReplyRulesEqual } from '@/lib/replyPolicy';
 import { getSchedulePresets, toDateTimeLocalValue } from '@/lib/scheduledPosts';
 import { updatePostingDefaults } from '@/lib/userApi';
 import { cn } from '@/lib/utils';
@@ -34,10 +44,16 @@ export interface ComposerPublishSettingsPopoverProps {
   isQuotingFollowersOnly: boolean;
   replyPolicy: ReplyPolicy;
   onReplyPolicyChange: (next: ReplyPolicy) => void;
+  replyRules?: ReplyRule[] | null;
+  onReplyRulesChange?: (
+    nextRules: ReplyRule[] | null,
+    derivedPolicy: ReplyPolicy,
+  ) => void;
   quotePolicy: QuotePolicy;
   onQuotePolicyChange: (next: QuotePolicy) => void;
   defaultVisibility?: PostVisibility;
   defaultReplyPolicy?: ReplyPolicy;
+  defaultReplyRules?: ReplyRule[] | null;
   defaultQuotePolicy?: QuotePolicy;
   isThreadMode: boolean;
   scheduleEnabled: boolean;
@@ -64,10 +80,13 @@ export function ComposerPublishSettingsPopover({
   isQuotingFollowersOnly,
   replyPolicy,
   onReplyPolicyChange,
+  replyRules,
+  onReplyRulesChange,
   quotePolicy,
   onQuotePolicyChange,
   defaultVisibility = 'public',
   defaultReplyPolicy = 'everyone',
+  defaultReplyRules,
   defaultQuotePolicy = 'everyone',
   isThreadMode,
   scheduleEnabled,
@@ -89,6 +108,47 @@ export function ComposerPublishSettingsPopover({
     tone: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [userLists, setUserLists] = React.useState<ReplyRuleUserListOption[]>(
+    [],
+  );
+  const [userListsLoaded, setUserListsLoaded] = React.useState(false);
+  const [userListsLoading, setUserListsLoading] = React.useState(false);
+  const [userListsError, setUserListsError] = React.useState<string | null>(
+    null,
+  );
+
+  const handleLoadUserLists = React.useCallback(() => {
+    if (!userId || userListsLoaded || userListsLoading) return;
+    setUserListsLoading(true);
+    setUserListsError(null);
+    void listUserLists()
+      .then((res) => {
+        setUserLists(
+          (res.lists ?? []).map((item) => ({
+            id: item.id,
+            name: item.name,
+            visibility: item.visibility,
+            membersCount: item.membersCount,
+          })),
+        );
+        setUserListsLoaded(true);
+      })
+      .catch((err) => {
+        setUserListsError(
+          err instanceof ApiError ? err.message : '加载用户列表失败',
+        );
+      })
+      .finally(() => {
+        setUserListsLoading(false);
+      });
+  }, [userId, userListsLoaded, userListsLoading]);
+
+  React.useEffect(() => {
+    if (!userId) {
+      setUserLists([]);
+      setUserListsLoaded(false);
+    }
+  }, [userId]);
 
   React.useEffect(() => {
     if (!open) {
@@ -155,6 +215,8 @@ export function ComposerPublishSettingsPopover({
     Boolean(userId) &&
     ((!isQuotingFollowersOnly && visibility !== defaultVisibility) ||
       replyPolicy !== defaultReplyPolicy ||
+      (replyRules !== undefined &&
+        !areReplyRulesEqual(replyRules, defaultReplyRules)) ||
       quotePolicy !== defaultQuotePolicy);
 
   const handleSaveAsDefaults = async () => {
@@ -165,9 +227,11 @@ export function ComposerPublishSettingsPopover({
       const payload: {
         defaultPostVisibility?: PostVisibility;
         defaultReplyPolicy: ReplyPolicy;
+        defaultReplyRules?: ReplyRule[] | null;
         defaultQuotePolicy: QuotePolicy;
       } = {
         defaultReplyPolicy: replyPolicy,
+        ...(replyRules !== undefined ? { defaultReplyRules: replyRules } : {}),
         defaultQuotePolicy: quotePolicy,
       };
       if (!isQuotingFollowersOnly) {
@@ -178,6 +242,7 @@ export function ComposerPublishSettingsPopover({
         userId,
         defaultPostVisibility: res.defaultPostVisibility,
         defaultReplyPolicy: res.defaultReplyPolicy,
+        defaultReplyRules: res.defaultReplyRules,
         defaultQuotePolicy: res.defaultQuotePolicy,
         defaultSensitiveMedia: res.defaultSensitiveMedia,
       });
@@ -302,7 +367,7 @@ export function ComposerPublishSettingsPopover({
         </div>
 
         {/* 互动权限：评论 + 引用 */}
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <div className="space-y-2.5">
           <div className="space-y-1">
             <span className="block text-[11px] font-semibold text-ink-secondary">
               评论权限
@@ -312,6 +377,12 @@ export function ComposerPublishSettingsPopover({
               variant="field"
               value={replyPolicy}
               onChange={onReplyPolicyChange}
+              replyRules={replyRules}
+              onReplyRulesChange={onReplyRulesChange}
+              userLists={userLists}
+              userListsLoading={userListsLoading}
+              userListsError={userListsError}
+              onLoadUserLists={userId ? handleLoadUserLists : undefined}
               disabled={submitting}
               testId="composer-reply-policy-select"
             />

@@ -14,6 +14,7 @@ import type {
   PostVisibility,
   QuotePolicy,
   ReplyPolicy,
+  ReplyRule,
 } from '@/lib/apiTypes';
 import type { MediaUploadItem } from '@/lib/mediaUploadQueue';
 import { extractUrlsFromContent, isLikelyImageUrl } from '@/lib/urlParser';
@@ -367,6 +368,7 @@ export async function submitScheduledComposerPost(params: {
   editingScheduledId: string | null;
   effectiveVisibility: PostVisibility;
   replyPolicy: ReplyPolicy;
+  replyRules?: ReplyRule[] | null;
   quotePolicy: QuotePolicy;
   language: PostLanguageCode | '';
 }): Promise<{ ok: true; notice: string } | { ok: false; error: string }> {
@@ -376,6 +378,7 @@ export async function submitScheduledComposerPost(params: {
     editingScheduledId,
     effectiveVisibility,
     replyPolicy,
+    replyRules,
     quotePolicy,
     language,
   } = params;
@@ -404,6 +407,7 @@ export async function submitScheduledComposerPost(params: {
       scheduledAt: timeCheck.iso,
       visibility: effectiveVisibility,
       replyPolicy,
+      ...(replyRules !== undefined ? { replyRules } : {}),
       quotePolicy,
       language: language || null,
       quotedPostId: singlePayload.quotedPostId ?? null,
@@ -419,6 +423,7 @@ export async function submitScheduledComposerPost(params: {
     scheduledAt: timeCheck.iso,
     visibility: effectiveVisibility,
     replyPolicy,
+    ...(replyRules !== undefined ? { replyRules } : {}),
     quotePolicy,
     language: language || null,
   });

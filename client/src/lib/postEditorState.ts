@@ -10,11 +10,16 @@ import type {
   PostItem,
   QuotePolicy,
   ReplyPolicy,
+  ReplyRule,
 } from '@/lib/api';
 import type {
   InitialMediaImage,
   MediaUploadItem,
 } from '@/lib/mediaUploadQueue';
+import {
+  areReplyRulesEqual,
+  normalizeClientReplyRules,
+} from '@/lib/replyPolicy';
 
 export interface PostEditorSnapshot {
   postId: string;
@@ -24,6 +29,7 @@ export interface PostEditorSnapshot {
   isSensitive: boolean;
   hideLinkPreview: boolean;
   replyPolicy: ReplyPolicy;
+  replyRules?: ReplyRule[] | null;
   quotePolicy: QuotePolicy;
   language: PostLanguageCode | '';
   extraTags: string[];
@@ -36,6 +42,7 @@ export interface PostEditorDraftState {
   isSensitive: boolean;
   hideLinkPreview: boolean;
   replyPolicy: ReplyPolicy;
+  replyRules?: ReplyRule[] | null;
   quotePolicy: QuotePolicy;
   language: PostLanguageCode | '';
   extraTags: string[];
@@ -86,6 +93,7 @@ export function createPostEditorSnapshot(post: PostItem): PostEditorSnapshot {
     isSensitive: Boolean(post.isSensitive),
     hideLinkPreview: Boolean(post.hideLinkPreview),
     replyPolicy: post.replyPolicy ?? 'everyone',
+    replyRules: normalizeClientReplyRules(post.replyRules, post.replyPolicy),
     quotePolicy: post.quotePolicy ?? 'everyone',
     language: post.language ?? '',
     extraTags: extractEditorExtraTags(post),
@@ -132,6 +140,7 @@ export function arePostEditorSnapshotsEqual(
     a.isSensitive === b.isSensitive &&
     a.hideLinkPreview === b.hideLinkPreview &&
     a.replyPolicy === b.replyPolicy &&
+    areReplyRulesEqual(a.replyRules, b.replyRules) &&
     a.quotePolicy === b.quotePolicy &&
     a.language === b.language &&
     areStringArraysEqual(a.extraTags, b.extraTags) &&
@@ -148,6 +157,12 @@ export function isPostEditorDirty(
   if (draft.isSensitive !== snapshot.isSensitive) return true;
   if (draft.hideLinkPreview !== snapshot.hideLinkPreview) return true;
   if (draft.replyPolicy !== snapshot.replyPolicy) return true;
+  if (
+    draft.replyRules !== undefined &&
+    !areReplyRulesEqual(draft.replyRules, snapshot.replyRules)
+  ) {
+    return true;
+  }
   if (draft.quotePolicy !== snapshot.quotePolicy) return true;
   if (draft.language !== snapshot.language) return true;
   if (!areStringArraysEqual(draft.extraTags, snapshot.extraTags)) return true;

@@ -30,6 +30,7 @@ export type PostSyncPatch = Partial<
     | 'repostedByMe'
     | 'quotedPost'
     | 'replyPolicy'
+    | 'replyRules'
     | 'quotePolicy'
     | 'canQuote'
     | 'quoteDisabledReason'

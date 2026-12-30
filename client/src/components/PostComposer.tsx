@@ -50,6 +50,7 @@ import type {
   QuotedPostSummary,
   QuotePolicy,
   ReplyPolicy,
+  ReplyRule,
   ScheduledPostItem,
   UserProfile,
 } from '@/lib/apiTypes';
@@ -100,12 +101,14 @@ import {
 } from '@/lib/languagePreferences';
 import type { InitialMediaImage } from '@/lib/mediaUploadQueue';
 import {
+  createInitialMentionLookup,
   extractMentionTokens,
   OFFICIAL_MENTION_ALIASES,
   splitEditorTextByMentions,
 } from '@/lib/mentions';
 import { getPerfHook } from '@/lib/perfHook';
 import {
+  hasExtraComposerConfig,
   resolveComposerDraftPolicies,
   resolvePostingDefaults,
   shouldAutoMarkSensitiveMedia,
@@ -114,7 +117,12 @@ import {
 import type { PostRedraftPayload } from '@/lib/postRedraft';
 import { getPostVisibilityOption } from '@/lib/postVisibility';
 import { getQuotePolicyOption } from '@/lib/quotePolicy';
-import { getReplyPolicyOption } from '@/lib/replyPolicy';
+import {
+  areReplyRulesEqual,
+  getReplyPolicyOption,
+  isReplyPolicyRestricted,
+  legacyPolicyToReplyRules,
+} from '@/lib/replyPolicy';
 import {
   extractUrlsFromContent,
   formatPastedTextWithUrls,
@@ -401,30 +409,6 @@ function resolveDraftItemConfig(
   };
 }
 
-function hasExtraComposerConfig(
-  posts: ComposerPostItem[],
-  visibility: PostVisibility,
-  defaultVisibility: PostVisibility,
-  replyPolicy: ReplyPolicy,
-  defaultReplyPolicy: ReplyPolicy,
-  quotePolicy: QuotePolicy,
-  defaultQuotePolicy: QuotePolicy,
-): boolean {
-  return (
-    posts.some(
-      (p) =>
-        p.pollEnabled ||
-        p.cwEnabled ||
-        p.contentWarning.trim().length > 0 ||
-        p.isSensitive ||
-        p.hideLinkPreview,
-    ) ||
-    visibility !== defaultVisibility ||
-    replyPolicy !== defaultReplyPolicy ||
-    quotePolicy !== defaultQuotePolicy
-  );
-}
-
 let composerPostSeq = 0;
 function createComposerPostItem(
   content = '',
@@ -480,25 +464,6 @@ function createComposerPostsFromDraft(draft: PostDraft): {
   );
   return { posts, activeIndex };
 }
-const OFFICIAL_FEEDBACK_SEED: MentionCandidateItem = {
-  id: 'official_feedback',
-  nickname: '官方反馈',
-  handle: 'official_feedback',
-  avatarSeed: 'official_feedback',
-  avatarUrl: '',
-  bio: 'dev社区官方反馈与建议受理账号，发帖 @官方反馈 即可提交产品建议或问题反馈。',
-  isOfficial: true,
-  officialBadge: '官方',
-};
-
-function createInitialMentionLookup(): Map<string, MentionCandidateItem> {
-  const map = new Map<string, MentionCandidateItem>();
-  for (const alias of OFFICIAL_MENTION_ALIASES) {
-    map.set(alias, OFFICIAL_FEEDBACK_SEED);
-  }
-  return map;
-}
-
 function extractFilesFromTransfer(dt: DataTransfer | null | undefined): File[] {
   if (!dt) return [];
   if (dt.files && dt.files.length > 0) {
@@ -669,6 +634,7 @@ export function PostComposer({
       ? {
           visibility: appendToThread.visibility,
           replyPolicy: appendToThread.replyPolicy,
+          replyRules: null as ReplyRule[] | null,
           quotePolicy: appendToThread.quotePolicy,
         }
       : resolveComposerDraftPolicies({
@@ -1012,8 +978,12 @@ export function PostComposer({
   const defaultVisibility: PostVisibility = isQuotingFollowersOnly
     ? 'followers'
     : postingDefaults.defaultPostVisibility;
-  const { defaultReplyPolicy, defaultQuotePolicy, defaultSensitiveMedia } =
-    postingDefaults;
+  const {
+    defaultReplyPolicy,
+    defaultReplyRules = null,
+    defaultQuotePolicy,
+    defaultSensitiveMedia,
+  } = postingDefaults;
   const [visibility, setVisibility] = React.useState<PostVisibility>(
     initialDraftBootstrap.visibility,
   );
@@ -1024,6 +994,9 @@ export function PostComposer({
   }, [isQuotingFollowersOnly]);
   const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>(
     initialDraftBootstrap.replyPolicy,
+  );
+  const [replyRules, setReplyRules] = React.useState<ReplyRule[] | null>(
+    initialDraftBootstrap.replyRules ?? null,
   );
   const [quotePolicy, setQuotePolicy] = React.useState<QuotePolicy>(
     initialDraftBootstrap.quotePolicy,
@@ -1242,6 +1215,8 @@ export function PostComposer({
     defaultVisibility,
     replyPolicy,
     defaultReplyPolicy,
+    replyRules,
+    defaultReplyRules,
     quotePolicy,
     defaultQuotePolicy,
   });
@@ -1258,6 +1233,8 @@ export function PostComposer({
     defaultVisibility,
     replyPolicy,
     defaultReplyPolicy,
+    replyRules,
+    defaultReplyRules,
     quotePolicy,
     defaultQuotePolicy,
   };
@@ -1271,6 +1248,7 @@ export function PostComposer({
         ? {
             visibility: appendToThread.visibility,
             replyPolicy: appendToThread.replyPolicy,
+            replyRules: null as ReplyRule[] | null,
             quotePolicy: appendToThread.quotePolicy,
           }
         : resolveComposerDraftPolicies({
@@ -1293,6 +1271,7 @@ export function PostComposer({
       }
       setVisibility(policies.visibility);
       setReplyPolicy(policies.replyPolicy);
+      setReplyRules(policies.replyRules ?? null);
       setQuotePolicy(policies.quotePolicy);
     },
     [
@@ -1338,6 +1317,7 @@ export function PostComposer({
       ...(primary.hideLinkPreview ? { hideLinkPreview: true } : {}),
       visibility: s.visibility,
       replyPolicy: s.replyPolicy,
+      replyRules: s.replyRules,
       quotePolicy: s.quotePolicy,
     };
   }, []);
@@ -1511,15 +1491,10 @@ export function PostComposer({
       const s = draftStateRef.current;
       const payload = buildDraftPayloadFromRef();
       const primary = s.threadPosts[0];
-      const hasExtraConfig = hasExtraComposerConfig(
-        s.threadPosts,
-        s.visibility,
-        s.defaultVisibility,
-        s.replyPolicy,
-        s.defaultReplyPolicy,
-        s.quotePolicy,
-        s.defaultQuotePolicy,
-      );
+      const hasExtraConfig = hasExtraComposerConfig({
+        ...s,
+        posts: s.threadPosts,
+      });
 
       if (
         s.threadPosts.length === 1 &&
@@ -1694,15 +1669,10 @@ export function PostComposer({
         const s = draftStateRef.current;
         const payload = buildDraftPayloadFromRef();
         const primary = s.threadPosts[0];
-        const hasExtraConfig = hasExtraComposerConfig(
-          s.threadPosts,
-          s.visibility,
-          s.defaultVisibility,
-          s.replyPolicy,
-          s.defaultReplyPolicy,
-          s.quotePolicy,
-          s.defaultQuotePolicy,
-        );
+        const hasExtraConfig = hasExtraComposerConfig({
+          ...s,
+          posts: s.threadPosts,
+        });
         const isUnmodifiedPrefill =
           s.threadPosts.length === 1 &&
           autoPrefilledTextRef.current !== null &&
@@ -1786,6 +1756,7 @@ export function PostComposer({
       setRestoredQuotedPost(item.quotedPost ?? null);
       setVisibility(item.visibility);
       setReplyPolicy(item.replyPolicy);
+      setReplyRules(item.replyRules ?? null);
       setQuotePolicy(item.quotePolicy ?? 'everyone');
       setLanguage(item.language ?? '');
       setEditingScheduledId(item.id);
@@ -1906,15 +1877,17 @@ export function PostComposer({
     if (draftStateRef.current.editingScheduledId) return;
 
     const currentPosts = threadPostsRef.current;
-    const hasExtraConfig = hasExtraComposerConfig(
-      currentPosts,
+    const hasExtraConfig = hasExtraComposerConfig({
+      posts: currentPosts,
       visibility,
       defaultVisibility,
       replyPolicy,
       defaultReplyPolicy,
+      replyRules,
+      defaultReplyRules,
       quotePolicy,
       defaultQuotePolicy,
-    );
+    });
     const isEmptyOrUnmodifiedPrefill =
       !hasExtraConfig &&
       currentPosts.length === 1 &&
@@ -1942,6 +1915,8 @@ export function PostComposer({
     defaultVisibility,
     replyPolicy,
     defaultReplyPolicy,
+    replyRules,
+    defaultReplyRules,
     quotePolicy,
     defaultQuotePolicy,
     autoFocus,
@@ -1956,6 +1931,7 @@ export function PostComposer({
         threadAutoNumber,
         visibility,
         replyPolicy,
+        replyRules,
         quotePolicy,
         posts: threadPosts.map((p) => ({
           content: p.content,
@@ -1977,6 +1953,7 @@ export function PostComposer({
       threadAutoNumber,
       visibility,
       replyPolicy,
+      replyRules,
       quotePolicy,
     ],
   );
@@ -2000,15 +1977,17 @@ export function PostComposer({
     if (!draftKey) return;
 
     const latestPosts = threadPostsRef.current;
-    const hasExtraConfig = hasExtraComposerConfig(
-      latestPosts,
+    const hasExtraConfig = hasExtraComposerConfig({
+      posts: latestPosts,
       visibility,
       defaultVisibility,
       replyPolicy,
       defaultReplyPolicy,
+      replyRules,
+      defaultReplyRules,
       quotePolicy,
       defaultQuotePolicy,
-    );
+    });
 
     if (
       latestPosts.length === 1 &&
@@ -2082,6 +2061,8 @@ export function PostComposer({
     defaultVisibility,
     replyPolicy,
     defaultReplyPolicy,
+    replyRules,
+    defaultReplyRules,
     quotePolicy,
     defaultQuotePolicy,
     draftSignature,
@@ -2328,6 +2309,7 @@ export function PostComposer({
       });
       setVisibility(policies.visibility);
       setReplyPolicy(policies.replyPolicy);
+      setReplyRules(policies.replyRules ?? null);
       setQuotePolicy(policies.quotePolicy);
     };
 
@@ -2395,7 +2377,9 @@ export function PostComposer({
   const hasSensitiveFlag = threadPosts.some((p) => p.isSensitive);
   const hasNonDefaultVisibility =
     !isQuotingFollowersOnly && visibility !== defaultVisibility;
-  const hasNonDefaultReplyPolicy = replyPolicy !== defaultReplyPolicy;
+  const hasNonDefaultReplyPolicy =
+    replyPolicy !== defaultReplyPolicy ||
+    !areReplyRulesEqual(replyRules, defaultReplyRules);
   const hasNonDefaultQuotePolicy = quotePolicy !== defaultQuotePolicy;
   const hasDraftChanges =
     hasTextContent ||
@@ -3578,15 +3562,10 @@ export function PostComposer({
     if (s.isMultiDraftMode && s.userId && !s.editingScheduledId) {
       const currentDraftPayload = actions.buildDraftPayloadFromRef();
       const primary = s.threadPosts[0];
-      const hasExtraConfig = hasExtraComposerConfig(
-        s.threadPosts,
-        s.visibility,
-        s.defaultVisibility,
-        s.replyPolicy,
-        s.defaultReplyPolicy,
-        s.quotePolicy,
-        s.defaultQuotePolicy,
-      );
+      const hasExtraConfig = hasExtraComposerConfig({
+        ...s,
+        posts: s.threadPosts,
+      });
       const isUnmodifiedPrefill =
         s.threadPosts.length === 1 &&
         autoPrefilledTextRef.current !== null &&
@@ -3656,6 +3635,7 @@ export function PostComposer({
         : redraftPayload.visibility,
     );
     setReplyPolicy(redraftPayload.replyPolicy);
+    setReplyRules(legacyPolicyToReplyRules(redraftPayload.replyPolicy));
     setQuotePolicy(redraftPayload.quotePolicy);
     redraftLanguageAppliedRef.current = true;
     setLanguage(redraftPayload.language);
@@ -3782,6 +3762,7 @@ export function PostComposer({
           editingScheduledId,
           effectiveVisibility,
           replyPolicy,
+          replyRules,
           quotePolicy,
           language,
         });
@@ -3797,6 +3778,7 @@ export function PostComposer({
           ...builtPayloads[0],
           visibility: effectiveVisibility,
           replyPolicy,
+          replyRules,
           quotePolicy,
           language: language || null,
         });
@@ -3808,6 +3790,7 @@ export function PostComposer({
           posts: builtPayloads,
           visibility: effectiveVisibility,
           replyPolicy,
+          replyRules,
           quotePolicy,
           language: language || null,
         });
@@ -4531,7 +4514,10 @@ export function PostComposer({
                 ? 'followers'
                 : visibility;
               const isNonDefaultVisibility = effectiveVisibility !== 'public';
-              const isNonDefaultReply = replyPolicy !== 'everyone';
+              const isNonDefaultReply = isReplyPolicyRestricted(
+                replyPolicy,
+                replyRules,
+              );
               const isNonDefaultQuote = quotePolicy !== 'everyone';
               const isScheduleActive = Boolean(userId) && scheduleEnabled;
               const activeSettingsCount =
@@ -4550,6 +4536,7 @@ export function PostComposer({
                           isNonDefaultVisibility={isNonDefaultVisibility}
                           isQuotingFollowersOnly={isQuotingFollowersOnly}
                           replyPolicy={replyPolicy}
+                          replyRules={replyRules}
                           isNonDefaultReply={isNonDefaultReply}
                           quotePolicy={quotePolicy}
                           isNonDefaultQuote={isNonDefaultQuote}
@@ -5044,13 +5031,22 @@ export function PostComposer({
                           onVisibilityChange={setVisibility}
                           isQuotingFollowersOnly={isQuotingFollowersOnly}
                           replyPolicy={replyPolicy}
-                          onReplyPolicyChange={setReplyPolicy}
+                          onReplyPolicyChange={(next) => {
+                            setReplyPolicy(next);
+                            setReplyRules(legacyPolicyToReplyRules(next));
+                          }}
+                          replyRules={replyRules}
+                          onReplyRulesChange={(nextRules, derivedPolicy) => {
+                            setReplyRules(nextRules);
+                            setReplyPolicy(derivedPolicy);
+                          }}
                           quotePolicy={quotePolicy}
                           onQuotePolicyChange={setQuotePolicy}
                           defaultVisibility={
                             postingDefaults.defaultPostVisibility
                           }
                           defaultReplyPolicy={defaultReplyPolicy}
+                          defaultReplyRules={defaultReplyRules}
                           defaultQuotePolicy={defaultQuotePolicy}
                           isThreadMode={isThreadMode}
                           scheduleEnabled={scheduleEnabled}

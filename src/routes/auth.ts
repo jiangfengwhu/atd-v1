@@ -61,7 +61,7 @@ import { normalizePostSubscriptionPolicy } from '../lib/post-subscriptions';
 import { normalizePostVisibility } from '../lib/post-visibility';
 import { verifyProfileLinksRelMe } from '../lib/profile-link-verify';
 import { normalizeQuotePolicy } from '../lib/quote-policy';
-import { normalizeReplyPolicy } from '../lib/reply-policy';
+import { normalizeReplyPolicy, parseReplyRulesJson } from '../lib/reply-policy';
 import {
   buildModerationListGateSelectColumns,
   DISABLED_MODERATION_LIST_GATE,
@@ -124,6 +124,7 @@ const AUTH_USER_SELECT_COLUMNS = `u.id, u.email, u.nickname, u.avatar_seed, u.cr
   u.default_post_language,
   COALESCE(u.default_post_visibility, 'public') AS default_post_visibility,
   COALESCE(u.default_reply_policy, 'everyone') AS default_reply_policy,
+  u.default_reply_rules_json,
   COALESCE(u.default_quote_policy, 'everyone') AS default_quote_policy,
   COALESCE(u.default_sensitive_media, 0) AS default_sensitive_media,
   COALESCE(u.default_comment_sort, 'oldest') AS default_comment_sort,
@@ -173,6 +174,7 @@ interface UserRow {
   default_post_language?: string | null;
   default_post_visibility?: string | null;
   default_reply_policy?: string | null;
+  default_reply_rules_json?: string | null;
   default_quote_policy?: string | null;
   default_sensitive_media?: number | null;
   default_comment_sort?: string | null;
@@ -242,6 +244,7 @@ function mapUserRow(row: UserRow): AuthUser {
     defaultPostLanguage: normalizeLanguageCode(row.default_post_language),
     defaultPostVisibility: normalizePostVisibility(row.default_post_visibility),
     defaultReplyPolicy: normalizeReplyPolicy(row.default_reply_policy),
+    defaultReplyRules: parseReplyRulesJson(row.default_reply_rules_json),
     defaultQuotePolicy: normalizeQuotePolicy(row.default_quote_policy),
     defaultSensitiveMedia: Boolean(row.default_sensitive_media),
     defaultCommentSort: normalizeCommentSort(row.default_comment_sort),
@@ -287,6 +290,8 @@ function serializeAuthUser(
       merged.defaultPostVisibility,
     ),
     defaultReplyPolicy: normalizeReplyPolicy(merged.defaultReplyPolicy),
+    defaultReplyRules:
+      merged.defaultReplyRules !== undefined ? merged.defaultReplyRules : null,
     defaultQuotePolicy: normalizeQuotePolicy(merged.defaultQuotePolicy),
     defaultSensitiveMedia: Boolean(merged.defaultSensitiveMedia),
     defaultCommentSort: normalizeCommentSort(merged.defaultCommentSort),

@@ -50,7 +50,13 @@ import {
   createScheduledBatchRealtimeBudget,
   type RealtimePushBudget,
 } from './realtime';
-import { normalizeReplyPolicy, type ReplyPolicy } from './reply-policy';
+import {
+  normalizeReplyPolicy,
+  parseReplyRulesJson,
+  type ReplyPolicy,
+  type ReplyRule,
+  validateReplyRuleListOwnership,
+} from './reply-policy';
 import { mergePostTags } from './validation';
 
 export const MIN_SCHEDULE_LEAD_MS = 5 * 60 * 1000; // 5 minutes (Mastodon parity)
@@ -77,6 +83,7 @@ export interface ScheduledPostRow {
   is_sensitive: number;
   quoted_post_id: string | null;
   reply_policy: string;
+  reply_rules_json?: string | null;
   quote_policy?: string | null;
   visibility: string;
   language?: string | null;
@@ -103,6 +110,7 @@ export interface SerializedScheduledPost {
   quotedPostId: string | null;
   quotedPost: QuotedPostSummary | null;
   replyPolicy: ReplyPolicy;
+  replyRules?: ReplyRule[] | null;
   quotePolicy: QuotePolicy;
   visibility: PostVisibility;
   language: PostLanguageCode | null;
@@ -165,6 +173,7 @@ export interface ScheduledPostPayloadInput {
   isSensitive?: unknown;
   quotedPostId?: unknown;
   replyPolicy?: unknown;
+  replyRules?: unknown;
   quotePolicy?: unknown;
   visibility?: unknown;
   language?: unknown;
@@ -181,6 +190,8 @@ export interface ValidatedScheduledPostPayload {
   quotedPostId: string | null;
   quotedPostSummary: QuotedPostSummary | null;
   replyPolicy: ReplyPolicy;
+  replyRules: ReplyRule[] | null;
+  replyRulesJson: string | null;
   quotePolicy: QuotePolicy;
   visibility: PostVisibility;
   language: PostLanguageCode | null;
@@ -200,7 +211,19 @@ export async function validateScheduledPostPayload(
   if (!policiesResult.ok) {
     return policiesResult;
   }
-  const { replyPolicy, quotePolicy, visibility } = policiesResult.value;
+  const { replyPolicy, replyRules, replyRulesJson, quotePolicy, visibility } =
+    policiesResult.value;
+
+  if (replyRules && replyRules.length > 0) {
+    const ownershipRes = await validateReplyRuleListOwnership(
+      db,
+      userId,
+      replyRules,
+    );
+    if (!ownershipRes.ok) {
+      return ownershipRes;
+    }
+  }
 
   const contentResult = validatePostContentPayload(body);
   if (!contentResult.ok) {
@@ -243,6 +266,8 @@ export async function validateScheduledPostPayload(
       quotedPostId,
       quotedPostSummary,
       replyPolicy,
+      replyRules,
+      replyRulesJson,
       quotePolicy,
       visibility,
       language,
@@ -290,6 +315,7 @@ export function serializeScheduledPost(
     quotedPostId: row.quoted_post_id ?? null,
     quotedPost,
     replyPolicy: normalizeReplyPolicy(row.reply_policy),
+    replyRules: parseReplyRulesJson(row.reply_rules_json),
     quotePolicy: normalizeQuotePolicy(row.quote_policy),
     visibility: normalizePostVisibility(row.visibility),
     language: normalizeLanguageCode(row.language),
@@ -413,6 +439,7 @@ export async function publishScheduledPostRecord(
 
     const visibility = normalizePostVisibility(row.visibility);
     const replyPolicy = normalizeReplyPolicy(row.reply_policy);
+    const replyRulesJson = row.reply_rules_json ?? null;
     const quotePolicy = normalizeQuotePolicy(row.quote_policy);
     const language = normalizeLanguageCode(row.language);
     const images = parsePostImages(row.images_json, row.image_url);
@@ -459,8 +486,8 @@ export async function publishScheduledPostRecord(
     const statements: D1PreparedStatement[] = [
       db
         .prepare(
-          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, quote_policy, visibility, language, likes_count, comments_count, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, reply_rules_json, quote_policy, visibility, language, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
         )
         .bind(
           postId,
@@ -473,6 +500,7 @@ export async function publishScheduledPostRecord(
           isSensitive ? 1 : 0,
           quotedPostId,
           replyPolicy,
+          replyRulesJson,
           quotePolicy,
           visibility,
           language,
