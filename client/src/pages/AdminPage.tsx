@@ -1,3 +1,4 @@
+import type { SiteAnnouncementStatus } from '@shared/site-announcements';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -13,6 +14,7 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Megaphone,
   MessageSquare,
   RefreshCw,
   RotateCcw,
@@ -28,6 +30,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import * as React from 'react';
+import { AdminAnnouncementsPanel } from '@/components/AdminAnnouncementsPanel';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ImageLightboxDialog } from '@/components/ImageLightboxDialog';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
@@ -46,6 +49,8 @@ import {
   type AdminPostItem,
   type AdminReportItem,
   type AdminSettings,
+  type AdminSiteAnnouncementCounts,
+  type AdminSiteAnnouncementItem,
   type AdminTrendsStatusResponse,
   adminApi,
   type TrendFilterMode,
@@ -264,6 +269,7 @@ const ADMIN_TAB_ITEMS: ReadonlyArray<{
   { key: 'reports', label: '审核队列', Icon: Flag },
   { key: 'tickets', label: '反馈工单', Icon: Ticket },
   { key: 'posts', label: '内容管理', Icon: FileText },
+  { key: 'announcements', label: '全站公告', Icon: Megaphone },
   { key: 'trends', label: '热点采集', Icon: TrendingUp },
   { key: 'settings', label: '系统设置', Icon: Settings },
 ];
@@ -578,6 +584,25 @@ export function AdminPage() {
 
   // Feedback tickets
   const [tickets, setTickets] = React.useState<AdminFeedbackTicketItem[]>([]);
+
+  // Site announcements
+  const [announcements, setAnnouncements] = React.useState<
+    AdminSiteAnnouncementItem[]
+  >([]);
+  const [announcementCounts, setAnnouncementCounts] =
+    React.useState<AdminSiteAnnouncementCounts>({
+      all: 0,
+      active: 0,
+      scheduled: 0,
+      expired: 0,
+      draft: 0,
+    });
+  const [announcementStatusFilter, setAnnouncementStatusFilter] =
+    React.useState<'all' | SiteAnnouncementStatus>('all');
+  const [loadingAnnouncements, setLoadingAnnouncements] = React.useState(false);
+  const [announcementsLoadErr, setAnnouncementsLoadErr] = React.useState<
+    string | null
+  >(null);
   const [loadingTickets, setLoadingTickets] = React.useState(false);
   const [ticketsLoadErr, setTicketsLoadErr] = React.useState<string | null>(
     null,
@@ -697,6 +722,29 @@ export function AdminPage() {
     }
   }, []);
 
+  const reloadAnnouncements = React.useCallback(
+    async (
+      nextStatus: 'all' | SiteAnnouncementStatus = announcementStatusFilter,
+    ) => {
+      setLoadingAnnouncements(true);
+      setAnnouncementsLoadErr(null);
+      try {
+        const res = await adminApi.adminListAnnouncements(nextStatus);
+        setAnnouncements(res.announcements);
+        setAnnouncementCounts(res.counts);
+      } catch (err) {
+        setAnnouncementsLoadErr(
+          err instanceof ApiError
+            ? `全站公告加载失败：${err.message}`
+            : '全站公告加载失败，请稍后重试',
+        );
+      } finally {
+        setLoadingAnnouncements(false);
+      }
+    },
+    [announcementStatusFilter],
+  );
+
   const loadDashboard = React.useCallback(async () => {
     setLoadingDashboard(true);
     setSettingsLoadErr(null);
@@ -704,20 +752,28 @@ export function AdminPage() {
     setTicketsLoadErr(null);
     setTrendsLoadErr(null);
     setReportErr(null);
+    setAnnouncementsLoadErr(null);
     try {
-      const [settingsRes, postsRes, ticketsRes, trendsRes, reportsRes] =
-        await Promise.allSettled([
-          adminApi.adminGetSettings(),
-          adminApi.adminListPosts({ limit: ADMIN_POSTS_PAGE_SIZE, offset: 0 }),
-          adminApi.adminListFeedbackTickets(),
-          adminApi.adminGetTrendsStatus(),
-          adminApi.adminListReports({
-            status: 'pending',
-            targetType: 'all',
-            limit: ADMIN_REPORTS_PAGE_SIZE,
-            offset: 0,
-          }),
-        ]);
+      const [
+        settingsRes,
+        postsRes,
+        ticketsRes,
+        trendsRes,
+        reportsRes,
+        announcementsRes,
+      ] = await Promise.allSettled([
+        adminApi.adminGetSettings(),
+        adminApi.adminListPosts({ limit: ADMIN_POSTS_PAGE_SIZE, offset: 0 }),
+        adminApi.adminListFeedbackTickets(),
+        adminApi.adminGetTrendsStatus(),
+        adminApi.adminListReports({
+          status: 'pending',
+          targetType: 'all',
+          limit: ADMIN_REPORTS_PAGE_SIZE,
+          offset: 0,
+        }),
+        adminApi.adminListAnnouncements('all'),
+      ]);
 
       if (settingsRes.status === 'fulfilled') {
         const cfg = settingsRes.value;
@@ -791,6 +847,19 @@ export function AdminPage() {
           err instanceof ApiError
             ? `举报队列加载失败：${err.message}`
             : '加载举报列表失败',
+        );
+      }
+
+      if (announcementsRes.status === 'fulfilled') {
+        setAnnouncementStatusFilter('all');
+        setAnnouncements(announcementsRes.value.announcements);
+        setAnnouncementCounts(announcementsRes.value.counts);
+      } else {
+        const err = announcementsRes.reason;
+        setAnnouncementsLoadErr(
+          err instanceof ApiError
+            ? `全站公告加载失败：${err.message}`
+            : '全站公告加载失败，请稍后重试',
         );
       }
     } finally {
@@ -1747,11 +1816,14 @@ export function AdminPage() {
                       ? activeTicketsCount
                       : key === 'posts'
                         ? postsTotal
-                        : null;
+                        : key === 'announcements'
+                          ? announcementCounts.active
+                          : null;
                 const hasTabError =
                   (key === 'reports' && Boolean(reportErr)) ||
                   (key === 'tickets' && Boolean(ticketsLoadErr)) ||
                   (key === 'posts' && Boolean(postsErr)) ||
+                  (key === 'announcements' && Boolean(announcementsLoadErr)) ||
                   (key === 'trends' && Boolean(trendsLoadErr)) ||
                   (key === 'settings' && Boolean(settingsLoadErr));
 
@@ -1811,6 +1883,21 @@ export function AdminPage() {
               aria-labelledby={`admin-tab-${activeTab}`}
               data-testid={`admin-tabpanel-${activeTab}`}
             >
+              {activeTab === 'announcements' && (
+                <AdminAnnouncementsPanel
+                  announcements={announcements}
+                  counts={announcementCounts}
+                  statusFilter={announcementStatusFilter}
+                  loading={loadingAnnouncements}
+                  loadError={announcementsLoadErr}
+                  onFilterChange={(nextStatus) => {
+                    setAnnouncementStatusFilter(nextStatus);
+                    void reloadAnnouncements(nextStatus);
+                  }}
+                  onReload={reloadAnnouncements}
+                />
+              )}
+
               {activeTab === 'settings' && (
                 <div
                   data-testid="admin-settings-section"

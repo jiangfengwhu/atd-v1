@@ -11,6 +11,7 @@ import {
   securityHeadersMiddleware,
 } from './lib/security-headers';
 import { adminRoutes } from './routes/admin';
+import { announcementRoutes } from './routes/announcements';
 import { authRoutes, getSessionUser } from './routes/auth';
 import { bookmarkCollectionRoutes } from './routes/bookmark-collections';
 import { discoverRoutes } from './routes/discover';
@@ -104,6 +105,7 @@ app.get('/api/health', async (c) => {
 
 app.route('/api/auth', authRoutes);
 app.route('/api/admin', adminRoutes);
+app.route('/api/announcements', announcementRoutes);
 app.route('/api/posts', postRoutes);
 app.route('/api/drafts', draftRoutes);
 app.route('/api/scheduled-posts', scheduledPostRoutes);

@@ -1,6 +1,13 @@
 import { type Context, Hono, type MiddlewareHandler } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import {
+  computeAnnouncementStatus,
+  isValidAnnouncementStatus,
+  normalizeAnnouncementTone,
+  type SiteAnnouncementStatus,
+  validateAnnouncementPayload,
+} from '../../shared/site-announcements';
+import {
   ADMIN_PASSWORD_MAX_LENGTH,
   ADMIN_PASSWORD_MIN_LENGTH,
   ensureAdminConfig,
@@ -1259,6 +1266,267 @@ protectedAdmin.patch('/reports/:id', async (c) => {
       updatedAt: nowIso,
     },
   });
+});
+
+interface AdminAnnouncementRow {
+  id: string;
+  title: string;
+  content: string;
+  tone: string;
+  starts_at: string | null;
+  ends_at: string | null;
+  is_published: number;
+  created_at: string;
+  updated_at: string;
+  dismissals_count?: number | null;
+}
+
+function serializeAdminAnnouncement(
+  row: AdminAnnouncementRow,
+  nowMs: number = Date.now(),
+) {
+  const isPublished = Number(row.is_published) === 1;
+  return {
+    id: row.id,
+    title: row.title,
+    content: row.content,
+    tone: normalizeAnnouncementTone(row.tone),
+    startsAt: row.starts_at,
+    endsAt: row.ends_at,
+    isPublished,
+    status: computeAnnouncementStatus(
+      {
+        isPublished,
+        startsAt: row.starts_at,
+        endsAt: row.ends_at,
+      },
+      nowMs,
+    ),
+    dismissalsCount: Number(row.dismissals_count ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+protectedAdmin.get('/announcements', async (c) => {
+  const statusFilterRaw = (c.req.query('status') || '').trim();
+  if (
+    statusFilterRaw &&
+    statusFilterRaw !== 'all' &&
+    !isValidAnnouncementStatus(statusFilterRaw)
+  ) {
+    return c.json({ error: '公告状态筛选参数无效' }, 400);
+  }
+  const statusFilter: 'all' | SiteAnnouncementStatus =
+    statusFilterRaw && isValidAnnouncementStatus(statusFilterRaw)
+      ? statusFilterRaw
+      : 'all';
+
+  const result = await c.env.DB.prepare(
+    `SELECT a.id, a.title, a.content, a.tone, a.starts_at, a.ends_at,
+            a.is_published, a.created_at, a.updated_at,
+            COALESCE(d.dismissals_count, 0) AS dismissals_count
+     FROM site_announcements a
+     LEFT JOIN (
+       SELECT announcement_id, COUNT(*) AS dismissals_count
+       FROM user_announcement_dismissals
+       GROUP BY announcement_id
+     ) d ON d.announcement_id = a.id
+     ORDER BY a.created_at DESC, a.id DESC`,
+  ).all<AdminAnnouncementRow>();
+
+  const nowMs = Date.now();
+  const allItems = (result.results ?? []).map((row) =>
+    serializeAdminAnnouncement(row, nowMs),
+  );
+
+  const counts = {
+    all: allItems.length,
+    active: 0,
+    scheduled: 0,
+    expired: 0,
+    draft: 0,
+  };
+  for (const item of allItems) {
+    counts[item.status] += 1;
+  }
+
+  const announcements =
+    statusFilter === 'all'
+      ? allItems
+      : allItems.filter((item) => item.status === statusFilter);
+
+  return c.json({ announcements, counts });
+});
+
+protectedAdmin.post('/announcements', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const validation = validateAnnouncementPayload(body, {
+    defaultIsPublished: true,
+  });
+  if (!validation.ok) {
+    return c.json({ error: validation.error }, 400);
+  }
+
+  const id = crypto.randomUUID();
+  const nowIso = new Date().toISOString();
+  const { title, content, tone, startsAt, endsAt, isPublished } =
+    validation.data;
+
+  await c.env.DB.prepare(
+    `INSERT INTO site_announcements
+      (id, title, content, tone, starts_at, ends_at, is_published, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(
+      id,
+      title,
+      content,
+      tone,
+      startsAt,
+      endsAt,
+      isPublished ? 1 : 0,
+      nowIso,
+      nowIso,
+    )
+    .run();
+
+  return c.json(
+    {
+      ok: true,
+      announcement: serializeAdminAnnouncement({
+        id,
+        title,
+        content,
+        tone,
+        starts_at: startsAt,
+        ends_at: endsAt,
+        is_published: isPublished ? 1 : 0,
+        created_at: nowIso,
+        updated_at: nowIso,
+        dismissals_count: 0,
+      }),
+    },
+    201,
+  );
+});
+
+protectedAdmin.put('/announcements/:id', async (c) => {
+  const announcementId = c.req.param('id')?.trim();
+  if (!announcementId) {
+    return c.json({ error: '公告 ID 无效' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    `SELECT a.id, a.title, a.content, a.tone, a.starts_at, a.ends_at,
+            a.is_published, a.created_at, a.updated_at,
+            COALESCE(d.dismissals_count, 0) AS dismissals_count
+     FROM site_announcements a
+     LEFT JOIN (
+       SELECT announcement_id, COUNT(*) AS dismissals_count
+       FROM user_announcement_dismissals
+       GROUP BY announcement_id
+     ) d ON d.announcement_id = a.id
+     WHERE a.id = ?
+     LIMIT 1`,
+  )
+    .bind(announcementId)
+    .first<AdminAnnouncementRow>();
+
+  if (!existing) {
+    return c.json({ error: '公告不存在' }, 404);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const validation = validateAnnouncementPayload(body, {
+    defaultIsPublished: Number(existing.is_published) === 1,
+  });
+  if (!validation.ok) {
+    return c.json({ error: validation.error }, 400);
+  }
+
+  const nowIso = new Date().toISOString();
+  const {
+    title,
+    content,
+    tone,
+    startsAt,
+    endsAt,
+    isPublished,
+    resetDismissals,
+  } = validation.data;
+
+  const statements = [
+    c.env.DB.prepare(
+      `UPDATE site_announcements
+       SET title = ?, content = ?, tone = ?, starts_at = ?, ends_at = ?,
+           is_published = ?, updated_at = ?
+       WHERE id = ?`,
+    ).bind(
+      title,
+      content,
+      tone,
+      startsAt,
+      endsAt,
+      isPublished ? 1 : 0,
+      nowIso,
+      announcementId,
+    ),
+  ];
+
+  if (resetDismissals) {
+    statements.push(
+      c.env.DB.prepare(
+        'DELETE FROM user_announcement_dismissals WHERE announcement_id = ?',
+      ).bind(announcementId),
+    );
+  }
+
+  await c.env.DB.batch(statements);
+
+  return c.json({
+    ok: true,
+    announcement: serializeAdminAnnouncement({
+      id: existing.id,
+      title,
+      content,
+      tone,
+      starts_at: startsAt,
+      ends_at: endsAt,
+      is_published: isPublished ? 1 : 0,
+      created_at: existing.created_at,
+      updated_at: nowIso,
+      dismissals_count: resetDismissals ? 0 : (existing.dismissals_count ?? 0),
+    }),
+  });
+});
+
+protectedAdmin.delete('/announcements/:id', async (c) => {
+  const announcementId = c.req.param('id')?.trim();
+  if (!announcementId) {
+    return c.json({ error: '公告 ID 无效' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id FROM site_announcements WHERE id = ? LIMIT 1',
+  )
+    .bind(announcementId)
+    .first<{ id: string }>();
+
+  if (!existing) {
+    return c.json({ error: '公告不存在' }, 404);
+  }
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      'DELETE FROM user_announcement_dismissals WHERE announcement_id = ?',
+    ).bind(announcementId),
+    c.env.DB.prepare('DELETE FROM site_announcements WHERE id = ?').bind(
+      announcementId,
+    ),
+  ]);
+
+  return c.json({ ok: true });
 });
 
 adminRoutes.route('/', protectedAdmin);
