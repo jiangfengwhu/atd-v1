@@ -4,6 +4,17 @@ import type {
   D1Result,
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
+import { MAX_HOME_PINNED_TABS } from '../../shared/home-pinned-tabs';
+import {
+  buildHomePinnedTabsQuotaSummaryStatement,
+  buildRemoveHomePinnedTabStatement,
+  buildRemoveHomePinnedTabsForListStatement,
+  buildSyncListPinOrderToHomeTabsStatements,
+  buildUpsertListHomePinnedTabStatement,
+  canPinAdditionalHomeTab,
+  parseHomePinnedTabsQuotaSummary,
+  syncListPinToHomeTabs,
+} from '../lib/home-pinned-tabs';
 import {
   buildBidirectionalBlockFilter,
   buildHasBlockBetweenStatement,
@@ -700,24 +711,6 @@ async function resolvePinnedState(
   return resolvePinnedStateFromStats({ ...options, pinStats });
 }
 
-async function updateUserListSubscription(
-  db: D1Database,
-  subscriberId: string,
-  listId: string,
-  isPinned: boolean,
-  pinOrder: number,
-  updatedAt: string,
-): Promise<void> {
-  await db
-    .prepare(
-      `UPDATE user_list_subscriptions
-       SET is_pinned = ?, pinned_order = ?, updated_at = ?
-       WHERE subscriber_id = ? AND list_id = ?`,
-    )
-    .bind(isPinned ? 1 : 0, pinOrder, updatedAt, subscriberId, listId)
-    .run();
-}
-
 async function mutateListMembersAndRefreshCount(
   db: D1Database,
   listId: string,
@@ -1059,7 +1052,12 @@ listRoutes.put('/pinned-order', async (c) => {
         ).bind(idx + 1, id, user.id),
   );
 
-  await c.env.DB.batch(batchUpdates);
+  const homeTabUpdates = await buildSyncListPinOrderToHomeTabsStatements(
+    c.env.DB,
+    user.id,
+    listIds,
+  );
+  await c.env.DB.batch([...batchUpdates, ...homeTabUpdates]);
 
   const { lists, subscribedLists } = await queryOwnedAndSubscribedListsForUser(
     c.env.DB,
@@ -1197,15 +1195,26 @@ listRoutes.patch('/:id', async (c) => {
   if (!pinnedState.ok) {
     return c.json({ error: pinnedState.error }, 400);
   }
+  if (!wasPinned && nextPinned) {
+    const unifiedQuota = await canPinAdditionalHomeTab(
+      c.env.DB,
+      user.id,
+      'list',
+      listId,
+    );
+    if (!unifiedQuota.ok) {
+      return c.json({ error: unifiedQuota.error }, 400);
+    }
+  }
   const nextPinOrder = pinnedState.pinOrder;
 
   const now = new Date().toISOString();
-  await c.env.DB.prepare(
-    `UPDATE user_lists
-     SET name = ?, description = ?, visibility = ?, is_pinned = ?, pin_order = ?, is_exclusive = ?, replies_policy = ?, updated_at = ?
-     WHERE id = ? AND owner_id = ?`,
-  )
-    .bind(
+  const updateStmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `UPDATE user_lists
+       SET name = ?, description = ?, visibility = ?, is_pinned = ?, pin_order = ?, is_exclusive = ?, replies_policy = ?, updated_at = ?
+       WHERE id = ? AND owner_id = ?`,
+    ).bind(
       nextName,
       nextDescription,
       nextVisibility,
@@ -1216,8 +1225,35 @@ listRoutes.patch('/:id', async (c) => {
       now,
       listId,
       user.id,
-    )
-    .run();
+    ),
+  ];
+
+  // If list transitions to private, clean up other subscribers' pinned home tabs and subscription pins
+  if (
+    normalizeListVisibility(owned.list.visibility) !== 'private' &&
+    nextVisibility === 'private'
+  ) {
+    updateStmts.push(
+      buildRemoveHomePinnedTabsForListStatement(c.env.DB, listId, user.id),
+      c.env.DB.prepare(
+        `UPDATE user_list_subscriptions
+         SET is_pinned = 0, pinned_order = 0, updated_at = ?
+         WHERE list_id = ? AND subscriber_id != ? AND is_pinned = 1`,
+      ).bind(now, listId, user.id),
+    );
+  }
+
+  await c.env.DB.batch(updateStmts);
+
+  if (wasPinned !== nextPinned || pinOrderResult.value !== undefined) {
+    await syncListPinToHomeTabs(
+      c.env.DB,
+      user.id,
+      listId,
+      nextPinned,
+      pinOrderResult.value,
+    );
+  }
 
   const updatedRow: UserListRow = {
     id: owned.list.id,
@@ -1255,6 +1291,7 @@ listRoutes.delete('/:id', async (c) => {
   }
 
   await c.env.DB.batch([
+    buildRemoveHomePinnedTabsForListStatement(c.env.DB, listId),
     c.env.DB.prepare(
       'DELETE FROM user_list_subscriptions WHERE list_id = ?',
     ).bind(listId),
@@ -1513,6 +1550,9 @@ listRoutes.post('/:id/subscribe', async (c) => {
   const needPinStats = !wasPinned && requestedPinned;
 
   let pinStats: { pinnedCount: number; maxPinOrder: number } | undefined;
+  let homeTabsQuota:
+    | { count: number; maxOrder: number; alreadyPinned: boolean }
+    | undefined;
   if (needSubCountCheck || needPinStats) {
     const quotaStatements: D1PreparedStatement[] = [];
     if (needSubCountCheck) {
@@ -1525,6 +1565,12 @@ listRoutes.post('/:id/subscribe', async (c) => {
     if (needPinStats) {
       quotaStatements.push(
         ...buildCombinedPinStatsStatements(c.env.DB, user.id),
+        buildHomePinnedTabsQuotaSummaryStatement(
+          c.env.DB,
+          user.id,
+          'list',
+          listId,
+        ),
       );
     }
 
@@ -1546,6 +1592,7 @@ listRoutes.post('/:id/subscribe', async (c) => {
         quotaResults[idx],
         quotaResults[idx + 1],
       );
+      homeTabsQuota = parseHomePinnedTabsQuotaSummary(quotaResults[idx + 2]);
     }
   }
 
@@ -1557,6 +1604,17 @@ listRoutes.post('/:id/subscribe', async (c) => {
   });
   if (!pinnedState.ok) {
     return c.json({ error: pinnedState.error }, 400);
+  }
+  if (
+    needPinStats &&
+    homeTabsQuota &&
+    !homeTabsQuota.alreadyPinned &&
+    homeTabsQuota.count >= MAX_HOME_PINNED_TABS
+  ) {
+    return c.json(
+      { error: `最多只能固定 ${MAX_HOME_PINNED_TABS} 个首页标签` },
+      400,
+    );
   }
   const nextPinOrder = pinnedState.pinOrder;
 
@@ -1581,12 +1639,32 @@ listRoutes.post('/:id/subscribe', async (c) => {
         now,
       );
 
-  const [, subscribersCountRes] = await c.env.DB.batch([
-    mutationStatement,
+  const subscribeBatch: D1PreparedStatement[] = [mutationStatement];
+  if (wasPinned !== requestedPinned) {
+    if (requestedPinned) {
+      const nextHomeOrder = (homeTabsQuota?.maxOrder ?? 0) + 1;
+      subscribeBatch.push(
+        buildUpsertListHomePinnedTabStatement(
+          c.env.DB,
+          user.id,
+          listId,
+          nextHomeOrder,
+          now,
+        ),
+      );
+    } else {
+      subscribeBatch.push(
+        buildRemoveHomePinnedTabStatement(c.env.DB, user.id, 'list', listId),
+      );
+    }
+  }
+  subscribeBatch.push(
     c.env.DB.prepare(
       'SELECT COUNT(*) AS cnt FROM user_list_subscriptions WHERE list_id = ?',
     ).bind(listId),
-  ]);
+  );
+  const subscribeBatchRes = await c.env.DB.batch(subscribeBatch);
+  const subscribersCountRes = subscribeBatchRes[subscribeBatchRes.length - 1];
   const subscribersCountRow = subscribersCountRes?.results?.[0] as
     | { cnt?: number }
     | undefined;
@@ -1661,26 +1739,79 @@ listRoutes.patch('/:id/subscription', async (c) => {
     return c.json({ error: accessible.error }, accessible.status);
   }
 
-  const pinnedState = await resolvePinnedState(c.env.DB, user.id, {
+  let subPinStats: { pinnedCount: number; maxPinOrder: number } | undefined;
+  let subHomeTabsQuota:
+    | { count: number; maxOrder: number; alreadyPinned: boolean }
+    | undefined;
+  if (!wasPinned && nextPinned) {
+    const [ownedRes, subRes, homeQuotaRes] = await c.env.DB.batch([
+      ...buildCombinedPinStatsStatements(c.env.DB, user.id),
+      buildHomePinnedTabsQuotaSummaryStatement(
+        c.env.DB,
+        user.id,
+        'list',
+        listId,
+      ),
+    ]);
+    subPinStats = parseCombinedPinStats(ownedRes, subRes);
+    subHomeTabsQuota = parseHomePinnedTabsQuotaSummary(homeQuotaRes);
+  }
+
+  const pinnedState = resolvePinnedStateFromStats({
     wasPinned,
     nextPinned,
     currentPinOrder: Number(existingSub.pinned_order ?? 0),
     explicitPinOrder: pinOrderResult.value,
+    pinStats: subPinStats,
   });
   if (!pinnedState.ok) {
     return c.json({ error: pinnedState.error }, 400);
   }
+  if (
+    !wasPinned &&
+    nextPinned &&
+    subHomeTabsQuota &&
+    !subHomeTabsQuota.alreadyPinned &&
+    subHomeTabsQuota.count >= MAX_HOME_PINNED_TABS
+  ) {
+    return c.json(
+      { error: `最多只能固定 ${MAX_HOME_PINNED_TABS} 个首页标签` },
+      400,
+    );
+  }
   const nextPinOrder = pinnedState.pinOrder;
 
   const now = new Date().toISOString();
-  await updateUserListSubscription(
-    c.env.DB,
-    user.id,
-    listId,
-    nextPinned,
-    nextPinOrder,
-    now,
-  );
+  const patchSubStmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `UPDATE user_list_subscriptions
+       SET is_pinned = ?, pinned_order = ?, updated_at = ?
+       WHERE subscriber_id = ? AND list_id = ?`,
+    ).bind(nextPinned ? 1 : 0, nextPinOrder, now, user.id, listId),
+  ];
+  if (wasPinned !== nextPinned || pinOrderResult.value !== undefined) {
+    if (nextPinned) {
+      const targetHomeOrder =
+        pinOrderResult.value ??
+        (subHomeTabsQuota
+          ? subHomeTabsQuota.maxOrder + 1
+          : Math.max(1, nextPinOrder));
+      patchSubStmts.push(
+        buildUpsertListHomePinnedTabStatement(
+          c.env.DB,
+          user.id,
+          listId,
+          targetHomeOrder,
+          now,
+        ),
+      );
+    } else {
+      patchSubStmts.push(
+        buildRemoveHomePinnedTabStatement(c.env.DB, user.id, 'list', listId),
+      );
+    }
+  }
+  await c.env.DB.batch(patchSubStmts);
 
   const serializedList = accessible.ok
     ? serializeList(
@@ -1720,11 +1851,12 @@ listRoutes.delete('/:id/subscribe', async (c) => {
     return c.json({ error: '列表 ID 无效' }, 400);
   }
 
-  await c.env.DB.prepare(
-    'DELETE FROM user_list_subscriptions WHERE subscriber_id = ? AND list_id = ?',
-  )
-    .bind(user.id, listId)
-    .run();
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      'DELETE FROM user_list_subscriptions WHERE subscriber_id = ? AND list_id = ?',
+    ).bind(user.id, listId),
+    buildRemoveHomePinnedTabStatement(c.env.DB, user.id, 'list', listId),
+  ]);
 
   const countRow = await c.env.DB.prepare(
     'SELECT COUNT(*) AS cnt FROM user_list_subscriptions WHERE list_id = ?',

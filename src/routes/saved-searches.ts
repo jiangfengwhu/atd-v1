@@ -6,6 +6,7 @@ import {
   sanitizeSavedSearchLabel,
   sanitizeSearchCriteria,
 } from '../../shared/saved-searches';
+import { buildRemoveHomePinnedTabStatement } from '../lib/home-pinned-tabs';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
 
@@ -304,11 +305,12 @@ savedSearchRoutes.delete('/:id', async (c) => {
     return c.json({ error: '缺少已保存搜索 ID' }, 400);
   }
 
-  const deleteRes = await c.env.DB.prepare(
-    'DELETE FROM user_saved_searches WHERE id = ? AND user_id = ?',
-  )
-    .bind(id, user.id)
-    .run();
+  const [deleteRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      'DELETE FROM user_saved_searches WHERE id = ? AND user_id = ?',
+    ).bind(id, user.id),
+    buildRemoveHomePinnedTabStatement(c.env.DB, user.id, 'saved_search', id),
+  ]);
 
   const changes = Number(deleteRes.meta?.changes ?? 0);
   if (changes === 0) {

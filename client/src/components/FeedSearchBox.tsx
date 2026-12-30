@@ -58,6 +58,9 @@ export interface FeedSearchBoxProps {
   onSelectSavedSearch?: (item: SavedSearchItem) => void;
   onDeleteSavedSearch?: (item: SavedSearchItem) => void;
   deletingSavedSearchId?: string | null;
+  isSavedSearchPinnedToHome?: (id: string) => boolean;
+  isSavedSearchPinPending?: (id: string) => boolean;
+  onTogglePinSavedSearchToHome?: (item: SavedSearchItem) => void;
   onSelectRecentSearch?: (item: RecentSearchItem) => void;
   onRemoveRecentSearch?: (normalizedKey: string) => void;
   onClearRecentSearches?: () => void;
@@ -108,6 +111,9 @@ function FeedSearchBoxInner({
   onSelectSavedSearch,
   onDeleteSavedSearch,
   deletingSavedSearchId = null,
+  isSavedSearchPinnedToHome,
+  isSavedSearchPinPending,
+  onTogglePinSavedSearchToHome,
   onSelectRecentSearch,
   onRemoveRecentSearch,
   onClearRecentSearches,
@@ -457,6 +463,9 @@ function FeedSearchBoxInner({
         }}
         onDeleteSavedSearch={(item) => onDeleteSavedSearch?.(item)}
         deletingSavedSearchId={deletingSavedSearchId}
+        isSavedSearchPinnedToHome={isSavedSearchPinnedToHome}
+        isSavedSearchPinPending={isSavedSearchPinPending}
+        onTogglePinSavedSearchToHome={onTogglePinSavedSearchToHome}
         onSelectRecentSearch={(item) => {
           onSelectRecentSearch?.(item);
           setSuggestionsOpen(false);

@@ -1392,3 +1392,39 @@ export interface StarterPacksDirectoryResponse {
     hasNext: boolean;
   };
 }
+
+export type HomePinnedTabType = 'list' | 'topic' | 'saved_search';
+
+export interface HomePinnedTabListMeta {
+  id: string;
+  name: string;
+  visibility: UserListVisibility;
+  isOwner: boolean;
+  ownerNickname: string;
+  membersCount: number;
+}
+
+export interface HomePinnedTabTopicMeta {
+  tag: string;
+  postsCount: number;
+  heatScore: number;
+}
+
+export interface HomePinnedTabItem {
+  id: string;
+  targetType: HomePinnedTabType;
+  targetId: string;
+  pinOrder: number;
+  label: string;
+  createdAt: string;
+  updatedAt: string;
+  list?: HomePinnedTabListMeta;
+  topic?: HomePinnedTabTopicMeta;
+  savedSearch?: SavedSearchItem;
+}
+
+export interface HomePinnedTabsResponse {
+  tabs: HomePinnedTabItem[];
+  total: number;
+  maxLimit: number;
+}

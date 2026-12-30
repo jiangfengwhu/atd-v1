@@ -4,6 +4,7 @@ import {
   resolveCanonicalTopicTag,
   resolveTopicIndexabilityThresholds,
 } from '../../shared/topic-taxonomy';
+import { buildRemoveHomePinnedTabStatement } from '../lib/home-pinned-tabs';
 import { withPublicApiCache } from '../lib/public-api-cache';
 import {
   buildRelatedTopicsStatement,
@@ -313,11 +314,17 @@ topicRoutes.delete('/:tag/follow', async (c) => {
     return c.json({ error: '话题标签格式无效' }, 400);
   }
 
-  const [, countRes] = await c.env.DB.batch([
+  const [, , countRes] = await c.env.DB.batch([
     c.env.DB.prepare(
       `DELETE FROM user_followed_tags
        WHERE user_id = ? AND (tag = ? OR LOWER(tag) = LOWER(?))`,
     ).bind(user.id, normalizedTag, normalizedTag),
+    buildRemoveHomePinnedTabStatement(
+      c.env.DB,
+      user.id,
+      'topic',
+      normalizedTag,
+    ),
     c.env.DB.prepare(
       'SELECT COUNT(*) AS total FROM user_followed_tags WHERE user_id = ?',
     ).bind(user.id),

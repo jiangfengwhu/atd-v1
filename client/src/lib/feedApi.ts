@@ -10,6 +10,9 @@ import type {
   FeedbackTicketStatus,
   FeedbackTicketSummary,
   FollowedTopicItem,
+  HomePinnedTabItem,
+  HomePinnedTabsResponse,
+  HomePinnedTabType,
   PaginatedInteractionResponse,
   PollSummary,
   PostCommentContextResponse,
@@ -1104,6 +1107,64 @@ export const deleteSavedSearch = (id: string) =>
       method: 'DELETE',
     },
   );
+
+export const listHomePinnedTabs = () =>
+  requestJson<HomePinnedTabsResponse>('/api/home-pinned-tabs');
+
+export const pinHomeTab = (payload: {
+  targetType: HomePinnedTabType;
+  targetId: string;
+}) =>
+  requestJson<{
+    ok: true;
+    alreadyPinned: boolean;
+    tab: HomePinnedTabItem | null;
+    tabs: HomePinnedTabItem[];
+    total: number;
+    maxLimit: number;
+  }>('/api/home-pinned-tabs', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const unpinHomeTab = (tabId: string) =>
+  requestJson<{
+    ok: true;
+    id: string;
+    tabs: HomePinnedTabItem[];
+    total: number;
+    maxLimit: number;
+  }>(`/api/home-pinned-tabs/${encodeURIComponent(tabId)}`, {
+    method: 'DELETE',
+  });
+
+export const unpinHomeTabByTarget = (
+  targetType: HomePinnedTabType,
+  targetId: string,
+) =>
+  requestJson<{
+    ok: true;
+    id: string;
+    tabs: HomePinnedTabItem[];
+    total: number;
+    maxLimit: number;
+  }>(
+    `/api/home-pinned-tabs?targetType=${encodeURIComponent(targetType)}&targetId=${encodeURIComponent(targetId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+
+export const reorderHomePinnedTabs = (tabIds: string[]) =>
+  requestJson<{
+    ok: true;
+    tabs: HomePinnedTabItem[];
+    total: number;
+    maxLimit: number;
+  }>('/api/home-pinned-tabs/order', {
+    method: 'PUT',
+    body: JSON.stringify({ tabIds }),
+  });
 
 export const translatePost = (
   postId: string,
