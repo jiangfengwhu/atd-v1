@@ -4,6 +4,10 @@ import type {
   ExecutionContext,
 } from '@cloudflare/workers-types';
 import {
+  hasMediaSensitiveSelfLabel,
+  type PostSelfLabel,
+} from '../../shared/display-preferences';
+import {
   type PostLanguageCode,
   sanitizePostLanguage,
 } from '../../shared/languages';
@@ -66,6 +70,7 @@ import {
   sanitizeHideLinkPreview,
   sanitizeIsSensitive,
   sanitizePostImages,
+  sanitizePostSelfLabels,
   sanitizeTags,
 } from './validation';
 
@@ -158,6 +163,7 @@ export interface PostContentPayloadInput {
   images?: unknown;
   tags?: unknown;
   contentWarning?: unknown;
+  selfLabels?: unknown;
   isSensitive?: unknown;
   hideLinkPreview?: unknown;
   quotedPostId?: unknown;
@@ -178,6 +184,7 @@ export interface ValidatedPostContentPayload {
   images: PostImageItem[];
   tags: string[];
   contentWarning: string;
+  selfLabels: PostSelfLabel[];
   isSensitive: boolean;
   hideLinkPreview: boolean;
   quotedPostId: string | null;
@@ -227,6 +234,19 @@ export function validatePostContentPayload(
         : sensitiveResult.error,
     };
   }
+
+  const selfLabelsResult = sanitizePostSelfLabels(input.selfLabels);
+  if (!selfLabelsResult.ok) {
+    return {
+      ok: false,
+      status: 400,
+      error: itemPrefix
+        ? `${itemPrefix}：${selfLabelsResult.error}`
+        : selfLabelsResult.error,
+    };
+  }
+  const effectiveIsSensitive =
+    sensitiveResult.value || hasMediaSensitiveSelfLabel(selfLabelsResult.value);
 
   const hideLinkPreviewResult = sanitizeHideLinkPreview(input.hideLinkPreview);
   if (!hideLinkPreviewResult.ok) {
@@ -320,7 +340,8 @@ export function validatePostContentPayload(
       images,
       tags,
       contentWarning: cwResult.value,
-      isSensitive: sensitiveResult.value,
+      selfLabels: selfLabelsResult.value,
+      isSensitive: effectiveIsSensitive,
       hideLinkPreview: hideLinkPreviewResult.value,
       quotedPostId,
       poll,
@@ -329,7 +350,7 @@ export function validatePostContentPayload(
   };
 }
 
-export const QUOTED_POST_SELECT_BASE_SQL = `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.quote_policy, p.visibility, p.created_at, p.edited_at,
+export const QUOTED_POST_SELECT_BASE_SQL = `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.self_labels_json, p.is_sensitive, p.quote_policy, p.visibility, p.created_at, p.edited_at,
               u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,

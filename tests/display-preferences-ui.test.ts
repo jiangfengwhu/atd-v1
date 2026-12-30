@@ -4,13 +4,18 @@ import {
   DEFAULT_ALWAYS_EXPAND_CW,
   DEFAULT_CONFIRM_BEFORE_REPOST,
   DEFAULT_CONFIRM_BEFORE_UNFOLLOW,
+  DEFAULT_LABEL_PREFERENCES,
   DEFAULT_MEDIA_DISPLAY_MODE,
   isValidMediaDisplayMode,
   normalizeMediaDisplayMode,
+  resolvePostLabelAction,
+  resolvePostLabelDisplay,
   shouldBlurMediaByDisplayMode,
+  shouldBlurMediaWithSelfLabels,
 } from '@shared/display-preferences';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { ComposerContentWarningPanel } from '@/components/ComposerSecondaryPanels';
 import {
   getProtectedThumbnailViewState,
   ProtectedThumbnail,
@@ -254,6 +259,7 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
       mediaDisplayMode: 'hide_sensitive',
       confirmBeforeUnfollow: false,
       confirmBeforeRepost: false,
+      labelPreferences: DEFAULT_LABEL_PREFERENCES,
     });
 
     setCachedDisplayPreferences(
@@ -262,6 +268,7 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
         mediaDisplayMode: 'hide_all',
         confirmBeforeUnfollow: true,
         confirmBeforeRepost: false,
+        labelPreferences: DEFAULT_LABEL_PREFERENCES,
       },
       'user-a',
     );
@@ -270,6 +277,7 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
       mediaDisplayMode: 'hide_all',
       confirmBeforeUnfollow: true,
       confirmBeforeRepost: false,
+      labelPreferences: DEFAULT_LABEL_PREFERENCES,
     });
     assert.equal(getCachedDisplayPreferences('user-b'), null);
     assert.equal(dispatchedEvents.length, 1);
@@ -280,6 +288,7 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
       mediaDisplayMode: 'hide_all',
       confirmBeforeUnfollow: true,
       confirmBeforeRepost: false,
+      labelPreferences: DEFAULT_LABEL_PREFERENCES,
     });
 
     // Switching active user to user-b or guest must not leak user-a cache
@@ -295,6 +304,7 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
       mediaDisplayMode: 'hide_all',
       confirmBeforeUnfollow: true,
       confirmBeforeRepost: true,
+      labelPreferences: DEFAULT_LABEL_PREFERENCES,
     });
 
     syncActiveDisplayPreferencesUser({ id: 'user-b' });
@@ -325,6 +335,7 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
       mediaDisplayMode: 'hide_sensitive',
       confirmBeforeUnfollow: false,
       confirmBeforeRepost: false,
+      labelPreferences: DEFAULT_LABEL_PREFERENCES,
     });
 
     // Legacy cache missing the new confirmation fields falls back to false
@@ -340,6 +351,7 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
       mediaDisplayMode: 'show_all',
       confirmBeforeUnfollow: false,
       confirmBeforeRepost: false,
+      labelPreferences: DEFAULT_LABEL_PREFERENCES,
     });
     assert.equal(parseCachedDisplayPreferences('{invalid-json'), null);
   });
@@ -394,6 +406,7 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
         mediaDisplayMode: 'show_all',
         confirmBeforeUnfollow: true,
         confirmBeforeRepost: true,
+        labelPreferences: DEFAULT_LABEL_PREFERENCES,
       },
       null,
     );
@@ -408,6 +421,7 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
         mediaDisplayMode: 'hide_all',
         confirmBeforeUnfollow: true,
         confirmBeforeRepost: false,
+        labelPreferences: DEFAULT_LABEL_PREFERENCES,
       },
       'user-silent-disp',
       { emitEvent: false },
@@ -418,6 +432,7 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
       mediaDisplayMode: 'hide_all',
       confirmBeforeUnfollow: true,
       confirmBeforeRepost: false,
+      labelPreferences: DEFAULT_LABEL_PREFERENCES,
     });
 
     // 3. Explicit null user hook returns DEFAULT_DISPLAY_PREFERENCES without leaking active user state
@@ -492,6 +507,7 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
           mediaDisplayMode: 'show_all',
           confirmBeforeUnfollow: false,
           confirmBeforeRepost: false,
+          labelPreferences: DEFAULT_LABEL_PREFERENCES,
         },
       );
       const html = renderToStaticMarkup(
@@ -770,5 +786,270 @@ describe('Content rendering components respect display preferences', () => {
       }),
     );
     assert.ok(thumbHtml.includes('data-sensitive-blurred="false"'));
+  });
+});
+
+describe('Structured post self-labels & per-category label preferences', () => {
+  it('resolves strictest-wins action (hide > warn > show) and media blur rules', () => {
+    assert.equal(resolvePostLabelAction([], DEFAULT_LABEL_PREFERENCES), null);
+    assert.equal(
+      resolvePostLabelAction(['spoiler'], { spoiler: 'show' }),
+      'show',
+    );
+    assert.equal(
+      resolvePostLabelAction(['spoiler', 'nudity'], {
+        spoiler: 'show',
+        nudity: 'warn',
+      }),
+      'warn',
+    );
+    assert.equal(
+      resolvePostLabelAction(['spoiler', 'nudity', 'graphic_media'], {
+        spoiler: 'show',
+        nudity: 'warn',
+        graphic_media: 'hide',
+      }),
+      'hide',
+    );
+
+    const display = resolvePostLabelDisplay(['spoiler', 'nudity'], {
+      spoiler: 'show',
+      nudity: 'warn',
+    });
+    assert.equal(display.action, 'warn');
+    assert.deepEqual(display.warnedLabels, ['nudity']);
+    assert.deepEqual(display.hiddenLabels, []);
+    assert.equal(display.mediaAction, 'warn');
+
+    // Reader set nudity=show -> does not blur even if isSensitive was auto-derived
+    assert.equal(
+      shouldBlurMediaWithSelfLabels({
+        isSensitive: true,
+        selfLabels: ['nudity'],
+        mediaDisplayMode: 'hide_sensitive',
+        labelPreferences: { nudity: 'show' },
+      }),
+      false,
+    );
+    // hide_all still blurs everything
+    assert.equal(
+      shouldBlurMediaWithSelfLabels({
+        isSensitive: true,
+        selfLabels: ['nudity'],
+        mediaDisplayMode: 'hide_all',
+        labelPreferences: { nudity: 'show' },
+      }),
+      true,
+    );
+    // Legacy post without media-sensitive selfLabels falls back to mediaDisplayMode
+    assert.equal(
+      shouldBlurMediaWithSelfLabels({
+        isSensitive: true,
+        selfLabels: [],
+        mediaDisplayMode: 'hide_sensitive',
+        labelPreferences: { nudity: 'show' },
+      }),
+      true,
+    );
+  });
+
+  it('renders 3-state label preference controls in DisplayPreferencesCard and chips in ComposerContentWarningPanel', () => {
+    const settingsHtml = renderToStaticMarkup(
+      React.createElement(DisplayPreferencesCard, {
+        user: makeUser({
+          labelPreferences: {
+            spoiler: 'hide',
+            nudity: 'show',
+            sexual: 'warn',
+            graphic_media: 'warn',
+          },
+        }),
+      }),
+    );
+    assert.ok(settingsHtml.includes('data-testid="label-preferences-section"'));
+    assert.ok(settingsHtml.includes('data-testid="label-pref-spoiler-hide"'));
+    assert.ok(settingsHtml.includes('data-testid="label-pref-nudity-show"'));
+    assert.match(
+      settingsHtml,
+      /data-testid="label-pref-spoiler-hide"[^>]*aria-pressed="true"|aria-pressed="true"[^>]*data-testid="label-pref-spoiler-hide"/,
+    );
+
+    const composerHtml = renderToStaticMarkup(
+      React.createElement(ComposerContentWarningPanel, {
+        inputId: 'cw-test',
+        contentWarning: '',
+        selfLabels: ['spoiler', 'nudity'],
+        submitting: false,
+        onChange: () => {},
+        onToggleSelfLabel: () => {},
+      }),
+    );
+    assert.ok(
+      composerHtml.includes('data-testid="composer-self-labels-group"'),
+    );
+    assert.ok(
+      composerHtml.includes('data-testid="composer-self-label-spoiler"'),
+    );
+    assert.ok(composerHtml.includes('已选 2 项'));
+  });
+
+  it('PostCard, PostImagesGrid, QuotedPostCard, and resolveProfileMediaTile honor hide / warn / show and muted-word precedence', () => {
+    const spoilerPost = makePost({
+      contentWarning: '',
+      selfLabels: ['spoiler'],
+      content: '这是一段大结局剧透正文',
+    });
+
+    // 1. hide -> renders compact placeholder without body
+    syncActiveDisplayPreferencesUser(
+      makeUser({
+        labelPreferences: {
+          ...DEFAULT_LABEL_PREFERENCES,
+          spoiler: 'hide',
+        },
+      }),
+    );
+    const hiddenHtml = renderToStaticMarkup(
+      React.createElement(PostCard, {
+        post: spoilerPost,
+        onOpen: () => {},
+        onToggleLike: () => {},
+      }),
+    );
+    assert.ok(hiddenHtml.includes('data-testid="post-label-hidden-card"'));
+    assert.equal(hiddenHtml.includes('这是一段大结局剧透正文'), false);
+
+    // Muted words take priority over self-label hide
+    const mutedAndHiddenHtml = renderToStaticMarkup(
+      React.createElement(PostCard, {
+        post: {
+          ...spoilerPost,
+          filteredBy: [{ ruleId: 'r1', keyword: '结局', action: 'warn' }],
+        },
+        onOpen: () => {},
+        onToggleLike: () => {},
+      }),
+    );
+    assert.ok(
+      mutedAndHiddenHtml.includes('data-testid="muted-word-warning-banner"'),
+    );
+    assert.equal(
+      mutedAndHiddenHtml.includes('data-testid="post-label-hidden-card"'),
+      false,
+    );
+
+    // 2. warn -> collapses behind warning banner with label text even if alwaysExpandCw is true
+    syncActiveDisplayPreferencesUser(
+      makeUser({
+        alwaysExpandCw: true,
+        labelPreferences: {
+          ...DEFAULT_LABEL_PREFERENCES,
+          spoiler: 'warn',
+        },
+      }),
+    );
+    const warnedHtml = renderToStaticMarkup(
+      React.createElement(PostCard, {
+        post: spoilerPost,
+        onOpen: () => {},
+        onToggleLike: () => {},
+      }),
+    );
+    assert.ok(warnedHtml.includes('剧透'));
+    assert.equal(warnedHtml.includes('这是一段大结局剧透正文'), false);
+
+    // 3. show -> displays body directly
+    syncActiveDisplayPreferencesUser(
+      makeUser({
+        labelPreferences: {
+          ...DEFAULT_LABEL_PREFERENCES,
+          spoiler: 'show',
+        },
+      }),
+    );
+    const shownHtml = renderToStaticMarkup(
+      React.createElement(PostCard, {
+        post: spoilerPost,
+        onOpen: () => {},
+        onToggleLike: () => {},
+      }),
+    );
+    assert.ok(shownHtml.includes('这是一段大结局剧透正文'));
+
+    // 4. PostImagesGrid: nudity=show unblurs auto-derived isSensitive; nudity=warn blurs with label text
+    const images = [{ url: 'https://example.com/art.jpg', alt: '艺术图' }];
+    const imgShowHtml = renderToStaticMarkup(
+      React.createElement(PostImagesGrid, {
+        images,
+        fallbackAlt: '配图',
+        variant: 'card',
+        isSensitive: true,
+        selfLabels: ['nudity'],
+        mediaDisplayMode: 'hide_sensitive',
+        labelPreferences: { ...DEFAULT_LABEL_PREFERENCES, nudity: 'show' },
+      }),
+    );
+    assert.equal(
+      imgShowHtml.includes('data-testid="sensitive-media-overlay"'),
+      false,
+    );
+
+    const imgWarnHtml = renderToStaticMarkup(
+      React.createElement(PostImagesGrid, {
+        images,
+        fallbackAlt: '配图',
+        variant: 'card',
+        isSensitive: true,
+        selfLabels: ['nudity'],
+        mediaDisplayMode: 'hide_sensitive',
+        labelPreferences: { ...DEFAULT_LABEL_PREFERENCES, nudity: 'warn' },
+      }),
+    );
+    assert.ok(imgWarnHtml.includes('data-hide-reason="self_label"'));
+    assert.ok(imgWarnHtml.includes('裸露'));
+
+    // 5. QuotedPostCard: hide renders compact placeholder; warn collapses with banner
+    const quotedHiddenHtml = renderToStaticMarkup(
+      React.createElement(QuotedPostCard, {
+        quotedPost: makeQuotedPost({ selfLabels: ['graphic_media'] }),
+        labelPreferences: {
+          ...DEFAULT_LABEL_PREFERENCES,
+          graphic_media: 'hide',
+        },
+      }),
+    );
+    assert.ok(
+      quotedHiddenHtml.includes('data-testid="quoted-post-label-hidden"'),
+    );
+    assert.equal(quotedHiddenHtml.includes('这是被引用动态的正文内容'), false);
+
+    // 6. resolveProfileMediaTile: hide sets isHiddenByLabel; show unprotects
+    const hiddenTile = resolveProfileMediaTile(
+      makePost({
+        contentWarning: '',
+        isSensitive: true,
+        selfLabels: ['sexual'],
+      }),
+      {
+        mediaDisplayMode: 'hide_sensitive',
+        labelPreferences: { ...DEFAULT_LABEL_PREFERENCES, sexual: 'hide' },
+      },
+    );
+    assert.equal(hiddenTile.isHiddenByLabel, true);
+    assert.equal(hiddenTile.isProtected, true);
+
+    const shownTile = resolveProfileMediaTile(
+      makePost({
+        contentWarning: '',
+        isSensitive: true,
+        selfLabels: ['sexual'],
+      }),
+      {
+        mediaDisplayMode: 'hide_sensitive',
+        labelPreferences: { ...DEFAULT_LABEL_PREFERENCES, sexual: 'show' },
+      },
+    );
+    assert.equal(shownTile.isHiddenByLabel, false);
+    assert.equal(shownTile.isProtected, false);
   });
 });

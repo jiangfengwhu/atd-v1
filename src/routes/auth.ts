@@ -8,7 +8,11 @@ import {
   normalizeReduceMotionPreference,
 } from '../../shared/accessibility-preferences';
 import { normalizeCommentSort } from '../../shared/comments';
-import { normalizeMediaDisplayMode } from '../../shared/display-preferences';
+import {
+  normalizeLabelPreferences,
+  normalizeMediaDisplayMode,
+  parseLabelPreferencesJson,
+} from '../../shared/display-preferences';
 import {
   normalizeLanguageCode,
   parsePreferredLanguagesJson,
@@ -142,6 +146,7 @@ const AUTH_USER_SELECT_COLUMNS = `u.id, u.email, u.nickname, u.avatar_seed, u.cr
   COALESCE(u.media_display_mode, 'hide_sensitive') AS media_display_mode,
   COALESCE(u.confirm_before_unfollow, 0) AS confirm_before_unfollow,
   COALESCE(u.confirm_before_repost, 0) AS confirm_before_repost,
+  COALESCE(u.label_preferences_json, '{}') AS label_preferences_json,
   COALESCE(up.avatar_url, '') AS avatar_url,
   COALESCE(up.bio, '') AS bio,
   COALESCE(up.banner_url, '') AS banner_url,
@@ -197,6 +202,7 @@ interface UserRow {
   media_display_mode?: string | null;
   confirm_before_unfollow?: number | null;
   confirm_before_repost?: number | null;
+  label_preferences_json?: string | null;
   status?: string | null;
   created_at: string;
 }
@@ -292,6 +298,7 @@ function mapUserRow(row: UserRow): AuthUser {
     mediaDisplayMode: normalizeMediaDisplayMode(row.media_display_mode),
     confirmBeforeUnfollow: Boolean(row.confirm_before_unfollow),
     confirmBeforeRepost: Boolean(row.confirm_before_repost),
+    labelPreferences: parseLabelPreferencesJson(row.label_preferences_json),
     createdAt: row.created_at,
   };
 }
@@ -343,6 +350,7 @@ function serializeAuthUser(
     mediaDisplayMode: normalizeMediaDisplayMode(merged.mediaDisplayMode),
     confirmBeforeUnfollow: Boolean(merged.confirmBeforeUnfollow),
     confirmBeforeRepost: Boolean(merged.confirmBeforeRepost),
+    labelPreferences: normalizeLabelPreferences(merged.labelPreferences),
     ...(Array.isArray(merged.pinnedPostIds)
       ? { pinnedPostIds: merged.pinnedPostIds }
       : {}),

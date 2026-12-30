@@ -1,6 +1,11 @@
 import {
+  formatPostSelfLabelsText,
+  hasMediaSensitiveSelfLabel,
+  type LabelPreferences,
   type MediaDisplayMode,
-  shouldBlurMediaByDisplayMode,
+  type PostSelfLabel,
+  resolvePostLabelDisplay,
+  shouldBlurMediaWithSelfLabels,
 } from '@shared/display-preferences';
 import {
   imageFocusToObjectPosition,
@@ -21,7 +26,10 @@ import { LazyDialogBoundary } from '@/components/LazyBoundaries';
 import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
 import { useDefaultGifAutoplay } from '@/lib/accessibilityPreferences';
 import type { PostImageItem } from '@/lib/api';
-import { useMediaDisplayMode } from '@/lib/displayPreferences';
+import {
+  useLabelPreferences,
+  useMediaDisplayMode,
+} from '@/lib/displayPreferences';
 import {
   drawGifFirstFrameToCanvas,
   getCachedGifDetection,
@@ -394,7 +402,9 @@ export interface PostImagesGridProps {
   variant: 'card' | 'detail' | 'compact';
   className?: string;
   isSensitive?: boolean;
+  selfLabels?: readonly PostSelfLabel[];
   mediaDisplayMode?: MediaDisplayMode;
+  labelPreferences?: LabelPreferences;
   isPriorityLcp?: boolean;
   onAllImagesError?: () => void;
 }
@@ -405,19 +415,30 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
   variant,
   className,
   isSensitive = false,
+  selfLabels,
   mediaDisplayMode,
+  labelPreferences,
   isPriorityLcp = false,
   onAllImagesError,
 }: PostImagesGridProps) {
   getPerfHook()?.onPostImagesGridRender?.();
   const subscribedMediaDisplayMode = useMediaDisplayMode();
+  const subscribedLabelPreferences = useLabelPreferences();
   const defaultGifAutoplay = useDefaultGifAutoplay();
   const effectiveMediaDisplayMode =
     mediaDisplayMode ?? subscribedMediaDisplayMode;
-  const defaultBlurred = shouldBlurMediaByDisplayMode(
-    Boolean(isSensitive),
-    effectiveMediaDisplayMode,
+  const effectiveLabelPreferences =
+    labelPreferences ?? subscribedLabelPreferences;
+  const labelDisplay = resolvePostLabelDisplay(
+    selfLabels,
+    effectiveLabelPreferences,
   );
+  const defaultBlurred = shouldBlurMediaWithSelfLabels({
+    isSensitive: Boolean(isSensitive),
+    selfLabels,
+    mediaDisplayMode: effectiveMediaDisplayMode,
+    labelPreferences: effectiveLabelPreferences,
+  });
   const imagesKey = React.useMemo(
     () => images.map((img) => img.url).join('|'),
     [images],
@@ -454,7 +475,25 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
 
   const isBlurred =
     blurOverride?.key === imagesKey ? blurOverride.blurred : defaultBlurred;
-  const isHiddenByPreferenceOnly = !isSensitive && defaultBlurred;
+  const hasMediaSelfLabels = hasMediaSensitiveSelfLabel(selfLabels);
+  const mediaLabelBlurActive =
+    hasMediaSelfLabels &&
+    (labelDisplay.mediaAction === 'warn' ||
+      labelDisplay.mediaAction === 'hide');
+  const mediaLabelText = mediaLabelBlurActive
+    ? formatPostSelfLabelsText(
+        labelDisplay.mediaAction === 'hide'
+          ? labelDisplay.mediaHiddenLabels
+          : labelDisplay.mediaWarnedLabels,
+      )
+    : '';
+  const isHiddenByPreferenceOnly =
+    !isSensitive && !mediaLabelBlurActive && defaultBlurred;
+  const hideReason = mediaLabelBlurActive
+    ? 'self_label'
+    : isHiddenByPreferenceOnly
+      ? 'hide_all_preference'
+      : 'sensitive';
 
   // Reset per-image error/load/retry/alt state whenever the images list changes
   React.useEffect(() => {
@@ -713,9 +752,7 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
         {isBlurred && (
           <div
             data-testid="sensitive-media-overlay"
-            data-hide-reason={
-              isHiddenByPreferenceOnly ? 'hide_all_preference' : 'sensitive'
-            }
+            data-hide-reason={hideReason}
             className={cn(
               'absolute inset-0 z-20 flex items-center justify-center bg-black/55 backdrop-blur-xl',
               variant === 'detail' ? 'rounded-2xl' : 'rounded-xl',
@@ -726,9 +763,11 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
               data-testid="sensitive-media-reveal-btn"
               aria-expanded={false}
               aria-label={
-                isHiddenByPreferenceOnly
-                  ? '已按偏好隐藏媒体，点击查看图片'
-                  : '敏感内容，点击查看图片'
+                mediaLabelBlurActive
+                  ? `含「${mediaLabelText}」敏感媒体，点击查看图片`
+                  : isHiddenByPreferenceOnly
+                    ? '已按偏好隐藏媒体，点击查看图片'
+                    : '敏感内容，点击查看图片'
               }
               onClick={(e) => {
                 e.stopPropagation();
@@ -744,9 +783,11 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
               <span className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-black/75 px-4 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur-md transition hover:bg-black/90">
                 <EyeOff className="h-4 w-4 shrink-0" />
                 <span>
-                  {isHiddenByPreferenceOnly
-                    ? '已按偏好隐藏媒体，点击查看'
-                    : '敏感内容，点击查看'}
+                  {mediaLabelBlurActive
+                    ? `含「${mediaLabelText}」媒体，点击查看`
+                    : isHiddenByPreferenceOnly
+                      ? '已按偏好隐藏媒体，点击查看'
+                      : '敏感内容，点击查看'}
                 </span>
               </span>
             </button>

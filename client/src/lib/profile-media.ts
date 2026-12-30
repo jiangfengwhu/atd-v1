@@ -1,7 +1,10 @@
 import {
+  formatPostSelfLabelsText,
+  type LabelPreferences,
   type MediaDisplayMode,
   normalizeMediaDisplayMode,
-  shouldBlurMediaByDisplayMode,
+  resolvePostLabelDisplay,
+  shouldBlurMediaWithSelfLabels,
 } from '@shared/display-preferences';
 import type { PostImageItem, PostItem } from '@/lib/api';
 
@@ -12,6 +15,8 @@ export interface ProfileMediaTileMeta {
   imageCount: number;
   multiImageBadge: string | null;
   isProtected: boolean;
+  isHiddenByLabel: boolean;
+  hiddenLabelText: string;
   warningLabel: string;
   fallbackAlt: string;
 }
@@ -19,6 +24,7 @@ export interface ProfileMediaTileMeta {
 export interface ProfileMediaDisplayOptions {
   mediaDisplayMode?: MediaDisplayMode;
   alwaysExpandCw?: boolean;
+  labelPreferences?: LabelPreferences;
 }
 
 export function extractProfileMediaImages(post: {
@@ -44,7 +50,13 @@ export function extractProfileMediaImages(post: {
 export function resolveProfileMediaTile(
   post: Pick<
     PostItem,
-    'id' | 'content' | 'imageUrl' | 'images' | 'isSensitive' | 'contentWarning'
+    | 'id'
+    | 'content'
+    | 'imageUrl'
+    | 'images'
+    | 'isSensitive'
+    | 'contentWarning'
+    | 'selfLabels'
   >,
   options?: ProfileMediaDisplayOptions,
 ): ProfileMediaTileMeta {
@@ -54,19 +66,43 @@ export function resolveProfileMediaTile(
   const contentWarning = (post.contentWarning ?? '').trim();
   const mode = normalizeMediaDisplayMode(options?.mediaDisplayMode);
   const alwaysExpandCw = Boolean(options?.alwaysExpandCw);
-  const hasCwProtection = Boolean(contentWarning) && !alwaysExpandCw;
-  const hasMediaProtection = shouldBlurMediaByDisplayMode(
-    Boolean(post.isSensitive),
-    mode,
+  const labelDisplay = resolvePostLabelDisplay(
+    post.selfLabels,
+    options?.labelPreferences,
   );
-  const isProtected = hasMediaProtection || hasCwProtection;
-  const warningLabel = hasCwProtection
-    ? contentWarning
-    : post.isSensitive
-      ? '敏感内容'
-      : mode === 'hide_all'
-        ? '已按偏好隐藏媒体'
-        : contentWarning || '敏感内容';
+  const isHiddenByLabel = labelDisplay.action === 'hide';
+  const hiddenLabelText = isHiddenByLabel
+    ? formatPostSelfLabelsText(labelDisplay.hiddenLabels)
+    : '';
+  const hasSelfLabelWarn = labelDisplay.action === 'warn';
+  const warnedLabelText = hasSelfLabelWarn
+    ? formatPostSelfLabelsText(labelDisplay.warnedLabels)
+    : '';
+  const hasCwProtection = Boolean(contentWarning) && !alwaysExpandCw;
+  const hasMediaProtection = shouldBlurMediaWithSelfLabels({
+    isSensitive: Boolean(post.isSensitive),
+    selfLabels: post.selfLabels,
+    mediaDisplayMode: mode,
+    labelPreferences: options?.labelPreferences,
+  });
+  const isProtected =
+    isHiddenByLabel ||
+    hasMediaProtection ||
+    hasCwProtection ||
+    hasSelfLabelWarn;
+  const warningLabel = isHiddenByLabel
+    ? `已按偏好隐藏（${hiddenLabelText || '敏感标签'}）`
+    : hasSelfLabelWarn
+      ? contentWarning
+        ? `${warnedLabelText} · ${contentWarning}`
+        : warnedLabelText
+      : hasCwProtection
+        ? contentWarning
+        : post.isSensitive
+          ? '敏感内容'
+          : mode === 'hide_all'
+            ? '已按偏好隐藏媒体'
+            : contentWarning || '敏感内容';
   const fallbackAlt = post.content?.trim().slice(0, 60) || '动态配图';
 
   return {
@@ -76,6 +112,8 @@ export function resolveProfileMediaTile(
     imageCount,
     multiImageBadge: imageCount > 1 ? `1/${imageCount}` : null,
     isProtected,
+    isHiddenByLabel,
+    hiddenLabelText,
     warningLabel,
     fallbackAlt,
   };

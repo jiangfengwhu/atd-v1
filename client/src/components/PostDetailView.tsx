@@ -4,6 +4,10 @@ import {
   mergeCommentsBySort,
   normalizeCommentSort,
 } from '@shared/comments';
+import {
+  formatPostSelfLabelsText,
+  resolvePostLabelDisplay,
+} from '@shared/display-preferences';
 import { extractHashtagsFromContent } from '@shared/hashtags';
 import {
   formatLanguageLabel,
@@ -1362,7 +1366,7 @@ export function PostDetailView({
   const [threadPosts, setThreadPosts] = React.useState<PostItem[]>([]);
   const [appendThreadDialogOpen, setAppendThreadDialogOpen] =
     React.useState(false);
-  const { alwaysExpandCw, mediaDisplayMode } =
+  const { alwaysExpandCw, mediaDisplayMode, labelPreferences } =
     useDisplayPreferences(currentUser);
   const requireAltText = useRequireAltTextPreference(currentUser);
   const [siblingCwOverrides, setSiblingCwOverrides] = React.useState<
@@ -1429,9 +1433,10 @@ export function PostDetailView({
 
   React.useEffect(() => {
     void alwaysExpandCw;
+    void labelPreferences;
     setCwOverride(null);
     setSiblingCwOverrides({});
-  }, [alwaysExpandCw]);
+  }, [alwaysExpandCw, labelPreferences]);
   const [mutedWordExpandedKey, setMutedWordExpandedKey] = React.useState<
     string | null
   >(null);
@@ -3994,10 +3999,19 @@ export function PostDetailView({
               hasConnectorBelow: boolean,
             ) => {
               const itemCw = (item.contentWarning ?? '').trim();
+              const itemLabelDisplay = resolvePostLabelDisplay(
+                item.selfLabels,
+                labelPreferences,
+              );
+              const itemHiddenByLabel = itemLabelDisplay.action === 'hide';
+              const itemHasLabelWarn = itemLabelDisplay.action === 'warn';
+              const itemDefaultExpanded = itemHasLabelWarn
+                ? false
+                : alwaysExpandCw;
               const itemCwExpanded =
                 item.id in siblingCwOverrides
                   ? siblingCwOverrides[item.id]
-                  : alwaysExpandCw;
+                  : itemDefaultExpanded;
               const itemImages = normalizePostImages({
                 images: item.images,
                 imageUrl: item.imageUrl,
@@ -4085,64 +4099,107 @@ export function PostDetailView({
                       </div>
 
                       <div className="space-y-3 px-4 py-3.5">
-                        {itemCw.length > 0 && (
-                          <ContentWarningBanner
-                            warning={itemCw}
-                            expanded={itemCwExpanded}
-                            onToggle={() =>
-                              setSiblingCwOverrides((prev) => ({
-                                ...prev,
-                                [item.id]: !itemCwExpanded,
-                              }))
-                            }
-                          />
-                        )}
-                        {(itemCw.length === 0 || itemCwExpanded) && (
-                          <>
-                            <ThreadSiblingPostBody
-                              item={item}
-                              preferredLanguages={
-                                currentUser?.preferredLanguages
-                              }
-                              onSelectTag={handleSelectTag}
-                              onSelectMention={handleSelectMention}
+                        {itemHiddenByLabel ? (
+                          <div
+                            data-testid="post-label-hidden-card"
+                            data-hidden-labels={itemLabelDisplay.hiddenLabels.join(
+                              ',',
+                            )}
+                            className="flex items-center gap-2 rounded-xl border border-line-subtle bg-surface-subtle/80 px-3 py-2.5 text-xs text-ink-muted"
+                          >
+                            <EyeOff
+                              aria-hidden="true"
+                              className="h-4 w-4 shrink-0"
                             />
-                            {item.poll ? (
-                              <PostPollSection
-                                postId={item.id}
-                                poll={item.poll}
-                                isAuthenticated={Boolean(currentUser)}
-                                description="该投票模块暂时无法加载，帖子正文与其他内容仍可正常浏览。"
-                                onRequireAuth={onRequireAuth}
-                                onPollUpdated={handleThreadSiblingPollUpdated}
-                                onToast={onToast}
-                              />
-                            ) : itemImages.length > 0 ? (
-                              <PostImagesGrid
-                                images={itemImages}
-                                fallbackAlt={
-                                  item.content.slice(0, 40) || '动态配图'
+                            <span className="min-w-0 flex-1 leading-relaxed">
+                              已按你的标签偏好隐藏（
+                              {formatPostSelfLabelsText(
+                                itemLabelDisplay.hiddenLabels,
+                              ) || '敏感标签'}
+                              ），可在「设置 → 显示偏好」中调整。
+                            </span>
+                          </div>
+                        ) : (
+                          <>
+                            {(itemCw.length > 0 || itemHasLabelWarn) && (
+                              <ContentWarningBanner
+                                label={
+                                  itemHasLabelWarn && itemCw.length > 0
+                                    ? '内容标签与警告：'
+                                    : itemHasLabelWarn
+                                      ? '内容标签警告：'
+                                      : '内容警告：'
                                 }
-                                variant="card"
-                                isSensitive={Boolean(item.isSensitive)}
-                                mediaDisplayMode={mediaDisplayMode}
+                                warning={
+                                  itemHasLabelWarn && itemCw.length > 0
+                                    ? `${formatPostSelfLabelsText(itemLabelDisplay.warnedLabels)} · ${itemCw}`
+                                    : itemHasLabelWarn
+                                      ? `含「${formatPostSelfLabelsText(itemLabelDisplay.warnedLabels)}」内容`
+                                      : itemCw
+                                }
+                                expanded={itemCwExpanded}
+                                onToggle={() =>
+                                  setSiblingCwOverrides((prev) => ({
+                                    ...prev,
+                                    [item.id]: !itemCwExpanded,
+                                  }))
+                                }
                               />
-                            ) : !item.hideLinkPreview && itemPreviewUrl ? (
-                              <LinkPreview url={itemPreviewUrl} compact />
-                            ) : null}
-                            {item.quotedPost && (
-                              <QuotedPostCard
-                                quotedPost={item.quotedPost}
-                                onOpenPost={handleOpenPost}
-                                quotingPostId={item.id}
-                                quotingPostAuthorId={item.author.id}
-                                currentUserId={currentUser?.id ?? null}
-                                onDetachQuote={onDetachQuote}
-                                onRestoreQuote={onRestoreQuote}
-                                onRequireAuth={onRequireAuth}
-                                alwaysExpandCw={alwaysExpandCw}
-                                mediaDisplayMode={mediaDisplayMode}
-                              />
+                            )}
+                            {((itemCw.length === 0 && !itemHasLabelWarn) ||
+                              itemCwExpanded) && (
+                              <>
+                                <ThreadSiblingPostBody
+                                  item={item}
+                                  preferredLanguages={
+                                    currentUser?.preferredLanguages
+                                  }
+                                  onSelectTag={handleSelectTag}
+                                  onSelectMention={handleSelectMention}
+                                />
+                                {item.poll ? (
+                                  <PostPollSection
+                                    postId={item.id}
+                                    poll={item.poll}
+                                    isAuthenticated={Boolean(currentUser)}
+                                    description="该投票模块暂时无法加载，帖子正文与其他内容仍可正常浏览。"
+                                    onRequireAuth={onRequireAuth}
+                                    onPollUpdated={
+                                      handleThreadSiblingPollUpdated
+                                    }
+                                    onToast={onToast}
+                                  />
+                                ) : itemImages.length > 0 ? (
+                                  <PostImagesGrid
+                                    images={itemImages}
+                                    fallbackAlt={
+                                      item.content.slice(0, 40) || '动态配图'
+                                    }
+                                    variant="card"
+                                    isSensitive={Boolean(item.isSensitive)}
+                                    selfLabels={item.selfLabels}
+                                    mediaDisplayMode={mediaDisplayMode}
+                                    labelPreferences={labelPreferences}
+                                  />
+                                ) : !item.hideLinkPreview && itemPreviewUrl ? (
+                                  <LinkPreview url={itemPreviewUrl} compact />
+                                ) : null}
+                                {item.quotedPost && (
+                                  <QuotedPostCard
+                                    quotedPost={item.quotedPost}
+                                    onOpenPost={handleOpenPost}
+                                    quotingPostId={item.id}
+                                    quotingPostAuthorId={item.author.id}
+                                    currentUserId={currentUser?.id ?? null}
+                                    onDetachQuote={onDetachQuote}
+                                    onRestoreQuote={onRestoreQuote}
+                                    onRequireAuth={onRequireAuth}
+                                    alwaysExpandCw={alwaysExpandCw}
+                                    mediaDisplayMode={mediaDisplayMode}
+                                    labelPreferences={labelPreferences}
+                                  />
+                                )}
+                              </>
                             )}
                           </>
                         )}
@@ -4879,19 +4936,32 @@ export function PostDetailView({
                               post.contentWarning ?? ''
                             ).trim();
                             const hasContentWarning = contentWarning.length > 0;
+                            const labelDisplay = resolvePostLabelDisplay(
+                              post.selfLabels,
+                              labelPreferences,
+                            );
+                            const hasSelfLabelWarning =
+                              labelDisplay.action === 'warn';
+                            const defaultCwExpanded = hasSelfLabelWarning
+                              ? false
+                              : alwaysExpandCw;
                             const cwExpanded =
                               cwOverride?.postId === post.id
                                 ? cwOverride.expanded
-                                : alwaysExpandCw;
+                                : defaultCwExpanded;
 
                             return (
                               <>
                                 <h1 className="sr-only">
                                   {hasMutedWordWarning && !mutedWordExpanded
                                     ? `屏蔽词折叠：${mutedWordWarningText}`
-                                    : hasContentWarning && !cwExpanded
-                                      ? `内容警告：${contentWarning}`
-                                      : headingTitle}
+                                    : labelDisplay.action === 'hide'
+                                      ? `已按标签偏好隐藏：${formatPostSelfLabelsText(labelDisplay.hiddenLabels)}`
+                                      : (hasContentWarning ||
+                                            hasSelfLabelWarning) &&
+                                          !cwExpanded
+                                        ? `内容警告：${contentWarning || formatPostSelfLabelsText(labelDisplay.warnedLabels)}`
+                                        : headingTitle}
                                 </h1>
 
                                 <PostContentWarningGate
@@ -4914,6 +4984,7 @@ export function PostDetailView({
                                       expanded: !cwExpanded,
                                     })
                                   }
+                                  labelDisplay={labelDisplay}
                                 >
                                   {post.content.trim().length > 0 && (
                                     <>
@@ -4996,7 +5067,9 @@ export function PostDetailView({
                                       fallbackAlt={headingTitle || '动态配图'}
                                       variant="detail"
                                       isSensitive={Boolean(post.isSensitive)}
+                                      selfLabels={post.selfLabels}
                                       mediaDisplayMode={mediaDisplayMode}
+                                      labelPreferences={labelPreferences}
                                       onAllImagesError={handleAllImagesError}
                                     />
                                   ) : !post.hideLinkPreview &&
@@ -5016,6 +5089,7 @@ export function PostDetailView({
                                       onRequireAuth={onRequireAuth}
                                       alwaysExpandCw={alwaysExpandCw}
                                       mediaDisplayMode={mediaDisplayMode}
+                                      labelPreferences={labelPreferences}
                                     />
                                   )}
 

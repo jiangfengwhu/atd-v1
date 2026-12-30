@@ -21,7 +21,9 @@ import {
 import { isValidCommentSort } from '../../shared/comments';
 import {
   isValidMediaDisplayMode,
+  type LabelPreferences,
   type MediaDisplayMode,
+  normalizeLabelPreferences,
   normalizeMediaDisplayMode,
 } from '../../shared/display-preferences';
 import {
@@ -138,7 +140,11 @@ import {
   type ParsedPostSearchQuery,
   parsePostSearchQuery,
 } from '../lib/search-query';
-import { escapeSqlLike, parseProfileLinksJson } from '../lib/validation';
+import {
+  escapeSqlLike,
+  parseProfileLinksJson,
+  validateLabelPreferencesInput,
+} from '../lib/validation';
 import {
   createWebPushFanoutBudget,
   isWebPushConfigured,
@@ -2760,6 +2766,7 @@ userRoutes.put('/me/display-preferences', async (c) => {
       mediaDisplayMode?: unknown;
       confirmBeforeUnfollow?: unknown;
       confirmBeforeRepost?: unknown;
+      labelPreferences?: unknown;
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -2770,16 +2777,18 @@ userRoutes.put('/me/display-preferences', async (c) => {
   const hasMediaDisplayMode = body.mediaDisplayMode !== undefined;
   const hasConfirmBeforeUnfollow = body.confirmBeforeUnfollow !== undefined;
   const hasConfirmBeforeRepost = body.confirmBeforeRepost !== undefined;
+  const hasLabelPreferences = body.labelPreferences !== undefined;
   if (
     !hasAlwaysExpandCw &&
     !hasMediaDisplayMode &&
     !hasConfirmBeforeUnfollow &&
-    !hasConfirmBeforeRepost
+    !hasConfirmBeforeRepost &&
+    !hasLabelPreferences
   ) {
     return c.json(
       {
         error:
-          '请至少提供 alwaysExpandCw、mediaDisplayMode、confirmBeforeUnfollow 或 confirmBeforeRepost 参数',
+          '请至少提供 alwaysExpandCw、mediaDisplayMode、confirmBeforeUnfollow、confirmBeforeRepost 或 labelPreferences 参数',
       },
       400,
     );
@@ -2801,6 +2810,17 @@ userRoutes.put('/me/display-preferences', async (c) => {
     return c.json({ error: 'confirmBeforeRepost 参数需为布尔值' }, 400);
   }
 
+  let parsedLabelPrefsPatch: Partial<LabelPreferences> | null = null;
+  if (hasLabelPreferences) {
+    const labelPrefsResult = validateLabelPreferencesInput(
+      body.labelPreferences,
+    );
+    if (!labelPrefsResult.ok) {
+      return c.json({ error: labelPrefsResult.error }, 400);
+    }
+    parsedLabelPrefsPatch = labelPrefsResult.value;
+  }
+
   const nextAlwaysExpandCw = hasAlwaysExpandCw
     ? (body.alwaysExpandCw as boolean)
     : Boolean(sessionUser.alwaysExpandCw);
@@ -2813,11 +2833,20 @@ userRoutes.put('/me/display-preferences', async (c) => {
   const nextConfirmBeforeRepost = hasConfirmBeforeRepost
     ? (body.confirmBeforeRepost as boolean)
     : Boolean(sessionUser.confirmBeforeRepost);
+  const currentLabelPreferences = normalizeLabelPreferences(
+    sessionUser.labelPreferences,
+  );
+  const nextLabelPreferences: LabelPreferences = parsedLabelPrefsPatch
+    ? normalizeLabelPreferences({
+        ...currentLabelPreferences,
+        ...parsedLabelPrefsPatch,
+      })
+    : currentLabelPreferences;
 
   const nowIso = new Date().toISOString();
   await c.env.DB.prepare(
     `UPDATE users
-     SET always_expand_cw = ?, media_display_mode = ?, confirm_before_unfollow = ?, confirm_before_repost = ?, updated_at = ?
+     SET always_expand_cw = ?, media_display_mode = ?, confirm_before_unfollow = ?, confirm_before_repost = ?, label_preferences_json = ?, updated_at = ?
      WHERE id = ?`,
   )
     .bind(
@@ -2825,6 +2854,7 @@ userRoutes.put('/me/display-preferences', async (c) => {
       nextMediaDisplayMode,
       nextConfirmBeforeUnfollow ? 1 : 0,
       nextConfirmBeforeRepost ? 1 : 0,
+      JSON.stringify(nextLabelPreferences),
       nowIso,
       sessionUser.id,
     )
@@ -2836,6 +2866,7 @@ userRoutes.put('/me/display-preferences', async (c) => {
     mediaDisplayMode: nextMediaDisplayMode,
     confirmBeforeUnfollow: nextConfirmBeforeUnfollow,
     confirmBeforeRepost: nextConfirmBeforeRepost,
+    labelPreferences: nextLabelPreferences,
   });
 });
 

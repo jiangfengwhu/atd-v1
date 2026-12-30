@@ -10,7 +10,10 @@ import type {
   ReduceMotionPreference,
 } from '../shared/accessibility-preferences';
 import type { CommentSortMode } from '../shared/comments';
-import type { MediaDisplayMode } from '../shared/display-preferences';
+import type {
+  LabelPreferences,
+  MediaDisplayMode,
+} from '../shared/display-preferences';
 import type { PostLanguageCode } from '../shared/languages';
 import type { ProfileLink } from '../shared/profile-links';
 import type { DmPolicy } from './lib/dm-privacy';
@@ -102,6 +105,7 @@ export interface AuthUser {
   mediaDisplayMode?: MediaDisplayMode;
   confirmBeforeUnfollow?: boolean;
   confirmBeforeRepost?: boolean;
+  labelPreferences?: LabelPreferences;
   isOfficial?: boolean;
   officialBadge?: string;
   isBot?: boolean;

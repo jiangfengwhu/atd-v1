@@ -4,6 +4,11 @@ import type {
   ExecutionContext,
 } from '@cloudflare/workers-types';
 import {
+  hasMediaSensitiveSelfLabel,
+  type PostSelfLabel,
+  parsePostSelfLabelsJson,
+} from '../../shared/display-preferences';
+import {
   normalizeLanguageCode,
   type PostLanguageCode,
 } from '../../shared/languages';
@@ -80,6 +85,7 @@ export interface ScheduledPostRow {
   images_json: string;
   tags_json: string;
   content_warning: string;
+  self_labels_json?: string | null;
   is_sensitive: number;
   quoted_post_id: string | null;
   reply_policy: string;
@@ -106,6 +112,7 @@ export interface SerializedScheduledPost {
   images: PostImageItem[];
   tags: string[];
   contentWarning: string;
+  selfLabels: PostSelfLabel[];
   isSensitive: boolean;
   quotedPostId: string | null;
   quotedPost: QuotedPostSummary | null;
@@ -170,6 +177,7 @@ export interface ScheduledPostPayloadInput {
   images?: unknown;
   tags?: unknown;
   contentWarning?: unknown;
+  selfLabels?: unknown;
   isSensitive?: unknown;
   quotedPostId?: unknown;
   replyPolicy?: unknown;
@@ -186,6 +194,7 @@ export interface ValidatedScheduledPostPayload {
   images: PostImageItem[];
   tags: string[];
   contentWarning: string;
+  selfLabels: PostSelfLabel[];
   isSensitive: boolean;
   quotedPostId: string | null;
   quotedPostSummary: QuotedPostSummary | null;
@@ -235,6 +244,7 @@ export async function validateScheduledPostPayload(
     images,
     tags,
     contentWarning,
+    selfLabels,
     isSensitive,
     quotedPostId,
     poll,
@@ -262,6 +272,7 @@ export async function validateScheduledPostPayload(
       images,
       tags,
       contentWarning,
+      selfLabels,
       isSensitive,
       quotedPostId,
       quotedPostSummary,
@@ -311,6 +322,7 @@ export function serializeScheduledPost(
     images,
     tags: parseStoredTags(row.tags_json),
     contentWarning: row.content_warning || '',
+    selfLabels: parsePostSelfLabelsJson(row.self_labels_json),
     isSensitive: Boolean(row.is_sensitive),
     quotedPostId: row.quoted_post_id ?? null,
     quotedPost,
@@ -448,7 +460,9 @@ export async function publishScheduledPostRecord(
     const tags = mergePostTags(content, storedTags);
     const pollInput = parseStoredPoll(row.poll_json);
     const contentWarning = (row.content_warning || '').trim();
-    const isSensitive = Boolean(row.is_sensitive);
+    const selfLabels = parsePostSelfLabelsJson(row.self_labels_json);
+    const isSensitive =
+      Boolean(row.is_sensitive) || hasMediaSensitiveSelfLabel(selfLabels);
     const quotedPostId = row.quoted_post_id?.trim() || null;
 
     let quotedPostRow: QuotedPostRow | null = null;
@@ -486,8 +500,8 @@ export async function publishScheduledPostRecord(
     const statements: D1PreparedStatement[] = [
       db
         .prepare(
-          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, reply_rules_json, quote_policy, visibility, language, likes_count, comments_count, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, self_labels_json, is_sensitive, quoted_post_id, reply_policy, reply_rules_json, quote_policy, visibility, language, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
         )
         .bind(
           postId,
@@ -497,6 +511,7 @@ export async function publishScheduledPostRecord(
           JSON.stringify(images),
           JSON.stringify(tags),
           contentWarning,
+          JSON.stringify(selfLabels),
           isSensitive ? 1 : 0,
           quotedPostId,
           replyPolicy,

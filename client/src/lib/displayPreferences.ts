@@ -1,10 +1,14 @@
 import {
+  areLabelPreferencesEqual,
   DEFAULT_ALWAYS_EXPAND_CW,
   DEFAULT_CONFIRM_BEFORE_REPOST,
   DEFAULT_CONFIRM_BEFORE_UNFOLLOW,
+  DEFAULT_LABEL_PREFERENCES,
   DEFAULT_MEDIA_DISPLAY_MODE,
   isValidMediaDisplayMode,
+  type LabelPreferences,
   type MediaDisplayMode,
+  normalizeLabelPreferences,
   normalizeMediaDisplayMode,
 } from '@shared/display-preferences';
 import * as React from 'react';
@@ -22,6 +26,7 @@ export interface DisplayPreferences {
   mediaDisplayMode: MediaDisplayMode;
   confirmBeforeUnfollow: boolean;
   confirmBeforeRepost: boolean;
+  labelPreferences: LabelPreferences;
 }
 
 export interface DisplayPreferencesUserLike {
@@ -30,6 +35,7 @@ export interface DisplayPreferencesUserLike {
   mediaDisplayMode?: MediaDisplayMode;
   confirmBeforeUnfollow?: boolean;
   confirmBeforeRepost?: boolean;
+  labelPreferences?: Partial<LabelPreferences> | null;
 }
 
 export interface DisplayPreferencesSyncDetail extends DisplayPreferences {
@@ -42,6 +48,7 @@ export const DEFAULT_DISPLAY_PREFERENCES: DisplayPreferences = {
   mediaDisplayMode: DEFAULT_MEDIA_DISPLAY_MODE,
   confirmBeforeUnfollow: DEFAULT_CONFIRM_BEFORE_UNFOLLOW,
   confirmBeforeRepost: DEFAULT_CONFIRM_BEFORE_REPOST,
+  labelPreferences: DEFAULT_LABEL_PREFERENCES,
 };
 
 function areDisplayPreferencesEqual(
@@ -52,7 +59,8 @@ function areDisplayPreferencesEqual(
     a.alwaysExpandCw === b.alwaysExpandCw &&
     a.mediaDisplayMode === b.mediaDisplayMode &&
     a.confirmBeforeUnfollow === b.confirmBeforeUnfollow &&
-    a.confirmBeforeRepost === b.confirmBeforeRepost
+    a.confirmBeforeRepost === b.confirmBeforeRepost &&
+    areLabelPreferencesEqual(a.labelPreferences, b.labelPreferences)
   );
 }
 
@@ -64,10 +72,17 @@ function normalizeDisplayPreferences(
     mediaDisplayMode: normalizeMediaDisplayMode(prefs.mediaDisplayMode),
     confirmBeforeUnfollow: Boolean(prefs.confirmBeforeUnfollow),
     confirmBeforeRepost: Boolean(prefs.confirmBeforeRepost),
+    labelPreferences: normalizeLabelPreferences(prefs.labelPreferences),
   };
   return areDisplayPreferencesEqual(normalized, DEFAULT_DISPLAY_PREFERENCES)
     ? DEFAULT_DISPLAY_PREFERENCES
     : normalized;
+}
+
+function hasLabelPreferencesObject(
+  value: unknown,
+): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
 function hasServerDisplayPreferenceFields(
@@ -77,7 +92,8 @@ function hasServerDisplayPreferenceFields(
     typeof user?.alwaysExpandCw === 'boolean' ||
     isValidMediaDisplayMode(user?.mediaDisplayMode) ||
     typeof user?.confirmBeforeUnfollow === 'boolean' ||
-    typeof user?.confirmBeforeRepost === 'boolean'
+    typeof user?.confirmBeforeRepost === 'boolean' ||
+    hasLabelPreferencesObject(user?.labelPreferences)
   );
 }
 
@@ -99,6 +115,7 @@ export function parseCachedDisplayPreferences(
       mediaDisplayMode?: unknown;
       confirmBeforeUnfollow?: unknown;
       confirmBeforeRepost?: unknown;
+      labelPreferences?: unknown;
     } | null;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return null;
@@ -117,6 +134,7 @@ export function parseCachedDisplayPreferences(
         typeof parsed.confirmBeforeRepost === 'boolean'
           ? parsed.confirmBeforeRepost
           : DEFAULT_CONFIRM_BEFORE_REPOST,
+      labelPreferences: normalizeLabelPreferences(parsed.labelPreferences),
     };
   } catch {
     return null;
@@ -160,6 +178,9 @@ export function resolveDisplayPreferences(
       typeof user?.confirmBeforeRepost === 'boolean'
         ? user.confirmBeforeRepost
         : (cached?.confirmBeforeRepost ?? DEFAULT_CONFIRM_BEFORE_REPOST),
+    labelPreferences: hasLabelPreferencesObject(user?.labelPreferences)
+      ? normalizeLabelPreferences(user.labelPreferences)
+      : (cached?.labelPreferences ?? DEFAULT_LABEL_PREFERENCES),
   };
   return areDisplayPreferencesEqual(resolved, DEFAULT_DISPLAY_PREFERENCES)
     ? DEFAULT_DISPLAY_PREFERENCES
@@ -179,8 +200,15 @@ const displayPreferencesStore = createUserPreferencesStore<
   parseCached: parseCachedDisplayPreferences,
   resolvePreferences: resolveDisplayPreferences,
   hasServerPreferenceFields: hasServerDisplayPreferenceFields,
-  getServerFieldsKey: (user) =>
-    `${String(user?.alwaysExpandCw)}|${String(user?.mediaDisplayMode)}|${String(user?.confirmBeforeUnfollow)}|${String(user?.confirmBeforeRepost)}`,
+  getServerFieldsKey: (user) => {
+    const lp = hasLabelPreferencesObject(user?.labelPreferences)
+      ? normalizeLabelPreferences(user.labelPreferences)
+      : null;
+    const lpKey = lp
+      ? `${lp.spoiler},${lp.nudity},${lp.sexual},${lp.graphic_media}`
+      : 'undefined';
+    return `${String(user?.alwaysExpandCw)}|${String(user?.mediaDisplayMode)}|${String(user?.confirmBeforeUnfollow)}|${String(user?.confirmBeforeRepost)}|${lpKey}`;
+  },
   getStorageKey: getDisplayPreferencesStorageKey,
 });
 
@@ -229,6 +257,8 @@ const selectConfirmBeforeUnfollow = (prefs: DisplayPreferences): boolean =>
   prefs.confirmBeforeUnfollow;
 const selectConfirmBeforeRepost = (prefs: DisplayPreferences): boolean =>
   prefs.confirmBeforeRepost;
+const selectLabelPreferences = (prefs: DisplayPreferences): LabelPreferences =>
+  prefs.labelPreferences;
 
 export function useDisplayPreferences(
   user?: DisplayPreferencesUserLike | null,
@@ -258,4 +288,10 @@ export function useConfirmBeforeRepost(
   user?: DisplayPreferencesUserLike | null,
 ): boolean {
   return useDisplayPreferencesSelector(selectConfirmBeforeRepost, user);
+}
+
+export function useLabelPreferences(
+  user?: DisplayPreferencesUserLike | null,
+): LabelPreferences {
+  return useDisplayPreferencesSelector(selectLabelPreferences, user);
 }

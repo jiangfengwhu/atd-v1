@@ -1,4 +1,12 @@
 import {
+  isValidLabelPreferenceAction,
+  isValidPostSelfLabel,
+  type LabelPreferenceAction,
+  type LabelPreferences,
+  MAX_POST_SELF_LABELS,
+  type PostSelfLabel,
+} from '../../shared/display-preferences';
+import {
   extractHashtagsFromContent,
   isValidHashtag,
   MAX_HASHTAG_LENGTH,
@@ -74,6 +82,68 @@ export function sanitizeIsSensitive(raw: unknown): SanitizeIsSensitiveResult {
     return { ok: false, error: '敏感图片标记格式无效' };
   }
   return { ok: true, value: raw };
+}
+
+export type SanitizePostSelfLabelsResult =
+  { ok: true; value: PostSelfLabel[] } | { ok: false; error: string };
+
+export function sanitizePostSelfLabels(
+  raw: unknown,
+): SanitizePostSelfLabelsResult {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: [] };
+  }
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: '内容分类标签格式无效' };
+  }
+  if (raw.length > MAX_POST_SELF_LABELS) {
+    return {
+      ok: false,
+      error: `内容分类标签最多选择 ${MAX_POST_SELF_LABELS} 项`,
+    };
+  }
+  const seen = new Set<PostSelfLabel>();
+  const sanitized: PostSelfLabel[] = [];
+  for (const item of raw) {
+    if (!isValidPostSelfLabel(item)) {
+      return { ok: false, error: '包含不支持的内容分类标签' };
+    }
+    if (!seen.has(item)) {
+      seen.add(item);
+      sanitized.push(item);
+    }
+  }
+  return { ok: true, value: sanitized };
+}
+
+export type ValidateLabelPreferencesResult =
+  | { ok: true; value: Partial<Record<PostSelfLabel, LabelPreferenceAction>> }
+  | { ok: false; error: string };
+
+export function validateLabelPreferencesInput(
+  raw: unknown,
+): ValidateLabelPreferencesResult {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'labelPreferences 参数需为对象' };
+  }
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length === 0) {
+    return { ok: false, error: '请至少提供一个内容分类展示偏好项' };
+  }
+  const out: Partial<LabelPreferences> = {};
+  for (const [key, value] of entries) {
+    if (!isValidPostSelfLabel(key)) {
+      return { ok: false, error: `不支持的内容分类标签：${key}` };
+    }
+    if (!isValidLabelPreferenceAction(value)) {
+      return {
+        ok: false,
+        error: `内容分类「${key}」的展示策略无效，仅支持 show、warn 或 hide`,
+      };
+    }
+    out[key] = value;
+  }
+  return { ok: true, value: out };
 }
 
 export type SanitizeHideLinkPreviewResult =

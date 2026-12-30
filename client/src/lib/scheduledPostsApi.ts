@@ -1,3 +1,4 @@
+import type { PostSelfLabel } from '@shared/display-preferences';
 import type { PostLanguageCode } from '@shared/languages';
 import { requestJson } from '@/lib/apiClient';
 import type {
@@ -33,6 +34,7 @@ export const createScheduledPost = (payload: {
   images?: Array<{ url: string; alt?: string; focus?: PostImageFocus }>;
   tags?: string[];
   contentWarning?: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive?: boolean;
   quotedPostId?: string;
   replyPolicy?: ReplyPolicy;
@@ -59,6 +61,7 @@ export const updateScheduledPost = (
     images?: Array<{ url: string; alt?: string; focus?: PostImageFocus }>;
     tags?: string[];
     contentWarning?: string;
+    selfLabels?: PostSelfLabel[];
     isSensitive?: boolean;
     quotedPostId?: string | null;
     replyPolicy?: ReplyPolicy;

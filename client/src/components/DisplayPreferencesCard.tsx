@@ -1,10 +1,15 @@
-import type { MediaDisplayMode } from '@shared/display-preferences';
+import {
+  type LabelPreferenceAction,
+  type MediaDisplayMode,
+  POST_SELF_LABEL_DEFINITIONS,
+} from '@shared/display-preferences';
 import {
   AlertTriangle,
   Eye,
   EyeOff,
   Repeat2,
   ShieldAlert,
+  Tag,
   UserMinus,
 } from 'lucide-react';
 import {
@@ -21,6 +26,7 @@ import {
   useDisplayPreferences,
 } from '@/lib/displayPreferences';
 import { updateDisplayPreferences } from '@/lib/userApi';
+import { cn } from '@/lib/utils';
 
 export interface DisplayPreferencesCardProps {
   user: UserProfile | null;
@@ -57,6 +63,21 @@ const MEDIA_DISPLAY_TOAST_LABELS: Record<MediaDisplayMode, string> = {
   hide_all: '始终隐藏全部媒体',
 };
 
+const LABEL_ACTION_OPTIONS: ReadonlyArray<{
+  value: LabelPreferenceAction;
+  label: string;
+}> = [
+  { value: 'show', label: '显示' },
+  { value: 'warn', label: '警告' },
+  { value: 'hide', label: '隐藏' },
+];
+
+const LABEL_ACTION_TOAST_LABELS: Record<LabelPreferenceAction, string> = {
+  show: '直接显示',
+  warn: '警告遮罩',
+  hide: '完全隐藏',
+};
+
 export function DisplayPreferencesCard({
   user,
   onDisplayPreferencesUpdated,
@@ -73,6 +94,7 @@ export function DisplayPreferencesCard({
           mediaDisplayMode: res.mediaDisplayMode,
           confirmBeforeUnfollow: res.confirmBeforeUnfollow,
           confirmBeforeRepost: res.confirmBeforeRepost,
+          labelPreferences: res.labelPreferences,
         };
       },
       syncCache: (nextPrefs) => {
@@ -110,6 +132,98 @@ export function DisplayPreferencesCard({
           );
         }}
       />
+
+      <div
+        data-testid="label-preferences-section"
+        className="space-y-3 border-t border-line-subtle pt-4"
+      >
+        <div className="flex items-start gap-2.5">
+          <span className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-warning-bg text-warning-fg">
+            <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+          </span>
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <h4 className="text-sm font-semibold text-ink-primary">
+              分类内容展示偏好
+            </h4>
+            <p className="text-xs leading-relaxed text-ink-muted">
+              针对作者主动标注的内容分类分别设置直接显示、警告遮罩或隐藏。多标签同时命中时按最严格策略（隐藏
+              &gt; 警告 &gt; 显示）生效。
+            </p>
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          {POST_SELF_LABEL_DEFINITIONS.map((def) => {
+            const currentAction = prefs.labelPreferences[def.key];
+            return (
+              <div
+                key={def.key}
+                data-testid={`label-pref-row-${def.key}`}
+                className="flex flex-col gap-2 rounded-xl border border-line-subtle bg-surface-subtle/50 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-semibold text-ink-primary">
+                      {def.label}
+                    </span>
+                    {def.isMediaSensitive && (
+                      <span className="rounded-full bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
+                        含媒体敏感
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-ink-muted">
+                    {def.description}
+                  </p>
+                </div>
+
+                <fieldset
+                  aria-label={`${def.label}展示偏好`}
+                  data-testid={`label-pref-group-${def.key}`}
+                  className="m-0 inline-flex shrink-0 items-center rounded-lg border border-line-subtle bg-surface p-0.5"
+                >
+                  {LABEL_ACTION_OPTIONS.map((opt) => {
+                    const selected = currentAction === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={selected}
+                        data-testid={`label-pref-${def.key}-${opt.value}`}
+                        disabled={saving}
+                        onClick={() => {
+                          if (selected) return;
+                          const nextLabelPrefs = {
+                            ...prefs.labelPreferences,
+                            [def.key]: opt.value,
+                          };
+                          void commitUpdate(
+                            { labelPreferences: nextLabelPrefs },
+                            (next) =>
+                              `「${def.label}」已设为${LABEL_ACTION_TOAST_LABELS[next.labelPreferences[def.key]]}`,
+                          );
+                        }}
+                        className={cn(
+                          'rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50',
+                          selected
+                            ? opt.value === 'hide'
+                              ? 'bg-danger-bg text-danger-fg shadow-sm'
+                              : opt.value === 'warn'
+                                ? 'bg-warning-bg text-warning-fg shadow-sm'
+                                : 'bg-accent text-accent-foreground shadow-sm'
+                            : 'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </fieldset>
+              </div>
+            );
+          })}
+        </div>
+      </div>
 
       <PreferenceSwitchRow
         icon={AlertTriangle}

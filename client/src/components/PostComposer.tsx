@@ -1,4 +1,8 @@
 import {
+  normalizePostSelfLabels,
+  type PostSelfLabel,
+} from '@shared/display-preferences';
+import {
   isDefaultImageFocus,
   normalizeImageFocus,
   type PostImageFocus,
@@ -61,9 +65,16 @@ import type {
 } from '@/lib/draftCloudSync';
 import {
   addPendingCloudDeleteId,
+  buildPostDraftInputFromComposerState,
+  type ComposerPostItem,
   clearPostDraft,
   computeThreadPostEffectiveLength,
   contentContainsTag,
+  createComposerPostItem,
+  createComposerPostsFromDraft,
+  createInitialPollOptions,
+  createPollOption,
+  createPollOptionsFromDraft,
   deletePostDraftFromList,
   formatInitialTagPrefix,
   getPostDraftStorageKey,
@@ -81,11 +92,11 @@ import {
   readPostDraft,
   readPostDraftList,
   removePendingCloudDeleteId,
+  resolveDraftItemConfig,
   type SavedPostDraft,
   savePostDraftToList,
   summarizeThreadPostLengths,
   switchActivePostDraft,
-  type ThreadPostDraftItem,
   writePostDraft,
 } from '@/lib/draftStorage';
 import {
@@ -278,6 +289,10 @@ const LazyComposerActiveSettingsSummary = lazyNamed(
   loadComposerSecondaryPanels,
   'ComposerActiveSettingsSummary',
 );
+const LazyComposerAppendThreadContextCard = lazyNamed(
+  loadComposerSecondaryPanels,
+  'ComposerAppendThreadContextCard',
+);
 
 function ComposerPanelFallback({
   label,
@@ -339,131 +354,6 @@ const LazyComposerPublishSettingsPopover = React.lazy(() =>
 const MIN_POLL_OPTIONS = 2;
 const MAX_POLL_OPTIONS = 4;
 
-let pollOptionSeq = 0;
-function createPollOption(label = ''): ComposerPollOptionItem {
-  pollOptionSeq += 1;
-  return { id: `poll_opt_${pollOptionSeq}`, label };
-}
-
-function createInitialPollOptions(): ComposerPollOptionItem[] {
-  return [createPollOption(''), createPollOption('')];
-}
-
-interface ComposerPostItem {
-  id: string;
-  content: string;
-  pollEnabled: boolean;
-  pollOptions: ComposerPollOptionItem[];
-  pollMultiple: boolean;
-  pollHideTotals: boolean;
-  pollDurationSeconds: CreatePollPayload['durationSeconds'];
-  autoImageAlt: string;
-  autoImageFocus?: PostImageFocus;
-  editingAltId: string | null;
-  dismissedImageUrls: string[];
-  failedImageUrls: string[];
-  cwEnabled: boolean;
-  contentWarning: string;
-  isSensitive: boolean;
-  sensitiveManualOverride: boolean;
-  hideLinkPreview: boolean;
-}
-
-interface DraftItemConfig {
-  poll?: PostDraftPoll;
-  cwEnabled?: boolean;
-  contentWarning?: string;
-  isSensitive?: boolean;
-  hideLinkPreview?: boolean;
-}
-
-function resolveDraftItemConfig(
-  item: ThreadPostDraftItem,
-  draft: PostDraft,
-  idx: number,
-): DraftItemConfig {
-  if (idx !== 0) {
-    return {
-      poll: item.poll,
-      cwEnabled: item.cwEnabled,
-      contentWarning: item.contentWarning,
-      isSensitive: item.isSensitive,
-      hideLinkPreview: item.hideLinkPreview,
-    };
-  }
-  const poll = item.poll ?? draft.poll;
-  const cwEnabled = Boolean(item.cwEnabled ?? draft.cwEnabled);
-  const contentWarning = item.cwEnabled
-    ? (item.contentWarning ?? '')
-    : (item.contentWarning ?? draft.contentWarning ?? '');
-  const isSensitive = Boolean(item.isSensitive ?? draft.isSensitive);
-  const hideLinkPreview = Boolean(
-    item.hideLinkPreview ?? draft.hideLinkPreview,
-  );
-  return {
-    poll,
-    cwEnabled,
-    contentWarning: cwEnabled ? contentWarning : '',
-    isSensitive,
-    hideLinkPreview,
-  };
-}
-
-let composerPostSeq = 0;
-function createComposerPostItem(
-  content = '',
-  dismissedImageUrls: string[] = [],
-  draftConfig?: DraftItemConfig | null,
-): ComposerPostItem {
-  composerPostSeq += 1;
-  return {
-    id: `composer_post_${composerPostSeq}`,
-    content,
-    pollEnabled: Boolean(draftConfig?.poll?.enabled),
-    pollOptions: draftConfig
-      ? createPollOptionsFromDraft(draftConfig)
-      : createInitialPollOptions(),
-    pollMultiple: Boolean(draftConfig?.poll?.multiple),
-    pollHideTotals: Boolean(draftConfig?.poll?.hideTotals),
-    pollDurationSeconds: draftConfig?.poll?.durationSeconds ?? 86400,
-    autoImageAlt: '',
-    autoImageFocus: undefined,
-    editingAltId: null,
-    dismissedImageUrls,
-    failedImageUrls: [],
-    cwEnabled: Boolean(draftConfig?.cwEnabled),
-    contentWarning: draftConfig?.contentWarning ?? '',
-    isSensitive: Boolean(draftConfig?.isSensitive),
-    sensitiveManualOverride: Boolean(draftConfig),
-    hideLinkPreview: Boolean(draftConfig?.hideLinkPreview),
-  };
-}
-function createComposerPostsFromDraft(draft: PostDraft): {
-  posts: ComposerPostItem[];
-  activeIndex: number;
-} {
-  const posts =
-    draft.posts && draft.posts.length > 0
-      ? draft.posts.map((p, idx) =>
-          createComposerPostItem(
-            p.content,
-            p.dismissedImageUrls,
-            resolveDraftItemConfig(p, draft, idx),
-          ),
-        )
-      : [
-          createComposerPostItem(
-            draft.content,
-            draft.dismissedImageUrls,
-            draft,
-          ),
-        ];
-  const activeIndex = Math.max(
-    0,
-    Math.min(draft.activeIndex ?? 0, posts.length - 1),
-  );
-  return { posts, activeIndex };
-}
 function extractFilesFromTransfer(dt: DataTransfer | null | undefined): File[] {
   if (!dt) return [];
   if (dt.files && dt.files.length > 0) {
@@ -480,17 +370,6 @@ function extractFilesFromTransfer(dt: DataTransfer | null | undefined): File[] {
     return out;
   }
   return [];
-}
-
-function createPollOptionsFromDraft(
-  draft: DraftItemConfig | null | undefined,
-): ComposerPollOptionItem[] {
-  if (draft?.poll?.enabled && draft.poll.options.length >= MIN_POLL_OPTIONS) {
-    return draft.poll.options
-      .slice(0, MAX_POLL_OPTIONS)
-      .map((label) => createPollOption(label));
-  }
-  return createInitialPollOptions();
 }
 export interface ComposerUnsavedMediaState {
   hasLocalImage: boolean;
@@ -753,6 +632,7 @@ export function PostComposer({
   const failedImageUrls = activePost.failedImageUrls;
   const cwEnabled = activePost.cwEnabled;
   const contentWarning = activePost.contentWarning;
+  const selfLabels = activePost.selfLabels;
   const isSensitive = activePost.isSensitive;
   const hideLinkPreview = activePost.hideLinkPreview;
 
@@ -878,21 +758,23 @@ export function PostComposer({
     },
     [updateActivePost],
   );
-  const setCwEnabled = React.useCallback(
-    (next: React.SetStateAction<boolean>) => {
-      updateActivePost((prev) => ({
-        ...prev,
-        cwEnabled: typeof next === 'function' ? next(prev.cwEnabled) : next,
-      }));
-    },
-    [updateActivePost],
-  );
   const setContentWarning = React.useCallback(
     (next: React.SetStateAction<string>) => {
       updateActivePost((prev) => ({
         ...prev,
         contentWarning:
           typeof next === 'function' ? next(prev.contentWarning) : next,
+      }));
+    },
+    [updateActivePost],
+  );
+  const handleToggleSelfLabel = React.useCallback(
+    (label: PostSelfLabel) => {
+      updateActivePost((prev) => ({
+        ...prev,
+        selfLabels: prev.selfLabels.includes(label)
+          ? prev.selfLabels.filter((item) => item !== label)
+          : [...prev.selfLabels, label],
       }));
     },
     [updateActivePost],
@@ -1283,44 +1165,11 @@ export function PostComposer({
     ],
   );
 
-  const buildDraftPayloadFromRef = React.useCallback((): PostDraftInput => {
-    const s = draftStateRef.current;
-    const primary = s.threadPosts[0] ?? createComposerPostItem();
-    const toDraftPoll = (p: ComposerPostItem) =>
-      p.pollEnabled
-        ? {
-            enabled: true,
-            options: p.pollOptions.map((o) => o.label),
-            multiple: p.pollMultiple,
-            ...(p.pollHideTotals ? { hideTotals: true } : {}),
-            durationSeconds: p.pollDurationSeconds,
-          }
-        : undefined;
-    return {
-      content: primary.content,
-      dismissedImageUrls: primary.dismissedImageUrls,
-      posts: s.threadPosts.map((p) => ({
-        content: p.content,
-        dismissedImageUrls: p.dismissedImageUrls,
-        poll: toDraftPoll(p),
-        cwEnabled: p.cwEnabled,
-        contentWarning: p.cwEnabled ? p.contentWarning : '',
-        isSensitive: p.isSensitive,
-        ...(p.hideLinkPreview ? { hideLinkPreview: true } : {}),
-      })),
-      activeIndex: s.activePostIndex,
-      ...(s.threadAutoNumber ? { threadAutoNumber: true } : {}),
-      poll: toDraftPoll(primary),
-      cwEnabled: primary.cwEnabled,
-      contentWarning: primary.cwEnabled ? primary.contentWarning : '',
-      isSensitive: primary.isSensitive,
-      ...(primary.hideLinkPreview ? { hideLinkPreview: true } : {}),
-      visibility: s.visibility,
-      replyPolicy: s.replyPolicy,
-      replyRules: s.replyRules,
-      quotePolicy: s.quotePolicy,
-    };
-  }, []);
+  const buildDraftPayloadFromRef = React.useCallback(
+    (): PostDraftInput =>
+      buildPostDraftInputFromComposerState(draftStateRef.current),
+    [],
+  );
 
   const cancelPendingDraftSave = React.useCallback(() => {
     if (saveTimerRef.current !== null) {
@@ -1722,10 +1571,13 @@ export function PostComposer({
         item.poll && item.poll.options.length >= MIN_POLL_OPTIONS
           ? item.poll.options.map((label) => createPollOption(label))
           : createInitialPollOptions();
+      const restoredSelfLabels = normalizePostSelfLabels(item.selfLabels);
       const singlePost: ComposerPostItem = {
         ...createComposerPostItem(item.content, []),
-        cwEnabled: Boolean(item.contentWarning),
+        cwEnabled:
+          Boolean(item.contentWarning) || restoredSelfLabels.length > 0,
         contentWarning: item.contentWarning || '',
+        selfLabels: restoredSelfLabels,
         isSensitive: Boolean(item.isSensitive),
         sensitiveManualOverride: Boolean(item.isSensitive),
         pollEnabled: Boolean(item.poll),
@@ -1943,6 +1795,7 @@ export function PostComposer({
           pollDurationSeconds: p.pollDurationSeconds,
           cwEnabled: p.cwEnabled,
           contentWarning: p.cwEnabled ? p.contentWarning : '',
+          selfLabels: p.selfLabels,
           isSensitive: p.isSensitive,
           hideLinkPreview: p.hideLinkPreview,
         })),
@@ -2272,8 +2125,12 @@ export function PostComposer({
                 pollMultiple: Boolean(itemConfig.poll?.multiple),
                 pollHideTotals: Boolean(itemConfig.poll?.hideTotals),
                 pollDurationSeconds: itemConfig.poll?.durationSeconds ?? 86400,
-                cwEnabled: Boolean(itemConfig.cwEnabled),
+                cwEnabled: Boolean(
+                  itemConfig.cwEnabled ||
+                    (itemConfig.selfLabels?.length ?? 0) > 0,
+                ),
                 contentWarning: itemConfig.contentWarning ?? '',
+                selfLabels: normalizePostSelfLabels(itemConfig.selfLabels),
                 isSensitive: Boolean(itemConfig.isSensitive),
                 sensitiveManualOverride: true,
                 hideLinkPreview: Boolean(itemConfig.hideLinkPreview),
@@ -2289,8 +2146,11 @@ export function PostComposer({
                 pollMultiple: Boolean(draft.poll?.multiple),
                 pollHideTotals: Boolean(draft.poll?.hideTotals),
                 pollDurationSeconds: draft.poll?.durationSeconds ?? 86400,
-                cwEnabled: Boolean(draft.cwEnabled),
+                cwEnabled: Boolean(
+                  draft.cwEnabled || (draft.selfLabels?.length ?? 0) > 0,
+                ),
                 contentWarning: draft.contentWarning ?? '',
+                selfLabels: normalizePostSelfLabels(draft.selfLabels),
                 isSensitive: Boolean(draft.isSensitive),
                 sensitiveManualOverride: true,
                 hideLinkPreview: Boolean(draft.hideLinkPreview),
@@ -2372,7 +2232,10 @@ export function PostComposer({
     !isUnmodifiedTopicPrefill;
   const hasPollConfig = threadPosts.some((p) => p.pollEnabled);
   const hasContentWarning = threadPosts.some(
-    (p) => p.cwEnabled || p.contentWarning.trim().length > 0,
+    (p) =>
+      p.cwEnabled ||
+      p.contentWarning.trim().length > 0 ||
+      p.selfLabels.length > 0,
   );
   const hasSensitiveFlag = threadPosts.some((p) => p.isSensitive);
   const hasNonDefaultVisibility =
@@ -2685,6 +2548,7 @@ export function PostComposer({
     const shouldBeSensitive = shouldAutoMarkSensitiveMedia({
       cwEnabled,
       contentWarning,
+      selfLabels,
       defaultSensitiveMedia,
     });
     if (activePost.isSensitive !== shouldBeSensitive) {
@@ -2694,6 +2558,7 @@ export function PostComposer({
     hasComposerImages,
     cwEnabled,
     contentWarning,
+    selfLabels,
     defaultSensitiveMedia,
     activePost.isSensitive,
     activePost.sensitiveManualOverride,
@@ -3604,10 +3469,15 @@ export function PostComposer({
       redraftPayload.poll &&
         redraftPayload.poll.options.length >= MIN_POLL_OPTIONS,
     );
+    const redraftSelfLabels = normalizePostSelfLabels(
+      redraftPayload.selfLabels,
+    );
     const singlePost: ComposerPostItem = {
       ...createComposerPostItem(redraftPayload.content, []),
-      cwEnabled: Boolean(redraftPayload.contentWarning),
+      cwEnabled:
+        Boolean(redraftPayload.contentWarning) || redraftSelfLabels.length > 0,
       contentWarning: redraftPayload.contentWarning,
+      selfLabels: redraftSelfLabels,
       isSensitive: redraftPayload.isSensitive,
       sensitiveManualOverride: redraftPayload.isSensitive,
       hideLinkPreview: redraftPayload.hideLinkPreview,
@@ -4040,43 +3910,20 @@ export function PostComposer({
             })()}
 
             {appendToThread && (
-              <div
-                data-testid="composer-append-thread-context"
-                className="space-y-2 rounded-xl border border-accent/25 bg-accent-soft/35 p-3 text-xs"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 font-semibold text-accent-text">
-                    <Layers className="h-3.5 w-3.5 shrink-0" />
-                    <span>
-                      续写串联 · 当前已有 {appendToThread.existingCount}{' '}
-                      条，本次追加 {threadPosts.length} 条（共{' '}
-                      {displayThreadTotal}/{MAX_TOTAL_THREAD_POSTS} 条）
-                    </span>
-                  </div>
-                </div>
-                <div className="rounded-lg border border-line-subtle/80 bg-surface/80 px-2.5 py-2">
-                  <div className="mb-0.5 text-[11px] font-medium text-ink-muted">
-                    接续前序尾帖（第 {appendToThread.existingCount} 条）
-                  </div>
-                  <p className="line-clamp-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-ink-secondary">
-                    {appendToThread.tailPost.content.trim() || '（无正文内容）'}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
-                  <span>继承主帖策略：</span>
-                  <span className="rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-secondary">
-                    {getPostVisibilityOption(appendToThread.visibility).label}
-                  </span>
-                  <span className="rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-secondary">
-                    评论：
-                    {getReplyPolicyOption(appendToThread.replyPolicy).label}
-                  </span>
-                  <span className="rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-secondary">
-                    引用：
-                    {getQuotePolicyOption(appendToThread.quotePolicy).label}
-                  </span>
-                </div>
-              </div>
+              <LazyMenuBoundary fallback={null}>
+                <React.Suspense fallback={null}>
+                  <LazyComposerAppendThreadContextCard
+                    existingCount={appendToThread.existingCount}
+                    appendingCount={threadPosts.length}
+                    displayThreadTotal={displayThreadTotal}
+                    maxTotalThreadPosts={MAX_TOTAL_THREAD_POSTS}
+                    tailPostContent={appendToThread.tailPost.content}
+                    visibility={appendToThread.visibility}
+                    replyPolicy={appendToThread.replyPolicy}
+                    quotePolicy={appendToThread.quotePolicy}
+                  />
+                </React.Suspense>
+              </LazyMenuBoundary>
             )}
 
             {showThreadControls &&
@@ -4117,8 +3964,10 @@ export function PostComposer({
                   <LazyComposerContentWarningPanel
                     inputId={`composer-cw-input-${instanceId}`}
                     contentWarning={contentWarning}
+                    selfLabels={selfLabels}
                     submitting={submitting}
                     onChange={setContentWarning}
+                    onToggleSelfLabel={handleToggleSelfLabel}
                   />
                 </React.Suspense>
               </LazyMenuBoundary>
@@ -4678,19 +4527,19 @@ export function PostComposer({
                       <button
                         type="button"
                         data-testid="composer-cw-toggle-button"
-                        aria-pressed={cwEnabled}
+                        aria-pressed={cwEnabled || selfLabels.length > 0}
                         aria-expanded={cwEnabled}
-                        aria-label="切换内容警告"
-                        title="内容警告 (CW)"
+                        aria-label="切换内容标签与警告"
+                        title="内容标签与警告 (CW)"
                         disabled={submitting}
                         onClick={() => {
-                          setCwEnabled((prev) => {
-                            const next = !prev;
-                            if (!next) {
-                              setContentWarning('');
-                            }
-                            return next;
-                          });
+                          updateActivePost((prev) => ({
+                            ...prev,
+                            cwEnabled: !prev.cwEnabled,
+                            ...(prev.cwEnabled
+                              ? { contentWarning: '', selfLabels: [] }
+                              : {}),
+                          }));
                         }}
                         className={TOOLBAR_HIT_TARGET_CLASS}
                       >
@@ -4698,7 +4547,7 @@ export function PostComposer({
                           className={cn(
                             TOOLBAR_PILL_BASE_CLASS,
                             'w-8',
-                            cwEnabled
+                            cwEnabled || selfLabels.length > 0
                               ? 'border-warning-border bg-warning-bg text-warning-fg'
                               : 'border-line-subtle bg-surface text-ink-primary group-hover/toolbtn:bg-surface-subtle',
                           )}
@@ -4706,12 +4555,16 @@ export function PostComposer({
                           <AlertTriangle
                             className={cn(
                               'h-3.5 w-3.5',
-                              cwEnabled
+                              cwEnabled || selfLabels.length > 0
                                 ? 'text-warning-fg'
                                 : 'text-ink-secondary',
                             )}
                           />
-                          <span className="sr-only sm:not-sr-only">CW</span>
+                          <span className="sr-only sm:not-sr-only">
+                            {selfLabels.length > 0
+                              ? `标签 ${selfLabels.length}`
+                              : '标签/CW'}
+                          </span>
                         </span>
                       </button>
 

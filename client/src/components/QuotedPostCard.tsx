@@ -1,6 +1,9 @@
 import {
+  formatPostSelfLabelsText,
+  type LabelPreferences,
   type MediaDisplayMode,
-  shouldBlurMediaByDisplayMode,
+  resolvePostLabelDisplay,
+  shouldBlurMediaWithSelfLabels,
 } from '@shared/display-preferences';
 import { imageFocusToObjectPosition } from '@shared/image-focus';
 import {
@@ -24,6 +27,7 @@ import {
 } from '@/lib/authPrompt';
 import {
   useAlwaysExpandCw,
+  useLabelPreferences,
   useMediaDisplayMode,
 } from '@/lib/displayPreferences';
 import {
@@ -43,6 +47,7 @@ export function toQuotedPostSummary(post: PostItem): QuotedPostSummary {
     images,
     tags: post.tags,
     contentWarning: post.contentWarning ?? '',
+    selfLabels: post.selfLabels ?? [],
     isSensitive: Boolean(post.isSensitive),
     visibility: post.visibility,
     author: post.author,
@@ -69,6 +74,7 @@ interface QuotedPostCardProps {
   onRequireAuth?: RequireAuthHandler;
   alwaysExpandCw?: boolean;
   mediaDisplayMode?: MediaDisplayMode;
+  labelPreferences?: LabelPreferences;
   className?: string;
 }
 
@@ -84,13 +90,17 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
   onRequireAuth,
   alwaysExpandCw,
   mediaDisplayMode,
+  labelPreferences,
   className,
 }: QuotedPostCardProps) {
   const subscribedAlwaysExpandCw = useAlwaysExpandCw();
   const subscribedMediaDisplayMode = useMediaDisplayMode();
+  const subscribedLabelPreferences = useLabelPreferences();
   const effectiveAlwaysExpandCw = alwaysExpandCw ?? subscribedAlwaysExpandCw;
   const effectiveMediaDisplayMode =
     mediaDisplayMode ?? subscribedMediaDisplayMode;
+  const effectiveLabelPreferences =
+    labelPreferences ?? subscribedLabelPreferences;
   const [imgError, setImgError] = React.useState(false);
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [detaching, setDetaching] = React.useState(false);
@@ -121,8 +131,9 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
 
   React.useEffect(() => {
     void effectiveAlwaysExpandCw;
+    void effectiveLabelPreferences;
     setCwOverride(null);
-  }, [effectiveAlwaysExpandCw]);
+  }, [effectiveAlwaysExpandCw, effectiveLabelPreferences]);
 
   React.useEffect(() => {
     if (!confirmOpen) return;
@@ -281,11 +292,29 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
   const href = buildPostHref(quotedPost.id);
   const author = quotedPost.author;
   const quotedWarning = (quotedPost.contentWarning ?? '').trim();
-  const quotedCwKey = `${quotedPost.id}:${quotedWarning}`;
+  const quotedLabelDisplay = resolvePostLabelDisplay(
+    quotedPost.selfLabels,
+    effectiveLabelPreferences,
+  );
+  const isQuotedHiddenByLabel = quotedLabelDisplay.action === 'hide';
+  const hasQuotedSelfLabelWarning = quotedLabelDisplay.action === 'warn';
+  const quotedWarnedLabelsText = hasQuotedSelfLabelWarning
+    ? formatPostSelfLabelsText(quotedLabelDisplay.warnedLabels)
+    : '';
+  const quotedHiddenLabelsText = isQuotedHiddenByLabel
+    ? formatPostSelfLabelsText(quotedLabelDisplay.hiddenLabels)
+    : '';
+  const hasQuotedWarningBanner =
+    !isQuotedHiddenByLabel &&
+    (Boolean(quotedWarning) || hasQuotedSelfLabelWarning);
+  const quotedCwKey = `${quotedPost.id}:${quotedWarning}:${quotedLabelDisplay.warnedLabels.join(',')}`;
+  const defaultQuotedCwExpanded = hasQuotedSelfLabelWarning
+    ? false
+    : effectiveAlwaysExpandCw;
   const cwExpanded =
     cwOverride?.key === quotedCwKey
       ? cwOverride.expanded
-      : effectiveAlwaysExpandCw;
+      : defaultQuotedCwExpanded;
   const quotedFilteredBy = quotedPost.filteredBy ?? [];
   const quotedFilteredKeywords = Array.from(
     new Set(quotedFilteredBy.map((item) => item.keyword)),
@@ -320,10 +349,12 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
     }
   };
 
-  const shouldBlurThumbnail = shouldBlurMediaByDisplayMode(
-    Boolean(quotedPost.isSensitive),
-    effectiveMediaDisplayMode,
-  );
+  const shouldBlurThumbnail = shouldBlurMediaWithSelfLabels({
+    isSensitive: Boolean(quotedPost.isSensitive),
+    selfLabels: quotedPost.selfLabels,
+    mediaDisplayMode: effectiveMediaDisplayMode,
+    labelPreferences: effectiveLabelPreferences,
+  });
 
   const renderQuotedTextAndThumb = () => (
     <div className="flex items-start gap-2.5">
@@ -404,63 +435,101 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
     </div>
   );
 
-  const renderContentBody = () =>
-    quotedWarning ? (
-      <div className="space-y-1.5">
+  const renderContentBody = () => {
+    if (isQuotedHiddenByLabel) {
+      return (
         <div
-          data-testid="quoted-post-cw"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs"
+          data-testid="quoted-post-label-hidden"
+          data-hidden-labels={quotedLabelDisplay.hiddenLabels.join(',')}
+          className="flex items-center gap-2 rounded-lg border border-line-subtle bg-surface-muted/70 px-2.5 py-2 text-xs text-ink-muted"
         >
-          <div className="flex min-w-0 flex-1 items-start gap-1.5">
-            <AlertTriangle
-              aria-hidden="true"
-              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-fg"
-            />
-            <p className="min-w-0 flex-1 line-clamp-2 text-ink-primary">
-              <span className="font-semibold text-warning-fg">内容警告：</span>
-              {quotedWarning}
-            </p>
-          </div>
-          {interactive && (
-            <button
-              type="button"
-              data-testid="quoted-post-cw-toggle"
-              aria-expanded={cwExpanded}
-              aria-label={cwExpanded ? '收起内容警告正文' : '展开内容警告正文'}
-              onClick={(e) => {
-                e.stopPropagation();
-                e.preventDefault();
-                setCwOverride({ key: quotedCwKey, expanded: !cwExpanded });
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.stopPropagation();
-                }
-              }}
-              className="relative z-10 inline-flex shrink-0 items-center gap-1 rounded-full border border-warning-border bg-surface px-2 py-0.5 text-[11px] font-semibold text-ink-primary shadow-sm transition-colors hover:bg-surface-muted focus:outline-none focus:ring-2 focus:ring-accent"
-            >
-              {cwExpanded ? (
-                <>
-                  <EyeOff
-                    aria-hidden="true"
-                    className="h-3 w-3 text-ink-secondary"
-                  />
-                  <span>收起</span>
-                </>
-              ) : (
-                <>
-                  <Eye aria-hidden="true" className="h-3 w-3 text-warning-fg" />
-                  <span>展开</span>
-                </>
-              )}
-            </button>
-          )}
+          <EyeOff aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+          <span className="min-w-0 flex-1">
+            已按你的标签偏好隐藏引用内容（
+            {quotedHiddenLabelsText || '敏感标签'}）
+          </span>
         </div>
-        {cwExpanded && renderQuotedTextAndThumb()}
-      </div>
-    ) : (
-      renderQuotedTextAndThumb()
-    );
+      );
+    }
+
+    if (hasQuotedWarningBanner) {
+      const bannerTitle =
+        hasQuotedSelfLabelWarning && quotedWarning
+          ? '内容标签与警告：'
+          : hasQuotedSelfLabelWarning
+            ? '内容标签警告：'
+            : '内容警告：';
+      const bannerBody =
+        hasQuotedSelfLabelWarning && quotedWarning
+          ? `${quotedWarnedLabelsText} · ${quotedWarning}`
+          : hasQuotedSelfLabelWarning
+            ? `含「${quotedWarnedLabelsText}」内容`
+            : quotedWarning;
+      return (
+        <div className="space-y-1.5">
+          <div
+            data-testid="quoted-post-cw"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs"
+          >
+            <div className="flex min-w-0 flex-1 items-start gap-1.5">
+              <AlertTriangle
+                aria-hidden="true"
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-fg"
+              />
+              <p className="min-w-0 flex-1 line-clamp-2 text-ink-primary">
+                <span className="font-semibold text-warning-fg">
+                  {bannerTitle}
+                </span>
+                {bannerBody}
+              </p>
+            </div>
+            {interactive && (
+              <button
+                type="button"
+                data-testid="quoted-post-cw-toggle"
+                aria-expanded={cwExpanded}
+                aria-label={
+                  cwExpanded ? '收起内容警告正文' : '展开内容警告正文'
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  setCwOverride({ key: quotedCwKey, expanded: !cwExpanded });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.stopPropagation();
+                  }
+                }}
+                className="relative z-10 inline-flex shrink-0 items-center gap-1 rounded-full border border-warning-border bg-surface px-2 py-0.5 text-[11px] font-semibold text-ink-primary shadow-sm transition-colors hover:bg-surface-muted focus:outline-none focus:ring-2 focus:ring-accent"
+              >
+                {cwExpanded ? (
+                  <>
+                    <EyeOff
+                      aria-hidden="true"
+                      className="h-3 w-3 text-ink-secondary"
+                    />
+                    <span>收起</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye
+                      aria-hidden="true"
+                      className="h-3 w-3 text-warning-fg"
+                    />
+                    <span>展开</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+          {cwExpanded && renderQuotedTextAndThumb()}
+        </div>
+      );
+    }
+
+    return renderQuotedTextAndThumb();
+  };
 
   const renderBody = () =>
     hasQuotedMutedWordWarning ? (

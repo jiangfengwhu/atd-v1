@@ -918,7 +918,7 @@ export const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
   panelId,
   labelledById,
 }: ProfileMediaGridTabProps) {
-  const { mediaDisplayMode, alwaysExpandCw } =
+  const { mediaDisplayMode, alwaysExpandCw, labelPreferences } =
     useDisplayPreferences(currentUser);
   const [revealedPostIds, setRevealedPostIds] = React.useState<Set<string>>(
     () => new Set(),
@@ -942,8 +942,9 @@ export const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
   React.useEffect(() => {
     void mediaDisplayMode;
     void alwaysExpandCw;
+    void labelPreferences;
     setRevealedPostIds(new Set());
-  }, [mediaDisplayMode, alwaysExpandCw]);
+  }, [mediaDisplayMode, alwaysExpandCw, labelPreferences]);
 
   const markFailed = React.useCallback((postId: string) => {
     setFailedPostIds((prev) => {
@@ -988,10 +989,12 @@ export const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
               const tile = resolveProfileMediaTile(post, {
                 mediaDisplayMode,
                 alwaysExpandCw,
+                labelPreferences,
               });
               const coverImage = tile.coverImage;
               const isRevealed = revealedPostIds.has(post.id);
-              const isBlurred = tile.isProtected && !isRevealed;
+              const isBlurred =
+                !tile.isHiddenByLabel && tile.isProtected && !isRevealed;
               const hasFailed = failedPostIds.has(post.id);
 
               return (
@@ -1000,9 +1003,23 @@ export const ProfileMediaGridTab = React.memo(function ProfileMediaGridTab({
                   data-testid="profile-media-tile"
                   data-post-id={post.id}
                   data-sensitive-blurred={isBlurred ? 'true' : 'false'}
+                  data-label-hidden={tile.isHiddenByLabel ? 'true' : 'false'}
                   className="group relative aspect-square overflow-hidden rounded-xl border border-line-subtle bg-surface-muted transition hover:border-accent/50 hover:shadow-sm"
                 >
-                  {!coverImage || hasFailed ? (
+                  {tile.isHiddenByLabel ? (
+                    <div
+                      data-testid="profile-media-label-hidden"
+                      className="flex h-full w-full flex-col items-center justify-center gap-2 bg-surface-subtle p-4 text-center text-ink-muted"
+                    >
+                      <EyeOff
+                        className="h-6 w-6 opacity-75"
+                        aria-hidden="true"
+                      />
+                      <span className="line-clamp-2 text-xs font-medium text-ink-secondary">
+                        {tile.warningLabel}
+                      </span>
+                    </div>
+                  ) : !coverImage || hasFailed ? (
                     <div
                       data-testid="profile-media-fallback"
                       className="flex h-full w-full flex-col items-center justify-center gap-2 bg-surface-subtle p-4 text-center text-ink-muted"

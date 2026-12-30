@@ -1,4 +1,9 @@
 import {
+  hasMediaSensitiveSelfLabel,
+  normalizePostSelfLabels,
+  type PostSelfLabel,
+} from '@shared/display-preferences';
+import {
   isDefaultImageFocus,
   normalizeImageFocus,
   type PostImageFocus,
@@ -37,6 +42,7 @@ export interface ComposerSubmitPostItem {
   failedImageUrls: string[];
   cwEnabled: boolean;
   contentWarning: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive: boolean;
   hideLinkPreview?: boolean;
 }
@@ -46,6 +52,7 @@ export interface BuiltComposerPostPayload {
   imageUrl?: string;
   images?: Array<{ url: string; alt?: string; focus?: PostImageFocus }>;
   contentWarning?: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive?: boolean;
   hideLinkPreview?: boolean;
   quotedPostId?: string;
@@ -339,6 +346,9 @@ export function validateAndBuildComposerPayloads(params: {
       });
     }
 
+    const normalizedSelfLabels = normalizePostSelfLabels(postItem.selfLabels);
+    const effectiveSensitive =
+      postItem.isSensitive || hasMediaSensitiveSelfLabel(normalizedSelfLabels);
     payloads.push({
       content: trimmedContent,
       ...(payloadImages.length > 0
@@ -348,7 +358,10 @@ export function validateAndBuildComposerPayloads(params: {
           }
         : {}),
       ...(trimmedCw ? { contentWarning: trimmedCw } : {}),
-      ...(payloadImages.length > 0 && postItem.isSensitive
+      ...(normalizedSelfLabels.length > 0
+        ? { selfLabels: normalizedSelfLabels }
+        : {}),
+      ...(payloadImages.length > 0 && effectiveSensitive
         ? { isSensitive: true }
         : {}),
       ...(postItem.hideLinkPreview ? { hideLinkPreview: true } : {}),
@@ -403,6 +416,7 @@ export async function submitScheduledComposerPost(params: {
       images: singlePayload.images ?? [],
       imageUrl: singlePayload.imageUrl ?? '',
       contentWarning: singlePayload.contentWarning ?? '',
+      selfLabels: singlePayload.selfLabels ?? [],
       isSensitive: Boolean(singlePayload.isSensitive),
       scheduledAt: timeCheck.iso,
       visibility: effectiveVisibility,
