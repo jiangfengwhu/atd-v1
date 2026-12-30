@@ -75,6 +75,7 @@ export interface AuthUser {
   bannerUrl: string;
   links: ProfileLink[];
   dmPolicy?: DmPolicy;
+  dmReadReceipts?: boolean;
   isPrivate?: boolean;
   hideCollections?: boolean;
   noindex?: boolean;

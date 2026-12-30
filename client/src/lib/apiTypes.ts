@@ -6,7 +6,12 @@ import type {
 } from '@shared/accessibility-preferences';
 import type { CommentSortMode } from '@shared/comments';
 import type { MediaDisplayMode } from '@shared/display-preferences';
-import type { DmConversationBox, DmRequestStatus } from '@shared/dm';
+import type {
+  DmConversationBox,
+  DmReplyToStatus,
+  DmReplyToSummary,
+  DmRequestStatus,
+} from '@shared/dm';
 import type { EndorsedAccountItem } from '@shared/endorsed-accounts';
 import type {
   FeaturedTagItem,
@@ -74,6 +79,7 @@ export interface UserProfile {
   bannerUrl?: string;
   links?: ProfileLink[];
   dmPolicy?: DmPolicy;
+  dmReadReceipts?: boolean;
   isPrivate?: boolean;
   hideCollections?: boolean;
   noindex?: boolean;
@@ -1043,6 +1049,8 @@ export interface ConversationItem {
   markedUnreadAt?: string | null;
 }
 
+export type { DmReplyToStatus, DmReplyToSummary };
+
 export interface DirectMessageItem {
   id: string;
   senderId: string;
@@ -1050,6 +1058,8 @@ export interface DirectMessageItem {
   content: string;
   images?: string[];
   sharedPost?: SharedPostSummary | null;
+  replyToMessageId?: string | null;
+  replyTo?: DmReplyToSummary | null;
   recalledAt?: string | null;
   reactions?: DmReactionItem[];
   isRead: boolean;
