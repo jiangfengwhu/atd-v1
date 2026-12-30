@@ -98,6 +98,11 @@ import {
   getAccountMenuItemTestId,
   SHARED_ACCOUNT_MENU_ITEMS,
 } from '@/lib/accountMenu';
+import {
+  dismissSiteAnnouncement,
+  getSiteAnnouncements,
+  type SiteAnnouncementItem,
+} from '@/lib/announcementsApi';
 import { ApiError, subscribeUnauthorized } from '@/lib/apiClient';
 import type {
   AccountSummary,
@@ -218,6 +223,11 @@ import {
   syncSeoHead,
   USER_SEO_PAGE_SIZE,
 } from '@/lib/seo-head';
+import {
+  addGuestDismissedAnnouncementId,
+  filterVisibleAnnouncements,
+  getGuestDismissedAnnouncementIds,
+} from '@/lib/siteAnnouncementStorage';
 import { setUserHoverCardViewer } from '@/lib/userHoverCardCache';
 import { cn } from '@/lib/utils';
 
@@ -257,6 +267,11 @@ const FollowingFeedFilterStatusBar = React.lazy(() =>
 const ActivePrivateListBanner = React.lazy(() =>
   import('@/components/ActivePrivateListBanner').then((m) => ({
     default: m.ActivePrivateListBanner,
+  })),
+);
+const SiteAnnouncementBanner = React.lazy(() =>
+  import('@/components/SiteAnnouncementBanner').then((m) => ({
+    default: m.SiteAnnouncementBanner,
   })),
 );
 const HomePreferredLanguagesNotice = React.lazy(() =>
@@ -330,6 +345,82 @@ export function CommunityPage() {
   );
 
   const [user, setUser] = React.useState<UserProfile | null>(null);
+  const [siteAnnouncements, setSiteAnnouncements] = React.useState<
+    SiteAnnouncementItem[]
+  >([]);
+  const [guestDismissedAnnouncementIds, setGuestDismissedAnnouncementIds] =
+    React.useState<string[]>(() => getGuestDismissedAnnouncementIds());
+  const [dismissingAnnouncementId, setDismissingAnnouncementId] =
+    React.useState<string | null>(null);
+
+  const currentUserId = user?.id ?? null;
+  React.useEffect(() => {
+    let cancelled = false;
+    if (!currentUserId) {
+      setGuestDismissedAnnouncementIds(getGuestDismissedAnnouncementIds());
+    }
+    getSiteAnnouncements()
+      .then((res) => {
+        if (cancelled) return;
+        setSiteAnnouncements(
+          Array.isArray(res.announcements) ? res.announcements : [],
+        );
+      })
+      .catch(() => {
+        // Non-blocking: silently ignore announcement fetch errors so feed never stalls
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUserId]);
+
+  const visibleSiteAnnouncements = React.useMemo(
+    () =>
+      filterVisibleAnnouncements(siteAnnouncements, {
+        isAuthenticated: Boolean(user),
+        guestDismissedIds: guestDismissedAnnouncementIds,
+      }),
+    [guestDismissedAnnouncementIds, siteAnnouncements, user],
+  );
+
+  const handleDismissSiteAnnouncement = React.useCallback(
+    async (announcementId: string) => {
+      if (!announcementId) return;
+      if (!user) {
+        const nextIds = addGuestDismissedAnnouncementId(announcementId);
+        setGuestDismissedAnnouncementIds(nextIds);
+        return;
+      }
+
+      setDismissingAnnouncementId(announcementId);
+      setSiteAnnouncements((prev) =>
+        prev.map((item) =>
+          item.id === announcementId ? { ...item, dismissed: true } : item,
+        ),
+      );
+
+      try {
+        await dismissSiteAnnouncement(announcementId);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          const nextIds = addGuestDismissedAnnouncementId(announcementId);
+          setGuestDismissedAnnouncementIds(nextIds);
+        } else {
+          setSiteAnnouncements((prev) =>
+            prev.map((item) =>
+              item.id === announcementId ? { ...item, dismissed: false } : item,
+            ),
+          );
+          showErrorToast('关闭公告失败，请稍后重试');
+        }
+      } finally {
+        setDismissingAnnouncementId((prev) =>
+          prev === announcementId ? null : prev,
+        );
+      }
+    },
+    [showErrorToast, user],
+  );
   const [myPinnedPostIds, setMyPinnedPostIds] = React.useState<string[]>([]);
   const myPinnedPostIdsRef = React.useRef<string[]>(myPinnedPostIds);
   myPinnedPostIdsRef.current = myPinnedPostIds;
@@ -5872,6 +5963,19 @@ export function CommunityPage() {
                         )}
                       </div>
                     </div>
+
+                    {/* Site-wide Announcements Banner */}
+                    {visibleSiteAnnouncements.length > 0 && (
+                      <React.Suspense fallback={null}>
+                        <SiteAnnouncementBanner
+                          announcements={visibleSiteAnnouncements}
+                          dismissingId={dismissingAnnouncementId}
+                          onDismiss={(announcementId) => {
+                            void handleDismissSiteAnnouncement(announcementId);
+                          }}
+                        />
+                      </React.Suspense>
+                    )}
 
                     {/* Following Feed Active Filter Status Bar */}
                     {!activeListId &&

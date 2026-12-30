@@ -1129,12 +1129,14 @@ export function resolveCommunityPageTitle(options: {
   return null;
 }
 
-export type AdminTab = 'reports' | 'tickets' | 'posts' | 'trends' | 'settings';
+export type AdminTab =
+  'reports' | 'tickets' | 'posts' | 'announcements' | 'trends' | 'settings';
 
 export const ADMIN_TABS: readonly AdminTab[] = [
   'reports',
   'tickets',
   'posts',
+  'announcements',
   'trends',
   'settings',
 ] as const;

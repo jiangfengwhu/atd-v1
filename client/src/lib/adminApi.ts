@@ -1,3 +1,7 @@
+import type {
+  SiteAnnouncementStatus,
+  SiteAnnouncementTone,
+} from '@shared/site-announcements';
 import { requestJson, UPLOAD_REQUEST_TIMEOUT_MS } from '@/lib/apiClient';
 import type {
   CommentItem,
@@ -141,6 +145,38 @@ export interface AdminFeedbackTicketItem extends FeedbackTicketSummary {
     nickname: string;
     email: string;
   };
+}
+
+export interface AdminSiteAnnouncementItem {
+  id: string;
+  title: string;
+  content: string;
+  tone: SiteAnnouncementTone;
+  startsAt: string | null;
+  endsAt: string | null;
+  isPublished: boolean;
+  status: SiteAnnouncementStatus;
+  dismissalsCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminSiteAnnouncementCounts {
+  all: number;
+  active: number;
+  scheduled: number;
+  expired: number;
+  draft: number;
+}
+
+export interface AdminSiteAnnouncementPayload {
+  title?: string;
+  content: string;
+  tone?: SiteAnnouncementTone;
+  startsAt?: string | null;
+  endsAt?: string | null;
+  isPublished?: boolean;
+  resetDismissals?: boolean;
 }
 
 export const adminMe = () =>
@@ -313,4 +349,42 @@ export const adminApi = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
+
+  adminListAnnouncements: (status?: 'all' | SiteAnnouncementStatus) => {
+    const qs =
+      status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : '';
+    return requestJson<{
+      announcements: AdminSiteAnnouncementItem[];
+      counts: AdminSiteAnnouncementCounts;
+    }>(`/api/admin/announcements${qs}`);
+  },
+
+  adminCreateAnnouncement: (payload: AdminSiteAnnouncementPayload) =>
+    requestJson<{
+      ok: true;
+      announcement: AdminSiteAnnouncementItem;
+    }>('/api/admin/announcements', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminUpdateAnnouncement: (
+    id: string,
+    payload: AdminSiteAnnouncementPayload,
+  ) =>
+    requestJson<{
+      ok: true;
+      announcement: AdminSiteAnnouncementItem;
+    }>(`/api/admin/announcements/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  adminDeleteAnnouncement: (id: string) =>
+    requestJson<{ ok: true }>(
+      `/api/admin/announcements/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
 };
