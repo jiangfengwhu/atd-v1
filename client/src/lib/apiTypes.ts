@@ -100,6 +100,7 @@ export interface UserProfile {
   isOfficial?: boolean;
   officialBadge?: string;
   isBot?: boolean;
+  loginAlertNewDeviceEmail?: boolean;
   pinnedPostIds?: string[];
   createdAt?: string;
 }
@@ -129,6 +130,40 @@ export interface ActiveSessionItem {
   lastActiveAt: string;
   expiresAt: string;
   isCurrent: boolean;
+}
+
+export type LoginAuthMethod = 'email_otp' | 'totp' | 'recovery_code';
+
+export type LoginHistoryStatus =
+  'active' | 'logged_out' | 'revoked' | 'expired';
+
+export type LoginAlertEmailStatus =
+  | 'not_needed'
+  | 'skipped_disabled'
+  | 'skipped_unconfigured'
+  | 'pending'
+  | 'sent'
+  | 'failed';
+
+export interface LoginHistoryItem {
+  id: string;
+  sessionId: string | null;
+  deviceLabel: string;
+  clientType: SessionClientType;
+  authMethod: LoginAuthMethod;
+  isNewDevice: boolean;
+  status: LoginHistoryStatus;
+  isCurrent: boolean;
+  alertEmailStatus: LoginAlertEmailStatus;
+  alertEmailSentAt: string | null;
+  endedAt: string | null;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface LoginHistoryResponse {
+  loginAlertNewDeviceEmail: boolean;
+  history: LoginHistoryItem[];
 }
 
 export interface OtpSendResponse {

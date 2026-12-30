@@ -21,12 +21,21 @@ import type {
 import {
   buildDeleteUserAccountStatements,
   hashEmailOtpCode,
+  LOGIN_HISTORY_LIST_LIMIT,
+  LOGIN_HISTORY_RETENTION_MS,
+  type LoginAlertEmailStatus,
+  type LoginAuthMethod,
+  normalizeLoginAlertEmailStatus,
+  normalizeLoginAuthMethod,
   OTP_COOLDOWN_MS,
   OTP_MAX_ATTEMPTS,
   OTP_TTL_MS,
   type OtpPurpose,
   parseSessionDeviceMeta,
+  pruneUserLoginHistory,
+  resolveLoginHistoryEffectiveStatus,
   type SessionClientType,
+  sendNewDeviceLoginAlertEmail,
   shouldTouchSessionActivity,
   verifyScopedOtp,
 } from '../lib/account-security';
@@ -106,6 +115,7 @@ export function getSessionModerationListGate(
 
 const AUTH_USER_SELECT_COLUMNS = `u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
   COALESCE(u.is_bot, 0) AS is_bot,
+  COALESCE(u.login_alert_new_device_email, 1) AS login_alert_new_device_email,
   COALESCE(u.is_private, 0) AS is_private,
   COALESCE(u.hide_collections, 0) AS hide_collections,
   COALESCE(u.noindex, 0) AS noindex,
@@ -155,6 +165,7 @@ interface UserRow {
   links_json?: string | null;
   dm_policy?: string | null;
   is_bot?: number | null;
+  login_alert_new_device_email?: number | null;
   is_private?: number | null;
   hide_collections?: number | null;
   noindex?: number | null;
@@ -201,6 +212,23 @@ interface ActiveSessionRow {
   expires_at: string;
 }
 
+interface LoginHistoryRow {
+  id: string;
+  session_id: string | null;
+  device_label: string;
+  client_type: string;
+  auth_method: string;
+  is_new_device: number;
+  status: string;
+  alert_email_status: string;
+  alert_email_sent_at: string | null;
+  ended_at: string | null;
+  expires_at: string;
+  created_at: string;
+  active_session_token_hash: string | null;
+  active_session_expires_at: string | null;
+}
+
 interface VaultEntry {
   user: AuthUser;
   token: string;
@@ -220,6 +248,11 @@ function mapUserRow(row: UserRow): AuthUser {
     links: parseProfileLinksJson(row.links_json),
     dmPolicy: normalizeDmPolicy(row.dm_policy),
     isBot: Boolean(row.is_bot),
+    loginAlertNewDeviceEmail:
+      row.login_alert_new_device_email === undefined ||
+      row.login_alert_new_device_email === null
+        ? true
+        : Number(row.login_alert_new_device_email) !== 0,
     isPrivate: Boolean(row.is_private),
     hideCollections: Boolean(row.hide_collections),
     noindex: Boolean(row.noindex),
@@ -267,6 +300,7 @@ function serializeAuthUser(
     links: merged.links,
     dmPolicy: merged.dmPolicy ?? 'everyone',
     isBot: Boolean(merged.isBot),
+    loginAlertNewDeviceEmail: merged.loginAlertNewDeviceEmail !== false,
     isPrivate: Boolean(merged.isPrivate),
     hideCollections: Boolean(merged.hideCollections),
     noindex: Boolean(merged.noindex),
@@ -1282,26 +1316,59 @@ async function issueLoginSessionResponse(
   options: {
     isNewUser: boolean;
     reactivated: boolean;
+    authMethod: LoginAuthMethod;
     usedRecoveryCode?: boolean;
     recoveryCodesRemaining?: number;
   },
 ) {
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
   const existingVault = await resolveVaultAccounts(c);
 
+  const sessionId = crypto.randomUUID();
+  const historyId = crypto.randomUUID();
   const rawToken = randomTokenHex(32);
   const tokenHash = await sha256Hex(rawToken);
   const sessionExpiresAt = new Date(
-    Date.now() + USER_SESSION_TTL_SECONDS * 1000,
+    nowMs + USER_SESSION_TTL_SECONDS * 1000,
   ).toISOString();
   const deviceMeta = parseSessionDeviceMeta(c.req.header('user-agent'));
 
-  await c.env.DB.prepare(
-    `INSERT INTO sessions (id, user_id, token_hash, device_label, client_type, last_active_at, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(
-      crypto.randomUUID(),
+  // Detect new device against recent 90-day login history (exempt first-time registration)
+  let isNewDevice = false;
+  if (!options.isNewUser) {
+    const cutoffIso = new Date(
+      nowMs - LOGIN_HISTORY_RETENTION_MS,
+    ).toISOString();
+    const knownDevice = await c.env.DB.prepare(
+      `SELECT 1 AS matched
+       FROM user_login_history
+       WHERE user_id = ? AND device_label = ? AND created_at >= ?
+       LIMIT 1`,
+    )
+      .bind(user.id, deviceMeta.deviceLabel, cutoffIso)
+      .first<{ matched: number }>();
+    isNewDevice = !knownDevice;
+  }
+
+  const alertEnabled =
+    user.login_alert_new_device_email === undefined ||
+    user.login_alert_new_device_email === null
+      ? true
+      : Number(user.login_alert_new_device_email) !== 0;
+
+  const initialAlertEmailStatus: LoginAlertEmailStatus = !isNewDevice
+    ? 'not_needed'
+    : !alertEnabled
+      ? 'skipped_disabled'
+      : 'pending';
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO sessions (id, user_id, token_hash, device_label, client_type, last_active_at, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      sessionId,
       user.id,
       tokenHash,
       deviceMeta.deviceLabel,
@@ -1309,8 +1376,26 @@ async function issueLoginSessionResponse(
       nowIso,
       sessionExpiresAt,
       nowIso,
-    )
-    .run();
+    ),
+    c.env.DB.prepare(
+      `INSERT INTO user_login_history (
+         id, user_id, session_id, device_label, client_type, auth_method,
+         is_new_device, status, alert_email_status, expires_at, created_at
+       )
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+    ).bind(
+      historyId,
+      user.id,
+      sessionId,
+      deviceMeta.deviceLabel,
+      deviceMeta.clientType,
+      options.authMethod,
+      isNewDevice ? 1 : 0,
+      initialAlertEmailStatus,
+      sessionExpiresAt,
+      nowIso,
+    ),
+  ]);
 
   // Deduplicate same-user tokens and enforce max 5 accounts in vault
   const replacedEntries = existingVault.entries.filter(
@@ -1327,12 +1412,61 @@ async function issueLoginSessionResponse(
   );
   if (hashesToRevoke.length > 0) {
     const placeholders = hashesToRevoke.map(() => '?').join(', ');
-    await c.env.DB.prepare(
-      `DELETE FROM sessions WHERE token_hash IN (${placeholders})`,
-    )
-      .bind(...hashesToRevoke)
-      .run();
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE user_login_history
+         SET status = 'logged_out', ended_at = ?
+         WHERE status = 'active'
+           AND session_id IN (SELECT id FROM sessions WHERE token_hash IN (${placeholders}))`,
+      ).bind(nowIso, ...hashesToRevoke),
+      c.env.DB.prepare(
+        `DELETE FROM sessions WHERE token_hash IN (${placeholders})`,
+      ).bind(...hashesToRevoke),
+    ]);
   }
+
+  let securityUrl = '/settings';
+  try {
+    securityUrl = `${new URL(c.req.url).origin}/settings`;
+  } catch {
+    securityUrl = '/settings';
+  }
+
+  runInBackground(
+    c,
+    async () => {
+      if (isNewDevice && alertEnabled) {
+        const config = await ensureAdminConfig(
+          c.env.DB,
+          c.env.ADMIN_INITIAL_PASSWORD,
+        );
+        const resendApiKey =
+          config.resend_api_key.trim() || (c.env.RESEND_API_KEY ?? '').trim();
+        const fromEmail =
+          config.resend_from_email.trim() ||
+          (c.env.RESEND_FROM_EMAIL ?? '').trim() ||
+          'onboarding@resend.dev';
+        const siteName = config.site_name.trim() || 'dev社区';
+
+        await sendNewDeviceLoginAlertEmail({
+          db: c.env.DB,
+          historyId,
+          toEmail: user.email,
+          resendApiKey,
+          fromEmail,
+          siteName,
+          nickname: user.nickname,
+          deviceLabel: deviceMeta.deviceLabel,
+          authMethod: options.authMethod,
+          loginAtIso: nowIso,
+          securityUrl,
+        });
+      }
+
+      await pruneUserLoginHistory(c.env.DB, user.id, nowMs);
+    },
+    'new-device-login-alert',
+  );
 
   const nextVaultTokens = [rawToken, ...finalKeptEntries.map((e) => e.token)];
   setUserSessionCookies(c, rawToken, nextVaultTokens);
@@ -1459,6 +1593,7 @@ authRoutes.post('/verify-code', async (c) => {
       banner_url: '',
       links_json: '[]',
       dm_policy: 'everyone',
+      login_alert_new_device_email: 1,
       is_private: 0,
       post_subscription_policy: 'followers',
       require_alt_text: 0,
@@ -1504,6 +1639,7 @@ authRoutes.post('/verify-code', async (c) => {
   return issueLoginSessionResponse(c, user, {
     isNewUser,
     reactivated,
+    authMethod: 'email_otp',
   });
 });
 
@@ -1664,6 +1800,8 @@ authRoutes.post('/verify-2fa', async (c) => {
   return issueLoginSessionResponse(c, user, {
     isNewUser: false,
     reactivated,
+    authMethod:
+      verifyResult.method === 'recovery_code' ? 'recovery_code' : 'totp',
     usedRecoveryCode: verifyResult.method === 'recovery_code',
     recoveryCodesRemaining: verifyResult.recoveryCodesRemaining,
   });
@@ -1740,6 +1878,7 @@ authRoutes.post('/logout', async (c) => {
   const { activeUserId, activeTokenHash, entries } =
     await resolveVaultAccounts(c);
   const secure = isHttpsRequest(c.req.url, c.req.raw.headers);
+  const nowIso = new Date().toISOString();
 
   if (logoutAll) {
     const hashesToDelete = Array.from(
@@ -1750,11 +1889,17 @@ authRoutes.post('/logout', async (c) => {
     );
     if (hashesToDelete.length > 0) {
       const placeholders = hashesToDelete.map(() => '?').join(', ');
-      await c.env.DB.prepare(
-        `DELETE FROM sessions WHERE token_hash IN (${placeholders})`,
-      )
-        .bind(...hashesToDelete)
-        .run();
+      await c.env.DB.batch([
+        c.env.DB.prepare(
+          `UPDATE user_login_history
+           SET status = 'logged_out', ended_at = ?
+           WHERE status = 'active'
+             AND session_id IN (SELECT id FROM sessions WHERE token_hash IN (${placeholders}))`,
+        ).bind(nowIso, ...hashesToDelete),
+        c.env.DB.prepare(
+          `DELETE FROM sessions WHERE token_hash IN (${placeholders})`,
+        ).bind(...hashesToDelete),
+      ]);
     }
     clearUserSessionCookies(c, secure);
     return c.json({ ok: true, activeUser: null, accounts: [] });
@@ -1766,9 +1911,17 @@ authRoutes.post('/logout', async (c) => {
       return c.json({ error: '无权退出未在当前浏览器登录的账号' }, 403);
     }
 
-    await c.env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?')
-      .bind(targetEntry.tokenHash)
-      .run();
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE user_login_history
+         SET status = 'logged_out', ended_at = ?
+         WHERE status = 'active'
+           AND session_id IN (SELECT id FROM sessions WHERE token_hash = ?)`,
+      ).bind(nowIso, targetEntry.tokenHash),
+      c.env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(
+        targetEntry.tokenHash,
+      ),
+    ]);
 
     const remaining = entries.filter((e) => e.user.id !== requestedUserId);
     const nextActive =
@@ -1792,11 +1945,17 @@ authRoutes.post('/logout', async (c) => {
   );
   if (hashesToDelete.length > 0) {
     const placeholders = hashesToDelete.map(() => '?').join(', ');
-    await c.env.DB.prepare(
-      `DELETE FROM sessions WHERE token_hash IN (${placeholders})`,
-    )
-      .bind(...hashesToDelete)
-      .run();
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE user_login_history
+         SET status = 'logged_out', ended_at = ?
+         WHERE status = 'active'
+           AND session_id IN (SELECT id FROM sessions WHERE token_hash IN (${placeholders}))`,
+      ).bind(nowIso, ...hashesToDelete),
+      c.env.DB.prepare(
+        `DELETE FROM sessions WHERE token_hash IN (${placeholders})`,
+      ).bind(...hashesToDelete),
+    ]);
   }
 
   const remaining = activeUserId
@@ -2284,9 +2443,18 @@ authRoutes.delete('/sessions/:sessionId', async (c) => {
     return c.json({ error: '当前设备会话请通过「退出当前账号」操作结束' }, 400);
   }
 
-  await c.env.DB.prepare('DELETE FROM sessions WHERE id = ? AND user_id = ?')
-    .bind(sessionId, user.id)
-    .run();
+  const nowIso = new Date().toISOString();
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE user_login_history
+       SET status = 'revoked', ended_at = ?
+       WHERE user_id = ? AND session_id = ? AND status = 'active'`,
+    ).bind(nowIso, user.id, sessionId),
+    c.env.DB.prepare('DELETE FROM sessions WHERE id = ? AND user_id = ?').bind(
+      sessionId,
+      user.id,
+    ),
+  ]);
 
   return c.json({ ok: true, revokedSessionId: sessionId });
 });
@@ -2302,15 +2470,128 @@ authRoutes.post('/sessions/revoke-others', async (c) => {
     return c.json({ error: '请先登录' }, 401);
   }
 
-  const res = await c.env.DB.prepare(
-    'DELETE FROM sessions WHERE user_id = ? AND token_hash != ?',
+  const nowIso = new Date().toISOString();
+  const [, res] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE user_login_history
+       SET status = 'revoked', ended_at = ?
+       WHERE user_id = ? AND status = 'active'
+         AND session_id IN (
+           SELECT id FROM sessions WHERE user_id = ? AND token_hash != ?
+         )`,
+    ).bind(nowIso, user.id, user.id, currentTokenHash),
+    c.env.DB.prepare(
+      'DELETE FROM sessions WHERE user_id = ? AND token_hash != ?',
+    ).bind(user.id, currentTokenHash),
+  ]);
+
+  return c.json({
+    ok: true,
+    revokedCount: Number(res?.meta?.changes ?? 0),
+  });
+});
+
+// --- Account Security Center: Login history & new-device alert preferences ---
+
+authRoutes.get('/login-history', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+  const currentToken = getCookie(c, USER_SESSION_COOKIE);
+  const currentTokenHash = currentToken ? await sha256Hex(currentToken) : null;
+  const nowMs = Date.now();
+
+  const rows = await c.env.DB.prepare(
+    `SELECT h.id,
+            h.session_id,
+            COALESCE(NULLIF(h.device_label, ''), '未知设备') AS device_label,
+            COALESCE(NULLIF(h.client_type, ''), 'web') AS client_type,
+            COALESCE(NULLIF(h.auth_method, ''), 'email_otp') AS auth_method,
+            COALESCE(h.is_new_device, 0) AS is_new_device,
+            COALESCE(NULLIF(h.status, ''), 'active') AS status,
+            COALESCE(NULLIF(h.alert_email_status, ''), 'not_needed') AS alert_email_status,
+            h.alert_email_sent_at,
+            h.ended_at,
+            h.expires_at,
+            h.created_at,
+            s.token_hash AS active_session_token_hash,
+            s.expires_at AS active_session_expires_at
+     FROM user_login_history h
+     LEFT JOIN sessions s ON s.id = h.session_id AND s.user_id = h.user_id
+     WHERE h.user_id = ?
+     ORDER BY h.created_at DESC, h.id DESC
+     LIMIT ?`,
   )
-    .bind(user.id, currentTokenHash)
+    .bind(user.id, LOGIN_HISTORY_LIST_LIMIT)
+    .all<LoginHistoryRow>();
+
+  const history = (rows.results ?? []).map((row) => {
+    const effectiveStatus = resolveLoginHistoryEffectiveStatus(
+      {
+        status: row.status,
+        expires_at: row.expires_at,
+        active_session_exists: Boolean(row.active_session_token_hash),
+        active_session_expires_at: row.active_session_expires_at,
+      },
+      nowMs,
+    );
+    const isCurrent = Boolean(
+      effectiveStatus === 'active' &&
+        currentTokenHash &&
+        row.active_session_token_hash === currentTokenHash,
+    );
+    return {
+      id: row.id,
+      sessionId: row.session_id,
+      deviceLabel: row.device_label || '未知设备',
+      clientType: (row.client_type || 'web') as SessionClientType,
+      authMethod: normalizeLoginAuthMethod(row.auth_method),
+      isNewDevice: Number(row.is_new_device) === 1,
+      status: effectiveStatus,
+      isCurrent,
+      alertEmailStatus: normalizeLoginAlertEmailStatus(row.alert_email_status),
+      alertEmailSentAt: row.alert_email_sent_at,
+      endedAt: row.ended_at,
+      expiresAt: row.expires_at,
+      createdAt: row.created_at,
+    };
+  });
+
+  return c.json({
+    loginAlertNewDeviceEmail: user.loginAlertNewDeviceEmail !== false,
+    history,
+  });
+});
+
+authRoutes.patch('/security/preferences', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+  const body = await c.req
+    .json<{ loginAlertNewDeviceEmail?: unknown }>()
+    .catch(() => null);
+  if (typeof body?.loginAlertNewDeviceEmail !== 'boolean') {
+    return c.json(
+      { error: '请提供有效的新设备登录邮件提醒开关状态（布尔值）' },
+      400,
+    );
+  }
+
+  const enabled = body.loginAlertNewDeviceEmail;
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `UPDATE users
+     SET login_alert_new_device_email = ?, updated_at = ?
+     WHERE id = ?`,
+  )
+    .bind(enabled ? 1 : 0, nowIso, user.id)
     .run();
 
   return c.json({
     ok: true,
-    revokedCount: Number(res.meta.changes ?? 0),
+    loginAlertNewDeviceEmail: enabled,
   });
 });
 
@@ -2717,13 +2998,21 @@ authRoutes.post('/email/confirm', async (c) => {
   const currentTokenHash = currentToken ? await sha256Hex(currentToken) : '';
   const oldEmail = user.email.trim().toLowerCase();
 
-  const [, , revokeRes] = await c.env.DB.batch([
+  const [, , , revokeRes] = await c.env.DB.batch([
     c.env.DB.prepare(
       'UPDATE users SET email = ?, updated_at = ? WHERE id = ?',
     ).bind(newEmail, nowIso, user.id),
     c.env.DB.prepare(
       'DELETE FROM email_otps WHERE (user_id = ? OR LOWER(email) = ?) AND consumed = 0',
     ).bind(user.id, oldEmail),
+    c.env.DB.prepare(
+      `UPDATE user_login_history
+       SET status = 'revoked', ended_at = ?
+       WHERE user_id = ? AND status = 'active'
+         AND session_id IN (
+           SELECT id FROM sessions WHERE user_id = ? AND token_hash != ?
+         )`,
+    ).bind(nowIso, user.id, user.id, currentTokenHash),
     c.env.DB.prepare(
       'DELETE FROM sessions WHERE user_id = ? AND token_hash != ?',
     ).bind(user.id, currentTokenHash),
@@ -2755,6 +3044,11 @@ authRoutes.post('/deactivate', async (c) => {
        SET status = 'deactivated', deactivated_at = ?, updated_at = ?
        WHERE id = ?`,
     ).bind(nowIso, nowIso, user.id),
+    c.env.DB.prepare(
+      `UPDATE user_login_history
+       SET status = 'revoked', ended_at = ?
+       WHERE user_id = ? AND status = 'active'`,
+    ).bind(nowIso, user.id),
     c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
   ]);
 });

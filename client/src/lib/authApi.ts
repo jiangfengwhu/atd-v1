@@ -4,6 +4,7 @@ import type {
   AccountSummary,
   ActiveSessionItem,
   AuthVerifySuccessResponse,
+  LoginHistoryResponse,
   OtpSendResponse,
   RecoveryCodesRegenerateResponse,
   TotpDisableResponse,
@@ -119,6 +120,20 @@ export const revokeOtherSessions = () =>
   requestJson<{ ok: true; revokedCount: number }>(
     '/api/auth/sessions/revoke-others',
     { method: 'POST' },
+  );
+
+export const listLoginHistory = () =>
+  requestJson<LoginHistoryResponse>('/api/auth/login-history');
+
+export const updateSecurityPreferences = (payload: {
+  loginAlertNewDeviceEmail: boolean;
+}) =>
+  requestJson<{ ok: true; loginAlertNewDeviceEmail: boolean }>(
+    '/api/auth/security/preferences',
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
   );
 
 export const sendChangeEmailCurrentCode = () =>

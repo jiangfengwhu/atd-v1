@@ -101,6 +101,7 @@ export interface AuthUser {
   isOfficial?: boolean;
   officialBadge?: string;
   isBot?: boolean;
+  loginAlertNewDeviceEmail?: boolean;
   pinnedPostIds?: string[];
   createdAt: string;
 }
