@@ -6,6 +6,19 @@ import { constantTimeEqual, sha256Hex } from './crypto';
 
 export type SessionClientType = 'desktop' | 'mobile' | 'tablet' | 'web';
 
+export type LoginAuthMethod = 'email_otp' | 'totp' | 'recovery_code';
+
+export type LoginHistoryStatus =
+  'active' | 'logged_out' | 'revoked' | 'expired';
+
+export type LoginAlertEmailStatus =
+  | 'not_needed'
+  | 'skipped_disabled'
+  | 'skipped_unconfigured'
+  | 'pending'
+  | 'sent'
+  | 'failed';
+
 export type OtpPurpose =
   'login' | 'change_email_current' | 'change_email_new' | 'delete_account';
 
@@ -13,6 +26,12 @@ export const OTP_TTL_MS = 10 * 60 * 1000;
 export const OTP_COOLDOWN_MS = 60 * 1000;
 export const OTP_MAX_ATTEMPTS = 5;
 export const SESSION_ACTIVITY_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
+export const LOGIN_HISTORY_RETENTION_DAYS = 90;
+export const LOGIN_HISTORY_RETENTION_MS =
+  LOGIN_HISTORY_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+export const LOGIN_HISTORY_MAX_ENTRIES_PER_USER = 200;
+export const LOGIN_HISTORY_LIST_LIMIT = 30;
+export const NEW_DEVICE_ALERT_EMAIL_TIMEOUT_MS = 8000;
 
 export interface ParsedSessionDeviceMeta {
   deviceLabel: string;
@@ -284,8 +303,9 @@ export function buildDeleteUserAccountStatements(
   const normalizedEmail = email.trim().toLowerCase();
 
   return [
-    // 1. Revoke all sessions, OTPs, and 2FA factors/challenges
+    // 1. Revoke all sessions, login history, OTPs, and 2FA factors/challenges
     db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM user_login_history WHERE user_id = ?').bind(userId),
     db
       .prepare('DELETE FROM email_otps WHERE user_id = ? OR LOWER(email) = ?')
       .bind(userId, normalizedEmail),
@@ -699,4 +719,287 @@ export function buildDeleteUserAccountStatements(
     db.prepare('DELETE FROM user_profiles WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM users WHERE id = ?').bind(userId),
   ];
+}
+
+function escapeEmailHtml(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function normalizeLoginAuthMethod(
+  value: string | null | undefined,
+): LoginAuthMethod {
+  if (value === 'totp' || value === 'recovery_code') {
+    return value;
+  }
+  return 'email_otp';
+}
+
+export function formatLoginAuthMethodLabel(method: LoginAuthMethod): string {
+  switch (method) {
+    case 'totp':
+      return '双重验证（动态口令）';
+    case 'recovery_code':
+      return '双重验证（备用恢复码）';
+    default:
+      return '邮箱验证码';
+  }
+}
+
+export function normalizeLoginAlertEmailStatus(
+  value: string | null | undefined,
+): LoginAlertEmailStatus {
+  switch (value) {
+    case 'skipped_disabled':
+    case 'skipped_unconfigured':
+    case 'pending':
+    case 'sent':
+    case 'failed':
+      return value;
+    default:
+      return 'not_needed';
+  }
+}
+
+/**
+ * Compute the effective status of a login history record, taking session
+ * expiration and live session existence into account without mutating active
+ * session queries.
+ */
+export function resolveLoginHistoryEffectiveStatus(
+  row: {
+    status: string | null | undefined;
+    expires_at: string;
+    active_session_exists?: number | boolean | null;
+    active_session_expires_at?: string | null;
+  },
+  nowMs: number = Date.now(),
+): LoginHistoryStatus {
+  if (row.status === 'logged_out') return 'logged_out';
+  if (row.status === 'revoked') return 'revoked';
+  if (row.status === 'expired') return 'expired';
+
+  const expiresMs = new Date(row.expires_at).getTime();
+  if (Number.isFinite(expiresMs) && expiresMs <= nowMs) {
+    return 'expired';
+  }
+
+  if (row.active_session_exists !== undefined) {
+    const exists = Boolean(row.active_session_exists);
+    if (!exists) {
+      return 'expired';
+    }
+    if (row.active_session_expires_at) {
+      const sessionExpiresMs = new Date(
+        row.active_session_expires_at,
+      ).getTime();
+      if (Number.isFinite(sessionExpiresMs) && sessionExpiresMs <= nowMs) {
+        return 'expired';
+      }
+    }
+  }
+
+  return 'active';
+}
+
+function formatLoginAlertTimestamp(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  try {
+    return `${date.toLocaleString('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    })} (UTC+8)`;
+  } catch {
+    return iso;
+  }
+}
+
+/**
+ * Build privacy-minimized Chinese new-device login alert email copy.
+ * Only includes desensitized device summary (browser · OS), auth method, and
+ * login time — never raw IP addresses or full User-Agent strings.
+ */
+export function buildNewDeviceLoginAlertEmail(params: {
+  siteName: string;
+  nickname: string;
+  deviceLabel: string;
+  authMethod: LoginAuthMethod;
+  loginAtIso: string;
+  securityUrl: string;
+}): { subject: string; html: string } {
+  const siteName = params.siteName.trim() || 'dev社区';
+  const nickname = params.nickname.trim() || '你';
+  const deviceLabel = params.deviceLabel.trim() || '未知设备';
+  const authMethodLabel = formatLoginAuthMethodLabel(params.authMethod);
+  const formattedTime = formatLoginAlertTimestamp(params.loginAtIso);
+  const subject = `${siteName} 新设备登录安全提醒：${deviceLabel}`;
+  const html = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:520px;margin:0 auto;padding:32px 24px;background:#faf8f5;border-radius:16px;color:#18181b;">
+      <h2 style="margin:0 0 12px;font-size:20px;">${escapeEmailHtml(siteName)} · 新设备登录提醒</h2>
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#3f3f46;">
+        你好，${escapeEmailHtml(nickname)}：你的账号刚刚在一台近 90 天未登录过的新设备上完成了登录。
+      </p>
+      <div style="background:#ffffff;border:1px solid #e4e4e7;border-radius:12px;padding:16px 18px;margin:0 0 18px;">
+        <p style="margin:0 0 8px;font-size:13px;color:#52525b;"><strong>设备摘要：</strong>${escapeEmailHtml(deviceLabel)}</p>
+        <p style="margin:0 0 8px;font-size:13px;color:#52525b;"><strong>登录方式：</strong>${escapeEmailHtml(authMethodLabel)}</p>
+        <p style="margin:0;font-size:13px;color:#52525b;"><strong>登录时间：</strong>${escapeEmailHtml(formattedTime)}</p>
+      </div>
+      <p style="margin:0 0 16px;font-size:13px;line-height:1.6;color:#52525b;">
+        如果这是你本人的正常操作，可以忽略此邮件。如非本人登录，请立即前往账号安全中心的「活跃设备」下线异常设备，并建议开启双重验证（2FA）。
+      </p>
+      <p style="margin:0 0 18px;">
+        <a href="${escapeEmailHtml(params.securityUrl)}" style="display:inline-block;padding:10px 18px;border-radius:999px;background:#18181b;color:#ffffff;text-decoration:none;font-size:13px;font-weight:600;">
+          前往账号安全中心核查设备
+        </a>
+      </p>
+      <p style="margin:0;font-size:12px;color:#a1a1aa;">
+        为保护隐私，本邮件仅记录脱敏后的浏览器与系统摘要，不包含原始 IP 地址或完整 User-Agent。你也可以在账号安全中心随时关闭新设备登录邮件提醒。
+      </p>
+    </div>
+  `;
+  return { subject, html };
+}
+
+/**
+ * Send a new-device login alert email through Resend with timeout and full
+ * fault isolation, persisting the delivery outcome back to `user_login_history`.
+ */
+export async function sendNewDeviceLoginAlertEmail(params: {
+  db: D1Database;
+  historyId: string;
+  toEmail: string;
+  resendApiKey: string;
+  fromEmail: string;
+  siteName: string;
+  nickname: string;
+  deviceLabel: string;
+  authMethod: LoginAuthMethod;
+  loginAtIso: string;
+  securityUrl: string;
+  timeoutMs?: number;
+}): Promise<LoginAlertEmailStatus> {
+  const apiKey = params.resendApiKey.trim();
+  if (!apiKey) {
+    await params.db
+      .prepare(
+        `UPDATE user_login_history
+         SET alert_email_status = 'skipped_unconfigured'
+         WHERE id = ?`,
+      )
+      .bind(params.historyId)
+      .run()
+      .catch(() => {});
+    return 'skipped_unconfigured';
+  }
+
+  const { subject, html } = buildNewDeviceLoginAlertEmail({
+    siteName: params.siteName,
+    nickname: params.nickname,
+    deviceLabel: params.deviceLabel,
+    authMethod: params.authMethod,
+    loginAtIso: params.loginAtIso,
+    securityUrl: params.securityUrl,
+  });
+
+  const controller = new AbortController();
+  const timeoutMs = params.timeoutMs ?? NEW_DEVICE_ALERT_EMAIL_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const resendRes = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: params.fromEmail,
+        to: [params.toEmail],
+        subject,
+        html,
+      }),
+      signal: controller.signal,
+    });
+
+    if (!resendRes.ok) {
+      await params.db
+        .prepare(
+          `UPDATE user_login_history
+           SET alert_email_status = 'failed'
+           WHERE id = ?`,
+        )
+        .bind(params.historyId)
+        .run()
+        .catch(() => {});
+      return 'failed';
+    }
+
+    const sentAtIso = new Date().toISOString();
+    await params.db
+      .prepare(
+        `UPDATE user_login_history
+         SET alert_email_status = 'sent', alert_email_sent_at = ?
+         WHERE id = ?`,
+      )
+      .bind(sentAtIso, params.historyId)
+      .run()
+      .catch(() => {});
+    return 'sent';
+  } catch {
+    await params.db
+      .prepare(
+        `UPDATE user_login_history
+         SET alert_email_status = 'failed'
+         WHERE id = ?`,
+      )
+      .bind(params.historyId)
+      .run()
+      .catch(() => {});
+    return 'failed';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Bound D1 storage growth by pruning login history entries older than 90 days
+ * and capping retained entries per user.
+ */
+export async function pruneUserLoginHistory(
+  db: D1Database,
+  userId: string,
+  nowMs: number = Date.now(),
+): Promise<void> {
+  const cutoffIso = new Date(nowMs - LOGIN_HISTORY_RETENTION_MS).toISOString();
+  await db.batch([
+    db
+      .prepare(
+        `DELETE FROM user_login_history
+         WHERE user_id = ? AND created_at < ?`,
+      )
+      .bind(userId, cutoffIso),
+    db
+      .prepare(
+        `DELETE FROM user_login_history
+         WHERE user_id = ?
+           AND id NOT IN (
+             SELECT id FROM user_login_history
+             WHERE user_id = ?
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?
+           )`,
+      )
+      .bind(userId, userId, LOGIN_HISTORY_MAX_ENTRIES_PER_USER),
+  ]);
 }
