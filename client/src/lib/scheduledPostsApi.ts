@@ -6,6 +6,7 @@ import type {
   PostVisibility,
   QuotePolicy,
   ReplyPolicy,
+  ReplyRule,
   ScheduledPostItem,
   ScheduledPostsListResponse,
 } from '@/lib/apiTypes';
@@ -35,6 +36,7 @@ export const createScheduledPost = (payload: {
   isSensitive?: boolean;
   quotedPostId?: string;
   replyPolicy?: ReplyPolicy;
+  replyRules?: ReplyRule[] | null;
   quotePolicy?: QuotePolicy;
   visibility?: PostVisibility;
   language?: PostLanguageCode | null;
@@ -60,6 +62,7 @@ export const updateScheduledPost = (
     isSensitive?: boolean;
     quotedPostId?: string | null;
     replyPolicy?: ReplyPolicy;
+    replyRules?: ReplyRule[] | null;
     quotePolicy?: QuotePolicy;
     visibility?: PostVisibility;
     language?: PostLanguageCode | null;

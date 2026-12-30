@@ -27,6 +27,7 @@ import type {
   RecommendedUserItem,
   RelatedTopicItem,
   ReplyPolicy,
+  ReplyRule,
   SavedSearchItem,
   SaveSearchPayload,
   ShareChannel,
@@ -329,6 +330,7 @@ export const createPost = (payload: {
   hideLinkPreview?: boolean;
   quotedPostId?: string;
   replyPolicy?: ReplyPolicy;
+  replyRules?: ReplyRule[] | null;
   quotePolicy?: QuotePolicy;
   visibility?: PostVisibility;
   language?: PostLanguageCode | null;
@@ -353,6 +355,7 @@ export const createThread = (payload: {
     poll?: CreatePollPayload;
   }>;
   replyPolicy?: ReplyPolicy;
+  replyRules?: ReplyRule[] | null;
   quotePolicy?: QuotePolicy;
   visibility?: PostVisibility;
   language?: PostLanguageCode | null;
@@ -415,6 +418,7 @@ export const updatePost = (
     isSensitive?: boolean;
     hideLinkPreview?: boolean;
     replyPolicy?: ReplyPolicy;
+    replyRules?: ReplyRule[] | null;
     quotePolicy?: QuotePolicy;
     language?: PostLanguageCode | null;
   },

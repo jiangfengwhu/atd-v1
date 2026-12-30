@@ -1,5 +1,10 @@
 import * as React from 'react';
-import type { PostVisibility, QuotePolicy, ReplyPolicy } from '@/lib/apiTypes';
+import type {
+  PostVisibility,
+  QuotePolicy,
+  ReplyPolicy,
+  ReplyRule,
+} from '@/lib/apiTypes';
 import {
   getDefaultPostVisibility,
   getStoredDefaultPostVisibility,
@@ -7,12 +12,17 @@ import {
   markLegacyDefaultPostVisibilityMigrated,
   setDefaultPostVisibility,
 } from '@/lib/postVisibility';
+import {
+  areReplyRulesEqual,
+  normalizeClientReplyRules,
+} from '@/lib/replyPolicy';
 
 export const POSTING_DEFAULTS_EVENT = 'atd:posting-defaults-updated';
 
 export interface PostingDefaults {
   defaultPostVisibility: PostVisibility;
   defaultReplyPolicy: ReplyPolicy;
+  defaultReplyRules?: ReplyRule[] | null;
   defaultQuotePolicy: QuotePolicy;
   defaultSensitiveMedia: boolean;
 }
@@ -21,6 +31,7 @@ export interface PostingDefaultsUserLike {
   id?: string | null;
   defaultPostVisibility?: PostVisibility | null;
   defaultReplyPolicy?: ReplyPolicy | null;
+  defaultReplyRules?: ReplyRule[] | null;
   defaultQuotePolicy?: QuotePolicy | null;
   defaultSensitiveMedia?: boolean | null;
 }
@@ -29,6 +40,7 @@ export interface PostingDefaultsEventDetail {
   userId?: string | null;
   defaultPostVisibility?: PostVisibility;
   defaultReplyPolicy?: ReplyPolicy;
+  defaultReplyRules?: ReplyRule[] | null;
   defaultQuotePolicy?: QuotePolicy;
   defaultSensitiveMedia?: boolean;
 }
@@ -87,9 +99,18 @@ export function resolvePostingDefaults(
     defaultPostVisibility = getDefaultPostVisibility(userId);
   }
 
+  const defaultReplyPolicy = normalizeClientReplyPolicy(
+    user?.defaultReplyPolicy,
+  );
+  const defaultReplyRules =
+    user?.defaultReplyRules !== undefined
+      ? normalizeClientReplyRules(user.defaultReplyRules, defaultReplyPolicy)
+      : normalizeClientReplyRules(undefined, defaultReplyPolicy);
+
   return {
     defaultPostVisibility,
-    defaultReplyPolicy: normalizeClientReplyPolicy(user?.defaultReplyPolicy),
+    defaultReplyPolicy,
+    defaultReplyRules,
     defaultQuotePolicy: normalizeClientQuotePolicy(user?.defaultQuotePolicy),
     defaultSensitiveMedia: Boolean(user?.defaultSensitiveMedia),
   };
@@ -100,20 +121,33 @@ export function resolveComposerDraftPolicies(params: {
   draft?: {
     visibility?: PostVisibility;
     replyPolicy?: ReplyPolicy;
+    replyRules?: ReplyRule[] | null;
     quotePolicy?: QuotePolicy;
   } | null;
   isQuotingFollowersOnly: boolean;
 }): {
   visibility: PostVisibility;
   replyPolicy: ReplyPolicy;
+  replyRules: ReplyRule[] | null;
   quotePolicy: QuotePolicy;
 } {
   const { defaults, draft, isQuotingFollowersOnly } = params;
+  const replyPolicy = draft?.replyPolicy ?? defaults.defaultReplyPolicy;
+  const replyRules =
+    draft?.replyRules !== undefined
+      ? normalizeClientReplyRules(draft.replyRules, replyPolicy)
+      : draft?.replyPolicy !== undefined
+        ? normalizeClientReplyRules(undefined, draft.replyPolicy)
+        : normalizeClientReplyRules(
+            defaults.defaultReplyRules,
+            defaults.defaultReplyPolicy,
+          );
   return {
     visibility: isQuotingFollowersOnly
       ? 'followers'
       : (draft?.visibility ?? defaults.defaultPostVisibility),
-    replyPolicy: draft?.replyPolicy ?? defaults.defaultReplyPolicy,
+    replyPolicy,
+    replyRules,
     quotePolicy: draft?.quotePolicy ?? defaults.defaultQuotePolicy,
   };
 }
@@ -229,6 +263,7 @@ export function usePostingDefaultsPreference(
   const userId = user?.id ?? null;
   const serverVisibility = user?.defaultPostVisibility ?? null;
   const serverReplyPolicy = user?.defaultReplyPolicy ?? null;
+  const serverReplyRules = user?.defaultReplyRules;
   const serverQuotePolicy = user?.defaultQuotePolicy ?? null;
   const serverSensitiveMedia = user?.defaultSensitiveMedia ?? null;
 
@@ -238,6 +273,7 @@ export function usePostingDefaultsPreference(
         id: userId,
         defaultPostVisibility: serverVisibility,
         defaultReplyPolicy: serverReplyPolicy,
+        defaultReplyRules: serverReplyRules,
         defaultQuotePolicy: serverQuotePolicy,
         defaultSensitiveMedia: serverSensitiveMedia,
       }),
@@ -245,6 +281,7 @@ export function usePostingDefaultsPreference(
       userId,
       serverVisibility,
       serverReplyPolicy,
+      serverReplyRules,
       serverQuotePolicy,
       serverSensitiveMedia,
     ],
@@ -277,6 +314,15 @@ export function usePostingDefaultsPreference(
           detail.defaultReplyPolicy !== undefined
             ? normalizeClientReplyPolicy(detail.defaultReplyPolicy)
             : prev.defaultReplyPolicy,
+        defaultReplyRules:
+          detail.defaultReplyRules !== undefined
+            ? normalizeClientReplyRules(
+                detail.defaultReplyRules,
+                detail.defaultReplyPolicy ?? prev.defaultReplyPolicy,
+              )
+            : detail.defaultReplyPolicy !== undefined
+              ? normalizeClientReplyRules(undefined, detail.defaultReplyPolicy)
+              : prev.defaultReplyRules,
         defaultQuotePolicy:
           detail.defaultQuotePolicy !== undefined
             ? normalizeClientQuotePolicy(detail.defaultQuotePolicy)
@@ -293,4 +339,41 @@ export function usePostingDefaultsPreference(
   }, [userId]);
 
   return defaults;
+}
+
+export interface ExtraComposerConfigInput {
+  posts: ReadonlyArray<{
+    pollEnabled: boolean;
+    cwEnabled: boolean;
+    contentWarning: string;
+    isSensitive: boolean;
+    hideLinkPreview: boolean;
+  }>;
+  visibility: PostVisibility;
+  defaultVisibility: PostVisibility;
+  replyPolicy: ReplyPolicy;
+  defaultReplyPolicy: ReplyPolicy;
+  replyRules: ReplyRule[] | null;
+  defaultReplyRules: ReplyRule[] | null;
+  quotePolicy: QuotePolicy;
+  defaultQuotePolicy: QuotePolicy;
+}
+
+export function hasExtraComposerConfig(
+  input: ExtraComposerConfigInput,
+): boolean {
+  return (
+    input.posts.some(
+      (p) =>
+        p.pollEnabled ||
+        p.cwEnabled ||
+        p.contentWarning.trim().length > 0 ||
+        p.isSensitive ||
+        p.hideLinkPreview,
+    ) ||
+    input.visibility !== input.defaultVisibility ||
+    input.replyPolicy !== input.defaultReplyPolicy ||
+    !areReplyRulesEqual(input.replyRules, input.defaultReplyRules) ||
+    input.quotePolicy !== input.defaultQuotePolicy
+  );
 }

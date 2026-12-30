@@ -12,10 +12,18 @@ import {
   X,
 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
-import type { PostVisibility, QuotePolicy, ReplyPolicy } from '@/lib/apiTypes';
+import type {
+  PostVisibility,
+  QuotePolicy,
+  ReplyPolicy,
+  ReplyRuleItem,
+} from '@/lib/apiTypes';
 import { getPostVisibilityOption } from '@/lib/postVisibility';
 import { getQuotePolicyOption } from '@/lib/quotePolicy';
-import { getReplyPolicyOption } from '@/lib/replyPolicy';
+import {
+  getReplyPolicySelectValue,
+  getReplyRulesSummary,
+} from '@/lib/replyPolicy';
 import { formatScheduledLocalTime } from '@/lib/scheduledPosts';
 import { cn } from '@/lib/utils';
 
@@ -343,6 +351,7 @@ export function ComposerActiveSettingsSummary({
   isNonDefaultVisibility,
   isQuotingFollowersOnly,
   replyPolicy,
+  replyRules,
   isNonDefaultReply,
   quotePolicy,
   isNonDefaultQuote,
@@ -356,6 +365,7 @@ export function ComposerActiveSettingsSummary({
   isNonDefaultVisibility: boolean;
   isQuotingFollowersOnly: boolean;
   replyPolicy: ReplyPolicy;
+  replyRules?: ReplyRuleItem[] | null;
   isNonDefaultReply: boolean;
   quotePolicy: QuotePolicy;
   isNonDefaultQuote: boolean;
@@ -365,6 +375,12 @@ export function ComposerActiveSettingsSummary({
   onOpenSettings: () => void;
   onDisableSchedule: () => void;
 }) {
+  const replySummary = getReplyRulesSummary({
+    replyPolicy,
+    replyRules,
+    isAuthor: true,
+  });
+  const replySelectMode = getReplyPolicySelectValue(replyPolicy, replyRules);
   return (
     <div
       data-testid="composer-active-settings-summary"
@@ -401,19 +417,21 @@ export function ComposerActiveSettingsSummary({
           onClick={onOpenSettings}
           className={cn(
             'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition hover:opacity-90',
-            replyPolicy === 'none'
+            replySummary.mode === 'none'
               ? 'border-warning-border bg-warning-bg/70 text-warning-fg'
               : 'border-accent/40 bg-accent-soft/60 text-accent-text',
           )}
         >
-          {replyPolicy === 'following' ? (
+          {replySelectMode === 'following' ? (
             <UserCheck className="h-3 w-3 shrink-0" />
-          ) : replyPolicy === 'mentioned' ? (
+          ) : replySelectMode === 'mentioned' ? (
             <AtSign className="h-3 w-3 shrink-0" />
+          ) : replySelectMode === 'custom' ? (
+            <Users className="h-3 w-3 shrink-0" />
           ) : (
             <Lock className="h-3 w-3 shrink-0" />
           )}
-          <span>{getReplyPolicyOption(replyPolicy).badgeLabel}</span>
+          <span>{replySummary.badgeLabel}</span>
         </button>
       )}
 

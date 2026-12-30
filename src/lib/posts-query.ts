@@ -49,7 +49,16 @@ import {
   normalizeQuotePolicy,
   type QuotePolicy,
 } from './quote-policy';
-import { normalizeReplyPolicy, type ReplyPolicy } from './reply-policy';
+import {
+  extractReplyRuleListIds,
+  fetchReplyRuleListsMap,
+  type HydratedReplyRule,
+  hydrateReplyRulesForViewer,
+  normalizeReplyPolicy,
+  parseReplyRulesJson,
+  type ReplyPolicy,
+  type ReplyRuleListRecord,
+} from './reply-policy';
 import {
   buildAuthorVisibilityFilter,
   buildPostMutedWordsFilter,
@@ -136,6 +145,7 @@ export interface PostRow {
   hide_link_preview?: number | null;
   quoted_post_id?: string | null;
   reply_policy?: string | null;
+  reply_rules_json?: string | null;
   quote_policy?: string | null;
   visibility?: string | null;
   language?: string | null;
@@ -212,6 +222,7 @@ export interface SerializedPost {
   repostedBy?: RepostedByMeta;
   matchedTopicTag?: string;
   replyPolicy: ReplyPolicy;
+  replyRules?: HydratedReplyRule[] | null;
   quotePolicy: QuotePolicy;
   visibility: PostVisibility;
   language: PostLanguageCode | null;
@@ -270,6 +281,7 @@ export interface LeanSerializedPost {
   repostedBy?: RepostedByMeta;
   matchedTopicTag?: string;
   replyPolicy?: ReplyPolicy;
+  replyRules?: HydratedReplyRule[] | null;
   quotePolicy?: QuotePolicy;
   visibility?: PostVisibility;
   language?: PostLanguageCode | null;
@@ -301,6 +313,8 @@ export interface SerializePostOptions {
   mode?: PostSerializationMode;
   maxContentChars?: number;
   filteredBy?: PostFilterMatch[];
+  viewerId?: string | null;
+  replyRuleListsMap?: ReadonlyMap<string, ReplyRuleListRecord> | null;
 }
 
 export const LIST_POST_CONTENT_MAX_CHARS = 300;
@@ -673,6 +687,8 @@ export function serializePost(
     mode?: 'full';
     maxContentChars?: number;
     filteredBy?: PostFilterMatch[];
+    viewerId?: string | null;
+    replyRuleListsMap?: ReadonlyMap<string, ReplyRuleListRecord> | null;
   },
 ): SerializedPost;
 export function serializePost(
@@ -692,6 +708,8 @@ export function serializePost(
     mode: 'list';
     maxContentChars?: number;
     filteredBy?: PostFilterMatch[];
+    viewerId?: string | null;
+    replyRuleListsMap?: ReadonlyMap<string, ReplyRuleListRecord> | null;
   },
 ): LeanSerializedPost;
 export function serializePost(
@@ -737,6 +755,15 @@ export function serializePost(
       ? Number(row.pin_order)
       : null;
   const replyPolicy = normalizeReplyPolicy(row.reply_policy);
+  const parsedReplyRules = parseReplyRulesJson(row.reply_rules_json);
+  const hydratedReplyRules =
+    parsedReplyRules !== null
+      ? hydrateReplyRulesForViewer(parsedReplyRules, {
+          postAuthorId: row.author_id,
+          viewerId: options?.viewerId ?? null,
+          listsById: options?.replyRuleListsMap,
+        })
+      : null;
   const quotePolicy = normalizeQuotePolicy(row.quote_policy);
   const visibility = normalizePostVisibility(row.visibility);
   const language = normalizeLanguageCode(row.language);
@@ -829,6 +856,9 @@ export function serializePost(
         ? { matchedTopicTag: row.matched_topic_tag }
         : {}),
       ...(replyPolicy !== 'everyone' ? { replyPolicy } : {}),
+      ...(hydratedReplyRules !== null
+        ? { replyRules: hydratedReplyRules }
+        : {}),
       ...(quotePolicy !== 'everyone' ? { quotePolicy } : {}),
       ...(visibility !== 'public' ? { visibility } : {}),
       ...(language ? { language } : {}),
@@ -896,6 +926,7 @@ export function serializePost(
       ? { matchedTopicTag: row.matched_topic_tag }
       : {}),
     replyPolicy,
+    ...(hydratedReplyRules !== null ? { replyRules: hydratedReplyRules } : {}),
     quotePolicy,
     visibility,
     language,
@@ -993,7 +1024,7 @@ export function buildPostSelectQuery(
       : `${alias}.content`;
 
   const lines = [
-    `SELECT ${alias}.id, ${alias}.author_id, ${contentSelectExpr}, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.hide_link_preview, ${alias}.quoted_post_id, ${alias}.reply_policy, ${alias}.quote_policy, ${alias}.visibility, ${alias}.language, ${alias}.thread_root_id, ${alias}.parent_post_id, ${alias}.thread_position,`,
+    `SELECT ${alias}.id, ${alias}.author_id, ${contentSelectExpr}, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.hide_link_preview, ${alias}.quoted_post_id, ${alias}.reply_policy, ${alias}.reply_rules_json, ${alias}.quote_policy, ${alias}.visibility, ${alias}.language, ${alias}.thread_root_id, ${alias}.parent_post_id, ${alias}.thread_position,`,
     `       CASE WHEN ${alias}.thread_root_id IS NOT NULL THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = ${alias}.thread_root_id) ELSE 1 END AS thread_count,`,
     `       ${alias}.likes_count, ${alias}.comments_count, ${alias}.created_at, ${alias}.updated_at, ${alias}.edited_at,`,
     '       COALESCE(pm.views_count, 0) AS views_count,',
@@ -1668,6 +1699,21 @@ export async function hydratePosts(
         filteredByMap: new Map<string, PostFilterMatch[]>(),
       };
 
+  const replyRuleListIds: string[] = [];
+  for (const row of rows) {
+    if (row.reply_rules_json) {
+      const parsed = parseReplyRulesJson(row.reply_rules_json);
+      const ids = extractReplyRuleListIds(parsed);
+      for (const id of ids) {
+        replyRuleListIds.push(id);
+      }
+    }
+  }
+  const replyRuleListsMap =
+    replyRuleListIds.length > 0
+      ? await fetchReplyRuleListsMap(db, replyRuleListIds)
+      : undefined;
+
   return rows.map((row) => {
     const quotedPost =
       skipQuotedPostHydration || !row.quoted_post_id
@@ -1703,6 +1749,8 @@ export async function hydratePosts(
           mode: 'list',
           maxContentChars: options.maxContentChars,
           filteredBy,
+          viewerId,
+          replyRuleListsMap,
         },
       );
       return skipQuotedPostHydration
@@ -1718,7 +1766,11 @@ export async function hydratePosts(
       pollsMap.get(row.id) ?? null,
       undefined,
       quotePermissionsMap.get(row.id),
-      filteredBy ? { filteredBy } : undefined,
+      {
+        ...(filteredBy ? { filteredBy } : {}),
+        viewerId,
+        replyRuleListsMap,
+      },
     );
   });
 }

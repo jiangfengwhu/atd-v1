@@ -399,6 +399,7 @@ export function PrivacyAccountSection({
         userId: user.id,
         defaultPostVisibility: res.defaultPostVisibility,
         defaultReplyPolicy: res.defaultReplyPolicy,
+        defaultReplyRules: res.defaultReplyRules ?? null,
         defaultQuotePolicy: res.defaultQuotePolicy,
         defaultSensitiveMedia: res.defaultSensitiveMedia,
       });

@@ -67,6 +67,7 @@ import {
   type TranslatePostFn,
   usePostTranslation,
 } from '@/lib/postTranslation';
+import { isReplyPolicyRestricted } from '@/lib/replyPolicy';
 import {
   buildPostHref,
   buildTopicHref,
@@ -261,8 +262,9 @@ export const PostCard = React.memo(function PostCard({
   const hasVisibilityBadge = Boolean(
     post.visibility && post.visibility !== 'public',
   );
-  const hasReplyPolicyBadge = Boolean(
-    post.replyPolicy && post.replyPolicy !== 'everyone',
+  const hasReplyPolicyBadge = isReplyPolicyRestricted(
+    post.replyPolicy,
+    post.replyRules,
   );
   const hasLanguageBadge = Boolean(post.language);
 
@@ -867,9 +869,11 @@ export const PostCard = React.memo(function PostCard({
                   className="relative z-[1]"
                 />
               )}
-              {hasReplyPolicyBadge && post.replyPolicy && (
+              {hasReplyPolicyBadge && (
                 <PostReplyPolicyBadge
-                  replyPolicy={post.replyPolicy}
+                  replyPolicy={post.replyPolicy ?? 'everyone'}
+                  replyRules={post.replyRules}
+                  isAuthor={currentUserId === post.author.id}
                   testId="post-reply-policy-badge"
                   className="relative z-[1]"
                 />

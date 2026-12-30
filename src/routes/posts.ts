@@ -180,10 +180,21 @@ import {
 } from '../lib/realtime';
 import {
   buildReplyPermissionStatements,
+  deriveLegacyReplyPolicy,
+  extractReplyRuleListIds,
+  hydrateReplyRulesForViewer,
   isValidReplyPolicy,
   normalizeReplyPolicy,
+  parseReplyRulesJson,
+  REPLY_POLICY_NONE_REASON,
   type ReplyPolicy,
+  type ReplyRule,
+  type ReplyRuleListRecord,
+  resolveEffectiveReplyRules,
   resolveReplyPermissionResults,
+  serializeReplyRulesJson,
+  validateReplyRuleListOwnership,
+  validateReplyRulesInput,
 } from '../lib/reply-policy';
 import {
   buildActiveMutedWordsStatement,
@@ -3357,6 +3368,7 @@ postRoutes.post('/', async (c) => {
       hideLinkPreview?: unknown;
       quotedPostId?: unknown;
       replyPolicy?: unknown;
+      replyRules?: unknown;
       quotePolicy?: unknown;
       visibility?: unknown;
       language?: unknown;
@@ -3371,7 +3383,28 @@ postRoutes.post('/', async (c) => {
   if (!policiesResult.ok) {
     return c.json({ error: policiesResult.error }, policiesResult.status);
   }
-  const { replyPolicy, quotePolicy, visibility } = policiesResult.value;
+  const { replyPolicy, replyRules, replyRulesJson, quotePolicy, visibility } =
+    policiesResult.value;
+
+  const listOwnershipResult = await validateReplyRuleListOwnership(
+    c.env.DB,
+    user.id,
+    replyRules,
+  );
+  if (!listOwnershipResult.ok) {
+    return c.json(
+      { error: listOwnershipResult.error },
+      listOwnershipResult.status,
+    );
+  }
+  const hydratedReplyRules =
+    replyRules !== null
+      ? hydrateReplyRulesForViewer(replyRules, {
+          postAuthorId: user.id,
+          viewerId: user.id,
+          listsById: listOwnershipResult.listsById,
+        })
+      : null;
 
   const contentResult = validatePostContentPayload(body);
   if (!contentResult.ok) {
@@ -3416,8 +3449,8 @@ postRoutes.post('/', async (c) => {
 
   const statements = [
     c.env.DB.prepare(
-      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, quoted_post_id, reply_policy, quote_policy, visibility, language, likes_count, comments_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, quoted_post_id, reply_policy, reply_rules_json, quote_policy, visibility, language, likes_count, comments_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
     ).bind(
       postId,
       user.id,
@@ -3430,6 +3463,7 @@ postRoutes.post('/', async (c) => {
       hideLinkPreview ? 1 : 0,
       quotedPostId,
       replyPolicy,
+      replyRulesJson,
       quotePolicy,
       visibility,
       language,
@@ -3532,6 +3566,9 @@ postRoutes.post('/', async (c) => {
         isThreadMuted: false,
         quotedPost: quotedPostSummary,
         replyPolicy,
+        ...(hydratedReplyRules !== null
+          ? { replyRules: hydratedReplyRules }
+          : {}),
         quotePolicy,
         visibility,
         language,
@@ -3672,6 +3709,9 @@ async function publishThreadBatch(params: {
   user: AuthUser;
   validatedItems: ValidatedThreadPostItem[];
   replyPolicy: ReplyPolicy;
+  replyRules?: ReplyRule[] | null;
+  replyRulesJson?: string | null;
+  replyRuleListsById?: ReadonlyMap<string, ReplyRuleListRecord>;
   quotePolicy: QuotePolicy;
   visibility: PostVisibility;
   rootId: string | null;
@@ -3687,6 +3727,9 @@ async function publishThreadBatch(params: {
     user,
     validatedItems,
     replyPolicy,
+    replyRules = null,
+    replyRulesJson = null,
+    replyRuleListsById,
     quotePolicy,
     visibility,
     rootId,
@@ -3767,8 +3810,8 @@ async function publishThreadBatch(params: {
 
     statements.push(
       c.env.DB.prepare(
-        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, quoted_post_id, reply_policy, quote_policy, visibility, language, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, quoted_post_id, reply_policy, reply_rules_json, quote_policy, visibility, language, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
       ).bind(
         postId,
         user.id,
@@ -3781,6 +3824,7 @@ async function publishThreadBatch(params: {
         item.hideLinkPreview ? 1 : 0,
         itemQuotedPostId,
         replyPolicy,
+        replyRulesJson,
         quotePolicy,
         visibility,
         item.language,
@@ -3882,6 +3926,16 @@ async function publishThreadBatch(params: {
       isPinned: false,
       quotedPost: allowFirstQuote && i === 0 ? quotedPostSummary : null,
       replyPolicy,
+      ...(replyRules !== null
+        ? {
+            replyRules:
+              hydrateReplyRulesForViewer(replyRules, {
+                postAuthorId: user.id,
+                viewerId: user.id,
+                listsById: replyRuleListsById,
+              }) ?? [],
+          }
+        : {}),
       quotePolicy,
       visibility,
       language: item.language,
@@ -3941,6 +3995,7 @@ postRoutes.post('/threads', async (c) => {
     .json<{
       posts?: unknown;
       replyPolicy?: unknown;
+      replyRules?: unknown;
       quotePolicy?: unknown;
       visibility?: unknown;
       language?: unknown;
@@ -3954,7 +4009,20 @@ postRoutes.post('/threads', async (c) => {
   if (!policiesResult.ok) {
     return c.json({ error: policiesResult.error }, policiesResult.status);
   }
-  const { replyPolicy, quotePolicy, visibility } = policiesResult.value;
+  const { replyPolicy, replyRules, replyRulesJson, quotePolicy, visibility } =
+    policiesResult.value;
+
+  const listOwnershipResult = await validateReplyRuleListOwnership(
+    c.env.DB,
+    user.id,
+    replyRules,
+  );
+  if (!listOwnershipResult.ok) {
+    return c.json(
+      { error: listOwnershipResult.error },
+      listOwnershipResult.status,
+    );
+  }
 
   const threadLanguageResult = sanitizePostLanguage(body.language);
   if (!threadLanguageResult.ok) {
@@ -3988,6 +4056,9 @@ postRoutes.post('/threads', async (c) => {
     user,
     validatedItems: validationResult.items,
     replyPolicy,
+    replyRules,
+    replyRulesJson,
+    replyRuleListsById: listOwnershipResult.listsById,
     quotePolicy,
     visibility,
     rootId: null,
@@ -4056,12 +4127,13 @@ postRoutes.post('/:id/thread', async (c) => {
     thread_position: number | null;
     visibility: string | null;
     reply_policy: string | null;
+    reply_rules_json: string | null;
     quote_policy: string | null;
     language: string | null;
   };
 
   const targetRow = await c.env.DB.prepare(
-    `SELECT id, author_id, thread_root_id, thread_position, visibility, reply_policy, quote_policy, language
+    `SELECT id, author_id, thread_root_id, thread_position, visibility, reply_policy, reply_rules_json, quote_policy, language
      FROM posts
      WHERE id = ?
      LIMIT 1`,
@@ -4102,7 +4174,7 @@ postRoutes.post('/:id/thread', async (c) => {
     if (rootId !== targetRow.id) {
       lookupStmts.push(
         c.env.DB.prepare(
-          `SELECT id, author_id, thread_root_id, thread_position, visibility, reply_policy, quote_policy, language
+          `SELECT id, author_id, thread_root_id, thread_position, visibility, reply_policy, reply_rules_json, quote_policy, language
            FROM posts
            WHERE id = ?
            LIMIT 1`,
@@ -4147,6 +4219,8 @@ postRoutes.post('/:id/thread', async (c) => {
 
   const visibility = normalizePostVisibility(effectiveRoot.visibility);
   const replyPolicy = normalizeReplyPolicy(effectiveRoot.reply_policy);
+  const replyRulesJson = effectiveRoot.reply_rules_json ?? null;
+  const replyRules = parseReplyRulesJson(replyRulesJson);
   const quotePolicy = normalizeQuotePolicy(effectiveRoot.quote_policy);
   const fallbackLanguage = hasRequestLanguage
     ? threadLanguageResult.value
@@ -4166,6 +4240,8 @@ postRoutes.post('/:id/thread', async (c) => {
     user,
     validatedItems: validationResult.items,
     replyPolicy,
+    replyRules,
+    replyRulesJson,
     quotePolicy,
     visibility,
     rootId,
@@ -4697,18 +4773,37 @@ postRoutes.get('/:id', async (c) => {
   followUpStmts.push(...commentHydrationPlan.statements);
 
   const replyPolicy = normalizeReplyPolicy(row.reply_policy);
+  const effectiveReplyRules = resolveEffectiveReplyRules(
+    replyPolicy,
+    row.reply_rules_json,
+  );
   const replyPermissionPlan = buildReplyPermissionStatements(c.env.DB, {
     postId,
     postAuthorId: row.author_id,
     replyPolicy,
+    replyRules: effectiveReplyRules,
     viewerId: user?.id ?? null,
     knownViewerIsMentioned:
-      user && replyPolicy === 'mentioned'
+      user && effectiveReplyRules?.some((r) => r.type === 'mentioned')
         ? postMentions.some((m) => m.userId === user.id)
         : undefined,
   });
   const replyPermissionStart = followUpStmts.length;
   followUpStmts.push(...replyPermissionPlan.statements);
+
+  const detailReplyRuleListIds = extractReplyRuleListIds(effectiveReplyRules);
+  let detailReplyRuleListsIdx = -1;
+  if (detailReplyRuleListIds.length > 0) {
+    const placeholders = detailReplyRuleListIds.map(() => '?').join(', ');
+    detailReplyRuleListsIdx = followUpStmts.length;
+    followUpStmts.push(
+      c.env.DB.prepare(
+        `SELECT id, owner_id, name, visibility
+           FROM user_lists
+           WHERE id IN (${placeholders})`,
+      ).bind(...detailReplyRuleListIds),
+    );
+  }
 
   const shareReplyBlockCheck =
     replyPermissionPlan.immediateResult === null &&
@@ -4864,14 +4959,43 @@ postRoutes.get('/:id', async (c) => {
     ),
   );
 
+  const detailReplyRuleListsMap =
+    detailReplyRuleListsIdx >= 0
+      ? new Map(
+          (
+            (followUpResults[detailReplyRuleListsIdx]?.results ??
+              []) as ReplyRuleListRecord[]
+          ).map((r) => [r.id, r]),
+        )
+      : undefined;
+
   const replyPermissionResults = followUpResults.slice(
     replyPermissionStart,
     replyPermissionStart + replyPermissionPlan.statements.length,
   );
-  const replyPermission = resolveReplyPermissionResults(
+  const rawReplyPermission = resolveReplyPermissionResults(
     replyPermissionPlan,
     replyPermissionResults,
   );
+  const allListRulesDeleted =
+    detailReplyRuleListsMap !== undefined &&
+    effectiveReplyRules !== null &&
+    effectiveReplyRules.length > 0 &&
+    effectiveReplyRules.every(
+      (rule) =>
+        rule.type === 'list' &&
+        detailReplyRuleListsMap.get(rule.listId)?.owner_id !== row.author_id,
+    );
+  const replyPermission =
+    allListRulesDeleted &&
+    !rawReplyPermission.canReply &&
+    rawReplyPermission.code !== 'blocked'
+      ? {
+          ...rawReplyPermission,
+          code: 'policy_none' as const,
+          reason: REPLY_POLICY_NONE_REASON,
+        }
+      : rawReplyPermission;
 
   const sharedIsBlocked = shareReplyBlockCheck
     ? Boolean(
@@ -4904,9 +5028,13 @@ postRoutes.get('/:id', async (c) => {
       canQuote: quotePermission.canQuote,
       quoteDisabledReason: quotePermission.reason,
     },
-    mainPostFilteredBy.length > 0
-      ? { filteredBy: mainPostFilteredBy }
-      : undefined,
+    {
+      ...(mainPostFilteredBy.length > 0
+        ? { filteredBy: mainPostFilteredBy }
+        : {}),
+      viewerId: user?.id ?? null,
+      replyRuleListsMap: detailReplyRuleListsMap,
+    },
   );
 
   let threadPosts: SerializedPost[] = [];
@@ -5109,7 +5237,7 @@ postRoutes.patch('/:id', async (c) => {
 
   const postId = c.req.param('id');
   const existing = await c.env.DB.prepare(
-    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, reply_policy, quote_policy, visibility, language, created_at, updated_at, edited_at
+    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, reply_policy, reply_rules_json, quote_policy, visibility, language, created_at, updated_at, edited_at
      FROM posts
      WHERE id = ?
      LIMIT 1`,
@@ -5126,6 +5254,7 @@ postRoutes.patch('/:id', async (c) => {
       is_sensitive?: number | null;
       hide_link_preview?: number | null;
       reply_policy?: string | null;
+      reply_rules_json?: string | null;
       quote_policy?: string | null;
       visibility?: string | null;
       language?: string | null;
@@ -5151,6 +5280,7 @@ postRoutes.patch('/:id', async (c) => {
       isSensitive?: unknown;
       hideLinkPreview?: unknown;
       replyPolicy?: unknown;
+      replyRules?: unknown;
       quotePolicy?: unknown;
       language?: unknown;
     }>()
@@ -5162,6 +5292,7 @@ postRoutes.patch('/:id', async (c) => {
   const isPolicyOnlyPayload =
     body.content === undefined &&
     (body.replyPolicy !== undefined ||
+      body.replyRules !== undefined ||
       body.quotePolicy !== undefined ||
       body.language !== undefined ||
       body.hideLinkPreview !== undefined);
@@ -5255,8 +5386,26 @@ postRoutes.patch('/:id', async (c) => {
   }
 
   const existingReplyPolicy = normalizeReplyPolicy(existing.reply_policy);
+  const existingReplyRulesJson = existing.reply_rules_json ?? null;
   let replyPolicy: ReplyPolicy = existingReplyPolicy;
-  if (
+  let replyRulesJson: string | null = existingReplyRulesJson;
+
+  if (body.replyRules !== undefined) {
+    const validatedRules = validateReplyRulesInput(body.replyRules);
+    if (!validatedRules.ok) {
+      return c.json({ error: validatedRules.error }, 400);
+    }
+    const ownershipResult = await validateReplyRuleListOwnership(
+      c.env.DB,
+      user.id,
+      validatedRules.rules,
+    );
+    if (!ownershipResult.ok) {
+      return c.json({ error: ownershipResult.error }, ownershipResult.status);
+    }
+    replyRulesJson = serializeReplyRulesJson(validatedRules.rules);
+    replyPolicy = deriveLegacyReplyPolicy(validatedRules.rules);
+  } else if (
     body.replyPolicy !== undefined &&
     body.replyPolicy !== null &&
     body.replyPolicy !== ''
@@ -5265,6 +5414,7 @@ postRoutes.patch('/:id', async (c) => {
       return c.json({ error: '评论权限参数无效' }, 400);
     }
     replyPolicy = body.replyPolicy;
+    replyRulesJson = null;
   }
 
   const existingQuotePolicy = normalizeQuotePolicy(existing.quote_policy);
@@ -5311,7 +5461,9 @@ postRoutes.patch('/:id', async (c) => {
     contentWarning !== (existing.content_warning ?? '') ||
     isSensitive !== Boolean(existing.is_sensitive) ||
     JSON.stringify(nextTags) !== JSON.stringify(previousTags);
-  const hasReplyPolicyChanged = replyPolicy !== existingReplyPolicy;
+  const hasReplyPolicyChanged =
+    replyPolicy !== existingReplyPolicy ||
+    replyRulesJson !== existingReplyRulesJson;
   const hasQuotePolicyChanged = quotePolicy !== existingQuotePolicy;
   const hasLanguageChanged = language !== existingLanguage;
   const hasHideLinkPreviewChanged = hideLinkPreview !== existingHideLinkPreview;
@@ -5362,7 +5514,7 @@ postRoutes.patch('/:id', async (c) => {
       ),
       c.env.DB.prepare(
         `UPDATE posts
-         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, content_warning = ?, is_sensitive = ?, hide_link_preview = ?, reply_policy = ?, quote_policy = ?, language = ?, updated_at = ?, edited_at = ?
+         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, content_warning = ?, is_sensitive = ?, hide_link_preview = ?, reply_policy = ?, reply_rules_json = ?, quote_policy = ?, language = ?, updated_at = ?, edited_at = ?
          WHERE id = ?`,
       ).bind(
         content,
@@ -5373,6 +5525,7 @@ postRoutes.patch('/:id', async (c) => {
         isSensitive ? 1 : 0,
         hideLinkPreview ? 1 : 0,
         replyPolicy,
+        replyRulesJson,
         quotePolicy,
         language,
         updatedAtIso,
@@ -5501,11 +5654,12 @@ postRoutes.patch('/:id', async (c) => {
 
     await c.env.DB.prepare(
       `UPDATE posts
-       SET reply_policy = ?, quote_policy = ?, language = ?, hide_link_preview = ?, updated_at = ?
+       SET reply_policy = ?, reply_rules_json = ?, quote_policy = ?, language = ?, hide_link_preview = ?, updated_at = ?
        WHERE id = ?`,
     )
       .bind(
         replyPolicy,
+        replyRulesJson,
         quotePolicy,
         language,
         hideLinkPreview ? 1 : 0,
@@ -7509,7 +7663,7 @@ postRoutes.post('/:id/comments', async (c) => {
   // optional official account lookup, and optional @mention candidate lookups.
   const round1Statements: D1PreparedStatement[] = [
     c.env.DB.prepare(
-      'SELECT id, author_id, reply_policy, visibility FROM posts WHERE id = ? LIMIT 1',
+      'SELECT id, author_id, reply_policy, reply_rules_json, visibility FROM posts WHERE id = ? LIMIT 1',
     ).bind(postId),
   ];
 
@@ -7546,6 +7700,7 @@ postRoutes.post('/:id/comments', async (c) => {
         id: string;
         author_id: string;
         reply_policy?: string | null;
+        reply_rules_json?: string | null;
         visibility?: string | null;
       }
     | undefined;
@@ -7587,6 +7742,7 @@ postRoutes.post('/:id/comments', async (c) => {
         postId,
         postAuthorId: post.author_id,
         replyPolicy: normalizeReplyPolicy(post.reply_policy),
+        replyRulesJson: post.reply_rules_json ?? null,
         viewerId: user?.id ?? null,
         isOfficialExempt: actAsOfficial,
         knownViewerIsMentioned: viewAccessPlan?.needMention ? false : undefined,
@@ -7880,7 +8036,7 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
   // and optional @mention candidate lookups.
   const round1Statements: D1PreparedStatement[] = [
     c.env.DB.prepare(
-      'SELECT id, author_id, reply_policy, visibility FROM posts WHERE id = ? LIMIT 1',
+      'SELECT id, author_id, reply_policy, reply_rules_json, visibility FROM posts WHERE id = ? LIMIT 1',
     ).bind(postId),
     c.env.DB.prepare(
       'SELECT id, author_id FROM comments WHERE id = ? AND post_id = ? LIMIT 1',
@@ -7918,6 +8074,7 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
         id: string;
         author_id: string;
         reply_policy?: string | null;
+        reply_rules_json?: string | null;
         visibility?: string | null;
       }
     | undefined;
@@ -7955,6 +8112,7 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
     postId,
     postAuthorId: post.author_id,
     replyPolicy: normalizeReplyPolicy(post.reply_policy),
+    replyRulesJson: post.reply_rules_json ?? null,
     viewerId: user.id,
     knownViewerIsMentioned: viewAccessPlan?.needMention ? false : undefined,
   });

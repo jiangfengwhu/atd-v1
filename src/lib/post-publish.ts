@@ -52,7 +52,14 @@ import {
   createSinglePublishRealtimeBudget,
   type RealtimePushBudget,
 } from './realtime';
-import { isValidReplyPolicy, type ReplyPolicy } from './reply-policy';
+import {
+  deriveLegacyReplyPolicy,
+  isValidReplyPolicy,
+  type ReplyPolicy,
+  type ReplyRule,
+  serializeReplyRulesJson,
+  validateReplyRulesInput,
+} from './reply-policy';
 import {
   mergePostTags,
   sanitizeContentWarning,
@@ -66,12 +73,15 @@ export type PublishWaitUntilContext = Pick<ExecutionContext, 'waitUntil'>;
 
 export interface PostPolicyInput {
   replyPolicy?: unknown;
+  replyRules?: unknown;
   quotePolicy?: unknown;
   visibility?: unknown;
 }
 
 export interface ValidatedPostPolicies {
   replyPolicy: ReplyPolicy;
+  replyRules: ReplyRule[] | null;
+  replyRulesJson: string | null;
   quotePolicy: QuotePolicy;
   visibility: PostVisibility;
 }
@@ -84,7 +94,18 @@ export function validatePostPolicies(
   input: PostPolicyInput,
 ): ValidatePostPoliciesResult {
   let replyPolicy: ReplyPolicy = 'everyone';
-  if (
+  let replyRules: ReplyRule[] | null = null;
+  let replyRulesJson: string | null = null;
+
+  if (input.replyRules !== undefined) {
+    const validatedRules = validateReplyRulesInput(input.replyRules);
+    if (!validatedRules.ok) {
+      return { ok: false, status: 400, error: validatedRules.error };
+    }
+    replyRules = validatedRules.rules;
+    replyRulesJson = serializeReplyRulesJson(replyRules);
+    replyPolicy = deriveLegacyReplyPolicy(replyRules);
+  } else if (
     input.replyPolicy !== undefined &&
     input.replyPolicy !== null &&
     input.replyPolicy !== ''
@@ -123,6 +144,8 @@ export function validatePostPolicies(
     ok: true,
     value: {
       replyPolicy,
+      replyRules,
+      replyRulesJson,
       quotePolicy,
       visibility,
     },

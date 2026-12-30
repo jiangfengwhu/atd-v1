@@ -17,7 +17,7 @@ import type { DmPolicy } from './lib/dm-privacy';
 import type { PostSubscriptionPolicy } from './lib/post-subscriptions';
 import type { PostVisibility } from './lib/post-visibility';
 import type { QuotePolicy } from './lib/quote-policy';
-import type { ReplyPolicy } from './lib/reply-policy';
+import type { ReplyPolicy, ReplyRule } from './lib/reply-policy';
 
 export interface WorkersAiBinding {
   run(model: string, inputs: Record<string, unknown>): Promise<unknown>;
@@ -94,6 +94,7 @@ export interface AuthUser {
   defaultPostLanguage?: PostLanguageCode | null;
   defaultPostVisibility?: PostVisibility;
   defaultReplyPolicy?: ReplyPolicy;
+  defaultReplyRules?: ReplyRule[] | null;
   defaultQuotePolicy?: QuotePolicy;
   defaultSensitiveMedia?: boolean;
   defaultCommentSort?: CommentSortMode;

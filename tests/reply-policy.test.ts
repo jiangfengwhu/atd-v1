@@ -12,14 +12,18 @@ import { ADMIN_SESSION_COOKIE, USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
 import {
   buildReplyPermissionStatements,
+  deriveLegacyReplyPolicy,
   evaluateReplyPermission,
+  hydrateReplyRulesForViewer,
   isValidReplyPolicy,
+  MAX_REPLY_LIST_RULES,
   normalizeReplyPolicy,
   REPLY_BLOCKED_REASON,
   REPLY_POLICY_FOLLOWING_REASON,
   REPLY_POLICY_MENTIONED_REASON,
   REPLY_POLICY_NONE_REASON,
   resolveReplyPermissionResults,
+  validateReplyRulesInput,
 } from '../src/lib/reply-policy';
 import { postRoutes } from '../src/routes/posts';
 import type { AppEnv } from '../src/types';
@@ -362,6 +366,18 @@ describe('Post reply_policy API enforcement and serialization', () => {
          VALUES (?, ?, ?, ?)`,
       )
       .bind(crypto.randomUUID(), adminHash, futureExp, now)
+      .run();
+
+    // Ensure admin_config is configured (non-default password) when running standalone on a fresh DB
+    await db
+      .prepare(
+        `INSERT INTO admin_config (id, password_hash, is_default_password, updated_at)
+         VALUES (1, 'test_configured_hash', 0, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           password_hash = CASE WHEN password_hash IS NULL OR password_hash = '' THEN 'test_configured_hash' ELSE password_hash END,
+           is_default_password = 0`,
+      )
+      .bind(now)
       .run();
 
     // Author follows followedId and blockedFollowedId
@@ -1107,5 +1123,452 @@ describe('Post reply_policy API enforcement and serialization', () => {
     };
     assert.equal(pollPolicyUpdateJson.post.replyPolicy, 'none');
     assert.equal(pollPolicyUpdateJson.post.editedAt, null);
+  });
+
+  it('validates composable replyRules pure logic: union OR, max 5 lists, and private list redaction', () => {
+    const valid = validateReplyRulesInput([
+      { type: 'followers' },
+      { type: 'followers' },
+      { type: 'list', listId: 'l1' },
+      { type: 'list', listId: 'l1' },
+    ]);
+    assert.equal(valid.ok, true);
+    if (valid.ok) {
+      assert.deepEqual(valid.rules, [
+        { type: 'followers' },
+        { type: 'list', listId: 'l1' },
+      ]);
+      assert.equal(deriveLegacyReplyPolicy(valid.rules), 'following');
+    }
+
+    const tooManyLists = validateReplyRulesInput(
+      Array.from({ length: MAX_REPLY_LIST_RULES + 1 }, (_, i) => ({
+        type: 'list',
+        listId: `list_${i}`,
+      })),
+    );
+    assert.equal(tooManyLists.ok, false);
+
+    // Union OR evaluation: matches followers OR list
+    const followerAllowed = evaluateReplyPermission({
+      replyPolicy: 'following',
+      replyRules: [{ type: 'followers' }, { type: 'list', listId: 'l1' }],
+      isAuthor: false,
+      isOfficialExempt: false,
+      isBlocked: false,
+      authorFollowsViewer: false,
+      viewerFollowsAuthor: true,
+      viewerIsMentioned: false,
+      viewerInAllowedList: false,
+    });
+    assert.equal(followerAllowed.canReply, true);
+
+    const listAllowed = evaluateReplyPermission({
+      replyPolicy: 'following',
+      replyRules: [{ type: 'followers' }, { type: 'list', listId: 'l1' }],
+      isAuthor: false,
+      isOfficialExempt: false,
+      isBlocked: false,
+      authorFollowsViewer: false,
+      viewerFollowsAuthor: false,
+      viewerIsMentioned: false,
+      viewerInAllowedList: true,
+    });
+    assert.equal(listAllowed.canReply, true);
+
+    // Block takes priority over followers/list
+    const blockedListMember = evaluateReplyPermission({
+      replyPolicy: 'following',
+      replyRules: [{ type: 'followers' }, { type: 'list', listId: 'l1' }],
+      isAuthor: false,
+      isOfficialExempt: false,
+      isBlocked: true,
+      authorFollowsViewer: false,
+      viewerFollowsAuthor: true,
+      viewerIsMentioned: false,
+      viewerInAllowedList: true,
+    });
+    assert.equal(blockedListMember.canReply, false);
+    assert.equal(blockedListMember.code, 'blocked');
+    assert.equal(blockedListMember.reason, REPLY_BLOCKED_REASON);
+
+    // Hydrate hides private list name from non-author and drops deleted lists
+    const listsMap = new Map([
+      [
+        'priv_1',
+        {
+          id: 'priv_1',
+          owner_id: 'author_u',
+          name: '绝密名单',
+          visibility: 'private' as const,
+        },
+      ],
+      [
+        'pub_1',
+        {
+          id: 'pub_1',
+          owner_id: 'author_u',
+          name: '公开核心圈',
+          visibility: 'public' as const,
+        },
+      ],
+    ]);
+    const rules = [
+      { type: 'list' as const, listId: 'priv_1' },
+      { type: 'list' as const, listId: 'pub_1' },
+      { type: 'list' as const, listId: 'deleted_1' },
+    ];
+    const forAuthor = hydrateReplyRulesForViewer(rules, {
+      postAuthorId: 'author_u',
+      viewerId: 'author_u',
+      listsById: listsMap,
+    });
+    assert.equal(forAuthor?.length, 2);
+    assert.equal(
+      forAuthor?.[0].type === 'list' ? forAuthor[0].listName : undefined,
+      '绝密名单',
+    );
+    const forViewer = hydrateReplyRulesForViewer(rules, {
+      postAuthorId: 'author_u',
+      viewerId: 'other_u',
+      listsById: listsMap,
+    });
+    assert.equal(forViewer?.length, 2);
+    assert.equal(
+      forViewer?.[0].type === 'list' ? forViewer[0].listName : undefined,
+      undefined,
+    );
+    assert.equal(
+      forViewer?.[1].type === 'list' ? forViewer[1].listName : undefined,
+      '公开核心圈',
+    );
+  });
+
+  it('enforces composable replyRules (followers + mentioned + list), ownership validation, private list redaction, and deleted-list graceful degradation', async () => {
+    const privateListId = `${prefix}_priv_list`;
+    const foreignListId = `${prefix}_foreign_list`;
+    const followerId = `${prefix}_follower_u`;
+    const followerToken = `${prefix}_follower_tok`;
+    const listMemberId = `${prefix}_list_mem_u`;
+    const listMemberToken = `${prefix}_list_mem_tok`;
+
+    for (const u of [
+      {
+        id: followerId,
+        nick: `Follower_${prefix.slice(-5)}`,
+        tok: followerToken,
+      },
+      {
+        id: listMemberId,
+        nick: `ListMem_${prefix.slice(-5)}`,
+        tok: listMemberToken,
+      },
+    ]) {
+      await db
+        .prepare(
+          `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          u.id,
+          `${u.id}@example.com`,
+          u.nick,
+          u.nick.toLowerCase(),
+          `seed_${u.id}`,
+          now,
+          now,
+        )
+        .run();
+      await db
+        .prepare(
+          `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .bind(crypto.randomUUID(), u.id, await sha256Hex(u.tok), futureExp, now)
+        .run();
+    }
+
+    // followerId follows authorId; blockedFollowedId ALSO follows authorId
+    await db
+      .prepare(
+        `INSERT INTO user_follows (follower_id, following_id, created_at)
+         VALUES (?, ?, ?), (?, ?, ?)`,
+      )
+      .bind(followerId, authorId, now, blockedFollowedId, authorId, now)
+      .run();
+
+    // Author owns privateListId; stranger owns foreignListId
+    await db
+      .prepare(
+        `INSERT INTO user_lists (id, owner_id, name, description, visibility, created_at, updated_at)
+         VALUES (?, ?, '作者私密好友', '', 'private', ?, ?),
+                (?, ?, '他人的列表', '', 'public', ?, ?)`,
+      )
+      .bind(
+        privateListId,
+        authorId,
+        now,
+        now,
+        foreignListId,
+        strangerId,
+        now,
+        now,
+      )
+      .run();
+
+    // Add listMemberId and blockedFollowedId to author's private list
+    await db
+      .prepare(
+        `INSERT INTO user_list_members (list_id, member_user_id, added_at)
+         VALUES (?, ?, ?), (?, ?, ?)`,
+      )
+      .bind(
+        privateListId,
+        listMemberId,
+        now,
+        privateListId,
+        blockedFollowedId,
+        now,
+      )
+      .run();
+
+    try {
+      // 1. Rejects foreign listId with 400
+      const foreignRes = await req('/api/posts', {
+        method: 'POST',
+        token: authorToken,
+        body: {
+          content: '非法他人列表',
+          replyRules: [{ type: 'list', listId: foreignListId }],
+        },
+      });
+      assert.equal(foreignRes.status, 400);
+
+      // 2. Rejects > 5 list rules with 400
+      const tooManyRes = await req('/api/posts', {
+        method: 'POST',
+        token: authorToken,
+        body: {
+          content: '超过 5 个列表',
+          replyRules: Array.from({ length: 6 }, (_, i) => ({
+            type: 'list',
+            listId: `${privateListId}_${i}`,
+          })),
+        },
+      });
+      assert.equal(tooManyRes.status, 400);
+
+      // 3. Create post with union: followers OR mentioned OR author's private list
+      const comboCreateRes = await req('/api/posts', {
+        method: 'POST',
+        token: authorToken,
+        body: {
+          content: `组合规则测试 @${mentionedNick}`,
+          replyRules: [
+            { type: 'followers' },
+            { type: 'mentioned' },
+            { type: 'list', listId: privateListId },
+          ],
+        },
+      });
+      assert.equal(comboCreateRes.status, 201);
+      const comboPost = (
+        (await comboCreateRes.json()) as {
+          post: {
+            id: string;
+            replyRules: Array<{ type: string; listName?: string }>;
+          };
+        }
+      ).post;
+      createdPostIds.push(comboPost.id);
+
+      // Author detail sees private listName; non-author detail does NOT see private listName
+      const authorDetail = (await (
+        await req(`/api/posts/${comboPost.id}`, { token: authorToken })
+      ).json()) as {
+        post: {
+          canReply: boolean;
+          replyRules: Array<{
+            type: string;
+            listId?: string;
+            listName?: string;
+          }>;
+        };
+      };
+      assert.equal(authorDetail.post.canReply, true);
+      const authorListRule = authorDetail.post.replyRules.find(
+        (r) => r.type === 'list',
+      );
+      assert.equal(authorListRule?.listName, '作者私密好友');
+
+      const strangerDetail = (await (
+        await req(`/api/posts/${comboPost.id}`, { token: strangerToken })
+      ).json()) as {
+        post: {
+          canReply: boolean;
+          replyDisabledReason: string | null;
+          replyRules: Array<{
+            type: string;
+            listId?: string;
+            listName?: string;
+          }>;
+        };
+      };
+      assert.equal(strangerDetail.post.canReply, false);
+      const strangerListRule = strangerDetail.post.replyRules.find(
+        (r) => r.type === 'list',
+      );
+      assert.equal(strangerListRule?.listName, undefined);
+      assert.doesNotMatch(
+        strangerDetail.post.replyDisabledReason ?? '',
+        /作者私密好友/,
+      );
+
+      // Follower CAN comment, mentioned user CAN comment, list member CAN comment
+      const followerComment = await req(`/api/posts/${comboPost.id}/comments`, {
+        method: 'POST',
+        token: followerToken,
+        body: { content: '粉丝可以评论' },
+      });
+      assert.equal(followerComment.status, 201);
+      const { comment: baseComment } = (await followerComment.json()) as {
+        comment: { id: string };
+      };
+
+      const mentionedReply = await req(
+        `/api/posts/${comboPost.id}/comments/${baseComment.id}/replies`,
+        {
+          method: 'POST',
+          token: mentionedToken,
+          body: { content: '被提及的人可以二级回复' },
+        },
+      );
+      assert.equal(mentionedReply.status, 201);
+
+      const listMemberReply = await req(
+        `/api/posts/${comboPost.id}/comments/${baseComment.id}/replies`,
+        {
+          method: 'POST',
+          token: listMemberToken,
+          body: { content: '列表成员可以二级回复' },
+        },
+      );
+      assert.equal(listMemberReply.status, 201);
+
+      // Stranger is rejected with 403
+      const strangerComment = await req(`/api/posts/${comboPost.id}/comments`, {
+        method: 'POST',
+        token: strangerToken,
+        body: { content: '陌生人不能评论' },
+      });
+      assert.equal(strangerComment.status, 403);
+
+      // Blocked user who is BOTH follower and list member is STILL rejected with block reason
+      const blockedComment = await req(`/api/posts/${comboPost.id}/comments`, {
+        method: 'POST',
+        token: blockedToken,
+        body: { content: '被拉黑用户不能评论' },
+      });
+      assert.equal(blockedComment.status, 403);
+      assert.equal(
+        ((await blockedComment.json()) as { error: string }).error,
+        REPLY_BLOCKED_REASON,
+      );
+
+      // 4. PATCH policy-only replyRules update does not create edit history
+      const patchRulesRes = await req(`/api/posts/${comboPost.id}`, {
+        method: 'PATCH',
+        token: authorToken,
+        body: {
+          content: `组合规则测试 @${mentionedNick}`,
+          replyRules: [{ type: 'list', listId: privateListId }],
+        },
+      });
+      assert.equal(patchRulesRes.status, 200);
+      const patchedPost = (
+        (await patchRulesRes.json()) as {
+          post: {
+            editedAt: string | null;
+            replyRules: Array<{ type: string }>;
+          };
+        }
+      ).post;
+      assert.equal(patchedPost.editedAt, null);
+      assert.equal(patchedPost.replyRules.length, 1);
+
+      // Follower is now denied after switching to list-only
+      const followerAfterPatch = await req(
+        `/api/posts/${comboPost.id}/comments`,
+        {
+          method: 'POST',
+          token: followerToken,
+          body: { content: '切换为仅列表后粉丝不能评论' },
+        },
+      );
+      assert.equal(followerAfterPatch.status, 403);
+
+      // 5. Delete the referenced list: no 500, non-author denied (403), author still allowed (201)
+      await db
+        .prepare('DELETE FROM user_list_members WHERE list_id = ?')
+        .bind(privateListId)
+        .run();
+      await db
+        .prepare('DELETE FROM user_lists WHERE id = ?')
+        .bind(privateListId)
+        .run();
+
+      const detailAfterDelete = await req(`/api/posts/${comboPost.id}`, {
+        token: listMemberToken,
+      });
+      assert.equal(detailAfterDelete.status, 200);
+      const detailAfterDeleteJson = (await detailAfterDelete.json()) as {
+        post: { canReply: boolean; replyRules: unknown[] };
+      };
+      assert.equal(detailAfterDeleteJson.post.canReply, false);
+      assert.deepEqual(detailAfterDeleteJson.post.replyRules, []);
+
+      const memberAfterDelete = await req(
+        `/api/posts/${comboPost.id}/comments`,
+        {
+          method: 'POST',
+          token: listMemberToken,
+          body: { content: '列表被删后原成员不能评论' },
+        },
+      );
+      assert.equal(memberAfterDelete.status, 403);
+
+      const authorAfterDelete = await req(
+        `/api/posts/${comboPost.id}/comments`,
+        {
+          method: 'POST',
+          token: authorToken,
+          body: { content: '列表被删后作者仍可评论' },
+        },
+      );
+      assert.equal(authorAfterDelete.status, 201);
+    } finally {
+      await db
+        .prepare('DELETE FROM user_list_members WHERE list_id IN (?, ?)')
+        .bind(privateListId, foreignListId)
+        .run();
+      await db
+        .prepare('DELETE FROM user_lists WHERE id IN (?, ?)')
+        .bind(privateListId, foreignListId)
+        .run();
+      await db
+        .prepare(
+          'DELETE FROM user_follows WHERE follower_id IN (?, ?) OR following_id IN (?, ?)',
+        )
+        .bind(followerId, listMemberId, followerId, listMemberId)
+        .run();
+      await db
+        .prepare('DELETE FROM sessions WHERE user_id IN (?, ?)')
+        .bind(followerId, listMemberId)
+        .run();
+      await db
+        .prepare('DELETE FROM users WHERE id IN (?, ?)')
+        .bind(followerId, listMemberId)
+        .run();
+    }
   });
 });

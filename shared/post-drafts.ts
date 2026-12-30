@@ -1,6 +1,11 @@
 export type PostDraftVisibility = 'public' | 'unlisted' | 'followers';
 export type PostDraftReplyPolicy =
   'everyone' | 'following' | 'mentioned' | 'none';
+export type PostDraftReplyRule =
+  | { type: 'followers' }
+  | { type: 'following' }
+  | { type: 'mentioned' }
+  | { type: 'list'; listId: string };
 export type PostDraftQuotePolicy = 'everyone' | 'followers' | 'nobody';
 export type PostDraftPollDurationSeconds = 3600 | 86400 | 259200 | 604800;
 
@@ -90,6 +95,7 @@ export interface PostDraft {
   hideLinkPreview?: boolean;
   visibility?: PostDraftVisibility;
   replyPolicy?: PostDraftReplyPolicy;
+  replyRules?: PostDraftReplyRule[] | null;
   quotePolicy?: PostDraftQuotePolicy;
   updatedAt: number;
 }
@@ -113,6 +119,7 @@ export interface PostDraftInput {
   hideLinkPreview?: boolean;
   visibility?: string;
   replyPolicy?: string;
+  replyRules?: unknown;
   quotePolicy?: string;
   updatedAt?: number;
 }
@@ -162,6 +169,39 @@ function sanitizeReplyPolicy(value: unknown): PostDraftReplyPolicy {
     return value as PostDraftReplyPolicy;
   }
   return 'everyone';
+}
+
+function sanitizeReplyRules(
+  value: unknown,
+): PostDraftReplyRule[] | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (!Array.isArray(value)) return undefined;
+  const out: PostDraftReplyRule[] = [];
+  const seenSimple = new Set<string>();
+  const seenListIds = new Set<string>();
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (
+      rec.type === 'followers' ||
+      rec.type === 'following' ||
+      rec.type === 'mentioned'
+    ) {
+      if (!seenSimple.has(rec.type)) {
+        seenSimple.add(rec.type);
+        out.push({ type: rec.type });
+      }
+    } else if (rec.type === 'list' && typeof rec.listId === 'string') {
+      const listId = rec.listId.trim();
+      if (listId && listId.length <= 128 && !seenListIds.has(listId)) {
+        if (seenListIds.size >= 5) continue;
+        seenListIds.add(listId);
+        out.push({ type: 'list', listId });
+      }
+    }
+  }
+  return out;
 }
 
 function sanitizeQuotePolicy(value: unknown): PostDraftQuotePolicy {
@@ -303,6 +343,9 @@ export function hasPostDraftContent(
   if (policy !== 'everyone') {
     return true;
   }
+  if (Array.isArray(draft.replyRules)) {
+    return true;
+  }
   const quotePolicy = sanitizeQuotePolicy(draft.quotePolicy);
   if (quotePolicy !== 'everyone') {
     return true;
@@ -393,6 +436,7 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
   const hideLinkPreview = Boolean(primary.hideLinkPreview);
   const visibility = sanitizeVisibility(record.visibility);
   const replyPolicy = sanitizeReplyPolicy(record.replyPolicy);
+  const replyRules = sanitizeReplyRules(record.replyRules);
   const quotePolicy = sanitizeQuotePolicy(record.quotePolicy);
   const threadAutoNumber = Boolean(record.threadAutoNumber);
   const updatedAt =
@@ -412,6 +456,7 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
     ...(hideLinkPreview ? { hideLinkPreview: true } : {}),
     ...(visibility ? { visibility } : {}),
     ...(replyPolicy !== 'everyone' ? { replyPolicy } : {}),
+    ...(replyRules !== undefined ? { replyRules } : {}),
     ...(quotePolicy !== 'everyone' ? { quotePolicy } : {}),
     updatedAt,
   };

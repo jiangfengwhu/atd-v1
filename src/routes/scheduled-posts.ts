@@ -33,6 +33,7 @@ type ScheduledPostRecordFields = Pick<
   | 'is_sensitive'
   | 'quoted_post_id'
   | 'reply_policy'
+  | 'reply_rules_json'
   | 'quote_policy'
   | 'visibility'
   | 'language'
@@ -67,6 +68,7 @@ function buildScheduledPostRecordFields(
     is_sensitive: payload.isSensitive ? 1 : 0,
     quoted_post_id: payload.quotedPostId,
     reply_policy: payload.replyPolicy,
+    reply_rules_json: payload.replyRulesJson,
     quote_policy: payload.quotePolicy,
     visibility: payload.visibility,
     language: payload.language,
@@ -88,6 +90,7 @@ function buildScheduledPostPayloadBindValues(
     fields.is_sensitive,
     fields.quoted_post_id,
     fields.reply_policy,
+    fields.reply_rules_json ?? null,
     fields.quote_policy,
     fields.visibility,
     fields.language,
@@ -229,11 +232,11 @@ scheduledPostRoutes.post('/', async (c) => {
     `INSERT INTO scheduled_posts (
        id, author_id, content, image_url, images_json, tags_json,
        content_warning, is_sensitive, quoted_post_id, reply_policy,
-       quote_policy, visibility, language, poll_json, scheduled_at, status,
+       reply_rules_json, quote_policy, visibility, language, poll_json, scheduled_at, status,
        published_post_id, error_message, retry_count, publishing_started_at,
        published_at, created_at, updated_at
      )
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, '', 0, NULL, NULL, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, '', 0, NULL, NULL, ?, ?)`,
   )
     .bind(
       id,
@@ -421,6 +424,12 @@ scheduledPostRoutes.patch('/:id', async (c) => {
         : existing.quoted_post_id,
     replyPolicy:
       body.replyPolicy !== undefined ? body.replyPolicy : existing.reply_policy,
+    replyRules:
+      body.replyRules !== undefined
+        ? body.replyRules
+        : body.replyPolicy !== undefined
+          ? undefined
+          : currentSerialized.replyRules,
     quotePolicy:
       body.quotePolicy !== undefined
         ? body.quotePolicy
@@ -459,6 +468,7 @@ scheduledPostRoutes.patch('/:id', async (c) => {
          is_sensitive = ?,
          quoted_post_id = ?,
          reply_policy = ?,
+         reply_rules_json = ?,
          quote_policy = ?,
          visibility = ?,
          language = ?,

@@ -66,6 +66,21 @@ export type {
 
 export type DmPolicy = 'everyone' | 'following' | 'none';
 export type ReplyPolicy = 'everyone' | 'following' | 'mentioned' | 'none';
+export type ReplyRule =
+  | { type: 'followers' }
+  | { type: 'following' }
+  | { type: 'mentioned' }
+  | { type: 'list'; listId: string };
+export type ReplyRuleItem =
+  | { type: 'followers' }
+  | { type: 'following' }
+  | { type: 'mentioned' }
+  | {
+      type: 'list';
+      listId: string;
+      listName?: string;
+      listPrivate?: boolean;
+    };
 export type QuotePolicy = 'everyone' | 'followers' | 'nobody';
 export type PostVisibility = 'public' | 'unlisted' | 'followers';
 
@@ -98,6 +113,7 @@ export interface UserProfile {
   defaultPostLanguage?: PostLanguageCode | null;
   defaultPostVisibility?: PostVisibility;
   defaultReplyPolicy?: ReplyPolicy;
+  defaultReplyRules?: ReplyRule[] | null;
   defaultQuotePolicy?: QuotePolicy;
   defaultSensitiveMedia?: boolean;
   defaultCommentSort?: CommentSortMode;
@@ -405,6 +421,7 @@ export interface PostItem {
   repostedBy?: RepostedByMeta;
   matchedTopicTag?: string;
   replyPolicy?: ReplyPolicy;
+  replyRules?: ReplyRuleItem[] | null;
   quotePolicy?: QuotePolicy;
   visibility?: PostVisibility;
   language?: PostLanguageCode | null;
@@ -448,6 +465,7 @@ export interface ScheduledPostItem {
   quotedPostId: string | null;
   quotedPost: QuotedPostSummary | null;
   replyPolicy: ReplyPolicy;
+  replyRules?: ReplyRule[] | null;
   quotePolicy: QuotePolicy;
   visibility: PostVisibility;
   language?: PostLanguageCode | null;

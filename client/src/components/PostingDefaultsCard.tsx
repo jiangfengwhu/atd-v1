@@ -1,5 +1,9 @@
 import { Loader2, SlidersHorizontal } from 'lucide-react';
 import * as React from 'react';
+import {
+  PostPolicySelectPill,
+  type ReplyRuleUserListOption,
+} from '@/components/PostPolicySelectPill';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/Switch';
@@ -7,9 +11,11 @@ import type {
   PostVisibility,
   QuotePolicy,
   ReplyPolicy,
+  ReplyRule,
   UserProfile,
 } from '@/lib/api';
 import { ApiError } from '@/lib/apiClient';
+import { listUserLists } from '@/lib/feedApi';
 import {
   broadcastPostingDefaultsUpdated,
   type PostingDefaults,
@@ -17,7 +23,10 @@ import {
 } from '@/lib/postingDefaults';
 import { POST_VISIBILITY_OPTIONS } from '@/lib/postVisibility';
 import { QUOTE_POLICY_OPTIONS } from '@/lib/quotePolicy';
-import { REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
+import {
+  areReplyRulesEqual,
+  legacyPolicyToReplyRules,
+} from '@/lib/replyPolicy';
 import { updatePostingDefaults } from '@/lib/userApi';
 
 export interface PostingDefaultsCardProps {
@@ -40,22 +49,61 @@ export function PostingDefaultsCard({
     React.useState<PostVisibility>(serverDefaults.defaultPostVisibility);
   const [defaultReplyPolicy, setDefaultReplyPolicy] =
     React.useState<ReplyPolicy>(serverDefaults.defaultReplyPolicy);
+  const [defaultReplyRules, setDefaultReplyRules] = React.useState<
+    ReplyRule[] | null
+  >(serverDefaults.defaultReplyRules ?? null);
   const [defaultQuotePolicy, setDefaultQuotePolicy] =
     React.useState<QuotePolicy>(serverDefaults.defaultQuotePolicy);
   const [defaultSensitiveMedia, setDefaultSensitiveMedia] =
     React.useState<boolean>(serverDefaults.defaultSensitiveMedia);
+  const [userLists, setUserLists] = React.useState<ReplyRuleUserListOption[]>(
+    [],
+  );
+  const [userListsLoaded, setUserListsLoaded] = React.useState(false);
+  const [userListsLoading, setUserListsLoading] = React.useState(false);
+  const [userListsError, setUserListsError] = React.useState<string | null>(
+    null,
+  );
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+
+  const loadUserLists = React.useCallback(() => {
+    if (userListsLoaded || userListsLoading) return;
+    setUserListsLoading(true);
+    setUserListsError(null);
+    void listUserLists()
+      .then((res) => {
+        setUserLists(
+          res.lists.map((l) => ({
+            id: l.id,
+            name: l.name,
+            visibility: l.visibility,
+            membersCount: l.membersCount,
+          })),
+        );
+        setUserListsLoaded(true);
+      })
+      .catch((err) => {
+        setUserListsError(
+          err instanceof ApiError ? err.message : '加载列表失败',
+        );
+      })
+      .finally(() => {
+        setUserListsLoading(false);
+      });
+  }, [userListsLoaded, userListsLoading]);
 
   React.useEffect(() => {
     setDefaultPostVisibility(serverDefaults.defaultPostVisibility);
     setDefaultReplyPolicy(serverDefaults.defaultReplyPolicy);
+    setDefaultReplyRules(serverDefaults.defaultReplyRules ?? null);
     setDefaultQuotePolicy(serverDefaults.defaultQuotePolicy);
     setDefaultSensitiveMedia(serverDefaults.defaultSensitiveMedia);
     setError(null);
   }, [
     serverDefaults.defaultPostVisibility,
     serverDefaults.defaultReplyPolicy,
+    serverDefaults.defaultReplyRules,
     serverDefaults.defaultQuotePolicy,
     serverDefaults.defaultSensitiveMedia,
   ]);
@@ -65,6 +113,10 @@ export function PostingDefaultsCard({
   const isDirty =
     defaultPostVisibility !== serverDefaults.defaultPostVisibility ||
     defaultReplyPolicy !== serverDefaults.defaultReplyPolicy ||
+    !areReplyRulesEqual(
+      defaultReplyRules,
+      serverDefaults.defaultReplyRules ?? null,
+    ) ||
     defaultQuotePolicy !== serverDefaults.defaultQuotePolicy ||
     defaultSensitiveMedia !== serverDefaults.defaultSensitiveMedia;
 
@@ -76,17 +128,20 @@ export function PostingDefaultsCard({
       const res = await updatePostingDefaults({
         defaultPostVisibility,
         defaultReplyPolicy,
+        defaultReplyRules,
         defaultQuotePolicy,
         defaultSensitiveMedia,
       });
       const nextDefaults: PostingDefaults = {
         defaultPostVisibility: res.defaultPostVisibility,
         defaultReplyPolicy: res.defaultReplyPolicy,
+        defaultReplyRules: res.defaultReplyRules ?? null,
         defaultQuotePolicy: res.defaultQuotePolicy,
         defaultSensitiveMedia: res.defaultSensitiveMedia,
       };
       setDefaultPostVisibility(nextDefaults.defaultPostVisibility);
       setDefaultReplyPolicy(nextDefaults.defaultReplyPolicy);
+      setDefaultReplyRules(nextDefaults.defaultReplyRules ?? null);
       setDefaultQuotePolicy(nextDefaults.defaultQuotePolicy);
       setDefaultSensitiveMedia(nextDefaults.defaultSensitiveMedia);
       broadcastPostingDefaultsUpdated({
@@ -159,29 +214,32 @@ export function PostingDefaultsCard({
         </div>
 
         <div className="space-y-1.5">
-          <label
-            htmlFor="default-reply-policy-select"
-            className="block text-xs font-semibold text-ink-primary"
-          >
+          <span className="block text-xs font-semibold text-ink-primary">
             默认评论权限
-          </label>
-          <select
-            id="default-reply-policy-select"
-            data-testid="default-reply-policy-select"
+          </span>
+          <PostPolicySelectPill
+            kind="reply"
+            variant="field"
             value={defaultReplyPolicy}
-            disabled={saving}
-            onChange={(e) => {
-              setDefaultReplyPolicy(e.target.value as ReplyPolicy);
+            onChange={(next) => {
+              setDefaultReplyPolicy(next);
+              setDefaultReplyRules(legacyPolicyToReplyRules(next));
               setError(null);
             }}
-            className="h-9 w-full rounded-xl border border-line-subtle bg-surface px-3 text-xs text-ink-primary focus:border-accent focus:outline-none disabled:opacity-60"
-          >
-            {REPLY_POLICY_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+            replyRules={defaultReplyRules}
+            onReplyRulesChange={(nextRules, derivedPolicy) => {
+              setDefaultReplyRules(nextRules);
+              setDefaultReplyPolicy(derivedPolicy);
+              setError(null);
+            }}
+            userLists={userLists}
+            userListsLoading={userListsLoading}
+            userListsError={userListsError}
+            onLoadUserLists={loadUserLists}
+            disabled={saving}
+            testId="default-reply-policy-select"
+            ariaLabel="默认评论权限"
+          />
         </div>
 
         <div className="space-y-1.5">

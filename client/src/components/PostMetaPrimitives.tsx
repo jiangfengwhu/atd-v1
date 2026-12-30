@@ -11,11 +11,16 @@ import * as React from 'react';
 import { ContentWarningBanner } from '@/components/ContentWarningBanner';
 import { LazySectionBoundary } from '@/components/LazyBoundaries';
 import type { ShowToastFn } from '@/components/ui/toast';
-import type { PollSummary, PostVisibility, ReplyPolicy } from '@/lib/api';
+import type {
+  PollSummary,
+  PostVisibility,
+  ReplyPolicy,
+  ReplyRuleItem,
+} from '@/lib/api';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
 import type { UsePostTranslationResult } from '@/lib/postTranslation';
 import { getPostVisibilityOption } from '@/lib/postVisibility';
-import { getReplyPolicyOption } from '@/lib/replyPolicy';
+import { getReplyRulesSummary } from '@/lib/replyPolicy';
 import { cn } from '@/lib/utils';
 
 const loadPostPollCard = () => import('@/components/PostPollCard');
@@ -108,33 +113,53 @@ export function PostVisibilityBadge({
 
 export interface PostReplyPolicyBadgeProps {
   replyPolicy: ReplyPolicy;
+  replyRules?: readonly ReplyRuleItem[] | null;
+  isAuthor?: boolean;
   testId: string;
   className?: string;
 }
 
 export function PostReplyPolicyBadge({
   replyPolicy,
+  replyRules,
+  isAuthor = false,
   testId,
   className,
 }: PostReplyPolicyBadgeProps) {
-  const option = getReplyPolicyOption(replyPolicy);
+  const summary = getReplyRulesSummary({
+    replyPolicy,
+    replyRules,
+    isAuthor,
+  });
+  const isSingleFollowing =
+    replyRules !== undefined
+      ? Boolean(replyRules?.length === 1 && replyRules[0].type === 'following')
+      : replyPolicy === 'following';
+  const isSingleMentioned =
+    replyRules !== undefined
+      ? Boolean(replyRules?.length === 1 && replyRules[0].type === 'mentioned')
+      : replyPolicy === 'mentioned';
+  const isClosed = summary.mode === 'none';
+
   return (
     <span
       data-testid={testId}
-      title={option.disabledReason ?? option.badgeLabel}
+      title={summary.disabledReason ?? summary.badgeLabel}
       className={cn(
         'inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary',
         className,
       )}
     >
-      {replyPolicy === 'following' ? (
+      {isClosed ? (
+        <Lock className="h-3 w-3 shrink-0" />
+      ) : isSingleFollowing ? (
         <UserCheck className="h-3 w-3 shrink-0" />
-      ) : replyPolicy === 'mentioned' ? (
+      ) : isSingleMentioned ? (
         <AtSign className="h-3 w-3 shrink-0" />
       ) : (
-        <Lock className="h-3 w-3 shrink-0" />
+        <Users className="h-3 w-3 shrink-0" />
       )}
-      <span>{option.badgeLabel}</span>
+      <span>{summary.badgeLabel}</span>
     </span>
   );
 }

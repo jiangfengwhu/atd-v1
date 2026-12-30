@@ -97,9 +97,14 @@ import {
 } from '../lib/quote-policy';
 import { pushUserEvent } from '../lib/realtime';
 import {
+  deriveLegacyReplyPolicy,
   isValidReplyPolicy,
   normalizeReplyPolicy,
   type ReplyPolicy,
+  type ReplyRule,
+  serializeReplyRulesJson,
+  validateReplyRuleListOwnership,
+  validateReplyRulesInput,
 } from '../lib/reply-policy';
 import {
   buildAuthorVisibilityFilter,
@@ -2872,6 +2877,7 @@ userRoutes.put('/me/posting-defaults', async (c) => {
     .json<{
       defaultPostVisibility?: unknown;
       defaultReplyPolicy?: unknown;
+      defaultReplyRules?: unknown;
       defaultQuotePolicy?: unknown;
       defaultSensitiveMedia?: unknown;
     }>()
@@ -2882,18 +2888,20 @@ userRoutes.put('/me/posting-defaults', async (c) => {
 
   const hasVisibility = body.defaultPostVisibility !== undefined;
   const hasReplyPolicy = body.defaultReplyPolicy !== undefined;
+  const hasReplyRules = body.defaultReplyRules !== undefined;
   const hasQuotePolicy = body.defaultQuotePolicy !== undefined;
   const hasSensitiveMedia = body.defaultSensitiveMedia !== undefined;
   if (
     !hasVisibility &&
     !hasReplyPolicy &&
+    !hasReplyRules &&
     !hasQuotePolicy &&
     !hasSensitiveMedia
   ) {
     return c.json(
       {
         error:
-          '请至少提供 defaultPostVisibility、defaultReplyPolicy、defaultQuotePolicy 或 defaultSensitiveMedia 参数',
+          '请至少提供 defaultPostVisibility、defaultReplyPolicy、defaultReplyRules、defaultQuotePolicy 或 defaultSensitiveMedia 参数',
       },
       400,
     );
@@ -2905,6 +2913,25 @@ userRoutes.put('/me/posting-defaults', async (c) => {
   if (hasReplyPolicy && !isValidReplyPolicy(body.defaultReplyPolicy)) {
     return c.json({ error: 'defaultReplyPolicy 参数无效' }, 400);
   }
+  let validatedDefaultReplyRules: ReplyRule[] | null | undefined;
+  if (hasReplyRules) {
+    const rulesValidation = validateReplyRulesInput(body.defaultReplyRules);
+    if (!rulesValidation.ok) {
+      return c.json({ error: rulesValidation.error }, 400);
+    }
+    const ownershipValidation = await validateReplyRuleListOwnership(
+      c.env.DB,
+      sessionUser.id,
+      rulesValidation.rules,
+    );
+    if (!ownershipValidation.ok) {
+      return c.json(
+        { error: ownershipValidation.error },
+        ownershipValidation.status,
+      );
+    }
+    validatedDefaultReplyRules = rulesValidation.rules;
+  }
   if (hasQuotePolicy && !isValidQuotePolicy(body.defaultQuotePolicy)) {
     return c.json({ error: 'defaultQuotePolicy 参数无效' }, 400);
   }
@@ -2915,9 +2942,16 @@ userRoutes.put('/me/posting-defaults', async (c) => {
   const nextVisibility: PostVisibility = hasVisibility
     ? (body.defaultPostVisibility as PostVisibility)
     : normalizePostVisibility(sessionUser.defaultPostVisibility);
-  const nextReplyPolicy: ReplyPolicy = hasReplyPolicy
-    ? (body.defaultReplyPolicy as ReplyPolicy)
-    : normalizeReplyPolicy(sessionUser.defaultReplyPolicy);
+  const nextReplyRules: ReplyRule[] | null = hasReplyRules
+    ? (validatedDefaultReplyRules ?? null)
+    : hasReplyPolicy
+      ? null
+      : (sessionUser.defaultReplyRules ?? null);
+  const nextReplyPolicy: ReplyPolicy = hasReplyRules
+    ? deriveLegacyReplyPolicy(nextReplyRules)
+    : hasReplyPolicy
+      ? (body.defaultReplyPolicy as ReplyPolicy)
+      : normalizeReplyPolicy(sessionUser.defaultReplyPolicy);
   const nextQuotePolicy: QuotePolicy = hasQuotePolicy
     ? (body.defaultQuotePolicy as QuotePolicy)
     : normalizeQuotePolicy(sessionUser.defaultQuotePolicy);
@@ -2928,12 +2962,13 @@ userRoutes.put('/me/posting-defaults', async (c) => {
   const nowIso = new Date().toISOString();
   await c.env.DB.prepare(
     `UPDATE users
-     SET default_post_visibility = ?, default_reply_policy = ?, default_quote_policy = ?, default_sensitive_media = ?, updated_at = ?
+     SET default_post_visibility = ?, default_reply_policy = ?, default_reply_rules_json = ?, default_quote_policy = ?, default_sensitive_media = ?, updated_at = ?
      WHERE id = ?`,
   )
     .bind(
       nextVisibility,
       nextReplyPolicy,
+      serializeReplyRulesJson(nextReplyRules),
       nextQuotePolicy,
       nextSensitiveMedia ? 1 : 0,
       nowIso,
@@ -2945,6 +2980,9 @@ userRoutes.put('/me/posting-defaults', async (c) => {
     ok: true,
     defaultPostVisibility: nextVisibility,
     defaultReplyPolicy: nextReplyPolicy,
+    ...(hasReplyRules || nextReplyRules !== null
+      ? { defaultReplyRules: nextReplyRules }
+      : {}),
     defaultQuotePolicy: nextQuotePolicy,
     defaultSensitiveMedia: nextSensitiveMedia,
   });

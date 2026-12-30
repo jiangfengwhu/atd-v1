@@ -32,6 +32,7 @@ import type {
   ReduceMotionPreference,
   ReplyActivityItem,
   ReplyPolicy,
+  ReplyRule,
   UnreadByType,
   UserHoverCardProfile,
   UserProfile,
@@ -278,6 +279,7 @@ export const updateLanguagePreferences = (payload: {
 export const updatePostingDefaults = (payload: {
   defaultPostVisibility?: PostVisibility;
   defaultReplyPolicy?: ReplyPolicy;
+  defaultReplyRules?: ReplyRule[] | null;
   defaultQuotePolicy?: QuotePolicy;
   defaultSensitiveMedia?: boolean;
 }) =>
@@ -285,6 +287,7 @@ export const updatePostingDefaults = (payload: {
     ok: true;
     defaultPostVisibility: PostVisibility;
     defaultReplyPolicy: ReplyPolicy;
+    defaultReplyRules?: ReplyRule[] | null;
     defaultQuotePolicy: QuotePolicy;
     defaultSensitiveMedia: boolean;
   }>('/api/users/me/posting-defaults', {

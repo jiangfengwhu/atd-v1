@@ -184,7 +184,10 @@ import {
   type TranslatePostFn,
   usePostTranslation,
 } from '@/lib/postTranslation';
-import { getReplyPolicyOption } from '@/lib/replyPolicy';
+import {
+  getReplyRulesSummary,
+  isReplyPolicyRestricted,
+} from '@/lib/replyPolicy';
 import {
   getLoggedOutRestrictedMessage,
   isLoggedOutRestrictedError,
@@ -3820,10 +3823,17 @@ export function PostDetailView({
   const canModerateHidden =
     isAdmin ||
     Boolean(currentUser && post && currentUser.id === post.author.id);
+  const isPostAuthor = Boolean(
+    currentUser && post && currentUser.id === post.author.id,
+  );
   const replyDisabledTitle =
     post && post.canReply === false
       ? post.replyDisabledReason ||
-        getReplyPolicyOption(post.replyPolicy).disabledReason ||
+        getReplyRulesSummary({
+          replyPolicy: post.replyPolicy,
+          replyRules: post.replyRules,
+          isAuthor: isPostAuthor,
+        }).disabledReason ||
         '当前无法回复'
       : undefined;
 
@@ -5350,9 +5360,11 @@ export function PostDetailView({
                     className="px-2.5"
                   />
                 )}
-                {post.replyPolicy && post.replyPolicy !== 'everyone' && (
+                {isReplyPolicyRestricted(post.replyPolicy, post.replyRules) && (
                   <PostReplyPolicyBadge
-                    replyPolicy={post.replyPolicy}
+                    replyPolicy={post.replyPolicy ?? 'everyone'}
+                    replyRules={post.replyRules}
+                    isAuthor={isPostAuthor}
                     testId="detail-reply-policy-badge"
                     className="px-2.5"
                   />
@@ -5462,7 +5474,11 @@ export function PostDetailView({
                 <Lock className="h-4 w-4 shrink-0 text-ink-muted" />
                 <span>
                   {post.replyDisabledReason ||
-                    getReplyPolicyOption(post.replyPolicy).disabledReason ||
+                    getReplyRulesSummary({
+                      replyPolicy: post.replyPolicy,
+                      replyRules: post.replyRules,
+                      isAuthor: isPostAuthor,
+                    }).disabledReason ||
                     '当前无法发表评论'}
                 </span>
               </div>

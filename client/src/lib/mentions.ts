@@ -125,3 +125,25 @@ export function buildMentionLookup(
 
   return lookup;
 }
+
+const OFFICIAL_FEEDBACK_SEED: MentionCandidateItem = {
+  id: 'official_feedback',
+  nickname: '官方反馈',
+  handle: 'official_feedback',
+  avatarSeed: 'official_feedback',
+  avatarUrl: '',
+  bio: 'dev社区官方反馈与建议受理账号，发帖 @官方反馈 即可提交产品建议或问题反馈。',
+  isOfficial: true,
+  officialBadge: '官方',
+};
+
+export function createInitialMentionLookup(): Map<
+  string,
+  MentionCandidateItem
+> {
+  const map = new Map<string, MentionCandidateItem>();
+  for (const alias of OFFICIAL_MENTION_ALIASES) {
+    map.set(alias, OFFICIAL_FEEDBACK_SEED);
+  }
+  return map;
+}

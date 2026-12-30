@@ -22,7 +22,10 @@ import { LazyDialogBoundary } from '@/components/LazyBoundaries';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
 import { PostImageQueueSection } from '@/components/PostImageQueueSection';
-import { PostPolicySelectPill } from '@/components/PostPolicySelectPill';
+import {
+  PostPolicySelectPill,
+  type ReplyRuleUserListOption,
+} from '@/components/PostPolicySelectPill';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -33,10 +36,11 @@ import type {
   PostItem,
   QuotePolicy,
   ReplyPolicy,
+  ReplyRule,
   UserProfile,
 } from '@/lib/api';
 import { ApiError } from '@/lib/apiClient';
-import { updatePost } from '@/lib/feedApi';
+import { listUserLists, updatePost } from '@/lib/feedApi';
 import {
   isSupportedImageFile,
   MAX_POST_IMAGES,
@@ -49,6 +53,7 @@ import {
   type PostEditorSnapshot,
   resolvePostEditorSyncAction,
 } from '@/lib/postEditorState';
+import { legacyPolicyToReplyRules } from '@/lib/replyPolicy';
 import { getPrimaryPreviewUrl } from '@/lib/urlParser';
 import { cn } from '@/lib/utils';
 
@@ -122,6 +127,42 @@ export function PostEditorForm({
   const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>(
     snapshot.replyPolicy,
   );
+  const [replyRules, setReplyRules] = React.useState<ReplyRule[] | null>(
+    snapshot.replyRules ?? null,
+  );
+  const [userLists, setUserLists] = React.useState<ReplyRuleUserListOption[]>(
+    [],
+  );
+  const [userListsLoaded, setUserListsLoaded] = React.useState(false);
+  const [userListsLoading, setUserListsLoading] = React.useState(false);
+  const [userListsError, setUserListsError] = React.useState<string | null>(
+    null,
+  );
+  const loadUserLists = React.useCallback(() => {
+    if (userListsLoaded || userListsLoading) return;
+    setUserListsLoading(true);
+    setUserListsError(null);
+    void listUserLists()
+      .then((res) => {
+        setUserLists(
+          res.lists.map((l) => ({
+            id: l.id,
+            name: l.name,
+            visibility: l.visibility,
+            membersCount: l.membersCount,
+          })),
+        );
+        setUserListsLoaded(true);
+      })
+      .catch((err) => {
+        setUserListsError(
+          err instanceof ApiError ? err.message : '加载列表失败',
+        );
+      })
+      .finally(() => {
+        setUserListsLoading(false);
+      });
+  }, [userListsLoaded, userListsLoading]);
   const [quotePolicy, setQuotePolicy] = React.useState<QuotePolicy>(
     snapshot.quotePolicy,
   );
@@ -170,6 +211,7 @@ export function PostEditorForm({
         isSensitive,
         hideLinkPreview,
         replyPolicy,
+        replyRules,
         quotePolicy,
         language,
         extraTags,
@@ -184,6 +226,7 @@ export function PostEditorForm({
       isSensitive,
       hideLinkPreview,
       replyPolicy,
+      replyRules,
       quotePolicy,
       language,
       extraTags,
@@ -208,6 +251,7 @@ export function PostEditorForm({
       setIsSensitive(nextSnapshot.isSensitive);
       setHideLinkPreview(nextSnapshot.hideLinkPreview);
       setReplyPolicy(nextSnapshot.replyPolicy);
+      setReplyRules(nextSnapshot.replyRules ?? null);
       setQuotePolicy(nextSnapshot.quotePolicy);
       setLanguage(nextSnapshot.language);
       resetMediaQueue(nextSnapshot.images);
@@ -498,6 +542,7 @@ export function PostEditorForm({
         isSensitive: hasPoll ? false : isSensitive,
         hideLinkPreview,
         replyPolicy,
+        replyRules,
         quotePolicy,
         language: language || null,
       });
@@ -816,7 +861,19 @@ export function PostEditorForm({
             kind="reply"
             variant="pill"
             value={replyPolicy}
-            onChange={setReplyPolicy}
+            onChange={(next) => {
+              setReplyPolicy(next);
+              setReplyRules(legacyPolicyToReplyRules(next));
+            }}
+            replyRules={replyRules}
+            onReplyRulesChange={(nextRules, derivedPolicy) => {
+              setReplyRules(nextRules);
+              setReplyPolicy(derivedPolicy);
+            }}
+            userLists={userLists}
+            userListsLoading={userListsLoading}
+            userListsError={userListsError}
+            onLoadUserLists={loadUserLists}
             disabled={saving}
             testId="edit-reply-policy-select"
           />
