@@ -3,6 +3,7 @@ import * as React from 'react';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { PostCard } from '@/components/PostCard';
 import { normalizePostImages } from '@/components/PostImagesGrid';
+import { ReadingMarkerDivider } from '@/components/ReadingMarkerDivider';
 import type { ShowToastFn } from '@/components/ui/toast';
 import type { PollSummary, PostItem, ShareChannel } from '@/lib/api';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
@@ -17,6 +18,9 @@ export interface FeedPostListProps extends PostCardAuthorAndSafetyCallbacks {
   preferredLanguages?: readonly PostLanguageCode[];
   currentUserPinnedCount?: number;
   focusedPostId?: string | null;
+  readingMarkerDividerPostId?: string | null;
+  readingMarkerFallbackByTimestamp?: boolean;
+  readingMarkerNewerCount?: number;
   hiddenPostIds?: ReadonlySet<string>;
   pendingHidePostIds?: ReadonlySet<string>;
   hidden?: boolean;
@@ -76,6 +80,10 @@ function areFeedPostListPropsEqual(
     prev.preferredLanguages === next.preferredLanguages &&
     prev.currentUserPinnedCount === next.currentUserPinnedCount &&
     prev.focusedPostId === next.focusedPostId &&
+    prev.readingMarkerDividerPostId === next.readingMarkerDividerPostId &&
+    prev.readingMarkerFallbackByTimestamp ===
+      next.readingMarkerFallbackByTimestamp &&
+    prev.readingMarkerNewerCount === next.readingMarkerNewerCount &&
     prev.hiddenPostIds === next.hiddenPostIds &&
     prev.pendingHidePostIds === next.pendingHidePostIds &&
     prev.total === next.total &&
@@ -136,6 +144,9 @@ export const FeedPostList = React.memo(function FeedPostList({
   preferredLanguages,
   currentUserPinnedCount,
   focusedPostId = null,
+  readingMarkerDividerPostId = null,
+  readingMarkerFallbackByTimestamp = false,
+  readingMarkerNewerCount,
   hiddenPostIds,
   pendingHidePostIds,
   total,
@@ -195,40 +206,48 @@ export const FeedPostList = React.memo(function FeedPostList({
   );
 
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-2.5" data-testid="feed-post-list">
       {posts.map((post, index) => (
-        <PostCard
-          key={post.id}
-          post={post}
-          currentUserId={currentUserId}
-          preferredLanguages={preferredLanguages}
-          currentUserPinnedCount={currentUserPinnedCount}
-          isKeyboardFocused={focusedPostId === post.id}
-          isPriorityLcp={index === firstImagePostIndex}
-          isHidden={hiddenPostIds?.has(post.id) ?? false}
-          hidePending={pendingHidePostIds?.has(post.id) ?? false}
-          onOpen={onOpen}
-          onReplyPost={onReplyPost}
-          onToggleLike={onToggleLike}
-          onToggleBookmark={onToggleBookmark}
-          onManageBookmarkCollections={
-            currentUserId && post.bookmarkedByMe
-              ? onManageBookmarkCollections
-              : undefined
-          }
-          onToggleRepost={onToggleRepost}
-          onQuotePost={onQuotePost}
-          onDetachQuote={onDetachQuote}
-          onRestoreQuote={onRestoreQuote}
-          onShareViaDm={onShareViaDm}
-          onPostShared={onPostShared}
-          onRequireAuth={onRequireAuth}
-          onPollUpdated={onPollUpdated}
-          onToast={onToast}
-          onOpenAuthor={onOpenAuthor}
-          onSelectTag={onSelectTag}
-          {...authorAndSafetyProps}
-        />
+        <React.Fragment key={post.id}>
+          {readingMarkerDividerPostId === post.id && (
+            <ReadingMarkerDivider
+              testId="home-reading-marker-divider"
+              fallbackByTimestamp={readingMarkerFallbackByTimestamp}
+              newerCount={readingMarkerNewerCount}
+            />
+          )}
+          <PostCard
+            post={post}
+            currentUserId={currentUserId}
+            preferredLanguages={preferredLanguages}
+            currentUserPinnedCount={currentUserPinnedCount}
+            isKeyboardFocused={focusedPostId === post.id}
+            isPriorityLcp={index === firstImagePostIndex}
+            isHidden={hiddenPostIds?.has(post.id) ?? false}
+            hidePending={pendingHidePostIds?.has(post.id) ?? false}
+            onOpen={onOpen}
+            onReplyPost={onReplyPost}
+            onToggleLike={onToggleLike}
+            onToggleBookmark={onToggleBookmark}
+            onManageBookmarkCollections={
+              currentUserId && post.bookmarkedByMe
+                ? onManageBookmarkCollections
+                : undefined
+            }
+            onToggleRepost={onToggleRepost}
+            onQuotePost={onQuotePost}
+            onDetachQuote={onDetachQuote}
+            onRestoreQuote={onRestoreQuote}
+            onShareViaDm={onShareViaDm}
+            onPostShared={onPostShared}
+            onRequireAuth={onRequireAuth}
+            onPollUpdated={onPollUpdated}
+            onToast={onToast}
+            onOpenAuthor={onOpenAuthor}
+            onSelectTag={onSelectTag}
+            {...authorAndSafetyProps}
+          />
+        </React.Fragment>
       ))}
       <LoadMoreFooter
         loadedCount={posts.length}
