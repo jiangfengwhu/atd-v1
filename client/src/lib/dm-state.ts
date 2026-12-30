@@ -1,7 +1,9 @@
 import {
   DM_RECALL_WINDOW_MS,
   type DmConversationBox,
+  type DmReplyToSummary,
   type DmRequestStatus,
+  truncateDmReplyPreview,
 } from '@shared/dm';
 import type {
   ConversationItem,
@@ -1028,4 +1030,102 @@ export function removeConversationByPeerId(
     return conversations as ConversationItem[];
   }
   return conversations.filter((conv) => conv.peer.id !== peerId);
+}
+
+export function canReplyToDmMessage(params: {
+  recalledAt?: string | null;
+  canMessagePeer: boolean;
+  isBlockedByMe: boolean;
+  hasBlockedMe: boolean;
+  requestStatus: DmRequestStatus;
+}): boolean {
+  return canReactToDmMessage(params);
+}
+
+export function buildPendingDmReplySummary(params: {
+  message: Pick<
+    DirectMessageItem,
+    'id' | 'senderId' | 'content' | 'images' | 'sharedPost'
+  >;
+  currentUserId: string;
+  currentUserNickname: string;
+  peerNickname: string;
+}): DmReplyToSummary {
+  const { message, currentUserId, currentUserNickname, peerNickname } = params;
+  const isMine = message.senderId === currentUserId;
+  return {
+    id: message.id,
+    senderId: message.senderId,
+    senderNickname: isMine
+      ? currentUserNickname || '我'
+      : peerNickname || '对方',
+    contentPreview: truncateDmReplyPreview(message.content ?? ''),
+    imagesCount: Array.isArray(message.images) ? message.images.length : 0,
+    hasSharedPost: Boolean(message.sharedPost),
+    status: 'available',
+  };
+}
+
+export function formatDmReplySnippet(replyTo: DmReplyToSummary): string {
+  if (replyTo.status === 'recalled') {
+    return '该消息已撤回';
+  }
+  if (replyTo.status === 'unavailable') {
+    return '该消息不可用';
+  }
+  const text = replyTo.contentPreview.trim();
+  const mediaLabel =
+    replyTo.imagesCount > 1
+      ? `[图片 ×${replyTo.imagesCount}]`
+      : replyTo.imagesCount === 1
+        ? '[图片]'
+        : replyTo.hasSharedPost
+          ? '[分享动态]'
+          : '';
+  if (text && mediaLabel) {
+    return `${mediaLabel} ${text}`;
+  }
+  if (text) return text;
+  if (mediaLabel) return mediaLabel;
+  return '消息';
+}
+
+export function degradeDmReplyTargetsForMessage(
+  messages: readonly DirectMessageItem[],
+  targetMessageId: string,
+  nextStatus: 'recalled' | 'unavailable',
+): { messages: DirectMessageItem[]; changed: boolean } {
+  let changed = false;
+  const nextMessages = messages.map((msg) => {
+    const matchesReply =
+      msg.replyTo?.id === targetMessageId ||
+      msg.replyToMessageId === targetMessageId;
+    if (!matchesReply || !msg.replyTo) {
+      return msg;
+    }
+    if (
+      msg.replyTo.status === nextStatus &&
+      msg.replyTo.contentPreview === '' &&
+      msg.replyTo.senderId === null
+    ) {
+      return msg;
+    }
+    changed = true;
+    return {
+      ...msg,
+      replyTo: {
+        id: targetMessageId,
+        senderId: null,
+        senderNickname: null,
+        contentPreview: '',
+        imagesCount: 0,
+        hasSharedPost: false,
+        status: nextStatus,
+      },
+    };
+  });
+  return {
+    messages: changed ? nextMessages : (messages as DirectMessageItem[]),
+    changed,
+  };
 }

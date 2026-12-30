@@ -77,3 +77,28 @@ export function isWithinDmRecallWindow(
   if (!Number.isFinite(createdMs)) return false;
   return nowMs - createdMs <= DM_RECALL_WINDOW_MS;
 }
+
+export type DmReplyToStatus = 'available' | 'recalled' | 'unavailable';
+
+export interface DmReplyToSummary {
+  id: string;
+  senderId: string | null;
+  senderNickname: string | null;
+  contentPreview: string;
+  imagesCount: number;
+  hasSharedPost: boolean;
+  status: DmReplyToStatus;
+}
+
+export const DM_REPLY_PREVIEW_MAX_CHARS = 120;
+
+export function truncateDmReplyPreview(
+  rawContent: string,
+  maxChars = DM_REPLY_PREVIEW_MAX_CHARS,
+): string {
+  const normalized = rawContent.replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+  const chars = Array.from(normalized);
+  if (chars.length <= maxChars) return normalized;
+  return `${chars.slice(0, maxChars).join('')}…`;
+}

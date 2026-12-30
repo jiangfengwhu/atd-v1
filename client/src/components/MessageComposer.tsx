@@ -1,5 +1,5 @@
-import { DM_MAX_IMAGES } from '@shared/dm';
-import { ImagePlus, Loader2, RotateCw, Send, X } from 'lucide-react';
+import { DM_MAX_IMAGES, type DmReplyToSummary } from '@shared/dm';
+import { ImagePlus, Loader2, Reply, RotateCw, Send, X } from 'lucide-react';
 import * as React from 'react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
@@ -17,6 +17,7 @@ import {
   retryDmPendingImage,
   revokePendingImageItems,
 } from '@/lib/dm-image-queue';
+import { formatDmReplySnippet } from '@/lib/dm-state';
 import { getPerfHook } from '@/lib/perfHook';
 import { cn } from '@/lib/utils';
 
@@ -37,6 +38,8 @@ export interface MessageComposerProps {
   isComposerDisabled: boolean;
   sending: boolean;
   placeholder: string;
+  replyTarget?: DmReplyToSummary | null;
+  onCancelReply?: () => void;
   draftsByPeerRef: React.MutableRefObject<Record<string, string>>;
   pendingImagesByPeerRef: React.MutableRefObject<DmPendingImagesMap>;
   onSubmitMessage: (
@@ -54,6 +57,8 @@ export const MessageComposer = React.memo(function MessageComposer({
   isComposerDisabled,
   sending,
   placeholder,
+  replyTarget = null,
+  onCancelReply,
   draftsByPeerRef,
   pendingImagesByPeerRef,
   onSubmitMessage,
@@ -104,6 +109,12 @@ export const MessageComposer = React.memo(function MessageComposer({
     setPendingImages(pendingImagesByPeerRef.current[activePeerId] ?? []);
     wasSingleLineRef.current = false;
   }, [activePeerId, currentUserId, draftsByPeerRef, pendingImagesByPeerRef]);
+
+  React.useEffect(() => {
+    if (replyTarget?.id && !isComposerDisabled) {
+      composerRef.current?.focus();
+    }
+  }, [replyTarget?.id, isComposerDisabled]);
 
   // Fallback non-blocking auto-resize for browsers without CSS `field-sizing: content`
   React.useEffect(() => {
@@ -326,6 +337,11 @@ export const MessageComposer = React.memo(function MessageComposer({
 
   const handleComposerKeyDown = React.useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (e.key === 'Escape' && replyTarget && onCancelReply) {
+        e.preventDefault();
+        onCancelReply();
+        return;
+      }
       if (e.key !== 'Enter' || e.shiftKey) return;
       if (
         e.nativeEvent.isComposing ||
@@ -351,8 +367,10 @@ export const MessageComposer = React.memo(function MessageComposer({
       hasFailedImages,
       isComposerDisabled,
       isCurrentPeerUploading,
+      onCancelReply,
       onError,
       pendingImages,
+      replyTarget,
       submitDraft,
       uploadedImageUrls.length,
     ],
@@ -364,6 +382,40 @@ export const MessageComposer = React.memo(function MessageComposer({
 
   return (
     <>
+      {replyTarget && (
+        <div
+          data-testid="dm-reply-preview-bar"
+          className="flex shrink-0 items-center justify-between gap-2.5 border-t border-line-subtle bg-accent-soft/40 px-3.5 py-2"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2 border-l-2 border-accent pl-2.5">
+            <Reply
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-text"
+              aria-hidden="true"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[11px] font-semibold text-ink-primary">
+                回复 {replyTarget.senderNickname || '用户'}
+              </p>
+              <p className="truncate text-xs text-ink-secondary">
+                {formatDmReplySnippet(replyTarget)}
+              </p>
+            </div>
+          </div>
+          {onCancelReply && (
+            <button
+              type="button"
+              data-testid="dm-reply-preview-cancel"
+              aria-label="取消引用回复"
+              title="取消引用回复"
+              onClick={onCancelReply}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-muted transition hover:bg-surface-muted hover:text-ink-primary"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
       {pendingImages.length > 0 && (
         <div
           data-testid="dm-pending-images-preview"

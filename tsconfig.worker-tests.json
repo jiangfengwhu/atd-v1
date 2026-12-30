@@ -35,6 +35,7 @@
     "tests/dm-image-placeholder-and-fallback.test.ts",
     "tests/dm-pagination-delete-recall.test.ts",
     "tests/dm-permissions-and-scroll.test.ts",
+    "tests/dm-quote-reply-and-read-receipts-client.test.ts",
     "tests/dm-realtime-read-and-guards.test.ts",
     "tests/dm-recipient-search.test.ts",
     "tests/dm-request-interactions-client.test.ts",

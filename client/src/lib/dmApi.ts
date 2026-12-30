@@ -28,13 +28,23 @@ export const sharePostViaDm = (
   });
 
 export const getDmPrivacy = () =>
-  requestJson<{ dmPolicy: DmPolicy }>('/api/messages/privacy');
+  requestJson<{ dmPolicy: DmPolicy; dmReadReceipts: boolean }>(
+    '/api/messages/privacy',
+  );
 
-export const updateDmPrivacy = (dmPolicy: DmPolicy) =>
-  requestJson<{ ok: true; dmPolicy: DmPolicy }>('/api/messages/privacy', {
+export const updateDmPrivacy = (
+  payload: DmPolicy | { dmPolicy?: DmPolicy; dmReadReceipts?: boolean },
+) => {
+  const body = typeof payload === 'string' ? { dmPolicy: payload } : payload;
+  return requestJson<{
+    ok: true;
+    dmPolicy: DmPolicy;
+    dmReadReceipts: boolean;
+  }>('/api/messages/privacy', {
     method: 'PUT',
-    body: JSON.stringify({ dmPolicy }),
+    body: JSON.stringify(body),
   });
+};
 
 export const listShareRecipients = (q = '', limit = 15) => {
   const sp = new URLSearchParams();
@@ -118,6 +128,7 @@ export const getMessagesWith = (
     canMessage?: boolean;
     dmBlockedReason?: string | null;
     peerDmPolicy?: DmPolicy;
+    readReceiptsEnabled?: boolean;
     requestStatus?: DmRequestStatus;
     muted?: boolean;
     messages: DirectMessageItem[];
@@ -209,6 +220,7 @@ export const sendMessage = (
   peerId: string,
   content: string,
   images?: string[],
+  replyToMessageId?: string | null,
 ) =>
   requestJson<{
     ok: true;
@@ -218,6 +230,7 @@ export const sendMessage = (
     body: JSON.stringify({
       content,
       ...(images && images.length > 0 ? { images } : {}),
+      ...(replyToMessageId ? { replyToMessageId } : {}),
     }),
   });
 

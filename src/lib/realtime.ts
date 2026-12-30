@@ -1,4 +1,8 @@
-import type { DmReadAllBox, DmRequestStatus } from '../../shared/dm';
+import type {
+  DmReadAllBox,
+  DmReplyToSummary,
+  DmRequestStatus,
+} from '../../shared/dm';
 import { PRESENCE_REGISTRY_DO_NAME } from '../realtime/presence';
 import type { Bindings } from '../types';
 
@@ -113,6 +117,8 @@ export type RealtimeServerEvent =
         content: string;
         images?: string[];
         sharedPost?: SharedPostSummary | null;
+        replyToMessageId?: string | null;
+        replyTo?: DmReplyToSummary | null;
         recalledAt?: string | null;
         reactions?: DmReactionItem[];
         isRead: boolean;

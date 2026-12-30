@@ -5,6 +5,7 @@ import {
   ExternalLink,
   Flag,
   ImageOff,
+  Reply,
   RotateCw,
   SmilePlus,
   Trash2,
@@ -21,7 +22,9 @@ import { UserIdentityBadges } from '@/components/UserIdentityBadges';
 import type { DirectMessageItem, DmRequestStatus } from '@/lib/api';
 import {
   canReactToDmMessage,
+  canReplyToDmMessage,
   doesMessageMatchHighlightTerms,
+  formatDmReplySnippet,
 } from '@/lib/dm-state';
 import { buildRetryImageUrl } from '@/lib/media';
 import { getPerfHook } from '@/lib/perfHook';
@@ -115,6 +118,8 @@ export function buildDmLightboxImages(
 export interface DmMessageItemProps {
   message: DirectMessageItem;
   isMine: boolean;
+  readReceiptsEnabled?: boolean;
+  canReply?: boolean;
   canReact: boolean;
   canRecall: boolean;
   canReport: boolean;
@@ -128,6 +133,8 @@ export interface DmMessageItemProps {
     images: Array<{ url: string; alt: string }>,
     initialIndex: number,
   ) => void;
+  onReplyMessage?: (msg: DirectMessageItem) => void;
+  onJumpToReplyTarget?: (messageId: string) => void;
   onToggleReaction: (msg: DirectMessageItem, emoji: string) => void;
   onToggleReactionPicker: (msgId: string) => void;
   onRecallMessage: (msg: DirectMessageItem) => void;
@@ -138,6 +145,8 @@ export interface DmMessageItemProps {
 export const DmMessageItem = React.memo(function DmMessageItem({
   message: msg,
   isMine,
+  readReceiptsEnabled = true,
+  canReply = false,
   canReact,
   canRecall,
   canReport,
@@ -148,6 +157,8 @@ export const DmMessageItem = React.memo(function DmMessageItem({
   reactionPickerRef,
   onOpenPost,
   onOpenLightbox,
+  onReplyMessage,
+  onJumpToReplyTarget,
   onToggleReaction,
   onToggleReactionPicker,
   onRecallMessage,
@@ -160,6 +171,7 @@ export const DmMessageItem = React.memo(function DmMessageItem({
   const hasText = Boolean(
     !isRecalled && msg.content && msg.content.trim().length > 0,
   );
+  const replyTo = !isRecalled ? (msg.replyTo ?? null) : null;
   const msgImages = !isRecalled && Array.isArray(msg.images) ? msg.images : [];
   const msgReactions =
     !isRecalled && Array.isArray(msg.reactions) ? msg.reactions : [];
@@ -185,6 +197,68 @@ export const DmMessageItem = React.memo(function DmMessageItem({
     setImageState((prev) => retryDmImage(prev, index));
   }, []);
 
+  const renderReplyQuote = (insideOwnBubble: boolean) => {
+    if (!replyTo) return null;
+    const snippet = formatDmReplySnippet(replyTo);
+    if (replyTo.status === 'available') {
+      return (
+        <button
+          type="button"
+          data-testid={`dm-reply-quote-${msg.id}`}
+          data-reply-target-id={replyTo.id}
+          data-reply-status="available"
+          aria-label={`查看被引用的消息：${replyTo.senderNickname ?? '用户'}：${snippet}`}
+          onClick={() => onJumpToReplyTarget?.(replyTo.id)}
+          className={cn(
+            'group/quote flex w-full max-w-[300px] flex-col gap-0.5 rounded-xl border-l-2 px-2.5 py-1.5 text-left text-xs transition focus:outline-none focus:ring-2 focus:ring-accent',
+            insideOwnBubble
+              ? 'mb-2 border-accent-foreground/60 bg-black/15 text-accent-foreground hover:bg-black/25'
+              : 'border-accent/70 bg-surface-subtle/90 text-ink-secondary hover:bg-surface-muted',
+          )}
+        >
+          <span
+            className={cn(
+              'inline-flex items-center gap-1 text-[11px] font-semibold',
+              insideOwnBubble
+                ? 'text-accent-foreground/90'
+                : 'text-ink-primary',
+            )}
+          >
+            <Reply className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">{replyTo.senderNickname || '用户'}</span>
+          </span>
+          <span
+            className={cn(
+              'line-clamp-2 break-words text-[11px] leading-snug',
+              insideOwnBubble
+                ? 'text-accent-foreground/85'
+                : 'text-ink-secondary',
+            )}
+          >
+            {snippet}
+          </span>
+        </button>
+      );
+    }
+
+    return (
+      <div
+        data-testid={`dm-reply-quote-${msg.id}`}
+        data-reply-status={replyTo.status}
+        aria-disabled="true"
+        className={cn(
+          'flex w-full max-w-[300px] select-none items-center gap-1.5 rounded-xl border-l-2 px-2.5 py-1.5 text-[11px] italic',
+          insideOwnBubble
+            ? 'mb-2 border-accent-foreground/40 bg-black/15 text-accent-foreground/80'
+            : 'border-line-strong bg-surface-muted/80 text-ink-muted',
+        )}
+      >
+        <Reply className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+        <span className="truncate">{snippet}</span>
+      </div>
+    );
+  };
+
   return (
     <div
       data-testid={`dm-message-${msg.id}`}
@@ -204,6 +278,8 @@ export const DmMessageItem = React.memo(function DmMessageItem({
         </div>
       ) : (
         <>
+          {!hasText && replyTo && renderReplyQuote(false)}
+
           {hasText && (
             <div
               className={cn(
@@ -213,6 +289,7 @@ export const DmMessageItem = React.memo(function DmMessageItem({
                   : 'border border-line-subtle bg-surface-elevated text-ink-primary',
               )}
             >
+              {replyTo && renderReplyQuote(isMine)}
               {highlightTerms.length > 0 ? (
                 <HighlightedText
                   text={msg.content}
@@ -466,7 +543,7 @@ export const DmMessageItem = React.memo(function DmMessageItem({
           {formatRelativeTime(msg.createdAt)}
         </span>
 
-        {isMine && !isRecalled && (
+        {isMine && !isRecalled && readReceiptsEnabled && (
           <span
             data-testid={`dm-read-status-${msg.id}`}
             className={cn(
@@ -483,6 +560,19 @@ export const DmMessageItem = React.memo(function DmMessageItem({
               <span>未读</span>
             )}
           </span>
+        )}
+
+        {canReply && onReplyMessage && (
+          <button
+            type="button"
+            data-testid={`dm-reply-trigger-${msg.id}`}
+            aria-label="引用回复"
+            onClick={() => onReplyMessage(msg)}
+            className="inline-flex items-center gap-0.5 text-[10px] font-medium text-ink-muted transition-colors hover:text-accent-text"
+          >
+            <Reply className="h-3 w-3" />
+            <span>回复</span>
+          </button>
         )}
 
         {canReact && (
@@ -579,6 +669,7 @@ export interface DmMessageListProps {
   isBlockedByMe: boolean;
   hasBlockedMe: boolean;
   activeRequestStatus: DmRequestStatus;
+  readReceiptsEnabled?: boolean;
   recallClockNowMs: number;
   openReactionPickerMsgId: string | null;
   busyActionMsgId: string | null;
@@ -590,6 +681,8 @@ export interface DmMessageListProps {
     images: Array<{ url: string; alt: string }>,
     initialIndex: number,
   ) => void;
+  onReplyMessage?: (msg: DirectMessageItem) => void;
+  onJumpToReplyTarget?: (messageId: string) => void;
   onToggleReaction: (msg: DirectMessageItem, emoji: string) => void;
   onToggleReactionPicker: (msgId: string) => void;
   onRecallMessage: (msg: DirectMessageItem) => void;
@@ -605,6 +698,7 @@ export const DmMessageList = React.memo(function DmMessageList({
   isBlockedByMe,
   hasBlockedMe,
   activeRequestStatus,
+  readReceiptsEnabled = true,
   recallClockNowMs,
   openReactionPickerMsgId,
   busyActionMsgId,
@@ -613,6 +707,8 @@ export const DmMessageList = React.memo(function DmMessageList({
   reactionPickerRef,
   onOpenPost,
   onOpenLightbox,
+  onReplyMessage,
+  onJumpToReplyTarget,
   onToggleReaction,
   onToggleReactionPicker,
   onRecallMessage,
@@ -641,6 +737,13 @@ export const DmMessageList = React.memo(function DmMessageList({
           hasBlockedMe,
           requestStatus: activeRequestStatus,
         });
+        const canReply = canReplyToDmMessage({
+          recalledAt: msg.recalledAt,
+          canMessagePeer,
+          isBlockedByMe,
+          hasBlockedMe,
+          requestStatus: activeRequestStatus,
+        });
         const canRecall =
           isMine &&
           !isRecalled &&
@@ -659,6 +762,8 @@ export const DmMessageList = React.memo(function DmMessageList({
             key={msg.id}
             message={msg}
             isMine={isMine}
+            readReceiptsEnabled={readReceiptsEnabled}
+            canReply={canReply}
             canReact={canReact}
             canRecall={canRecall}
             canReport={canReport}
@@ -669,6 +774,8 @@ export const DmMessageList = React.memo(function DmMessageList({
             reactionPickerRef={reactionPickerRef}
             onOpenPost={onOpenPost}
             onOpenLightbox={onOpenLightbox}
+            onReplyMessage={onReplyMessage}
+            onJumpToReplyTarget={onJumpToReplyTarget}
             onToggleReaction={onToggleReaction}
             onToggleReactionPicker={onToggleReactionPicker}
             onRecallMessage={onRecallMessage}

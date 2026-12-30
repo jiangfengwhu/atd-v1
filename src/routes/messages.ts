@@ -10,6 +10,7 @@ import {
   DM_SEARCH_MAX_QUERY_LENGTH,
   type DmConversationBox,
   type DmReadAllBox,
+  type DmReplyToSummary,
   type DmRequestStatus,
   isValidDmConversationBox,
   isValidDmReactionEmoji,
@@ -17,6 +18,7 @@ import {
   isWithinDmRecallWindow,
   normalizeDmRequestStatus,
   parseDmSearchTerms,
+  truncateDmReplyPreview,
 } from '../../shared/dm';
 import { runInBackground } from '../lib/background';
 import {
@@ -35,11 +37,15 @@ import {
 } from '../lib/dm-conversation-state';
 import {
   buildDmPermissionStatements,
+  canShowDmReadReceipts,
   checkDmPermission,
   evaluateDmPermission,
   isValidDmPolicy,
+  isValidDmReadReceipts,
   normalizeDmPolicy,
+  normalizeDmReadReceipts,
   parseDmPermissionResults,
+  shouldEmitDmPeerReadReceipt,
 } from '../lib/dm-privacy';
 import {
   canViewPostVisibility,
@@ -166,6 +172,7 @@ interface PeerRow {
   avatar_url: string;
   bio: string;
   dm_policy?: string | null;
+  dm_read_receipts?: number | null;
   is_official?: number;
   official_badge?: string;
   is_bot?: number;
@@ -487,9 +494,20 @@ interface DmThreadRow {
   receiver_id: string;
   content: string;
   images_json: string | null;
+  reply_to_message_id: string | null;
   recalled_at: string | null;
   is_read: number;
   created_at: string;
+  reply_target_id: string | null;
+  reply_target_sender_id: string | null;
+  reply_target_receiver_id: string | null;
+  reply_target_content: string | null;
+  reply_target_images_json: string | null;
+  reply_target_recalled_at: string | null;
+  reply_target_deleted_by_sender: number | null;
+  reply_target_deleted_by_receiver: number | null;
+  reply_target_sender_nickname: string | null;
+  reply_target_shared_post_id: string | null;
   shared_post_id: string | null;
   post_exists_id: string | null;
   post_content: string | null;
@@ -522,6 +540,80 @@ function parseDmImagesJson(raw: string | null | undefined): string[] {
   } catch {
     return [];
   }
+}
+
+interface DmReplyTargetFields {
+  reply_to_message_id: string | null;
+  reply_target_id: string | null;
+  reply_target_sender_id: string | null;
+  reply_target_receiver_id: string | null;
+  reply_target_content: string | null;
+  reply_target_images_json: string | null;
+  reply_target_recalled_at: string | null;
+  reply_target_deleted_by_sender: number | null;
+  reply_target_deleted_by_receiver: number | null;
+  reply_target_sender_nickname: string | null;
+  reply_target_shared_post_id: string | null;
+}
+
+function serializeDmReplyTo(
+  row: DmReplyTargetFields,
+  viewerId: string,
+): DmReplyToSummary | null {
+  const replyToId = row.reply_to_message_id;
+  if (!replyToId) return null;
+
+  if (!row.reply_target_id) {
+    return {
+      id: replyToId,
+      senderId: null,
+      senderNickname: null,
+      contentPreview: '',
+      imagesCount: 0,
+      hasSharedPost: false,
+      status: 'unavailable',
+    };
+  }
+
+  if (row.reply_target_recalled_at) {
+    return {
+      id: row.reply_target_id,
+      senderId: null,
+      senderNickname: null,
+      contentPreview: '',
+      imagesCount: 0,
+      hasSharedPost: false,
+      status: 'recalled',
+    };
+  }
+
+  const deletedForViewer =
+    (row.reply_target_sender_id === viewerId &&
+      Boolean(row.reply_target_deleted_by_sender)) ||
+    (row.reply_target_receiver_id === viewerId &&
+      Boolean(row.reply_target_deleted_by_receiver));
+
+  if (deletedForViewer) {
+    return {
+      id: row.reply_target_id,
+      senderId: null,
+      senderNickname: null,
+      contentPreview: '',
+      imagesCount: 0,
+      hasSharedPost: false,
+      status: 'unavailable',
+    };
+  }
+
+  return {
+    id: row.reply_target_id,
+    senderId: row.reply_target_sender_id ?? null,
+    senderNickname: row.reply_target_sender_nickname ?? '用户',
+    contentPreview: truncateDmReplyPreview(row.reply_target_content ?? ''),
+    imagesCount: parseDmImagesJson(row.reply_target_images_json).length,
+    hasSharedPost: Boolean(row.reply_target_shared_post_id),
+    status: 'available',
+  };
 }
 
 function serializeDmConversationRow(row: DmConversationRow) {
@@ -757,13 +849,14 @@ messageRoutes.get('/privacy', async (c) => {
   }
 
   const row = await c.env.DB.prepare(
-    'SELECT dm_policy FROM user_profiles WHERE user_id = ? LIMIT 1',
+    'SELECT dm_policy, dm_read_receipts FROM user_profiles WHERE user_id = ? LIMIT 1',
   )
     .bind(user.id)
-    .first<{ dm_policy?: string | null }>();
+    .first<{ dm_policy?: string | null; dm_read_receipts?: number | null }>();
 
   return c.json({
     dmPolicy: normalizeDmPolicy(row?.dm_policy),
+    dmReadReceipts: normalizeDmReadReceipts(row?.dm_read_receipts),
   });
 });
 
@@ -773,30 +866,81 @@ messageRoutes.put('/privacy', async (c) => {
     return c.json({ error: '请先登录' }, 401);
   }
 
-  const body = await c.req.json<{ dmPolicy?: unknown }>().catch(() => null);
-  if (!body || typeof body !== 'object' || !isValidDmPolicy(body.dmPolicy)) {
+  const body = await c.req
+    .json<{ dmPolicy?: unknown; dmReadReceipts?: unknown }>()
+    .catch(() => null);
+  if (!body || typeof body !== 'object') {
     return c.json(
       { error: '私信接收权限参数无效，仅支持 everyone、following 或 none' },
       400,
     );
   }
 
-  const nextPolicy = body.dmPolicy;
-  const nowIso = new Date().toISOString();
+  const hasPolicy = body.dmPolicy !== undefined;
+  const hasReadReceipts = body.dmReadReceipts !== undefined;
+  if (!hasPolicy && !hasReadReceipts) {
+    return c.json(
+      { error: '私信接收权限参数无效，仅支持 everyone、following 或 none' },
+      400,
+    );
+  }
+  if (hasPolicy && !isValidDmPolicy(body.dmPolicy)) {
+    return c.json(
+      { error: '私信接收权限参数无效，仅支持 everyone、following 或 none' },
+      400,
+    );
+  }
+  if (hasReadReceipts && !isValidDmReadReceipts(body.dmReadReceipts)) {
+    return c.json({ error: '已读回执开关参数无效，仅支持布尔值' }, 400);
+  }
 
-  await c.env.DB.prepare(
-    `INSERT INTO user_profiles (user_id, avatar_url, bio, dm_policy, updated_at)
-     VALUES (?, '', '', ?, ?)
-     ON CONFLICT(user_id) DO UPDATE SET
-       dm_policy = excluded.dm_policy,
-       updated_at = excluded.updated_at`,
-  )
-    .bind(user.id, nextPolicy, nowIso)
-    .run();
+  const nowIso = new Date().toISOString();
+  const upsertStmt =
+    hasPolicy && hasReadReceipts
+      ? c.env.DB.prepare(
+          `INSERT INTO user_profiles (user_id, avatar_url, bio, dm_policy, dm_read_receipts, updated_at)
+           VALUES (?, '', '', ?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             dm_policy = excluded.dm_policy,
+             dm_read_receipts = excluded.dm_read_receipts,
+             updated_at = excluded.updated_at`,
+        ).bind(user.id, body.dmPolicy, body.dmReadReceipts ? 1 : 0, nowIso)
+      : hasPolicy
+        ? c.env.DB.prepare(
+            `INSERT INTO user_profiles (user_id, avatar_url, bio, dm_policy, dm_read_receipts, updated_at)
+             VALUES (?, '', '', ?, 1, ?)
+             ON CONFLICT(user_id) DO UPDATE SET
+               dm_policy = excluded.dm_policy,
+               updated_at = excluded.updated_at`,
+          ).bind(user.id, body.dmPolicy, nowIso)
+        : c.env.DB.prepare(
+            `INSERT INTO user_profiles (user_id, avatar_url, bio, dm_policy, dm_read_receipts, updated_at)
+             VALUES (?, '', '', 'everyone', ?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET
+               dm_read_receipts = excluded.dm_read_receipts,
+               updated_at = excluded.updated_at`,
+          ).bind(user.id, body.dmReadReceipts ? 1 : 0, nowIso);
+
+  const [, selectRes] = await c.env.DB.batch([
+    upsertStmt,
+    c.env.DB.prepare(
+      'SELECT dm_policy, dm_read_receipts FROM user_profiles WHERE user_id = ? LIMIT 1',
+    ).bind(user.id),
+  ]);
+
+  const savedRow = selectRes?.results?.[0] as
+    | { dm_policy?: string | null; dm_read_receipts?: number | null }
+    | undefined;
 
   return c.json({
     ok: true,
-    dmPolicy: nextPolicy,
+    dmPolicy: normalizeDmPolicy(
+      savedRow?.dm_policy ?? (hasPolicy ? body.dmPolicy : undefined),
+    ),
+    dmReadReceipts: normalizeDmReadReceipts(
+      savedRow?.dm_read_receipts ??
+        (hasReadReceipts ? body.dmReadReceipts : undefined),
+    ),
   });
 });
 
@@ -1116,7 +1260,17 @@ function buildDmBoxFilterClause(
 }
 
 const DM_THREAD_SELECT_FROM = `SELECT dm.id, dm.conversation_key, dm.sender_id, dm.receiver_id, dm.content,
-              dm.images_json, dm.recalled_at, dm.is_read, dm.created_at,
+              dm.images_json, dm.reply_to_message_id, dm.recalled_at, dm.is_read, dm.created_at,
+              rdm.id AS reply_target_id,
+              rdm.sender_id AS reply_target_sender_id,
+              rdm.receiver_id AS reply_target_receiver_id,
+              rdm.content AS reply_target_content,
+              rdm.images_json AS reply_target_images_json,
+              rdm.recalled_at AS reply_target_recalled_at,
+              rdm.deleted_by_sender AS reply_target_deleted_by_sender,
+              rdm.deleted_by_receiver AS reply_target_deleted_by_receiver,
+              ru.nickname AS reply_target_sender_nickname,
+              rdmps.post_id AS reply_target_shared_post_id,
               dmps.post_id AS shared_post_id,
               p.id AS post_exists_id,
               ${buildContentPreviewSqlExpr('p.content', 'post_content', CONTENT_PREVIEW_140_SQL_PREFIX_CHARS)},
@@ -1160,6 +1314,11 @@ const DM_THREAD_SELECT_FROM = `SELECT dm.id, dm.conversation_key, dm.sender_id, 
                 ELSE 0
               END AS post_viewer_is_mentioned
        FROM direct_messages dm
+       LEFT JOIN direct_messages rdm
+         ON rdm.id = dm.reply_to_message_id
+        AND rdm.conversation_key = dm.conversation_key
+       LEFT JOIN users ru ON ru.id = rdm.sender_id
+       LEFT JOIN direct_message_post_shares rdmps ON rdmps.message_id = rdm.id
        LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
        LEFT JOIN posts p ON p.id = dmps.post_id
        LEFT JOIN users pu ON pu.id = p.author_id
@@ -1678,6 +1837,7 @@ messageRoutes.get('/with/:peerId', async (c) => {
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
               COALESCE(up.dm_policy, 'everyone') AS dm_policy,
+              COALESCE(up.dm_read_receipts, 1) AS dm_read_receipts,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge,
               COALESCE(u.is_bot, 0) AS is_bot
@@ -1884,6 +2044,10 @@ messageRoutes.get('/with/:peerId', async (c) => {
     recipientFollowsSender: peerFollowsMe,
     isBlocked: blockState.isBlockedByMe || blockState.hasBlockedMe,
   });
+  const readReceiptsEnabled = canShowDmReadReceipts({
+    viewerReadReceipts: user.dmReadReceipts !== false,
+    peerReadReceipts: normalizeDmReadReceipts(peer.dm_read_receipts),
+  });
   return c.json({
     peer: {
       id: peer.id,
@@ -1901,10 +2065,12 @@ messageRoutes.get('/with/:peerId', async (c) => {
     canMessage: dmPermission.canMessage,
     dmBlockedReason: dmPermission.reason,
     peerDmPolicy: dmPermission.dmPolicy,
+    readReceiptsEnabled,
     requestStatus,
     muted,
     messages: chronologicalRows.map((m) => {
       const isRecalled = Boolean(m.recalled_at);
+      const isOwnMessage = m.sender_id === user.id;
       return {
         id: m.id,
         senderId: m.sender_id,
@@ -1912,6 +2078,8 @@ messageRoutes.get('/with/:peerId', async (c) => {
         content: isRecalled ? '' : m.content,
         images: isRecalled ? [] : parseDmImagesJson(m.images_json),
         sharedPost: isRecalled ? null : serializeSharedPost(m, user.id),
+        replyToMessageId: isRecalled ? null : (m.reply_to_message_id ?? null),
+        replyTo: isRecalled ? null : serializeDmReplyTo(m, user.id),
         recalledAt: m.recalled_at ?? null,
         reactions: isRecalled
           ? []
@@ -1919,7 +2087,11 @@ messageRoutes.get('/with/:peerId', async (c) => {
               reactionsByMessageId.get(m.id) ?? [],
               user.id,
             ),
-        isRead: Boolean(m.is_read),
+        isRead: isOwnMessage
+          ? readReceiptsEnabled
+            ? Boolean(m.is_read)
+            : false
+          : Boolean(m.is_read),
         createdAt: m.created_at,
       };
     }),
@@ -1943,14 +2115,20 @@ messageRoutes.post('/with/:peerId/read', async (c) => {
   }
 
   const peerRow = await c.env.DB.prepare(
-    `SELECT u.id, dcs.request_status
+    `SELECT u.id, dcs.request_status,
+            COALESCE(up.dm_read_receipts, 1) AS peer_dm_read_receipts
      FROM users u
      LEFT JOIN dm_conversation_states dcs ON dcs.user_id = ? AND dcs.peer_id = u.id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
      WHERE u.id = ?
      LIMIT 1`,
   )
     .bind(user.id, peerId)
-    .first<{ id: string; request_status?: string | null }>();
+    .first<{
+      id: string;
+      request_status?: string | null;
+      peer_dm_read_receipts?: number | null;
+    }>();
   if (!peerRow) {
     return c.json({ error: '用户不存在' }, 404);
   }
@@ -1978,6 +2156,12 @@ messageRoutes.post('/with/:peerId/read', async (c) => {
   const hasNewlyRead = Boolean(
     readRes?.meta?.changes && readRes.meta.changes > 0,
   );
+  const canEmitPeerRead =
+    hasNewlyRead &&
+    shouldEmitDmPeerReadReceipt({
+      readerReadReceipts: user.dmReadReceipts !== false,
+      peerReadReceipts: normalizeDmReadReceipts(peerRow.peer_dm_read_receipts),
+    });
   runInBackground(
     c,
     async () => {
@@ -1988,7 +2172,7 @@ messageRoutes.post('/with/:peerId/read', async (c) => {
           totalUnread,
         }),
       ];
-      if (hasNewlyRead) {
+      if (canEmitPeerRead) {
         tasks.push(
           pushUserEvent(c.env, peerId, {
             type: 'dm:peer_read',
@@ -2453,17 +2637,43 @@ messageRoutes.post('/with/:peerId', async (c) => {
     return c.json({ error: '不能给自己发送私信' }, 400);
   }
 
+  const body = await c.req
+    .json<{ content?: unknown; images?: unknown; replyToMessageId?: unknown }>()
+    .catch(() => null);
+  const rawReplyToMessageId = body?.replyToMessageId;
+  const candidateReplyToId =
+    typeof rawReplyToMessageId === 'string' ? rawReplyToMessageId.trim() : '';
+
   const statePreflight = buildDmConversationStatePreflightStatements(c.env.DB, {
     senderId: user.id,
     recipientIds: [peerId],
     includeProfilesAndFollows: false,
   });
 
-  const preflightResults = await c.env.DB.batch([
+  const preflightStatements: D1PreparedStatement[] = [
     c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1').bind(peerId),
     ...buildDmPermissionStatements(c.env.DB, user.id, peerId),
     ...statePreflight.statements,
-  ]);
+  ];
+  const replyLookupIndex = candidateReplyToId ? preflightStatements.length : -1;
+  if (candidateReplyToId) {
+    preflightStatements.push(
+      c.env.DB.prepare(
+        `SELECT dm.id, dm.conversation_key, dm.sender_id, dm.receiver_id,
+                dm.content, dm.images_json, dm.recalled_at,
+                dm.deleted_by_sender, dm.deleted_by_receiver,
+                u.nickname AS sender_nickname,
+                dmps.post_id AS shared_post_id
+         FROM direct_messages dm
+         LEFT JOIN users u ON u.id = dm.sender_id
+         LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
+         WHERE dm.id = ?
+         LIMIT 1`,
+      ).bind(candidateReplyToId),
+    );
+  }
+
+  const preflightResults = await c.env.DB.batch(preflightStatements);
 
   const peer = preflightResults[0]?.results?.[0] as { id: string } | undefined;
   if (!peer) {
@@ -2484,9 +2694,6 @@ messageRoutes.post('/with/:peerId', async (c) => {
     );
   }
 
-  const body = await c.req
-    .json<{ content?: unknown; images?: unknown }>()
-    .catch(() => null);
   const content = typeof body?.content === 'string' ? body.content.trim() : '';
   if (content.length > 2000) {
     return c.json({ error: '私信内容长度不能超过 2000 个字符' }, 400);
@@ -2502,16 +2709,82 @@ messageRoutes.post('/with/:peerId', async (c) => {
     return c.json({ error: '请输入私信内容或选择至少一张图片' }, 400);
   }
 
+  if (
+    rawReplyToMessageId !== undefined &&
+    rawReplyToMessageId !== null &&
+    rawReplyToMessageId !== '' &&
+    !candidateReplyToId
+  ) {
+    return c.json({ error: '引用消息参数无效' }, 400);
+  }
+
   const convKey = buildConversationKey(user.id, peerId);
+  let validatedReplyToMessageId: string | null = null;
+  let replyToForSender: DmReplyToSummary | null = null;
+  let replyToForReceiver: DmReplyToSummary | null = null;
+
+  if (candidateReplyToId && replyLookupIndex >= 0) {
+    const replyTargetRow = preflightResults[replyLookupIndex]?.results?.[0] as
+      | {
+          id: string;
+          conversation_key: string;
+          sender_id: string;
+          receiver_id: string;
+          content: string;
+          images_json: string | null;
+          recalled_at: string | null;
+          deleted_by_sender: number;
+          deleted_by_receiver: number;
+          sender_nickname: string | null;
+          shared_post_id: string | null;
+        }
+      | undefined;
+
+    if (!replyTargetRow || replyTargetRow.conversation_key !== convKey) {
+      return c.json({ error: '只能引用当前会话中的有效消息' }, 400);
+    }
+
+    const deletedForSender =
+      (replyTargetRow.sender_id === user.id &&
+        Boolean(replyTargetRow.deleted_by_sender)) ||
+      (replyTargetRow.receiver_id === user.id &&
+        Boolean(replyTargetRow.deleted_by_receiver));
+    if (deletedForSender) {
+      return c.json({ error: '原消息已删除，无法引用回复' }, 400);
+    }
+
+    if (replyTargetRow.recalled_at) {
+      return c.json({ error: '原消息已撤回，无法引用回复' }, 400);
+    }
+
+    validatedReplyToMessageId = replyTargetRow.id;
+    const replyFields: DmReplyTargetFields = {
+      reply_to_message_id: replyTargetRow.id,
+      reply_target_id: replyTargetRow.id,
+      reply_target_sender_id: replyTargetRow.sender_id,
+      reply_target_receiver_id: replyTargetRow.receiver_id,
+      reply_target_content: replyTargetRow.content,
+      reply_target_images_json: replyTargetRow.images_json,
+      reply_target_recalled_at: replyTargetRow.recalled_at,
+      reply_target_deleted_by_sender: replyTargetRow.deleted_by_sender,
+      reply_target_deleted_by_receiver: replyTargetRow.deleted_by_receiver,
+      reply_target_sender_nickname: replyTargetRow.sender_nickname,
+      reply_target_shared_post_id: replyTargetRow.shared_post_id,
+    };
+    replyToForSender = serializeDmReplyTo(replyFields, user.id);
+    replyToForReceiver = serializeDmReplyTo(replyFields, peerId);
+  }
+
   const msgId = crypto.randomUUID();
   const nowIso = new Date().toISOString();
 
+  const statePreflightEndIndex = 4 + statePreflight.statements.length;
   const { writeStatements: stateWriteStatements, outcome: stateOutcome } =
     prepareDmConversationStateWrites(c.env.DB, {
       senderId: user.id,
       uniqueRecipientIds: statePreflight.uniqueRecipientIds,
       nowIso,
-      preflightResults: preflightResults.slice(4),
+      preflightResults: preflightResults.slice(4, statePreflightEndIndex),
       policyMap: new Map([[peerId, permissionPreflight.dmPolicy]]),
       followsSenderSet: permissionPreflight.recipientFollowsSender
         ? new Set([peerId])
@@ -2525,8 +2798,8 @@ messageRoutes.post('/with/:peerId', async (c) => {
   await c.env.DB.batch([
     ...stateWriteStatements,
     c.env.DB.prepare(
-      `INSERT INTO direct_messages (id, conversation_key, sender_id, receiver_id, content, images_json, is_read, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+      `INSERT INTO direct_messages (id, conversation_key, sender_id, receiver_id, content, images_json, reply_to_message_id, is_read, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
     ).bind(
       msgId,
       convKey,
@@ -2534,6 +2807,7 @@ messageRoutes.post('/with/:peerId', async (c) => {
       peerId,
       content,
       JSON.stringify(images),
+      validatedReplyToMessageId,
       nowIso,
     ),
   ]);
@@ -2546,11 +2820,17 @@ messageRoutes.post('/with/:peerId', async (c) => {
     content,
     images,
     sharedPost: null,
+    replyToMessageId: validatedReplyToMessageId,
+    replyTo: replyToForSender,
     recalledAt: null,
     reactions: [] as DmReactionItem[],
     isRead: false,
     createdAt: nowIso,
   };
+  const receiverMessagePayload =
+    replyToForReceiver === replyToForSender
+      ? messagePayload
+      : { ...messagePayload, replyTo: replyToForReceiver };
 
   const senderPayload = {
     id: user.id,
@@ -2580,7 +2860,7 @@ messageRoutes.post('/with/:peerId', async (c) => {
         shouldNotifyReceiver
           ? pushUserEventWithResult(c.env, peerId, {
               type: 'dm:new',
-              message: messagePayload,
+              message: receiverMessagePayload,
               sender: senderPayload,
               receiverId: peerId,
               totalUnread: receiverUnread,

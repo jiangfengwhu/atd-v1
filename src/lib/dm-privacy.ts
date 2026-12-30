@@ -22,6 +22,31 @@ export function normalizeDmPolicy(value: unknown): DmPolicy {
   return isValidDmPolicy(value) ? value : 'everyone';
 }
 
+export function isValidDmReadReceipts(value: unknown): value is boolean {
+  return typeof value === 'boolean';
+}
+
+export function normalizeDmReadReceipts(value: unknown): boolean {
+  if (value === false || value === 0 || value === '0') {
+    return false;
+  }
+  return true;
+}
+
+export function canShowDmReadReceipts(params: {
+  viewerReadReceipts: boolean;
+  peerReadReceipts: boolean;
+}): boolean {
+  return params.viewerReadReceipts && params.peerReadReceipts;
+}
+
+export function shouldEmitDmPeerReadReceipt(params: {
+  readerReadReceipts: boolean;
+  peerReadReceipts: boolean;
+}): boolean {
+  return params.readerReadReceipts && params.peerReadReceipts;
+}
+
 export type DmPermissionCode =
   'allowed' | 'blocked' | 'policy_none' | 'policy_following';
 

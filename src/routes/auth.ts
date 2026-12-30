@@ -59,7 +59,7 @@ import {
   sha256Hex,
   verifyTotpCode,
 } from '../lib/crypto';
-import { normalizeDmPolicy } from '../lib/dm-privacy';
+import { normalizeDmPolicy, normalizeDmReadReceipts } from '../lib/dm-privacy';
 import {
   isOfficialAccountEmail,
   isOfficialUserId,
@@ -143,7 +143,8 @@ const AUTH_USER_SELECT_COLUMNS = `u.id, u.email, u.nickname, u.avatar_seed, u.cr
   COALESCE(up.bio, '') AS bio,
   COALESCE(up.banner_url, '') AS banner_url,
   COALESCE(up.links_json, '[]') AS links_json,
-  COALESCE(up.dm_policy, 'everyone') AS dm_policy`;
+  COALESCE(up.dm_policy, 'everyone') AS dm_policy,
+  COALESCE(up.dm_read_receipts, 1) AS dm_read_receipts`;
 
 export function resetProfileLinkVerifyCooldownForTests(): void {
   profileLinkVerifyCooldowns.clear();
@@ -164,6 +165,7 @@ interface UserRow {
   banner_url?: string | null;
   links_json?: string | null;
   dm_policy?: string | null;
+  dm_read_receipts?: number | null;
   is_bot?: number | null;
   login_alert_new_device_email?: number | null;
   is_private?: number | null;
@@ -247,6 +249,7 @@ function mapUserRow(row: UserRow): AuthUser {
     bannerUrl: row.banner_url ?? '',
     links: parseProfileLinksJson(row.links_json),
     dmPolicy: normalizeDmPolicy(row.dm_policy),
+    dmReadReceipts: normalizeDmReadReceipts(row.dm_read_receipts),
     isBot: Boolean(row.is_bot),
     loginAlertNewDeviceEmail:
       row.login_alert_new_device_email === undefined ||
@@ -299,6 +302,7 @@ function serializeAuthUser(
     bannerUrl: merged.bannerUrl,
     links: merged.links,
     dmPolicy: merged.dmPolicy ?? 'everyone',
+    dmReadReceipts: merged.dmReadReceipts !== false,
     isBot: Boolean(merged.isBot),
     loginAlertNewDeviceEmail: merged.loginAlertNewDeviceEmail !== false,
     isPrivate: Boolean(merged.isPrivate),

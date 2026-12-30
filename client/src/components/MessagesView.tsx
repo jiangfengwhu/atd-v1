@@ -49,6 +49,7 @@ import type {
   DmConversationBox,
   DmPolicy,
   DmReactionItem,
+  DmReplyToSummary,
   DmRequestStatus,
   MessageBlockState,
   UserProfile,
@@ -63,11 +64,13 @@ import {
   applyPendingReadPeers,
   applyRealtimeDmToConversations,
   areSearchTermsEqual,
+  buildPendingDmReplySummary,
   CONVERSATIONS_PAGE_SIZE,
   canChangeConfirmDialogOpen,
   canReactToDmMessage,
   createConversationsFetchDeduper,
   type DmThreadRetryTarget,
+  degradeDmReplyTargetsForMessage,
   executeUnblockAndRefreshThread,
   formatMessageDeletePreview,
   getDmMuteFeedbackToast,
@@ -395,6 +398,14 @@ export function MessagesView({
   const [dmPolicy, setDmPolicy] = React.useState<DmPolicy>(
     currentUser.dmPolicy ?? 'everyone',
   );
+  const [dmReadReceipts, setDmReadReceipts] = React.useState<boolean>(
+    currentUser.dmReadReceipts !== false,
+  );
+  const [threadReadReceiptsEnabled, setThreadReadReceiptsEnabled] =
+    React.useState<boolean>(currentUser.dmReadReceipts !== false);
+  const [replyTarget, setReplyTarget] = React.useState<DmReplyToSummary | null>(
+    null,
+  );
   const [privacyLoading, setPrivacyLoading] = React.useState(false);
   const [privacyLoadError, setPrivacyLoadError] = React.useState<string | null>(
     null,
@@ -460,6 +471,13 @@ export function MessagesView({
   const privacyFetchSeqRef = React.useRef(0);
   const initialDmPolicyRef = React.useRef(currentUser.dmPolicy);
   initialDmPolicyRef.current = currentUser.dmPolicy;
+  const initialDmReadReceiptsRef = React.useRef(currentUser.dmReadReceipts);
+  initialDmReadReceiptsRef.current = currentUser.dmReadReceipts;
+  const threadReadReceiptsEnabledRef = React.useRef(threadReadReceiptsEnabled);
+  threadReadReceiptsEnabledRef.current = threadReadReceiptsEnabled;
+  const replyTargetByPeerRef = React.useRef<
+    Record<string, DmReplyToSummary | undefined>
+  >({});
   const threadSeqRef = React.useRef(0);
   const loadingOlderRef = React.useRef(false);
   const loadingNewerRef = React.useRef(false);
@@ -528,7 +546,17 @@ export function MessagesView({
     hasNewerMessagesRef.current = false;
     setHighlightedMessageId(null);
     setActiveHighlightTerms(EMPTY_HIGHLIGHT_TERMS);
+    replyTargetByPeerRef.current = {};
+    setReplyTarget(null);
   }, [currentUser.id]);
+
+  React.useEffect(() => {
+    setReplyTarget(
+      activePeerId
+        ? (replyTargetByPeerRef.current[activePeerId] ?? null)
+        : null,
+    );
+  }, [activePeerId]);
 
   React.useEffect(() => {
     return realtimeClient.subscribeStatus(setConnectionStatus);
@@ -559,6 +587,9 @@ export function MessagesView({
     void currentUser.id;
     privacyFetchSeqRef.current += 1;
     setDmPolicy(initialDmPolicyRef.current ?? 'everyone');
+    const initialReadReceipts = initialDmReadReceiptsRef.current !== false;
+    setDmReadReceipts(initialReadReceipts);
+    setThreadReadReceiptsEnabled(initialReadReceipts);
     privacyFetchedForUserRef.current = null;
     setPrivacyOpen(false);
     setPrivacyLoading(false);
@@ -583,6 +614,10 @@ export function MessagesView({
         return;
       }
       setDmPolicy(res.dmPolicy);
+      setDmReadReceipts(res.dmReadReceipts);
+      if (!res.dmReadReceipts) {
+        setThreadReadReceiptsEnabled(false);
+      }
       privacyFetchedForUserRef.current = requestUserId;
       setPrivacyLoadError(null);
     } catch (err) {
@@ -659,12 +694,45 @@ export function MessagesView({
     setPrivacyError(null);
     setPrivacyStatus(null);
     try {
-      const res = await updateDmPrivacy(nextPolicy);
+      const res = await updateDmPrivacy({ dmPolicy: nextPolicy });
       setDmPolicy(res.dmPolicy);
+      setDmReadReceipts(res.dmReadReceipts);
       privacyFetchedForUserRef.current = currentUser.id;
       setPrivacyStatus('已保存');
     } catch (err) {
       setDmPolicy(previousPolicy);
+      setPrivacyError(
+        err instanceof ApiError ? err.message : '保存隐私设置失败，请重试',
+      );
+    } finally {
+      setPrivacySaving(false);
+    }
+  };
+
+  const handleToggleDmReadReceipts = async () => {
+    if (privacySaving || privacyLoading || privacyLoadError) return;
+    const nextValue = !dmReadReceipts;
+    const previousValue = dmReadReceipts;
+    setDmReadReceipts(nextValue);
+    if (!nextValue) {
+      setThreadReadReceiptsEnabled(false);
+    }
+    setPrivacySaving(true);
+    setPrivacyError(null);
+    setPrivacyStatus(null);
+    try {
+      const res = await updateDmPrivacy({ dmReadReceipts: nextValue });
+      setDmPolicy(res.dmPolicy);
+      setDmReadReceipts(res.dmReadReceipts);
+      privacyFetchedForUserRef.current = currentUser.id;
+      setPrivacyStatus('已保存');
+      if (!res.dmReadReceipts) {
+        setThreadReadReceiptsEnabled(false);
+      } else if (activePeerIdRef.current) {
+        void loadThread(activePeerIdRef.current, true);
+      }
+    } catch (err) {
+      setDmReadReceipts(previousValue);
       setPrivacyError(
         err instanceof ApiError ? err.message : '保存隐私设置失败，请重试',
       );
@@ -1058,6 +1126,7 @@ export function MessagesView({
         );
         setCanMessagePeer(res.canMessage !== false);
         setDmBlockedReason(res.dmBlockedReason ?? null);
+        setThreadReadReceiptsEnabled(res.readReceiptsEnabled !== false);
         const resolvedRequestStatus: DmRequestStatus =
           res.requestStatus ?? 'accepted';
         activeRequestStatusRef.current = resolvedRequestStatus;
@@ -1237,6 +1306,7 @@ export function MessagesView({
         );
         setCanMessagePeer(res.canMessage !== false);
         setDmBlockedReason(res.dmBlockedReason ?? null);
+        setThreadReadReceiptsEnabled(res.readReceiptsEnabled !== false);
         const resolvedRequestStatus: DmRequestStatus =
           res.requestStatus ?? 'accepted';
         activeRequestStatusRef.current = resolvedRequestStatus;
@@ -1840,7 +1910,10 @@ export function MessagesView({
         setInboxTotalUnread(event.totalUnread);
         onUnreadUpdated(event.totalUnread);
       } else if (event.type === 'dm:peer_read') {
-        if (activePeerId === event.peerId) {
+        if (
+          activePeerId === event.peerId &&
+          threadReadReceiptsEnabledRef.current
+        ) {
           setMessages((prev) => {
             let changed = false;
             const next = prev.map((m) => {
@@ -1872,10 +1945,18 @@ export function MessagesView({
           });
         }
       } else if (event.type === 'dm:recalled') {
+        if (
+          replyTargetByPeerRef.current[event.peerId]?.id === event.messageId
+        ) {
+          delete replyTargetByPeerRef.current[event.peerId];
+          if (activePeerId === event.peerId) {
+            setReplyTarget(null);
+          }
+        }
         if (activePeerId === event.peerId) {
           setMessages((prev) => {
             let changed = false;
-            const next = prev.map((m) => {
+            const recalledList = prev.map((m) => {
               if (m.id === event.messageId) {
                 changed = true;
                 return {
@@ -1883,6 +1964,8 @@ export function MessagesView({
                   content: '',
                   images: [],
                   sharedPost: null,
+                  replyToMessageId: null,
+                  replyTo: null,
                   reactions: [],
                   recalledAt: event.recalledAt,
                   isRead: true,
@@ -1890,9 +1973,14 @@ export function MessagesView({
               }
               return m;
             });
-            if (!changed) return prev;
-            messagesRef.current = next;
-            return next;
+            const degraded = degradeDmReplyTargetsForMessage(
+              recalledList,
+              event.messageId,
+              'recalled',
+            );
+            if (!changed && !degraded.changed) return prev;
+            messagesRef.current = degraded.messages;
+            return degraded.messages;
           });
         }
         setConversations((prev) => {
@@ -2383,22 +2471,37 @@ export function MessagesView({
         const res = await recallMessage(msg.id);
         if (!isMountedRef.current) return;
         setMessages((prev) => {
-          const next = prev.map((m) =>
+          const recalledList = prev.map((m) =>
             m.id === msg.id
               ? {
                   ...m,
                   content: '',
                   images: [],
                   sharedPost: null,
+                  replyToMessageId: null,
+                  replyTo: null,
                   reactions: [],
                   recalledAt: res.recalledAt,
                   isRead: true,
                 }
               : m,
           );
+          const { messages: next } = degradeDmReplyTargetsForMessage(
+            recalledList,
+            msg.id,
+            'recalled',
+          );
           messagesRef.current = next;
           return next;
         });
+        const currentPeerId = activePeerIdRef.current;
+        if (
+          currentPeerId &&
+          replyTargetByPeerRef.current[currentPeerId]?.id === msg.id
+        ) {
+          delete replyTargetByPeerRef.current[currentPeerId];
+          setReplyTarget(null);
+        }
         sidebarPaneRef.current?.removeMessageById(msg.id);
         threadSearchBarRef.current?.removeMessageById(msg.id);
         void loadConversations(true);
@@ -2426,10 +2529,23 @@ export function MessagesView({
       const res = await deleteMessageForSelf(msg.id);
       if (!isMountedRef.current) return;
       setMessages((prev) => {
-        const next = prev.filter((m) => m.id !== msg.id);
+        const filtered = prev.filter((m) => m.id !== msg.id);
+        const { messages: next } = degradeDmReplyTargetsForMessage(
+          filtered,
+          msg.id,
+          'unavailable',
+        );
         messagesRef.current = next;
         return next;
       });
+      const currentPeerId = activePeerIdRef.current;
+      if (
+        currentPeerId &&
+        replyTargetByPeerRef.current[currentPeerId]?.id === msg.id
+      ) {
+        delete replyTargetByPeerRef.current[currentPeerId];
+        setReplyTarget(null);
+      }
       sidebarPaneRef.current?.removeMessageById(msg.id);
       threadSearchBarRef.current?.removeMessageById(msg.id);
       setTotalMessages((t) => Math.max(0, t - 1));
@@ -2651,6 +2767,39 @@ export function MessagesView({
     });
   }, [handleHighlightTermsChange]);
 
+  const handleReplyMessage = React.useCallback(
+    (msg: DirectMessageItem) => {
+      const peerId = activePeerIdRef.current;
+      if (!peerId || msg.recalledAt) return;
+      const summary = buildPendingDmReplySummary({
+        message: msg,
+        currentUserId: currentUser.id,
+        currentUserNickname: currentUser.nickname,
+        peerNickname: activePeerRef.current?.nickname ?? '对方',
+      });
+      replyTargetByPeerRef.current[peerId] = summary;
+      setReplyTarget(summary);
+    },
+    [currentUser.id, currentUser.nickname],
+  );
+
+  const handleCancelReply = React.useCallback(() => {
+    const peerId = activePeerIdRef.current;
+    if (peerId) {
+      delete replyTargetByPeerRef.current[peerId];
+    }
+    setReplyTarget(null);
+  }, []);
+
+  const handleJumpToReplyTarget = React.useCallback(
+    (messageId: string) => {
+      const peerId = activePeerIdRef.current;
+      if (!peerId) return;
+      jumpToMessage(peerId, messageId, EMPTY_HIGHLIGHT_TERMS);
+    },
+    [jumpToMessage],
+  );
+
   const submitMessage = React.useCallback(
     async (
       targetPeerId: string,
@@ -2668,10 +2817,18 @@ export function MessagesView({
       }
       if (!text && imagesToSend.length === 0) return false;
 
+      const replyToMessageId =
+        replyTargetByPeerRef.current[targetPeerId]?.id ?? null;
+
       setSending(true);
       setThreadError(null);
       try {
-        const res = await sendMessage(targetPeerId, text, imagesToSend);
+        const res = await sendMessage(
+          targetPeerId,
+          text,
+          imagesToSend,
+          replyToMessageId,
+        );
         if (!isMountedRef.current) return false;
         if (activePeerIdRef.current === targetPeerId) {
           if (hasNewerMessagesRef.current) {
@@ -2692,7 +2849,9 @@ export function MessagesView({
               setTotalMessages((t) => t + 1);
             }
           }
+          setReplyTarget(null);
         }
+        delete replyTargetByPeerRef.current[targetPeerId];
         delete draftsByPeerRef.current[targetPeerId];
         revokePendingImageItems(pendingImagesByPeerRef.current[targetPeerId]);
         delete pendingImagesByPeerRef.current[targetPeerId];
@@ -3027,6 +3186,43 @@ export function MessagesView({
                         </button>
                       );
                     })}
+
+                    <div className="mt-2.5 border-t border-line-subtle pt-2.5">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={dmReadReceipts}
+                        data-testid="dm-read-receipts-toggle"
+                        disabled={privacySaving}
+                        onClick={() => void handleToggleDmReadReceipts()}
+                        className="flex w-full items-start justify-between gap-2.5 rounded-xl border border-line-subtle bg-surface-subtle/50 px-3 py-2 text-left transition hover:border-line-strong hover:bg-surface-muted/60 disabled:opacity-60"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-ink-primary">
+                            发送已读回执
+                          </p>
+                          <p className="mt-0.5 text-[11px] leading-relaxed text-ink-muted">
+                            关闭后，对方无法看到你的已读状态，你也将无法查看对方的已读状态。不影响未读提醒。
+                          </p>
+                        </div>
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            'mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors',
+                            dmReadReceipts ? 'bg-accent' : 'bg-line-strong',
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              'h-4 w-4 rounded-full bg-surface shadow-sm transition-transform',
+                              dmReadReceipts
+                                ? 'translate-x-4'
+                                : 'translate-x-0',
+                            )}
+                          />
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 );
               })()}
@@ -3403,6 +3599,7 @@ export function MessagesView({
                         isBlockedByMe={blockState.isBlockedByMe}
                         hasBlockedMe={blockState.hasBlockedMe}
                         activeRequestStatus={activeRequestStatus}
+                        readReceiptsEnabled={threadReadReceiptsEnabled}
                         recallClockNowMs={recallClockNowMs}
                         openReactionPickerMsgId={openReactionPickerMsgId}
                         busyActionMsgId={busyActionMsgId}
@@ -3411,6 +3608,8 @@ export function MessagesView({
                         reactionPickerRef={reactionPickerRef}
                         onOpenPost={onOpenPost}
                         onOpenLightbox={handleOpenLightbox}
+                        onReplyMessage={handleReplyMessage}
+                        onJumpToReplyTarget={handleJumpToReplyTarget}
                         onToggleReaction={handleToggleReaction}
                         onToggleReactionPicker={handleToggleReactionPicker}
                         onRecallMessage={handleRecallMessage}
@@ -3675,6 +3874,8 @@ export function MessagesView({
                   isComposerDisabled={isComposerDisabled}
                   sending={sending}
                   placeholder={composerPlaceholder}
+                  replyTarget={replyTarget}
+                  onCancelReply={handleCancelReply}
                   draftsByPeerRef={draftsByPeerRef}
                   pendingImagesByPeerRef={pendingImagesByPeerRef}
                   onSubmitMessage={submitMessage}
