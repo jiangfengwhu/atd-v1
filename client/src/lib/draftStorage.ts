@@ -1,7 +1,12 @@
 import {
+  normalizePostSelfLabels,
+  type PostSelfLabel,
+} from '@shared/display-preferences';
+import {
   extractHashtagsFromContent,
   MAX_HASHTAG_LENGTH,
 } from '@shared/hashtags';
+import type { PostImageFocus } from '@shared/image-focus';
 import {
   type AppliedThreadAutoNumber,
   applyThreadAutoNumber,
@@ -32,6 +37,8 @@ import {
   type ThreadPostEffectiveLengthInfo,
   type ThreadPostLengthsSummary,
 } from '@shared/post-drafts';
+import type { ComposerPollOptionItem } from '@/components/ComposerPollEditor';
+import type { CreatePollPayload } from '@/lib/apiTypes';
 
 export {
   type AppliedThreadAutoNumber,
@@ -949,4 +956,207 @@ export function deletePostDraftFromList(
   );
 
   return { ok: committed.ok, deletedActive, store: committed.store };
+}
+
+let composerPollOptionSeq = 0;
+export function createPollOption(label = ''): ComposerPollOptionItem {
+  composerPollOptionSeq += 1;
+  return { id: `poll_opt_${composerPollOptionSeq}`, label };
+}
+
+export function createInitialPollOptions(): ComposerPollOptionItem[] {
+  return [createPollOption(''), createPollOption('')];
+}
+
+export interface ComposerPostItem {
+  id: string;
+  content: string;
+  pollEnabled: boolean;
+  pollOptions: ComposerPollOptionItem[];
+  pollMultiple: boolean;
+  pollHideTotals: boolean;
+  pollDurationSeconds: CreatePollPayload['durationSeconds'];
+  autoImageAlt: string;
+  autoImageFocus?: PostImageFocus;
+  editingAltId: string | null;
+  dismissedImageUrls: string[];
+  failedImageUrls: string[];
+  cwEnabled: boolean;
+  contentWarning: string;
+  selfLabels: PostSelfLabel[];
+  isSensitive: boolean;
+  sensitiveManualOverride: boolean;
+  hideLinkPreview: boolean;
+}
+
+export interface DraftItemConfig {
+  poll?: PostDraftPoll;
+  cwEnabled?: boolean;
+  contentWarning?: string;
+  selfLabels?: PostSelfLabel[];
+  isSensitive?: boolean;
+  hideLinkPreview?: boolean;
+}
+
+export function createPollOptionsFromDraft(
+  draft: DraftItemConfig | null | undefined,
+): ComposerPollOptionItem[] {
+  if (
+    draft?.poll?.enabled &&
+    draft.poll.options.length >= MIN_DRAFT_POLL_OPTIONS
+  ) {
+    return draft.poll.options
+      .slice(0, MAX_DRAFT_POLL_OPTIONS)
+      .map((label) => createPollOption(label));
+  }
+  return createInitialPollOptions();
+}
+
+export function resolveDraftItemConfig(
+  item: ThreadPostDraftItem,
+  draft: PostDraft,
+  idx: number,
+): DraftItemConfig {
+  if (idx !== 0) {
+    return {
+      poll: item.poll,
+      cwEnabled: item.cwEnabled,
+      contentWarning: item.contentWarning,
+      selfLabels: item.selfLabels,
+      isSensitive: item.isSensitive,
+      hideLinkPreview: item.hideLinkPreview,
+    };
+  }
+  const poll = item.poll ?? draft.poll;
+  const selfLabels = normalizePostSelfLabels(
+    item.selfLabels ?? draft.selfLabels,
+  );
+  const cwEnabled = Boolean(
+    item.cwEnabled ?? draft.cwEnabled ?? selfLabels.length > 0,
+  );
+  const contentWarning = item.cwEnabled
+    ? (item.contentWarning ?? '')
+    : (item.contentWarning ?? draft.contentWarning ?? '');
+  const isSensitive = Boolean(item.isSensitive ?? draft.isSensitive);
+  const hideLinkPreview = Boolean(
+    item.hideLinkPreview ?? draft.hideLinkPreview,
+  );
+  return {
+    poll,
+    cwEnabled,
+    contentWarning: cwEnabled ? contentWarning : '',
+    selfLabels,
+    isSensitive,
+    hideLinkPreview,
+  };
+}
+
+let composerPostSeq = 0;
+export function createComposerPostItem(
+  content = '',
+  dismissedImageUrls: string[] = [],
+  draftConfig?: DraftItemConfig | null,
+): ComposerPostItem {
+  composerPostSeq += 1;
+  return {
+    id: `composer_post_${composerPostSeq}`,
+    content,
+    pollEnabled: Boolean(draftConfig?.poll?.enabled),
+    pollOptions: draftConfig
+      ? createPollOptionsFromDraft(draftConfig)
+      : createInitialPollOptions(),
+    pollMultiple: Boolean(draftConfig?.poll?.multiple),
+    pollHideTotals: Boolean(draftConfig?.poll?.hideTotals),
+    pollDurationSeconds: draftConfig?.poll?.durationSeconds ?? 86400,
+    autoImageAlt: '',
+    autoImageFocus: undefined,
+    editingAltId: null,
+    dismissedImageUrls,
+    failedImageUrls: [],
+    cwEnabled: Boolean(
+      draftConfig?.cwEnabled || (draftConfig?.selfLabels?.length ?? 0) > 0,
+    ),
+    contentWarning: draftConfig?.contentWarning ?? '',
+    selfLabels: normalizePostSelfLabels(draftConfig?.selfLabels),
+    isSensitive: Boolean(draftConfig?.isSensitive),
+    sensitiveManualOverride: Boolean(draftConfig),
+    hideLinkPreview: Boolean(draftConfig?.hideLinkPreview),
+  };
+}
+
+export function createComposerPostsFromDraft(draft: PostDraft): {
+  posts: ComposerPostItem[];
+  activeIndex: number;
+} {
+  const posts =
+    draft.posts && draft.posts.length > 0
+      ? draft.posts.map((p, idx) =>
+          createComposerPostItem(
+            p.content,
+            p.dismissedImageUrls,
+            resolveDraftItemConfig(p, draft, idx),
+          ),
+        )
+      : [
+          createComposerPostItem(
+            draft.content,
+            draft.dismissedImageUrls,
+            draft,
+          ),
+        ];
+  const activeIndex = Math.max(
+    0,
+    Math.min(draft.activeIndex ?? 0, posts.length - 1),
+  );
+  return { posts, activeIndex };
+}
+
+export function buildPostDraftInputFromComposerState(state: {
+  threadPosts: ComposerPostItem[];
+  activePostIndex: number;
+  threadAutoNumber: boolean;
+  visibility: PostDraftInput['visibility'];
+  replyPolicy: PostDraftInput['replyPolicy'];
+  replyRules: PostDraftInput['replyRules'];
+  quotePolicy: PostDraftInput['quotePolicy'];
+}): PostDraftInput {
+  const primary = state.threadPosts[0] ?? createComposerPostItem();
+  const toDraftPoll = (p: ComposerPostItem) =>
+    p.pollEnabled
+      ? {
+          enabled: true,
+          options: p.pollOptions.map((o) => o.label),
+          multiple: p.pollMultiple,
+          ...(p.pollHideTotals ? { hideTotals: true } : {}),
+          durationSeconds: p.pollDurationSeconds,
+        }
+      : undefined;
+  return {
+    content: primary.content,
+    dismissedImageUrls: primary.dismissedImageUrls,
+    posts: state.threadPosts.map((p) => ({
+      content: p.content,
+      dismissedImageUrls: p.dismissedImageUrls,
+      poll: toDraftPoll(p),
+      cwEnabled: p.cwEnabled,
+      contentWarning: p.cwEnabled ? p.contentWarning : '',
+      ...(p.selfLabels.length > 0 ? { selfLabels: p.selfLabels } : {}),
+      isSensitive: p.isSensitive,
+      ...(p.hideLinkPreview ? { hideLinkPreview: true } : {}),
+    })),
+    activeIndex: state.activePostIndex,
+    ...(state.threadAutoNumber ? { threadAutoNumber: true } : {}),
+    poll: toDraftPoll(primary),
+    cwEnabled: primary.cwEnabled,
+    contentWarning: primary.cwEnabled ? primary.contentWarning : '',
+    ...(primary.selfLabels.length > 0
+      ? { selfLabels: primary.selfLabels }
+      : {}),
+    isSensitive: primary.isSensitive,
+    ...(primary.hideLinkPreview ? { hideLinkPreview: true } : {}),
+    visibility: state.visibility,
+    replyPolicy: state.replyPolicy,
+    replyRules: state.replyRules,
+    quotePolicy: state.quotePolicy,
+  };
 }

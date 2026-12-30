@@ -1,3 +1,4 @@
+import { resolvePostLabelDisplay } from '@shared/display-preferences';
 import {
   formatLanguageLabel,
   formatLanguageShortLabel,
@@ -58,6 +59,7 @@ import type {
 import type { RequireAuthHandler } from '@/lib/authPrompt';
 import {
   useAlwaysExpandCw,
+  useLabelPreferences,
   useMediaDisplayMode,
 } from '@/lib/displayPreferences';
 import { getPerfHook } from '@/lib/perfHook';
@@ -192,6 +194,7 @@ export const PostCard = React.memo(function PostCard({
   const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
   const alwaysExpandCw = useAlwaysExpandCw();
   const mediaDisplayMode = useMediaDisplayMode();
+  const labelPreferences = useLabelPreferences();
   const [cwOverride, setCwOverride] = React.useState<{
     key: string;
     expanded: boolean;
@@ -202,8 +205,9 @@ export const PostCard = React.memo(function PostCard({
 
   React.useEffect(() => {
     void alwaysExpandCw;
+    void labelPreferences;
     setCwOverride(null);
-  }, [alwaysExpandCw]);
+  }, [alwaysExpandCw, labelPreferences]);
 
   const filteredBy = post.filteredBy ?? [];
   const hasMutedWordWarning = filteredBy.length > 0;
@@ -223,9 +227,16 @@ export const PostCard = React.memo(function PostCard({
 
   const contentWarning = (post.contentWarning ?? '').trim();
   const hasContentWarning = contentWarning.length > 0;
-  const cwKey = `${post.id}:${contentWarning}`;
+  const labelDisplay = resolvePostLabelDisplay(
+    post.selfLabels,
+    labelPreferences,
+  );
+  const isHiddenByLabel = labelDisplay.action === 'hide';
+  const hasSelfLabelWarning = labelDisplay.action === 'warn';
+  const cwKey = `${post.id}:${contentWarning}:${labelDisplay.warnedLabels.join(',')}`;
+  const defaultCwExpanded = hasSelfLabelWarning ? false : alwaysExpandCw;
   const cwExpanded =
-    cwOverride?.key === cwKey ? cwOverride.expanded : alwaysExpandCw;
+    cwOverride?.key === cwKey ? cwOverride.expanded : defaultCwExpanded;
 
   const isAuthor = Boolean(currentUserId && currentUserId === post.author.id);
   const canTogglePin = isAuthor && !post.repostedBy && Boolean(onTogglePin);
@@ -289,7 +300,8 @@ export const PostCard = React.memo(function PostCard({
   });
   const isPostBodyVisible =
     (!hasMutedWordWarning || mutedWordExpanded) &&
-    (!hasContentWarning || cwExpanded);
+    !isHiddenByLabel &&
+    (!(hasContentWarning || hasSelfLabelWarning) || cwExpanded);
   const showTranslateButton = isPostBodyVisible && postTranslation.canTranslate;
   const hasMetaBar =
     hasVisibilityBadge ||
@@ -683,6 +695,7 @@ export const PostCard = React.memo(function PostCard({
             onToggleContentWarning={() =>
               setCwOverride({ key: cwKey, expanded: !cwExpanded })
             }
+            labelDisplay={labelDisplay}
           >
             {/* Post Body with inline clickable #hashtags and @mentions */}
             <p
@@ -793,7 +806,9 @@ export const PostCard = React.memo(function PostCard({
                 fallbackAlt={post.content.slice(0, 40) || '动态配图'}
                 variant="card"
                 isSensitive={Boolean(post.isSensitive)}
+                selfLabels={post.selfLabels}
                 mediaDisplayMode={mediaDisplayMode}
+                labelPreferences={labelPreferences}
                 isPriorityLcp={isPriorityLcp}
                 onAllImagesError={handleAllImagesError}
                 className="relative z-[1]"
@@ -819,6 +834,7 @@ export const PostCard = React.memo(function PostCard({
                 onRequireAuth={onRequireAuth}
                 alwaysExpandCw={alwaysExpandCw}
                 mediaDisplayMode={mediaDisplayMode}
+                labelPreferences={labelPreferences}
               />
             )}
           </PostContentWarningGate>

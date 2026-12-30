@@ -1,3 +1,7 @@
+import {
+  hasMediaSensitiveSelfLabel,
+  type PostSelfLabel,
+} from '@shared/display-preferences';
 import * as React from 'react';
 import type {
   PostVisibility,
@@ -155,10 +159,12 @@ export function resolveComposerDraftPolicies(params: {
 export function shouldAutoMarkSensitiveMedia(params: {
   cwEnabled: boolean;
   contentWarning: string;
+  selfLabels?: ReadonlyArray<PostSelfLabel>;
   defaultSensitiveMedia: boolean;
 }): boolean {
   return (
     (params.cwEnabled && params.contentWarning.trim().length > 0) ||
+    hasMediaSensitiveSelfLabel(params.selfLabels) ||
     params.defaultSensitiveMedia
   );
 }
@@ -346,6 +352,7 @@ export interface ExtraComposerConfigInput {
     pollEnabled: boolean;
     cwEnabled: boolean;
     contentWarning: string;
+    selfLabels?: ReadonlyArray<PostSelfLabel>;
     isSensitive: boolean;
     hideLinkPreview: boolean;
   }>;
@@ -368,6 +375,7 @@ export function hasExtraComposerConfig(
         p.pollEnabled ||
         p.cwEnabled ||
         p.contentWarning.trim().length > 0 ||
+        (p.selfLabels?.length ?? 0) > 0 ||
         p.isSensitive ||
         p.hideLinkPreview,
     ) ||

@@ -30,6 +30,7 @@ type ScheduledPostRecordFields = Pick<
   | 'images_json'
   | 'tags_json'
   | 'content_warning'
+  | 'self_labels_json'
   | 'is_sensitive'
   | 'quoted_post_id'
   | 'reply_policy'
@@ -65,6 +66,7 @@ function buildScheduledPostRecordFields(
     images_json: JSON.stringify(payload.images),
     tags_json: JSON.stringify(payload.tags),
     content_warning: payload.contentWarning,
+    self_labels_json: JSON.stringify(payload.selfLabels),
     is_sensitive: payload.isSensitive ? 1 : 0,
     quoted_post_id: payload.quotedPostId,
     reply_policy: payload.replyPolicy,
@@ -87,6 +89,7 @@ function buildScheduledPostPayloadBindValues(
     fields.images_json,
     fields.tags_json,
     fields.content_warning,
+    fields.self_labels_json ?? '[]',
     fields.is_sensitive,
     fields.quoted_post_id,
     fields.reply_policy,
@@ -231,12 +234,12 @@ scheduledPostRoutes.post('/', async (c) => {
   await c.env.DB.prepare(
     `INSERT INTO scheduled_posts (
        id, author_id, content, image_url, images_json, tags_json,
-       content_warning, is_sensitive, quoted_post_id, reply_policy,
+       content_warning, self_labels_json, is_sensitive, quoted_post_id, reply_policy,
        reply_rules_json, quote_policy, visibility, language, poll_json, scheduled_at, status,
        published_post_id, error_message, retry_count, publishing_started_at,
        published_at, created_at, updated_at
      )
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, '', 0, NULL, NULL, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, '', 0, NULL, NULL, ?, ?)`,
   )
     .bind(
       id,
@@ -414,6 +417,10 @@ scheduledPostRoutes.patch('/:id', async (c) => {
       body.contentWarning !== undefined
         ? body.contentWarning
         : existing.content_warning,
+    selfLabels:
+      body.selfLabels !== undefined
+        ? body.selfLabels
+        : currentSerialized.selfLabels,
     isSensitive:
       body.isSensitive !== undefined
         ? body.isSensitive
@@ -465,6 +472,7 @@ scheduledPostRoutes.patch('/:id', async (c) => {
          images_json = ?,
          tags_json = ?,
          content_warning = ?,
+         self_labels_json = ?,
          is_sensitive = ?,
          quoted_post_id = ?,
          reply_policy = ?,

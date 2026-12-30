@@ -1,3 +1,8 @@
+import type {
+  LabelPreferenceAction,
+  LabelPreferences,
+  PostSelfLabel,
+} from '@shared/display-preferences';
 import type { PostLanguageCode } from '@shared/languages';
 import type { ProfileLink } from '@shared/profile-links';
 import { requestJson } from '@/lib/apiClient';
@@ -255,6 +260,7 @@ export const updateDisplayPreferences = (payload: {
   mediaDisplayMode?: MediaDisplayMode;
   confirmBeforeUnfollow?: boolean;
   confirmBeforeRepost?: boolean;
+  labelPreferences?: Partial<Record<PostSelfLabel, LabelPreferenceAction>>;
 }) =>
   requestJson<{
     ok: true;
@@ -262,6 +268,7 @@ export const updateDisplayPreferences = (payload: {
     mediaDisplayMode: MediaDisplayMode;
     confirmBeforeUnfollow: boolean;
     confirmBeforeRepost: boolean;
+    labelPreferences: LabelPreferences;
   }>('/api/users/me/display-preferences', {
     method: 'PUT',
     body: JSON.stringify(payload),

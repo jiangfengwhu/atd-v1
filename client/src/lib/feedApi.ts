@@ -1,3 +1,4 @@
+import type { PostSelfLabel } from '@shared/display-preferences';
 import type { PostLanguageCode } from '@shared/languages';
 import { requestJson } from '@/lib/apiClient';
 import type {
@@ -357,6 +358,7 @@ export const createPost = (payload: {
   images?: Array<{ url: string; alt?: string; focus?: PostImageFocus }>;
   tags?: string[];
   contentWarning?: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive?: boolean;
   hideLinkPreview?: boolean;
   quotedPostId?: string;
@@ -379,6 +381,7 @@ export const createThread = (payload: {
     images?: Array<{ url: string; alt?: string; focus?: PostImageFocus }>;
     tags?: string[];
     contentWarning?: string;
+    selfLabels?: PostSelfLabel[];
     isSensitive?: boolean;
     hideLinkPreview?: boolean;
     quotedPostId?: string;
@@ -410,6 +413,7 @@ export const appendToThread = (
       images?: Array<{ url: string; alt?: string; focus?: PostImageFocus }>;
       tags?: string[];
       contentWarning?: string;
+      selfLabels?: PostSelfLabel[];
       isSensitive?: boolean;
       hideLinkPreview?: boolean;
       language?: PostLanguageCode | null;
@@ -446,6 +450,7 @@ export const updatePost = (
     images?: PostImageItem[];
     tags?: string[];
     contentWarning?: string;
+    selfLabels?: PostSelfLabel[];
     isSensitive?: boolean;
     hideLinkPreview?: boolean;
     replyPolicy?: ReplyPolicy;

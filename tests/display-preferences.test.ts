@@ -4,7 +4,11 @@ import { after, before, describe, it } from 'node:test';
 import type { D1Database } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
-import type { MediaDisplayMode } from '../shared/display-preferences';
+import {
+  DEFAULT_LABEL_PREFERENCES,
+  type LabelPreferences,
+  type MediaDisplayMode,
+} from '../shared/display-preferences';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
 import { authRoutes } from '../src/routes/auth';
@@ -133,6 +137,12 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
       { confirmBeforeRepost: null },
       { alwaysExpandCw: true, mediaDisplayMode: 'unknown' },
       { confirmBeforeUnfollow: true, confirmBeforeRepost: 'yes' },
+      { labelPreferences: null },
+      { labelPreferences: [] },
+      { labelPreferences: {} },
+      { labelPreferences: { unknown_label: 'warn' } },
+      { labelPreferences: { spoiler: 'invalid_action' } },
+      { labelPreferences: { nudity: 123 } },
     ];
 
     for (const payload of invalidPayloads) {
@@ -171,6 +181,7 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
         mediaDisplayMode: MediaDisplayMode;
         confirmBeforeUnfollow: boolean;
         confirmBeforeRepost: boolean;
+        labelPreferences: LabelPreferences;
       };
     };
     assert.equal(initialBodyA.authenticated, true);
@@ -178,6 +189,10 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
     assert.equal(initialBodyA.user.mediaDisplayMode, 'hide_sensitive');
     assert.equal(initialBodyA.user.confirmBeforeUnfollow, false);
     assert.equal(initialBodyA.user.confirmBeforeRepost, false);
+    assert.deepEqual(
+      initialBodyA.user.labelPreferences,
+      DEFAULT_LABEL_PREFERENCES,
+    );
 
     // 2. Partial update: only alwaysExpandCw
     const res1 = await app.request(
@@ -199,6 +214,7 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
       mediaDisplayMode: 'hide_sensitive',
       confirmBeforeUnfollow: false,
       confirmBeforeRepost: false,
+      labelPreferences: DEFAULT_LABEL_PREFERENCES,
     });
 
     // 3. Partial update: only mediaDisplayMode -> preserves alwaysExpandCw: true
@@ -221,6 +237,7 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
       mediaDisplayMode: 'hide_all',
       confirmBeforeUnfollow: false,
       confirmBeforeRepost: false,
+      labelPreferences: DEFAULT_LABEL_PREFERENCES,
     });
 
     // 3b. Partial update: only confirmBeforeUnfollow -> preserves existing prefs
@@ -243,6 +260,7 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
       mediaDisplayMode: 'hide_all',
       confirmBeforeUnfollow: true,
       confirmBeforeRepost: false,
+      labelPreferences: DEFAULT_LABEL_PREFERENCES,
     });
 
     // 3c. Partial update: only confirmBeforeRepost -> preserves existing prefs
@@ -265,12 +283,43 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
       mediaDisplayMode: 'hide_all',
       confirmBeforeUnfollow: true,
       confirmBeforeRepost: true,
+      labelPreferences: DEFAULT_LABEL_PREFERENCES,
+    });
+
+    // 3d. Partial update: labelPreferences merges with existing labelPreferences
+    const res2d = await app.request(
+      'http://localhost/api/users/me/display-preferences',
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieA,
+        },
+        body: JSON.stringify({
+          labelPreferences: { spoiler: 'hide', nudity: 'show' },
+        }),
+      },
+      { DB: db },
+    );
+    assert.equal(res2d.status, 200);
+    const expectedLabelsA: LabelPreferences = {
+      ...DEFAULT_LABEL_PREFERENCES,
+      spoiler: 'hide',
+      nudity: 'show',
+    };
+    assert.deepEqual(await res2d.json(), {
+      ok: true,
+      alwaysExpandCw: true,
+      mediaDisplayMode: 'hide_all',
+      confirmBeforeUnfollow: true,
+      confirmBeforeRepost: true,
+      labelPreferences: expectedLabelsA,
     });
 
     // Verify D1 columns directly
     const dbRowA = await db
       .prepare(
-        'SELECT always_expand_cw, media_display_mode, confirm_before_unfollow, confirm_before_repost FROM users WHERE id = ?',
+        'SELECT always_expand_cw, media_display_mode, confirm_before_unfollow, confirm_before_repost, label_preferences_json FROM users WHERE id = ?',
       )
       .bind(userAId)
       .first<{
@@ -278,11 +327,16 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
         media_display_mode: string;
         confirm_before_unfollow: number;
         confirm_before_repost: number;
+        label_preferences_json: string;
       }>();
     assert.equal(dbRowA?.always_expand_cw, 1);
     assert.equal(dbRowA?.media_display_mode, 'hide_all');
     assert.equal(dbRowA?.confirm_before_unfollow, 1);
     assert.equal(dbRowA?.confirm_before_repost, 1);
+    assert.deepEqual(
+      JSON.parse(dbRowA?.label_preferences_json ?? '{}'),
+      expectedLabelsA,
+    );
 
     // Verify GET /api/auth/me reflects persisted values for user A
     const meAfterA = await app.request(
@@ -297,12 +351,14 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
         mediaDisplayMode: MediaDisplayMode;
         confirmBeforeUnfollow: boolean;
         confirmBeforeRepost: boolean;
+        labelPreferences: LabelPreferences;
       };
     };
     assert.equal(bodyAfterA.user.alwaysExpandCw, true);
     assert.equal(bodyAfterA.user.mediaDisplayMode, 'hide_all');
     assert.equal(bodyAfterA.user.confirmBeforeUnfollow, true);
     assert.equal(bodyAfterA.user.confirmBeforeRepost, true);
+    assert.deepEqual(bodyAfterA.user.labelPreferences, expectedLabelsA);
 
     // Verify user B remains completely isolated
     const meUserB = await app.request(
@@ -317,12 +373,14 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
         mediaDisplayMode: MediaDisplayMode;
         confirmBeforeUnfollow: boolean;
         confirmBeforeRepost: boolean;
+        labelPreferences: LabelPreferences;
       };
     };
     assert.equal(bodyB.user.alwaysExpandCw, false);
     assert.equal(bodyB.user.mediaDisplayMode, 'hide_sensitive');
     assert.equal(bodyB.user.confirmBeforeUnfollow, false);
     assert.equal(bodyB.user.confirmBeforeRepost, false);
+    assert.deepEqual(bodyB.user.labelPreferences, DEFAULT_LABEL_PREFERENCES);
 
     // 4. Update all fields together
     const res3 = await app.request(
@@ -338,6 +396,12 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
           mediaDisplayMode: 'show_all',
           confirmBeforeUnfollow: false,
           confirmBeforeRepost: false,
+          labelPreferences: {
+            spoiler: 'warn',
+            nudity: 'warn',
+            sexual: 'hide',
+            graphic_media: 'warn',
+          },
         }),
       },
       { DB: db },
@@ -349,6 +413,12 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
       mediaDisplayMode: 'show_all',
       confirmBeforeUnfollow: false,
       confirmBeforeRepost: false,
+      labelPreferences: {
+        spoiler: 'warn',
+        nudity: 'warn',
+        sexual: 'hide',
+        graphic_media: 'warn',
+      },
     });
 
     const meFinalA = await app.request(

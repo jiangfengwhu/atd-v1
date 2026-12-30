@@ -5,7 +5,12 @@ import type {
   ReduceMotionPreference,
 } from '@shared/accessibility-preferences';
 import type { CommentSortMode } from '@shared/comments';
-import type { MediaDisplayMode } from '@shared/display-preferences';
+import type {
+  LabelPreferenceAction,
+  LabelPreferences,
+  MediaDisplayMode,
+  PostSelfLabel,
+} from '@shared/display-preferences';
 import type {
   DmConversationBox,
   DmReplyToStatus,
@@ -121,6 +126,7 @@ export interface UserProfile {
   mediaDisplayMode?: MediaDisplayMode;
   confirmBeforeUnfollow?: boolean;
   confirmBeforeRepost?: boolean;
+  labelPreferences?: LabelPreferences;
   isOfficial?: boolean;
   officialBadge?: string;
   isBot?: boolean;
@@ -336,6 +342,7 @@ export interface QuotedPostSummary {
   images: PostImageItem[];
   tags?: string[];
   contentWarning?: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive?: boolean;
   filteredBy?: PostFilterMatch[];
   visibility?: PostVisibility;
@@ -399,6 +406,7 @@ export interface PostItem {
   images?: PostImageItem[];
   tags: string[];
   contentWarning?: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive?: boolean;
   hideLinkPreview?: boolean;
   filteredBy?: PostFilterMatch[];
@@ -463,6 +471,7 @@ export interface ScheduledPostItem {
   images: PostImageItem[];
   tags: string[];
   contentWarning: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive: boolean;
   quotedPostId: string | null;
   quotedPost: QuotedPostSummary | null;

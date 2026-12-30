@@ -1,3 +1,7 @@
+import {
+  normalizePostSelfLabels,
+  type PostSelfLabel,
+} from '@shared/display-preferences';
 import { isDefaultImageFocus, normalizeImageFocus } from '@shared/image-focus';
 import type { PostLanguageCode } from '@shared/languages';
 import { normalizePostImages } from '@/components/PostImagesGrid';
@@ -26,6 +30,7 @@ export interface PostRedraftPayload {
   images: InitialMediaImage[];
   poll: CreatePollPayload | null;
   contentWarning: string;
+  selfLabels: PostSelfLabel[];
   isSensitive: boolean;
   hideLinkPreview: boolean;
   visibility: PostVisibility;
@@ -127,6 +132,7 @@ export function buildRedraftPayloadFromPost(
     images: poll ? [] : images,
     poll,
     contentWarning,
+    selfLabels: normalizePostSelfLabels(post.selfLabels),
     isSensitive: Boolean(post.isSensitive),
     hideLinkPreview: Boolean(post.hideLinkPreview),
     visibility,

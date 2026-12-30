@@ -1,11 +1,19 @@
 import {
+  hasMediaSensitiveSelfLabel,
+  POST_SELF_LABEL_DEFINITIONS,
+  type PostSelfLabel,
+} from '@shared/display-preferences';
+import {
   AlertTriangle,
   AtSign,
   CalendarClock,
+  Check,
   EyeOff,
   Hash,
+  Layers,
   Lock,
   Quote,
+  Tag,
   Trash2,
   UserCheck,
   Users,
@@ -21,6 +29,7 @@ import type {
 import { getPostVisibilityOption } from '@/lib/postVisibility';
 import { getQuotePolicyOption } from '@/lib/quotePolicy';
 import {
+  getReplyPolicyOption,
   getReplyPolicySelectValue,
   getReplyRulesSummary,
 } from '@/lib/replyPolicy';
@@ -33,6 +42,7 @@ export interface ComposerThreadItemSummary {
   pollEnabled: boolean;
   cwEnabled: boolean;
   contentWarning: string;
+  selfLabels?: PostSelfLabel[];
 }
 
 export function ComposerCollapsedThreadCard({
@@ -112,6 +122,11 @@ export function ComposerCollapsedThreadCard({
               {item.pollEnabled && (
                 <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] text-accent-text">
                   含投票
+                </span>
+              )}
+              {item.selfLabels && item.selfLabels.length > 0 && (
+                <span className="rounded-full bg-warning-bg px-1.5 py-0.5 text-[10px] text-warning-fg">
+                  标签 {item.selfLabels.length}
                 </span>
               )}
               {item.cwEnabled && item.contentWarning.trim() && (
@@ -252,6 +267,63 @@ export function ComposerActiveThreadHeader({
   );
 }
 
+export function ComposerAppendThreadContextCard({
+  existingCount,
+  appendingCount,
+  displayThreadTotal,
+  maxTotalThreadPosts,
+  tailPostContent,
+  visibility,
+  replyPolicy,
+  quotePolicy,
+}: {
+  existingCount: number;
+  appendingCount: number;
+  displayThreadTotal: number;
+  maxTotalThreadPosts: number;
+  tailPostContent: string;
+  visibility: PostVisibility;
+  replyPolicy: ReplyPolicy;
+  quotePolicy: QuotePolicy;
+}) {
+  return (
+    <div
+      data-testid="composer-append-thread-context"
+      className="space-y-2 rounded-xl border border-accent/25 bg-accent-soft/35 p-3 text-xs"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 font-semibold text-accent-text">
+          <Layers className="h-3.5 w-3.5 shrink-0" />
+          <span>
+            续写串联 · 当前已有 {existingCount} 条，本次追加 {appendingCount}{' '}
+            条（共 {displayThreadTotal}/{maxTotalThreadPosts} 条）
+          </span>
+        </div>
+      </div>
+      <div className="rounded-lg border border-line-subtle/80 bg-surface/80 px-2.5 py-2">
+        <div className="mb-0.5 text-[11px] font-medium text-ink-muted">
+          接续前序尾帖（第 {existingCount} 条）
+        </div>
+        <p className="line-clamp-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-ink-secondary">
+          {tailPostContent.trim() || '（无正文内容）'}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+        <span>继承主帖策略：</span>
+        <span className="rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-secondary">
+          {getPostVisibilityOption(visibility).label}
+        </span>
+        <span className="rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-secondary">
+          评论：{getReplyPolicyOption(replyPolicy).label}
+        </span>
+        <span className="rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-secondary">
+          引用：{getQuotePolicyOption(quotePolicy).label}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function ComposerSuspendedScheduleNotice({
   scheduledAtLocal,
   submitting,
@@ -303,45 +375,106 @@ export function ComposerSuspendedScheduleNotice({
 export function ComposerContentWarningPanel({
   inputId,
   contentWarning,
+  selfLabels = [],
   submitting,
   onChange,
+  onToggleSelfLabel,
 }: {
   inputId: string;
   contentWarning: string;
+  selfLabels?: PostSelfLabel[];
   submitting: boolean;
   onChange: (value: string) => void;
+  onToggleSelfLabel?: (label: PostSelfLabel) => void;
 }) {
+  const hasMediaSensitive = hasMediaSensitiveSelfLabel(selfLabels);
   return (
     <div
       data-testid="composer-cw-panel"
-      className="space-y-1 rounded-xl border border-warning-border bg-warning-bg px-3 py-2"
+      className="space-y-2 rounded-xl border border-warning-border bg-warning-bg px-3 py-2.5"
     >
       <div className="flex items-center justify-between gap-2">
-        <label
-          htmlFor={inputId}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-warning-fg"
-        >
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-          <span>内容警告（默认折叠正文）</span>
-        </label>
-        <span
-          data-testid="composer-cw-counter"
-          className="text-[11px] text-ink-muted tabular-nums"
-        >
-          {contentWarning.length}/100
-        </span>
+        <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-warning-fg">
+          <Tag className="h-3.5 w-3.5 shrink-0" />
+          <span>内容标签与警告</span>
+        </div>
+        {selfLabels.length > 0 && (
+          <span
+            data-testid="composer-self-labels-count"
+            className="text-[11px] font-medium text-warning-fg tabular-nums"
+          >
+            已选 {selfLabels.length} 项
+          </span>
+        )}
       </div>
-      <Input
-        id={inputId}
-        data-testid="composer-cw-input"
-        type="text"
-        maxLength={100}
-        value={contentWarning}
-        onChange={(e) => onChange(e.target.value.slice(0, 100))}
-        disabled={submitting}
-        placeholder="输入内容警告提示（如：电影剧透、长报错截图等，最多 100 字）..."
-        className="h-8 border-warning-border/70 bg-surface text-xs"
-      />
+
+      {onToggleSelfLabel && (
+        <div className="space-y-1.5">
+          <fieldset
+            aria-label="预设内容标签"
+            data-testid="composer-self-labels-group"
+            className="m-0 flex flex-wrap gap-1.5 border-0 p-0"
+          >
+            {POST_SELF_LABEL_DEFINITIONS.map((def) => {
+              const selected = selfLabels.includes(def.key);
+              return (
+                <button
+                  key={def.key}
+                  type="button"
+                  data-testid={`composer-self-label-${def.key}`}
+                  aria-pressed={selected}
+                  disabled={submitting}
+                  title={def.description}
+                  onClick={() => onToggleSelfLabel(def.key)}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition disabled:pointer-events-none disabled:opacity-50',
+                    selected
+                      ? 'border-warning-fg bg-warning-fg text-surface shadow-xs'
+                      : 'border-warning-border/80 bg-surface text-ink-primary hover:border-warning-fg/70 hover:bg-surface-subtle',
+                  )}
+                >
+                  {selected && <Check className="h-3 w-3 shrink-0" />}
+                  <span>{def.label}</span>
+                </button>
+              );
+            })}
+          </fieldset>
+          <p className="text-[11px] leading-relaxed text-ink-secondary">
+            {hasMediaSensitive
+              ? '已选媒体敏感标签：将为旧客户端自动标记为敏感媒体，其他用户将按各自的标签偏好（显示/警告/隐藏）展示。'
+              : '可多选预设分类标签，读者将按「设置 → 显示偏好」中的分类规则自动显示、折叠警告或隐藏。'}
+          </p>
+        </div>
+      )}
+
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <label
+            htmlFor={inputId}
+            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-warning-fg"
+          >
+            <AlertTriangle className="h-3 w-3 shrink-0" />
+            <span>自定义警告提示（可选，默认折叠正文）</span>
+          </label>
+          <span
+            data-testid="composer-cw-counter"
+            className="text-[11px] text-ink-muted tabular-nums"
+          >
+            {contentWarning.length}/100
+          </span>
+        </div>
+        <Input
+          id={inputId}
+          data-testid="composer-cw-input"
+          type="text"
+          maxLength={100}
+          value={contentWarning}
+          onChange={(e) => onChange(e.target.value.slice(0, 100))}
+          disabled={submitting}
+          placeholder="输入内容警告提示（如：电影剧透、长报错截图等，最多 100 字）..."
+          className="h-8 border-warning-border/70 bg-surface text-xs"
+        />
+      </div>
     </div>
   );
 }

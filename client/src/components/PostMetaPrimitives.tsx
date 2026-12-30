@@ -1,4 +1,8 @@
 import {
+  formatPostSelfLabelsText,
+  type PostLabelDisplayResolution,
+} from '@shared/display-preferences';
+import {
   AtSign,
   EyeOff,
   Languages,
@@ -173,6 +177,7 @@ export interface PostContentWarningGateProps {
   contentWarning: string;
   contentWarningExpanded: boolean;
   onToggleContentWarning: () => void;
+  labelDisplay?: PostLabelDisplayResolution;
   children?: React.ReactNode;
 }
 
@@ -185,11 +190,36 @@ export function PostContentWarningGate({
   contentWarning,
   contentWarningExpanded,
   onToggleContentWarning,
+  labelDisplay,
   children,
 }: PostContentWarningGateProps) {
   const showAfterMutedWord = !hasMutedWordWarning || mutedWordExpanded;
+  const isHiddenByLabel = labelDisplay?.action === 'hide';
+  const hasSelfLabelWarning = labelDisplay?.action === 'warn';
+  const warnedLabelsText = hasSelfLabelWarning
+    ? formatPostSelfLabelsText(labelDisplay.warnedLabels)
+    : '';
+  const hiddenLabelsText = isHiddenByLabel
+    ? formatPostSelfLabelsText(labelDisplay.hiddenLabels)
+    : '';
+  const shouldShowWarningBanner =
+    !isHiddenByLabel && (hasContentWarning || hasSelfLabelWarning);
+  const bannerLabel =
+    hasSelfLabelWarning && hasContentWarning
+      ? '内容标签与警告：'
+      : hasSelfLabelWarning
+        ? '内容标签警告：'
+        : '内容警告：';
+  const bannerWarning =
+    hasSelfLabelWarning && hasContentWarning
+      ? `${warnedLabelsText} · ${contentWarning}`
+      : hasSelfLabelWarning
+        ? `含「${warnedLabelsText}」内容`
+        : contentWarning;
   const showContent =
-    showAfterMutedWord && (!hasContentWarning || contentWarningExpanded);
+    showAfterMutedWord &&
+    !isHiddenByLabel &&
+    (!shouldShowWarningBanner || contentWarningExpanded);
 
   return (
     <>
@@ -205,9 +235,24 @@ export function PostContentWarningGate({
         />
       )}
 
-      {showAfterMutedWord && hasContentWarning && (
+      {showAfterMutedWord && isHiddenByLabel && (
+        <div
+          data-testid="post-label-hidden-card"
+          data-hidden-labels={labelDisplay.hiddenLabels.join(',')}
+          className="flex items-center gap-2 rounded-xl border border-line-subtle bg-surface-subtle/80 px-3 py-2.5 text-xs text-ink-muted"
+        >
+          <EyeOff aria-hidden="true" className="h-4 w-4 shrink-0" />
+          <span className="min-w-0 flex-1 leading-relaxed">
+            已按你的标签偏好隐藏（{hiddenLabelsText || '敏感标签'}），可在「设置
+            → 显示偏好」中调整。
+          </span>
+        </div>
+      )}
+
+      {showAfterMutedWord && shouldShowWarningBanner && (
         <ContentWarningBanner
-          warning={contentWarning}
+          label={bannerLabel}
+          warning={bannerWarning}
           expanded={contentWarningExpanded}
           onToggle={onToggleContentWarning}
         />

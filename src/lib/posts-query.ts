@@ -2,6 +2,10 @@ import type {
   D1Database,
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
+import {
+  type PostSelfLabel,
+  parsePostSelfLabelsJson,
+} from '../../shared/display-preferences';
 import { HASHTAG_PATTERN } from '../../shared/hashtags';
 import { normalizeImageFocus } from '../../shared/image-focus';
 import {
@@ -87,6 +91,7 @@ export interface QuotedPostSummary {
   images: PostImageItem[];
   tags?: string[];
   contentWarning: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive: boolean;
   filteredBy?: PostFilterMatch[];
   visibility?: PostVisibility;
@@ -118,6 +123,7 @@ export interface QuotedPostRow {
   images_json?: string | null;
   tags_json?: string | null;
   content_warning?: string | null;
+  self_labels_json?: string | null;
   is_sensitive?: number | null;
   quote_policy?: string | null;
   visibility?: string | null;
@@ -141,6 +147,7 @@ export interface PostRow {
   images_json?: string | null;
   tags_json: string;
   content_warning?: string | null;
+  self_labels_json?: string | null;
   is_sensitive?: number | null;
   hide_link_preview?: number | null;
   quoted_post_id?: string | null;
@@ -198,6 +205,7 @@ export interface SerializedPost {
   images: PostImageItem[];
   tags: string[];
   contentWarning: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive: boolean;
   hideLinkPreview?: boolean;
   filteredBy?: PostFilterMatch[];
@@ -257,6 +265,7 @@ export interface LeanSerializedPost {
   images?: PostImageItem[];
   tags: string[];
   contentWarning?: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive?: boolean;
   hideLinkPreview?: boolean;
   filteredBy?: PostFilterMatch[];
@@ -597,6 +606,8 @@ export function serializeQuotedPost(
     ...(row.author_is_bot ? { isBot: true } : {}),
   };
 
+  const selfLabels = parsePostSelfLabelsJson(row.self_labels_json);
+
   if (options?.mode === 'list') {
     return {
       id: row.id,
@@ -605,6 +616,7 @@ export function serializeQuotedPost(
       imageUrl,
       images,
       contentWarning: row.content_warning ?? '',
+      ...(selfLabels.length > 0 ? { selfLabels } : {}),
       isSensitive: Boolean(row.is_sensitive),
       ...(options?.filteredBy && options.filteredBy.length > 0
         ? { filteredBy: options.filteredBy }
@@ -622,6 +634,7 @@ export function serializeQuotedPost(
     images,
     tags: parseTagsJson(row.tags_json ?? '[]'),
     contentWarning: row.content_warning ?? '',
+    selfLabels,
     isSensitive: Boolean(row.is_sensitive),
     ...(options?.filteredBy && options.filteredBy.length > 0
       ? { filteredBy: options.filteredBy }
@@ -739,6 +752,7 @@ export function serializePost(
   const imageUrl = row.image_url || images[0]?.url || '';
   const tags = parseTagsJson(row.tags_json);
   const contentWarning = row.content_warning ?? '';
+  const selfLabels = parsePostSelfLabelsJson(row.self_labels_json);
   const isSensitive = Boolean(row.is_sensitive);
   const hideLinkPreview = Boolean(row.hide_link_preview);
   const repostsCount = Number(row.reposts_count ?? 0);
@@ -828,6 +842,7 @@ export function serializePost(
       ...(images.length > 0 ? { images } : imageUrl ? { imageUrl } : {}),
       tags,
       ...(contentWarning ? { contentWarning } : {}),
+      ...(selfLabels.length > 0 ? { selfLabels } : {}),
       ...(isSensitive ? { isSensitive: true } : {}),
       ...(hideLinkPreview ? { hideLinkPreview: true } : {}),
       ...(options.filteredBy && options.filteredBy.length > 0
@@ -898,6 +913,7 @@ export function serializePost(
     images,
     tags,
     contentWarning,
+    selfLabels,
     isSensitive,
     ...(hideLinkPreview ? { hideLinkPreview: true } : {}),
     ...(options?.filteredBy && options.filteredBy.length > 0
@@ -1024,7 +1040,7 @@ export function buildPostSelectQuery(
       : `${alias}.content`;
 
   const lines = [
-    `SELECT ${alias}.id, ${alias}.author_id, ${contentSelectExpr}, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.hide_link_preview, ${alias}.quoted_post_id, ${alias}.reply_policy, ${alias}.reply_rules_json, ${alias}.quote_policy, ${alias}.visibility, ${alias}.language, ${alias}.thread_root_id, ${alias}.parent_post_id, ${alias}.thread_position,`,
+    `SELECT ${alias}.id, ${alias}.author_id, ${contentSelectExpr}, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.self_labels_json, ${alias}.is_sensitive, ${alias}.hide_link_preview, ${alias}.quoted_post_id, ${alias}.reply_policy, ${alias}.reply_rules_json, ${alias}.quote_policy, ${alias}.visibility, ${alias}.language, ${alias}.thread_root_id, ${alias}.parent_post_id, ${alias}.thread_position,`,
     `       CASE WHEN ${alias}.thread_root_id IS NOT NULL THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = ${alias}.thread_root_id) ELSE 1 END AS thread_count,`,
     `       ${alias}.likes_count, ${alias}.comments_count, ${alias}.created_at, ${alias}.updated_at, ${alias}.edited_at,`,
     '       COALESCE(pm.views_count, 0) AS views_count,',
@@ -1138,8 +1154,8 @@ export function buildQuotedPostsStatementsForIds(
 
   const isListMode = options?.mode === 'list';
   const quotedSelectColumns = isListMode
-    ? `p.id, p.author_id, SUBSTR(p.content, 1, ${LIST_QUOTED_POST_CONTENT_MAX_CHARS}) AS content, p.image_url, p.images_json, p.content_warning, p.is_sensitive, p.visibility, p.created_at,`
-    : 'p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.quote_policy, p.visibility, p.created_at, p.edited_at,';
+    ? `p.id, p.author_id, SUBSTR(p.content, 1, ${LIST_QUOTED_POST_CONTENT_MAX_CHARS}) AS content, p.image_url, p.images_json, p.content_warning, p.self_labels_json, p.is_sensitive, p.visibility, p.created_at,`
+    : 'p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.self_labels_json, p.is_sensitive, p.quote_policy, p.visibility, p.created_at, p.edited_at,';
 
   const statements: D1PreparedStatement[] = [];
   for (let i = 0; i < uniqueIds.length; i += QUERY_CHUNK_SIZE) {

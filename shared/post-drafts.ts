@@ -1,3 +1,8 @@
+import {
+  normalizePostSelfLabels,
+  type PostSelfLabel,
+} from './display-preferences';
+
 export type PostDraftVisibility = 'public' | 'unlisted' | 'followers';
 export type PostDraftReplyPolicy =
   'everyone' | 'following' | 'mentioned' | 'none';
@@ -62,6 +67,7 @@ export interface ThreadPostDraftItem {
   poll?: PostDraftPoll;
   cwEnabled?: boolean;
   contentWarning?: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive?: boolean;
   hideLinkPreview?: boolean;
 }
@@ -78,6 +84,7 @@ export interface ThreadPostDraftItemInput {
   } | null;
   cwEnabled?: boolean;
   contentWarning?: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive?: boolean;
   hideLinkPreview?: boolean;
 }
@@ -91,6 +98,7 @@ export interface PostDraft {
   poll?: PostDraftPoll;
   cwEnabled?: boolean;
   contentWarning?: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive?: boolean;
   hideLinkPreview?: boolean;
   visibility?: PostDraftVisibility;
@@ -115,6 +123,7 @@ export interface PostDraftInput {
   } | null;
   cwEnabled?: boolean;
   contentWarning?: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive?: boolean;
   hideLinkPreview?: boolean;
   visibility?: string;
@@ -277,7 +286,11 @@ function sanitizeThreadDraftItems(rawPosts: unknown): ThreadPostDraftItem[] {
       typeof rec.contentWarning === 'string'
         ? rec.contentWarning.slice(0, MAX_DRAFT_CONTENT_WARNING_LENGTH)
         : '';
-    const cwEnabled = Boolean(rec.cwEnabled) || rawCw.trim().length > 0;
+    const selfLabels = normalizePostSelfLabels(rec.selfLabels);
+    const cwEnabled =
+      Boolean(rec.cwEnabled) ||
+      rawCw.trim().length > 0 ||
+      selfLabels.length > 0;
     const contentWarning = cwEnabled ? rawCw : '';
     const isSensitive = Boolean(rec.isSensitive);
     const hideLinkPreview = Boolean(rec.hideLinkPreview);
@@ -286,6 +299,7 @@ function sanitizeThreadDraftItems(rawPosts: unknown): ThreadPostDraftItem[] {
       dismissedImageUrls: sanitizeDismissedImageUrls(rec.dismissedImageUrls),
       ...(poll ? { poll } : {}),
       ...(cwEnabled ? { cwEnabled: true, contentWarning } : {}),
+      ...(selfLabels.length > 0 ? { selfLabels } : {}),
       ...(isSensitive ? { isSensitive: true } : {}),
       ...(hideLinkPreview ? { hideLinkPreview: true } : {}),
     });
@@ -313,6 +327,7 @@ export function hasPostDraftContent(
         Boolean(p?.cwEnabled) ||
         (typeof p?.contentWarning === 'string' &&
           p.contentWarning.trim().length > 0) ||
+        (Array.isArray(p?.selfLabels) && p.selfLabels.length > 0) ||
         Boolean(p?.isSensitive) ||
         Boolean(p?.hideLinkPreview),
     )
@@ -325,7 +340,8 @@ export function hasPostDraftContent(
   if (
     draft.cwEnabled ||
     (typeof draft.contentWarning === 'string' &&
-      draft.contentWarning.trim().length > 0)
+      draft.contentWarning.trim().length > 0) ||
+    (Array.isArray(draft.selfLabels) && draft.selfLabels.length > 0)
   ) {
     return true;
   }
@@ -367,7 +383,11 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
     typeof record.contentWarning === 'string'
       ? record.contentWarning.slice(0, MAX_DRAFT_CONTENT_WARNING_LENGTH)
       : '';
-  const topCwEnabled = Boolean(record.cwEnabled) || topRawCw.trim().length > 0;
+  const topSelfLabels = normalizePostSelfLabels(record.selfLabels);
+  const topCwEnabled =
+    Boolean(record.cwEnabled) ||
+    topRawCw.trim().length > 0 ||
+    topSelfLabels.length > 0;
   const topContentWarning = topCwEnabled ? topRawCw : '';
   const topIsSensitive = Boolean(record.isSensitive);
   const topHideLinkPreview = Boolean(record.hideLinkPreview);
@@ -381,7 +401,12 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
     // Backwards compatibility: legacy v2 drafts stored first-post poll/CW/isSensitive only at top level.
     const first = posts[0];
     const mergedPoll = first.poll ?? topPoll;
-    const mergedCwEnabled = Boolean(first.cwEnabled) || topCwEnabled;
+    const mergedSelfLabels =
+      first.selfLabels && first.selfLabels.length > 0
+        ? first.selfLabels
+        : topSelfLabels;
+    const mergedCwEnabled =
+      Boolean(first.cwEnabled) || topCwEnabled || mergedSelfLabels.length > 0;
     const mergedContentWarning = first.cwEnabled
       ? (first.contentWarning ?? '')
       : topContentWarning;
@@ -395,6 +420,7 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
       ...(mergedCwEnabled
         ? { cwEnabled: true, contentWarning: mergedContentWarning }
         : {}),
+      ...(mergedSelfLabels.length > 0 ? { selfLabels: mergedSelfLabels } : {}),
       ...(mergedIsSensitive ? { isSensitive: true } : {}),
       ...(mergedHideLinkPreview ? { hideLinkPreview: true } : {}),
     };
@@ -419,6 +445,7 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
         ...(topCwEnabled
           ? { cwEnabled: true, contentWarning: topContentWarning }
           : {}),
+        ...(topSelfLabels.length > 0 ? { selfLabels: topSelfLabels } : {}),
         ...(topIsSensitive ? { isSensitive: true } : {}),
         ...(topHideLinkPreview ? { hideLinkPreview: true } : {}),
       },
@@ -432,6 +459,7 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
   const poll = primary.poll;
   const cwEnabled = Boolean(primary.cwEnabled);
   const contentWarning = cwEnabled ? (primary.contentWarning ?? '') : '';
+  const selfLabels = primary.selfLabels ?? [];
   const isSensitive = Boolean(primary.isSensitive);
   const hideLinkPreview = Boolean(primary.hideLinkPreview);
   const visibility = sanitizeVisibility(record.visibility);
@@ -452,6 +480,7 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
     ...(threadAutoNumber ? { threadAutoNumber: true } : {}),
     ...(poll ? { poll } : {}),
     ...(cwEnabled ? { cwEnabled: true, contentWarning } : {}),
+    ...(selfLabels.length > 0 ? { selfLabels } : {}),
     ...(isSensitive ? { isSensitive: true } : {}),
     ...(hideLinkPreview ? { hideLinkPreview: true } : {}),
     ...(visibility ? { visibility } : {}),

@@ -13,6 +13,11 @@ import {
   MAX_HIDDEN_REPLIES_PER_POST,
   normalizeCommentSort,
 } from '../../shared/comments';
+import {
+  hasMediaSensitiveSelfLabel,
+  type PostSelfLabel,
+  parsePostSelfLabelsJson,
+} from '../../shared/display-preferences';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
 import {
   normalizeLanguageCode,
@@ -225,6 +230,7 @@ import {
   sanitizeHideLinkPreview,
   sanitizeIsSensitive,
   sanitizePostImages,
+  sanitizePostSelfLabels,
   sanitizeTags,
 } from '../lib/validation';
 import {
@@ -3698,6 +3704,7 @@ postRoutes.post('/', async (c) => {
       images?: unknown;
       tags?: unknown;
       contentWarning?: unknown;
+      selfLabels?: unknown;
       isSensitive?: unknown;
       hideLinkPreview?: unknown;
       quotedPostId?: unknown;
@@ -3750,6 +3757,7 @@ postRoutes.post('/', async (c) => {
     imageUrl,
     tags,
     contentWarning,
+    selfLabels,
     isSensitive,
     hideLinkPreview,
     quotedPostId,
@@ -3783,8 +3791,8 @@ postRoutes.post('/', async (c) => {
 
   const statements = [
     c.env.DB.prepare(
-      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, quoted_post_id, reply_policy, reply_rules_json, quote_policy, visibility, language, likes_count, comments_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, self_labels_json, is_sensitive, hide_link_preview, quoted_post_id, reply_policy, reply_rules_json, quote_policy, visibility, language, likes_count, comments_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
     ).bind(
       postId,
       user.id,
@@ -3793,6 +3801,7 @@ postRoutes.post('/', async (c) => {
       JSON.stringify(images),
       JSON.stringify(tags),
       contentWarning,
+      JSON.stringify(selfLabels),
       isSensitive ? 1 : 0,
       hideLinkPreview ? 1 : 0,
       quotedPostId,
@@ -3882,6 +3891,7 @@ postRoutes.post('/', async (c) => {
         images,
         tags,
         contentWarning,
+        selfLabels,
         isSensitive,
         hideLinkPreview,
         mentions,
@@ -3940,6 +3950,7 @@ type ValidatedThreadPostItem = {
   imageUrl: string;
   tags: string[];
   contentWarning: string;
+  selfLabels: PostSelfLabel[];
   isSensitive: boolean;
   hideLinkPreview: boolean;
   quotedPostId: string | null;
@@ -3972,6 +3983,7 @@ function validateThreadPostItems(
       images?: unknown;
       tags?: unknown;
       contentWarning?: unknown;
+      selfLabels?: unknown;
       isSensitive?: unknown;
       hideLinkPreview?: unknown;
       quotedPostId?: unknown;
@@ -4000,6 +4012,7 @@ function validateThreadPostItems(
       imageUrl,
       tags,
       contentWarning,
+      selfLabels,
       isSensitive,
       hideLinkPreview,
       quotedPostId,
@@ -4014,6 +4027,7 @@ function validateThreadPostItems(
       imageUrl,
       tags,
       contentWarning,
+      selfLabels,
       isSensitive,
       hideLinkPreview,
       quotedPostId,
@@ -4144,8 +4158,8 @@ async function publishThreadBatch(params: {
 
     statements.push(
       c.env.DB.prepare(
-        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, quoted_post_id, reply_policy, reply_rules_json, quote_policy, visibility, language, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, self_labels_json, is_sensitive, hide_link_preview, quoted_post_id, reply_policy, reply_rules_json, quote_policy, visibility, language, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
       ).bind(
         postId,
         user.id,
@@ -4154,6 +4168,7 @@ async function publishThreadBatch(params: {
         JSON.stringify(item.images),
         JSON.stringify(item.tags),
         item.contentWarning,
+        JSON.stringify(item.selfLabels),
         item.isSensitive ? 1 : 0,
         item.hideLinkPreview ? 1 : 0,
         itemQuotedPostId,
@@ -4241,6 +4256,7 @@ async function publishThreadBatch(params: {
       images: item.images,
       tags: item.tags,
       contentWarning: item.contentWarning,
+      selfLabels: item.selfLabels,
       isSensitive: item.isSensitive,
       hideLinkPreview: item.hideLinkPreview,
       mentions: itemMentions,
@@ -5571,7 +5587,7 @@ postRoutes.patch('/:id', async (c) => {
 
   const postId = c.req.param('id');
   const existing = await c.env.DB.prepare(
-    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, hide_link_preview, reply_policy, reply_rules_json, quote_policy, visibility, language, created_at, updated_at, edited_at
+    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, self_labels_json, is_sensitive, hide_link_preview, reply_policy, reply_rules_json, quote_policy, visibility, language, created_at, updated_at, edited_at
      FROM posts
      WHERE id = ?
      LIMIT 1`,
@@ -5585,6 +5601,7 @@ postRoutes.patch('/:id', async (c) => {
       images_json?: string | null;
       tags_json: string;
       content_warning?: string | null;
+      self_labels_json?: string | null;
       is_sensitive?: number | null;
       hide_link_preview?: number | null;
       reply_policy?: string | null;
@@ -5611,6 +5628,7 @@ postRoutes.patch('/:id', async (c) => {
       images?: unknown;
       tags?: unknown;
       contentWarning?: unknown;
+      selfLabels?: unknown;
       isSensitive?: unknown;
       hideLinkPreview?: unknown;
       replyPolicy?: unknown;
@@ -5629,7 +5647,8 @@ postRoutes.patch('/:id', async (c) => {
       body.replyRules !== undefined ||
       body.quotePolicy !== undefined ||
       body.language !== undefined ||
-      body.hideLinkPreview !== undefined);
+      body.hideLinkPreview !== undefined ||
+      body.selfLabels !== undefined);
   const content =
     typeof body.content === 'string'
       ? body.content.trim()
@@ -5700,6 +5719,16 @@ postRoutes.patch('/:id', async (c) => {
     contentWarning = cwResult.value;
   }
 
+  const existingSelfLabels = parsePostSelfLabelsJson(existing.self_labels_json);
+  let selfLabels: PostSelfLabel[] = existingSelfLabels;
+  if (body.selfLabels !== undefined) {
+    const selfLabelsResult = sanitizePostSelfLabels(body.selfLabels);
+    if (!selfLabelsResult.ok) {
+      return c.json({ error: selfLabelsResult.error }, 400);
+    }
+    selfLabels = selfLabelsResult.value;
+  }
+
   let isSensitive = Boolean(existing.is_sensitive);
   if (body.isSensitive !== undefined) {
     const sensitiveResult = sanitizeIsSensitive(body.isSensitive);
@@ -5707,6 +5736,9 @@ postRoutes.patch('/:id', async (c) => {
       return c.json({ error: sensitiveResult.error }, 400);
     }
     isSensitive = sensitiveResult.value;
+  }
+  if (hasMediaSensitiveSelfLabel(selfLabels)) {
+    isSensitive = true;
   }
 
   const existingHideLinkPreview = Boolean(existing.hide_link_preview);
@@ -5788,11 +5820,15 @@ postRoutes.patch('/:id', async (c) => {
   const existingImagesJson = JSON.stringify(existingImages);
   const nextImagesJson = JSON.stringify(nextImages);
 
+  const nextSelfLabelsJson = JSON.stringify(selfLabels);
+  const existingSelfLabelsJson = JSON.stringify(existingSelfLabels);
+
   const hasContentChanged =
     content !== existing.content ||
     imageUrl !== existing.image_url ||
     nextImagesJson !== existingImagesJson ||
     contentWarning !== (existing.content_warning ?? '') ||
+    nextSelfLabelsJson !== existingSelfLabelsJson ||
     isSensitive !== Boolean(existing.is_sensitive) ||
     JSON.stringify(nextTags) !== JSON.stringify(previousTags);
   const hasReplyPolicyChanged =
@@ -5848,7 +5884,7 @@ postRoutes.patch('/:id', async (c) => {
       ),
       c.env.DB.prepare(
         `UPDATE posts
-         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, content_warning = ?, is_sensitive = ?, hide_link_preview = ?, reply_policy = ?, reply_rules_json = ?, quote_policy = ?, language = ?, updated_at = ?, edited_at = ?
+         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, content_warning = ?, self_labels_json = ?, is_sensitive = ?, hide_link_preview = ?, reply_policy = ?, reply_rules_json = ?, quote_policy = ?, language = ?, updated_at = ?, edited_at = ?
          WHERE id = ?`,
       ).bind(
         content,
@@ -5856,6 +5892,7 @@ postRoutes.patch('/:id', async (c) => {
         nextImagesJson,
         JSON.stringify(nextTags),
         contentWarning,
+        nextSelfLabelsJson,
         isSensitive ? 1 : 0,
         hideLinkPreview ? 1 : 0,
         replyPolicy,

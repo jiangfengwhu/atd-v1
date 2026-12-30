@@ -737,6 +737,7 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                                     prefs.confirmBeforeUnfollow,
                                   confirmBeforeRepost:
                                     prefs.confirmBeforeRepost,
+                                  labelPreferences: prefs.labelPreferences,
                                 }
                               : prev,
                           );
