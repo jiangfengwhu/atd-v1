@@ -1,5 +1,12 @@
 import type { MediaDisplayMode } from '@shared/display-preferences';
-import { AlertTriangle, Eye, EyeOff, ShieldAlert } from 'lucide-react';
+import {
+  AlertTriangle,
+  Eye,
+  EyeOff,
+  Repeat2,
+  ShieldAlert,
+  UserMinus,
+} from 'lucide-react';
 import {
   PreferenceCardShell,
   PreferenceOptionCardGroup,
@@ -64,6 +71,8 @@ export function DisplayPreferencesCard({
         return {
           alwaysExpandCw: res.alwaysExpandCw,
           mediaDisplayMode: res.mediaDisplayMode,
+          confirmBeforeUnfollow: res.confirmBeforeUnfollow,
+          confirmBeforeRepost: res.confirmBeforeRepost,
         };
       },
       syncCache: (nextPrefs) => {
@@ -120,6 +129,50 @@ export function DisplayPreferencesCard({
               next.alwaysExpandCw
                 ? '已开启「始终展开内容警告」'
                 : '已关闭「始终展开内容警告」',
+          );
+        }}
+      />
+
+      <PreferenceSwitchRow
+        icon={UserMinus}
+        iconTone="warning"
+        title="取消关注前弹窗确认"
+        description="开启后，点击已关注用户的「取消关注」按钮前会弹出确认对话框，避免误触清空推荐、隐藏转发或发帖订阅等偏好；关闭则恢复立即取消关注。"
+        checked={prefs.confirmBeforeUnfollow}
+        disabled={saving}
+        saving={saving}
+        ariaLabel="取消关注前弹窗确认"
+        testId="confirm-before-unfollow-switch"
+        withTopDivider
+        onCheckedChange={() => {
+          void commitUpdate(
+            { confirmBeforeUnfollow: !prefs.confirmBeforeUnfollow },
+            (next) =>
+              next.confirmBeforeUnfollow
+                ? '已开启「取消关注前弹窗确认」'
+                : '已关闭「取消关注前弹窗确认」',
+          );
+        }}
+      />
+
+      <PreferenceSwitchRow
+        icon={Repeat2}
+        iconTone="accent"
+        title="转发动态前弹窗确认"
+        description="开启后，点击「一键转发」前会弹出确认对话框，避免误触扩散；取消转发与会进入编辑器的引用转发不受影响，关闭则恢复立即转发。"
+        checked={prefs.confirmBeforeRepost}
+        disabled={saving}
+        saving={saving}
+        ariaLabel="转发动态前弹窗确认"
+        testId="confirm-before-repost-switch"
+        withTopDivider
+        onCheckedChange={() => {
+          void commitUpdate(
+            { confirmBeforeRepost: !prefs.confirmBeforeRepost },
+            (next) =>
+              next.confirmBeforeRepost
+                ? '已开启「转发动态前弹窗确认」'
+                : '已关闭「转发动态前弹窗确认」',
           );
         }}
       />

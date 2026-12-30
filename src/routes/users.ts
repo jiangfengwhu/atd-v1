@@ -2758,6 +2758,8 @@ userRoutes.put('/me/display-preferences', async (c) => {
     .json<{
       alwaysExpandCw?: unknown;
       mediaDisplayMode?: unknown;
+      confirmBeforeUnfollow?: unknown;
+      confirmBeforeRepost?: unknown;
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -2766,9 +2768,19 @@ userRoutes.put('/me/display-preferences', async (c) => {
 
   const hasAlwaysExpandCw = body.alwaysExpandCw !== undefined;
   const hasMediaDisplayMode = body.mediaDisplayMode !== undefined;
-  if (!hasAlwaysExpandCw && !hasMediaDisplayMode) {
+  const hasConfirmBeforeUnfollow = body.confirmBeforeUnfollow !== undefined;
+  const hasConfirmBeforeRepost = body.confirmBeforeRepost !== undefined;
+  if (
+    !hasAlwaysExpandCw &&
+    !hasMediaDisplayMode &&
+    !hasConfirmBeforeUnfollow &&
+    !hasConfirmBeforeRepost
+  ) {
     return c.json(
-      { error: '请至少提供 alwaysExpandCw 或 mediaDisplayMode 参数' },
+      {
+        error:
+          '请至少提供 alwaysExpandCw、mediaDisplayMode、confirmBeforeUnfollow 或 confirmBeforeRepost 参数',
+      },
       400,
     );
   }
@@ -2779,6 +2791,15 @@ userRoutes.put('/me/display-preferences', async (c) => {
   if (hasMediaDisplayMode && !isValidMediaDisplayMode(body.mediaDisplayMode)) {
     return c.json({ error: 'mediaDisplayMode 参数无效' }, 400);
   }
+  if (
+    hasConfirmBeforeUnfollow &&
+    typeof body.confirmBeforeUnfollow !== 'boolean'
+  ) {
+    return c.json({ error: 'confirmBeforeUnfollow 参数需为布尔值' }, 400);
+  }
+  if (hasConfirmBeforeRepost && typeof body.confirmBeforeRepost !== 'boolean') {
+    return c.json({ error: 'confirmBeforeRepost 参数需为布尔值' }, 400);
+  }
 
   const nextAlwaysExpandCw = hasAlwaysExpandCw
     ? (body.alwaysExpandCw as boolean)
@@ -2786,16 +2807,24 @@ userRoutes.put('/me/display-preferences', async (c) => {
   const nextMediaDisplayMode: MediaDisplayMode = hasMediaDisplayMode
     ? (body.mediaDisplayMode as MediaDisplayMode)
     : normalizeMediaDisplayMode(sessionUser.mediaDisplayMode);
+  const nextConfirmBeforeUnfollow = hasConfirmBeforeUnfollow
+    ? (body.confirmBeforeUnfollow as boolean)
+    : Boolean(sessionUser.confirmBeforeUnfollow);
+  const nextConfirmBeforeRepost = hasConfirmBeforeRepost
+    ? (body.confirmBeforeRepost as boolean)
+    : Boolean(sessionUser.confirmBeforeRepost);
 
   const nowIso = new Date().toISOString();
   await c.env.DB.prepare(
     `UPDATE users
-     SET always_expand_cw = ?, media_display_mode = ?, updated_at = ?
+     SET always_expand_cw = ?, media_display_mode = ?, confirm_before_unfollow = ?, confirm_before_repost = ?, updated_at = ?
      WHERE id = ?`,
   )
     .bind(
       nextAlwaysExpandCw ? 1 : 0,
       nextMediaDisplayMode,
+      nextConfirmBeforeUnfollow ? 1 : 0,
+      nextConfirmBeforeRepost ? 1 : 0,
       nowIso,
       sessionUser.id,
     )
@@ -2805,6 +2834,8 @@ userRoutes.put('/me/display-preferences', async (c) => {
     ok: true,
     alwaysExpandCw: nextAlwaysExpandCw,
     mediaDisplayMode: nextMediaDisplayMode,
+    confirmBeforeUnfollow: nextConfirmBeforeUnfollow,
+    confirmBeforeRepost: nextConfirmBeforeRepost,
   });
 });
 

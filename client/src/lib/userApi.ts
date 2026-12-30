@@ -253,11 +253,15 @@ export const updateAccessibilityPreferences = (payload: {
 export const updateDisplayPreferences = (payload: {
   alwaysExpandCw?: boolean;
   mediaDisplayMode?: MediaDisplayMode;
+  confirmBeforeUnfollow?: boolean;
+  confirmBeforeRepost?: boolean;
 }) =>
   requestJson<{
     ok: true;
     alwaysExpandCw: boolean;
     mediaDisplayMode: MediaDisplayMode;
+    confirmBeforeUnfollow: boolean;
+    confirmBeforeRepost: boolean;
   }>('/api/users/me/display-preferences', {
     method: 'PUT',
     body: JSON.stringify(payload),

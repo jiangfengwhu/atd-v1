@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
+  DEFAULT_ALWAYS_EXPAND_CW,
+  DEFAULT_CONFIRM_BEFORE_REPOST,
+  DEFAULT_CONFIRM_BEFORE_UNFOLLOW,
   DEFAULT_MEDIA_DISPLAY_MODE,
   isValidMediaDisplayMode,
   normalizeMediaDisplayMode,
@@ -29,6 +32,8 @@ import {
   resolveDisplayPreferences,
   setCachedDisplayPreferences,
   syncActiveDisplayPreferencesUser,
+  useConfirmBeforeRepost,
+  useConfirmBeforeUnfollow,
   useDisplayPreferences,
 } from '@/lib/displayPreferences';
 import { resolveProfileMediaTile } from '@/lib/profile-media';
@@ -181,8 +186,23 @@ function makeUser(overrides: Partial<UserProfile> = {}): UserProfile {
     avatarSeed: 'seed-u1',
     alwaysExpandCw: false,
     mediaDisplayMode: 'hide_sensitive',
+    confirmBeforeUnfollow: false,
+    confirmBeforeRepost: false,
     ...overrides,
   };
+}
+
+function ConfirmationHooksProbe({
+  user,
+  onRead,
+}: {
+  user?: UserProfile | null;
+  onRead: (state: { unfollow: boolean; repost: boolean }) => void;
+}) {
+  const unfollow = useConfirmBeforeUnfollow(user);
+  const repost = useConfirmBeforeRepost(user);
+  onRead({ unfollow, repost });
+  return React.createElement('span', null, `${unfollow}:${repost}`);
 }
 
 function GuestDisplayPrefsProbe({
@@ -198,6 +218,9 @@ function GuestDisplayPrefsProbe({
 describe('Shared display preferences helpers', () => {
   it('validates and normalizes mediaDisplayMode values safely', () => {
     assert.equal(DEFAULT_MEDIA_DISPLAY_MODE, 'hide_sensitive');
+    assert.equal(DEFAULT_ALWAYS_EXPAND_CW, false);
+    assert.equal(DEFAULT_CONFIRM_BEFORE_UNFOLLOW, false);
+    assert.equal(DEFAULT_CONFIRM_BEFORE_REPOST, false);
     assert.equal(isValidMediaDisplayMode('hide_sensitive'), true);
     assert.equal(isValidMediaDisplayMode('show_all'), true);
     assert.equal(isValidMediaDisplayMode('hide_all'), true);
@@ -229,15 +252,24 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
     assert.deepEqual(getActiveDisplayPreferences(), {
       alwaysExpandCw: false,
       mediaDisplayMode: 'hide_sensitive',
+      confirmBeforeUnfollow: false,
+      confirmBeforeRepost: false,
     });
 
     setCachedDisplayPreferences(
-      { alwaysExpandCw: true, mediaDisplayMode: 'hide_all' },
+      {
+        alwaysExpandCw: true,
+        mediaDisplayMode: 'hide_all',
+        confirmBeforeUnfollow: true,
+        confirmBeforeRepost: false,
+      },
       'user-a',
     );
     assert.deepEqual(getCachedDisplayPreferences('user-a'), {
       alwaysExpandCw: true,
       mediaDisplayMode: 'hide_all',
+      confirmBeforeUnfollow: true,
+      confirmBeforeRepost: false,
     });
     assert.equal(getCachedDisplayPreferences('user-b'), null);
     assert.equal(dispatchedEvents.length, 1);
@@ -246,6 +278,8 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
       userId: 'user-a',
       alwaysExpandCw: true,
       mediaDisplayMode: 'hide_all',
+      confirmBeforeUnfollow: true,
+      confirmBeforeRepost: false,
     });
 
     // Switching active user to user-b or guest must not leak user-a cache
@@ -253,10 +287,14 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
       id: 'user-a',
       alwaysExpandCw: true,
       mediaDisplayMode: 'hide_all',
+      confirmBeforeUnfollow: true,
+      confirmBeforeRepost: true,
     });
     assert.deepEqual(getActiveDisplayPreferences(), {
       alwaysExpandCw: true,
       mediaDisplayMode: 'hide_all',
+      confirmBeforeUnfollow: true,
+      confirmBeforeRepost: true,
     });
 
     syncActiveDisplayPreferencesUser({ id: 'user-b' });
@@ -272,17 +310,36 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
     );
   });
 
-  it('normalizes corrupted localStorage payloads safely', () => {
+  it('normalizes corrupted or legacy localStorage payloads safely', () => {
     storage.setItem(
       getDisplayPreferencesStorageKey('user-corrupt'),
       JSON.stringify({
         alwaysExpandCw: 'not-a-bool',
         mediaDisplayMode: 'legacy_invalid',
+        confirmBeforeUnfollow: 'yes',
+        confirmBeforeRepost: 1,
       }),
     );
     assert.deepEqual(getCachedDisplayPreferences('user-corrupt'), {
       alwaysExpandCw: false,
       mediaDisplayMode: 'hide_sensitive',
+      confirmBeforeUnfollow: false,
+      confirmBeforeRepost: false,
+    });
+
+    // Legacy cache missing the new confirmation fields falls back to false
+    storage.setItem(
+      getDisplayPreferencesStorageKey('user-legacy'),
+      JSON.stringify({
+        alwaysExpandCw: true,
+        mediaDisplayMode: 'show_all',
+      }),
+    );
+    assert.deepEqual(getCachedDisplayPreferences('user-legacy'), {
+      alwaysExpandCw: true,
+      mediaDisplayMode: 'show_all',
+      confirmBeforeUnfollow: false,
+      confirmBeforeRepost: false,
     });
     assert.equal(parseCachedDisplayPreferences('{invalid-json'), null);
   });
@@ -332,7 +389,12 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
     // 1. setCachedDisplayPreferences with null/undefined userId is a strict no-op
     dispatchedEvents.length = 0;
     setCachedDisplayPreferences(
-      { alwaysExpandCw: true, mediaDisplayMode: 'show_all' },
+      {
+        alwaysExpandCw: true,
+        mediaDisplayMode: 'show_all',
+        confirmBeforeUnfollow: true,
+        confirmBeforeRepost: true,
+      },
       null,
     );
     assert.equal(dispatchedEvents.length, 0);
@@ -341,7 +403,12 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
 
     // 2. emitEvent: false persists cache without dispatching a sync event
     setCachedDisplayPreferences(
-      { alwaysExpandCw: true, mediaDisplayMode: 'hide_all' },
+      {
+        alwaysExpandCw: true,
+        mediaDisplayMode: 'hide_all',
+        confirmBeforeUnfollow: true,
+        confirmBeforeRepost: false,
+      },
       'user-silent-disp',
       { emitEvent: false },
     );
@@ -349,6 +416,8 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
     assert.deepEqual(getCachedDisplayPreferences('user-silent-disp'), {
       alwaysExpandCw: true,
       mediaDisplayMode: 'hide_all',
+      confirmBeforeUnfollow: true,
+      confirmBeforeRepost: false,
     });
 
     // 3. Explicit null user hook returns DEFAULT_DISPLAY_PREFERENCES without leaking active user state
@@ -357,9 +426,37 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
         id: 'user-active-disp',
         alwaysExpandCw: true,
         mediaDisplayMode: 'show_all',
+        confirmBeforeUnfollow: true,
+        confirmBeforeRepost: true,
       }),
     );
     assert.equal(getActiveDisplayPreferences().mediaDisplayMode, 'show_all');
+    assert.equal(getActiveDisplayPreferences().confirmBeforeUnfollow, true);
+    assert.equal(getActiveDisplayPreferences().confirmBeforeRepost, true);
+
+    let activeConfirmState: { unfollow: boolean; repost: boolean } | null =
+      null;
+    const activeConfirmHtml = renderToStaticMarkup(
+      React.createElement(ConfirmationHooksProbe, {
+        onRead: (state) => {
+          activeConfirmState = state;
+        },
+      }),
+    );
+    assert.equal(activeConfirmHtml, '<span>true:true</span>');
+    assert.deepEqual(activeConfirmState, { unfollow: true, repost: true });
+
+    let guestConfirmState: { unfollow: boolean; repost: boolean } | null = null;
+    const guestConfirmHtml = renderToStaticMarkup(
+      React.createElement(ConfirmationHooksProbe, {
+        user: null,
+        onRead: (state) => {
+          guestConfirmState = state;
+        },
+      }),
+    );
+    assert.equal(guestConfirmHtml, '<span>false:false</span>');
+    assert.deepEqual(guestConfirmState, { unfollow: false, repost: false });
 
     let observedGuestPrefs: ReturnType<typeof useDisplayPreferences> | null =
       null;
@@ -393,6 +490,8 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
         {
           alwaysExpandCw: false,
           mediaDisplayMode: 'show_all',
+          confirmBeforeUnfollow: false,
+          confirmBeforeRepost: false,
         },
       );
       const html = renderToStaticMarkup(
@@ -415,12 +514,14 @@ describe('Frontend displayPreferences cache, isolation, and sync', () => {
 });
 
 describe('DisplayPreferencesCard rendering', () => {
-  it('renders selected media display mode and alwaysExpandCw switch state', () => {
+  it('renders selected media display mode, alwaysExpandCw, and confirmation dialog switch states', () => {
     const html = renderToStaticMarkup(
       React.createElement(DisplayPreferencesCard, {
         user: makeUser({
           alwaysExpandCw: true,
           mediaDisplayMode: 'hide_all',
+          confirmBeforeUnfollow: true,
+          confirmBeforeRepost: false,
         }),
       }),
     );
@@ -432,6 +533,18 @@ describe('DisplayPreferencesCard rendering', () => {
     );
     assert.ok(html.includes('data-testid="always-expand-cw-switch"'));
     assert.ok(html.includes('始终展开内容警告（CW）'));
+    assert.ok(html.includes('data-testid="confirm-before-unfollow-switch"'));
+    assert.ok(html.includes('取消关注前弹窗确认'));
+    assert.ok(html.includes('data-testid="confirm-before-repost-switch"'));
+    assert.ok(html.includes('转发动态前弹窗确认'));
+    assert.match(
+      html,
+      /data-testid="confirm-before-unfollow-switch"[^>]*aria-checked="true"|aria-checked="true"[^>]*data-testid="confirm-before-unfollow-switch"/,
+    );
+    assert.match(
+      html,
+      /data-testid="confirm-before-repost-switch"[^>]*aria-checked="false"|aria-checked="false"[^>]*data-testid="confirm-before-repost-switch"/,
+    );
   });
 });
 

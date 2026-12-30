@@ -1,4 +1,7 @@
 import {
+  DEFAULT_ALWAYS_EXPAND_CW,
+  DEFAULT_CONFIRM_BEFORE_REPOST,
+  DEFAULT_CONFIRM_BEFORE_UNFOLLOW,
   DEFAULT_MEDIA_DISPLAY_MODE,
   isValidMediaDisplayMode,
   type MediaDisplayMode,
@@ -17,12 +20,16 @@ export const DISPLAY_PREFERENCES_SYNC_EVENT = 'atd:display-preferences-sync';
 export interface DisplayPreferences {
   alwaysExpandCw: boolean;
   mediaDisplayMode: MediaDisplayMode;
+  confirmBeforeUnfollow: boolean;
+  confirmBeforeRepost: boolean;
 }
 
 export interface DisplayPreferencesUserLike {
   id?: string | null;
   alwaysExpandCw?: boolean;
   mediaDisplayMode?: MediaDisplayMode;
+  confirmBeforeUnfollow?: boolean;
+  confirmBeforeRepost?: boolean;
 }
 
 export interface DisplayPreferencesSyncDetail extends DisplayPreferences {
@@ -31,8 +38,10 @@ export interface DisplayPreferencesSyncDetail extends DisplayPreferences {
 }
 
 export const DEFAULT_DISPLAY_PREFERENCES: DisplayPreferences = {
-  alwaysExpandCw: false,
+  alwaysExpandCw: DEFAULT_ALWAYS_EXPAND_CW,
   mediaDisplayMode: DEFAULT_MEDIA_DISPLAY_MODE,
+  confirmBeforeUnfollow: DEFAULT_CONFIRM_BEFORE_UNFOLLOW,
+  confirmBeforeRepost: DEFAULT_CONFIRM_BEFORE_REPOST,
 };
 
 function areDisplayPreferencesEqual(
@@ -41,7 +50,9 @@ function areDisplayPreferencesEqual(
 ): boolean {
   return (
     a.alwaysExpandCw === b.alwaysExpandCw &&
-    a.mediaDisplayMode === b.mediaDisplayMode
+    a.mediaDisplayMode === b.mediaDisplayMode &&
+    a.confirmBeforeUnfollow === b.confirmBeforeUnfollow &&
+    a.confirmBeforeRepost === b.confirmBeforeRepost
   );
 }
 
@@ -51,6 +62,8 @@ function normalizeDisplayPreferences(
   const normalized: DisplayPreferences = {
     alwaysExpandCw: Boolean(prefs.alwaysExpandCw),
     mediaDisplayMode: normalizeMediaDisplayMode(prefs.mediaDisplayMode),
+    confirmBeforeUnfollow: Boolean(prefs.confirmBeforeUnfollow),
+    confirmBeforeRepost: Boolean(prefs.confirmBeforeRepost),
   };
   return areDisplayPreferencesEqual(normalized, DEFAULT_DISPLAY_PREFERENCES)
     ? DEFAULT_DISPLAY_PREFERENCES
@@ -62,7 +75,9 @@ function hasServerDisplayPreferenceFields(
 ): boolean {
   return (
     typeof user?.alwaysExpandCw === 'boolean' ||
-    isValidMediaDisplayMode(user?.mediaDisplayMode)
+    isValidMediaDisplayMode(user?.mediaDisplayMode) ||
+    typeof user?.confirmBeforeUnfollow === 'boolean' ||
+    typeof user?.confirmBeforeRepost === 'boolean'
   );
 }
 
@@ -82,6 +97,8 @@ export function parseCachedDisplayPreferences(
     const parsed = JSON.parse(raw) as {
       alwaysExpandCw?: unknown;
       mediaDisplayMode?: unknown;
+      confirmBeforeUnfollow?: unknown;
+      confirmBeforeRepost?: unknown;
     } | null;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return null;
@@ -90,8 +107,16 @@ export function parseCachedDisplayPreferences(
       alwaysExpandCw:
         typeof parsed.alwaysExpandCw === 'boolean'
           ? parsed.alwaysExpandCw
-          : false,
+          : DEFAULT_ALWAYS_EXPAND_CW,
       mediaDisplayMode: normalizeMediaDisplayMode(parsed.mediaDisplayMode),
+      confirmBeforeUnfollow:
+        typeof parsed.confirmBeforeUnfollow === 'boolean'
+          ? parsed.confirmBeforeUnfollow
+          : DEFAULT_CONFIRM_BEFORE_UNFOLLOW,
+      confirmBeforeRepost:
+        typeof parsed.confirmBeforeRepost === 'boolean'
+          ? parsed.confirmBeforeRepost
+          : DEFAULT_CONFIRM_BEFORE_REPOST,
     };
   } catch {
     return null;
@@ -123,10 +148,18 @@ export function resolveDisplayPreferences(
     alwaysExpandCw:
       typeof user?.alwaysExpandCw === 'boolean'
         ? user.alwaysExpandCw
-        : (cached?.alwaysExpandCw ?? false),
+        : (cached?.alwaysExpandCw ?? DEFAULT_ALWAYS_EXPAND_CW),
     mediaDisplayMode: isValidMediaDisplayMode(user?.mediaDisplayMode)
       ? user.mediaDisplayMode
       : (cached?.mediaDisplayMode ?? DEFAULT_MEDIA_DISPLAY_MODE),
+    confirmBeforeUnfollow:
+      typeof user?.confirmBeforeUnfollow === 'boolean'
+        ? user.confirmBeforeUnfollow
+        : (cached?.confirmBeforeUnfollow ?? DEFAULT_CONFIRM_BEFORE_UNFOLLOW),
+    confirmBeforeRepost:
+      typeof user?.confirmBeforeRepost === 'boolean'
+        ? user.confirmBeforeRepost
+        : (cached?.confirmBeforeRepost ?? DEFAULT_CONFIRM_BEFORE_REPOST),
   };
   return areDisplayPreferencesEqual(resolved, DEFAULT_DISPLAY_PREFERENCES)
     ? DEFAULT_DISPLAY_PREFERENCES
@@ -147,7 +180,7 @@ const displayPreferencesStore = createUserPreferencesStore<
   resolvePreferences: resolveDisplayPreferences,
   hasServerPreferenceFields: hasServerDisplayPreferenceFields,
   getServerFieldsKey: (user) =>
-    `${String(user?.alwaysExpandCw)}|${String(user?.mediaDisplayMode)}`,
+    `${String(user?.alwaysExpandCw)}|${String(user?.mediaDisplayMode)}|${String(user?.confirmBeforeUnfollow)}|${String(user?.confirmBeforeRepost)}`,
   getStorageKey: getDisplayPreferencesStorageKey,
 });
 
@@ -192,6 +225,10 @@ const selectMediaDisplayMode = (prefs: DisplayPreferences): MediaDisplayMode =>
   prefs.mediaDisplayMode;
 const selectAlwaysExpandCw = (prefs: DisplayPreferences): boolean =>
   prefs.alwaysExpandCw;
+const selectConfirmBeforeUnfollow = (prefs: DisplayPreferences): boolean =>
+  prefs.confirmBeforeUnfollow;
+const selectConfirmBeforeRepost = (prefs: DisplayPreferences): boolean =>
+  prefs.confirmBeforeRepost;
 
 export function useDisplayPreferences(
   user?: DisplayPreferencesUserLike | null,
@@ -209,4 +246,16 @@ export function useAlwaysExpandCw(
   user?: DisplayPreferencesUserLike | null,
 ): boolean {
   return useDisplayPreferencesSelector(selectAlwaysExpandCw, user);
+}
+
+export function useConfirmBeforeUnfollow(
+  user?: DisplayPreferencesUserLike | null,
+): boolean {
+  return useDisplayPreferencesSelector(selectConfirmBeforeUnfollow, user);
+}
+
+export function useConfirmBeforeRepost(
+  user?: DisplayPreferencesUserLike | null,
+): boolean {
+  return useDisplayPreferencesSelector(selectConfirmBeforeRepost, user);
 }

@@ -1,9 +1,25 @@
 import { Quote, Repeat2 } from 'lucide-react';
 import * as React from 'react';
+import { LazyDialogBoundary } from '@/components/LazyBoundaries';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import type { PostItem } from '@/lib/api';
+import { useConfirmBeforeRepost } from '@/lib/displayPreferences';
 import { getQuotePolicyOption } from '@/lib/quotePolicy';
 import { cn } from '@/lib/utils';
+
+const LazyConfirmDialog = React.lazy(() =>
+  import('@/components/ConfirmDialog').then((m) => ({
+    default: m.ConfirmDialog,
+  })),
+);
+
+export function shouldConfirmRepost(
+  reposted: boolean,
+  isFollowersOnly: boolean,
+  confirmBeforeRepost: boolean,
+): boolean {
+  return Boolean(!reposted && !isFollowersOnly && confirmBeforeRepost);
+}
 
 export interface RepostMenuProps {
   post: PostItem;
@@ -28,13 +44,22 @@ export function RepostMenu({
   onToggleRepost,
   onQuotePost,
 }: RepostMenuProps) {
+  const confirmBeforeRepost = useConfirmBeforeRepost();
   const [open, setOpen] = React.useState(defaultOpen);
+  const [confirmRepostOpen, setConfirmRepostOpen] = React.useState(false);
+  const confirmSubmittingRef = React.useRef(false);
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
 
   const reposted = Boolean(post.repostedByMe);
   const isFollowersOnly = post.visibility === 'followers';
+
+  React.useEffect(() => {
+    if ((reposted || isFollowersOnly) && confirmRepostOpen) {
+      setConfirmRepostOpen(false);
+    }
+  }, [reposted, isFollowersOnly, confirmRepostOpen]);
   const isQuoteDisabled = post.canQuote === false;
   const quoteDisabledReason = isQuoteDisabled
     ? post.quoteDisabledReason ||
@@ -61,7 +86,25 @@ export function RepostMenu({
       return;
     }
     setOpen(false);
+    if (shouldConfirmRepost(reposted, isFollowersOnly, confirmBeforeRepost)) {
+      confirmSubmittingRef.current = false;
+      setConfirmRepostOpen(true);
+      return;
+    }
     onToggleRepost?.(post.id, reposted, e);
+  };
+
+  const handleConfirmRepost = () => {
+    if (confirmSubmittingRef.current || isFollowersOnly || reposted) {
+      return;
+    }
+    confirmSubmittingRef.current = true;
+    setConfirmRepostOpen(false);
+    try {
+      onToggleRepost?.(post.id, false);
+    } finally {
+      confirmSubmittingRef.current = false;
+    }
   };
 
   const handleQuoteOption = (e: React.MouseEvent) => {
@@ -205,6 +248,25 @@ export function RepostMenu({
             </span>
           </button>
         </div>
+      )}
+
+      {confirmRepostOpen && (
+        <LazyDialogBoundary
+          resetKeys={[post.id]}
+          onClose={() => setConfirmRepostOpen(false)}
+        >
+          <LazyConfirmDialog
+            open={confirmRepostOpen}
+            onOpenChange={(nextOpen) => setConfirmRepostOpen(nextOpen)}
+            title="确认转发这条动态？"
+            description="确认后将把这条动态转发到你的个人主页与关注者信息流中。"
+            confirmLabel="确认转发"
+            cancelLabel="取消"
+            variant="default"
+            onConfirm={handleConfirmRepost}
+            testId={`confirm-repost-dialog-${post.id}`}
+          />
+        </LazyDialogBoundary>
       )}
     </div>
   );

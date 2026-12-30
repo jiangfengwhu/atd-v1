@@ -114,7 +114,7 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
     assert.equal(res.status, 401);
   });
 
-  it('validates payload format, boolean alwaysExpandCw, and enum mediaDisplayMode with 400', async () => {
+  it('validates payload format, boolean flags, and enum mediaDisplayMode with 400', async () => {
     const invalidPayloads: unknown[] = [
       {},
       [],
@@ -125,7 +125,14 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
       { mediaDisplayMode: '' },
       { mediaDisplayMode: 123 },
       { mediaDisplayMode: null },
+      { confirmBeforeUnfollow: 'true' },
+      { confirmBeforeUnfollow: 1 },
+      { confirmBeforeUnfollow: null },
+      { confirmBeforeRepost: 'false' },
+      { confirmBeforeRepost: 0 },
+      { confirmBeforeRepost: null },
       { alwaysExpandCw: true, mediaDisplayMode: 'unknown' },
+      { confirmBeforeUnfollow: true, confirmBeforeRepost: 'yes' },
     ];
 
     for (const payload of invalidPayloads) {
@@ -159,11 +166,18 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
     assert.equal(meInitialA.status, 200);
     const initialBodyA = (await meInitialA.json()) as {
       authenticated: boolean;
-      user: { alwaysExpandCw: boolean; mediaDisplayMode: MediaDisplayMode };
+      user: {
+        alwaysExpandCw: boolean;
+        mediaDisplayMode: MediaDisplayMode;
+        confirmBeforeUnfollow: boolean;
+        confirmBeforeRepost: boolean;
+      };
     };
     assert.equal(initialBodyA.authenticated, true);
     assert.equal(initialBodyA.user.alwaysExpandCw, false);
     assert.equal(initialBodyA.user.mediaDisplayMode, 'hide_sensitive');
+    assert.equal(initialBodyA.user.confirmBeforeUnfollow, false);
+    assert.equal(initialBodyA.user.confirmBeforeRepost, false);
 
     // 2. Partial update: only alwaysExpandCw
     const res1 = await app.request(
@@ -183,6 +197,8 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
       ok: true,
       alwaysExpandCw: true,
       mediaDisplayMode: 'hide_sensitive',
+      confirmBeforeUnfollow: false,
+      confirmBeforeRepost: false,
     });
 
     // 3. Partial update: only mediaDisplayMode -> preserves alwaysExpandCw: true
@@ -203,17 +219,70 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
       ok: true,
       alwaysExpandCw: true,
       mediaDisplayMode: 'hide_all',
+      confirmBeforeUnfollow: false,
+      confirmBeforeRepost: false,
+    });
+
+    // 3b. Partial update: only confirmBeforeUnfollow -> preserves existing prefs
+    const res2b = await app.request(
+      'http://localhost/api/users/me/display-preferences',
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieA,
+        },
+        body: JSON.stringify({ confirmBeforeUnfollow: true }),
+      },
+      { DB: db },
+    );
+    assert.equal(res2b.status, 200);
+    assert.deepEqual(await res2b.json(), {
+      ok: true,
+      alwaysExpandCw: true,
+      mediaDisplayMode: 'hide_all',
+      confirmBeforeUnfollow: true,
+      confirmBeforeRepost: false,
+    });
+
+    // 3c. Partial update: only confirmBeforeRepost -> preserves existing prefs
+    const res2c = await app.request(
+      'http://localhost/api/users/me/display-preferences',
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieA,
+        },
+        body: JSON.stringify({ confirmBeforeRepost: true }),
+      },
+      { DB: db },
+    );
+    assert.equal(res2c.status, 200);
+    assert.deepEqual(await res2c.json(), {
+      ok: true,
+      alwaysExpandCw: true,
+      mediaDisplayMode: 'hide_all',
+      confirmBeforeUnfollow: true,
+      confirmBeforeRepost: true,
     });
 
     // Verify D1 columns directly
     const dbRowA = await db
       .prepare(
-        'SELECT always_expand_cw, media_display_mode FROM users WHERE id = ?',
+        'SELECT always_expand_cw, media_display_mode, confirm_before_unfollow, confirm_before_repost FROM users WHERE id = ?',
       )
       .bind(userAId)
-      .first<{ always_expand_cw: number; media_display_mode: string }>();
+      .first<{
+        always_expand_cw: number;
+        media_display_mode: string;
+        confirm_before_unfollow: number;
+        confirm_before_repost: number;
+      }>();
     assert.equal(dbRowA?.always_expand_cw, 1);
     assert.equal(dbRowA?.media_display_mode, 'hide_all');
+    assert.equal(dbRowA?.confirm_before_unfollow, 1);
+    assert.equal(dbRowA?.confirm_before_repost, 1);
 
     // Verify GET /api/auth/me reflects persisted values for user A
     const meAfterA = await app.request(
@@ -223,10 +292,17 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
     );
     assert.equal(meAfterA.status, 200);
     const bodyAfterA = (await meAfterA.json()) as {
-      user: { alwaysExpandCw: boolean; mediaDisplayMode: MediaDisplayMode };
+      user: {
+        alwaysExpandCw: boolean;
+        mediaDisplayMode: MediaDisplayMode;
+        confirmBeforeUnfollow: boolean;
+        confirmBeforeRepost: boolean;
+      };
     };
     assert.equal(bodyAfterA.user.alwaysExpandCw, true);
     assert.equal(bodyAfterA.user.mediaDisplayMode, 'hide_all');
+    assert.equal(bodyAfterA.user.confirmBeforeUnfollow, true);
+    assert.equal(bodyAfterA.user.confirmBeforeRepost, true);
 
     // Verify user B remains completely isolated
     const meUserB = await app.request(
@@ -236,12 +312,19 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
     );
     assert.equal(meUserB.status, 200);
     const bodyB = (await meUserB.json()) as {
-      user: { alwaysExpandCw: boolean; mediaDisplayMode: MediaDisplayMode };
+      user: {
+        alwaysExpandCw: boolean;
+        mediaDisplayMode: MediaDisplayMode;
+        confirmBeforeUnfollow: boolean;
+        confirmBeforeRepost: boolean;
+      };
     };
     assert.equal(bodyB.user.alwaysExpandCw, false);
     assert.equal(bodyB.user.mediaDisplayMode, 'hide_sensitive');
+    assert.equal(bodyB.user.confirmBeforeUnfollow, false);
+    assert.equal(bodyB.user.confirmBeforeRepost, false);
 
-    // 4. Update both fields together
+    // 4. Update all fields together
     const res3 = await app.request(
       'http://localhost/api/users/me/display-preferences',
       {
@@ -253,6 +336,8 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
         body: JSON.stringify({
           alwaysExpandCw: false,
           mediaDisplayMode: 'show_all',
+          confirmBeforeUnfollow: false,
+          confirmBeforeRepost: false,
         }),
       },
       { DB: db },
@@ -262,6 +347,8 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
       ok: true,
       alwaysExpandCw: false,
       mediaDisplayMode: 'show_all',
+      confirmBeforeUnfollow: false,
+      confirmBeforeRepost: false,
     });
 
     const meFinalA = await app.request(
@@ -270,9 +357,16 @@ describe('Display preferences API (PUT /api/users/me/display-preferences & GET /
       { DB: db },
     );
     const finalBodyA = (await meFinalA.json()) as {
-      user: { alwaysExpandCw: boolean; mediaDisplayMode: MediaDisplayMode };
+      user: {
+        alwaysExpandCw: boolean;
+        mediaDisplayMode: MediaDisplayMode;
+        confirmBeforeUnfollow: boolean;
+        confirmBeforeRepost: boolean;
+      };
     };
     assert.equal(finalBodyA.user.alwaysExpandCw, false);
     assert.equal(finalBodyA.user.mediaDisplayMode, 'show_all');
+    assert.equal(finalBodyA.user.confirmBeforeUnfollow, false);
+    assert.equal(finalBodyA.user.confirmBeforeRepost, false);
   });
 });
