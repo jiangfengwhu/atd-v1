@@ -733,6 +733,10 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                                   ...prev,
                                   alwaysExpandCw: prefs.alwaysExpandCw,
                                   mediaDisplayMode: prefs.mediaDisplayMode,
+                                  confirmBeforeUnfollow:
+                                    prefs.confirmBeforeUnfollow,
+                                  confirmBeforeRepost:
+                                    prefs.confirmBeforeRepost,
                                 }
                               : prev,
                           );

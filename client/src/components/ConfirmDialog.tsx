@@ -53,6 +53,8 @@ export function ConfirmDialog({
         data-testid={testId}
         hideClose={loading}
         className="max-w-md p-6"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           cancelButtonRef.current?.focus();

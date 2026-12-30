@@ -140,6 +140,8 @@ const AUTH_USER_SELECT_COLUMNS = `u.id, u.email, u.nickname, u.avatar_seed, u.cr
   COALESCE(u.default_comment_sort, 'oldest') AS default_comment_sort,
   COALESCE(u.always_expand_cw, 0) AS always_expand_cw,
   COALESCE(u.media_display_mode, 'hide_sensitive') AS media_display_mode,
+  COALESCE(u.confirm_before_unfollow, 0) AS confirm_before_unfollow,
+  COALESCE(u.confirm_before_repost, 0) AS confirm_before_repost,
   COALESCE(up.avatar_url, '') AS avatar_url,
   COALESCE(up.bio, '') AS bio,
   COALESCE(up.banner_url, '') AS banner_url,
@@ -193,6 +195,8 @@ interface UserRow {
   default_comment_sort?: string | null;
   always_expand_cw?: number | null;
   media_display_mode?: string | null;
+  confirm_before_unfollow?: number | null;
+  confirm_before_repost?: number | null;
   status?: string | null;
   created_at: string;
 }
@@ -286,6 +290,8 @@ function mapUserRow(row: UserRow): AuthUser {
     defaultCommentSort: normalizeCommentSort(row.default_comment_sort),
     alwaysExpandCw: Boolean(row.always_expand_cw),
     mediaDisplayMode: normalizeMediaDisplayMode(row.media_display_mode),
+    confirmBeforeUnfollow: Boolean(row.confirm_before_unfollow),
+    confirmBeforeRepost: Boolean(row.confirm_before_repost),
     createdAt: row.created_at,
   };
 }
@@ -335,6 +341,8 @@ function serializeAuthUser(
     defaultCommentSort: normalizeCommentSort(merged.defaultCommentSort),
     alwaysExpandCw: Boolean(merged.alwaysExpandCw),
     mediaDisplayMode: normalizeMediaDisplayMode(merged.mediaDisplayMode),
+    confirmBeforeUnfollow: Boolean(merged.confirmBeforeUnfollow),
+    confirmBeforeRepost: Boolean(merged.confirmBeforeRepost),
     ...(Array.isArray(merged.pinnedPostIds)
       ? { pinnedPostIds: merged.pinnedPostIds }
       : {}),

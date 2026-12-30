@@ -1,6 +1,9 @@
 export type MediaDisplayMode = 'hide_sensitive' | 'show_all' | 'hide_all';
 
 export const DEFAULT_MEDIA_DISPLAY_MODE: MediaDisplayMode = 'hide_sensitive';
+export const DEFAULT_ALWAYS_EXPAND_CW = false;
+export const DEFAULT_CONFIRM_BEFORE_UNFOLLOW = false;
+export const DEFAULT_CONFIRM_BEFORE_REPOST = false;
 
 export function isValidMediaDisplayMode(
   value: unknown,

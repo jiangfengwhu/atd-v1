@@ -1,8 +1,26 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { FollowActionButton } from '@/components/FollowActionButton';
+import {
+  FollowActionButton,
+  shouldConfirmUnfollow,
+} from '@/components/FollowActionButton';
+import {
+  resetDisplayPreferencesStateForTests,
+  syncActiveDisplayPreferencesUser,
+} from '@/lib/displayPreferences';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..');
+
+afterEach(() => {
+  resetDisplayPreferencesStateForTests();
+  syncActiveDisplayPreferencesUser(null);
+});
 
 describe('FollowActionButton semantics, states, and layout-stable micro-interactions', () => {
   it('renders public unfollowed and follow-back states with aria-pressed="false"', () => {
@@ -116,5 +134,51 @@ describe('FollowActionButton semantics, states, and layout-stable micro-interact
     assert.match(pendingNoSpinnerHtml, /aria-busy="true"/);
     assert.match(pendingNoSpinnerHtml, /disabled=""/);
     assert.doesNotMatch(pendingNoSpinnerHtml, /animate-spin/);
+  });
+
+  it('only requires unfollow confirmation when isFollowing and confirmBeforeUnfollow are both true', () => {
+    assert.equal(shouldConfirmUnfollow(true, true), true);
+    assert.equal(shouldConfirmUnfollow(true, false), false);
+    assert.equal(shouldConfirmUnfollow(false, true), false);
+    assert.equal(shouldConfirmUnfollow(false, false), false);
+  });
+
+  it('preserves button semantics when confirmBeforeUnfollow is enabled and keeps ConfirmDialog lazy-loaded behind LazyDialogBoundary', () => {
+    syncActiveDisplayPreferencesUser({
+      id: 'user-unfollow-confirm',
+      confirmBeforeUnfollow: true,
+    });
+
+    const followingHtml = renderToStaticMarkup(
+      React.createElement(FollowActionButton, {
+        isFollowing: true,
+        dataTestId: 'confirm-follow-btn',
+      }),
+    );
+    assert.match(followingHtml, /data-testid="confirm-follow-btn"/);
+    assert.match(followingHtml, /aria-pressed="true"/);
+    assert.doesNotMatch(followingHtml, /data-testid="confirm-unfollow-dialog"/);
+
+    const requestedHtml = renderToStaticMarkup(
+      React.createElement(FollowActionButton, {
+        isFollowing: false,
+        isRequested: true,
+        dataTestId: 'confirm-requested-btn',
+      }),
+    );
+    assert.match(requestedHtml, /data-testid="confirm-requested-btn"/);
+    assert.doesNotMatch(requestedHtml, /data-testid="confirm-unfollow-dialog"/);
+
+    const source = fs.readFileSync(
+      path.join(repoRoot, 'client/src/components/FollowActionButton.tsx'),
+      'utf8',
+    );
+    assert.match(source, /useConfirmBeforeUnfollow/);
+    assert.match(source, /<LazyDialogBoundary[\s\S]*?<LazyConfirmDialog/);
+    assert.doesNotMatch(
+      source,
+      /^import\s+\{[^}]*ConfirmDialog[^}]*\}\s+from\s+['"]@\/components\/ConfirmDialog['"]/m,
+      'FollowActionButton.tsx must lazy-load ConfirmDialog to keep ProfileView static graph free of dialog/radix',
+    );
   });
 });

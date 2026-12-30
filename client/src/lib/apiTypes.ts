@@ -119,6 +119,8 @@ export interface UserProfile {
   defaultCommentSort?: CommentSortMode;
   alwaysExpandCw?: boolean;
   mediaDisplayMode?: MediaDisplayMode;
+  confirmBeforeUnfollow?: boolean;
+  confirmBeforeRepost?: boolean;
   isOfficial?: boolean;
   officialBadge?: string;
   isBot?: boolean;
