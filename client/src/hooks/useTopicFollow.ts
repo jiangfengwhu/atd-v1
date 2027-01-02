@@ -15,6 +15,7 @@ import {
 
 export interface UseTopicFollowOptions {
   currentUser: UserProfile | null;
+  enabled?: boolean;
   onRequireAuth?: RequireAuthHandler;
   onChanged?: (tag: string, following: boolean) => void;
   onToast?: ShowToastFn;
@@ -63,11 +64,19 @@ export function useTopicFollow(
   followedTopicsRef.current = followedTopics;
   const inFlightKeysRef = React.useRef<Set<string>>(new Set());
   const requestIdRef = React.useRef(0);
+  const prevUserIdRef = React.useRef<string | null>(null);
+  const loadedUserIdRef = React.useRef<string | null>(null);
+  const inFlightUserIdRef = React.useRef<string | null>(null);
 
   const userId = options.currentUser?.id ?? null;
+  const enabled = options.enabled ?? true;
 
   const reloadFollowedTopics = React.useCallback(async () => {
-    if (!optionsRef.current.currentUser) {
+    const targetUserId = optionsRef.current.currentUser?.id ?? null;
+    if (!targetUserId) {
+      requestIdRef.current += 1;
+      loadedUserIdRef.current = null;
+      inFlightUserIdRef.current = null;
       setFollowedTopics([]);
       setFollowedTopicsError(null);
       setFollowedTopicsLoading(false);
@@ -75,15 +84,28 @@ export function useTopicFollow(
     }
 
     const requestId = ++requestIdRef.current;
+    inFlightUserIdRef.current = targetUserId;
     setFollowedTopicsLoading(true);
     setFollowedTopicsError(null);
     try {
       const res = await getFollowedTopics(100, 0);
-      if (requestIdRef.current !== requestId) return;
+      if (
+        requestIdRef.current !== requestId ||
+        optionsRef.current.currentUser?.id !== targetUserId
+      ) {
+        return;
+      }
+      loadedUserIdRef.current = targetUserId;
       setFollowedTopics(res.topics);
     } catch (err) {
-      if (requestIdRef.current !== requestId) return;
+      if (
+        requestIdRef.current !== requestId ||
+        optionsRef.current.currentUser?.id !== targetUserId
+      ) {
+        return;
+      }
       if (err instanceof ApiError && err.kind === 'unauthorized') {
+        loadedUserIdRef.current = null;
         setFollowedTopics([]);
         return;
       }
@@ -92,21 +114,33 @@ export function useTopicFollow(
       );
     } finally {
       if (requestIdRef.current === requestId) {
+        inFlightUserIdRef.current = null;
         setFollowedTopicsLoading(false);
       }
     }
   }, []);
 
   React.useEffect(() => {
-    if (!userId) {
+    if (prevUserIdRef.current !== userId) {
+      prevUserIdRef.current = userId;
       requestIdRef.current += 1;
+      loadedUserIdRef.current = null;
+      inFlightUserIdRef.current = null;
       setFollowedTopics([]);
       setFollowedTopicsError(null);
       setFollowedTopicsLoading(false);
+    }
+    if (!userId || !enabled) {
+      return;
+    }
+    if (
+      loadedUserIdRef.current === userId ||
+      inFlightUserIdRef.current === userId
+    ) {
       return;
     }
     void reloadFollowedTopics();
-  }, [userId, reloadFollowedTopics]);
+  }, [userId, enabled, reloadFollowedTopics]);
 
   const isTopicFollowed = React.useCallback(
     (tag: string) => isTagFollowed(followedTopics, tag),

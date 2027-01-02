@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type {
@@ -8,6 +9,11 @@ import type {
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
+import {
+  shouldEnableTopicFollow,
+  shouldInitHomeReadingMarker,
+  shouldLoadUserLists,
+} from '../client/src/lib/postLoginInitGating';
 import {
   invalidatePublicApiCache,
   setPublicApiCacheNowForTest,
@@ -1543,5 +1549,172 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
     );
     assert.equal(guestRes2.status, 200);
     assert.equal(guestHitStats.roundTrips, 0);
+  });
+
+  it('gates post-login topic follow, home reading markers, and user lists requests by active view and consuming panels', () => {
+    // 1. Direct navigation to non-feed views skips all three initialization requests
+    for (const activeNav of [
+      'notifications',
+      'messages',
+      'bookmarks',
+      'post',
+      'profile',
+    ]) {
+      assert.equal(
+        shouldEnableTopicFollow({
+          activeNav,
+          activeTag: '',
+          listMenuOpen: false,
+          discoverDrawerOpen: false,
+        }),
+        false,
+      );
+      assert.equal(
+        shouldInitHomeReadingMarker({ userId: 'u1', activeNav }),
+        false,
+      );
+      assert.equal(
+        shouldLoadUserLists({
+          activeNav,
+          sort: 'latest',
+          activeListId: '',
+          listMenuOpen: false,
+          listsManagerOpen: false,
+        }),
+        false,
+      );
+    }
+
+    // 2. Default home feed (sort === 'latest') avoids eager GET /api/lists while enabling topic follow & home marker
+    assert.equal(
+      shouldLoadUserLists({
+        activeNav: 'feed',
+        sort: 'latest',
+        activeListId: '',
+        listMenuOpen: false,
+        listsManagerOpen: false,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldEnableTopicFollow({
+        activeNav: 'feed',
+        activeTag: '',
+        listMenuOpen: false,
+        discoverDrawerOpen: false,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldInitHomeReadingMarker({ userId: 'u1', activeNav: 'feed' }),
+      true,
+    );
+
+    // 3. Switching to following feed, opening list menu / manager, or selecting an active list enables GET /api/lists
+    assert.equal(
+      shouldLoadUserLists({
+        activeNav: 'feed',
+        sort: 'following',
+        activeListId: '',
+        listMenuOpen: false,
+        listsManagerOpen: false,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldLoadUserLists({
+        activeNav: 'feed',
+        sort: 'latest',
+        activeListId: 'list-1',
+        listMenuOpen: false,
+        listsManagerOpen: false,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldLoadUserLists({
+        activeNav: 'notifications',
+        sort: 'latest',
+        activeListId: '',
+        listMenuOpen: true,
+        listsManagerOpen: false,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldLoadUserLists({
+        activeNav: 'notifications',
+        sort: 'latest',
+        activeListId: '',
+        listMenuOpen: false,
+        listsManagerOpen: true,
+      }),
+      true,
+    );
+
+    // 4. Discover drawer, search, activeTag, or list menu enables useTopicFollow on demand
+    assert.equal(
+      shouldEnableTopicFollow({
+        activeNav: 'notifications',
+        activeTag: '',
+        listMenuOpen: false,
+        discoverDrawerOpen: true,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldEnableTopicFollow({
+        activeNav: 'search',
+        activeTag: '',
+        listMenuOpen: false,
+        discoverDrawerOpen: false,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldEnableTopicFollow({
+        activeNav: 'notifications',
+        activeTag: 'TypeScript',
+        listMenuOpen: false,
+        discoverDrawerOpen: false,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldEnableTopicFollow({
+        activeNav: 'notifications',
+        activeTag: '',
+        listMenuOpen: true,
+        discoverDrawerOpen: false,
+      }),
+      true,
+    );
+
+    // 5. Verify CommunityPage.tsx and useTopicFollow.ts wire up all three gates and account-switch resets
+    const useTopicFollowSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'client/src/hooks/useTopicFollow.ts'),
+      'utf8',
+    );
+    assert.match(useTopicFollowSrc, /enabled\?:\s*boolean/);
+    assert.match(useTopicFollowSrc, /options\.enabled\s*\?\?\s*true/);
+    assert.match(useTopicFollowSrc, /loadedUserIdRef/);
+    assert.match(useTopicFollowSrc, /prevUserIdRef/);
+
+    const communityPageSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'client/src/pages/CommunityPage.tsx'),
+      'utf8',
+    );
+    assert.match(
+      communityPageSrc,
+      /const\s+needsUserLists\s*=\s*shouldLoadUserLists\(/,
+    );
+    assert.match(
+      communityPageSrc,
+      /shouldInitHomeReadingMarker\(\{\s*userId,\s*activeNav\s*\}\)/,
+    );
+    assert.match(
+      communityPageSrc,
+      /useTopicFollow\(\{[\s\S]*?enabled:\s*shouldLoadFollowedTopics/,
+    );
   });
 });
