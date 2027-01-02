@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type {
@@ -8,6 +9,7 @@ import type {
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
+import { buildBookmarkCollectionNamesByPost } from '../client/src/lib/bookmarkCollectionNames';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
 import { TOPIC_HEAT_WEIGHTS } from '../src/lib/post-tags';
@@ -1607,5 +1609,131 @@ describe('bookmark collections, bookmark search, cascade cleanup, and in:bookmar
           .bind(...cleanupUserIds),
       ]);
     }
+  });
+});
+
+describe('BookmarksView bookmarkCollectionNames memoization & reference stability', () => {
+  it('reuses shared empty array reference and unchanged post name arrays across membership and collection updates', () => {
+    const sharedEmpty: string[] = [];
+    const initialNameMap = new Map<string, string>([
+      ['col-ai', 'AI 专题'],
+      ['col-fe', '前端性能'],
+    ]);
+    const initialIdsByPost: Record<string, string[]> = {
+      'post-1': ['col-ai', 'col-fe'],
+      'post-2': ['col-fe'],
+      'post-3': [],
+      'post-4': ['col-missing'],
+    };
+
+    const firstMap = buildBookmarkCollectionNamesByPost(
+      initialIdsByPost,
+      initialNameMap,
+      undefined,
+      sharedEmpty,
+    );
+
+    const post1First = firstMap.get('post-1');
+    const post2First = firstMap.get('post-2');
+    assert.deepEqual(post1First, ['AI 专题', '前端性能']);
+    assert.deepEqual(post2First, ['前端性能']);
+    // Empty and unmatched collection lists reuse the shared empty array constant
+    assert.equal(firstMap.get('post-3'), sharedEmpty);
+    assert.equal(firstMap.get('post-4'), sharedEmpty);
+    assert.equal(
+      firstMap.get('post-uncategorized') ?? sharedEmpty,
+      sharedEmpty,
+    );
+
+    // 1. Recomputing with identical inputs (e.g., StrictMode or unrelated refresh) preserves all array references
+    const sameMap = buildBookmarkCollectionNamesByPost(
+      { ...initialIdsByPost },
+      new Map(initialNameMap),
+      firstMap,
+      sharedEmpty,
+    );
+    assert.equal(sameMap.get('post-1'), post1First);
+    assert.equal(sameMap.get('post-2'), post2First);
+    assert.equal(sameMap.get('post-3'), sharedEmpty);
+    assert.equal(sameMap.get('post-4'), sharedEmpty);
+
+    // 2. Updating membership for post-1 creates a new reference for post-1 only; post-2 stays identical
+    const afterMembershipMap = buildBookmarkCollectionNamesByPost(
+      {
+        ...initialIdsByPost,
+        'post-1': ['col-ai'],
+      },
+      initialNameMap,
+      sameMap,
+      sharedEmpty,
+    );
+    const post1AfterMembership = afterMembershipMap.get('post-1');
+    assert.notEqual(post1AfterMembership, post1First);
+    assert.deepEqual(post1AfterMembership, ['AI 专题']);
+    assert.equal(afterMembershipMap.get('post-2'), post2First);
+    assert.equal(afterMembershipMap.get('post-3'), sharedEmpty);
+
+    // 3. Renaming col-ai updates post-1 with a new reference; post-2 (in col-fe) keeps its previous reference
+    const renamedNameMap = new Map<string, string>([
+      ['col-ai', 'AI 与 RAG'],
+      ['col-fe', '前端性能'],
+    ]);
+    const afterRenameMap = buildBookmarkCollectionNamesByPost(
+      {
+        ...initialIdsByPost,
+        'post-1': ['col-ai'],
+      },
+      renamedNameMap,
+      afterMembershipMap,
+      sharedEmpty,
+    );
+    const post1AfterRename = afterRenameMap.get('post-1');
+    assert.notEqual(post1AfterRename, post1AfterMembership);
+    assert.deepEqual(post1AfterRename, ['AI 与 RAG']);
+    assert.equal(afterRenameMap.get('post-2'), post2First);
+
+    // 4. Deleting col-ai from collectionNameMap falls back to sharedEmpty for post-1 while keeping post-2 stable
+    const afterDeleteNameMap = new Map<string, string>([
+      ['col-fe', '前端性能'],
+    ]);
+    const afterDeleteMap = buildBookmarkCollectionNamesByPost(
+      {
+        ...initialIdsByPost,
+        'post-1': ['col-ai'],
+      },
+      afterDeleteNameMap,
+      afterRenameMap,
+      sharedEmpty,
+    );
+    assert.equal(afterDeleteMap.get('post-1'), sharedEmpty);
+    assert.equal(afterDeleteMap.get('post-2'), post2First);
+  });
+
+  it('BookmarksView memoizes collectionNamesByPost and passes stable EMPTY_COLLECTION_NAMES fallback to PostCard', () => {
+    const source = readFileSync(
+      new URL('../client/src/components/BookmarksView.tsx', import.meta.url),
+      'utf8',
+    );
+
+    assert.match(
+      source,
+      /const\s+EMPTY_COLLECTION_NAMES:\s*string\[\]\s*=\s*\[\];/,
+      'BookmarksView.tsx must define module-level EMPTY_COLLECTION_NAMES constant',
+    );
+    assert.match(
+      source,
+      /const\s+collectionNamesByPost\s*=\s*React\.useMemo\([\s\S]*?\[collectionIdsByPost,\s*collectionNameMap\]/,
+      'BookmarksView.tsx must memoize collectionNamesByPost on [collectionIdsByPost, collectionNameMap]',
+    );
+    assert.match(
+      source,
+      /bookmarkCollectionNames=\{\s*collectionNamesByPost\.get\(post\.id\)\s*\?\?\s*EMPTY_COLLECTION_NAMES\s*\}/,
+      'BookmarksView.tsx must pass memoized collectionNamesByPost.get(post.id) ?? EMPTY_COLLECTION_NAMES to PostCard',
+    );
+    assert.doesNotMatch(
+      source,
+      /const\s+assignedNames\s*=\s*\(collectionIdsByPost\[post\.id\]/,
+      'BookmarksView.tsx must not allocate inline assignedNames array inside items.map',
+    );
   });
 });

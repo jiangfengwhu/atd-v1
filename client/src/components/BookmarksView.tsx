@@ -29,6 +29,7 @@ import type {
   UserProfile,
 } from '@/lib/api';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
+import { buildBookmarkCollectionNamesByPost } from '@/lib/bookmarkCollectionNames';
 import {
   createUndoUnbookmarkHandler,
   formatRestoreBookmarkToastMessage,
@@ -87,6 +88,7 @@ interface BookmarksViewProps extends PostCardAuthorAndSafetyCallbacks {
 }
 
 const SEARCH_DEBOUNCE_MS = 300;
+const EMPTY_COLLECTION_NAMES: string[] = [];
 
 export const BookmarksView = React.memo(function BookmarksView({
   hidden = false,
@@ -183,6 +185,21 @@ export const BookmarksView = React.memo(function BookmarksView({
     }
     return map;
   }, [collections]);
+
+  const prevCollectionNamesByPostRef = React.useRef<Map<string, string[]>>(
+    new Map(),
+  );
+
+  const collectionNamesByPost = React.useMemo(() => {
+    const next = buildBookmarkCollectionNamesByPost(
+      collectionIdsByPost,
+      collectionNameMap,
+      prevCollectionNamesByPostRef.current,
+      EMPTY_COLLECTION_NAMES,
+    );
+    prevCollectionNamesByPostRef.current = next;
+    return next;
+  }, [collectionIdsByPost, collectionNameMap]);
 
   const {
     items,
@@ -791,39 +808,36 @@ export const BookmarksView = React.memo(function BookmarksView({
         </div>
       ) : (
         <div className="space-y-2.5">
-          {items.map((post) => {
-            const assignedNames = (collectionIdsByPost[post.id] ?? [])
-              .map((cid) => collectionNameMap.get(cid))
-              .filter((n): n is string => Boolean(n));
-            return (
-              <PostCard
-                key={post.id}
-                post={post}
-                currentUserId={currentUser.id}
-                preferredLanguages={currentUser.preferredLanguages}
-                currentUserPinnedCount={
-                  currentUserPinnedCount ?? currentUser.pinnedPostIds?.length
-                }
-                onOpen={onOpenPost}
-                onToggleLike={handleToggleLike}
-                onToggleBookmark={handleToggleBookmark}
-                onManageBookmarkCollections={handleManageBookmarkCollections}
-                bookmarkCollectionNames={assignedNames}
-                onToggleRepost={handleToggleRepost}
-                onQuotePost={onQuotePost}
-                onDetachQuote={onDetachQuote}
-                onRestoreQuote={onRestoreQuote}
-                onShareViaDm={onShareViaDm}
-                onPostShared={handlePostShared}
-                onPollUpdated={handlePollUpdated}
-                onRequireAuth={onRequireAuth}
-                onToast={onToast}
-                onOpenAuthor={onOpenAuthor}
-                onSelectTag={onSelectTag}
-                {...postCardAuthorAndSafetyProps}
-              />
-            );
-          })}
+          {items.map((post) => (
+            <PostCard
+              key={post.id}
+              post={post}
+              currentUserId={currentUser.id}
+              preferredLanguages={currentUser.preferredLanguages}
+              currentUserPinnedCount={
+                currentUserPinnedCount ?? currentUser.pinnedPostIds?.length
+              }
+              onOpen={onOpenPost}
+              onToggleLike={handleToggleLike}
+              onToggleBookmark={handleToggleBookmark}
+              onManageBookmarkCollections={handleManageBookmarkCollections}
+              bookmarkCollectionNames={
+                collectionNamesByPost.get(post.id) ?? EMPTY_COLLECTION_NAMES
+              }
+              onToggleRepost={handleToggleRepost}
+              onQuotePost={onQuotePost}
+              onDetachQuote={onDetachQuote}
+              onRestoreQuote={onRestoreQuote}
+              onShareViaDm={onShareViaDm}
+              onPostShared={handlePostShared}
+              onPollUpdated={handlePollUpdated}
+              onRequireAuth={onRequireAuth}
+              onToast={onToast}
+              onOpenAuthor={onOpenAuthor}
+              onSelectTag={onSelectTag}
+              {...postCardAuthorAndSafetyProps}
+            />
+          ))}
           <LoadMoreFooter
             loadedCount={items.length}
             total={total}
