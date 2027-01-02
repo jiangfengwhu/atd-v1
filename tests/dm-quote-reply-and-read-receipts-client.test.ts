@@ -3,14 +3,23 @@ import { describe, it } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DmMessageList } from '../client/src/components/DmMessageList';
+import { DmPrivacyCard } from '../client/src/components/DmPrivacyCard';
 import { MessageComposer } from '../client/src/components/MessageComposer';
-import type { DirectMessageItem } from '../client/src/lib/apiTypes';
+import type {
+  DirectMessageItem,
+  UserProfile,
+} from '../client/src/lib/apiTypes';
 import {
   buildPendingDmReplySummary,
   canReplyToDmMessage,
   degradeDmReplyTargetsForMessage,
   formatDmReplySnippet,
+  shouldShowReciprocalReadReceiptsDisabledNotice,
 } from '../client/src/lib/dm-state';
+import {
+  DM_READ_RECEIPTS_DESCRIPTION,
+  executeDmReadReceiptsToggle,
+} from '../client/src/lib/dmPrivacy';
 import { truncateDmReplyPreview } from '../shared/dm';
 
 function makeMessage(
@@ -311,5 +320,270 @@ describe('DM quote reply and reciprocal read receipts (client helpers & UI)', ()
     assert.ok(html.includes('回复 Bob'));
     assert.ok(html.includes('待引用的历史消息'));
     assert.ok(html.includes('dm-reply-preview-cancel'));
+  });
+
+  it('rolls back both dmReadReceipts and threadReadReceiptsEnabled when updateDmPrivacy fails', async () => {
+    let dmReadReceipts = true;
+    let threadReadReceiptsEnabled = true;
+    const errors: unknown[] = [];
+    let finallyCalled = false;
+
+    const ok = await executeDmReadReceiptsToggle({
+      currentDmReadReceipts: dmReadReceipts,
+      currentThreadReadReceiptsEnabled: threadReadReceiptsEnabled,
+      setDmReadReceipts: (v) => {
+        dmReadReceipts = v;
+      },
+      setThreadReadReceiptsEnabled: (v) => {
+        threadReadReceiptsEnabled = v;
+      },
+      updatePrivacy: async (nextValue) => {
+        assert.equal(nextValue, false);
+        // Optimistic updates should have already applied before the request settles
+        assert.equal(dmReadReceipts, false);
+        assert.equal(threadReadReceiptsEnabled, false);
+        throw new Error('network error');
+      },
+      onError: (err) => {
+        errors.push(err);
+      },
+      onFinally: () => {
+        finallyCalled = true;
+      },
+    });
+
+    assert.equal(ok, false);
+    assert.equal(dmReadReceipts, true);
+    assert.equal(threadReadReceiptsEnabled, true);
+    assert.equal(errors.length, 1);
+    assert.equal(finallyCalled, true);
+
+    // Preserves previous threadReadReceiptsEnabled=false (e.g. peer disabled) on rollback
+    let dmReadReceiptsPeerOff = true;
+    let threadReadReceiptsPeerOff = false;
+    const okPeerOff = await executeDmReadReceiptsToggle({
+      currentDmReadReceipts: dmReadReceiptsPeerOff,
+      currentThreadReadReceiptsEnabled: threadReadReceiptsPeerOff,
+      setDmReadReceipts: (v) => {
+        dmReadReceiptsPeerOff = v;
+      },
+      setThreadReadReceiptsEnabled: (v) => {
+        threadReadReceiptsPeerOff = v;
+      },
+      updatePrivacy: async () => {
+        throw new Error('timeout');
+      },
+    });
+    assert.equal(okPeerOff, false);
+    assert.equal(dmReadReceiptsPeerOff, true);
+    assert.equal(threadReadReceiptsPeerOff, false);
+  });
+
+  it('includes global historical and future scope in read receipts privacy description', () => {
+    assert.ok(
+      DM_READ_RECEIPTS_DESCRIPTION.includes('立即作用于全部历史与未来会话'),
+    );
+    const user: UserProfile = {
+      id: 'user-a',
+      nickname: 'Alice',
+      bio: '',
+      avatarSeed: 'seed-a',
+      createdAt: '2026-06-01T00:00:00.000Z',
+    };
+    const cardHtml = renderToStaticMarkup(
+      React.createElement(DmPrivacyCard, { active: false, user }),
+    );
+    assert.ok(cardHtml.includes('立即作用于全部历史与未来会话'));
+  });
+
+  it('renders reciprocal read receipts disabled notice once only when self enabled, thread disabled, and own active message exists', () => {
+    const baseProps = {
+      currentUserId: 'user-a',
+      hasActivePeer: true,
+      canMessagePeer: true,
+      isBlockedByMe: false,
+      hasBlockedMe: false,
+      activeRequestStatus: 'accepted' as const,
+      recallClockNowMs: Date.parse('2026-06-01T10:00:30.000Z'),
+      openReactionPickerMsgId: null,
+      busyActionMsgId: null,
+      highlightedMessageId: null,
+      activeHighlightTerms: [],
+      reactionPickerRef: { current: null },
+      onOpenPost: () => {},
+      onOpenLightbox: () => {},
+      onReplyMessage: () => {},
+      onJumpToReplyTarget: () => {},
+      onToggleReaction: () => {},
+      onToggleReactionPicker: () => {},
+      onRecallMessage: () => {},
+      onRequestDeleteMessage: () => {},
+      onReportMessage: () => {},
+    };
+
+    const twoOwnMessages: DirectMessageItem[] = [
+      makeMessage({ id: 'm-own-1', senderId: 'user-a', content: '第一条' }),
+      makeMessage({ id: 'm-own-2', senderId: 'user-a', content: '第二条' }),
+    ];
+
+    // Self enabled + thread disabled + own non-recalled messages -> rendered once
+    assert.equal(
+      shouldShowReciprocalReadReceiptsDisabledNotice({
+        selfReadReceiptsEnabled: true,
+        threadReadReceiptsEnabled: false,
+        messages: twoOwnMessages,
+        currentUserId: 'user-a',
+      }),
+      true,
+    );
+    const htmlWithNotice = renderToStaticMarkup(
+      React.createElement(DmMessageList, {
+        ...baseProps,
+        messages: twoOwnMessages,
+        selfReadReceiptsEnabled: true,
+        readReceiptsEnabled: false,
+      }),
+    );
+    const matches = htmlWithNotice.match(
+      /dm-read-receipts-peer-disabled-notice/g,
+    );
+    assert.equal(matches?.length, 1);
+    assert.ok(
+      htmlWithNotice.includes('对方已关闭已读回执，双方均不显示已读状态'),
+    );
+
+    // Self disabled -> do not show notice
+    const htmlSelfDisabled = renderToStaticMarkup(
+      React.createElement(DmMessageList, {
+        ...baseProps,
+        messages: twoOwnMessages,
+        selfReadReceiptsEnabled: false,
+        readReceiptsEnabled: false,
+      }),
+    );
+    assert.ok(
+      !htmlSelfDisabled.includes('dm-read-receipts-peer-disabled-notice'),
+    );
+
+    // Thread enabled -> do not show notice
+    const htmlThreadEnabled = renderToStaticMarkup(
+      React.createElement(DmMessageList, {
+        ...baseProps,
+        messages: twoOwnMessages,
+        selfReadReceiptsEnabled: true,
+        readReceiptsEnabled: true,
+      }),
+    );
+    assert.ok(
+      !htmlThreadEnabled.includes('dm-read-receipts-peer-disabled-notice'),
+    );
+
+    // Only peer messages or recalled own messages -> do not show notice
+    assert.equal(
+      shouldShowReciprocalReadReceiptsDisabledNotice({
+        selfReadReceiptsEnabled: true,
+        threadReadReceiptsEnabled: false,
+        messages: [
+          makeMessage({
+            id: 'm-peer',
+            senderId: 'user-b',
+            receiverId: 'user-a',
+          }),
+          makeMessage({
+            id: 'm-own-rec',
+            senderId: 'user-a',
+            recalledAt: '2026-06-01T10:01:00.000Z',
+          }),
+        ],
+        currentUserId: 'user-a',
+      }),
+      false,
+    );
+  });
+
+  it('DmMessageList keeps reply/react/more as direct buttons and groups recall/delete/report inside More menu with danger styling', () => {
+    const baseProps = {
+      currentUserId: 'user-a',
+      hasActivePeer: true,
+      canMessagePeer: true,
+      isBlockedByMe: false,
+      hasBlockedMe: false,
+      activeRequestStatus: 'accepted' as const,
+      recallClockNowMs: Date.parse('2026-06-01T10:00:30.000Z'),
+      openReactionPickerMsgId: null,
+      busyActionMsgId: null,
+      highlightedMessageId: null,
+      activeHighlightTerms: [],
+      reactionPickerRef: { current: null },
+      onOpenPost: () => {},
+      onOpenLightbox: () => {},
+      onReplyMessage: () => {},
+      onJumpToReplyTarget: () => {},
+      onToggleReaction: () => {},
+      onToggleReactionPicker: () => {},
+      onRecallMessage: () => {},
+      onRequestDeleteMessage: () => {},
+      onReportMessage: () => {},
+    };
+
+    const messages: DirectMessageItem[] = [
+      makeMessage({
+        id: 'm-own',
+        senderId: 'user-a',
+        receiverId: 'user-b',
+        content: '己方消息',
+      }),
+      makeMessage({
+        id: 'm-peer',
+        senderId: 'user-b',
+        receiverId: 'user-a',
+        content: '对方消息',
+      }),
+    ];
+
+    // Default closed state: secondary actions are hidden behind More trigger
+    const htmlClosed = renderToStaticMarkup(
+      React.createElement(DmMessageList, {
+        ...baseProps,
+        messages,
+      }),
+    );
+    assert.ok(htmlClosed.includes('dm-reply-trigger-m-own'));
+    assert.ok(htmlClosed.includes('dm-react-trigger-m-own'));
+    assert.ok(htmlClosed.includes('dm-more-trigger-m-own'));
+    assert.ok(htmlClosed.includes('min-h-[32px]'));
+    assert.ok(!htmlClosed.includes('dm-recall-msg-m-own'));
+    assert.ok(!htmlClosed.includes('dm-delete-msg-m-own'));
+    assert.ok(!htmlClosed.includes('dm-report-msg-m-peer'));
+
+    // Open More menu on own message: right-aligned menu with recall & danger delete
+    const htmlOwnOpen = renderToStaticMarkup(
+      React.createElement(DmMessageList, {
+        ...baseProps,
+        messages,
+        defaultOpenMoreMenuMsgId: 'm-own',
+      }),
+    );
+    assert.ok(htmlOwnOpen.includes('data-testid="dm-more-menu-m-own"'));
+    assert.ok(htmlOwnOpen.includes('role="menu"'));
+    assert.ok(htmlOwnOpen.includes('data-align="right"'));
+    assert.ok(htmlOwnOpen.includes('data-testid="dm-recall-msg-m-own"'));
+    assert.ok(htmlOwnOpen.includes('data-testid="dm-delete-msg-m-own"'));
+    assert.ok(!htmlOwnOpen.includes('data-testid="dm-report-msg-m-own"'));
+    assert.ok(htmlOwnOpen.includes('text-danger-fg'));
+
+    // Open More menu on peer message: left-aligned menu with danger delete & report, no recall
+    const htmlPeerOpen = renderToStaticMarkup(
+      React.createElement(DmMessageList, {
+        ...baseProps,
+        messages,
+        defaultOpenMoreMenuMsgId: 'm-peer',
+      }),
+    );
+    assert.ok(htmlPeerOpen.includes('data-testid="dm-more-menu-m-peer"'));
+    assert.ok(htmlPeerOpen.includes('data-align="left"'));
+    assert.ok(!htmlPeerOpen.includes('data-testid="dm-recall-msg-m-peer"'));
+    assert.ok(htmlPeerOpen.includes('data-testid="dm-delete-msg-m-peer"'));
+    assert.ok(htmlPeerOpen.includes('data-testid="dm-report-msg-m-peer"'));
   });
 });

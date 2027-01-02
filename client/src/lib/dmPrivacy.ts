@@ -26,9 +26,61 @@ export const DM_PRIVACY_OPTIONS: readonly DmPrivacyOptionMeta[] = [
   },
 ] as const;
 
+export const DM_READ_RECEIPTS_DESCRIPTION =
+  '关闭后，对方无法看到你的已读状态，你也将无法查看对方的已读状态。开启或关闭会立即作用于全部历史与未来会话，不影响未读提醒。';
+
 export interface DmPrivacyState {
   dmPolicy: DmPolicy;
   dmReadReceipts: boolean;
+}
+
+export interface ExecuteDmReadReceiptsToggleParams {
+  currentDmReadReceipts: boolean;
+  currentThreadReadReceiptsEnabled: boolean;
+  setDmReadReceipts: (value: boolean) => void;
+  setThreadReadReceiptsEnabled: (value: boolean) => void;
+  updatePrivacy: (nextValue: boolean) => Promise<DmPrivacyState>;
+  onBeforeRequest?: () => void;
+  onSuccess?: (res: DmPrivacyState) => void;
+  onError?: (err: unknown) => void;
+  onFinally?: () => void;
+}
+
+export async function executeDmReadReceiptsToggle({
+  currentDmReadReceipts,
+  currentThreadReadReceiptsEnabled,
+  setDmReadReceipts,
+  setThreadReadReceiptsEnabled,
+  updatePrivacy,
+  onBeforeRequest,
+  onSuccess,
+  onError,
+  onFinally,
+}: ExecuteDmReadReceiptsToggleParams): Promise<boolean> {
+  const nextValue = !currentDmReadReceipts;
+  const previousValue = currentDmReadReceipts;
+  const previousThreadReadReceiptsEnabled = currentThreadReadReceiptsEnabled;
+  setDmReadReceipts(nextValue);
+  if (!nextValue) {
+    setThreadReadReceiptsEnabled(false);
+  }
+  onBeforeRequest?.();
+  try {
+    const res = await updatePrivacy(nextValue);
+    setDmReadReceipts(res.dmReadReceipts);
+    if (!res.dmReadReceipts) {
+      setThreadReadReceiptsEnabled(false);
+    }
+    onSuccess?.(res);
+    return true;
+  } catch (err) {
+    setDmReadReceipts(previousValue);
+    setThreadReadReceiptsEnabled(previousThreadReadReceiptsEnabled);
+    onError?.(err);
+    return false;
+  } finally {
+    onFinally?.();
+  }
 }
 
 export interface DmPrivacyUpdatedDetail extends DmPrivacyState {
