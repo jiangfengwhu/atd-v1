@@ -2819,8 +2819,11 @@ postRoutes.get('/', async (c) => {
 
 const NEW_POSTS_CHECK_LIMIT = 20;
 const NEW_POSTS_CHECK_FETCH_LIMIT = NEW_POSTS_CHECK_LIMIT + 1;
+export const ANCHOR_CONTEXT_NEWER_COUNT_CAP = 50;
+export const ANCHOR_CONTEXT_NEWER_COUNT_SCAN_LIMIT =
+  ANCHOR_CONTEXT_NEWER_COUNT_CAP + 1;
 
-function buildAfterCursorClause(
+export function buildAfterCursorClause(
   tsExpr: string,
   idExpr: string,
   afterAt: string | null,
@@ -2839,6 +2842,274 @@ function buildAfterCursorClause(
     clauses: [`${tsExpr} > ?`],
     params: [afterAt],
   };
+}
+
+export function buildBeforeCursorClause(
+  tsExpr: string,
+  idExpr: string,
+  beforeAt: string | null,
+  beforeId: string | null,
+): { clauses: string[]; params: (string | number)[] } {
+  if (!beforeAt) {
+    return { clauses: [], params: [] };
+  }
+  if (beforeId) {
+    return {
+      clauses: [`${tsExpr} <= ?`, `(${tsExpr} < ? OR ${idExpr} < ?)`],
+      params: [beforeAt, beforeAt, beforeId],
+    };
+  }
+  return {
+    clauses: [`${tsExpr} < ?`],
+    params: [beforeAt],
+  };
+}
+
+export interface AnchorContextQuerySpec {
+  sql: string;
+  params: (string | number)[];
+}
+
+export interface BuildAnchorContextSelectOptions {
+  sort: 'latest' | 'following';
+  viewerId: string | null;
+  commonConditions: string[];
+  commonParams: (string | number)[];
+  extraConditions: string[];
+  extraParams: (string | number)[];
+  order: 'asc' | 'desc';
+  limit: number;
+}
+
+export function buildAnchorContextSelectSpecs(
+  options: BuildAnchorContextSelectOptions,
+): AnchorContextQuerySpec[] {
+  const orderByClause =
+    options.order === 'asc'
+      ? 'ORDER BY p.created_at ASC, p.id ASC'
+      : 'ORDER BY p.created_at DESC, p.id DESC';
+  const viewerPrefixParams = options.viewerId
+    ? [options.viewerId, options.viewerId, options.viewerId, options.viewerId]
+    : ([] as string[]);
+
+  if (options.sort === 'following' && options.viewerId) {
+    const selfConditions = [
+      'p.author_id = ?',
+      "p.visibility IN ('public', 'unlisted', 'followers')",
+      ...options.commonConditions,
+      ...options.extraConditions,
+    ];
+    const selfSql = buildPostSelectQuery({
+      fromClause: 'FROM posts p',
+      includeViewerState: true,
+      contentMode: 'list',
+      whereClause: `WHERE ${selfConditions.join(' AND ')}`,
+      orderByClause,
+      limitClause: 'LIMIT ?',
+    });
+
+    const followedConditions = [
+      'uf.follower_id = ?',
+      'uf.following_id != ?',
+      "COALESCE(p.visibility, '') IN ('public', 'unlisted', 'followers')",
+      ...options.commonConditions,
+      ...options.extraConditions,
+    ];
+    const followedSql = buildPostSelectQuery({
+      fromClause:
+        'FROM posts p CROSS JOIN user_follows uf ON uf.following_id = p.author_id',
+      includeViewerState: true,
+      contentMode: 'list',
+      whereClause: `WHERE ${followedConditions.join(' AND ')}`,
+      orderByClause,
+      limitClause: 'LIMIT ?',
+    });
+
+    return [
+      {
+        sql: selfSql,
+        params: [
+          ...viewerPrefixParams,
+          options.viewerId,
+          ...options.commonParams,
+          ...options.extraParams,
+          options.limit,
+        ],
+      },
+      {
+        sql: followedSql,
+        params: [
+          ...viewerPrefixParams,
+          options.viewerId,
+          options.viewerId,
+          ...options.commonParams,
+          ...options.extraParams,
+          options.limit,
+        ],
+      },
+    ];
+  }
+
+  const latestConditions = [
+    "p.visibility = 'public'",
+    'p.parent_post_id IS NULL',
+    ...(!options.viewerId ? [GUEST_VISIBLE_JOINED_USER_CLAUSE] : []),
+    ...options.commonConditions,
+    ...options.extraConditions,
+  ];
+  const latestSql = buildPostSelectQuery({
+    fromClause: 'FROM posts p',
+    includeViewerState: Boolean(options.viewerId),
+    contentMode: 'list',
+    whereClause: `WHERE ${latestConditions.join(' AND ')}`,
+    orderByClause,
+    limitClause: 'LIMIT ?',
+  });
+
+  return [
+    {
+      sql: latestSql,
+      params: [
+        ...viewerPrefixParams,
+        ...options.commonParams,
+        ...options.extraParams,
+        options.limit,
+      ],
+    },
+  ];
+}
+
+export interface BuildAnchorContextNewerCountOptions {
+  sort: 'latest' | 'following';
+  viewerId: string | null;
+  commonConditions: string[];
+  commonParams: (string | number)[];
+  cursorConditions: string[];
+  cursorParams: (string | number)[];
+  scanLimit?: number;
+}
+
+export function buildAnchorContextNewerCountSpec(
+  options: BuildAnchorContextNewerCountOptions,
+): AnchorContextQuerySpec {
+  const scanLimit = options.scanLimit ?? ANCHOR_CONTEXT_NEWER_COUNT_SCAN_LIMIT;
+
+  if (options.sort === 'following' && options.viewerId) {
+    const selfConditions = [
+      'p.author_id = ?',
+      "p.visibility IN ('public', 'unlisted', 'followers')",
+      ...options.commonConditions,
+      ...options.cursorConditions,
+    ];
+    const followedConditions = [
+      'uf.follower_id = ?',
+      'uf.following_id != ?',
+      "COALESCE(p.visibility, '') IN ('public', 'unlisted', 'followers')",
+      ...options.commonConditions,
+      ...options.cursorConditions,
+    ];
+    return {
+      sql: `SELECT COUNT(*) AS count
+FROM (
+  SELECT id
+  FROM (
+    SELECT p.id
+    FROM posts p
+    WHERE ${selfConditions.join(' AND ')}
+    ORDER BY p.created_at ASC, p.id ASC
+    LIMIT ?
+  )
+  UNION ALL
+  SELECT id
+  FROM (
+    SELECT p.id
+    FROM posts p
+    CROSS JOIN user_follows uf ON uf.following_id = p.author_id
+    WHERE ${followedConditions.join(' AND ')}
+    ORDER BY p.created_at ASC, p.id ASC
+    LIMIT ?
+  )
+  LIMIT ?
+)`,
+      params: [
+        options.viewerId,
+        ...options.commonParams,
+        ...options.cursorParams,
+        scanLimit,
+        options.viewerId,
+        options.viewerId,
+        ...options.commonParams,
+        ...options.cursorParams,
+        scanLimit,
+        scanLimit,
+      ],
+    };
+  }
+
+  const latestConditions = [
+    "p.visibility = 'public'",
+    'p.parent_post_id IS NULL',
+    ...(!options.viewerId ? [GUEST_VISIBLE_JOINED_USER_CLAUSE] : []),
+    ...options.commonConditions,
+    ...options.cursorConditions,
+  ];
+  const fromClause = !options.viewerId
+    ? 'FROM posts p JOIN users u ON u.id = p.author_id'
+    : 'FROM posts p';
+
+  return {
+    sql: `SELECT COUNT(*) AS count
+FROM (
+  SELECT p.id
+  ${fromClause}
+  WHERE ${latestConditions.join(' AND ')}
+  ORDER BY p.created_at ASC, p.id ASC
+  LIMIT ?
+)`,
+    params: [...options.commonParams, ...options.cursorParams, scanLimit],
+  };
+}
+
+function comparePostCreatedAtAndId(a: PostRow, b: PostRow): number {
+  if (a.created_at < b.created_at) return -1;
+  if (a.created_at > b.created_at) return 1;
+  if (a.id < b.id) return -1;
+  if (a.id > b.id) return 1;
+  return 0;
+}
+
+function mergeSortedPostRows(
+  branchA: PostRow[],
+  branchB: PostRow[],
+  order: 'asc' | 'desc',
+  limit: number,
+): PostRow[] {
+  if (branchA.length === 0) return branchB.slice(0, limit);
+  if (branchB.length === 0) return branchA.slice(0, limit);
+  const directionMultiplier = order === 'asc' ? 1 : -1;
+  const merged: PostRow[] = [];
+  let i = 0;
+  let j = 0;
+  while (merged.length < limit && i < branchA.length && j < branchB.length) {
+    const cmp =
+      comparePostCreatedAtAndId(branchA[i], branchB[j]) * directionMultiplier;
+    if (cmp <= 0) {
+      merged.push(branchA[i]);
+      i += 1;
+    } else {
+      merged.push(branchB[j]);
+      j += 1;
+    }
+  }
+  while (merged.length < limit && i < branchA.length) {
+    merged.push(branchA[i]);
+    i += 1;
+  }
+  while (merged.length < limit && j < branchB.length) {
+    merged.push(branchB[j]);
+    j += 1;
+  }
+  return merged;
 }
 
 postRoutes.get('/new-count', async (c) => {
@@ -3458,42 +3729,12 @@ postRoutes.get('/anchor-context', async (c) => {
     return c.json({ error: '请先登录后再查看我的关注动态' }, 401);
   }
 
-  const baseConditions: string[] = [];
-  const baseParams: (string | number)[] = [];
+  const commonConditions: string[] = [];
+  const commonParams: (string | number)[] = [];
   const mutedWordsContext = sort === 'following' ? 'home' : 'discover';
 
-  if (sort === 'following' && user) {
-    if (user.followingHideReplies) {
-      baseConditions.push('p.parent_post_id IS NULL');
-    }
-    baseConditions.push(`(
-      p.author_id = ?
-      OR EXISTS (
-        SELECT 1 FROM user_follows uf_anchor
-        WHERE uf_anchor.follower_id = ? AND uf_anchor.following_id = p.author_id
-      )
-    )`);
-    baseParams.push(user.id, user.id);
-    baseConditions.push(`(
-      p.visibility IN ('public', 'unlisted')
-      OR (
-        p.visibility = 'followers'
-        AND (
-          p.author_id = ?
-          OR EXISTS (
-            SELECT 1 FROM user_follows uf_vis
-            WHERE uf_vis.follower_id = ? AND uf_vis.following_id = p.author_id
-          )
-        )
-      )
-    )`);
-    baseParams.push(user.id, user.id);
-  } else {
-    baseConditions.push("p.visibility = 'public'");
-    baseConditions.push('p.parent_post_id IS NULL');
-    if (!user) {
-      baseConditions.push(GUEST_VISIBLE_JOINED_USER_CLAUSE);
-    }
+  if (sort === 'following' && user && user.followingHideReplies) {
+    commonConditions.push('p.parent_post_id IS NULL');
   }
 
   const activePreferredLanguages =
@@ -3504,8 +3745,8 @@ postRoutes.get('/anchor-context', async (c) => {
     activePreferredLanguages,
   );
   if (preferredLanguageClause) {
-    baseConditions.push(preferredLanguageClause.clause);
-    baseParams.push(...preferredLanguageClause.params);
+    commonConditions.push(preferredLanguageClause.clause);
+    commonParams.push(...preferredLanguageClause.params);
   }
 
   if (user) {
@@ -3515,12 +3756,12 @@ postRoutes.get('/anchor-context', async (c) => {
       nowIso,
       moderationListGate,
     );
-    baseConditions.push(...viewerSafety.clauses);
-    baseParams.push(...viewerSafety.params);
+    commonConditions.push(...viewerSafety.clauses);
+    commonParams.push(...viewerSafety.params);
 
     const viewerHiddenPosts = buildHiddenPostFilter('p.id', user.id);
-    baseConditions.push(...viewerHiddenPosts.clauses);
-    baseParams.push(...viewerHiddenPosts.params);
+    commonConditions.push(...viewerHiddenPosts.clauses);
+    commonParams.push(...viewerHiddenPosts.params);
 
     if (viewerHasActiveHideMutedWords) {
       const viewerMutedWords = buildPostMutedWordsFilter(
@@ -3529,81 +3770,115 @@ postRoutes.get('/anchor-context', async (c) => {
         nowIso,
         mutedWordsContext,
       );
-      baseConditions.push(...viewerMutedWords.clauses);
-      baseParams.push(...viewerMutedWords.params);
+      commonConditions.push(...viewerMutedWords.clauses);
+      commonParams.push(...viewerMutedWords.params);
     }
   }
 
-  const viewerPrefixParams = user
-    ? [user.id, user.id, user.id, user.id]
-    : ([] as string[]);
+  const mergeBatchSelectResults = (
+    batchResults: D1Result<unknown>[],
+    startIdx: number,
+    branchCount: number,
+    order: 'asc' | 'desc',
+    limitCount: number,
+  ): PostRow[] => {
+    if (startIdx < 0 || branchCount <= 0) return [];
+    const first = (batchResults[startIdx]?.results ?? []) as PostRow[];
+    if (branchCount === 1) return first;
+    const second = (batchResults[startIdx + 1]?.results ?? []) as PostRow[];
+    return mergeSortedPostRows(first, second, order, limitCount);
+  };
 
   const runPostSelect = async (
     extraConditions: string[],
     extraParams: (string | number)[],
-    orderByClause: string,
+    order: 'asc' | 'desc',
     limitCount: number,
   ): Promise<PostRow[]> => {
-    const allConditions = [...baseConditions, ...extraConditions];
-    const query = buildPostSelectQuery({
-      fromClause: 'FROM posts p',
-      includeViewerState: Boolean(user),
-      contentMode: 'list',
-      whereClause: `WHERE ${allConditions.join(' AND ')}`,
-      orderByClause,
-      limitClause: 'LIMIT ?',
+    const specs = buildAnchorContextSelectSpecs({
+      sort,
+      viewerId: user?.id ?? null,
+      commonConditions,
+      commonParams,
+      extraConditions,
+      extraParams,
+      order,
+      limit: limitCount,
     });
-    const res = await c.env.DB.prepare(query)
-      .bind(...viewerPrefixParams, ...baseParams, ...extraParams, limitCount)
-      .all<PostRow>();
-    return res.results ?? [];
+    if (specs.length === 1) {
+      const res = await c.env.DB.prepare(specs[0].sql)
+        .bind(...specs[0].params)
+        .all<PostRow>();
+      return res.results ?? [];
+    }
+    const batchResults = await c.env.DB.batch(
+      specs.map((spec) => c.env.DB.prepare(spec.sql).bind(...spec.params)),
+    );
+    return mergeBatchSelectResults(
+      batchResults,
+      0,
+      specs.length,
+      order,
+      limitCount,
+    );
   };
 
   if (direction === 'newer' && cursorAtIso) {
-    const cursorClause = cursorIdRaw
-      ? '(p.created_at > ? OR (p.created_at = ? AND p.id > ?))'
-      : 'p.created_at > ?';
-    const cursorParams = cursorIdRaw
-      ? [cursorAtIso, cursorAtIso, cursorIdRaw]
-      : [cursorAtIso];
-    const newerConditions = [...baseConditions, cursorClause];
-    const newerQuery = buildPostSelectQuery({
-      fromClause: 'FROM posts p',
-      includeViewerState: Boolean(user),
-      contentMode: 'list',
-      whereClause: `WHERE ${newerConditions.join(' AND ')}`,
-      orderByClause: 'ORDER BY p.created_at ASC, p.id ASC',
-      limitClause: 'LIMIT ?',
+    const newerCursor = buildAfterCursorClause(
+      'p.created_at',
+      'p.id',
+      cursorAtIso,
+      cursorIdRaw || null,
+    );
+    const newerSelectSpecs = buildAnchorContextSelectSpecs({
+      sort,
+      viewerId: user?.id ?? null,
+      commonConditions,
+      commonParams,
+      extraConditions: newerCursor.clauses,
+      extraParams: newerCursor.params,
+      order: 'asc',
+      limit: directionalLimit + 1,
     });
-    const newerCountFrom = !user
-      ? 'FROM posts p JOIN users u ON u.id = p.author_id'
-      : 'FROM posts p';
+    const newerCountSpec = buildAnchorContextNewerCountSpec({
+      sort,
+      viewerId: user?.id ?? null,
+      commonConditions,
+      commonParams,
+      cursorConditions: newerCursor.clauses,
+      cursorParams: newerCursor.params,
+    });
     const batchResults = await c.env.DB.batch([
-      c.env.DB.prepare(newerQuery).bind(
-        ...viewerPrefixParams,
-        ...baseParams,
-        ...cursorParams,
-        directionalLimit + 1,
+      ...newerSelectSpecs.map((spec) =>
+        c.env.DB.prepare(spec.sql).bind(...spec.params),
       ),
-      c.env.DB.prepare(
-        `SELECT COUNT(*) AS count ${newerCountFrom} WHERE ${newerConditions.join(' AND ')}`,
-      ).bind(...baseParams, ...cursorParams),
+      c.env.DB.prepare(newerCountSpec.sql).bind(...newerCountSpec.params),
     ]);
 
-    const rawNewer = (batchResults[0]?.results ?? []) as PostRow[];
+    const rawNewer = mergeBatchSelectResults(
+      batchResults,
+      0,
+      newerSelectSpecs.length,
+      'asc',
+      directionalLimit + 1,
+    );
     const hasMoreNewer = rawNewer.length > directionalLimit;
     const newerRowsDesc = (
       hasMoreNewer ? rawNewer.slice(0, directionalLimit) : rawNewer
     ).reverse();
-    const totalAboveCursorRow = batchResults[1]?.results?.[0] as
-      | { count: number }
-      | undefined;
-    const totalAboveCursor = Number(
+    const totalAboveCursorRow = batchResults[newerSelectSpecs.length]
+      ?.results?.[0] as { count: number } | undefined;
+    const scannedAboveCursor = Number(
       totalAboveCursorRow?.count ?? newerRowsDesc.length,
     );
+    const newerCountCapped =
+      scannedAboveCursor > ANCHOR_CONTEXT_NEWER_COUNT_CAP;
+    const boundedTotalAboveCursor = newerCountCapped
+      ? ANCHOR_CONTEXT_NEWER_COUNT_CAP
+      : scannedAboveCursor;
     const remainingNewerCount = Math.max(
       0,
-      totalAboveCursor - newerRowsDesc.length,
+      boundedTotalAboveCursor - newerRowsDesc.length,
     );
     const posts = await hydratePosts(c.env.DB, newerRowsDesc, user?.id, {
       mode: 'list',
@@ -3621,24 +3896,25 @@ postRoutes.get('/anchor-context', async (c) => {
       anchorFound: false,
       fallbackByTimestamp: false,
       resolvedAnchorId: null,
-      hasNewer: hasMoreNewer || remainingNewerCount > 0,
+      hasNewer: hasMoreNewer || remainingNewerCount > 0 || newerCountCapped,
       hasOlder: true,
       newerCount: remainingNewerCount,
       remainingNewerCount,
+      newerCountCapped,
     });
   }
 
   if (direction === 'older' && cursorAtIso) {
-    const cursorClause = cursorIdRaw
-      ? '(p.created_at < ? OR (p.created_at = ? AND p.id < ?))'
-      : 'p.created_at < ?';
-    const cursorParams = cursorIdRaw
-      ? [cursorAtIso, cursorAtIso, cursorIdRaw]
-      : [cursorAtIso];
+    const olderCursor = buildBeforeCursorClause(
+      'p.created_at',
+      'p.id',
+      cursorAtIso,
+      cursorIdRaw || null,
+    );
     const rawOlder = await runPostSelect(
-      [cursorClause],
-      cursorParams,
-      'ORDER BY p.created_at DESC, p.id DESC',
+      olderCursor.clauses,
+      olderCursor.params,
+      'desc',
       directionalLimit + 1,
     );
     const hasMoreOlder = rawOlder.length > directionalLimit;
@@ -3665,6 +3941,7 @@ postRoutes.get('/anchor-context', async (c) => {
       hasOlder: hasMoreOlder,
       newerCount: 0,
       remainingNewerCount: 0,
+      newerCountCapped: false,
     });
   }
 
@@ -3676,7 +3953,7 @@ postRoutes.get('/anchor-context', async (c) => {
     const exactRows = await runPostSelect(
       ['p.id = ?'],
       [anchorIdRaw],
-      'ORDER BY p.created_at DESC, p.id DESC',
+      'desc',
       1,
     );
     if (exactRows[0]) {
@@ -3689,7 +3966,7 @@ postRoutes.get('/anchor-context', async (c) => {
     const atOrBeforeRows = await runPostSelect(
       ['p.created_at <= ?'],
       [anchorAtIso],
-      'ORDER BY p.created_at DESC, p.id DESC',
+      'desc',
       1,
     );
     if (atOrBeforeRows[0]) {
@@ -3702,7 +3979,7 @@ postRoutes.get('/anchor-context', async (c) => {
     const topRows = await runPostSelect(
       [],
       [],
-      'ORDER BY p.created_at DESC, p.id DESC',
+      'desc',
       Math.max(1, before + after + 1),
     );
     const hydratedTop = await hydratePosts(c.env.DB, topRows, user?.id, {
@@ -3724,97 +4001,115 @@ postRoutes.get('/anchor-context', async (c) => {
       hasNewer: false,
       hasOlder: false,
       newerCount: 0,
+      newerCountCapped: false,
     });
   }
 
   const pivotAt = anchorRow.created_at;
   const pivotId = anchorRow.id;
 
-  const newerConditions = [
-    ...baseConditions,
-    '(p.created_at > ? OR (p.created_at = ? AND p.id > ?))',
-  ];
-  const olderConditions = [
-    ...baseConditions,
-    '(p.created_at < ? OR (p.created_at = ? AND p.id < ?))',
-  ];
+  const newerCursor = buildAfterCursorClause(
+    'p.created_at',
+    'p.id',
+    pivotAt,
+    pivotId,
+  );
+  const olderCursor = buildBeforeCursorClause(
+    'p.created_at',
+    'p.id',
+    pivotAt,
+    pivotId,
+  );
 
   const batchStmts: D1PreparedStatement[] = [];
   let newerIdx = -1;
+  let newerBranchCount = 0;
   let olderIdx = -1;
+  let olderBranchCount = 0;
 
   if (before > 0) {
-    newerIdx = batchStmts.length;
-    const newerQuery = buildPostSelectQuery({
-      fromClause: 'FROM posts p',
-      includeViewerState: Boolean(user),
-      contentMode: 'list',
-      whereClause: `WHERE ${newerConditions.join(' AND ')}`,
-      orderByClause: 'ORDER BY p.created_at ASC, p.id ASC',
-      limitClause: 'LIMIT ?',
+    const newerSpecs = buildAnchorContextSelectSpecs({
+      sort,
+      viewerId: user?.id ?? null,
+      commonConditions,
+      commonParams,
+      extraConditions: newerCursor.clauses,
+      extraParams: newerCursor.params,
+      order: 'asc',
+      limit: before + 1,
     });
-    batchStmts.push(
-      c.env.DB.prepare(newerQuery).bind(
-        ...viewerPrefixParams,
-        ...baseParams,
-        pivotAt,
-        pivotAt,
-        pivotId,
-        before + 1,
-      ),
-    );
+    newerIdx = batchStmts.length;
+    newerBranchCount = newerSpecs.length;
+    for (const spec of newerSpecs) {
+      batchStmts.push(c.env.DB.prepare(spec.sql).bind(...spec.params));
+    }
   }
 
   if (after > 0) {
-    olderIdx = batchStmts.length;
-    const olderQuery = buildPostSelectQuery({
-      fromClause: 'FROM posts p',
-      includeViewerState: Boolean(user),
-      contentMode: 'list',
-      whereClause: `WHERE ${olderConditions.join(' AND ')}`,
-      orderByClause: 'ORDER BY p.created_at DESC, p.id DESC',
-      limitClause: 'LIMIT ?',
+    const olderSpecs = buildAnchorContextSelectSpecs({
+      sort,
+      viewerId: user?.id ?? null,
+      commonConditions,
+      commonParams,
+      extraConditions: olderCursor.clauses,
+      extraParams: olderCursor.params,
+      order: 'desc',
+      limit: after + 1,
     });
-    batchStmts.push(
-      c.env.DB.prepare(olderQuery).bind(
-        ...viewerPrefixParams,
-        ...baseParams,
-        pivotAt,
-        pivotAt,
-        pivotId,
-        after + 1,
-      ),
-    );
+    olderIdx = batchStmts.length;
+    olderBranchCount = olderSpecs.length;
+    for (const spec of olderSpecs) {
+      batchStmts.push(c.env.DB.prepare(spec.sql).bind(...spec.params));
+    }
   }
 
   const newerCountIdx = batchStmts.length;
-  const newerCountFrom = !user
-    ? 'FROM posts p JOIN users u ON u.id = p.author_id'
-    : 'FROM posts p';
+  const newerCountSpec = buildAnchorContextNewerCountSpec({
+    sort,
+    viewerId: user?.id ?? null,
+    commonConditions,
+    commonParams,
+    cursorConditions: newerCursor.clauses,
+    cursorParams: newerCursor.params,
+  });
   batchStmts.push(
-    c.env.DB.prepare(
-      `SELECT COUNT(*) AS count ${newerCountFrom} WHERE ${newerConditions.join(' AND ')}`,
-    ).bind(...baseParams, pivotAt, pivotAt, pivotId),
+    c.env.DB.prepare(newerCountSpec.sql).bind(...newerCountSpec.params),
   );
 
   const batchResults = await c.env.DB.batch(batchStmts);
 
-  const rawNewer =
-    newerIdx >= 0 ? ((batchResults[newerIdx]?.results ?? []) as PostRow[]) : [];
+  const rawNewer = mergeBatchSelectResults(
+    batchResults,
+    newerIdx,
+    newerBranchCount,
+    'asc',
+    before + 1,
+  );
   const hasNewer = rawNewer.length > before;
   const newerRowsDesc = (
     hasNewer ? rawNewer.slice(0, before) : rawNewer
   ).reverse();
 
-  const rawOlder =
-    olderIdx >= 0 ? ((batchResults[olderIdx]?.results ?? []) as PostRow[]) : [];
+  const rawOlder = mergeBatchSelectResults(
+    batchResults,
+    olderIdx,
+    olderBranchCount,
+    'desc',
+    after + 1,
+  );
   const hasOlder = rawOlder.length > after;
   const olderRows = hasOlder ? rawOlder.slice(0, after) : rawOlder;
 
   const newerCountRow = batchResults[newerCountIdx]?.results?.[0] as
     | { count: number }
     | undefined;
-  const newerCount = Number(newerCountRow?.count ?? newerRowsDesc.length);
+  const scannedNewerCount = Number(
+    newerCountRow?.count ?? newerRowsDesc.length,
+  );
+  const newerCountCapped = scannedNewerCount > ANCHOR_CONTEXT_NEWER_COUNT_CAP;
+  const newerCount = newerCountCapped
+    ? ANCHOR_CONTEXT_NEWER_COUNT_CAP
+    : scannedNewerCount;
   const remainingNewerCount = Math.max(0, newerCount - newerRowsDesc.length);
 
   const combinedRows = [...newerRowsDesc, anchorRow, ...olderRows];
@@ -3835,10 +4130,11 @@ postRoutes.get('/anchor-context', async (c) => {
     anchorFound,
     fallbackByTimestamp,
     resolvedAnchorId: anchorRow.id,
-    hasNewer: hasNewer || remainingNewerCount > 0,
+    hasNewer: hasNewer || remainingNewerCount > 0 || newerCountCapped,
     hasOlder,
     newerCount,
     remainingNewerCount,
+    newerCountCapped,
   });
 });
 
