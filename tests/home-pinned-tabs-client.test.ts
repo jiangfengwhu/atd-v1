@@ -1,14 +1,26 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import * as React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import {
+  HomeFeedsMenuPanel,
+  type HomeFeedsMenuPanelProps,
+} from '../client/src/components/HomeFeedsMenuPanel';
 import type {
   HomePinnedTabItem,
+  SavedSearchItem,
   UserListItem,
 } from '../client/src/lib/apiTypes';
 import {
   buildFallbackPinnedTabsFromLists,
   buildOptimisticMovedHomeTabs,
+  computeHorizontalOverflowState,
+  computeHorizontalScrollDelta,
   findActiveHomePinnedTab,
+  findActiveSavedSearchId,
   findHomePinnedTabByTarget,
+  isHomePinnedTabsFallbackState,
+  isLocalFallbackHomePinnedTabId,
   removeHomePinnedTabByTarget,
   syncListsWithHomePinnedTabs,
 } from '../client/src/lib/homePinnedTabs';
@@ -249,6 +261,285 @@ describe('Shared & client home pinned tabs helpers', () => {
     assert.deepEqual(
       fallback.map((item) => `${item.targetId}:${item.pinOrder}`),
       ['l2:1', 'l1:2'],
+    );
+    assert.equal(isLocalFallbackHomePinnedTabId(fallback[0].id), true);
+    assert.equal(isLocalFallbackHomePinnedTabId('tab-server-1'), false);
+    assert.equal(
+      isHomePinnedTabsFallbackState({ loaded: false, tabs: fallback }),
+      true,
+    );
+    assert.equal(
+      isHomePinnedTabsFallbackState({ loaded: true, tabs: fallback }),
+      false,
+    );
+  });
+
+  it('computes horizontal overflow state and paging scroll delta accurately', () => {
+    assert.deepEqual(
+      computeHorizontalOverflowState({
+        scrollLeft: 0,
+        scrollWidth: 400,
+        clientWidth: 400,
+      }),
+      { canScrollLeft: false, canScrollRight: false },
+    );
+
+    assert.deepEqual(
+      computeHorizontalOverflowState({
+        scrollLeft: 0,
+        scrollWidth: 900,
+        clientWidth: 420,
+      }),
+      { canScrollLeft: false, canScrollRight: true },
+    );
+
+    assert.deepEqual(
+      computeHorizontalOverflowState({
+        scrollLeft: 180,
+        scrollWidth: 900,
+        clientWidth: 420,
+      }),
+      { canScrollLeft: true, canScrollRight: true },
+    );
+
+    assert.deepEqual(
+      computeHorizontalOverflowState({
+        scrollLeft: 480,
+        scrollWidth: 900,
+        clientWidth: 420,
+      }),
+      { canScrollLeft: true, canScrollRight: false },
+    );
+
+    assert.equal(computeHorizontalScrollDelta(500, 1), 360);
+    assert.equal(computeHorizontalScrollDelta(500, -1), -360);
+    assert.equal(computeHorizontalScrollDelta(100, 1), 160);
+  });
+
+  it('matches active saved search only when list and topic are inactive', () => {
+    const savedSearches: SavedSearchItem[] = [
+      {
+        id: 'ss-1',
+        label: 'Workers 精选',
+        query: 'workers',
+        author: '',
+        since: '',
+        until: '',
+        lang: '',
+        has: '',
+        exclude: '',
+        mentions: '',
+        domain: '',
+        normalizedKey: 'q=workers',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'ss-2',
+        label: 'Rust 动态',
+        query: 'rust',
+        author: '',
+        since: '',
+        until: '',
+        lang: '',
+        has: '',
+        exclude: '',
+        mentions: '',
+        domain: '',
+        normalizedKey: 'q=rust',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+
+    assert.equal(
+      findActiveSavedSearchId(savedSearches, {
+        activeListId: '',
+        activeTag: '',
+        hasCurrentSearchCriteria: true,
+        currentSearchKey: 'q=rust',
+      }),
+      'ss-2',
+    );
+    assert.equal(
+      findActiveSavedSearchId(savedSearches, {
+        activeListId: 'list-1',
+        activeTag: '',
+        hasCurrentSearchCriteria: true,
+        currentSearchKey: 'q=rust',
+      }),
+      null,
+    );
+    assert.equal(
+      findActiveSavedSearchId(savedSearches, {
+        activeListId: '',
+        activeTag: 'cloudflare',
+        hasCurrentSearchCriteria: true,
+        currentSearchKey: 'q=rust',
+      }),
+      null,
+    );
+    assert.equal(
+      findActiveSavedSearchId(savedSearches, {
+        activeListId: '',
+        activeTag: '',
+        hasCurrentSearchCriteria: false,
+        currentSearchKey: 'q=rust',
+      }),
+      null,
+    );
+  });
+
+  it('renders read-only fallback state with retry banner and saved search selection feedback in HomeFeedsMenuPanel', () => {
+    const noop = () => {};
+    const fallbackTabs = buildFallbackPinnedTabsFromLists(
+      [
+        makeList({ id: 'l1', name: '核心列表', isPinned: true, pinOrder: 1 }),
+        makeList({ id: 'l2', name: '技术资讯', isPinned: true, pinOrder: 2 }),
+      ],
+      [],
+    );
+    const savedSearches: SavedSearchItem[] = [
+      {
+        id: 'ss-1',
+        label: 'Workers 精选',
+        query: 'workers',
+        author: '',
+        since: '',
+        until: '',
+        lang: '',
+        has: '',
+        exclude: '',
+        mentions: '',
+        domain: '',
+        normalizedKey: 'q=workers',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'ss-2',
+        label: 'Rust 讨论',
+        query: 'rust',
+        author: '',
+        since: '',
+        until: '',
+        lang: '',
+        has: '',
+        exclude: '',
+        mentions: '',
+        domain: '',
+        normalizedKey: 'q=rust',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+
+    const baseProps: HomeFeedsMenuPanelProps = {
+      panelRef: null,
+      onKeyDown: noop,
+      homePinnedTabs: fallbackTabs,
+      homePinnedTabsLoading: false,
+      homePinnedTabsError: '网络异常',
+      homePinnedTabsFallback: true,
+      reorderingHomeTabs: false,
+      activeHomePinnedTabId: null,
+      activeListId: '',
+      activeTag: '',
+      activeSavedSearchId: 'ss-1',
+      hasActiveCustomFeed: true,
+      userLists: [],
+      subscribedLists: [],
+      userListsLoading: false,
+      followedTopics: [],
+      savedSearches,
+      pinningListId: null,
+      pinningHomeTabKey: null,
+      onRetryLoadHomePinnedTabs: noop,
+      onClearActiveCustomFeed: noop,
+      onSelectHomePinnedTab: noop,
+      onMoveHomePinnedTab: noop,
+      onUnpinHomePinnedTab: noop,
+      onSelectUserList: noop,
+      onTogglePinList: noop,
+      onSelectTopic: noop,
+      onTogglePinTopic: noop,
+      onSelectSavedSearch: noop,
+      onTogglePinSavedSearch: noop,
+      onOpenListsManager: noop,
+    };
+
+    const fallbackHtml = renderToStaticMarkup(
+      React.createElement(HomeFeedsMenuPanel, baseProps),
+    );
+    assert.match(fallbackHtml, /data-testid="home-pinned-tabs-error-banner"/);
+    assert.match(fallbackHtml, /置顶标签同步失败/);
+    assert.match(fallbackHtml, /data-testid="home-pinned-tabs-retry-btn"/);
+    assert.match(
+      fallbackHtml,
+      /data-testid="home-pinned-move-up-list:local:l2"[^>]*disabled=""/,
+    );
+    assert.match(
+      fallbackHtml,
+      /data-testid="home-pinned-move-down-list:local:l1"[^>]*disabled=""/,
+    );
+    assert.match(
+      fallbackHtml,
+      /data-testid="home-pinned-unpin-list:local:l1"[^>]*disabled=""/,
+    );
+    // Saved search active feedback
+    assert.match(
+      fallbackHtml,
+      /bg-accent-soft text-accent-text[^"]*"><button[^>]*data-testid="feed-saved-search-option-ss-1"[^>]*aria-current="true"/,
+    );
+    assert.match(
+      fallbackHtml,
+      /data-testid="feed-saved-search-option-ss-1"[\s\S]*?lucide-check/,
+    );
+    assert.doesNotMatch(
+      fallbackHtml,
+      /data-testid="feed-saved-search-option-ss-2"[^>]*aria-current="true"/,
+    );
+
+    // Recovered server tabs state: error banner gone, controls enabled
+    const recoveredTabs: HomePinnedTabItem[] = [
+      makeTab({
+        id: 'tab-1',
+        targetType: 'list',
+        targetId: 'l1',
+        label: '核心列表',
+        pinOrder: 1,
+      }),
+      makeTab({
+        id: 'tab-2',
+        targetType: 'list',
+        targetId: 'l2',
+        label: '技术资讯',
+        pinOrder: 2,
+      }),
+    ];
+    const recoveredHtml = renderToStaticMarkup(
+      React.createElement(HomeFeedsMenuPanel, {
+        ...baseProps,
+        homePinnedTabs: recoveredTabs,
+        homePinnedTabsError: null,
+        homePinnedTabsFallback: false,
+      }),
+    );
+    assert.doesNotMatch(
+      recoveredHtml,
+      /data-testid="home-pinned-tabs-error-banner"/,
+    );
+    assert.doesNotMatch(
+      recoveredHtml,
+      /data-testid="home-pinned-move-up-tab-2"[^>]*disabled=""/,
+    );
+    assert.doesNotMatch(
+      recoveredHtml,
+      /data-testid="home-pinned-move-down-tab-1"[^>]*disabled=""/,
+    );
+    assert.doesNotMatch(
+      recoveredHtml,
+      /data-testid="home-pinned-unpin-tab-1"[^>]*disabled=""/,
     );
   });
 });

@@ -4,13 +4,80 @@ import {
   moveHomePinnedTabByDelta,
   normalizeHomePinnedTargetId,
 } from '@shared/home-pinned-tabs';
-import type { HomePinnedTabItem, UserListItem } from '@/lib/apiTypes';
+import type {
+  HomePinnedTabItem,
+  SavedSearchItem,
+  UserListItem,
+} from '@/lib/apiTypes';
+
+export const LOCAL_FALLBACK_HOME_PINNED_TAB_ID_PREFIX = 'list:local:';
 
 export interface ActiveFeedSelectionState {
   activeListId: string;
   activeTag: string;
   hasCurrentSearchCriteria: boolean;
   currentSearchKey: string;
+}
+
+export interface HorizontalOverflowState {
+  canScrollLeft: boolean;
+  canScrollRight: boolean;
+}
+
+export function isLocalFallbackHomePinnedTabId(tabId: string): boolean {
+  return tabId.startsWith(LOCAL_FALLBACK_HOME_PINNED_TAB_ID_PREFIX);
+}
+
+export function isHomePinnedTabsFallbackState(params: {
+  loaded: boolean;
+  tabs: readonly HomePinnedTabItem[];
+}): boolean {
+  return (
+    !params.loaded &&
+    params.tabs.some((tab) => isLocalFallbackHomePinnedTabId(tab.id))
+  );
+}
+
+export function computeHorizontalOverflowState(metrics: {
+  scrollLeft: number;
+  scrollWidth: number;
+  clientWidth: number;
+  threshold?: number;
+}): HorizontalOverflowState {
+  const threshold = metrics.threshold ?? 2;
+  const maxScrollLeft = Math.max(0, metrics.scrollWidth - metrics.clientWidth);
+  if (maxScrollLeft <= threshold) {
+    return { canScrollLeft: false, canScrollRight: false };
+  }
+  return {
+    canScrollLeft: metrics.scrollLeft > threshold,
+    canScrollRight: metrics.scrollLeft < maxScrollLeft - threshold,
+  };
+}
+
+export function computeHorizontalScrollDelta(
+  clientWidth: number,
+  direction: -1 | 1,
+): number {
+  const step = Math.max(160, Math.round(clientWidth * 0.72));
+  return direction * step;
+}
+
+export function findActiveSavedSearchId(
+  savedSearches: readonly SavedSearchItem[],
+  selection: ActiveFeedSelectionState,
+): string | null {
+  if (selection.activeListId || selection.activeTag) {
+    return null;
+  }
+  if (!selection.hasCurrentSearchCriteria || !selection.currentSearchKey) {
+    return null;
+  }
+  return (
+    savedSearches.find(
+      (item) => item.normalizedKey === selection.currentSearchKey,
+    )?.id ?? null
+  );
 }
 
 export function findActiveHomePinnedTab(
