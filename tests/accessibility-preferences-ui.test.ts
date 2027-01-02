@@ -27,6 +27,10 @@ import { QuotedPostCard } from '@/components/QuotedPostCard';
 import { buttonVariants } from '@/components/ui/button';
 import { executeOptimisticPreferencesCommit } from '@/hooks/useOptimisticPreferences';
 import {
+  highContrastMediaStore,
+  reducedMotionMediaStore,
+} from '@/lib/accessibilityBoot';
+import {
   ACCESSIBILITY_PREFERENCES_SYNC_EVENT,
   type AccessibilityPreferences,
   type AccessibilityPreferencesSyncDetail,
@@ -115,8 +119,6 @@ beforeEach(() => {
         media: query,
         addEventListener() {},
         removeEventListener() {},
-        addListener() {},
-        removeListener() {},
       };
     },
     addEventListener(type: string, listener: EventListener) {
@@ -269,6 +271,101 @@ describe('Frontend accessibility preferences sync, reduced motion & reading cont
     mockSystemHighContrast = true;
     assert.equal(resolveEffectiveHighContrast('system'), true);
     assert.equal(resolveEffectiveHighContrast('normal'), false);
+  });
+
+  it('subscribes and unsubscribes reducedMotionMediaStore and highContrastMediaStore via addEventListener/removeEventListener', () => {
+    type ChangeListener = (event: MediaQueryListEvent) => void;
+    const changeListeners = new Map<string, Set<ChangeListener>>();
+    const addCalls: Array<{ query: string; type: string }> = [];
+    const removeCalls: Array<{ query: string; type: string }> = [];
+
+    window.matchMedia = ((query: string) => {
+      let set = changeListeners.get(query);
+      if (!set) {
+        set = new Set();
+        changeListeners.set(query, set);
+      }
+      const queryListeners = set;
+      return {
+        matches:
+          query === '(prefers-reduced-motion: reduce)'
+            ? mockSystemReducedMotion
+            : query === '(prefers-contrast: more)'
+              ? mockSystemHighContrast
+              : false,
+        media: query,
+        addEventListener(type: string, listener: ChangeListener) {
+          addCalls.push({ query, type });
+          if (type === 'change') {
+            queryListeners.add(listener);
+          }
+        },
+        removeEventListener(type: string, listener: ChangeListener) {
+          removeCalls.push({ query, type });
+          if (type === 'change') {
+            queryListeners.delete(listener);
+          }
+        },
+      } as unknown as MediaQueryList;
+    }) as typeof window.matchMedia;
+
+    let reducedMotionNotifications = 0;
+    let highContrastNotifications = 0;
+
+    const unsubReduced = reducedMotionMediaStore.subscribe(() => {
+      reducedMotionNotifications += 1;
+    });
+    const unsubContrast = highContrastMediaStore.subscribe(() => {
+      highContrastNotifications += 1;
+    });
+
+    assert.equal(reducedMotionMediaStore.getSnapshot(), false);
+    assert.equal(highContrastMediaStore.getSnapshot(), false);
+    assert.deepEqual(addCalls, [
+      { query: '(prefers-reduced-motion: reduce)', type: 'change' },
+      { query: '(prefers-contrast: more)', type: 'change' },
+    ]);
+
+    for (const listener of changeListeners.get(
+      '(prefers-reduced-motion: reduce)',
+    ) ?? []) {
+      listener({ matches: true } as MediaQueryListEvent);
+    }
+    assert.equal(reducedMotionMediaStore.getSnapshot(), true);
+    assert.equal(reducedMotionNotifications, 1);
+
+    for (const listener of changeListeners.get('(prefers-contrast: more)') ??
+      []) {
+      listener({ matches: true } as MediaQueryListEvent);
+    }
+    assert.equal(highContrastMediaStore.getSnapshot(), true);
+    assert.equal(highContrastNotifications, 1);
+
+    unsubReduced();
+    unsubContrast();
+
+    assert.deepEqual(removeCalls, [
+      { query: '(prefers-reduced-motion: reduce)', type: 'change' },
+      { query: '(prefers-contrast: more)', type: 'change' },
+    ]);
+    assert.equal(
+      changeListeners.get('(prefers-reduced-motion: reduce)')?.size,
+      0,
+    );
+    assert.equal(changeListeners.get('(prefers-contrast: more)')?.size, 0);
+
+    // Gracefully degrades when matchMedia result lacks addEventListener/removeEventListener
+    window.matchMedia = ((query: string) =>
+      ({
+        matches: true,
+        media: query,
+      }) as unknown as MediaQueryList) as typeof window.matchMedia;
+
+    const unsubDegraded = reducedMotionMediaStore.subscribe(() => {});
+    assert.equal(reducedMotionMediaStore.getSnapshot(), true);
+    assert.doesNotThrow(() => {
+      unsubDegraded();
+    });
   });
 
   it('persists preferences to localStorage, syncs active user, and updates data-* attributes', () => {
