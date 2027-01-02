@@ -103,8 +103,7 @@ describe('PostDetailView comment/reply error toast and replyError wiring', () =>
   const source = fs.readFileSync(postDetailPath, 'utf8');
 
   const handlersWithToastOnFailure = [
-    'handleToggleCommentLike',
-    'handleToggleReplyLike',
+    'runOptimisticLikeToggle',
     'handleHideComment',
     'handleUnhideComment',
     'handleHideReply',
@@ -148,6 +147,52 @@ describe('PostDetailView comment/reply error toast and replyError wiring', () =>
     });
   }
 
+  it('handleToggleCommentLike and handleToggleReplyLike delegate to runOptimisticLikeToggle with independent sets and fallback messages', () => {
+    const commentLikeBlock = extractHandlerBlock(
+      source,
+      'handleToggleCommentLike',
+    );
+    const replyLikeBlock = extractHandlerBlock(source, 'handleToggleReplyLike');
+
+    assert.ok(
+      commentLikeBlock.includes('runOptimisticLikeToggle({'),
+      'handleToggleCommentLike should delegate to runOptimisticLikeToggle',
+    );
+    assert.ok(
+      commentLikeBlock.includes('inFlightIdsRef: likingCommentIdsRef'),
+      'handleToggleCommentLike should use likingCommentIdsRef',
+    );
+    assert.ok(
+      commentLikeBlock.includes('setInFlightIds: setLikingCommentIds'),
+      'handleToggleCommentLike should use setLikingCommentIds',
+    );
+    assert.ok(
+      commentLikeBlock.includes(
+        "fallbackErrorMessage: '点赞评论失败，请稍后重试'",
+      ),
+      'handleToggleCommentLike should preserve comment like fallback error message',
+    );
+
+    assert.ok(
+      replyLikeBlock.includes('runOptimisticLikeToggle({'),
+      'handleToggleReplyLike should delegate to runOptimisticLikeToggle',
+    );
+    assert.ok(
+      replyLikeBlock.includes('inFlightIdsRef: likingReplyIdsRef'),
+      'handleToggleReplyLike should use likingReplyIdsRef',
+    );
+    assert.ok(
+      replyLikeBlock.includes('setInFlightIds: setLikingReplyIds'),
+      'handleToggleReplyLike should use setLikingReplyIds',
+    );
+    assert.ok(
+      replyLikeBlock.includes(
+        "fallbackErrorMessage: '点赞回复失败，请稍后重试'",
+      ),
+      'handleToggleReplyLike should preserve reply like fallback error message',
+    );
+  });
+
   it('submitReply sets replyError and fires error toast on failure, clears on resubmit/open/cancel, and guards stale posts', () => {
     const submitBlock = extractHandlerBlock(source, 'submitReply');
     const tryIndex = submitBlock.indexOf('try {');
@@ -181,13 +226,18 @@ describe('PostDetailView comment/reply error toast and replyError wiring', () =>
     // Cleared on target switch and cancel
     const openBlock = extractHandlerBlock(source, 'handleOpenReply');
     const cancelBlock = extractHandlerBlock(source, 'handleCancelReply');
+    const closeReplyBlock = extractHandlerBlock(
+      source,
+      'closeReplyImmediately',
+    );
     assert.ok(
       openBlock.includes('setReplyError(null);'),
       'handleOpenReply should clear replyError',
     );
     assert.ok(
-      cancelBlock.includes('setReplyError(null);'),
-      'handleCancelReply should clear replyError',
+      cancelBlock.includes('closeReplyImmediately') &&
+        closeReplyBlock.includes('setReplyError(null);'),
+      'handleCancelReply should clear replyError via closeReplyImmediately',
     );
 
     // Passed down to LazyInlineReplyComposer

@@ -3004,10 +3004,30 @@ export function PostDetailView({
   const commentSortRef = React.useRef(commentSort);
   commentSortRef.current = commentSort;
 
-  const handleToggleCommentLike = React.useCallback(
-    async (target: CommentItem) => {
+  const runOptimisticLikeToggle = React.useCallback(
+    async ({
+      targetId,
+      inFlightIdsRef,
+      setInFlightIds,
+      prevLiked,
+      prevCount,
+      applyLikeState,
+      requestToggle,
+      fallbackErrorMessage,
+    }: {
+      targetId: string;
+      inFlightIdsRef: React.MutableRefObject<Set<string>>;
+      setInFlightIds: React.Dispatch<React.SetStateAction<Set<string>>>;
+      prevLiked: boolean;
+      prevCount: number;
+      applyLikeState: (likedByMe: boolean, likesCount: number) => void;
+      requestToggle: (
+        requestPostId: string,
+      ) => Promise<{ liked: boolean; likesCount: number }>;
+      fallbackErrorMessage: string;
+    }) => {
       const currentPost = postRef.current;
-      if (!currentPost || likingCommentIdsRef.current.has(target.id)) {
+      if (!currentPost || inFlightIdsRef.current.has(targetId)) {
         return;
       }
       if (!currentUserRef.current) {
@@ -3015,62 +3035,30 @@ export function PostDetailView({
         return;
       }
       const requestPostId = currentPost.id;
-      const prevLiked = Boolean(target.likedByMe);
-      const prevCount = Number(target.likesCount ?? 0);
       const optimisticLiked = !prevLiked;
       const optimisticCount = Math.max(
         0,
         prevCount + (optimisticLiked ? 1 : -1),
       );
 
-      setLikingCommentIds((prev) => new Set(prev).add(target.id));
+      setInFlightIds((prev) => new Set(prev).add(targetId));
       setActionError(null);
-      setComments((prev) =>
-        prev.map((item) =>
-          item.id === target.id
-            ? {
-                ...item,
-                likedByMe: optimisticLiked,
-                likesCount: optimisticCount,
-              }
-            : item,
-        ),
-      );
+      applyLikeState(optimisticLiked, optimisticCount);
       try {
-        const res = await toggleCommentLike(requestPostId, target.id);
+        const res = await requestToggle(requestPostId);
         if (activePostIdRef.current !== requestPostId) return;
-        setComments((prev) =>
-          prev.map((item) =>
-            item.id === target.id
-              ? {
-                  ...item,
-                  likedByMe: res.liked,
-                  likesCount: res.likesCount,
-                }
-              : item,
-          ),
-        );
+        applyLikeState(res.liked, res.likesCount);
       } catch (err) {
         if (activePostIdRef.current !== requestPostId) return;
-        setComments((prev) =>
-          prev.map((item) =>
-            item.id === target.id
-              ? {
-                  ...item,
-                  likedByMe: prevLiked,
-                  likesCount: prevCount,
-                }
-              : item,
-          ),
-        );
+        applyLikeState(prevLiked, prevCount);
         const message =
-          err instanceof ApiError ? err.message : '点赞评论失败，请稍后重试';
+          err instanceof ApiError ? err.message : fallbackErrorMessage;
         setActionError(message);
         onToastRef.current?.(message, 'error');
       } finally {
-        setLikingCommentIds((prev) => {
+        setInFlightIds((prev) => {
           const next = new Set(prev);
-          next.delete(target.id);
+          next.delete(targetId);
           return next;
         });
       }
@@ -3078,99 +3066,69 @@ export function PostDetailView({
     [],
   );
 
+  const handleToggleCommentLike = React.useCallback(
+    async (target: CommentItem) => {
+      await runOptimisticLikeToggle({
+        targetId: target.id,
+        inFlightIdsRef: likingCommentIdsRef,
+        setInFlightIds: setLikingCommentIds,
+        prevLiked: Boolean(target.likedByMe),
+        prevCount: Number(target.likesCount ?? 0),
+        applyLikeState: (likedByMe, likesCount) => {
+          setComments((prev) =>
+            prev.map((item) =>
+              item.id === target.id
+                ? {
+                    ...item,
+                    likedByMe,
+                    likesCount,
+                  }
+                : item,
+            ),
+          );
+        },
+        requestToggle: (requestPostId) =>
+          toggleCommentLike(requestPostId, target.id),
+        fallbackErrorMessage: '点赞评论失败，请稍后重试',
+      });
+    },
+    [runOptimisticLikeToggle],
+  );
+
   const handleToggleReplyLike = React.useCallback(
     async (commentId: string, target: CommentReplyItem) => {
-      const currentPost = postRef.current;
-      if (!currentPost || likingReplyIdsRef.current.has(target.id)) {
-        return;
-      }
-      if (!currentUserRef.current) {
-        onRequireAuthRef.current(undefined, AUTH_PROMPT_CONTEXTS.like);
-        return;
-      }
-      const requestPostId = currentPost.id;
-      const prevLiked = Boolean(target.likedByMe);
-      const prevCount = Number(target.likesCount ?? 0);
-      const optimisticLiked = !prevLiked;
-      const optimisticCount = Math.max(
-        0,
-        prevCount + (optimisticLiked ? 1 : -1),
-      );
-
-      setLikingReplyIds((prev) => new Set(prev).add(target.id));
-      setActionError(null);
-      setComments((prev) =>
-        prev.map((item) =>
-          item.id === commentId
-            ? {
-                ...item,
-                replies: (item.replies ?? []).map((rp) =>
-                  rp.id === target.id
-                    ? {
-                        ...rp,
-                        likedByMe: optimisticLiked,
-                        likesCount: optimisticCount,
-                      }
-                    : rp,
-                ),
-              }
-            : item,
-        ),
-      );
-      try {
-        const res = await toggleReplyLike(requestPostId, commentId, target.id);
-        if (activePostIdRef.current !== requestPostId) return;
-        setComments((prev) =>
-          prev.map((item) =>
-            item.id === commentId
-              ? {
-                  ...item,
-                  replies: (item.replies ?? []).map((rp) =>
-                    rp.id === target.id
-                      ? {
-                          ...rp,
-                          likedByMe: res.liked,
-                          likesCount: res.likesCount,
-                        }
-                      : rp,
-                  ),
-                }
-              : item,
-          ),
-        );
-      } catch (err) {
-        if (activePostIdRef.current !== requestPostId) return;
-        setComments((prev) =>
-          prev.map((item) =>
-            item.id === commentId
-              ? {
-                  ...item,
-                  replies: (item.replies ?? []).map((rp) =>
-                    rp.id === target.id
-                      ? {
-                          ...rp,
-                          likedByMe: prevLiked,
-                          likesCount: prevCount,
-                        }
-                      : rp,
-                  ),
-                }
-              : item,
-          ),
-        );
-        const message =
-          err instanceof ApiError ? err.message : '点赞回复失败，请稍后重试';
-        setActionError(message);
-        onToastRef.current?.(message, 'error');
-      } finally {
-        setLikingReplyIds((prev) => {
-          const next = new Set(prev);
-          next.delete(target.id);
-          return next;
-        });
-      }
+      await runOptimisticLikeToggle({
+        targetId: target.id,
+        inFlightIdsRef: likingReplyIdsRef,
+        setInFlightIds: setLikingReplyIds,
+        prevLiked: Boolean(target.likedByMe),
+        prevCount: Number(target.likesCount ?? 0),
+        applyLikeState: (likedByMe, likesCount) => {
+          setComments((prev) =>
+            prev.map((item) =>
+              item.id === commentId
+                ? {
+                    ...item,
+                    replies: (item.replies ?? []).map((rp) =>
+                      rp.id === target.id
+                        ? {
+                            ...rp,
+                            likedByMe,
+                            likesCount,
+                          }
+                        : rp,
+                    ),
+                  }
+                : item,
+            ),
+          );
+        },
+        requestToggle: (requestPostId) =>
+          toggleReplyLike(requestPostId, commentId, target.id),
+        fallbackErrorMessage: '点赞回复失败，请稍后重试',
+      });
     },
-    [],
+    [runOptimisticLikeToggle],
   );
 
   const handleHideComment = React.useCallback(async (target: CommentItem) => {
@@ -3465,40 +3423,8 @@ export function PostDetailView({
     setCommentEditError((prev) => (prev === null ? prev : null));
   }, []);
 
-  const handleStartEditComment = React.useCallback((commentId: string) => {
-    const nextTarget: EditingCommentTarget = { kind: 'comment', commentId };
-    const guardAction = resolveCommentEditGuardAction({
-      activeTarget: editingCommentTargetRef.current,
-      nextTarget,
-      isDirty: commentEditDirtyRef.current,
-      isSaving: savingCommentEditRef.current,
-    });
-    if (guardAction === 'noop' || guardAction === 'block') return;
-    const openTarget = () => {
-      setCommentEditError(null);
-      setCommentEditDirty(false);
-      setEditingCommentTarget(nextTarget);
-    };
-    if (guardAction === 'confirm') {
-      setPendingEditDiscard({
-        description: getCommentEditDiscardDescription(
-          editingCommentTargetRef.current,
-          'switch-target',
-        ),
-        run: openTarget,
-      });
-      return;
-    }
-    openTarget();
-  }, []);
-
-  const handleStartEditReply = React.useCallback(
-    (commentId: string, replyId: string) => {
-      const nextTarget: EditingCommentTarget = {
-        kind: 'reply',
-        commentId,
-        replyId,
-      };
+  const startEditTarget = React.useCallback(
+    (nextTarget: EditingCommentTarget) => {
       const guardAction = resolveCommentEditGuardAction({
         activeTarget: editingCommentTargetRef.current,
         nextTarget,
@@ -3524,6 +3450,20 @@ export function PostDetailView({
       openTarget();
     },
     [],
+  );
+
+  const handleStartEditComment = React.useCallback(
+    (commentId: string) => {
+      startEditTarget({ kind: 'comment', commentId });
+    },
+    [startEditTarget],
+  );
+
+  const handleStartEditReply = React.useCallback(
+    (commentId: string, replyId: string) => {
+      startEditTarget({ kind: 'reply', commentId, replyId });
+    },
+    [startEditTarget],
   );
 
   const handleCancelCommentEdit = React.useCallback(() => {
