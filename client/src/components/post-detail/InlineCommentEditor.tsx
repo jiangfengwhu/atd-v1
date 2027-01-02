@@ -16,6 +16,7 @@ export interface InlineCommentEditorProps {
   hasImages?: boolean;
   submitting: boolean;
   error?: string | null;
+  onClearError?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onCancel: () => void;
   onSave: (nextContent: string) => Promise<boolean>;
@@ -28,6 +29,7 @@ export const InlineCommentEditor = React.memo(function InlineCommentEditor({
   hasImages = false,
   submitting,
   error,
+  onClearError,
   onDirtyChange,
   onCancel,
   onSave,
@@ -35,6 +37,16 @@ export const InlineCommentEditor = React.memo(function InlineCommentEditor({
   const [draft, setDraft] = React.useState(initialContent);
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const submitShortcutLabel = React.useMemo(() => getSubmitShortcutLabel(), []);
+
+  const handleDraftChange = React.useCallback(
+    (nextDraft: string) => {
+      setDraft(nextDraft);
+      if (error) {
+        onClearError?.();
+      }
+    },
+    [error, onClearError],
+  );
 
   const trimmedDraft = draft.trim();
   const isDirty = isInlineCommentDraftDirty(draft, initialContent);
@@ -91,7 +103,7 @@ export const InlineCommentEditor = React.memo(function InlineCommentEditor({
           testId={`edit-${targetKind}-textarea-${targetId}`}
           ariaLabel={`编辑${kindLabel}`}
           value={draft}
-          onChange={setDraft}
+          onChange={handleDraftChange}
           onSubmitShortcut={handleSubmitShortcut}
           onEscape={handleEscape}
           placeholder={`编辑${kindLabel}内容...`}
@@ -117,15 +129,24 @@ export const InlineCommentEditor = React.memo(function InlineCommentEditor({
           <div className="flex items-center gap-2">
             <LazyEmojiPickerPopover
               value={draft}
-              onChange={setDraft}
+              onChange={handleDraftChange}
               textareaRef={textareaRef}
               maxLength={1000}
               disabled={submitting}
               variant="compact"
               testIdPrefix={`edit-${targetKind}-emoji`}
             />
-            <span className="text-[11px] text-ink-muted tabular-nums">
-              {draft.length}/1000 · {submitShortcutLabel} 保存 · Esc 取消
+            <span
+              data-testid={`edit-${targetKind}-char-count-${targetId}`}
+              className="text-[11px] text-ink-muted tabular-nums"
+            >
+              {draft.length}/1000
+            </span>
+            <span
+              data-testid={`edit-${targetKind}-shortcut-hint-${targetId}`}
+              className="hidden sm:inline text-[11px] text-ink-muted"
+            >
+              · {submitShortcutLabel} 保存 · Esc 取消
             </span>
           </div>
           <div className="flex items-center gap-1.5">

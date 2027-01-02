@@ -4,10 +4,13 @@ import {
   useMediaUploadQueue,
 } from '@/hooks/useMediaUploadQueue';
 import type { PostImageItem } from '@/lib/api';
+import {
+  MISSING_ALT_ERROR,
+  resolveImageErrorAfterRemove,
+} from '@/lib/inlineCommentEditGuard';
 import { isSupportedImageFile, MAX_POST_IMAGES } from '@/lib/mediaUploadQueue';
 
-export const MISSING_ALT_ERROR =
-  '已开启强制图片替代文本（Alt）偏好，请为所有图片填写替代文本后再发送';
+export { MISSING_ALT_ERROR };
 
 export interface UseComposerImageAttachmentsOptions {
   requireAltText: boolean;
@@ -150,11 +153,19 @@ export function useComposerImageAttachments({
 
   const handleRemoveImage = React.useCallback(
     (id: string) => {
+      const remainingItems = items.filter((item) => item.id !== id);
       queueRemoveItem(id);
       setEditingAltId((prev) => (prev === id ? null : prev));
-      setImageError(null);
+      setImageError((prev) =>
+        resolveImageErrorAfterRemove({
+          currentError: prev,
+          remainingItems,
+          requireAltText,
+          highlightMissingAlt,
+        }),
+      );
     },
-    [queueRemoveItem],
+    [highlightMissingAlt, items, queueRemoveItem, requireAltText],
   );
 
   const handleToggleAlt = React.useCallback((id: string) => {

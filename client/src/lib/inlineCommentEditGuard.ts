@@ -149,3 +149,137 @@ export function shouldWarnBeforeUnload({
     hasEditingComment && (commentEditDirty || savingCommentEdit);
   return hasUnsavedPostEdit || hasUnsavedCommentEdit;
 }
+
+export type CommentEditDiscardReason =
+  'cancel' | 'switch-target' | 'switch-sort' | 'navigate';
+
+export function getCommentEditDiscardDescription(
+  target: EditingCommentTarget | null,
+  reason: CommentEditDiscardReason,
+  hasDirtyPost = false,
+): string {
+  const targetLabel = target?.kind === 'reply' ? '回复' : '评论';
+  switch (reason) {
+    case 'switch-target':
+      return `你对当前${targetLabel}的修改尚未保存，切换编辑目标将丢失当前未保存的内容。`;
+    case 'switch-sort':
+      return `你对当前${targetLabel}的修改尚未保存，切换评论排序将丢失当前未保存的内容。`;
+    case 'navigate':
+      return hasDirtyPost
+        ? `你有尚未保存的动态与${targetLabel}修改，离开页面将丢失当前未保存的内容。`
+        : `你对这条${targetLabel}的修改尚未保存，离开页面将丢失当前未保存的内容。`;
+    case 'cancel':
+      return `你对这条${targetLabel}的修改尚未保存，退出编辑将丢失当前未保存的内容。`;
+  }
+}
+
+export interface InlineReplyTarget {
+  commentId: string;
+  replyToUserId?: string;
+}
+
+export function isInlineReplyDraftDirty(
+  replyText: string,
+  imageCount: number,
+): boolean {
+  return replyText.trim().length > 0 || imageCount > 0;
+}
+
+export function isSameInlineReplyTarget(
+  a: InlineReplyTarget | null,
+  b: InlineReplyTarget | null,
+): boolean {
+  if (!a || !b) return false;
+  return (
+    a.commentId === b.commentId &&
+    (a.replyToUserId ?? null) === (b.replyToUserId ?? null)
+  );
+}
+
+export function resolveInlineReplyGuardAction({
+  activeTarget,
+  nextTarget = null,
+  isDirty,
+  isSubmitting,
+}: {
+  activeTarget: InlineReplyTarget | null;
+  nextTarget?: InlineReplyTarget | null;
+  isDirty: boolean;
+  isSubmitting: boolean;
+}): CommentEditGuardAction {
+  if (nextTarget && isSameInlineReplyTarget(activeTarget, nextTarget)) {
+    return 'noop';
+  }
+  if (!activeTarget) {
+    return 'proceed';
+  }
+  if (isSubmitting) {
+    return 'block';
+  }
+  if (isDirty) {
+    return 'confirm';
+  }
+  return 'proceed';
+}
+
+export const MISSING_ALT_ERROR =
+  '已开启强制图片替代文本（Alt）偏好，请为所有图片填写替代文本后再发送';
+
+export interface ComposerImageAltCandidate {
+  id: string;
+  status: string;
+  alt: string;
+}
+
+export function shouldRenderOuterImageError({
+  items,
+  editingAltId,
+  requireAltText,
+  highlightMissingAlt,
+  imageError,
+}: {
+  items: ReadonlyArray<ComposerImageAltCandidate>;
+  editingAltId: string | null;
+  requireAltText: boolean;
+  highlightMissingAlt: boolean;
+  imageError: string | null;
+}): boolean {
+  if (!imageError) return false;
+  if (imageError !== MISSING_ALT_ERROR) return true;
+  const editingAltItem = editingAltId
+    ? (items.find((item) => item.id === editingAltId) ?? null)
+    : null;
+  const isInnerMissingAltAlertVisible = Boolean(
+    editingAltItem &&
+      requireAltText &&
+      highlightMissingAlt &&
+      !editingAltItem.alt.trim(),
+  );
+  return !isInnerMissingAltAlertVisible;
+}
+
+export function resolveImageErrorAfterRemove({
+  currentError,
+  remainingItems,
+  requireAltText,
+  highlightMissingAlt,
+}: {
+  currentError: string | null;
+  remainingItems: ReadonlyArray<
+    Pick<ComposerImageAltCandidate, 'status' | 'alt'>
+  >;
+  requireAltText: boolean;
+  highlightMissingAlt: boolean;
+}): string | null {
+  if (!currentError) return null;
+  if (currentError === MISSING_ALT_ERROR) {
+    const stillMissingAlt =
+      requireAltText &&
+      highlightMissingAlt &&
+      remainingItems.some(
+        (item) => item.status === 'uploaded' && !item.alt.trim(),
+      );
+    return stillMissingAlt ? MISSING_ALT_ERROR : null;
+  }
+  return currentError;
+}

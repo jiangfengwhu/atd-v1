@@ -6,6 +6,7 @@ import { ComposerImageAttachments } from '@/components/post-detail/ComposerImage
 import { useComposerImageAttachments } from '@/components/post-detail/useComposerImageAttachments';
 import { Button } from '@/components/ui/button';
 import type { PostImageItem } from '@/lib/api';
+import { isInlineReplyDraftDirty } from '@/lib/inlineCommentEditGuard';
 import { MAX_POST_IMAGES } from '@/lib/mediaUploadQueue';
 import { getSubmitShortcutLabel } from '@/lib/platform';
 
@@ -15,6 +16,7 @@ export interface InlineReplyComposerProps {
   error?: string | null;
   requireAltText?: boolean;
   onClearError?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
   onCancel: () => void;
   onSubmitReply: (text: string, images?: PostImageItem[]) => Promise<boolean>;
 }
@@ -25,6 +27,7 @@ export const InlineReplyComposer = React.memo(function InlineReplyComposer({
   error,
   requireAltText = false,
   onClearError,
+  onDirtyChange,
   onCancel,
   onSubmitReply,
 }: InlineReplyComposerProps) {
@@ -62,6 +65,18 @@ export const InlineReplyComposer = React.memo(function InlineReplyComposer({
     requireAltText,
     maxImagesErrorMessage: `单条回复最多支持 ${MAX_POST_IMAGES} 张图片`,
   });
+
+  const isDirty = isInlineReplyDraftDirty(replyText, uploadQueue.items.length);
+
+  React.useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  React.useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   const canSubmit =
     !submitting &&
@@ -107,6 +122,11 @@ export const InlineReplyComposer = React.memo(function InlineReplyComposer({
     void submitDraft();
   }, [submitDraft]);
 
+  const handleEscape = React.useCallback(() => {
+    if (submitting) return;
+    onCancel();
+  }, [onCancel, submitting]);
+
   return (
     <form
       onSubmit={handleSubmit}
@@ -121,6 +141,7 @@ export const InlineReplyComposer = React.memo(function InlineReplyComposer({
           value={replyText}
           onChange={handleReplyTextChange}
           onSubmitShortcut={handleSubmitShortcut}
+          onEscape={handleEscape}
           onPaste={handlePaste}
           placeholder={`回复 @${replyToNickname}...`}
           maxLength={1000}
@@ -199,8 +220,17 @@ export const InlineReplyComposer = React.memo(function InlineReplyComposer({
               variant="compact"
               testIdPrefix="reply-emoji"
             />
-            <span className="text-[11px] text-ink-muted">
-              支持 @提及 / #话题 · {submitShortcutLabel} 发送
+            <span
+              data-testid="reply-shortcut-hint"
+              className="hidden sm:inline text-[11px] text-ink-muted"
+            >
+              支持 @提及 / #话题 · {submitShortcutLabel} 发送 · Esc 取消
+            </span>
+            <span
+              data-testid="reply-char-count"
+              className="text-[11px] tabular-nums text-ink-muted"
+            >
+              {replyText.length}/1000
             </span>
           </div>
           <div className="flex items-center gap-1.5">
@@ -208,6 +238,7 @@ export const InlineReplyComposer = React.memo(function InlineReplyComposer({
               type="button"
               size="sm"
               variant="ghost"
+              disabled={submitting}
               onClick={onCancel}
               className="h-7 rounded-full px-2.5 text-xs"
             >

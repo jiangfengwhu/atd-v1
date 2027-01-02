@@ -471,4 +471,207 @@ test.describe
         await ctx.close();
       }
     });
+
+    test('内联回复 Esc/切目标草稿保护、二级回复编辑确认文案与清错、移动端隐藏快捷键提示', async ({
+      browser,
+    }) => {
+      const captureScreenshots = process.env.CAPTURE_SCREENSHOTS === '1';
+
+      const ctx = await browser.newContext({
+        viewport: { width: 1280, height: 900 },
+        userAgent: DESKTOP_CHROME_UA,
+      });
+
+      try {
+        const user = await loginViaApi(
+          ctx.request,
+          makeEmail('ce-reply-guard'),
+          `回复保护_${Date.now().toString(36).slice(-4)}`,
+        );
+
+        const postRes = await ctx.request.post('/api/posts', {
+          data: {
+            content: '测试内联回复草稿保护与二级回复编辑体验的主帖 #产品体验',
+          },
+        });
+        expect(postRes.status()).toBe(201);
+        const postId: string = (await postRes.json()).post.id;
+
+        const c1Res = await ctx.request.post(
+          `/api/posts/${encodeURIComponent(postId)}/comments`,
+          { data: { content: '第一条用于回复保护的评论' } },
+        );
+        expect(c1Res.status()).toBe(201);
+        const comment1Id: string = (await c1Res.json()).comment.id;
+
+        const c2Res = await ctx.request.post(
+          `/api/posts/${encodeURIComponent(postId)}/comments`,
+          { data: { content: '第二条用于切换目标的评论' } },
+        );
+        expect(c2Res.status()).toBe(201);
+
+        const r1Res = await ctx.request.post(
+          `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(comment1Id)}/replies`,
+          { data: { content: '这是一条可编辑的二级回复' } },
+        );
+        expect(r1Res.status()).toBe(201);
+        const reply1Id: string = (await r1Res.json()).reply.id;
+
+        const page = await ctx.newPage();
+        await page.goto(`/posts/${encodeURIComponent(postId)}`, {
+          waitUntil: 'domcontentloaded',
+        });
+        await expect(page.getByText('第一条用于回复保护的评论')).toBeVisible();
+        await expect(page.getByText('第二条用于切换目标的评论')).toBeVisible();
+        await expect(page.getByText('这是一条可编辑的二级回复')).toBeVisible();
+
+        // 1. 打开第一条评论的内联回复：无草稿时按 Esc 直接关闭
+        const comment1Item = page
+          .locator('li')
+          .filter({ hasText: '第一条用于回复保护的评论' })
+          .first();
+        const comment2Item = page
+          .locator('li')
+          .filter({ hasText: '第二条用于切换目标的评论' })
+          .first();
+
+        await comment1Item
+          .getByRole('button', { name: '回复' })
+          .first()
+          .click();
+        const replyTextarea = page.getByTestId('reply-mention-textarea');
+        await expect(replyTextarea).toBeVisible();
+        await expect(page.getByTestId('reply-char-count')).toHaveText('0/1000');
+        await expect(page.getByTestId('reply-shortcut-hint')).toBeVisible();
+
+        await replyTextarea.press('Escape');
+        await expect(replyTextarea).toHaveCount(0);
+        await expect(
+          page.getByTestId('inline-edit-discard-dialog'),
+        ).toHaveCount(0);
+
+        // 2. @提及候选弹窗打开时按 Esc 仅关闭弹窗，不触发回复取消确认
+        await comment1Item
+          .getByRole('button', { name: '回复' })
+          .first()
+          .click();
+        await expect(replyTextarea).toBeVisible();
+        await replyTextarea.type(`@${user.nickname.slice(0, 2)}`);
+        const mentionPopover = page.getByTestId('mention-popover');
+        await expect(mentionPopover).toBeVisible();
+
+        await replyTextarea.press('Escape');
+        await expect(mentionPopover).toHaveCount(0);
+        await expect(replyTextarea).toBeVisible();
+        await expect(
+          page.getByTestId('inline-edit-discard-dialog'),
+        ).toHaveCount(0);
+
+        // 3. 存在未保存回复草稿时，按 Esc 弹出确认弹窗；取消保留草稿，切换目标也弹出确认
+        await replyTextarea.fill('尚未发送的重要回复草稿');
+        await expect(page.getByTestId('reply-char-count')).toHaveText(
+          `${'尚未发送的重要回复草稿'.length}/1000`,
+        );
+
+        await replyTextarea.press('Escape');
+        const discardDialog = page.getByTestId('inline-edit-discard-dialog');
+        await expect(discardDialog).toBeVisible();
+        await expect(discardDialog).toContainText('放弃未保存的回复？');
+        if (captureScreenshots) {
+          await page.screenshot({
+            path: '/tmp/inline-reply-discard-dialog.png',
+            fullPage: false,
+          });
+        }
+        await discardDialog.getByRole('button', { name: '继续回复' }).click();
+        await expect(discardDialog).toBeHidden();
+        await expect(replyTextarea).toHaveValue('尚未发送的重要回复草稿');
+
+        // 切换到第二条评论回复 -> 弹出确认，确认后切换成功且草稿清空
+        await comment2Item
+          .getByRole('button', { name: '回复' })
+          .first()
+          .click();
+        await expect(discardDialog).toBeVisible();
+        await expect(discardDialog).toContainText('切换回复目标');
+        await discardDialog.getByRole('button', { name: '放弃回复' }).click();
+        await expect(discardDialog).toBeHidden();
+        await expect(replyTextarea).toHaveValue('');
+
+        // 关闭空回复框
+        await replyTextarea.press('Escape');
+        await expect(replyTextarea).toHaveCount(0);
+
+        // 4. 编辑二级回复：退出确认文案必须为「回复」而非「评论」；保存失败后修改草稿自动清除旧报错
+        await page
+          .getByTestId(`reply-actions-menu-trigger-${reply1Id}`)
+          .click();
+        await page.getByTestId(`edit-reply-btn-${reply1Id}`).click();
+        const editReplyTextarea = page.getByTestId(
+          `edit-reply-textarea-${reply1Id}`,
+        );
+        await expect(editReplyTextarea).toBeVisible();
+        await editReplyTextarea.fill('修改后的二级回复草稿');
+
+        await page.getByTestId(`cancel-edit-reply-btn-${reply1Id}`).click();
+        await expect(discardDialog).toBeVisible();
+        await expect(discardDialog).toContainText('你对这条回复的修改尚未保存');
+        await discardDialog.getByRole('button', { name: '继续编辑' }).click();
+        await expect(discardDialog).toBeHidden();
+
+        // 拦截一次保存请求返回 500，验证报错展示并在继续编辑后自动清除
+        let failOnce = true;
+        await page.route(
+          `**/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(comment1Id)}/replies/${encodeURIComponent(reply1Id)}`,
+          async (route) => {
+            if (route.request().method() === 'PATCH' && failOnce) {
+              failOnce = false;
+              await route.fulfill({
+                status: 500,
+                contentType: 'application/json',
+                body: JSON.stringify({ error: '模拟回复保存失败' }),
+              });
+              return;
+            }
+            await route.continue();
+          },
+        );
+        await page.getByTestId(`save-edit-reply-btn-${reply1Id}`).click();
+        const editReplyError = page.getByTestId(`edit-reply-error-${reply1Id}`);
+        await expect(editReplyError).toBeVisible();
+        await expect(editReplyError).toContainText('模拟回复保存失败');
+
+        await editReplyTextarea.fill('再次修改后的二级回复草稿');
+        await expect(editReplyError).toHaveCount(0);
+
+        // 5. 移动端视口下隐藏桌面端快捷键提示，保留字数统计
+        await page.setViewportSize({ width: 390, height: 844 });
+        await expect(
+          page.getByTestId(`edit-reply-char-count-${reply1Id}`),
+        ).toBeVisible();
+        await expect(
+          page.getByTestId(`edit-reply-shortcut-hint-${reply1Id}`),
+        ).toBeHidden();
+
+        await page.getByTestId(`cancel-edit-reply-btn-${reply1Id}`).click();
+        await discardDialog.getByRole('button', { name: '放弃修改' }).click();
+        await expect(discardDialog).toBeHidden();
+
+        await comment1Item
+          .getByRole('button', { name: '回复' })
+          .first()
+          .click();
+        await expect(page.getByTestId('reply-char-count')).toBeVisible();
+        await expect(page.getByTestId('reply-shortcut-hint')).toBeHidden();
+
+        if (captureScreenshots) {
+          await page.screenshot({
+            path: '/tmp/mobile-inline-reply-composer.png',
+            fullPage: false,
+          });
+        }
+      } finally {
+        await ctx.close();
+      }
+    });
   });

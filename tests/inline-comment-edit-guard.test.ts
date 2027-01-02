@@ -3,10 +3,17 @@ import { describe, it } from 'node:test';
 import {
   canSubmitInlineCommentDraft,
   type EditingCommentTarget,
+  getCommentEditDiscardDescription,
   isInlineCommentDraftDirty,
+  isInlineReplyDraftDirty,
   isSameCommentEditTarget,
+  isSameInlineReplyTarget,
+  MISSING_ALT_ERROR,
   resolveCommentEditGuardAction,
+  resolveImageErrorAfterRemove,
+  resolveInlineReplyGuardAction,
   resolvePostDetailNavigationGuard,
+  shouldRenderOuterImageError,
   shouldTriggerEscapeCancel,
   shouldWarnBeforeUnload,
 } from '@/lib/inlineCommentEditGuard';
@@ -410,6 +417,212 @@ describe('resolvePostDetailNavigationGuard and shouldWarnBeforeUnload', () => {
         savingCommentEdit: false,
       }),
       true,
+    );
+  });
+});
+
+describe('getCommentEditDiscardDescription (comment vs reply copy)', () => {
+  const commentTarget: EditingCommentTarget = {
+    kind: 'comment',
+    commentId: 'c1',
+  };
+  const replyTarget: EditingCommentTarget = {
+    kind: 'reply',
+    commentId: 'c1',
+    replyId: 'r1',
+  };
+
+  it('uses 评论 copy for comment targets and 回复 copy for reply targets', () => {
+    assert.equal(
+      getCommentEditDiscardDescription(commentTarget, 'cancel'),
+      '你对这条评论的修改尚未保存，退出编辑将丢失当前未保存的内容。',
+    );
+    assert.equal(
+      getCommentEditDiscardDescription(replyTarget, 'cancel'),
+      '你对这条回复的修改尚未保存，退出编辑将丢失当前未保存的内容。',
+    );
+    assert.equal(
+      getCommentEditDiscardDescription(commentTarget, 'switch-target'),
+      '你对当前评论的修改尚未保存，切换编辑目标将丢失当前未保存的内容。',
+    );
+    assert.equal(
+      getCommentEditDiscardDescription(replyTarget, 'switch-target'),
+      '你对当前回复的修改尚未保存，切换编辑目标将丢失当前未保存的内容。',
+    );
+    assert.equal(
+      getCommentEditDiscardDescription(replyTarget, 'switch-sort'),
+      '你对当前回复的修改尚未保存，切换评论排序将丢失当前未保存的内容。',
+    );
+    assert.equal(
+      getCommentEditDiscardDescription(replyTarget, 'navigate', false),
+      '你对这条回复的修改尚未保存，离开页面将丢失当前未保存的内容。',
+    );
+    assert.equal(
+      getCommentEditDiscardDescription(replyTarget, 'navigate', true),
+      '你有尚未保存的动态与回复修改，离开页面将丢失当前未保存的内容。',
+    );
+  });
+});
+
+describe('inline reply draft dirty & guard action', () => {
+  it('treats non-empty text or any queued/uploading/failed image as dirty', () => {
+    assert.equal(isInlineReplyDraftDirty('', 0), false);
+    assert.equal(isInlineReplyDraftDirty('   \n\t ', 0), false);
+    assert.equal(isInlineReplyDraftDirty('回复内容', 0), true);
+    assert.equal(isInlineReplyDraftDirty('', 1), true);
+    assert.equal(isInlineReplyDraftDirty('   ', 2), true);
+  });
+
+  it('resolves noop, block, confirm, and proceed for reply target switching and cancelling', () => {
+    const targetA = { commentId: 'c1' };
+    const targetAReplyToUser = { commentId: 'c1', replyToUserId: 'u2' };
+    const targetB = { commentId: 'c2' };
+
+    assert.equal(isSameInlineReplyTarget(targetA, { commentId: 'c1' }), true);
+    assert.equal(isSameInlineReplyTarget(targetA, targetAReplyToUser), false);
+    assert.equal(
+      resolveInlineReplyGuardAction({
+        activeTarget: targetA,
+        nextTarget: { commentId: 'c1' },
+        isDirty: true,
+        isSubmitting: false,
+      }),
+      'noop',
+    );
+    assert.equal(
+      resolveInlineReplyGuardAction({
+        activeTarget: targetA,
+        nextTarget: targetB,
+        isDirty: true,
+        isSubmitting: true,
+      }),
+      'block',
+    );
+    assert.equal(
+      resolveInlineReplyGuardAction({
+        activeTarget: targetA,
+        nextTarget: targetAReplyToUser,
+        isDirty: true,
+        isSubmitting: false,
+      }),
+      'confirm',
+    );
+    assert.equal(
+      resolveInlineReplyGuardAction({
+        activeTarget: targetA,
+        nextTarget: null,
+        isDirty: true,
+        isSubmitting: false,
+      }),
+      'confirm',
+    );
+    assert.equal(
+      resolveInlineReplyGuardAction({
+        activeTarget: targetA,
+        nextTarget: targetB,
+        isDirty: false,
+        isSubmitting: false,
+      }),
+      'proceed',
+    );
+  });
+});
+
+describe('ComposerImageAttachments Alt alert deduplication & remove re-evaluation', () => {
+  it('skips outer MISSING_ALT_ERROR when inner Alt editor already displays it, and shows outer alert when closed', () => {
+    const items = [
+      { id: 'img-1', status: 'uploaded', alt: '' },
+      { id: 'img-2', status: 'uploaded', alt: '' },
+    ];
+    // Alt editor open on missing-alt image -> inner alert visible, skip outer duplicate
+    assert.equal(
+      shouldRenderOuterImageError({
+        items,
+        editingAltId: 'img-1',
+        requireAltText: true,
+        highlightMissingAlt: true,
+        imageError: MISSING_ALT_ERROR,
+      }),
+      false,
+    );
+    // Alt editor closed -> outer alert must be visible
+    assert.equal(
+      shouldRenderOuterImageError({
+        items,
+        editingAltId: null,
+        requireAltText: true,
+        highlightMissingAlt: true,
+        imageError: MISSING_ALT_ERROR,
+      }),
+      true,
+    );
+    // Edited image now has alt filled, while second image still lacks alt -> outer alert visible
+    assert.equal(
+      shouldRenderOuterImageError({
+        items: [
+          { id: 'img-1', status: 'uploaded', alt: '第一张图描述' },
+          { id: 'img-2', status: 'uploaded', alt: '' },
+        ],
+        editingAltId: 'img-1',
+        requireAltText: true,
+        highlightMissingAlt: true,
+        imageError: MISSING_ALT_ERROR,
+      }),
+      true,
+    );
+    // Non-Alt upload error is not suppressed even when Alt editor is open
+    assert.equal(
+      shouldRenderOuterImageError({
+        items,
+        editingAltId: 'img-1',
+        requireAltText: true,
+        highlightMissingAlt: true,
+        imageError: '仅支持 PNG、JPEG、WebP 或 GIF 格式图片',
+      }),
+      true,
+    );
+  });
+
+  it('re-evaluates imageError on remove without clearing valid remaining errors', () => {
+    // Remaining image still lacks Alt -> keep MISSING_ALT_ERROR
+    assert.equal(
+      resolveImageErrorAfterRemove({
+        currentError: MISSING_ALT_ERROR,
+        remainingItems: [{ status: 'uploaded', alt: '' }],
+        requireAltText: true,
+        highlightMissingAlt: true,
+      }),
+      MISSING_ALT_ERROR,
+    );
+    // All remaining images have Alt -> clear MISSING_ALT_ERROR
+    assert.equal(
+      resolveImageErrorAfterRemove({
+        currentError: MISSING_ALT_ERROR,
+        remainingItems: [{ status: 'uploaded', alt: '已有描述' }],
+        requireAltText: true,
+        highlightMissingAlt: true,
+      }),
+      null,
+    );
+    // No remaining images -> clear MISSING_ALT_ERROR
+    assert.equal(
+      resolveImageErrorAfterRemove({
+        currentError: MISSING_ALT_ERROR,
+        remainingItems: [],
+        requireAltText: true,
+        highlightMissingAlt: true,
+      }),
+      null,
+    );
+    // Non-Alt error is preserved when removing an image
+    assert.equal(
+      resolveImageErrorAfterRemove({
+        currentError: '部分图片超过大小限制，已跳过',
+        remainingItems: [{ status: 'uploaded', alt: '已有描述' }],
+        requireAltText: true,
+        highlightMissingAlt: false,
+      }),
+      '部分图片超过大小限制，已跳过',
     );
   });
 });
