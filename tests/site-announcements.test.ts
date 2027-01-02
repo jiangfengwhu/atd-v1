@@ -1,12 +1,21 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { ensureAdminConfig } from '../src/lib/admin-config';
-import { ADMIN_SESSION_COOKIE, USER_SESSION_COOKIE } from '../src/lib/cookies';
+import {
+  ADMIN_SESSION_COOKIE,
+  USER_SESSION_COOKIE,
+  USER_SESSION_VAULT_COOKIE,
+} from '../src/lib/cookies';
 import { hashPasswordPBKDF2, sha256Hex } from '../src/lib/crypto';
+import { invalidatePublicApiCache } from '../src/lib/public-api-cache';
 import { adminRoutes } from '../src/routes/admin';
 import { announcementRoutes } from '../src/routes/announcements';
 import type { AppEnv } from '../src/types';
@@ -37,6 +46,8 @@ describe('Site announcements admin CRUD, scheduling window, and server-side dism
       body?: unknown;
       adminAuth?: boolean;
       userToken?: string | null;
+      vaultToken?: string | null;
+      customDb?: D1Database;
     },
   ) {
     const headers = new Headers();
@@ -46,6 +57,9 @@ describe('Site announcements admin CRUD, scheduling window, and server-side dism
     }
     if (options?.userToken) {
       cookies.push(`${USER_SESSION_COOKIE}=${options.userToken}`);
+    }
+    if (options?.vaultToken) {
+      cookies.push(`${USER_SESSION_VAULT_COOKIE}=${options.vaultToken}`);
     }
     if (cookies.length > 0) {
       headers.set('Cookie', cookies.join('; '));
@@ -60,7 +74,68 @@ describe('Site announcements admin CRUD, scheduling window, and server-side dism
         ? { body: JSON.stringify(options.body) }
         : {}),
     });
-    return app.fetch(req, { DB: db } as AppEnv['Bindings']);
+    return app.fetch(req, {
+      DB: options?.customDb ?? db,
+    } as AppEnv['Bindings']);
+  }
+
+  function createInstrumentedDb(rawDb: D1Database, sqls: string[]): D1Database {
+    function wrapStatement(
+      stmt: D1PreparedStatement,
+      sql: string,
+    ): D1PreparedStatement {
+      return new Proxy(stmt, {
+        get(target, prop, receiver) {
+          if (prop === 'bind') {
+            return (...values: unknown[]) =>
+              wrapStatement(target.bind(...values), sql);
+          }
+          if (
+            prop === 'first' ||
+            prop === 'all' ||
+            prop === 'run' ||
+            prop === 'raw'
+          ) {
+            return async (...args: unknown[]) => {
+              sqls.push(sql);
+              return (target[prop] as (...a: unknown[]) => unknown)(...args);
+            };
+          }
+          if (prop === '__rawStmt') return target;
+          if (prop === '__sql') return sql;
+          const val = Reflect.get(target, prop, receiver);
+          return typeof val === 'function' ? val.bind(target) : val;
+        },
+      });
+    }
+
+    return new Proxy(rawDb, {
+      get(target, prop, receiver) {
+        if (prop === 'prepare') {
+          return (query: string) => wrapStatement(target.prepare(query), query);
+        }
+        if (prop === 'batch') {
+          return async <T = unknown>(
+            statements: D1PreparedStatement[],
+          ): Promise<D1Result<T>[]> => {
+            for (const stmt of statements) {
+              sqls.push(
+                String((stmt as unknown as { __sql?: string }).__sql ?? ''),
+              );
+            }
+            const rawStatements = statements.map((stmt) => {
+              const wrapped = stmt as unknown as {
+                __rawStmt?: D1PreparedStatement;
+              };
+              return wrapped.__rawStmt ?? stmt;
+            });
+            return target.batch<T>(rawStatements);
+          };
+        }
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
   }
 
   before(async () => {
@@ -141,9 +216,11 @@ describe('Site announcements admin CRUD, scheduling window, and server-side dism
           now,
         ),
     ]);
+    invalidatePublicApiCache('announcements:');
   });
 
   after(async () => {
+    invalidatePublicApiCache('announcements:');
     try {
       for (const id of createdAnnouncementIds) {
         await db.batch([
@@ -435,5 +512,200 @@ describe('Site announcements admin CRUD, scheduling window, and server-side dism
       { method: 'POST', userToken: userAToken },
     );
     assert.equal(dismissDeletedRes.status, 404);
+  });
+
+  it('caches guest GET /api/announcements with Vary: Cookie, skips session lookup, isolates authenticated requests, and invalidates on admin mutations', async () => {
+    invalidatePublicApiCache('announcements:');
+
+    const nowMs = Date.now();
+    const pastIso = new Date(nowMs - 3600_000).toISOString();
+    const futureEndIso = new Date(nowMs + 7200_000).toISOString();
+
+    // Warm empty/baseline guest cache first, then verify admin POST invalidates it
+    const warmupSqls: string[] = [];
+    const warmupRes = await requestApi('/api/announcements', {
+      customDb: createInstrumentedDb(db, warmupSqls),
+    });
+    assert.equal(warmupRes.status, 200);
+    assert.equal(warmupRes.headers.get('X-Cache-Status'), 'MISS');
+    assert.equal(
+      warmupRes.headers.get('Cache-Control'),
+      'public, s-maxage=30, stale-while-revalidate=60',
+    );
+    assert.equal(warmupRes.headers.get('Vary'), 'Cookie');
+    assert.equal(warmupSqls.length, 1);
+    assert.match(warmupSqls[0], /FROM site_announcements/i);
+    assert.equal(
+      warmupSqls.some((sql) => /FROM sessions/i.test(sql)),
+      false,
+    );
+
+    // Second guest request hits in-memory public cache with 0 D1 queries
+    const hitSqls: string[] = [];
+    const hitRes = await requestApi('/api/announcements', {
+      customDb: createInstrumentedDb(db, hitSqls),
+    });
+    assert.equal(hitRes.status, 200);
+    assert.equal(hitRes.headers.get('X-Cache-Status'), 'HIT-MEM');
+    assert.equal(
+      hitRes.headers.get('Cache-Control'),
+      'public, s-maxage=30, stale-while-revalidate=60',
+    );
+    assert.equal(hitRes.headers.get('Vary'), 'Cookie');
+    assert.equal(hitSqls.length, 0);
+
+    // Admin POST creates an active announcement -> invalidates 'announcements:' cache
+    const createRes = await requestApi('/api/admin/announcements', {
+      method: 'POST',
+      adminAuth: true,
+      body: {
+        title: `${prefix} 缓存测试公告`,
+        content: '初始公告内容',
+        tone: 'info',
+        startsAt: pastIso,
+        endsAt: futureEndIso,
+        isPublished: true,
+      },
+    });
+    assert.equal(createRes.status, 201);
+    const createdId = (
+      (await createRes.json()) as { announcement: { id: string } }
+    ).announcement.id;
+    createdAnnouncementIds.push(createdId);
+
+    const afterCreateSqls: string[] = [];
+    const guestAfterCreate = await requestApi('/api/announcements', {
+      customDb: createInstrumentedDb(db, afterCreateSqls),
+    });
+    assert.equal(guestAfterCreate.status, 200);
+    assert.equal(guestAfterCreate.headers.get('X-Cache-Status'), 'MISS');
+    assert.equal(afterCreateSqls.length, 1);
+    const guestAfterCreateBody = (await guestAfterCreate.json()) as {
+      announcements: Array<{ id: string; title: string; dismissed: boolean }>;
+    };
+    const createdItem = guestAfterCreateBody.announcements.find(
+      (a) => a.id === createdId,
+    );
+    assert.ok(createdItem);
+    assert.equal(createdItem.title, `${prefix} 缓存测试公告`);
+    assert.equal(createdItem.dismissed, false);
+
+    // Dismiss for user A, then verify authenticated request bypasses public cache and returns private headers + dismissed: true
+    const dismissRes = await requestApi(
+      `/api/announcements/${createdId}/dismiss`,
+      { method: 'POST', userToken: userAToken },
+    );
+    assert.equal(dismissRes.status, 200);
+
+    const authRes = await requestApi('/api/announcements', {
+      userToken: userAToken,
+    });
+    assert.equal(authRes.status, 200);
+    assert.equal(authRes.headers.get('Cache-Control'), 'private, no-store');
+    assert.equal(authRes.headers.get('Vary'), 'Cookie');
+    assert.equal(authRes.headers.get('X-Cache-Status'), null);
+    const authBody = (await authRes.json()) as {
+      announcements: Array<{ id: string; dismissed: boolean }>;
+    };
+    assert.equal(
+      authBody.announcements.find((a) => a.id === createdId)?.dismissed,
+      true,
+    );
+
+    // Invalid session cookie and vault cookie bypass public cache without polluting it
+    const invalidCookieRes = await requestApi('/api/announcements', {
+      userToken: 'expired-or-invalid-token',
+    });
+    assert.equal(invalidCookieRes.status, 200);
+    assert.equal(
+      invalidCookieRes.headers.get('Cache-Control'),
+      'private, no-store',
+    );
+    assert.equal(invalidCookieRes.headers.get('Vary'), 'Cookie');
+    assert.equal(invalidCookieRes.headers.get('X-Cache-Status'), null);
+    const invalidCookieBody = (await invalidCookieRes.json()) as {
+      announcements: Array<{ id: string; dismissed: boolean }>;
+    };
+    assert.equal(
+      invalidCookieBody.announcements.find((a) => a.id === createdId)
+        ?.dismissed,
+      false,
+    );
+
+    const vaultCookieRes = await requestApi('/api/announcements', {
+      vaultToken: 'vault-only-cookie',
+    });
+    assert.equal(vaultCookieRes.status, 200);
+    assert.equal(
+      vaultCookieRes.headers.get('Cache-Control'),
+      'private, no-store',
+    );
+    assert.equal(vaultCookieRes.headers.get('Vary'), 'Cookie');
+    assert.equal(vaultCookieRes.headers.get('X-Cache-Status'), null);
+
+    // Guest cache is still intact and serves dismissed: false from memory
+    const guestStillHit = await requestApi('/api/announcements');
+    assert.equal(guestStillHit.headers.get('X-Cache-Status'), 'HIT-MEM');
+    const guestStillHitBody = (await guestStillHit.json()) as {
+      announcements: Array<{ id: string; dismissed: boolean }>;
+    };
+    assert.equal(
+      guestStillHitBody.announcements.find((a) => a.id === createdId)
+        ?.dismissed,
+      false,
+    );
+
+    // Admin PUT invalidates cache -> next guest GET is MISS with updated content
+    const updateRes = await requestApi(
+      `/api/admin/announcements/${createdId}`,
+      {
+        method: 'PUT',
+        adminAuth: true,
+        body: {
+          title: `${prefix} 缓存测试公告（已更新）`,
+          content: '更新后的公告内容',
+          tone: 'warning',
+          startsAt: pastIso,
+          endsAt: futureEndIso,
+          isPublished: true,
+        },
+      },
+    );
+    assert.equal(updateRes.status, 200);
+
+    const guestAfterUpdate = await requestApi('/api/announcements');
+    assert.equal(guestAfterUpdate.status, 200);
+    assert.equal(guestAfterUpdate.headers.get('X-Cache-Status'), 'MISS');
+    const guestAfterUpdateBody = (await guestAfterUpdate.json()) as {
+      announcements: Array<{ id: string; title: string }>;
+    };
+    assert.equal(
+      guestAfterUpdateBody.announcements.find((a) => a.id === createdId)?.title,
+      `${prefix} 缓存测试公告（已更新）`,
+    );
+
+    // Re-warm cache then Admin DELETE invalidates it
+    const guestRewarmed = await requestApi('/api/announcements');
+    assert.equal(guestRewarmed.headers.get('X-Cache-Status'), 'HIT-MEM');
+
+    const deleteRes = await requestApi(
+      `/api/admin/announcements/${createdId}`,
+      {
+        method: 'DELETE',
+        adminAuth: true,
+      },
+    );
+    assert.equal(deleteRes.status, 200);
+
+    const guestAfterDelete = await requestApi('/api/announcements');
+    assert.equal(guestAfterDelete.status, 200);
+    assert.equal(guestAfterDelete.headers.get('X-Cache-Status'), 'MISS');
+    const guestAfterDeleteBody = (await guestAfterDelete.json()) as {
+      announcements: Array<{ id: string }>;
+    };
+    assert.equal(
+      guestAfterDeleteBody.announcements.some((a) => a.id === createdId),
+      false,
+    );
   });
 });

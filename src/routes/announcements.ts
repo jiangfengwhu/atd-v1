@@ -1,10 +1,26 @@
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
+import { getCookie } from 'hono/cookie';
 import {
   normalizeAnnouncementTone,
   type SiteAnnouncementTone,
 } from '../../shared/site-announcements';
+import { USER_SESSION_COOKIE, USER_SESSION_VAULT_COOKIE } from '../lib/cookies';
+import { withPublicApiCache } from '../lib/public-api-cache';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
+
+const ANNOUNCEMENTS_GUEST_CACHE_TTL_SECONDS = 30;
+const ANNOUNCEMENTS_GUEST_CACHE_SWR_SECONDS = 60;
+const ANNOUNCEMENTS_GUEST_CACHE_CONTROL =
+  'public, s-maxage=30, stale-while-revalidate=60';
+const ANNOUNCEMENTS_PRIVATE_CACHE_CONTROL = 'private, no-store';
+
+function hasSessionCookies(c: Context<AppEnv>): boolean {
+  return Boolean(
+    getCookie(c, USER_SESSION_COOKIE) ||
+      getCookie(c, USER_SESSION_VAULT_COOKIE),
+  );
+}
 
 interface ActiveAnnouncementRow {
   id: string;
@@ -29,13 +45,12 @@ export interface PublicSiteAnnouncementItem {
   dismissed: boolean;
 }
 
-export const announcementRoutes = new Hono<AppEnv>();
-
-announcementRoutes.get('/', async (c) => {
-  const nowIso = new Date().toISOString();
-  const [user, activeResult] = await Promise.all([
-    getSessionUser(c),
-    c.env.DB.prepare(
+async function queryActiveAnnouncements(
+  db: AppEnv['Bindings']['DB'],
+  nowIso: string,
+): Promise<ActiveAnnouncementRow[]> {
+  const activeResult = await db
+    .prepare(
       `SELECT id, title, content, tone, starts_at, ends_at, created_at, updated_at
        FROM site_announcements
        WHERE is_published = 1
@@ -43,12 +58,64 @@ announcementRoutes.get('/', async (c) => {
          AND (ends_at IS NULL OR ends_at > ?)
        ORDER BY COALESCE(starts_at, created_at) DESC, created_at DESC, id DESC`,
     )
-      .bind(nowIso, nowIso)
-      .all<ActiveAnnouncementRow>(),
+    .bind(nowIso, nowIso)
+    .all<ActiveAnnouncementRow>();
+
+  return activeResult.results ?? [];
+}
+
+function mapAnnouncementRow(
+  row: ActiveAnnouncementRow,
+  dismissed: boolean,
+): PublicSiteAnnouncementItem {
+  return {
+    id: row.id,
+    title: row.title,
+    content: row.content,
+    tone: normalizeAnnouncementTone(row.tone),
+    startsAt: row.starts_at,
+    endsAt: row.ends_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    dismissed,
+  };
+}
+
+export const announcementRoutes = new Hono<AppEnv>();
+
+announcementRoutes.get('/', async (c) => {
+  if (!hasSessionCookies(c)) {
+    return withPublicApiCache(
+      c,
+      {
+        prefix: 'announcements:list',
+        routePath: '/api/announcements',
+        ttlSeconds: ANNOUNCEMENTS_GUEST_CACHE_TTL_SECONDS,
+        swrSeconds: ANNOUNCEMENTS_GUEST_CACHE_SWR_SECONDS,
+        cacheControl: ANNOUNCEMENTS_GUEST_CACHE_CONTROL,
+        vary: 'Cookie',
+      },
+      async () => {
+        const nowIso = new Date().toISOString();
+        const rows = await queryActiveAnnouncements(c.env.DB, nowIso);
+        const announcements: PublicSiteAnnouncementItem[] = rows.map((row) =>
+          mapAnnouncementRow(row, false),
+        );
+        c.header('Cache-Control', ANNOUNCEMENTS_GUEST_CACHE_CONTROL);
+        c.header('Vary', 'Cookie');
+        return c.json({ announcements });
+      },
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const [user, rows] = await Promise.all([
+    getSessionUser(c),
+    queryActiveAnnouncements(c.env.DB, nowIso),
   ]);
 
-  const rows = activeResult.results ?? [];
-  c.header('Cache-Control', 'private, no-store');
+  c.header('Cache-Control', ANNOUNCEMENTS_PRIVATE_CACHE_CONTROL);
+  c.header('Vary', 'Cookie');
 
   if (rows.length === 0) {
     return c.json({ announcements: [] as PublicSiteAnnouncementItem[] });
@@ -70,17 +137,9 @@ announcementRoutes.get('/', async (c) => {
     }
   }
 
-  const announcements: PublicSiteAnnouncementItem[] = rows.map((row) => ({
-    id: row.id,
-    title: row.title,
-    content: row.content,
-    tone: normalizeAnnouncementTone(row.tone),
-    startsAt: row.starts_at,
-    endsAt: row.ends_at,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-    dismissed: user ? dismissedIds.has(row.id) : false,
-  }));
+  const announcements: PublicSiteAnnouncementItem[] = rows.map((row) =>
+    mapAnnouncementRow(row, user ? dismissedIds.has(row.id) : false),
+  );
 
   return c.json({ announcements });
 });

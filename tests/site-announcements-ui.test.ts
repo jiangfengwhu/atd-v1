@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
   computeAnnouncementStatus,
@@ -14,6 +16,7 @@ import {
   GUEST_DISMISSED_ANNOUNCEMENTS_STORAGE_KEY,
   getGuestDismissedAnnouncementIds,
   normalizeAnnouncementPlainText,
+  startSiteAnnouncementsSync,
 } from '@/lib/siteAnnouncementStorage';
 
 class MemoryStorage implements Storage {
@@ -260,6 +263,204 @@ describe('Site announcements shared validation, guest storage, and banner UI', (
     assert.equal(
       previewHtml.includes('data-testid="site-announcement-dismiss"'),
       false,
+    );
+  });
+
+  it('waits for authLoaded before fetching announcements on cold start and refetches on account switch or logout', async () => {
+    addGuestDismissedAnnouncementId('guest-dismissed-1');
+
+    const makeItem = (id: string, dismissed = false): SiteAnnouncementItem => ({
+      id,
+      title: `公告 ${id}`,
+      content: `内容 ${id}`,
+      tone: 'info',
+      startsAt: null,
+      endsAt: null,
+      createdAt: '2027-05-01T10:00:00Z',
+      updatedAt: '2027-05-01T10:00:00Z',
+      dismissed,
+    });
+
+    // 1. Authenticated user cold start: only 1 fetch after authLoaded flips true with userId
+    {
+      let fetchCalls = 0;
+      const guestSyncCalls: string[][] = [];
+      let received: SiteAnnouncementItem[] = [];
+
+      const runEffect = (authLoaded: boolean, currentUserId: string | null) =>
+        startSiteAnnouncementsSync({
+          authLoaded,
+          currentUserId,
+          getGuestDismissedIds: getGuestDismissedAnnouncementIds,
+          onGuestDismissedIds: (ids) => guestSyncCalls.push(ids),
+          fetchAnnouncements: async () => {
+            fetchCalls += 1;
+            return { announcements: [makeItem('auth-ann', false)] };
+          },
+          onAnnouncements: (items) => {
+            received = items;
+          },
+        });
+
+      // Initial mount before /api/auth/me resolves
+      const cleanupMount = runEffect(false, null);
+      assert.equal(cleanupMount, undefined);
+      assert.equal(fetchCalls, 0);
+      assert.equal(guestSyncCalls.length, 0);
+
+      // /api/auth/me resolves with authenticated user (React batches user + authLoaded)
+      const cleanupHydrated = runEffect(true, 'user-a');
+      assert.equal(typeof cleanupHydrated, 'function');
+      assert.equal(fetchCalls, 1);
+      assert.equal(guestSyncCalls.length, 0);
+
+      await Promise.resolve();
+      assert.deepEqual(
+        received.map((a) => a.id),
+        ['auth-ann'],
+      );
+    }
+
+    // 2. Guest cold start & /api/auth/me error fallback: 1 fetch and syncs guest dismissed IDs
+    {
+      let fetchCalls = 0;
+      const guestSyncCalls: string[][] = [];
+      let received: SiteAnnouncementItem[] = [];
+
+      const runEffect = (authLoaded: boolean, currentUserId: string | null) =>
+        startSiteAnnouncementsSync({
+          authLoaded,
+          currentUserId,
+          getGuestDismissedIds: getGuestDismissedAnnouncementIds,
+          onGuestDismissedIds: (ids) => guestSyncCalls.push(ids),
+          fetchAnnouncements: async () => {
+            fetchCalls += 1;
+            return { announcements: [makeItem('guest-ann', false)] };
+          },
+          onAnnouncements: (items) => {
+            received = items;
+          },
+        });
+
+      assert.equal(runEffect(false, null), undefined);
+      assert.equal(fetchCalls, 0);
+
+      // Auth finishes as guest (or catch branch sets user=null, authLoaded=true)
+      runEffect(true, null);
+      assert.equal(fetchCalls, 1);
+      assert.deepEqual(guestSyncCalls, [['guest-dismissed-1']]);
+
+      await Promise.resolve();
+      assert.deepEqual(
+        received.map((a) => a.id),
+        ['guest-ann'],
+      );
+    }
+
+    // 3. Account switch and logout re-fetch and cancel stale in-flight requests
+    {
+      let resolveFirst!: (val: {
+        announcements: SiteAnnouncementItem[];
+      }) => void;
+      let resolveSecond!: (val: {
+        announcements: SiteAnnouncementItem[];
+      }) => void;
+      let resolveThird!: (val: {
+        announcements: SiteAnnouncementItem[];
+      }) => void;
+      const pending = [
+        new Promise<{ announcements: SiteAnnouncementItem[] }>((r) => {
+          resolveFirst = r;
+        }),
+        new Promise<{ announcements: SiteAnnouncementItem[] }>((r) => {
+          resolveSecond = r;
+        }),
+        new Promise<{ announcements: SiteAnnouncementItem[] }>((r) => {
+          resolveThird = r;
+        }),
+      ];
+
+      let fetchCalls = 0;
+      const guestSyncCalls: string[][] = [];
+      const receivedBatches: string[][] = [];
+
+      const runEffect = (authLoaded: boolean, currentUserId: string | null) =>
+        startSiteAnnouncementsSync({
+          authLoaded,
+          currentUserId,
+          getGuestDismissedIds: getGuestDismissedAnnouncementIds,
+          onGuestDismissedIds: (ids) => guestSyncCalls.push(ids),
+          fetchAnnouncements: () => pending[fetchCalls++],
+          onAnnouncements: (items) => {
+            receivedBatches.push(items.map((a) => a.id));
+          },
+        });
+
+      const cleanupUserA = runEffect(true, 'user-a');
+      assert.equal(fetchCalls, 1);
+
+      // Switch to user-b before user-a's request settles
+      cleanupUserA?.();
+      const cleanupUserB = runEffect(true, 'user-b');
+      assert.equal(fetchCalls, 2);
+
+      // Stale user-a response resolves late -> must be ignored
+      resolveFirst({ announcements: [makeItem('stale-a')] });
+      await Promise.resolve();
+      assert.deepEqual(receivedBatches, []);
+
+      resolveSecond({ announcements: [makeItem('fresh-b')] });
+      await Promise.resolve();
+      assert.deepEqual(receivedBatches, [['fresh-b']]);
+      assert.equal(guestSyncCalls.length, 0);
+
+      // Logout -> currentUserId becomes null -> syncs guest dismissed IDs and re-fetches
+      cleanupUserB?.();
+      runEffect(true, null);
+      assert.equal(fetchCalls, 3);
+      assert.deepEqual(guestSyncCalls, [['guest-dismissed-1']]);
+
+      resolveThird({ announcements: [makeItem('after-logout')] });
+      await Promise.resolve();
+      assert.deepEqual(receivedBatches, [['fresh-b'], ['after-logout']]);
+    }
+  });
+
+  it('wires authLoaded before the site announcements effect in CommunityPage.tsx and sets authLoaded on auth error fallback', () => {
+    const communityPagePath = path.resolve(
+      process.cwd(),
+      'client/src/pages/CommunityPage.tsx',
+    );
+    const source = readFileSync(communityPagePath, 'utf8');
+
+    const authLoadedDeclIdx = source.indexOf(
+      'const [authLoaded, setAuthLoaded] = React.useState(false);',
+    );
+    const syncCallIdx = source.indexOf('startSiteAnnouncementsSync({');
+    assert.ok(
+      authLoadedDeclIdx > 0,
+      'authLoaded state declaration should exist in CommunityPage.tsx',
+    );
+    assert.ok(
+      syncCallIdx > authLoadedDeclIdx,
+      'authLoaded must be declared before the site announcements useEffect to avoid TDZ',
+    );
+
+    const effectSnippet = source.slice(
+      Math.max(0, syncCallIdx - 120),
+      syncCallIdx + 400,
+    );
+    assert.match(effectSnippet, /if\s*\(!authLoaded\)\s*return;/);
+    assert.match(effectSnippet, /\[authLoaded,\s*currentUserId\]/);
+
+    // Ensure loadUser sets authLoaded(true) in both success and catch fallback paths
+    const loadUserIdx = source.indexOf('const loadUser = React.useCallback(');
+    assert.ok(loadUserIdx > 0);
+    const loadUserBlock = source.slice(loadUserIdx, loadUserIdx + 3500);
+    const setAuthLoadedMatches = loadUserBlock.match(/setAuthLoaded\(true\)/g);
+    assert.ok(
+      (setAuthLoadedMatches?.length ?? 0) >= 2,
+      'loadUser must set authLoaded(true) in both success and catch branches',
     );
   });
 });

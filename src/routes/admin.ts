@@ -35,6 +35,7 @@ import {
   deleteCommentReplyCascade,
   deletePostCascade,
 } from '../lib/posts';
+import { invalidatePublicApiCache } from '../lib/public-api-cache';
 import {
   deleteCommentOrReplyCascade,
   isValidReportStatus,
@@ -1391,6 +1392,8 @@ protectedAdmin.post('/announcements', async (c) => {
     )
     .run();
 
+  invalidatePublicApiCache('announcements:');
+
   return c.json(
     {
       ok: true,
@@ -1483,6 +1486,7 @@ protectedAdmin.put('/announcements/:id', async (c) => {
   }
 
   await c.env.DB.batch(statements);
+  invalidatePublicApiCache('announcements:');
 
   return c.json({
     ok: true,
@@ -1525,6 +1529,7 @@ protectedAdmin.delete('/announcements/:id', async (c) => {
       announcementId,
     ),
   ]);
+  invalidatePublicApiCache('announcements:');
 
   return c.json({ ok: true });
 });
