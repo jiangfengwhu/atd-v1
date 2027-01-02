@@ -59,17 +59,6 @@ interface SitemapLastmodRow {
   latest_lastmod: string | null;
 }
 
-interface SitemapTopicAggregateRow {
-  total: number | string | null;
-  latest_lastmod: string | null;
-}
-
-interface SitemapEntityAggregateRow {
-  total: number | string | null;
-  latest_updated_at: string | null;
-  latest_created_at: string | null;
-}
-
 interface SitemapEntityTimestampRow {
   latest_updated_at: string | null;
   latest_created_at: string | null;
@@ -842,12 +831,14 @@ const INDEXABLE_POSTS_FROM_WHERE = `FROM posts p
 JOIN users u ON u.id = p.author_id
 WHERE p.visibility = 'public' AND u.status = 'active' AND u.noindex = 0 AND u.hide_from_logged_out = 0`;
 
-const INDEXABLE_USERS_FROM_WHERE = `FROM users u
+const INDEXABLE_USERS_BASE_FROM_WHERE = `FROM users u
 WHERE u.status = 'active'
   AND u.posts_count > 0
   AND u.is_private = 0
   AND u.noindex = 0
-  AND u.hide_from_logged_out = 0
+  AND u.hide_from_logged_out = 0`;
+
+const INDEXABLE_USERS_FROM_WHERE = `${INDEXABLE_USERS_BASE_FROM_WHERE}
   AND EXISTS (
     SELECT 1
     FROM posts p
@@ -1073,6 +1064,7 @@ export type SitemapShardEntityKind =
 
 interface SitemapShardLastmodRow {
   shard_page: number | string | null;
+  shard_count?: number | string | null;
   latest_lastmod?: string | null;
   latest_updated_at?: string | null;
   latest_created_at?: string | null;
@@ -1095,9 +1087,156 @@ export interface SitemapShardLastmodMaps {
   lists: Map<number, string>;
 }
 
+export interface SitemapIndexShardSummary extends SitemapIndexAggregateSummary {
+  shardLastmods: SitemapShardLastmodMaps;
+}
+
 export interface BuiltSitemapShardLastmodBatch {
   kinds: SitemapShardEntityKind[];
   statements: Array<ReturnType<AppEnv['Bindings']['DB']['prepare']>>;
+}
+
+function buildPostsShardAggregationStatement(
+  db: AppEnv['Bindings']['DB'],
+  pageSize: number,
+) {
+  return db
+    .prepare(
+      `WITH ranked_posts AS (
+         SELECT p.updated_at,
+                p.created_at,
+                ROW_NUMBER() OVER (ORDER BY p.created_at DESC, p.id DESC) AS row_num
+         ${INDEXABLE_POSTS_FROM_WHERE}
+       )
+       SELECT CAST((row_num - 1) / ? AS INTEGER) + 1 AS shard_page,
+              COUNT(*) AS shard_count,
+              MAX(updated_at) AS latest_updated_at,
+              MAX(created_at) AS latest_created_at
+       FROM ranked_posts
+       GROUP BY shard_page
+       ORDER BY shard_page ASC`,
+    )
+    .bind(pageSize);
+}
+
+function buildUsersShardAggregationStatement(
+  db: AppEnv['Bindings']['DB'],
+  pageSize: number,
+) {
+  return db
+    .prepare(
+      `WITH candidate_users AS MATERIALIZED (
+         SELECT u.id,
+                u.updated_at,
+                u.created_at,
+                (
+                  SELECT MAX(p.created_at)
+                  FROM posts p
+                  WHERE p.author_id = u.id AND p.visibility = 'public'
+                ) AS latest_post_at
+         ${INDEXABLE_USERS_BASE_FROM_WHERE}
+         ORDER BY u.created_at DESC, u.id DESC
+       ),
+       ranked_users AS (
+         SELECT updated_at,
+                created_at,
+                latest_post_at,
+                ROW_NUMBER() OVER (ORDER BY created_at DESC, id DESC) AS row_num
+         FROM candidate_users
+         WHERE latest_post_at IS NOT NULL
+       )
+       SELECT CAST((row_num - 1) / ? AS INTEGER) + 1 AS shard_page,
+              COUNT(*) AS shard_count,
+              MAX(updated_at) AS latest_updated_at,
+              MAX(created_at) AS latest_created_at,
+              MAX(latest_post_at) AS latest_post_at
+       FROM ranked_users
+       GROUP BY shard_page
+       ORDER BY shard_page ASC`,
+    )
+    .bind(pageSize);
+}
+
+function buildTopicsShardAggregationStatement(
+  db: AppEnv['Bindings']['DB'],
+  thresholds: TopicIndexabilityThresholds,
+  pageSize: number,
+) {
+  return db
+    .prepare(
+      `WITH ranked_topics AS (
+         SELECT ts.updated_at,
+                ROW_NUMBER() OVER (ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC) AS row_num
+         ${INDEXABLE_TOPICS_FROM_WHERE}
+       )
+       SELECT CAST((row_num - 1) / ? AS INTEGER) + 1 AS shard_page,
+              COUNT(*) AS shard_count,
+              MAX(updated_at) AS latest_lastmod
+       FROM ranked_topics
+       GROUP BY shard_page
+       ORDER BY shard_page ASC`,
+    )
+    .bind(...getIndexableTopicThresholdBindParams(thresholds), pageSize);
+}
+
+function buildStarterPacksShardAggregationStatement(
+  db: AppEnv['Bindings']['DB'],
+  pageSize: number,
+) {
+  return db
+    .prepare(
+      `WITH ranked_starter_packs AS (
+         SELECT sp.updated_at,
+                sp.created_at,
+                ROW_NUMBER() OVER (ORDER BY sp.updated_at DESC, sp.created_at DESC, sp.id DESC) AS row_num
+         ${INDEXABLE_STARTER_PACKS_FROM_WHERE}
+       )
+       SELECT CAST((row_num - 1) / ? AS INTEGER) + 1 AS shard_page,
+              COUNT(*) AS shard_count,
+              MAX(updated_at) AS latest_updated_at,
+              MAX(created_at) AS latest_created_at
+       FROM ranked_starter_packs
+       GROUP BY shard_page
+       ORDER BY shard_page ASC`,
+    )
+    .bind(pageSize);
+}
+
+function buildListsShardAggregationStatement(
+  db: AppEnv['Bindings']['DB'],
+  pageSize: number,
+) {
+  return db
+    .prepare(
+      `WITH ranked_lists AS (
+         SELECT ul.updated_at,
+                ul.created_at,
+                ROW_NUMBER() OVER (ORDER BY ul.updated_at DESC, ul.created_at DESC, ul.id DESC) AS row_num
+         ${INDEXABLE_CURATED_LISTS_FROM_WHERE}
+       )
+       SELECT CAST((row_num - 1) / ? AS INTEGER) + 1 AS shard_page,
+              COUNT(*) AS shard_count,
+              MAX(updated_at) AS latest_updated_at,
+              MAX(created_at) AS latest_created_at
+       FROM ranked_lists
+       GROUP BY shard_page
+       ORDER BY shard_page ASC`,
+    )
+    .bind(pageSize);
+}
+
+export function buildSitemapIndexShardStatements(
+  db: AppEnv['Bindings']['DB'],
+  thresholds: TopicIndexabilityThresholds = resolveTopicIndexabilityThresholds(),
+  pageSize = SITEMAP_PAGE_SIZE,
+) {
+  return [
+    buildPostsShardAggregationStatement(db, pageSize),
+    buildUsersShardAggregationStatement(db, pageSize),
+    buildTopicsShardAggregationStatement(db, thresholds, pageSize),
+    buildStarterPacksShardAggregationStatement(db, pageSize),
+    buildListsShardAggregationStatement(db, pageSize),
+  ] as const;
 }
 
 export function buildSitemapShardLastmodStatements(
@@ -1111,158 +1250,32 @@ export function buildSitemapShardLastmodStatements(
 
   if (pageCounts.postsPages > 1) {
     kinds.push('posts');
-    statements.push(
-      db
-        .prepare(
-          `WITH ranked_posts AS (
-             SELECT p.updated_at,
-                    p.created_at,
-                    ROW_NUMBER() OVER (ORDER BY p.created_at DESC, p.id DESC) AS row_num
-             ${INDEXABLE_POSTS_FROM_WHERE}
-           )
-           SELECT CAST((row_num - 1) / ? AS INTEGER) + 1 AS shard_page,
-                  MAX(updated_at) AS latest_updated_at,
-                  MAX(created_at) AS latest_created_at
-           FROM ranked_posts
-           GROUP BY shard_page
-           ORDER BY shard_page ASC`,
-        )
-        .bind(pageSize),
-    );
+    statements.push(buildPostsShardAggregationStatement(db, pageSize));
   }
 
   if (pageCounts.usersPages > 1) {
     kinds.push('users');
-    statements.push(
-      db
-        .prepare(
-          `WITH ranked_users AS (
-             SELECT u.id,
-                    u.updated_at,
-                    u.created_at,
-                    (
-                      SELECT MAX(p.created_at)
-                      FROM posts p
-                      WHERE p.author_id = u.id AND p.visibility = 'public'
-                    ) AS latest_post_at,
-                    ROW_NUMBER() OVER (ORDER BY u.created_at DESC, u.id DESC) AS row_num
-             ${INDEXABLE_USERS_FROM_WHERE}
-           )
-           SELECT CAST((row_num - 1) / ? AS INTEGER) + 1 AS shard_page,
-                  MAX(updated_at) AS latest_updated_at,
-                  MAX(created_at) AS latest_created_at,
-                  MAX(latest_post_at) AS latest_post_at
-           FROM ranked_users
-           GROUP BY shard_page
-           ORDER BY shard_page ASC`,
-        )
-        .bind(pageSize),
-    );
+    statements.push(buildUsersShardAggregationStatement(db, pageSize));
   }
 
   if (pageCounts.topicsPages > 1) {
     kinds.push('topics');
     statements.push(
-      db
-        .prepare(
-          `WITH ranked_topics AS (
-             SELECT ts.updated_at,
-                    ROW_NUMBER() OVER (ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC) AS row_num
-             ${INDEXABLE_TOPICS_FROM_WHERE}
-           )
-           SELECT CAST((row_num - 1) / ? AS INTEGER) + 1 AS shard_page,
-                  MAX(updated_at) AS latest_lastmod
-           FROM ranked_topics
-           GROUP BY shard_page
-           ORDER BY shard_page ASC`,
-        )
-        .bind(...getIndexableTopicThresholdBindParams(thresholds), pageSize),
+      buildTopicsShardAggregationStatement(db, thresholds, pageSize),
     );
   }
 
   if (pageCounts.starterPacksPages > 1) {
     kinds.push('starter-packs');
-    statements.push(
-      db
-        .prepare(
-          `WITH ranked_starter_packs AS (
-             SELECT sp.updated_at,
-                    sp.created_at,
-                    ROW_NUMBER() OVER (ORDER BY sp.updated_at DESC, sp.created_at DESC, sp.id DESC) AS row_num
-             ${INDEXABLE_STARTER_PACKS_FROM_WHERE}
-           )
-           SELECT CAST((row_num - 1) / ? AS INTEGER) + 1 AS shard_page,
-                  MAX(updated_at) AS latest_updated_at,
-                  MAX(created_at) AS latest_created_at
-           FROM ranked_starter_packs
-           GROUP BY shard_page
-           ORDER BY shard_page ASC`,
-        )
-        .bind(pageSize),
-    );
+    statements.push(buildStarterPacksShardAggregationStatement(db, pageSize));
   }
 
   if (pageCounts.listsPages > 1) {
     kinds.push('lists');
-    statements.push(
-      db
-        .prepare(
-          `WITH ranked_lists AS (
-             SELECT ul.updated_at,
-                    ul.created_at,
-                    ROW_NUMBER() OVER (ORDER BY ul.updated_at DESC, ul.created_at DESC, ul.id DESC) AS row_num
-             ${INDEXABLE_CURATED_LISTS_FROM_WHERE}
-           )
-           SELECT CAST((row_num - 1) / ? AS INTEGER) + 1 AS shard_page,
-                  MAX(updated_at) AS latest_updated_at,
-                  MAX(created_at) AS latest_created_at
-           FROM ranked_lists
-           GROUP BY shard_page
-           ORDER BY shard_page ASC`,
-        )
-        .bind(pageSize),
-    );
+    statements.push(buildListsShardAggregationStatement(db, pageSize));
   }
 
   return { kinds, statements };
-}
-
-function buildSitemapIndexAggregateStatements(
-  db: AppEnv['Bindings']['DB'],
-  thresholds: TopicIndexabilityThresholds = resolveTopicIndexabilityThresholds(),
-) {
-  return [
-    db.prepare(
-      `SELECT COUNT(*) AS total,
-              MAX(p.updated_at) AS latest_updated_at,
-              MAX(p.created_at) AS latest_created_at
-       ${INDEXABLE_POSTS_FROM_WHERE}`,
-    ),
-    db.prepare(
-      `SELECT COUNT(*) AS total,
-              MAX(u.updated_at) AS latest_updated_at,
-              MAX(u.created_at) AS latest_created_at
-       ${INDEXABLE_USERS_FROM_WHERE}`,
-    ),
-    db
-      .prepare(
-        `SELECT COUNT(*) AS total, MAX(ts.updated_at) AS latest_lastmod
-         ${INDEXABLE_TOPICS_FROM_WHERE}`,
-      )
-      .bind(...getIndexableTopicThresholdBindParams(thresholds)),
-    db.prepare(
-      `SELECT COUNT(*) AS total,
-              MAX(sp.updated_at) AS latest_updated_at,
-              MAX(sp.created_at) AS latest_created_at
-       ${INDEXABLE_STARTER_PACKS_FROM_WHERE}`,
-    ),
-    db.prepare(
-      `SELECT COUNT(*) AS total,
-              MAX(ul.updated_at) AS latest_updated_at,
-              MAX(ul.created_at) AS latest_created_at
-       ${INDEXABLE_CURATED_LISTS_FROM_WHERE}`,
-    ),
-  ] as const;
 }
 
 function buildSitemapStaticLastmodStatements(
@@ -1327,10 +1340,8 @@ function extractLastmodValue(
   );
 }
 
-function extractAggregateTotal(
-  row: { total?: number | string | null } | undefined,
-): number {
-  return Math.max(0, Number(row?.total ?? 0) || 0);
+function extractShardCount(value: number | string | null | undefined): number {
+  return Math.max(0, Number(value ?? 0) || 0);
 }
 
 function extractEntityLastmod(
@@ -1352,6 +1363,60 @@ function extractShardPageNumber(
   return page;
 }
 
+function extractShardRowLastmod(
+  kind: SitemapShardEntityKind,
+  row: SitemapShardLastmodRow,
+): string | null {
+  if (kind === 'topics') {
+    return normalizeIsoDate(row.latest_lastmod);
+  }
+  if (kind === 'users') {
+    return maxIsoDate(
+      extractEntityLastmod({
+        latest_updated_at: row.latest_updated_at ?? null,
+        latest_created_at: row.latest_created_at ?? null,
+      }),
+      normalizeIsoDate(row.latest_post_at),
+    );
+  }
+  return extractEntityLastmod({
+    latest_updated_at: row.latest_updated_at ?? null,
+    latest_created_at: row.latest_created_at ?? null,
+  });
+}
+
+function reduceEntityShardRows(
+  kind: SitemapShardEntityKind,
+  result: { results?: unknown[] } | undefined,
+): {
+  total: number;
+  entityLastmod: string | null;
+  shardLastmods: Map<number, string>;
+} {
+  const rows = (result?.results ?? []) as SitemapShardLastmodRow[];
+  const shardLastmods = new Map<number, string>();
+  let total = 0;
+  let entityLastmod: string | null = null;
+
+  for (const row of rows) {
+    const shardPage = extractShardPageNumber(row?.shard_page);
+    if (shardPage === null) {
+      continue;
+    }
+
+    total += extractShardCount(row?.shard_count);
+    const lastmod = extractShardRowLastmod(kind, row);
+    if (!lastmod) {
+      continue;
+    }
+
+    shardLastmods.set(shardPage, lastmod);
+    entityLastmod = maxIsoDate(entityLastmod, lastmod);
+  }
+
+  return { total, entityLastmod, shardLastmods };
+}
+
 export function reduceSitemapShardLastmodResults(
   kinds: ReadonlyArray<SitemapShardEntityKind>,
   results: ReadonlyArray<{ results?: unknown[] } | undefined>,
@@ -1366,93 +1431,49 @@ export function reduceSitemapShardLastmodResults(
 
   for (let i = 0; i < kinds.length; i += 1) {
     const kind = kinds[i];
-    const rows = (results[i]?.results ?? []) as SitemapShardLastmodRow[];
+    const { shardLastmods } = reduceEntityShardRows(kind, results[i]);
 
-    for (const row of rows) {
-      const shardPage = extractShardPageNumber(row?.shard_page);
-      if (shardPage === null) {
-        continue;
-      }
-
-      let lastmod: string | null = null;
-      if (kind === 'topics') {
-        lastmod = normalizeIsoDate(row.latest_lastmod);
-      } else if (kind === 'users') {
-        lastmod = maxIsoDate(
-          extractEntityLastmod({
-            latest_updated_at: row.latest_updated_at ?? null,
-            latest_created_at: row.latest_created_at ?? null,
-          }),
-          normalizeIsoDate(row.latest_post_at),
-        );
-      } else {
-        lastmod = extractEntityLastmod({
-          latest_updated_at: row.latest_updated_at ?? null,
-          latest_created_at: row.latest_created_at ?? null,
-        });
-      }
-
-      if (!lastmod) {
-        continue;
-      }
-
-      if (kind === 'posts') {
-        maps.posts.set(shardPage, lastmod);
-      } else if (kind === 'users') {
-        maps.users.set(shardPage, lastmod);
-      } else if (kind === 'topics') {
-        maps.topics.set(shardPage, lastmod);
-      } else if (kind === 'starter-packs') {
-        maps.starterPacks.set(shardPage, lastmod);
-      } else if (kind === 'lists') {
-        maps.lists.set(shardPage, lastmod);
-      }
+    if (kind === 'posts') {
+      maps.posts = shardLastmods;
+    } else if (kind === 'users') {
+      maps.users = shardLastmods;
+    } else if (kind === 'topics') {
+      maps.topics = shardLastmods;
+    } else if (kind === 'starter-packs') {
+      maps.starterPacks = shardLastmods;
+    } else if (kind === 'lists') {
+      maps.lists = shardLastmods;
     }
   }
 
   return maps;
 }
 
-function reduceSitemapIndexAggregateResults(
+export function reduceSitemapIndexShardResults(
   results: ReadonlyArray<{ results?: unknown[] } | undefined>,
-): SitemapIndexAggregateSummary {
+): SitemapIndexShardSummary {
   const [
-    postsAggregateResult,
-    usersAggregateResult,
-    topicsAggregateResult,
-    starterPacksAggregateResult,
-    listsAggregateResult,
+    postsShardResult,
+    usersShardResult,
+    topicsShardResult,
+    starterPacksShardResult,
+    listsShardResult,
   ] = results;
 
-  const postsRow = postsAggregateResult?.results?.[0] as
-    | SitemapEntityAggregateRow
-    | undefined;
-  const postsTotal = extractAggregateTotal(postsRow);
-  const postsLastmod = extractEntityLastmod(postsRow);
+  const posts = reduceEntityShardRows('posts', postsShardResult);
+  const users = reduceEntityShardRows('users', usersShardResult);
+  const topics = reduceEntityShardRows('topics', topicsShardResult);
+  const starterPacks = reduceEntityShardRows(
+    'starter-packs',
+    starterPacksShardResult,
+  );
+  const lists = reduceEntityShardRows('lists', listsShardResult);
 
-  const usersRow = usersAggregateResult?.results?.[0] as
-    | SitemapEntityAggregateRow
-    | undefined;
-  const usersTotal = extractAggregateTotal(usersRow);
-  const usersLastmod = maxIsoDate(extractEntityLastmod(usersRow), postsLastmod);
-
-  const topicsRow = topicsAggregateResult?.results?.[0] as
-    | SitemapTopicAggregateRow
-    | undefined;
-  const topicsTotal = extractAggregateTotal(topicsRow);
-  const topicsLastmod = normalizeIsoDate(topicsRow?.latest_lastmod);
-
-  const starterPacksRow = starterPacksAggregateResult?.results?.[0] as
-    | SitemapEntityAggregateRow
-    | undefined;
-  const starterPacksTotal = extractAggregateTotal(starterPacksRow);
-  const starterPacksLastmod = extractEntityLastmod(starterPacksRow);
-
-  const listsRow = listsAggregateResult?.results?.[0] as
-    | SitemapEntityAggregateRow
-    | undefined;
-  const listsTotal = extractAggregateTotal(listsRow);
-  const listsLastmod = extractEntityLastmod(listsRow);
+  const postsLastmod = posts.entityLastmod;
+  const usersLastmod = maxIsoDate(users.entityLastmod, postsLastmod);
+  const topicsLastmod = topics.entityLastmod;
+  const starterPacksLastmod = starterPacks.entityLastmod;
+  const listsLastmod = lists.entityLastmod;
 
   const latestTimestamp = maxIsoDate(
     postsLastmod,
@@ -1469,11 +1490,18 @@ function reduceSitemapIndexAggregateResults(
     starterPacksLastmod,
     listsLastmod,
     latestTimestamp,
-    postsTotal,
-    usersTotal,
-    topicsTotal,
-    starterPacksTotal,
-    listsTotal,
+    postsTotal: posts.total,
+    usersTotal: users.total,
+    topicsTotal: topics.total,
+    starterPacksTotal: starterPacks.total,
+    listsTotal: lists.total,
+    shardLastmods: {
+      posts: posts.shardLastmods,
+      users: users.shardLastmods,
+      topics: topics.shardLastmods,
+      starterPacks: starterPacks.shardLastmods,
+      lists: lists.shardLastmods,
+    },
   };
 }
 
@@ -1630,8 +1658,8 @@ seoRoutes.get('/sitemap.xml', async (c) => {
     });
 
     try {
-      const aggregateResults = await c.env.DB.batch([
-        ...buildSitemapIndexAggregateStatements(c.env.DB, topicThresholds),
+      const shardResults = await c.env.DB.batch([
+        ...buildSitemapIndexShardStatements(c.env.DB, topicThresholds),
       ]);
 
       const {
@@ -1646,33 +1674,14 @@ seoRoutes.get('/sitemap.xml', async (c) => {
         starterPacksLastmod,
         listsLastmod,
         latestTimestamp,
-      } = reduceSitemapIndexAggregateResults(aggregateResults);
+        shardLastmods,
+      } = reduceSitemapIndexShardResults(shardResults);
 
       const topicPages = Math.ceil(topicsTotal / SITEMAP_PAGE_SIZE);
       const starterPackPages = Math.ceil(starterPacksTotal / SITEMAP_PAGE_SIZE);
       const listPages = Math.ceil(listsTotal / SITEMAP_PAGE_SIZE);
       const userPages = Math.ceil(usersTotal / SITEMAP_PAGE_SIZE);
       const postPages = Math.ceil(postsTotal / SITEMAP_PAGE_SIZE);
-
-      const shardLastmodBatch = buildSitemapShardLastmodStatements(
-        c.env.DB,
-        {
-          postsPages: postPages,
-          usersPages: userPages,
-          topicsPages: topicPages,
-          starterPacksPages: starterPackPages,
-          listsPages: listPages,
-        },
-        topicThresholds,
-      );
-
-      const shardLastmods =
-        shardLastmodBatch.statements.length > 0
-          ? reduceSitemapShardLastmodResults(
-              shardLastmodBatch.kinds,
-              await c.env.DB.batch(shardLastmodBatch.statements),
-            )
-          : null;
 
       const indexEntries: SitemapIndexEntry[] = [
         {
@@ -1691,7 +1700,7 @@ seoRoutes.get('/sitemap.xml', async (c) => {
           for (let page = 1; page <= topicPages; page += 1) {
             indexEntries.push({
               loc: `${origin}/sitemap-topics-${page}.xml`,
-              lastmod: shardLastmods?.topics.get(page) ?? topicsLastmod,
+              lastmod: shardLastmods.topics.get(page) ?? topicsLastmod,
             });
           }
         }
@@ -1702,7 +1711,7 @@ seoRoutes.get('/sitemap.xml', async (c) => {
           indexEntries.push({
             loc: `${origin}/sitemap-starter-packs-${page}.xml`,
             lastmod:
-              shardLastmods?.starterPacks.get(page) ?? starterPacksLastmod,
+              shardLastmods.starterPacks.get(page) ?? starterPacksLastmod,
           });
         }
       }
@@ -1711,7 +1720,7 @@ seoRoutes.get('/sitemap.xml', async (c) => {
         for (let page = 1; page <= listPages; page += 1) {
           indexEntries.push({
             loc: `${origin}/sitemap-lists-${page}.xml`,
-            lastmod: shardLastmods?.lists.get(page) ?? listsLastmod,
+            lastmod: shardLastmods.lists.get(page) ?? listsLastmod,
           });
         }
       }
@@ -1720,7 +1729,10 @@ seoRoutes.get('/sitemap.xml', async (c) => {
         for (let page = 1; page <= userPages; page += 1) {
           indexEntries.push({
             loc: `${origin}/sitemap-users-${page}.xml`,
-            lastmod: shardLastmods?.users.get(page) ?? usersLastmod,
+            lastmod:
+              userPages > 1
+                ? (shardLastmods.users.get(page) ?? usersLastmod)
+                : usersLastmod,
           });
         }
       }
@@ -1729,7 +1741,7 @@ seoRoutes.get('/sitemap.xml', async (c) => {
         for (let page = 1; page <= postPages; page += 1) {
           indexEntries.push({
             loc: `${origin}/sitemap-posts-${page}.xml`,
-            lastmod: shardLastmods?.posts.get(page) ?? postsLastmod,
+            lastmod: shardLastmods.posts.get(page) ?? postsLastmod,
           });
         }
       }

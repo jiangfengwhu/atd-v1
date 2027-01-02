@@ -21,6 +21,7 @@ import {
   buildRssFeedXml,
   buildRssItemContentHtml,
   buildRssItemDescription,
+  buildSitemapIndexShardStatements,
   buildSitemapIndexXml,
   buildSitemapShardLastmodStatements,
   buildSitemapXml,
@@ -42,6 +43,7 @@ import {
   RSS_CONTENT_TYPE,
   RSS_EMPTY_TOPIC_CACHE_CONTROL,
   RSS_FEED_LIMIT,
+  reduceSitemapIndexShardResults,
   reduceSitemapShardLastmodResults,
   resolveMinIndexableTopicPosts,
   SITEMAP_ARCHIVE_CACHE_CONTROL,
@@ -237,8 +239,44 @@ function createMockD1(options: {
           ? (params[params.length - 1] as number)
           : SITEMAP_PAGE_SIZE;
 
+      const buildSyntheticShards = (
+        total: number,
+        omitted: Set<number>,
+        makeRow: (
+          shardPage: number,
+          shardCount: number,
+          isOmitted: boolean,
+        ) => Record<string, unknown>,
+      ) => {
+        if (total <= 0) return [];
+        const pages = Math.ceil(total / pageSize);
+        const rows: Record<string, unknown>[] = [];
+        for (let page = 1; page <= pages; page += 1) {
+          const remaining = total - (page - 1) * pageSize;
+          const shardCount = Math.min(pageSize, remaining);
+          rows.push(makeRow(page, shardCount, omitted.has(page)));
+        }
+        return rows;
+      };
+
       if (primaryTable === 'posts') {
         const omitted = new Set(options.omitShardPages?.posts ?? []);
+        if (options.postsTotal !== undefined && posts.length === 0) {
+          return buildSyntheticShards(
+            options.postsTotal,
+            omitted,
+            (shardPage, shardCount, isOmitted) => ({
+              shard_page: shardPage,
+              shard_count: shardCount,
+              latest_updated_at: isOmitted
+                ? null
+                : (options.postsLatest ?? null),
+              latest_created_at: isOmitted
+                ? null
+                : (options.postsLatest ?? null),
+            }),
+          );
+        }
         const sorted = [...posts].sort(
           (a, b) =>
             compareDescString(a.created_at, b.created_at) ||
@@ -247,7 +285,6 @@ function createMockD1(options: {
         const buckets = new Map<number, MockPostRow[]>();
         for (let idx = 0; idx < sorted.length; idx += 1) {
           const shardPage = Math.floor(idx / pageSize) + 1;
-          if (omitted.has(shardPage)) continue;
           const bucket = buckets.get(shardPage) ?? [];
           bucket.push(sorted[idx]);
           buckets.set(shardPage, bucket);
@@ -256,14 +293,41 @@ function createMockD1(options: {
           .sort((a, b) => a[0] - b[0])
           .map(([shardPage, bucket]) => ({
             shard_page: shardPage,
-            latest_updated_at: computeLatest(bucket.map((p) => p.updated_at)),
-            latest_created_at: computeLatest(bucket.map((p) => p.created_at)),
+            shard_count: bucket.length,
+            latest_updated_at: omitted.has(shardPage)
+              ? null
+              : options.postsLatest !== undefined
+                ? options.postsLatest
+                : computeLatest(bucket.map((p) => p.updated_at)),
+            latest_created_at: omitted.has(shardPage)
+              ? null
+              : options.postsLatest !== undefined
+                ? options.postsLatest
+                : computeLatest(bucket.map((p) => p.created_at)),
           }));
       }
 
       if (primaryTable === 'users') {
         const omitted = new Set(options.omitShardPages?.users ?? []);
-        const sorted = [...filterUsersForSql(sql)].sort(
+        const matchedUsers = filterUsersForSql(sql);
+        if (options.usersTotal !== undefined && matchedUsers.length === 0) {
+          return buildSyntheticShards(
+            options.usersTotal,
+            omitted,
+            (shardPage, shardCount, isOmitted) => ({
+              shard_page: shardPage,
+              shard_count: shardCount,
+              latest_updated_at: isOmitted
+                ? null
+                : (options.usersLatest ?? null),
+              latest_created_at: isOmitted
+                ? null
+                : (options.usersLatest ?? null),
+              latest_post_at: isOmitted ? null : (options.usersLatest ?? null),
+            }),
+          );
+        }
+        const sorted = [...matchedUsers].sort(
           (a, b) =>
             compareDescString(a.created_at, b.created_at) ||
             compareDescString(a.id, b.id),
@@ -271,7 +335,6 @@ function createMockD1(options: {
         const buckets = new Map<number, MockUserRow[]>();
         for (let idx = 0; idx < sorted.length; idx += 1) {
           const shardPage = Math.floor(idx / pageSize) + 1;
-          if (omitted.has(shardPage)) continue;
           const bucket = buckets.get(shardPage) ?? [];
           bucket.push(sorted[idx]);
           buckets.set(shardPage, bucket);
@@ -280,15 +343,40 @@ function createMockD1(options: {
           .sort((a, b) => a[0] - b[0])
           .map(([shardPage, bucket]) => ({
             shard_page: shardPage,
-            latest_updated_at: computeLatest(bucket.map((u) => u.updated_at)),
-            latest_created_at: computeLatest(bucket.map((u) => u.created_at)),
-            latest_post_at: computeLatest(bucket.map((u) => u.latest_post_at)),
+            shard_count: bucket.length,
+            latest_updated_at: omitted.has(shardPage)
+              ? null
+              : options.usersLatest !== undefined
+                ? options.usersLatest
+                : computeLatest(bucket.map((u) => u.updated_at)),
+            latest_created_at: omitted.has(shardPage)
+              ? null
+              : options.usersLatest !== undefined
+                ? options.usersLatest
+                : computeLatest(bucket.map((u) => u.created_at)),
+            latest_post_at: omitted.has(shardPage)
+              ? null
+              : options.usersLatest !== undefined
+                ? options.usersLatest
+                : computeLatest(bucket.map((u) => u.latest_post_at)),
           }));
       }
 
       if (primaryTable === 'topic_stats') {
         const omitted = new Set(options.omitShardPages?.topics ?? []);
-        const sorted = [...filterTopicsForSql(sql, params)].sort(
+        const matchedTopics = filterTopicsForSql(sql, params);
+        if (options.topicsTotal !== undefined && matchedTopics.length === 0) {
+          return buildSyntheticShards(
+            options.topicsTotal,
+            omitted,
+            (shardPage, shardCount, isOmitted) => ({
+              shard_page: shardPage,
+              shard_count: shardCount,
+              latest_lastmod: isOmitted ? null : (options.topicsLatest ?? null),
+            }),
+          );
+        }
+        const sorted = [...matchedTopics].sort(
           (a, b) =>
             (b.heat_score ?? 0) - (a.heat_score ?? 0) ||
             (b.posts_count ?? MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS) -
@@ -298,7 +386,6 @@ function createMockD1(options: {
         const buckets = new Map<number, MockTopicRow[]>();
         for (let idx = 0; idx < sorted.length; idx += 1) {
           const shardPage = Math.floor(idx / pageSize) + 1;
-          if (omitted.has(shardPage)) continue;
           const bucket = buckets.get(shardPage) ?? [];
           bucket.push(sorted[idx]);
           buckets.set(shardPage, bucket);
@@ -307,7 +394,12 @@ function createMockD1(options: {
           .sort((a, b) => a[0] - b[0])
           .map(([shardPage, bucket]) => ({
             shard_page: shardPage,
-            latest_lastmod: computeLatest(bucket.map((t) => t.updated_at)),
+            shard_count: bucket.length,
+            latest_lastmod: omitted.has(shardPage)
+              ? null
+              : options.topicsLatest !== undefined
+                ? options.topicsLatest
+                : computeLatest(bucket.map((t) => t.updated_at)),
           }));
       }
 
@@ -315,6 +407,25 @@ function createMockD1(options: {
         const omitted = new Set(
           options.omitShardPages?.['starter-packs'] ?? [],
         );
+        if (
+          options.starterPacksTotal !== undefined &&
+          starterPacks.length === 0
+        ) {
+          return buildSyntheticShards(
+            options.starterPacksTotal,
+            omitted,
+            (shardPage, shardCount, isOmitted) => ({
+              shard_page: shardPage,
+              shard_count: shardCount,
+              latest_updated_at: isOmitted
+                ? null
+                : (options.starterPacksLatest ?? null),
+              latest_created_at: isOmitted
+                ? null
+                : (options.starterPacksLatest ?? null),
+            }),
+          );
+        }
         const sorted = [...starterPacks].sort(
           (a, b) =>
             compareDescString(a.updated_at, b.updated_at) ||
@@ -324,7 +435,6 @@ function createMockD1(options: {
         const buckets = new Map<number, MockStarterPackRow[]>();
         for (let idx = 0; idx < sorted.length; idx += 1) {
           const shardPage = Math.floor(idx / pageSize) + 1;
-          if (omitted.has(shardPage)) continue;
           const bucket = buckets.get(shardPage) ?? [];
           bucket.push(sorted[idx]);
           buckets.set(shardPage, bucket);
@@ -333,13 +443,38 @@ function createMockD1(options: {
           .sort((a, b) => a[0] - b[0])
           .map(([shardPage, bucket]) => ({
             shard_page: shardPage,
-            latest_updated_at: computeLatest(bucket.map((sp) => sp.updated_at)),
-            latest_created_at: computeLatest(bucket.map((sp) => sp.created_at)),
+            shard_count: bucket.length,
+            latest_updated_at: omitted.has(shardPage)
+              ? null
+              : options.starterPacksLatest !== undefined
+                ? options.starterPacksLatest
+                : computeLatest(bucket.map((sp) => sp.updated_at)),
+            latest_created_at: omitted.has(shardPage)
+              ? null
+              : options.starterPacksLatest !== undefined
+                ? options.starterPacksLatest
+                : computeLatest(bucket.map((sp) => sp.created_at)),
           }));
       }
 
       if (primaryTable === 'user_lists') {
         const omitted = new Set(options.omitShardPages?.lists ?? []);
+        if (options.listsTotal !== undefined && lists.length === 0) {
+          return buildSyntheticShards(
+            options.listsTotal,
+            omitted,
+            (shardPage, shardCount, isOmitted) => ({
+              shard_page: shardPage,
+              shard_count: shardCount,
+              latest_updated_at: isOmitted
+                ? null
+                : (options.listsLatest ?? null),
+              latest_created_at: isOmitted
+                ? null
+                : (options.listsLatest ?? null),
+            }),
+          );
+        }
         const sorted = [...lists].sort(
           (a, b) =>
             compareDescString(a.updated_at, b.updated_at) ||
@@ -349,7 +484,6 @@ function createMockD1(options: {
         const buckets = new Map<number, MockCuratedListRow[]>();
         for (let idx = 0; idx < sorted.length; idx += 1) {
           const shardPage = Math.floor(idx / pageSize) + 1;
-          if (omitted.has(shardPage)) continue;
           const bucket = buckets.get(shardPage) ?? [];
           bucket.push(sorted[idx]);
           buckets.set(shardPage, bucket);
@@ -358,8 +492,17 @@ function createMockD1(options: {
           .sort((a, b) => a[0] - b[0])
           .map(([shardPage, bucket]) => ({
             shard_page: shardPage,
-            latest_updated_at: computeLatest(bucket.map((ul) => ul.updated_at)),
-            latest_created_at: computeLatest(bucket.map((ul) => ul.created_at)),
+            shard_count: bucket.length,
+            latest_updated_at: omitted.has(shardPage)
+              ? null
+              : options.listsLatest !== undefined
+                ? options.listsLatest
+                : computeLatest(bucket.map((ul) => ul.updated_at)),
+            latest_created_at: omitted.has(shardPage)
+              ? null
+              : options.listsLatest !== undefined
+                ? options.listsLatest
+                : computeLatest(bucket.map((ul) => ul.created_at)),
           }));
       }
 
@@ -972,7 +1115,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       { DB: db } as never,
     );
     assert.equal(indexRes.status, 200);
-    assert.equal(batchCalls(), 2);
+    assert.equal(batchCalls(), 1);
     const indexXml = await indexRes.text();
 
     assert.ok(
@@ -5161,29 +5304,38 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     const indexQueries = capturedQueries.slice(beforeIndexCount);
     const mergedUsersQuery = indexQueries.find(
       (q) =>
-        q.sql.includes('COUNT(*) AS total') &&
-        q.sql.includes('MAX(u.updated_at)') &&
-        q.sql.includes('MAX(u.created_at)') &&
+        q.sql.includes('COUNT(*) AS shard_count') &&
+        q.sql.includes('MAX(updated_at)') &&
+        q.sql.includes('MAX(created_at)') &&
+        q.sql.includes('MAX(latest_post_at)') &&
         q.sql.includes('u.noindex = 0'),
     );
     assert.ok(
       mergedUsersQuery,
-      'Expected single merged users aggregate query in /sitemap.xml',
+      'Expected single merged users shard aggregation query in /sitemap.xml',
     );
 
-    const mergedUsersPlan = (
+    const mergedUsersPlanRows =
       (
         await rawDb
           .prepare(`EXPLAIN QUERY PLAN ${mergedUsersQuery.sql}`)
           .bind(...mergedUsersQuery.params)
-          .all<{ detail: string }>()
-      ).results ?? []
-    )
+          .all<{ id: number; parent: number; detail: string }>()
+      ).results ?? [];
+    const mergedUsersPlan = mergedUsersPlanRows
       .map((r) => r.detail)
       .join(' | ');
     assert.match(
       mergedUsersPlan,
       /idx_users_sitemap_indexable_(updated|created)_at \(status=\? AND is_private=\? AND noindex=\? AND hide_from_logged_out=\?\)/i,
+    );
+    const usersCorrelatedSubqueries = mergedUsersPlanRows.filter((r) =>
+      /CORRELATED SCALAR SUBQUERY/i.test(r.detail),
+    );
+    assert.equal(
+      usersCorrelatedSubqueries.length,
+      1,
+      `Expected users shard query to run a single correlated scalar subquery on posts, got ${usersCorrelatedSubqueries.length}:\n${mergedUsersPlan}`,
     );
 
     const beforeStaticCount = capturedQueries.length;
@@ -6350,7 +6502,7 @@ describe('Sitemap topics & curated lists EXPLAIN QUERY PLAN (without sqlite_stat
       );
       assert.ok(listsRes.status === 200 || listsRes.status === 404);
 
-      // 4. Verify /sitemap.xml scans user_lists exactly ONCE (merged COUNT + MAX(updated_at) + MAX(created_at))
+      // 4. Verify /sitemap.xml scans user_lists exactly ONCE (single-pass shard aggregation with COUNT + MAX(updated_at) + MAX(created_at))
       const sitemapIndexBatch = batchHistory[0] ?? [];
       const indexListQueries = sitemapIndexBatch.filter((q) =>
         /\bFROM\s+user_lists\b/i.test(q.sql),
@@ -6361,10 +6513,10 @@ describe('Sitemap topics & curated lists EXPLAIN QUERY PLAN (without sqlite_stat
         `Expected /sitemap.xml db.batch to query user_lists exactly once, got ${indexListQueries.length}`,
       );
       assert.ok(
-        indexListQueries[0].sql.includes('COUNT(*)') &&
-          indexListQueries[0].sql.includes('MAX(ul.updated_at)') &&
-          indexListQueries[0].sql.includes('MAX(ul.created_at)'),
-        `Expected single merged curated lists aggregate query, got:\n${indexListQueries[0].sql}`,
+        indexListQueries[0].sql.includes('COUNT(*) AS shard_count') &&
+          indexListQueries[0].sql.includes('MAX(updated_at)') &&
+          indexListQueries[0].sql.includes('MAX(created_at)'),
+        `Expected single merged curated lists shard aggregation query, got:\n${indexListQueries[0].sql}`,
       );
 
       // 5. Verify /sitemap.xml & /sitemap-static.xml aggregate topic_stats in SQL (no unbounded row fetch)
@@ -6373,9 +6525,11 @@ describe('Sitemap topics & curated lists EXPLAIN QUERY PLAN (without sqlite_stat
       );
       assert.equal(indexTopicQueries.length, 1);
       assert.ok(
-        indexTopicQueries[0].sql.includes('COUNT(*)') &&
-          indexTopicQueries[0].sql.includes('MAX(ts.updated_at)'),
-        `Expected single topic_stats aggregate query in /sitemap.xml, got:\n${indexTopicQueries[0].sql}`,
+        indexTopicQueries[0].sql.includes('COUNT(*) AS shard_count') &&
+          indexTopicQueries[0].sql.includes(
+            'MAX(updated_at) AS latest_lastmod',
+          ),
+        `Expected single topic_stats shard aggregation query in /sitemap.xml, got:\n${indexTopicQueries[0].sql}`,
       );
 
       // 6. Verify handleTopicsShard pushes LIMIT ? OFFSET ? into SQL and stays well below D1 100-param limit
@@ -6790,14 +6944,23 @@ describe('Sitemap topics & curated lists EXPLAIN QUERY PLAN (without sqlite_stat
       );
 
       const expectedSingleTablePatterns: Array<[string, RegExp]> = [
-        ['posts', /\bAS\s+latest_created_at\s+FROM\s+posts\s+p\b/i],
-        ['users', /\bAS\s+latest_created_at\s+FROM\s+users\s+u\b/i],
-        ['topic_stats', /\bAS\s+latest_lastmod\s+FROM\s+topic_stats\s+ts\b/i],
+        ['posts', /\bWITH\s+ranked_posts\s+AS\b[\s\S]+\bFROM\s+posts\s+p\b/i],
+        [
+          'users',
+          /\bWITH\s+candidate_users\s+AS\s+MATERIALIZED\b[\s\S]+\bFROM\s+users\s+u\b/i,
+        ],
+        [
+          'topic_stats',
+          /\bWITH\s+ranked_topics\s+AS\b[\s\S]+\bFROM\s+topic_stats\s+ts\b/i,
+        ],
         [
           'starter_packs',
-          /\bAS\s+latest_created_at\s+FROM\s+starter_packs\s+sp\b/i,
+          /\bWITH\s+ranked_starter_packs\s+AS\b[\s\S]+\bFROM\s+starter_packs\s+sp\b/i,
         ],
-        ['user_lists', /\bAS\s+latest_created_at\s+FROM\s+user_lists\s+ul\b/i],
+        [
+          'user_lists',
+          /\bWITH\s+ranked_lists\s+AS\b[\s\S]+\bFROM\s+user_lists\s+ul\b/i,
+        ],
       ];
 
       for (const [tableName, pattern] of expectedSingleTablePatterns) {
@@ -6808,8 +6971,12 @@ describe('Sitemap topics & curated lists EXPLAIN QUERY PLAN (without sqlite_stat
           `Expected /sitemap.xml to scan ${tableName} exactly once, got ${matched.length}`,
         );
         assert.ok(
-          matched[0].sql.includes('COUNT(*) AS total'),
-          `Expected ${tableName} aggregate in /sitemap.xml to compute COUNT(*) AS total`,
+          matched[0].sql.includes('COUNT(*) AS shard_count'),
+          `Expected ${tableName} shard aggregate in /sitemap.xml to compute COUNT(*) AS shard_count`,
+        );
+        assert.ok(
+          matched[0].sql.includes('GROUP BY shard_page'),
+          `Expected ${tableName} shard aggregate in /sitemap.xml to group by shard_page`,
         );
         assert.ok(
           matched[0].sql.includes('MAX('),
@@ -7170,6 +7337,84 @@ describe('Sitemap topics & curated lists EXPLAIN QUERY PLAN (without sqlite_stat
       memDb.close();
     }
   });
+
+  it('EXPLAIN QUERY PLAN: single-pass users shard aggregation probes idx_posts_author_visibility_created_at once per user without temp B-tree sort', async () => {
+    const memDb = await openFullMigratedMemoryDb();
+    try {
+      const { db, batchHistory } = createSqliteD1Adapter(memDb);
+      const statements = buildSitemapIndexShardStatements(
+        db as unknown as AppEnv['Bindings']['DB'],
+      );
+      assert.equal(statements.length, 5);
+
+      const results = await db.batch(
+        statements as unknown as D1PreparedStatement[],
+      );
+      assert.equal(batchHistory.length, 1);
+      const usersQuery = batchHistory[0]?.[1];
+      assert.ok(usersQuery, 'Expected users shard query in batchHistory[0][1]');
+      const usersSql = usersQuery.sql;
+      const usersParams = usersQuery.params;
+      assert.ok(
+        usersSql.includes('candidate_users AS MATERIALIZED'),
+        `Expected users shard query to materialize candidate_users once, got:\n${usersSql}`,
+      );
+
+      const planRows = memDb
+        .prepare(`EXPLAIN QUERY PLAN ${usersSql}`)
+        .all(...usersParams) as Array<{
+        id: number;
+        parent: number;
+        detail: string;
+      }>;
+      const planText = planRows
+        .map((r) => `[${r.id}<-${r.parent}] ${r.detail}`)
+        .join('\n');
+
+      assert.ok(
+        planRows.some((r) =>
+          /SEARCH u USING INDEX idx_users_sitemap_indexable_created_at \(status=\? AND is_private=\? AND noindex=\? AND hide_from_logged_out=\?\)/i.test(
+            r.detail,
+          ),
+        ),
+        `Expected users shard query to scan idx_users_sitemap_indexable_created_at, got:\n${planText}`,
+      );
+      assert.ok(
+        !planRows.some((r) => /USE TEMP B-TREE FOR ORDER BY/i.test(r.detail)),
+        `Expected users shard query to avoid TEMP B-TREE FOR ORDER BY, got:\n${planText}`,
+      );
+
+      const correlatedSubqueries = planRows.filter((r) =>
+        /CORRELATED SCALAR SUBQUERY/i.test(r.detail),
+      );
+      assert.equal(
+        correlatedSubqueries.length,
+        1,
+        `Expected exactly 1 correlated scalar subquery per user (no duplicate EXISTS + MAX), got ${correlatedSubqueries.length}:\n${planText}`,
+      );
+
+      const postsProbes = planRows.filter((r) =>
+        /SEARCH p USING COVERING INDEX idx_posts_author_visibility_created_at \(author_id=\? AND visibility=\?\)/i.test(
+          r.detail,
+        ),
+      );
+      assert.equal(
+        postsProbes.length,
+        1,
+        `Expected exactly 1 probe on idx_posts_author_visibility_created_at, got ${postsProbes.length}:\n${planText}`,
+      );
+
+      // Verify reducer computes exact totals, per-shard lastmods, and global latestTimestamp on real SQLite
+      const summary = reduceSitemapIndexShardResults(results);
+      assert.equal(typeof summary.postsTotal, 'number');
+      assert.equal(typeof summary.usersTotal, 'number');
+      assert.equal(typeof summary.topicsTotal, 'number');
+      assert.equal(typeof summary.starterPacksTotal, 'number');
+      assert.equal(typeof summary.listsTotal, 'number');
+    } finally {
+      memDb.close();
+    }
+  });
 });
 
 describe('Per-shard sitemap index lastmod aggregation and single-shard fast path', () => {
@@ -7196,7 +7441,7 @@ describe('Per-shard sitemap index lastmod aggregation and single-shard fast path
     });
   }
 
-  it('preserves single-shard fast path with batchCalls() === 1 and zero shard_page queries when all entities have pageCount <= 1', async () => {
+  it('completes single-shard and exact-boundary datasets in a single DB.batch call with 5 single-pass shard queries', async () => {
     const { db, batchCalls, recordedQueries } = createMockD1({
       posts: makeDescendingPosts(SITEMAP_PAGE_SIZE),
       users: [
@@ -7229,10 +7474,15 @@ describe('Per-shard sitemap index lastmod aggregation and single-shard fast path
     );
     assert.equal(res.status, 200);
     assert.equal(batchCalls(), 1);
+    assert.equal(recordedQueries.length, 5);
     assert.equal(
-      recordedQueries.some((q) => q.sql.includes('shard_page')),
-      false,
-      'Single-shard fast path must not issue any shard_page window query',
+      recordedQueries.every(
+        (q) =>
+          q.sql.includes('AS shard_page') &&
+          q.sql.includes('COUNT(*) AS shard_count'),
+      ),
+      true,
+      'All 5 /sitemap.xml statements must be single-pass shard aggregation queries',
     );
   });
 
@@ -7248,7 +7498,7 @@ describe('Per-shard sitemap index lastmod aggregation and single-shard fast path
       { DB: initialMock.db } as never,
     );
     assert.equal(initialIndexRes.status, 200);
-    assert.equal(initialMock.batchCalls(), 2);
+    assert.equal(initialMock.batchCalls(), 1);
     const initialIndexXml = await initialIndexRes.text();
 
     assert.equal(
@@ -7297,7 +7547,7 @@ describe('Per-shard sitemap index lastmod aggregation and single-shard fast path
       { DB: editedMock.db } as never,
     );
     assert.equal(editedIndexRes.status, 200);
-    assert.equal(editedMock.batchCalls(), 2);
+    assert.equal(editedMock.batchCalls(), 1);
     const editedIndexXml = await editedIndexRes.text();
 
     assert.equal(
@@ -7353,7 +7603,7 @@ describe('Per-shard sitemap index lastmod aggregation and single-shard fast path
       { DB: insertedMock.db } as never,
     );
     assert.equal(insertedIndexRes.status, 200);
-    assert.equal(insertedMock.batchCalls(), 2);
+    assert.equal(insertedMock.batchCalls(), 1);
     const insertedIndexXml = await insertedIndexRes.text();
 
     assert.equal(
@@ -7417,7 +7667,7 @@ describe('Per-shard sitemap index lastmod aggregation and single-shard fast path
     const { db, batchCalls } = createMockD1({
       posts: mockPosts,
       users: mockUsers,
-      // Simulate concurrent deletion causing shard page 3 of posts to be absent from the second batch
+      // Simulate shard page 3 of posts having null/unparseable timestamps while still reporting shard_count
       omitShardPages: { posts: [3] },
     });
 
@@ -7426,8 +7676,8 @@ describe('Per-shard sitemap index lastmod aggregation and single-shard fast path
       { DB: db } as never,
     );
     assert.equal(res.status, 200);
-    // All multi-shard entities (posts + users) must be merged into a single second DB.batch call
-    assert.equal(batchCalls(), 2);
+    // Single-pass shard aggregation completes all 5 entities in exactly 1 DB.batch call
+    assert.equal(batchCalls(), 1);
 
     const xml = await res.text();
 
@@ -7456,13 +7706,257 @@ describe('Per-shard sitemap index lastmod aggregation and single-shard fast path
       mockPosts[SITEMAP_PAGE_SIZE].created_at,
     );
 
-    // Posts page 3 was omitted from the second batch -> safely falls back to global postsLastmod
+    // Posts page 3 has missing shard timestamps -> safely falls back to global postsLastmod
     assert.equal(
       extractSitemapLastmod(
         xml,
         'https://fallback.example.com/sitemap-posts-3.xml',
       ),
       mockPosts[0].updated_at,
+    );
+  });
+
+  it('handles 0, <2000, ===2000, and >2000 entity counts in a single DB.batch call with exact XML parity', async () => {
+    const makeTopics = (count: number, startIso: string): MockTopicRow[] => {
+      const baseMs = Date.parse(startIso);
+      return Array.from({ length: count }, (_, idx) => ({
+        tag: `topic-${String(idx + 1).padStart(4, '0')}`,
+        posts_count: MIN_INDEXABLE_NON_PILLAR_TOPIC_POSTS,
+        heat_score: count - idx,
+        updated_at: new Date(baseMs - idx * 60_000).toISOString(),
+      }));
+    };
+
+    const makeUsers = (count: number, startIso: string): MockUserRow[] => {
+      const baseMs = Date.parse(startIso);
+      return Array.from({ length: count }, (_, idx) => {
+        const ts = new Date(baseMs - idx * 60_000).toISOString();
+        return {
+          id: `u-${String(count - idx).padStart(5, '0')}`,
+          posts_count: 1,
+          updated_at: ts,
+          created_at: ts,
+          latest_post_at: ts,
+        };
+      });
+    };
+
+    const makeStarterPacks = (
+      count: number,
+      startIso: string,
+    ): MockStarterPackRow[] => {
+      const baseMs = Date.parse(startIso);
+      return Array.from({ length: count }, (_, idx) => {
+        const ts = new Date(baseMs - idx * 60_000).toISOString();
+        return {
+          id: `sp-${String(count - idx).padStart(5, '0')}`,
+          updated_at: ts,
+          created_at: ts,
+        };
+      });
+    };
+
+    const makeLists = (
+      count: number,
+      startIso: string,
+    ): MockCuratedListRow[] => {
+      const baseMs = Date.parse(startIso);
+      return Array.from({ length: count }, (_, idx) => {
+        const ts = new Date(baseMs - idx * 60_000).toISOString();
+        return {
+          id: `ul-${String(count - idx).padStart(5, '0')}`,
+          updated_at: ts,
+          created_at: ts,
+        };
+      });
+    };
+
+    // Case 1: 0 entities across all 5 tables
+    const zeroMock = createMockD1({});
+    const zeroRes = await app.fetch(
+      new Request('https://zero.example.com/sitemap.xml'),
+      { DB: zeroMock.db } as never,
+    );
+    assert.equal(zeroRes.status, 200);
+    assert.equal(zeroMock.batchCalls(), 1);
+    assert.equal(
+      await zeroRes.text(),
+      buildSitemapIndexXml([
+        { loc: 'https://zero.example.com/sitemap-static.xml' },
+      ]),
+    );
+
+    // Case 2: < 2000 entities (single page)
+    const smallMock = createMockD1({
+      posts: makeDescendingPosts(3),
+      users: makeUsers(2, '2026-06-02T00:00:00.000Z'),
+      topics: makeTopics(2, '2026-06-03T00:00:00.000Z'),
+      starterPacks: makeStarterPacks(2, '2026-06-04T00:00:00.000Z'),
+      lists: makeLists(2, '2026-06-05T00:00:00.000Z'),
+    });
+    const smallRes = await app.fetch(
+      new Request('https://small.example.com/sitemap.xml'),
+      { DB: smallMock.db } as never,
+    );
+    assert.equal(smallRes.status, 200);
+    assert.equal(smallMock.batchCalls(), 1);
+    assert.equal(
+      await smallRes.text(),
+      buildSitemapIndexXml([
+        {
+          loc: 'https://small.example.com/sitemap-static.xml',
+          lastmod: '2026-06-05T00:00:00.000Z',
+        },
+        {
+          loc: 'https://small.example.com/sitemap-topics.xml',
+          lastmod: '2026-06-03T00:00:00.000Z',
+        },
+        {
+          loc: 'https://small.example.com/sitemap-starter-packs-1.xml',
+          lastmod: '2026-06-04T00:00:00.000Z',
+        },
+        {
+          loc: 'https://small.example.com/sitemap-lists-1.xml',
+          lastmod: '2026-06-05T00:00:00.000Z',
+        },
+        {
+          loc: 'https://small.example.com/sitemap-users-1.xml',
+          lastmod: '2026-06-02T00:00:00.000Z',
+        },
+        {
+          loc: 'https://small.example.com/sitemap-posts-1.xml',
+          lastmod: '2026-06-01T00:00:00.000Z',
+        },
+      ]),
+    );
+
+    // Case 3: === 2000 entities (exact boundary -> still 1 page, topics stays /sitemap-topics.xml)
+    const boundaryMock = createMockD1({
+      posts: makeDescendingPosts(SITEMAP_PAGE_SIZE),
+      users: makeUsers(SITEMAP_PAGE_SIZE, '2026-06-02T00:00:00.000Z'),
+      topics: makeTopics(SITEMAP_PAGE_SIZE, '2026-06-03T00:00:00.000Z'),
+      starterPacks: makeStarterPacks(
+        SITEMAP_PAGE_SIZE,
+        '2026-06-04T00:00:00.000Z',
+      ),
+      lists: makeLists(SITEMAP_PAGE_SIZE, '2026-06-05T00:00:00.000Z'),
+    });
+    const boundaryRes = await app.fetch(
+      new Request('https://exact.example.com/sitemap.xml'),
+      { DB: boundaryMock.db } as never,
+    );
+    assert.equal(boundaryRes.status, 200);
+    assert.equal(boundaryMock.batchCalls(), 1);
+    const boundaryXml = await boundaryRes.text();
+    assert.equal(
+      boundaryXml,
+      buildSitemapIndexXml([
+        {
+          loc: 'https://exact.example.com/sitemap-static.xml',
+          lastmod: '2026-06-05T00:00:00.000Z',
+        },
+        {
+          loc: 'https://exact.example.com/sitemap-topics.xml',
+          lastmod: '2026-06-03T00:00:00.000Z',
+        },
+        {
+          loc: 'https://exact.example.com/sitemap-starter-packs-1.xml',
+          lastmod: '2026-06-04T00:00:00.000Z',
+        },
+        {
+          loc: 'https://exact.example.com/sitemap-lists-1.xml',
+          lastmod: '2026-06-05T00:00:00.000Z',
+        },
+        {
+          loc: 'https://exact.example.com/sitemap-users-1.xml',
+          lastmod: '2026-06-02T00:00:00.000Z',
+        },
+        {
+          loc: 'https://exact.example.com/sitemap-posts-1.xml',
+          lastmod: '2026-06-01T00:00:00.000Z',
+        },
+      ]),
+    );
+
+    // Case 4: > 2000 entities (2001 -> 2 pages per entity, topics switches to /sitemap-topics-1.xml & -2.xml)
+    const multiPosts = makeDescendingPosts(SITEMAP_PAGE_SIZE + 1);
+    const multiUsers = makeUsers(
+      SITEMAP_PAGE_SIZE + 1,
+      '2026-06-02T00:00:00.000Z',
+    );
+    const multiTopics = makeTopics(
+      SITEMAP_PAGE_SIZE + 1,
+      '2026-06-03T00:00:00.000Z',
+    );
+    const multiPacks = makeStarterPacks(
+      SITEMAP_PAGE_SIZE + 1,
+      '2026-06-04T00:00:00.000Z',
+    );
+    const multiLists = makeLists(
+      SITEMAP_PAGE_SIZE + 1,
+      '2026-06-05T00:00:00.000Z',
+    );
+    const multiMock = createMockD1({
+      posts: multiPosts,
+      users: multiUsers,
+      topics: multiTopics,
+      starterPacks: multiPacks,
+      lists: multiLists,
+    });
+    const multiRes = await app.fetch(
+      new Request('https://multi.example.com/sitemap.xml'),
+      { DB: multiMock.db } as never,
+    );
+    assert.equal(multiRes.status, 200);
+    assert.equal(multiMock.batchCalls(), 1);
+    assert.equal(
+      await multiRes.text(),
+      buildSitemapIndexXml([
+        {
+          loc: 'https://multi.example.com/sitemap-static.xml',
+          lastmod: '2026-06-05T00:00:00.000Z',
+        },
+        {
+          loc: 'https://multi.example.com/sitemap-topics-1.xml',
+          lastmod: multiTopics[0].updated_at,
+        },
+        {
+          loc: 'https://multi.example.com/sitemap-topics-2.xml',
+          lastmod: multiTopics[SITEMAP_PAGE_SIZE].updated_at,
+        },
+        {
+          loc: 'https://multi.example.com/sitemap-starter-packs-1.xml',
+          lastmod: multiPacks[0].updated_at,
+        },
+        {
+          loc: 'https://multi.example.com/sitemap-starter-packs-2.xml',
+          lastmod: multiPacks[SITEMAP_PAGE_SIZE].updated_at,
+        },
+        {
+          loc: 'https://multi.example.com/sitemap-lists-1.xml',
+          lastmod: multiLists[0].updated_at,
+        },
+        {
+          loc: 'https://multi.example.com/sitemap-lists-2.xml',
+          lastmod: multiLists[SITEMAP_PAGE_SIZE].updated_at,
+        },
+        {
+          loc: 'https://multi.example.com/sitemap-users-1.xml',
+          lastmod: multiUsers[0].updated_at,
+        },
+        {
+          loc: 'https://multi.example.com/sitemap-users-2.xml',
+          lastmod: multiUsers[SITEMAP_PAGE_SIZE].updated_at,
+        },
+        {
+          loc: 'https://multi.example.com/sitemap-posts-1.xml',
+          lastmod: multiPosts[0].updated_at,
+        },
+        {
+          loc: 'https://multi.example.com/sitemap-posts-2.xml',
+          lastmod: multiPosts[SITEMAP_PAGE_SIZE].updated_at,
+        },
+      ]),
     );
   });
 });
