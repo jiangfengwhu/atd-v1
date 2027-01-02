@@ -350,6 +350,113 @@ export type SearchResultsAction =
       userId: string;
     };
 
+function updateSearchPostsLists(
+  state: SearchResultsState,
+  activeTab: SearchTab,
+  transform: (posts: PostItem[]) => PostItem[],
+): SearchResultsState {
+  const nextAllPosts = state.allData
+    ? transform(state.allData.sections.posts.items)
+    : null;
+  const allChanged = Boolean(
+    state.allData &&
+      nextAllPosts &&
+      nextAllPosts !== state.allData.sections.posts.items,
+  );
+  const nextSinglePosts =
+    activeTab === 'posts'
+      ? transform(state.singleItems as PostItem[])
+      : state.singleItems;
+  const singleChanged = nextSinglePosts !== state.singleItems;
+  if (!allChanged && !singleChanged) {
+    return state;
+  }
+  return {
+    ...state,
+    allData:
+      allChanged && state.allData && nextAllPosts
+        ? {
+            ...state.allData,
+            sections: {
+              ...state.allData.sections,
+              posts: {
+                ...state.allData.sections.posts,
+                items: nextAllPosts,
+              },
+            },
+          }
+        : state.allData,
+    singleItems: nextSinglePosts,
+  };
+}
+
+function removeSearchPostsFromLists(
+  state: SearchResultsState,
+  activeTab: SearchTab,
+  filterPosts: (posts: PostItem[]) => PostItem[],
+): SearchResultsState {
+  const prevAllPosts = state.allData?.sections.posts.items ?? null;
+  const nextAllPosts = prevAllPosts ? filterPosts(prevAllPosts) : null;
+  const allRemoved =
+    prevAllPosts && nextAllPosts
+      ? prevAllPosts.length - nextAllPosts.length
+      : 0;
+
+  const prevSinglePosts =
+    activeTab === 'posts' ? (state.singleItems as PostItem[]) : null;
+  const nextSinglePosts = prevSinglePosts ? filterPosts(prevSinglePosts) : null;
+  const singleRemoved =
+    prevSinglePosts && nextSinglePosts
+      ? prevSinglePosts.length - nextSinglePosts.length
+      : 0;
+
+  if (allRemoved === 0 && singleRemoved === 0) {
+    return state;
+  }
+
+  const activeRemoved = activeTab === 'posts' ? singleRemoved : allRemoved;
+  const nextScopedCounts =
+    activeRemoved > 0 && state.scopedCounts.counts.posts !== undefined
+      ? {
+          ...state.scopedCounts,
+          counts: {
+            ...state.scopedCounts.counts,
+            posts: Math.max(0, state.scopedCounts.counts.posts - activeRemoved),
+          },
+        }
+      : state.scopedCounts;
+
+  return {
+    ...state,
+    allData:
+      allRemoved > 0 && state.allData && nextAllPosts
+        ? {
+            ...state.allData,
+            sections: {
+              ...state.allData.sections,
+              posts: {
+                ...state.allData.sections.posts,
+                items: nextAllPosts,
+                total: Math.max(
+                  0,
+                  state.allData.sections.posts.total - allRemoved,
+                ),
+              },
+            },
+          }
+        : state.allData,
+    singleItems:
+      singleRemoved > 0 && nextSinglePosts
+        ? nextSinglePosts
+        : state.singleItems,
+    singleTotal:
+      singleRemoved > 0
+        ? Math.max(0, state.singleTotal - singleRemoved)
+        : state.singleTotal,
+    scopedCounts: nextScopedCounts,
+  };
+}
+
 export function searchResultsReducer(
   state: SearchResultsState,
   action: SearchResultsAction,
@@ -486,281 +593,39 @@ export function searchResultsReducer(
             : state.singleItems,
       };
 
-    case 'PATCH_POST': {
-      const nextAllPosts = state.allData
-        ? patchPostInList(
-            state.allData.sections.posts.items,
-            action.postId,
-            action.patch,
-          )
-        : null;
-      const allChanged = Boolean(
-        state.allData &&
-          nextAllPosts &&
-          nextAllPosts !== state.allData.sections.posts.items,
+    case 'PATCH_POST':
+      return updateSearchPostsLists(state, action.activeTab, (posts) =>
+        patchPostInList(posts, action.postId, action.patch),
       );
-      const nextSinglePosts =
-        action.activeTab === 'posts'
-          ? patchPostInList(
-              state.singleItems as PostItem[],
-              action.postId,
-              action.patch,
-            )
-          : state.singleItems;
-      const singleChanged = nextSinglePosts !== state.singleItems;
-      if (!allChanged && !singleChanged) {
-        return state;
-      }
-      return {
-        ...state,
-        allData:
-          allChanged && state.allData && nextAllPosts
-            ? {
-                ...state.allData,
-                sections: {
-                  ...state.allData.sections,
-                  posts: {
-                    ...state.allData.sections.posts,
-                    items: nextAllPosts,
-                  },
-                },
-              }
-            : state.allData,
-        singleItems: nextSinglePosts,
-      };
-    }
 
-    case 'APPLY_POST_SYNC': {
-      const nextAllPosts = state.allData
-        ? applyPostSyncToList(
-            state.allData.sections.posts.items,
-            action.postId,
-            action.patch,
-            action.pinContext,
-          )
-        : null;
-      const allChanged = Boolean(
-        state.allData &&
-          nextAllPosts &&
-          nextAllPosts !== state.allData.sections.posts.items,
+    case 'APPLY_POST_SYNC':
+      return updateSearchPostsLists(state, action.activeTab, (posts) =>
+        applyPostSyncToList(
+          posts,
+          action.postId,
+          action.patch,
+          action.pinContext,
+        ),
       );
-      const nextSinglePosts =
-        action.activeTab === 'posts'
-          ? applyPostSyncToList(
-              state.singleItems as PostItem[],
-              action.postId,
-              action.patch,
-              action.pinContext,
-            )
-          : state.singleItems;
-      const singleChanged = nextSinglePosts !== state.singleItems;
-      if (!allChanged && !singleChanged) {
-        return state;
-      }
-      return {
-        ...state,
-        allData:
-          allChanged && state.allData && nextAllPosts
-            ? {
-                ...state.allData,
-                sections: {
-                  ...state.allData.sections,
-                  posts: {
-                    ...state.allData.sections.posts,
-                    items: nextAllPosts,
-                  },
-                },
-              }
-            : state.allData,
-        singleItems: nextSinglePosts,
-      };
-    }
 
-    case 'APPLY_THREAD_MUTE': {
-      const nextAllPosts = state.allData
-        ? applyThreadMuteStateToPosts(
-            state.allData.sections.posts.items,
-            action.rootPostId,
-            action.isThreadMuted,
-          )
-        : null;
-      const allChanged = Boolean(
-        state.allData &&
-          nextAllPosts &&
-          nextAllPosts !== state.allData.sections.posts.items,
+    case 'APPLY_THREAD_MUTE':
+      return updateSearchPostsLists(state, action.activeTab, (posts) =>
+        applyThreadMuteStateToPosts(
+          posts,
+          action.rootPostId,
+          action.isThreadMuted,
+        ),
       );
-      const nextSinglePosts =
-        action.activeTab === 'posts'
-          ? applyThreadMuteStateToPosts(
-              state.singleItems as PostItem[],
-              action.rootPostId,
-              action.isThreadMuted,
-            )
-          : state.singleItems;
-      const singleChanged = nextSinglePosts !== state.singleItems;
-      if (!allChanged && !singleChanged) {
-        return state;
-      }
-      return {
-        ...state,
-        allData:
-          allChanged && state.allData && nextAllPosts
-            ? {
-                ...state.allData,
-                sections: {
-                  ...state.allData.sections,
-                  posts: {
-                    ...state.allData.sections.posts,
-                    items: nextAllPosts,
-                  },
-                },
-              }
-            : state.allData,
-        singleItems: nextSinglePosts,
-      };
-    }
 
-    case 'REMOVE_POST': {
-      const prevAllPosts = state.allData?.sections.posts.items ?? null;
-      const nextAllPosts = prevAllPosts
-        ? prevAllPosts.filter((post) => post.id !== action.postId)
-        : null;
-      const allRemoved =
-        prevAllPosts && nextAllPosts
-          ? prevAllPosts.length - nextAllPosts.length
-          : 0;
+    case 'REMOVE_POST':
+      return removeSearchPostsFromLists(state, action.activeTab, (posts) =>
+        posts.filter((post) => post.id !== action.postId),
+      );
 
-      const prevSinglePosts =
-        action.activeTab === 'posts' ? (state.singleItems as PostItem[]) : null;
-      const nextSinglePosts = prevSinglePosts
-        ? prevSinglePosts.filter((post) => post.id !== action.postId)
-        : null;
-      const singleRemoved =
-        prevSinglePosts && nextSinglePosts
-          ? prevSinglePosts.length - nextSinglePosts.length
-          : 0;
-
-      if (allRemoved === 0 && singleRemoved === 0) {
-        return state;
-      }
-
-      const activeRemoved =
-        action.activeTab === 'posts' ? singleRemoved : allRemoved;
-      const nextScopedCounts =
-        activeRemoved > 0 && state.scopedCounts.counts.posts !== undefined
-          ? {
-              ...state.scopedCounts,
-              counts: {
-                ...state.scopedCounts.counts,
-                posts: Math.max(
-                  0,
-                  state.scopedCounts.counts.posts - activeRemoved,
-                ),
-              },
-            }
-          : state.scopedCounts;
-
-      return {
-        ...state,
-        allData:
-          allRemoved > 0 && state.allData && nextAllPosts
-            ? {
-                ...state.allData,
-                sections: {
-                  ...state.allData.sections,
-                  posts: {
-                    ...state.allData.sections.posts,
-                    items: nextAllPosts,
-                    total: Math.max(
-                      0,
-                      state.allData.sections.posts.total - allRemoved,
-                    ),
-                  },
-                },
-              }
-            : state.allData,
-        singleItems:
-          singleRemoved > 0 && nextSinglePosts
-            ? nextSinglePosts
-            : state.singleItems,
-        singleTotal:
-          singleRemoved > 0
-            ? Math.max(0, state.singleTotal - singleRemoved)
-            : state.singleTotal,
-        scopedCounts: nextScopedCounts,
-      };
-    }
-
-    case 'REMOVE_POSTS_BY_SAFETY_USER': {
-      const prevAllPosts = state.allData?.sections.posts.items ?? null;
-      const nextAllPosts = prevAllPosts
-        ? filterPostsExcludingSafetyUser(prevAllPosts, action.userId)
-        : null;
-      const allRemoved =
-        prevAllPosts && nextAllPosts
-          ? prevAllPosts.length - nextAllPosts.length
-          : 0;
-
-      const prevSinglePosts =
-        action.activeTab === 'posts' ? (state.singleItems as PostItem[]) : null;
-      const nextSinglePosts = prevSinglePosts
-        ? filterPostsExcludingSafetyUser(prevSinglePosts, action.userId)
-        : null;
-      const singleRemoved =
-        prevSinglePosts && nextSinglePosts
-          ? prevSinglePosts.length - nextSinglePosts.length
-          : 0;
-
-      if (allRemoved === 0 && singleRemoved === 0) {
-        return state;
-      }
-
-      const activeRemoved =
-        action.activeTab === 'posts' ? singleRemoved : allRemoved;
-      const nextScopedCounts =
-        activeRemoved > 0 && state.scopedCounts.counts.posts !== undefined
-          ? {
-              ...state.scopedCounts,
-              counts: {
-                ...state.scopedCounts.counts,
-                posts: Math.max(
-                  0,
-                  state.scopedCounts.counts.posts - activeRemoved,
-                ),
-              },
-            }
-          : state.scopedCounts;
-
-      return {
-        ...state,
-        allData:
-          allRemoved > 0 && state.allData && nextAllPosts
-            ? {
-                ...state.allData,
-                sections: {
-                  ...state.allData.sections,
-                  posts: {
-                    ...state.allData.sections.posts,
-                    items: nextAllPosts,
-                    total: Math.max(
-                      0,
-                      state.allData.sections.posts.total - allRemoved,
-                    ),
-                  },
-                },
-              }
-            : state.allData,
-        singleItems:
-          singleRemoved > 0 && nextSinglePosts
-            ? nextSinglePosts
-            : state.singleItems,
-        singleTotal:
-          singleRemoved > 0
-            ? Math.max(0, state.singleTotal - singleRemoved)
-            : state.singleTotal,
-        scopedCounts: nextScopedCounts,
-      };
-    }
+    case 'REMOVE_POSTS_BY_SAFETY_USER':
+      return removeSearchPostsFromLists(state, action.activeTab, (posts) =>
+        filterPostsExcludingSafetyUser(posts, action.userId),
+      );
   }
 }
 
