@@ -12,6 +12,7 @@ import {
 } from '@/components/NotificationsView';
 import { PostCard } from '@/components/PostCard';
 import {
+  buildSingleEntitySearchParams,
   SearchAllPostsSection,
   SearchAllSectionHeader,
   SearchListCard,
@@ -1439,5 +1440,112 @@ describe('SearchResultsView PostCard reuse & local/cross-view interaction sync',
     );
     assert.equal(afterDelete.singleTotal, 1);
     assert.equal(afterDelete.scopedCounts.counts.posts, 1);
+  });
+
+  it('buildSingleEntitySearchParams includes post-only filters and sort only on posts tab and preserves offset', () => {
+    const fullCriteria = {
+      query: '  react  ',
+      authorFilter: 'alice',
+      sinceFilter: '2026-01-01',
+      untilFilter: '2026-12-31',
+      langFilter: 'zh',
+      hasFilter: 'image',
+      excludeFilter: 'spam',
+      mentionsFilter: 'bob',
+      domainFilter: 'example.com',
+      sort: 'hot' as const,
+    };
+
+    assert.deepEqual(buildSingleEntitySearchParams('posts', fullCriteria, 0), {
+      type: 'posts',
+      q: 'react',
+      author: 'alice',
+      since: '2026-01-01',
+      until: '2026-12-31',
+      lang: 'zh',
+      has: 'image',
+      exclude: 'spam',
+      mentions: 'bob',
+      domain: 'example.com',
+      sort: 'hot',
+      limit: 20,
+      offset: 0,
+    });
+
+    assert.deepEqual(buildSingleEntitySearchParams('posts', fullCriteria, 40), {
+      type: 'posts',
+      q: 'react',
+      author: 'alice',
+      since: '2026-01-01',
+      until: '2026-12-31',
+      lang: 'zh',
+      has: 'image',
+      exclude: 'spam',
+      mentions: 'bob',
+      domain: 'example.com',
+      sort: 'hot',
+      limit: 20,
+      offset: 40,
+    });
+
+    for (const nonPostTab of [
+      'users',
+      'topics',
+      'lists',
+      'starter_packs',
+    ] as const) {
+      assert.deepEqual(
+        buildSingleEntitySearchParams(nonPostTab, fullCriteria, 20),
+        {
+          type: nonPostTab,
+          q: 'react',
+          author: undefined,
+          since: undefined,
+          until: undefined,
+          lang: undefined,
+          has: undefined,
+          exclude: undefined,
+          mentions: undefined,
+          domain: undefined,
+          sort: undefined,
+          limit: 20,
+          offset: 20,
+        },
+      );
+    }
+
+    assert.deepEqual(
+      buildSingleEntitySearchParams(
+        'posts',
+        {
+          query: '   ',
+          authorFilter: '',
+          sinceFilter: '',
+          untilFilter: '',
+          langFilter: '',
+          hasFilter: '',
+          excludeFilter: '',
+          mentionsFilter: '',
+          domainFilter: '',
+          sort: 'latest',
+        },
+        0,
+      ),
+      {
+        type: 'posts',
+        q: undefined,
+        author: undefined,
+        since: undefined,
+        until: undefined,
+        lang: undefined,
+        has: undefined,
+        exclude: undefined,
+        mentions: undefined,
+        domain: undefined,
+        sort: 'latest',
+        limit: 20,
+        offset: 0,
+      },
+    );
   });
 });
