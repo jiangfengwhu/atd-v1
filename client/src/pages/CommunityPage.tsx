@@ -24,6 +24,8 @@ import {
   BookmarkCheck,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Clock,
   Compass,
@@ -162,8 +164,14 @@ import {
 import {
   buildFallbackPinnedTabsFromLists,
   buildOptimisticMovedHomeTabs,
+  computeHorizontalOverflowState,
+  computeHorizontalScrollDelta,
   findActiveHomePinnedTab,
+  findActiveSavedSearchId,
   findHomePinnedTabByTarget,
+  type HorizontalOverflowState,
+  isHomePinnedTabsFallbackState,
+  isLocalFallbackHomePinnedTabId,
   removeHomePinnedTabByTarget,
   syncListsWithHomePinnedTabs,
 } from '@/lib/homePinnedTabs';
@@ -1222,6 +1230,9 @@ export function CommunityPage() {
   const [homePinnedTabsLoaded, setHomePinnedTabsLoaded] = React.useState(false);
   const [homePinnedTabsLoading, setHomePinnedTabsLoading] =
     React.useState(false);
+  const [homePinnedTabsError, setHomePinnedTabsError] = React.useState<
+    string | null
+  >(null);
   const [pinningHomeTabKey, setPinningHomeTabKey] = React.useState<
     string | null
   >(null);
@@ -1238,12 +1249,14 @@ export function CommunityPage() {
       setHomePinnedTabs([]);
       setHomePinnedTabsLoaded(false);
       setHomePinnedTabsLoading(false);
+      setHomePinnedTabsError(null);
       return;
     }
     const hydrationSeq = userHydrationSeqRef.current;
     const reqSeq = ++homePinnedTabsReqSeqRef.current;
     homePinnedTabsInFlightUserIdRef.current = targetUserId;
     setHomePinnedTabsLoading(true);
+    setHomePinnedTabsError(null);
     try {
       const res = await listHomePinnedTabs();
       if (
@@ -1257,6 +1270,7 @@ export function CommunityPage() {
       homePinnedTabsLoadedUserIdRef.current = targetUserId;
       setHomePinnedTabs(res.tabs);
       setHomePinnedTabsLoaded(true);
+      setHomePinnedTabsError(null);
       setUserLists((prev) => syncListsWithHomePinnedTabs(prev, res.tabs));
       setSubscribedLists((prev) =>
         syncListsWithHomePinnedTabs(prev, res.tabs, { isSubscription: true }),
@@ -1276,8 +1290,19 @@ export function CommunityPage() {
           showToast('该置顶信息流已失效，已返回默认动态流', 'info');
         }
       }
-    } catch {
-      // Ignore transient home pinned tabs fetch errors
+    } catch (err) {
+      if (
+        hydrationSeq !== userHydrationSeqRef.current ||
+        reqSeq !== homePinnedTabsReqSeqRef.current ||
+        userRef.current?.id !== targetUserId
+      ) {
+        return;
+      }
+      setHomePinnedTabsError(
+        err instanceof ApiError
+          ? err.message
+          : '无法同步首页置顶标签，请稍后重试。',
+      );
     } finally {
       if (reqSeq === homePinnedTabsReqSeqRef.current) {
         homePinnedTabsInFlightUserIdRef.current = null;
@@ -1374,6 +1399,15 @@ export function CommunityPage() {
     return buildFallbackPinnedTabsFromLists(userLists, subscribedLists);
   }, [homePinnedTabsLoaded, homePinnedTabs, userLists, subscribedLists]);
 
+  const isHomePinnedTabsFallback = React.useMemo(
+    () =>
+      isHomePinnedTabsFallbackState({
+        loaded: homePinnedTabsLoaded,
+        tabs: effectiveHomePinnedTabs,
+      }),
+    [homePinnedTabsLoaded, effectiveHomePinnedTabs],
+  );
+
   const activeExclusiveListsCount = React.useMemo(
     () =>
       userLists.filter((item) => item.isExclusive && item.membersCount > 0)
@@ -1385,6 +1419,76 @@ export function CommunityPage() {
   const pinnedTabRefs = React.useRef<Record<string, HTMLButtonElement | null>>(
     {},
   );
+  const feedNavTabsRef = React.useRef<HTMLElement | null>(null);
+  const [feedTabsOverflow, setFeedTabsOverflow] =
+    React.useState<HorizontalOverflowState>({
+      canScrollLeft: false,
+      canScrollRight: false,
+    });
+
+  const updateFeedTabsOverflow = React.useCallback(() => {
+    const navEl = feedNavTabsRef.current;
+    if (!navEl) return;
+    const next = computeHorizontalOverflowState({
+      scrollLeft: navEl.scrollLeft,
+      scrollWidth: navEl.scrollWidth,
+      clientWidth: navEl.clientWidth,
+    });
+    setFeedTabsOverflow((prev) =>
+      prev.canScrollLeft === next.canScrollLeft &&
+      prev.canScrollRight === next.canScrollRight
+        ? prev
+        : next,
+    );
+  }, []);
+
+  const handleScrollFeedNavTabs = React.useCallback((direction: -1 | 1) => {
+    const navEl = feedNavTabsRef.current;
+    if (!navEl) return;
+    navEl.scrollBy({
+      left: computeHorizontalScrollDelta(navEl.clientWidth, direction),
+      behavior: isReduceMotionEnabled() ? 'auto' : 'smooth',
+    });
+  }, []);
+
+  React.useEffect(() => {
+    const navEl = feedNavTabsRef.current;
+    if (!navEl) return;
+    const handleScroll = () => updateFeedTabsOverflow();
+    navEl.addEventListener('scroll', handleScroll, { passive: true });
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        updateFeedTabsOverflow();
+      });
+      resizeObserver.observe(navEl);
+    }
+    window.addEventListener('resize', handleScroll);
+    const rafId = window.requestAnimationFrame(() => {
+      updateFeedTabsOverflow();
+    });
+    updateFeedTabsOverflow();
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      navEl.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('resize', handleScroll);
+      resizeObserver?.disconnect();
+    };
+  }, [updateFeedTabsOverflow]);
+
+  React.useEffect(() => {
+    if (activeNav !== 'feed') return;
+    if (effectiveHomePinnedTabs.length === 0) {
+      updateFeedTabsOverflow();
+      return;
+    }
+    const rafId = window.requestAnimationFrame(() => {
+      updateFeedTabsOverflow();
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [activeNav, effectiveHomePinnedTabs, updateFeedTabsOverflow]);
 
   const handleTogglePinList = React.useCallback(
     async (item: UserListItem) => {
@@ -1495,6 +1599,7 @@ export function CommunityPage() {
         setHomePinnedTabs([]);
         setHomePinnedTabsLoaded(false);
         setHomePinnedTabsLoading(false);
+        setHomePinnedTabsError(null);
         savedSearchesStore.reset();
         return;
       }
@@ -1595,6 +1700,7 @@ export function CommunityPage() {
           setHomePinnedTabs([]);
           setHomePinnedTabsLoaded(false);
           setHomePinnedTabsLoading(false);
+          setHomePinnedTabsError(null);
           savedSearchesStore.reset();
         }
       }
@@ -1625,6 +1731,7 @@ export function CommunityPage() {
       setHomePinnedTabs([]);
       setHomePinnedTabsLoaded(false);
       setHomePinnedTabsLoading(false);
+      setHomePinnedTabsError(null);
       savedSearchesStore.reset();
       setAuthLoaded(true);
     }
@@ -3027,6 +3134,7 @@ export function CommunityPage() {
       setHomePinnedTabs([]);
       setHomePinnedTabsLoaded(false);
       setHomePinnedTabsLoading(false);
+      setHomePinnedTabsError(null);
       savedSearchesStore.reset();
       showToast('登录状态已过期，请重新登录');
       setPendingAction(null);
@@ -3779,16 +3887,23 @@ export function CommunityPage() {
     if (!activeHomePinnedTab) return;
     const activeTabEl = pinnedTabRefs.current[activeHomePinnedTab.id];
     activeTabEl?.scrollIntoView({
-      behavior: 'smooth',
+      behavior: isReduceMotionEnabled() ? 'auto' : 'smooth',
       inline: 'nearest',
       block: 'nearest',
     });
-  }, [activeHomePinnedTab]);
+    const rafId = window.requestAnimationFrame(() => {
+      updateFeedTabsOverflow();
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [activeHomePinnedTab, updateFeedTabsOverflow]);
 
   const syncFromHomePinnedTabsResponse = React.useCallback(
     (tabs: HomePinnedTabItem[]) => {
       setHomePinnedTabs(tabs);
       setHomePinnedTabsLoaded(true);
+      setHomePinnedTabsError(null);
       setUserLists((prev) => syncListsWithHomePinnedTabs(prev, tabs));
       setSubscribedLists((prev) =>
         syncListsWithHomePinnedTabs(prev, tabs, { isSubscription: true }),
@@ -4010,6 +4125,9 @@ export function CommunityPage() {
 
   const handleUnpinHomePinnedTab = React.useCallback(
     async (tab: HomePinnedTabItem) => {
+      if (isLocalFallbackHomePinnedTabId(tab.id) || !homePinnedTabsLoaded) {
+        return;
+      }
       const key = getHomePinnedTabTargetKey(tab.targetType, tab.targetId);
       if (pinningHomeTabKey) return;
       setPinningHomeTabKey(key);
@@ -4026,13 +4144,27 @@ export function CommunityPage() {
         setPinningHomeTabKey((prev) => (prev === key ? null : prev));
       }
     },
-    [pinningHomeTabKey, showToast, syncFromHomePinnedTabsResponse],
+    [
+      homePinnedTabsLoaded,
+      pinningHomeTabKey,
+      showToast,
+      syncFromHomePinnedTabsResponse,
+    ],
   );
 
   const handleMoveHomePinnedTab = React.useCallback(
     async (tabId: string, delta: -1 | 1) => {
-      if (reorderingHomeTabs) return;
+      if (
+        reorderingHomeTabs ||
+        isLocalFallbackHomePinnedTabId(tabId) ||
+        !homePinnedTabsLoaded
+      ) {
+        return;
+      }
       const prevTabs = homePinnedTabsRef.current;
+      if (prevTabs.some((item) => isLocalFallbackHomePinnedTabId(item.id))) {
+        return;
+      }
       const nextTabs = buildOptimisticMovedHomeTabs(prevTabs, tabId, delta);
       if (
         nextTabs.length === prevTabs.length &&
@@ -4055,7 +4187,12 @@ export function CommunityPage() {
         setReorderingHomeTabs(false);
       }
     },
-    [reorderingHomeTabs, showToast, syncFromHomePinnedTabsResponse],
+    [
+      homePinnedTabsLoaded,
+      reorderingHomeTabs,
+      showToast,
+      syncFromHomePinnedTabsResponse,
+    ],
   );
 
   const matchedSavedSearch = React.useSyncExternalStore(
@@ -4068,6 +4205,23 @@ export function CommunityPage() {
           null)
         : null,
     () => null,
+  );
+
+  const activeSavedSearchId = React.useMemo(
+    () =>
+      findActiveSavedSearchId(savedSearchesItems, {
+        activeListId,
+        activeTag,
+        hasCurrentSearchCriteria,
+        currentSearchKey,
+      }),
+    [
+      savedSearchesItems,
+      activeListId,
+      activeTag,
+      hasCurrentSearchCriteria,
+      currentSearchKey,
+    ],
   );
 
   const saveSearchCriteria = React.useCallback(
@@ -5488,6 +5642,7 @@ export function CommunityPage() {
       setHomePinnedTabs([]);
       setHomePinnedTabsLoaded(false);
       setHomePinnedTabsLoading(false);
+      setHomePinnedTabsError(null);
       savedSearchesStore.reset();
     }
     const shouldClearActiveList =
@@ -6643,124 +6798,171 @@ export function CommunityPage() {
                       className="sticky top-mobile-top-bar z-20 w-full bg-canvas/95 pt-3 pb-2.5 backdrop-blur-md md:top-0 md:pt-5"
                     >
                       <div className="flex items-center gap-2">
-                        <nav
-                          aria-label="动态流排序"
-                          data-testid="feed-nav-tabs"
-                          className={cn(
-                            'min-w-0 flex-1 rounded-2xl border border-line-subtle bg-surface p-1 shadow-card',
-                            effectiveHomePinnedTabs.length > 0
-                              ? 'scrollbar-none flex items-center gap-1 overflow-x-auto scroll-smooth'
-                              : 'scrollbar-none flex items-center gap-1 overflow-x-auto scroll-smooth sm:grid sm:grid-cols-3',
+                        <div className="relative min-w-0 flex-1">
+                          {feedTabsOverflow.canScrollLeft && (
+                            <>
+                              <div
+                                aria-hidden="true"
+                                data-testid="feed-nav-tabs-fade-left"
+                                className="pointer-events-none absolute inset-y-[1px] left-[1px] z-[1] w-10 rounded-l-2xl bg-gradient-to-r from-surface via-surface/90 to-transparent sm:w-12"
+                              />
+                              <button
+                                type="button"
+                                data-testid="feed-nav-tabs-scroll-left"
+                                aria-label="向左翻页查看置顶标签"
+                                onClick={() => handleScrollFeedNavTabs(-1)}
+                                className="absolute left-1.5 top-1/2 z-[2] hidden h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full border border-line-subtle bg-surface/95 text-ink-secondary shadow-sm backdrop-blur-sm transition hover:border-line-strong hover:bg-surface-subtle hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:inline-flex"
+                              >
+                                <ChevronLeft
+                                  className="h-4 w-4"
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            </>
                           )}
-                        >
-                          {FEED_SORT_LINKS.map(
-                            ({ sort: sortKey, label, icon: Icon }) => {
-                              const isActive =
+                          <nav
+                            ref={feedNavTabsRef}
+                            aria-label="动态流排序"
+                            data-testid="feed-nav-tabs"
+                            className={cn(
+                              'w-full rounded-2xl border border-line-subtle bg-surface p-1 shadow-card',
+                              effectiveHomePinnedTabs.length > 0
+                                ? 'scrollbar-none flex items-center gap-1 overflow-x-auto scroll-smooth'
+                                : 'scrollbar-none flex items-center gap-1 overflow-x-auto scroll-smooth sm:grid sm:grid-cols-3',
+                            )}
+                          >
+                            {FEED_SORT_LINKS.map(
+                              ({ sort: sortKey, label, icon: Icon }) => {
+                                const isActive =
+                                  !activeListId &&
+                                  !activeHomePinnedTab &&
+                                  sort === sortKey;
+                                return (
+                                  <a
+                                    key={sortKey}
+                                    href={buildFeedHref({
+                                      tag: activeTag,
+                                      sort: sortKey,
+                                      q: activeQuery,
+                                      author: authorFilter,
+                                      since: sinceFilter,
+                                      until: untilFilter,
+                                      lang: langFilter,
+                                      has: hasFilter,
+                                      exclude: excludeFilter,
+                                      mentions: mentionsFilter,
+                                      domain: domainFilter,
+                                    })}
+                                    aria-current={isActive ? 'page' : undefined}
+                                    onClick={(e) =>
+                                      handleClientNavigation(e, () =>
+                                        changeFeedSort(sortKey),
+                                      )
+                                    }
+                                    className={cn(
+                                      'relative inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs sm:px-3 sm:text-sm font-semibold transition',
+                                      effectiveHomePinnedTabs.length > 0 &&
+                                        'sm:px-3.5',
+                                      isActive
+                                        ? 'bg-accent text-accent-foreground shadow-sm'
+                                        : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
+                                    )}
+                                  >
+                                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                                    <span>{label}</span>
+                                  </a>
+                                );
+                              },
+                            )}
+                            <button
+                              type="button"
+                              aria-pressed={
                                 !activeListId &&
                                 !activeHomePinnedTab &&
-                                sort === sortKey;
+                                sort === 'following'
+                              }
+                              onClick={() => changeFeedSort('following')}
+                              className={cn(
+                                'relative inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs sm:px-3 sm:text-sm font-semibold transition',
+                                effectiveHomePinnedTabs.length > 0 &&
+                                  'sm:px-3.5',
+                                !activeListId &&
+                                  !activeHomePinnedTab &&
+                                  sort === 'following'
+                                  ? 'bg-accent text-accent-foreground shadow-sm'
+                                  : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
+                              )}
+                            >
+                              <Users className="h-3.5 w-3.5 shrink-0" />
+                              <span>我的关注</span>
+                            </button>
+                            {effectiveHomePinnedTabs.map((tab) => {
+                              const isActive =
+                                activeHomePinnedTab?.id === tab.id;
+                              const tabTestId =
+                                tab.targetType === 'list'
+                                  ? `feed-pinned-list-tab-${tab.targetId}`
+                                  : tab.targetType === 'topic'
+                                    ? `feed-pinned-topic-tab-${tab.targetId}`
+                                    : `feed-pinned-search-tab-${tab.targetId}`;
                               return (
-                                <a
-                                  key={sortKey}
-                                  href={buildFeedHref({
-                                    tag: activeTag,
-                                    sort: sortKey,
-                                    q: activeQuery,
-                                    author: authorFilter,
-                                    since: sinceFilter,
-                                    until: untilFilter,
-                                    lang: langFilter,
-                                    has: hasFilter,
-                                    exclude: excludeFilter,
-                                    mentions: mentionsFilter,
-                                    domain: domainFilter,
-                                  })}
-                                  aria-current={isActive ? 'page' : undefined}
-                                  onClick={(e) =>
-                                    handleClientNavigation(e, () =>
-                                      changeFeedSort(sortKey),
-                                    )
-                                  }
+                                <button
+                                  key={tab.id}
+                                  ref={(el) => {
+                                    pinnedTabRefs.current[tab.id] = el;
+                                  }}
+                                  type="button"
+                                  data-testid={tabTestId}
+                                  data-home-pinned-tab-id={tab.id}
+                                  data-home-pinned-tab-type={tab.targetType}
+                                  title={tab.label}
+                                  aria-pressed={isActive}
+                                  onClick={() => selectHomePinnedTab(tab)}
                                   className={cn(
-                                    'relative inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs sm:px-3 sm:text-sm font-semibold transition',
-                                    effectiveHomePinnedTabs.length > 0 &&
-                                      'sm:px-3.5',
+                                    'relative inline-flex max-w-[148px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold transition',
                                     isActive
                                       ? 'bg-accent text-accent-foreground shadow-sm'
                                       : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
                                   )}
                                 >
-                                  <Icon className="h-3.5 w-3.5 shrink-0" />
-                                  <span>{label}</span>
-                                </a>
+                                  {tab.targetType === 'topic' ? (
+                                    <Hash className="h-3 w-3 shrink-0 opacity-85" />
+                                  ) : tab.targetType === 'saved_search' ? (
+                                    <Search className="h-3 w-3 shrink-0 opacity-85" />
+                                  ) : (
+                                    <Pin className="h-3 w-3 shrink-0 opacity-80" />
+                                  )}
+                                  <span className="truncate">
+                                    {tab.targetType === 'topic'
+                                      ? tab.label.replace(/^#+/, '')
+                                      : tab.label}
+                                  </span>
+                                </button>
                               );
-                            },
-                          )}
-                          <button
-                            type="button"
-                            aria-pressed={
-                              !activeListId &&
-                              !activeHomePinnedTab &&
-                              sort === 'following'
-                            }
-                            onClick={() => changeFeedSort('following')}
-                            className={cn(
-                              'relative inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs sm:px-3 sm:text-sm font-semibold transition',
-                              effectiveHomePinnedTabs.length > 0 && 'sm:px-3.5',
-                              !activeListId &&
-                                !activeHomePinnedTab &&
-                                sort === 'following'
-                                ? 'bg-accent text-accent-foreground shadow-sm'
-                                : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
-                            )}
-                          >
-                            <Users className="h-3.5 w-3.5 shrink-0" />
-                            <span>我的关注</span>
-                          </button>
-                          {effectiveHomePinnedTabs.map((tab) => {
-                            const isActive = activeHomePinnedTab?.id === tab.id;
-                            const tabTestId =
-                              tab.targetType === 'list'
-                                ? `feed-pinned-list-tab-${tab.targetId}`
-                                : tab.targetType === 'topic'
-                                  ? `feed-pinned-topic-tab-${tab.targetId}`
-                                  : `feed-pinned-search-tab-${tab.targetId}`;
-                            return (
+                            })}
+                          </nav>
+                          {feedTabsOverflow.canScrollRight && (
+                            <>
+                              <div
+                                aria-hidden="true"
+                                data-testid="feed-nav-tabs-fade-right"
+                                className="pointer-events-none absolute inset-y-[1px] right-[1px] z-[1] w-10 rounded-r-2xl bg-gradient-to-l from-surface via-surface/90 to-transparent sm:w-12"
+                              />
                               <button
-                                key={tab.id}
-                                ref={(el) => {
-                                  pinnedTabRefs.current[tab.id] = el;
-                                }}
                                 type="button"
-                                data-testid={tabTestId}
-                                data-home-pinned-tab-id={tab.id}
-                                data-home-pinned-tab-type={tab.targetType}
-                                title={tab.label}
-                                aria-pressed={isActive}
-                                onClick={() => selectHomePinnedTab(tab)}
-                                className={cn(
-                                  'relative inline-flex max-w-[148px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold transition',
-                                  isActive
-                                    ? 'bg-accent text-accent-foreground shadow-sm'
-                                    : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
-                                )}
+                                data-testid="feed-nav-tabs-scroll-right"
+                                aria-label="向右翻页查看置顶标签"
+                                onClick={() => handleScrollFeedNavTabs(1)}
+                                className="absolute right-1.5 top-1/2 z-[2] hidden h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full border border-line-subtle bg-surface/95 text-ink-secondary shadow-sm backdrop-blur-sm transition hover:border-line-strong hover:bg-surface-subtle hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:inline-flex"
                               >
-                                {tab.targetType === 'topic' ? (
-                                  <Hash className="h-3 w-3 shrink-0 opacity-85" />
-                                ) : tab.targetType === 'saved_search' ? (
-                                  <Search className="h-3 w-3 shrink-0 opacity-85" />
-                                ) : (
-                                  <Pin className="h-3 w-3 shrink-0 opacity-80" />
-                                )}
-                                <span className="truncate">
-                                  {tab.targetType === 'topic'
-                                    ? tab.label.replace(/^#+/, '')
-                                    : tab.label}
-                                </span>
+                                <ChevronRight
+                                  className="h-4 w-4"
+                                  aria-hidden="true"
+                                />
                               </button>
-                            );
-                          })}
-                        </nav>
+                            </>
+                          )}
+                        </div>
 
                         <div ref={listMenuRef} className="relative shrink-0">
                           <button
@@ -6838,14 +7040,21 @@ export function CommunityPage() {
                                 onKeyDown={handleListMenuKeyDown}
                                 homePinnedTabs={effectiveHomePinnedTabs}
                                 homePinnedTabsLoading={homePinnedTabsLoading}
+                                homePinnedTabsError={homePinnedTabsError}
+                                homePinnedTabsFallback={
+                                  isHomePinnedTabsFallback
+                                }
                                 reorderingHomeTabs={reorderingHomeTabs}
                                 activeHomePinnedTabId={
                                   activeHomePinnedTab?.id ?? null
                                 }
                                 activeListId={activeListId}
                                 activeTag={activeTag}
+                                activeSavedSearchId={activeSavedSearchId}
                                 hasActiveCustomFeed={Boolean(
-                                  activeListId || activeHomePinnedTab,
+                                  activeListId ||
+                                    activeHomePinnedTab ||
+                                    activeSavedSearchId,
                                 )}
                                 userLists={userLists}
                                 subscribedLists={subscribedLists}
@@ -6854,6 +7063,15 @@ export function CommunityPage() {
                                 savedSearches={savedSearchesItems}
                                 pinningListId={pinningListId}
                                 pinningHomeTabKey={pinningHomeTabKey}
+                                onRetryLoadHomePinnedTabs={() => {
+                                  if (
+                                    user &&
+                                    homePinnedTabsInFlightUserIdRef.current !==
+                                      user.id
+                                  ) {
+                                    void loadHomePinnedTabs();
+                                  }
+                                }}
                                 onClearActiveCustomFeed={() => {
                                   setListMenuOpen(false);
                                   resetAllFilters();
