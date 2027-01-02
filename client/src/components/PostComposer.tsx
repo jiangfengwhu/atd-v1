@@ -18,7 +18,6 @@ import {
   BarChart3,
   Globe,
   ImagePlus,
-  Layers,
   Loader2,
   Plus,
   RefreshCw,
@@ -47,7 +46,6 @@ import { useLazyThreadMediaUploadQueues } from '@/hooks/useLazyThreadMediaUpload
 import { useRequireAltTextPreference } from '@/lib/accessibilityPreferences';
 import { ApiError } from '@/lib/apiClient';
 import type {
-  CreatePollPayload,
   MentionCandidateItem,
   PostItem,
   PostVisibility,
@@ -87,7 +85,6 @@ import {
   POST_DRAFT_SYNC_EVENT,
   type PostDraft,
   type PostDraftInput,
-  type PostDraftPoll,
   type PostDraftSyncDetail,
   readPostDraft,
   readPostDraftList,
@@ -126,12 +123,9 @@ import {
   usePostingDefaultsPreference,
 } from '@/lib/postingDefaults';
 import type { PostRedraftPayload } from '@/lib/postRedraft';
-import { getPostVisibilityOption } from '@/lib/postVisibility';
-import { getQuotePolicyOption } from '@/lib/quotePolicy';
 import {
   areReplyRulesEqual,
   deriveReplyPolicyFromRules,
-  getReplyPolicyOption,
   isReplyPolicyRestricted,
   legacyPolicyToReplyRules,
   normalizeClientReplyRules,
