@@ -321,31 +321,53 @@ export async function validateReplyRuleListOwnership(
 }
 
 /**
+ * Builds chunked D1 prepared statements to fetch `user_lists` metadata for a set
+ * of list IDs so callers (e.g. `fetchPostEnrichments`) can merge them into an
+ * existing `db.batch` round-trip.
+ */
+export function buildReplyRuleListsStatements(
+  db: D1Database,
+  listIds: readonly string[],
+): D1PreparedStatement[] {
+  const uniqueIds = Array.from(new Set(listIds.filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    return [];
+  }
+
+  const chunkSize = 50;
+  const statements: D1PreparedStatement[] = [];
+  for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+    const chunk = uniqueIds.slice(i, i + chunkSize);
+    const placeholders = chunk.map(() => '?').join(', ');
+    statements.push(
+      db
+        .prepare(
+          `SELECT id, owner_id, name, visibility
+           FROM user_lists
+           WHERE id IN (${placeholders})`,
+        )
+        .bind(...chunk),
+    );
+  }
+  return statements;
+}
+
+/**
  * Batch-fetches `user_lists` metadata for a set of list IDs (used when hydrating posts).
  */
 export async function fetchReplyRuleListsMap(
   db: D1Database,
   listIds: readonly string[],
 ): Promise<Map<string, ReplyRuleListRecord>> {
-  const uniqueIds = Array.from(new Set(listIds.filter(Boolean)));
+  const statements = buildReplyRuleListsStatements(db, listIds);
   const map = new Map<string, ReplyRuleListRecord>();
-  if (uniqueIds.length === 0) {
+  if (statements.length === 0) {
     return map;
   }
 
-  const chunkSize = 50;
-  for (let i = 0; i < uniqueIds.length; i += chunkSize) {
-    const chunk = uniqueIds.slice(i, i + chunkSize);
-    const placeholders = chunk.map(() => '?').join(', ');
-    const res = await db
-      .prepare(
-        `SELECT id, owner_id, name, visibility
-         FROM user_lists
-         WHERE id IN (${placeholders})`,
-      )
-      .bind(...chunk)
-      .all<ReplyRuleListRecord>();
-    for (const row of res.results ?? []) {
+  const results = await db.batch<ReplyRuleListRecord>(statements);
+  for (const res of results) {
+    for (const row of res?.results ?? []) {
       map.set(row.id, row);
     }
   }
