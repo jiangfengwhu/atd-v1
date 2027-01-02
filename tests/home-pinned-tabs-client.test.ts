@@ -542,4 +542,217 @@ describe('Shared & client home pinned tabs helpers', () => {
       /data-testid="home-pinned-unpin-tab-1"[^>]*disabled=""/,
     );
   });
+
+  it('renders owned lists, subscribed lists, followed topics, and saved searches with consistent menu rows and pin toggles', () => {
+    const noop = () => {};
+    const ownedLists: UserListItem[] = [
+      makeList({
+        id: 'own-1',
+        name: 'AI 圈',
+        membersCount: 5,
+        isPinned: true,
+        pinOrder: 1,
+      }),
+      makeList({
+        id: 'own-2',
+        name: '设计灵感',
+        membersCount: 3,
+        isPinned: false,
+      }),
+    ];
+    const subscribedLists: UserListItem[] = [
+      makeList({
+        id: 'sub-1',
+        name: '前端观察',
+        membersCount: 12,
+        owner: {
+          id: 'u2',
+          nickname: 'alice',
+          avatarSeed: 'alice',
+          avatarUrl: '',
+        },
+        subscription: {
+          isPinned: true,
+          pinOrder: 2,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      }),
+      makeList({
+        id: 'sub-2',
+        name: '独立开发',
+        membersCount: 8,
+        owner: {
+          id: 'u3',
+          nickname: 'bob',
+          avatarSeed: 'bob',
+          avatarUrl: '',
+        },
+      }),
+    ];
+    const pinnedTabs: HomePinnedTabItem[] = [
+      makeTab({
+        id: 'pt-1',
+        targetType: 'list',
+        targetId: 'own-1',
+        label: 'AI 圈',
+        pinOrder: 1,
+      }),
+      makeTab({
+        id: 'pt-2',
+        targetType: 'topic',
+        targetId: 'cloudflare',
+        label: '#Cloudflare',
+        pinOrder: 2,
+      }),
+      makeTab({
+        id: 'pt-3',
+        targetType: 'saved_search',
+        targetId: 'ss-1',
+        label: 'Workers 精选',
+        pinOrder: 3,
+      }),
+    ];
+    const savedSearches: SavedSearchItem[] = [
+      {
+        id: 'ss-1',
+        label: 'Workers 精选',
+        query: 'workers',
+        author: '',
+        since: '',
+        until: '',
+        lang: '',
+        has: '',
+        exclude: '',
+        mentions: '',
+        domain: '',
+        normalizedKey: 'q=workers',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'ss-2',
+        label: 'Rust 讨论',
+        query: 'rust',
+        author: '',
+        since: '',
+        until: '',
+        lang: '',
+        has: '',
+        exclude: '',
+        mentions: '',
+        domain: '',
+        normalizedKey: 'q=rust',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+
+    const html = renderToStaticMarkup(
+      React.createElement(HomeFeedsMenuPanel, {
+        panelRef: null,
+        onKeyDown: noop,
+        homePinnedTabs: pinnedTabs,
+        homePinnedTabsLoading: false,
+        homePinnedTabsError: null,
+        homePinnedTabsFallback: false,
+        reorderingHomeTabs: false,
+        activeHomePinnedTabId: null,
+        activeListId: 'own-1',
+        activeTag: '',
+        activeSavedSearchId: null,
+        hasActiveCustomFeed: true,
+        userLists: ownedLists,
+        subscribedLists,
+        userListsLoading: false,
+        followedTopics: [
+          {
+            tag: 'Cloudflare',
+            postsCount: 10,
+            heatScore: 50,
+            followedAt: '2026-01-01T00:00:00.000Z',
+            isFollowing: true,
+          },
+          {
+            tag: 'Rust',
+            postsCount: 6,
+            heatScore: 30,
+            followedAt: '2026-01-01T00:00:00.000Z',
+            isFollowing: true,
+          },
+        ],
+        savedSearches,
+        pinningListId: 'own-2',
+        pinningHomeTabKey: 'topic:rust',
+        onRetryLoadHomePinnedTabs: noop,
+        onClearActiveCustomFeed: noop,
+        onSelectHomePinnedTab: noop,
+        onMoveHomePinnedTab: noop,
+        onUnpinHomePinnedTab: noop,
+        onSelectUserList: noop,
+        onTogglePinList: noop,
+        onSelectTopic: noop,
+        onTogglePinTopic: noop,
+        onSelectSavedSearch: noop,
+        onTogglePinSavedSearch: noop,
+        onOpenListsManager: noop,
+      }),
+    );
+
+    // Owned lists: selected Check icon, pinned/unpinned pin toggles, disabled state
+    assert.match(
+      html,
+      /bg-accent-soft\/60 text-ink-primary[^"]*"><button[^>]*role="menuitem"[^>]*data-testid="feed-list-option-own-1"[\s\S]*?5 位成员[\s\S]*?lucide-check/,
+    );
+    assert.match(
+      html,
+      /data-testid="feed-list-pin-toggle-own-1"[^>]*aria-label="取消固定 AI 圈"[^>]*title="取消固定"[\s\S]*?lucide-pin-off/,
+    );
+    assert.match(
+      html,
+      /data-testid="feed-list-pin-toggle-own-2"[^>]*aria-label="固定 设计灵感 到首页"[^>]*title="固定到首页"[^>]*disabled=""/,
+    );
+
+    // Subscribed lists: author subtitle & pin toggles
+    assert.match(
+      html,
+      /role="menuitem"[^>]*data-testid="feed-subscribed-list-option-sub-1"[\s\S]*?@alice · 12 位成员/,
+    );
+    assert.match(
+      html,
+      /data-testid="feed-list-pin-toggle-sub-1"[^>]*aria-label="取消固定 前端观察"[^>]*title="取消固定"/,
+    );
+    assert.match(
+      html,
+      /data-testid="feed-list-pin-toggle-sub-2"[^>]*aria-label="固定 独立开发 到首页"[^>]*title="固定到首页"/,
+    );
+
+    // Followed topics: testids, aria-labels, disabled via pinningHomeTabKey
+    assert.match(
+      html,
+      /role="menuitem"[^>]*data-testid="feed-topic-option-Cloudflare"[^>]*>.*#Cloudflare/,
+    );
+    assert.match(
+      html,
+      /data-testid="feed-topic-pin-toggle-Cloudflare"[^>]*aria-label="取消固定话题 #Cloudflare"[^>]*title="取消固定"/,
+    );
+    assert.match(
+      html,
+      /data-testid="feed-topic-pin-toggle-Rust"[^>]*aria-label="固定话题 #Rust 到首页"[^>]*title="固定到首页"[^>]*disabled=""/,
+    );
+
+    // Saved searches: Search icon, testids, pinned & unpinned aria-labels
+    assert.match(
+      html,
+      /role="menuitem"[^>]*data-testid="feed-saved-search-option-ss-1"[\s\S]*?lucide-search[\s\S]*?Workers 精选/,
+    );
+    assert.match(
+      html,
+      /data-testid="feed-saved-search-pin-toggle-ss-1"[^>]*aria-label="取消固定搜索 Workers 精选"[^>]*title="取消固定"/,
+    );
+    assert.match(
+      html,
+      /data-testid="feed-saved-search-pin-toggle-ss-2"[^>]*aria-label="固定搜索 Rust 讨论 到首页"[^>]*title="固定到首页"/,
+    );
+  });
 });

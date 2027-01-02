@@ -81,6 +81,84 @@ function renderTabTypeIcon(targetType: HomePinnedTabType) {
   return <List className="h-3.5 w-3.5 shrink-0 text-accent-text" />;
 }
 
+interface HomeFeedMenuRowProps {
+  isSelected?: boolean;
+  selectedClassName?: string;
+  optionTestId: string;
+  ariaCurrent?: React.AriaAttributes['aria-current'];
+  onSelect: () => void;
+  mainButtonClassName?: string;
+  children: React.ReactNode;
+  pinTestId: string;
+  isPinned: boolean;
+  pinAriaLabel: string;
+  pinDisabled: boolean;
+  onTogglePin: () => void;
+}
+
+function HomeFeedMenuRow({
+  isSelected = false,
+  selectedClassName = 'bg-accent-soft/60 text-ink-primary',
+  optionTestId,
+  ariaCurrent,
+  onSelect,
+  mainButtonClassName = 'flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs',
+  children,
+  pinTestId,
+  isPinned,
+  pinAriaLabel,
+  pinDisabled,
+  onTogglePin,
+}: HomeFeedMenuRowProps) {
+  return (
+    <div
+      className={cn(
+        'flex items-center gap-1 rounded-xl transition',
+        isSelected
+          ? selectedClassName
+          : 'text-ink-primary hover:bg-surface-subtle',
+      )}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        data-testid={optionTestId}
+        aria-current={ariaCurrent}
+        onClick={onSelect}
+        className={mainButtonClassName}
+      >
+        {children}
+        {isSelected && (
+          <Check className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+        )}
+      </button>
+      <button
+        type="button"
+        data-testid={pinTestId}
+        aria-label={pinAriaLabel}
+        title={isPinned ? '取消固定' : '固定到首页'}
+        disabled={pinDisabled}
+        onClick={(e) => {
+          e.stopPropagation();
+          onTogglePin();
+        }}
+        className={cn(
+          'mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition',
+          isPinned
+            ? 'text-accent-text hover:bg-accent-soft'
+            : 'text-ink-muted hover:bg-surface-muted hover:text-ink-primary',
+        )}
+      >
+        {isPinned ? (
+          <PinOff className="h-3.5 w-3.5" />
+        ) : (
+          <Pin className="h-3.5 w-3.5" />
+        )}
+      </button>
+    </div>
+  );
+}
+
 export function HomeFeedsMenuPanel({
   panelRef,
   onKeyDown,
@@ -348,67 +426,35 @@ export function HomeFeedsMenuPanel({
                     getHomePinnedTabTargetKey('list', item.id),
                   );
                 return (
-                  <div
+                  <HomeFeedMenuRow
                     key={item.id}
-                    className={cn(
-                      'flex items-center gap-1 rounded-xl transition',
-                      isSelected
-                        ? 'bg-accent-soft/60 text-ink-primary'
-                        : 'text-ink-primary hover:bg-surface-subtle',
-                    )}
+                    isSelected={isSelected}
+                    optionTestId={`feed-list-option-${item.id}`}
+                    onSelect={() => onSelectUserList(item.id)}
+                    pinTestId={`feed-list-pin-toggle-${item.id}`}
+                    isPinned={isPinned}
+                    pinAriaLabel={
+                      isPinned
+                        ? `取消固定 ${item.name}`
+                        : `固定 ${item.name} 到首页`
+                    }
+                    pinDisabled={pinningListId === item.id}
+                    onTogglePin={() => onTogglePinList(item)}
                   >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid={`feed-list-option-${item.id}`}
-                      onClick={() => onSelectUserList(item.id)}
-                      className="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1">
-                          {isPinned && (
-                            <Pin className="h-3 w-3 shrink-0 text-accent-text" />
-                          )}
-                          <span className="truncate font-semibold">
-                            {item.name}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-ink-muted">
-                          {item.membersCount} 位成员
-                        </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1">
+                        {isPinned && (
+                          <Pin className="h-3 w-3 shrink-0 text-accent-text" />
+                        )}
+                        <span className="truncate font-semibold">
+                          {item.name}
+                        </span>
                       </div>
-                      {isSelected && (
-                        <Check className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`feed-list-pin-toggle-${item.id}`}
-                      aria-label={
-                        isPinned
-                          ? `取消固定 ${item.name}`
-                          : `固定 ${item.name} 到首页`
-                      }
-                      title={isPinned ? '取消固定' : '固定到首页'}
-                      disabled={pinningListId === item.id}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onTogglePinList(item);
-                      }}
-                      className={cn(
-                        'mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition',
-                        isPinned
-                          ? 'text-accent-text hover:bg-accent-soft'
-                          : 'text-ink-muted hover:bg-surface-muted hover:text-ink-primary',
-                      )}
-                    >
-                      {isPinned ? (
-                        <PinOff className="h-3.5 w-3.5" />
-                      ) : (
-                        <Pin className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  </div>
+                      <div className="text-[11px] text-ink-muted">
+                        {item.membersCount} 位成员
+                      </div>
+                    </div>
+                  </HomeFeedMenuRow>
                 );
               })}
 
@@ -429,70 +475,38 @@ export function HomeFeedsMenuPanel({
                         getHomePinnedTabTargetKey('list', item.id),
                       );
                     return (
-                      <div
+                      <HomeFeedMenuRow
                         key={`sub-${item.id}`}
-                        className={cn(
-                          'flex items-center gap-1 rounded-xl transition',
-                          isSelected
-                            ? 'bg-accent-soft/60 text-ink-primary'
-                            : 'text-ink-primary hover:bg-surface-subtle',
-                        )}
+                        isSelected={isSelected}
+                        optionTestId={`feed-subscribed-list-option-${item.id}`}
+                        onSelect={() => onSelectUserList(item.id)}
+                        pinTestId={`feed-list-pin-toggle-${item.id}`}
+                        isPinned={isItemPinned}
+                        pinAriaLabel={
+                          isItemPinned
+                            ? `取消固定 ${item.name}`
+                            : `固定 ${item.name} 到首页`
+                        }
+                        pinDisabled={pinningListId === item.id}
+                        onTogglePin={() => onTogglePinList(item)}
                       >
-                        <button
-                          type="button"
-                          role="menuitem"
-                          data-testid={`feed-subscribed-list-option-${item.id}`}
-                          onClick={() => onSelectUserList(item.id)}
-                          className="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1">
-                              {isItemPinned && (
-                                <Pin className="h-3 w-3 shrink-0 text-accent-text" />
-                              )}
-                              <span className="truncate font-semibold">
-                                {item.name}
-                              </span>
-                            </div>
-                            <div className="truncate text-[11px] text-ink-muted">
-                              {item.owner?.nickname
-                                ? `@${item.owner.nickname} · `
-                                : ''}
-                              {item.membersCount} 位成员
-                            </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1">
+                            {isItemPinned && (
+                              <Pin className="h-3 w-3 shrink-0 text-accent-text" />
+                            )}
+                            <span className="truncate font-semibold">
+                              {item.name}
+                            </span>
                           </div>
-                          {isSelected && (
-                            <Check className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          data-testid={`feed-list-pin-toggle-${item.id}`}
-                          aria-label={
-                            isItemPinned
-                              ? `取消固定 ${item.name}`
-                              : `固定 ${item.name} 到首页`
-                          }
-                          title={isItemPinned ? '取消固定' : '固定到首页'}
-                          disabled={pinningListId === item.id}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onTogglePinList(item);
-                          }}
-                          className={cn(
-                            'mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition',
-                            isItemPinned
-                              ? 'text-accent-text hover:bg-accent-soft'
-                              : 'text-ink-muted hover:bg-surface-muted hover:text-ink-primary',
-                          )}
-                        >
-                          {isItemPinned ? (
-                            <PinOff className="h-3.5 w-3.5" />
-                          ) : (
-                            <Pin className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                      </div>
+                          <div className="truncate text-[11px] text-ink-muted">
+                            {item.owner?.nickname
+                              ? `@${item.owner.nickname} · `
+                              : ''}
+                            {item.membersCount} 位成员
+                          </div>
+                        </div>
+                      </HomeFeedMenuRow>
                     );
                   })}
                 </>
@@ -519,57 +533,23 @@ export function HomeFeedsMenuPanel({
                   !activeListId &&
                   activeTag.toLowerCase() === topic.tag.toLowerCase();
                 return (
-                  <div
+                  <HomeFeedMenuRow
                     key={topic.tag}
-                    className={cn(
-                      'flex items-center gap-1 rounded-xl transition',
-                      isSelected
-                        ? 'bg-accent-soft/60 text-ink-primary'
-                        : 'text-ink-primary hover:bg-surface-subtle',
-                    )}
+                    isSelected={isSelected}
+                    optionTestId={`feed-topic-option-${topic.tag}`}
+                    onSelect={() => onSelectTopic(topic.tag)}
+                    pinTestId={`feed-topic-pin-toggle-${topic.tag}`}
+                    isPinned={isPinned}
+                    pinAriaLabel={
+                      isPinned
+                        ? `取消固定话题 #${topic.tag}`
+                        : `固定话题 #${topic.tag} 到首页`
+                    }
+                    pinDisabled={pinningHomeTabKey === topicKey}
+                    onTogglePin={() => onTogglePinTopic(topic.tag)}
                   >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid={`feed-topic-option-${topic.tag}`}
-                      onClick={() => onSelectTopic(topic.tag)}
-                      className="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs"
-                    >
-                      <span className="truncate font-semibold">
-                        #{topic.tag}
-                      </span>
-                      {isSelected && (
-                        <Check className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`feed-topic-pin-toggle-${topic.tag}`}
-                      aria-label={
-                        isPinned
-                          ? `取消固定话题 #${topic.tag}`
-                          : `固定话题 #${topic.tag} 到首页`
-                      }
-                      title={isPinned ? '取消固定' : '固定到首页'}
-                      disabled={pinningHomeTabKey === topicKey}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onTogglePinTopic(topic.tag);
-                      }}
-                      className={cn(
-                        'mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition',
-                        isPinned
-                          ? 'text-accent-text hover:bg-accent-soft'
-                          : 'text-ink-muted hover:bg-surface-muted hover:text-ink-primary',
-                      )}
-                    >
-                      {isPinned ? (
-                        <PinOff className="h-3.5 w-3.5" />
-                      ) : (
-                        <Pin className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  </div>
+                    <span className="truncate font-semibold">#{topic.tag}</span>
+                  </HomeFeedMenuRow>
                 );
               })}
             </div>
@@ -599,66 +579,35 @@ export function HomeFeedsMenuPanel({
                 const displayLabel =
                   item.label || item.query || formatSearchCriteriaSummary(item);
                 return (
-                  <div
+                  <HomeFeedMenuRow
                     key={item.id}
-                    className={cn(
-                      'flex items-center gap-1 rounded-xl transition',
-                      isSelected
-                        ? 'bg-accent-soft text-accent-text'
-                        : 'text-ink-primary hover:bg-surface-subtle',
-                    )}
+                    isSelected={isSelected}
+                    selectedClassName="bg-accent-soft text-accent-text"
+                    optionTestId={`feed-saved-search-option-${item.id}`}
+                    ariaCurrent={isSelected ? 'true' : undefined}
+                    onSelect={() => onSelectSavedSearch(item)}
+                    pinTestId={`feed-saved-search-pin-toggle-${item.id}`}
+                    isPinned={isPinned}
+                    pinAriaLabel={
+                      isPinned
+                        ? `取消固定搜索 ${displayLabel}`
+                        : `固定搜索 ${displayLabel} 到首页`
+                    }
+                    pinDisabled={pinningHomeTabKey === searchKey}
+                    onTogglePin={() => onTogglePinSavedSearch(item)}
                   >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid={`feed-saved-search-option-${item.id}`}
-                      aria-current={isSelected ? 'true' : undefined}
-                      onClick={() => onSelectSavedSearch(item)}
-                      className="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs"
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <Search
-                          className={cn(
-                            'h-3 w-3 shrink-0',
-                            isSelected ? 'text-accent-text' : 'text-ink-muted',
-                          )}
-                        />
-                        <span className="truncate font-semibold">
-                          {displayLabel}
-                        </span>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <Search
+                        className={cn(
+                          'h-3 w-3 shrink-0',
+                          isSelected ? 'text-accent-text' : 'text-ink-muted',
+                        )}
+                      />
+                      <span className="truncate font-semibold">
+                        {displayLabel}
                       </span>
-                      {isSelected && (
-                        <Check className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`feed-saved-search-pin-toggle-${item.id}`}
-                      aria-label={
-                        isPinned
-                          ? `取消固定搜索 ${displayLabel}`
-                          : `固定搜索 ${displayLabel} 到首页`
-                      }
-                      title={isPinned ? '取消固定' : '固定到首页'}
-                      disabled={pinningHomeTabKey === searchKey}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onTogglePinSavedSearch(item);
-                      }}
-                      className={cn(
-                        'mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition',
-                        isPinned
-                          ? 'text-accent-text hover:bg-accent-soft'
-                          : 'text-ink-muted hover:bg-surface-muted hover:text-ink-primary',
-                      )}
-                    >
-                      {isPinned ? (
-                        <PinOff className="h-3.5 w-3.5" />
-                      ) : (
-                        <Pin className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  </div>
+                    </span>
+                  </HomeFeedMenuRow>
                 );
               })}
             </div>
