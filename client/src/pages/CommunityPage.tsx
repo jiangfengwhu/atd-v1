@@ -10,7 +10,6 @@ import {
   isPinnedQuotaFull,
   MAX_PINNED_POSTS,
 } from '@shared/pinned-posts';
-import { extractPostHeadline } from '@shared/post-headline';
 import { isProfileLinkUrlItem } from '@shared/profile-links';
 import type { ReadingMarker } from '@shared/reading-markers';
 import {
@@ -117,7 +116,6 @@ import type {
   HomePinnedTabItem,
   PollSummary,
   PostItem,
-  PostVisibility,
   PublicUserProfile,
   QuotedPostSummary,
   RecommendedUserItem,
@@ -266,8 +264,10 @@ import {
 } from '@/lib/secondaryViewRegistry';
 import {
   buildCommunitySeoRouteKey,
+  buildDetailPostMeta,
   buildPostOembedHref,
   clearCommunitySeoHead,
+  type DetailPostMeta,
   resolveCommunityOgType,
   resolveCommunitySeoDescription,
   resolveTopicRssDescriptor,
@@ -745,14 +745,8 @@ export function CommunityPage() {
     React.useState<HTMLElement | null>(null);
   const desktopSearchInputRef = React.useRef<HTMLInputElement | null>(null);
   const mobileSearchInputRef = React.useRef<HTMLInputElement | null>(null);
-  const [detailPostMeta, setDetailPostMeta] = React.useState<{
-    postId: string;
-    title: string | null;
-    description?: string | null;
-    notFound: boolean;
-    visibility?: PostVisibility;
-    authorNoindex?: boolean;
-  } | null>(null);
+  const [detailPostMeta, setDetailPostMeta] =
+    React.useState<DetailPostMeta | null>(null);
   const [viewingProfileMeta, setViewingProfileMeta] = React.useState<{
     userId: string;
     nickname: string | null;
@@ -2654,6 +2648,9 @@ export function CommunityPage() {
       activeNav === 'post' && detailPostId && !matchedPostMeta
         ? postsRef.current.find((p) => p.id === detailPostId)
         : undefined;
+    const cachedPostMeta = cachedPost
+      ? buildDetailPostMeta(cachedPost, { postId: cachedPost.id })
+      : null;
     const targetProfileId =
       viewingUserId === 'me' ? (user?.id ?? 'me') : viewingUserId;
     const matchedProfileMeta =
@@ -2683,9 +2680,7 @@ export function CommunityPage() {
       starterPacksPage,
       profilePage,
       detailPostMeta: matchedPostMeta,
-      fallbackPostTitle: cachedPost
-        ? `${extractPostHeadline(cachedPost.content, 60)} - ${cachedPost.author.nickname}`
-        : null,
+      fallbackPostTitle: cachedPostMeta?.title ?? null,
       viewingProfileMeta: matchedProfileMeta,
       fallbackProfileNickname:
         user &&
@@ -2871,6 +2866,10 @@ export function CommunityPage() {
           detailPostAuthorNoindex:
             matchedPostMeta?.authorNoindex ??
             Boolean(cachedPost?.author?.noindex),
+          detailPostHasContentProtection:
+            matchedPostMeta?.hasContentProtection ??
+            cachedPostMeta?.hasContentProtection ??
+            false,
           profilePostsCount: matchedProfileMeta?.postsCount,
           profileNoindex: Boolean(matchedProfileMeta?.noindex),
           totalItems:
@@ -2983,7 +2982,8 @@ export function CommunityPage() {
       siteName,
       activeTag,
       detailPostMeta: matchedPostMeta,
-      fallbackPostContent: cachedPost?.content ?? null,
+      fallbackPostContent: cachedPostMeta?.description ?? null,
+      fallbackPostProtection: cachedPost ?? null,
       viewingProfileMeta: matchedProfileMeta,
       fallbackProfileNickname:
         user &&
@@ -8023,6 +8023,9 @@ export function CommunityPage() {
                         notFound: Boolean(meta.notFound),
                         visibility: meta.visibility,
                         authorNoindex: Boolean(meta.authorNoindex),
+                        hasContentProtection: Boolean(
+                          meta.hasContentProtection,
+                        ),
                       })
                     }
                     onBookmarkChanged={handlePostBookmarkChanged}

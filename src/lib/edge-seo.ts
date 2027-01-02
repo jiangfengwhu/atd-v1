@@ -39,6 +39,7 @@ import {
 } from '../../shared/urls';
 import type { AppEnv } from '../types';
 import { runInBackground } from './background';
+import { projectSeoProtectedContent } from './content-protection';
 import { parsePostImages } from './posts-query';
 import { getDefaultEdgeCache } from './public-edge-cache';
 import {
@@ -70,6 +71,8 @@ const NOT_FOUND_CACHE_CONTROL = 'no-store';
 const NOINDEX_ROBOTS = 'noindex, nofollow';
 const NOINDEX_FOLLOW_ROBOTS = 'noindex, follow';
 export const DEFAULT_INDEX_ROBOTS = 'index, follow, max-image-preview:large';
+export const PROTECTED_MEDIA_INDEX_ROBOTS =
+  'index, follow, max-image-preview:none';
 export const HOME_SEO_PAGE_SIZE = FEED_PAGE_SIZE;
 export const USER_SEO_PAGE_SIZE = 12;
 export const TOPICS_INDEX_SEO_PAGE_SIZE = 24;
@@ -158,6 +161,9 @@ interface SiteNameRow {
 interface SeoHomeImageRow {
   image_url?: string | null;
   images_json?: string | null;
+  content_warning?: string | null;
+  self_labels_json?: string | null;
+  is_sensitive?: number | null;
 }
 
 interface SeoHomePostRow extends SeoHomeImageRow {
@@ -178,6 +184,9 @@ interface SeoTopicPostRow extends SeoHomePostRow {
 interface SeoTopicImageRow {
   image_url: string | null;
   images_json?: string | null;
+  content_warning?: string | null;
+  self_labels_json?: string | null;
+  is_sensitive?: number | null;
 }
 
 interface SeoPostDetailRow {
@@ -187,6 +196,9 @@ interface SeoPostDetailRow {
   image_url: string;
   images_json?: string | null;
   tags_json: string;
+  content_warning?: string | null;
+  self_labels_json?: string | null;
+  is_sensitive?: number | null;
   language?: string | null;
   likes_count: number;
   comments_count: number;
@@ -198,6 +210,9 @@ interface SeoPostDetailRow {
   quoted_post_id: string | null;
   quoted_id: string | null;
   quoted_content: string | null;
+  quoted_content_warning?: string | null;
+  quoted_self_labels_json?: string | null;
+  quoted_is_sensitive?: number | null;
   quoted_created_at: string | null;
   quoted_author_id: string | null;
   quoted_author_nickname: string | null;
@@ -251,6 +266,9 @@ interface SeoPostTagStatRow {
 interface SeoRelatedPostRow {
   id: string;
   content: string;
+  content_warning?: string | null;
+  self_labels_json?: string | null;
+  is_sensitive?: number | null;
   created_at: string;
   likes_count: number;
   comments_count: number;
@@ -290,6 +308,9 @@ interface SeoUserPostRow {
   id: string;
   content: string;
   tags_json: string;
+  content_warning?: string | null;
+  self_labels_json?: string | null;
+  is_sensitive?: number | null;
   likes_count: number;
   comments_count: number;
   created_at: string;
@@ -313,6 +334,9 @@ interface SeoCuratedListPostRow {
   id: string;
   author_id: string;
   content: string;
+  content_warning?: string | null;
+  self_labels_json?: string | null;
+  is_sensitive?: number | null;
   likes_count: number;
   comments_count: number;
   created_at: string;
@@ -1097,8 +1121,20 @@ function renderFeedPostListHtml(
     .map((post) => {
       const postPath = `/posts/${encodeURIComponent(post.id)}`;
       const authorPath = `/users/${encodeURIComponent(post.author_id)}`;
-      const headline = extractPostHeadline(post.content, 60);
-      const excerpt = makeContentPreview(post.content, 140);
+      const protection = projectSeoProtectedContent({
+        content: post.content,
+        contentWarning: post.content_warning,
+        selfLabels: post.self_labels_json,
+        isSensitive: post.is_sensitive,
+      });
+      const headline = extractPostHeadline(
+        protection.isProtected ? protection.noticeText : post.content,
+        60,
+      );
+      const excerpt = makeContentPreview(
+        protection.isProtected ? protection.noticeText : post.content,
+        140,
+      );
       const tags = parseTagsJson(post.tags_json);
       return [
         '<li class="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">',
@@ -1244,10 +1280,21 @@ function findFirstPublicOgImage(
   rows: ReadonlyArray<{
     image_url?: string | null;
     images_json?: string | null;
+    content_warning?: string | null;
+    self_labels_json?: string | null;
+    is_sensitive?: number | null;
   }>,
   origin: string,
 ): { url: string; alt: string } | null {
   for (const row of rows) {
+    const protection = projectSeoProtectedContent({
+      contentWarning: row.content_warning,
+      selfLabels: row.self_labels_json,
+      isSensitive: row.is_sensitive,
+    });
+    if (protection.isProtected) {
+      continue;
+    }
     const resolved = resolvePublicPostImages(
       row.images_json,
       row.image_url,
@@ -1333,6 +1380,7 @@ export async function buildHomeSeoDocument(
       db
         .prepare(
           `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
+                p.content_warning, p.self_labels_json, p.is_sensitive,
                 p.likes_count, p.comments_count, p.created_at,
                 u.nickname AS author_nickname
          FROM posts p
@@ -1364,7 +1412,7 @@ export async function buildHomeSeoDocument(
       db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
       db
         .prepare(
-          `SELECT p.image_url, p.images_json
+          `SELECT p.image_url, p.images_json, p.content_warning, p.self_labels_json, p.is_sensitive
          FROM posts p
          JOIN users u ON u.id = p.author_id
          WHERE p.visibility = 'public'
@@ -1599,6 +1647,7 @@ export async function buildPostSeoDocument(
     db
       .prepare(
         `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
+                p.content_warning, p.self_labels_json, p.is_sensitive,
                 p.language, p.likes_count, p.comments_count,
                 (SELECT COUNT(*)
                  FROM comments vc
@@ -1610,6 +1659,9 @@ export async function buildPostSeoDocument(
                 p.updated_at, p.edited_at, p.visibility, p.quoted_post_id,
                 qp.id AS quoted_id,
                 qp.content AS quoted_content,
+                qp.content_warning AS quoted_content_warning,
+                qp.self_labels_json AS quoted_self_labels_json,
+                qp.is_sensitive AS quoted_is_sensitive,
                 qp.created_at AS quoted_created_at,
                 qp.author_id AS quoted_author_id,
                 qu.nickname AS quoted_author_nickname,
@@ -1717,7 +1769,8 @@ export async function buildPostSeoDocument(
     batchStatements.push(
       db
         .prepare(
-          `SELECT p.id, p.content, p.created_at, p.likes_count, p.comments_count,
+          `SELECT p.id, p.content, p.content_warning, p.self_labels_json, p.is_sensitive,
+                  p.created_at, p.likes_count, p.comments_count,
                   u.id AS author_id, u.nickname AS author_nickname,
                   COUNT(*) AS shared_tags_count
            FROM post_tags pt1
@@ -1867,9 +1920,21 @@ export async function buildPostSeoDocument(
         (item) => item.id && item.id !== post.id,
       )
     : [];
-  const headline = extractPostHeadline(post.content, 60);
+  const postProtection = projectSeoProtectedContent({
+    content: post.content,
+    contentWarning: post.content_warning,
+    selfLabels: post.self_labels_json,
+    isSensitive: post.is_sensitive,
+  });
+  const headline = extractPostHeadline(
+    postProtection.isProtected ? postProtection.noticeText : post.content,
+    60,
+  );
   const title = `${headline} - ${post.author_nickname} | ${siteName}`;
-  const description = makeContentPreview(post.content, 160);
+  const description = makeContentPreview(
+    postProtection.isProtected ? postProtection.noticeText : post.content,
+    160,
+  );
   const canonicalUrl = `${origin}/posts/${encodeURIComponent(post.id)}`;
   const authorUrl = `${origin}/users/${encodeURIComponent(post.author_id)}`;
   const authorPath = `/users/${encodeURIComponent(post.author_id)}`;
@@ -1879,14 +1944,17 @@ export async function buildPostSeoDocument(
     origin,
   );
   const primaryImage = postImages[0] ?? null;
-  const postImageUrl = primaryImage?.url ?? null;
+  const postImageUrl = postProtection.isProtected
+    ? null
+    : (primaryImage?.url ?? null);
   const fallbackOgImage = origin ? `${origin}${DEFAULT_OG_IMAGE_PATH}` : null;
   const ogImage = postImageUrl ?? fallbackOgImage;
-  const ogImageAlt = primaryImage
-    ? primaryImage.alt || headline
-    : fallbackOgImage
-      ? `${headline} - ${siteName}`
-      : undefined;
+  const ogImageAlt =
+    !postProtection.isProtected && primaryImage
+      ? primaryImage.alt || headline
+      : fallbackOgImage
+        ? `${headline} - ${siteName}`
+        : undefined;
   const editedAt = post.edited_at?.trim() || null;
   const updatedAt = post.updated_at?.trim() || null;
   const modifiedAt = editedAt || updatedAt || null;
@@ -1901,6 +1969,14 @@ export async function buildPostSeoDocument(
       post.quoted_author_nickname,
   );
   const hasQuotedReference = Boolean(post.quoted_post_id?.trim());
+  const quotedProtection = hasQuotedPost
+    ? projectSeoProtectedContent({
+        content: post.quoted_content,
+        contentWarning: post.quoted_content_warning,
+        selfLabels: post.quoted_self_labels_json,
+        isSensitive: post.quoted_is_sensitive,
+      })
+    : null;
 
   const jsonLd: Record<string, unknown> = {
     '@context': 'https://schema.org',
@@ -1910,7 +1986,7 @@ export async function buildPostSeoDocument(
       '@id': canonicalUrl,
     },
     headline,
-    text: post.content,
+    text: postProtection.isProtected ? description : post.content,
     url: canonicalUrl,
     datePublished: post.created_at,
     author: buildSeoAuthorJsonLd({
@@ -1933,18 +2009,23 @@ export async function buildPostSeoDocument(
     ],
   };
 
+  if (postProtection.isProtected) {
+    jsonLd.isFamilyFriendly = false;
+  }
   if (postLanguageSeo) {
     jsonLd.inLanguage = postLanguageSeo.bcp47;
   }
   if (modifiedAt) {
     jsonLd.dateModified = modifiedAt;
   }
-  if (postImages.length > 0) {
+  if (!postProtection.isProtected && postImages.length > 0) {
     jsonLd.image = serializeSeoImageObjects(postImages);
   }
-  const citationUrls = extractCitationUrlsFromContent(post.content);
-  if (citationUrls.length > 0) {
-    jsonLd.citation = citationUrls;
+  if (!postProtection.isProtected) {
+    const citationUrls = extractCitationUrlsFromContent(post.content);
+    if (citationUrls.length > 0) {
+      jsonLd.citation = citationUrls;
+    }
   }
   if (tags.length > 0) {
     jsonLd.keywords = tags.join(', ');
@@ -1958,11 +2039,18 @@ export async function buildPostSeoDocument(
   ) {
     const quotedUrl = `${origin}/posts/${encodeURIComponent(post.quoted_id)}`;
     const quotedAuthorUrl = `${origin}/users/${encodeURIComponent(post.quoted_author_id)}`;
+    const isQuotedProtected = Boolean(quotedProtection?.isProtected);
+    const quotedNotice = quotedProtection?.noticeText ?? '';
     const sharedContent: Record<string, unknown> = {
       '@type': 'DiscussionForumPosting',
       url: quotedUrl,
-      headline: extractPostHeadline(post.quoted_content, 60),
-      text: post.quoted_content,
+      headline: extractPostHeadline(
+        isQuotedProtected ? quotedNotice : post.quoted_content,
+        60,
+      ),
+      text: isQuotedProtected
+        ? makeContentPreview(quotedNotice, 160)
+        : post.quoted_content,
       author: buildSeoAuthorJsonLd({
         name: post.quoted_author_nickname,
         url: quotedAuthorUrl,
@@ -1970,6 +2058,9 @@ export async function buildPostSeoDocument(
         isBot: post.quoted_author_is_bot === 1,
       }),
     };
+    if (isQuotedProtected) {
+      sharedContent.isFamilyFriendly = false;
+    }
     if (post.quoted_created_at?.trim()) {
       sharedContent.datePublished = post.quoted_created_at;
     }
@@ -2056,7 +2147,12 @@ export async function buildPostSeoDocument(
     ) {
       const quotedPath = `/posts/${encodeURIComponent(post.quoted_id)}`;
       const quotedAuthorPath = `/users/${encodeURIComponent(post.quoted_author_id)}`;
-      const quotedExcerpt = makeContentPreview(post.quoted_content, 160);
+      const quotedExcerpt = makeContentPreview(
+        quotedProtection?.isProtected
+          ? quotedProtection.noticeText
+          : post.quoted_content,
+        160,
+      );
       quotedPostHtml = [
         `<blockquote cite="${escapeHtml(quotedPath)}">`,
         `<p>引用 <a href="${escapeHtml(quotedAuthorPath)}">${escapeHtml(post.quoted_author_nickname)}</a> 的原帖：</p>`,
@@ -2112,7 +2208,18 @@ export async function buildPostSeoDocument(
             '<ul>',
             ...relatedPosts.map((related) => {
               const relatedPath = `/posts/${encodeURIComponent(related.id)}`;
-              const relatedHeadline = extractPostHeadline(related.content, 60);
+              const relatedProtection = projectSeoProtectedContent({
+                content: related.content,
+                contentWarning: related.content_warning,
+                selfLabels: related.self_labels_json,
+                isSensitive: related.is_sensitive,
+              });
+              const relatedHeadline = extractPostHeadline(
+                relatedProtection.isProtected
+                  ? relatedProtection.noticeText
+                  : related.content,
+                60,
+              );
               return `<li><a href="${escapeHtml(relatedPath)}">${escapeHtml(relatedHeadline)}</a> · <span>${escapeHtml(related.author_nickname)}</span> · <time datetime="${escapeHtml(related.created_at)}">${escapeHtml(related.created_at)}</time></li>`;
             }),
             '</ul>',
@@ -2124,14 +2231,17 @@ export async function buildPostSeoDocument(
       ? `<article lang="${escapeHtml(postLanguageSeo.bcp47)}">`
       : '<article>';
 
+    const postBodyHtml = renderParagraphsHtml(post.content);
+    const protectedMainBodyHtml = postProtection.isProtected
+      ? `<details><summary>${escapeHtml(postProtection.noticeText)}</summary>${postBodyHtml}${quotedPostHtml}${imageHtml}</details>`
+      : `${postBodyHtml}${quotedPostHtml}${imageHtml}`;
+
     fallbackHtml = [
       '<main data-edge-seo="post">',
       breadcrumbHtml,
       articleOpenTag,
       `<header><h1>${escapeHtml(headline)}</h1><p>作者：<a href="${escapeHtml(authorPath)}">${escapeHtml(post.author_nickname)}</a>${badgeHtml} · <time datetime="${escapeHtml(post.created_at)}">${escapeHtml(post.created_at)}</time>${editedHtml}</p></header>`,
-      renderParagraphsHtml(post.content),
-      quotedPostHtml,
-      imageHtml,
+      protectedMainBodyHtml,
       renderTagsHtml(tags, indexableTags),
       `<p>${post.likes_count} 赞 · ${visibleCommentsCount} 评论</p>`,
       '</article>',
@@ -2156,7 +2266,11 @@ export async function buildPostSeoDocument(
     canonicalUrl,
     rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
     oembedUrl,
-    robots: isNoindex ? NOINDEX_ROBOTS : undefined,
+    robots: isNoindex
+      ? NOINDEX_ROBOTS
+      : postProtection.isProtected
+        ? PROTECTED_MEDIA_INDEX_ROBOTS
+        : undefined,
     ogType: 'article',
     ogSiteName: siteName,
     ogLocale,
@@ -2166,7 +2280,11 @@ export async function buildPostSeoDocument(
     ogImageAlt,
     articlePublishedTime: post.created_at,
     articleModifiedTime: modifiedAt ?? undefined,
-    twitterCard: ogImage ? 'summary_large_image' : 'summary',
+    twitterCard: postProtection.isProtected
+      ? 'summary'
+      : ogImage
+        ? 'summary_large_image'
+        : 'summary',
     jsonLd,
     extraJsonLd: [breadcrumbJsonLd],
     fallbackHtml,
@@ -2254,7 +2372,8 @@ export async function buildUserSeoDocument(
         .bind(userId),
       db
         .prepare(
-          `SELECT id, content, tags_json, likes_count, comments_count, created_at
+          `SELECT id, content, tags_json, content_warning, self_labels_json, is_sensitive,
+                  likes_count, comments_count, created_at
            FROM posts
            WHERE author_id = ? AND visibility = 'public'
            ORDER BY created_at DESC
@@ -2499,8 +2618,20 @@ export async function buildUserSeoDocument(
     const recentPostsHtml = recentPosts
       .map((post) => {
         const postPath = `/posts/${encodeURIComponent(post.id)}`;
-        const headline = extractPostHeadline(post.content, 60);
-        const excerpt = makeContentPreview(post.content, 140);
+        const protection = projectSeoProtectedContent({
+          content: post.content,
+          contentWarning: post.content_warning,
+          selfLabels: post.self_labels_json,
+          isSensitive: post.is_sensitive,
+        });
+        const headline = extractPostHeadline(
+          protection.isProtected ? protection.noticeText : post.content,
+          60,
+        );
+        const excerpt = makeContentPreview(
+          protection.isProtected ? protection.noticeText : post.content,
+          140,
+        );
         const tags = parseTagsJson(post.tags_json);
         return [
           '<article>',
@@ -3390,7 +3521,9 @@ export async function buildCuratedListSeoDocument(
     statements.push(
       db
         .prepare(
-          `SELECT p.id, p.author_id, p.content, p.likes_count, p.comments_count, p.created_at,
+          `SELECT p.id, p.author_id, p.content,
+                  p.content_warning, p.self_labels_json, p.is_sensitive,
+                  p.likes_count, p.comments_count, p.created_at,
                   u.nickname AS author_nickname
            FROM user_list_members ulm
            CROSS JOIN users u ON u.id = ulm.member_user_id
@@ -3528,8 +3661,20 @@ export async function buildCuratedListSeoDocument(
       .map((post) => {
         const postPath = `/posts/${encodeURIComponent(post.id)}`;
         const authorPath = `/users/${encodeURIComponent(post.author_id)}`;
-        const headline = extractPostHeadline(post.content, 60);
-        const excerpt = makeContentPreview(post.content, 140);
+        const protection = projectSeoProtectedContent({
+          content: post.content,
+          contentWarning: post.content_warning,
+          selfLabels: post.self_labels_json,
+          isSensitive: post.is_sensitive,
+        });
+        const headline = extractPostHeadline(
+          protection.isProtected ? protection.noticeText : post.content,
+          60,
+        );
+        const excerpt = makeContentPreview(
+          protection.isProtected ? protection.noticeText : post.content,
+          140,
+        );
         return [
           '<article>',
           `<h3><a href="${escapeHtml(postPath)}">${escapeHtml(headline)}</a></h3>`,
@@ -3649,6 +3794,7 @@ export async function buildTopicSeoDocument(
       db
         .prepare(
           `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
+                p.content_warning, p.self_labels_json, p.is_sensitive,
                 p.likes_count, p.comments_count, p.created_at,
                 u.nickname AS author_nickname
          FROM post_tags pt
@@ -3700,7 +3846,7 @@ export async function buildTopicSeoDocument(
   if (!firstOgImage && !isOutOfRange && posts.length < totalPosts) {
     const fallbackImageResult = await db
       .prepare(
-        `SELECT p.image_url, p.images_json
+        `SELECT p.image_url, p.images_json, p.content_warning, p.self_labels_json, p.is_sensitive
          FROM post_tags pt
          JOIN posts p ON p.id = pt.post_id
          JOIN users u ON u.id = p.author_id
@@ -3709,6 +3855,9 @@ export async function buildTopicSeoDocument(
            AND u.status = 'active'
            AND u.noindex = 0
            AND u.hide_from_logged_out = 0
+           AND TRIM(COALESCE(p.content_warning, '')) = ''
+           AND TRIM(COALESCE(p.self_labels_json, '')) IN ('', '[]')
+           AND COALESCE(p.is_sensitive, 0) = 0
            AND (
              TRIM(COALESCE(p.image_url, '')) != ''
              OR TRIM(COALESCE(p.images_json, '')) NOT IN ('', '[]')
@@ -3750,7 +3899,22 @@ export async function buildTopicSeoDocument(
     title = `#${normalizedTag} - ${siteName}`;
   }
 
-  const firstExcerpt = posts[0] ? makeContentPreview(posts[0].content, 80) : '';
+  const firstPostProtection = posts[0]
+    ? projectSeoProtectedContent({
+        content: posts[0].content,
+        contentWarning: posts[0].content_warning,
+        selfLabels: posts[0].self_labels_json,
+        isSensitive: posts[0].is_sensitive,
+      })
+    : null;
+  const firstExcerpt = posts[0]
+    ? makeContentPreview(
+        firstPostProtection?.isProtected
+          ? firstPostProtection.noticeText
+          : posts[0].content,
+        80,
+      )
+    : '';
   const description = firstExcerpt
     ? `浏览 ${siteName} #${normalizedTag} 话题下的 ${totalPosts} 条公开动态，${sort === 'hot' ? '热门内容' : '最新内容'}：${firstExcerpt}`
     : `浏览 ${siteName} #${normalizedTag} 话题下的 ${totalPosts} 条公开技术讨论与实践分享。`;
@@ -3776,12 +3940,25 @@ export async function buildTopicSeoDocument(
     mainEntity: {
       '@type': 'ItemList',
       numberOfItems: totalPosts,
-      itemListElement: posts.map((post, index) => ({
-        '@type': 'ListItem',
-        position: offset + index + 1,
-        url: `${normalizedOrigin}/posts/${encodeURIComponent(post.id)}`,
-        name: extractPostHeadline(post.content, 60),
-      })),
+      itemListElement: posts.map((post, index) => {
+        const postProtection = projectSeoProtectedContent({
+          content: post.content,
+          contentWarning: post.content_warning,
+          selfLabels: post.self_labels_json,
+          isSensitive: post.is_sensitive,
+        });
+        return {
+          '@type': 'ListItem',
+          position: offset + index + 1,
+          url: `${normalizedOrigin}/posts/${encodeURIComponent(post.id)}`,
+          name: extractPostHeadline(
+            postProtection.isProtected
+              ? postProtection.noticeText
+              : post.content,
+            60,
+          ),
+        };
+      }),
     },
   };
 

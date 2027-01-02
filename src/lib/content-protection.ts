@@ -75,6 +75,33 @@ export function formatSelfLabelsNotice(
   return `内容提示：${labelsText}`;
 }
 
+export const SENSITIVE_CONTENT_NOTICE = '内容提示：敏感内容';
+
+export interface SeoProtectedContentProjection
+  extends ProtectedContentProjection {
+  isProtected: boolean;
+  noticeText: string;
+}
+
+export function projectSeoProtectedContent(
+  input: ProtectedContentInput,
+): SeoProtectedContentProjection {
+  const projection = projectProtectedContent(input);
+  const isProtected =
+    projection.hasContentWarning ||
+    projection.hasSelfLabels ||
+    projection.isSensitive;
+  const noticeText =
+    projection.warningNotice ||
+    (projection.isSensitive ? SENSITIVE_CONTENT_NOTICE : '');
+
+  return {
+    ...projection,
+    isProtected,
+    noticeText,
+  };
+}
+
 export function projectProtectedContent(
   input: ProtectedContentInput,
 ): ProtectedContentProjection {

@@ -10,6 +10,7 @@ import {
   resolveTopicIndexabilityThresholds,
   type TopicIndexabilityThresholds,
 } from '../../shared/topic-taxonomy';
+import { projectSeoProtectedContent } from '../lib/content-protection';
 import {
   classifySeoRoute,
   resolvePublicImageUrl,
@@ -68,6 +69,9 @@ interface SitemapPostRow {
   id: string;
   image_url: string | null;
   images_json?: string | null;
+  content_warning?: string | null;
+  self_labels_json?: string | null;
+  is_sensitive?: number | null;
   updated_at: string | null;
   created_at: string | null;
 }
@@ -115,6 +119,9 @@ interface RssPostRow {
   image_url: string | null;
   images_json?: string | null;
   tags_json?: string | null;
+  content_warning?: string | null;
+  self_labels_json?: string | null;
+  is_sensitive?: number | null;
   created_at: string | null;
   updated_at?: string | null;
   author_nickname: string | null;
@@ -557,8 +564,31 @@ function mapPostRowsToRssItems(
       continue;
     }
     const content = post.content ?? '';
-    const title = extractPostHeadline(content, 80);
+    const protection = projectSeoProtectedContent({
+      content,
+      contentWarning: post.content_warning,
+      selfLabels: post.self_labels_json,
+      isSensitive: post.is_sensitive,
+    });
     const postUrl = `${origin}/posts/${encodeURIComponent(post.id)}`;
+    if (protection.isProtected) {
+      const notice = protection.noticeText;
+      const title = extractPostHeadline(notice, 80);
+      const contentHtml = buildRssItemContentHtml(notice, [], title);
+      items.push({
+        title,
+        link: postUrl,
+        guid: postUrl,
+        pubDate: formatRfc2822Date(post.created_at),
+        author: post.author_nickname?.trim() || null,
+        description: buildRssItemDescription(notice),
+        ...(contentHtml ? { contentHtml } : {}),
+        categories: parseRssPostTags(post.tags_json),
+        media: null,
+      });
+      continue;
+    }
+    const title = extractPostHeadline(content, 80);
     const postImages = resolvePublicPostImages(
       post.images_json,
       post.image_url,
@@ -956,6 +986,9 @@ async function handlePostsShard(
     sql: `SELECT p.id,
                  p.image_url,
                  p.images_json,
+                 p.content_warning,
+                 p.self_labels_json,
+                 p.is_sensitive,
                  p.updated_at,
                  p.created_at
           ${INDEXABLE_POSTS_FROM_WHERE}
@@ -967,11 +1000,14 @@ async function handlePostsShard(
       }
       const lastmod =
         normalizeIsoDate(post.updated_at) ?? normalizeIsoDate(post.created_at);
-      const postImages = resolvePublicPostImages(
-        post.images_json,
-        post.image_url,
-        origin,
-      );
+      const protection = projectSeoProtectedContent({
+        contentWarning: post.content_warning,
+        selfLabels: post.self_labels_json,
+        isSensitive: post.is_sensitive,
+      });
+      const postImages = protection.isProtected
+        ? []
+        : resolvePublicPostImages(post.images_json, post.image_url, origin);
       const images: SitemapImageEntry[] | undefined =
         postImages.length > 0
           ? postImages.map((img) => ({
@@ -1870,6 +1906,7 @@ seoRoutes.get('/rss.xml', async (c) => {
           db
             .prepare(
               `SELECT p.id, p.content, p.image_url, p.images_json, p.tags_json,
+                      p.content_warning, p.self_labels_json, p.is_sensitive,
                       p.created_at, p.updated_at,
                       u.nickname AS author_nickname
                ${INDEXABLE_POSTS_FROM_WHERE}
@@ -1917,6 +1954,7 @@ seoRoutes.get('/topics/:tag/rss.xml', async (c) => {
           db
             .prepare(
               `SELECT p.id, p.content, p.image_url, p.images_json, p.tags_json,
+                      p.content_warning, p.self_labels_json, p.is_sensitive,
                       p.created_at, p.updated_at,
                       u.nickname AS author_nickname
                FROM post_tags pt
@@ -1978,6 +2016,7 @@ seoRoutes.get('/users/:id/rss.xml', async (c) => {
           ).bind(userId),
           c.env.DB.prepare(
             `SELECT p.id, p.content, p.image_url, p.images_json, p.tags_json,
+                    p.content_warning, p.self_labels_json, p.is_sensitive,
                     p.created_at, p.updated_at,
                     u.nickname AS author_nickname
              FROM posts p

@@ -15,9 +15,126 @@
  * `/rss.xml`, and static `<link>` tags.
  */
 
+import {
+  getPostSelfLabelDefinition,
+  normalizePostSelfLabels,
+  type PostSelfLabel,
+  parsePostSelfLabelsJson,
+} from '../../../shared/display-preferences';
+import { extractPostHeadline } from '../../../shared/post-headline';
+import type { PostVisibility } from './apiTypes';
 import { type ActiveNav, buildTopicRssHref, NOINDEX_ROBOTS } from './routes';
 
 export const USER_SEO_PAGE_SIZE = 12;
+export const CLIENT_SENSITIVE_CONTENT_NOTICE = '内容提示：敏感内容';
+
+export interface ClientPostContentProtectionInput {
+  contentWarning?: string | null;
+  selfLabels?: readonly PostSelfLabel[] | string | null;
+  isSensitive?: boolean | number | null;
+}
+
+export interface ClientPostContentProtection {
+  hasContentWarning: boolean;
+  contentWarning: string;
+  selfLabels: PostSelfLabel[];
+  hasSelfLabels: boolean;
+  isSensitive: boolean;
+  isProtected: boolean;
+  noticeText: string;
+}
+
+export interface DetailPostMeta {
+  postId: string;
+  title: string | null;
+  description?: string | null;
+  notFound: boolean;
+  visibility?: PostVisibility;
+  authorNoindex?: boolean;
+  hasContentProtection?: boolean;
+  contentWarning?: string | null;
+  selfLabels?: readonly PostSelfLabel[] | string | null;
+  isSensitive?: boolean | number | null;
+}
+
+export interface DetailPostMetaSource extends ClientPostContentProtectionInput {
+  id?: string;
+  content: string;
+  visibility?: PostVisibility;
+  author: {
+    nickname: string;
+    noindex?: boolean;
+  };
+}
+
+export function resolveClientPostContentProtection(
+  input?: ClientPostContentProtectionInput | null,
+): ClientPostContentProtection {
+  const contentWarning = (input?.contentWarning ?? '').trim();
+  const hasContentWarning = contentWarning.length > 0;
+  const selfLabels =
+    typeof input?.selfLabels === 'string'
+      ? parsePostSelfLabelsJson(input.selfLabels)
+      : normalizePostSelfLabels(input?.selfLabels);
+  const hasSelfLabels = selfLabels.length > 0;
+  const isSensitive = Boolean(input?.isSensitive);
+  const isProtected = hasContentWarning || hasSelfLabels || isSensitive;
+  let noticeText = '';
+  if (hasContentWarning) {
+    noticeText = `内容警告：${contentWarning}`;
+  } else if (hasSelfLabels) {
+    const labelsText = selfLabels
+      .map((label) => getPostSelfLabelDefinition(label).label)
+      .join('、');
+    noticeText = `内容提示：${labelsText}`;
+  } else if (isSensitive) {
+    noticeText = CLIENT_SENSITIVE_CONTENT_NOTICE;
+  }
+
+  return {
+    hasContentWarning,
+    contentWarning,
+    selfLabels,
+    hasSelfLabels,
+    isSensitive,
+    isProtected,
+    noticeText,
+  };
+}
+
+export function buildDetailPostMeta(
+  post: DetailPostMetaSource | null | undefined,
+  options: {
+    postId: string;
+    notFound?: boolean;
+  },
+): DetailPostMeta {
+  if (!post) {
+    return {
+      postId: options.postId,
+      title: null,
+      description: null,
+      notFound: Boolean(options.notFound),
+      hasContentProtection: false,
+    };
+  }
+  const protection = resolveClientPostContentProtection(post);
+  const headlineSource = protection.isProtected
+    ? protection.noticeText
+    : post.content;
+  const descriptionSource = protection.isProtected
+    ? protection.noticeText
+    : post.content;
+  return {
+    postId: options.postId,
+    title: `${extractPostHeadline(headlineSource, 60)} - ${post.author.nickname}`,
+    description: descriptionSource,
+    notFound: Boolean(options.notFound),
+    visibility: post.visibility,
+    authorNoindex: Boolean(post.author?.noindex),
+    hasContentProtection: protection.isProtected,
+  };
+}
 
 export interface SeoFeedLinkDescriptor {
   href: string;
@@ -681,8 +798,13 @@ export interface CommunitySeoDescriptionOptions {
   detailPostMeta?: {
     description?: string | null;
     notFound: boolean;
+    hasContentProtection?: boolean;
+    contentWarning?: string | null;
+    selfLabels?: readonly PostSelfLabel[] | string | null;
+    isSensitive?: boolean | number | null;
   } | null;
   fallbackPostContent?: string | null;
+  fallbackPostProtection?: ClientPostContentProtectionInput | null;
   viewingProfileMeta?: {
     nickname: string | null;
     bio?: string;
@@ -736,7 +858,26 @@ export function resolveCommunitySeoDescription(
     if (detailPostMeta?.notFound) {
       return '您访问的动态不存在或已被删除。';
     }
-    const raw = detailPostMeta?.description ?? fallbackPostContent ?? null;
+    const detailProtection = detailPostMeta
+      ? resolveClientPostContentProtection(detailPostMeta)
+      : null;
+    if (detailProtection?.isProtected) {
+      return truncateSeoText(detailProtection.noticeText, 160);
+    }
+    if (
+      detailPostMeta?.description !== undefined &&
+      detailPostMeta.description !== null
+    ) {
+      const preview = truncateSeoText(detailPostMeta.description, 160);
+      return preview || `${siteName} 社区动态详情。`;
+    }
+    const fallbackProtection = options.fallbackPostProtection
+      ? resolveClientPostContentProtection(options.fallbackPostProtection)
+      : null;
+    if (fallbackProtection?.isProtected) {
+      return truncateSeoText(fallbackProtection.noticeText, 160);
+    }
+    const raw = fallbackPostContent ?? null;
     if (raw === null) return undefined;
     const preview = truncateSeoText(raw, 160);
     return preview || `${siteName} 社区动态详情。`;
