@@ -28,14 +28,12 @@ import { LazyDialogBoundary } from '@/components/LazyBoundaries';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
 import { PostImageQueueSection } from '@/components/PostImageQueueSection';
-import {
-  PostPolicySelectPill,
-  type ReplyRuleUserListOption,
-} from '@/components/PostPolicySelectPill';
+import { PostPolicySelectPill } from '@/components/PostPolicySelectPill';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useMediaUploadQueue } from '@/hooks/useMediaUploadQueue';
+import { useReplyRuleUserLists } from '@/hooks/useReplyRuleUserLists';
 import { useRequireAltTextPreference } from '@/lib/accessibilityPreferences';
 import type {
   PostImageItem,
@@ -46,7 +44,7 @@ import type {
   UserProfile,
 } from '@/lib/api';
 import { ApiError } from '@/lib/apiClient';
-import { listUserLists, updatePost } from '@/lib/feedApi';
+import { updatePost } from '@/lib/feedApi';
 import {
   isSupportedImageFile,
   MAX_POST_IMAGES,
@@ -144,39 +142,8 @@ export function PostEditorForm({
   const [replyRules, setReplyRules] = React.useState<ReplyRule[] | null>(
     snapshot.replyRules ?? null,
   );
-  const [userLists, setUserLists] = React.useState<ReplyRuleUserListOption[]>(
-    [],
-  );
-  const [userListsLoaded, setUserListsLoaded] = React.useState(false);
-  const [userListsLoading, setUserListsLoading] = React.useState(false);
-  const [userListsError, setUserListsError] = React.useState<string | null>(
-    null,
-  );
-  const loadUserLists = React.useCallback(() => {
-    if (userListsLoaded || userListsLoading) return;
-    setUserListsLoading(true);
-    setUserListsError(null);
-    void listUserLists()
-      .then((res) => {
-        setUserLists(
-          res.lists.map((l) => ({
-            id: l.id,
-            name: l.name,
-            visibility: l.visibility,
-            membersCount: l.membersCount,
-          })),
-        );
-        setUserListsLoaded(true);
-      })
-      .catch((err) => {
-        setUserListsError(
-          err instanceof ApiError ? err.message : '加载列表失败',
-        );
-      })
-      .finally(() => {
-        setUserListsLoading(false);
-      });
-  }, [userListsLoaded, userListsLoading]);
+  const { userLists, userListsLoading, userListsError, loadUserLists } =
+    useReplyRuleUserLists();
   const [quotePolicy, setQuotePolicy] = React.useState<QuotePolicy>(
     snapshot.quotePolicy,
   );
