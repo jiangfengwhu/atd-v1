@@ -298,4 +298,170 @@ test.describe('Bookmark collections, bookmark search, and in:bookmarks operator'
       await authorCtx.dispose();
     }
   });
+
+  test('E2E: BookmarksView PostCards skip re-renders on search typing and dialog toggles, and only re-render affected cards on collection updates', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const renderedPostIds: string[] = [];
+      (
+        window as unknown as {
+          __ATD_BM_RENDERS__?: string[];
+          __ATD_BM_RESET__?: () => void;
+          __ATD_PERF_HOOK__?: { onPostCardRender?: (postId: string) => void };
+        }
+      ).__ATD_BM_RENDERS__ = renderedPostIds;
+      (
+        window as unknown as { __ATD_BM_RESET__?: () => void }
+      ).__ATD_BM_RESET__ = () => {
+        renderedPostIds.length = 0;
+      };
+      (
+        window as unknown as {
+          __ATD_PERF_HOOK__?: { onPostCardRender?: (postId: string) => void };
+        }
+      ).__ATD_PERF_HOOK__ = {
+        onPostCardRender: (postId: string) => {
+          renderedPostIds.push(postId);
+        },
+      };
+    });
+
+    const token = `bmmemo${Date.now().toString(36)}`;
+    await loginPageUser(
+      page,
+      makeEmail('bmmemo'),
+      `记忆化用户_${token.slice(-4)}`,
+    );
+
+    const post1Id = await createPost(
+      page.request,
+      `记忆化测试动态一 ${token}`,
+      ['AI'],
+    );
+    const post2Id = await createPost(
+      page.request,
+      `记忆化测试动态二 ${token}`,
+      ['前端'],
+    );
+    const post3Id = await createPost(
+      page.request,
+      `记忆化测试动态三 ${token}`,
+      ['架构'],
+    );
+
+    await toggleBookmark(page.request, post1Id);
+    await toggleBookmark(page.request, post2Id);
+    await toggleBookmark(page.request, post3Id);
+
+    const createCol = async (name: string) => {
+      const res = await page.request.post('/api/bookmark-collections', {
+        data: { name },
+      });
+      expect(res.status()).toBe(201);
+      const json = (await res.json()) as { collection: { id: string } };
+      return json.collection.id;
+    };
+
+    const colAiId = await createCol('AI 专题');
+    const colFeId = await createCol('前端性能');
+
+    // Assign post1 -> colAi, post2 -> colFe, post3 -> uncategorized
+    expect(
+      (
+        await page.request.post(`/api/bookmark-collections/${colAiId}/items`, {
+          data: { postId: post1Id },
+        })
+      ).status(),
+    ).toBe(200);
+    expect(
+      (
+        await page.request.post(`/api/bookmark-collections/${colFeId}/items`, {
+          data: { postId: post2Id },
+        })
+      ).status(),
+    ).toBe(200);
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.locator('main article:visible')).toHaveCount(3);
+    await expect(
+      page.getByTestId(`post-bookmark-collections-${post1Id}`),
+    ).toContainText('AI 专题');
+    await expect(
+      page.getByTestId(`post-bookmark-collections-${post2Id}`),
+    ).toContainText('前端性能');
+
+    const resetRenders = () =>
+      page.evaluate(() => {
+        (
+          window as unknown as { __ATD_BM_RESET__?: () => void }
+        ).__ATD_BM_RESET__?.();
+      });
+    const getRenders = () =>
+      page.evaluate(() => [
+        ...((window as unknown as { __ATD_BM_RENDERS__?: string[] })
+          .__ATD_BM_RENDERS__ ?? []),
+      ]);
+
+    await resetRenders();
+
+    // 1. Typing in search input (before debounce triggers refetch) causes 0 PostCard re-renders
+    const searchInput = page.getByTestId('bookmarks-search-input');
+    await searchInput.fill('AI');
+    expect(await getRenders()).toEqual([]);
+    await searchInput.fill('');
+    expect(await getRenders()).toEqual([]);
+
+    // 2. Opening & closing BookmarkCollectionsManagerDialog causes 0 PostCard re-renders
+    await page.getByTestId('bookmarks-manage-collections-btn').click();
+    const managerDialog = page.getByTestId(
+      'bookmark-collections-manager-dialog',
+    );
+    await expect(managerDialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(managerDialog).toBeHidden();
+    expect(await getRenders()).toEqual([]);
+
+    // 3. Opening & closing BookmarkCollectionPickerDialog causes 0 PostCard re-renders
+    await page.getByTestId(`post-bookmark-collections-${post1Id}`).click();
+    const pickerDialog = page.getByTestId('bookmark-collection-picker-dialog');
+    await expect(pickerDialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(pickerDialog).toBeHidden();
+    expect(await getRenders()).toEqual([]);
+
+    // 4. Renaming colAi -> "AI 与 RAG" only re-renders post1Id (post2Id & post3Id stay untouched)
+    await page.getByTestId('bookmarks-manage-collections-btn').click();
+    await expect(managerDialog).toBeVisible();
+    await managerDialog
+      .getByRole('button', { name: '编辑收藏夹 AI 专题' })
+      .click();
+    await page.getByTestId('manager-edit-name-input').fill('AI 与 RAG');
+    await page.getByTestId('manager-edit-save-btn').click();
+    await expect(managerDialog).toContainText('AI 与 RAG');
+    await page.keyboard.press('Escape');
+    await expect(managerDialog).toBeHidden();
+
+    await expect(
+      page.getByTestId(`post-bookmark-collections-${post1Id}`),
+    ).toContainText('AI 与 RAG');
+    const renameRenders = await getRenders();
+    expect(renameRenders.length).toBeGreaterThan(0);
+    expect(renameRenders.every((id) => id === post1Id)).toBe(true);
+
+    // 5. Assigning post1Id to colFe as well only re-renders post1Id and updates badge to "2 个收藏夹"
+    await resetRenders();
+    await page.getByTestId(`post-bookmark-collections-${post1Id}`).click();
+    await expect(pickerDialog).toBeVisible();
+    await pickerDialog.getByRole('button', { name: /前端性能/ }).click();
+    await page.keyboard.press('Escape');
+    await expect(pickerDialog).toBeHidden();
+
+    await expect(
+      page.getByTestId(`post-bookmark-collections-${post1Id}`),
+    ).toContainText('2 个收藏夹');
+    const membershipRenders = await getRenders();
+    expect(membershipRenders.length).toBeGreaterThan(0);
+    expect(membershipRenders.every((id) => id === post1Id)).toBe(true);
+  });
 });
