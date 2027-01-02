@@ -618,7 +618,8 @@ export function buildNotificationWebPushPayload(notification: {
     | 'new_post'
     | 'poll'
     | 'post_edit'
-    | 'report_resolved';
+    | 'report_resolved'
+    | 'security_new_device_login';
   postId?: string | null;
   commentId?: string | null;
   contentPreview: string;
@@ -685,6 +686,12 @@ export function buildNotificationWebPushPayload(notification: {
       body = previewText || '点击前往安全中心查看举报处理结果';
       url = '/notifications';
       break;
+    case 'security_new_device_login':
+      title = '新设备登录安全提醒';
+      body =
+        previewText || '检测到新设备登录你的账号，点击前往账号与安全中心核查';
+      url = '/settings/security?focus=sessions';
+      break;
     case 'follow':
       title = `${actorName} 关注了你`;
       body = '点击查看对方主页';
@@ -717,7 +724,8 @@ export function buildNotificationWebPushPayload(notification: {
     resolvedPostId &&
     notification.type !== 'follow' &&
     notification.type !== 'follow_request' &&
-    notification.type !== 'report_resolved'
+    notification.type !== 'report_resolved' &&
+    notification.type !== 'security_new_device_login'
   ) {
     const encodedPostId = encodeURIComponent(resolvedPostId);
     if (notification.type === 'post_edit') {

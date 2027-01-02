@@ -11,6 +11,7 @@ import type {
   TotpEnableResponse,
   TotpSetupResponse,
   TwoFactorStatusResponse,
+  UnacknowledgedNewDeviceAlertsResponse,
   UserProfile,
   VerifyCodeResponse,
 } from '@/lib/apiTypes';
@@ -124,6 +125,21 @@ export const revokeOtherSessions = () =>
 
 export const listLoginHistory = () =>
   requestJson<LoginHistoryResponse>('/api/auth/login-history');
+
+export const listNewDeviceAlerts = () =>
+  requestJson<UnacknowledgedNewDeviceAlertsResponse>(
+    '/api/auth/security/new-device-alerts',
+  );
+
+export const acknowledgeNewDeviceAlerts = (payload?: { id?: string }) =>
+  requestJson<{
+    ok: true;
+    acknowledgedCount: number;
+    acknowledgedAt: string;
+  }>('/api/auth/security/new-device-alerts/acknowledge', {
+    method: 'POST',
+    body: JSON.stringify(payload ?? {}),
+  });
 
 export const updateSecurityPreferences = (payload: {
   loginAlertNewDeviceEmail: boolean;

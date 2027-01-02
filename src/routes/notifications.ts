@@ -63,6 +63,7 @@ const VALID_TYPES = new Set([
   'poll',
   'post_edit',
   'report_resolved',
+  'security_new_device_login',
 ]);
 
 const VALID_QUERY_TYPES = new Set([...VALID_TYPES, 'filtered']);

@@ -66,6 +66,7 @@
     "tests/mobile-lcp-and-route-static-import.test.ts",
     "tests/moderation-list-shared-hooks.test.ts",
     "tests/muted-words-detail-and-quote-ui.test.ts",
+    "tests/new-device-security-alerts-ui.test.ts",
     "tests/notification-preferences-queue.test.ts",
     "tests/notifications-unread-autoload.test.ts",
     "tests/onboarding-wizard-resilience.test.ts",

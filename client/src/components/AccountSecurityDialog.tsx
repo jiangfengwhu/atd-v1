@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { notifySecurityNewDeviceAlertsUpdated } from '@/components/NewDeviceSecurityBanner';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -40,6 +41,7 @@ import { Switch } from '@/components/ui/Switch';
 import type {
   AccountClosedResponse,
   ActiveSessionItem,
+  LoginAlertEmailStatus,
   LoginAuthMethod,
   LoginHistoryItem,
   LoginHistoryStatus,
@@ -143,6 +145,65 @@ function getLoginHistoryStatusMeta(status: LoginHistoryStatus): {
   }
 }
 
+export function getLoginAlertEmailStatusMeta(
+  status: LoginAlertEmailStatus,
+): { label: string; className: string } | null {
+  switch (status) {
+    case 'sent':
+      return {
+        label: '已发邮件提醒',
+        className:
+          'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+      };
+    case 'failed':
+      return {
+        label: '邮件提醒发送失败',
+        className: 'border-danger-border/60 bg-danger-bg text-danger-fg',
+      };
+    case 'skipped_unconfigured':
+      return {
+        label: '未配置邮件服务（仅站内提醒）',
+        className: 'border-warning-border/60 bg-warning-bg text-warning-fg',
+      };
+    case 'skipped_disabled':
+      return {
+        label: '已关闭邮件提醒',
+        className: 'border-line-subtle bg-surface-muted text-ink-muted',
+      };
+    case 'pending':
+      return {
+        label: '邮件提醒发送中',
+        className: 'border-line-subtle bg-surface-muted text-ink-secondary',
+      };
+    default:
+      return null;
+  }
+}
+
+export function LoginHistoryAlertEmailBadge({
+  isNewDevice,
+  status,
+}: {
+  isNewDevice: boolean;
+  status: LoginAlertEmailStatus;
+}) {
+  if (!isNewDevice) return null;
+  const meta = getLoginAlertEmailStatusMeta(status);
+  if (!meta) return null;
+  return (
+    <span
+      data-testid="login-history-alert-email-status"
+      data-alert-email-status={status}
+      className={cn(
+        'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+        meta.className,
+      )}
+    >
+      {meta.label}
+    </span>
+  );
+}
+
 export type AccountSecurityTab =
   'sessions' | 'two-factor' | 'email' | 'lifecycle';
 
@@ -154,6 +215,7 @@ export interface AccountSecurityPanelProps {
   active: boolean;
   user: UserProfile | null;
   initialTab?: AccountSecurityTab;
+  focusSessions?: boolean;
   onEmailUpdated: (
     user: UserProfile,
     revokedOtherSessionsCount: number,
@@ -190,6 +252,7 @@ export function AccountSecurityPanel({
   active,
   user,
   initialTab = 'sessions',
+  focusSessions = false,
   onEmailUpdated,
   onAccountClosed,
   onOpenDataExport,
@@ -199,6 +262,7 @@ export function AccountSecurityPanel({
   onClose,
 }: AccountSecurityPanelProps) {
   const [tab, setTab] = React.useState<AccountSecurityTab>(initialTab);
+  const sessionsSectionRef = React.useRef<HTMLDivElement | null>(null);
 
   // Sessions state
   const [sessions, setSessions] = React.useState<ActiveSessionItem[]>([]);
@@ -448,7 +512,7 @@ export function AccountSecurityPanel({
     }
 
     if (active && user?.id) {
-      setTab(initialTab);
+      setTab(focusSessions ? 'sessions' : initialTab);
       setEmailError(null);
       setEmailSuccess(null);
       setDeactivateConfirming(false);
@@ -463,6 +527,7 @@ export function AccountSecurityPanel({
     }
   }, [
     active,
+    focusSessions,
     initialTab,
     user?.id,
     user?.loginAlertNewDeviceEmail,
@@ -471,6 +536,18 @@ export function AccountSecurityPanel({
     loadTwoFactorStatus,
     resetSensitiveState,
   ]);
+
+  React.useEffect(() => {
+    if (!active || !focusSessions || !user?.id) return;
+    setTab('sessions');
+    const timer = window.setTimeout(() => {
+      sessionsSectionRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [active, focusSessions, user?.id]);
 
   const sessionRevokeLoading =
     sessionRevokeConfirm?.mode === 'single'
@@ -722,6 +799,7 @@ export function AccountSecurityPanel({
       setSessions((prev) => prev.filter((item) => item.id !== session.id));
       setSessionRevokeConfirm(null);
       onNotify?.(`已下线设备：${session.deviceLabel}`, 'success');
+      notifySecurityNewDeviceAlertsUpdated();
       void loadSessions();
       void loadLoginHistory();
     } catch (err) {
@@ -748,6 +826,7 @@ export function AccountSecurityPanel({
           : '当前没有其他在线设备',
         'success',
       );
+      notifySecurityNewDeviceAlertsUpdated();
       void loadSessions();
       void loadLoginHistory();
     } catch (err) {
@@ -1083,345 +1162,353 @@ export function AccountSecurityPanel({
 
         {/* Tab 1: Active Sessions */}
         <Tabs.Content value="sessions" className="mt-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs text-ink-muted">
-              共 {sessions.length}{' '}
-              台活跃设备，仅展示脱敏后的设备摘要与活跃时间。
-            </p>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={sessionsLoading}
-              onClick={() => void loadSessions()}
-              className="h-7 px-2.5 text-xs"
-            >
-              <RefreshCw
-                className={cn('h-3.5 w-3.5', sessionsLoading && 'animate-spin')}
-              />
-              刷新
-            </Button>
-          </div>
-
-          {sessionsError && <Banner variant="danger">{sessionsError}</Banner>}
-
-          {sessionsLoading && sessions.length === 0 ? (
-            <div className="flex items-center justify-center gap-2 rounded-2xl border border-line-subtle bg-surface-muted/50 py-10 text-xs text-ink-muted">
-              <Loader2 className="h-4 w-4 animate-spin" />
-              正在加载活跃设备...
-            </div>
-          ) : sessions.length === 0 ? (
-            <div className="rounded-2xl border border-line-subtle bg-surface-muted/40 py-8 text-center text-xs text-ink-muted">
-              暂无活跃设备记录
-            </div>
-          ) : (
-            <div data-testid="active-sessions-list" className="space-y-2">
-              {sessions.map((session) => (
-                <div
-                  key={session.id}
-                  data-testid={`session-item-${session.isCurrent ? 'current' : 'other'}`}
-                  className={cn(
-                    'flex items-center justify-between gap-3 rounded-2xl border p-3.5 transition',
-                    session.isCurrent
-                      ? 'border-info-border bg-accent-soft/50'
-                      : 'border-line-subtle bg-surface',
-                  )}
-                >
-                  <div className="flex min-w-0 items-start gap-3">
-                    <div
-                      className={cn(
-                        'mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl',
-                        session.isCurrent
-                          ? 'bg-accent text-accent-foreground'
-                          : 'bg-surface-muted text-ink-secondary',
-                      )}
-                    >
-                      <DeviceTypeIcon type={session.clientType} />
-                    </div>
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-sm font-semibold text-ink-primary">
-                          {session.deviceLabel}
-                        </span>
-                        {session.isCurrent && (
-                          <span
-                            data-testid="current-device-badge"
-                            className="inline-flex items-center rounded-full bg-accent px-2 py-0.5 text-[10px] font-bold text-accent-foreground"
-                          >
-                            当前设备
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-ink-muted">
-                        最近活跃：
-                        {formatRelativeTime(session.lastActiveAt)} · 登录于{' '}
-                        {formatSessionDate(session.createdAt)}
-                      </p>
-                    </div>
-                  </div>
-
-                  {!session.isCurrent && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid="revoke-session-btn"
-                      disabled={revokingId === session.id || revokingOthers}
-                      onClick={() => {
-                        setSessionRevokeError(null);
-                        setSessionRevokeConfirm({
-                          mode: 'single',
-                          session,
-                        });
-                      }}
-                      className="h-8 shrink-0 border-danger-border px-3 text-xs text-danger-fg hover:bg-danger-bg"
-                    >
-                      {revokingId === session.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <LogOut className="h-3.5 w-3.5" />
-                      )}
-                      下线
-                    </Button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="rounded-2xl border border-line-subtle bg-surface-muted/40 p-3.5">
-            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-              <div className="space-y-0.5">
-                <p className="text-xs font-semibold text-ink-primary">
-                  远程清理其他设备登录态
-                </p>
-                <p className="text-[11px] text-ink-muted">
-                  仅下线当前账号在其他设备上的会话，不会影响本设备登录态及本浏览器中的其他切换账号。
-                </p>
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="revoke-other-sessions-btn"
-                disabled={otherSessionsCount === 0 || revokingOthers}
-                onClick={() => {
-                  setSessionRevokeError(null);
-                  setSessionRevokeConfirm({
-                    mode: 'others',
-                    count: otherSessionsCount,
-                  });
-                }}
-                className="h-8 shrink-0 border-danger-border px-3 text-xs text-danger-fg hover:bg-danger-bg"
-              >
-                {revokingOthers && (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                )}
-                退出其他全部设备
-                {otherSessionsCount > 0 ? ` (${otherSessionsCount})` : ''}
-              </Button>
-            </div>
-          </div>
-
-          {/* New-device login email alert preference */}
-          <div
-            data-testid="new-device-alert-card"
-            className="rounded-2xl border border-line-subtle bg-surface p-3.5"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex min-w-0 items-start gap-2.5">
-                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
-                  <Bell className="h-4 w-4" />
-                </div>
-                <div className="min-w-0 space-y-0.5">
-                  <p className="text-xs font-semibold text-ink-primary">
-                    新设备登录邮件提醒
-                  </p>
-                  <p className="text-[11px] leading-relaxed text-ink-muted">
-                    当账号在近 90
-                    天未登录过的新浏览器或设备上登录时，向当前绑定邮箱发送脱敏安全提醒邮件。关闭后仍继续记录近期登录历史。
-                  </p>
-                </div>
-              </div>
-              <Switch
-                checked={loginAlertEnabled}
-                saving={savingLoginAlert}
-                aria-label="新设备登录邮件提醒"
-                data-testid="new-device-alert-switch"
-                onCheckedChange={(checked) =>
-                  void handleToggleLoginAlert(checked)
-                }
-              />
-            </div>
-            {loginAlertError && (
-              <div className="mt-2.5">
-                <Banner variant="danger">{loginAlertError}</Banner>
-              </div>
-            )}
-          </div>
-
-          {/* Recent Login History */}
-          <div data-testid="login-history-section" className="space-y-2.5 pt-1">
+          <div ref={sessionsSectionRef} className="space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <History className="h-3.5 w-3.5 text-ink-secondary" />
-                <h3 className="text-xs font-semibold text-ink-primary">
-                  近期登录历史
-                </h3>
-                <span className="text-[11px] text-ink-muted">
-                  （最近 {loginHistory.length} / 30 条，仅存脱敏摘要）
-                </span>
-              </div>
+              <p className="text-xs text-ink-muted">
+                共 {sessions.length}{' '}
+                台活跃设备，仅展示脱敏后的设备摘要与活跃时间。
+              </p>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                data-testid="refresh-login-history-btn"
-                disabled={loginHistoryLoading}
-                onClick={() => void loadLoginHistory()}
+                disabled={sessionsLoading}
+                onClick={() => void loadSessions()}
                 className="h-7 px-2.5 text-xs"
               >
                 <RefreshCw
                   className={cn(
                     'h-3.5 w-3.5',
-                    loginHistoryLoading && 'animate-spin',
+                    sessionsLoading && 'animate-spin',
                   )}
                 />
-                刷新历史
+                刷新
               </Button>
             </div>
 
-            {loginHistoryError && (
-              <Banner variant="danger">{loginHistoryError}</Banner>
-            )}
+            {sessionsError && <Banner variant="danger">{sessionsError}</Banner>}
 
-            {loginHistoryLoading && loginHistory.length === 0 ? (
-              <div className="flex items-center justify-center gap-2 rounded-2xl border border-line-subtle bg-surface-muted/50 py-8 text-xs text-ink-muted">
+            {sessionsLoading && sessions.length === 0 ? (
+              <div className="flex items-center justify-center gap-2 rounded-2xl border border-line-subtle bg-surface-muted/50 py-10 text-xs text-ink-muted">
                 <Loader2 className="h-4 w-4 animate-spin" />
-                正在加载近期登录历史...
+                正在加载活跃设备...
               </div>
-            ) : loginHistory.length === 0 ? (
-              <div className="rounded-2xl border border-line-subtle bg-surface-muted/40 py-6 text-center text-xs text-ink-muted">
-                暂无近期登录历史记录
+            ) : sessions.length === 0 ? (
+              <div className="rounded-2xl border border-line-subtle bg-surface-muted/40 py-8 text-center text-xs text-ink-muted">
+                暂无活跃设备记录
               </div>
             ) : (
-              <div
-                data-testid="login-history-list"
-                className="max-h-72 space-y-2 overflow-y-auto pr-0.5"
-              >
-                {loginHistory.map((item) => {
-                  const statusMeta = getLoginHistoryStatusMeta(item.status);
-                  const canRevoke =
-                    item.status === 'active' &&
-                    !item.isCurrent &&
-                    Boolean(item.sessionId);
-
-                  return (
-                    <div
-                      key={item.id}
-                      data-testid="login-history-item"
-                      data-history-status={item.status}
-                      className={cn(
-                        'flex items-center justify-between gap-3 rounded-2xl border p-3 transition',
-                        item.isCurrent
-                          ? 'border-info-border bg-accent-soft/30'
-                          : 'border-line-subtle bg-surface',
-                      )}
-                    >
-                      <div className="flex min-w-0 items-start gap-2.5">
-                        <div
-                          className={cn(
-                            'mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl',
-                            item.status === 'active'
-                              ? 'bg-surface-muted text-ink-primary'
-                              : 'bg-surface-muted/60 text-ink-muted',
-                          )}
-                        >
-                          <DeviceTypeIcon type={item.clientType} />
-                        </div>
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate text-xs font-semibold text-ink-primary">
-                              {item.deviceLabel}
-                            </span>
-                            {item.isNewDevice && (
-                              <span
-                                data-testid="login-history-new-device-badge"
-                                className="inline-flex items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300"
-                              >
-                                新设备
-                              </span>
-                            )}
-                            <span
-                              data-testid="login-history-status-badge"
-                              className={cn(
-                                'inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold',
-                                statusMeta.className,
-                              )}
-                            >
-                              {statusMeta.label}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-ink-muted">
-                            {formatLoginAuthMethod(item.authMethod)} · 登录于{' '}
-                            {formatSessionDate(item.createdAt)}
-                            {item.endedAt &&
-                            (item.status === 'logged_out' ||
-                              item.status === 'revoked')
-                              ? ` · 结束于 ${formatSessionDate(item.endedAt)}`
-                              : ''}
-                            {item.isNewDevice &&
-                            item.alertEmailStatus === 'sent'
-                              ? ' · 已发邮件提醒'
-                              : ''}
-                          </p>
-                        </div>
+              <div data-testid="active-sessions-list" className="space-y-2">
+                {sessions.map((session) => (
+                  <div
+                    key={session.id}
+                    data-testid={`session-item-${session.isCurrent ? 'current' : 'other'}`}
+                    className={cn(
+                      'flex items-center justify-between gap-3 rounded-2xl border p-3.5 transition',
+                      session.isCurrent
+                        ? 'border-info-border bg-accent-soft/50'
+                        : 'border-line-subtle bg-surface',
+                    )}
+                  >
+                    <div className="flex min-w-0 items-start gap-3">
+                      <div
+                        className={cn(
+                          'mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl',
+                          session.isCurrent
+                            ? 'bg-accent text-accent-foreground'
+                            : 'bg-surface-muted text-ink-secondary',
+                        )}
+                      >
+                        <DeviceTypeIcon type={session.clientType} />
                       </div>
-
-                      {canRevoke && item.sessionId && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          data-testid="login-history-revoke-btn"
-                          disabled={
-                            revokingId === item.sessionId || revokingOthers
-                          }
-                          onClick={() => {
-                            const matched = sessions.find(
-                              (s) => s.id === item.sessionId,
-                            );
-                            const targetSession: ActiveSessionItem =
-                              matched ?? {
-                                id: item.sessionId as string,
-                                deviceLabel: item.deviceLabel,
-                                clientType: item.clientType,
-                                createdAt: item.createdAt,
-                                lastActiveAt: item.createdAt,
-                                expiresAt: item.expiresAt,
-                                isCurrent: false,
-                              };
-                            setSessionRevokeError(null);
-                            setSessionRevokeConfirm({
-                              mode: 'single',
-                              session: targetSession,
-                            });
-                          }}
-                          className="h-7 shrink-0 border-danger-border px-2.5 text-[11px] text-danger-fg hover:bg-danger-bg"
-                        >
-                          {revokingId === item.sessionId ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <LogOut className="h-3 w-3" />
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-sm font-semibold text-ink-primary">
+                            {session.deviceLabel}
+                          </span>
+                          {session.isCurrent && (
+                            <span
+                              data-testid="current-device-badge"
+                              className="inline-flex items-center rounded-full bg-accent px-2 py-0.5 text-[10px] font-bold text-accent-foreground"
+                            >
+                              当前设备
+                            </span>
                           )}
-                          下线
-                        </Button>
-                      )}
+                        </div>
+                        <p className="text-[11px] text-ink-muted">
+                          最近活跃：
+                          {formatRelativeTime(session.lastActiveAt)} · 登录于{' '}
+                          {formatSessionDate(session.createdAt)}
+                        </p>
+                      </div>
                     </div>
-                  );
-                })}
+
+                    {!session.isCurrent && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="revoke-session-btn"
+                        disabled={revokingId === session.id || revokingOthers}
+                        onClick={() => {
+                          setSessionRevokeError(null);
+                          setSessionRevokeConfirm({
+                            mode: 'single',
+                            session,
+                          });
+                        }}
+                        className="h-8 shrink-0 border-danger-border px-3 text-xs text-danger-fg hover:bg-danger-bg"
+                      >
+                        {revokingId === session.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <LogOut className="h-3.5 w-3.5" />
+                        )}
+                        下线
+                      </Button>
+                    )}
+                  </div>
+                ))}
               </div>
             )}
+
+            <div className="rounded-2xl border border-line-subtle bg-surface-muted/40 p-3.5">
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-0.5">
+                  <p className="text-xs font-semibold text-ink-primary">
+                    远程清理其他设备登录态
+                  </p>
+                  <p className="text-[11px] text-ink-muted">
+                    仅下线当前账号在其他设备上的会话，不会影响本设备登录态及本浏览器中的其他切换账号。
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="revoke-other-sessions-btn"
+                  disabled={otherSessionsCount === 0 || revokingOthers}
+                  onClick={() => {
+                    setSessionRevokeError(null);
+                    setSessionRevokeConfirm({
+                      mode: 'others',
+                      count: otherSessionsCount,
+                    });
+                  }}
+                  className="h-8 shrink-0 border-danger-border px-3 text-xs text-danger-fg hover:bg-danger-bg"
+                >
+                  {revokingOthers && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  退出其他全部设备
+                  {otherSessionsCount > 0 ? ` (${otherSessionsCount})` : ''}
+                </Button>
+              </div>
+            </div>
+
+            {/* New-device login email alert preference */}
+            <div
+              data-testid="new-device-alert-card"
+              className="rounded-2xl border border-line-subtle bg-surface p-3.5"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
+                    <Bell className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-xs font-semibold text-ink-primary">
+                      新设备登录邮件提醒
+                    </p>
+                    <p className="text-[11px] leading-relaxed text-ink-muted">
+                      当账号在近 90
+                      天未登录过的新浏览器或设备上登录时，向当前绑定邮箱发送脱敏安全提醒邮件。关闭后仍继续记录近期登录历史。
+                    </p>
+                  </div>
+                </div>
+                <Switch
+                  checked={loginAlertEnabled}
+                  saving={savingLoginAlert}
+                  aria-label="新设备登录邮件提醒"
+                  data-testid="new-device-alert-switch"
+                  onCheckedChange={(checked) =>
+                    void handleToggleLoginAlert(checked)
+                  }
+                />
+              </div>
+              {loginAlertError && (
+                <div className="mt-2.5">
+                  <Banner variant="danger">{loginAlertError}</Banner>
+                </div>
+              )}
+            </div>
+
+            {/* Recent Login History */}
+            <div
+              data-testid="login-history-section"
+              className="space-y-2.5 pt-1"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <History className="h-3.5 w-3.5 text-ink-secondary" />
+                  <h3 className="text-xs font-semibold text-ink-primary">
+                    近期登录历史
+                  </h3>
+                  <span className="text-[11px] text-ink-muted">
+                    （最近 {loginHistory.length} / 30 条，仅存脱敏摘要）
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="refresh-login-history-btn"
+                  disabled={loginHistoryLoading}
+                  onClick={() => void loadLoginHistory()}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  <RefreshCw
+                    className={cn(
+                      'h-3.5 w-3.5',
+                      loginHistoryLoading && 'animate-spin',
+                    )}
+                  />
+                  刷新历史
+                </Button>
+              </div>
+
+              {loginHistoryError && (
+                <Banner variant="danger">{loginHistoryError}</Banner>
+              )}
+
+              {loginHistoryLoading && loginHistory.length === 0 ? (
+                <div className="flex items-center justify-center gap-2 rounded-2xl border border-line-subtle bg-surface-muted/50 py-8 text-xs text-ink-muted">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  正在加载近期登录历史...
+                </div>
+              ) : loginHistory.length === 0 ? (
+                <div className="rounded-2xl border border-line-subtle bg-surface-muted/40 py-6 text-center text-xs text-ink-muted">
+                  暂无近期登录历史记录
+                </div>
+              ) : (
+                <div
+                  data-testid="login-history-list"
+                  className="max-h-72 space-y-2 overflow-y-auto pr-0.5"
+                >
+                  {loginHistory.map((item) => {
+                    const statusMeta = getLoginHistoryStatusMeta(item.status);
+                    const canRevoke =
+                      item.status === 'active' &&
+                      !item.isCurrent &&
+                      Boolean(item.sessionId);
+
+                    return (
+                      <div
+                        key={item.id}
+                        data-testid="login-history-item"
+                        data-history-status={item.status}
+                        className={cn(
+                          'flex items-center justify-between gap-3 rounded-2xl border p-3 transition',
+                          item.isCurrent
+                            ? 'border-info-border bg-accent-soft/30'
+                            : 'border-line-subtle bg-surface',
+                        )}
+                      >
+                        <div className="flex min-w-0 items-start gap-2.5">
+                          <div
+                            className={cn(
+                              'mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl',
+                              item.status === 'active'
+                                ? 'bg-surface-muted text-ink-primary'
+                                : 'bg-surface-muted/60 text-ink-muted',
+                            )}
+                          >
+                            <DeviceTypeIcon type={item.clientType} />
+                          </div>
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-xs font-semibold text-ink-primary">
+                                {item.deviceLabel}
+                              </span>
+                              {item.isNewDevice && (
+                                <span
+                                  data-testid="login-history-new-device-badge"
+                                  className="inline-flex items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300"
+                                >
+                                  新设备
+                                </span>
+                              )}
+                              <span
+                                data-testid="login-history-status-badge"
+                                className={cn(
+                                  'inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold',
+                                  statusMeta.className,
+                                )}
+                              >
+                                {statusMeta.label}
+                              </span>
+                              <LoginHistoryAlertEmailBadge
+                                isNewDevice={item.isNewDevice}
+                                status={item.alertEmailStatus}
+                              />
+                            </div>
+                            <p className="text-[11px] text-ink-muted">
+                              {formatLoginAuthMethod(item.authMethod)} · 登录于{' '}
+                              {formatSessionDate(item.createdAt)}
+                              {item.endedAt &&
+                              (item.status === 'logged_out' ||
+                                item.status === 'revoked')
+                                ? ` · 结束于 ${formatSessionDate(item.endedAt)}`
+                                : ''}
+                            </p>
+                          </div>
+                        </div>
+
+                        {canRevoke && item.sessionId && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            data-testid="login-history-revoke-btn"
+                            disabled={
+                              revokingId === item.sessionId || revokingOthers
+                            }
+                            onClick={() => {
+                              const matched = sessions.find(
+                                (s) => s.id === item.sessionId,
+                              );
+                              const targetSession: ActiveSessionItem =
+                                matched ?? {
+                                  id: item.sessionId as string,
+                                  deviceLabel: item.deviceLabel,
+                                  clientType: item.clientType,
+                                  createdAt: item.createdAt,
+                                  lastActiveAt: item.createdAt,
+                                  expiresAt: item.expiresAt,
+                                  isCurrent: false,
+                                };
+                              setSessionRevokeError(null);
+                              setSessionRevokeConfirm({
+                                mode: 'single',
+                                session: targetSession,
+                              });
+                            }}
+                            className="h-7 shrink-0 border-danger-border px-2.5 text-[11px] text-danger-fg hover:bg-danger-bg"
+                          >
+                            {revokingId === item.sessionId ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <LogOut className="h-3 w-3" />
+                            )}
+                            下线
+                          </Button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </Tabs.Content>
 

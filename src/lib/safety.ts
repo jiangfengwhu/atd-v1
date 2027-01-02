@@ -956,7 +956,7 @@ export function buildNotificationMutedWordsFilter(
   );
   return {
     clauses: [
-      `(${notifAlias}.type = 'report_resolved' OR NOT EXISTS (
+      `(${notifAlias}.type IN ('report_resolved', 'security_new_device_login') OR NOT EXISTS (
         SELECT 1
         FROM user_muted_words mw
         WHERE mw.user_id = ?

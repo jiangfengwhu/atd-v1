@@ -24,6 +24,7 @@ import type {
 } from '../../shared/profile-links';
 import {
   buildDeleteUserAccountStatements,
+  buildNewDeviceLoginNotificationPreview,
   hashEmailOtpCode,
   LOGIN_HISTORY_LIST_LIMIT,
   LOGIN_HISTORY_RETENTION_MS,
@@ -41,6 +42,7 @@ import {
   type SessionClientType,
   sendNewDeviceLoginAlertEmail,
   shouldTouchSessionActivity,
+  UNACKNOWLEDGED_NEW_DEVICE_ALERT_WINDOW_MS,
   verifyScopedOtp,
 } from '../lib/account-security';
 import { ensureAdminConfig } from '../lib/admin-config';
@@ -64,6 +66,7 @@ import {
   verifyTotpCode,
 } from '../lib/crypto';
 import { normalizeDmPolicy, normalizeDmReadReceipts } from '../lib/dm-privacy';
+import { createOrUpdateNotification } from '../lib/notifications';
 import {
   isOfficialAccountEmail,
   isOfficialUserId,
@@ -236,6 +239,7 @@ interface LoginHistoryRow {
   status: string;
   alert_email_status: string;
   alert_email_sent_at: string | null;
+  alert_acknowledged_at?: string | null;
   ended_at: string | null;
   expires_at: string;
   created_at: string;
@@ -1450,11 +1454,31 @@ async function issueLoginSessionResponse(
     ]);
   }
 
-  let securityUrl = '/settings';
+  let securityUrl = '/settings/security?focus=sessions';
   try {
-    securityUrl = `${new URL(c.req.url).origin}/settings`;
+    securityUrl = `${new URL(c.req.url).origin}/settings/security?focus=sessions`;
   } catch {
-    securityUrl = '/settings';
+    securityUrl = '/settings/security?focus=sessions';
+  }
+
+  if (isNewDevice) {
+    try {
+      await createOrUpdateNotification(c.env, {
+        recipientId: user.id,
+        actorId: user.id,
+        type: 'security_new_device_login',
+        contentPreview: buildNewDeviceLoginNotificationPreview({
+          deviceLabel: deviceMeta.deviceLabel,
+          authMethod: options.authMethod,
+          loginAtIso: nowIso,
+        }),
+      });
+    } catch (err) {
+      console.error(
+        `[auth] Failed to create security_new_device_login notification for user ${user.id}:`,
+        err,
+      );
+    }
   }
 
   runInBackground(
@@ -2472,9 +2496,11 @@ authRoutes.delete('/sessions/:sessionId', async (c) => {
   await c.env.DB.batch([
     c.env.DB.prepare(
       `UPDATE user_login_history
-       SET status = 'revoked', ended_at = ?
+       SET status = 'revoked',
+           ended_at = ?,
+           alert_acknowledged_at = COALESCE(alert_acknowledged_at, ?)
        WHERE user_id = ? AND session_id = ? AND status = 'active'`,
-    ).bind(nowIso, user.id, sessionId),
+    ).bind(nowIso, nowIso, user.id, sessionId),
     c.env.DB.prepare('DELETE FROM sessions WHERE id = ? AND user_id = ?').bind(
       sessionId,
       user.id,
@@ -2499,12 +2525,14 @@ authRoutes.post('/sessions/revoke-others', async (c) => {
   const [, res] = await c.env.DB.batch([
     c.env.DB.prepare(
       `UPDATE user_login_history
-       SET status = 'revoked', ended_at = ?
+       SET status = 'revoked',
+           ended_at = ?,
+           alert_acknowledged_at = COALESCE(alert_acknowledged_at, ?)
        WHERE user_id = ? AND status = 'active'
          AND session_id IN (
            SELECT id FROM sessions WHERE user_id = ? AND token_hash != ?
          )`,
-    ).bind(nowIso, user.id, user.id, currentTokenHash),
+    ).bind(nowIso, nowIso, user.id, user.id, currentTokenHash),
     c.env.DB.prepare(
       'DELETE FROM sessions WHERE user_id = ? AND token_hash != ?',
     ).bind(user.id, currentTokenHash),
@@ -2537,6 +2565,7 @@ authRoutes.get('/login-history', async (c) => {
             COALESCE(NULLIF(h.status, ''), 'active') AS status,
             COALESCE(NULLIF(h.alert_email_status, ''), 'not_needed') AS alert_email_status,
             h.alert_email_sent_at,
+            h.alert_acknowledged_at,
             h.ended_at,
             h.expires_at,
             h.created_at,
@@ -2577,6 +2606,7 @@ authRoutes.get('/login-history', async (c) => {
       isCurrent,
       alertEmailStatus: normalizeLoginAlertEmailStatus(row.alert_email_status),
       alertEmailSentAt: row.alert_email_sent_at,
+      alertAcknowledgedAt: row.alert_acknowledged_at ?? null,
       endedAt: row.ended_at,
       expiresAt: row.expires_at,
       createdAt: row.created_at,
@@ -2586,6 +2616,123 @@ authRoutes.get('/login-history', async (c) => {
   return c.json({
     loginAlertNewDeviceEmail: user.loginAlertNewDeviceEmail !== false,
     history,
+  });
+});
+
+authRoutes.get('/security/new-device-alerts', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+  const currentToken = getCookie(c, USER_SESSION_COOKIE);
+  const currentTokenHash = currentToken ? await sha256Hex(currentToken) : null;
+  const nowMs = Date.now();
+  const cutoffIso = new Date(
+    nowMs - UNACKNOWLEDGED_NEW_DEVICE_ALERT_WINDOW_MS,
+  ).toISOString();
+
+  const rows = await c.env.DB.prepare(
+    `SELECT h.id,
+            h.session_id,
+            COALESCE(NULLIF(h.device_label, ''), '未知设备') AS device_label,
+            COALESCE(NULLIF(h.client_type, ''), 'web') AS client_type,
+            COALESCE(NULLIF(h.auth_method, ''), 'email_otp') AS auth_method,
+            COALESCE(h.is_new_device, 0) AS is_new_device,
+            COALESCE(NULLIF(h.status, ''), 'active') AS status,
+            COALESCE(NULLIF(h.alert_email_status, ''), 'not_needed') AS alert_email_status,
+            h.alert_email_sent_at,
+            h.alert_acknowledged_at,
+            h.ended_at,
+            h.expires_at,
+            h.created_at,
+            s.token_hash AS active_session_token_hash,
+            s.expires_at AS active_session_expires_at
+     FROM user_login_history h
+     LEFT JOIN sessions s ON s.id = h.session_id AND s.user_id = h.user_id
+     WHERE h.user_id = ?
+       AND h.is_new_device = 1
+       AND h.alert_acknowledged_at IS NULL
+       AND COALESCE(NULLIF(h.status, ''), 'active') != 'revoked'
+       AND h.created_at >= ?
+     ORDER BY h.created_at DESC, h.id DESC
+     LIMIT 10`,
+  )
+    .bind(user.id, cutoffIso)
+    .all<LoginHistoryRow>();
+
+  const alerts = (rows.results ?? []).map((row) => {
+    const effectiveStatus = resolveLoginHistoryEffectiveStatus(
+      {
+        status: row.status,
+        expires_at: row.expires_at,
+        active_session_exists: Boolean(row.active_session_token_hash),
+        active_session_expires_at: row.active_session_expires_at,
+      },
+      nowMs,
+    );
+    const isCurrent = Boolean(
+      effectiveStatus === 'active' &&
+        currentTokenHash &&
+        row.active_session_token_hash === currentTokenHash,
+    );
+    return {
+      id: row.id,
+      sessionId: row.session_id,
+      deviceLabel: row.device_label || '未知设备',
+      clientType: (row.client_type || 'web') as SessionClientType,
+      authMethod: normalizeLoginAuthMethod(row.auth_method),
+      status: effectiveStatus,
+      isCurrent,
+      alertEmailStatus: normalizeLoginAlertEmailStatus(row.alert_email_status),
+      createdAt: row.created_at,
+    };
+  });
+
+  return c.json({
+    alerts,
+    count: alerts.length,
+  });
+});
+
+authRoutes.post('/security/new-device-alerts/acknowledge', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+  const body = await c.req
+    .json<{ id?: unknown }>()
+    .catch(() => ({ id: undefined }));
+  const targetId =
+    typeof body?.id === 'string' && body.id.trim().length > 0
+      ? body.id.trim()
+      : null;
+
+  const nowIso = new Date().toISOString();
+  const res = targetId
+    ? await c.env.DB.prepare(
+        `UPDATE user_login_history
+         SET alert_acknowledged_at = ?
+         WHERE user_id = ?
+           AND id = ?
+           AND is_new_device = 1
+           AND alert_acknowledged_at IS NULL`,
+      )
+        .bind(nowIso, user.id, targetId)
+        .run()
+    : await c.env.DB.prepare(
+        `UPDATE user_login_history
+         SET alert_acknowledged_at = ?
+         WHERE user_id = ?
+           AND is_new_device = 1
+           AND alert_acknowledged_at IS NULL`,
+      )
+        .bind(nowIso, user.id)
+        .run();
+
+  return c.json({
+    ok: true,
+    acknowledgedCount: Number(res.meta?.changes ?? 0),
+    acknowledgedAt: nowIso,
   });
 });
 

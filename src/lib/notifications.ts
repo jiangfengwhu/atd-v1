@@ -58,7 +58,8 @@ export type NotificationType =
   | 'new_post'
   | 'poll'
   | 'post_edit'
-  | 'report_resolved';
+  | 'report_resolved'
+  | 'security_new_device_login';
 
 export type NotificationFilterAction = 'accept' | 'filter' | 'drop';
 
@@ -213,9 +214,13 @@ export function evaluateNotificationPolicy(
   actor: NotificationActorProfile,
   nowIso: string = new Date().toISOString(),
 ): NotificationPolicyDecision {
-  // Follow requests and report resolution governance notices are essential
-  // system actions and must not be suppressed or filtered by source-dimension rules.
-  if (type === 'follow_request' || type === 'report_resolved') {
+  // Follow requests, report resolution governance notices, and account security
+  // alerts are essential system actions and must not be suppressed or filtered.
+  if (
+    type === 'follow_request' ||
+    type === 'report_resolved' ||
+    type === 'security_new_device_login'
+  ) {
     return { action: 'accept', reason: null };
   }
   if (type === 'new_post') {
@@ -418,6 +423,7 @@ export interface UnreadByType {
   poll: number;
   post_edit: number;
   report_resolved: number;
+  security_new_device_login: number;
 }
 
 /**
@@ -1588,6 +1594,7 @@ export function mapUnreadByTypeRows(
     poll: 0,
     post_edit: 0,
     report_resolved: 0,
+    security_new_device_login: 0,
   };
   for (const row of rows ?? []) {
     if (
@@ -1601,7 +1608,8 @@ export function mapUnreadByTypeRows(
       row.type === 'new_post' ||
       row.type === 'poll' ||
       row.type === 'post_edit' ||
-      row.type === 'report_resolved'
+      row.type === 'report_resolved' ||
+      row.type === 'security_new_device_login'
     ) {
       summary[row.type] = Number(row.cnt ?? 0);
     }
@@ -1811,7 +1819,8 @@ export function sumUnreadByType(unreadByType: UnreadByType): number {
     unreadByType.new_post +
     unreadByType.poll +
     unreadByType.post_edit +
-    unreadByType.report_resolved
+    unreadByType.report_resolved +
+    unreadByType.security_new_device_login
   );
 }
 
@@ -1876,7 +1885,9 @@ export async function createOrUpdateNotification(
   if (
     !recipientId ||
     !actorId ||
-    (recipientId === actorId && type !== 'poll')
+    (recipientId === actorId &&
+      type !== 'poll' &&
+      type !== 'security_new_device_login')
   ) {
     return;
   }
@@ -1926,6 +1937,7 @@ export async function createOrUpdateNotification(
     type !== 'follow' &&
     type !== 'follow_request' &&
     type !== 'report_resolved' &&
+    type !== 'security_new_device_login' &&
     postId
   ) {
     threadMutedIndex = precheckStatements.length;
@@ -1974,6 +1986,7 @@ export async function createOrUpdateNotification(
 
   const suppressedByBlockOrMute =
     type !== 'report_resolved' &&
+    type !== 'security_new_device_login' &&
     Boolean(
       (precheckResults[0]?.results?.[0] as { ok?: number } | undefined)?.ok,
     );
@@ -2067,6 +2080,7 @@ export async function createOrUpdateNotification(
 
   if (
     type !== 'report_resolved' &&
+    type !== 'security_new_device_login' &&
     hasMutedWordRules &&
     (await shouldSuppressNotificationByMutedWords(env.DB, {
       recipientId,

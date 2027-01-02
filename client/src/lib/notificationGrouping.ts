@@ -9,7 +9,8 @@ export type NotificationGroupType =
   | 'new_post'
   | 'poll'
   | 'post_edit'
-  | 'report_resolved';
+  | 'report_resolved'
+  | 'security_new_device_login';
 
 export interface NotificationActorLike {
   id: string;

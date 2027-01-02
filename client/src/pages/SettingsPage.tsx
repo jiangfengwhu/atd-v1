@@ -151,6 +151,17 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
     () => matchSettingsSection(pathname),
     [pathname],
   );
+  const focusSecuritySessions = React.useMemo(() => {
+    if (activeSection !== 'security' || typeof window === 'undefined') {
+      return false;
+    }
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('focus') === 'sessions';
+    } catch {
+      return false;
+    }
+  }, [activeSection]);
   const activeMeta = React.useMemo(
     () => (activeSection ? getSettingsSectionMeta(activeSection) : null),
     [activeSection],
@@ -581,6 +592,7 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                         active
                         user={user}
                         initialTab="sessions"
+                        focusSessions={focusSecuritySessions}
                         onEmailUpdated={(updated, revokedCount) => {
                           setUser(updated);
                           showToast(

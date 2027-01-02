@@ -10,10 +10,12 @@ import {
 } from '../src/lib/account-security';
 import { generateTotpCode } from '../src/lib/crypto';
 import { authRoutes } from '../src/routes/auth';
+import { notificationRoutes } from '../src/routes/notifications';
 import type { AppEnv } from '../src/types';
 
 const app = new Hono<AppEnv>();
 app.route('/api/auth', authRoutes);
+app.route('/api/notifications', notificationRoutes);
 
 function extractCookies(res: Response): Record<string, string> {
   const out: Record<string, string> = {};
@@ -252,6 +254,20 @@ describe('Login history audit & new-device security alerts', () => {
       .bind(originalResendKey)
       .run();
     for (const uid of new Set(createdUserIds)) {
+      await db
+        .prepare(
+          'DELETE FROM notifications WHERE recipient_id = ? OR actor_id = ?',
+        )
+        .bind(uid, uid)
+        .run();
+      await db
+        .prepare('DELETE FROM user_notification_preferences WHERE user_id = ?')
+        .bind(uid)
+        .run();
+      await db
+        .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+        .bind(uid)
+        .run();
       await db
         .prepare('DELETE FROM user_login_history WHERE user_id = ?')
         .bind(uid)
@@ -671,5 +687,182 @@ describe('Login history audit & new-device security alerts', () => {
       .bind(userId)
       .first<{ cnt: number }>();
     assert.equal(Number(remainingHistory?.cnt ?? 0), 0);
+  });
+
+  it('writes in-app security_new_device_login notifications bypassing mute/pref rules, fixes email deep link to /settings/security, and supports alert acknowledgement & revoke auto-ack', async () => {
+    resendCalls = [];
+    resendBehavior = 'ok';
+
+    const email = `${prefix}_inapp_alerts@example.com`;
+    const macChromeUa =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36';
+    const iosSafariUa =
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
+    const linuxFirefoxUa =
+      'Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0';
+
+    // 1. Register on initial device
+    const reg = await loginViaOtp(email, {
+      userAgent: macChromeUa,
+    });
+    const userId = reg.body.user?.id;
+    assert.ok(userId);
+
+    // Enable strict notification preferences + muted word matching "Safari"
+    const nowIso = new Date().toISOString();
+    await db
+      .prepare(
+        `INSERT OR REPLACE INTO user_notification_preferences (
+           user_id, allow_like, allow_comment, allow_mention, allow_repost, allow_quote, allow_follow,
+           only_from_following, for_not_following, for_not_followers, for_new_accounts, for_no_avatar, updated_at
+         ) VALUES (?, 0, 0, 0, 0, 0, 0, 1, 'drop', 'drop', 'drop', 'drop', ?)`,
+      )
+      .bind(userId, nowIso)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO user_muted_words (
+           id, user_id, keyword, target, actor_scope, action, contexts, mute_notifications, expires_at, created_at
+         ) VALUES (?, ?, 'Safari', 'both', 'all', 'hide', '["home","notifications"]', 1, NULL, ?)`,
+      )
+      .bind(`${prefix}_mw_1`, userId, nowIso)
+      .run();
+
+    // 2. Ensure RESEND_API_KEY is unconfigured -> new device login still writes in-app notification
+    await db
+      .prepare('UPDATE admin_config SET resend_api_key = ? WHERE id = 1')
+      .bind('')
+      .run();
+
+    const secondLogin = await loginViaOtp(email, { userAgent: iosSafariUa });
+    assert.equal(secondLogin.body.ok, true);
+
+    const histRes = await apiFetch('/api/auth/login-history', {
+      cookies: reg.cookies,
+    });
+    assert.equal(histRes.res.status, 200);
+    const histBody = (await histRes.res.json()) as {
+      history: Array<
+        LoginHistoryItemDto & { alertAcknowledgedAt: string | null }
+      >;
+    };
+    const iosEntry = histBody.history.find(
+      (h) => h.deviceLabel === 'Safari · iOS',
+    );
+    assert.ok(iosEntry);
+    assert.equal(iosEntry.isNewDevice, true);
+    assert.equal(iosEntry.alertEmailStatus, 'skipped_unconfigured');
+    assert.equal(iosEntry.alertAcknowledgedAt, null);
+
+    // Verify in-app notification exists and bypasses strict preferences + muted words
+    const notifRes = await apiFetch(
+      '/api/notifications?type=security_new_device_login',
+      { cookies: reg.cookies },
+    );
+    assert.equal(notifRes.res.status, 200);
+    const notifBody = (await notifRes.res.json()) as {
+      notifications: Array<{
+        id: string;
+        type: string;
+        contentPreview: string;
+        filteredReason?: string | null;
+      }>;
+      unreadByType: { security_new_device_login: number };
+    };
+    assert.equal(notifBody.notifications.length, 1);
+    assert.equal(notifBody.notifications[0]?.type, 'security_new_device_login');
+    assert.ok(
+      notifBody.notifications[0]?.contentPreview.includes('Safari · iOS'),
+    );
+    assert.ok(
+      !notifBody.notifications[0]?.contentPreview.includes('Mobile/15E148'),
+      'notification preview must not expose raw User-Agent',
+    );
+    assert.equal(notifBody.unreadByType.security_new_device_login, 1);
+
+    // 3. Unacknowledged new-device alerts endpoint returns the alert, and acknowledge clears it
+    const alertsRes1 = await apiFetch('/api/auth/security/new-device-alerts', {
+      cookies: reg.cookies,
+    });
+    assert.equal(alertsRes1.res.status, 200);
+    const alertsBody1 = (await alertsRes1.res.json()) as {
+      alerts: Array<{ id: string; deviceLabel: string }>;
+      count: number;
+    };
+    assert.equal(alertsBody1.count, 1);
+    assert.equal(alertsBody1.alerts[0]?.deviceLabel, 'Safari · iOS');
+
+    const ackRes = await apiFetch(
+      '/api/auth/security/new-device-alerts/acknowledge',
+      {
+        method: 'POST',
+        body: { id: iosEntry.id },
+        cookies: reg.cookies,
+      },
+    );
+    assert.equal(ackRes.res.status, 200);
+    const ackBody = (await ackRes.res.json()) as {
+      ok: boolean;
+      acknowledgedCount: number;
+    };
+    assert.equal(ackBody.ok, true);
+    assert.equal(ackBody.acknowledgedCount, 1);
+
+    const alertsRes2 = await apiFetch('/api/auth/security/new-device-alerts', {
+      cookies: reg.cookies,
+    });
+    const alertsBody2 = (await alertsRes2.res.json()) as {
+      alerts: Array<{ id: string }>;
+      count: number;
+    };
+    assert.equal(alertsBody2.count, 0);
+
+    // 4. Configure Resend via env -> login on third new device -> email deep link points to /settings/security?focus=sessions
+    const thirdLogin = await loginViaOtp(email, {
+      userAgent: linuxFirefoxUa,
+      resendApiKey: 're_test_deeplink_key',
+    });
+    assert.equal(thirdLogin.body.ok, true);
+
+    assert.equal(resendCalls.length, 1);
+    assert.ok(
+      resendCalls[0]?.html.includes('/settings/security?focus=sessions'),
+      `expected /settings/security deep link in email html, got: ${resendCalls[0]?.html}`,
+    );
+    assert.ok(
+      !resendCalls[0]?.html.includes('href="http://localhost/settings"'),
+      'email link must not point to legacy /settings root',
+    );
+
+    // Verify new alert is active, then revoke its session -> automatically acknowledged
+    const alertsRes3 = await apiFetch('/api/auth/security/new-device-alerts', {
+      cookies: reg.cookies,
+    });
+    const alertsBody3 = (await alertsRes3.res.json()) as {
+      alerts: Array<{
+        id: string;
+        sessionId: string | null;
+        deviceLabel: string;
+      }>;
+      count: number;
+    };
+    assert.equal(alertsBody3.count, 1);
+    assert.equal(alertsBody3.alerts[0]?.deviceLabel, 'Firefox · Linux');
+    assert.ok(alertsBody3.alerts[0]?.sessionId);
+
+    const revokeRes = await apiFetch(
+      `/api/auth/sessions/${alertsBody3.alerts[0]?.sessionId}`,
+      {
+        method: 'DELETE',
+        cookies: reg.cookies,
+      },
+    );
+    assert.equal(revokeRes.res.status, 200);
+
+    const alertsRes4 = await apiFetch('/api/auth/security/new-device-alerts', {
+      cookies: reg.cookies,
+    });
+    const alertsBody4 = (await alertsRes4.res.json()) as { count: number };
+    assert.equal(alertsBody4.count, 0);
   });
 });
