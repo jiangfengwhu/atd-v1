@@ -1,7 +1,15 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { type Context, Hono } from 'hono';
+import {
+  getPostSelfLabelDefinition,
+  type PostSelfLabel,
+} from '../../shared/display-preferences';
 import { getSeoLanguageMetadata } from '../../shared/languages';
 import { extractPostHeadline } from '../../shared/post-headline';
+import {
+  formatSelfLabelsNotice,
+  resolveNormalizedSelfLabels,
+} from '../lib/content-protection';
 import {
   escapeHtml,
   type ResolvedPublicPostImage,
@@ -47,6 +55,7 @@ export interface EmbedPostRow {
   image_url: string | null;
   images_json: string | null;
   content_warning: string | null;
+  self_labels_json?: string | null;
   is_sensitive: number | null;
   language: string | null;
   likes_count: number;
@@ -84,6 +93,7 @@ export interface OEmbedPostMetaRow {
   image_url: string | null;
   images_json: string | null;
   content_warning: string | null;
+  self_labels_json?: string | null;
   is_sensitive: number | null;
   author_nickname: string;
   has_quoted_post: number;
@@ -272,6 +282,8 @@ export function buildEmbedIframeHtml(options: {
 export function resolveEmbedPostTitle(post: {
   author_nickname: string;
   content_warning?: string | null;
+  self_labels_json?: string | null;
+  selfLabels?: readonly PostSelfLabel[] | null;
   is_sensitive?: number | null;
   content?: string | null;
   content_prefix?: string | null;
@@ -283,6 +295,12 @@ export function resolveEmbedPostTitle(post: {
         ? `${warningText.slice(0, 80).trimEnd()}...`
         : warningText;
     return `内容提示：${truncatedWarning}`;
+  }
+  const selfLabelsNotice = formatSelfLabelsNotice(
+    post.selfLabels ?? post.self_labels_json,
+  );
+  if (selfLabelsNotice) {
+    return selfLabelsNotice;
   }
   if (post.is_sensitive) {
     return '内容提示：敏感内容';
@@ -393,6 +411,7 @@ export async function fetchPublicOEmbedMeta(
                 p.image_url,
                 p.images_json,
                 p.content_warning,
+                COALESCE(p.self_labels_json, '[]') AS self_labels_json,
                 p.is_sensitive,
                 u.nickname AS author_nickname,
                 CASE
@@ -446,7 +465,7 @@ export async function fetchPublicEmbedPost(
     db
       .prepare(
         `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json,
-                p.content_warning, p.is_sensitive, p.language,
+                p.content_warning, COALESCE(p.self_labels_json, '[]') AS self_labels_json, p.is_sensitive, p.language,
                 p.likes_count, p.comments_count,
                 COALESCE(pm.reposts_count, 0) AS reposts_count,
                 COALESCE(pm.shares_count, 0) AS shares_count,
@@ -736,8 +755,14 @@ export function renderEmbedPostHtml(options: {
   const editedSuffix = post.edited_at ? ' · 已编辑' : '';
 
   const warningText = post.content_warning?.trim() || '';
-  const hasContentProtection = Boolean(warningText || post.is_sensitive);
-  const warningLabel = warningText || '敏感内容';
+  const selfLabels = resolveNormalizedSelfLabels(post.self_labels_json);
+  const selfLabelsText = selfLabels
+    .map((label) => getPostSelfLabelDefinition(label).label)
+    .join('、');
+  const hasContentProtection = Boolean(
+    warningText || selfLabels.length > 0 || post.is_sensitive,
+  );
+  const warningLabel = warningText || selfLabelsText || '敏感内容';
 
   const images = resolvePublicPostImages(
     post.images_json,

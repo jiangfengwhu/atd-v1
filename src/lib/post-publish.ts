@@ -895,6 +895,7 @@ export interface PostPublishNotificationItem {
   postId: string;
   content: string;
   contentWarning: string;
+  selfLabels?: readonly PostSelfLabel[];
   mentions: readonly ResolvedMention[];
   quotedAuthorId?: string | null;
 }
@@ -951,6 +952,7 @@ export async function dispatchPostPublishSideEffects(
         postId: item.postId,
         content: item.content,
         contentWarning: item.contentWarning,
+        selfLabels: item.selfLabels,
         mentionRecipients,
         quotedAuthorId,
       };
@@ -972,6 +974,7 @@ export async function dispatchPostPublishSideEffects(
         const contentPreview = projectProtectedContent({
           content: item.content,
           contentWarning: item.contentWarning,
+          selfLabels: item.selfLabels,
           maxLength: 160,
         }).summaryText;
         for (const m of item.mentionRecipients) {
@@ -1008,6 +1011,7 @@ export async function dispatchPostPublishSideEffects(
             postId: leadPostForSubscribers.postId,
             content: leadPostForSubscribers.content,
             contentWarning: leadPostForSubscribers.contentWarning,
+            selfLabels: leadPostForSubscribers.selfLabels,
             nowIso,
             realtimeBudget,
           }),

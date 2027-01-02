@@ -1031,6 +1031,7 @@ export interface CommentActivityItem {
   postId: string;
   postContentPreview: string;
   postContentWarning?: string;
+  postSelfLabels?: PostSelfLabel[];
   postIsSensitive?: boolean;
   content: string;
   author: PostAuthor;
@@ -1043,6 +1044,7 @@ export interface ReplyActivityItem {
   postId: string;
   postContentPreview: string;
   postContentWarning?: string;
+  postSelfLabels?: PostSelfLabel[];
   postIsSensitive?: boolean;
   parentCommentContent: string;
   content: string;
@@ -1077,6 +1079,7 @@ export interface SharedPostSummary {
   contentPreview: string;
   imageUrl: string;
   contentWarning?: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive?: boolean;
   author: PostAuthor | null;
   createdAt: string | null;
@@ -1236,6 +1239,7 @@ export interface NotificationItem {
     contentPreview: string;
     imageUrl: string;
     contentWarning?: string;
+    selfLabels?: PostSelfLabel[];
     isSensitive?: boolean;
     threadRootId?: string | null;
     threadCount?: number;
@@ -1256,6 +1260,7 @@ export interface MutedThreadItem {
   contentPreview: string;
   imageUrl: string;
   contentWarning?: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive?: boolean;
   threadCount: number;
   postCreatedAt: string;
@@ -1282,6 +1287,7 @@ export interface HiddenPostItem {
   contentPreview: string;
   imageUrl: string;
   contentWarning?: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive?: boolean;
   postCreatedAt: string;
   author: PostAuthor;

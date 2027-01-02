@@ -18,11 +18,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ComposerContentWarningPanel } from '@/components/ComposerSecondaryPanels';
 import {
   getProtectedThumbnailViewState,
+  ProtectedSummaryText,
   ProtectedThumbnail,
 } from '@/components/ContentProtectionPrimitives';
 import { DisplayPreferencesCard } from '@/components/DisplayPreferencesCard';
 import { PostCard } from '@/components/PostCard';
 import { PostImagesGrid } from '@/components/PostImagesGrid';
+import { QuickReplyPostPreview } from '@/components/QuickReplyDialog';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
 import type { PostItem, QuotedPostSummary, UserProfile } from '@/lib/api';
 import {
@@ -1051,5 +1053,192 @@ describe('Structured post self-labels & per-category label preferences', () => {
     );
     assert.equal(shownTile.isHiddenByLabel, false);
     assert.equal(shownTile.isProtected, false);
+  });
+
+  it('ProtectedSummaryText and ProtectedThumbnail honor selfLabels across warn, hide, and show preferences', () => {
+    // 1. ProtectedSummaryText: spoiler with warn -> warning badge without leaking text
+    const warnHtml = renderToStaticMarkup(
+      React.createElement(ProtectedSummaryText, {
+        text: '绝密剧透正文',
+        selfLabels: ['spoiler'],
+        labelPreferences: { ...DEFAULT_LABEL_PREFERENCES, spoiler: 'warn' },
+        variant: 'box',
+      }),
+    );
+    assert.ok(warnHtml.includes('data-testid="protected-summary-cw"'));
+    assert.ok(warnHtml.includes('内容提示：'));
+    assert.ok(warnHtml.includes('剧透内容'));
+    assert.equal(warnHtml.includes('绝密剧透正文'), false);
+
+    // 2. ProtectedSummaryText: spoiler with hide -> hidden placeholder
+    const hideHtml = renderToStaticMarkup(
+      React.createElement(ProtectedSummaryText, {
+        text: '绝密剧透正文',
+        selfLabels: ['spoiler'],
+        labelPreferences: { ...DEFAULT_LABEL_PREFERENCES, spoiler: 'hide' },
+        variant: 'inline',
+      }),
+    );
+    assert.ok(
+      hideHtml.includes('data-testid="protected-summary-label-hidden"'),
+    );
+    assert.ok(hideHtml.includes('已按偏好隐藏：剧透'));
+    assert.equal(hideHtml.includes('绝密剧透正文'), false);
+
+    // 3. ProtectedSummaryText: spoiler with show -> renders text directly
+    const showHtml = renderToStaticMarkup(
+      React.createElement(ProtectedSummaryText, {
+        text: '可见的剧情讨论标题',
+        selfLabels: ['spoiler'],
+        labelPreferences: { ...DEFAULT_LABEL_PREFERENCES, spoiler: 'show' },
+      }),
+    );
+    assert.ok(showHtml.includes('可见的剧情讨论标题'));
+    assert.equal(showHtml.includes('protected-summary-cw'), false);
+
+    // 4. ProtectedSummaryText: combined contentWarning + selfLabels keeps custom warning cleanly
+    const combinedHtml = renderToStaticMarkup(
+      React.createElement(ProtectedSummaryText, {
+        text: '绝密剧透正文',
+        contentWarning: '第 10 集大结局',
+        selfLabels: ['spoiler'],
+        labelPreferences: { ...DEFAULT_LABEL_PREFERENCES, spoiler: 'warn' },
+      }),
+    );
+    assert.ok(combinedHtml.includes('内容警告：'));
+    assert.ok(combinedHtml.includes('第 10 集大结局'));
+    assert.equal(combinedHtml.includes('内容提示：'), false);
+
+    // 5. getProtectedThumbnailViewState & ProtectedThumbnail with spoiler selfLabel
+    assert.equal(
+      getProtectedThumbnailViewState({
+        src: 'https://example.com/spoiler.jpg',
+        alt: '剧透截图',
+        isSensitive: false,
+        hasContentWarning: false,
+        selfLabels: ['spoiler'],
+        mediaDisplayMode: 'hide_sensitive',
+        labelPreferences: { ...DEFAULT_LABEL_PREFERENCES, spoiler: 'warn' },
+        failedSrc: null,
+      }).shouldBlur,
+      true,
+    );
+    assert.equal(
+      getProtectedThumbnailViewState({
+        src: 'https://example.com/spoiler.jpg',
+        alt: '剧透截图',
+        isSensitive: false,
+        hasContentWarning: false,
+        selfLabels: ['spoiler'],
+        mediaDisplayMode: 'hide_sensitive',
+        labelPreferences: { ...DEFAULT_LABEL_PREFERENCES, spoiler: 'show' },
+        failedSrc: null,
+      }).shouldBlur,
+      false,
+    );
+
+    const spoilerThumbWarnHtml = renderToStaticMarkup(
+      React.createElement(ProtectedThumbnail, {
+        src: 'https://example.com/spoiler.jpg',
+        alt: '剧透截图',
+        isSensitive: false,
+        hasContentWarning: false,
+        selfLabels: ['spoiler'],
+        labelPreferences: { ...DEFAULT_LABEL_PREFERENCES, spoiler: 'warn' },
+      }),
+    );
+    assert.ok(spoilerThumbWarnHtml.includes('data-sensitive-blurred="true"'));
+  });
+
+  it('QuickReplyPostPreview enforces warn (collapse/expand), hide, and show for self-labeled posts', () => {
+    const spoilerPost = makePost({
+      content: '快速回复弹窗里的绝密剧透正文',
+      contentWarning: '',
+      isSensitive: false,
+      selfLabels: ['spoiler'],
+      imageUrl: 'https://example.com/quick-spoiler.jpg',
+      images: [{ url: 'https://example.com/quick-spoiler.jpg', alt: '剧透图' }],
+    });
+
+    // 1. spoiler=warn, collapsed: hides raw text, shows toggle, blurs thumbnail
+    const warnCollapsedHtml = renderToStaticMarkup(
+      React.createElement(QuickReplyPostPreview, {
+        post: spoilerPost,
+        expanded: false,
+        onToggleExpanded: () => {},
+        labelPreferences: { ...DEFAULT_LABEL_PREFERENCES, spoiler: 'warn' },
+      }),
+    );
+    assert.ok(
+      warnCollapsedHtml.includes('data-testid="quick-reply-cw-summary"'),
+    );
+    assert.ok(warnCollapsedHtml.includes('内容提示：'));
+    assert.ok(warnCollapsedHtml.includes('剧透内容'));
+    assert.ok(
+      warnCollapsedHtml.includes('data-testid="quick-reply-preview-toggle"'),
+    );
+    assert.ok(warnCollapsedHtml.includes('展开查看'));
+    assert.equal(warnCollapsedHtml.includes('绝密剧透正文'), false);
+    assert.ok(warnCollapsedHtml.includes('data-sensitive-blurred="true"'));
+
+    // 2. spoiler=warn, expanded: reveals text and unblurs spoiler thumbnail
+    const warnExpandedHtml = renderToStaticMarkup(
+      React.createElement(QuickReplyPostPreview, {
+        post: spoilerPost,
+        expanded: true,
+        onToggleExpanded: () => {},
+        labelPreferences: { ...DEFAULT_LABEL_PREFERENCES, spoiler: 'warn' },
+      }),
+    );
+    assert.ok(warnExpandedHtml.includes('绝密剧透正文'));
+    assert.ok(warnExpandedHtml.includes('收起'));
+    assert.ok(warnExpandedHtml.includes('data-sensitive-blurred="false"'));
+
+    // 3. spoiler=hide: hides both text and thumbnail and displays reason
+    const hideHtml = renderToStaticMarkup(
+      React.createElement(QuickReplyPostPreview, {
+        post: spoilerPost,
+        expanded: false,
+        onToggleExpanded: () => {},
+        labelPreferences: { ...DEFAULT_LABEL_PREFERENCES, spoiler: 'hide' },
+      }),
+    );
+    assert.ok(hideHtml.includes('data-testid="quick-reply-label-hidden"'));
+    assert.ok(hideHtml.includes('剧透'));
+    assert.equal(hideHtml.includes('绝密剧透正文'), false);
+    assert.equal(hideHtml.includes('quick-reply-post-thumbnail'), false);
+
+    // 4. spoiler=show: shows text directly and keeps thumbnail unblurred
+    const showHtml = renderToStaticMarkup(
+      React.createElement(QuickReplyPostPreview, {
+        post: spoilerPost,
+        expanded: false,
+        onToggleExpanded: () => {},
+        labelPreferences: { ...DEFAULT_LABEL_PREFERENCES, spoiler: 'show' },
+      }),
+    );
+    assert.ok(showHtml.includes('绝密剧透正文'));
+    assert.equal(showHtml.includes('quick-reply-cw-summary'), false);
+    assert.ok(showHtml.includes('data-sensitive-blurred="false"'));
+
+    // 5. Combined free-text contentWarning + selfLabels keeps custom CW without duplicate notice
+    const combinedPost = makePost({
+      content: '剧透正文内容',
+      contentWarning: '最终话剧情警告',
+      isSensitive: false,
+      selfLabels: ['spoiler'],
+    });
+    const combinedHtml = renderToStaticMarkup(
+      React.createElement(QuickReplyPostPreview, {
+        post: combinedPost,
+        expanded: false,
+        onToggleExpanded: () => {},
+        labelPreferences: { ...DEFAULT_LABEL_PREFERENCES, spoiler: 'warn' },
+      }),
+    );
+    assert.ok(combinedHtml.includes('内容警告：'));
+    assert.ok(combinedHtml.includes('最终话剧情警告'));
+    assert.equal(combinedHtml.includes('内容提示：'), false);
+    assert.equal(combinedHtml.includes('剧透正文内容'), false);
   });
 });

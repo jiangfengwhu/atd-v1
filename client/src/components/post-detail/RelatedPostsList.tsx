@@ -76,6 +76,7 @@ export const RelatedPostsList = React.memo(function RelatedPostsList({
               <ProtectedSummaryText
                 text={summaryTitle}
                 contentWarning={item.contentWarning}
+                selfLabels={item.selfLabels}
                 className="line-clamp-2 text-sm font-semibold text-ink-primary transition-colors group-hover:text-accent-text"
               />
               <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">

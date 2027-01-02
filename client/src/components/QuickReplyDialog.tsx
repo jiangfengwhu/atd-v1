@@ -1,4 +1,19 @@
-import { AlertTriangle, ExternalLink, MessageCircle } from 'lucide-react';
+import {
+  formatPostSelfLabelsText,
+  getPostSelfLabelDefinition,
+  type LabelPreferenceAction,
+  type MediaDisplayMode,
+  type PostSelfLabel,
+  resolvePostLabelDisplay,
+  shouldBlurMediaWithSelfLabels,
+} from '@shared/display-preferences';
+import {
+  AlertTriangle,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  MessageCircle,
+} from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
@@ -15,6 +30,7 @@ import {
 } from '@/components/ui/dialog';
 import type { PostImageItem, PostItem } from '@/lib/api';
 import { ApiError } from '@/lib/apiClient';
+import { useDisplayPreferences } from '@/lib/displayPreferences';
 import { addComment } from '@/lib/feedApi';
 import {
   buildAddCommentOptions,
@@ -25,6 +41,196 @@ import {
   resolveQuickReplyCloseDecision,
 } from '@/lib/quickReplyGuard';
 import { cn } from '@/lib/utils';
+
+export interface QuickReplyPostPreviewProps {
+  post: PostItem;
+  expanded: boolean;
+  onToggleExpanded: () => void;
+  labelPreferences?: Partial<
+    Record<PostSelfLabel, LabelPreferenceAction>
+  > | null;
+  mediaDisplayMode?: MediaDisplayMode;
+  alwaysExpandCw?: boolean;
+}
+
+export function QuickReplyPostPreview({
+  post,
+  expanded,
+  onToggleExpanded,
+  labelPreferences,
+  mediaDisplayMode,
+  alwaysExpandCw,
+}: QuickReplyPostPreviewProps) {
+  const displayPrefs = useDisplayPreferences();
+  const effectiveLabelPreferences =
+    labelPreferences ?? displayPrefs.labelPreferences;
+  const effectiveMediaDisplayMode =
+    mediaDisplayMode ?? displayPrefs.mediaDisplayMode;
+  const effectiveAlwaysExpandCw = alwaysExpandCw ?? displayPrefs.alwaysExpandCw;
+
+  const trimmedContentWarning = (post.contentWarning ?? '').trim();
+  const thumbnailUrl = post.images?.[0]?.url || post.imageUrl || null;
+  const labelDisplay = resolvePostLabelDisplay(
+    post.selfLabels,
+    effectiveLabelPreferences,
+  );
+  const isHiddenByLabel = labelDisplay.action === 'hide';
+  const hasSelfLabelWarning = labelDisplay.action === 'warn';
+  const hasFreeTextWarning = trimmedContentWarning.length > 0;
+  const hasWarningBanner =
+    !isHiddenByLabel && (hasFreeTextWarning || hasSelfLabelWarning);
+  const warnedLabelsText = hasSelfLabelWarning
+    ? labelDisplay.warnedLabels
+        .map((label) => getPostSelfLabelDefinition(label).label)
+        .join('、')
+    : '';
+  const hiddenLabelsText = isHiddenByLabel
+    ? formatPostSelfLabelsText(labelDisplay.hiddenLabels) || '敏感标签'
+    : '';
+  const shouldCollapseByWarning =
+    hasWarningBanner && (hasSelfLabelWarning || !effectiveAlwaysExpandCw);
+  const isPreviewCollapsed = shouldCollapseByWarning && !expanded;
+  const blurredByMediaPrefs = shouldBlurMediaWithSelfLabels({
+    isSensitive: Boolean(post.isSensitive),
+    selfLabels: post.selfLabels,
+    mediaDisplayMode: effectiveMediaDisplayMode,
+    labelPreferences: effectiveLabelPreferences,
+  });
+  const shouldBlurThumbnail =
+    Boolean(thumbnailUrl) &&
+    !isHiddenByLabel &&
+    (isPreviewCollapsed ||
+      (blurredByMediaPrefs &&
+        (!expanded || effectiveMediaDisplayMode === 'hide_all')));
+  const warningBannerTitle = hasFreeTextWarning ? '内容警告：' : '内容提示：';
+  const warningBannerBody = hasFreeTextWarning
+    ? trimmedContentWarning
+    : warnedLabelsText;
+
+  return (
+    <div
+      data-testid="quick-reply-post-preview"
+      className="flex items-start gap-3 rounded-2xl border border-line-subtle bg-surface-subtle p-3"
+    >
+      <AvatarBadge
+        nickname={post.author.nickname}
+        seed={post.author.avatarSeed}
+        avatarUrl={post.author.avatarUrl}
+        size="sm"
+        className="mt-0.5 shrink-0"
+      />
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="min-w-0 truncate text-xs font-bold text-ink-primary">
+            {post.author.nickname}
+          </span>
+          <UserIdentityBadges
+            isOfficial={post.author.isOfficial}
+            officialBadge={post.author.officialBadge}
+            isBot={post.author.isBot}
+            size="sm"
+          />
+        </div>
+
+        {isHiddenByLabel ? (
+          <div
+            data-testid="quick-reply-label-hidden"
+            data-hidden-labels={labelDisplay.hiddenLabels.join(',')}
+            className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-line-subtle bg-surface-muted/70 px-2.5 py-1.5 text-xs text-ink-muted"
+          >
+            <EyeOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1">
+              已按你的标签偏好隐藏原动态预览（{hiddenLabelsText}）
+            </span>
+          </div>
+        ) : (
+          <>
+            {hasWarningBanner && (
+              <div
+                data-testid="quick-reply-cw-summary"
+                className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning-border/60 bg-warning-bg px-2.5 py-1 text-[11px] font-medium text-warning-fg"
+              >
+                <span className="inline-flex min-w-0 flex-1 items-center gap-1">
+                  <AlertTriangle
+                    className="h-3 w-3 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">
+                    <span className="font-semibold">{warningBannerTitle}</span>
+                    <span className="text-ink-primary">
+                      {warningBannerBody}
+                    </span>
+                  </span>
+                </span>
+                {shouldCollapseByWarning && (
+                  <button
+                    type="button"
+                    data-testid="quick-reply-preview-toggle"
+                    aria-expanded={!isPreviewCollapsed}
+                    onClick={onToggleExpanded}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning-border bg-surface px-2 py-0.5 text-[11px] font-semibold text-ink-primary shadow-sm transition-colors hover:bg-surface-muted"
+                  >
+                    {isPreviewCollapsed ? (
+                      <>
+                        <Eye
+                          className="h-3 w-3 text-warning-fg"
+                          aria-hidden="true"
+                        />
+                        <span>展开查看</span>
+                      </>
+                    ) : (
+                      <>
+                        <EyeOff
+                          className="h-3 w-3 text-ink-secondary"
+                          aria-hidden="true"
+                        />
+                        <span>收起</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {!isPreviewCollapsed && post.content.trim().length > 0 && (
+              <p
+                data-testid="quick-reply-post-content"
+                className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-xs leading-relaxed text-ink-secondary"
+              >
+                {post.content}
+              </p>
+            )}
+          </>
+        )}
+      </div>
+
+      {thumbnailUrl && !isHiddenByLabel && (
+        <div
+          data-testid="quick-reply-post-thumbnail"
+          data-sensitive-blurred={shouldBlurThumbnail ? 'true' : 'false'}
+          className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-line-subtle bg-surface-muted"
+        >
+          <img
+            src={thumbnailUrl}
+            alt={shouldBlurThumbnail ? '已模糊的动态缩略图' : '动态缩略图'}
+            className={cn(
+              'h-full w-full object-cover',
+              shouldBlurThumbnail && 'scale-110 blur-md',
+            )}
+          />
+          {shouldBlurThumbnail && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35 text-white"
+            >
+              <EyeOff className="h-3.5 w-3.5" />
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export interface QuickReplyDialogProps {
   post: PostItem | null;
@@ -58,12 +264,14 @@ export function QuickReplyDialog({
   const [discardConfirmOpen, setDiscardConfirmOpen] = React.useState(false);
   const [pendingCloseAction, setPendingCloseAction] =
     React.useState<QuickReplyCloseAction | null>(null);
+  const [previewExpanded, setPreviewExpanded] = React.useState(false);
 
   React.useEffect(() => {
     void post?.id;
     setDiscardConfirmOpen(false);
     setPendingCloseAction(null);
     setDirtyState(INITIAL_COMMENT_COMPOSER_DIRTY_STATE);
+    setPreviewExpanded(false);
     if (isDialogOpen) {
       setSubmitError(null);
       setFocusRequestId((prev) => prev + 1);
@@ -173,8 +381,6 @@ export function QuickReplyDialog({
     ],
   );
 
-  const trimmedContentWarning = (post?.contentWarning ?? '').trim();
-  const thumbnailUrl = post?.images?.[0]?.url || post?.imageUrl || null;
   const discardCopy = buildQuickReplyDiscardCopy(
     dirtyState,
     pendingCloseAction ?? 'close',
@@ -243,63 +449,11 @@ export function QuickReplyDialog({
           {post && (
             <div className="mt-4 space-y-4">
               {/* Target Post Preview Card */}
-              <div
-                data-testid="quick-reply-post-preview"
-                className="flex items-start gap-3 rounded-2xl border border-line-subtle bg-surface-subtle p-3"
-              >
-                <AvatarBadge
-                  nickname={post.author.nickname}
-                  seed={post.author.avatarSeed}
-                  avatarUrl={post.author.avatarUrl}
-                  size="sm"
-                  className="mt-0.5 shrink-0"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="min-w-0 truncate text-xs font-bold text-ink-primary">
-                      {post.author.nickname}
-                    </span>
-                    <UserIdentityBadges
-                      isOfficial={post.author.isOfficial}
-                      officialBadge={post.author.officialBadge}
-                      isBot={post.author.isBot}
-                      size="sm"
-                    />
-                  </div>
-
-                  {trimmedContentWarning && (
-                    <div
-                      data-testid="quick-reply-cw-summary"
-                      className="mt-1 inline-flex max-w-full items-center gap-1 rounded-md border border-warning-border/60 bg-warning-bg px-2 py-0.5 text-[11px] font-medium text-warning-fg"
-                    >
-                      <AlertTriangle
-                        className="h-3 w-3 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">
-                        内容警告：{trimmedContentWarning}
-                      </span>
-                    </div>
-                  )}
-
-                  {post.content.trim().length > 0 && (
-                    <p className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-xs leading-relaxed text-ink-secondary">
-                      {post.content}
-                    </p>
-                  )}
-                </div>
-
-                {thumbnailUrl && (
-                  <img
-                    src={thumbnailUrl}
-                    alt="动态缩略图"
-                    className={cn(
-                      'h-12 w-12 shrink-0 rounded-lg border border-line-subtle object-cover',
-                      post.isSensitive && 'blur-sm',
-                    )}
-                  />
-                )}
-              </div>
+              <QuickReplyPostPreview
+                post={post}
+                expanded={previewExpanded}
+                onToggleExpanded={() => setPreviewExpanded((prev) => !prev)}
+              />
 
               {submitError && (
                 <Banner variant="danger" data-testid="quick-reply-error">

@@ -590,6 +590,7 @@ export interface NotificationRow {
   post_content: string | null;
   post_image_url: string | null;
   post_content_warning?: string | null;
+  post_self_labels_json?: string | null;
   post_is_sensitive?: number | boolean | null;
   post_thread_root_id?: string | null;
   post_thread_count?: number | null;
@@ -611,6 +612,7 @@ export function serializeNotification(row: NotificationRow) {
         content: postContent,
         imageUrl: row.post_image_url,
         contentWarning: row.post_content_warning,
+        selfLabels: row.post_self_labels_json,
         isSensitive: row.post_is_sensitive,
         maxLength: 80,
       })
@@ -624,7 +626,8 @@ export function serializeNotification(row: NotificationRow) {
     row.type === 'post_edit' ||
     (row.type === 'mention' && !row.comment_id);
   const contentPreview =
-    projection?.hasContentWarning && isPostDerivedPreview
+    (projection?.hasContentWarning || projection?.hasSelfLabels) &&
+    isPostDerivedPreview
       ? projection.warningNotice
       : row.content_preview;
 
@@ -677,6 +680,9 @@ export function serializeNotification(row: NotificationRow) {
             imageUrl: projection.imageUrl,
             ...(projection.hasContentWarning
               ? { contentWarning: projection.contentWarning }
+              : {}),
+            ...(projection.hasSelfLabels
+              ? { selfLabels: projection.selfLabels }
               : {}),
             ...(projection.isSensitive ? { isSensitive: true } : {}),
             ...(row.post_thread_root_id
@@ -966,6 +972,7 @@ interface HydratedPostRow {
   post_content: string | null;
   post_image_url: string | null;
   post_content_warning: string | null;
+  post_self_labels_json?: string | null;
   post_is_sensitive: number | null;
   post_thread_root_id: string | null;
   post_thread_count: number | null;
@@ -1232,6 +1239,7 @@ export async function hydrateGroupedNotificationPage(params: {
           `SELECT p.id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL},
                   p.image_url AS post_image_url,
                   COALESCE(p.content_warning, '') AS post_content_warning,
+                  COALESCE(p.self_labels_json, '[]') AS post_self_labels_json,
                   COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
                   p.thread_root_id AS post_thread_root_id,
                   CASE WHEN p.thread_root_id IS NOT NULL
@@ -1540,6 +1548,7 @@ export async function hydrateGroupedNotificationPage(params: {
       post_content: post?.post_content ?? null,
       post_image_url: post?.post_image_url ?? null,
       post_content_warning: post?.post_content_warning ?? '',
+      post_self_labels_json: post?.post_self_labels_json ?? '[]',
       post_is_sensitive: post?.post_is_sensitive ?? 0,
       post_thread_root_id: post?.post_thread_root_id ?? null,
       post_thread_count: post?.post_thread_count ?? 1,
@@ -1822,6 +1831,7 @@ export function buildSerializedNotificationStatement(
               CASE WHEN uf_req.follower_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_approved,
               p.id AS joined_post_id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL}, p.image_url AS post_image_url,
               COALESCE(p.content_warning, '') AS post_content_warning,
+              COALESCE(p.self_labels_json, '[]') AS post_self_labels_json,
               COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
               p.thread_root_id AS post_thread_root_id,
               CASE WHEN p.thread_root_id IS NOT NULL THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = p.thread_root_id) ELSE 1 END AS post_thread_count,
@@ -2158,6 +2168,7 @@ interface BatchActorAndPostRow extends ModerationListGateRow {
   post_content: string | null;
   post_image_url: string | null;
   post_content_warning: string | null;
+  post_self_labels_json?: string | null;
   post_is_sensitive: number | null;
   post_thread_root_id: string | null;
   post_thread_count: number | null;
@@ -2261,6 +2272,7 @@ function buildBatchActorAndPostStatement(
                 ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL},
                 p.image_url AS post_image_url,
                 COALESCE(p.content_warning, '') AS post_content_warning,
+                COALESCE(p.self_labels_json, '[]') AS post_self_labels_json,
                 COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
                 p.thread_root_id AS post_thread_root_id,
                 CASE WHEN p.thread_root_id IS NOT NULL
@@ -2286,6 +2298,7 @@ function buildBatchActorAndPostStatement(
               NULL AS post_content,
               NULL AS post_image_url,
               '' AS post_content_warning,
+              '[]' AS post_self_labels_json,
               0 AS post_is_sensitive,
               NULL AS post_thread_root_id,
               1 AS post_thread_count,
@@ -2879,6 +2892,7 @@ function serializeSyntheticBatchNotification(params: {
     post_content: actorRow.post_content,
     post_image_url: actorRow.post_image_url,
     post_content_warning: actorRow.post_content_warning,
+    post_self_labels_json: actorRow.post_self_labels_json,
     post_is_sensitive: actorRow.post_is_sensitive,
     post_thread_root_id: actorRow.post_thread_root_id,
     post_thread_count: actorRow.post_thread_count,
