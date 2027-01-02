@@ -1,7 +1,6 @@
 import { Flame, Hash } from 'lucide-react';
 import {
   DirectoryPageShell,
-  DirectoryPaginationNav,
   useDirectoryPagination,
 } from '@/components/DirectoryPageShell';
 import type { TrendingTopicItem } from '@/lib/api';
@@ -11,28 +10,6 @@ import {
   buildTopicsIndexHref,
   handleClientNavigation,
 } from '@/lib/routes';
-
-export interface TopicsHubPaginationNavProps {
-  currentPage: number;
-  totalPages: number;
-  onChangePage: (page: number) => void;
-}
-
-export function TopicsHubPaginationNav({
-  currentPage,
-  totalPages,
-  onChangePage,
-}: TopicsHubPaginationNavProps) {
-  return (
-    <DirectoryPaginationNav
-      currentPage={currentPage}
-      totalPages={totalPages}
-      onChangePage={onChangePage}
-      buildPageHref={buildTopicsIndexHref}
-      testId="topics-hub-pagination"
-    />
-  );
-}
 
 async function fetchTopicsPage(page: number, limit: number) {
   const res = await getTopicsDirectory(page, limit);

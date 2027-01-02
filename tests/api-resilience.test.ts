@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import type { UnauthorizedEvent } from '../client/src/lib/api';
 import {
   ApiError,
   requestJson,
   resetUnauthorizedThrottle,
   subscribeUnauthorized,
+  type UnauthorizedEvent,
 } from '../client/src/lib/apiClient';
 import { isChunkLoadError } from '../client/src/lib/chunkError';
 

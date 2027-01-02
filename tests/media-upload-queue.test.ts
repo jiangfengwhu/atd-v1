@@ -1,16 +1,14 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { createFrameCoalescedScheduler } from '../client/src/hooks/useMediaUploadQueue';
-import type {
-  UnauthorizedEvent,
-  UploadedImageResponse,
-  UploadImageOptions,
-} from '../client/src/lib/api';
 import {
   ApiError,
   resetUnauthorizedThrottle,
   subscribeUnauthorized,
+  type UnauthorizedEvent,
   UPLOAD_PROGRESS_THROTTLE_MS,
+  type UploadedImageResponse,
+  type UploadImageOptions,
   uploadImage,
 } from '../client/src/lib/apiClient';
 import { MAX_IMAGE_EXPORT_BYTES } from '../client/src/lib/image-crop';
