@@ -751,6 +751,7 @@ interface CommentItemRowProps {
   hiddenRepliesExpanded?: boolean;
   activeReplyTarget?: CommentReplyTarget | null;
   submittingReply?: boolean;
+  replyError?: string | null;
   requireAltText?: boolean;
   isEditingComment?: boolean;
   editingReplyId?: string | null;
@@ -778,6 +779,7 @@ interface CommentItemRowProps {
   onUnhideReply?: (commentId: string, replyId: string) => void | Promise<void>;
   onRequestDeleteReply?: (commentId: string, replyId: string) => void;
   onCancelReply?: () => void;
+  onClearReplyError?: () => void;
   onSubmitReply?: (
     rawText: string,
     images?: PostImageItem[],
@@ -807,6 +809,7 @@ const CommentItemRow = React.memo(function CommentItemRow({
   hiddenRepliesExpanded = false,
   activeReplyTarget = null,
   submittingReply = false,
+  replyError = null,
   requireAltText = false,
   isEditingComment = false,
   editingReplyId = null,
@@ -827,6 +830,7 @@ const CommentItemRow = React.memo(function CommentItemRow({
   onUnhideReply,
   onRequestDeleteReply,
   onCancelReply,
+  onClearReplyError,
   onSubmitReply,
   onStartEditComment,
   onStartEditReply,
@@ -1204,7 +1208,9 @@ const CommentItemRow = React.memo(function CommentItemRow({
               key={`${activeReplyTarget.commentId}:${activeReplyTarget.replyToUserId ?? ''}`}
               replyToNickname={activeReplyTarget.replyToNickname}
               submitting={submittingReply}
+              error={replyError}
               requireAltText={requireAltText}
+              onClearError={onClearReplyError}
               onCancel={onCancelReply}
               onSubmitReply={onSubmitReply}
             />
@@ -1421,6 +1427,7 @@ export function PostDetailView({
     replyToNickname: string;
   } | null>(null);
   const [submittingReply, setSubmittingReply] = React.useState(false);
+  const [replyError, setReplyError] = React.useState<string | null>(null);
   const [deleting, setDeleting] = React.useState(false);
   const [togglingPin, setTogglingPin] = React.useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
@@ -1694,6 +1701,7 @@ export function PostDetailView({
     setCommentEditDirty(false);
     setCommentEditError(null);
     setReplyTarget(null);
+    setReplyError(null);
     setSelectedTicketStatus('');
     setRelatedPosts([]);
     setThreadPosts([]);
@@ -3028,9 +3036,10 @@ export function PostDetailView({
               : item,
           ),
         );
-        setActionError(
-          err instanceof ApiError ? err.message : '点赞评论失败，请稍后重试',
-        );
+        const message =
+          err instanceof ApiError ? err.message : '点赞评论失败，请稍后重试';
+        setActionError(message);
+        onToastRef.current?.(message, 'error');
       } finally {
         setLikingCommentIds((prev) => {
           const next = new Set(prev);
@@ -3122,9 +3131,10 @@ export function PostDetailView({
               : item,
           ),
         );
-        setActionError(
-          err instanceof ApiError ? err.message : '点赞回复失败，请稍后重试',
-        );
+        const message =
+          err instanceof ApiError ? err.message : '点赞回复失败，请稍后重试';
+        setActionError(message);
+        onToastRef.current?.(message, 'error');
       } finally {
         setLikingReplyIds((prev) => {
           const next = new Set(prev);
@@ -3166,7 +3176,9 @@ export function PostDetailView({
       onToastRef.current?.('已隐藏该评论，可随时在底部取消隐藏');
     } catch (err) {
       if (activePostIdRef.current !== requestPostId) return;
-      setActionError(err instanceof ApiError ? err.message : '隐藏评论失败');
+      const message = err instanceof ApiError ? err.message : '隐藏评论失败';
+      setActionError(message);
+      onToastRef.current?.(message, 'error');
     } finally {
       setTogglingHiddenCommentIds((prev) => {
         const next = new Set(prev);
@@ -3206,9 +3218,10 @@ export function PostDetailView({
       onToastRef.current?.('已取消隐藏，评论已恢复显示');
     } catch (err) {
       if (activePostIdRef.current !== requestPostId) return;
-      setActionError(
-        err instanceof ApiError ? err.message : '取消隐藏评论失败',
-      );
+      const message =
+        err instanceof ApiError ? err.message : '取消隐藏评论失败';
+      setActionError(message);
+      onToastRef.current?.(message, 'error');
     } finally {
       setTogglingHiddenCommentIds((prev) => {
         const next = new Set(prev);
@@ -3248,7 +3261,9 @@ export function PostDetailView({
         onToastRef.current?.('已隐藏该回复，可随时展开取消隐藏');
       } catch (err) {
         if (activePostIdRef.current !== requestPostId) return;
-        setActionError(err instanceof ApiError ? err.message : '隐藏回复失败');
+        const message = err instanceof ApiError ? err.message : '隐藏回复失败';
+        setActionError(message);
+        onToastRef.current?.(message, 'error');
       } finally {
         setTogglingHiddenReplyIds((prev) => {
           const next = new Set(prev);
@@ -3290,9 +3305,10 @@ export function PostDetailView({
         onToastRef.current?.('已取消隐藏，回复已恢复显示');
       } catch (err) {
         if (activePostIdRef.current !== requestPostId) return;
-        setActionError(
-          err instanceof ApiError ? err.message : '取消隐藏回复失败',
-        );
+        const message =
+          err instanceof ApiError ? err.message : '取消隐藏回复失败';
+        setActionError(message);
+        onToastRef.current?.(message, 'error');
       } finally {
         setTogglingHiddenReplyIds((prev) => {
           const next = new Set(prev);
@@ -3346,10 +3362,12 @@ export function PostDetailView({
       }
       if (!currentUserRef.current) {
         onRequireAuthRef.current(() => {
+          setReplyError(null);
           setReplyTarget({ commentId, replyToNickname, replyToUserId });
         }, AUTH_PROMPT_CONTEXTS.reply);
         return;
       }
+      setReplyError(null);
       setReplyTarget({ commentId, replyToNickname, replyToUserId });
     },
     [],
@@ -3372,7 +3390,12 @@ export function PostDetailView({
   );
 
   const handleCancelReply = React.useCallback(() => {
+    setReplyError(null);
     setReplyTarget(null);
+  }, []);
+
+  const handleClearReplyError = React.useCallback(() => {
+    setReplyError((prev) => (prev === null ? prev : null));
   }, []);
 
   const handleStartEditComment = React.useCallback((commentId: string) => {
@@ -3580,6 +3603,7 @@ export function PostDetailView({
       const requestPostId = currentPost.id;
       setSubmittingReply(true);
       setActionError(null);
+      setReplyError(null);
       try {
         const res = await addReply(
           requestPostId,
@@ -3606,11 +3630,15 @@ export function PostDetailView({
         };
         setPost(updated);
         onPostUpdatedRef.current(updated, { kind: 'engagement' });
+        setReplyError(null);
         setReplyTarget(null);
         return true;
       } catch (err) {
         if (activePostIdRef.current !== requestPostId) return false;
-        setActionError(err instanceof ApiError ? err.message : '发表回复失败');
+        const message = err instanceof ApiError ? err.message : '发表回复失败';
+        setActionError(message);
+        setReplyError(message);
+        onToastRef.current?.(message, 'error');
         return false;
       } finally {
         setSubmittingReply(false);
@@ -3765,6 +3793,7 @@ export function PostDetailView({
       }));
       if (replyTarget?.commentId === deleteCommentTarget.id) {
         setReplyTarget(null);
+        setReplyError(null);
       }
       if (editingCommentTarget?.commentId === deleteCommentTarget.id) {
         closeCommentEditImmediately();
@@ -5663,6 +5692,7 @@ export function PostDetailView({
                       submittingReply={
                         isReplyingThisComment ? submittingReply : false
                       }
+                      replyError={isReplyingThisComment ? replyError : null}
                       requireAltText={requireAltText}
                       isEditingComment={isEditingThisComment}
                       editingReplyId={editingReplyIdForComment}
@@ -5686,6 +5716,7 @@ export function PostDetailView({
                       onUnhideReply={handleUnhideReply}
                       onRequestDeleteReply={handleRequestDeleteReply}
                       onCancelReply={handleCancelReply}
+                      onClearReplyError={handleClearReplyError}
                       onSubmitReply={submitReply}
                       onStartEditComment={handleStartEditComment}
                       onStartEditReply={handleStartEditReply}
