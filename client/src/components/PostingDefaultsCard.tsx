@@ -1,15 +1,11 @@
 import { AlertCircle, Check, Loader2, SlidersHorizontal } from 'lucide-react';
 import * as React from 'react';
-import {
-  PostPolicySelectPill,
-  type ReplyRuleUserListOption,
-} from '@/components/PostPolicySelectPill';
+import { PostPolicySelectPill } from '@/components/PostPolicySelectPill';
 import { Banner } from '@/components/ui/banner';
 import { Switch } from '@/components/ui/Switch';
 import { useOptimisticPreferences } from '@/hooks/useOptimisticPreferences';
+import { useReplyRuleUserLists } from '@/hooks/useReplyRuleUserLists';
 import type { PostVisibility, QuotePolicy, UserProfile } from '@/lib/api';
-import { ApiError } from '@/lib/apiClient';
-import { listUserLists } from '@/lib/feedApi';
 import {
   broadcastPostingDefaultsUpdated,
   type PostingDefaults,
@@ -38,14 +34,8 @@ export function PostingDefaultsCard({
     [user],
   );
 
-  const [userLists, setUserLists] = React.useState<ReplyRuleUserListOption[]>(
-    [],
-  );
-  const [userListsLoaded, setUserListsLoaded] = React.useState(false);
-  const [userListsLoading, setUserListsLoading] = React.useState(false);
-  const [userListsError, setUserListsError] = React.useState<string | null>(
-    null,
-  );
+  const { userLists, userListsLoading, userListsError, loadUserLists } =
+    useReplyRuleUserLists({ enabled: Boolean(user) });
 
   const { prefs, saving, hasPendingChanges, saveStatus, error, commitUpdate } =
     useOptimisticPreferences<PostingDefaults>({
@@ -81,32 +71,6 @@ export function PostingDefaultsCard({
       onNotify,
       fallbackErrorMessage: '保存默认发帖策略失败，请稍后重试',
     });
-
-  const loadUserLists = React.useCallback(() => {
-    if (userListsLoaded || userListsLoading) return;
-    setUserListsLoading(true);
-    setUserListsError(null);
-    void listUserLists()
-      .then((res) => {
-        setUserLists(
-          res.lists.map((l) => ({
-            id: l.id,
-            name: l.name,
-            visibility: l.visibility,
-            membersCount: l.membersCount,
-          })),
-        );
-        setUserListsLoaded(true);
-      })
-      .catch((err) => {
-        setUserListsError(
-          err instanceof ApiError ? err.message : '加载列表失败',
-        );
-      })
-      .finally(() => {
-        setUserListsLoading(false);
-      });
-  }, [userListsLoaded, userListsLoading]);
 
   if (!user) return null;
 

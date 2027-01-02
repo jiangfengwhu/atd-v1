@@ -10,10 +10,8 @@ import {
   X,
 } from 'lucide-react';
 import * as React from 'react';
-import {
-  PostPolicySelectPill,
-  type ReplyRuleUserListOption,
-} from '@/components/PostPolicySelectPill';
+import { PostPolicySelectPill } from '@/components/PostPolicySelectPill';
+import { useReplyRuleUserLists } from '@/hooks/useReplyRuleUserLists';
 import type {
   PostVisibility,
   QuotePolicy,
@@ -21,7 +19,6 @@ import type {
   ReplyRule,
 } from '@/lib/api';
 import { ApiError } from '@/lib/apiClient';
-import { listUserLists } from '@/lib/feedApi';
 import { broadcastPostingDefaultsUpdated } from '@/lib/postingDefaults';
 import {
   getPostVisibilityOption,
@@ -108,47 +105,12 @@ export function ComposerPublishSettingsPopover({
     tone: 'success' | 'error';
     text: string;
   } | null>(null);
-  const [userLists, setUserLists] = React.useState<ReplyRuleUserListOption[]>(
-    [],
-  );
-  const [userListsLoaded, setUserListsLoaded] = React.useState(false);
-  const [userListsLoading, setUserListsLoading] = React.useState(false);
-  const [userListsError, setUserListsError] = React.useState<string | null>(
-    null,
-  );
-
-  const handleLoadUserLists = React.useCallback(() => {
-    if (!userId || userListsLoaded || userListsLoading) return;
-    setUserListsLoading(true);
-    setUserListsError(null);
-    void listUserLists()
-      .then((res) => {
-        setUserLists(
-          (res.lists ?? []).map((item) => ({
-            id: item.id,
-            name: item.name,
-            visibility: item.visibility,
-            membersCount: item.membersCount,
-          })),
-        );
-        setUserListsLoaded(true);
-      })
-      .catch((err) => {
-        setUserListsError(
-          err instanceof ApiError ? err.message : '加载用户列表失败',
-        );
-      })
-      .finally(() => {
-        setUserListsLoading(false);
-      });
-  }, [userId, userListsLoaded, userListsLoading]);
-
-  React.useEffect(() => {
-    if (!userId) {
-      setUserLists([]);
-      setUserListsLoaded(false);
-    }
-  }, [userId]);
+  const {
+    userLists,
+    userListsLoading,
+    userListsError,
+    loadUserLists: handleLoadUserLists,
+  } = useReplyRuleUserLists({ enabled: Boolean(userId) });
 
   React.useEffect(() => {
     if (!open) {
