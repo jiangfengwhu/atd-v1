@@ -339,4 +339,171 @@ test.describe('Non-destructive image focal point E2E', () => {
     );
     expect(resetObjPos).toBe('50% 50%');
   });
+
+  test('preserves 1:1/4:3/16:10 preview ratios in a single mobile row, fits confirm button in viewport, focuses canvas on pointer down, and announces settled coordinates only', async ({
+    page,
+  }) => {
+    const suffix = `${Date.now().toString(36)}m`;
+    await loginAs(
+      page,
+      `focal_mobile_${suffix}@example.com`,
+      `移动端焦点_${suffix}`,
+    );
+
+    const pngBuffer = makeTallBandedPng();
+
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await openInlineComposer(page);
+
+    const fileInput = page.locator('input[type="file"]').first();
+    await fileInput.setInputFiles({
+      name: 'tall-mobile.png',
+      mimeType: 'image/png',
+      buffer: pngBuffer,
+    });
+
+    const focusBtn = page.getByTestId('composer-image-focus-btn-0');
+    await expect(focusBtn).toBeVisible({ timeout: 15000 });
+    await focusBtn.click();
+
+    const focalDialog = page.getByTestId('image-focal-point-dialog');
+    await expect(focalDialog).toBeVisible();
+
+    const stage = focalDialog.getByTestId('focal-point-stage');
+    const marker = focalDialog.getByTestId('focal-point-marker');
+    const readout = focalDialog.getByTestId('focal-point-readout');
+    const liveRegion = focalDialog.getByTestId('focal-point-live-region');
+    const banner = focalDialog.getByTestId('focal-preview-banner');
+    const grid = focalDialog.getByTestId('focal-preview-grid');
+    const square = focalDialog.getByTestId('focal-preview-square');
+    const confirmBtn = focalDialog.getByTestId('focal-point-confirm-btn');
+
+    await expect(stage).toBeVisible();
+    await expect(square).toBeVisible();
+    await expect(confirmBtn).toBeVisible();
+
+    const [stageBox, bannerBox, gridBox, squareBox, confirmBox] =
+      await Promise.all([
+        stage.boundingBox(),
+        banner.boundingBox(),
+        grid.boundingBox(),
+        square.boundingBox(),
+        confirmBtn.boundingBox(),
+      ]);
+
+    expect(stageBox).not.toBeNull();
+    expect(bannerBox).not.toBeNull();
+    expect(gridBox).not.toBeNull();
+    expect(squareBox).not.toBeNull();
+    expect(confirmBox).not.toBeNull();
+    if (!stageBox || !bannerBox || !gridBox || !squareBox || !confirmBox) {
+      throw new Error(
+        'Expected bounding boxes for focal point dialog elements',
+      );
+    }
+
+    // 1. All three previews preserve their respective aspect ratios
+    const bannerRatio = bannerBox.width / bannerBox.height;
+    const gridRatio = gridBox.width / gridBox.height;
+    const squareRatio = squareBox.width / squareBox.height;
+    expect(Math.abs(bannerRatio - 16 / 10)).toBeLessThan(0.08);
+    expect(Math.abs(gridRatio - 4 / 3)).toBeLessThan(0.08);
+    expect(Math.abs(squareRatio - 1)).toBeLessThan(0.05);
+
+    // 2. All three previews are laid out horizontally in the same row
+    expect(Math.abs(bannerBox.y - gridBox.y)).toBeLessThan(4);
+    expect(Math.abs(bannerBox.y - squareBox.y)).toBeLessThan(4);
+    expect(bannerBox.x).toBeLessThan(gridBox.x);
+    expect(gridBox.x).toBeLessThan(squareBox.x);
+
+    // 3. Stage, previews, and confirm button are all visible in the 375x667 viewport
+    expect(stageBox.y).toBeGreaterThanOrEqual(0);
+    expect(squareBox.y + squareBox.height).toBeLessThanOrEqual(667);
+    expect(confirmBox.y + confirmBox.height).toBeLessThanOrEqual(667);
+
+    // Capture mobile layout screenshot
+    await page.screenshot({ path: '/tmp/focal-point-dialog-mobile.png' });
+
+    // 4. Readout shows percentage only (no raw float coordinates and no aria-live)
+    await expect(readout).not.toHaveAttribute('aria-live', 'polite');
+    const initialReadoutText = (await readout.textContent()) ?? '';
+    expect(initialReadoutText).toContain('水平 50%，垂直 50%');
+    expect(initialReadoutText).not.toMatch(/\(-?\d+\.\d{2},\s*-?\d+\.\d{2}\)/);
+
+    // Dedicated sr-only live region exists and starts empty
+    await expect(liveRegion).toHaveAttribute('aria-live', 'polite');
+    await expect(liveRegion).toHaveText('');
+
+    // 5. Dragging does not spam aria-live during pointermove; pointerup settles announcement
+    const dragStartX = stageBox.x + stageBox.width * 0.3;
+    const dragStartY = stageBox.y + stageBox.height * 0.3;
+    const dragEndX = stageBox.x + stageBox.width * 0.25;
+    const dragEndY = stageBox.y + stageBox.height * 0.2;
+
+    await page.mouse.move(dragStartX, dragStartY);
+    await page.mouse.down();
+    await page.mouse.move(dragEndX, dragEndY, { steps: 4 });
+
+    // Focus updated live on marker/readout, but live region remains quiet while dragging
+    await expect(readout).toContainText('水平 25%，垂直 20%');
+    await expect(liveRegion).toHaveText('');
+
+    // Releasing pointer announces settled coordinates
+    await page.mouse.up();
+    await expect(liveRegion).toContainText('水平 25%，垂直 20%');
+
+    // 6. Clicking/dragging canvas automatically focused stage so keyboard arrows work immediately
+    const isStageFocused = await stage.evaluate(
+      (el) => document.activeElement === el,
+    );
+    expect(isStageFocused).toBe(true);
+
+    const xBeforeArrow = Number(await marker.getAttribute('data-focus-x'));
+    const yBeforeArrow = Number(await marker.getAttribute('data-focus-y'));
+
+    await page.keyboard.press('ArrowRight');
+    const xAfterArrowRight = Number(await marker.getAttribute('data-focus-x'));
+    expect(xAfterArrowRight).toBeCloseTo(xBeforeArrow + 0.05, 3);
+    await expect(liveRegion).not.toHaveText('');
+
+    await page.keyboard.press('Shift+ArrowDown');
+    const yAfterShiftDown = Number(await marker.getAttribute('data-focus-y'));
+    expect(yAfterShiftDown).toBeCloseTo(yBeforeArrow - 0.15, 3);
+
+    await page.keyboard.press('Home');
+    expect(Number(await marker.getAttribute('data-focus-x'))).toBe(0);
+    expect(Number(await marker.getAttribute('data-focus-y'))).toBe(0);
+    await expect(liveRegion).toContainText('水平 50%，垂直 50%');
+
+    // 7. Single click without drag + reset button each trigger settled announcements
+    await page.mouse.click(
+      stageBox.x + stageBox.width * 0.75,
+      stageBox.y + stageBox.height * 0.25,
+    );
+    await expect(liveRegion).toContainText('水平 75%，垂直 25%');
+
+    await focalDialog.getByTestId('focal-point-reset-btn').click();
+    await expect(readout).toContainText('水平 50%，垂直 50%');
+    await expect(liveRegion).toContainText(
+      '已重置焦点居中：水平 50%，垂直 50%',
+    );
+
+    // 8. Ultra-narrow viewport (320px) has no horizontal overflow and preserves 1:1 ratio
+    await page.setViewportSize({ width: 320, height: 667 });
+    const overflowCheck = await focalDialog.evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+    expect(overflowCheck.scrollWidth).toBeLessThanOrEqual(
+      overflowCheck.clientWidth + 1,
+    );
+    const narrowSquareBox = await square.boundingBox();
+    expect(narrowSquareBox).not.toBeNull();
+    if (narrowSquareBox) {
+      expect(
+        Math.abs(narrowSquareBox.width / narrowSquareBox.height - 1),
+      ).toBeLessThan(0.05);
+    }
+  });
 });

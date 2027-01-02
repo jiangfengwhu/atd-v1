@@ -33,6 +33,11 @@ export interface ImageFocalPointDialogProps {
   onConfirm: (focus: PostImageFocus | undefined) => void;
 }
 
+function formatCoordAnnouncement(focus: PostImageFocus): string {
+  const { xPercent, yPercent } = imageFocusToPercent(focus);
+  return `水平 ${Math.round(xPercent)}%，垂直 ${Math.round(yPercent)}%`;
+}
+
 export function ImageFocalPointDialog({
   open,
   imageSrc,
@@ -45,13 +50,32 @@ export function ImageFocalPointDialog({
     () => normalizeImageFocus(initialFocus) ?? DEFAULT_FOCUS,
   );
   const [dragging, setDragging] = React.useState(false);
+  const [liveAnnouncement, setLiveAnnouncement] = React.useState('');
   const stageRef = React.useRef<HTMLDivElement | null>(null);
+  const focusRef = React.useRef<PostImageFocus>(focus);
+  const draggingRef = React.useRef(false);
+
+  const applyFocus = React.useCallback((nextFocus: PostImageFocus) => {
+    focusRef.current = nextFocus;
+    setFocus(nextFocus);
+  }, []);
+
+  const announceSettledFocus = React.useCallback(
+    (nextFocus: PostImageFocus, prefix = '已更新焦点：') => {
+      setLiveAnnouncement(`${prefix}${formatCoordAnnouncement(nextFocus)}`);
+    },
+    [],
+  );
 
   React.useEffect(() => {
     void imageSrc;
     if (open) {
-      setFocus(normalizeImageFocus(initialFocus) ?? DEFAULT_FOCUS);
+      const nextInitial = normalizeImageFocus(initialFocus) ?? DEFAULT_FOCUS;
+      focusRef.current = nextInitial;
+      draggingRef.current = false;
+      setFocus(nextInitial);
       setDragging(false);
+      setLiveAnnouncement('');
     }
   }, [open, imageSrc, initialFocus]);
 
@@ -63,14 +87,20 @@ export function ImageFocalPointDialog({
       if (rect.width <= 0 || rect.height <= 0) return;
       const ratioX = (clientX - rect.left) / rect.width;
       const ratioY = (clientY - rect.top) / rect.height;
-      setFocus(pointerRatioToImageFocus(ratioX, ratioY));
+      applyFocus(pointerRatioToImageFocus(ratioX, ratioY));
     },
-    [],
+    [applyFocus],
   );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.preventDefault();
+    try {
+      e.currentTarget.focus({ preventScroll: true });
+    } catch {
+      e.currentTarget.focus();
+    }
+    draggingRef.current = true;
     setDragging(true);
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -81,13 +111,14 @@ export function ImageFocalPointDialog({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragging) return;
+    if (!draggingRef.current) return;
     e.preventDefault();
     updateFocusFromClientPoint(e.clientX, e.clientY);
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragging) return;
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
     setDragging(false);
     try {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
@@ -96,42 +127,54 @@ export function ImageFocalPointDialog({
     } catch {
       // Ignore environments where pointer capture is unavailable
     }
+    announceSettledFocus(focusRef.current);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const step = e.shiftKey ? KEYBOARD_LARGE_STEP : KEYBOARD_STEP;
+    const prev = focusRef.current;
     if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      setFocus((prev) => ({
+      const next: PostImageFocus = {
         x: clampImageFocusValue(prev.x - step),
         y: prev.y,
-      }));
+      };
+      applyFocus(next);
+      announceSettledFocus(next);
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      setFocus((prev) => ({
+      const next: PostImageFocus = {
         x: clampImageFocusValue(prev.x + step),
         y: prev.y,
-      }));
+      };
+      applyFocus(next);
+      announceSettledFocus(next);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setFocus((prev) => ({
+      const next: PostImageFocus = {
         x: prev.x,
         y: clampImageFocusValue(prev.y + step),
-      }));
+      };
+      applyFocus(next);
+      announceSettledFocus(next);
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setFocus((prev) => ({
+      const next: PostImageFocus = {
         x: prev.x,
         y: clampImageFocusValue(prev.y - step),
-      }));
+      };
+      applyFocus(next);
+      announceSettledFocus(next);
     } else if (e.key === 'Home') {
       e.preventDefault();
-      setFocus(DEFAULT_FOCUS);
+      applyFocus(DEFAULT_FOCUS);
+      announceSettledFocus(DEFAULT_FOCUS, '已重置焦点居中：');
     }
   };
 
   const handleReset = () => {
-    setFocus(DEFAULT_FOCUS);
+    applyFocus(DEFAULT_FOCUS);
+    announceSettledFocus(DEFAULT_FOCUS, '已重置焦点居中：');
   };
 
   const handleConfirm = () => {
@@ -142,30 +185,30 @@ export function ImageFocalPointDialog({
   const { xPercent, yPercent } = imageFocusToPercent(focus);
   const objectPosition = imageFocusToObjectPosition(focus);
   const hasCustom = hasCustomImageFocus(focus);
-  const coordAnnouncement = `水平 ${Math.round(xPercent)}%，垂直 ${Math.round(yPercent)}%`;
+  const coordAnnouncement = formatCoordAnnouncement(focus);
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
       <DialogContent
         data-testid="image-focal-point-dialog"
-        className="max-w-2xl max-h-dvh-92 overflow-y-auto"
+        className="max-w-2xl max-h-dvh-92 overflow-y-auto p-4 sm:p-6"
       >
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
+          <DialogTitle className="flex items-center gap-2 pr-8">
             <Crosshair
               className="h-4 w-4 text-accent-text"
               aria-hidden="true"
             />
             <span>设置缩略图焦点</span>
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="text-xs sm:text-sm">
             点击或拖拽图片中的十字准星定位信息流缩略图展示中心（支持方向键微调）。原图与灯箱视图将完整保留，不会被裁剪。
           </DialogDescription>
         </DialogHeader>
 
-        <div className="mt-4 space-y-4">
+        <div className="mt-3 space-y-3 sm:mt-4 sm:space-y-4">
           {/* Interactive Focal Point Canvas */}
-          <div className="flex min-h-[220px] items-center justify-center rounded-2xl border border-line-subtle bg-zinc-950/95 p-3">
+          <div className="flex min-h-[160px] items-center justify-center rounded-2xl border border-line-subtle bg-zinc-950/95 p-2 sm:min-h-[220px] sm:p-3">
             {imageSrc && (
               <div
                 ref={stageRef}
@@ -192,7 +235,7 @@ export function ImageFocalPointDialog({
                   alt={imageAlt}
                   draggable={false}
                   referrerPolicy="no-referrer"
-                  className="pointer-events-none block max-h-[300px] max-w-full w-auto h-auto select-none"
+                  className="pointer-events-none block max-h-[220px] max-w-full w-auto h-auto select-none sm:max-h-[300px]"
                 />
 
                 {/* Subtle rule-of-thirds guide lines */}
@@ -230,17 +273,21 @@ export function ImageFocalPointDialog({
           </div>
 
           {/* Coordinate Status + Reset */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-1.5 sm:py-2">
             <div
               data-testid="focal-point-readout"
-              aria-live="polite"
-              className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary"
+              className="flex flex-wrap items-center gap-1.5 text-xs text-ink-secondary sm:gap-2"
             >
               <span className="font-semibold text-ink-primary">当前焦点：</span>
               <span className="tabular-nums">{coordAnnouncement}</span>
-              <span className="text-[11px] text-ink-muted tabular-nums">
-                ({focus.x.toFixed(2)}, {focus.y.toFixed(2)})
-              </span>
+            </div>
+            <div
+              data-testid="focal-point-live-region"
+              aria-live="polite"
+              aria-atomic="true"
+              className="sr-only"
+            >
+              {liveAnnouncement}
             </div>
             <Button
               type="button"
@@ -258,14 +305,15 @@ export function ImageFocalPointDialog({
 
           {/* Multi-Aspect Live Thumbnail Previews */}
           {imageSrc && (
-            <div className="space-y-2">
+            <div className="space-y-1.5 sm:space-y-2">
               <p className="text-xs font-semibold text-ink-secondary">
                 多比例缩略图实时预览
               </p>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="space-y-1">
-                  <span className="block text-[11px] text-ink-muted">
-                    信息流单图 (16:10)
+              <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                <div className="min-w-0 space-y-1">
+                  <span className="block truncate text-[11px] leading-tight text-ink-muted">
+                    <span className="sm:hidden">单图 16:10</span>
+                    <span className="hidden sm:inline">信息流单图 (16:10)</span>
                   </span>
                   <div className="aspect-[16/10] w-full overflow-hidden rounded-xl border border-line-subtle bg-surface-muted">
                     <img
@@ -278,9 +326,10 @@ export function ImageFocalPointDialog({
                     />
                   </div>
                 </div>
-                <div className="space-y-1">
-                  <span className="block text-[11px] text-ink-muted">
-                    多图网格 (4:3)
+                <div className="min-w-0 space-y-1">
+                  <span className="block truncate text-[11px] leading-tight text-ink-muted">
+                    <span className="sm:hidden">网格 4:3</span>
+                    <span className="hidden sm:inline">多图网格 (4:3)</span>
                   </span>
                   <div className="aspect-[4/3] w-full overflow-hidden rounded-xl border border-line-subtle bg-surface-muted">
                     <img
@@ -293,11 +342,12 @@ export function ImageFocalPointDialog({
                     />
                   </div>
                 </div>
-                <div className="space-y-1">
-                  <span className="block text-[11px] text-ink-muted">
-                    方形引用 (1:1)
+                <div className="min-w-0 space-y-1">
+                  <span className="block truncate text-[11px] leading-tight text-ink-muted">
+                    <span className="sm:hidden">方形 1:1</span>
+                    <span className="hidden sm:inline">方形引用 (1:1)</span>
                   </span>
-                  <div className="aspect-square max-h-28 w-full overflow-hidden rounded-xl border border-line-subtle bg-surface-muted sm:max-h-none">
+                  <div className="aspect-square w-full overflow-hidden rounded-xl border border-line-subtle bg-surface-muted">
                     <img
                       src={imageSrc}
                       alt="方形缩略图裁切预览"
