@@ -7,7 +7,15 @@ import { getPlatformProxy } from 'wrangler';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
 import { markerRoutes } from '../src/routes/markers';
-import { postRoutes } from '../src/routes/posts';
+import {
+  ANCHOR_CONTEXT_NEWER_COUNT_CAP,
+  ANCHOR_CONTEXT_NEWER_COUNT_SCAN_LIMIT,
+  buildAfterCursorClause,
+  buildAnchorContextNewerCountSpec,
+  buildAnchorContextSelectSpecs,
+  buildBeforeCursorClause,
+  postRoutes,
+} from '../src/routes/posts';
 import type { AppEnv } from '../src/types';
 
 const app = new Hono<AppEnv>();
@@ -481,5 +489,698 @@ describe('Reading markers API (/api/markers) and posts anchor-context', () => {
     };
     assert.equal(newCountData.mode, 'count');
     assert.equal(newCountData.count, 3);
+  });
+
+  it('preserves strict (created_at, id) ordering across same-second ties for latest and following cursors', async () => {
+    const tiePrefix = `${prefix}_tie`;
+    const tieTimestamp = '2099-02-01T12:00:00.000Z';
+    const beforeTimestamp = '2099-02-01T11:59:59.000Z';
+    const afterTimestamp = '2099-02-01T12:00:01.000Z';
+    const now = new Date().toISOString();
+
+    const tiePosts = [
+      { id: `${tiePrefix}_00_before`, authorId: userBId, ts: beforeTimestamp },
+      { id: `${tiePrefix}_01`, authorId: userAId, ts: tieTimestamp },
+      { id: `${tiePrefix}_02`, authorId: userBId, ts: tieTimestamp },
+      { id: `${tiePrefix}_03`, authorId: userAId, ts: tieTimestamp },
+      { id: `${tiePrefix}_04`, authorId: userBId, ts: tieTimestamp },
+      { id: `${tiePrefix}_05`, authorId: userAId, ts: tieTimestamp },
+      { id: `${tiePrefix}_06_after`, authorId: userBId, ts: afterTimestamp },
+    ];
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(userAId, userBId, now),
+      ...tiePosts.map((item) =>
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, visibility, created_at, updated_at)
+             VALUES (?, ?, ?, 'public', ?, ?)`,
+          )
+          .bind(
+            item.id,
+            item.authorId,
+            `Same-second tie post ${item.id}`,
+            item.ts,
+            item.ts,
+          ),
+      ),
+    ]);
+
+    try {
+      for (const sort of ['latest', 'following'] as const) {
+        // Around tie_03: newer = [05, 04], anchor = 03, older = [02, 01]
+        const aroundRes = await requestApi(
+          `/api/posts/anchor-context?anchorId=${encodeURIComponent(`${tiePrefix}_03`)}&sort=${sort}&before=2&after=2`,
+          { userToken: userAToken },
+        );
+        assert.equal(aroundRes.status, 200);
+        const aroundData = (await aroundRes.json()) as {
+          posts: Array<{ id: string }>;
+          resolvedAnchorId: string | null;
+          hasNewer: boolean;
+          hasOlder: boolean;
+          newerCount: number;
+          newerCountCapped?: boolean;
+        };
+        assert.equal(aroundData.resolvedAnchorId, `${tiePrefix}_03`);
+        assert.deepEqual(
+          aroundData.posts.map((p) => p.id),
+          [
+            `${tiePrefix}_05`,
+            `${tiePrefix}_04`,
+            `${tiePrefix}_03`,
+            `${tiePrefix}_02`,
+            `${tiePrefix}_01`,
+          ],
+        );
+        assert.equal(aroundData.hasNewer, true);
+        assert.equal(aroundData.hasOlder, true);
+        assert.equal(aroundData.newerCount, 3);
+        assert.equal(aroundData.newerCountCapped, false);
+
+        // Upward pagination across same-second boundary without duplicates or omissions
+        const up1Res = await requestApi(
+          `/api/posts/anchor-context?direction=newer&cursorId=${encodeURIComponent(`${tiePrefix}_02`)}&cursorAt=${encodeURIComponent(tieTimestamp)}&sort=${sort}&limit=2`,
+          { userToken: userAToken },
+        );
+        assert.equal(up1Res.status, 200);
+        const up1 = (await up1Res.json()) as typeof aroundData;
+        assert.deepEqual(
+          up1.posts.map((p) => p.id),
+          [`${tiePrefix}_04`, `${tiePrefix}_03`],
+        );
+        assert.equal(up1.hasNewer, true);
+        assert.equal(up1.newerCount, 2);
+
+        const up2Res = await requestApi(
+          `/api/posts/anchor-context?direction=newer&cursorId=${encodeURIComponent(`${tiePrefix}_04`)}&cursorAt=${encodeURIComponent(tieTimestamp)}&sort=${sort}&limit=2`,
+          { userToken: userAToken },
+        );
+        assert.equal(up2Res.status, 200);
+        const up2 = (await up2Res.json()) as typeof aroundData;
+        assert.deepEqual(
+          up2.posts.map((p) => p.id),
+          [`${tiePrefix}_06_after`, `${tiePrefix}_05`],
+        );
+        assert.equal(up2.hasNewer, false);
+        assert.equal(up2.newerCount, 0);
+
+        // Downward pagination across same-second boundary without duplicates or omissions
+        const down1Res = await requestApi(
+          `/api/posts/anchor-context?direction=older&cursorId=${encodeURIComponent(`${tiePrefix}_04`)}&cursorAt=${encodeURIComponent(tieTimestamp)}&sort=${sort}&limit=2`,
+          { userToken: userAToken },
+        );
+        assert.equal(down1Res.status, 200);
+        const down1 = (await down1Res.json()) as typeof aroundData;
+        assert.deepEqual(
+          down1.posts.map((p) => p.id),
+          [`${tiePrefix}_03`, `${tiePrefix}_02`],
+        );
+        assert.equal(down1.hasOlder, true);
+
+        const down2Res = await requestApi(
+          `/api/posts/anchor-context?direction=older&cursorId=${encodeURIComponent(`${tiePrefix}_02`)}&cursorAt=${encodeURIComponent(tieTimestamp)}&sort=${sort}&limit=2`,
+          { userToken: userAToken },
+        );
+        assert.equal(down2Res.status, 200);
+        const down2 = (await down2Res.json()) as typeof aroundData;
+        assert.deepEqual(
+          down2.posts.map((p) => p.id),
+          [`${tiePrefix}_01`, `${tiePrefix}_00_before`],
+        );
+      }
+    } finally {
+      const tiePlaceholders = tiePosts.map(() => '?').join(', ');
+      await db.batch([
+        db
+          .prepare(`DELETE FROM posts WHERE id IN (${tiePlaceholders})`)
+          .bind(...tiePosts.map((p) => p.id)),
+        db
+          .prepare(
+            'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+          )
+          .bind(userAId, userBId),
+      ]);
+    }
+  });
+
+  it('enforces following visibility, reply preference, and safety filters on sort=following anchor-context', async () => {
+    const folPrefix = `${prefix}_fol`;
+    const userCId = `${folPrefix}_unfollowed`;
+    const userDId = `${folPrefix}_muted_followed`;
+    const now = new Date().toISOString();
+    const mutedWordId = `${folPrefix}_mw_1`;
+    const mutedKeyword = `secretmute_${folPrefix}`;
+
+    // Unauthenticated sort=following must return 401
+    const unauthRes = await requestApi(
+      `/api/posts/anchor-context?anchorId=${encodeURIComponent(createdPostIds[0])}&sort=following`,
+    );
+    assert.equal(unauthRes.status, 401);
+
+    const baseMs = Date.parse('2099-03-01T12:00:00.000Z');
+    const tsAt = (idx: number) => new Date(baseMs + idx * 60_000).toISOString();
+
+    const pSelfPublic = `${folPrefix}_01_self_pub`;
+    const pSelfFollowers = `${folPrefix}_02_self_fol`;
+    const pFollowedUnlisted = `${folPrefix}_03_fol_unlisted`;
+    const pFollowedFollowers = `${folPrefix}_04_fol_followers`;
+    const pUnfollowedFollowers = `${folPrefix}_05_unfol_followers`;
+    const pUnfollowedPublic = `${folPrefix}_06_unfol_public`;
+    const pMutedAuthor = `${folPrefix}_07_muted_author`;
+    const pHiddenPost = `${folPrefix}_08_hidden_post`;
+    const pMutedWordPost = `${folPrefix}_09_muted_word`;
+    const pFollowedReply = `${folPrefix}_10_fol_reply`;
+    const pSelfUnlisted = `${folPrefix}_11_self_unlisted`;
+
+    const allFolPostIds = [
+      pSelfPublic,
+      pSelfFollowers,
+      pFollowedUnlisted,
+      pFollowedFollowers,
+      pUnfollowedFollowers,
+      pUnfollowedPublic,
+      pMutedAuthor,
+      pHiddenPost,
+      pMutedWordPost,
+      pFollowedReply,
+      pSelfUnlisted,
+    ];
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          userCId,
+          `${folPrefix}_c@example.com`,
+          `Unfollowed_${folPrefix}`,
+          'seed-c',
+          now,
+          now,
+          userDId,
+          `${folPrefix}_d@example.com`,
+          `MutedFollowed_${folPrefix}`,
+          'seed-d',
+          now,
+          now,
+        ),
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at)
+           VALUES (?, ?, ?), (?, ?, ?)`,
+        )
+        .bind(userAId, userBId, now, userAId, userDId, now),
+      db
+        .prepare(
+          `INSERT INTO user_mutes (muter_id, muted_id, mute_notifications, created_at)
+           VALUES (?, ?, 1, ?)`,
+        )
+        .bind(userAId, userDId, now),
+      db
+        .prepare(
+          `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, created_at)
+           VALUES (?, ?, ?, 'both', 'all', ?)`,
+        )
+        .bind(mutedWordId, userAId, mutedKeyword, now),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, visibility, parent_post_id, created_at, updated_at)
+           VALUES
+             (?, ?, 'self public', 'public', NULL, ?, ?),
+             (?, ?, 'self followers', 'followers', NULL, ?, ?),
+             (?, ?, 'followed unlisted', 'unlisted', NULL, ?, ?),
+             (?, ?, 'followed followers', 'followers', NULL, ?, ?),
+             (?, ?, 'unfollowed followers secret', 'followers', NULL, ?, ?),
+             (?, ?, 'unfollowed public', 'public', NULL, ?, ?),
+             (?, ?, 'muted followed author post', 'public', NULL, ?, ?),
+             (?, ?, 'hidden followed post', 'public', NULL, ?, ?),
+             (?, ?, ?, 'public', NULL, ?, ?),
+             (?, ?, 'followed reply', 'public', ?, ?, ?),
+             (?, ?, 'self unlisted', 'unlisted', NULL, ?, ?)`,
+        )
+        .bind(
+          pSelfPublic,
+          userAId,
+          tsAt(1),
+          tsAt(1),
+          pSelfFollowers,
+          userAId,
+          tsAt(2),
+          tsAt(2),
+          pFollowedUnlisted,
+          userBId,
+          tsAt(3),
+          tsAt(3),
+          pFollowedFollowers,
+          userBId,
+          tsAt(4),
+          tsAt(4),
+          pUnfollowedFollowers,
+          userCId,
+          tsAt(5),
+          tsAt(5),
+          pUnfollowedPublic,
+          userCId,
+          tsAt(6),
+          tsAt(6),
+          pMutedAuthor,
+          userDId,
+          tsAt(7),
+          tsAt(7),
+          pHiddenPost,
+          userBId,
+          tsAt(8),
+          tsAt(8),
+          pMutedWordPost,
+          userBId,
+          `contains ${mutedKeyword} keyword`,
+          tsAt(9),
+          tsAt(9),
+          pFollowedReply,
+          userBId,
+          pFollowedUnlisted,
+          tsAt(10),
+          tsAt(10),
+          pSelfUnlisted,
+          userAId,
+          tsAt(11),
+          tsAt(11),
+        ),
+      db
+        .prepare(
+          `INSERT INTO user_hidden_posts (user_id, post_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(userAId, pHiddenPost, now),
+    ]);
+
+    try {
+      // Anchor at pFollowedFollowers: should include self & followed public/unlisted/followers + reply,
+      // and exclude unfollowed (both public & followers), muted author, hidden post, and muted-word post.
+      const ctxRes = await requestApi(
+        `/api/posts/anchor-context?anchorId=${encodeURIComponent(pFollowedFollowers)}&sort=following&before=10&after=3`,
+        { userToken: userAToken },
+      );
+      assert.equal(ctxRes.status, 200);
+      const ctx = (await ctxRes.json()) as {
+        posts: Array<{ id: string }>;
+        anchorFound: boolean;
+        fallbackByTimestamp: boolean;
+        resolvedAnchorId: string | null;
+        newerCount: number;
+      };
+      assert.equal(ctx.anchorFound, true);
+      assert.equal(ctx.resolvedAnchorId, pFollowedFollowers);
+      assert.equal(ctx.newerCount, 2);
+      assert.deepEqual(
+        ctx.posts.map((p) => p.id),
+        [
+          pSelfUnlisted,
+          pFollowedReply,
+          pFollowedFollowers,
+          pFollowedUnlisted,
+          pSelfFollowers,
+          pSelfPublic,
+        ],
+      );
+
+      // Attempting to anchor directly on unfollowed user's followers-only post must NOT resolve it
+      const leakedRes = await requestApi(
+        `/api/posts/anchor-context?anchorId=${encodeURIComponent(pUnfollowedFollowers)}&anchorAt=${encodeURIComponent(tsAt(5))}&sort=following&before=2&after=1`,
+        { userToken: userAToken },
+      );
+      assert.equal(leakedRes.status, 200);
+      const leaked = (await leakedRes.json()) as typeof ctx;
+      assert.equal(leaked.anchorFound, false);
+      assert.equal(leaked.fallbackByTimestamp, true);
+      assert.equal(leaked.resolvedAnchorId, pFollowedFollowers);
+      assert.ok(!leaked.posts.some((p) => p.id === pUnfollowedFollowers));
+
+      // Enabling following_hide_replies hides pFollowedReply in sort=following
+      await db
+        .prepare('UPDATE users SET following_hide_replies = 1 WHERE id = ?')
+        .bind(userAId)
+        .run();
+      const hideRepliesRes = await requestApi(
+        `/api/posts/anchor-context?anchorId=${encodeURIComponent(pFollowedFollowers)}&sort=following&before=10&after=3`,
+        { userToken: userAToken },
+      );
+      assert.equal(hideRepliesRes.status, 200);
+      const hideReplies = (await hideRepliesRes.json()) as typeof ctx;
+      assert.equal(hideReplies.newerCount, 1);
+      assert.deepEqual(
+        hideReplies.posts.map((p) => p.id),
+        [
+          pSelfUnlisted,
+          pFollowedFollowers,
+          pFollowedUnlisted,
+          pSelfFollowers,
+          pSelfPublic,
+        ],
+      );
+    } finally {
+      const placeholders = allFolPostIds.map(() => '?').join(', ');
+      await db.batch([
+        db
+          .prepare('UPDATE users SET following_hide_replies = 0 WHERE id = ?')
+          .bind(userAId),
+        db
+          .prepare('DELETE FROM user_hidden_posts WHERE user_id = ?')
+          .bind(userAId),
+        db
+          .prepare('DELETE FROM user_muted_words WHERE id = ?')
+          .bind(mutedWordId),
+        db.prepare('DELETE FROM user_mutes WHERE muter_id = ?').bind(userAId),
+        db
+          .prepare('DELETE FROM user_follows WHERE follower_id = ?')
+          .bind(userAId),
+        db
+          .prepare(`DELETE FROM posts WHERE id IN (${placeholders})`)
+          .bind(...allFolPostIds),
+        db
+          .prepare('DELETE FROM users WHERE id IN (?, ?)')
+          .bind(userCId, userDId),
+      ]);
+    }
+  });
+
+  it('caps newerCount at 50 (scanning at most 51 rows) when more than 50 newer posts exist', async () => {
+    const capPrefix = `${prefix}_cap`;
+    const now = new Date().toISOString();
+    const baseMs = Date.parse('2099-04-01T12:00:00.000Z');
+    // Seed 56 posts: index 0 is anchor, indices 1..55 are 55 newer posts above index 0
+    const capPostIds: string[] = [];
+    const stmts: D1PreparedStatement[] = [
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(userAId, userBId, now),
+    ];
+
+    for (let i = 0; i < 56; i += 1) {
+      const postId = `${capPrefix}_${String(i).padStart(2, '0')}`;
+      capPostIds.push(postId);
+      const createdAt = new Date(baseMs + i * 1000).toISOString();
+      const authorId = i % 2 === 0 ? userAId : userBId;
+      stmts.push(
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, visibility, created_at, updated_at)
+             VALUES (?, ?, ?, 'public', ?, ?)`,
+          )
+          .bind(postId, authorId, `Cap test post ${i}`, createdAt, createdAt),
+      );
+    }
+    await db.batch(stmts);
+
+    try {
+      for (const sort of ['latest', 'following'] as const) {
+        // 55 newer posts above index 0 -> capped at 50 with newerCountCapped=true
+        const cappedRes = await requestApi(
+          `/api/posts/anchor-context?anchorId=${encodeURIComponent(capPostIds[0])}&sort=${sort}&before=3&after=1`,
+          { userToken: userAToken },
+        );
+        assert.equal(cappedRes.status, 200);
+        const capped = (await cappedRes.json()) as {
+          posts: Array<{ id: string }>;
+          hasNewer: boolean;
+          newerCount: number;
+          remainingNewerCount?: number;
+          newerCountCapped?: boolean;
+        };
+        assert.equal(capped.hasNewer, true);
+        assert.equal(capped.newerCount, ANCHOR_CONTEXT_NEWER_COUNT_CAP);
+        assert.equal(
+          capped.remainingNewerCount,
+          ANCHOR_CONTEXT_NEWER_COUNT_CAP - 3,
+        );
+        assert.equal(capped.newerCountCapped, true);
+
+        // Exactly 50 newer posts above index 5 -> exact 50 with newerCountCapped=false
+        const exact50Res = await requestApi(
+          `/api/posts/anchor-context?anchorId=${encodeURIComponent(capPostIds[5])}&sort=${sort}&before=2&after=1`,
+          { userToken: userAToken },
+        );
+        assert.equal(exact50Res.status, 200);
+        const exact50 = (await exact50Res.json()) as typeof capped;
+        assert.equal(exact50.hasNewer, true);
+        assert.equal(exact50.newerCount, 50);
+        assert.equal(exact50.remainingNewerCount, 48);
+        assert.equal(exact50.newerCountCapped, false);
+
+        // direction=newer from index 0 with >50 posts above cursor -> capped and hasNewer=true
+        const dirNewerRes = await requestApi(
+          `/api/posts/anchor-context?direction=newer&cursorId=${encodeURIComponent(capPostIds[0])}&cursorAt=${encodeURIComponent(new Date(baseMs).toISOString())}&sort=${sort}&limit=5`,
+          { userToken: userAToken },
+        );
+        assert.equal(dirNewerRes.status, 200);
+        const dirNewer = (await dirNewerRes.json()) as typeof capped;
+        assert.equal(dirNewer.hasNewer, true);
+        assert.equal(dirNewer.newerCountCapped, true);
+        assert.equal(dirNewer.newerCount, ANCHOR_CONTEXT_NEWER_COUNT_CAP - 5);
+      }
+    } finally {
+      const placeholders = capPostIds.map(() => '?').join(', ');
+      await db.batch([
+        db
+          .prepare(`DELETE FROM posts WHERE id IN (${placeholders})`)
+          .bind(...capPostIds),
+        db
+          .prepare(
+            'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+          )
+          .bind(userAId, userBId),
+      ]);
+    }
+  });
+
+  it('uses index range scans without MULTI-INDEX OR or unbounded temp B-tree in parameterized EXPLAIN QUERY PLAN', async () => {
+    const pivotAt = '2099-01-01T12:04:00.000Z';
+    const pivotId = createdPostIds[4];
+    const newerCursor = buildAfterCursorClause(
+      'p.created_at',
+      'p.id',
+      pivotAt,
+      pivotId,
+    );
+    const olderCursor = buildBeforeCursorClause(
+      'p.created_at',
+      'p.id',
+      pivotAt,
+      pivotId,
+    );
+
+    const explainDetails = async (
+      sql: string,
+      params: (string | number)[],
+    ): Promise<string[]> => {
+      const res = await db
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .bind(...params)
+        .all<{ detail: string }>();
+      return (res.results ?? []).map((row) => row.detail);
+    };
+
+    // 1. sort=latest newerQuery -> idx_posts_visibility_created_at with created_at>?
+    const [latestNewerSpec] = buildAnchorContextSelectSpecs({
+      sort: 'latest',
+      viewerId: userAId,
+      commonConditions: [],
+      commonParams: [],
+      extraConditions: newerCursor.clauses,
+      extraParams: newerCursor.params,
+      order: 'asc',
+      limit: 6,
+    });
+    const latestNewerPlan = await explainDetails(
+      latestNewerSpec.sql,
+      latestNewerSpec.params,
+    );
+    assert.ok(
+      latestNewerPlan.some(
+        (line) =>
+          line.includes('idx_posts_visibility_created_at') &&
+          line.includes('visibility=?') &&
+          line.includes('created_at>?'),
+      ),
+      `Expected idx_posts_visibility_created_at range seek for latest newerQuery, got: ${latestNewerPlan.join(' | ')}`,
+    );
+    assert.ok(
+      !latestNewerPlan.some((line) =>
+        line.includes('USE TEMP B-TREE FOR ORDER BY'),
+      ),
+      `Unexpected full temp B-tree for latest newerQuery: ${latestNewerPlan.join(' | ')}`,
+    );
+
+    // 2. sort=latest olderQuery -> idx_posts_visibility_created_at with created_at<?
+    const [latestOlderSpec] = buildAnchorContextSelectSpecs({
+      sort: 'latest',
+      viewerId: userAId,
+      commonConditions: [],
+      commonParams: [],
+      extraConditions: olderCursor.clauses,
+      extraParams: olderCursor.params,
+      order: 'desc',
+      limit: 15,
+    });
+    const latestOlderPlan = await explainDetails(
+      latestOlderSpec.sql,
+      latestOlderSpec.params,
+    );
+    assert.ok(
+      latestOlderPlan.some(
+        (line) =>
+          line.includes('idx_posts_visibility_created_at') &&
+          line.includes('visibility=?') &&
+          line.includes('created_at<?'),
+      ),
+      `Expected idx_posts_visibility_created_at range seek for latest olderQuery, got: ${latestOlderPlan.join(' | ')}`,
+    );
+    assert.ok(
+      !latestOlderPlan.some((line) =>
+        line.includes('USE TEMP B-TREE FOR ORDER BY'),
+      ),
+      `Unexpected full temp B-tree for latest olderQuery: ${latestOlderPlan.join(' | ')}`,
+    );
+
+    // 3. sort=latest newerCount -> bounded LIMIT 51 + idx_posts_visibility_created_at range seek
+    const latestCountSpec = buildAnchorContextNewerCountSpec({
+      sort: 'latest',
+      viewerId: userAId,
+      commonConditions: [],
+      commonParams: [],
+      cursorConditions: newerCursor.clauses,
+      cursorParams: newerCursor.params,
+    });
+    assert.equal(
+      latestCountSpec.params.at(-1),
+      ANCHOR_CONTEXT_NEWER_COUNT_SCAN_LIMIT,
+    );
+    const latestCountPlan = await explainDetails(
+      latestCountSpec.sql,
+      latestCountSpec.params,
+    );
+    assert.ok(
+      latestCountPlan.some(
+        (line) =>
+          line.includes('idx_posts_visibility_created_at') &&
+          line.includes('visibility=?') &&
+          line.includes('created_at>?'),
+      ),
+      `Expected idx_posts_visibility_created_at range seek for latest newerCount, got: ${latestCountPlan.join(' | ')}`,
+    );
+
+    // 4. sort=following split branches (newer & older): no MULTI-INDEX OR, no full temp B-tree
+    for (const [label, cursor, order, op] of [
+      ['newer', newerCursor, 'asc' as const, 'created_at>?'],
+      ['older', olderCursor, 'desc' as const, 'created_at<?'],
+    ] as const) {
+      const followingSpecs = buildAnchorContextSelectSpecs({
+        sort: 'following',
+        viewerId: userAId,
+        commonConditions: [],
+        commonParams: [],
+        extraConditions: cursor.clauses,
+        extraParams: cursor.params,
+        order,
+        limit: 15,
+      });
+      assert.equal(followingSpecs.length, 2);
+
+      const selfPlan = await explainDetails(
+        followingSpecs[0].sql,
+        followingSpecs[0].params,
+      );
+      assert.ok(
+        selfPlan.some(
+          (line) =>
+            line.includes('idx_posts_author_created') &&
+            line.includes('author_id=?') &&
+            line.includes(op),
+        ),
+        `Expected idx_posts_author_created range seek for following self ${label}, got: ${selfPlan.join(' | ')}`,
+      );
+      assert.ok(
+        !selfPlan.some(
+          (line) =>
+            line.includes('MULTI-INDEX OR') ||
+            line.includes('USE TEMP B-TREE FOR ORDER BY'),
+        ),
+        `Unexpected MULTI-INDEX OR or full temp B-tree in following self ${label}: ${selfPlan.join(' | ')}`,
+      );
+
+      const followedPlan = await explainDetails(
+        followingSpecs[1].sql,
+        followingSpecs[1].params,
+      );
+      assert.ok(
+        followedPlan.some(
+          (line) => line.includes('idx_posts_created_at') && line.includes(op),
+        ),
+        `Expected idx_posts_created_at range seek for following followed ${label}, got: ${followedPlan.join(' | ')}`,
+      );
+      assert.ok(
+        followedPlan.some((line) =>
+          line.includes('sqlite_autoindex_user_follows_1'),
+        ),
+        `Expected covering index lookup on user_follows for following followed ${label}, got: ${followedPlan.join(' | ')}`,
+      );
+      assert.ok(
+        !followedPlan.some(
+          (line) =>
+            line.includes('MULTI-INDEX OR') ||
+            line.includes('USE TEMP B-TREE FOR ORDER BY'),
+        ),
+        `Unexpected MULTI-INDEX OR or full temp B-tree in following followed ${label}: ${followedPlan.join(' | ')}`,
+      );
+    }
+
+    // 5. sort=following newerCount -> bounded UNION ALL with scan limit 51, no MULTI-INDEX OR
+    const followingCountSpec = buildAnchorContextNewerCountSpec({
+      sort: 'following',
+      viewerId: userAId,
+      commonConditions: [],
+      commonParams: [],
+      cursorConditions: newerCursor.clauses,
+      cursorParams: newerCursor.params,
+    });
+    assert.equal(
+      followingCountSpec.params.at(-1),
+      ANCHOR_CONTEXT_NEWER_COUNT_SCAN_LIMIT,
+    );
+    const followingCountPlan = await explainDetails(
+      followingCountSpec.sql,
+      followingCountSpec.params,
+    );
+    assert.ok(
+      followingCountPlan.some((line) =>
+        line.includes('idx_posts_author_created'),
+      ) &&
+        followingCountPlan.some((line) =>
+          line.includes('idx_posts_created_at'),
+        ) &&
+        followingCountPlan.some((line) =>
+          line.includes('sqlite_autoindex_user_follows_1'),
+        ),
+      `Expected split index range scans in following newerCount, got: ${followingCountPlan.join(' | ')}`,
+    );
+    assert.ok(
+      !followingCountPlan.some(
+        (line) =>
+          line.includes('MULTI-INDEX OR') ||
+          line.includes('USE TEMP B-TREE FOR ORDER BY'),
+      ),
+      `Unexpected MULTI-INDEX OR or full temp B-tree in following newerCount: ${followingCountPlan.join(' | ')}`,
+    );
   });
 });

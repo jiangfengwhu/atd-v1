@@ -233,6 +233,7 @@ export interface PostAnchorContextResponse {
   hasOlder: boolean;
   newerCount: number;
   remainingNewerCount?: number;
+  newerCountCapped?: boolean;
 }
 
 export const getPostAnchorContext = (params: {
