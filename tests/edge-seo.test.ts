@@ -45,6 +45,7 @@ import {
   isRasterOgImageUrl,
   isStaticAssetPath,
   MIN_INDEXABLE_TOPIC_POSTS,
+  PROTECTED_MEDIA_INDEX_ROBOTS,
   parseHomeSeoQuery,
   parseTopicsIndexSeoPage,
   parseUserSeoPage,
@@ -12547,6 +12548,378 @@ describe('buildTopicSeoDocument hot and latest query plan and result regressions
         { visitorMode: 'crawler' },
       );
       assert.equal(latestDoc.status, 404);
+    } finally {
+      memDb.close();
+    }
+  });
+});
+
+describe('Edge SEO unified content protection projection', () => {
+  it('masks post detail SSR, JSON-LD, crawler fallbackHtml, and downgrades robots while preserving noindex priority', async () => {
+    const memDb = await openFullMigratedEdgeSeoMemoryDb();
+    try {
+      const origin = 'https://dev.example.com';
+      const ts1 = '2026-08-01T10:00:00.000Z';
+      const ts2 = '2026-08-01T11:00:00.000Z';
+      const ts3 = '2026-08-01T12:00:00.000Z';
+
+      memDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, status, noindex, hide_from_logged_out, is_bot, created_at, updated_at)
+           VALUES
+             ('u-cp-pub', 'cp-pub@example.com', '公开作者', 'seed-1', 'active', 0, 0, 0, ?, ?),
+             ('u-cp-noindex', 'cp-ni@example.com', '隐私作者', 'seed-2', 'active', 1, 0, 0, ?, ?)`,
+        )
+        .run(ts1, ts1, ts1, ts1);
+
+      // 1. Content-warning public post with sensitive image & citation
+      memDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, self_labels_json, is_sensitive, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, 'u-cp-pub', ?, ?, ?, '["剧透讨论"]', '最终季剧透', '[]', 1, 'public', 5, 0, ?, ?)`,
+        )
+        .run(
+          'post-cp-cw',
+          '绝密剧情正文：主角其实一直在梦里。\n\n参考出处：https://spoiler.example.com/secret',
+          'https://cdn.example.com/spoiler-img.jpg',
+          JSON.stringify([
+            {
+              url: 'https://cdn.example.com/spoiler-img.jpg',
+              alt: '敏感剧透图',
+            },
+          ]),
+          ts2,
+          ts2,
+        );
+
+      // 2. Self-labeled post
+      memDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, self_labels_json, is_sensitive, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, 'u-cp-pub', ?, ?, '[]', '["剧透讨论"]', '', '["spoiler","graphic_media"]', 0, 'public', 3, 0, ?, ?)`,
+        )
+        .run(
+          'post-cp-labels',
+          '自标注原始正文内容不应泄露',
+          'https://cdn.example.com/graphic.jpg',
+          ts2,
+          ts2,
+        );
+
+      // 3. is_sensitive only post
+      memDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, self_labels_json, is_sensitive, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, 'u-cp-pub', ?, ?, '[]', '["剧透讨论"]', '', '[]', 1, 'public', 2, 0, ?, ?)`,
+        )
+        .run(
+          'post-cp-sensitive',
+          '仅标记敏感的原始正文不应泄露',
+          'https://cdn.example.com/sensitive.jpg',
+          ts2,
+          ts2,
+        );
+
+      // 4. Unlisted protected post & author_noindex protected post
+      memDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, tags_json, content_warning, is_sensitive, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES
+             ('post-cp-unlisted', 'u-cp-pub', '未公开敏感正文', '[]', '敏感警告', 1, 'unlisted', 0, 0, ?, ?),
+             ('post-cp-author-ni', 'u-cp-noindex', '作者禁止索引敏感正文', '[]', '敏感警告', 1, 'public', 0, 0, ?, ?)`,
+        )
+        .run(ts2, ts2, ts2, ts2);
+
+      // 5. Normal public post quoting the CW post & sharing tag with protected posts
+      memDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, quoted_post_id, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, 'u-cp-pub', ?, ?, ?, '["剧透讨论"]', 'post-cp-cw', 'public', 10, 0, ?, ?)`,
+        )
+        .run(
+          'post-cp-normal',
+          '这是一条普通公开讨论帖，引用了受保护原帖。',
+          'https://cdn.example.com/safe-cover.jpg',
+          JSON.stringify([
+            { url: 'https://cdn.example.com/safe-cover.jpg', alt: '正常配图' },
+          ]),
+          ts3,
+          ts3,
+        );
+
+      for (const pid of [
+        'post-cp-cw',
+        'post-cp-labels',
+        'post-cp-sensitive',
+        'post-cp-normal',
+      ]) {
+        memDb
+          .prepare(
+            `INSERT INTO post_tags (post_id, tag, post_created_at) VALUES (?, '剧透讨论', ?)`,
+          )
+          .run(pid, ts3);
+      }
+
+      const adapter = createRealSqliteD1Adapter(memDb);
+
+      // Check CW post
+      const cwDoc = await buildPostSeoDocument(
+        adapter.db,
+        origin,
+        'post-cp-cw',
+        {
+          visitorMode: 'crawler',
+        },
+      );
+      assert.equal(cwDoc.status, 200);
+      assert.equal(cwDoc.title, '内容警告：最终季剧透 - 公开作者 | dev社区');
+      assert.equal(cwDoc.description, '内容警告：最终季剧透');
+      assert.equal(cwDoc.robots, PROTECTED_MEDIA_INDEX_ROBOTS);
+      assert.equal(cwDoc.ogImage, `${origin}${DEFAULT_OG_IMAGE_PATH}`);
+      assert.equal(cwDoc.twitterCard, 'summary');
+      assert.equal(cwDoc.jsonLd?.isFamilyFriendly, false);
+      assert.equal(cwDoc.jsonLd?.headline, '内容警告：最终季剧透');
+      assert.equal(cwDoc.jsonLd?.text, '内容警告：最终季剧透');
+      assert.equal('image' in (cwDoc.jsonLd ?? {}), false);
+      assert.equal('citation' in (cwDoc.jsonLd ?? {}), false);
+      assert.ok(
+        cwDoc.fallbackHtml.includes(
+          '<details><summary>内容警告：最终季剧透</summary>',
+        ),
+      );
+      assert.ok(cwDoc.fallbackHtml.includes('</details>'));
+
+      const cwHead = buildHeadTagsHtml(cwDoc);
+      assert.ok(
+        cwHead.includes(
+          `<meta name="robots" content="${PROTECTED_MEDIA_INDEX_ROBOTS}" />`,
+        ),
+      );
+      assert.equal(cwHead.includes('绝密剧情正文'), false);
+      assert.equal(cwHead.includes('spoiler-img.jpg'), false);
+
+      const cwRewritten = applySeoRewriter(
+        new Response(
+          '<html><head><title>App</title></head><body><div id="root"></div></body></html>',
+        ),
+        cwDoc,
+        'HEAD',
+      );
+      assert.equal(
+        cwRewritten.headers.get('X-Robots-Tag'),
+        PROTECTED_MEDIA_INDEX_ROBOTS,
+      );
+
+      // Check self-labeled post
+      const labelDoc = await buildPostSeoDocument(
+        adapter.db,
+        origin,
+        'post-cp-labels',
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(
+        labelDoc.title,
+        '内容提示：剧透内容、血腥 / 暴力画面 - 公开作者 | dev社区',
+      );
+      assert.equal(labelDoc.description, '内容提示：剧透内容、血腥 / 暴力画面');
+      assert.equal(labelDoc.robots, PROTECTED_MEDIA_INDEX_ROBOTS);
+      assert.equal(labelDoc.jsonLd?.isFamilyFriendly, false);
+      assert.equal(labelDoc.ogImage, `${origin}${DEFAULT_OG_IMAGE_PATH}`);
+
+      // Check is_sensitive only post
+      const sensDoc = await buildPostSeoDocument(
+        adapter.db,
+        origin,
+        'post-cp-sensitive',
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(sensDoc.title, '内容提示：敏感内容 - 公开作者 | dev社区');
+      assert.equal(sensDoc.description, '内容提示：敏感内容');
+      assert.equal(sensDoc.robots, PROTECTED_MEDIA_INDEX_ROBOTS);
+      assert.equal(sensDoc.jsonLd?.isFamilyFriendly, false);
+      assert.equal(sensDoc.ogImage, `${origin}${DEFAULT_OG_IMAGE_PATH}`);
+
+      // Check unlisted & author_noindex priority over max-image-preview:none
+      const unlistedDoc = await buildPostSeoDocument(
+        adapter.db,
+        origin,
+        'post-cp-unlisted',
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(unlistedDoc.robots, 'noindex, nofollow');
+      assert.equal(unlistedDoc.cacheControl, 'private, no-store');
+
+      const authorNiDoc = await buildPostSeoDocument(
+        adapter.db,
+        origin,
+        'post-cp-author-ni',
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(authorNiDoc.robots, 'noindex, nofollow');
+      assert.equal(authorNiDoc.cacheControl, 'private, no-store');
+
+      // Check normal public post quoting protected post & related protected posts
+      const normalDoc = await buildPostSeoDocument(
+        adapter.db,
+        origin,
+        'post-cp-normal',
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(normalDoc.robots, undefined);
+      assert.equal(normalDoc.ogImage, 'https://cdn.example.com/safe-cover.jpg');
+      assert.equal(normalDoc.twitterCard, 'summary_large_image');
+      assert.equal('isFamilyFriendly' in (normalDoc.jsonLd ?? {}), false);
+      const sharedContent = normalDoc.jsonLd?.sharedContent as
+        | Record<string, unknown>
+        | undefined;
+      assert.equal(sharedContent?.isFamilyFriendly, false);
+      assert.equal(sharedContent?.headline, '内容警告：最终季剧透');
+      assert.equal(sharedContent?.text, '内容警告：最终季剧透');
+      assert.equal(normalDoc.fallbackHtml.includes('绝密剧情正文'), false);
+      assert.equal(
+        normalDoc.fallbackHtml.includes('自标注原始正文内容不应泄露'),
+        false,
+      );
+      assert.equal(
+        normalDoc.fallbackHtml.includes('仅标记敏感的原始正文不应泄露'),
+        false,
+      );
+      assert.ok(normalDoc.fallbackHtml.includes('内容警告：最终季剧透'));
+    } finally {
+      memDb.close();
+    }
+  });
+
+  it('skips protected post images in findFirstPublicOgImage and masks protected posts on home, topic, user, and curated list pages', async () => {
+    const memDb = await openFullMigratedEdgeSeoMemoryDb();
+    try {
+      const origin = 'https://dev.example.com';
+      const tsOld = '2099-08-02T10:00:00.000Z';
+      const tsNew = '2099-08-02T12:00:00.000Z';
+
+      memDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, status, noindex, hide_from_logged_out, is_bot, created_at, updated_at)
+           VALUES ('u-agg', 'agg@example.com', '聚合作者', 'seed-agg', 'active', 0, 0, 0, ?, ?)`,
+        )
+        .run(tsOld, tsOld);
+
+      // Newer post is sensitive with image; older post is normal public with safe image
+      memDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, content_warning, is_sensitive, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES
+             ('p-agg-sens', 'u-agg', '敏感聚合正文不应泄露', 'https://cdn.example.com/nsfw-latest.jpg', '["聚合话题"]', '', 1, 'public', 1, 0, ?, ?),
+             ('p-agg-safe', 'u-agg', '普通公开聚合正文正常展示', 'https://cdn.example.com/safe-older.jpg', '["聚合话题"]', '', 0, 'public', 1, 0, ?, ?)`,
+        )
+        .run(tsNew, tsNew, tsOld, tsOld);
+
+      memDb
+        .prepare(
+          `INSERT INTO post_tags (post_id, tag, post_created_at) VALUES
+             ('p-agg-sens', '聚合话题', ?),
+             ('p-agg-safe', '聚合话题', ?)`,
+        )
+        .run(tsNew, tsOld);
+
+      memDb
+        .prepare(
+          `INSERT INTO user_lists (id, owner_id, name, description, visibility, created_at, updated_at)
+           VALUES ('list-agg', 'u-agg', '精选列表', '测试策展列表', 'public', ?, ?)`,
+        )
+        .run(tsOld, tsOld);
+      memDb
+        .prepare(
+          `INSERT INTO user_list_members (list_id, member_user_id, added_at)
+           VALUES ('list-agg', 'u-agg', ?)`,
+        )
+        .run(tsOld);
+
+      const adapter = createRealSqliteD1Adapter(memDb);
+
+      // Home (crawler & browser)
+      const homeCrawler = await buildHomeSeoDocument(
+        adapter.db,
+        origin,
+        undefined,
+        {
+          visitorMode: 'crawler',
+        },
+      );
+      assert.equal(
+        homeCrawler.ogImage,
+        'https://cdn.example.com/safe-older.jpg',
+      );
+      assert.equal(
+        homeCrawler.fallbackHtml.includes('敏感聚合正文不应泄露'),
+        false,
+      );
+      assert.ok(homeCrawler.fallbackHtml.includes('内容提示：敏感内容'));
+      assert.ok(homeCrawler.fallbackHtml.includes('普通公开聚合正文正常展示'));
+
+      const homeBrowser = await buildHomeSeoDocument(
+        adapter.db,
+        origin,
+        undefined,
+        {
+          visitorMode: 'browser',
+        },
+      );
+      assert.equal(
+        homeBrowser.ogImage,
+        'https://cdn.example.com/safe-older.jpg',
+      );
+
+      // Topic page
+      const topicDoc = await buildTopicSeoDocument(
+        adapter.db,
+        origin,
+        '聚合话题',
+        undefined,
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(topicDoc.ogImage, 'https://cdn.example.com/safe-older.jpg');
+      assert.equal(
+        topicDoc.description.includes('敏感聚合正文不应泄露'),
+        false,
+      );
+      assert.ok(topicDoc.description.includes('内容提示：敏感内容'));
+      assert.equal(
+        topicDoc.fallbackHtml.includes('敏感聚合正文不应泄露'),
+        false,
+      );
+      const topicItems = (
+        topicDoc.jsonLd?.mainEntity as {
+          itemListElement?: Array<{ name?: string }>;
+        }
+      )?.itemListElement;
+      assert.equal(topicItems?.[0]?.name, '内容提示：敏感内容');
+      assert.equal(topicItems?.[1]?.name, '普通公开聚合正文正常展示');
+
+      // User profile page
+      const userDoc = await buildUserSeoDocument(adapter.db, origin, 'u-agg', {
+        visitorMode: 'crawler',
+      });
+      assert.equal(
+        userDoc.fallbackHtml.includes('敏感聚合正文不应泄露'),
+        false,
+      );
+      assert.ok(userDoc.fallbackHtml.includes('内容提示：敏感内容'));
+      assert.ok(userDoc.fallbackHtml.includes('普通公开聚合正文正常展示'));
+
+      // Curated list page
+      const listDoc = await buildCuratedListSeoDocument(
+        adapter.db,
+        origin,
+        'list-agg',
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(
+        listDoc.fallbackHtml.includes('敏感聚合正文不应泄露'),
+        false,
+      );
+      assert.ok(listDoc.fallbackHtml.includes('内容提示：敏感内容'));
+      assert.ok(listDoc.fallbackHtml.includes('普通公开聚合正文正常展示'));
     } finally {
       memDb.close();
     }

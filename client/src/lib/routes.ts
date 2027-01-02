@@ -566,6 +566,8 @@ export function buildCuratedListHref(listId: string): string {
 }
 
 export const DEFAULT_INDEX_ROBOTS = 'index, follow, max-image-preview:large';
+export const PROTECTED_MEDIA_INDEX_ROBOTS =
+  'index, follow, max-image-preview:none';
 export const NOINDEX_FOLLOW_ROBOTS = 'noindex, follow';
 export const NOINDEX_ROBOTS = 'noindex, nofollow';
 export {
@@ -770,6 +772,7 @@ export function resolveCanonicalPath(
 export interface RobotsDirectiveOptions extends CanonicalPathOptions {
   detailPostVisibility?: string;
   detailPostAuthorNoindex?: boolean;
+  detailPostHasContentProtection?: boolean;
   profilePostsCount?: number;
   profileNoindex?: boolean;
   totalItems?: number;
@@ -795,7 +798,9 @@ export function resolveRobotsDirective(
     ) {
       return NOINDEX_ROBOTS;
     }
-    return DEFAULT_INDEX_ROBOTS;
+    return options.detailPostHasContentProtection
+      ? PROTECTED_MEDIA_INDEX_ROBOTS
+      : DEFAULT_INDEX_ROBOTS;
   }
 
   if (isNonIndexableNav(options.activeNav)) {

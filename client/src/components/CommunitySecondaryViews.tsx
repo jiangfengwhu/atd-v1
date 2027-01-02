@@ -1,4 +1,3 @@
-import { extractPostHeadline } from '@shared/post-headline';
 import { Bell, Bookmark, MessageSquare } from 'lucide-react';
 import * as React from 'react';
 import type { AuthGateCardProps } from '@/components/AuthGateCard';
@@ -12,7 +11,6 @@ import type { PostSyncState, ShareSyncState } from '@/hooks/usePostActions';
 import type {
   PollSummary,
   PostItem,
-  PostVisibility,
   QuotedPostSummary,
   TrendingTopicItem,
   UserProfile,
@@ -32,6 +30,7 @@ import {
   loadStarterPacksDirectoryView,
   loadTopicsHubView,
 } from '@/lib/secondaryViewRegistry';
+import { buildDetailPostMeta, type DetailPostMeta } from '@/lib/seo-head';
 import { cn } from '@/lib/utils';
 
 const PostDetailView = React.lazy(loadPostDetailView);
@@ -122,14 +121,7 @@ export interface CommunitySecondaryViewsProps {
   onToast: ShowToastFn;
   onOpenUserProfile: (userId: string) => void;
   onSelectTagFromAnyView: (tag: string) => void;
-  onDetailPostMetaChange: (meta: {
-    postId: string;
-    title: string | null;
-    description?: string | null;
-    notFound?: boolean;
-    visibility?: PostVisibility;
-    authorNoindex?: boolean;
-  }) => void;
+  onDetailPostMetaChange: (meta: DetailPostMeta) => void;
   onBookmarkChanged: (
     postId: string,
     bookmarked: boolean,
@@ -296,16 +288,14 @@ export function CommunitySecondaryViews({
             onOpenSafetyLists={onOpenSafetyLists}
             onSelectTag={onSelectTagFromAnyView}
             onPostLoaded={(loadedPost, loadErr, loadMeta) => {
-              onDetailPostMetaChange({
-                postId: detailPostId,
-                title: loadedPost
-                  ? `${extractPostHeadline(loadedPost.content, 60)} - ${loadedPost.author.nickname}`
-                  : null,
-                description: loadedPost ? loadedPost.content : null,
-                notFound: Boolean(!loadedPost && loadErr && loadMeta?.notFound),
-                visibility: loadedPost?.visibility,
-                authorNoindex: Boolean(loadedPost?.author?.noindex),
-              });
+              onDetailPostMetaChange(
+                buildDetailPostMeta(loadedPost, {
+                  postId: detailPostId,
+                  notFound: Boolean(
+                    !loadedPost && loadErr && loadMeta?.notFound,
+                  ),
+                }),
+              );
             }}
           />
         </React.Suspense>

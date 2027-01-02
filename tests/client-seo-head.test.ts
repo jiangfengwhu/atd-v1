@@ -10,6 +10,7 @@ import {
   hasNonIndexableProfileSearch,
   NOINDEX_FOLLOW_ROBOTS,
   NOINDEX_ROBOTS,
+  PROTECTED_MEDIA_INDEX_ROBOTS,
   resolveCanonicalPath,
   resolveCommunityPageTitle,
   resolvePaginationLinks,
@@ -17,8 +18,11 @@ import {
 } from '@/lib/routes';
 import {
   buildCommunitySeoRouteKey,
+  buildDetailPostMeta,
   buildPostOembedHref,
+  CLIENT_SENSITIVE_CONTENT_NOTICE,
   clearCommunitySeoHead,
+  resolveClientPostContentProtection,
   resolveCommunityOgType,
   resolveCommunitySeoDescription,
   resolveTopicRssDescriptor,
@@ -2558,6 +2562,194 @@ describe('syncSeoHead description, Open Graph, and JSON-LD synchronization', () 
     assert.deepEqual(
       links.filter((l) => l.rel === 'me').map((l) => l.href),
       ['https://github.com/bob', 'http://bob.example.org'],
+    );
+  });
+
+  it('masks protected post title, description, and downgrades robots meta for loaded and cached posts', () => {
+    // 1. Self-label & warning priority resolution matches shared/display-preferences.ts
+    const cwProtection = resolveClientPostContentProtection({
+      contentWarning: '  最终章剧透  ',
+      selfLabels: ['spoiler'],
+      isSensitive: true,
+    });
+    assert.equal(cwProtection.isProtected, true);
+    assert.equal(cwProtection.noticeText, '内容警告：最终章剧透');
+
+    const selfLabelProtection = resolveClientPostContentProtection({
+      selfLabels: '["spoiler","invalid_label","graphic_media","spoiler"]',
+      isSensitive: true,
+    });
+    assert.equal(selfLabelProtection.isProtected, true);
+    assert.deepEqual(selfLabelProtection.selfLabels, [
+      'spoiler',
+      'graphic_media',
+    ]);
+    assert.equal(
+      selfLabelProtection.noticeText,
+      '内容提示：剧透内容、血腥 / 暴力画面',
+    );
+
+    const sensitiveOnlyProtection = resolveClientPostContentProtection({
+      contentWarning: '   ',
+      selfLabels: [],
+      isSensitive: true,
+    });
+    assert.equal(sensitiveOnlyProtection.isProtected, true);
+    assert.equal(
+      sensitiveOnlyProtection.noticeText,
+      CLIENT_SENSITIVE_CONTENT_NOTICE,
+    );
+
+    const plainProtection = resolveClientPostContentProtection({
+      contentWarning: '',
+      selfLabels: '[]',
+      isSensitive: false,
+    });
+    assert.equal(plainProtection.isProtected, false);
+    assert.equal(plainProtection.noticeText, '');
+
+    // 2. Loaded post path (onPostLoaded -> buildDetailPostMeta)
+    const rawSpoilerBody =
+      '这是绝密大结局剧透正文，绝对不能出现在标题或摘要中。';
+    const loadedMeta = buildDetailPostMeta(
+      {
+        id: 'post-cw-1',
+        content: rawSpoilerBody,
+        contentWarning: '大结局剧透',
+        visibility: 'public',
+        author: { nickname: '影评人', noindex: false },
+      },
+      { postId: 'post-cw-1' },
+    );
+    assert.equal(loadedMeta.hasContentProtection, true);
+    assert.equal(loadedMeta.title, '内容警告：大结局剧透 - 影评人');
+    assert.equal(loadedMeta.description, '内容警告：大结局剧透');
+    assert.equal(loadedMeta.title?.includes(rawSpoilerBody), false);
+
+    const loadedTitle = resolveCommunityPageTitle({
+      activeNav: 'post',
+      siteName: 'dev社区',
+      activeTag: '',
+      sort: 'latest',
+      page: 1,
+      topicsPage: 1,
+      detailPostMeta: loadedMeta,
+    });
+    assert.equal(loadedTitle, '内容警告：大结局剧透 - 影评人 | dev社区');
+
+    const loadedDescription = resolveCommunitySeoDescription({
+      activeNav: 'post',
+      siteName: 'dev社区',
+      activeTag: '',
+      detailPostMeta: loadedMeta,
+    });
+    assert.equal(loadedDescription, '内容警告：大结局剧透');
+
+    // 3. Cached post fallback path (before detail API resolves)
+    const rawSensitiveBody = '这是仅标记敏感的原始正文，缓存直达时也不应泄露。';
+    const cachedMeta = buildDetailPostMeta(
+      {
+        id: 'post-sens-1',
+        content: rawSensitiveBody,
+        isSensitive: true,
+        visibility: 'public',
+        author: { nickname: '摄影师', noindex: false },
+      },
+      { postId: 'post-sens-1' },
+    );
+    const cachedTitle = resolveCommunityPageTitle({
+      activeNav: 'post',
+      siteName: 'dev社区',
+      activeTag: '',
+      sort: 'latest',
+      page: 1,
+      topicsPage: 1,
+      detailPostMeta: null,
+      fallbackPostTitle: cachedMeta.title,
+    });
+    assert.equal(cachedTitle, '内容提示：敏感内容 - 摄影师 | dev社区');
+
+    const cachedDescription = resolveCommunitySeoDescription({
+      activeNav: 'post',
+      siteName: 'dev社区',
+      activeTag: '',
+      detailPostMeta: null,
+      fallbackPostContent: cachedMeta.description,
+      fallbackPostProtection: { isSensitive: true },
+    });
+    assert.equal(cachedDescription, CLIENT_SENSITIVE_CONTENT_NOTICE);
+    assert.equal(cachedDescription?.includes(rawSensitiveBody), false);
+
+    // 4. Robots directive degradation & noindex precedence
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'post',
+        detailPostId: 'post-cw-1',
+        viewingUserId: null,
+        detailPostVisibility: 'public',
+        detailPostAuthorNoindex: false,
+        detailPostHasContentProtection: true,
+      }),
+      PROTECTED_MEDIA_INDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'post',
+        detailPostId: 'post-cw-unlisted',
+        viewingUserId: null,
+        detailPostVisibility: 'unlisted',
+        detailPostAuthorNoindex: false,
+        detailPostHasContentProtection: true,
+      }),
+      NOINDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'post',
+        detailPostId: 'post-cw-noindex',
+        viewingUserId: null,
+        detailPostVisibility: 'public',
+        detailPostAuthorNoindex: true,
+        detailPostHasContentProtection: true,
+      }),
+      NOINDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'post',
+        detailPostId: 'post-plain-1',
+        viewingUserId: null,
+        detailPostVisibility: 'public',
+        detailPostAuthorNoindex: false,
+        detailPostHasContentProtection: false,
+      }),
+      DEFAULT_INDEX_ROBOTS,
+    );
+
+    // 5. syncSeoHead writes downgraded robots & masked description to DOM
+    const { doc, metas } = createMockDocument(
+      [],
+      [
+        { name: 'robots', content: DEFAULT_INDEX_ROBOTS },
+        { name: 'description', content: '旧摘要' },
+      ],
+    );
+    syncSeoHead(
+      {
+        robots: PROTECTED_MEDIA_INDEX_ROBOTS,
+        description: loadedDescription,
+        ogTitle: loadedTitle,
+        ogDescription: loadedDescription,
+      },
+      doc,
+    );
+    assert.equal(
+      metas.find((m) => m.name === 'robots')?.content,
+      PROTECTED_MEDIA_INDEX_ROBOTS,
+    );
+    assert.equal(
+      metas.find((m) => m.name === 'description')?.content,
+      '内容警告：大结局剧透',
     );
   });
 });

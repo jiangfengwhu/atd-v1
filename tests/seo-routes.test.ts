@@ -7960,3 +7960,187 @@ describe('Per-shard sitemap index lastmod aggregation and single-shard fast path
     );
   });
 });
+
+describe('SEO routes unified content protection (Sitemap images & RSS feeds)', () => {
+  let proxy: Awaited<ReturnType<typeof getPlatformProxy<{ DB: D1Database }>>>;
+  let localDb: D1Database;
+
+  before(async () => {
+    proxy = await getPlatformProxy<{ DB: D1Database }>({
+      configPath: path.resolve(process.cwd(), 'wrangler.toml'),
+    });
+    localDb = proxy.env.DB;
+  });
+
+  after(async () => {
+    await proxy.dispose();
+  });
+
+  it('omits <image:image> for protected posts in /sitemap-posts-1.xml and masks body/media in all three RSS feeds', async () => {
+    const suffix = `cp-${Date.now()}`;
+    const userId = `u-${suffix}`;
+    const tag = `保护测试${String(Date.now()).slice(-5)}`;
+    const normalId = `p-norm-${suffix}`;
+    const cwId = `p-cw-${suffix}`;
+    const labelId = `p-lbl-${suffix}`;
+    const sensId = `p-sens-${suffix}`;
+    const tBase = '2099-12-30T10:00:00.000Z';
+    const t1 = '2099-12-30T10:01:00.000Z';
+    const t2 = '2099-12-30T10:02:00.000Z';
+    const t3 = '2099-12-30T10:03:00.000Z';
+    const t4 = '2099-12-30T10:04:00.000Z';
+
+    await localDb.batch([
+      localDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, noindex, hide_from_logged_out, created_at, updated_at)
+           VALUES (?, ?, '保护测试作者', 'seed-cp', 'active', 0, 0, 0, ?, ?)`,
+        )
+        .bind(userId, `${userId}@example.com`, tBase, tBase),
+      localDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, self_labels_json, is_sensitive, visibility, created_at, updated_at)
+           VALUES
+             (?, ?, '普通公开订阅正文', 'https://cdn.example.com/normal-ok.jpg', ?, ?, '', '[]', 0, 'public', ?, ?),
+             (?, ?, '剧透警告原始正文绝不可泄露', 'https://cdn.example.com/cw-secret.jpg', ?, ?, '剧透警告标题', '[]', 0, 'public', ?, ?),
+             (?, ?, '自标注原始正文绝不可泄露', 'https://cdn.example.com/label-secret.jpg', ?, ?, '', '["spoiler"]', 0, 'public', ?, ?),
+             (?, ?, '敏感标记原始正文绝不可泄露', 'https://cdn.example.com/sens-secret.jpg', ?, ?, '', '[]', 1, 'public', ?, ?)`,
+        )
+        .bind(
+          normalId,
+          userId,
+          JSON.stringify([
+            { url: 'https://cdn.example.com/normal-ok.jpg', alt: '正常配图' },
+          ]),
+          JSON.stringify([tag]),
+          t1,
+          t1,
+          cwId,
+          userId,
+          JSON.stringify([
+            { url: 'https://cdn.example.com/cw-secret.jpg', alt: '剧透配图' },
+          ]),
+          JSON.stringify([tag]),
+          t2,
+          t2,
+          labelId,
+          userId,
+          JSON.stringify([
+            {
+              url: 'https://cdn.example.com/label-secret.jpg',
+              alt: '标注配图',
+            },
+          ]),
+          JSON.stringify([tag]),
+          t3,
+          t3,
+          sensId,
+          userId,
+          JSON.stringify([
+            { url: 'https://cdn.example.com/sens-secret.jpg', alt: '敏感配图' },
+          ]),
+          JSON.stringify([tag]),
+          t4,
+          t4,
+        ),
+      localDb
+        .prepare(
+          `INSERT INTO post_tags (post_id, tag, post_created_at) VALUES
+             (?, ?, ?), (?, ?, ?), (?, ?, ?), (?, ?, ?)`,
+        )
+        .bind(
+          normalId,
+          tag,
+          t1,
+          cwId,
+          tag,
+          t2,
+          labelId,
+          tag,
+          t3,
+          sensId,
+          tag,
+          t4,
+        ),
+    ]);
+
+    try {
+      const origin = 'https://cp-test.example.com';
+
+      // 1. /sitemap-posts-1.xml keeps <url> for all 4 posts, omits <image:image> for protected posts
+      const sitemapRes = await app.fetch(
+        new Request(`${origin}/sitemap-posts-1.xml`),
+        { DB: localDb } as never,
+      );
+      assert.equal(sitemapRes.status, 200);
+      const sitemapXml = await sitemapRes.text();
+      for (const id of [normalId, cwId, labelId, sensId]) {
+        assert.ok(
+          sitemapXml.includes(`<loc>${origin}/posts/${id}</loc>`),
+          `sitemap must preserve <url> for ${id}`,
+        );
+      }
+      assert.ok(
+        sitemapXml.includes(
+          '<image:loc>https://cdn.example.com/normal-ok.jpg</image:loc>',
+        ),
+      );
+      assert.equal(sitemapXml.includes('cw-secret.jpg'), false);
+      assert.equal(sitemapXml.includes('label-secret.jpg'), false);
+      assert.equal(sitemapXml.includes('sens-secret.jpg'), false);
+
+      // 2. All three RSS feeds: /rss.xml, /topics/:tag/rss.xml, /users/:id/rss.xml
+      const rssUrls = [
+        `${origin}/rss.xml`,
+        `${origin}/topics/${encodeURIComponent(tag)}/rss.xml`,
+        `${origin}/users/${encodeURIComponent(userId)}/rss.xml`,
+      ];
+
+      for (const url of rssUrls) {
+        const res = await app.fetch(new Request(url), { DB: localDb } as never);
+        assert.equal(res.status, 200, `expected 200 for ${url}`);
+        const xml = await res.text();
+
+        // Normal post keeps raw text, <img>, and <media:content>
+        assert.ok(
+          xml.includes('普通公开订阅正文'),
+          `${url} missing normal text`,
+        );
+        assert.ok(
+          xml.includes('https://cdn.example.com/normal-ok.jpg'),
+          `${url} missing normal image`,
+        );
+
+        // Protected posts show notices and leak neither raw text nor images
+        assert.ok(xml.includes('<title>内容警告：剧透警告标题</title>'), url);
+        assert.ok(xml.includes('<title>内容提示：剧透内容</title>'), url);
+        assert.ok(xml.includes('<title>内容提示：敏感内容</title>'), url);
+
+        for (const leaked of [
+          '剧透警告原始正文绝不可泄露',
+          '自标注原始正文绝不可泄露',
+          '敏感标记原始正文绝不可泄露',
+          'cw-secret.jpg',
+          'label-secret.jpg',
+          'sens-secret.jpg',
+        ]) {
+          assert.equal(
+            xml.includes(leaked),
+            false,
+            `${url} must not leak "${leaked}"`,
+          );
+        }
+      }
+    } finally {
+      await localDb.batch([
+        localDb
+          .prepare('DELETE FROM post_tags WHERE post_id IN (?, ?, ?, ?)')
+          .bind(normalId, cwId, labelId, sensId),
+        localDb
+          .prepare('DELETE FROM posts WHERE id IN (?, ?, ?, ?)')
+          .bind(normalId, cwId, labelId, sensId),
+        localDb.prepare('DELETE FROM users WHERE id = ?').bind(userId),
+      ]);
+    }
+  });
+});
