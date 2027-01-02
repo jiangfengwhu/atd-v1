@@ -94,6 +94,7 @@ export interface CuratedListMetaUpdate {
   subscribersCount?: number;
   visibility?: UserListVisibility;
   notFound?: boolean;
+  restrictedForLoggedOut?: boolean;
 }
 
 export interface CuratedListDetailViewProps
@@ -266,6 +267,7 @@ export function CuratedListDetailView({
           detailRes.list.visibility,
         ),
         notFound: false,
+        restrictedForLoggedOut: false,
       });
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
@@ -286,7 +288,8 @@ export function CuratedListDetailView({
       setAuthRequired(isAuthRequired);
       onListMetaChangeRef.current?.({
         listId,
-        notFound: status === 404 || status === 403,
+        notFound: !isAuthRequired && (status === 404 || status === 403),
+        restrictedForLoggedOut: isAuthRequired,
       });
     } finally {
       if (seq === loadSeqRef.current) {

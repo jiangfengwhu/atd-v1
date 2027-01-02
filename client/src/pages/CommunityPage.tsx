@@ -755,6 +755,7 @@ export function CommunityPage() {
     notFound: boolean;
     isPrivate?: boolean;
     noindex?: boolean;
+    restrictedForLoggedOut?: boolean;
     links?: PublicUserProfile['links'];
     postsCount?: number;
   } | null>(null);
@@ -767,6 +768,7 @@ export function CommunityPage() {
     creatorNoindex?: boolean;
     membersCount?: number;
     notFound?: boolean;
+    restrictedForLoggedOut?: boolean;
   } | null>(null);
   const [viewingCuratedListMeta, setViewingCuratedListMeta] =
     React.useState<CuratedListMetaUpdate | null>(null);
@@ -2782,15 +2784,28 @@ export function CommunityPage() {
       activeNav,
       detailPostId,
       detailPostNotFound: Boolean(matchedPostMeta?.notFound),
+      detailPostRestrictedForLoggedOut: Boolean(
+        matchedPostMeta?.restrictedForLoggedOut,
+      ),
       viewingUserId,
       profileNotFound: Boolean(matchedProfileMeta?.notFound),
       profileIsPrivate: Boolean(matchedProfileMeta?.isPrivate),
+      profileNoindex: Boolean(matchedProfileMeta?.noindex),
+      profileRestrictedForLoggedOut: Boolean(
+        matchedProfileMeta?.restrictedForLoggedOut,
+      ),
       profileHasFilterQuery:
         activeNav === 'profile' ? profileHasFilterQuery : false,
       starterPackId: viewingStarterPackId,
       starterPackNotFound: Boolean(matchedStarterPackMeta?.notFound),
+      starterPackRestrictedForLoggedOut: Boolean(
+        matchedStarterPackMeta?.restrictedForLoggedOut,
+      ),
       curatedListId: viewingCuratedListId,
       curatedListNotFound: Boolean(matchedCuratedListMeta?.notFound),
+      curatedListRestrictedForLoggedOut: Boolean(
+        matchedCuratedListMeta?.restrictedForLoggedOut,
+      ),
       curatedListVisibility: matchedCuratedListMeta?.visibility,
       currentUserId: user?.id,
       activeTag,
@@ -2871,7 +2886,6 @@ export function CommunityPage() {
             cachedPostMeta?.hasContentProtection ??
             false,
           profilePostsCount: matchedProfileMeta?.postsCount,
-          profileNoindex: Boolean(matchedProfileMeta?.noindex),
           totalItems:
             activeNav === 'feed'
               ? isFeedPaginationReady
@@ -2916,6 +2930,7 @@ export function CommunityPage() {
       } else if (
         !matchedProfileMeta.notFound &&
         !matchedProfileMeta.isPrivate &&
+        !matchedProfileMeta.restrictedForLoggedOut &&
         matchedProfileMeta.nickname
       ) {
         if (!matchedProfileMeta.noindex) {
@@ -2934,7 +2949,10 @@ export function CommunityPage() {
     if (activeNav === 'post' && detailPostId) {
       if (!matchedPostMeta && !cachedPost) {
         oembed = undefined;
-      } else if (!matchedPostMeta?.notFound) {
+      } else if (
+        !matchedPostMeta?.notFound &&
+        !matchedPostMeta?.restrictedForLoggedOut
+      ) {
         const postVisibility =
           matchedPostMeta?.visibility ?? cachedPost?.visibility ?? 'public';
         if (postVisibility === 'public') {
@@ -5927,6 +5945,7 @@ export function CommunityPage() {
             loadedProfile?.hideFromLoggedOut ||
             loadedProfile?.restrictedForLoggedOut,
         ),
+        restrictedForLoggedOut: Boolean(loadedProfile?.restrictedForLoggedOut),
         links: loadedProfile?.links,
         postsCount: loadedProfile?.postsCount,
       });

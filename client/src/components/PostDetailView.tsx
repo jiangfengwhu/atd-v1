@@ -348,7 +348,7 @@ interface PostDetailViewProps {
   onPostLoaded?: (
     post: PostItem | null,
     error: string | null,
-    meta?: { notFound?: boolean },
+    meta?: { notFound?: boolean; restrictedForLoggedOut?: boolean },
   ) => void;
 }
 
@@ -1769,7 +1769,10 @@ export function PostDetailView({
         );
         setError(null);
         setErrorKind(null);
-        onPostLoadedRef.current?.(res.post, null, { notFound: false });
+        onPostLoadedRef.current?.(res.post, null, {
+          notFound: false,
+          restrictedForLoggedOut: false,
+        });
 
         if (viewedPostIdRef.current !== postId) {
           viewedPostIdRef.current = postId;
@@ -1814,7 +1817,8 @@ export function PostDetailView({
               : 'transient',
         );
         onPostLoadedRef.current?.(null, message, {
-          notFound: isNotFound || isAuthRequired,
+          notFound: isNotFound && !isAuthRequired,
+          restrictedForLoggedOut: isAuthRequired,
         });
       })
       .finally(() => {
