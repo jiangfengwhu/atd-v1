@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import * as React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { PostPolicySelectPill } from '@/components/PostPolicySelectPill';
 import { getQuotePolicyOption, QUOTE_POLICY_OPTIONS } from '@/lib/quotePolicy';
 import {
   areReplyRulesEqual,
@@ -172,5 +175,84 @@ describe('client replyPolicy and quotePolicy label semantics', () => {
       isReplyPolicyRestricted('everyone', [{ type: 'followers' }]),
       true,
     );
+  });
+
+  it('PostPolicySelectPill renders deleted list items for unchecking even when userLists is empty', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(PostPolicySelectPill, {
+        kind: 'reply',
+        value: 'following',
+        onChange: () => {},
+        replyRules: [{ type: 'list', listId: 'deleted_list_1' }],
+        onReplyRulesChange: () => {},
+        userLists: [],
+        userListsLoading: false,
+        userListsError: null,
+        testId: 'test-reply-policy',
+      }),
+    );
+
+    assert.match(html, /已选 1\/5/);
+    assert.match(html, /已删除列表（已失效，请取消勾选）/);
+    assert.match(
+      html,
+      /data-testid="test-reply-policy-missing-list-deleted_list_1"/,
+    );
+    assert.match(
+      html,
+      /data-testid="test-reply-policy-rule-list-deleted_list_1"/,
+    );
+    assert.doesNotMatch(html, /暂无自有用户列表/);
+  });
+
+  it('PostPolicySelectPill renders both missing list items and existing user lists together', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(PostPolicySelectPill, {
+        kind: 'reply',
+        value: 'following',
+        onChange: () => {},
+        replyRules: [
+          { type: 'list', listId: 'deleted_list_2' },
+          { type: 'list', listId: 'active_list_1' },
+        ],
+        onReplyRulesChange: () => {},
+        userLists: [
+          {
+            id: 'active_list_1',
+            name: '常驻列表',
+            visibility: 'private',
+            membersCount: 3,
+          },
+        ],
+        userListsLoading: false,
+        userListsError: null,
+        testId: 'test-reply-policy',
+      }),
+    );
+
+    assert.match(html, /已选 2\/5/);
+    assert.match(html, /已删除列表（已失效，请取消勾选）/);
+    assert.match(html, /常驻列表/);
+  });
+
+  it('PostPolicySelectPill renders retry button when userListsError is present', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(PostPolicySelectPill, {
+        kind: 'reply',
+        value: 'following',
+        onChange: () => {},
+        replyRules: [{ type: 'followers' }],
+        onReplyRulesChange: () => {},
+        userLists: [],
+        userListsLoading: false,
+        userListsError: '网络异常，加载用户列表失败',
+        onRetryUserLists: () => {},
+        testId: 'test-reply-policy',
+      }),
+    );
+
+    assert.match(html, /网络异常，加载用户列表失败/);
+    assert.match(html, /data-testid="test-reply-policy-retry-user-lists"/);
+    assert.match(html, />重试</);
   });
 });

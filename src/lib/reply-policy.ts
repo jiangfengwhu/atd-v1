@@ -211,6 +211,64 @@ export function extractReplyRuleListIds(
   return ids;
 }
 
+export interface RemoveListFromReplyRulesResult {
+  changed: boolean;
+  rules: ReplyRule[] | null;
+  replyRulesJson: string | null;
+  replyPolicy: ReplyPolicy;
+}
+
+/**
+ * Removes all `list` rules referencing `targetListId` from a composable rule set.
+ * Security guardrail: when removing `targetListId` leaves zero remaining rules,
+ * returns `[]` (serialized `'[]'`, derived legacy policy `'none'`) instead of
+ * `null` (`'everyone'`), so restricted posts never accidentally widen to public replies.
+ */
+export function removeListFromReplyRules(
+  rules: readonly ReplyRule[] | null | undefined,
+  targetListId: string,
+): RemoveListFromReplyRulesResult {
+  const normalizedTarget = targetListId.trim();
+  if (!rules || rules.length === 0 || !normalizedTarget) {
+    const safeRules = rules ? [...rules] : null;
+    return {
+      changed: false,
+      rules: safeRules,
+      replyRulesJson: serializeReplyRulesJson(safeRules),
+      replyPolicy: deriveLegacyReplyPolicy(safeRules),
+    };
+  }
+
+  const nextRules: ReplyRule[] = [];
+  let changed = false;
+  for (const rule of rules) {
+    if (rule.type === 'list' && rule.listId === normalizedTarget) {
+      changed = true;
+      continue;
+    }
+    nextRules.push(rule);
+  }
+
+  return {
+    changed,
+    rules: nextRules,
+    replyRulesJson: serializeReplyRulesJson(nextRules),
+    replyPolicy: deriveLegacyReplyPolicy(nextRules),
+  };
+}
+
+/**
+ * Parses `rawJson`, removes any `list` rule referencing `targetListId`, and
+ * returns the updated serialized JSON and derived legacy `reply_policy`.
+ */
+export function removeListFromReplyRulesJson(
+  rawJson: string | null | undefined,
+  targetListId: string,
+): RemoveListFromReplyRulesResult {
+  const parsed = parseReplyRulesJson(rawJson);
+  return removeListFromReplyRules(parsed, targetListId);
+}
+
 export type ValidateReplyRuleListOwnershipResult =
   | { ok: true; listsById: Map<string, ReplyRuleListRecord> }
   | { ok: false; status: 400; error: string };

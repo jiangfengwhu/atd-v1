@@ -15,6 +15,7 @@ import {
   parseHomePinnedTabsQuotaSummary,
   syncListPinToHomeTabs,
 } from '../lib/home-pinned-tabs';
+import { removeListFromReplyRulesJson } from '../lib/reply-policy';
 import {
   buildBidirectionalBlockFilter,
   buildHasBlockBetweenStatement,
@@ -1277,7 +1278,9 @@ listRoutes.patch('/:id', async (c) => {
   });
 });
 
-// DELETE /api/lists/:id - delete list and cascade-clean user_list_members & user_list_subscriptions (never touches user_follows)
+// DELETE /api/lists/:id - delete list and cascade-clean reply rules, pinned tabs, subscriptions & members (never touches user_follows)
+const LIST_DELETE_D1_BATCH_SIZE = 50;
+
 listRoutes.delete('/:id', async (c) => {
   const user = await getSessionUser(c);
   if (!user) {
@@ -1290,7 +1293,102 @@ listRoutes.delete('/:id', async (c) => {
     return c.json({ error: owned.error }, owned.status);
   }
 
-  await c.env.DB.batch([
+  const [userDefaultsRes, postsRes, scheduledPostsRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT id, default_reply_rules_json
+       FROM users
+       WHERE id = ?
+         AND default_reply_rules_json IS NOT NULL
+         AND INSTR(default_reply_rules_json, ?) > 0
+       LIMIT 1`,
+    ).bind(user.id, listId),
+    c.env.DB.prepare(
+      `SELECT id, reply_rules_json
+       FROM posts
+       WHERE author_id = ?
+         AND reply_rules_json IS NOT NULL
+         AND INSTR(reply_rules_json, ?) > 0`,
+    ).bind(user.id, listId),
+    c.env.DB.prepare(
+      `SELECT id, reply_rules_json
+       FROM scheduled_posts
+       WHERE author_id = ?
+         AND reply_rules_json IS NOT NULL
+         AND INSTR(reply_rules_json, ?) > 0`,
+    ).bind(user.id, listId),
+  ]);
+
+  const nowIso = new Date().toISOString();
+  const cleanupStatements: D1PreparedStatement[] = [];
+
+  const userRow = (
+    userDefaultsRes?.results as
+      | Array<{ id: string; default_reply_rules_json: string | null }>
+      | undefined
+  )?.[0];
+  if (userRow?.default_reply_rules_json) {
+    const stripped = removeListFromReplyRulesJson(
+      userRow.default_reply_rules_json,
+      listId,
+    );
+    if (stripped.changed) {
+      cleanupStatements.push(
+        c.env.DB.prepare(
+          `UPDATE users
+           SET default_reply_policy = ?, default_reply_rules_json = ?, updated_at = ?
+           WHERE id = ?`,
+        ).bind(stripped.replyPolicy, stripped.replyRulesJson, nowIso, user.id),
+      );
+    }
+  }
+
+  const postRows =
+    (postsRes?.results as
+      | Array<{ id: string; reply_rules_json: string | null }>
+      | undefined) ?? [];
+  for (const row of postRows) {
+    const stripped = removeListFromReplyRulesJson(row.reply_rules_json, listId);
+    if (stripped.changed) {
+      cleanupStatements.push(
+        c.env.DB.prepare(
+          `UPDATE posts
+           SET reply_policy = ?, reply_rules_json = ?, updated_at = ?
+           WHERE id = ? AND author_id = ?`,
+        ).bind(
+          stripped.replyPolicy,
+          stripped.replyRulesJson,
+          nowIso,
+          row.id,
+          user.id,
+        ),
+      );
+    }
+  }
+
+  const scheduledRows =
+    (scheduledPostsRes?.results as
+      | Array<{ id: string; reply_rules_json: string | null }>
+      | undefined) ?? [];
+  for (const row of scheduledRows) {
+    const stripped = removeListFromReplyRulesJson(row.reply_rules_json, listId);
+    if (stripped.changed) {
+      cleanupStatements.push(
+        c.env.DB.prepare(
+          `UPDATE scheduled_posts
+           SET reply_policy = ?, reply_rules_json = ?, updated_at = ?
+           WHERE id = ? AND author_id = ?`,
+        ).bind(
+          stripped.replyPolicy,
+          stripped.replyRulesJson,
+          nowIso,
+          row.id,
+          user.id,
+        ),
+      );
+    }
+  }
+
+  const deleteStatements: D1PreparedStatement[] = [
     buildRemoveHomePinnedTabsForListStatement(c.env.DB, listId),
     c.env.DB.prepare(
       'DELETE FROM user_list_subscriptions WHERE list_id = ?',
@@ -1301,7 +1399,17 @@ listRoutes.delete('/:id', async (c) => {
     c.env.DB.prepare(
       'DELETE FROM user_lists WHERE id = ? AND owner_id = ?',
     ).bind(listId, user.id),
-  ]);
+  ];
+
+  const allWriteStatements = [...cleanupStatements, ...deleteStatements];
+  for (
+    let i = 0;
+    i < allWriteStatements.length;
+    i += LIST_DELETE_D1_BATCH_SIZE
+  ) {
+    const chunk = allWriteStatements.slice(i, i + LIST_DELETE_D1_BATCH_SIZE);
+    await c.env.DB.batch(chunk);
+  }
 
   return c.json({ ok: true });
 });

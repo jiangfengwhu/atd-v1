@@ -22,14 +22,22 @@ import {
   REPLY_POLICY_FOLLOWING_REASON,
   REPLY_POLICY_MENTIONED_REASON,
   REPLY_POLICY_NONE_REASON,
+  removeListFromReplyRules,
+  removeListFromReplyRulesJson,
   resolveReplyPermissionResults,
   validateReplyRulesInput,
 } from '../src/lib/reply-policy';
+import { listRoutes } from '../src/routes/lists';
 import { postRoutes } from '../src/routes/posts';
+import { scheduledPostRoutes } from '../src/routes/scheduled-posts';
+import { userRoutes } from '../src/routes/users';
 import type { AppEnv } from '../src/types';
 
 const app = new Hono<AppEnv>();
 app.route('/api/posts', postRoutes);
+app.route('/api/lists', listRoutes);
+app.route('/api/users', userRoutes);
+app.route('/api/scheduled-posts', scheduledPostRoutes);
 
 describe('reply-policy pure evaluation unit tests', () => {
   it('validates and normalizes reply policies', () => {
@@ -1568,6 +1576,379 @@ describe('Post reply_policy API enforcement and serialization', () => {
       await db
         .prepare('DELETE FROM users WHERE id IN (?, ?)')
         .bind(followerId, listMemberId)
+        .run();
+    }
+  });
+
+  it('removeListFromReplyRules safely strips deleted listId and converges single-list rules to none', () => {
+    // Single-list rule -> converges to [] / 'none' (NEVER null / 'everyone')
+    const single = removeListFromReplyRules(
+      [{ type: 'list', listId: 'list-1' }],
+      'list-1',
+    );
+    assert.equal(single.changed, true);
+    assert.deepEqual(single.rules, []);
+    assert.equal(single.replyRulesJson, '[]');
+    assert.equal(single.replyPolicy, 'none');
+
+    // Combo rule (list + mentioned) -> preserves mentioned and updates legacy policy to 'mentioned'
+    const comboMentioned = removeListFromReplyRulesJson(
+      JSON.stringify([
+        { type: 'list', listId: 'list-1' },
+        { type: 'mentioned' },
+      ]),
+      'list-1',
+    );
+    assert.equal(comboMentioned.changed, true);
+    assert.deepEqual(comboMentioned.rules, [{ type: 'mentioned' }]);
+    assert.equal(comboMentioned.replyPolicy, 'mentioned');
+
+    // Substring non-match (list-1 vs list-10) -> changed: false
+    const substringNoMatch = removeListFromReplyRulesJson(
+      JSON.stringify([{ type: 'list', listId: 'list-10' }]),
+      'list-1',
+    );
+    assert.equal(substringNoMatch.changed, false);
+    assert.deepEqual(substringNoMatch.rules, [
+      { type: 'list', listId: 'list-10' },
+    ]);
+
+    // null (everyone) -> unchanged
+    const everyone = removeListFromReplyRules(null, 'list-1');
+    assert.equal(everyone.changed, false);
+    assert.equal(everyone.rules, null);
+    assert.equal(everyone.replyRulesJson, null);
+    assert.equal(everyone.replyPolicy, 'everyone');
+  });
+
+  it('DELETE /api/lists/:id cascade-cleans users defaults, posts, and scheduled_posts in batches without widening permissions', async () => {
+    const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const targetListId = `rp_del_list_${suffix}`;
+    const prefixCollisionListId = `${targetListId}_extra`;
+    const now = new Date().toISOString();
+    const futureIso = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    const createdPostIds: string[] = [];
+    const createdScheduledIds: string[] = [];
+
+    try {
+      await db
+        .prepare(
+          `INSERT INTO user_lists (id, owner_id, name, description, visibility, created_at, updated_at)
+           VALUES (?, ?, '待删列表', '', 'private', ?, ?),
+                  (?, ?, '前缀碰撞列表', '', 'private', ?, ?)`,
+        )
+        .bind(
+          targetListId,
+          authorId,
+          now,
+          now,
+          prefixCollisionListId,
+          authorId,
+          now,
+          now,
+        )
+        .run();
+
+      // 1. Bind targetListId to user posting defaults
+      const saveDefaultRes = await req('/api/users/me/posting-defaults', {
+        method: 'PUT',
+        token: authorToken,
+        body: {
+          defaultReplyRules: [{ type: 'list', listId: targetListId }],
+        },
+      });
+      assert.equal(saveDefaultRes.status, 200);
+
+      // 2. Create posts: single-list, combo (list + followers), and prefix-collision list
+      const singlePostRes = await req('/api/posts', {
+        method: 'POST',
+        token: authorToken,
+        body: {
+          content: `仅绑定待删列表的动态 ${suffix}`,
+          replyRules: [{ type: 'list', listId: targetListId }],
+        },
+      });
+      assert.equal(singlePostRes.status, 201);
+      const singlePostId = (
+        (await singlePostRes.json()) as { post: { id: string } }
+      ).post.id;
+      createdPostIds.push(singlePostId);
+
+      const comboPostRes = await req('/api/posts', {
+        method: 'POST',
+        token: authorToken,
+        body: {
+          content: `组合列表与粉丝的动态 ${suffix}`,
+          replyRules: [
+            { type: 'list', listId: targetListId },
+            { type: 'followers' },
+          ],
+        },
+      });
+      assert.equal(comboPostRes.status, 201);
+      const comboPostId = (
+        (await comboPostRes.json()) as { post: { id: string } }
+      ).post.id;
+      createdPostIds.push(comboPostId);
+
+      const collisionPostRes = await req('/api/posts', {
+        method: 'POST',
+        token: authorToken,
+        body: {
+          content: `前缀碰撞列表动态 ${suffix}`,
+          replyRules: [{ type: 'list', listId: prefixCollisionListId }],
+        },
+      });
+      assert.equal(collisionPostRes.status, 201);
+      const collisionPostId = (
+        (await collisionPostRes.json()) as { post: { id: string } }
+      ).post.id;
+      createdPostIds.push(collisionPostId);
+
+      // Insert 52 additional posts referencing targetListId to exercise multi-batch D1 chunking (> 50)
+      const bulkInsertStmts: D1PreparedStatement[] = [];
+      for (let i = 0; i < 52; i++) {
+        const pid = `rp_batch_post_${suffix}_${i}`;
+        createdPostIds.push(pid);
+        bulkInsertStmts.push(
+          db
+            .prepare(
+              `INSERT INTO posts (id, author_id, content, reply_policy, reply_rules_json, visibility, created_at, updated_at)
+               VALUES (?, ?, ?, 'following', ?, 'public', ?, ?)`,
+            )
+            .bind(
+              pid,
+              authorId,
+              `批量清理动态 ${i}`,
+              JSON.stringify([{ type: 'list', listId: targetListId }]),
+              now,
+              now,
+            ),
+        );
+      }
+      for (let i = 0; i < bulkInsertStmts.length; i += 25) {
+        await db.batch(bulkInsertStmts.slice(i, i + 25));
+      }
+
+      // 3. Create scheduled posts: single-list and combo (list + mentioned)
+      const schedSingleRes = await req('/api/scheduled-posts', {
+        method: 'POST',
+        token: authorToken,
+        body: {
+          content: `定时单列表动态 ${suffix}`,
+          scheduledAt: futureIso,
+          replyRules: [{ type: 'list', listId: targetListId }],
+        },
+      });
+      assert.equal(schedSingleRes.status, 201);
+      const schedSingleId = (
+        (await schedSingleRes.json()) as { scheduledPost: { id: string } }
+      ).scheduledPost.id;
+      createdScheduledIds.push(schedSingleId);
+
+      const schedComboRes = await req('/api/scheduled-posts', {
+        method: 'POST',
+        token: authorToken,
+        body: {
+          content: `定时组合列表动态 ${suffix}`,
+          scheduledAt: futureIso,
+          replyRules: [
+            { type: 'list', listId: targetListId },
+            { type: 'mentioned' },
+          ],
+        },
+      });
+      assert.equal(schedComboRes.status, 201);
+      const schedComboId = (
+        (await schedComboRes.json()) as { scheduledPost: { id: string } }
+      ).scheduledPost.id;
+      createdScheduledIds.push(schedComboId);
+
+      // 4. Delete targetListId via DELETE /api/lists/:id
+      const deleteRes = await req(`/api/lists/${targetListId}`, {
+        method: 'DELETE',
+        token: authorToken,
+      });
+      assert.equal(deleteRes.status, 200);
+
+      // 5. Verify users default reply rules converged to [] / 'none'
+      const userAfter = await db
+        .prepare(
+          'SELECT default_reply_policy, default_reply_rules_json FROM users WHERE id = ?',
+        )
+        .bind(authorId)
+        .first<{
+          default_reply_policy: string;
+          default_reply_rules_json: string | null;
+        }>();
+      assert.equal(userAfter?.default_reply_policy, 'none');
+      assert.equal(userAfter?.default_reply_rules_json, '[]');
+
+      // 6. Verify posts were cleaned safely
+      const singlePostRow = await db
+        .prepare(
+          'SELECT reply_policy, reply_rules_json FROM posts WHERE id = ?',
+        )
+        .bind(singlePostId)
+        .first<{ reply_policy: string; reply_rules_json: string | null }>();
+      assert.equal(singlePostRow?.reply_policy, 'none');
+      assert.equal(singlePostRow?.reply_rules_json, '[]');
+
+      const comboPostRow = await db
+        .prepare(
+          'SELECT reply_policy, reply_rules_json FROM posts WHERE id = ?',
+        )
+        .bind(comboPostId)
+        .first<{ reply_policy: string; reply_rules_json: string | null }>();
+      assert.equal(comboPostRow?.reply_policy, 'following');
+      assert.equal(
+        comboPostRow?.reply_rules_json,
+        JSON.stringify([{ type: 'followers' }]),
+      );
+
+      // Prefix-collision list post must remain completely untouched
+      const collisionPostRow = await db
+        .prepare(
+          'SELECT reply_policy, reply_rules_json FROM posts WHERE id = ?',
+        )
+        .bind(collisionPostId)
+        .first<{ reply_policy: string; reply_rules_json: string | null }>();
+      assert.equal(
+        collisionPostRow?.reply_rules_json,
+        JSON.stringify([{ type: 'list', listId: prefixCollisionListId }]),
+      );
+
+      // Spot-check the 52nd bulk post was also cleaned across batches
+      const lastBulkRow = await db
+        .prepare(
+          'SELECT reply_policy, reply_rules_json FROM posts WHERE id = ?',
+        )
+        .bind(`rp_batch_post_${suffix}_51`)
+        .first<{ reply_policy: string; reply_rules_json: string | null }>();
+      assert.equal(lastBulkRow?.reply_policy, 'none');
+      assert.equal(lastBulkRow?.reply_rules_json, '[]');
+
+      // 7. Verify scheduled_posts were cleaned safely
+      const schedSingleRow = await db
+        .prepare(
+          'SELECT reply_policy, reply_rules_json FROM scheduled_posts WHERE id = ?',
+        )
+        .bind(schedSingleId)
+        .first<{ reply_policy: string; reply_rules_json: string | null }>();
+      assert.equal(schedSingleRow?.reply_policy, 'none');
+      assert.equal(schedSingleRow?.reply_rules_json, '[]');
+
+      const schedComboRow = await db
+        .prepare(
+          'SELECT reply_policy, reply_rules_json FROM scheduled_posts WHERE id = ?',
+        )
+        .bind(schedComboId)
+        .first<{ reply_policy: string; reply_rules_json: string | null }>();
+      assert.equal(schedComboRow?.reply_policy, 'mentioned');
+      assert.equal(
+        schedComboRow?.reply_rules_json,
+        JSON.stringify([{ type: 'mentioned' }]),
+      );
+
+      // 8. Verify non-author is still denied on singlePostId (never widened to everyone)
+      const strangerCommentAfter = await req(
+        `/api/posts/${singlePostId}/comments`,
+        {
+          method: 'POST',
+          token: strangerToken,
+          body: { content: '删除列表后陌生人仍不能评论' },
+        },
+      );
+      assert.equal(strangerCommentAfter.status, 403);
+
+      // 9. Verify subsequent edit, publish, default settings save, and scheduled post edit all return 200
+      const editPostAfter = await req(`/api/posts/${singlePostId}`, {
+        method: 'PATCH',
+        token: authorToken,
+        body: {
+          content: `删除列表后顺利编辑 ${suffix}`,
+          replyRules: [],
+        },
+      });
+      assert.equal(editPostAfter.status, 200);
+
+      const publishAfter = await req('/api/posts', {
+        method: 'POST',
+        token: authorToken,
+        body: {
+          content: `删除列表后使用默认设置发帖 ${suffix}`,
+          replyRules: [],
+        },
+      });
+      assert.equal(publishAfter.status, 201);
+      createdPostIds.push(
+        ((await publishAfter.json()) as { post: { id: string } }).post.id,
+      );
+
+      const saveDefaultAfter = await req('/api/users/me/posting-defaults', {
+        method: 'PUT',
+        token: authorToken,
+        body: {
+          defaultReplyRules: [],
+        },
+      });
+      assert.equal(saveDefaultAfter.status, 200);
+
+      const editSchedAfter = await req(
+        `/api/scheduled-posts/${schedSingleId}`,
+        {
+          method: 'PATCH',
+          token: authorToken,
+          body: {
+            content: `删除列表后更新定时动态 ${suffix}`,
+            scheduledAt: futureIso,
+            replyRules: [],
+          },
+        },
+      );
+      assert.equal(editSchedAfter.status, 200);
+
+      // 10. Strict ownership validation is still enforced if a client submits the deleted listId
+      const forgedRes = await req(`/api/posts/${singlePostId}`, {
+        method: 'PATCH',
+        token: authorToken,
+        body: {
+          content: `伪造提交已删列表 ${suffix}`,
+          replyRules: [{ type: 'list', listId: targetListId }],
+        },
+      });
+      assert.equal(forgedRes.status, 400);
+    } finally {
+      if (createdScheduledIds.length > 0) {
+        const placeholders = createdScheduledIds.map(() => '?').join(', ');
+        await db
+          .prepare(`DELETE FROM scheduled_posts WHERE id IN (${placeholders})`)
+          .bind(...createdScheduledIds)
+          .run();
+      }
+      for (let i = 0; i < createdPostIds.length; i += 40) {
+        const chunk = createdPostIds.slice(i, i + 40);
+        const placeholders = chunk.map(() => '?').join(', ');
+        await db
+          .prepare(
+            `DELETE FROM post_edit_history WHERE post_id IN (${placeholders})`,
+          )
+          .bind(...chunk)
+          .run();
+        await db
+          .prepare(`DELETE FROM posts WHERE id IN (${placeholders})`)
+          .bind(...chunk)
+          .run();
+      }
+      await db
+        .prepare(
+          'UPDATE users SET default_reply_policy = ?, default_reply_rules_json = NULL WHERE id = ?',
+        )
+        .bind('everyone', authorId)
+        .run();
+      await db
+        .prepare('DELETE FROM user_lists WHERE id IN (?, ?)')
+        .bind(targetListId, prefixCollisionListId)
         .run();
     }
   });
