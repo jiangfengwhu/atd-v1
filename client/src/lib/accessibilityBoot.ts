@@ -78,8 +78,6 @@ export function createMediaQueryStore(query: string) {
       currentMatches = Boolean(mql.matches);
       if (typeof mql.addEventListener === 'function') {
         mql.addEventListener('change', handleChange);
-      } else if (typeof mql.addListener === 'function') {
-        mql.addListener(handleChange);
       }
     } catch {
       mediaQuery = null;
@@ -94,8 +92,6 @@ export function createMediaQueryStore(query: string) {
     try {
       if (typeof mql.removeEventListener === 'function') {
         mql.removeEventListener('change', handleChange);
-      } else if (typeof mql.removeListener === 'function') {
-        mql.removeListener(handleChange);
       }
     } catch {
       // Ignore detach errors
