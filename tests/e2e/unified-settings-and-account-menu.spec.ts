@@ -600,4 +600,163 @@ test.describe
         await ctx.close();
       }
     });
+
+    test('桌面端登录后预加载账号列表并直接显示多账号数量，慢返回渲染固定骨架不发生位移，失败可展示错误并重试恢复', async ({
+      browser,
+    }) => {
+      const captureScreenshots = process.env.CAPTURE_SCREENSHOTS === '1';
+      const ctx = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+      });
+      const page = await ctx.newPage();
+
+      try {
+        const acc1 = await loginViaApi(
+          ctx.request,
+          makeEmail('desktop-preload-1'),
+          '预加载成员甲',
+        );
+        const acc2 = await loginViaApi(
+          ctx.request,
+          makeEmail('desktop-preload-2'),
+          '预加载成员乙',
+        );
+        expect(acc1.id).not.toBe(acc2.id);
+
+        // 1) 登录后首次访问首页，无需点开菜单即可看到「个人资料 · 2账号」
+        await page.goto('/', { waitUntil: 'domcontentloaded' });
+        const desktopTrigger = page.getByRole('button', {
+          name: `个人资料 ${acc2.nickname}`,
+        });
+        await expect(desktopTrigger).toBeVisible({ timeout: 10_000 });
+        await expect(desktopTrigger).toContainText('个人资料 · 2账号', {
+          timeout: 10_000,
+        });
+        await expect(page.getByTestId('desktop-account-menu')).toHaveCount(0);
+
+        if (captureScreenshots) {
+          await page.screenshot({
+            path: '/tmp/desktop-account-trigger-preloaded.png',
+            fullPage: false,
+          });
+        }
+
+        // 2) 慢返回场景：单账号响应延迟期间渲染骨架占位，数据返回后下方操作项位置稳定
+        let releaseSlowAccounts: () => void = () => {};
+        const slowAccountsReady = new Promise<void>((resolve) => {
+          releaseSlowAccounts = resolve;
+        });
+        await page.route('**/api/auth/accounts', async (route) => {
+          await slowAccountsReady;
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              accounts: [
+                {
+                  id: acc2.id,
+                  email: acc2.email,
+                  nickname: acc2.nickname,
+                  avatarSeed: 'seed-2',
+                  avatarUrl: null,
+                  isActive: true,
+                },
+              ],
+            }),
+          });
+        });
+
+        await page.goto('/', { waitUntil: 'domcontentloaded' });
+        await expect(desktopTrigger).toBeVisible({ timeout: 10_000 });
+        await desktopTrigger.click();
+
+        const desktopMenu = page.getByTestId('desktop-account-menu');
+        await expect(desktopMenu).toBeVisible({ timeout: 5_000 });
+        await expect(
+          page.getByTestId('desktop-account-menu-loading'),
+        ).toBeVisible();
+
+        if (captureScreenshots) {
+          await page.screenshot({
+            path: '/tmp/desktop-account-menu-skeleton.png',
+            fullPage: false,
+          });
+        }
+
+        const settingsBtn = page.getByTestId(
+          'desktop-account-settings-center-btn',
+        );
+        const beforeBox = await settingsBtn.boundingBox();
+        expect(beforeBox).not.toBeNull();
+
+        releaseSlowAccounts();
+        await expect(desktopMenu.getByText('切换账号 (1/5)')).toBeVisible({
+          timeout: 5_000,
+        });
+        await expect(
+          page.getByTestId('desktop-account-menu-loading'),
+        ).toHaveCount(0);
+
+        const afterBox = await settingsBtn.boundingBox();
+        expect(afterBox).not.toBeNull();
+        expect(
+          Math.abs((afterBox?.y ?? 0) - (beforeBox?.y ?? 0)),
+        ).toBeLessThanOrEqual(8);
+
+        await page.unroute('**/api/auth/accounts');
+
+        // 3) 失败与重试恢复：接口 500 时展示 role="alert" 与重试按钮，不误显示「退出全部账号」，重试后恢复多账号列表
+        let shouldFail = true;
+        await page.route('**/api/auth/accounts', async (route) => {
+          if (shouldFail) {
+            await route.fulfill({
+              status: 500,
+              contentType: 'application/json',
+              body: JSON.stringify({ error: '账号服务暂时不可用' }),
+            });
+            return;
+          }
+          await route.continue();
+        });
+
+        await page.goto('/', { waitUntil: 'domcontentloaded' });
+        await expect(desktopTrigger).toBeVisible({ timeout: 10_000 });
+        await desktopTrigger.click();
+
+        const errorAlert = page.getByTestId('desktop-account-menu-error');
+        await expect(errorAlert).toBeVisible({ timeout: 5_000 });
+        await expect(errorAlert).toHaveAttribute('role', 'alert');
+        await expect(errorAlert).toContainText('账号服务暂时不可用');
+        await expect(
+          desktopMenu.getByRole('menuitem', { name: '退出全部账号' }),
+        ).toHaveCount(0);
+        await expect(
+          desktopMenu.getByRole('menuitem', { name: '退出登录' }),
+        ).toBeVisible();
+
+        if (captureScreenshots) {
+          await page.screenshot({
+            path: '/tmp/desktop-account-menu-error.png',
+            fullPage: false,
+          });
+        }
+
+        shouldFail = false;
+        await page.getByTestId('desktop-account-menu-retry').click();
+
+        await expect(desktopMenu.getByText('切换账号 (2/5)')).toBeVisible({
+          timeout: 5_000,
+        });
+        await expect(errorAlert).toHaveCount(0);
+        await expect(
+          desktopMenu.getByRole('menuitem', { name: '退出当前账号' }),
+        ).toBeVisible();
+        await expect(
+          desktopMenu.getByRole('menuitem', { name: '退出全部账号' }),
+        ).toBeVisible();
+        await expect(desktopTrigger).toContainText('个人资料 · 2账号');
+      } finally {
+        await ctx.close();
+      }
+    });
   });
