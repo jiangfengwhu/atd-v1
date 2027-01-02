@@ -11072,3 +11072,499 @@ describe('buildPostSeoDocument commentRepliesResult query plan and hot long-post
     }
   });
 });
+
+describe('buildPostSeoDocument relatedPostsResult query plan and tag-driven regressions', () => {
+  it('EXPLAIN QUERY PLAN drives from post_tags pt1 via sqlite_autoindex_post_tags_1 and idx_post_tags_tag_created without idx_posts_visibility_hot or count(DISTINCT) temp B-tree', async () => {
+    const memDb = await openFullMigratedEdgeSeoMemoryDb();
+    try {
+      const ts = '2026-06-05T00:00:00.000Z';
+      const insertUser = memDb.prepare(
+        `INSERT INTO users (id, email, nickname, avatar_seed, status, noindex, hide_from_logged_out, is_bot, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      );
+      insertUser.run(
+        'u-rel-active',
+        'rel-active@example.com',
+        '正常作者',
+        'seed-rel-active',
+        'active',
+        0,
+        0,
+        ts,
+        ts,
+      );
+      insertUser.run(
+        'u-rel-suspended',
+        'rel-suspended@example.com',
+        '停用作者',
+        'seed-rel-suspended',
+        'suspended',
+        0,
+        0,
+        ts,
+        ts,
+      );
+      insertUser.run(
+        'u-rel-noindex',
+        'rel-noindex@example.com',
+        '禁止收录作者',
+        'seed-rel-noindex',
+        'active',
+        1,
+        0,
+        ts,
+        ts,
+      );
+      insertUser.run(
+        'u-rel-logged-out-hidden',
+        'rel-hidden@example.com',
+        '未登录隐藏作者',
+        'seed-rel-hidden',
+        'active',
+        0,
+        1,
+        ts,
+        ts,
+      );
+
+      const insertPost = memDb.prepare(
+        `INSERT INTO posts (id, author_id, content, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      );
+      const insertPostTag = memDb.prepare(
+        `INSERT INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)`,
+      );
+
+      const seedPost = (
+        id: string,
+        authorId: string,
+        content: string,
+        tags: string[],
+        visibility: string,
+        likesCount: number,
+        createdAt: string,
+      ) => {
+        insertPost.run(
+          id,
+          authorId,
+          content,
+          JSON.stringify(tags),
+          visibility,
+          likesCount,
+          createdAt,
+          createdAt,
+        );
+        for (const tag of tags) {
+          insertPostTag.run(id, tag, createdAt);
+        }
+      };
+
+      // Seed background public posts so the optimizer has realistic cardinality
+      for (let i = 1; i <= 80; i += 1) {
+        seedPost(
+          `post-bg-${i}`,
+          'u-rel-active',
+          `背景公开动态 ${i}`,
+          i % 2 === 0 ? [`OtherTag${i % 10}`] : [],
+          'public',
+          100 + i,
+          `2026-06-01T00:${String(i % 60).padStart(2, '0')}:00.000Z`,
+        );
+      }
+
+      // Main multi-tag post
+      seedPost(
+        'post-multi-main',
+        'u-rel-active',
+        '多标签主帖：Cloudflare D1 SQLite 实战',
+        ['Cloudflare', 'D1', 'SQLite'],
+        'public',
+        50,
+        '2026-06-05T10:00:00.000Z',
+      );
+
+      // Eligible related candidates covering 3-tag, 2-tag (likes & created_at tie-breakers), 1-tag, and LIMIT 5 cutoff
+      seedPost(
+        'post-rel-3tags',
+        'u-rel-active',
+        '共享三标签候选（点赞最低但共享数最高）',
+        ['Cloudflare', 'D1', 'SQLite'],
+        'public',
+        1,
+        '2026-06-02T01:00:00.000Z',
+      );
+      seedPost(
+        'post-rel-2tags-high-likes',
+        'u-rel-active',
+        '共享两标签候选（高赞）',
+        ['Cloudflare', 'D1'],
+        'public',
+        30,
+        '2026-06-02T02:00:00.000Z',
+      );
+      seedPost(
+        'post-rel-2tags-newer',
+        'u-rel-active',
+        '共享两标签候选（同赞较新）',
+        ['D1', 'SQLite'],
+        'public',
+        10,
+        '2026-06-04T09:00:00.000Z',
+      );
+      seedPost(
+        'post-rel-2tags-older',
+        'u-rel-active',
+        '共享两标签候选（同赞较旧）',
+        ['Cloudflare', 'SQLite'],
+        'public',
+        10,
+        '2026-06-03T09:00:00.000Z',
+      );
+      seedPost(
+        'post-rel-1tag-top',
+        'u-rel-active',
+        '共享单标签候选（高赞进入前五）',
+        ['Cloudflare'],
+        'public',
+        99,
+        '2026-06-04T12:00:00.000Z',
+      );
+      seedPost(
+        'post-rel-1tag-cutoff',
+        'u-rel-active',
+        '共享单标签候选（第六名被 LIMIT 5 截断）',
+        ['Cloudflare'],
+        'public',
+        5,
+        '2026-06-01T12:00:00.000Z',
+      );
+
+      // Ineligible candidates that share all 3 tags but must be filtered out
+      seedPost(
+        'post-rel-unlisted',
+        'u-rel-active',
+        '非公开动态不应出现在相关推荐',
+        ['Cloudflare', 'D1', 'SQLite'],
+        'unlisted',
+        500,
+        '2026-06-05T09:00:00.000Z',
+      );
+      seedPost(
+        'post-rel-suspended',
+        'u-rel-suspended',
+        '停用作者动态不应出现在相关推荐',
+        ['Cloudflare', 'D1', 'SQLite'],
+        'public',
+        500,
+        '2026-06-05T09:00:00.000Z',
+      );
+      seedPost(
+        'post-rel-noindex',
+        'u-rel-noindex',
+        'noindex 作者动态不应出现在相关推荐',
+        ['Cloudflare', 'D1', 'SQLite'],
+        'public',
+        500,
+        '2026-06-05T09:00:00.000Z',
+      );
+      seedPost(
+        'post-rel-logged-out-hidden',
+        'u-rel-logged-out-hidden',
+        '未登录隐藏作者动态不应出现在相关推荐',
+        ['Cloudflare', 'D1', 'SQLite'],
+        'public',
+        500,
+        '2026-06-05T09:00:00.000Z',
+      );
+
+      const adapter = createRealSqliteD1Adapter(memDb);
+      const doc = await buildPostSeoDocument(
+        adapter.db,
+        'https://dev.example.com',
+        'post-multi-main',
+        { visitorMode: 'crawler' },
+      );
+
+      assert.equal(adapter.getBatchCalls(), 1);
+      const relatedStmt = adapter.recordedStatements.find((entry) =>
+        entry.sql.includes('FROM post_tags pt1'),
+      );
+      assert.ok(relatedStmt, 'expected relatedPostsResult statement');
+
+      const assertRelatedPlan = (planLines: string[], label: string) => {
+        const planText = planLines.join('\n');
+        const pt1Index = planLines.findIndex((line) =>
+          line.includes(
+            'SEARCH pt1 USING COVERING INDEX sqlite_autoindex_post_tags_1 (post_id=?)',
+          ),
+        );
+        const pt2Index = planLines.findIndex((line) =>
+          line.includes(
+            'SEARCH pt2 USING COVERING INDEX idx_post_tags_tag_created (tag=?)',
+          ),
+        );
+        const pIndex = planLines.findIndex((line) =>
+          line.includes('SEARCH p USING INDEX sqlite_autoindex_posts_1 (id=?)'),
+        );
+        const uIndex = planLines.findIndex((line) =>
+          line.includes('SEARCH u USING INDEX sqlite_autoindex_users_1 (id=?)'),
+        );
+
+        assert.equal(
+          pt1Index,
+          0,
+          `${label}: expected pt1 to be the outermost driving table via sqlite_autoindex_post_tags_1, got:\n${planText}`,
+        );
+        assert.ok(
+          pt2Index > pt1Index && pIndex > pt2Index && uIndex > pIndex,
+          `${label}: expected fixed join order pt1 -> pt2 -> p -> u, got:\n${planText}`,
+        );
+        assert.equal(
+          planText.includes('idx_posts_visibility_hot'),
+          false,
+          `${label}: must not drive from idx_posts_visibility_hot, got:\n${planText}`,
+        );
+        assert.equal(
+          planText.includes('count(DISTINCT)'),
+          false,
+          `${label}: must not allocate temp B-tree for count(DISTINCT), got:\n${planText}`,
+        );
+      };
+
+      // Verify EXPLAIN QUERY PLAN both before ANALYZE (default D1 state) and after ANALYZE
+      assertRelatedPlan(
+        explainSqliteQueryPlan(memDb, relatedStmt.sql, relatedStmt.params),
+        'before ANALYZE',
+      );
+      memDb.exec('ANALYZE');
+      assertRelatedPlan(
+        explainSqliteQueryPlan(memDb, relatedStmt.sql, relatedStmt.params),
+        'after ANALYZE',
+      );
+
+      // Verify exact shared_tags_count and ordering from SQLite directly
+      const rawRows = memDb
+        .prepare(relatedStmt.sql)
+        .all(...relatedStmt.params) as Array<{
+        id: string;
+        shared_tags_count: number;
+      }>;
+      assert.deepEqual(
+        rawRows.map((row) => ({
+          id: row.id,
+          shared_tags_count: row.shared_tags_count,
+        })),
+        [
+          { id: 'post-rel-3tags', shared_tags_count: 3 },
+          { id: 'post-rel-2tags-high-likes', shared_tags_count: 2 },
+          { id: 'post-rel-2tags-newer', shared_tags_count: 2 },
+          { id: 'post-rel-2tags-older', shared_tags_count: 2 },
+          { id: 'post-rel-1tag-top', shared_tags_count: 1 },
+        ],
+      );
+
+      // Verify SSR HTML reflects exact order and excludes self, cutoff, and filtered posts
+      const relatedSectionMatch = doc.fallbackHtml.match(
+        /<section aria-label="相关推荐">[\s\S]*?<\/section>/,
+      );
+      assert.ok(relatedSectionMatch, 'expected related posts section in HTML');
+      const relatedHtml = relatedSectionMatch[0];
+      const expectedOrder = [
+        '/posts/post-rel-3tags',
+        '/posts/post-rel-2tags-high-likes',
+        '/posts/post-rel-2tags-newer',
+        '/posts/post-rel-2tags-older',
+        '/posts/post-rel-1tag-top',
+      ];
+      let prevIdx = -1;
+      for (const href of expectedOrder) {
+        const idx = relatedHtml.indexOf(href);
+        assert.ok(idx > prevIdx, `expected ${href} in order in related HTML`);
+        prevIdx = idx;
+      }
+      for (const excludedId of [
+        'post-multi-main',
+        'post-rel-1tag-cutoff',
+        'post-rel-unlisted',
+        'post-rel-suspended',
+        'post-rel-noindex',
+        'post-rel-logged-out-hidden',
+      ]) {
+        assert.equal(
+          relatedHtml.includes(`/posts/${excludedId}`),
+          false,
+          `excluded post ${excludedId} must not appear in related HTML`,
+        );
+      }
+    } finally {
+      memDb.close();
+    }
+  });
+
+  it('short-circuits untagged posts with empty related recommendations and handles single-tag ordering accurately', async () => {
+    const memDb = await openFullMigratedEdgeSeoMemoryDb();
+    try {
+      const ts = '2026-06-06T00:00:00.000Z';
+      memDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, status, noindex, hide_from_logged_out, is_bot, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'active', 0, 0, 0, ?, ?)`,
+        )
+        .run('u-single', 'single@example.com', '单标签作者', 'seed-s', ts, ts);
+
+      const insertPost = memDb.prepare(
+        `INSERT INTO posts (id, author_id, content, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'public', ?, 0, ?, ?)`,
+      );
+      const insertPostTag = memDb.prepare(
+        `INSERT INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)`,
+      );
+
+      // Untagged main post alongside other public tagged posts
+      insertPost.run(
+        'post-untagged-main',
+        'u-single',
+        '没有任何标签的主帖内容。',
+        '[]',
+        10,
+        ts,
+        ts,
+      );
+      insertPost.run(
+        'post-single-main',
+        'u-single',
+        '单标签主帖内容。',
+        JSON.stringify(['Hono']),
+        10,
+        ts,
+        ts,
+      );
+      insertPostTag.run('post-single-main', 'Hono', ts);
+
+      insertPost.run(
+        'post-single-rel-1',
+        'u-single',
+        '单标签相关帖一（较高赞）',
+        JSON.stringify(['Hono']),
+        20,
+        '2026-06-05T08:00:00.000Z',
+        '2026-06-05T08:00:00.000Z',
+      );
+      insertPostTag.run(
+        'post-single-rel-1',
+        'Hono',
+        '2026-06-05T08:00:00.000Z',
+      );
+
+      insertPost.run(
+        'post-single-rel-2',
+        'u-single',
+        '单标签相关帖二（同赞较新）',
+        JSON.stringify(['Hono']),
+        5,
+        '2026-06-05T12:00:00.000Z',
+        '2026-06-05T12:00:00.000Z',
+      );
+      insertPostTag.run(
+        'post-single-rel-2',
+        'Hono',
+        '2026-06-05T12:00:00.000Z',
+      );
+
+      insertPost.run(
+        'post-single-rel-3',
+        'u-single',
+        '单标签相关帖三（同赞较旧）',
+        JSON.stringify(['Hono']),
+        5,
+        '2026-06-05T06:00:00.000Z',
+        '2026-06-05T06:00:00.000Z',
+      );
+      insertPostTag.run(
+        'post-single-rel-3',
+        'Hono',
+        '2026-06-05T06:00:00.000Z',
+      );
+
+      // Case 1: Untagged post short-circuits via pt1 index and renders no related section
+      const untaggedAdapter = createRealSqliteD1Adapter(memDb);
+      const untaggedDoc = await buildPostSeoDocument(
+        untaggedAdapter.db,
+        'https://dev.example.com',
+        'post-untagged-main',
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(untaggedAdapter.getBatchCalls(), 1);
+      assert.equal(
+        untaggedDoc.fallbackHtml.includes('<section aria-label="相关推荐">'),
+        false,
+      );
+      const untaggedStmt = untaggedAdapter.recordedStatements.find((entry) =>
+        entry.sql.includes('FROM post_tags pt1'),
+      );
+      assert.ok(untaggedStmt);
+      const untaggedPlan = explainSqliteQueryPlan(
+        memDb,
+        untaggedStmt.sql,
+        untaggedStmt.params,
+      );
+      assert.ok(
+        untaggedPlan[0]?.includes(
+          'SEARCH pt1 USING COVERING INDEX sqlite_autoindex_post_tags_1 (post_id=?)',
+        ),
+        `expected pt1 driving table for untagged post, got:\n${untaggedPlan.join('\n')}`,
+      );
+      assert.equal(
+        untaggedPlan.join('\n').includes('idx_posts_visibility_hot'),
+        false,
+      );
+
+      // Case 2: Single-tag post returns candidates ordered by likes_count DESC, created_at DESC
+      const singleAdapter = createRealSqliteD1Adapter(memDb);
+      const singleDoc = await buildPostSeoDocument(
+        singleAdapter.db,
+        'https://dev.example.com',
+        'post-single-main',
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(singleAdapter.getBatchCalls(), 1);
+      const singleStmt = singleAdapter.recordedStatements.find((entry) =>
+        entry.sql.includes('FROM post_tags pt1'),
+      );
+      assert.ok(singleStmt);
+      const singleRows = memDb
+        .prepare(singleStmt.sql)
+        .all(...singleStmt.params) as Array<{
+        id: string;
+        shared_tags_count: number;
+      }>;
+      assert.deepEqual(
+        singleRows.map((row) => ({
+          id: row.id,
+          shared_tags_count: row.shared_tags_count,
+        })),
+        [
+          { id: 'post-single-rel-1', shared_tags_count: 1 },
+          { id: 'post-single-rel-2', shared_tags_count: 1 },
+          { id: 'post-single-rel-3', shared_tags_count: 1 },
+        ],
+      );
+      const singleSectionMatch = singleDoc.fallbackHtml.match(
+        /<section aria-label="相关推荐">[\s\S]*?<\/section>/,
+      );
+      assert.ok(singleSectionMatch);
+      const singleHtml = singleSectionMatch[0];
+      assert.ok(
+        singleHtml.indexOf('/posts/post-single-rel-1') <
+          singleHtml.indexOf('/posts/post-single-rel-2'),
+      );
+      assert.ok(
+        singleHtml.indexOf('/posts/post-single-rel-2') <
+          singleHtml.indexOf('/posts/post-single-rel-3'),
+      );
+      assert.equal(singleHtml.includes('/posts/post-single-main'), false);
+    } finally {
+      memDb.close();
+    }
+  });
+});
