@@ -1,3 +1,4 @@
+import type { PostSelfLabel } from '../../shared/display-preferences';
 import type {
   DmReadAllBox,
   DmReplyToSummary,
@@ -25,6 +26,7 @@ export interface SharedPostSummary {
   contentPreview: string;
   imageUrl: string;
   contentWarning?: string;
+  selfLabels?: PostSelfLabel[];
   isSensitive?: boolean;
   author: SharedPostAuthorSummary | null;
   createdAt: string | null;

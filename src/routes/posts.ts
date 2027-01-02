@@ -4244,6 +4244,7 @@ async function publishThreadBatch(params: {
       postId,
       content: item.content,
       contentWarning: item.contentWarning,
+      selfLabels: item.selfLabels,
       mentions: itemMentions,
       quotedAuthorId:
         allowFirstQuote && i === 0 ? (quotedPostRow?.author_id ?? null) : null,
@@ -5931,6 +5932,7 @@ postRoutes.patch('/:id', async (c) => {
     const editPreview = projectProtectedContent({
       content,
       contentWarning,
+      selfLabels: nextSelfLabelsJson,
       maxLength: 160,
     }).summaryText;
 
@@ -6772,6 +6774,7 @@ postRoutes.post('/:id/like', async (c) => {
        p.author_id,
        ${buildContentPreviewSqlExpr('p.content', 'content', CONTENT_PREVIEW_80_SQL_PREFIX_CHARS)},
        COALESCE(p.content_warning, '') AS content_warning,
+       COALESCE(p.self_labels_json, '[]') AS self_labels_json,
        p.likes_count,
        p.visibility,
        EXISTS(
@@ -6802,6 +6805,7 @@ postRoutes.post('/:id/like', async (c) => {
       author_id: string;
       content: string;
       content_warning: string;
+      self_labels_json?: string | null;
       likes_count: number;
       visibility?: string | null;
       already_liked: number;
@@ -6896,6 +6900,7 @@ postRoutes.post('/:id/like', async (c) => {
         const preview = projectProtectedContent({
           content: post.content,
           contentWarning: post.content_warning,
+          selfLabels: post.self_labels_json,
           maxLength: 80,
         }).summaryText;
         runInBackground(
@@ -7166,6 +7171,7 @@ postRoutes.post('/:id/repost', async (c) => {
        p.author_id,
        ${buildContentPreviewSqlExpr('p.content', 'content', CONTENT_PREVIEW_80_SQL_PREFIX_CHARS)},
        COALESCE(p.content_warning, '') AS content_warning,
+       COALESCE(p.self_labels_json, '[]') AS self_labels_json,
        p.visibility,
        COALESCE(pm.reposts_count, 0) AS reposts_count,
        COALESCE(pm.quotes_count, 0) AS quotes_count
@@ -7180,6 +7186,7 @@ postRoutes.post('/:id/repost', async (c) => {
       author_id: string;
       content: string;
       content_warning: string;
+      self_labels_json?: string | null;
       visibility?: string | null;
       reposts_count: number;
       quotes_count: number;
@@ -7230,6 +7237,7 @@ postRoutes.post('/:id/repost', async (c) => {
       const preview = projectProtectedContent({
         content: post.content,
         contentWarning: post.content_warning,
+        selfLabels: post.self_labels_json,
         maxLength: 80,
       }).summaryText;
       runInBackground(
@@ -7444,7 +7452,7 @@ postRoutes.post('/:id/share-dm', async (c) => {
   const [postRes, recipientRows] = await c.env.DB.batch([
     c.env.DB.prepare(
       `SELECT p.id, ${buildContentPreviewSqlExpr('p.content', 'content', CONTENT_PREVIEW_140_SQL_PREFIX_CHARS)}, p.image_url, p.created_at,
-              p.visibility, p.content_warning, p.is_sensitive,
+              p.visibility, p.content_warning, COALESCE(p.self_labels_json, '[]') AS self_labels_json, p.is_sensitive,
               u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -7470,6 +7478,7 @@ postRoutes.post('/:id/share-dm', async (c) => {
         created_at: string;
         visibility: string | null;
         content_warning: string | null;
+        self_labels_json?: string | null;
         is_sensitive: number | null;
         author_id: string;
         author_nickname: string;
@@ -7758,6 +7767,7 @@ postRoutes.post('/:id/share-dm', async (c) => {
     content: postRow.content,
     imageUrl: postRow.image_url,
     contentWarning: postRow.content_warning,
+    selfLabels: postRow.self_labels_json,
     isSensitive: postRow.is_sensitive,
     maxLength: 140,
   });
@@ -7769,6 +7779,7 @@ postRoutes.post('/:id/share-dm', async (c) => {
     ...(projection.hasContentWarning
       ? { contentWarning: projection.contentWarning }
       : {}),
+    ...(projection.hasSelfLabels ? { selfLabels: projection.selfLabels } : {}),
     ...(projection.isSensitive ? { isSensitive: true } : {}),
     author: {
       id: postRow.author_id,

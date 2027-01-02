@@ -5122,6 +5122,7 @@ function ProfileViewInner({
                                   prefix="评论了动态："
                                   text={item.postContentPreview}
                                   contentWarning={item.postContentWarning}
+                                  selfLabels={item.postSelfLabels}
                                   className="min-w-0 font-medium text-ink-secondary truncate"
                                 />
                                 <span className="shrink-0">
@@ -5204,6 +5205,7 @@ function ProfileViewInner({
                                 prefix="来源动态："
                                 text={item.postContentPreview}
                                 contentWarning={item.postContentWarning}
+                                selfLabels={item.postSelfLabels}
                                 className="mt-0.5 block font-medium text-ink-primary truncate"
                               />
                             </div>

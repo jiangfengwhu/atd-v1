@@ -1312,6 +1312,7 @@ interface CommentActivityRow {
   post_id: string;
   post_content: string;
   post_content_warning?: string | null;
+  post_self_labels_json?: string | null;
   post_is_sensitive?: number | boolean | null;
   content: string;
   created_at: string;
@@ -1327,6 +1328,7 @@ interface ReplyActivityRow {
   post_id: string;
   post_content: string;
   post_content_warning?: string | null;
+  post_self_labels_json?: string | null;
   post_is_sensitive?: number | boolean | null;
   parent_comment_content: string;
   content: string;
@@ -6816,6 +6818,7 @@ ${buildPostSelectQuery({
       c.env.DB.prepare(
         `SELECT cm.id, cm.post_id, ${buildContentPreviewSqlExpr('p.content', 'post_content', CONTENT_PREVIEW_80_SQL_PREFIX_CHARS)},
                 COALESCE(p.content_warning, '') AS post_content_warning,
+                COALESCE(p.self_labels_json, '[]') AS post_self_labels_json,
                 COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
                 cm.content, cm.created_at,
                 u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
@@ -6839,6 +6842,7 @@ ${buildPostSelectQuery({
         const projection = projectProtectedContent({
           content: cm.post_content,
           contentWarning: cm.post_content_warning,
+          selfLabels: cm.post_self_labels_json,
           isSensitive: cm.post_is_sensitive,
           maxLength: 80,
         });
@@ -6847,6 +6851,9 @@ ${buildPostSelectQuery({
           postId: cm.post_id,
           postContentPreview: projection.summaryText,
           postContentWarning: projection.contentWarning,
+          ...(projection.hasSelfLabels
+            ? { postSelfLabels: projection.selfLabels }
+            : {}),
           postIsSensitive: projection.isSensitive,
           content: cm.content,
           author: {
@@ -6891,6 +6898,7 @@ ${repliesWhereClause}`,
       `${MATCHED_REPLIES_CTE}
 SELECT cr.id, cr.comment_id, cr.post_id, ${buildContentPreviewSqlExpr('p.content', 'post_content', CONTENT_PREVIEW_80_SQL_PREFIX_CHARS)},
        COALESCE(p.content_warning, '') AS post_content_warning,
+       COALESCE(p.self_labels_json, '[]') AS post_self_labels_json,
        COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
        cm.content AS parent_comment_content,
        cr.content, cr.created_at,
@@ -6919,6 +6927,7 @@ LIMIT ? OFFSET ?`,
       const projection = projectProtectedContent({
         content: r.post_content,
         contentWarning: r.post_content_warning,
+        selfLabels: r.post_self_labels_json,
         isSensitive: r.post_is_sensitive,
         maxLength: 80,
       });
@@ -6928,6 +6937,9 @@ LIMIT ? OFFSET ?`,
         postId: r.post_id,
         postContentPreview: projection.summaryText,
         postContentWarning: projection.contentWarning,
+        ...(projection.hasSelfLabels
+          ? { postSelfLabels: projection.selfLabels }
+          : {}),
         postIsSensitive: projection.isSensitive,
         parentCommentContent: r.parent_comment_content,
         content: r.content,

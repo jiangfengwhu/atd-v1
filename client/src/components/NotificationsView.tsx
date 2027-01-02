@@ -418,11 +418,14 @@ function renderCommentNotificationPreview(item: NotificationItem) {
           {item.contentPreview}
         </p>
       )}
-      {(item.post?.contentPreview || item.post?.contentWarning?.trim()) && (
+      {(item.post?.contentPreview ||
+        item.post?.contentWarning?.trim() ||
+        Boolean(item.post?.selfLabels?.length)) && (
         <ProtectedSummaryText
           prefix="原动态："
           text={item.post?.contentPreview}
           contentWarning={item.post?.contentWarning}
+          selfLabels={item.post?.selfLabels}
           className="block truncate text-xs text-ink-muted"
         />
       )}
@@ -436,6 +439,7 @@ function renderBoxedNotificationPreview(
 ) {
   if (
     item.post?.contentWarning?.trim() ||
+    item.post?.selfLabels?.length ||
     item.contentPreview ||
     item.post?.contentPreview
   ) {
@@ -444,6 +448,7 @@ function renderBoxedNotificationPreview(
         variant="box"
         text={item.contentPreview || item.post?.contentPreview}
         contentWarning={item.post?.contentWarning}
+        selfLabels={item.post?.selfLabels}
       />
     );
   }
@@ -477,6 +482,7 @@ const NotificationPreview = React.memo(function NotificationPreview({
         <ProtectedSummaryText
           text={item.post?.contentPreview || item.contentPreview}
           contentWarning={item.post?.contentWarning}
+          selfLabels={item.post?.selfLabels}
           fallback="你的动态"
           className="block truncate text-xs text-ink-muted"
         />
@@ -495,12 +501,16 @@ const NotificationPreview = React.memo(function NotificationPreview({
             variant="box"
             text={item.contentPreview || '投票已结束，点击查看最终结果'}
             contentWarning={item.post?.contentWarning}
+            selfLabels={item.post?.selfLabels}
           />
-          {(item.post?.contentPreview || item.post?.contentWarning?.trim()) && (
+          {(item.post?.contentPreview ||
+            item.post?.contentWarning?.trim() ||
+            Boolean(item.post?.selfLabels?.length)) && (
             <ProtectedSummaryText
               prefix="原动态："
               text={item.post?.contentPreview}
               contentWarning={item.post?.contentWarning}
+              selfLabels={item.post?.selfLabels}
               className="block truncate text-xs text-ink-muted"
             />
           )}
@@ -1249,6 +1259,7 @@ export const NotificationListItem = React.memo(function NotificationListItem({
             alt={item.post.contentPreview || '动态配图'}
             isSensitive={Boolean(item.post.isSensitive)}
             hasContentWarning={Boolean(item.post.contentWarning?.trim())}
+            selfLabels={item.post.selfLabels}
           />
         )}
       </article>

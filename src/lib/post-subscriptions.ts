@@ -1,5 +1,9 @@
+import type { PostSelfLabel } from '../../shared/display-preferences';
 import type { Bindings } from '../types';
-import { projectProtectedContent } from './content-protection';
+import {
+  projectProtectedContent,
+  resolveNormalizedSelfLabels,
+} from './content-protection';
 import {
   NOTIFICATION_POST_CONTENT_PREVIEW_SQL,
   type NotificationRow,
@@ -89,6 +93,7 @@ export interface FanOutNewPostNotificationsParams {
   postId: string;
   content: string;
   contentWarning?: string;
+  selfLabels?: readonly PostSelfLabel[];
   nowIso?: string;
   nowMs?: number;
   batchSize?: number;
@@ -123,6 +128,7 @@ interface FanOutAuthorAndPostRow extends ModerationListGateRow {
   post_content: string | null;
   post_image_url: string | null;
   post_content_warning: string | null;
+  post_self_labels_json?: string | null;
   post_is_sensitive: number | null;
   post_thread_root_id: string | null;
   post_thread_count: number | null;
@@ -192,6 +198,7 @@ export async function fanOutNewPostNotifications(
             ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL},
             p.image_url AS post_image_url,
             COALESCE(p.content_warning, '') AS post_content_warning,
+            COALESCE(p.self_labels_json, '[]') AS post_self_labels_json,
             COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
             p.thread_root_id AS post_thread_root_id,
             CASE WHEN p.thread_root_id IS NOT NULL
@@ -234,9 +241,17 @@ export async function fanOutNewPostNotifications(
     };
   }
 
+  const resolvedSelfLabels = resolveNormalizedSelfLabels(
+    authorAndPostRow.post_self_labels_json ?? params.selfLabels,
+  );
+  const resolvedSelfLabelsJson =
+    authorAndPostRow.post_self_labels_json ??
+    (resolvedSelfLabels.length > 0 ? JSON.stringify(resolvedSelfLabels) : '[]');
   const contentPreview = projectProtectedContent({
     content,
-    contentWarning: params.contentWarning ?? '',
+    contentWarning:
+      authorAndPostRow.post_content_warning ?? params.contentWarning ?? '',
+    selfLabels: resolvedSelfLabels,
     maxLength: 160,
   }).summaryText.slice(0, 160);
 
@@ -289,6 +304,9 @@ export async function fanOutNewPostNotifications(
             authorAndPostRow.post_content_warning ??
             params.contentWarning ??
             '',
+          ...(resolvedSelfLabels.length > 0
+            ? { selfLabels: resolvedSelfLabels }
+            : {}),
         },
       })
     : null;
@@ -466,6 +484,7 @@ export async function fanOutNewPostNotifications(
                         authorAndPostRow.post_content_warning ??
                         params.contentWarning ??
                         '',
+                      post_self_labels_json: resolvedSelfLabelsJson,
                       post_is_sensitive:
                         authorAndPostRow.post_is_sensitive ?? 0,
                       post_thread_root_id:

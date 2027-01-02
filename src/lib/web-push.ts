@@ -2,6 +2,7 @@ import type {
   D1Database,
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
+import type { PostSelfLabel } from '../../shared/display-preferences';
 import {
   DEFAULT_PUSH_ALERTS,
   notificationTypeToPushAlertKey,
@@ -11,6 +12,7 @@ import {
   parsePushAlertsJson,
 } from '../../shared/web-push';
 import type { Bindings } from '../types';
+import { formatSelfLabelsNotice } from './content-protection';
 import { isAllowedPublicHttpUrl } from './external-fetch';
 
 export const DEFAULT_WEB_PUSH_TTL_SECONDS = 86_400;
@@ -630,15 +632,23 @@ export function buildNotificationWebPushPayload(notification: {
     content?: string;
     contentPreview?: string;
     contentWarning?: string;
+    selfLabels?: readonly PostSelfLabel[] | null;
   } | null;
 }): WebPushPayload {
   const actorName = notification.actor.nickname || '有人';
   const resolvedPostId = notification.postId ?? notification.post?.id ?? null;
   const resolvedCommentId = notification.commentId ?? null;
+  const trimmedContentWarning = (
+    notification.post?.contentWarning ?? ''
+  ).trim();
+  const selfLabelsNotice = formatSelfLabelsNotice(
+    notification.post?.selfLabels,
+  );
   const previewText = truncatePreview(
-    notification.post?.contentWarning
-      ? `内容预警：${notification.post.contentWarning}`
-      : notification.contentPreview ||
+    trimmedContentWarning
+      ? `内容预警：${trimmedContentWarning}`
+      : selfLabelsNotice ||
+          notification.contentPreview ||
           notification.post?.contentPreview ||
           notification.post?.content ||
           '',
