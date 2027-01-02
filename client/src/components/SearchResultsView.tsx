@@ -32,6 +32,7 @@ import { ListCardSkeleton } from '@/components/ui/skeletons';
 import type { ShowToastFn } from '@/components/ui/toast';
 import {
   computeOptimisticPostToggle,
+  type OptimisticPostToggleAction,
   type PostSyncState,
   type ShareSyncState,
   usePostActions,
@@ -69,6 +70,7 @@ import {
 import {
   searchAllEntities,
   searchSingleEntity,
+  type UnifiedSearchParams,
   type UnifiedSearchSection,
   type UnifiedSearchTopicItem,
   type UnifiedSearchUserItem,
@@ -85,6 +87,9 @@ import {
   hasStructuredPostFilters as hasStructuredPostFiltersFn,
   INITIAL_SEARCH_RESULTS_STATE,
   isAbortError,
+  type SearchCriteriaInput,
+  type SearchRequestHandle,
+  type SingleSearchTab,
   searchResultsReducer,
   shouldShowPostOnlyFiltersNotice,
 } from '@/lib/searchStateMachine';
@@ -106,6 +111,59 @@ const TAB_META: ReadonlyArray<{
 
 const SINGLE_TAB_PAGE_SIZE = 20;
 const ALL_TAB_PREVIEW_LIMIT = 5;
+
+export type SingleEntitySearchParams = UnifiedSearchParams & {
+  type: SingleSearchTab;
+};
+
+export function buildSingleEntitySearchParams(
+  activeTab: SingleSearchTab,
+  criteria: SearchCriteriaInput,
+  offset: number,
+): SingleEntitySearchParams {
+  const isPostsTab = activeTab === 'posts';
+  const trimmedQuery = criteria.query.trim();
+  return {
+    type: activeTab,
+    q: trimmedQuery || undefined,
+    author: isPostsTab ? criteria.authorFilter || undefined : undefined,
+    since: isPostsTab ? criteria.sinceFilter || undefined : undefined,
+    until: isPostsTab ? criteria.untilFilter || undefined : undefined,
+    lang: isPostsTab ? criteria.langFilter || undefined : undefined,
+    has: isPostsTab ? criteria.hasFilter || undefined : undefined,
+    exclude: isPostsTab ? criteria.excludeFilter || undefined : undefined,
+    mentions: isPostsTab ? criteria.mentionsFilter || undefined : undefined,
+    domain: isPostsTab ? criteria.domainFilter || undefined : undefined,
+    sort: isPostsTab ? criteria.sort : undefined,
+    limit: SINGLE_TAB_PAGE_SIZE,
+    offset,
+  };
+}
+
+async function runGuardedSearchRequest<T>(
+  request: SearchRequestHandle,
+  execute: (signal: AbortSignal) => Promise<T>,
+  handlers: {
+    onSuccess: (res: T) => void;
+    onError: (err: unknown) => void;
+    onAbort?: () => void;
+  },
+): Promise<void> {
+  try {
+    const res = await execute(request.signal);
+    if (!request.isCurrent()) return;
+    handlers.onSuccess(res);
+  } catch (err: unknown) {
+    if (!request.isCurrent()) return;
+    if (isAbortError(err)) {
+      handlers.onAbort?.();
+      return;
+    }
+    handlers.onError(err);
+  } finally {
+    request.finish();
+  }
+}
 
 export interface DeletedPostSyncState {
   postId: string;
@@ -899,6 +957,40 @@ export const SearchResultsView = React.memo(function SearchResultsView({
     [onToast],
   );
 
+  const applyOptimisticPostToggle = React.useCallback(
+    (
+      postId: string,
+      action: OptimisticPostToggleAction,
+      currentlyReposted?: boolean,
+    ): (() => void) | undefined => {
+      const target = findLoadedPost(postId);
+      if (!target) return undefined;
+      const transition =
+        action === 'repost'
+          ? computeOptimisticPostToggle(
+              target,
+              'repost',
+              currentlyReposted ?? Boolean(target.repostedByMe),
+            )
+          : computeOptimisticPostToggle(target, action);
+      dispatch({
+        type: 'PATCH_POST',
+        activeTab: activeTabRef.current,
+        postId,
+        patch: transition.optimisticPatch,
+      });
+      return () => {
+        dispatch({
+          type: 'PATCH_POST',
+          activeTab: activeTabRef.current,
+          postId,
+          patch: transition.rollbackPatch,
+        });
+      };
+    },
+    [findLoadedPost],
+  );
+
   const {
     handleToggleLike,
     handleToggleBookmark,
@@ -910,67 +1002,11 @@ export const SearchResultsView = React.memo(function SearchResultsView({
     postSync,
     onRequireAuth,
     onActionError: handlePostActionError,
-    onLikeOptimistic: (postId) => {
-      const target = findLoadedPost(postId);
-      if (!target) return undefined;
-      const transition = computeOptimisticPostToggle(target, 'like');
-      dispatch({
-        type: 'PATCH_POST',
-        activeTab: activeTabRef.current,
-        postId,
-        patch: transition.optimisticPatch,
-      });
-      return () => {
-        dispatch({
-          type: 'PATCH_POST',
-          activeTab: activeTabRef.current,
-          postId,
-          patch: transition.rollbackPatch,
-        });
-      };
-    },
-    onBookmarkOptimistic: (postId) => {
-      const target = findLoadedPost(postId);
-      if (!target) return undefined;
-      const transition = computeOptimisticPostToggle(target, 'bookmark');
-      dispatch({
-        type: 'PATCH_POST',
-        activeTab: activeTabRef.current,
-        postId,
-        patch: transition.optimisticPatch,
-      });
-      return () => {
-        dispatch({
-          type: 'PATCH_POST',
-          activeTab: activeTabRef.current,
-          postId,
-          patch: transition.rollbackPatch,
-        });
-      };
-    },
-    onRepostOptimistic: (postId, currentlyReposted) => {
-      const target = findLoadedPost(postId);
-      if (!target) return undefined;
-      const transition = computeOptimisticPostToggle(
-        target,
-        'repost',
-        currentlyReposted,
-      );
-      dispatch({
-        type: 'PATCH_POST',
-        activeTab: activeTabRef.current,
-        postId,
-        patch: transition.optimisticPatch,
-      });
-      return () => {
-        dispatch({
-          type: 'PATCH_POST',
-          activeTab: activeTabRef.current,
-          postId,
-          patch: transition.rollbackPatch,
-        });
-      };
-    },
+    onLikeOptimistic: (postId) => applyOptimisticPostToggle(postId, 'like'),
+    onBookmarkOptimistic: (postId) =>
+      applyOptimisticPostToggle(postId, 'bookmark'),
+    onRepostOptimistic: (postId, currentlyReposted) =>
+      applyOptimisticPostToggle(postId, 'repost', currentlyReposted),
     onLikeToggled: (postId, res) => {
       dispatch({
         type: 'PATCH_POST',
@@ -1198,164 +1234,111 @@ export const SearchResultsView = React.memo(function SearchResultsView({
     const request = requestController.beginPrimaryRequest();
     dispatch({ type: 'PRIMARY_REQUEST_START', criteriaKey });
 
+    const handlePrimaryError = (err: unknown) => {
+      dispatch({
+        type: 'PRIMARY_REQUEST_ERROR',
+        message: err instanceof Error ? err.message : '搜索失败，请稍后重试',
+      });
+    };
+
     if (activeTab === 'all') {
-      void searchAllEntities(
+      void runGuardedSearchRequest(
+        request,
+        (signal) =>
+          searchAllEntities(
+            {
+              q: criteria.query || undefined,
+              author: criteria.authorFilter || undefined,
+              since: criteria.sinceFilter || undefined,
+              until: criteria.untilFilter || undefined,
+              lang: criteria.langFilter || undefined,
+              has: criteria.hasFilter || undefined,
+              exclude: criteria.excludeFilter || undefined,
+              mentions: criteria.mentionsFilter || undefined,
+              domain: criteria.domainFilter || undefined,
+              sort: criteria.sort,
+              limit: ALL_TAB_PREVIEW_LIMIT,
+            },
+            { signal },
+          ),
         {
-          q: trimmedQuery || undefined,
-          author: authorFilter || undefined,
-          since: sinceFilter || undefined,
-          until: untilFilter || undefined,
-          lang: langFilter || undefined,
-          has: hasFilter || undefined,
-          exclude: excludeFilter || undefined,
-          mentions: mentionsFilter || undefined,
-          domain: domainFilter || undefined,
-          sort,
-          limit: ALL_TAB_PREVIEW_LIMIT,
+          onSuccess: (res) => {
+            dispatch({
+              type: 'PRIMARY_ALL_SUCCESS',
+              criteriaKey,
+              data: res,
+            });
+          },
+          onError: handlePrimaryError,
         },
-        { signal: request.signal },
-      )
-        .then((res) => {
-          if (!request.isCurrent()) return;
-          dispatch({
-            type: 'PRIMARY_ALL_SUCCESS',
-            criteriaKey,
-            data: res,
-          });
-        })
-        .catch((err: unknown) => {
-          if (!request.isCurrent()) return;
-          if (isAbortError(err)) return;
-          dispatch({
-            type: 'PRIMARY_REQUEST_ERROR',
-            message:
-              err instanceof Error ? err.message : '搜索失败，请稍后重试',
-          });
-        })
-        .finally(() => {
-          request.finish();
-        });
+      );
     } else {
-      void searchSingleEntity(
+      void runGuardedSearchRequest(
+        request,
+        (signal) =>
+          searchSingleEntity(
+            buildSingleEntitySearchParams(activeTab, criteria, 0),
+            { signal },
+          ),
         {
-          type: activeTab,
-          q: trimmedQuery || undefined,
-          author: activeTab === 'posts' ? authorFilter || undefined : undefined,
-          since: activeTab === 'posts' ? sinceFilter || undefined : undefined,
-          until: activeTab === 'posts' ? untilFilter || undefined : undefined,
-          lang: activeTab === 'posts' ? langFilter || undefined : undefined,
-          has: activeTab === 'posts' ? hasFilter || undefined : undefined,
-          exclude:
-            activeTab === 'posts' ? excludeFilter || undefined : undefined,
-          mentions:
-            activeTab === 'posts' ? mentionsFilter || undefined : undefined,
-          domain: activeTab === 'posts' ? domainFilter || undefined : undefined,
-          sort: activeTab === 'posts' ? sort : undefined,
-          limit: SINGLE_TAB_PAGE_SIZE,
-          offset: 0,
+          onSuccess: (res) => {
+            dispatch({
+              type: 'PRIMARY_SINGLE_SUCCESS',
+              criteriaKey,
+              tab: activeTab,
+              data: res,
+            });
+          },
+          onError: handlePrimaryError,
         },
-        { signal: request.signal },
-      )
-        .then((res) => {
-          if (!request.isCurrent()) return;
-          dispatch({
-            type: 'PRIMARY_SINGLE_SUCCESS',
-            criteriaKey,
-            tab: activeTab,
-            data: res,
-          });
-        })
-        .catch((err: unknown) => {
-          if (!request.isCurrent()) return;
-          if (isAbortError(err)) return;
-          dispatch({
-            type: 'PRIMARY_REQUEST_ERROR',
-            message:
-              err instanceof Error ? err.message : '搜索失败，请稍后重试',
-          });
-        })
-        .finally(() => {
-          request.finish();
-        });
+      );
     }
 
     return () => {
       requestController.abortAll();
     };
-  }, [
-    searchKey,
-    criteriaKey,
-    hasAnyCriteria,
-    activeTab,
-    trimmedQuery,
-    authorFilter,
-    sinceFilter,
-    untilFilter,
-    langFilter,
-    hasFilter,
-    excludeFilter,
-    mentionsFilter,
-    domainFilter,
-    sort,
-  ]);
+  }, [searchKey, criteriaKey, hasAnyCriteria, activeTab, criteria]);
 
   const handleLoadMore = React.useCallback(async () => {
     if (activeTab === 'all' || loading || loadingMore || !singleHasMore) return;
     const request = requestControllerRef.current.beginLoadMoreRequest();
     dispatch({ type: 'LOAD_MORE_START' });
-    try {
-      const res = await searchSingleEntity(
-        {
-          type: activeTab,
-          q: trimmedQuery || undefined,
-          author: activeTab === 'posts' ? authorFilter || undefined : undefined,
-          since: activeTab === 'posts' ? sinceFilter || undefined : undefined,
-          until: activeTab === 'posts' ? untilFilter || undefined : undefined,
-          lang: activeTab === 'posts' ? langFilter || undefined : undefined,
-          has: activeTab === 'posts' ? hasFilter || undefined : undefined,
-          exclude:
-            activeTab === 'posts' ? excludeFilter || undefined : undefined,
-          mentions:
-            activeTab === 'posts' ? mentionsFilter || undefined : undefined,
-          domain: activeTab === 'posts' ? domainFilter || undefined : undefined,
-          sort: activeTab === 'posts' ? sort : undefined,
-          limit: SINGLE_TAB_PAGE_SIZE,
-          offset: singleItems.length,
+    await runGuardedSearchRequest(
+      request,
+      (signal) =>
+        searchSingleEntity(
+          buildSingleEntitySearchParams(
+            activeTab,
+            criteria,
+            singleItems.length,
+          ),
+          { signal },
+        ),
+      {
+        onSuccess: (res) => {
+          dispatch({
+            type: 'LOAD_MORE_SUCCESS',
+            criteriaKey,
+            tab: activeTab,
+            data: res,
+          });
         },
-        { signal: request.signal },
-      );
-      if (!request.isCurrent()) return;
-      dispatch({
-        type: 'LOAD_MORE_SUCCESS',
-        criteriaKey,
-        tab: activeTab,
-        data: res,
-      });
-    } catch (err) {
-      if (!request.isCurrent()) return;
-      if (!isAbortError(err)) {
-        onToast(err instanceof Error ? err.message : '加载更多搜索结果失败');
-      }
-      dispatch({ type: 'LOAD_MORE_END' });
-    } finally {
-      request.finish();
-    }
+        onError: (err) => {
+          onToast(err instanceof Error ? err.message : '加载更多搜索结果失败');
+          dispatch({ type: 'LOAD_MORE_END' });
+        },
+        onAbort: () => {
+          dispatch({ type: 'LOAD_MORE_END' });
+        },
+      },
+    );
   }, [
     activeTab,
+    criteria,
     criteriaKey,
     loading,
     loadingMore,
     singleHasMore,
-    trimmedQuery,
-    authorFilter,
-    sinceFilter,
-    untilFilter,
-    langFilter,
-    hasFilter,
-    excludeFilter,
-    mentionsFilter,
-    domainFilter,
-    sort,
     singleItems.length,
     onToast,
   ]);
