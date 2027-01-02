@@ -43,6 +43,7 @@ function makeMuteResponse(
       poll: 0,
       post_edit: 0,
       report_resolved: 0,
+      security_new_device_login: 0,
     },
     ...overrides,
   };

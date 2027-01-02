@@ -50,6 +50,7 @@ export interface RealtimeUnreadByType {
   poll: number;
   post_edit: number;
   report_resolved: number;
+  security_new_device_login: number;
 }
 
 export type RealtimeServerEvent =
@@ -79,7 +80,8 @@ export type RealtimeServerEvent =
         | 'new_post'
         | 'poll'
         | 'post_edit'
-        | 'report_resolved';
+        | 'report_resolved'
+        | 'security_new_device_login';
     }
   | {
       type: 'notification:unread';
@@ -107,7 +109,8 @@ export type RealtimeServerEvent =
         | 'new_post'
         | 'poll'
         | 'post_edit'
-        | 'report_resolved';
+        | 'report_resolved'
+        | 'security_new_device_login';
     }
   | {
       type: 'dm:new';

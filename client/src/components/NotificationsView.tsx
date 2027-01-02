@@ -62,6 +62,7 @@ import {
   sendReadingMarkersBeacon,
   updateReadingMarkers,
 } from '@/lib/markersApi';
+import { navigateToPath } from '@/lib/navigation';
 import {
   applyUnreadDelta,
   computeDismissUnreadDelta,
@@ -215,6 +216,7 @@ const FILTER_TABS: Array<{ value: FilterType; label: string }> = [
   { value: 'poll', label: '投票结果' },
   { value: 'post_edit', label: '动态编辑' },
   { value: 'report_resolved', label: '举报结果' },
+  { value: 'security_new_device_login', label: '安全提醒' },
   { value: 'follow_request', label: '关注申请' },
   { value: 'filtered', label: '已过滤' },
 ];
@@ -278,6 +280,11 @@ const EMPTY_STATE_BY_FILTER: Record<
     description:
       '你提交的内容或账号举报经管理员审核结案后，处理结果提醒会第一时间出现在这里',
   },
+  security_new_device_login: {
+    title: '暂无账号安全提醒',
+    description:
+      '当检测到近 90 天未登录过的新设备登录你的账号时，站内安全提醒会第一时间出现在这里',
+  },
   follow_request: {
     title: '暂无待审批关注申请',
     description: '开启私密账号后，新的关注申请会出现在这里等待你的批准或拒绝',
@@ -301,6 +308,7 @@ const EMPTY_UNREAD_BY_TYPE: UnreadByType = {
   poll: 0,
   post_edit: 0,
   report_resolved: 0,
+  security_new_device_login: 0,
 };
 
 function getTypeMeta(
@@ -378,6 +386,12 @@ function getTypeMeta(
         label: '举报处理结果已更新',
         icon: ShieldCheck,
         variant: 'info',
+      };
+    case 'security_new_device_login':
+      return {
+        label: '检测到新设备登录',
+        icon: ShieldAlert,
+        variant: 'warning',
       };
   }
 }
@@ -542,6 +556,21 @@ const NotificationPreview = React.memo(function NotificationPreview({
             '你的举报已有新的处理结果，点击前往安全中心查看详情'}
         </p>
       );
+    case 'security_new_device_login':
+      return (
+        <div
+          data-testid="notification-security-new-device-card"
+          className="space-y-1 rounded-xl border border-warning-border/60 bg-warning-bg/60 px-3 py-2 text-xs text-warning-fg"
+        >
+          <p className="leading-relaxed font-medium">
+            {item.contentPreview ||
+              '检测到新设备登录你的账号，如非本人操作请立即前往账号与安全中心核查下线。'}
+          </p>
+          <p className="text-[11px] opacity-85">
+            点击直达「账号与安全」核查活跃设备与近期登录历史
+          </p>
+        </div>
+      );
   }
 });
 
@@ -611,10 +640,12 @@ export const NotificationListItem = React.memo(function NotificationListItem({
 }: NotificationListItemProps) {
   const meta = getTypeMeta(item.type, item.commentId, isOwnPoll);
   const Icon = meta.icon;
+  const isSecurityAlert = item.type === 'security_new_device_login';
   const isDeletedPost =
     item.type !== 'follow' &&
     item.type !== 'follow_request' &&
     item.type !== 'report_resolved' &&
+    item.type !== 'security_new_device_login' &&
     !item.post;
   const isFollowRequest = item.type === 'follow_request';
   const isFilteredItem = isFilteredView || Boolean(item.filteredReason);
@@ -853,6 +884,20 @@ export const NotificationListItem = React.memo(function NotificationListItem({
                 />
               )}
             </button>
+          ) : isSecurityAlert ? (
+            <div
+              aria-hidden="true"
+              className="relative mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-warning-border/60 bg-warning-bg text-warning-fg"
+            >
+              <ShieldAlert className="h-5 w-5" />
+              {!item.isRead && !isFilteredItem && (
+                <span
+                  role="img"
+                  aria-label="未读"
+                  className="absolute -left-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-danger ring-2 ring-surface-elevated"
+                />
+              )}
+            </div>
           ) : (
             <button
               type="button"
@@ -880,11 +925,13 @@ export const NotificationListItem = React.memo(function NotificationListItem({
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="text-sm font-bold text-ink-primary">
-                  {isGrouped
-                    ? formatGroupedActorsHeadline(inlineActors, actorCount)
-                    : item.actor.nickname}
+                  {isSecurityAlert
+                    ? '账号安全提醒'
+                    : isGrouped
+                      ? formatGroupedActorsHeadline(inlineActors, actorCount)
+                      : item.actor.nickname}
                 </span>
-                {!isGrouped && (
+                {!isGrouped && !isSecurityAlert && (
                   <UserIdentityBadges
                     isOfficial={item.actor.isOfficial}
                     officialBadge={item.actor.officialBadge}
@@ -3283,6 +3330,7 @@ export const NotificationsView = React.memo(function NotificationsView({
         item.type !== 'follow' &&
         item.type !== 'follow_request' &&
         item.type !== 'report_resolved' &&
+        item.type !== 'security_new_device_login' &&
         !item.post;
       if (isDeletedPost) {
         if (isFilteredItem) {
@@ -3311,6 +3359,11 @@ export const NotificationsView = React.memo(function NotificationsView({
 
       if (item.type === 'report_resolved') {
         onOpenSafetyLists?.('reports');
+        return;
+      }
+
+      if (item.type === 'security_new_device_login') {
+        navigateToPath('/settings/security?focus=sessions');
         return;
       }
 

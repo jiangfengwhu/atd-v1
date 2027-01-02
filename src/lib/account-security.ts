@@ -32,6 +32,9 @@ export const LOGIN_HISTORY_RETENTION_MS =
 export const LOGIN_HISTORY_MAX_ENTRIES_PER_USER = 200;
 export const LOGIN_HISTORY_LIST_LIMIT = 30;
 export const NEW_DEVICE_ALERT_EMAIL_TIMEOUT_MS = 8000;
+export const UNACKNOWLEDGED_NEW_DEVICE_ALERT_WINDOW_DAYS = 30;
+export const UNACKNOWLEDGED_NEW_DEVICE_ALERT_WINDOW_MS =
+  UNACKNOWLEDGED_NEW_DEVICE_ALERT_WINDOW_DAYS * 24 * 60 * 60 * 1000;
 
 export interface ParsedSessionDeviceMeta {
   deviceLabel: string;
@@ -869,6 +872,22 @@ export function buildNewDeviceLoginAlertEmail(params: {
     </div>
   `;
   return { subject, html };
+}
+
+/**
+ * Build privacy-minimized Chinese in-app notification preview for new-device
+ * logins. Only includes desensitized device summary (browser · OS), auth
+ * method, and login time — never raw IP addresses or full User-Agent strings.
+ */
+export function buildNewDeviceLoginNotificationPreview(params: {
+  deviceLabel: string;
+  authMethod: LoginAuthMethod;
+  loginAtIso: string;
+}): string {
+  const deviceLabel = params.deviceLabel.trim() || '未知设备';
+  const authMethodLabel = formatLoginAuthMethodLabel(params.authMethod);
+  const formattedTime = formatLoginAlertTimestamp(params.loginAtIso);
+  return `新设备「${deviceLabel}」通过${authMethodLabel}登录（${formattedTime}），如非本人请立即前往账号与安全中心核查下线。`;
 }
 
 /**

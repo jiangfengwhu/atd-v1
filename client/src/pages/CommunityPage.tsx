@@ -63,6 +63,7 @@ import {
 } from '@/components/FeedSearchBox';
 import { InlinePostComposerFacade } from '@/components/InlinePostComposerFacade';
 import type { MuteTarget } from '@/components/MuteOptionsDialog';
+import { SECURITY_NEW_DEVICE_ALERTS_UPDATED_EVENT } from '@/components/NewDeviceSecurityBanner';
 import { ReadingMarkerJumpBanner } from '@/components/ReadingMarkerDivider';
 import type { ReportTarget } from '@/components/ReportDialog';
 import {
@@ -120,12 +121,15 @@ import type {
   RecommendedUserItem,
   SavedSearchItem,
   TrendingTopicItem,
+  UnacknowledgedNewDeviceAlert,
   UserListItem,
   UserProfile,
 } from '@/lib/apiTypes';
 import {
+  acknowledgeNewDeviceAlerts,
   me as fetchCurrentUser,
   listAccounts,
+  listNewDeviceAlerts,
   logout,
   switchAccount,
 } from '@/lib/authApi';
@@ -307,6 +311,11 @@ const SiteAnnouncementBanner = React.lazy(() =>
     default: m.SiteAnnouncementBanner,
   })),
 );
+const NewDeviceSecurityBanner = React.lazy(() =>
+  import('@/components/NewDeviceSecurityBanner').then((m) => ({
+    default: m.NewDeviceSecurityBanner,
+  })),
+);
 const HomePreferredLanguagesNotice = React.lazy(() =>
   import('@/components/HomePreferredLanguagesNotice').then((m) => ({
     default: m.HomePreferredLanguagesNotice,
@@ -390,8 +399,68 @@ export function CommunityPage() {
     React.useState<string[]>(() => getGuestDismissedAnnouncementIds());
   const [dismissingAnnouncementId, setDismissingAnnouncementId] =
     React.useState<string | null>(null);
+  const [newDeviceAlerts, setNewDeviceAlerts] = React.useState<
+    UnacknowledgedNewDeviceAlert[]
+  >([]);
+  const [acknowledgingNewDeviceAlerts, setAcknowledgingNewDeviceAlerts] =
+    React.useState(false);
 
   const currentUserId = user?.id ?? null;
+
+  const loadNewDeviceAlerts = React.useCallback(async () => {
+    if (!userRef.current?.id) {
+      setNewDeviceAlerts([]);
+      return;
+    }
+    try {
+      const res = await listNewDeviceAlerts();
+      if (!userRef.current?.id) return;
+      setNewDeviceAlerts(Array.isArray(res.alerts) ? res.alerts : []);
+    } catch {
+      // Non-blocking: security banner fetch failure must not disrupt feed
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (!currentUserId) {
+      setNewDeviceAlerts([]);
+      return;
+    }
+    void loadNewDeviceAlerts();
+  }, [currentUserId, loadNewDeviceAlerts]);
+
+  React.useEffect(() => {
+    const handleUpdated = () => {
+      void loadNewDeviceAlerts();
+    };
+    window.addEventListener(
+      SECURITY_NEW_DEVICE_ALERTS_UPDATED_EVENT,
+      handleUpdated,
+    );
+    return () => {
+      window.removeEventListener(
+        SECURITY_NEW_DEVICE_ALERTS_UPDATED_EVENT,
+        handleUpdated,
+      );
+    };
+  }, [loadNewDeviceAlerts]);
+
+  const handleAcknowledgeNewDeviceAlerts = React.useCallback(async () => {
+    if (!user || acknowledgingNewDeviceAlerts) return;
+    setAcknowledgingNewDeviceAlerts(true);
+    try {
+      await acknowledgeNewDeviceAlerts();
+      setNewDeviceAlerts([]);
+      showToast('已确认新设备登录为本人操作', 'success');
+    } catch (err) {
+      showToast(
+        err instanceof ApiError ? err.message : '确认失败，请稍后重试',
+        'error',
+      );
+    } finally {
+      setAcknowledgingNewDeviceAlerts(false);
+    }
+  }, [acknowledgingNewDeviceAlerts, showToast, user]);
   React.useEffect(() => {
     let cancelled = false;
     if (!currentUserId) {
@@ -2890,6 +2959,12 @@ export function CommunityPage() {
         if (shouldSyncNotificationUnread(event)) {
           debouncedUnreadSync.schedule();
         }
+        const incomingType = (
+          event.notification as { type?: unknown } | null | undefined
+        )?.type;
+        if (incomingType === 'security_new_device_login') {
+          void loadNewDeviceAlerts();
+        }
       } else if (
         event.type === 'notification:read' ||
         event.type === 'notification:unread' ||
@@ -2916,7 +2991,7 @@ export function CommunityPage() {
       unsubscribe();
       realtimeClient.disconnect();
     };
-  }, [user?.id, loadUnreadSummary]);
+  }, [user?.id, loadUnreadSummary, loadNewDeviceAlerts]);
 
   React.useEffect(() => {
     return () => {
@@ -6544,6 +6619,22 @@ export function CommunityPage() {
                   activeListId,
                 ]}
               >
+                {user && newDeviceAlerts.length > 0 && (
+                  <div className={cn(!isMobileImmersiveChat && 'pt-3 md:pt-5')}>
+                    <React.Suspense fallback={null}>
+                      <NewDeviceSecurityBanner
+                        alerts={newDeviceAlerts}
+                        acknowledging={acknowledgingNewDeviceAlerts}
+                        onInspect={() =>
+                          navigateToPath('/settings/security?focus=sessions')
+                        }
+                        onAcknowledge={() => {
+                          void handleAcknowledgeNewDeviceAlerts();
+                        }}
+                      />
+                    </React.Suspense>
+                  </div>
+                )}
                 {isFeedMounted && (
                   <div className={cn(activeNav !== 'feed' && 'hidden')}>
                     {/* Sticky Full-Width X.com Style Tab Bar + Private List Switcher */}

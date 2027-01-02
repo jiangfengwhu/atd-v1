@@ -6,6 +6,7 @@ export type PushAlertKey =
   | 'poll'
   | 'post_edit'
   | 'report_resolved'
+  | 'security_new_device_login'
   | 'follow'
   | 'like'
   | 'repost'
@@ -19,6 +20,7 @@ export const PUSH_ALERT_KEYS: readonly PushAlertKey[] = [
   'poll',
   'post_edit',
   'report_resolved',
+  'security_new_device_login',
   'follow',
   'like',
   'repost',
@@ -35,6 +37,7 @@ export const DEFAULT_PUSH_ALERTS: PushAlerts = {
   poll: true,
   post_edit: true,
   report_resolved: true,
+  security_new_device_login: true,
   follow: true,
   like: false,
   repost: false,
@@ -132,7 +135,8 @@ export function notificationTypeToPushAlertKey(
     | 'new_post'
     | 'poll'
     | 'post_edit'
-    | 'report_resolved',
+    | 'report_resolved'
+    | 'security_new_device_login',
 ): PushAlertKey {
   if (type === 'follow_request') {
     return 'follow';

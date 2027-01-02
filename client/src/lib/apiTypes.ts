@@ -186,9 +186,27 @@ export interface LoginHistoryItem {
   isCurrent: boolean;
   alertEmailStatus: LoginAlertEmailStatus;
   alertEmailSentAt: string | null;
+  alertAcknowledgedAt: string | null;
   endedAt: string | null;
   expiresAt: string;
   createdAt: string;
+}
+
+export interface UnacknowledgedNewDeviceAlert {
+  id: string;
+  sessionId: string | null;
+  deviceLabel: string;
+  clientType: SessionClientType;
+  authMethod: LoginAuthMethod;
+  status: LoginHistoryStatus;
+  isCurrent: boolean;
+  alertEmailStatus: LoginAlertEmailStatus;
+  createdAt: string;
+}
+
+export interface UnacknowledgedNewDeviceAlertsResponse {
+  alerts: UnacknowledgedNewDeviceAlert[];
+  count: number;
 }
 
 export interface LoginHistoryResponse {
@@ -1175,7 +1193,8 @@ export type NotificationType =
   | 'new_post'
   | 'poll'
   | 'post_edit'
-  | 'report_resolved';
+  | 'report_resolved'
+  | 'security_new_device_login';
 
 export interface UnreadByType {
   comment: number;
@@ -1189,6 +1208,7 @@ export interface UnreadByType {
   poll: number;
   post_edit: number;
   report_resolved: number;
+  security_new_device_login: number;
 }
 
 export type NotificationFilterAction = 'accept' | 'filter' | 'drop';
