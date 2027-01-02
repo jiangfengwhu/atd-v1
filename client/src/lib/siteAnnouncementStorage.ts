@@ -72,3 +72,36 @@ export function filterVisibleAnnouncements(
 export function normalizeAnnouncementPlainText(content: string): string {
   return content.replace(/\r\n?/g, '\n').trim();
 }
+
+export interface SiteAnnouncementsSyncOptions {
+  authLoaded: boolean;
+  currentUserId: string | null;
+  getGuestDismissedIds: () => string[];
+  onGuestDismissedIds: (ids: string[]) => void;
+  fetchAnnouncements: () => Promise<{ announcements?: SiteAnnouncementItem[] }>;
+  onAnnouncements: (announcements: SiteAnnouncementItem[]) => void;
+}
+
+export function startSiteAnnouncementsSync(
+  options: SiteAnnouncementsSyncOptions,
+): (() => void) | undefined {
+  if (!options.authLoaded) return undefined;
+  let cancelled = false;
+  if (!options.currentUserId) {
+    options.onGuestDismissedIds(options.getGuestDismissedIds());
+  }
+  options
+    .fetchAnnouncements()
+    .then((res) => {
+      if (cancelled) return;
+      options.onAnnouncements(
+        Array.isArray(res.announcements) ? res.announcements : [],
+      );
+    })
+    .catch(() => {
+      // Non-blocking: silently ignore announcement fetch errors so feed never stalls
+    });
+  return () => {
+    cancelled = true;
+  };
+}

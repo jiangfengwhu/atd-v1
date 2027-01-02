@@ -272,6 +272,7 @@ import {
   addGuestDismissedAnnouncementId,
   filterVisibleAnnouncements,
   getGuestDismissedAnnouncementIds,
+  startSiteAnnouncementsSync,
 } from '@/lib/siteAnnouncementStorage';
 import { setUserHoverCardViewer } from '@/lib/userHoverCardCache';
 import { cn } from '@/lib/utils';
@@ -400,6 +401,7 @@ export function CommunityPage() {
   );
 
   const [user, setUser] = React.useState<UserProfile | null>(null);
+  const [authLoaded, setAuthLoaded] = React.useState(false);
   const [siteAnnouncements, setSiteAnnouncements] = React.useState<
     SiteAnnouncementItem[]
   >([]);
@@ -470,24 +472,16 @@ export function CommunityPage() {
     }
   }, [acknowledgingNewDeviceAlerts, showToast, user]);
   React.useEffect(() => {
-    let cancelled = false;
-    if (!currentUserId) {
-      setGuestDismissedAnnouncementIds(getGuestDismissedAnnouncementIds());
-    }
-    getSiteAnnouncements()
-      .then((res) => {
-        if (cancelled) return;
-        setSiteAnnouncements(
-          Array.isArray(res.announcements) ? res.announcements : [],
-        );
-      })
-      .catch(() => {
-        // Non-blocking: silently ignore announcement fetch errors so feed never stalls
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [currentUserId]);
+    if (!authLoaded) return;
+    return startSiteAnnouncementsSync({
+      authLoaded,
+      currentUserId,
+      getGuestDismissedIds: getGuestDismissedAnnouncementIds,
+      onGuestDismissedIds: setGuestDismissedAnnouncementIds,
+      fetchAnnouncements: getSiteAnnouncements,
+      onAnnouncements: setSiteAnnouncements,
+    });
+  }, [authLoaded, currentUserId]);
 
   const visibleSiteAnnouncements = React.useMemo(
     () =>
@@ -590,7 +584,6 @@ export function CommunityPage() {
   const [accounts, setAccounts] = React.useState<AccountSummary[]>([]);
   const [accountsLoading, setAccountsLoading] = React.useState(false);
   const [accountsError, setAccountsError] = React.useState<string | null>(null);
-  const [authLoaded, setAuthLoaded] = React.useState(false);
   const [authRevision, setAuthRevision] = React.useState(0);
   const [isAdmin, setIsAdmin] = React.useState(false);
   const adminCheckKeyRef = React.useRef<string | null>(null);
