@@ -3363,36 +3363,76 @@ postRoutes.get('/anchor-context', async (c) => {
   const sort = c.req.query('sort') || 'latest';
   const beforeRaw = c.req.query('before');
   const afterRaw = c.req.query('after');
+  const directionRaw = (c.req.query('direction') || 'around').trim();
+  const cursorIdRaw = (c.req.query('cursorId') || '').trim();
+  const cursorAtRaw = (c.req.query('cursorAt') || '').trim();
+  const limitRaw = c.req.query('limit');
 
   if (sort !== 'latest' && sort !== 'following') {
     return c.json({ error: '排序参数无效' }, 400);
   }
-  if (!anchorIdRaw && !anchorAtRaw) {
-    return c.json({ error: '请提供 anchorId 或 anchorAt 参数' }, 400);
-  }
-  if (anchorIdRaw.length > 128) {
-    return c.json({ error: 'anchorId 参数无效' }, 400);
-  }
-  let anchorAtIso: string | null = null;
-  if (anchorAtRaw) {
-    const parsedMs = Date.parse(anchorAtRaw);
-    if (anchorAtRaw.length > 64 || Number.isNaN(parsedMs)) {
-      return c.json({ error: 'anchorAt 参数无效' }, 400);
-    }
-    anchorAtIso = new Date(parsedMs).toISOString();
-  }
-
-  const before = beforeRaw !== undefined ? Number(beforeRaw) : 5;
-  const after = afterRaw !== undefined ? Number(afterRaw) : 14;
   if (
-    !Number.isInteger(before) ||
-    before < 0 ||
-    before > 20 ||
-    !Number.isInteger(after) ||
-    after < 0 ||
-    after > 30
+    directionRaw !== 'around' &&
+    directionRaw !== 'newer' &&
+    directionRaw !== 'older'
   ) {
-    return c.json({ error: '上下文窗口参数无效' }, 400);
+    return c.json({ error: '分页方向参数无效' }, 400);
+  }
+  const direction = directionRaw;
+
+  let cursorAtIso: string | null = null;
+  let directionalLimit = 20;
+  let anchorAtIso: string | null = null;
+  let before = 5;
+  let after = 14;
+
+  if (direction === 'newer' || direction === 'older') {
+    if (!cursorAtRaw) {
+      return c.json({ error: '方向分页需提供 cursorAt 参数' }, 400);
+    }
+    const parsedCursorMs = Date.parse(cursorAtRaw);
+    if (cursorAtRaw.length > 64 || Number.isNaN(parsedCursorMs)) {
+      return c.json({ error: 'cursorAt 参数无效' }, 400);
+    }
+    cursorAtIso = new Date(parsedCursorMs).toISOString();
+    if (cursorIdRaw.length > 128) {
+      return c.json({ error: 'cursorId 参数无效' }, 400);
+    }
+    directionalLimit = limitRaw !== undefined ? Number(limitRaw) : 20;
+    if (
+      !Number.isInteger(directionalLimit) ||
+      directionalLimit < 1 ||
+      directionalLimit > 30
+    ) {
+      return c.json({ error: '分页数量参数无效' }, 400);
+    }
+  } else {
+    if (!anchorIdRaw && !anchorAtRaw) {
+      return c.json({ error: '请提供 anchorId 或 anchorAt 参数' }, 400);
+    }
+    if (anchorIdRaw.length > 128) {
+      return c.json({ error: 'anchorId 参数无效' }, 400);
+    }
+    if (anchorAtRaw) {
+      const parsedMs = Date.parse(anchorAtRaw);
+      if (anchorAtRaw.length > 64 || Number.isNaN(parsedMs)) {
+        return c.json({ error: 'anchorAt 参数无效' }, 400);
+      }
+      anchorAtIso = new Date(parsedMs).toISOString();
+    }
+
+    before = beforeRaw !== undefined ? Number(beforeRaw) : 5;
+    after = afterRaw !== undefined ? Number(afterRaw) : 14;
+    if (
+      !Number.isInteger(before) ||
+      before < 0 ||
+      before > 20 ||
+      !Number.isInteger(after) ||
+      after < 0 ||
+      after > 30
+    ) {
+      return c.json({ error: '上下文窗口参数无效' }, 400);
+    }
   }
 
   const nowIso = new Date().toISOString();
@@ -3518,6 +3558,115 @@ postRoutes.get('/anchor-context', async (c) => {
       .all<PostRow>();
     return res.results ?? [];
   };
+
+  if (direction === 'newer' && cursorAtIso) {
+    const cursorClause = cursorIdRaw
+      ? '(p.created_at > ? OR (p.created_at = ? AND p.id > ?))'
+      : 'p.created_at > ?';
+    const cursorParams = cursorIdRaw
+      ? [cursorAtIso, cursorAtIso, cursorIdRaw]
+      : [cursorAtIso];
+    const newerConditions = [...baseConditions, cursorClause];
+    const newerQuery = buildPostSelectQuery({
+      fromClause: 'FROM posts p',
+      includeViewerState: Boolean(user),
+      contentMode: 'list',
+      whereClause: `WHERE ${newerConditions.join(' AND ')}`,
+      orderByClause: 'ORDER BY p.created_at ASC, p.id ASC',
+      limitClause: 'LIMIT ?',
+    });
+    const newerCountFrom = !user
+      ? 'FROM posts p JOIN users u ON u.id = p.author_id'
+      : 'FROM posts p';
+    const batchResults = await c.env.DB.batch([
+      c.env.DB.prepare(newerQuery).bind(
+        ...viewerPrefixParams,
+        ...baseParams,
+        ...cursorParams,
+        directionalLimit + 1,
+      ),
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS count ${newerCountFrom} WHERE ${newerConditions.join(' AND ')}`,
+      ).bind(...baseParams, ...cursorParams),
+    ]);
+
+    const rawNewer = (batchResults[0]?.results ?? []) as PostRow[];
+    const hasMoreNewer = rawNewer.length > directionalLimit;
+    const newerRowsDesc = (
+      hasMoreNewer ? rawNewer.slice(0, directionalLimit) : rawNewer
+    ).reverse();
+    const totalAboveCursorRow = batchResults[1]?.results?.[0] as
+      | { count: number }
+      | undefined;
+    const totalAboveCursor = Number(
+      totalAboveCursorRow?.count ?? newerRowsDesc.length,
+    );
+    const remainingNewerCount = Math.max(
+      0,
+      totalAboveCursor - newerRowsDesc.length,
+    );
+    const posts = await hydratePosts(c.env.DB, newerRowsDesc, user?.id, {
+      mode: 'list',
+      nowIso,
+      viewerHasActiveHideMutedWords,
+      viewerHasActiveWarnMutedWords,
+      mutedWordsContext,
+      moderationListGate,
+    });
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', PRIVATE_FEED_CACHE_CONTROL);
+    return c.json({
+      posts,
+      anchorId: anchorIdRaw || null,
+      anchorFound: false,
+      fallbackByTimestamp: false,
+      resolvedAnchorId: null,
+      hasNewer: hasMoreNewer || remainingNewerCount > 0,
+      hasOlder: true,
+      newerCount: remainingNewerCount,
+      remainingNewerCount,
+    });
+  }
+
+  if (direction === 'older' && cursorAtIso) {
+    const cursorClause = cursorIdRaw
+      ? '(p.created_at < ? OR (p.created_at = ? AND p.id < ?))'
+      : 'p.created_at < ?';
+    const cursorParams = cursorIdRaw
+      ? [cursorAtIso, cursorAtIso, cursorIdRaw]
+      : [cursorAtIso];
+    const rawOlder = await runPostSelect(
+      [cursorClause],
+      cursorParams,
+      'ORDER BY p.created_at DESC, p.id DESC',
+      directionalLimit + 1,
+    );
+    const hasMoreOlder = rawOlder.length > directionalLimit;
+    const olderRows = hasMoreOlder
+      ? rawOlder.slice(0, directionalLimit)
+      : rawOlder;
+    const posts = await hydratePosts(c.env.DB, olderRows, user?.id, {
+      mode: 'list',
+      nowIso,
+      viewerHasActiveHideMutedWords,
+      viewerHasActiveWarnMutedWords,
+      mutedWordsContext,
+      moderationListGate,
+    });
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', PRIVATE_FEED_CACHE_CONTROL);
+    return c.json({
+      posts,
+      anchorId: anchorIdRaw || null,
+      anchorFound: false,
+      fallbackByTimestamp: false,
+      resolvedAnchorId: null,
+      hasNewer: false,
+      hasOlder: hasMoreOlder,
+      newerCount: 0,
+      remainingNewerCount: 0,
+    });
+  }
 
   let anchorRow: PostRow | null = null;
   let anchorFound = false;
@@ -3666,6 +3815,7 @@ postRoutes.get('/anchor-context', async (c) => {
     | { count: number }
     | undefined;
   const newerCount = Number(newerCountRow?.count ?? newerRowsDesc.length);
+  const remainingNewerCount = Math.max(0, newerCount - newerRowsDesc.length);
 
   const combinedRows = [...newerRowsDesc, anchorRow, ...olderRows];
   const posts = await hydratePosts(c.env.DB, combinedRows, user?.id, {
@@ -3685,9 +3835,10 @@ postRoutes.get('/anchor-context', async (c) => {
     anchorFound,
     fallbackByTimestamp,
     resolvedAnchorId: anchorRow.id,
-    hasNewer: hasNewer || newerCount > newerRowsDesc.length,
+    hasNewer: hasNewer || remainingNewerCount > 0,
     hasOlder,
     newerCount,
+    remainingNewerCount,
   });
 });
 

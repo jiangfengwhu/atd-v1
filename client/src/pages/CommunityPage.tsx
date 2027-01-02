@@ -178,6 +178,9 @@ import { getPerfHook } from '@/lib/perfHook';
 import { getAdminSessionCacheKey } from '@/lib/postDetailOrchestration';
 import type { PostRedraftPayload } from '@/lib/postRedraft';
 import {
+  hasNewerItemsAboveMarker,
+  mergeAnchorContextIntoFeed,
+  READING_MARKER_SCROLL_UNLOCK_THRESHOLD_PX,
   ReadingMarkerTracker,
   resolveReadingMarkerDivider,
 } from '@/lib/readingMarkers';
@@ -1574,6 +1577,7 @@ export function CommunityPage() {
     loadMore: loadMorePosts,
     reset: resetPosts,
     setItems: setPosts,
+    setHasMore: setPostsHasMore,
     prependItem: prependPost,
     removeItem: removePost,
   } = usePaginatedList<PostItem>({
@@ -1696,12 +1700,35 @@ export function CommunityPage() {
 
   const [homeMarkerSnapshot, setHomeMarkerSnapshot] =
     React.useState<ReadingMarker | null>(null);
+  const [homeMarkerLoaded, setHomeMarkerLoaded] = React.useState(false);
+  const [homeMarkerArmed, setHomeMarkerArmed] = React.useState(false);
   const [homeMarkerBannerDismissed, setHomeMarkerBannerDismissed] =
     React.useState(false);
   const [homeAnchorContext, setHomeAnchorContext] =
     React.useState<PostAnchorContextResponse | null>(null);
   const [homeAnchorLoading, setHomeAnchorLoading] = React.useState(false);
+  const [homeAnchorLoadingNewer, setHomeAnchorLoadingNewer] =
+    React.useState(false);
+  const [homeAnchorLoadingOlder, setHomeAnchorLoadingOlder] =
+    React.useState(false);
+  const [homeAnchorLoadMoreError, setHomeAnchorLoadMoreError] = React.useState<
+    string | null
+  >(null);
   const homeMarkerTrackerRef = React.useRef<ReadingMarkerTracker | null>(null);
+  const homeAnchorProgrammaticJumpRef = React.useRef(false);
+  const homeAnchorJumpTimerRef = React.useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
+  const pendingAnchorViewportRef = React.useRef<{
+    postId: string;
+    top: number;
+  } | null>(null);
+  const homeAnchorContextRef = React.useRef(homeAnchorContext);
+  homeAnchorContextRef.current = homeAnchorContext;
+  const postsForAnchorRef = React.useRef(posts);
+  postsForAnchorRef.current = posts;
+  const hasMoreForAnchorRef = React.useRef(hasMore);
+  hasMoreForAnchorRef.current = hasMore;
 
   const isHomeReadingMarkerActive =
     Boolean(user) &&
@@ -1720,31 +1747,82 @@ export function CommunityPage() {
     sort === 'latest' &&
     page === 1;
 
+  const armHomeMarkerTracker = React.useCallback(
+    (options?: { observeTopPost?: boolean }) => {
+      const tracker = homeMarkerTrackerRef.current;
+      if (tracker) {
+        tracker.arm();
+        if (options?.observeTopPost) {
+          const topPost = postsForAnchorRef.current[0];
+          if (topPost) {
+            tracker.observe({
+              lastReadId: topPost.id,
+              lastReadAt: topPost.createdAt,
+            });
+          }
+        }
+      }
+      setHomeMarkerArmed(true);
+    },
+    [],
+  );
+
   // Reset anchor context when switching feed view/sort/filters/account
   React.useEffect(() => {
     void currentFeedKey;
     setHomeAnchorContext(null);
+    setHomeAnchorLoadMoreError(null);
   }, [currentFeedKey]);
+
+  // Preserve viewport scroll anchor when prepending newer anchor posts or merging back into regular feed
+  const observedHomePosts = homeAnchorContext ? homeAnchorContext.posts : posts;
+  React.useLayoutEffect(() => {
+    const anchor = pendingAnchorViewportRef.current;
+    if (!anchor || observedHomePosts.length === 0) return;
+    pendingAnchorViewportRef.current = null;
+    const container = mainRef.current ?? document;
+    const targetEl = container.querySelector(
+      `[data-post-id="${CSS.escape(anchor.postId)}"]`,
+    );
+    if (targetEl instanceof HTMLElement) {
+      const nextTop = targetEl.getBoundingClientRect().top;
+      const delta = nextTop - anchor.top;
+      if (Math.abs(delta) > 1) {
+        window.scrollBy({ top: delta, behavior: 'auto' });
+      }
+    }
+  }, [observedHomePosts]);
 
   // Initialize tracker and fetch server home marker only for authenticated users
   React.useEffect(() => {
     const userId = user?.id ?? null;
     if (!userId) {
+      if (homeAnchorJumpTimerRef.current !== null) {
+        clearTimeout(homeAnchorJumpTimerRef.current);
+        homeAnchorJumpTimerRef.current = null;
+      }
       homeMarkerTrackerRef.current?.dispose();
       homeMarkerTrackerRef.current = null;
       setHomeMarkerSnapshot(null);
+      setHomeMarkerLoaded(false);
+      setHomeMarkerArmed(false);
       setHomeMarkerBannerDismissed(false);
       setHomeAnchorContext(null);
+      setHomeAnchorLoadMoreError(null);
       return;
     }
 
     let cancelled = false;
     setHomeMarkerSnapshot(null);
+    setHomeMarkerLoaded(false);
+    setHomeMarkerArmed(false);
     setHomeMarkerBannerDismissed(false);
     setHomeAnchorContext(null);
+    setHomeAnchorLoadMoreError(null);
 
     const tracker = new ReadingMarkerTracker({
       timeline: 'home',
+      initiallyArmed: false,
       sendUpdate: updateReadingMarkers,
       sendBeacon: sendReadingMarkersBeacon,
     });
@@ -1761,6 +1839,11 @@ export function CommunityPage() {
       })
       .catch(() => {
         // Silent graceful degradation to normal top load
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setHomeMarkerLoaded(true);
+        }
       });
 
     const handleVisibilityChange = () => {
@@ -1777,6 +1860,10 @@ export function CommunityPage() {
 
     return () => {
       cancelled = true;
+      if (homeAnchorJumpTimerRef.current !== null) {
+        clearTimeout(homeAnchorJumpTimerRef.current);
+        homeAnchorJumpTimerRef.current = null;
+      }
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', handlePageHide);
       tracker.dispose({ flushWithBeacon: true });
@@ -1786,13 +1873,62 @@ export function CommunityPage() {
     };
   }, [user?.id]);
 
-  // Observe visible posts on home timeline and report reading cursor with throttling
+  // Interaction gating: auto-arm only when there are no newer items above the server marker;
+  // otherwise stay locked until the user scrolls past threshold or explicitly interacts with the banner.
   React.useEffect(() => {
     if (
       !isHomeReadingMarkerActive ||
+      !homeMarkerLoaded ||
+      homeMarkerArmed ||
       loading ||
       posts.length === 0 ||
-      homeAnchorContext !== null ||
+      homeAnchorContext !== null
+    ) {
+      return;
+    }
+
+    const hasUnreadAbove = hasNewerItemsAboveMarker(
+      homeMarkerSnapshot,
+      posts[0],
+      {
+        getId: (p) => p.id,
+        getCreatedAt: (p) => p.createdAt,
+      },
+    );
+    if (!hasUnreadAbove) {
+      armHomeMarkerTracker();
+      return;
+    }
+
+    const handleScrollUnlock = () => {
+      if (homeAnchorProgrammaticJumpRef.current) return;
+      if (window.scrollY >= READING_MARKER_SCROLL_UNLOCK_THRESHOLD_PX) {
+        armHomeMarkerTracker();
+      }
+    };
+
+    window.addEventListener('scroll', handleScrollUnlock, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScrollUnlock);
+    };
+  }, [
+    isHomeReadingMarkerActive,
+    homeMarkerLoaded,
+    homeMarkerArmed,
+    loading,
+    posts,
+    homeMarkerSnapshot,
+    homeAnchorContext,
+    armHomeMarkerTracker,
+  ]);
+
+  // Observe visible posts on home timeline (both regular feed and anchor context once armed)
+  React.useEffect(() => {
+    if (
+      !isHomeReadingMarkerActive ||
+      !homeMarkerArmed ||
+      loading ||
+      observedHomePosts.length === 0 ||
       typeof IntersectionObserver === 'undefined'
     ) {
       return;
@@ -1803,7 +1939,7 @@ export function CommunityPage() {
     if (!container || !tracker) return;
 
     const postById = new Map<string, PostItem>();
-    for (const post of posts) {
+    for (const post of observedHomePosts) {
       postById.set(post.id, post);
     }
 
@@ -1837,7 +1973,7 @@ export function CommunityPage() {
     return () => {
       observer.disconnect();
     };
-  }, [isHomeReadingMarkerActive, loading, posts, homeAnchorContext]);
+  }, [isHomeReadingMarkerActive, homeMarkerArmed, loading, observedHomePosts]);
 
   const homeMarkerResolution = React.useMemo(() => {
     if (!isHomeReadingMarkerActive || homeAnchorContext) {
@@ -1857,7 +1993,7 @@ export function CommunityPage() {
   ]);
 
   const scrollToHomeReadingAnchor = React.useCallback(
-    (targetPostId: string) => {
+    (targetPostId: string): boolean => {
       const prefersReducedMotion =
         typeof window !== 'undefined' &&
         typeof window.matchMedia === 'function' &&
@@ -1868,7 +2004,7 @@ export function CommunityPage() {
       );
       if (dividerEl instanceof HTMLElement) {
         dividerEl.scrollIntoView({ behavior, block: 'center' });
-        return;
+        return prefersReducedMotion;
       }
       const postEl = document.querySelector(
         `[data-post-id="${CSS.escape(targetPostId)}"]`,
@@ -1876,19 +2012,68 @@ export function CommunityPage() {
       if (postEl instanceof HTMLElement) {
         postEl.scrollIntoView({ behavior, block: 'center' });
       }
+      return prefersReducedMotion;
     },
     [],
   );
+
+  const scheduleArmAfterJump = React.useCallback(
+    (prefersReducedMotion: boolean) => {
+      if (homeAnchorJumpTimerRef.current !== null) {
+        clearTimeout(homeAnchorJumpTimerRef.current);
+      }
+      homeAnchorJumpTimerRef.current = setTimeout(
+        () => {
+          homeAnchorJumpTimerRef.current = null;
+          homeAnchorProgrammaticJumpRef.current = false;
+          armHomeMarkerTracker();
+        },
+        prefersReducedMotion ? 50 : 450,
+      );
+    },
+    [armHomeMarkerTracker],
+  );
+
+  const captureHomeAnchorViewport = React.useCallback(() => {
+    const container = mainRef.current ?? document;
+    const nodes = container.querySelectorAll('[data-post-id]');
+    for (const node of nodes) {
+      if (!(node instanceof HTMLElement)) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.bottom > 0) {
+        const postId = node.getAttribute('data-post-id');
+        if (postId) {
+          pendingAnchorViewportRef.current = { postId, top: rect.top };
+          return;
+        }
+      }
+    }
+    const firstNode = nodes[0];
+    if (firstNode instanceof HTMLElement) {
+      const postId = firstNode.getAttribute('data-post-id');
+      if (postId) {
+        pendingAnchorViewportRef.current = {
+          postId,
+          top: firstNode.getBoundingClientRect().top,
+        };
+      }
+    }
+  }, []);
 
   const handleJumpToHomeMarker = React.useCallback(async () => {
     if (!homeMarkerSnapshot) return;
 
     if (homeMarkerResolution && !homeMarkerResolution.offPage) {
-      scrollToHomeReadingAnchor(homeMarkerResolution.targetItemId);
+      homeAnchorProgrammaticJumpRef.current = true;
+      const reduced = scrollToHomeReadingAnchor(
+        homeMarkerResolution.targetItemId,
+      );
+      scheduleArmAfterJump(reduced);
       return;
     }
 
     setHomeAnchorLoading(true);
+    setHomeAnchorLoadMoreError(null);
     try {
       const ctx = await getPostAnchorContext({
         anchorId: homeMarkerSnapshot.last_read_id,
@@ -1896,15 +2081,20 @@ export function CommunityPage() {
         sort: 'latest',
       });
       if (ctx.posts.length > 0 && ctx.resolvedAnchorId) {
+        homeAnchorProgrammaticJumpRef.current = true;
         setHomeAnchorContext(ctx);
         requestAnimationFrame(() => {
-          scrollToHomeReadingAnchor(ctx.resolvedAnchorId as string);
+          const reduced = scrollToHomeReadingAnchor(
+            ctx.resolvedAnchorId as string,
+          );
+          scheduleArmAfterJump(reduced);
         });
         if (!ctx.anchorFound && ctx.fallbackByTimestamp) {
           showToast('上次阅读的动态已删除，已定位至最接近时间点');
         }
       } else {
         setHomeMarkerBannerDismissed(true);
+        armHomeMarkerTracker({ observeTopPost: true });
         scrollFeedToTopSmooth();
         showToast('上次阅读的动态已不可见，已为你展示最新动态');
       }
@@ -1917,15 +2107,130 @@ export function CommunityPage() {
     homeMarkerSnapshot,
     homeMarkerResolution,
     scrollToHomeReadingAnchor,
+    scheduleArmAfterJump,
+    armHomeMarkerTracker,
     showToast,
     showErrorToast,
     scrollFeedToTopSmooth,
   ]);
 
+  const handleLoadNewerAnchorPosts = React.useCallback(async () => {
+    const current = homeAnchorContextRef.current;
+    if (
+      !current?.hasNewer ||
+      current.posts.length === 0 ||
+      homeAnchorLoadingNewer
+    ) {
+      return;
+    }
+    const topPost = current.posts[0];
+    setHomeAnchorLoadingNewer(true);
+    try {
+      const res = await getPostAnchorContext({
+        sort: 'latest',
+        direction: 'newer',
+        cursorId: topPost.id,
+        cursorAt: topPost.createdAt,
+        limit: FEED_PAGE_SIZE,
+      });
+      const latestCtx = homeAnchorContextRef.current;
+      if (!latestCtx) return;
+
+      const existingIds = new Set(latestCtx.posts.map((p) => p.id));
+      const uniqueNewer = res.posts.filter((p) => !existingIds.has(p.id));
+      const nextAnchorPosts = [...uniqueNewer, ...latestCtx.posts];
+
+      captureHomeAnchorViewport();
+      if (!res.hasNewer) {
+        const merged = mergeAnchorContextIntoFeed(
+          nextAnchorPosts,
+          postsForAnchorRef.current,
+          {
+            getId: (p) => p.id,
+            getCreatedAt: (p) => p.createdAt,
+          },
+        );
+        setPosts(merged);
+        setPostsHasMore(latestCtx.hasOlder || hasMoreForAnchorRef.current);
+        setHomeAnchorContext(null);
+        setHomeAnchorLoadMoreError(null);
+      } else {
+        const nextRemaining = res.remainingNewerCount ?? res.newerCount;
+        setHomeAnchorContext({
+          ...latestCtx,
+          posts: nextAnchorPosts,
+          hasNewer: res.hasNewer,
+          remainingNewerCount: nextRemaining,
+        });
+      }
+    } catch {
+      showErrorToast('加载上方更新失败，请稍后重试');
+    } finally {
+      setHomeAnchorLoadingNewer(false);
+    }
+  }, [
+    homeAnchorLoadingNewer,
+    captureHomeAnchorViewport,
+    setPosts,
+    setPostsHasMore,
+    showErrorToast,
+  ]);
+
+  const handleLoadOlderAnchorPosts = React.useCallback(async () => {
+    const current = homeAnchorContextRef.current;
+    if (
+      !current?.hasOlder ||
+      current.posts.length === 0 ||
+      homeAnchorLoadingOlder
+    ) {
+      return;
+    }
+    const bottomPost = current.posts[current.posts.length - 1];
+    setHomeAnchorLoadingOlder(true);
+    setHomeAnchorLoadMoreError(null);
+    try {
+      const res = await getPostAnchorContext({
+        sort: 'latest',
+        direction: 'older',
+        cursorId: bottomPost.id,
+        cursorAt: bottomPost.createdAt,
+        limit: FEED_PAGE_SIZE,
+      });
+      const latestCtx = homeAnchorContextRef.current;
+      if (!latestCtx) return;
+
+      const existingIds = new Set(latestCtx.posts.map((p) => p.id));
+      const uniqueOlder = res.posts.filter((p) => !existingIds.has(p.id));
+      setHomeAnchorContext({
+        ...latestCtx,
+        posts: [...latestCtx.posts, ...uniqueOlder],
+        hasOlder: res.hasOlder,
+      });
+    } catch {
+      setHomeAnchorLoadMoreError('加载更早动态失败，请重试');
+    } finally {
+      setHomeAnchorLoadingOlder(false);
+    }
+  }, [homeAnchorLoadingOlder]);
+
+  const handleDismissHomeMarkerBanner = React.useCallback(() => {
+    setHomeMarkerBannerDismissed(true);
+    armHomeMarkerTracker();
+  }, [armHomeMarkerTracker]);
+
+  const handleStartFromLatestHome = React.useCallback(() => {
+    setHomeMarkerBannerDismissed(true);
+    armHomeMarkerTracker({ observeTopPost: true });
+    scrollFeedToTopSmooth();
+  }, [armHomeMarkerTracker, scrollFeedToTopSmooth]);
+
   const handleReturnFromHomeAnchorContext = React.useCallback(() => {
     setHomeAnchorContext(null);
+    setHomeAnchorLoadMoreError(null);
+    setHomeMarkerBannerDismissed(true);
+    armHomeMarkerTracker({ observeTopPost: true });
     scrollFeedToTopSmooth();
-  }, [scrollFeedToTopSmooth]);
+  }, [armHomeMarkerTracker, scrollFeedToTopSmooth]);
 
   React.useEffect(() => {
     setDetailPostMeta((prev) =>
@@ -6798,10 +7103,15 @@ export function CommunityPage() {
                         <ReadingMarkerJumpBanner
                           testId="home-reading-marker-jump-banner"
                           inAnchorContext
+                          loadingNewer={homeAnchorLoadingNewer}
                           hasNewerInContext={homeAnchorContext.hasNewer}
-                          newerCount={homeAnchorContext.newerCount}
+                          newerCount={
+                            homeAnchorContext.remainingNewerCount ??
+                            homeAnchorContext.newerCount
+                          }
                           returnTopLabel="返回最新动态"
                           onJump={handleJumpToHomeMarker}
+                          onLoadNewer={handleLoadNewerAnchorPosts}
                           onReturnToLatest={handleReturnFromHomeAnchorContext}
                           onDismiss={handleReturnFromHomeAnchorContext}
                         />
@@ -6819,7 +7129,8 @@ export function CommunityPage() {
                               : undefined
                           }
                           onJump={handleJumpToHomeMarker}
-                          onDismiss={() => setHomeMarkerBannerDismissed(true)}
+                          onStartFromLatest={handleStartFromLatestHome}
+                          onDismiss={handleDismissHomeMarkerBanner}
                         />
                       ) : null)}
 
@@ -7016,15 +7327,41 @@ export function CommunityPage() {
                         hidden={activeNav !== 'feed'}
                         total={
                           homeAnchorContext
-                            ? homeAnchorContext.posts.length
+                            ? Math.max(
+                                total,
+                                homeAnchorContext.posts.length +
+                                  (homeAnchorContext.hasOlder ? 1 : 0),
+                              )
                             : total
                         }
                         baseOffset={homeAnchorContext ? 0 : baseOffset}
-                        hasMore={homeAnchorContext ? false : hasMore}
-                        loadingMore={homeAnchorContext ? false : loadingMore}
-                        loadMoreError={homeAnchorContext ? null : loadMoreError}
-                        nextPageHref={homeAnchorContext ? null : nextPageHref}
-                        onLoadMore={loadMorePosts}
+                        hasMore={
+                          homeAnchorContext
+                            ? homeAnchorContext.hasOlder
+                            : hasMore
+                        }
+                        loadingMore={
+                          homeAnchorContext
+                            ? homeAnchorLoadingOlder
+                            : loadingMore
+                        }
+                        loadMoreError={
+                          homeAnchorContext
+                            ? homeAnchorLoadMoreError
+                            : loadMoreError
+                        }
+                        nextPageHref={
+                          homeAnchorContext
+                            ? homeAnchorContext.hasOlder
+                              ? nextPageHref
+                              : null
+                            : nextPageHref
+                        }
+                        onLoadMore={
+                          homeAnchorContext
+                            ? handleLoadOlderAnchorPosts
+                            : loadMorePosts
+                        }
                         onOpen={openPostDetail}
                         onReplyPost={handleRequestReplyPost}
                         onToggleLike={handleToggleLike}

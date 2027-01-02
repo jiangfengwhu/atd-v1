@@ -232,6 +232,7 @@ export interface PostAnchorContextResponse {
   hasNewer: boolean;
   hasOlder: boolean;
   newerCount: number;
+  remainingNewerCount?: number;
 }
 
 export const getPostAnchorContext = (params: {
@@ -240,6 +241,10 @@ export const getPostAnchorContext = (params: {
   sort?: 'latest' | 'following';
   before?: number;
   after?: number;
+  direction?: 'around' | 'newer' | 'older';
+  cursorId?: string;
+  cursorAt?: string;
+  limit?: number;
 }) => {
   const sp = new URLSearchParams();
   if (params.anchorId) sp.set('anchorId', params.anchorId);
@@ -247,6 +252,10 @@ export const getPostAnchorContext = (params: {
   if (params.sort) sp.set('sort', params.sort);
   if (params.before !== undefined) sp.set('before', String(params.before));
   if (params.after !== undefined) sp.set('after', String(params.after));
+  if (params.direction) sp.set('direction', params.direction);
+  if (params.cursorId) sp.set('cursorId', params.cursorId);
+  if (params.cursorAt) sp.set('cursorAt', params.cursorAt);
+  if (params.limit !== undefined) sp.set('limit', String(params.limit));
   const qs = sp.toString();
   return requestJson<PostAnchorContextResponse>(
     `/api/posts/anchor-context${qs ? `?${qs}` : ''}`,
