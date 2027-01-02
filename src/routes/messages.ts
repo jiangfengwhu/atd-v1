@@ -2145,7 +2145,7 @@ messageRoutes.post('/with/:peerId/read', async (c) => {
 
   const convKey = buildConversationKey(user.id, peerId);
   const readAt = new Date().toISOString();
-  const [readRes] = await c.env.DB.batch([
+  const [readRes, , unreadRes] = await c.env.DB.batch([
     c.env.DB.prepare(
       'UPDATE direct_messages SET is_read = 1 WHERE conversation_key = ? AND receiver_id = ? AND is_read = 0 AND deleted_by_receiver = 0',
     ).bind(convKey, user.id),
@@ -2154,9 +2154,12 @@ messageRoutes.post('/with/:peerId/read', async (c) => {
        SET marked_unread_at = NULL, updated_at = ?
        WHERE user_id = ? AND peer_id = ? AND marked_unread_at IS NOT NULL`,
     ).bind(readAt, user.id, peerId),
+    buildMessagesUnreadCountStatement(c.env.DB, user.id),
   ]);
 
-  const totalUnread = await getMessagesUnreadCount(c.env.DB, user.id);
+  const unreadRow =
+    (unreadRes?.results?.[0] as { cnt?: number } | undefined) ?? null;
+  const totalUnread = Number(unreadRow?.cnt ?? 0);
   const hasNewlyRead = Boolean(
     readRes?.meta?.changes && readRes.meta.changes > 0,
   );
@@ -2223,17 +2226,20 @@ messageRoutes.post('/with/:peerId/unread', async (c) => {
   }
 
   const markedUnreadAt = new Date().toISOString();
-  await c.env.DB.prepare(
-    `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, marked_unread_at, updated_at)
-     VALUES (?, ?, 'accepted', NULL, ?, ?)
-     ON CONFLICT(user_id, peer_id) DO UPDATE SET
-       marked_unread_at = excluded.marked_unread_at,
-       updated_at = excluded.updated_at`,
-  )
-    .bind(user.id, peerId, markedUnreadAt, markedUnreadAt)
-    .run();
+  const [, unreadRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, muted_at, marked_unread_at, updated_at)
+       VALUES (?, ?, 'accepted', NULL, ?, ?)
+       ON CONFLICT(user_id, peer_id) DO UPDATE SET
+         marked_unread_at = excluded.marked_unread_at,
+         updated_at = excluded.updated_at`,
+    ).bind(user.id, peerId, markedUnreadAt, markedUnreadAt),
+    buildMessagesUnreadCountStatement(c.env.DB, user.id),
+  ]);
 
-  const totalUnread = await getMessagesUnreadCount(c.env.DB, user.id);
+  const unreadRow =
+    (unreadRes?.results?.[0] as { cnt?: number } | undefined) ?? null;
+  const totalUnread = Number(unreadRow?.cnt ?? 0);
 
   runInBackground(
     c,
