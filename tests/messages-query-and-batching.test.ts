@@ -423,6 +423,11 @@ describe('Messages query refactor and D1 batching', () => {
       await rawDb.batch([
         rawDb
           .prepare(
+            `DELETE FROM dm_conversation_states WHERE user_id IN (${ph}) OR peer_id IN (${ph})`,
+          )
+          .bind(...allUserIds, ...allUserIds),
+        rawDb
+          .prepare(
             `DELETE FROM direct_messages WHERE sender_id IN (${ph}) OR receiver_id IN (${ph})`,
           )
           .bind(...allUserIds, ...allUserIds),
@@ -1471,5 +1476,272 @@ describe('Messages query refactor and D1 batching', () => {
     const fonlyJson = (await fonlyRes.json()) as typeof body;
     assert.equal(fonlyJson.canMessage, false);
     assert.ok(fonlyJson.dmBlockedReason);
+  });
+
+  it('POST /with/:peerId/read and POST /with/:peerId/unread batch unread count into write DB.batch (3 round-trips) and preserve edge-case semantics', async () => {
+    // 1) POST /read on peerPrefix2 (1 unread remaining out of 4 total) -> 3 round-trips (auth + peerRow + 1 write+unread batch), emits dm:read + dm:peer_read
+    const read1Stats = createStats();
+    const read1Rt = createMockRealtimeAndExec();
+    const read1Res = await app.fetch(
+      new Request(`http://127.0.0.1/api/messages/with/${peerPrefix2}/read`, {
+        method: 'POST',
+        headers: { Cookie: meCookie },
+      }),
+      {
+        DB: createInstrumentedD1(rawDb, read1Stats),
+        USER_REALTIME: read1Rt.namespace,
+      } as never,
+      read1Rt.execCtx as never,
+    );
+    read1Stats.frozen = true;
+    assert.equal(read1Res.status, 200);
+    assert.deepEqual(await read1Res.json(), { ok: true, totalUnread: 3 });
+    assert.equal(
+      read1Stats.roundTrips,
+      3,
+      `Expected 3 D1 round-trips (auth + peerRow + 1 batch), got ${read1Stats.roundTrips}`,
+    );
+    assert.equal(read1Stats.batchCalls, 1);
+    assert.equal(read1Stats.singleCalls, 2);
+    assert.equal(read1Stats.statementsExecuted, 5);
+    await read1Rt.flush();
+    assert.equal(read1Rt.pushes.length, 2);
+    assert.deepEqual(
+      read1Rt.pushes.find((p) => p.event.type === 'dm:read')?.event,
+      { type: 'dm:read', peerId: peerPrefix2, totalUnread: 3 },
+    );
+    const peerRead1 = read1Rt.pushes.find(
+      (p) => p.event.type === 'dm:peer_read',
+    );
+    assert.ok(peerRead1);
+    assert.equal(peerRead1.userId, peerPrefix2);
+    assert.equal(peerRead1.event.type, 'dm:peer_read');
+    assert.equal(peerRead1.event.peerId, meId);
+
+    // 2) Re-calling POST /read on already-read peerPrefix2 (changes === 0) -> 3 round-trips, emits dm:read only (no dm:peer_read)
+    const readIdemStats = createStats();
+    const readIdemRt = createMockRealtimeAndExec();
+    const readIdemRes = await app.fetch(
+      new Request(`http://127.0.0.1/api/messages/with/${peerPrefix2}/read`, {
+        method: 'POST',
+        headers: { Cookie: meCookie },
+      }),
+      {
+        DB: createInstrumentedD1(rawDb, readIdemStats),
+        USER_REALTIME: readIdemRt.namespace,
+      } as never,
+      readIdemRt.execCtx as never,
+    );
+    readIdemStats.frozen = true;
+    assert.equal(readIdemRes.status, 200);
+    assert.deepEqual(await readIdemRes.json(), { ok: true, totalUnread: 3 });
+    assert.equal(readIdemStats.roundTrips, 3);
+    assert.equal(readIdemStats.batchCalls, 1);
+    await readIdemRt.flush();
+    assert.equal(readIdemRt.pushes.length, 1);
+    assert.equal(readIdemRt.pushes[0].event.type, 'dm:read');
+    assert.equal(
+      readIdemRt.pushes.some((p) => p.event.type === 'dm:peer_read'),
+      false,
+    );
+
+    // 3) POST /read on peerConvExtra1 (remaining 3 unread) -> totalUnread drops to 0 in 3 round-trips
+    const readZeroStats = createStats();
+    const readZeroRt = createMockRealtimeAndExec();
+    const readZeroRes = await app.fetch(
+      new Request(`http://127.0.0.1/api/messages/with/${peerConvExtra1}/read`, {
+        method: 'POST',
+        headers: { Cookie: meCookie },
+      }),
+      {
+        DB: createInstrumentedD1(rawDb, readZeroStats),
+        USER_REALTIME: readZeroRt.namespace,
+      } as never,
+      readZeroRt.execCtx as never,
+    );
+    readZeroStats.frozen = true;
+    assert.equal(readZeroRes.status, 200);
+    assert.deepEqual(await readZeroRes.json(), { ok: true, totalUnread: 0 });
+    assert.equal(readZeroStats.roundTrips, 3);
+    assert.equal(readZeroStats.batchCalls, 1);
+    await readZeroRt.flush();
+    assert.equal(readZeroRt.pushes.length, 2);
+
+    // 4) POST /unread on peerConvExtra2 -> 3 round-trips (auth + peerRow + 1 upsert+unread batch), totalUnread increments to 1, emits dm:unread
+    const unreadStats = createStats();
+    const unreadRt = createMockRealtimeAndExec();
+    const unreadRes = await app.fetch(
+      new Request(
+        `http://127.0.0.1/api/messages/with/${peerConvExtra2}/unread`,
+        {
+          method: 'POST',
+          headers: { Cookie: meCookie },
+        },
+      ),
+      {
+        DB: createInstrumentedD1(rawDb, unreadStats),
+        USER_REALTIME: unreadRt.namespace,
+      } as never,
+      unreadRt.execCtx as never,
+    );
+    unreadStats.frozen = true;
+    assert.equal(unreadRes.status, 200);
+    const unreadBody = (await unreadRes.json()) as {
+      ok: boolean;
+      peerId: string;
+      markedUnread: boolean;
+      markedUnreadAt: string;
+      totalUnread: number;
+    };
+    assert.equal(unreadBody.ok, true);
+    assert.equal(unreadBody.peerId, peerConvExtra2);
+    assert.equal(unreadBody.markedUnread, true);
+    assert.equal(typeof unreadBody.markedUnreadAt, 'string');
+    assert.ok(unreadBody.markedUnreadAt.length > 0);
+    assert.equal(unreadBody.totalUnread, 1);
+    assert.equal(
+      unreadStats.roundTrips,
+      3,
+      `Expected 3 D1 round-trips (auth + peerRow + 1 batch), got ${unreadStats.roundTrips}`,
+    );
+    assert.equal(unreadStats.batchCalls, 1);
+    assert.equal(unreadStats.singleCalls, 2);
+    assert.equal(unreadStats.statementsExecuted, 4);
+    await unreadRt.flush();
+    assert.equal(unreadRt.pushes.length, 1);
+    assert.equal(unreadRt.pushes[0].userId, meId);
+    assert.deepEqual(unreadRt.pushes[0].event, {
+      type: 'dm:unread',
+      peerId: peerConvExtra2,
+      markedUnreadAt: unreadBody.markedUnreadAt,
+      totalUnread: 1,
+    });
+
+    // 5) POST /read clears manual marked_unread_at back to totalUnread: 0 without emitting dm:peer_read
+    const clearManualStats = createStats();
+    const clearManualRt = createMockRealtimeAndExec();
+    const clearManualRes = await app.fetch(
+      new Request(`http://127.0.0.1/api/messages/with/${peerConvExtra2}/read`, {
+        method: 'POST',
+        headers: { Cookie: meCookie },
+      }),
+      {
+        DB: createInstrumentedD1(rawDb, clearManualStats),
+        USER_REALTIME: clearManualRt.namespace,
+      } as never,
+      clearManualRt.execCtx as never,
+    );
+    clearManualStats.frozen = true;
+    assert.equal(clearManualRes.status, 200);
+    assert.deepEqual(await clearManualRes.json(), { ok: true, totalUnread: 0 });
+    assert.equal(clearManualStats.roundTrips, 3);
+    assert.equal(clearManualStats.batchCalls, 1);
+    await clearManualRt.flush();
+    assert.equal(clearManualRt.pushes.length, 1);
+    assert.equal(clearManualRt.pushes[0].event.type, 'dm:read');
+
+    // 6) requestStatus !== 'accepted' branch: /read returns totalUnread without writes; /unread returns 409
+    await rawDb
+      .prepare(
+        `INSERT INTO dm_conversation_states (user_id, peer_id, request_status, updated_at)
+         VALUES (?, ?, 'request', ?)
+         ON CONFLICT(user_id, peer_id) DO UPDATE SET request_status = 'request', updated_at = excluded.updated_at`,
+      )
+      .bind(meId, peerInfix, '2026-06-01T11:00:00.000Z')
+      .run();
+
+    const reqReadStats = createStats();
+    const reqReadRt = createMockRealtimeAndExec();
+    const reqReadRes = await app.fetch(
+      new Request(`http://127.0.0.1/api/messages/with/${peerInfix}/read`, {
+        method: 'POST',
+        headers: { Cookie: meCookie },
+      }),
+      {
+        DB: createInstrumentedD1(rawDb, reqReadStats),
+        USER_REALTIME: reqReadRt.namespace,
+      } as never,
+      reqReadRt.execCtx as never,
+    );
+    reqReadStats.frozen = true;
+    assert.equal(reqReadRes.status, 200);
+    assert.deepEqual(await reqReadRes.json(), { ok: true, totalUnread: 0 });
+    assert.equal(reqReadStats.batchCalls, 0);
+    assert.equal(
+      reqReadStats.sqls.some((s) => /\bUPDATE\b/i.test(s)),
+      false,
+    );
+    assert.equal(reqReadRt.pending.length, 0);
+
+    const reqUnreadStats = createStats();
+    const reqUnreadRt = createMockRealtimeAndExec();
+    const reqUnreadRes = await app.fetch(
+      new Request(`http://127.0.0.1/api/messages/with/${peerInfix}/unread`, {
+        method: 'POST',
+        headers: { Cookie: meCookie },
+      }),
+      {
+        DB: createInstrumentedD1(rawDb, reqUnreadStats),
+        USER_REALTIME: reqUnreadRt.namespace,
+      } as never,
+      reqUnreadRt.execCtx as never,
+    );
+    reqUnreadStats.frozen = true;
+    assert.equal(reqUnreadRes.status, 409);
+    assert.equal(reqUnreadStats.batchCalls, 0);
+    assert.equal(reqUnreadStats.roundTrips, 2);
+    assert.equal(reqUnreadRt.pending.length, 0);
+
+    // 7) Fallback to 0 when unreadRes.results[0] is empty/missing
+    const emptyUnreadBatchDb = new Proxy(rawDb, {
+      get(target, prop, receiver) {
+        if (prop === 'batch') {
+          return async <T = unknown>(
+            statements: D1PreparedStatement[],
+          ): Promise<D1Result<T>[]> => {
+            const results = await target.batch<T>(statements);
+            if (results.length > 0) {
+              const lastIdx = results.length - 1;
+              results[lastIdx] = {
+                ...results[lastIdx],
+                results: [],
+              };
+            }
+            return results;
+          };
+        }
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+
+    const fallbackUnreadRes = await app.fetch(
+      new Request(
+        `http://127.0.0.1/api/messages/with/${peerConvExtra2}/unread`,
+        {
+          method: 'POST',
+          headers: { Cookie: meCookie },
+        },
+      ),
+      { DB: emptyUnreadBatchDb } as never,
+    );
+    assert.equal(fallbackUnreadRes.status, 200);
+    const fallbackUnreadJson = (await fallbackUnreadRes.json()) as {
+      totalUnread: number;
+    };
+    assert.equal(fallbackUnreadJson.totalUnread, 0);
+
+    const fallbackReadRes = await app.fetch(
+      new Request(`http://127.0.0.1/api/messages/with/${peerConvExtra2}/read`, {
+        method: 'POST',
+        headers: { Cookie: meCookie },
+      }),
+      { DB: emptyUnreadBatchDb } as never,
+    );
+    assert.equal(fallbackReadRes.status, 200);
+    assert.deepEqual(await fallbackReadRes.json(), {
+      ok: true,
+      totalUnread: 0,
+    });
   });
 });
