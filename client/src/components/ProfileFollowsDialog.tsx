@@ -171,11 +171,7 @@ export function ProfileFollowsDialog({
     onClose();
   }, [follows.reset, onClose, resetFollowsModalFilters]);
 
-  const handleToggleModalFollow = async (
-    targetUser: FollowUserItem,
-    e: React.MouseEvent,
-  ) => {
-    e.stopPropagation();
+  const handleToggleModalFollow = async (targetUser: FollowUserItem) => {
     const targetId = targetUser.id;
     const {
       prevFollowing,
@@ -486,6 +482,7 @@ export function ProfileFollowsDialog({
                             isPrivate={Boolean(u.isPrivate)}
                             followsYou={Boolean(u.followsYou)}
                             pending={pending}
+                            stopClickPropagation
                             stopKeyDownPropagation
                             testIdMap={{
                               following: 'follows-modal-following-btn',
@@ -493,7 +490,7 @@ export function ProfileFollowsDialog({
                               requestFollow: 'follows-modal-request-follow-btn',
                               follow: 'follows-modal-follow-btn',
                             }}
-                            onClick={(e) => void handleToggleModalFollow(u, e)}
+                            onClick={() => void handleToggleModalFollow(u)}
                             className="h-7 shrink-0 rounded-full px-3 text-[11px] font-semibold"
                           />
                           {type === 'followers' && isSelfProfile && (

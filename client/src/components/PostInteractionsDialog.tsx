@@ -222,8 +222,7 @@ export function PostInteractionsDialog({
   );
 
   const handleToggleUserFollow = React.useCallback(
-    async (targetUser: PostInteractionUserItem, e: React.MouseEvent) => {
-      e.stopPropagation();
+    async (targetUser: PostInteractionUserItem) => {
       const targetId = targetUser.id;
       const { prevFollowing, prevRequested, nextFollowing, nextRequested } =
         computeOptimisticFollowState(targetUser);
@@ -446,9 +445,10 @@ export function PostInteractionsDialog({
                     isPrivate={Boolean(u.isPrivate)}
                     followsYou={Boolean(u.followsYou)}
                     pending={pending}
+                    stopClickPropagation
                     stopKeyDownPropagation
                     dataTestId={`interaction-follow-btn-${u.id}`}
-                    onClick={(e) => void handleToggleUserFollow(u, e)}
+                    onClick={() => void handleToggleUserFollow(u)}
                     className="h-7 shrink-0 rounded-full px-3 text-[11px] font-semibold"
                   />
                 )}

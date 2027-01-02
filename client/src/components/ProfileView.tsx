@@ -1240,13 +1240,11 @@ export function ProfileEndorsedAccountCard({
             )}
             isPrivate={Boolean(item.isPrivate)}
             pending={followPending}
+            stopClickPropagation
             dataTestId={`profile-endorsed-follow-btn-${item.id}`}
             size="sm"
             className="h-7 px-2.5 text-[11px]"
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleFollow();
-            }}
+            onClick={onToggleFollow}
           />
         </div>
       )}

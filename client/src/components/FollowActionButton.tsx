@@ -25,18 +25,6 @@ export function shouldConfirmUnfollow(
   return Boolean(isFollowing && confirmBeforeUnfollow);
 }
 
-function createSyntheticButtonClickEvent(
-  buttonEl: HTMLButtonElement | null,
-): React.MouseEvent<HTMLButtonElement> {
-  return {
-    type: 'click',
-    target: buttonEl,
-    currentTarget: buttonEl,
-    preventDefault() {},
-    stopPropagation() {},
-  } as unknown as React.MouseEvent<HTMLButtonElement>;
-}
-
 export interface FollowActionButtonTestIds {
   following?: string;
   requested?: string;
@@ -53,6 +41,7 @@ export interface FollowActionButtonProps {
   disabled?: boolean;
   unfollowedVariant?: 'default' | 'gradient';
   showPendingSpinner?: boolean;
+  stopClickPropagation?: boolean;
   stopKeyDownPropagation?: boolean;
   requestedLabel?: string;
   allowPrivateFollowBackLabel?: boolean;
@@ -61,7 +50,7 @@ export interface FollowActionButtonProps {
   size?: ButtonProps['size'];
   className?: string;
   iconClassName?: string;
-  onClick?: React.MouseEventHandler<HTMLButtonElement>;
+  onClick?: () => void;
   onKeyDown?: React.KeyboardEventHandler<HTMLButtonElement>;
 }
 
@@ -74,6 +63,7 @@ export function FollowActionButton({
   disabled = false,
   unfollowedVariant = 'default',
   showPendingSpinner = true,
+  stopClickPropagation = false,
   stopKeyDownPropagation = true,
   requestedLabel = '已申请',
   allowPrivateFollowBackLabel = true,
@@ -87,7 +77,6 @@ export function FollowActionButton({
 }: FollowActionButtonProps) {
   const confirmBeforeUnfollow = useConfirmBeforeUnfollow();
   const [confirmUnfollowOpen, setConfirmUnfollowOpen] = React.useState(false);
-  const buttonRef = React.useRef<HTMLButtonElement | null>(null);
   const resolvedRequested = Boolean(!isFollowing && isRequested);
   const showSpinner = Boolean(pending && showPendingSpinner);
   const resolvedTestId =
@@ -110,13 +99,16 @@ export function FollowActionButton({
     if (pending || disabled) {
       return;
     }
+    if (stopClickPropagation) {
+      e.stopPropagation();
+    }
     if (shouldConfirmUnfollow(isFollowing, confirmBeforeUnfollow)) {
       e.stopPropagation();
       e.preventDefault();
       setConfirmUnfollowOpen(true);
       return;
     }
-    onClick?.(e);
+    onClick?.();
   };
 
   const handleConfirmUnfollow = () => {
@@ -124,9 +116,7 @@ export function FollowActionButton({
       return;
     }
     setConfirmUnfollowOpen(false);
-    if (onClick) {
-      onClick(createSyntheticButtonClickEvent(buttonRef.current));
-    }
+    onClick?.();
   };
 
   const handleKeyDown: React.KeyboardEventHandler<HTMLButtonElement> = (e) => {
@@ -170,7 +160,6 @@ export function FollowActionButton({
   return (
     <>
       <Button
-        ref={buttonRef}
         type="button"
         size={size}
         variant={

@@ -180,5 +180,15 @@ describe('FollowActionButton semantics, states, and layout-stable micro-interact
       /^import\s+\{[^}]*ConfirmDialog[^}]*\}\s+from\s+['"]@\/components\/ConfirmDialog['"]/m,
       'FollowActionButton.tsx must lazy-load ConfirmDialog to keep ProfileView static graph free of dialog/radix',
     );
+    assert.doesNotMatch(
+      source,
+      /\bas\s+unknown\s+as\b/,
+      'FollowActionButton.tsx must not use unsafe double type assertions',
+    );
+    assert.doesNotMatch(
+      source,
+      /\bcreateSyntheticButtonClickEvent\b/,
+      'FollowActionButton.tsx must not construct synthetic button click events',
+    );
   });
 });
