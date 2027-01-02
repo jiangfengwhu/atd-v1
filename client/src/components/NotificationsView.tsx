@@ -97,6 +97,7 @@ import {
 import {
   hasNewerItemsAboveMarker,
   READING_MARKER_SCROLL_UNLOCK_THRESHOLD_PX,
+  ReadingMarkerIntersectionController,
   ReadingMarkerTracker,
   resolveReadingMarkerDivider,
   scanPagesForReadingMarker,
@@ -1706,60 +1707,62 @@ export const NotificationsView = React.memo(function NotificationsView({
     armNotificationsMarkerTracker,
   ]);
 
+  const notificationByIdRef = React.useRef<Map<string, NotificationItem>>(
+    new Map(),
+  );
+  const notificationsReadingObserverRef =
+    React.useRef<ReadingMarkerIntersectionController<NotificationItem> | null>(
+      null,
+    );
+
   // Observe visible notifications in viewport and throttle cursor updates (only once armed)
+  // Lifecycle only resets when activation, arming, or loading state changes.
   React.useEffect(() => {
     if (
       !isNotificationsMarkerActive ||
       !notificationsMarkerArmed ||
       loading ||
-      notifications.length === 0 ||
       typeof IntersectionObserver === 'undefined'
     ) {
       return;
     }
 
-    const listEl = notificationsListRef.current;
-    const tracker = notificationsMarkerTrackerRef.current;
-    if (!listEl || !tracker) return;
-
-    const byId = new Map<string, NotificationItem>();
-    for (const item of notifications) {
-      byId.set(item.id, item);
+    const latestNotifications = notificationsRef.current;
+    const nextNotificationById = new Map<string, NotificationItem>();
+    for (const item of latestNotifications) {
+      nextNotificationById.set(item.id, item);
     }
+    notificationByIdRef.current = nextNotificationById;
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          const notifId = (entry.target as HTMLElement).getAttribute(
-            'data-notification-id',
-          );
-          if (!notifId) continue;
-          const item = byId.get(notifId);
-          if (!item) continue;
-          tracker.observe({
-            lastReadId: item.id,
-            lastReadAt: item.createdAt,
-          });
-        }
-      },
-      { root: null, threshold: 0.35 },
-    );
-
-    const itemNodes = listEl.querySelectorAll('[data-notification-id]');
-    for (const node of itemNodes) {
-      observer.observe(node);
-    }
+    const controller =
+      new ReadingMarkerIntersectionController<NotificationItem>({
+        itemIdAttribute: 'data-notification-id',
+        getTracker: () => notificationsMarkerTrackerRef.current,
+        getItemById: (id) => notificationByIdRef.current.get(id),
+      });
+    notificationsReadingObserverRef.current = controller;
+    controller.connect(notificationsListRef.current, latestNotifications);
 
     return () => {
-      observer.disconnect();
+      controller.disconnect();
+      if (notificationsReadingObserverRef.current === controller) {
+        notificationsReadingObserverRef.current = null;
+      }
     };
-  }, [
-    isNotificationsMarkerActive,
-    notificationsMarkerArmed,
-    loading,
-    notifications,
-  ]);
+  }, [isNotificationsMarkerActive, notificationsMarkerArmed, loading]);
+
+  // Incrementally sync observed notification nodes without rebuilding observer on read/unread updates
+  React.useEffect(() => {
+    const nextNotificationById = new Map<string, NotificationItem>();
+    for (const item of notifications) {
+      nextNotificationById.set(item.id, item);
+    }
+    notificationByIdRef.current = nextNotificationById;
+    notificationsReadingObserverRef.current?.sync(
+      notificationsListRef.current,
+      notifications,
+    );
+  }, [notifications]);
 
   const notificationsMarkerResolution = React.useMemo(() => {
     if (!isNotificationsMarkerActive) {

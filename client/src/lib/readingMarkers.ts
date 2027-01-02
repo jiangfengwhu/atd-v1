@@ -464,3 +464,179 @@ export class ReadingMarkerTracker {
     this.pending = null;
   }
 }
+
+export interface ReadingMarkerObservableItem {
+  id: string;
+  createdAt: string;
+}
+
+export interface ReadingMarkerObserverContainer {
+  querySelectorAll(selector: string): Iterable<Element>;
+}
+
+export interface ReadingMarkerIntersectionControllerOptions<
+  T extends ReadingMarkerObservableItem,
+> {
+  itemIdAttribute: string;
+  getTracker: () => ReadingMarkerTracker | null;
+  getItemById: (id: string) => T | undefined;
+  threshold?: number;
+  root?: Element | Document | null;
+}
+
+/**
+ * Manages a single IntersectionObserver instance across list updates and
+ * incrementally binds/unbinds item DOM nodes only when the container or item ID
+ * sequence changes.
+ */
+export class ReadingMarkerIntersectionController<
+  T extends ReadingMarkerObservableItem,
+> {
+  private readonly itemIdAttribute: string;
+  private readonly getTracker: () => ReadingMarkerTracker | null;
+  private readonly getItemById: (id: string) => T | undefined;
+  private readonly threshold: number;
+  private readonly root: Element | Document | null;
+
+  private observer: IntersectionObserver | null = null;
+  private observedNodes = new Set<Element>();
+  private syncedIds: string[] = [];
+  private lastContainer: ReadingMarkerObserverContainer | null = null;
+
+  constructor(options: ReadingMarkerIntersectionControllerOptions<T>) {
+    this.itemIdAttribute = options.itemIdAttribute;
+    this.getTracker = options.getTracker;
+    this.getItemById = options.getItemById;
+    this.threshold = options.threshold ?? 0.35;
+    this.root = options.root ?? null;
+  }
+
+  connect(
+    container: ReadingMarkerObserverContainer | null,
+    items: readonly T[],
+  ): void {
+    this.disconnect();
+    if (typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const tracker = this.getTracker();
+        if (!tracker) return;
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const id = entry.target.getAttribute(this.itemIdAttribute);
+          if (!id) continue;
+          const item = this.getItemById(id);
+          if (!item) continue;
+          tracker.observe({
+            lastReadId: item.id,
+            lastReadAt: item.createdAt,
+          });
+        }
+      },
+      {
+        root: this.root,
+        threshold: this.threshold,
+      },
+    );
+
+    this.observer = observer;
+    this.syncNodes(container, items, { force: true });
+  }
+
+  sync(
+    container: ReadingMarkerObserverContainer | null,
+    items: readonly T[],
+  ): void {
+    if (!this.observer) {
+      return;
+    }
+    this.syncNodes(container, items, { force: false });
+  }
+
+  disconnect(): void {
+    if (this.observer) {
+      this.observer.disconnect();
+      this.observer = null;
+    }
+    this.observedNodes.clear();
+    this.syncedIds = [];
+    this.lastContainer = null;
+  }
+
+  getObservedNodeCount(): number {
+    return this.observedNodes.size;
+  }
+
+  isConnected(): boolean {
+    return this.observer !== null;
+  }
+
+  private syncNodes(
+    container: ReadingMarkerObserverContainer | null,
+    items: readonly T[],
+    options: { force: boolean },
+  ): void {
+    const observer = this.observer;
+    if (!observer) return;
+
+    if (!container || items.length === 0) {
+      if (this.observedNodes.size > 0) {
+        for (const node of this.observedNodes) {
+          observer.unobserve(node);
+        }
+        this.observedNodes.clear();
+      }
+      this.syncedIds = [];
+      this.lastContainer = container;
+      return;
+    }
+
+    const sameContainer = container === this.lastContainer;
+    if (
+      !options.force &&
+      sameContainer &&
+      this.observedNodes.size > 0 &&
+      this.hasSameItemIds(items)
+    ) {
+      return;
+    }
+
+    const queriedNodes = container.querySelectorAll(
+      `[${this.itemIdAttribute}]`,
+    );
+    const currentNodes = new Set<Element>();
+
+    for (const node of queriedNodes) {
+      currentNodes.add(node);
+      if (!this.observedNodes.has(node)) {
+        observer.observe(node);
+        this.observedNodes.add(node);
+      }
+    }
+
+    for (const node of this.observedNodes) {
+      if (!currentNodes.has(node)) {
+        observer.unobserve(node);
+        this.observedNodes.delete(node);
+      }
+    }
+
+    this.syncedIds = items.map((item) => item.id);
+    this.lastContainer = container;
+  }
+
+  private hasSameItemIds(items: readonly T[]): boolean {
+    if (this.syncedIds.length !== items.length) {
+      return false;
+    }
+    for (let i = 0; i < items.length; i += 1) {
+      if (this.syncedIds[i] !== items[i].id) {
+        return false;
+      }
+    }
+    return true;
+  }
+}

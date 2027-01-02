@@ -19,6 +19,8 @@ import {
 import {
   hasNewerItemsAboveMarker,
   mergeAnchorContextIntoFeed,
+  ReadingMarkerIntersectionController,
+  type ReadingMarkerObserverContainer,
   ReadingMarkerTracker,
   resolveReadingMarkerDivider,
   scanPagesForReadingMarker,
@@ -811,5 +813,393 @@ describe('Reading markers client tracker, divider resolution, and UI components'
       }),
       true,
     );
+  });
+
+  it('keeps home reading marker IntersectionObserver stable on single-post state updates, incrementally binds paginated nodes, and cleans up on removal/reset', () => {
+    interface FakeElement {
+      getAttribute(name: string): string | null;
+    }
+
+    const createFakeNode = (attr: string, id: string): Element =>
+      ({
+        getAttribute(name: string) {
+          return name === attr ? id : null;
+        },
+      }) as FakeElement as Element;
+
+    class MockIntersectionObserver {
+      static instances: MockIntersectionObserver[] = [];
+      readonly callback: IntersectionObserverCallback;
+      readonly options: IntersectionObserverInit | undefined;
+      readonly observed: Element[] = [];
+      readonly unobserved: Element[] = [];
+      readonly activeNodes = new Set<Element>();
+      disconnectCount = 0;
+
+      constructor(
+        callback: IntersectionObserverCallback,
+        options?: IntersectionObserverInit,
+      ) {
+        this.callback = callback;
+        this.options = options;
+        MockIntersectionObserver.instances.push(this);
+      }
+
+      observe(target: Element): void {
+        this.observed.push(target);
+        this.activeNodes.add(target);
+      }
+
+      unobserve(target: Element): void {
+        this.unobserved.push(target);
+        this.activeNodes.delete(target);
+      }
+
+      disconnect(): void {
+        this.disconnectCount += 1;
+        this.activeNodes.clear();
+      }
+
+      triggerIntersect(target: Element, isIntersecting = true): void {
+        this.callback(
+          [
+            {
+              target,
+              isIntersecting,
+            } as IntersectionObserverEntry,
+          ],
+          this as unknown as IntersectionObserver,
+        );
+      }
+    }
+
+    const originalIntersectionObserver = globalThis.IntersectionObserver;
+    globalThis.IntersectionObserver =
+      MockIntersectionObserver as unknown as typeof IntersectionObserver;
+
+    try {
+      interface MockPost extends MockItem {
+        liked: boolean;
+        bookmarked: boolean;
+      }
+
+      const observedPositions: Array<{ id: string; at: string }> = [];
+      const tracker = new ReadingMarkerTracker({
+        timeline: 'home',
+        initiallyArmed: true,
+        throttleMs: 60_000,
+        sendUpdate: async () => ({}),
+      });
+      const origObserve = tracker.observe.bind(tracker);
+      tracker.observe = (pos) => {
+        const accepted = origObserve(pos);
+        if (accepted) {
+          observedPositions.push({ id: pos.lastReadId, at: pos.lastReadAt });
+        }
+        return accepted;
+      };
+
+      const postByIdRef = { current: new Map<string, MockPost>() };
+      const updatePostMap = (items: readonly MockPost[]) => {
+        const next = new Map<string, MockPost>();
+        for (const item of items) {
+          next.set(item.id, item);
+        }
+        postByIdRef.current = next;
+      };
+
+      let domNodes: Element[] = [
+        createFakeNode('data-post-id', 'p1'),
+        createFakeNode('data-post-id', 'p2'),
+      ];
+      let queryCount = 0;
+      const container: ReadingMarkerObserverContainer = {
+        querySelectorAll(selector: string) {
+          assert.equal(selector, '[data-post-id]');
+          queryCount += 1;
+          return domNodes;
+        },
+      };
+
+      const initialPosts: MockPost[] = [
+        {
+          id: 'p1',
+          createdAt: '2026-12-29T10:01:00.000Z',
+          liked: false,
+          bookmarked: false,
+        },
+        {
+          id: 'p2',
+          createdAt: '2026-12-29T10:02:00.000Z',
+          liked: false,
+          bookmarked: false,
+        },
+      ];
+      updatePostMap(initialPosts);
+
+      const controller = new ReadingMarkerIntersectionController<MockPost>({
+        itemIdAttribute: 'data-post-id',
+        getTracker: () => tracker,
+        getItemById: (id) => postByIdRef.current.get(id),
+      });
+
+      controller.connect(container, initialPosts);
+      assert.equal(MockIntersectionObserver.instances.length, 1);
+      const observer1 = MockIntersectionObserver.instances[0];
+      assert.equal(queryCount, 1);
+      assert.deepEqual(observer1.observed, domNodes);
+      assert.equal(controller.getObservedNodeCount(), 2);
+
+      // Single-post like & bookmark produces a new array reference with identical IDs:
+      // must NOT recreate observer, disconnect, rescan DOM, or re-observe existing nodes.
+      const likedPosts: MockPost[] = initialPosts.map((p) =>
+        p.id === 'p1' ? { ...p, liked: true, bookmarked: true } : p,
+      );
+      updatePostMap(likedPosts);
+      controller.sync(container, likedPosts);
+
+      assert.equal(MockIntersectionObserver.instances.length, 1);
+      assert.equal(observer1.disconnectCount, 0);
+      assert.equal(queryCount, 1);
+      assert.equal(observer1.observed.length, 2);
+      assert.equal(observer1.unobserved.length, 0);
+
+      // Intersection callback still reads latest post metadata via ref map and advances tracker
+      observer1.triggerIntersect(domNodes[1]);
+      assert.deepEqual(observedPositions, [
+        { id: 'p2', at: '2026-12-29T10:02:00.000Z' },
+      ]);
+
+      // Infinite scroll appends p3 and p4: only new nodes are observed on the same observer
+      const node3 = createFakeNode('data-post-id', 'p3');
+      const node4 = createFakeNode('data-post-id', 'p4');
+      domNodes = [...domNodes, node3, node4];
+      const paginatedPosts: MockPost[] = [
+        ...likedPosts,
+        {
+          id: 'p3',
+          createdAt: '2026-12-29T10:03:00.000Z',
+          liked: false,
+          bookmarked: false,
+        },
+        {
+          id: 'p4',
+          createdAt: '2026-12-29T10:04:00.000Z',
+          liked: false,
+          bookmarked: false,
+        },
+      ];
+      updatePostMap(paginatedPosts);
+      controller.sync(container, paginatedPosts);
+
+      assert.equal(MockIntersectionObserver.instances.length, 1);
+      assert.equal(observer1.disconnectCount, 0);
+      assert.equal(queryCount, 2);
+      assert.deepEqual(observer1.observed.slice(2), [node3, node4]);
+      assert.equal(observer1.unobserved.length, 0);
+      assert.equal(controller.getObservedNodeCount(), 4);
+
+      // Intersecting newly appended p4 advances the reading cursor
+      observer1.triggerIntersect(node4);
+      assert.deepEqual(observedPositions, [
+        { id: 'p2', at: '2026-12-29T10:02:00.000Z' },
+        { id: 'p4', at: '2026-12-29T10:04:00.000Z' },
+      ]);
+
+      // Deleting/unmounting p2 calls unobserve only for p2 without re-observing survivors
+      const removedNode = domNodes[1];
+      domNodes = [domNodes[0], node3, node4];
+      const afterRemoval = paginatedPosts.filter((p) => p.id !== 'p2');
+      updatePostMap(afterRemoval);
+      controller.sync(container, afterRemoval);
+
+      assert.equal(MockIntersectionObserver.instances.length, 1);
+      assert.deepEqual(observer1.unobserved, [removedNode]);
+      assert.equal(observer1.observed.length, 4);
+      assert.equal(controller.getObservedNodeCount(), 3);
+
+      // Switching feed/anchor context disconnects cleanly and rebinds fresh container nodes
+      controller.disconnect();
+      assert.equal(observer1.disconnectCount, 1);
+      assert.equal(controller.isConnected(), false);
+      assert.equal(controller.getObservedNodeCount(), 0);
+
+      const resetNode = createFakeNode('data-post-id', 'p10');
+      const resetContainer: ReadingMarkerObserverContainer = {
+        querySelectorAll: () => [resetNode],
+      };
+      const resetPosts: MockPost[] = [
+        {
+          id: 'p10',
+          createdAt: '2026-12-29T10:10:00.000Z',
+          liked: false,
+          bookmarked: false,
+        },
+      ];
+      updatePostMap(resetPosts);
+      controller.connect(resetContainer, resetPosts);
+
+      assert.equal(MockIntersectionObserver.instances.length, 2);
+      const observer2 = MockIntersectionObserver.instances[1];
+      assert.deepEqual(observer2.observed, [resetNode]);
+      assert.equal(controller.getObservedNodeCount(), 1);
+
+      controller.disconnect();
+      tracker.dispose();
+    } finally {
+      globalThis.IntersectionObserver = originalIntersectionObserver;
+    }
+  });
+
+  it('keeps notifications reading marker observer stable on mark-read updates and handles empty-to-populated container mount/unmount', () => {
+    const createFakeNode = (id: string): Element =>
+      ({
+        getAttribute(name: string) {
+          return name === 'data-notification-id' ? id : null;
+        },
+      }) as unknown as Element;
+
+    class MockIntersectionObserver {
+      static instances: MockIntersectionObserver[] = [];
+      readonly callback: IntersectionObserverCallback;
+      readonly observed: Element[] = [];
+      readonly unobserved: Element[] = [];
+      disconnectCount = 0;
+
+      constructor(callback: IntersectionObserverCallback) {
+        this.callback = callback;
+        MockIntersectionObserver.instances.push(this);
+      }
+
+      observe(target: Element): void {
+        this.observed.push(target);
+      }
+
+      unobserve(target: Element): void {
+        this.unobserved.push(target);
+      }
+
+      disconnect(): void {
+        this.disconnectCount += 1;
+      }
+
+      triggerIntersect(target: Element): void {
+        this.callback(
+          [{ target, isIntersecting: true } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver,
+        );
+      }
+    }
+
+    const originalIntersectionObserver = globalThis.IntersectionObserver;
+    globalThis.IntersectionObserver =
+      MockIntersectionObserver as unknown as typeof IntersectionObserver;
+
+    try {
+      interface MockNotification extends MockItem {
+        isRead: boolean;
+      }
+
+      const observedIds: string[] = [];
+      const tracker = new ReadingMarkerTracker({
+        timeline: 'notifications',
+        initiallyArmed: true,
+        throttleMs: 60_000,
+        sendUpdate: async () => ({}),
+      });
+      const origObserve = tracker.observe.bind(tracker);
+      tracker.observe = (pos) => {
+        const accepted = origObserve(pos);
+        if (accepted) {
+          observedIds.push(pos.lastReadId);
+        }
+        return accepted;
+      };
+
+      const notificationByIdRef = {
+        current: new Map<string, MockNotification>(),
+      };
+      const updateNotificationMap = (items: readonly MockNotification[]) => {
+        const next = new Map<string, MockNotification>();
+        for (const item of items) {
+          next.set(item.id, item);
+        }
+        notificationByIdRef.current = next;
+      };
+
+      const controller =
+        new ReadingMarkerIntersectionController<MockNotification>({
+          itemIdAttribute: 'data-notification-id',
+          getTracker: () => tracker,
+          getItemById: (id) => notificationByIdRef.current.get(id),
+        });
+
+      // Initially empty list: container <ul> is not mounted yet (null)
+      controller.connect(null, []);
+      assert.equal(MockIntersectionObserver.instances.length, 1);
+      const observer = MockIntersectionObserver.instances[0];
+      assert.equal(controller.getObservedNodeCount(), 0);
+
+      // Notifications arrive and <ul> mounts: same observer binds initial nodes
+      let listNodes = [createFakeNode('n1'), createFakeNode('n2')];
+      let scanCount = 0;
+      const listContainer: ReadingMarkerObserverContainer = {
+        querySelectorAll(selector: string) {
+          assert.equal(selector, '[data-notification-id]');
+          scanCount += 1;
+          return listNodes;
+        },
+      };
+
+      const initialItems: MockNotification[] = [
+        { id: 'n1', createdAt: '2026-12-29T10:01:00.000Z', isRead: false },
+        { id: 'n2', createdAt: '2026-12-29T10:02:00.000Z', isRead: false },
+      ];
+      updateNotificationMap(initialItems);
+      controller.sync(listContainer, initialItems);
+
+      assert.equal(MockIntersectionObserver.instances.length, 1);
+      assert.equal(scanCount, 1);
+      assert.deepEqual(observer.observed, listNodes);
+
+      // Marking n1 as read updates array reference without changing IDs: no rebuild, no DOM scan
+      const readUpdated: MockNotification[] = initialItems.map((n) =>
+        n.id === 'n1' ? { ...n, isRead: true } : n,
+      );
+      updateNotificationMap(readUpdated);
+      controller.sync(listContainer, readUpdated);
+
+      assert.equal(MockIntersectionObserver.instances.length, 1);
+      assert.equal(observer.disconnectCount, 0);
+      assert.equal(scanCount, 1);
+      assert.equal(observer.observed.length, 2);
+
+      // Paginated append adds n3: only n3 is observed and triggers cursor update
+      const node3 = createFakeNode('n3');
+      listNodes = [...listNodes, node3];
+      const appendedItems: MockNotification[] = [
+        ...readUpdated,
+        { id: 'n3', createdAt: '2026-12-29T10:03:00.000Z', isRead: false },
+      ];
+      updateNotificationMap(appendedItems);
+      controller.sync(listContainer, appendedItems);
+
+      assert.equal(MockIntersectionObserver.instances.length, 1);
+      assert.equal(scanCount, 2);
+      assert.deepEqual(observer.observed.slice(2), [node3]);
+      observer.triggerIntersect(node3);
+      assert.deepEqual(observedIds, ['n3']);
+
+      // Clearing list / unmounting <ul> unobserves all tracked nodes to avoid leaking stale refs
+      updateNotificationMap([]);
+      controller.sync(null, []);
+      assert.equal(observer.unobserved.length, 3);
+      assert.equal(controller.getObservedNodeCount(), 0);
+
+      controller.disconnect();
+      tracker.dispose();
+    } finally {
+      globalThis.IntersectionObserver = originalIntersectionObserver;
+    }
   });
 });
