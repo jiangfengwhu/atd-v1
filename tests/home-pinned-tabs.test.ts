@@ -487,4 +487,245 @@ describe('Unified home pinned tabs API integration tests', () => {
     const overflowBody = (await overflowRes.json()) as { error: string };
     assert.match(overflowBody.error, /12/);
   });
+
+  it('supports unpinning by query params and by tab ID with validation, auth, and bidirectional list reset', async () => {
+    // 1. Unauthenticated DELETE requests return 401 with private no-store headers
+    const unauthByQuery = await req(
+      '/api/home-pinned-tabs?targetType=invalid&targetId=',
+      { method: 'DELETE' },
+    );
+    assert.equal(unauthByQuery.status, 401);
+    assert.equal(
+      unauthByQuery.headers.get('cache-control'),
+      'private, no-store',
+    );
+    assert.match(unauthByQuery.headers.get('vary') ?? '', /Cookie/i);
+    assert.deepEqual(await unauthByQuery.json(), { error: '请先登录' });
+
+    const unauthById = await req('/api/home-pinned-tabs/nonexistent', {
+      method: 'DELETE',
+    });
+    assert.equal(unauthById.status, 401);
+    assert.equal(unauthById.headers.get('cache-control'), 'private, no-store');
+    assert.match(unauthById.headers.get('vary') ?? '', /Cookie/i);
+    assert.deepEqual(await unauthById.json(), { error: '请先登录' });
+
+    // 2. Parameter validation (400) and not-found / malformed percent-encoding (404)
+    const invalidTypeRes = await req(
+      '/api/home-pinned-tabs?targetType=unknown&targetId=abc',
+      { method: 'DELETE', token: tokenA },
+    );
+    assert.equal(invalidTypeRes.status, 400);
+    assert.deepEqual(await invalidTypeRes.json(), {
+      error: '置顶标签类型无效',
+    });
+
+    const invalidTargetIdRes = await req(
+      '/api/home-pinned-tabs?targetType=topic&targetId=%20%20',
+      { method: 'DELETE', token: tokenA },
+    );
+    assert.equal(invalidTargetIdRes.status, 400);
+    assert.deepEqual(await invalidTargetIdRes.json(), {
+      error: '置顶目标标识无效',
+    });
+
+    const blankIdRes = await req('/api/home-pinned-tabs/%20%20', {
+      method: 'DELETE',
+      token: tokenA,
+    });
+    assert.equal(blankIdRes.status, 400);
+    assert.deepEqual(await blankIdRes.json(), { error: '缺少置顶标签 ID' });
+
+    const malformedIdRes = await req('/api/home-pinned-tabs/%E0%A4%A', {
+      method: 'DELETE',
+      token: tokenA,
+    });
+    assert.equal(malformedIdRes.status, 404);
+    assert.deepEqual(await malformedIdRes.json(), {
+      error: '未找到该置顶标签',
+    });
+
+    const missingQueryRes = await req(
+      '/api/home-pinned-tabs?targetType=list&targetId=missing_list_id',
+      { method: 'DELETE', token: tokenA },
+    );
+    assert.equal(missingQueryRes.status, 404);
+    assert.deepEqual(await missingQueryRes.json(), {
+      error: '未找到该置顶标签',
+    });
+
+    // 3. Seed owned list, subscribed list, topic, and saved search and pin all 4 for userA
+    const createOwnListRes = await req('/api/lists', {
+      method: 'POST',
+      token: tokenA,
+      body: { name: '取消置顶自建列表', visibility: 'private' },
+    });
+    assert.equal(createOwnListRes.status, 201);
+    const ownList = (await createOwnListRes.json()) as {
+      list: { id: string };
+    };
+
+    const createSubListBRes = await req('/api/lists', {
+      method: 'POST',
+      token: tokenB,
+      body: { name: '取消置顶订阅列表', visibility: 'public' },
+    });
+    assert.equal(createSubListBRes.status, 201);
+    const subListB = (await createSubListBRes.json()) as {
+      list: { id: string };
+    };
+
+    const subRes = await req(`/api/lists/${subListB.list.id}/subscribe`, {
+      method: 'POST',
+      token: tokenA,
+    });
+    assert.equal(subRes.status, 200);
+
+    const unpinTopic = `UnpinTopic_${suffix}`;
+    const followRes = await req(
+      `/api/topics/${encodeURIComponent(unpinTopic)}/follow`,
+      { method: 'POST', token: tokenA },
+    );
+    assert.equal(followRes.status, 200);
+
+    const createSearchRes = await req('/api/saved-searches', {
+      method: 'POST',
+      token: tokenA,
+      body: { label: '取消置顶搜索', query: 'unpin test' },
+    });
+    assert.equal(createSearchRes.status, 201);
+    const savedSearch = (await createSearchRes.json()) as {
+      savedSearch: { id: string };
+    };
+
+    const pinOwn = (await (
+      await req('/api/home-pinned-tabs', {
+        method: 'POST',
+        token: tokenA,
+        body: { targetType: 'list', targetId: ownList.list.id },
+      })
+    ).json()) as { tab: HomePinnedTabRowResponse };
+
+    const pinSub = (await (
+      await req('/api/home-pinned-tabs', {
+        method: 'POST',
+        token: tokenA,
+        body: { targetType: 'list', targetId: subListB.list.id },
+      })
+    ).json()) as { tab: HomePinnedTabRowResponse };
+
+    const pinTopic = (await (
+      await req('/api/home-pinned-tabs', {
+        method: 'POST',
+        token: tokenA,
+        body: { targetType: 'topic', targetId: unpinTopic },
+      })
+    ).json()) as { tab: HomePinnedTabRowResponse };
+
+    const pinSearch = (await (
+      await req('/api/home-pinned-tabs', {
+        method: 'POST',
+        token: tokenA,
+        body: {
+          targetType: 'saved_search',
+          targetId: savedSearch.savedSearch.id,
+        },
+      })
+    ).json()) as { tab: HomePinnedTabRowResponse };
+
+    // 4. Unpin owned list by query params (DELETE /) -> resets user_lists.is_pinned & pin_order
+    const delOwnRes = await req(
+      `/api/home-pinned-tabs?targetType=list&targetId=${encodeURIComponent(ownList.list.id)}`,
+      { method: 'DELETE', token: tokenA },
+    );
+    assert.equal(delOwnRes.status, 200);
+    assert.equal(delOwnRes.headers.get('cache-control'), 'private, no-store');
+    assert.match(delOwnRes.headers.get('vary') ?? '', /Cookie/i);
+    const delOwnBody = (await delOwnRes.json()) as {
+      ok: boolean;
+      id: string;
+      tabs: HomePinnedTabRowResponse[];
+      total: number;
+      maxLimit: number;
+    };
+    assert.equal(delOwnBody.ok, true);
+    assert.equal(delOwnBody.id, pinOwn.tab.id);
+    assert.equal(delOwnBody.total, 3);
+    assert.equal(delOwnBody.maxLimit, MAX_HOME_PINNED_TABS);
+    assert.deepEqual(
+      delOwnBody.tabs.map((t) => t.id),
+      [pinSub.tab.id, pinTopic.tab.id, pinSearch.tab.id],
+    );
+
+    const ownListRow = await db
+      .prepare('SELECT is_pinned, pin_order FROM user_lists WHERE id = ?')
+      .bind(ownList.list.id)
+      .first<{ is_pinned: number; pin_order: number }>();
+    assert.deepEqual(ownListRow, { is_pinned: 0, pin_order: 0 });
+
+    // 5. Unpin subscribed list by tab ID (DELETE /:id) -> resets user_list_subscriptions
+    const delSubRes = await req(
+      `/api/home-pinned-tabs/${encodeURIComponent(pinSub.tab.id)}`,
+      { method: 'DELETE', token: tokenA },
+    );
+    assert.equal(delSubRes.status, 200);
+    const delSubBody = (await delSubRes.json()) as {
+      ok: boolean;
+      id: string;
+      tabs: HomePinnedTabRowResponse[];
+      total: number;
+      maxLimit: number;
+    };
+    assert.equal(delSubBody.ok, true);
+    assert.equal(delSubBody.id, pinSub.tab.id);
+    assert.equal(delSubBody.total, 2);
+    assert.deepEqual(
+      delSubBody.tabs.map((t) => t.id),
+      [pinTopic.tab.id, pinSearch.tab.id],
+    );
+
+    const subListRow = await db
+      .prepare(
+        'SELECT is_pinned, pinned_order FROM user_list_subscriptions WHERE list_id = ? AND subscriber_id = ?',
+      )
+      .bind(subListB.list.id, userAId)
+      .first<{ is_pinned: number; pinned_order: number }>();
+    assert.deepEqual(subListRow, { is_pinned: 0, pinned_order: 0 });
+
+    // 6. Unpin topic by query params (case-insensitive) & saved_search by tab ID
+    const delTopicRes = await req(
+      `/api/home-pinned-tabs?targetType=topic&targetId=${encodeURIComponent(unpinTopic.toUpperCase())}`,
+      { method: 'DELETE', token: tokenA },
+    );
+    assert.equal(delTopicRes.status, 200);
+    const delTopicBody = (await delTopicRes.json()) as {
+      ok: boolean;
+      id: string;
+      tabs: HomePinnedTabRowResponse[];
+      total: number;
+    };
+    assert.equal(delTopicBody.ok, true);
+    assert.equal(delTopicBody.id, pinTopic.tab.id);
+    assert.equal(delTopicBody.total, 1);
+    assert.deepEqual(
+      delTopicBody.tabs.map((t) => t.id),
+      [pinSearch.tab.id],
+    );
+
+    const delSearchRes = await req(
+      `/api/home-pinned-tabs/${encodeURIComponent(pinSearch.tab.id)}`,
+      { method: 'DELETE', token: tokenA },
+    );
+    assert.equal(delSearchRes.status, 200);
+    const delSearchBody = (await delSearchRes.json()) as {
+      ok: boolean;
+      id: string;
+      tabs: HomePinnedTabRowResponse[];
+      total: number;
+    };
+    assert.equal(delSearchBody.ok, true);
+    assert.equal(delSearchBody.id, pinSearch.tab.id);
+    assert.equal(delSearchBody.total, 0);
+    assert.deepEqual(delSearchBody.tabs, []);
+  });
 });
