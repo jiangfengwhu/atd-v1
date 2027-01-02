@@ -4945,6 +4945,7 @@ export function CommunityPage() {
         poll: updated.poll,
         isPinned: updated.isPinned,
         replyPolicy: updated.replyPolicy,
+        replyRules: updated.replyRules,
         quotePolicy: updated.quotePolicy,
         canQuote: updated.canQuote,
         quoteDisabledReason: updated.quoteDisabledReason,

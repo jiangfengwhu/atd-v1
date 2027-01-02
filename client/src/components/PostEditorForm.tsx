@@ -874,6 +874,7 @@ export function PostEditorForm({
             userListsLoading={userListsLoading}
             userListsError={userListsError}
             onLoadUserLists={loadUserLists}
+            onRetryUserLists={loadUserLists}
             disabled={saving}
             testId="edit-reply-policy-select"
           />
