@@ -45,7 +45,7 @@ test.describe('Cloud-synced reading accessibility preferences (font scale, font 
       colorScheme: 'light',
       contrast: 'no-preference',
     });
-    await page.goto('/settings/feed', { waitUntil: 'networkidle' });
+    await page.goto('/settings/appearance', { waitUntil: 'networkidle' });
 
     const card = page.getByTestId('accessibility-preferences-card');
     await expect(card).toBeVisible();
@@ -214,7 +214,7 @@ test.describe('Cloud-synced reading accessibility preferences (font scale, font 
       colorScheme: 'light',
       contrast: 'no-preference',
     });
-    await page.goto('/settings/feed', { waitUntil: 'networkidle' });
+    await page.goto('/settings/appearance', { waitUntil: 'networkidle' });
 
     const html = page.locator('html');
     const card = page.getByTestId('accessibility-preferences-card');

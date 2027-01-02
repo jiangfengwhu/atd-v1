@@ -1,19 +1,13 @@
-import { Loader2, SlidersHorizontal } from 'lucide-react';
+import { AlertCircle, Check, Loader2, SlidersHorizontal } from 'lucide-react';
 import * as React from 'react';
 import {
   PostPolicySelectPill,
   type ReplyRuleUserListOption,
 } from '@/components/PostPolicySelectPill';
 import { Banner } from '@/components/ui/banner';
-import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/Switch';
-import type {
-  PostVisibility,
-  QuotePolicy,
-  ReplyPolicy,
-  ReplyRule,
-  UserProfile,
-} from '@/lib/api';
+import { useOptimisticPreferences } from '@/hooks/useOptimisticPreferences';
+import type { PostVisibility, QuotePolicy, UserProfile } from '@/lib/api';
 import { ApiError } from '@/lib/apiClient';
 import { listUserLists } from '@/lib/feedApi';
 import {
@@ -23,21 +17,20 @@ import {
 } from '@/lib/postingDefaults';
 import { POST_VISIBILITY_OPTIONS } from '@/lib/postVisibility';
 import { QUOTE_POLICY_OPTIONS } from '@/lib/quotePolicy';
-import {
-  areReplyRulesEqual,
-  legacyPolicyToReplyRules,
-} from '@/lib/replyPolicy';
+import { legacyPolicyToReplyRules } from '@/lib/replyPolicy';
 import { updatePostingDefaults } from '@/lib/userApi';
 
 export interface PostingDefaultsCardProps {
   user: UserProfile | null;
   onPostingDefaultsUpdated?: (defaults: PostingDefaults) => void;
+  onPendingChange?: (pending: boolean) => void;
   onNotify?: (message: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
 export function PostingDefaultsCard({
   user,
   onPostingDefaultsUpdated,
+  onPendingChange,
   onNotify,
 }: PostingDefaultsCardProps) {
   const serverDefaults = React.useMemo(
@@ -45,17 +38,6 @@ export function PostingDefaultsCard({
     [user],
   );
 
-  const [defaultPostVisibility, setDefaultPostVisibility] =
-    React.useState<PostVisibility>(serverDefaults.defaultPostVisibility);
-  const [defaultReplyPolicy, setDefaultReplyPolicy] =
-    React.useState<ReplyPolicy>(serverDefaults.defaultReplyPolicy);
-  const [defaultReplyRules, setDefaultReplyRules] = React.useState<
-    ReplyRule[] | null
-  >(serverDefaults.defaultReplyRules ?? null);
-  const [defaultQuotePolicy, setDefaultQuotePolicy] =
-    React.useState<QuotePolicy>(serverDefaults.defaultQuotePolicy);
-  const [defaultSensitiveMedia, setDefaultSensitiveMedia] =
-    React.useState<boolean>(serverDefaults.defaultSensitiveMedia);
   const [userLists, setUserLists] = React.useState<ReplyRuleUserListOption[]>(
     [],
   );
@@ -64,8 +46,41 @@ export function PostingDefaultsCard({
   const [userListsError, setUserListsError] = React.useState<string | null>(
     null,
   );
-  const [saving, setSaving] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
+
+  const { prefs, saving, hasPendingChanges, saveStatus, error, commitUpdate } =
+    useOptimisticPreferences<PostingDefaults>({
+      syncedPrefs: serverDefaults,
+      queueConcurrent: true,
+      notifyOnError: true,
+      save: async (_patch, nextDefaults) => {
+        const res = await updatePostingDefaults({
+          defaultPostVisibility: nextDefaults.defaultPostVisibility,
+          defaultReplyPolicy: nextDefaults.defaultReplyPolicy,
+          defaultReplyRules: nextDefaults.defaultReplyRules ?? null,
+          defaultQuotePolicy: nextDefaults.defaultQuotePolicy,
+          defaultSensitiveMedia: nextDefaults.defaultSensitiveMedia,
+        });
+        return {
+          defaultPostVisibility: res.defaultPostVisibility,
+          defaultReplyPolicy: res.defaultReplyPolicy,
+          defaultReplyRules: res.defaultReplyRules ?? null,
+          defaultQuotePolicy: res.defaultQuotePolicy,
+          defaultSensitiveMedia: res.defaultSensitiveMedia,
+        };
+      },
+      syncCache: (nextDefaults) => {
+        if (user) {
+          broadcastPostingDefaultsUpdated({
+            userId: user.id,
+            ...nextDefaults,
+          });
+        }
+      },
+      onUpdated: onPostingDefaultsUpdated,
+      onPendingChange,
+      onNotify,
+      fallbackErrorMessage: '保存默认发帖策略失败，请稍后重试',
+    });
 
   const loadUserLists = React.useCallback(() => {
     if (userListsLoaded || userListsLoading) return;
@@ -93,83 +108,41 @@ export function PostingDefaultsCard({
       });
   }, [userListsLoaded, userListsLoading]);
 
-  React.useEffect(() => {
-    setDefaultPostVisibility(serverDefaults.defaultPostVisibility);
-    setDefaultReplyPolicy(serverDefaults.defaultReplyPolicy);
-    setDefaultReplyRules(serverDefaults.defaultReplyRules ?? null);
-    setDefaultQuotePolicy(serverDefaults.defaultQuotePolicy);
-    setDefaultSensitiveMedia(serverDefaults.defaultSensitiveMedia);
-    setError(null);
-  }, [
-    serverDefaults.defaultPostVisibility,
-    serverDefaults.defaultReplyPolicy,
-    serverDefaults.defaultReplyRules,
-    serverDefaults.defaultQuotePolicy,
-    serverDefaults.defaultSensitiveMedia,
-  ]);
-
   if (!user) return null;
-
-  const isDirty =
-    defaultPostVisibility !== serverDefaults.defaultPostVisibility ||
-    defaultReplyPolicy !== serverDefaults.defaultReplyPolicy ||
-    !areReplyRulesEqual(
-      defaultReplyRules,
-      serverDefaults.defaultReplyRules ?? null,
-    ) ||
-    defaultQuotePolicy !== serverDefaults.defaultQuotePolicy ||
-    defaultSensitiveMedia !== serverDefaults.defaultSensitiveMedia;
-
-  const handleSave = async () => {
-    if (saving) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const res = await updatePostingDefaults({
-        defaultPostVisibility,
-        defaultReplyPolicy,
-        defaultReplyRules,
-        defaultQuotePolicy,
-        defaultSensitiveMedia,
-      });
-      const nextDefaults: PostingDefaults = {
-        defaultPostVisibility: res.defaultPostVisibility,
-        defaultReplyPolicy: res.defaultReplyPolicy,
-        defaultReplyRules: res.defaultReplyRules ?? null,
-        defaultQuotePolicy: res.defaultQuotePolicy,
-        defaultSensitiveMedia: res.defaultSensitiveMedia,
-      };
-      setDefaultPostVisibility(nextDefaults.defaultPostVisibility);
-      setDefaultReplyPolicy(nextDefaults.defaultReplyPolicy);
-      setDefaultReplyRules(nextDefaults.defaultReplyRules ?? null);
-      setDefaultQuotePolicy(nextDefaults.defaultQuotePolicy);
-      setDefaultSensitiveMedia(nextDefaults.defaultSensitiveMedia);
-      broadcastPostingDefaultsUpdated({
-        userId: user.id,
-        ...nextDefaults,
-      });
-      onPostingDefaultsUpdated?.(nextDefaults);
-      onNotify?.('默认发帖策略已保存并同步至账号', 'success');
-    } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : '保存默认发帖策略失败，请稍后重试',
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
 
   return (
     <div
       data-testid="posting-defaults-card"
       className="space-y-4 rounded-2xl border border-line-subtle bg-surface p-4"
     >
-      <div className="space-y-0.5">
+      <div className="flex items-center justify-between gap-2">
         <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
           默认发帖策略
         </p>
+        <span
+          data-testid="posting-defaults-save-status"
+          aria-live="polite"
+          className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted"
+        >
+          {saving || hasPendingChanges ? (
+            <>
+              <Loader2 className="h-3 w-3 animate-spin text-accent-text" />
+              <span>正在保存...</span>
+            </>
+          ) : saveStatus === 'saved' ? (
+            <>
+              <Check className="h-3 w-3 text-success-fg" />
+              <span className="text-success-fg">已自动保存</span>
+            </>
+          ) : saveStatus === 'error' ? (
+            <>
+              <AlertCircle className="h-3 w-3 text-danger-fg" />
+              <span className="text-danger-fg">保存失败，已恢复</span>
+            </>
+          ) : (
+            <span>修改即自动保存</span>
+          )}
+        </span>
       </div>
 
       <div className="flex items-start gap-2.5">
@@ -197,11 +170,13 @@ export function PostingDefaultsCard({
           <select
             id="default-post-visibility-select"
             data-testid="default-post-visibility-select"
-            value={defaultPostVisibility}
-            disabled={saving}
+            value={prefs.defaultPostVisibility}
             onChange={(e) => {
-              setDefaultPostVisibility(e.target.value as PostVisibility);
-              setError(null);
+              const nextVisibility = e.target.value as PostVisibility;
+              void commitUpdate(
+                { defaultPostVisibility: nextVisibility },
+                () => '默认发帖策略已保存并同步至账号',
+              );
             }}
             className="h-9 w-full rounded-xl border border-line-subtle bg-surface px-3 text-xs text-ink-primary focus:border-accent focus:outline-none disabled:opacity-60"
           >
@@ -220,23 +195,30 @@ export function PostingDefaultsCard({
           <PostPolicySelectPill
             kind="reply"
             variant="field"
-            value={defaultReplyPolicy}
+            value={prefs.defaultReplyPolicy}
             onChange={(next) => {
-              setDefaultReplyPolicy(next);
-              setDefaultReplyRules(legacyPolicyToReplyRules(next));
-              setError(null);
+              void commitUpdate(
+                {
+                  defaultReplyPolicy: next,
+                  defaultReplyRules: legacyPolicyToReplyRules(next),
+                },
+                () => '默认发帖策略已保存并同步至账号',
+              );
             }}
-            replyRules={defaultReplyRules}
+            replyRules={prefs.defaultReplyRules ?? null}
             onReplyRulesChange={(nextRules, derivedPolicy) => {
-              setDefaultReplyRules(nextRules);
-              setDefaultReplyPolicy(derivedPolicy);
-              setError(null);
+              void commitUpdate(
+                {
+                  defaultReplyRules: nextRules,
+                  defaultReplyPolicy: derivedPolicy,
+                },
+                () => '默认发帖策略已保存并同步至账号',
+              );
             }}
             userLists={userLists}
             userListsLoading={userListsLoading}
             userListsError={userListsError}
             onLoadUserLists={loadUserLists}
-            disabled={saving}
             testId="default-reply-policy-select"
             ariaLabel="默认评论权限"
           />
@@ -252,11 +234,13 @@ export function PostingDefaultsCard({
           <select
             id="default-quote-policy-select"
             data-testid="default-quote-policy-select"
-            value={defaultQuotePolicy}
-            disabled={saving}
+            value={prefs.defaultQuotePolicy}
             onChange={(e) => {
-              setDefaultQuotePolicy(e.target.value as QuotePolicy);
-              setError(null);
+              const nextPolicy = e.target.value as QuotePolicy;
+              void commitUpdate(
+                { defaultQuotePolicy: nextPolicy },
+                () => '默认发帖策略已保存并同步至账号',
+              );
             }}
             className="h-9 w-full rounded-xl border border-line-subtle bg-surface px-3 text-xs text-ink-primary focus:border-accent focus:outline-none disabled:opacity-60"
           >
@@ -279,34 +263,26 @@ export function PostingDefaultsCard({
           </p>
         </div>
         <Switch
-          checked={defaultSensitiveMedia}
-          disabled={saving}
+          checked={prefs.defaultSensitiveMedia}
+          saving={saving}
           aria-label="默认将新附图标记为敏感媒体"
           data-testid="default-sensitive-media-switch"
           onCheckedChange={(checked) => {
-            setDefaultSensitiveMedia(checked);
-            setError(null);
+            void commitUpdate({ defaultSensitiveMedia: checked }, (next) =>
+              next.defaultSensitiveMedia
+                ? '已开启「默认将新附图标记为敏感媒体」'
+                : '已关闭「默认将新附图标记为敏感媒体」',
+            );
           }}
         />
       </div>
 
       {error && <Banner variant="danger">{error}</Banner>}
 
-      <div className="flex items-center justify-between gap-2 pt-1">
+      <div className="pt-0.5">
         <span className="text-[11px] text-ink-muted">
           已恢复的草稿与定时编辑不会被新默认值覆盖
         </span>
-        <Button
-          type="button"
-          size="sm"
-          data-testid="save-posting-defaults-btn"
-          disabled={saving || !isDirty}
-          onClick={() => void handleSave()}
-          className="h-8 px-3.5 text-xs"
-        >
-          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-          保存发帖策略
-        </Button>
       </div>
     </div>
   );

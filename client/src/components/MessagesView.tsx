@@ -113,6 +113,11 @@ import {
   unmuteConversation,
   updateDmPrivacy,
 } from '@/lib/dmApi';
+import {
+  broadcastDmPrivacyUpdated,
+  DM_PRIVACY_OPTIONS,
+  subscribeDmPrivacyUpdated,
+} from '@/lib/dmPrivacy';
 import { getPerfHook } from '@/lib/perfHook';
 import { type RealtimeConnectionStatus, realtimeClient } from '@/lib/realtime';
 import { blockUser, unblockUser } from '@/lib/safetyApi';
@@ -245,28 +250,6 @@ interface MessagesViewProps {
   onUnreadUpdated: (totalUnread: number) => void;
   onActivePeerChange?: (hasActivePeer: boolean) => void;
 }
-
-const DM_PRIVACY_OPTIONS: Array<{
-  value: DmPolicy;
-  label: string;
-  description: string;
-}> = [
-  {
-    value: 'everyone',
-    label: '所有人',
-    description: '允许所有社区成员向你发起私信或分享动态',
-  },
-  {
-    value: 'following',
-    label: '仅我关注的人',
-    description: '仅允许你已关注的用户向你发送私信或分享动态',
-  },
-  {
-    value: 'none',
-    label: '不允许任何人',
-    description: '暂停接收所有新的私信与动态分享，历史记录保留可读',
-  },
-];
 
 function applyOptimisticReaction(
   reactions: readonly DmReactionItem[] | undefined,
@@ -659,6 +642,18 @@ export function MessagesView({
     };
   }, [privacyOpen, currentUser.id, loadDmPrivacy]);
 
+  React.useEffect(() => {
+    return subscribeDmPrivacyUpdated(currentUser.id, (detail) => {
+      setDmPolicy(detail.dmPolicy);
+      setDmReadReceipts(detail.dmReadReceipts);
+      privacyFetchedForUserRef.current = currentUser.id;
+      setPrivacyLoadError(null);
+      if (!detail.dmReadReceipts) {
+        setThreadReadReceiptsEnabled(false);
+      }
+    });
+  }, [currentUser.id]);
+
   const closePrivacyPopover = React.useCallback(() => {
     setPrivacyOpen(false);
   }, []);
@@ -699,6 +694,11 @@ export function MessagesView({
       setDmReadReceipts(res.dmReadReceipts);
       privacyFetchedForUserRef.current = currentUser.id;
       setPrivacyStatus('已保存');
+      broadcastDmPrivacyUpdated({
+        userId: currentUser.id,
+        dmPolicy: res.dmPolicy,
+        dmReadReceipts: res.dmReadReceipts,
+      });
     } catch (err) {
       setDmPolicy(previousPolicy);
       setPrivacyError(
@@ -726,6 +726,11 @@ export function MessagesView({
       setDmReadReceipts(res.dmReadReceipts);
       privacyFetchedForUserRef.current = currentUser.id;
       setPrivacyStatus('已保存');
+      broadcastDmPrivacyUpdated({
+        userId: currentUser.id,
+        dmPolicy: res.dmPolicy,
+        dmReadReceipts: res.dmReadReceipts,
+      });
       if (!res.dmReadReceipts) {
         setThreadReadReceiptsEnabled(false);
       } else if (activePeerIdRef.current) {

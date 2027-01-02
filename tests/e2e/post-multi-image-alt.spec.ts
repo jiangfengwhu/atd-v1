@@ -412,8 +412,8 @@ test.describe
       });
       expect(histCreateRes.status()).toBe(201);
 
-      // 1. Navigate to /settings/feed, verify default off, toggle ON, and persist across reload
-      await page.goto('/settings/feed');
+      // 1. Navigate to /settings/appearance, verify default off, toggle ON, and persist across reload
+      await page.goto('/settings/appearance');
       const altSwitch = page.getByTestId('require-alt-text-switch');
       await expect(altSwitch).toBeVisible({ timeout: 10000 });
       await expect(altSwitch).toHaveAttribute('aria-checked', 'false');

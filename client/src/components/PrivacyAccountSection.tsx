@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { DmPrivacyCard } from '@/components/DmPrivacyCard';
 import { LazySectionBoundary } from '@/components/LazyBoundaries';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
@@ -869,6 +870,8 @@ export function PrivacyAccountSection({
           }
         </p>
       </div>
+
+      <DmPrivacyCard active={active} user={user} onNotify={onNotify} />
 
       {active && (
         <LazySectionBoundary

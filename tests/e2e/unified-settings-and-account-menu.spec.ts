@@ -206,7 +206,7 @@ test.describe
           });
         }
 
-        // 3) 内容与发帖偏好 (/settings/feed)：整合关注流过滤、已隐藏转发账号、语言偏好与无障碍偏好
+        // 3) 内容与发帖偏好 (/settings/feed)：聚焦关注流过滤、已隐藏转发账号、默认发帖策略与语言偏好（不再包含外观与无障碍卡片）
         const feedNav = page.getByTestId('settings-nav-feed');
         await expect(feedNav).toContainText('内容与发帖偏好');
         await feedNav.click();
@@ -217,12 +217,16 @@ test.describe
         await expect(
           page.getByTestId('following-feed-preferences-panel'),
         ).toBeVisible({ timeout: 10_000 });
+        await expect(page.getByTestId('posting-defaults-card')).toBeVisible();
         await expect(
           page.getByTestId('language-preferences-card'),
         ).toBeVisible();
+        await expect(page.getByTestId('display-preferences-card')).toHaveCount(
+          0,
+        );
         await expect(
           page.getByTestId('accessibility-preferences-card'),
-        ).toBeVisible();
+        ).toHaveCount(0);
 
         if (captureScreenshots) {
           await page.screenshot({
@@ -230,6 +234,22 @@ test.describe
             fullPage: true,
           });
         }
+
+        // 3.5) 外观与无障碍 (/settings/appearance)：承接主题切换、展示偏好与无障碍偏好
+        const appearanceNav = page.getByTestId('settings-nav-appearance');
+        await expect(appearanceNav).toContainText('外观与无障碍');
+        await appearanceNav.click();
+        await expect(page).toHaveURL(/\/settings\/appearance$/);
+        await expect(
+          page.getByTestId('settings-section-appearance'),
+        ).toBeVisible({ timeout: 10_000 });
+        await expect(page.getByTestId('appearance-theme-card')).toBeVisible();
+        await expect(
+          page.getByTestId('display-preferences-card'),
+        ).toBeVisible();
+        await expect(
+          page.getByTestId('accessibility-preferences-card'),
+        ).toBeVisible();
 
         // 4) 遍历其余 4 个子路由：notifications / export / lists / scheduled
         for (const section of [
@@ -406,6 +426,176 @@ test.describe
         const logoutBtn = menu.getByRole('menuitem', { name: '退出全部账号' });
         await logoutBtn.focus();
         await expect(logoutBtn).toBeFocused();
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    test('/settings/appearance、/settings/feed 自动保存与 /settings/privacy 私信隐私双向同步正常', async ({
+      browser,
+    }) => {
+      const captureScreenshots = process.env.CAPTURE_SCREENSHOTS === '1';
+      const ctx = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+      });
+      const page = await ctx.newPage();
+
+      try {
+        await loginViaApi(
+          ctx.request,
+          makeEmail('settings-ia-dm'),
+          '设置重构验证者',
+        );
+
+        // 1) /settings/appearance 承接主题、显示与无障碍偏好
+        await page.goto('/settings/appearance', {
+          waitUntil: 'domcontentloaded',
+        });
+        await expect(page.getByTestId('appearance-theme-card')).toBeVisible({
+          timeout: 10_000,
+        });
+        await expect(
+          page.getByTestId('display-preferences-card'),
+        ).toBeVisible();
+        await expect(
+          page.getByTestId('accessibility-preferences-card'),
+        ).toBeVisible();
+        await expect(page.getByTestId('posting-defaults-card')).toHaveCount(0);
+
+        // 切换深色主题并与顶栏同步
+        await page.getByTestId('appearance-theme-mode-dark').click();
+        await expect
+          .poll(() =>
+            page.evaluate(() =>
+              document.documentElement.classList.contains('dark'),
+            ),
+          )
+          .toBe(true);
+        // 切回浅色主题便于截图对比清晰
+        await page.getByTestId('appearance-theme-mode-light').click();
+        await expect
+          .poll(() =>
+            page.evaluate(() =>
+              document.documentElement.classList.contains('dark'),
+            ),
+          )
+          .toBe(false);
+
+        if (captureScreenshots) {
+          await page.screenshot({
+            path: '/tmp/settings-appearance.png',
+            fullPage: false,
+          });
+        }
+
+        // 2) /settings/feed 聚焦内容与发帖偏好，发帖默认与语言偏好自动保存且无手动保存按钮
+        await page.getByTestId('settings-nav-feed').click();
+        await expect(page).toHaveURL(/\/settings\/feed$/);
+        await expect(page.getByTestId('posting-defaults-card')).toBeVisible({
+          timeout: 10_000,
+        });
+        await expect(
+          page.getByTestId('language-preferences-card'),
+        ).toBeVisible();
+        await expect(page.getByTestId('display-preferences-card')).toHaveCount(
+          0,
+        );
+        await expect(
+          page.getByTestId('accessibility-preferences-card'),
+        ).toHaveCount(0);
+        await expect(page.getByTestId('save-posting-defaults-btn')).toHaveCount(
+          0,
+        );
+        await expect(
+          page.getByTestId('save-language-preferences-btn'),
+        ).toHaveCount(0);
+
+        const postingSavePromise = page.waitForResponse(
+          (res) =>
+            res.url().endsWith('/api/users/me/posting-defaults') &&
+            res.request().method() === 'PUT',
+        );
+        await page.getByTestId('default-sensitive-media-switch').click();
+        const postingSaveRes = await postingSavePromise;
+        expect(postingSaveRes.status()).toBe(200);
+        await expect(
+          page.getByTestId('posting-defaults-save-status'),
+        ).toContainText('已自动保存');
+
+        if (captureScreenshots) {
+          await page
+            .getByTestId('posting-defaults-card')
+            .scrollIntoViewIfNeeded();
+          await page.screenshot({
+            path: '/tmp/settings-feed.png',
+            fullPage: false,
+          });
+        }
+
+        // 3) /settings/privacy 内置私信隐私与已读回执，持久化且与 /messages 双向同步
+        await page.getByTestId('settings-nav-privacy').click();
+        await expect(page).toHaveURL(/\/settings\/privacy$/);
+        await expect(page.getByTestId('dm-privacy-card')).toBeVisible({
+          timeout: 10_000,
+        });
+
+        const dmPolicySavePromise = page.waitForResponse(
+          (res) =>
+            res.url().endsWith('/api/messages/privacy') &&
+            res.request().method() === 'PUT',
+        );
+        await page.getByTestId('settings-dm-privacy-option-none').click();
+        expect((await dmPolicySavePromise).status()).toBe(200);
+        await expect(
+          page.getByTestId('settings-dm-privacy-option-none'),
+        ).toHaveAttribute('aria-pressed', 'true');
+
+        const dmReceiptSavePromise = page.waitForResponse(
+          (res) =>
+            res.url().endsWith('/api/messages/privacy') &&
+            res.request().method() === 'PUT',
+        );
+        await page.getByTestId('settings-dm-read-receipts-switch').click();
+        expect((await dmReceiptSavePromise).status()).toBe(200);
+        await expect(
+          page.getByTestId('settings-dm-read-receipts-switch'),
+        ).toHaveAttribute('aria-checked', 'false');
+
+        if (captureScreenshots) {
+          await page.getByTestId('dm-privacy-card').scrollIntoViewIfNeeded();
+          await page.screenshot({
+            path: '/tmp/settings-privacy-dm.png',
+            fullPage: false,
+          });
+        }
+
+        // 前往 /messages 验证私信页弹窗与设置中心一致，并在 /messages 修改后反向同步回 /settings/privacy
+        await page.goto('/messages', { waitUntil: 'domcontentloaded' });
+        const dmPrivacyBtn = page.getByRole('button', { name: '隐私设置' });
+        await expect(dmPrivacyBtn).toBeVisible({
+          timeout: 10_000,
+        });
+        await dmPrivacyBtn.click();
+        await expect(page.getByTestId('dm-privacy-popover')).toBeVisible();
+        await expect(
+          page.getByTestId('dm-privacy-option-none'),
+        ).toHaveAttribute('aria-pressed', 'true');
+
+        const messagesUpdatePromise = page.waitForResponse(
+          (res) =>
+            res.url().endsWith('/api/messages/privacy') &&
+            res.request().method() === 'PUT',
+        );
+        await page.getByTestId('dm-privacy-option-following').click();
+        expect((await messagesUpdatePromise).status()).toBe(200);
+
+        await page.goto('/settings/privacy', { waitUntil: 'domcontentloaded' });
+        await expect(
+          page.getByTestId('settings-dm-privacy-option-following'),
+        ).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+        await expect(
+          page.getByTestId('settings-dm-read-receipts-switch'),
+        ).toHaveAttribute('aria-checked', 'false');
       } finally {
         await ctx.close();
       }

@@ -2377,7 +2377,7 @@ export function SafetyListsDialog({
           <DialogHeader className="min-w-0 flex-1 space-y-1">
             <DialogTitle>隐私与屏蔽</DialogTitle>
             <DialogDescription>
-              管理私密账号与关注审批，以及已拉黑用户、已屏蔽用户、屏蔽词规则、静音对话、已隐藏动态、治理名单与举报记录。
+              管理私密账号与关注审批、私信隐私，以及已拉黑用户、已屏蔽用户、屏蔽词规则、静音对话、已隐藏动态、治理名单与举报记录。
             </DialogDescription>
           </DialogHeader>
         </div>

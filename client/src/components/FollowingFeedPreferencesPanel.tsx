@@ -8,9 +8,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import * as React from 'react';
-import { AccessibilityPreferencesCard } from '@/components/AccessibilityPreferencesCard';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { DisplayPreferencesCard } from '@/components/DisplayPreferencesCard';
 import { LanguagePreferencesCard } from '@/components/LanguagePreferencesCard';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostingDefaultsCard } from '@/components/PostingDefaultsCard';
@@ -18,10 +16,8 @@ import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/Switch';
 import type { ShowToastFn } from '@/components/ui/toast';
-import type { AccessibilityPreferences } from '@/lib/accessibilityPreferences';
 import type { HiddenRepostAccountItem, UserProfile } from '@/lib/api';
 import { ApiError } from '@/lib/apiClient';
-import type { DisplayPreferences } from '@/lib/displayPreferences';
 import type { PostingDefaults } from '@/lib/postingDefaults';
 import { emitSafetySync } from '@/lib/safetySync';
 import {
@@ -80,8 +76,7 @@ export interface FollowingFeedPreferencesPanelProps {
     defaultPostLanguage: PostLanguageCode | null;
   }) => void;
   onPostingDefaultsUpdated?: (defaults: PostingDefaults) => void;
-  onDisplayPreferencesUpdated?: (prefs: DisplayPreferences) => void;
-  onAccessibilityUpdated?: (prefs: AccessibilityPreferences) => void;
+  onPendingAutoSaveChange?: (pending: boolean) => void;
   onOpenUser: (userId: string) => void;
   onToast?: ShowToastFn;
 }
@@ -92,8 +87,7 @@ export function FollowingFeedPreferencesPanel({
   onPreferencesUpdated,
   onLanguagePreferencesUpdated,
   onPostingDefaultsUpdated,
-  onDisplayPreferencesUpdated,
-  onAccessibilityUpdated,
+  onPendingAutoSaveChange,
   onOpenUser,
   onToast,
 }: FollowingFeedPreferencesPanelProps) {
@@ -105,7 +99,27 @@ export function FollowingFeedPreferencesPanel({
   const [savingKey, setSavingKey] = React.useState<FeedPreferenceKey | null>(
     null,
   );
+  const [postingDefaultsPending, setPostingDefaultsPending] =
+    React.useState(false);
+  const [languagePrefsPending, setLanguagePrefsPending] = React.useState(false);
   const [prefError, setPrefError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    onPendingAutoSaveChange?.(
+      savingKey !== null || postingDefaultsPending || languagePrefsPending,
+    );
+  }, [
+    savingKey,
+    postingDefaultsPending,
+    languagePrefsPending,
+    onPendingAutoSaveChange,
+  ]);
+
+  React.useEffect(() => {
+    return () => {
+      onPendingAutoSaveChange?.(false);
+    };
+  }, [onPendingAutoSaveChange]);
 
   const [accounts, setAccounts] = React.useState<HiddenRepostAccountItem[]>([]);
   const [accountsTotal, setAccountsTotal] = React.useState(0);
@@ -367,6 +381,7 @@ export function FollowingFeedPreferencesPanel({
         <PostingDefaultsCard
           user={user}
           onPostingDefaultsUpdated={onPostingDefaultsUpdated}
+          onPendingChange={setPostingDefaultsPending}
           onNotify={(msg, tone = 'info') => onToast?.(msg, tone)}
         />
       </section>
@@ -375,22 +390,7 @@ export function FollowingFeedPreferencesPanel({
         <LanguagePreferencesCard
           user={user}
           onLanguagePreferencesUpdated={onLanguagePreferencesUpdated}
-          onNotify={(msg, tone = 'info') => onToast?.(msg, tone)}
-        />
-      </section>
-
-      <section className="space-y-3">
-        <DisplayPreferencesCard
-          user={user}
-          onDisplayPreferencesUpdated={onDisplayPreferencesUpdated}
-          onNotify={(msg, tone = 'info') => onToast?.(msg, tone)}
-        />
-      </section>
-
-      <section className="space-y-3">
-        <AccessibilityPreferencesCard
-          user={user}
-          onAccessibilityUpdated={onAccessibilityUpdated}
+          onPendingChange={setLanguagePrefsPending}
           onNotify={(msg, tone = 'info') => onToast?.(msg, tone)}
         />
       </section>

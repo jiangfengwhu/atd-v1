@@ -34,6 +34,7 @@ import { updateAccessibilityPreferences } from '@/lib/userApi';
 export interface AccessibilityPreferencesCardProps {
   user: UserProfile | null;
   onAccessibilityUpdated?: (prefs: AccessibilityPreferences) => void;
+  onPendingChange?: (pending: boolean) => void;
   onNotify?: (message: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -156,6 +157,7 @@ const REDUCE_MOTION_TOAST_LABELS: Record<ReduceMotionPreference, string> = {
 export function AccessibilityPreferencesCard({
   user,
   onAccessibilityUpdated,
+  onPendingChange,
   onNotify,
 }: AccessibilityPreferencesCardProps) {
   const syncedPrefs = useAccessibilityPreferences(user);
@@ -180,6 +182,7 @@ export function AccessibilityPreferencesCard({
         }
       },
       onUpdated: onAccessibilityUpdated,
+      onPendingChange,
       onNotify,
       fallbackErrorMessage: '更新无障碍偏好失败，请稍后重试',
     });

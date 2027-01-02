@@ -1,94 +1,82 @@
 import { type PostLanguageCode, SUPPORTED_LANGUAGES } from '@shared/languages';
-import { Check, Globe, Loader2 } from 'lucide-react';
+import { AlertCircle, Check, Globe, Loader2 } from 'lucide-react';
 import * as React from 'react';
 import { Banner } from '@/components/ui/banner';
-import { Button } from '@/components/ui/button';
+import { useOptimisticPreferences } from '@/hooks/useOptimisticPreferences';
 import type { UserProfile } from '@/lib/api';
-import { ApiError } from '@/lib/apiClient';
 import { broadcastLanguagePreferencesUpdated } from '@/lib/languagePreferences';
 import { updateLanguagePreferences } from '@/lib/userApi';
 import { cn } from '@/lib/utils';
 
+interface LanguagePreferencesState {
+  preferredLanguages: PostLanguageCode[];
+  defaultPostLanguage: PostLanguageCode | null;
+}
+
+const LANGUAGE_AUTOSAVE_DEBOUNCE_MS = 250;
+
 export interface LanguagePreferencesCardProps {
   user: UserProfile | null;
-  onLanguagePreferencesUpdated?: (prefs: {
-    preferredLanguages: PostLanguageCode[];
-    defaultPostLanguage: PostLanguageCode | null;
-  }) => void;
+  onLanguagePreferencesUpdated?: (prefs: LanguagePreferencesState) => void;
+  onPendingChange?: (pending: boolean) => void;
   onNotify?: (message: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
 export function LanguagePreferencesCard({
   user,
   onLanguagePreferencesUpdated,
+  onPendingChange,
   onNotify,
 }: LanguagePreferencesCardProps) {
-  const [preferredLanguages, setPreferredLanguages] = React.useState<
-    PostLanguageCode[]
-  >(() => user?.preferredLanguages ?? []);
-  const [defaultPostLanguage, setDefaultPostLanguage] = React.useState<
-    PostLanguageCode | ''
-  >(() => user?.defaultPostLanguage ?? '');
-  const [saving, setSaving] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
+  const syncedPrefs = React.useMemo<LanguagePreferencesState>(
+    () => ({
+      preferredLanguages: user?.preferredLanguages ?? [],
+      defaultPostLanguage: user?.defaultPostLanguage ?? null,
+    }),
+    [user?.preferredLanguages, user?.defaultPostLanguage],
+  );
 
-  const serverPreferredKey = (user?.preferredLanguages ?? []).join(',');
-  const serverDefault = user?.defaultPostLanguage ?? '';
-
-  React.useEffect(() => {
-    setPreferredLanguages(
-      serverPreferredKey
-        ? (serverPreferredKey.split(',') as PostLanguageCode[])
-        : [],
-    );
-    setDefaultPostLanguage(serverDefault);
-    setError(null);
-  }, [serverPreferredKey, serverDefault]);
+  const { prefs, saving, hasPendingChanges, saveStatus, error, commitUpdate } =
+    useOptimisticPreferences<LanguagePreferencesState>({
+      syncedPrefs,
+      debounceMs: LANGUAGE_AUTOSAVE_DEBOUNCE_MS,
+      queueConcurrent: true,
+      notifyOnError: true,
+      save: async (_patch, nextPrefs) => {
+        const res = await updateLanguagePreferences({
+          preferredLanguages: nextPrefs.preferredLanguages,
+          defaultPostLanguage: nextPrefs.defaultPostLanguage,
+        });
+        return {
+          preferredLanguages: res.preferredLanguages,
+          defaultPostLanguage: res.defaultPostLanguage,
+        };
+      },
+      syncCache: (nextPrefs) => {
+        if (user) {
+          broadcastLanguagePreferencesUpdated({
+            userId: user.id,
+            preferredLanguages: nextPrefs.preferredLanguages,
+            defaultPostLanguage: nextPrefs.defaultPostLanguage,
+          });
+        }
+      },
+      onUpdated: onLanguagePreferencesUpdated,
+      onPendingChange,
+      onNotify,
+      fallbackErrorMessage: '保存语言偏好失败，请稍后重试',
+    });
 
   if (!user) return null;
 
-  const currentPreferredKey = preferredLanguages.join(',');
-  const isDirty =
-    currentPreferredKey !== serverPreferredKey ||
-    defaultPostLanguage !== serverDefault;
-
   const togglePreferredLanguage = (code: PostLanguageCode) => {
-    setPreferredLanguages((prev) =>
-      prev.includes(code)
-        ? prev.filter((item) => item !== code)
-        : [...prev, code],
+    const nextLanguages = prefs.preferredLanguages.includes(code)
+      ? prefs.preferredLanguages.filter((item) => item !== code)
+      : [...prefs.preferredLanguages, code];
+    void commitUpdate(
+      { preferredLanguages: nextLanguages },
+      () => '语言偏好设置已保存',
     );
-    setError(null);
-  };
-
-  const handleSave = async () => {
-    if (saving) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const res = await updateLanguagePreferences({
-        preferredLanguages,
-        defaultPostLanguage: defaultPostLanguage || null,
-      });
-      setPreferredLanguages(res.preferredLanguages);
-      setDefaultPostLanguage(res.defaultPostLanguage ?? '');
-      broadcastLanguagePreferencesUpdated({
-        userId: user.id,
-        preferredLanguages: res.preferredLanguages,
-        defaultPostLanguage: res.defaultPostLanguage,
-      });
-      onLanguagePreferencesUpdated?.({
-        preferredLanguages: res.preferredLanguages,
-        defaultPostLanguage: res.defaultPostLanguage,
-      });
-      onNotify?.('语言偏好设置已保存', 'success');
-    } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : '保存语言偏好失败，请稍后重试',
-      );
-    } finally {
-      setSaving(false);
-    }
   };
 
   return (
@@ -96,10 +84,34 @@ export function LanguagePreferencesCard({
       data-testid="language-preferences-card"
       className="space-y-4 rounded-2xl border border-line-subtle bg-surface p-4"
     >
-      <div className="space-y-0.5">
+      <div className="flex items-center justify-between gap-2">
         <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
           内容语言偏好
         </p>
+        <span
+          data-testid="language-preferences-save-status"
+          aria-live="polite"
+          className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted"
+        >
+          {saving || hasPendingChanges ? (
+            <>
+              <Loader2 className="h-3 w-3 animate-spin text-accent-text" />
+              <span>正在保存...</span>
+            </>
+          ) : saveStatus === 'saved' ? (
+            <>
+              <Check className="h-3 w-3 text-success-fg" />
+              <span className="text-success-fg">已自动保存</span>
+            </>
+          ) : saveStatus === 'error' ? (
+            <>
+              <AlertCircle className="h-3 w-3 text-danger-fg" />
+              <span className="text-danger-fg">保存失败，已恢复</span>
+            </>
+          ) : (
+            <span>修改即自动保存</span>
+          )}
+        </span>
       </div>
 
       <div className="flex items-start gap-2.5">
@@ -121,11 +133,16 @@ export function LanguagePreferencesCard({
           <span className="text-xs font-semibold text-ink-primary">
             偏好阅读语言
           </span>
-          {preferredLanguages.length > 0 && (
+          {prefs.preferredLanguages.length > 0 && (
             <button
               type="button"
               data-testid="clear-preferred-languages-btn"
-              onClick={() => setPreferredLanguages([])}
+              onClick={() => {
+                void commitUpdate(
+                  { preferredLanguages: [] },
+                  () => '语言偏好设置已保存',
+                );
+              }}
               className="text-[11px] font-medium text-ink-muted transition-colors hover:text-accent-text"
             >
               清空（显示全部语言）
@@ -134,17 +151,16 @@ export function LanguagePreferencesCard({
         </div>
         <div className="flex flex-wrap gap-1.5">
           {SUPPORTED_LANGUAGES.map((lang) => {
-            const selected = preferredLanguages.includes(lang.code);
+            const selected = prefs.preferredLanguages.includes(lang.code);
             return (
               <button
                 key={lang.code}
                 type="button"
                 aria-pressed={selected}
                 data-testid={`preferred-language-toggle-${lang.code}`}
-                disabled={saving}
                 onClick={() => togglePreferredLanguage(lang.code)}
                 className={cn(
-                  'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-60',
+                  'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
                   selected
                     ? 'border-info-border bg-accent-soft text-accent-text'
                     : 'border-line-subtle bg-surface-subtle text-ink-secondary hover:border-line-strong hover:text-ink-primary',
@@ -171,11 +187,15 @@ export function LanguagePreferencesCard({
         <select
           id="default-post-language-select"
           data-testid="default-post-language-select"
-          value={defaultPostLanguage}
-          disabled={saving}
-          onChange={(e) =>
-            setDefaultPostLanguage(e.target.value as PostLanguageCode | '')
-          }
+          value={prefs.defaultPostLanguage ?? ''}
+          onChange={(e) => {
+            const nextLang = (e.target.value ||
+              null) as PostLanguageCode | null;
+            void commitUpdate(
+              { defaultPostLanguage: nextLang },
+              () => '语言偏好设置已保存',
+            );
+          }}
           className="h-9 w-full rounded-xl border border-line-subtle bg-surface px-3 text-xs text-ink-primary focus:border-accent focus:outline-none disabled:opacity-60"
         >
           <option value="">不设置默认语言（记住上次发帖选择）</option>
@@ -189,23 +209,12 @@ export function LanguagePreferencesCard({
 
       {error && <Banner variant="danger">{error}</Banner>}
 
-      <div className="flex items-center justify-between gap-2 pt-1">
+      <div className="pt-0.5">
         <span className="text-[11px] text-ink-muted">
-          {preferredLanguages.length > 0
-            ? `已选 ${preferredLanguages.length} 种偏好阅读语言`
+          {prefs.preferredLanguages.length > 0
+            ? `已选 ${prefs.preferredLanguages.length} 种偏好阅读语言`
             : '当前展示全部语言的动态'}
         </span>
-        <Button
-          type="button"
-          size="sm"
-          data-testid="save-language-preferences-btn"
-          disabled={saving || !isDirty}
-          onClick={() => void handleSave()}
-          className="h-8 px-3.5 text-xs"
-        >
-          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-          保存语言偏好
-        </Button>
       </div>
     </div>
   );
