@@ -14,6 +14,7 @@ import { extractPostHeadline as sharedExtractPostHeadline } from '../shared/post
 import {
   appendVaryHeader,
   applySeoRewriter,
+  buildCuratedListSeoDocument,
   buildEdgeSeoCacheKey,
   buildEdgeSeoCacheResponse,
   buildHeadTagsHtml,
@@ -11563,6 +11564,989 @@ describe('buildPostSeoDocument relatedPostsResult query plan and tag-driven regr
           singleHtml.indexOf('/posts/post-single-rel-3'),
       );
       assert.equal(singleHtml.includes('/posts/post-single-main'), false);
+    } finally {
+      memDb.close();
+    }
+  });
+});
+
+describe('buildCuratedListSeoDocument recent posts query plan and result regressions', () => {
+  it('EXPLAIN QUERY PLAN drives from user_list_members via sqlite_autoindex_user_list_members_1 and idx_posts_author_id without idx_posts_visibility_created_at, matching plain JOIN results', async () => {
+    const memDb = await openFullMigratedEdgeSeoMemoryDb();
+    try {
+      const baseTs = '2026-07-01T00:00:00.000Z';
+      const insertUser = memDb.prepare(
+        `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, noindex, hide_from_logged_out, is_bot, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      );
+      insertUser.run(
+        'u-list-owner',
+        'list-owner@example.com',
+        '策展人',
+        'seed-owner',
+        'active',
+        0,
+        0,
+        0,
+        baseTs,
+        baseTs,
+      );
+      insertUser.run(
+        'u-member-a',
+        'member-a@example.com',
+        '成员甲',
+        'seed-ma',
+        'active',
+        0,
+        0,
+        0,
+        baseTs,
+        baseTs,
+      );
+      insertUser.run(
+        'u-member-b',
+        'member-b@example.com',
+        '成员乙',
+        'seed-mb',
+        'active',
+        0,
+        0,
+        0,
+        baseTs,
+        baseTs,
+      );
+      insertUser.run(
+        'u-member-private',
+        'member-private@example.com',
+        '私密成员',
+        'seed-mp',
+        'active',
+        1,
+        0,
+        0,
+        baseTs,
+        baseTs,
+      );
+      insertUser.run(
+        'u-member-noindex',
+        'member-noindex@example.com',
+        '禁收录成员',
+        'seed-mn',
+        'active',
+        0,
+        1,
+        0,
+        baseTs,
+        baseTs,
+      );
+      insertUser.run(
+        'u-member-hidden',
+        'member-hidden@example.com',
+        '隐藏成员',
+        'seed-mh',
+        'active',
+        0,
+        0,
+        1,
+        baseTs,
+        baseTs,
+      );
+      insertUser.run(
+        'u-member-suspended',
+        'member-suspended@example.com',
+        '停用成员',
+        'seed-ms',
+        'suspended',
+        0,
+        0,
+        0,
+        baseTs,
+        baseTs,
+      );
+      insertUser.run(
+        'u-outside',
+        'outside@example.com',
+        '非成员作者',
+        'seed-out',
+        'active',
+        0,
+        0,
+        0,
+        baseTs,
+        baseTs,
+      );
+
+      memDb
+        .prepare(
+          `INSERT INTO user_lists (id, owner_id, name, description, visibility, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'public', ?, ?)`,
+        )
+        .run(
+          'list-niche-1',
+          'u-list-owner',
+          '小众精选列表',
+          '用于验证策展列表近期动态连接顺序的小众列表',
+          baseTs,
+          baseTs,
+        );
+
+      const insertMember = memDb.prepare(
+        `INSERT INTO user_list_members (list_id, member_user_id, added_at) VALUES (?, ?, ?)`,
+      );
+      for (const memberId of [
+        'u-member-a',
+        'u-member-b',
+        'u-member-private',
+        'u-member-noindex',
+        'u-member-hidden',
+        'u-member-suspended',
+      ]) {
+        insertMember.run('list-niche-1', memberId, baseTs);
+      }
+
+      const insertPost = memDb.prepare(
+        `INSERT INTO posts (id, author_id, content, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, ?, '[]', ?, ?, ?, ?, ?)`,
+      );
+
+      // 12 eligible public posts from list members (including same-timestamp tie-breaker on p.id DESC)
+      const eligiblePosts: Array<{
+        id: string;
+        authorId: string;
+        createdAt: string;
+      }> = [
+        {
+          id: 'post-list-tie-b',
+          authorId: 'u-member-a',
+          createdAt: '2026-07-02T12:00:00.000Z',
+        },
+        {
+          id: 'post-list-tie-a',
+          authorId: 'u-member-b',
+          createdAt: '2026-07-02T12:00:00.000Z',
+        },
+        {
+          id: 'post-list-03',
+          authorId: 'u-member-a',
+          createdAt: '2026-07-02T11:00:00.000Z',
+        },
+        {
+          id: 'post-list-04',
+          authorId: 'u-member-b',
+          createdAt: '2026-07-02T10:00:00.000Z',
+        },
+        {
+          id: 'post-list-05',
+          authorId: 'u-member-a',
+          createdAt: '2026-07-02T09:00:00.000Z',
+        },
+        {
+          id: 'post-list-06',
+          authorId: 'u-member-b',
+          createdAt: '2026-07-02T08:00:00.000Z',
+        },
+        {
+          id: 'post-list-07',
+          authorId: 'u-member-a',
+          createdAt: '2026-07-02T07:00:00.000Z',
+        },
+        {
+          id: 'post-list-08',
+          authorId: 'u-member-b',
+          createdAt: '2026-07-02T06:00:00.000Z',
+        },
+        {
+          id: 'post-list-09',
+          authorId: 'u-member-a',
+          createdAt: '2026-07-02T05:00:00.000Z',
+        },
+        {
+          id: 'post-list-10',
+          authorId: 'u-member-b',
+          createdAt: '2026-07-02T04:00:00.000Z',
+        },
+        {
+          id: 'post-list-11-cutoff',
+          authorId: 'u-member-a',
+          createdAt: '2026-07-02T03:00:00.000Z',
+        },
+        {
+          id: 'post-list-12-cutoff',
+          authorId: 'u-member-b',
+          createdAt: '2026-07-02T02:00:00.000Z',
+        },
+      ];
+      for (const post of eligiblePosts) {
+        insertPost.run(
+          post.id,
+          post.authorId,
+          `列表成员动态 ${post.id}`,
+          'public',
+          5,
+          1,
+          post.createdAt,
+          post.createdAt,
+        );
+      }
+
+      // Filtered member posts (newer timestamps to confirm they are excluded)
+      insertPost.run(
+        'post-list-unlisted',
+        'u-member-a',
+        '未公开动态',
+        'unlisted',
+        99,
+        10,
+        '2026-07-03T01:00:00.000Z',
+        '2026-07-03T01:00:00.000Z',
+      );
+      insertPost.run(
+        'post-list-private-author',
+        'u-member-private',
+        '私密成员动态',
+        'public',
+        99,
+        10,
+        '2026-07-03T02:00:00.000Z',
+        '2026-07-03T02:00:00.000Z',
+      );
+      insertPost.run(
+        'post-list-noindex-author',
+        'u-member-noindex',
+        '禁收录成员动态',
+        'public',
+        99,
+        10,
+        '2026-07-03T03:00:00.000Z',
+        '2026-07-03T03:00:00.000Z',
+      );
+      insertPost.run(
+        'post-list-hidden-author',
+        'u-member-hidden',
+        '隐藏成员动态',
+        'public',
+        99,
+        10,
+        '2026-07-03T04:00:00.000Z',
+        '2026-07-03T04:00:00.000Z',
+      );
+      insertPost.run(
+        'post-list-suspended-author',
+        'u-member-suspended',
+        '停用成员动态',
+        'public',
+        99,
+        10,
+        '2026-07-03T05:00:00.000Z',
+        '2026-07-03T05:00:00.000Z',
+      );
+
+      // Many unrelated public posts from a non-member author
+      for (let i = 1; i <= 60; i += 1) {
+        const ts = `2026-07-04T00:${String(i % 60).padStart(2, '0')}:00.000Z`;
+        insertPost.run(
+          `post-outside-${i}`,
+          'u-outside',
+          `非成员公开动态 ${i}`,
+          'public',
+          100 + i,
+          5,
+          ts,
+          ts,
+        );
+      }
+
+      const adapter = createRealSqliteD1Adapter(memDb);
+      const doc = await buildCuratedListSeoDocument(
+        adapter.db,
+        'https://dev.example.com',
+        'list-niche-1',
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(doc.status, 200);
+      assert.equal(adapter.getBatchCalls(), 1);
+
+      const recentPostsStmt = adapter.recordedStatements.find(
+        (entry) =>
+          entry.sql.includes('FROM user_list_members ulm') &&
+          entry.sql.includes('posts p'),
+      );
+      assert.ok(recentPostsStmt, 'expected curated list recent posts query');
+
+      const assertCuratedListPlan = (planLines: string[], label: string) => {
+        const planText = planLines.join('\n');
+        const ulmIndex = planLines.findIndex((line) =>
+          line.includes(
+            'SEARCH ulm USING COVERING INDEX sqlite_autoindex_user_list_members_1 (list_id=?)',
+          ),
+        );
+        const uIndex = planLines.findIndex((line) =>
+          line.includes('SEARCH u USING INDEX sqlite_autoindex_users_1 (id=?)'),
+        );
+        const pIndex = planLines.findIndex(
+          (line) =>
+            line.includes(
+              'SEARCH p USING INDEX idx_posts_author_id (author_id=?)',
+            ) ||
+            line.includes(
+              'SEARCH p USING INDEX idx_posts_author_visibility_created_at (author_id=? AND visibility=?)',
+            ),
+        );
+
+        assert.equal(
+          ulmIndex,
+          0,
+          `${label}: expected ulm as outermost driving table via sqlite_autoindex_user_list_members_1, got:\n${planText}`,
+        );
+        assert.ok(
+          uIndex > ulmIndex && pIndex > uIndex,
+          `${label}: expected fixed join order ulm -> u -> p (idx_posts_author_id), got:\n${planText}`,
+        );
+        assert.equal(
+          planText.includes('idx_posts_visibility_created_at'),
+          false,
+          `${label}: must not drive from idx_posts_visibility_created_at, got:\n${planText}`,
+        );
+        assert.equal(
+          planText.includes('idx_posts_visibility_hot'),
+          false,
+          `${label}: must not drive from idx_posts_visibility_hot, got:\n${planText}`,
+        );
+      };
+
+      assertCuratedListPlan(
+        explainSqliteQueryPlan(
+          memDb,
+          recentPostsStmt.sql,
+          recentPostsStmt.params,
+        ),
+        'before ANALYZE',
+      );
+      memDb.exec('ANALYZE');
+      assertCuratedListPlan(
+        explainSqliteQueryPlan(
+          memDb,
+          recentPostsStmt.sql,
+          recentPostsStmt.params,
+        ),
+        'after ANALYZE',
+      );
+
+      // Verify exact equivalence with legacy plain JOIN query
+      const legacySql = recentPostsStmt.sql.replace(/\bCROSS JOIN\b/g, 'JOIN');
+      const newRows = memDb
+        .prepare(recentPostsStmt.sql)
+        .all(...recentPostsStmt.params) as Array<{ id: string }>;
+      const legacyRows = memDb
+        .prepare(legacySql)
+        .all(...recentPostsStmt.params) as Array<{ id: string }>;
+
+      assert.deepEqual(newRows, legacyRows);
+      const expectedTop10Ids = [
+        'post-list-tie-b',
+        'post-list-tie-a',
+        'post-list-03',
+        'post-list-04',
+        'post-list-05',
+        'post-list-06',
+        'post-list-07',
+        'post-list-08',
+        'post-list-09',
+        'post-list-10',
+      ];
+      assert.deepEqual(
+        newRows.map((row) => row.id),
+        expectedTop10Ids,
+      );
+
+      // Verify SSR HTML reflects exact order and excludes cutoff/filtered/outside posts
+      let prevIdx = -1;
+      for (const id of expectedTop10Ids) {
+        const idx = doc.fallbackHtml.indexOf(`/posts/${id}`);
+        assert.ok(idx > prevIdx, `expected /posts/${id} in order in HTML`);
+        prevIdx = idx;
+      }
+      for (const excludedId of [
+        'post-list-11-cutoff',
+        'post-list-12-cutoff',
+        'post-list-unlisted',
+        'post-list-private-author',
+        'post-list-noindex-author',
+        'post-list-hidden-author',
+        'post-list-suspended-author',
+        'post-outside-1',
+      ]) {
+        assert.equal(
+          doc.fallbackHtml.includes(`/posts/${excludedId}`),
+          false,
+          `excluded post ${excludedId} must not appear in curated list HTML`,
+        );
+      }
+    } finally {
+      memDb.close();
+    }
+  });
+
+  it('handles empty curated lists and lists with only hidden or non-public member posts cleanly', async () => {
+    const memDb = await openFullMigratedEdgeSeoMemoryDb();
+    try {
+      const ts = '2026-07-05T00:00:00.000Z';
+      const insertUser = memDb.prepare(
+        `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, noindex, hide_from_logged_out, is_bot, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'active', 0, 0, ?, 0, ?, ?)`,
+      );
+      insertUser.run(
+        'u-empty-owner',
+        'empty-owner@example.com',
+        '空列表创建者',
+        'seed-eo',
+        0,
+        ts,
+        ts,
+      );
+      insertUser.run(
+        'u-hidden-member',
+        'hidden-member@example.com',
+        '隐藏成员',
+        'seed-hm',
+        1,
+        ts,
+        ts,
+      );
+      insertUser.run(
+        'u-unlisted-member',
+        'unlisted-member@example.com',
+        '无公开动态成员',
+        'seed-um',
+        0,
+        ts,
+        ts,
+      );
+
+      const insertList = memDb.prepare(
+        `INSERT INTO user_lists (id, owner_id, name, description, visibility, created_at, updated_at)
+         VALUES (?, 'u-empty-owner', ?, '', 'public', ?, ?)`,
+      );
+      insertList.run('list-empty', '空策展列表', ts, ts);
+      insertList.run('list-no-public', '无公开动态列表', ts, ts);
+
+      memDb
+        .prepare(
+          `INSERT INTO user_list_members (list_id, member_user_id, added_at) VALUES (?, ?, ?)`,
+        )
+        .run('list-no-public', 'u-hidden-member', ts);
+      memDb
+        .prepare(
+          `INSERT INTO user_list_members (list_id, member_user_id, added_at) VALUES (?, ?, ?)`,
+        )
+        .run('list-no-public', 'u-unlisted-member', ts);
+
+      memDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, '[]', ?, 10, 0, ?, ?)`,
+        )
+        .run(
+          'post-hidden-member-pub',
+          'u-hidden-member',
+          '隐藏成员的动态',
+          'public',
+          ts,
+          ts,
+        );
+      memDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, '[]', ?, 10, 0, ?, ?)`,
+        )
+        .run(
+          'post-unlisted-only',
+          'u-unlisted-member',
+          '仅不公开动态',
+          'unlisted',
+          ts,
+          ts,
+        );
+
+      const emptyAdapter = createRealSqliteD1Adapter(memDb);
+      const emptyDoc = await buildCuratedListSeoDocument(
+        emptyAdapter.db,
+        'https://dev.example.com',
+        'list-empty',
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(emptyDoc.status, 200);
+      assert.equal(emptyDoc.fallbackHtml.includes('/posts/'), false);
+
+      const noPublicAdapter = createRealSqliteD1Adapter(memDb);
+      const noPublicDoc = await buildCuratedListSeoDocument(
+        noPublicAdapter.db,
+        'https://dev.example.com',
+        'list-no-public',
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(noPublicDoc.status, 200);
+      assert.equal(noPublicDoc.fallbackHtml.includes('/posts/'), false);
+    } finally {
+      memDb.close();
+    }
+  });
+});
+
+describe('buildTopicSeoDocument hot and latest query plan and result regressions', () => {
+  it('EXPLAIN QUERY PLAN drives sort=hot and sort=latest from post_tags via idx_post_tags_tag_created without idx_posts_visibility_hot or idx_posts_visibility_created_at, preserving exact results, ordering, and pagination', async () => {
+    const memDb = await openFullMigratedEdgeSeoMemoryDb();
+    try {
+      const baseTs = '2026-07-10T00:00:00.000Z';
+      const insertUser = memDb.prepare(
+        `INSERT INTO users (id, email, nickname, avatar_seed, status, noindex, hide_from_logged_out, is_bot, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      );
+      insertUser.run(
+        'u-topic-1',
+        'topic-1@example.com',
+        '话题作者一',
+        'seed-t1',
+        'active',
+        0,
+        0,
+        baseTs,
+        baseTs,
+      );
+      insertUser.run(
+        'u-topic-2',
+        'topic-2@example.com',
+        '话题作者二',
+        'seed-t2',
+        'active',
+        0,
+        0,
+        baseTs,
+        baseTs,
+      );
+      insertUser.run(
+        'u-topic-suspended',
+        'topic-suspended@example.com',
+        '停用作者',
+        'seed-ts',
+        'suspended',
+        0,
+        0,
+        baseTs,
+        baseTs,
+      );
+      insertUser.run(
+        'u-topic-noindex',
+        'topic-noindex@example.com',
+        '禁收录作者',
+        'seed-tn',
+        'active',
+        1,
+        0,
+        baseTs,
+        baseTs,
+      );
+      insertUser.run(
+        'u-topic-hidden',
+        'topic-hidden@example.com',
+        '隐藏作者',
+        'seed-th',
+        'active',
+        0,
+        1,
+        baseTs,
+        baseTs,
+      );
+
+      const insertPost = memDb.prepare(
+        `INSERT INTO posts (id, author_id, content, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const insertPostTag = memDb.prepare(
+        `INSERT INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)`,
+      );
+
+      const targetTag = '小众话题';
+      // FEED_PAGE_SIZE + 3 eligible public posts in targetTag -> 2 pages (FEED_PAGE_SIZE + 3)
+      // Includes tie-breakers for hot (likes, comments, created_at, post_id ASC)
+      // and latest (post_created_at DESC, post_id ASC)
+      const bulkCount = FEED_PAGE_SIZE - 2;
+      const topicPosts: Array<{
+        id: string;
+        authorId: string;
+        likes: number;
+        comments: number;
+        createdAt: string;
+      }> = [
+        {
+          id: 'post-topic-hot-01',
+          authorId: 'u-topic-1',
+          likes: 50,
+          comments: 10,
+          createdAt: '2026-07-10T10:00:00.000Z',
+        },
+        {
+          id: 'post-topic-hot-02-more-comments',
+          authorId: 'u-topic-2',
+          likes: 40,
+          comments: 8,
+          createdAt: '2026-07-10T09:00:00.000Z',
+        },
+        {
+          id: 'post-topic-hot-03-newer',
+          authorId: 'u-topic-1',
+          likes: 40,
+          comments: 5,
+          createdAt: '2026-07-10T12:00:00.000Z',
+        },
+        {
+          id: 'post-topic-hot-04-tie-a',
+          authorId: 'u-topic-2',
+          likes: 40,
+          comments: 5,
+          createdAt: '2026-07-10T11:00:00.000Z',
+        },
+        {
+          id: 'post-topic-hot-04-tie-b',
+          authorId: 'u-topic-1',
+          likes: 40,
+          comments: 5,
+          createdAt: '2026-07-10T11:00:00.000Z',
+        },
+      ];
+      for (let i = 1; i <= bulkCount; i += 1) {
+        const idx = String(i).padStart(2, '0');
+        topicPosts.push({
+          id: `post-topic-bulk-${idx}`,
+          authorId: i % 2 === 0 ? 'u-topic-2' : 'u-topic-1',
+          likes: 35 - i,
+          comments: i % 3,
+          createdAt: `2026-07-10T08:${String(55 - i).padStart(2, '0')}:00.000Z`,
+        });
+      }
+
+      for (const post of topicPosts) {
+        insertPost.run(
+          post.id,
+          post.authorId,
+          `话题内容 ${post.id}`,
+          JSON.stringify([targetTag]),
+          'public',
+          post.likes,
+          post.comments,
+          post.createdAt,
+          post.createdAt,
+        );
+        insertPostTag.run(post.id, targetTag, post.createdAt);
+      }
+
+      // Filtered posts in targetTag (high likes & newest timestamps)
+      const filteredTopicPosts = [
+        {
+          id: 'post-topic-unlisted',
+          authorId: 'u-topic-1',
+          visibility: 'unlisted',
+        },
+        {
+          id: 'post-topic-suspended',
+          authorId: 'u-topic-suspended',
+          visibility: 'public',
+        },
+        {
+          id: 'post-topic-noindex',
+          authorId: 'u-topic-noindex',
+          visibility: 'public',
+        },
+        {
+          id: 'post-topic-hidden',
+          authorId: 'u-topic-hidden',
+          visibility: 'public',
+        },
+      ];
+      for (const post of filteredTopicPosts) {
+        const ts = '2026-07-11T00:00:00.000Z';
+        insertPost.run(
+          post.id,
+          post.authorId,
+          `过滤话题内容 ${post.id}`,
+          JSON.stringify([targetTag]),
+          post.visibility,
+          999,
+          99,
+          ts,
+          ts,
+        );
+        insertPostTag.run(post.id, targetTag, ts);
+      }
+
+      // Many unrelated hot public posts in another topic
+      for (let i = 1; i <= 80; i += 1) {
+        const ts = `2026-07-12T00:${String(i % 60).padStart(2, '0')}:00.000Z`;
+        const id = `post-noise-${String(i).padStart(3, '0')}`;
+        insertPost.run(
+          id,
+          'u-topic-1',
+          `无关热门动态 ${i}`,
+          JSON.stringify(['热门噪音']),
+          'public',
+          500 + i,
+          50,
+          ts,
+          ts,
+        );
+        insertPostTag.run(id, '热门噪音', ts);
+      }
+
+      const assertTopicMainPlan = (
+        planLines: string[],
+        sort: 'hot' | 'latest',
+        label: string,
+      ) => {
+        const planText = planLines.join('\n');
+        const ptIndex = planLines.findIndex((line) =>
+          line.includes(
+            'SEARCH pt USING COVERING INDEX idx_post_tags_tag_created (tag=?)',
+          ),
+        );
+        const pIndex = planLines.findIndex((line) =>
+          line.includes('SEARCH p USING INDEX sqlite_autoindex_posts_1 (id=?)'),
+        );
+        const uIndex = planLines.findIndex((line) =>
+          line.includes('SEARCH u USING INDEX sqlite_autoindex_users_1 (id=?)'),
+        );
+
+        assert.equal(
+          ptIndex,
+          0,
+          `${label} (${sort}): expected pt as outermost driving table via idx_post_tags_tag_created, got:\n${planText}`,
+        );
+        assert.ok(
+          pIndex > ptIndex && uIndex > pIndex,
+          `${label} (${sort}): expected fixed join order pt -> p -> u, got:\n${planText}`,
+        );
+        assert.equal(
+          planText.includes('idx_posts_visibility_hot'),
+          false,
+          `${label} (${sort}): must not drive from idx_posts_visibility_hot, got:\n${planText}`,
+        );
+        assert.equal(
+          planText.includes('idx_posts_visibility_created_at'),
+          false,
+          `${label} (${sort}): must not drive from idx_posts_visibility_created_at, got:\n${planText}`,
+        );
+        if (sort === 'latest') {
+          assert.equal(
+            planText.includes('USE TEMP B-TREE FOR ORDER BY'),
+            false,
+            `${label} (latest): must keep optimal index order without temp B-tree, got:\n${planText}`,
+          );
+        }
+      };
+
+      const runTopicCheck = async (sort: 'hot' | 'latest', page: number) => {
+        const adapter = createRealSqliteD1Adapter(memDb);
+        const params = new URLSearchParams();
+        if (sort === 'hot') {
+          params.set('sort', 'hot');
+        }
+        if (page > 1) {
+          params.set('page', String(page));
+        }
+        const doc = await buildTopicSeoDocument(
+          adapter.db,
+          'https://dev.example.com',
+          targetTag,
+          params,
+          { visitorMode: 'crawler' },
+        );
+        assert.equal(doc.status, 200);
+        assert.equal(adapter.getBatchCalls(), 1);
+
+        const mainPostsStmt = adapter.recordedStatements.find(
+          (entry) =>
+            entry.sql.includes('FROM post_tags pt') &&
+            entry.sql.includes('LIMIT ? OFFSET ?'),
+        );
+        assert.ok(
+          mainPostsStmt,
+          `expected topic main posts query for ${sort} page ${page}`,
+        );
+
+        const newRows = memDb
+          .prepare(mainPostsStmt.sql)
+          .all(...mainPostsStmt.params) as Array<{ id: string }>;
+        const legacySql = mainPostsStmt.sql.replace(/\bCROSS JOIN\b/g, 'JOIN');
+        const legacyRows = memDb
+          .prepare(legacySql)
+          .all(...mainPostsStmt.params) as Array<{ id: string }>;
+
+        assert.deepEqual(
+          newRows,
+          legacyRows,
+          `expected identical results to plain JOIN for ${sort} page ${page}`,
+        );
+
+        return { doc, mainPostsStmt, rows: newRows };
+      };
+
+      // Check plans before ANALYZE
+      const hotPage1 = await runTopicCheck('hot', 1);
+      const hotPage2 = await runTopicCheck('hot', 2);
+      const latestPage1 = await runTopicCheck('latest', 1);
+      const latestPage2 = await runTopicCheck('latest', 2);
+
+      assertTopicMainPlan(
+        explainSqliteQueryPlan(
+          memDb,
+          hotPage1.mainPostsStmt.sql,
+          hotPage1.mainPostsStmt.params,
+        ),
+        'hot',
+        'before ANALYZE',
+      );
+      assertTopicMainPlan(
+        explainSqliteQueryPlan(
+          memDb,
+          latestPage1.mainPostsStmt.sql,
+          latestPage1.mainPostsStmt.params,
+        ),
+        'latest',
+        'before ANALYZE',
+      );
+
+      // Check plans after ANALYZE
+      memDb.exec('ANALYZE');
+      assertTopicMainPlan(
+        explainSqliteQueryPlan(
+          memDb,
+          hotPage1.mainPostsStmt.sql,
+          hotPage1.mainPostsStmt.params,
+        ),
+        'hot',
+        'after ANALYZE',
+      );
+      assertTopicMainPlan(
+        explainSqliteQueryPlan(
+          memDb,
+          latestPage1.mainPostsStmt.sql,
+          latestPage1.mainPostsStmt.params,
+        ),
+        'latest',
+        'after ANALYZE',
+      );
+
+      // Verify exact pagination counts and ordering
+      assert.equal(hotPage1.rows.length, FEED_PAGE_SIZE);
+      assert.equal(hotPage2.rows.length, 3);
+      assert.deepEqual(
+        hotPage1.rows.slice(0, 5).map((row) => row.id),
+        [
+          'post-topic-hot-01',
+          'post-topic-hot-02-more-comments',
+          'post-topic-hot-03-newer',
+          'post-topic-hot-04-tie-a',
+          'post-topic-hot-04-tie-b',
+        ],
+      );
+      const expectedPage2Ids = [
+        `post-topic-bulk-${String(bulkCount - 2).padStart(2, '0')}`,
+        `post-topic-bulk-${String(bulkCount - 1).padStart(2, '0')}`,
+        `post-topic-bulk-${String(bulkCount).padStart(2, '0')}`,
+      ];
+      assert.deepEqual(
+        hotPage2.rows.map((row) => row.id),
+        expectedPage2Ids,
+      );
+
+      assert.equal(latestPage1.rows.length, FEED_PAGE_SIZE);
+      assert.equal(latestPage2.rows.length, 3);
+      assert.deepEqual(
+        latestPage1.rows.slice(0, 5).map((row) => row.id),
+        [
+          'post-topic-hot-03-newer',
+          'post-topic-hot-04-tie-a',
+          'post-topic-hot-04-tie-b',
+          'post-topic-hot-01',
+          'post-topic-hot-02-more-comments',
+        ],
+      );
+      assert.deepEqual(
+        latestPage2.rows.map((row) => row.id),
+        expectedPage2Ids,
+      );
+
+      // Verify SSR HTML order and exclusions for hot page 1
+      let prevIdx = -1;
+      for (const id of [
+        'post-topic-hot-01',
+        'post-topic-hot-02-more-comments',
+        'post-topic-hot-03-newer',
+        'post-topic-hot-04-tie-a',
+        'post-topic-hot-04-tie-b',
+      ]) {
+        const idx = hotPage1.doc.fallbackHtml.indexOf(`/posts/${id}`);
+        assert.ok(idx > prevIdx, `expected /posts/${id} in order in hot HTML`);
+        prevIdx = idx;
+      }
+      for (const excludedId of [
+        'post-topic-unlisted',
+        'post-topic-suspended',
+        'post-topic-noindex',
+        'post-topic-hidden',
+        'post-noise-001',
+      ]) {
+        assert.equal(
+          hotPage1.doc.fallbackHtml.includes(`/posts/${excludedId}`),
+          false,
+          `excluded post ${excludedId} must not appear in topic HTML`,
+        );
+      }
+    } finally {
+      memDb.close();
+    }
+  });
+
+  it('returns 404 SEO document when a topic has no public indexable posts', async () => {
+    const memDb = await openFullMigratedEdgeSeoMemoryDb();
+    try {
+      const ts = '2026-07-15T00:00:00.000Z';
+      memDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, status, noindex, hide_from_logged_out, is_bot, created_at, updated_at)
+           VALUES ('u-only-hidden', 'only-hidden@example.com', '隐藏用户', 'seed-oh', 'active', 1, 0, 0, ?, ?)`,
+        )
+        .run(ts, ts);
+      memDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES ('post-only-hidden', 'u-only-hidden', '不可索引话题帖', '["空话题"]', 'public', 10, 0, ?, ?)`,
+        )
+        .run(ts, ts);
+      memDb
+        .prepare(
+          `INSERT INTO post_tags (post_id, tag, post_created_at) VALUES ('post-only-hidden', '空话题', ?)`,
+        )
+        .run(ts);
+
+      const hotAdapter = createRealSqliteD1Adapter(memDb);
+      const hotDoc = await buildTopicSeoDocument(
+        hotAdapter.db,
+        'https://dev.example.com',
+        '空话题',
+        new URLSearchParams('sort=hot'),
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(hotDoc.status, 404);
+
+      const latestAdapter = createRealSqliteD1Adapter(memDb);
+      const latestDoc = await buildTopicSeoDocument(
+        latestAdapter.db,
+        'https://dev.example.com',
+        '空话题',
+        new URLSearchParams(),
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(latestDoc.status, 404);
     } finally {
       memDb.close();
     }

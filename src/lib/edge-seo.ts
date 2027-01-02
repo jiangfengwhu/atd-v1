@@ -3393,12 +3393,12 @@ export async function buildCuratedListSeoDocument(
           `SELECT p.id, p.author_id, p.content, p.likes_count, p.comments_count, p.created_at,
                   u.nickname AS author_nickname
            FROM user_list_members ulm
-           JOIN users u ON u.id = ulm.member_user_id
+           CROSS JOIN users u ON u.id = ulm.member_user_id
              AND u.status = 'active'
              AND u.is_private = 0
              AND u.noindex = 0
              AND u.hide_from_logged_out = 0
-           JOIN posts p ON p.author_id = u.id AND p.visibility = 'public'
+           CROSS JOIN posts p ON p.author_id = u.id AND p.visibility = 'public'
            WHERE ulm.list_id = ?
            ORDER BY p.created_at DESC, p.id DESC
            LIMIT 10`,
@@ -3652,8 +3652,8 @@ export async function buildTopicSeoDocument(
                 p.likes_count, p.comments_count, p.created_at,
                 u.nickname AS author_nickname
          FROM post_tags pt
-         JOIN posts p ON p.id = pt.post_id
-         JOIN users u ON u.id = p.author_id
+         CROSS JOIN posts p ON p.id = pt.post_id
+         CROSS JOIN users u ON u.id = p.author_id
          WHERE pt.tag = ?
            AND p.visibility = 'public'
            AND u.status = 'active'
