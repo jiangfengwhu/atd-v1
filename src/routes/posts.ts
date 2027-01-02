@@ -9871,11 +9871,11 @@ postRoutes.delete('/:id/comments/:commentId/replies/:replyId', async (c) => {
   });
 });
 
-async function resolveAccessibleThreadRoot(
+async function resolveAccessiblePost(
   c: Context<AppEnv>,
   postId: string,
   viewerId: string,
-): Promise<{ rootPostId: string } | null> {
+): Promise<{ id: string; authorId: string; rootPostId: string } | null> {
   const post = await c.env.DB.prepare(
     `SELECT id, author_id, visibility, thread_root_id
      FROM posts
@@ -9911,139 +9911,72 @@ async function resolveAccessibleThreadRoot(
     }
   }
 
-  return { rootPostId: post.thread_root_id ?? post.id };
+  return {
+    id: post.id,
+    authorId: post.author_id,
+    rootPostId: post.thread_root_id ?? post.id,
+  };
 }
 
-postRoutes.post('/:id/mute-thread', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录' }, 401);
-  }
-
-  const postId = c.req.param('id');
-  const resolved = await resolveAccessibleThreadRoot(c, postId, user.id);
-  if (!resolved) {
-    return c.json({ error: '帖子不存在或无权访问' }, 404);
-  }
-
-  const nowIso = new Date().toISOString();
-  await c.env.DB.prepare(
-    `INSERT OR IGNORE INTO user_muted_threads (user_id, root_post_id, created_at)
-     VALUES (?, ?, ?)`,
-  )
-    .bind(user.id, resolved.rootPostId, nowIso)
-    .run();
-
-  const unreadByType = await getNotificationsUnreadByType(c.env.DB, user.id, {
-    nowIso,
-  });
-  const unreadCount = sumUnreadByType(unreadByType);
-
-  runInBackground(
-    c,
-    () =>
-      pushUserEvent(c.env, user.id, {
-        type: 'notification:read',
-        unreadCount,
-        unreadByType,
-      }),
-    'thread-mute-notification-sync',
-  );
-
-  return c.json({
-    ok: true,
-    rootPostId: resolved.rootPostId,
-    isThreadMuted: true,
-    unreadCount,
-    unreadByType,
-  });
-});
-
-postRoutes.delete('/:id/mute-thread', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ error: '请先登录' }, 401);
-  }
-
-  const postId = c.req.param('id');
-  const resolved = await resolveAccessibleThreadRoot(c, postId, user.id);
-  if (!resolved) {
-    return c.json({ error: '帖子不存在或无权访问' }, 404);
-  }
-
-  await c.env.DB.prepare(
-    'DELETE FROM user_muted_threads WHERE user_id = ? AND root_post_id = ?',
-  )
-    .bind(user.id, resolved.rootPostId)
-    .run();
-
-  const nowIso = new Date().toISOString();
-  const unreadByType = await getNotificationsUnreadByType(c.env.DB, user.id, {
-    nowIso,
-  });
-  const unreadCount = sumUnreadByType(unreadByType);
-
-  runInBackground(
-    c,
-    () =>
-      pushUserEvent(c.env, user.id, {
-        type: 'notification:read',
-        unreadCount,
-        unreadByType,
-      }),
-    'thread-unmute-notification-sync',
-  );
-
-  return c.json({
-    ok: true,
-    rootPostId: resolved.rootPostId,
-    isThreadMuted: false,
-    unreadCount,
-    unreadByType,
-  });
-});
-
-async function resolveAccessiblePostForHide(
+async function handleThreadMuteToggle(
   c: Context<AppEnv>,
-  postId: string,
-  viewerId: string,
-): Promise<{ id: string; authorId: string } | null> {
-  const post = await c.env.DB.prepare(
-    `SELECT id, author_id, visibility
-     FROM posts
-     WHERE id = ?
-     LIMIT 1`,
-  )
-    .bind(postId)
-    .first<{
-      id: string;
-      author_id: string;
-      visibility: string | null;
-    }>();
-
-  if (!post) {
-    return null;
+  muted: boolean,
+): Promise<Response> {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
   }
 
-  if (post.author_id !== viewerId) {
-    const blocked = await hasBlockBetween(c.env.DB, viewerId, post.author_id);
-    if (blocked) {
-      return null;
-    }
-    const visibility = normalizePostVisibility(post.visibility);
-    const canView = await checkPostViewAccess(c.env.DB, {
-      postId: post.id,
-      postAuthorId: post.author_id,
-      visibility,
-      viewerId,
-    });
-    if (!canView) {
-      return null;
-    }
+  const postId = c.req.param('id') ?? '';
+  const resolved = await resolveAccessiblePost(c, postId, user.id);
+  if (!resolved) {
+    return c.json({ error: '帖子不存在或无权访问' }, 404);
   }
 
-  return { id: post.id, authorId: post.author_id };
+  const nowIso = new Date().toISOString();
+  if (muted) {
+    await c.env.DB.prepare(
+      `INSERT OR IGNORE INTO user_muted_threads (user_id, root_post_id, created_at)
+       VALUES (?, ?, ?)`,
+    )
+      .bind(user.id, resolved.rootPostId, nowIso)
+      .run();
+  } else {
+    await c.env.DB.prepare(
+      'DELETE FROM user_muted_threads WHERE user_id = ? AND root_post_id = ?',
+    )
+      .bind(user.id, resolved.rootPostId)
+      .run();
+  }
+
+  const unreadByType = await getNotificationsUnreadByType(c.env.DB, user.id, {
+    nowIso,
+  });
+  const unreadCount = sumUnreadByType(unreadByType);
+
+  runInBackground(
+    c,
+    () =>
+      pushUserEvent(c.env, user.id, {
+        type: 'notification:read',
+        unreadCount,
+        unreadByType,
+      }),
+    muted ? 'thread-mute-notification-sync' : 'thread-unmute-notification-sync',
+  );
+
+  return c.json({
+    ok: true,
+    rootPostId: resolved.rootPostId,
+    isThreadMuted: muted,
+    unreadCount,
+    unreadByType,
+  });
 }
+
+postRoutes.post('/:id/mute-thread', (c) => handleThreadMuteToggle(c, true));
+
+postRoutes.delete('/:id/mute-thread', (c) => handleThreadMuteToggle(c, false));
 
 postRoutes.post('/:id/hide', async (c) => {
   const user = await getSessionUser(c);
@@ -10052,7 +9985,7 @@ postRoutes.post('/:id/hide', async (c) => {
   }
 
   const postId = c.req.param('id');
-  const resolved = await resolveAccessiblePostForHide(c, postId, user.id);
+  const resolved = await resolveAccessiblePost(c, postId, user.id);
   if (!resolved) {
     return c.json({ error: '帖子不存在或无权访问' }, 404);
   }
@@ -10083,7 +10016,7 @@ postRoutes.delete('/:id/hide', async (c) => {
   }
 
   const postId = c.req.param('id');
-  const resolved = await resolveAccessiblePostForHide(c, postId, user.id);
+  const resolved = await resolveAccessiblePost(c, postId, user.id);
   if (!resolved) {
     return c.json({ error: '帖子不存在或无权访问' }, 404);
   }
