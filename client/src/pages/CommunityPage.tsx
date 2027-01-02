@@ -198,6 +198,7 @@ import {
   hasNewerItemsAboveMarker,
   mergeAnchorContextIntoFeed,
   READING_MARKER_SCROLL_UNLOCK_THRESHOLD_PX,
+  ReadingMarkerIntersectionController,
   ReadingMarkerTracker,
   resolveReadingMarkerDivider,
 } from '@/lib/readingMarkers';
@@ -2182,58 +2183,63 @@ export function CommunityPage() {
     armHomeMarkerTracker,
   ]);
 
+  const homePostByIdRef = React.useRef<Map<string, PostItem>>(new Map());
+  const observedHomePostsRef = React.useRef<PostItem[]>(observedHomePosts);
+  observedHomePostsRef.current = observedHomePosts;
+  const homeReadingObserverRef =
+    React.useRef<ReadingMarkerIntersectionController<PostItem> | null>(null);
+  const isHomeAnchorContext = homeAnchorContext !== null;
+
   // Observe visible posts on home timeline (both regular feed and anchor context once armed)
+  // Lifecycle only resets on activation, arming, loading, or anchor-context transitions.
   React.useEffect(() => {
+    void isHomeAnchorContext;
     if (
       !isHomeReadingMarkerActive ||
       !homeMarkerArmed ||
       loading ||
-      observedHomePosts.length === 0 ||
       typeof IntersectionObserver === 'undefined'
     ) {
       return;
     }
 
-    const container = mainRef.current;
-    const tracker = homeMarkerTrackerRef.current;
-    if (!container || !tracker) return;
-
-    const postById = new Map<string, PostItem>();
-    for (const post of observedHomePosts) {
-      postById.set(post.id, post);
+    const latestPosts = observedHomePostsRef.current;
+    const nextPostById = new Map<string, PostItem>();
+    for (const post of latestPosts) {
+      nextPostById.set(post.id, post);
     }
+    homePostByIdRef.current = nextPostById;
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          const postId = (entry.target as HTMLElement).getAttribute(
-            'data-post-id',
-          );
-          if (!postId) continue;
-          const post = postById.get(postId);
-          if (!post) continue;
-          tracker.observe({
-            lastReadId: post.id,
-            lastReadAt: post.createdAt,
-          });
-        }
-      },
-      {
-        root: null,
-        threshold: 0.35,
-      },
-    );
-
-    const cardNodes = container.querySelectorAll('[data-post-id]');
-    for (const node of cardNodes) {
-      observer.observe(node);
-    }
+    const controller = new ReadingMarkerIntersectionController<PostItem>({
+      itemIdAttribute: 'data-post-id',
+      getTracker: () => homeMarkerTrackerRef.current,
+      getItemById: (id) => homePostByIdRef.current.get(id),
+    });
+    homeReadingObserverRef.current = controller;
+    controller.connect(mainRef.current, latestPosts);
 
     return () => {
-      observer.disconnect();
+      controller.disconnect();
+      if (homeReadingObserverRef.current === controller) {
+        homeReadingObserverRef.current = null;
+      }
     };
-  }, [isHomeReadingMarkerActive, homeMarkerArmed, loading, observedHomePosts]);
+  }, [
+    isHomeReadingMarkerActive,
+    homeMarkerArmed,
+    loading,
+    isHomeAnchorContext,
+  ]);
+
+  // Incrementally sync observed DOM nodes without rebuilding the observer on single-post updates
+  React.useEffect(() => {
+    const nextPostById = new Map<string, PostItem>();
+    for (const post of observedHomePosts) {
+      nextPostById.set(post.id, post);
+    }
+    homePostByIdRef.current = nextPostById;
+    homeReadingObserverRef.current?.sync(mainRef.current, observedHomePosts);
+  }, [observedHomePosts]);
 
   const homeMarkerResolution = React.useMemo(() => {
     if (!isHomeReadingMarkerActive || homeAnchorContext) {
