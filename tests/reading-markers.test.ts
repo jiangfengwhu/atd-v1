@@ -357,6 +357,10 @@ describe('Reading markers API (/api/markers) and posts anchor-context', () => {
     assert.equal(ctx.resolvedAnchorId, targetAnchorId);
     assert.equal(ctx.hasNewer, true);
     assert.equal(ctx.newerCount, 7);
+    assert.equal(
+      (ctx as { remainingNewerCount?: number }).remainingNewerCount,
+      5,
+    );
     // Expected order DESC: post_06, post_05, post_04 (anchor), post_03, post_02, post_01
     assert.deepEqual(
       ctx.posts.map((p) => p.id),
@@ -369,6 +373,79 @@ describe('Reading markers API (/api/markers) and posts anchor-context', () => {
         createdPostIds[1],
       ],
     );
+
+    // Bidirectional cursor pagination: upward (direction=newer) from top of anchor window (post_06)
+    const newerPage1Res = await requestApi(
+      `/api/posts/anchor-context?direction=newer&cursorId=${encodeURIComponent(createdPostIds[6])}&cursorAt=${encodeURIComponent('2099-01-01T12:06:00.000Z')}&sort=latest&limit=3`,
+      { userToken: userAToken },
+    );
+    assert.equal(newerPage1Res.status, 200);
+    const newerPage1 = (await newerPage1Res.json()) as typeof ctx & {
+      remainingNewerCount?: number;
+    };
+    assert.deepEqual(
+      newerPage1.posts.map((p) => p.id),
+      [createdPostIds[9], createdPostIds[8], createdPostIds[7]],
+    );
+    assert.equal(newerPage1.hasNewer, true);
+    assert.equal(newerPage1.newerCount, 2);
+    assert.equal(newerPage1.remainingNewerCount, 2);
+
+    const newerPage2Res = await requestApi(
+      `/api/posts/anchor-context?direction=newer&cursorId=${encodeURIComponent(createdPostIds[9])}&cursorAt=${encodeURIComponent('2099-01-01T12:09:00.000Z')}&sort=latest&limit=3`,
+      { userToken: userAToken },
+    );
+    assert.equal(newerPage2Res.status, 200);
+    const newerPage2 = (await newerPage2Res.json()) as typeof ctx & {
+      remainingNewerCount?: number;
+    };
+    assert.deepEqual(
+      newerPage2.posts.map((p) => p.id),
+      [createdPostIds[11], createdPostIds[10]],
+    );
+    assert.equal(newerPage2.hasNewer, false);
+    assert.equal(newerPage2.newerCount, 0);
+    assert.equal(newerPage2.remainingNewerCount, 0);
+
+    // Bidirectional cursor pagination: downward (direction=older) from post_03
+    const olderPage1Res = await requestApi(
+      `/api/posts/anchor-context?direction=older&cursorId=${encodeURIComponent(createdPostIds[3])}&cursorAt=${encodeURIComponent('2099-01-01T12:03:00.000Z')}&sort=latest&limit=2`,
+      { userToken: userAToken },
+    );
+    assert.equal(olderPage1Res.status, 200);
+    const olderPage1 = (await olderPage1Res.json()) as typeof ctx;
+    assert.deepEqual(
+      olderPage1.posts.map((p) => p.id),
+      [createdPostIds[2], createdPostIds[1]],
+    );
+    assert.equal(olderPage1.hasOlder, true);
+
+    const olderPage2Res = await requestApi(
+      `/api/posts/anchor-context?direction=older&cursorId=${encodeURIComponent(createdPostIds[1])}&cursorAt=${encodeURIComponent('2099-01-01T12:01:00.000Z')}&sort=latest&limit=2`,
+      { userToken: userAToken },
+    );
+    assert.equal(olderPage2Res.status, 200);
+    const olderPage2 = (await olderPage2Res.json()) as typeof ctx;
+    assert.equal(olderPage2.posts[0]?.id, createdPostIds[0]);
+
+    // Validation on invalid directional params
+    const badDirectionRes = await requestApi(
+      '/api/posts/anchor-context?direction=sideways&cursorAt=2099-01-01T12:00:00.000Z',
+      { userToken: userAToken },
+    );
+    assert.equal(badDirectionRes.status, 400);
+
+    const missingCursorAtRes = await requestApi(
+      '/api/posts/anchor-context?direction=newer&limit=5',
+      { userToken: userAToken },
+    );
+    assert.equal(missingCursorAtRes.status, 400);
+
+    const badLimitRes = await requestApi(
+      '/api/posts/anchor-context?direction=older&cursorAt=2099-01-01T12:00:00.000Z&limit=99',
+      { userToken: userAToken },
+    );
+    assert.equal(badLimitRes.status, 400);
 
     // Deleted/missing anchor falls back to closest post at or before anchorAt
     const deletedCtxRes = await requestApi(
