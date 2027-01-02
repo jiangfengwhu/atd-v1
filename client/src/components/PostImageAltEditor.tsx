@@ -1,4 +1,5 @@
 import { AlertCircle } from 'lucide-react';
+import * as React from 'react';
 import { Textarea } from '@/components/ui/input';
 import { MAX_IMAGE_ALT_LENGTH } from '@/lib/mediaUploadQueue';
 import { cn } from '@/lib/utils';
@@ -11,6 +12,7 @@ export interface PostImageAltEditorProps {
   onDone: () => void;
   disabled?: boolean;
   required?: boolean;
+  autoFocus?: boolean;
   errorMessage?: string | null;
   editorTestId?: string;
   charCountTestId?: string;
@@ -27,6 +29,7 @@ export function PostImageAltEditor({
   onDone,
   disabled = false,
   required = false,
+  autoFocus = true,
   errorMessage = null,
   editorTestId,
   charCountTestId,
@@ -34,7 +37,25 @@ export function PostImageAltEditor({
   clearButtonTestId,
   doneButtonTestId,
 }: PostImageAltEditorProps) {
+  const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const hasError = Boolean(errorMessage);
+
+  React.useEffect(() => {
+    void inputId;
+    void errorMessage;
+    if (!autoFocus || disabled) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [autoFocus, disabled, inputId, errorMessage]);
+
   return (
     <div
       data-testid={editorTestId}
@@ -63,6 +84,7 @@ export function PostImageAltEditor({
         </span>
       </div>
       <Textarea
+        ref={textareaRef}
         id={inputId}
         data-testid={textareaTestId}
         value={value}

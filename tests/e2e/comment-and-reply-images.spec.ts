@@ -178,22 +178,33 @@ test.describe('Comment and reply multi-image attachments and require_alt_text', 
       page.locator('[data-testid^="reply-images-"]').first(),
     ).toBeVisible();
 
-    await page.getByTestId('comment-image-file-input').setInputFiles({
-      name: 'needs-alt.png',
-      mimeType: 'image/png',
-      buffer: SAMPLE_PNG_GREEN,
-    });
+    await page.getByTestId('comment-image-file-input').setInputFiles([
+      {
+        name: 'needs-alt-1.png',
+        mimeType: 'image/png',
+        buffer: SAMPLE_PNG_GREEN,
+      },
+      {
+        name: 'needs-alt-2.png',
+        mimeType: 'image/png',
+        buffer: SAMPLE_PNG_BLUE,
+      },
+    ]);
     await expect(page.getByTestId('comment-image-alt-btn-0')).toBeVisible();
+    await expect(page.getByTestId('comment-image-alt-btn-1')).toBeVisible();
 
-    // Try sending without alt text -> should be blocked and open alt editor
-    await page
+    const commentForm = page
       .getByTestId('comment-mention-textarea')
-      .locator('xpath=ancestor::form[1]')
-      .getByRole('button', { name: '发送' })
-      .click();
+      .locator('xpath=ancestor::form[1]');
 
-    await expect(page.getByTestId('comment-image-error')).toBeVisible();
+    // Try sending without alt text -> should be blocked, auto-open & auto-focus alt editor with a SINGLE role="alert"
+    await commentForm.getByRole('button', { name: '发送' }).click();
+
     await expect(page.getByTestId('comment-alt-textarea')).toBeVisible();
+    await expect(page.getByTestId('comment-alt-textarea')).toBeFocused();
+    await expect(page.getByTestId('comment-alt-editor-error')).toBeVisible();
+    await expect(page.getByTestId('comment-image-error')).toHaveCount(0);
+    await expect(commentForm.getByRole('alert')).toHaveCount(1);
 
     if (shouldCapture) {
       await page.screenshot({
@@ -201,6 +212,19 @@ test.describe('Comment and reply multi-image attachments and require_alt_text', 
         fullPage: false,
       });
     }
+
+    // Closing Alt editor without filling alt should keep a single outer role="alert"
+    await page.getByTestId('comment-alt-done-btn').click();
+    await expect(page.getByTestId('comment-alt-textarea')).toHaveCount(0);
+    await expect(page.getByTestId('comment-image-error')).toBeVisible();
+    await expect(commentForm.getByRole('alert')).toHaveCount(1);
+
+    // Removing the first image should NOT clear the missing-alt error because the second image still lacks alt
+    await page.getByTestId('comment-image-remove-btn-0').click();
+    await expect(page.getByTestId('comment-image-alt-btn-0')).toBeVisible();
+    await expect(page.getByTestId('comment-image-alt-btn-1')).toHaveCount(0);
+    await expect(page.getByTestId('comment-image-error')).toBeVisible();
+    await expect(commentForm.getByRole('alert')).toHaveCount(1);
 
     expect(pageErrors).toEqual([]);
   });

@@ -172,7 +172,9 @@ import {
 } from '@/lib/feedApi';
 import {
   type EditingCommentTarget,
+  getCommentEditDiscardDescription,
   resolveCommentEditGuardAction,
+  resolveInlineReplyGuardAction,
   resolvePostDetailNavigationGuard,
   shouldWarnBeforeUnload,
 } from '@/lib/inlineCommentEditGuard';
@@ -503,6 +505,7 @@ interface ReplyItemRowProps {
   onUnhideReply?: (commentId: string, replyId: string) => void | Promise<void>;
   onRequestDeleteReply?: (commentId: string, replyId: string) => void;
   onStartEditReply?: (commentId: string, replyId: string) => void;
+  onClearEditError?: () => void;
   onEditDirtyChange?: (dirty: boolean) => void;
   onCancelEdit?: () => void;
   onSaveEdit?: (nextContent: string) => Promise<boolean>;
@@ -533,6 +536,7 @@ const ReplyItemRow = React.memo(function ReplyItemRow({
   onUnhideReply,
   onRequestDeleteReply,
   onStartEditReply,
+  onClearEditError,
   onEditDirtyChange,
   onCancelEdit,
   onSaveEdit,
@@ -640,6 +644,7 @@ const ReplyItemRow = React.memo(function ReplyItemRow({
               hasImages={Boolean(reply.images && reply.images.length > 0)}
               submitting={savingEdit}
               error={editError}
+              onClearError={onClearEditError}
               onDirtyChange={onEditDirtyChange}
               onCancel={onCancelEdit}
               onSave={onSaveEdit}
@@ -780,12 +785,14 @@ interface CommentItemRowProps {
   onRequestDeleteReply?: (commentId: string, replyId: string) => void;
   onCancelReply?: () => void;
   onClearReplyError?: () => void;
+  onReplyDirtyChange?: (dirty: boolean) => void;
   onSubmitReply?: (
     rawText: string,
     images?: PostImageItem[],
   ) => Promise<boolean>;
   onStartEditComment?: (commentId: string) => void;
   onStartEditReply?: (commentId: string, replyId: string) => void;
+  onClearEditError?: () => void;
   onEditDirtyChange?: (dirty: boolean) => void;
   onCancelEdit?: () => void;
   onSaveEdit?: (nextContent: string) => Promise<boolean>;
@@ -831,9 +838,11 @@ const CommentItemRow = React.memo(function CommentItemRow({
   onRequestDeleteReply,
   onCancelReply,
   onClearReplyError,
+  onReplyDirtyChange,
   onSubmitReply,
   onStartEditComment,
   onStartEditReply,
+  onClearEditError,
   onEditDirtyChange,
   onCancelEdit,
   onSaveEdit,
@@ -993,6 +1002,7 @@ const CommentItemRow = React.memo(function CommentItemRow({
                 hasImages={Boolean(comment.images && comment.images.length > 0)}
                 submitting={savingEdit}
                 error={editError}
+                onClearError={onClearEditError}
                 onDirtyChange={onEditDirtyChange}
                 onCancel={onCancelEdit}
                 onSave={onSaveEdit}
@@ -1125,6 +1135,7 @@ const CommentItemRow = React.memo(function CommentItemRow({
                     onUnhideReply={onUnhideReply}
                     onRequestDeleteReply={onRequestDeleteReply}
                     onStartEditReply={onStartEditReply}
+                    onClearEditError={onClearEditError}
                     onEditDirtyChange={onEditDirtyChange}
                     onCancelEdit={onCancelEdit}
                     onSaveEdit={onSaveEdit}
@@ -1211,6 +1222,7 @@ const CommentItemRow = React.memo(function CommentItemRow({
               error={replyError}
               requireAltText={requireAltText}
               onClearError={onClearReplyError}
+              onDirtyChange={onReplyDirtyChange}
               onCancel={onCancelReply}
               onSubmitReply={onSubmitReply}
             />
@@ -1427,7 +1439,10 @@ export function PostDetailView({
     replyToNickname: string;
   } | null>(null);
   const [submittingReply, setSubmittingReply] = React.useState(false);
+  const [replyDirty, setReplyDirty] = React.useState(false);
   const [replyError, setReplyError] = React.useState<string | null>(null);
+  const replyDirtyRef = React.useRef(replyDirty);
+  replyDirtyRef.current = replyDirty;
   const [deleting, setDeleting] = React.useState(false);
   const [togglingPin, setTogglingPin] = React.useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
@@ -1466,8 +1481,17 @@ export function PostDetailView({
   commentsRef.current = comments;
   const [pendingEditDiscard, setPendingEditDiscard] = React.useState<{
     run: () => void;
+    title?: string;
     description?: string;
+    cancelLabel?: string;
+    confirmLabel?: string;
   } | null>(null);
+
+  const closeReplyImmediately = React.useCallback(() => {
+    setReplyError(null);
+    setReplyDirty(false);
+    setReplyTarget(null);
+  }, []);
 
   const closeEditModeImmediately = React.useCallback(() => {
     setIsEditingPost(false);
@@ -1506,12 +1530,13 @@ export function PostDetailView({
         const hasDirtyPost = isEditingPost && editingDirty;
         const hasDirtyComment = hasEditingComment && commentEditDirty;
         setPendingEditDiscard({
-          description:
-            hasDirtyPost && hasDirtyComment
-              ? '你有尚未保存的动态与评论修改，离开页面将丢失当前未保存的内容。'
-              : hasDirtyComment
-                ? '你对这条评论的修改尚未保存，离开页面将丢失当前未保存的内容。'
-                : undefined,
+          description: hasDirtyComment
+            ? getCommentEditDiscardDescription(
+                editingCommentTarget,
+                'navigate',
+                hasDirtyPost,
+              )
+            : undefined,
           run: () => {
             if (isEditingPost) closeEditModeImmediately();
             if (hasEditingComment) closeCommentEditImmediately();
@@ -2822,8 +2847,10 @@ export function PostDetailView({
     if (editGuardAction === 'block') return;
     if (editGuardAction === 'confirm') {
       setPendingEditDiscard({
-        description:
-          '你对当前评论的修改尚未保存，切换评论排序将丢失当前未保存的内容。',
+        description: getCommentEditDiscardDescription(
+          editingCommentTargetRef.current,
+          'switch-sort',
+        ),
         run: () => {
           closeCommentEditImmediately();
           void executeChangeCommentSort(nextSort);
@@ -3360,15 +3387,35 @@ export function PostDetailView({
       if (postRef.current?.canReply === false) {
         return;
       }
+      const nextTarget = { commentId, replyToNickname, replyToUserId };
+      const openTarget = () => {
+        setReplyError(null);
+        setReplyDirty(false);
+        setReplyTarget(nextTarget);
+      };
       if (!currentUserRef.current) {
-        onRequireAuthRef.current(() => {
-          setReplyError(null);
-          setReplyTarget({ commentId, replyToNickname, replyToUserId });
-        }, AUTH_PROMPT_CONTEXTS.reply);
+        onRequireAuthRef.current(openTarget, AUTH_PROMPT_CONTEXTS.reply);
         return;
       }
-      setReplyError(null);
-      setReplyTarget({ commentId, replyToNickname, replyToUserId });
+      const guardAction = resolveInlineReplyGuardAction({
+        activeTarget: replyTargetRef.current,
+        nextTarget,
+        isDirty: replyDirtyRef.current,
+        isSubmitting: submittingReplyRef.current,
+      });
+      if (guardAction === 'noop' || guardAction === 'block') return;
+      if (guardAction === 'confirm') {
+        setPendingEditDiscard({
+          title: '放弃未保存的回复？',
+          description:
+            '你正在编写的回复尚未发送，切换回复目标将丢失当前未保存的内容与待上传配图。',
+          cancelLabel: '继续回复',
+          confirmLabel: '放弃回复',
+          run: openTarget,
+        });
+        return;
+      }
+      openTarget();
     },
     [],
   );
@@ -3390,12 +3437,32 @@ export function PostDetailView({
   );
 
   const handleCancelReply = React.useCallback(() => {
-    setReplyError(null);
-    setReplyTarget(null);
-  }, []);
+    const guardAction = resolveInlineReplyGuardAction({
+      activeTarget: replyTargetRef.current,
+      isDirty: replyDirtyRef.current,
+      isSubmitting: submittingReplyRef.current,
+    });
+    if (guardAction === 'block') return;
+    if (guardAction === 'confirm') {
+      setPendingEditDiscard({
+        title: '放弃未保存的回复？',
+        description:
+          '你正在编写的回复尚未发送，取消回复将丢失当前未保存的内容与待上传配图。',
+        cancelLabel: '继续回复',
+        confirmLabel: '放弃回复',
+        run: closeReplyImmediately,
+      });
+      return;
+    }
+    closeReplyImmediately();
+  }, [closeReplyImmediately]);
 
   const handleClearReplyError = React.useCallback(() => {
     setReplyError((prev) => (prev === null ? prev : null));
+  }, []);
+
+  const handleClearCommentEditError = React.useCallback(() => {
+    setCommentEditError((prev) => (prev === null ? prev : null));
   }, []);
 
   const handleStartEditComment = React.useCallback((commentId: string) => {
@@ -3414,8 +3481,10 @@ export function PostDetailView({
     };
     if (guardAction === 'confirm') {
       setPendingEditDiscard({
-        description:
-          '你对当前评论的修改尚未保存，切换编辑目标将丢失当前未保存的内容。',
+        description: getCommentEditDiscardDescription(
+          editingCommentTargetRef.current,
+          'switch-target',
+        ),
         run: openTarget,
       });
       return;
@@ -3444,8 +3513,10 @@ export function PostDetailView({
       };
       if (guardAction === 'confirm') {
         setPendingEditDiscard({
-          description:
-            '你对当前评论的修改尚未保存，切换编辑目标将丢失当前未保存的内容。',
+          description: getCommentEditDiscardDescription(
+            editingCommentTargetRef.current,
+            'switch-target',
+          ),
           run: openTarget,
         });
         return;
@@ -3464,8 +3535,10 @@ export function PostDetailView({
     if (guardAction === 'block') return;
     if (guardAction === 'confirm') {
       setPendingEditDiscard({
-        description:
-          '你对这条评论的修改尚未保存，退出编辑将丢失当前未保存的内容。',
+        description: getCommentEditDiscardDescription(
+          editingCommentTargetRef.current,
+          'cancel',
+        ),
         run: closeCommentEditImmediately,
       });
       return;
@@ -3630,8 +3703,7 @@ export function PostDetailView({
         };
         setPost(updated);
         onPostUpdatedRef.current(updated, { kind: 'engagement' });
-        setReplyError(null);
-        setReplyTarget(null);
+        closeReplyImmediately();
         return true;
       } catch (err) {
         if (activePostIdRef.current !== requestPostId) return false;
@@ -3644,7 +3716,7 @@ export function PostDetailView({
         setSubmittingReply(false);
       }
     },
-    [],
+    [closeReplyImmediately],
   );
 
   const openEditMode = React.useCallback(() => {
@@ -3792,8 +3864,7 @@ export function PostDetailView({
         totalTopLevel: Math.max(0, prev.totalTopLevel - 1),
       }));
       if (replyTarget?.commentId === deleteCommentTarget.id) {
-        setReplyTarget(null);
-        setReplyError(null);
+        closeReplyImmediately();
       }
       if (editingCommentTarget?.commentId === deleteCommentTarget.id) {
         closeCommentEditImmediately();
@@ -5717,9 +5788,11 @@ export function PostDetailView({
                       onRequestDeleteReply={handleRequestDeleteReply}
                       onCancelReply={handleCancelReply}
                       onClearReplyError={handleClearReplyError}
+                      onReplyDirtyChange={setReplyDirty}
                       onSubmitReply={submitReply}
                       onStartEditComment={handleStartEditComment}
                       onStartEditReply={handleStartEditReply}
+                      onClearEditError={handleClearCommentEditError}
                       onEditDirtyChange={setCommentEditDirty}
                       onCancelEdit={handleCancelCommentEdit}
                       onSaveEdit={handleSaveCommentEdit}
@@ -6304,13 +6377,13 @@ export function PostDetailView({
               }
             }}
             testId="inline-edit-discard-dialog"
-            title="放弃未保存的修改？"
+            title={pendingEditDiscard?.title ?? '放弃未保存的修改？'}
             description={
               pendingEditDiscard?.description ??
               '你对这条动态所做的修改尚未保存，离开或退出编辑将丢失当前未保存的内容与待上传配图。'
             }
-            cancelLabel="继续编辑"
-            confirmLabel="放弃修改"
+            cancelLabel={pendingEditDiscard?.cancelLabel ?? '继续编辑'}
+            confirmLabel={pendingEditDiscard?.confirmLabel ?? '放弃修改'}
             variant="destructive"
             onConfirm={() => {
               const action = pendingEditDiscard;

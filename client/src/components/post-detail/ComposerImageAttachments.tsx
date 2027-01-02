@@ -1,6 +1,7 @@
 import type * as React from 'react';
 import { PostImageQueueSection } from '@/components/PostImageQueueSection';
 import { MISSING_ALT_ERROR } from '@/components/post-detail/useComposerImageAttachments';
+import { shouldRenderOuterImageError } from '@/lib/inlineCommentEditGuard';
 import type { MediaUploadItem } from '@/lib/mediaUploadQueue';
 
 export interface ComposerImageAttachmentsProps {
@@ -60,6 +61,14 @@ export function ComposerImageAttachments({
   onDoneAlt,
   onMove,
 }: ComposerImageAttachmentsProps) {
+  const showOuterImageError = shouldRenderOuterImageError({
+    items,
+    editingAltId,
+    requireAltText,
+    highlightMissingAlt,
+    imageError,
+  });
+
   return (
     <>
       <input
@@ -98,7 +107,7 @@ export function ComposerImageAttachments({
         </div>
       )}
 
-      {imageError && (
+      {showOuterImageError && (
         <p role="alert" data-testid={errorTestId} className={errorClassName}>
           {imageError}
         </p>
