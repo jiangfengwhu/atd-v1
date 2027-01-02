@@ -410,4 +410,137 @@ test.describe('Mobile account dialog & discover drawer', () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('390px mobile account dialog shows fixed skeleton while loading without shifting actions, and shows alert + retry on failure', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    const acc1 = await loginUser(
+      page.request,
+      makeEmail('mob-retry-1'),
+      '移动成员甲',
+    );
+    const acc2 = await loginUser(
+      page.request,
+      makeEmail('mob-retry-2'),
+      '移动成员乙',
+    );
+    expect(acc1.id).not.toBe(acc2.id);
+
+    // 1) Slow response: skeleton placeholder keeps action items vertically stable
+    let releaseSlowAccounts: () => void = () => {};
+    const slowAccountsReady = new Promise<void>((resolve) => {
+      releaseSlowAccounts = resolve;
+    });
+    await page.route('**/api/auth/accounts', async (route) => {
+      await slowAccountsReady;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          accounts: [
+            {
+              id: acc2.id,
+              email: acc2.email,
+              nickname: acc2.nickname,
+              avatarSeed: 'seed-mob-2',
+              avatarUrl: null,
+              isActive: true,
+            },
+          ],
+        }),
+      });
+    });
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    const accountTrigger = page.getByTestId('mobile-account-trigger');
+    await expect(accountTrigger).toBeVisible({ timeout: 10_000 });
+    await accountTrigger.click();
+
+    const dialog = page.getByTestId('mobile-account-dialog');
+    await expect(dialog).toBeVisible({ timeout: 5_000 });
+    await expect(
+      page.getByTestId('mobile-account-dialog-loading'),
+    ).toBeVisible();
+
+    if (shouldCapture) {
+      await page.screenshot({
+        path: '/tmp/mobile-account-dialog-skeleton.png',
+      });
+    }
+
+    const settingsBtn = page.getByTestId('mobile-account-settings-center-btn');
+    const beforeBox = await settingsBtn.boundingBox();
+    expect(beforeBox).not.toBeNull();
+
+    releaseSlowAccounts();
+    await expect(dialog.getByText('切换账号 (1/5)')).toBeVisible({
+      timeout: 5_000,
+    });
+    await expect(page.getByTestId('mobile-account-dialog-loading')).toHaveCount(
+      0,
+    );
+
+    const afterBox = await settingsBtn.boundingBox();
+    expect(afterBox).not.toBeNull();
+    expect(
+      Math.abs((afterBox?.y ?? 0) - (beforeBox?.y ?? 0)),
+    ).toBeLessThanOrEqual(8);
+
+    await page.unroute('**/api/auth/accounts');
+
+    // 2) Error & retry recovery
+    let shouldFail = true;
+    await page.route('**/api/auth/accounts', async (route) => {
+      if (shouldFail) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: '获取账号列表失败' }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await expect(accountTrigger).toBeVisible({ timeout: 10_000 });
+    await accountTrigger.click();
+    await expect(dialog).toBeVisible({ timeout: 5_000 });
+
+    const errorAlert = page.getByTestId('mobile-account-dialog-error');
+    await expect(errorAlert).toBeVisible({ timeout: 5_000 });
+    await expect(errorAlert).toHaveAttribute('role', 'alert');
+    await expect(errorAlert).toContainText('获取账号列表失败');
+    await expect(
+      dialog.getByRole('button', { name: '退出全部账号' }),
+    ).toHaveCount(0);
+    await expect(
+      dialog.getByRole('button', { name: '退出登录' }),
+    ).toBeVisible();
+
+    if (shouldCapture) {
+      await page.screenshot({ path: '/tmp/mobile-account-dialog-error.png' });
+    }
+
+    shouldFail = false;
+    await page.getByTestId('mobile-account-dialog-retry').click();
+
+    await expect(dialog.getByText('切换账号 (2/5)')).toBeVisible({
+      timeout: 5_000,
+    });
+    await expect(errorAlert).toHaveCount(0);
+    await expect(
+      dialog.getByRole('button', { name: '退出当前账号' }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole('button', { name: '退出全部账号' }),
+    ).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
 });

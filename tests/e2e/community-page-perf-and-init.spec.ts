@@ -470,10 +470,10 @@ test.describe('CommunityPage render isolation, parallel init, and lazy splitting
 
     expect(unreadCalls).toBe(1);
     expect(listsCalls).toBe(1);
-    expect(accountsCalls).toBe(0);
+    expect(accountsCalls).toBe(1);
     expect(savedSearchesCalls).toBe(0);
 
-    // Opening desktop account menu triggers /api/auth/accounts once on demand
+    // Opening desktop account menu reuses preloaded /api/auth/accounts without duplicate fetches
     const accountBtn = page.getByRole('button', {
       name: `个人资料 ${MOCK_USER.nickname}`,
     });
@@ -564,7 +564,7 @@ test.describe('CommunityPage render isolation, parallel init, and lazy splitting
       },
     });
 
-    // 1. Cold start on /posts/:id -> unread-count only; 0 accounts/lists/saved-searches
+    // 1. Cold start on /posts/:id -> preloads unread-count & accounts; 0 lists/saved-searches
     await page.goto('/posts/post-perf-1');
     await expect(page.getByTestId('post-detail-view')).toBeVisible();
     await expect(
@@ -572,11 +572,11 @@ test.describe('CommunityPage render isolation, parallel init, and lazy splitting
     ).toBeVisible();
     await page.waitForTimeout(400);
     expect(unreadCalls).toBe(1);
-    expect(accountsCalls).toBe(0);
+    expect(accountsCalls).toBe(1);
     expect(listsCalls).toBe(0);
     expect(savedSearchesCalls).toBe(0);
 
-    // 2. Cold start on /messages -> unread-count only; 0 accounts/lists/saved-searches
+    // 2. Cold start on /messages -> preloads unread-count & accounts; 0 lists/saved-searches
     accountsCalls = 0;
     unreadCalls = 0;
     listsCalls = 0;
@@ -587,11 +587,11 @@ test.describe('CommunityPage render isolation, parallel init, and lazy splitting
     ).toBeVisible();
     await page.waitForTimeout(400);
     expect(unreadCalls).toBe(1);
-    expect(accountsCalls).toBe(0);
+    expect(accountsCalls).toBe(1);
     expect(listsCalls).toBe(0);
     expect(savedSearchesCalls).toBe(0);
 
-    // 3. Deep-link to /?list=list-perf-1 -> auto-loads /api/lists and shows list name
+    // 3. Deep-link to /?list=list-perf-1 -> auto-loads /api/lists and preloads /api/auth/accounts
     listsCalls = 0;
     savedSearchesCalls = 0;
     accountsCalls = 0;
@@ -601,10 +601,10 @@ test.describe('CommunityPage render isolation, parallel init, and lazy splitting
     );
     await page.waitForTimeout(300);
     expect(listsCalls).toBe(1);
-    expect(accountsCalls).toBe(0);
+    expect(accountsCalls).toBe(1);
     expect(savedSearchesCalls).toBe(0);
 
-    // 4. Deep-link to /search?q=React -> auto-loads /api/saved-searches without /api/lists or /api/auth/accounts
+    // 4. Deep-link to /search?q=React -> auto-loads /api/saved-searches and preloads /api/auth/accounts without /api/lists
     listsCalls = 0;
     savedSearchesCalls = 0;
     accountsCalls = 0;
@@ -615,7 +615,7 @@ test.describe('CommunityPage render isolation, parallel init, and lazy splitting
     await page.waitForTimeout(300);
     expect(savedSearchesCalls).toBe(1);
     expect(listsCalls).toBe(0);
-    expect(accountsCalls).toBe(0);
+    expect(accountsCalls).toBe(1);
   });
 
   test('hidden keep-alive ProfileView triggers 0 re-renders on unrelated updates', async ({

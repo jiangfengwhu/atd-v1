@@ -588,6 +588,8 @@ export function CommunityPage() {
     React.useState(0);
   const prevInlineComposerUserIdRef = React.useRef<string | null>(null);
   const [accounts, setAccounts] = React.useState<AccountSummary[]>([]);
+  const [accountsLoading, setAccountsLoading] = React.useState(false);
+  const [accountsError, setAccountsError] = React.useState<string | null>(null);
   const [authLoaded, setAuthLoaded] = React.useState(false);
   const [authRevision, setAuthRevision] = React.useState(0);
   const [isAdmin, setIsAdmin] = React.useState(false);
@@ -1585,12 +1587,18 @@ export function CommunityPage() {
       const seq = existingSeq ?? ++userHydrationSeqRef.current;
       const unreadSeq = ++unreadSummarySeqRef.current;
       if (!loggedInUser) {
+        accountsReqSeqRef.current += 1;
+        accountsLoadedUserIdRef.current = null;
+        accountsInFlightUserIdRef.current = null;
         userListsLoadedUserIdRef.current = null;
         userListsInFlightUserIdRef.current = null;
         homePinnedTabsLoadedUserIdRef.current = null;
         homePinnedTabsInFlightUserIdRef.current = null;
         savedSearchesLoadedUserIdRef.current = null;
         savedSearchesInFlightUserIdRef.current = null;
+        setAccounts([]);
+        setAccountsLoading(false);
+        setAccountsError(null);
         setMessagesUnread(0);
         setNotificationsUnread(0);
         setUserLists([]);
@@ -1623,14 +1631,19 @@ export function CommunityPage() {
   const refreshAccounts = React.useCallback(async () => {
     const targetUserId = userRef.current?.id ?? null;
     if (!targetUserId) {
+      accountsReqSeqRef.current += 1;
       accountsLoadedUserIdRef.current = null;
       accountsInFlightUserIdRef.current = null;
       setAccounts([]);
+      setAccountsLoading(false);
+      setAccountsError(null);
       return;
     }
     const hydrationSeq = userHydrationSeqRef.current;
     const reqSeq = ++accountsReqSeqRef.current;
     accountsInFlightUserIdRef.current = targetUserId;
+    setAccountsLoading(true);
+    setAccountsError(null);
     try {
       const res = await listAccounts();
       if (
@@ -1642,20 +1655,40 @@ export function CommunityPage() {
       }
       accountsLoadedUserIdRef.current = targetUserId;
       setAccounts(res.accounts);
-    } catch {
+      setAccountsError(null);
+    } catch (err) {
       if (
         hydrationSeq !== userHydrationSeqRef.current ||
-        reqSeq !== accountsReqSeqRef.current
+        reqSeq !== accountsReqSeqRef.current ||
+        userRef.current?.id !== targetUserId
       ) {
         return;
       }
-      setAccounts([]);
+      accountsLoadedUserIdRef.current = null;
+      setAccountsError(
+        err instanceof ApiError && err.message
+          ? err.message
+          : '加载已登录账号失败，请重试',
+      );
     } finally {
       if (reqSeq === accountsReqSeqRef.current) {
         accountsInFlightUserIdRef.current = null;
+        setAccountsLoading(false);
       }
     }
   }, []);
+
+  React.useEffect(() => {
+    const uid = user?.id ?? null;
+    if (!uid) return;
+    if (
+      accountsLoadedUserIdRef.current === uid ||
+      accountsInFlightUserIdRef.current === uid
+    ) {
+      return;
+    }
+    void refreshAccounts();
+  }, [user?.id, refreshAccounts]);
 
   React.useEffect(() => {
     const uid = user?.id ?? null;
@@ -1682,9 +1715,12 @@ export function CommunityPage() {
       setUserHoverCardViewer(loadedUser?.id ?? null);
       syncActiveDisplayPreferencesUser(loadedUser);
       syncActiveAccessibilityPreferencesUser(loadedUser);
+      accountsReqSeqRef.current += 1;
       accountsLoadedUserIdRef.current = null;
       accountsInFlightUserIdRef.current = null;
-      if (!loadedUser) {
+      setAccountsLoading(false);
+      setAccountsError(null);
+      if (!loadedUser || loadedUser.id !== previousUserId) {
         setAccounts([]);
       }
       if (!loadedUser || loadedUser.id !== previousUserId) {
@@ -1710,6 +1746,7 @@ export function CommunityPage() {
     } catch {
       if (seq !== userHydrationSeqRef.current) return;
       userRef.current = null;
+      accountsReqSeqRef.current += 1;
       accountsLoadedUserIdRef.current = null;
       accountsInFlightUserIdRef.current = null;
       userListsLoadedUserIdRef.current = null;
@@ -1723,6 +1760,8 @@ export function CommunityPage() {
       syncActiveAccessibilityPreferencesUser(null);
       setUser(null);
       setAccounts([]);
+      setAccountsLoading(false);
+      setAccountsError(null);
       setMessagesUnread(0);
       setNotificationsUnread(0);
       setUserLists([]);
@@ -3111,6 +3150,7 @@ export function CommunityPage() {
       userHydrationSeqRef.current += 1;
       unreadSummarySeqRef.current += 1;
       userRef.current = null;
+      accountsReqSeqRef.current += 1;
       accountsLoadedUserIdRef.current = null;
       accountsInFlightUserIdRef.current = null;
       userListsLoadedUserIdRef.current = null;
@@ -3125,6 +3165,8 @@ export function CommunityPage() {
       syncActiveAccessibilityPreferencesUser(null);
       setUser(null);
       setAccounts([]);
+      setAccountsLoading(false);
+      setAccountsError(null);
       setAuthRevision((r) => r + 1);
       setMessagesUnread(0);
       setNotificationsUnread(0);
@@ -5615,6 +5657,9 @@ export function CommunityPage() {
     syncActiveDisplayPreferencesUser(nextUser);
     syncActiveAccessibilityPreferencesUser(nextUser);
     setUser(nextUser);
+    accountsReqSeqRef.current += 1;
+    setAccountsError(null);
+    setAccountsLoading(false);
     if (!nextUser) {
       accountsLoadedUserIdRef.current = null;
       accountsInFlightUserIdRef.current = null;
@@ -5625,6 +5670,10 @@ export function CommunityPage() {
       setAccounts(nextAccounts);
     } else {
       accountsLoadedUserIdRef.current = null;
+      accountsInFlightUserIdRef.current = null;
+      if (nextUser.id !== previousUserId) {
+        setAccounts([]);
+      }
       void refreshAccounts();
     }
     setMessagePeerId(null);
@@ -6486,49 +6535,95 @@ export function CommunityPage() {
                     onKeyDown={handleAccountMenuKeyDown}
                     className="absolute bottom-full left-0 right-0 z-40 mb-2 max-h-[calc(100dvh-6rem)] overflow-y-auto overscroll-contain rounded-2xl border border-line-subtle bg-surface-elevated p-1.5 shadow-xl"
                   >
-                    {accounts.length > 0 && (
-                      <div className="mb-1">
+                    {accountsLoading && accounts.length === 0 ? (
+                      <div
+                        data-testid="desktop-account-menu-loading"
+                        aria-busy="true"
+                        className="mb-1"
+                      >
+                        <span className="sr-only">正在加载账号列表</span>
                         <p className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-ink-muted">
-                          切换账号 ({accounts.length}/5)
+                          切换账号
                         </p>
                         <div className="space-y-0.5">
-                          {accounts.map((acc) => (
-                            <button
-                              key={acc.id}
-                              type="button"
-                              role="menuitem"
-                              disabled={switchingAccountId === acc.id}
-                              onClick={() => handleSwitchAccount(acc.id)}
-                              className={cn(
-                                'flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left transition',
-                                acc.isActive
-                                  ? 'bg-accent-soft text-ink-primary'
-                                  : 'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
-                              )}
-                            >
-                              <AvatarBadge
-                                nickname={acc.nickname}
-                                seed={acc.avatarSeed}
-                                avatarUrl={acc.avatarUrl}
-                                size="sm"
-                              />
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate text-xs font-semibold text-ink-primary">
-                                  {acc.nickname}
-                                </p>
-                                <p className="truncate text-[10px] text-ink-muted">
-                                  {acc.email}
-                                </p>
-                              </div>
-                              {acc.isActive && (
-                                <Check className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                              )}
-                            </button>
-                          ))}
+                          <div className="flex h-[48px] w-full items-center gap-2 rounded-xl px-2.5 py-2">
+                            <div className="h-7 w-7 shrink-0 animate-pulse rounded-full bg-surface-muted" />
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              <div className="h-3 w-20 animate-pulse rounded bg-surface-muted" />
+                              <div className="h-2.5 w-28 animate-pulse rounded bg-surface-muted" />
+                            </div>
+                          </div>
                         </div>
                         <div className="my-1 border-t border-line-subtle" />
                       </div>
-                    )}
+                    ) : accounts.length > 0 || accountsError ? (
+                      <div className="mb-1">
+                        {accounts.length > 0 && (
+                          <>
+                            <p className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-ink-muted">
+                              切换账号 ({accounts.length}/5)
+                            </p>
+                            <div className="space-y-0.5">
+                              {accounts.map((acc) => (
+                                <button
+                                  key={acc.id}
+                                  type="button"
+                                  role="menuitem"
+                                  disabled={switchingAccountId === acc.id}
+                                  onClick={() => handleSwitchAccount(acc.id)}
+                                  className={cn(
+                                    'flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left transition',
+                                    acc.isActive
+                                      ? 'bg-accent-soft text-ink-primary'
+                                      : 'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
+                                  )}
+                                >
+                                  <AvatarBadge
+                                    nickname={acc.nickname}
+                                    seed={acc.avatarSeed}
+                                    avatarUrl={acc.avatarUrl}
+                                    size="sm"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-xs font-semibold text-ink-primary">
+                                      {acc.nickname}
+                                    </p>
+                                    <p className="truncate text-[10px] text-ink-muted">
+                                      {acc.email}
+                                    </p>
+                                  </div>
+                                  {acc.isActive && (
+                                    <Check className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                                  )}
+                                </button>
+                              ))}
+                            </div>
+                          </>
+                        )}
+                        {accountsError && (
+                          <div
+                            role="alert"
+                            data-testid="desktop-account-menu-error"
+                            className="mx-1 mt-1 flex items-center justify-between gap-2 rounded-xl border border-danger-border bg-danger-bg px-2.5 py-2 text-xs text-danger-fg"
+                          >
+                            <span className="min-w-0 flex-1 leading-snug">
+                              {accountsError}
+                            </span>
+                            <button
+                              type="button"
+                              data-testid="desktop-account-menu-retry"
+                              disabled={accountsLoading}
+                              onClick={() => void refreshAccounts()}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-danger-border bg-surface px-2 py-1 text-[11px] font-semibold text-danger-fg transition hover:bg-surface-muted disabled:opacity-50"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              重试
+                            </button>
+                          </div>
+                        )}
+                        <div className="my-1 border-t border-line-subtle" />
+                      </div>
+                    ) : null}
 
                     {SHARED_ACCOUNT_MENU_ITEMS.map((item) => {
                       const iconMap: Record<
@@ -8197,6 +8292,9 @@ export function CommunityPage() {
             onProfileOpenChange={setProfileOpen}
             mobileAccountOpen={mobileAccountOpen}
             onMobileAccountOpenChange={setMobileAccountOpen}
+            accountsLoading={accountsLoading}
+            accountsError={accountsError}
+            onRetryAccounts={refreshAccounts}
             onSwitchAccount={handleSwitchAccount}
             onAddAccount={() => {
               clearAuthPromptState();

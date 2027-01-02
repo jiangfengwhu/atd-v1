@@ -135,6 +135,9 @@ const GlobalSearchModal = React.lazy(() =>
 export interface CommunityDialogsHostProps {
   user: UserProfile | null;
   accounts: AccountSummary[];
+  accountsLoading?: boolean;
+  accountsError?: string | null;
+  onRetryAccounts?: () => void;
   switchingAccountId: string | null;
   activeNav: ActiveNav;
   sort: FeedSort;
@@ -298,6 +301,9 @@ export interface CommunityDialogsHostProps {
 export function CommunityDialogsHost({
   user,
   accounts,
+  accountsLoading = false,
+  accountsError = null,
+  onRetryAccounts,
   switchingAccountId,
   activeNav,
   sort,
@@ -655,6 +661,9 @@ export function CommunityDialogsHost({
               onOpenChange={onMobileAccountOpenChange}
               user={user}
               accounts={accounts}
+              accountsLoading={accountsLoading}
+              accountsError={accountsError}
+              onRetryAccounts={onRetryAccounts}
               switchingAccountId={switchingAccountId}
               onSwitchAccount={onSwitchAccount}
               onAddAccount={onAddAccount}
