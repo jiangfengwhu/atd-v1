@@ -1442,6 +1442,204 @@ describe('SearchResultsView PostCard reuse & local/cross-view interaction sync',
     assert.equal(afterDelete.scopedCounts.counts.posts, 1);
   });
 
+  it('preserves state identity on unmatched post actions, isolates non-posts tabs, and clamps decremented counts at zero', () => {
+    const p1 = makeSamplePost('p1');
+    const p2: PostItem = {
+      ...makeSamplePost('p2'),
+      author: {
+        ...makeSamplePost('p2').author,
+        id: 'blocked-author',
+        nickname: '被拉黑作者',
+      },
+    };
+    const p3: PostItem = {
+      ...makeSamplePost('p3'),
+      author: {
+        ...makeSamplePost('p3').author,
+        id: 'blocked-author',
+        nickname: '被拉黑作者',
+      },
+    };
+    const key = buildSearchCriteriaKey({ query: 'react' });
+
+    let state = searchResultsReducer(INITIAL_SEARCH_RESULTS_STATE, {
+      type: 'PRIMARY_ALL_SUCCESS',
+      criteriaKey: key,
+      data: makeEmptyAllResponse({
+        posts: { items: [p1, p2, p3], total: 3, hasMore: false },
+      }),
+    });
+    state = searchResultsReducer(state, {
+      type: 'PRIMARY_SINGLE_SUCCESS',
+      criteriaKey: key,
+      tab: 'posts',
+      data: {
+        query: 'react',
+        type: 'posts',
+        items: [p1, p2, p3],
+        total: 3,
+        hasMore: false,
+        limit: 20,
+        offset: 0,
+      },
+    });
+
+    // 1. Unmatched post IDs / safety users return the exact same state reference
+    assert.equal(
+      searchResultsReducer(state, {
+        type: 'PATCH_POST',
+        activeTab: 'posts',
+        postId: 'missing-post',
+        patch: { likedByMe: true },
+      }),
+      state,
+    );
+    assert.equal(
+      searchResultsReducer(state, {
+        type: 'APPLY_POST_SYNC',
+        activeTab: 'posts',
+        postId: 'missing-post',
+        patch: { commentsCount: 10 },
+      }),
+      state,
+    );
+    assert.equal(
+      searchResultsReducer(state, {
+        type: 'APPLY_THREAD_MUTE',
+        activeTab: 'posts',
+        rootPostId: 'missing-root',
+        isThreadMuted: true,
+      }),
+      state,
+    );
+    assert.equal(
+      searchResultsReducer(state, {
+        type: 'REMOVE_POST',
+        activeTab: 'posts',
+        postId: 'missing-post',
+      }),
+      state,
+    );
+    assert.equal(
+      searchResultsReducer(state, {
+        type: 'REMOVE_POSTS_BY_SAFETY_USER',
+        activeTab: 'posts',
+        userId: 'non-matching-user',
+      }),
+      state,
+    );
+
+    // 2. On a non-posts tab, singleItems (holding non-post items) and singleTotal stay untouched,
+    // while allData and scopedCounts.counts.posts decrement by allRemoved
+    const userSingleItems = [{ id: 'p1', nickname: '同名用户节点' }];
+    const usersTabState = searchResultsReducer(state, {
+      type: 'PRIMARY_SINGLE_SUCCESS',
+      criteriaKey: key,
+      tab: 'users',
+      data: {
+        query: 'react',
+        type: 'users',
+        items: userSingleItems,
+        total: 5,
+        hasMore: false,
+        limit: 20,
+        offset: 0,
+      },
+    });
+
+    const patchedOnUsersTab = searchResultsReducer(usersTabState, {
+      type: 'PATCH_POST',
+      activeTab: 'users',
+      postId: 'p1',
+      patch: { likedByMe: true },
+    });
+    assert.equal(patchedOnUsersTab.singleItems, usersTabState.singleItems);
+    assert.equal(
+      patchedOnUsersTab.allData?.sections.posts.items[0].likedByMe,
+      true,
+    );
+
+    const removedOnUsersTab = searchResultsReducer(usersTabState, {
+      type: 'REMOVE_POST',
+      activeTab: 'users',
+      postId: 'p1',
+    });
+    assert.equal(removedOnUsersTab.singleItems, usersTabState.singleItems);
+    assert.equal(removedOnUsersTab.singleTotal, 5);
+    assert.deepEqual(
+      removedOnUsersTab.allData?.sections.posts.items.map((p) => p.id),
+      ['p2', 'p3'],
+    );
+    assert.equal(removedOnUsersTab.allData?.sections.posts.total, 2);
+    assert.equal(removedOnUsersTab.scopedCounts.counts.posts, 2);
+
+    // When scopedCounts.counts.posts is undefined, removing on non-posts tab skips scopedCounts update
+    const withoutPostScopedCount = {
+      ...usersTabState,
+      scopedCounts: {
+        ...usersTabState.scopedCounts,
+        counts: { users: 5 },
+      },
+    };
+    const removedWithoutScopedPostCount = searchResultsReducer(
+      withoutPostScopedCount,
+      {
+        type: 'REMOVE_POST',
+        activeTab: 'users',
+        postId: 'p1',
+      },
+    );
+    assert.equal(
+      removedWithoutScopedPostCount.scopedCounts,
+      withoutPostScopedCount.scopedCounts,
+    );
+    assert.equal(
+      removedWithoutScopedPostCount.allData?.sections.posts.total,
+      2,
+    );
+
+    // 3. Count decrements clamp at 0 and never go negative
+    const lowCountState = {
+      ...state,
+      allData: state.allData
+        ? {
+            ...state.allData,
+            sections: {
+              ...state.allData.sections,
+              posts: {
+                ...state.allData.sections.posts,
+                total: 1,
+              },
+            },
+          }
+        : null,
+      singleTotal: 1,
+      scopedCounts: {
+        ...state.scopedCounts,
+        counts: {
+          ...state.scopedCounts.counts,
+          posts: 1,
+        },
+      },
+    };
+    const clampedAfterSafetyRemove = searchResultsReducer(lowCountState, {
+      type: 'REMOVE_POSTS_BY_SAFETY_USER',
+      activeTab: 'posts',
+      userId: 'blocked-author',
+    });
+    assert.equal(
+      clampedAfterSafetyRemove.allData?.sections.posts.items.length,
+      1,
+    );
+    assert.equal(clampedAfterSafetyRemove.allData?.sections.posts.total, 0);
+    assert.equal(
+      (clampedAfterSafetyRemove.singleItems as PostItem[]).length,
+      1,
+    );
+    assert.equal(clampedAfterSafetyRemove.singleTotal, 0);
+    assert.equal(clampedAfterSafetyRemove.scopedCounts.counts.posts, 0);
+  });
+
   it('buildSingleEntitySearchParams includes post-only filters and sort only on posts tab and preserves offset', () => {
     const fullCriteria = {
       query: '  react  ',
