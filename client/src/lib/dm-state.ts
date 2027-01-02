@@ -1129,3 +1129,17 @@ export function degradeDmReplyTargetsForMessage(
     changed,
   };
 }
+
+export function shouldShowReciprocalReadReceiptsDisabledNotice(params: {
+  selfReadReceiptsEnabled: boolean;
+  threadReadReceiptsEnabled: boolean;
+  messages: readonly Pick<DirectMessageItem, 'senderId' | 'recalledAt'>[];
+  currentUserId: string;
+}): boolean {
+  if (!params.selfReadReceiptsEnabled || params.threadReadReceiptsEnabled) {
+    return false;
+  }
+  return params.messages.some(
+    (msg) => msg.senderId === params.currentUserId && !msg.recalledAt,
+  );
+}

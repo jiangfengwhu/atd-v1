@@ -9,6 +9,7 @@ import { getDmPrivacy, updateDmPrivacy } from '@/lib/dmApi';
 import {
   broadcastDmPrivacyUpdated,
   DM_PRIVACY_OPTIONS,
+  DM_READ_RECEIPTS_DESCRIPTION,
   type DmPrivacyState,
   subscribeDmPrivacyUpdated,
 } from '@/lib/dmPrivacy';
@@ -330,7 +331,7 @@ export function DmPrivacyCard({
                 发送已读回执
               </p>
               <p className="mt-0.5 text-[11px] leading-relaxed text-ink-muted">
-                关闭后，对方无法看到你的已读状态，你也将无法查看对方的已读状态。不影响未读提醒。
+                {DM_READ_RECEIPTS_DESCRIPTION}
               </p>
             </div>
             <Switch

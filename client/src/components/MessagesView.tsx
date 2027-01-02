@@ -116,6 +116,8 @@ import {
 import {
   broadcastDmPrivacyUpdated,
   DM_PRIVACY_OPTIONS,
+  DM_READ_RECEIPTS_DESCRIPTION,
+  executeDmReadReceiptsToggle,
   subscribeDmPrivacyUpdated,
 } from '@/lib/dmPrivacy';
 import { getPerfHook } from '@/lib/perfHook';
@@ -711,39 +713,54 @@ export function MessagesView({
 
   const handleToggleDmReadReceipts = async () => {
     if (privacySaving || privacyLoading || privacyLoadError) return;
-    const nextValue = !dmReadReceipts;
-    const previousValue = dmReadReceipts;
-    setDmReadReceipts(nextValue);
-    if (!nextValue) {
-      setThreadReadReceiptsEnabled(false);
-    }
-    setPrivacySaving(true);
-    setPrivacyError(null);
-    setPrivacyStatus(null);
-    try {
-      const res = await updateDmPrivacy({ dmReadReceipts: nextValue });
-      setDmPolicy(res.dmPolicy);
-      setDmReadReceipts(res.dmReadReceipts);
-      privacyFetchedForUserRef.current = currentUser.id;
-      setPrivacyStatus('已保存');
-      broadcastDmPrivacyUpdated({
-        userId: currentUser.id,
-        dmPolicy: res.dmPolicy,
-        dmReadReceipts: res.dmReadReceipts,
-      });
-      if (!res.dmReadReceipts) {
-        setThreadReadReceiptsEnabled(false);
-      } else if (activePeerIdRef.current) {
-        void loadThread(activePeerIdRef.current, true);
-      }
-    } catch (err) {
-      setDmReadReceipts(previousValue);
-      setPrivacyError(
-        err instanceof ApiError ? err.message : '保存隐私设置失败，请重试',
-      );
-    } finally {
-      setPrivacySaving(false);
-    }
+    const previousThreadReadReceiptsEnabled =
+      threadReadReceiptsEnabledRef.current;
+    await executeDmReadReceiptsToggle({
+      currentDmReadReceipts: dmReadReceipts,
+      currentThreadReadReceiptsEnabled: previousThreadReadReceiptsEnabled,
+      setDmReadReceipts: (value) => {
+        if (isMountedRef.current) {
+          setDmReadReceipts(value);
+        }
+      },
+      setThreadReadReceiptsEnabled: (value) => {
+        if (isMountedRef.current) {
+          setThreadReadReceiptsEnabled(value);
+        }
+      },
+      updatePrivacy: (nextValue) =>
+        updateDmPrivacy({ dmReadReceipts: nextValue }),
+      onBeforeRequest: () => {
+        setPrivacySaving(true);
+        setPrivacyError(null);
+        setPrivacyStatus(null);
+      },
+      onSuccess: (res) => {
+        if (!isMountedRef.current) return;
+        setDmPolicy(res.dmPolicy);
+        privacyFetchedForUserRef.current = currentUser.id;
+        setPrivacyStatus('已保存');
+        broadcastDmPrivacyUpdated({
+          userId: currentUser.id,
+          dmPolicy: res.dmPolicy,
+          dmReadReceipts: res.dmReadReceipts,
+        });
+        if (res.dmReadReceipts && activePeerIdRef.current) {
+          void loadThread(activePeerIdRef.current, true);
+        }
+      },
+      onError: (err) => {
+        if (!isMountedRef.current) return;
+        setPrivacyError(
+          err instanceof ApiError ? err.message : '保存隐私设置失败，请重试',
+        );
+      },
+      onFinally: () => {
+        if (isMountedRef.current) {
+          setPrivacySaving(false);
+        }
+      },
+    });
   };
 
   const loadConversations = React.useCallback(
@@ -3207,7 +3224,7 @@ export function MessagesView({
                             发送已读回执
                           </p>
                           <p className="mt-0.5 text-[11px] leading-relaxed text-ink-muted">
-                            关闭后，对方无法看到你的已读状态，你也将无法查看对方的已读状态。不影响未读提醒。
+                            {DM_READ_RECEIPTS_DESCRIPTION}
                           </p>
                         </div>
                         <span
@@ -3605,6 +3622,7 @@ export function MessagesView({
                         hasBlockedMe={blockState.hasBlockedMe}
                         activeRequestStatus={activeRequestStatus}
                         readReceiptsEnabled={threadReadReceiptsEnabled}
+                        selfReadReceiptsEnabled={dmReadReceipts}
                         recallClockNowMs={recallClockNowMs}
                         openReactionPickerMsgId={openReactionPickerMsgId}
                         busyActionMsgId={busyActionMsgId}

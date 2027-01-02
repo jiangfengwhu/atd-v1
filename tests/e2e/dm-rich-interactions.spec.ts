@@ -266,6 +266,7 @@ test.describe
         )?.replace('dm-message-', '');
         expect(recallMsgId).toBeTruthy();
 
+        await pageAlice.getByTestId(`dm-more-trigger-${recallMsgId}`).click();
         await pageAlice.getByTestId(`dm-recall-msg-${recallMsgId}`).click();
         await expect(
           pageAlice.getByTestId(`dm-recalled-msg-${recallMsgId}`),
@@ -278,6 +279,7 @@ test.describe
         ).not.toBeVisible();
 
         // 6. Delete-for-self: Bob clicks delete -> confirm dialog opens; cancel keeps message, confirm hides from Bob while still visible to Alice
+        await pageBob.getByTestId(`dm-more-trigger-${firstMsgId}`).click();
         await pageBob.getByTestId(`dm-delete-msg-${firstMsgId}`).click();
         const deleteDialog = pageBob.getByTestId('dm-delete-confirm-dialog');
         await expect(deleteDialog).toBeVisible();
@@ -287,6 +289,7 @@ test.describe
           pageBob.getByTestId(`dm-message-${firstMsgId}`),
         ).toBeVisible();
 
+        await pageBob.getByTestId(`dm-more-trigger-${firstMsgId}`).click();
         await pageBob.getByTestId(`dm-delete-msg-${firstMsgId}`).click();
         await expect(deleteDialog).toBeVisible();
         await deleteDialog.getByRole('button', { name: '确认删除' }).click();

@@ -3,8 +3,10 @@ import {
   AlertCircle,
   CheckCheck,
   ExternalLink,
+  EyeOff,
   Flag,
   ImageOff,
+  MoreHorizontal,
   Reply,
   RotateCw,
   SmilePlus,
@@ -19,16 +21,21 @@ import {
 } from '@/components/ContentProtectionPrimitives';
 import { EMPTY_HIGHLIGHT_TERMS, HighlightedText } from '@/components/DmShared';
 import { UserIdentityBadges } from '@/components/UserIdentityBadges';
+import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
 import type { DirectMessageItem, DmRequestStatus } from '@/lib/api';
 import {
   canReactToDmMessage,
   canReplyToDmMessage,
   doesMessageMatchHighlightTerms,
   formatDmReplySnippet,
+  shouldShowReciprocalReadReceiptsDisabledNotice,
 } from '@/lib/dm-state';
 import { buildRetryImageUrl } from '@/lib/media';
 import { getPerfHook } from '@/lib/perfHook';
 import { cn, formatRelativeTime } from '@/lib/utils';
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? React.useLayoutEffect : React.useEffect;
 
 export interface DmImageLoadState {
   failedIndices: Set<number>;
@@ -124,6 +131,7 @@ export interface DmMessageItemProps {
   canRecall: boolean;
   canReport: boolean;
   isPickerOpen: boolean;
+  isMoreMenuOpen: boolean;
   isHighlighted: boolean;
   isBusy: boolean;
   highlightTerms: readonly string[];
@@ -137,6 +145,8 @@ export interface DmMessageItemProps {
   onJumpToReplyTarget?: (messageId: string) => void;
   onToggleReaction: (msg: DirectMessageItem, emoji: string) => void;
   onToggleReactionPicker: (msgId: string) => void;
+  onToggleMoreMenu: (msgId: string) => void;
+  onCloseMoreMenu: () => void;
   onRecallMessage: (msg: DirectMessageItem) => void;
   onRequestDeleteMessage: (msg: DirectMessageItem) => void;
   onReportMessage: (msg: DirectMessageItem) => void;
@@ -151,6 +161,7 @@ export const DmMessageItem = React.memo(function DmMessageItem({
   canRecall,
   canReport,
   isPickerOpen,
+  isMoreMenuOpen,
   isHighlighted,
   isBusy,
   highlightTerms,
@@ -161,11 +172,69 @@ export const DmMessageItem = React.memo(function DmMessageItem({
   onJumpToReplyTarget,
   onToggleReaction,
   onToggleReactionPicker,
+  onToggleMoreMenu,
+  onCloseMoreMenu,
   onRecallMessage,
   onRequestDeleteMessage,
   onReportMessage,
 }: DmMessageItemProps) {
   getPerfHook()?.onMessageItemRender?.(msg.id);
+
+  const moreMenuContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const moreMenuTriggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const moreMenuPanelRef = React.useRef<HTMLDivElement | null>(null);
+  const [moreMenuAlign, setMoreMenuAlign] = React.useState<'left' | 'right'>(
+    isMine ? 'right' : 'left',
+  );
+  const [moreMenuVertical, setMoreMenuVertical] = React.useState<
+    'above' | 'below'
+  >('above');
+
+  useDismissOnOutsideClickOrEscape({
+    open: isMoreMenuOpen,
+    onClose: onCloseMoreMenu,
+    containerRef: moreMenuContainerRef,
+    triggerRef: moreMenuTriggerRef,
+  });
+
+  useIsomorphicLayoutEffect(() => {
+    if (!isMoreMenuOpen) {
+      setMoreMenuAlign(isMine ? 'right' : 'left');
+      setMoreMenuVertical('above');
+      return;
+    }
+    const triggerEl = moreMenuTriggerRef.current;
+    const menuEl = moreMenuPanelRef.current;
+    if (!triggerEl || !menuEl || typeof window === 'undefined') {
+      return;
+    }
+    const triggerRect = triggerEl.getBoundingClientRect();
+    const menuRect = menuEl.getBoundingClientRect();
+    const viewportPadding = 8;
+
+    let nextAlign: 'left' | 'right' = isMine ? 'right' : 'left';
+    if (
+      nextAlign === 'right' &&
+      triggerRect.right - menuRect.width < viewportPadding
+    ) {
+      nextAlign = 'left';
+    } else if (
+      nextAlign === 'left' &&
+      triggerRect.left + menuRect.width > window.innerWidth - viewportPadding
+    ) {
+      nextAlign = 'right';
+    }
+    setMoreMenuAlign(nextAlign);
+
+    const spaceAbove = triggerRect.top - viewportPadding;
+    const spaceBelow =
+      window.innerHeight - triggerRect.bottom - viewportPadding;
+    if (spaceAbove < menuRect.height + 6 && spaceBelow > spaceAbove) {
+      setMoreMenuVertical('below');
+    } else {
+      setMoreMenuVertical('above');
+    }
+  }, [isMoreMenuOpen, isMine]);
 
   const isRecalled = Boolean(msg.recalledAt);
   const hasText = Boolean(
@@ -545,8 +614,11 @@ export const DmMessageItem = React.memo(function DmMessageItem({
         </>
       )}
 
-      <div className="relative flex flex-wrap items-center gap-2 px-1">
-        <span className="text-[10px] text-ink-muted">
+      <div
+        data-testid={`dm-message-actions-${msg.id}`}
+        className="relative flex flex-wrap items-center gap-x-1.5 gap-y-1 px-1"
+      >
+        <span className="mr-0.5 text-[10px] text-ink-muted">
           {formatRelativeTime(msg.createdAt)}
         </span>
 
@@ -554,7 +626,7 @@ export const DmMessageItem = React.memo(function DmMessageItem({
           <span
             data-testid={`dm-read-status-${msg.id}`}
             className={cn(
-              'inline-flex items-center gap-0.5 text-[10px]',
+              'mr-0.5 inline-flex items-center gap-0.5 text-[10px]',
               msg.isRead ? 'font-medium text-accent-text' : 'text-ink-muted',
             )}
           >
@@ -575,9 +647,9 @@ export const DmMessageItem = React.memo(function DmMessageItem({
             data-testid={`dm-reply-trigger-${msg.id}`}
             aria-label="引用回复"
             onClick={() => onReplyMessage(msg)}
-            className="inline-flex items-center gap-0.5 text-[10px] font-medium text-ink-muted transition-colors hover:text-accent-text"
+            className="inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:min-h-[26px] sm:px-2 sm:py-1 sm:text-[11px]"
           >
-            <Reply className="h-3 w-3" />
+            <Reply className="h-3.5 w-3.5" aria-hidden="true" />
             <span>回复</span>
           </button>
         )}
@@ -593,9 +665,14 @@ export const DmMessageItem = React.memo(function DmMessageItem({
               aria-label="添加表情回应"
               aria-expanded={isPickerOpen}
               onClick={() => onToggleReactionPicker(msg.id)}
-              className="inline-flex items-center gap-0.5 text-[10px] font-medium text-ink-muted transition-colors hover:text-accent-text"
+              className={cn(
+                'inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:min-h-[26px] sm:px-2 sm:py-1 sm:text-[11px]',
+                isPickerOpen
+                  ? 'bg-accent-soft text-accent-text'
+                  : 'text-ink-muted hover:bg-surface-muted hover:text-accent-text',
+              )}
             >
-              <SmilePlus className="h-3 w-3" />
+              <SmilePlus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>回应</span>
             </button>
 
@@ -625,44 +702,99 @@ export const DmMessageItem = React.memo(function DmMessageItem({
           </div>
         )}
 
-        {canRecall && (
+        <div ref={moreMenuContainerRef} className="relative">
           <button
+            ref={moreMenuTriggerRef}
             type="button"
             disabled={isBusy}
-            data-testid={`dm-recall-msg-${msg.id}`}
-            onClick={() => onRecallMessage(msg)}
-            className="inline-flex items-center gap-0.5 text-[10px] font-medium text-ink-muted transition-colors hover:text-ink-primary disabled:opacity-50"
+            data-testid={`dm-more-trigger-${msg.id}`}
+            aria-label="更多消息操作"
+            aria-haspopup="menu"
+            aria-expanded={isMoreMenuOpen}
+            onClick={() => onToggleMoreMenu(msg.id)}
+            className={cn(
+              'inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 sm:min-h-[26px] sm:px-2 sm:py-1 sm:text-[11px]',
+              isMoreMenuOpen
+                ? 'bg-surface-muted text-ink-primary'
+                : 'text-ink-muted hover:bg-surface-muted hover:text-ink-primary',
+            )}
           >
-            <Undo2 className="h-2.5 w-2.5" />
-            <span>撤回</span>
+            <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>更多</span>
           </button>
-        )}
 
-        <button
-          type="button"
-          disabled={isBusy}
-          data-testid={`dm-delete-msg-${msg.id}`}
-          aria-label="仅自己删除"
-          title="仅自己删除"
-          onClick={() => onRequestDeleteMessage(msg)}
-          className="inline-flex items-center gap-0.5 text-[10px] font-medium text-ink-muted transition-colors hover:text-danger-fg disabled:opacity-50"
-        >
-          <Trash2 className="h-2.5 w-2.5" />
-          <span>删除</span>
-        </button>
+          {isMoreMenuOpen && (
+            <div
+              ref={moreMenuPanelRef}
+              role="menu"
+              aria-label="更多消息操作"
+              data-testid={`dm-more-menu-${msg.id}`}
+              data-align={moreMenuAlign}
+              className={cn(
+                'absolute z-30 min-w-[132px] max-w-[calc(100vw-2rem)] rounded-xl border border-line-subtle bg-surface p-1 shadow-lg',
+                moreMenuAlign === 'right' ? 'right-0' : 'left-0',
+                moreMenuVertical === 'above'
+                  ? 'bottom-full mb-1.5'
+                  : 'top-full mt-1.5',
+              )}
+            >
+              {canRecall && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={isBusy}
+                  data-testid={`dm-recall-msg-${msg.id}`}
+                  onClick={() => {
+                    onCloseMoreMenu();
+                    onRecallMessage(msg);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-ink-primary transition-colors hover:bg-surface-muted focus-visible:bg-surface-muted focus-visible:outline-none disabled:opacity-50"
+                >
+                  <Undo2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>撤回</span>
+                </button>
+              )}
 
-        {canReport && (
-          <button
-            type="button"
-            data-testid={`dm-report-msg-${msg.id}`}
-            onClick={() => onReportMessage(msg)}
-            className="inline-flex items-center gap-0.5 text-[10px] font-medium text-ink-muted transition-colors hover:text-danger-fg"
-            aria-label="举报该私信"
-          >
-            <Flag className="h-2.5 w-2.5" />
-            <span>举报</span>
-          </button>
-        )}
+              {canRecall && (
+                <hr className="my-1 border-0 border-t border-line-subtle" />
+              )}
+
+              <button
+                type="button"
+                role="menuitem"
+                disabled={isBusy}
+                data-testid={`dm-delete-msg-${msg.id}`}
+                aria-label="仅自己删除"
+                title="仅自己删除"
+                onClick={() => {
+                  onCloseMoreMenu();
+                  onRequestDeleteMessage(msg);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-danger-fg transition-colors hover:bg-danger-bg/60 focus-visible:bg-danger-bg/60 focus-visible:outline-none disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>删除</span>
+              </button>
+
+              {canReport && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid={`dm-report-msg-${msg.id}`}
+                  aria-label="举报该私信"
+                  onClick={() => {
+                    onCloseMoreMenu();
+                    onReportMessage(msg);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-danger-fg transition-colors hover:bg-danger-bg/60 focus-visible:bg-danger-bg/60 focus-visible:outline-none"
+                >
+                  <Flag className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>举报</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -677,6 +809,8 @@ export interface DmMessageListProps {
   hasBlockedMe: boolean;
   activeRequestStatus: DmRequestStatus;
   readReceiptsEnabled?: boolean;
+  selfReadReceiptsEnabled?: boolean;
+  defaultOpenMoreMenuMsgId?: string | null;
   recallClockNowMs: number;
   openReactionPickerMsgId: string | null;
   busyActionMsgId: string | null;
@@ -706,6 +840,8 @@ export const DmMessageList = React.memo(function DmMessageList({
   hasBlockedMe,
   activeRequestStatus,
   readReceiptsEnabled = true,
+  selfReadReceiptsEnabled = false,
+  defaultOpenMoreMenuMsgId = null,
   recallClockNowMs,
   openReactionPickerMsgId,
   busyActionMsgId,
@@ -723,6 +859,32 @@ export const DmMessageList = React.memo(function DmMessageList({
   onReportMessage,
 }: DmMessageListProps) {
   getPerfHook()?.onMessageListRender?.();
+
+  const [openMoreMenuMsgId, setOpenMoreMenuMsgId] = React.useState<
+    string | null
+  >(defaultOpenMoreMenuMsgId);
+
+  React.useEffect(() => {
+    if (openReactionPickerMsgId !== null) {
+      setOpenMoreMenuMsgId(null);
+    }
+  }, [openReactionPickerMsgId]);
+
+  const handleToggleMoreMenu = React.useCallback((msgId: string) => {
+    setOpenMoreMenuMsgId((prev) => (prev === msgId ? null : msgId));
+  }, []);
+
+  const handleCloseMoreMenu = React.useCallback(() => {
+    setOpenMoreMenuMsgId(null);
+  }, []);
+
+  const showReciprocalReadReceiptsDisabledNotice =
+    shouldShowReciprocalReadReceiptsDisabledNotice({
+      selfReadReceiptsEnabled,
+      threadReadReceiptsEnabled: readReceiptsEnabled,
+      messages,
+      currentUserId,
+    });
 
   if (messages.length === 0) {
     return (
@@ -775,6 +937,7 @@ export const DmMessageList = React.memo(function DmMessageList({
             canRecall={canRecall}
             canReport={canReport}
             isPickerOpen={openReactionPickerMsgId === msg.id}
+            isMoreMenuOpen={openMoreMenuMsgId === msg.id}
             isHighlighted={highlightedMessageId === msg.id}
             isBusy={busyActionMsgId === msg.id}
             highlightTerms={itemHighlightTerms}
@@ -785,12 +948,25 @@ export const DmMessageList = React.memo(function DmMessageList({
             onJumpToReplyTarget={onJumpToReplyTarget}
             onToggleReaction={onToggleReaction}
             onToggleReactionPicker={onToggleReactionPicker}
+            onToggleMoreMenu={handleToggleMoreMenu}
+            onCloseMoreMenu={handleCloseMoreMenu}
             onRecallMessage={onRecallMessage}
             onRequestDeleteMessage={onRequestDeleteMessage}
             onReportMessage={onReportMessage}
           />
         );
       })}
+      {showReciprocalReadReceiptsDisabledNotice && (
+        <div
+          data-testid="dm-read-receipts-peer-disabled-notice"
+          className="flex justify-center pt-1"
+        >
+          <p className="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface/90 px-3 py-1 text-[11px] text-ink-muted">
+            <EyeOff className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>对方已关闭已读回执，双方均不显示已读状态</span>
+          </p>
+        </div>
+      )}
     </>
   );
 });
