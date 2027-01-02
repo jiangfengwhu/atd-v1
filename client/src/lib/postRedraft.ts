@@ -12,8 +12,10 @@ import type {
   QuotedPostSummary,
   QuotePolicy,
   ReplyPolicy,
+  ReplyRule,
 } from '@/lib/apiTypes';
 import type { InitialMediaImage } from '@/lib/mediaUploadQueue';
+import { normalizeClientReplyRules } from '@/lib/replyPolicy';
 
 export const REDRAFT_MAX_IMAGES = 4;
 const MIN_POLL_OPTIONS = 2;
@@ -35,6 +37,7 @@ export interface PostRedraftPayload {
   hideLinkPreview: boolean;
   visibility: PostVisibility;
   replyPolicy: ReplyPolicy;
+  replyRules?: ReplyRule[] | null;
   quotePolicy: QuotePolicy;
   language: PostLanguageCode | '';
   quotedPost: QuotedPostSummary | null;
@@ -126,6 +129,8 @@ export function buildRedraftPayloadFromPost(
       ? post.quotePolicy
       : 'everyone';
 
+  const replyRules = normalizeClientReplyRules(post.replyRules, replyPolicy);
+
   return {
     sourcePostId: post.id,
     content: post.content ?? '',
@@ -137,6 +142,7 @@ export function buildRedraftPayloadFromPost(
     hideLinkPreview: Boolean(post.hideLinkPreview),
     visibility,
     replyPolicy,
+    replyRules,
     quotePolicy,
     language: post.language ?? '',
     quotedPost: post.quotedPost ?? null,

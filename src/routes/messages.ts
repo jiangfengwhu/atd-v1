@@ -514,6 +514,7 @@ interface DmThreadRow {
   post_image_url: string | null;
   post_visibility: string | null;
   post_content_warning: string | null;
+  post_self_labels_json?: string | null;
   post_is_sensitive: number | null;
   post_created_at: string | null;
   post_author_id: string | null;
@@ -717,6 +718,7 @@ function serializeSharedPost(
     content: row.post_content ?? '',
     imageUrl: row.post_image_url,
     contentWarning: row.post_content_warning,
+    selfLabels: row.post_self_labels_json,
     isSensitive: row.post_is_sensitive,
     maxLength: 140,
   });
@@ -730,6 +732,7 @@ function serializeSharedPost(
     ...(projection.hasContentWarning
       ? { contentWarning: projection.contentWarning }
       : {}),
+    ...(projection.hasSelfLabels ? { selfLabels: projection.selfLabels } : {}),
     ...(projection.isSensitive ? { isSensitive: true } : {}),
     author: {
       id: row.post_author_id,
@@ -1277,6 +1280,7 @@ const DM_THREAD_SELECT_FROM = `SELECT dm.id, dm.conversation_key, dm.sender_id, 
               p.image_url AS post_image_url,
               p.visibility AS post_visibility,
               p.content_warning AS post_content_warning,
+              COALESCE(p.self_labels_json, '[]') AS post_self_labels_json,
               p.is_sensitive AS post_is_sensitive,
               p.created_at AS post_created_at,
               pu.id AS post_author_id,

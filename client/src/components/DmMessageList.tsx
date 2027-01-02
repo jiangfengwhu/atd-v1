@@ -476,16 +476,22 @@ export const DmMessageItem = React.memo(function DmMessageItem({
                   </span>
                 </div>
                 {(msg.sharedPost.contentWarning?.trim() ||
+                  Boolean(msg.sharedPost.selfLabels?.length) ||
                   msg.sharedPost.contentPreview) && (
                   <div className="mt-2">
                     <ProtectedSummaryText
                       variant={
-                        msg.sharedPost.contentWarning?.trim() ? 'box' : 'inline'
+                        msg.sharedPost.contentWarning?.trim() ||
+                        msg.sharedPost.selfLabels?.length
+                          ? 'box'
+                          : 'inline'
                       }
                       text={msg.sharedPost.contentPreview}
                       contentWarning={msg.sharedPost.contentWarning}
+                      selfLabels={msg.sharedPost.selfLabels}
                       className={
-                        msg.sharedPost.contentWarning?.trim()
+                        msg.sharedPost.contentWarning?.trim() ||
+                        msg.sharedPost.selfLabels?.length
                           ? undefined
                           : 'block line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-ink-secondary'
                       }
@@ -501,6 +507,7 @@ export const DmMessageItem = React.memo(function DmMessageItem({
                       hasContentWarning={Boolean(
                         msg.sharedPost.contentWarning?.trim(),
                       )}
+                      selfLabels={msg.sharedPost.selfLabels}
                       className="h-36 w-full"
                     />
                   </div>

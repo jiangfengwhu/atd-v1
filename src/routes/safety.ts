@@ -9,6 +9,7 @@ interface ProtectedPostListRowBase {
   post_content: string | null;
   post_image_url: string | null;
   post_content_warning: string | null;
+  post_self_labels_json?: string | null;
   post_is_sensitive: number | null;
   post_created_at: string | null;
   author_id: string | null;
@@ -39,6 +40,7 @@ interface SafetyPagination {
 const PROTECTED_POST_SELECT_COLUMNS = `SUBSTR(LTRIM(p.content, ' ' || CHAR(9) || CHAR(10) || CHAR(13)), 1, 240) AS post_content,
             p.image_url AS post_image_url,
             COALESCE(p.content_warning, '') AS post_content_warning,
+            COALESCE(p.self_labels_json, '[]') AS post_self_labels_json,
             COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
             p.created_at AS post_created_at,
             u.id AS author_id,
@@ -81,6 +83,7 @@ function mapProtectedPostSummary(
     content: row.post_content ?? '',
     imageUrl: row.post_image_url,
     contentWarning: row.post_content_warning,
+    selfLabels: row.post_self_labels_json,
     isSensitive: row.post_is_sensitive,
     maxLength: 100,
   });
@@ -92,6 +95,7 @@ function mapProtectedPostSummary(
     ...(projection.hasContentWarning
       ? { contentWarning: projection.contentWarning }
       : {}),
+    ...(projection.hasSelfLabels ? { selfLabels: projection.selfLabels } : {}),
     ...(projection.isSensitive ? { isSensitive: true } : {}),
     postCreatedAt: row.post_created_at ?? fallbackCreatedAt,
     author: {

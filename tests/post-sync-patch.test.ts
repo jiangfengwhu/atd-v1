@@ -374,3 +374,34 @@ test('applyPostSyncToList and sortProfilePostsWithPinned: support multiple pinne
   assert.equal(sortedAfterUnpinOne[2].isPinned, false);
   assert.equal(sortedAfterUnpinOne[2].pinOrder, null);
 });
+
+test('applyPostSyncToList: syncs replyPolicy and composable replyRules updates immediately', () => {
+  const post = makePost({
+    id: 'reply-rules-post',
+    replyPolicy: 'everyone',
+    replyRules: null,
+  });
+
+  const nextRules = [
+    { type: 'followers' as const },
+    {
+      type: 'list' as const,
+      listId: 'list-core',
+      listName: '核心列表',
+      listPrivate: true,
+    },
+  ];
+  const updated = applyPostSyncToList([post], 'reply-rules-post', {
+    replyPolicy: 'following',
+    replyRules: nextRules,
+  });
+  assert.equal(updated[0].replyPolicy, 'following');
+  assert.deepEqual(updated[0].replyRules, nextRules);
+
+  const cleared = applyPostSyncToList(updated, 'reply-rules-post', {
+    replyPolicy: 'none',
+    replyRules: [],
+  });
+  assert.equal(cleared[0].replyPolicy, 'none');
+  assert.deepEqual(cleared[0].replyRules, []);
+});

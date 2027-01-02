@@ -219,6 +219,7 @@ export function PostingDefaultsCard({
             userListsLoading={userListsLoading}
             userListsError={userListsError}
             onLoadUserLists={loadUserLists}
+            onRetryUserLists={loadUserLists}
             testId="default-reply-policy-select"
             ariaLabel="默认评论权限"
           />

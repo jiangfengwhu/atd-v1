@@ -383,6 +383,7 @@ export function ComposerPublishSettingsPopover({
               userListsLoading={userListsLoading}
               userListsError={userListsError}
               onLoadUserLists={userId ? handleLoadUserLists : undefined}
+              onRetryUserLists={userId ? handleLoadUserLists : undefined}
               disabled={submitting}
               testId="composer-reply-policy-select"
             />

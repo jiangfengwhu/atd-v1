@@ -204,6 +204,43 @@ test('buildRedraftPayloadFromPost 保留 quotedPost 摘要信息', () => {
   assert.deepEqual(payload.quotedPost, quoted);
 });
 
+test('buildRedraftPayloadFromPost 完整保留组合与列表 replyRules 并兼容旧版 replyPolicy 回退', () => {
+  const comboPost = makePost({
+    replyPolicy: 'following',
+    replyRules: [
+      { type: 'followers' },
+      {
+        type: 'list',
+        listId: 'list_vip_1',
+        listName: '核心好友',
+        listPrivate: true,
+      },
+    ],
+  });
+  const comboPayload = buildRedraftPayloadFromPost(comboPost);
+  assert.equal(comboPayload.replyPolicy, 'following');
+  assert.deepEqual(comboPayload.replyRules, [
+    { type: 'followers' },
+    { type: 'list', listId: 'list_vip_1' },
+  ]);
+
+  // Empty array (comments closed) must stay [] rather than falling back to null
+  const closedPost = makePost({
+    replyPolicy: 'none',
+    replyRules: [],
+  });
+  const closedPayload = buildRedraftPayloadFromPost(closedPost);
+  assert.deepEqual(closedPayload.replyRules, []);
+
+  // Legacy post without replyRules falls back to legacy replyPolicy mapping
+  const legacyPost = makePost({
+    replyPolicy: 'mentioned',
+    replyRules: undefined,
+  });
+  const legacyPayload = buildRedraftPayloadFromPost(legacyPost);
+  assert.deepEqual(legacyPayload.replyRules, [{ type: 'mentioned' }]);
+});
+
 test('resolveNearestPollDurationSeconds 精准匹配合法档位并在异常时回退 86400 秒', () => {
   // 1 小时
   assert.equal(

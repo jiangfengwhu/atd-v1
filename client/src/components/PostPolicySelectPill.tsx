@@ -53,6 +53,7 @@ export type PostPolicySelectPillProps =
       userListsLoading?: boolean;
       userListsError?: string | null;
       onLoadUserLists?: () => void;
+      onRetryUserLists?: () => void;
     })
   | (PostPolicySelectBaseProps & {
       kind: 'quote';
@@ -164,12 +165,19 @@ export function PostPolicySelectPill(props: PostPolicySelectPillProps) {
 
   const onLoadUserLists =
     props.kind === 'reply' ? props.onLoadUserLists : undefined;
+  const userListsError =
+    props.kind === 'reply' ? props.userListsError : undefined;
 
   React.useEffect(() => {
-    if (composableEnabled && customExpanded && onLoadUserLists) {
+    if (
+      composableEnabled &&
+      customExpanded &&
+      onLoadUserLists &&
+      !userListsError
+    ) {
       onLoadUserLists();
     }
-  }, [composableEnabled, customExpanded, onLoadUserLists]);
+  }, [composableEnabled, customExpanded, onLoadUserLists, userListsError]);
 
   const labelBaseClassName =
     variant === 'field'
@@ -292,6 +300,11 @@ export function PostPolicySelectPill(props: PostPolicySelectPillProps) {
   });
 
   const userLists = props.userLists ?? [];
+  const existingListIdSet = new Set(userLists.map((list) => list.id));
+  const missingSelectedListIds = selectedListIds.filter(
+    (id) => !existingListIdSet.has(id),
+  );
+  const retryUserLists = props.onRetryUserLists ?? props.onLoadUserLists;
 
   return (
     <div className={cn('space-y-2', variant === 'field' ? 'w-full' : '')}>
@@ -454,15 +467,50 @@ export function PostPolicySelectPill(props: PostPolicySelectPillProps) {
                 <span>正在加载你的用户列表…</span>
               </div>
             ) : props.userListsError ? (
-              <p className="text-[11px] text-danger-fg">
-                {props.userListsError}
-              </p>
-            ) : userLists.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger-border/60 bg-danger-bg/50 px-2 py-1.5 text-[11px] text-danger-fg">
+                <span>{props.userListsError}</span>
+                {retryUserLists && (
+                  <button
+                    type="button"
+                    data-testid={`${testId}-retry-user-lists`}
+                    disabled={disabled}
+                    onClick={() => retryUserLists()}
+                    className="shrink-0 rounded-md border border-danger-border bg-surface px-2 py-0.5 text-[11px] font-medium text-danger-fg transition hover:bg-surface-subtle disabled:pointer-events-none disabled:opacity-50"
+                  >
+                    重试
+                  </button>
+                )}
+              </div>
+            ) : userLists.length === 0 &&
+              missingSelectedListIds.length === 0 ? (
               <p className="text-[11px] text-ink-muted">
                 暂无自有用户列表，可在「列表」页面创建后在此勾选。
               </p>
             ) : (
               <div className="max-h-32 space-y-1 overflow-y-auto pr-0.5">
+                {missingSelectedListIds.map((listId) => (
+                  <label
+                    key={`missing-${listId}`}
+                    data-testid={`${testId}-missing-list-${listId}`}
+                    className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-warning-border/70 bg-warning-bg/60 px-1.5 py-1 text-warning-fg transition hover:bg-warning-bg"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <input
+                        type="checkbox"
+                        data-testid={`${testId}-rule-list-${listId}`}
+                        checked={true}
+                        onChange={() => toggleListRule(listId)}
+                        className="h-3.5 w-3.5 shrink-0 rounded border-warning-border text-warning-fg focus:ring-warning-border"
+                      />
+                      <span className="truncate font-medium">
+                        已删除列表（已失效，请取消勾选）
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-[10px] font-medium">
+                      已失效
+                    </span>
+                  </label>
+                ))}
                 {userLists.map((list) => {
                   const checked = selectedListSet.has(list.id);
                   const isPrivate = (list.visibility ?? 'private') !== 'public';

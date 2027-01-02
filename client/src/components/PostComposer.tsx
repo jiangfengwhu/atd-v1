@@ -130,9 +130,11 @@ import { getPostVisibilityOption } from '@/lib/postVisibility';
 import { getQuotePolicyOption } from '@/lib/quotePolicy';
 import {
   areReplyRulesEqual,
+  deriveReplyPolicyFromRules,
   getReplyPolicyOption,
   isReplyPolicyRestricted,
   legacyPolicyToReplyRules,
+  normalizeClientReplyRules,
 } from '@/lib/replyPolicy';
 import {
   extractUrlsFromContent,
@@ -3504,8 +3506,19 @@ export function PostComposer({
         ? 'followers'
         : redraftPayload.visibility,
     );
-    setReplyPolicy(redraftPayload.replyPolicy);
-    setReplyRules(legacyPolicyToReplyRules(redraftPayload.replyPolicy));
+    const restoredReplyRules =
+      redraftPayload.replyRules !== undefined
+        ? normalizeClientReplyRules(
+            redraftPayload.replyRules,
+            redraftPayload.replyPolicy,
+          )
+        : legacyPolicyToReplyRules(redraftPayload.replyPolicy);
+    setReplyPolicy(
+      redraftPayload.replyRules !== undefined
+        ? deriveReplyPolicyFromRules(restoredReplyRules)
+        : redraftPayload.replyPolicy,
+    );
+    setReplyRules(restoredReplyRules);
     setQuotePolicy(redraftPayload.quotePolicy);
     redraftLanguageAppliedRef.current = true;
     setLanguage(redraftPayload.language);
