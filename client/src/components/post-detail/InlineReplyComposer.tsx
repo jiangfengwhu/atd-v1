@@ -12,7 +12,9 @@ import { getSubmitShortcutLabel } from '@/lib/platform';
 export interface InlineReplyComposerProps {
   replyToNickname: string;
   submitting: boolean;
+  error?: string | null;
   requireAltText?: boolean;
+  onClearError?: () => void;
   onCancel: () => void;
   onSubmitReply: (text: string, images?: PostImageItem[]) => Promise<boolean>;
 }
@@ -20,13 +22,25 @@ export interface InlineReplyComposerProps {
 export const InlineReplyComposer = React.memo(function InlineReplyComposer({
   replyToNickname,
   submitting,
+  error,
   requireAltText = false,
+  onClearError,
   onCancel,
   onSubmitReply,
 }: InlineReplyComposerProps) {
   const [replyText, setReplyText] = React.useState('');
   const replyTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const submitShortcutLabel = React.useMemo(() => getSubmitShortcutLabel(), []);
+
+  const handleReplyTextChange = React.useCallback(
+    (nextText: string) => {
+      setReplyText(nextText);
+      if (error) {
+        onClearError?.();
+      }
+    },
+    [error, onClearError],
+  );
 
   const {
     uploadQueue,
@@ -105,7 +119,7 @@ export const InlineReplyComposer = React.memo(function InlineReplyComposer({
           testId="reply-mention-textarea"
           ariaLabel={`回复 @${replyToNickname}`}
           value={replyText}
-          onChange={setReplyText}
+          onChange={handleReplyTextChange}
           onSubmitShortcut={handleSubmitShortcut}
           onPaste={handlePaste}
           placeholder={`回复 @${replyToNickname}...`}
@@ -148,6 +162,16 @@ export const InlineReplyComposer = React.memo(function InlineReplyComposer({
           onMove={uploadQueue.moveItem}
         />
 
+        {error && (
+          <p
+            role="alert"
+            data-testid="reply-submit-error"
+            className="mt-1.5 text-[11px] text-danger-fg"
+          >
+            {error}
+          </p>
+        )}
+
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-2">
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -168,7 +192,7 @@ export const InlineReplyComposer = React.memo(function InlineReplyComposer({
             </button>
             <LazyEmojiPickerPopover
               value={replyText}
-              onChange={setReplyText}
+              onChange={handleReplyTextChange}
               textareaRef={replyTextareaRef}
               maxLength={1000}
               disabled={submitting}
