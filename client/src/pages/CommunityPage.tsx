@@ -188,6 +188,11 @@ import { navigateToPath } from '@/lib/navigation';
 import { getUnreadCount } from '@/lib/notificationsApi';
 import { getPerfHook } from '@/lib/perfHook';
 import { getAdminSessionCacheKey } from '@/lib/postDetailOrchestration';
+import {
+  shouldEnableTopicFollow,
+  shouldInitHomeReadingMarker,
+  shouldLoadUserLists,
+} from '@/lib/postLoginInitGating';
 import type { PostRedraftPayload } from '@/lib/postRedraft';
 import {
   hasNewerItemsAboveMarker,
@@ -1367,8 +1372,13 @@ export function CommunityPage() {
   React.useEffect(() => {
     const uid = user?.id ?? null;
     if (!uid) return;
-    const needsUserLists =
-      activeNav === 'feed' || Boolean(activeListId) || listMenuOpen;
+    const needsUserLists = shouldLoadUserLists({
+      activeNav,
+      sort,
+      activeListId,
+      listMenuOpen,
+      listsManagerOpen,
+    });
     if (!needsUserLists) return;
     if (
       userListsLoadedUserIdRef.current === uid ||
@@ -1377,7 +1387,15 @@ export function CommunityPage() {
       return;
     }
     void loadUserLists();
-  }, [user?.id, activeNav, activeListId, listMenuOpen, loadUserLists]);
+  }, [
+    user?.id,
+    activeNav,
+    sort,
+    activeListId,
+    listMenuOpen,
+    listsManagerOpen,
+    loadUserLists,
+  ]);
 
   const activeList = React.useMemo(
     () =>
@@ -1923,6 +1941,9 @@ export function CommunityPage() {
     string | null
   >(null);
   const homeMarkerTrackerRef = React.useRef<ReadingMarkerTracker | null>(null);
+  const homeMarkerInitializedUserIdRef = React.useRef<string | null>(null);
+  const homeMarkerInitSeqRef = React.useRef(0);
+  const homeMarkerTeardownRef = React.useRef<(() => void) | null>(null);
   const homeAnchorProgrammaticJumpRef = React.useRef(false);
   const homeAnchorJumpTimerRef = React.useRef<ReturnType<
     typeof setTimeout
@@ -2001,32 +2022,60 @@ export function CommunityPage() {
     }
   }, [observedHomePosts]);
 
-  // Initialize tracker and fetch server home marker only for authenticated users
-  React.useEffect(() => {
-    const userId = user?.id ?? null;
-    if (!userId) {
+  const teardownHomeMarkerTracker = React.useCallback(
+    (options?: { flushWithBeacon?: boolean }) => {
+      homeMarkerInitSeqRef.current += 1;
+      homeMarkerInitializedUserIdRef.current = null;
       if (homeAnchorJumpTimerRef.current !== null) {
         clearTimeout(homeAnchorJumpTimerRef.current);
         homeAnchorJumpTimerRef.current = null;
       }
-      homeMarkerTrackerRef.current?.dispose();
-      homeMarkerTrackerRef.current = null;
-      setHomeMarkerSnapshot(null);
-      setHomeMarkerLoaded(false);
-      setHomeMarkerArmed(false);
-      setHomeMarkerBannerDismissed(false);
-      setHomeAnchorContext(null);
-      setHomeAnchorLoadMoreError(null);
-      return;
-    }
+      const teardown = homeMarkerTeardownRef.current;
+      homeMarkerTeardownRef.current = null;
+      if (teardown) {
+        teardown();
+      } else {
+        homeMarkerTrackerRef.current?.dispose(
+          options?.flushWithBeacon ? { flushWithBeacon: true } : undefined,
+        );
+        homeMarkerTrackerRef.current = null;
+      }
+    },
+    [],
+  );
 
-    let cancelled = false;
+  // Reset and dispose home reading marker tracker on logout, account switch, or unmount
+  React.useEffect(() => {
+    const userId = user?.id ?? null;
     setHomeMarkerSnapshot(null);
     setHomeMarkerLoaded(false);
     setHomeMarkerArmed(false);
     setHomeMarkerBannerDismissed(false);
     setHomeAnchorContext(null);
     setHomeAnchorLoadMoreError(null);
+
+    if (!userId) {
+      teardownHomeMarkerTracker({ flushWithBeacon: false });
+      return;
+    }
+
+    return () => {
+      teardownHomeMarkerTracker({ flushWithBeacon: true });
+    };
+  }, [user?.id, teardownHomeMarkerTracker]);
+
+  // Initialize tracker and fetch server home marker only when authenticated and entering home feed
+  React.useEffect(() => {
+    const userId = user?.id ?? null;
+    if (!shouldInitHomeReadingMarker({ userId, activeNav })) {
+      return;
+    }
+    if (homeMarkerInitializedUserIdRef.current === userId) {
+      return;
+    }
+
+    const seq = ++homeMarkerInitSeqRef.current;
+    homeMarkerInitializedUserIdRef.current = userId;
 
     const tracker = new ReadingMarkerTracker({
       timeline: 'home',
@@ -2038,7 +2087,12 @@ export function CommunityPage() {
 
     void getReadingMarkers(['home'])
       .then((markers) => {
-        if (cancelled) return;
+        if (
+          homeMarkerInitSeqRef.current !== seq ||
+          userRef.current?.id !== userId
+        ) {
+          return;
+        }
         const serverHome = markers.home ?? null;
         if (serverHome) {
           tracker.seedFromServer(serverHome);
@@ -2049,7 +2103,10 @@ export function CommunityPage() {
         // Silent graceful degradation to normal top load
       })
       .finally(() => {
-        if (!cancelled) {
+        if (
+          homeMarkerInitSeqRef.current === seq &&
+          userRef.current?.id === userId
+        ) {
           setHomeMarkerLoaded(true);
         }
       });
@@ -2066,12 +2123,7 @@ export function CommunityPage() {
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('pagehide', handlePageHide);
 
-    return () => {
-      cancelled = true;
-      if (homeAnchorJumpTimerRef.current !== null) {
-        clearTimeout(homeAnchorJumpTimerRef.current);
-        homeAnchorJumpTimerRef.current = null;
-      }
+    homeMarkerTeardownRef.current = () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', handlePageHide);
       tracker.dispose({ flushWithBeacon: true });
@@ -2079,7 +2131,7 @@ export function CommunityPage() {
         homeMarkerTrackerRef.current = null;
       }
     };
-  }, [user?.id]);
+  }, [user?.id, activeNav]);
 
   // Interaction gating: auto-arm only when there are no newer items above the server marker;
   // otherwise stay locked until the user scrolls past threshold or explicitly interacts with the banner.
@@ -3194,6 +3246,13 @@ export function CommunityPage() {
     [],
   );
 
+  const shouldLoadFollowedTopics = shouldEnableTopicFollow({
+    activeNav,
+    activeTag,
+    listMenuOpen,
+    discoverDrawerOpen,
+  });
+
   const {
     followedTopics,
     followedTopicsLoading,
@@ -3204,6 +3263,7 @@ export function CommunityPage() {
     toggleTopicFollow,
   } = useTopicFollow({
     currentUser: user,
+    enabled: shouldLoadFollowedTopics,
     onRequireAuth: requireAuthThen,
     onToast: showToast,
     onChanged: (changedTag, following) => {
