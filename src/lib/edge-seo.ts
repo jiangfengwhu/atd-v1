@@ -1719,11 +1719,11 @@ export async function buildPostSeoDocument(
         .prepare(
           `SELECT p.id, p.content, p.created_at, p.likes_count, p.comments_count,
                   u.id AS author_id, u.nickname AS author_nickname,
-                  COUNT(DISTINCT pt2.tag) AS shared_tags_count
+                  COUNT(*) AS shared_tags_count
            FROM post_tags pt1
-           JOIN post_tags pt2 ON pt2.tag = pt1.tag AND pt2.post_id != pt1.post_id
-           JOIN posts p ON p.id = pt2.post_id
-           JOIN users u ON u.id = p.author_id
+           CROSS JOIN post_tags pt2 ON pt2.tag = pt1.tag AND pt2.post_id != pt1.post_id
+           CROSS JOIN posts p ON p.id = pt2.post_id
+           CROSS JOIN users u ON u.id = p.author_id
            WHERE pt1.post_id = ?
              AND p.visibility = 'public'
              AND u.status = 'active'
