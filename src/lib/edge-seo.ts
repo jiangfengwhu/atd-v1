@@ -1673,7 +1673,7 @@ export async function buildPostSeoDocument(
       .bind(postId),
     db
       .prepare(
-        `WITH visible_comments AS (
+        `WITH visible_comments AS MATERIALIZED (
            SELECT pc.id
            FROM comments pc
            JOIN users cu ON cu.id = pc.author_id
@@ -1694,12 +1694,13 @@ export async function buildPostSeoDocument(
                     PARTITION BY r.comment_id
                     ORDER BY r.created_at ASC, r.id ASC
                   ) AS rn
-           FROM comment_replies r
-           JOIN visible_comments vc ON vc.id = r.comment_id
-           JOIN users u ON u.id = r.author_id
+           FROM visible_comments vc
+           CROSS JOIN comment_replies r
+             ON r.comment_id = vc.id
+            AND r.hidden_by_author = 0
+           CROSS JOIN users u ON u.id = r.author_id
            LEFT JOIN official_accounts roa ON roa.user_id = u.id
-           WHERE r.post_id = ?
-             AND r.hidden_by_author = 0
+           WHERE +r.post_id = ?
              AND ${GUEST_VISIBLE_USER_CLAUSE('u')}
          )
          SELECT id, comment_id, content, images_json, likes_count, created_at,

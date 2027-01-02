@@ -2222,7 +2222,7 @@ function createPostMockD1(options: {
           results = [{ site_name: options.siteName ?? 'dev社区' }];
         } else if (sql.includes('FROM posts p')) {
           results = options.post ? [options.post] : [];
-        } else if (sql.includes('FROM comment_replies r')) {
+        } else if (sql.includes('CROSS JOIN comment_replies r')) {
           const visibleCommentIds = new Set(
             getVisibleComments(sql).map((comment) => comment.id),
           );
@@ -10052,7 +10052,7 @@ describe('buildPostSeoDocument rich-media comments and nested second-level repli
     assert.equal(mock.batchCalls(), 1);
     const commentsSql = mock.queries.find((q) => q.includes('FROM comments c'));
     const repliesSql = mock.queries.find((q) =>
-      q.includes('FROM comment_replies r'),
+      q.includes('CROSS JOIN comment_replies r'),
     );
     assert.ok(commentsSql);
     assert.ok(repliesSql);
@@ -10537,7 +10537,7 @@ describe('Edge SSR bot account disclosure (users.is_bot)', () => {
     const postSql = mock.queries.find((q) => q.includes('FROM posts p'));
     const commentsSql = mock.queries.find((q) => q.includes('FROM comments c'));
     const repliesSql = mock.queries.find((q) =>
-      q.includes('FROM comment_replies r'),
+      q.includes('CROSS JOIN comment_replies r'),
     );
     assert.ok(postSql?.includes('COALESCE(u.is_bot, 0) AS author_is_bot'));
     assert.ok(commentsSql?.includes('COALESCE(u.is_bot, 0) AS author_is_bot'));
@@ -10597,5 +10597,478 @@ describe('Edge SSR bot account disclosure (users.is_bot)', () => {
       url: 'https://dev.example.com/users/u-archive-bot',
       additionalType: 'https://schema.org/SoftwareApplication',
     });
+  });
+});
+
+interface SqliteMemoryDb {
+  exec(sql: string): void;
+  prepare(sql: string): {
+    all(...params: unknown[]): Array<Record<string, unknown>>;
+    get(...params: unknown[]): Record<string, unknown> | undefined;
+    run(...params: unknown[]): unknown;
+  };
+  close(): void;
+}
+
+async function openFullMigratedEdgeSeoMemoryDb(): Promise<SqliteMemoryDb> {
+  const sqliteModName = 'node:sqlite';
+  const { DatabaseSync } = (await import(sqliteModName)) as {
+    DatabaseSync: new (filename: string) => SqliteMemoryDb;
+  };
+  const memDb = new DatabaseSync(':memory:');
+  const migrationsDir = path.resolve(process.cwd(), 'migrations');
+  const files = fs
+    .readdirSync(migrationsDir)
+    .filter((file) => file.endsWith('.sql'))
+    .sort((a, b) => a.localeCompare(b));
+  for (const file of files) {
+    const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+    memDb.exec(sql);
+  }
+  return memDb;
+}
+
+function createRealSqliteD1Adapter(memDb: SqliteMemoryDb) {
+  const recordedStatements: RecordedStatement[] = [];
+  let batchCalls = 0;
+
+  const db = {
+    prepare(sql: string) {
+      const makeStmt = (params: unknown[]) => ({
+        sql,
+        params,
+        bind(...values: unknown[]) {
+          return makeStmt(values);
+        },
+        async first<T = unknown>(): Promise<T | null> {
+          recordedStatements.push({ sql, params });
+          const row = memDb.prepare(sql).get(...params);
+          return (row ?? null) as T | null;
+        },
+        async all<T = unknown>(): Promise<D1Result<T>> {
+          recordedStatements.push({ sql, params });
+          const results = memDb.prepare(sql).all(...params) as T[];
+          return {
+            results,
+            success: true,
+            meta: {} as D1Result['meta'],
+          };
+        },
+        async run(): Promise<D1Result> {
+          recordedStatements.push({ sql, params });
+          memDb.prepare(sql).run(...params);
+          return {
+            results: [],
+            success: true,
+            meta: {} as D1Result['meta'],
+          };
+        },
+      });
+      return makeStmt([]) as unknown as D1PreparedStatement;
+    },
+    async batch<T = unknown>(
+      statements: D1PreparedStatement[],
+    ): Promise<D1Result<T>[]> {
+      batchCalls += 1;
+      return statements.map((stmt) => {
+        const raw = stmt as unknown as { sql: string; params: unknown[] };
+        recordedStatements.push({ sql: raw.sql, params: raw.params });
+        const results = memDb.prepare(raw.sql).all(...raw.params) as T[];
+        return {
+          results,
+          success: true as const,
+          meta: {} as D1Result['meta'],
+        };
+      });
+    },
+  } as unknown as D1Database;
+
+  return {
+    db,
+    recordedStatements,
+    getBatchCalls: () => batchCalls,
+  };
+}
+
+function explainSqliteQueryPlan(
+  memDb: SqliteMemoryDb,
+  sql: string,
+  params: unknown[],
+): string[] {
+  return memDb
+    .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+    .all(...params)
+    .map((row) => String(row.detail ?? ''));
+}
+
+describe('buildPostSeoDocument commentRepliesResult query plan and hot long-post regressions', () => {
+  it('EXPLAIN QUERY PLAN materializes visible_comments and drives comment_replies via idx_comment_replies_comment_hidden_created_asc without idx_comment_replies_post or nested SCAN vc', async () => {
+    const memDb = await openFullMigratedEdgeSeoMemoryDb();
+    try {
+      const insertUser = memDb.prepare(
+        `INSERT INTO users (id, email, nickname, avatar_seed, status, hide_from_logged_out, is_bot, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      );
+      const ts = '2026-06-01T00:00:00.000Z';
+      insertUser.run(
+        'u-hot-author',
+        'hot-author@example.com',
+        '热门帖作者',
+        'seed-author',
+        'active',
+        0,
+        ts,
+        ts,
+      );
+      insertUser.run(
+        'u-hidden-reply-author',
+        'hidden-reply@example.com',
+        '隐私回复作者',
+        'seed-hidden',
+        'active',
+        1,
+        ts,
+        ts,
+      );
+      insertUser.run(
+        'u-suspended-reply-author',
+        'suspended-reply@example.com',
+        '停用回复作者',
+        'seed-suspended',
+        'suspended',
+        0,
+        ts,
+        ts,
+      );
+      for (let i = 1; i <= 30; i += 1) {
+        insertUser.run(
+          `u-commenter-${i}`,
+          `commenter-${i}@example.com`,
+          `评论者${i}`,
+          `seed-c-${i}`,
+          'active',
+          0,
+          ts,
+          ts,
+        );
+      }
+
+      memDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, visibility, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, 'public', 25, ?, ?)`,
+        )
+        .run(
+          'post-hot-long',
+          'u-hot-author',
+          '热门长帖性能与索引回归测试主帖。',
+          ts,
+          ts,
+        );
+
+      const insertComment = memDb.prepare(
+        `INSERT INTO comments (id, post_id, author_id, content, hidden_by_author, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      );
+      const insertReply = memDb.prepare(
+        `INSERT INTO comment_replies (id, comment_id, post_id, author_id, content, hidden_by_author, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+
+      // Insert 1 hidden comment before visible comments to verify hidden top-level comments are skipped
+      insertComment.run(
+        'c-00-hidden',
+        'post-hot-long',
+        'u-commenter-1',
+        '被隐藏的顶级评论',
+        1,
+        '2026-06-01T00:00:01.000Z',
+      );
+      insertReply.run(
+        'r-under-hidden-top',
+        'c-00-hidden',
+        'post-hot-long',
+        'u-commenter-2',
+        '隐藏顶级评论下的回复不应出现',
+        0,
+        '2026-06-01T00:00:02.000Z',
+      );
+
+      // Insert 25 visible top-level comments (exceeding POST_SEO_COMMENT_LIMIT = 15)
+      for (let c = 1; c <= 25; c += 1) {
+        const cid = `c-${String(c).padStart(2, '0')}`;
+        const cts = `2026-06-01T00:${String(c).padStart(2, '0')}:00.000Z`;
+        insertComment.run(
+          cid,
+          'post-hot-long',
+          `u-commenter-${c}`,
+          `第 ${c} 条可见顶级评论`,
+          0,
+          cts,
+        );
+
+        if (c === 1) {
+          // Preceding invisible replies must NOT consume the rn <= 3 quota for visible replies
+          insertReply.run(
+            'r-01-hidden-1',
+            cid,
+            'post-hot-long',
+            'u-commenter-2',
+            '被作者隐藏的回复不应计数',
+            1,
+            '2026-06-01T01:00:01.000Z',
+          );
+          insertReply.run(
+            'r-01-logged-out-hidden',
+            cid,
+            'post-hot-long',
+            'u-hidden-reply-author',
+            '未登录隐藏作者的回复不应计数',
+            0,
+            '2026-06-01T01:00:02.000Z',
+          );
+          insertReply.run(
+            'r-01-suspended-author',
+            cid,
+            'post-hot-long',
+            'u-suspended-reply-author',
+            '停用作者的回复不应计数',
+            0,
+            '2026-06-01T01:00:03.000Z',
+          );
+        }
+
+        // Insert 5 visible replies per comment (exceeding POST_SEO_REPLIES_PER_COMMENT_LIMIT = 3)
+        for (let r = 1; r <= 5; r += 1) {
+          insertReply.run(
+            `r-${String(c).padStart(2, '0')}-${r}`,
+            cid,
+            'post-hot-long',
+            `u-commenter-${((c + r) % 30) + 1}`,
+            `评论 ${c} 的第 ${r} 条可见回复`,
+            0,
+            `2026-06-01T01:${String(c).padStart(2, '0')}:${String(10 + r).padStart(2, '0')}.000Z`,
+          );
+        }
+      }
+
+      const adapter = createRealSqliteD1Adapter(memDb);
+      const doc = await buildPostSeoDocument(
+        adapter.db,
+        'https://dev.example.com',
+        'post-hot-long',
+        { visitorMode: 'crawler' },
+      );
+
+      assert.equal(adapter.getBatchCalls(), 1);
+      const repliesStmt = adapter.recordedStatements.find((entry) =>
+        entry.sql.includes('CROSS JOIN comment_replies r'),
+      );
+      assert.ok(repliesStmt, 'expected commentRepliesResult statement');
+
+      const assertPlan = (planLines: string[], label: string) => {
+        const planText = planLines.join('\n');
+        assert.equal(
+          planText.includes('MATERIALIZE visible_comments'),
+          true,
+          `${label}: expected MATERIALIZE visible_comments, got:\n${planText}`,
+        );
+        assert.equal(
+          planText.includes(
+            'SEARCH r USING INDEX idx_comment_replies_comment_hidden_created_asc (comment_id=? AND hidden_by_author=?)',
+          ),
+          true,
+          `${label}: expected idx_comment_replies_comment_hidden_created_asc, got:\n${planText}`,
+        );
+        assert.equal(
+          planText.includes('idx_comment_replies_post'),
+          false,
+          `${label}: must not fall back to idx_comment_replies_post, got:\n${planText}`,
+        );
+        const scanVcIndex = planLines.indexOf('SCAN vc');
+        const searchRIndex = planLines.findIndex((line) =>
+          line.includes(
+            'SEARCH r USING INDEX idx_comment_replies_comment_hidden_created_asc',
+          ),
+        );
+        assert.ok(
+          scanVcIndex !== -1 &&
+            searchRIndex !== -1 &&
+            scanVcIndex < searchRIndex,
+          `${label}: expected vc to drive r (no nested SCAN vc after SEARCH r), got:\n${planText}`,
+        );
+        assert.equal(
+          planLines.slice(searchRIndex + 1).some((line) => line === 'SCAN vc'),
+          false,
+          `${label}: must not execute nested SCAN vc after SEARCH r, got:\n${planText}`,
+        );
+      };
+
+      // Verify EXPLAIN QUERY PLAN both before ANALYZE (default D1 state) and after ANALYZE
+      assertPlan(
+        explainSqliteQueryPlan(memDb, repliesStmt.sql, repliesStmt.params),
+        'before ANALYZE',
+      );
+      memDb.exec('ANALYZE');
+      assertPlan(
+        explainSqliteQueryPlan(memDb, repliesStmt.sql, repliesStmt.params),
+        'after ANALYZE',
+      );
+
+      // Functional assertions: exactly 15 visible comments, 3 visible replies each (45 total)
+      const jsonLdComments = doc.jsonLd?.comment as Array<
+        Record<string, unknown>
+      >;
+      assert.equal(jsonLdComments.length, 15);
+      assert.equal(jsonLdComments[0].text, '第 1 条可见顶级评论');
+      assert.equal(jsonLdComments[14].text, '第 15 条可见顶级评论');
+
+      // Comment #1 had 3 invisible replies before 5 visible replies -> must still return 3 visible replies
+      const firstCommentReplies = jsonLdComments[0].comment as Array<
+        Record<string, unknown>
+      >;
+      assert.equal(firstCommentReplies.length, 3);
+      assert.deepEqual(
+        firstCommentReplies.map((reply) => reply.text),
+        [
+          '评论 1 的第 1 条可见回复',
+          '评论 1 的第 2 条可见回复',
+          '评论 1 的第 3 条可见回复',
+        ],
+      );
+
+      // Total replies across all 15 comments capped at 45 (3 per comment)
+      let totalReplies = 0;
+      for (const comment of jsonLdComments) {
+        const replies = comment.comment as Array<Record<string, unknown>>;
+        assert.equal(replies.length, 3);
+        totalReplies += replies.length;
+      }
+      assert.equal(totalReplies, 45);
+
+      // Invisible replies and replies beyond comment #15 must never leak into SSR HTML
+      assert.equal(doc.fallbackHtml.includes('被隐藏的顶级评论'), false);
+      assert.equal(
+        doc.fallbackHtml.includes('隐藏顶级评论下的回复不应出现'),
+        false,
+      );
+      assert.equal(
+        doc.fallbackHtml.includes('被作者隐藏的回复不应计数'),
+        false,
+      );
+      assert.equal(
+        doc.fallbackHtml.includes('未登录隐藏作者的回复不应计数'),
+        false,
+      );
+      assert.equal(doc.fallbackHtml.includes('停用作者的回复不应计数'), false);
+      assert.equal(
+        doc.fallbackHtml.includes('评论 1 的第 4 条可见回复'),
+        false,
+      );
+      assert.equal(doc.fallbackHtml.includes('第 16 条可见顶级评论'), false);
+      assert.equal(
+        doc.fallbackHtml.includes('评论 16 的第 1 条可见回复'),
+        false,
+      );
+    } finally {
+      memDb.close();
+    }
+  });
+
+  it('handles posts with zero replies and posts with zero visible comments cleanly in a single db.batch', async () => {
+    const memDb = await openFullMigratedEdgeSeoMemoryDb();
+    try {
+      const ts = '2026-06-02T00:00:00.000Z';
+      memDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, status, hide_from_logged_out, is_bot, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'active', 0, 0, ?, ?)`,
+        )
+        .run('u-edge', 'edge@example.com', '边界测试作者', 'seed-edge', ts, ts);
+
+      // Case 1: Post with visible comment but zero replies
+      memDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, visibility, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, 'public', 1, ?, ?)`,
+        )
+        .run('post-no-replies', 'u-edge', '无回复帖子。', ts, ts);
+      memDb
+        .prepare(
+          `INSERT INTO comments (id, post_id, author_id, content, hidden_by_author, created_at)
+           VALUES (?, ?, ?, ?, 0, ?)`,
+        )
+        .run('c-no-reply', 'post-no-replies', 'u-edge', '没有回复的评论', ts);
+
+      const noRepliesAdapter = createRealSqliteD1Adapter(memDb);
+      const noRepliesDoc = await buildPostSeoDocument(
+        noRepliesAdapter.db,
+        'https://dev.example.com',
+        'post-no-replies',
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(noRepliesAdapter.getBatchCalls(), 1);
+      const noRepliesComments = noRepliesDoc.jsonLd?.comment as Array<
+        Record<string, unknown>
+      >;
+      assert.equal(noRepliesComments.length, 1);
+      assert.equal(noRepliesComments[0].text, '没有回复的评论');
+      assert.equal('comment' in noRepliesComments[0], false);
+
+      // Case 2: Post with only hidden top-level comments (visible_comments materializes 0 rows)
+      memDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, visibility, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, 'public', 1, ?, ?)`,
+        )
+        .run(
+          'post-zero-visible-comments',
+          'u-edge',
+          '无可见评论帖子。',
+          ts,
+          ts,
+        );
+      memDb
+        .prepare(
+          `INSERT INTO comments (id, post_id, author_id, content, hidden_by_author, created_at)
+           VALUES (?, ?, ?, ?, 1, ?)`,
+        )
+        .run(
+          'c-only-hidden',
+          'post-zero-visible-comments',
+          'u-edge',
+          '唯一隐藏评论',
+          ts,
+        );
+      memDb
+        .prepare(
+          `INSERT INTO comment_replies (id, comment_id, post_id, author_id, content, hidden_by_author, created_at)
+           VALUES (?, ?, ?, ?, ?, 0, ?)`,
+        )
+        .run(
+          'r-orphan-hidden',
+          'c-only-hidden',
+          'post-zero-visible-comments',
+          'u-edge',
+          '隐藏评论下的孤立回复',
+          ts,
+        );
+
+      const zeroVisibleAdapter = createRealSqliteD1Adapter(memDb);
+      const zeroVisibleDoc = await buildPostSeoDocument(
+        zeroVisibleAdapter.db,
+        'https://dev.example.com',
+        'post-zero-visible-comments',
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(zeroVisibleAdapter.getBatchCalls(), 1);
+      assert.equal('comment' in (zeroVisibleDoc.jsonLd ?? {}), false);
+      assert.equal(
+        zeroVisibleDoc.fallbackHtml.includes('隐藏评论下的孤立回复'),
+        false,
+      );
+    } finally {
+      memDb.close();
+    }
   });
 });
