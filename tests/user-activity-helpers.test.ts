@@ -261,10 +261,11 @@ describe('User activity batch & dual-mode query helpers', () => {
         { DB: tracker1.db } as never,
       );
       assert.equal(page1Res.status, 200, `page 1 status for ${tab}`);
+      const expectedBatchStatements = tab === 'bookmarks' ? 3 : 2;
       assert.equal(
         tracker1.batchStatementCounts[0],
-        3,
-        `expected 3-statement batch for ${tab}`,
+        expectedBatchStatements,
+        `expected ${expectedBatchStatements}-statement batch for ${tab}`,
       );
       const page1 = (await page1Res.json()) as {
         tab: string;
@@ -542,7 +543,7 @@ describe('User activity batch & dual-mode query helpers', () => {
       };
       assert.equal(followerProfile.user.mediaCount, 4);
 
-      // 3) Self tab=media pagination + 3-statement DB.batch + DESC ordering + sensitive/CW hydration
+      // 3) Self tab=media pagination + 2-statement DB.batch (skipTargetUserCheck) + DESC ordering + sensitive/CW hydration
       const selfTracker = createBatchTrackingDb(rawDb);
       const selfPage1Res = await app.fetch(
         new Request(
@@ -552,7 +553,7 @@ describe('User activity batch & dual-mode query helpers', () => {
         { DB: selfTracker.db } as never,
       );
       assert.equal(selfPage1Res.status, 200);
-      assert.equal(selfTracker.batchStatementCounts[0], 3);
+      assert.equal(selfTracker.batchStatementCounts[0], 2);
       const selfPage1 = (await selfPage1Res.json()) as {
         tab: string;
         total: number;

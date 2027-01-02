@@ -567,11 +567,19 @@ describe('Profile activity visibility alignment, bidirectional block guard, ment
           assert.equal(body.tab, tab);
           assert.deepEqual(body.items, [], `${label} ${tab} items empty`);
           assert.equal(body.total, 0, `${label} ${tab} total zero`);
-          assert.equal(
-            tracker.batchStatementCounts.length,
-            0,
-            `${label} ${tab} should skip downstream DB.batch queries`,
-          );
+          if (tab === 'posts') {
+            assert.deepEqual(
+              tracker.batchStatementCounts,
+              [2],
+              `${label} ${tab} should execute only the 2-statement [block, follow] preflight batch and skip downstream queries`,
+            );
+          } else {
+            assert.equal(
+              tracker.batchStatementCounts.length,
+              0,
+              `${label} ${tab} should skip downstream DB.batch queries`,
+            );
+          }
         }
       }
     } finally {

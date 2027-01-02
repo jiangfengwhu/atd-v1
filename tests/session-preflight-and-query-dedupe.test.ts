@@ -130,19 +130,25 @@ describe('Session preflight reuse, block query deduplication, and thread hydrati
   const prefix = `spqd_${Date.now()}`;
   const authorId = `${prefix}_author`;
   const viewerId = `${prefix}_viewer`;
+  const followerViewerId = `${prefix}_follower`;
   const blockedViewerId = `${prefix}_blocked`;
+  const inactiveUserId = `${prefix}_inactive`;
 
   const authorToken = `${prefix}_author_tok`;
   const viewerToken = `${prefix}_viewer_tok`;
+  const followerViewerToken = `${prefix}_follower_tok`;
   const blockedViewerToken = `${prefix}_blocked_tok`;
 
   const singleThreadPostId = `${prefix}_single_thread`;
   const multiThreadRootId = `${prefix}_multi_root`;
   const multiThreadMidId = `${prefix}_multi_mid`;
   const multiThreadEndId = `${prefix}_multi_end`;
+  const followersOnlyPostId = `${prefix}_followers_only`;
+  const mediaPostId = `${prefix}_media_post`;
 
   const commentNormalId = `${prefix}_cmt_normal`;
   const commentMutedId = `${prefix}_cmt_muted`;
+  const replyId = `${prefix}_reply_1`;
   const mutedWordId = `${prefix}_mw_1`;
 
   const viewerCollectionId = `${prefix}_col_viewer`;
@@ -188,6 +194,11 @@ describe('Session preflight reuse, block query deduplication, and thread hydrati
         token: viewerToken,
       },
       {
+        id: followerViewerId,
+        nick: `SPFollower_${prefix.slice(-5)}`,
+        token: followerViewerToken,
+      },
+      {
         id: blockedViewerId,
         nick: `SPBlocked_${prefix.slice(-5)}`,
         token: blockedViewerToken,
@@ -220,6 +231,31 @@ describe('Session preflight reuse, block query deduplication, and thread hydrati
         .bind(`sess_${u.id}`, u.id, tokenHash, futureExp, now, now)
         .run();
     }
+
+    // Inactive (suspended) user for 404 regression check
+    await rawDb
+      .prepare(
+        `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'suspended', ?, ?)`,
+      )
+      .bind(
+        inactiveUserId,
+        `${inactiveUserId}@example.com`,
+        `SPInactive_${prefix.slice(-5)}`,
+        `spinactive_${prefix.slice(-5)}`,
+        `seed_${inactiveUserId}`,
+        now,
+        now,
+      )
+      .run();
+
+    // Follower relationship: followerViewer follows author
+    await rawDb
+      .prepare(
+        'INSERT INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
+      )
+      .bind(followerViewerId, authorId, now)
+      .run();
 
     // Bidirectional block: author blocks blockedViewer
     await rawDb
@@ -337,6 +373,55 @@ describe('Session preflight reuse, block query deduplication, and thread hydrati
         .bind(mutedWordId, viewerId, '剧透关键词', now),
     ]);
 
+    // Followers-only post, media post, like, and reply for author activity tabs
+    await rawDb.batch([
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, tags_json, visibility, reply_policy, quote_policy, created_at, updated_at)
+           VALUES (?, ?, ?, '[]', 'followers', 'everyone', 'everyone', ?, ?)`,
+        )
+        .bind(
+          followersOnlyPostId,
+          authorId,
+          '仅关注者可见动态内容',
+          '2026-12-20T00:06:00.000Z',
+          '2026-12-20T00:06:00.000Z',
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, reply_policy, quote_policy, created_at, updated_at)
+           VALUES (?, ?, ?, ?, '[]', 'public', 'everyone', 'everyone', ?, ?)`,
+        )
+        .bind(
+          mediaPostId,
+          authorId,
+          '带图片的公开动态内容',
+          '/api/uploads/spqd-media.png',
+          '2026-12-20T00:07:00.000Z',
+          '2026-12-20T00:07:00.000Z',
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO post_likes (post_id, user_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(singleThreadPostId, authorId, '2026-12-20T00:08:00.000Z'),
+      rawDb
+        .prepare(
+          `INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          replyId,
+          commentNormalId,
+          singleThreadPostId,
+          authorId,
+          viewerId,
+          '这是一条测试回复内容',
+          '2026-12-20T00:09:00.000Z',
+        ),
+    ]);
+
     // Bookmark collections and bookmarks
     await rawDb.batch([
       rawDb
@@ -385,6 +470,10 @@ describe('Session preflight reuse, block query deduplication, and thread hydrati
       rawDb
         .prepare('DELETE FROM bookmark_collections WHERE id IN (?, ?)')
         .bind(viewerCollectionId, authorCollectionId),
+      rawDb.prepare('DELETE FROM comment_replies WHERE id = ?').bind(replyId),
+      rawDb
+        .prepare('DELETE FROM post_likes WHERE post_id = ? AND user_id = ?')
+        .bind(singleThreadPostId, authorId),
       rawDb
         .prepare('DELETE FROM user_muted_words WHERE id = ?')
         .bind(mutedWordId),
@@ -395,22 +484,33 @@ describe('Session preflight reuse, block query deduplication, and thread hydrati
         .prepare('DELETE FROM post_mentions WHERE post_id IN (?, ?, ?)')
         .bind(multiThreadRootId, multiThreadMidId, multiThreadEndId),
       rawDb
-        .prepare('DELETE FROM posts WHERE id IN (?, ?, ?, ?)')
+        .prepare('DELETE FROM posts WHERE id IN (?, ?, ?, ?, ?, ?)')
         .bind(
           singleThreadPostId,
           multiThreadRootId,
           multiThreadMidId,
           multiThreadEndId,
+          followersOnlyPostId,
+          mediaPostId,
         ),
+      rawDb
+        .prepare('DELETE FROM user_follows WHERE follower_id = ?')
+        .bind(followerViewerId),
       rawDb
         .prepare('DELETE FROM user_blocks WHERE blocker_id = ?')
         .bind(authorId),
       rawDb
-        .prepare('DELETE FROM sessions WHERE user_id IN (?, ?, ?)')
-        .bind(authorId, viewerId, blockedViewerId),
+        .prepare('DELETE FROM sessions WHERE user_id IN (?, ?, ?, ?)')
+        .bind(authorId, viewerId, followerViewerId, blockedViewerId),
       rawDb
-        .prepare('DELETE FROM users WHERE id IN (?, ?, ?)')
-        .bind(authorId, viewerId, blockedViewerId),
+        .prepare('DELETE FROM users WHERE id IN (?, ?, ?, ?, ?)')
+        .bind(
+          authorId,
+          viewerId,
+          followerViewerId,
+          blockedViewerId,
+          inactiveUserId,
+        ),
     ]);
     await disposeProxy();
   });
@@ -684,5 +784,239 @@ describe('Session preflight reuse, block query deduplication, and thread hydrati
     assert.deepEqual(await forbiddenColRes.json(), {
       error: '无权访问他人的私密收藏夹',
     });
+  });
+
+  it('GET /api/users/:id/activity?tab=posts batches block and follow preflight in 1 round-trip for authenticated other-user views and preserves block/404/search semantics', async () => {
+    // 1) Authenticated non-follower viewing author's default tab=posts
+    const nonFollowerTrace = createTrace();
+    const nonFollowerRes = await req(
+      `/api/users/${authorId}/activity?tab=posts&limit=10`,
+      createTracingD1(rawDb, nonFollowerTrace),
+      viewerToken,
+    );
+    assert.equal(nonFollowerRes.status, 200);
+    const nonFollowerBody = (await nonFollowerRes.json()) as {
+      tab: string;
+      items: Array<{ id: string }>;
+      total: number;
+    };
+    assert.equal(nonFollowerBody.tab, 'posts');
+    assert.equal(
+      nonFollowerBody.items.some((p) => p.id === followersOnlyPostId),
+      false,
+      'Non-follower should not see followers-only post',
+    );
+    assert.equal(
+      nonFollowerBody.items.some((p) => p.id === mediaPostId),
+      true,
+    );
+
+    // Round-trip 0: session; Round-trip 1: batched [block, user_follows]; Round-trip 2: main activity batch (with target user check)
+    assert.equal(nonFollowerTrace.roundTrips[0].kind, 'single');
+    assert.ok(
+      nonFollowerTrace.roundTrips[0].queries[0].sql.includes('FROM sessions s'),
+    );
+    assert.equal(nonFollowerTrace.roundTrips[1].kind, 'batch');
+    assert.equal(nonFollowerTrace.roundTrips[1].queries.length, 2);
+    assert.ok(
+      nonFollowerTrace.roundTrips[1].queries[0].sql.includes(
+        'FROM user_blocks',
+      ),
+    );
+    assert.ok(
+      nonFollowerTrace.roundTrips[1].queries[1].sql.includes(
+        'FROM user_follows',
+      ),
+    );
+    assert.equal(nonFollowerTrace.roundTrips[2].kind, 'batch');
+    assert.equal(nonFollowerTrace.roundTrips[2].queries.length, 3);
+    assert.ok(
+      nonFollowerTrace.roundTrips[2].queries[0].sql.includes(
+        "SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1",
+      ),
+    );
+
+    // No separate standalone user_follows preflight query after the preflight batch
+    const isStandaloneFollowCheck = (sql: string) =>
+      sql
+        .replace(/\s+/g, ' ')
+        .trim()
+        .startsWith('SELECT 1 AS ok FROM user_follows');
+    const laterFollowQueries = nonFollowerTrace.roundTrips
+      .slice(2)
+      .flatMap((rt) => rt.queries)
+      .filter((q) => isStandaloneFollowCheck(q.sql));
+    assert.equal(laterFollowQueries.length, 0);
+
+    // 2) Authenticated follower viewing author's default tab=posts sees followers-only post via prefetched follow state
+    const followerTrace = createTrace();
+    const followerRes = await req(
+      `/api/users/${authorId}/activity?tab=posts&limit=10`,
+      createTracingD1(rawDb, followerTrace),
+      followerViewerToken,
+    );
+    assert.equal(followerRes.status, 200);
+    const followerBody = (await followerRes.json()) as {
+      items: Array<{ id: string }>;
+    };
+    assert.equal(
+      followerBody.items.some((p) => p.id === followersOnlyPostId),
+      true,
+      'Follower should see followers-only post',
+    );
+    assert.equal(followerTrace.roundTrips[1].kind, 'batch');
+    assert.equal(followerTrace.roundTrips[1].queries.length, 2);
+    assert.equal(
+      followerTrace.roundTrips
+        .slice(2)
+        .flatMap((rt) => rt.queries)
+        .filter((q) => isStandaloneFollowCheck(q.sql)).length,
+      0,
+    );
+
+    // 3) Blocked viewer short-circuits immediately after preflight batch and does not execute main query
+    const blockedTrace = createTrace();
+    const blockedRes = await req(
+      `/api/users/${authorId}/activity?tab=posts`,
+      createTracingD1(rawDb, blockedTrace),
+      blockedViewerToken,
+    );
+    assert.equal(blockedRes.status, 200);
+    assert.deepEqual(await blockedRes.json(), {
+      tab: 'posts',
+      items: [],
+      total: 0,
+    });
+    assert.equal(blockedTrace.roundTrips.length, 2);
+    assert.equal(blockedTrace.roundTrips[1].kind, 'batch');
+
+    // 4) Authenticated viewing tab=posts with search filters does NOT attach user_follows to preflight
+    const searchTrace = createTrace();
+    const searchRes = await req(
+      `/api/users/${authorId}/activity?tab=posts&q=${encodeURIComponent('带图片的公开动态')}`,
+      createTracingD1(rawDb, searchTrace),
+      viewerToken,
+    );
+    assert.equal(searchRes.status, 200);
+    const searchBody = (await searchRes.json()) as {
+      items: Array<{ id: string }>;
+      total: number;
+    };
+    assert.equal(searchBody.total, 1);
+    assert.deepEqual(
+      searchBody.items.map((p) => p.id),
+      [mediaPostId],
+    );
+    assert.equal(searchTrace.roundTrips[1].kind, 'single');
+    assert.equal(
+      allQueries(searchTrace).filter((q) => isStandaloneFollowCheck(q.sql))
+        .length,
+      0,
+    );
+
+    // 5) Authenticated viewing nonexistent or inactive target user still returns 404
+    const missingRes = await req(
+      `/api/users/${prefix}_does_not_exist/activity?tab=posts`,
+      rawDb,
+      viewerToken,
+    );
+    assert.equal(missingRes.status, 404);
+    assert.deepEqual(await missingRes.json(), { error: '用户不存在' });
+
+    const inactiveRes = await req(
+      `/api/users/${inactiveUserId}/activity?tab=posts`,
+      rawDb,
+      viewerToken,
+    );
+    assert.equal(inactiveRes.status, 404);
+    assert.deepEqual(await inactiveRes.json(), { error: '用户不存在' });
+
+    const inactiveCommentsRes = await req(
+      `/api/users/${inactiveUserId}/activity?tab=comments`,
+      rawDb,
+      viewerToken,
+    );
+    assert.equal(inactiveCommentsRes.status, 404);
+    assert.deepEqual(await inactiveCommentsRes.json(), { error: '用户不存在' });
+  });
+
+  it('GET /api/users/:id/activity skips redundant users existence query for anonymous and self views across all 5 non-bookmark tabs', async () => {
+    const tabs = ['posts', 'media', 'likes', 'comments', 'replies'] as const;
+
+    // 1) Anonymous viewer: users table active check runs exactly once (preflight only), main batch has 2 statements
+    for (const tab of tabs) {
+      const anonTrace = createTrace();
+      const anonRes = await req(
+        `/api/users/${authorId}/activity?tab=${tab}&limit=10`,
+        createTracingD1(rawDb, anonTrace),
+      );
+      assert.equal(anonRes.status, 200, `Expected 200 for anon tab=${tab}`);
+      const anonBody = (await anonRes.json()) as {
+        tab: string;
+        items: unknown[];
+        total: number;
+      };
+      assert.equal(anonBody.tab, tab);
+      assert.ok(anonBody.total >= 1, `Expected total >= 1 for anon tab=${tab}`);
+
+      const userActiveQueries = allQueries(anonTrace).filter((q) =>
+        q.sql.includes("FROM users WHERE id = ? AND status = 'active' LIMIT 1"),
+      );
+      assert.equal(
+        userActiveQueries.length,
+        1,
+        `Expected exactly 1 users active check for anon tab=${tab}, got ${userActiveQueries.length}`,
+      );
+      assert.equal(anonTrace.roundTrips[0].kind, 'single');
+      assert.equal(anonTrace.roundTrips[1].kind, 'batch');
+      assert.equal(
+        anonTrace.roundTrips[1].queries.length,
+        2,
+        `Expected main batch to contain only [count, list] for anon tab=${tab}`,
+      );
+    }
+
+    // 2) Authenticated self-profile: zero redundant target-user checks in runUserActivityBatch
+    for (const tab of tabs) {
+      const selfTrace = createTrace();
+      const selfRes = await req(
+        `/api/users/me/activity?tab=${tab}&limit=10`,
+        createTracingD1(rawDb, selfTrace),
+        authorToken,
+      );
+      assert.equal(selfRes.status, 200, `Expected 200 for self tab=${tab}`);
+      const selfBody = (await selfRes.json()) as {
+        tab: string;
+        items: Array<{ id?: string }>;
+        total: number;
+      };
+      assert.equal(selfBody.tab, tab);
+      assert.ok(selfBody.total >= 1, `Expected total >= 1 for self tab=${tab}`);
+      if (tab === 'posts') {
+        assert.equal(
+          selfBody.items.some((p) => p.id === followersOnlyPostId),
+          true,
+          'Self view should see own followers-only post',
+        );
+      }
+
+      const targetUserQueries = allQueries(selfTrace).filter((q) =>
+        q.sql.includes(
+          "SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1",
+        ),
+      );
+      assert.equal(
+        targetUserQueries.length,
+        0,
+        `Expected 0 redundant target-user checks for self tab=${tab}, got ${targetUserQueries.length}`,
+      );
+      assert.equal(selfTrace.roundTrips[0].kind, 'single');
+      assert.equal(selfTrace.roundTrips[1].kind, 'batch');
+      assert.equal(
+        selfTrace.roundTrips[1].queries.length,
+        2,
+        `Expected main batch to contain only [count, list] for self tab=${tab}`,
+      );
+    }
   });
 });

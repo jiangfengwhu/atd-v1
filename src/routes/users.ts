@@ -6073,7 +6073,19 @@ async function runUserActivityBatch<T>(
   targetId: string,
   countStmt: D1PreparedStatement,
   listStmt: D1PreparedStatement,
+  skipTargetUserCheck = false,
 ): Promise<UserActivityBatchResult<T> | null> {
+  if (skipTargetUserCheck) {
+    const [countRes, listRes] = await db.batch([countStmt, listStmt]);
+    const countRow =
+      (countRes.results?.[0] as { total: number } | undefined) ?? null;
+
+    return {
+      rows: (listRes.results ?? []) as T[],
+      total: Number(countRow?.total ?? 0),
+    };
+  }
+
   const targetUserStmt = db
     .prepare("SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1")
     .bind(targetId);
@@ -6122,6 +6134,7 @@ async function runUserActivityPostsBatch(
     viewerHasActiveWarnMutedWords?: boolean;
     moderationListGate?: ModerationListSafetyGate;
     boundedFallback?: BoundedProfilePostsFallbackOptions;
+    skipTargetUserCheck?: boolean;
   },
 ): Promise<{
   items: LeanSerializedPost[];
@@ -6132,6 +6145,7 @@ async function runUserActivityPostsBatch(
     targetId,
     countStmt,
     listStmt,
+    hydrationOptions?.skipTargetUserCheck ?? false,
   );
   if (!batch) {
     return null;
@@ -6227,6 +6241,8 @@ userRoutes.get('/:id/activity', async (c) => {
   c.header('Vary', 'Cookie');
   c.header('Cache-Control', 'private, no-store');
 
+  let prefetchedCanSeeFollowers: boolean | null = null;
+
   if (tab === 'bookmarks') {
     if (!sessionUser) {
       return c.json({ error: '请先登录' }, 401);
@@ -6251,12 +6267,44 @@ userRoutes.get('/:id/activity', async (c) => {
         restrictedForLoggedOut: true,
       });
     }
-  } else if (
-    sessionUser &&
-    sessionUser.id !== targetId &&
-    (await hasBlockBetween(c.env.DB, sessionUser.id, targetId))
-  ) {
-    return c.json({ tab, items: [], total: 0 });
+  } else if (sessionUser && sessionUser.id !== targetId) {
+    const blockStmt = buildHasBlockBetweenStatement(
+      c.env.DB,
+      sessionUser.id,
+      targetId,
+    );
+    const hasRawProfileSearchParams =
+      tab === 'posts' &&
+      Boolean(
+        (c.req.query('q') || '').trim() ||
+          (c.req.query('tag') || '').trim() ||
+          (c.req.query('has') || '').trim() ||
+          (c.req.query('exclude') || '').trim() ||
+          (c.req.query('mentions') || '').trim() ||
+          (c.req.query('domain') || '').trim(),
+      );
+    if (tab === 'posts' && !hasRawProfileSearchParams) {
+      const followStmt = c.env.DB.prepare(
+        'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
+      ).bind(sessionUser.id, targetId);
+      const [blockRes, followRes] = await c.env.DB.batch([
+        blockStmt,
+        followStmt,
+      ]);
+      const blockRow =
+        (blockRes.results?.[0] as { ok: number } | undefined) ?? null;
+      if (blockRow?.ok) {
+        return c.json({ tab, items: [], total: 0 });
+      }
+      const followRow =
+        (followRes.results?.[0] as { ok: number } | undefined) ?? null;
+      prefetchedCanSeeFollowers = Boolean(followRow?.ok);
+    } else {
+      const blockRow = await blockStmt.first<{ ok: number }>();
+      if (blockRow?.ok) {
+        return c.json({ tab, items: [], total: 0 });
+      }
+    }
   }
 
   if (tab === 'bookmarks') {
@@ -6436,6 +6484,7 @@ userRoutes.get('/:id/activity', async (c) => {
     });
   }
 
+  const skipTargetUserCheck = !sessionUser || sessionUser.id === targetId;
   const viewerStateParams: string[] = sessionUser
     ? [sessionUser.id, sessionUser.id, sessionUser.id, sessionUser.id]
     : [];
@@ -6455,6 +6504,7 @@ userRoutes.get('/:id/activity', async (c) => {
         viewerHasActiveHideMutedWords,
         viewerHasActiveWarnMutedWords,
         moderationListGate,
+        skipTargetUserCheck,
         ...(boundedFallback ? { boundedFallback } : {}),
       },
     );
@@ -6540,6 +6590,8 @@ userRoutes.get('/:id/activity', async (c) => {
     if (sessionUser) {
       if (sessionUser.id === targetId) {
         canSeeFollowers = true;
+      } else if (prefetchedCanSeeFollowers !== null) {
+        canSeeFollowers = prefetchedCanSeeFollowers;
       } else {
         const followRow = await c.env.DB.prepare(
           'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
@@ -6831,6 +6883,7 @@ ${buildPostSelectQuery({
          ORDER BY cm.created_at DESC
          LIMIT ? OFFSET ?`,
       ).bind(...commentsFilterParams, limit, offset),
+      skipTargetUserCheck,
     );
     if (!batch) {
       return c.json({ error: '用户不存在' }, 404);
@@ -6916,6 +6969,7 @@ ${repliesWhereClause}
 ORDER BY cr.created_at DESC
 LIMIT ? OFFSET ?`,
     ).bind(targetId, targetId, targetId, ...repliesFilterParams, limit, offset),
+    skipTargetUserCheck,
   );
   if (!batch) {
     return c.json({ error: '用户不存在' }, 404);
