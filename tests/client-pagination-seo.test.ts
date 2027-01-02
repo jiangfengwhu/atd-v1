@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { DirectoryPaginationNav } from '@/components/DirectoryPageShell';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { MobileTopicsBar } from '@/components/MobileTopicsBar';
 import { buildProfileNextPageHref } from '@/components/ProfileView';
-import { StarterPacksPaginationNav } from '@/components/StarterPacksDirectoryView';
-import { TopicsHubPaginationNav } from '@/components/TopicsHubView';
-import { buildFeedNextPageHref } from '@/lib/routes';
+import {
+  buildFeedNextPageHref,
+  buildStarterPacksIndexHref,
+  buildTopicsIndexHref,
+} from '@/lib/routes';
 
 describe('buildProfileNextPageHref', () => {
   it('returns crawlable /users/:id?page=N href for public unfiltered posts tab when hasMore is true', () => {
@@ -116,17 +119,20 @@ describe('buildProfileNextPageHref', () => {
   });
 });
 
-describe('TopicsHubPaginationNav', () => {
+describe('DirectoryPaginationNav (topics hub)', () => {
   it('renders windowed numeric page links, ellipses, aria-current, and prev/next rels', () => {
     const html = renderToStaticMarkup(
-      React.createElement(TopicsHubPaginationNav, {
+      React.createElement(DirectoryPaginationNav, {
         currentPage: 6,
         totalPages: 11,
         onChangePage: () => {},
+        buildPageHref: buildTopicsIndexHref,
+        testId: 'topics-hub-pagination',
       }),
     );
 
     assert.ok(html.includes('aria-label="分页导航"'));
+    assert.ok(html.includes('data-testid="topics-hub-pagination"'));
     assert.ok(html.includes('href="/topics?page=5" rel="prev"'));
     assert.ok(html.includes('href="/topics?page=7" rel="next"'));
     assert.ok(html.includes('href="/topics" aria-label="第 1 页"'));
@@ -143,23 +149,27 @@ describe('TopicsHubPaginationNav', () => {
 
   it('returns empty markup when totalPages <= 1', () => {
     const html = renderToStaticMarkup(
-      React.createElement(TopicsHubPaginationNav, {
+      React.createElement(DirectoryPaginationNav, {
         currentPage: 1,
         totalPages: 1,
         onChangePage: () => {},
+        buildPageHref: buildTopicsIndexHref,
+        testId: 'topics-hub-pagination',
       }),
     );
     assert.equal(html, '');
   });
 });
 
-describe('StarterPacksPaginationNav', () => {
+describe('DirectoryPaginationNav (starter packs)', () => {
   it('renders windowed numeric page links, ellipses, aria-current, and prev/next rels', () => {
     const html = renderToStaticMarkup(
-      React.createElement(StarterPacksPaginationNav, {
+      React.createElement(DirectoryPaginationNav, {
         currentPage: 6,
         totalPages: 11,
         onChangePage: () => {},
+        buildPageHref: buildStarterPacksIndexHref,
+        testId: 'starter-packs-pagination',
       }),
     );
 
@@ -191,10 +201,12 @@ describe('StarterPacksPaginationNav', () => {
 
   it('returns empty markup when totalPages <= 1', () => {
     const html = renderToStaticMarkup(
-      React.createElement(StarterPacksPaginationNav, {
+      React.createElement(DirectoryPaginationNav, {
         currentPage: 1,
         totalPages: 1,
         onChangePage: () => {},
+        buildPageHref: buildStarterPacksIndexHref,
+        testId: 'starter-packs-pagination',
       }),
     );
     assert.equal(html, '');

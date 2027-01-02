@@ -1,21 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { Bindings } from '../types';
-import {
-  DEFAULT_ONLINE_PRESENCE_TTL_MS,
-  PRESENCE_HEARTBEAT_SYNC_MIN_INTERVAL_MS,
-  PRESENCE_REGISTRY_DO_NAME,
-  PRESENCE_SNAPSHOT_MAX_USERS,
-  RealtimePresenceStore,
-  UserRealtimeHubController,
-} from './presence';
-
-export {
-  DEFAULT_ONLINE_PRESENCE_TTL_MS,
-  PRESENCE_HEARTBEAT_SYNC_MIN_INTERVAL_MS,
-  PRESENCE_REGISTRY_DO_NAME,
-  PRESENCE_SNAPSHOT_MAX_USERS,
-  RealtimePresenceStore,
-};
+import { UserRealtimeHubController } from './presence';
 
 /**
  * Per-user Durable Object using the WebSocket Hibernation API to fan out

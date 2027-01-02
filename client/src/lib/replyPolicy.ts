@@ -128,19 +128,6 @@ export function getReplyPolicySelectValue(
   return 'custom';
 }
 
-export function getReplyRulesMode(
-  replyPolicy?: ReplyPolicy | null,
-  replyRules?: readonly ReplyRule[] | null,
-): ReplyRulesMode {
-  const effective =
-    replyRules !== undefined
-      ? replyRules
-      : legacyPolicyToReplyRules(replyPolicy);
-  if (effective === null) return 'everyone';
-  if (effective.length === 0) return 'none';
-  return 'custom';
-}
-
 export function areReplyRulesEqual(
   a?: readonly ReplyRule[] | null,
   b?: readonly ReplyRule[] | null,

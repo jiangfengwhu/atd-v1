@@ -2,7 +2,6 @@ import { Sparkles, Users } from 'lucide-react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import {
   DirectoryPageShell,
-  DirectoryPaginationNav,
   useDirectoryPagination,
 } from '@/components/DirectoryPageShell';
 import { OfficialBadge } from '@/components/OfficialBadge';
@@ -14,28 +13,6 @@ import {
   buildUserHref,
   handleClientNavigation,
 } from '@/lib/routes';
-
-export interface StarterPacksPaginationNavProps {
-  currentPage: number;
-  totalPages: number;
-  onChangePage: (page: number) => void;
-}
-
-export function StarterPacksPaginationNav({
-  currentPage,
-  totalPages,
-  onChangePage,
-}: StarterPacksPaginationNavProps) {
-  return (
-    <DirectoryPaginationNav
-      currentPage={currentPage}
-      totalPages={totalPages}
-      onChangePage={onChangePage}
-      buildPageHref={buildStarterPacksIndexHref}
-      testId="starter-packs-pagination"
-    />
-  );
-}
 
 async function fetchStarterPacksPage(page: number, limit: number) {
   const res = await getStarterPacksDirectory(page, limit);
