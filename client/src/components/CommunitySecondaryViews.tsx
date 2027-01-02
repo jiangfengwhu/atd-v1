@@ -288,12 +288,19 @@ export function CommunitySecondaryViews({
             onOpenSafetyLists={onOpenSafetyLists}
             onSelectTag={onSelectTagFromAnyView}
             onPostLoaded={(loadedPost, loadErr, loadMeta) => {
+              const isRestricted = Boolean(
+                !loadedPost && loadErr && loadMeta?.restrictedForLoggedOut,
+              );
               onDetailPostMetaChange(
                 buildDetailPostMeta(loadedPost, {
                   postId: detailPostId,
                   notFound: Boolean(
-                    !loadedPost && loadErr && loadMeta?.notFound,
+                    !loadedPost &&
+                      loadErr &&
+                      loadMeta?.notFound &&
+                      !isRestricted,
                   ),
+                  restrictedForLoggedOut: isRestricted,
                 }),
               );
             }}

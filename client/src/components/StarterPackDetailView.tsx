@@ -76,6 +76,7 @@ export interface StarterPackMetaUpdate {
   creatorNoindex?: boolean;
   membersCount?: number;
   notFound?: boolean;
+  restrictedForLoggedOut?: boolean;
 }
 
 export interface StarterPackDetailViewProps {
@@ -203,6 +204,7 @@ export function StarterPackDetailView({
           creatorNoindex: Boolean(res.pack.creator.noindex),
           membersCount: res.pack.membersCount,
           notFound: false,
+          restrictedForLoggedOut: false,
         });
       } catch (err) {
         if (seq !== loadSeqRef.current) return;
@@ -215,6 +217,7 @@ export function StarterPackDetailView({
           onPackMetaChangeRef.current?.({
             packId,
             notFound: true,
+            restrictedForLoggedOut: false,
           });
         } else if (classified.status === 'auth_required') {
           setPack(null);
@@ -223,7 +226,8 @@ export function StarterPackDetailView({
           setLoadStatus('auth_required');
           onPackMetaChangeRef.current?.({
             packId,
-            notFound: true,
+            notFound: false,
+            restrictedForLoggedOut: true,
           });
         } else if (!silent) {
           setLoadError(classified.errorMessage);

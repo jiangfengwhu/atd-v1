@@ -581,14 +581,19 @@ export interface CanonicalPathOptions extends SearchFilterParams {
   activeNav: ActiveNav;
   detailPostId: string | null;
   detailPostNotFound?: boolean;
+  detailPostRestrictedForLoggedOut?: boolean;
   viewingUserId: string | null;
   profileNotFound?: boolean;
   profileIsPrivate?: boolean;
+  profileNoindex?: boolean;
+  profileRestrictedForLoggedOut?: boolean;
   profileHasFilterQuery?: boolean;
   starterPackId?: string | null;
   starterPackNotFound?: boolean;
+  starterPackRestrictedForLoggedOut?: boolean;
   curatedListId?: string | null;
   curatedListNotFound?: boolean;
+  curatedListRestrictedForLoggedOut?: boolean;
   curatedListVisibility?: 'private' | 'unlisted' | 'public';
   currentUserId?: string;
   activeTag?: string;
@@ -683,10 +688,20 @@ function isNonIndexableNav(activeNav: ActiveNav): boolean {
 function isNonIndexableProfileTarget(
   options: Pick<
     CanonicalPathOptions,
-    'profileNotFound' | 'profileIsPrivate' | 'viewingUserId' | 'currentUserId'
+    | 'profileNotFound'
+    | 'profileIsPrivate'
+    | 'profileNoindex'
+    | 'profileRestrictedForLoggedOut'
+    | 'viewingUserId'
+    | 'currentUserId'
   >,
 ): boolean {
-  if (options.profileNotFound || options.profileIsPrivate) {
+  if (
+    options.profileNotFound ||
+    options.profileIsPrivate ||
+    options.profileNoindex ||
+    options.profileRestrictedForLoggedOut
+  ) {
     return true;
   }
   const profileId = options.viewingUserId;
@@ -701,7 +716,10 @@ export function resolveCanonicalPath(
   options: CanonicalPathOptions,
 ): string | null {
   if (options.detailPostId) {
-    if (options.detailPostNotFound) {
+    if (
+      options.detailPostNotFound ||
+      options.detailPostRestrictedForLoggedOut
+    ) {
       return null;
     }
     return buildPostHref(options.detailPostId);
@@ -734,7 +752,10 @@ export function resolveCanonicalPath(
   }
 
   if (options.activeNav === 'starter_pack') {
-    if (options.starterPackNotFound) {
+    if (
+      options.starterPackNotFound ||
+      options.starterPackRestrictedForLoggedOut
+    ) {
       return null;
     }
     const packId = options.starterPackId?.trim();
@@ -744,6 +765,7 @@ export function resolveCanonicalPath(
   if (options.activeNav === 'curated_list') {
     if (
       options.curatedListNotFound ||
+      options.curatedListRestrictedForLoggedOut ||
       options.curatedListVisibility === 'unlisted' ||
       options.curatedListVisibility === 'private'
     ) {
@@ -774,7 +796,6 @@ export interface RobotsDirectiveOptions extends CanonicalPathOptions {
   detailPostAuthorNoindex?: boolean;
   detailPostHasContentProtection?: boolean;
   profilePostsCount?: number;
-  profileNoindex?: boolean;
   totalItems?: number;
   isThinContent?: boolean;
   starterPackMembersCount?: number;
@@ -789,7 +810,11 @@ export function resolveRobotsDirective(
   options: RobotsDirectiveOptions,
 ): string {
   if (options.detailPostId) {
-    if (options.detailPostNotFound || options.detailPostAuthorNoindex) {
+    if (
+      options.detailPostNotFound ||
+      options.detailPostRestrictedForLoggedOut ||
+      options.detailPostAuthorNoindex
+    ) {
       return NOINDEX_ROBOTS;
     }
     if (
@@ -832,6 +857,7 @@ export function resolveRobotsDirective(
   if (options.activeNav === 'starter_pack') {
     if (
       options.starterPackNotFound ||
+      options.starterPackRestrictedForLoggedOut ||
       !options.starterPackId?.trim() ||
       options.starterPackCreatorNoindex
     ) {
@@ -851,6 +877,7 @@ export function resolveRobotsDirective(
   if (options.activeNav === 'curated_list') {
     if (
       options.curatedListNotFound ||
+      options.curatedListRestrictedForLoggedOut ||
       !options.curatedListId?.trim() ||
       options.curatedListVisibility === 'unlisted' ||
       options.curatedListVisibility === 'private' ||
@@ -1010,23 +1037,27 @@ export function resolveCommunityPageTitle(options: {
   detailPostMeta?: {
     title: string | null;
     notFound: boolean;
+    restrictedForLoggedOut?: boolean;
   } | null;
   fallbackPostTitle?: string | null;
   viewingProfileMeta?: {
     nickname: string | null;
     notFound: boolean;
     isPrivate?: boolean;
+    restrictedForLoggedOut?: boolean;
   } | null;
   fallbackProfileNickname?: string | null;
   starterPackMeta?: {
     title?: string;
     creatorNickname?: string;
     notFound?: boolean;
+    restrictedForLoggedOut?: boolean;
   } | null;
   curatedListMeta?: {
     name?: string;
     creatorNickname?: string;
     notFound?: boolean;
+    restrictedForLoggedOut?: boolean;
   } | null;
 }): string | null {
   const {
@@ -1046,11 +1077,17 @@ export function resolveCommunityPageTitle(options: {
     curatedListMeta,
   } = options;
   if (activeNav === 'post') {
+    if (detailPostMeta?.restrictedForLoggedOut) {
+      return `登录查看动态 - ${siteName}`;
+    }
     if (detailPostMeta?.title) return `${detailPostMeta.title} | ${siteName}`;
     if (detailPostMeta?.notFound) return `帖子不存在 - ${siteName}`;
     return fallbackPostTitle ? `${fallbackPostTitle} | ${siteName}` : null;
   }
   if (activeNav === 'profile') {
+    if (viewingProfileMeta?.restrictedForLoggedOut) {
+      return `登录查看用户主页 - ${siteName}`;
+    }
     const showProfilePageSuffix =
       Number.isInteger(profilePage) &&
       profilePage > 1 &&
@@ -1090,6 +1127,9 @@ export function resolveCommunityPageTitle(options: {
   if (activeNav === 'moderation_list') return `公开治理名单 - ${siteName}`;
   if (activeNav === 'not_found') return `页面未找到 - ${siteName}`;
   if (activeNav === 'starter_pack') {
+    if (starterPackMeta?.restrictedForLoggedOut) {
+      return `登录查看关注包 - ${siteName}`;
+    }
     if (starterPackMeta?.title && starterPackMeta.creatorNickname) {
       return `${starterPackMeta.title} - ${starterPackMeta.creatorNickname}的关注包 - ${siteName}`;
     }
@@ -1099,6 +1139,9 @@ export function resolveCommunityPageTitle(options: {
     return null;
   }
   if (activeNav === 'curated_list') {
+    if (curatedListMeta?.restrictedForLoggedOut) {
+      return `登录查看列表 - ${siteName}`;
+    }
     if (curatedListMeta?.name && curatedListMeta.creatorNickname) {
       return `${curatedListMeta.name} - ${curatedListMeta.creatorNickname}的策展列表 - ${siteName}`;
     }

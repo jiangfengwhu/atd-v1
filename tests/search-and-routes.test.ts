@@ -875,7 +875,7 @@ describe('frontend route search & filter encoding/decoding', () => {
       currentUserId: 'u1',
       profileNoindex: true,
     };
-    assert.equal(resolveCanonicalPath(noindexProfile), '/users/u2');
+    assert.equal(resolveCanonicalPath(noindexProfile), null);
     assert.equal(resolveRobotsDirective(noindexProfile), NOINDEX_ROBOTS);
 
     const publicProfile = {

@@ -49,6 +49,7 @@ export interface DetailPostMeta {
   title: string | null;
   description?: string | null;
   notFound: boolean;
+  restrictedForLoggedOut?: boolean;
   visibility?: PostVisibility;
   authorNoindex?: boolean;
   hasContentProtection?: boolean;
@@ -107,6 +108,7 @@ export function buildDetailPostMeta(
   options: {
     postId: string;
     notFound?: boolean;
+    restrictedForLoggedOut?: boolean;
   },
 ): DetailPostMeta {
   if (!post) {
@@ -115,6 +117,7 @@ export function buildDetailPostMeta(
       title: null,
       description: null,
       notFound: Boolean(options.notFound),
+      restrictedForLoggedOut: Boolean(options.restrictedForLoggedOut),
       hasContentProtection: false,
     };
   }
@@ -130,6 +133,7 @@ export function buildDetailPostMeta(
     title: `${extractPostHeadline(headlineSource, 60)} - ${post.author.nickname}`,
     description: descriptionSource,
     notFound: Boolean(options.notFound),
+    restrictedForLoggedOut: Boolean(options.restrictedForLoggedOut),
     visibility: post.visibility,
     authorNoindex: Boolean(post.author?.noindex),
     hasContentProtection: protection.isProtected,
@@ -798,6 +802,7 @@ export interface CommunitySeoDescriptionOptions {
   detailPostMeta?: {
     description?: string | null;
     notFound: boolean;
+    restrictedForLoggedOut?: boolean;
     hasContentProtection?: boolean;
     contentWarning?: string | null;
     selfLabels?: readonly PostSelfLabel[] | string | null;
@@ -812,6 +817,7 @@ export interface CommunitySeoDescriptionOptions {
     followersCount?: number;
     isPrivate?: boolean;
     notFound: boolean;
+    restrictedForLoggedOut?: boolean;
   } | null;
   fallbackProfileNickname?: string | null;
   fallbackProfileBio?: string | null;
@@ -821,6 +827,7 @@ export interface CommunitySeoDescriptionOptions {
     creatorNickname?: string;
     membersCount?: number;
     notFound?: boolean;
+    restrictedForLoggedOut?: boolean;
   } | null;
   curatedListMeta?: {
     name?: string;
@@ -829,6 +836,7 @@ export interface CommunitySeoDescriptionOptions {
     membersCount?: number;
     subscribersCount?: number;
     notFound?: boolean;
+    restrictedForLoggedOut?: boolean;
   } | null;
 }
 
@@ -855,6 +863,9 @@ export function resolveCommunitySeoDescription(
   } = options;
 
   if (activeNav === 'post') {
+    if (detailPostMeta?.restrictedForLoggedOut) {
+      return `该动态作者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看完整内容。`;
+    }
     if (detailPostMeta?.notFound) {
       return '您访问的动态不存在或已被删除。';
     }
@@ -884,6 +895,9 @@ export function resolveCommunitySeoDescription(
   }
 
   if (activeNav === 'profile') {
+    if (viewingProfileMeta?.restrictedForLoggedOut) {
+      return `该用户已设置对未登录访客隐藏主页与动态，请登录 ${siteName} 后查看。`;
+    }
     if (viewingProfileMeta?.notFound) {
       return '您访问的用户不存在或已被删除。';
     }
@@ -912,6 +926,9 @@ export function resolveCommunitySeoDescription(
   }
 
   if (activeNav === 'starter_pack') {
+    if (starterPackMeta?.restrictedForLoggedOut) {
+      return `该关注包创建者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看。`;
+    }
     if (starterPackMeta?.notFound) {
       return '您访问的关注包不存在或已被删除。';
     }
@@ -925,6 +942,9 @@ export function resolveCommunitySeoDescription(
   }
 
   if (activeNav === 'curated_list') {
+    if (curatedListMeta?.restrictedForLoggedOut) {
+      return `该列表创建者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看。`;
+    }
     if (curatedListMeta?.notFound) {
       return '您访问的策展列表不存在或已被删除。';
     }

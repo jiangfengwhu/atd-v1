@@ -8,7 +8,13 @@ import {
   getLoggedOutRestrictedMessage,
   isLoggedOutRestrictedError,
 } from '@/lib/restrictedAuth';
-import { NOINDEX_ROBOTS, resolveRobotsDirective } from '@/lib/routes';
+import {
+  NOINDEX_ROBOTS,
+  resolveCanonicalPath,
+  resolveCommunityPageTitle,
+  resolveRobotsDirective,
+} from '@/lib/routes';
+import { resolveCommunitySeoDescription } from '@/lib/seo-head';
 
 describe('Hide from logged-out visitors frontend contracts & UI wiring', () => {
   it('defines dedicated auth prompt contexts for all restricted entry views', () => {
@@ -69,18 +75,212 @@ describe('Hide from logged-out visitors frontend contracts & UI wiring', () => {
     );
   });
 
-  it('treats hideFromLoggedOut / restrictedForLoggedOut profiles as noindex in client SEO helper', () => {
-    const directive = resolveRobotsDirective({
-      activeNav: 'profile',
-      viewingUserId: 'user-hidden',
-      profileNotFound: false,
-      profileIsPrivate: false,
-      profileNoindex: true,
-      profilePostsCount: 5,
-      activeTag: undefined,
-      detailPostId: null,
-    });
-    assert.equal(directive, NOINDEX_ROBOTS);
+  it('treats hideFromLoggedOut / restrictedForLoggedOut profiles and restricted detail pages as non-indexable with login prompt metadata', () => {
+    const siteName = 'dev社区';
+
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'profile',
+        viewingUserId: 'user-hidden',
+        profileNotFound: false,
+        profileIsPrivate: false,
+        profileNoindex: true,
+        profileRestrictedForLoggedOut: true,
+        detailPostId: null,
+      }),
+      null,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'profile',
+        viewingUserId: 'user-hidden',
+        profileNotFound: false,
+        profileIsPrivate: false,
+        profileNoindex: true,
+        profileRestrictedForLoggedOut: true,
+        profilePostsCount: 5,
+        activeTag: undefined,
+        detailPostId: null,
+      }),
+      NOINDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveCommunityPageTitle({
+        activeNav: 'profile',
+        siteName,
+        activeTag: '',
+        sort: 'latest',
+        page: 1,
+        topicsPage: 1,
+        viewingProfileMeta: {
+          nickname: '隐藏用户',
+          notFound: false,
+          isPrivate: false,
+          restrictedForLoggedOut: true,
+        },
+      }),
+      `登录查看用户主页 - ${siteName}`,
+    );
+    assert.equal(
+      resolveCommunitySeoDescription({
+        activeNav: 'profile',
+        siteName,
+        activeTag: '',
+        viewingProfileMeta: {
+          nickname: '隐藏用户',
+          postsCount: 0,
+          followersCount: 0,
+          isPrivate: false,
+          notFound: false,
+          restrictedForLoggedOut: true,
+        },
+      }),
+      `该用户已设置对未登录访客隐藏主页与动态，请登录 ${siteName} 后查看。`,
+    );
+
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'post',
+        detailPostId: 'post-hidden',
+        detailPostRestrictedForLoggedOut: true,
+        viewingUserId: null,
+      }),
+      null,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'post',
+        detailPostId: 'post-hidden',
+        detailPostRestrictedForLoggedOut: true,
+        detailPostHasContentProtection: true,
+        viewingUserId: null,
+      }),
+      NOINDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveCommunityPageTitle({
+        activeNav: 'post',
+        siteName,
+        activeTag: '',
+        sort: 'latest',
+        page: 1,
+        topicsPage: 1,
+        detailPostMeta: {
+          title: null,
+          notFound: false,
+          restrictedForLoggedOut: true,
+        },
+      }),
+      `登录查看动态 - ${siteName}`,
+    );
+    assert.equal(
+      resolveCommunitySeoDescription({
+        activeNav: 'post',
+        siteName,
+        activeTag: '',
+        detailPostMeta: {
+          notFound: false,
+          restrictedForLoggedOut: true,
+        },
+      }),
+      `该动态作者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看完整内容。`,
+    );
+
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'starter_pack',
+        detailPostId: null,
+        viewingUserId: null,
+        starterPackId: 'pack-hidden',
+        starterPackRestrictedForLoggedOut: true,
+      }),
+      null,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'starter_pack',
+        detailPostId: null,
+        viewingUserId: null,
+        starterPackId: 'pack-hidden',
+        starterPackRestrictedForLoggedOut: true,
+      }),
+      NOINDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveCommunityPageTitle({
+        activeNav: 'starter_pack',
+        siteName,
+        activeTag: '',
+        sort: 'latest',
+        page: 1,
+        topicsPage: 1,
+        starterPackMeta: {
+          notFound: false,
+          restrictedForLoggedOut: true,
+        },
+      }),
+      `登录查看关注包 - ${siteName}`,
+    );
+    assert.equal(
+      resolveCommunitySeoDescription({
+        activeNav: 'starter_pack',
+        siteName,
+        activeTag: '',
+        starterPackMeta: {
+          notFound: false,
+          restrictedForLoggedOut: true,
+        },
+      }),
+      `该关注包创建者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看。`,
+    );
+
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'curated_list',
+        detailPostId: null,
+        viewingUserId: null,
+        curatedListId: 'list-hidden',
+        curatedListRestrictedForLoggedOut: true,
+      }),
+      null,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'curated_list',
+        detailPostId: null,
+        viewingUserId: null,
+        curatedListId: 'list-hidden',
+        curatedListRestrictedForLoggedOut: true,
+      }),
+      NOINDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveCommunityPageTitle({
+        activeNav: 'curated_list',
+        siteName,
+        activeTag: '',
+        sort: 'latest',
+        page: 1,
+        topicsPage: 1,
+        curatedListMeta: {
+          notFound: false,
+          restrictedForLoggedOut: true,
+        },
+      }),
+      `登录查看列表 - ${siteName}`,
+    );
+    assert.equal(
+      resolveCommunitySeoDescription({
+        activeNav: 'curated_list',
+        siteName,
+        activeTag: '',
+        curatedListMeta: {
+          notFound: false,
+          restrictedForLoggedOut: true,
+        },
+      }),
+      `该列表创建者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看。`,
+    );
   });
 
   it('wires hideFromLoggedOut switch card across PrivacyAccountSection, SafetyListsDialog, CommunityDialogsHost, and SettingsPage', () => {
@@ -194,7 +394,27 @@ describe('Hide from logged-out visitors frontend contracts & UI wiring', () => {
     );
     assert.ok(communityPage.includes('loadedProfile?.hideFromLoggedOut'));
     assert.ok(communityPage.includes('loadedProfile?.restrictedForLoggedOut'));
+    assert.ok(communityPage.includes('detailPostRestrictedForLoggedOut'));
+    assert.ok(communityPage.includes('profileRestrictedForLoggedOut'));
+    assert.ok(communityPage.includes('starterPackRestrictedForLoggedOut'));
+    assert.ok(communityPage.includes('curatedListRestrictedForLoggedOut'));
     assert.ok(communityPage.includes('onGoHome={handleGoFeed}'));
+
+    const secondaryViews = fs.readFileSync(
+      path.resolve(
+        process.cwd(),
+        'client/src/components/CommunitySecondaryViews.tsx',
+      ),
+      'utf8',
+    );
+    assert.ok(secondaryViews.includes('loadMeta?.restrictedForLoggedOut'));
+    assert.ok(
+      postDetailView.includes('restrictedForLoggedOut: isAuthRequired'),
+    );
+    assert.ok(starterPackView.includes('restrictedForLoggedOut: true'));
+    assert.ok(
+      curatedListView.includes('restrictedForLoggedOut: isAuthRequired'),
+    );
   });
 
   it('wires clickable login triggers for QuotedPostCard and 403 requiresAuth handling in UserHoverCard', () => {

@@ -2752,4 +2752,411 @@ describe('syncSeoHead description, Open Graph, and JSON-LD synchronization', () 
       '内容警告：大结局剧透',
     );
   });
+
+  it('suppresses canonical/robots/social/rel-me/oembed and aligns login titles & descriptions for all four logged-out restricted pages and profileNoindex', () => {
+    const siteName = 'dev社区';
+
+    // 1. Canonical path returns null for all four restricted pages and profileNoindex
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'post',
+        detailPostId: 'post-hidden-1',
+        detailPostNotFound: false,
+        detailPostRestrictedForLoggedOut: true,
+        viewingUserId: null,
+      }),
+      null,
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'user-hidden-1',
+        profileNotFound: false,
+        profileIsPrivate: false,
+        profileRestrictedForLoggedOut: true,
+        page: 2,
+        totalPages: 5,
+      }),
+      null,
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'user-noindex-only',
+        profileNotFound: false,
+        profileIsPrivate: false,
+        profileNoindex: true,
+        profileRestrictedForLoggedOut: false,
+        page: 1,
+        totalPages: 3,
+      }),
+      null,
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'starter_pack',
+        detailPostId: null,
+        viewingUserId: null,
+        starterPackId: 'pack-hidden-1',
+        starterPackNotFound: false,
+        starterPackRestrictedForLoggedOut: true,
+      }),
+      null,
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'curated_list',
+        detailPostId: null,
+        viewingUserId: null,
+        curatedListId: 'list-hidden-1',
+        curatedListNotFound: false,
+        curatedListRestrictedForLoggedOut: true,
+        curatedListVisibility: 'public',
+      }),
+      null,
+    );
+
+    // Pagination links are also suppressed for restricted and noindex profiles
+    assert.deepEqual(
+      resolvePaginationLinks({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'user-hidden-1',
+        profileRestrictedForLoggedOut: true,
+        page: 2,
+        totalPages: 4,
+      }),
+      { prevPath: null, nextPath: null },
+    );
+    assert.deepEqual(
+      resolvePaginationLinks({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'user-noindex-only',
+        profileNoindex: true,
+        page: 2,
+        totalPages: 4,
+      }),
+      { prevPath: null, nextPath: null },
+    );
+
+    // 2. Robots directive returns noindex, nofollow for all four restricted pages
+    //    (taking precedence over detailPostHasContentProtection) and profileNoindex
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'post',
+        detailPostId: 'post-hidden-1',
+        viewingUserId: null,
+        detailPostNotFound: false,
+        detailPostRestrictedForLoggedOut: true,
+        detailPostVisibility: 'public',
+        detailPostAuthorNoindex: false,
+        detailPostHasContentProtection: true,
+      }),
+      NOINDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'user-hidden-1',
+        profileNotFound: false,
+        profileIsPrivate: false,
+        profileNoindex: false,
+        profileRestrictedForLoggedOut: true,
+        profilePostsCount: 10,
+      }),
+      NOINDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'user-noindex-only',
+        profileNotFound: false,
+        profileIsPrivate: false,
+        profileNoindex: true,
+        profilePostsCount: 10,
+      }),
+      NOINDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'starter_pack',
+        detailPostId: null,
+        viewingUserId: null,
+        starterPackId: 'pack-hidden-1',
+        starterPackNotFound: false,
+        starterPackRestrictedForLoggedOut: true,
+        starterPackMembersCount: 5,
+      }),
+      NOINDEX_ROBOTS,
+    );
+    assert.equal(
+      resolveRobotsDirective({
+        activeNav: 'curated_list',
+        detailPostId: null,
+        viewingUserId: null,
+        curatedListId: 'list-hidden-1',
+        curatedListNotFound: false,
+        curatedListRestrictedForLoggedOut: true,
+        curatedListVisibility: 'public',
+        curatedListMembersCount: 5,
+      }),
+      NOINDEX_ROBOTS,
+    );
+
+    // 3. buildDetailPostMeta keeps restrictedForLoggedOut separate from notFound
+    const restrictedPostMeta = buildDetailPostMeta(null, {
+      postId: 'post-hidden-1',
+      notFound: false,
+      restrictedForLoggedOut: true,
+    });
+    assert.equal(restrictedPostMeta.notFound, false);
+    assert.equal(restrictedPostMeta.restrictedForLoggedOut, true);
+    assert.equal(restrictedPostMeta.title, null);
+
+    // 4. Title & description align verbatim with src/lib/edge-seo.ts
+    //    and take precedence over nickname/title/name/contentProtection/notFound
+    const restrictedPostTitle = resolveCommunityPageTitle({
+      activeNav: 'post',
+      siteName,
+      activeTag: '',
+      sort: 'latest',
+      page: 1,
+      topicsPage: 1,
+      detailPostMeta: {
+        title: '不应泄露的标题 - 隐藏作者',
+        notFound: true,
+        restrictedForLoggedOut: true,
+      },
+      fallbackPostTitle: '缓存标题 - 隐藏作者',
+    });
+    assert.equal(restrictedPostTitle, `登录查看动态 - ${siteName}`);
+
+    const restrictedPostDescription = resolveCommunitySeoDescription({
+      activeNav: 'post',
+      siteName,
+      activeTag: '',
+      detailPostMeta: {
+        description: '不应泄露的正文摘要',
+        notFound: true,
+        restrictedForLoggedOut: true,
+        hasContentProtection: true,
+        contentWarning: '不应泄露的警告',
+      },
+      fallbackPostContent: '缓存正文',
+    });
+    assert.equal(
+      restrictedPostDescription,
+      `该动态作者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看完整内容。`,
+    );
+
+    const restrictedProfileTitle = resolveCommunityPageTitle({
+      activeNav: 'profile',
+      siteName,
+      activeTag: '',
+      sort: 'latest',
+      page: 1,
+      topicsPage: 1,
+      profilePage: 2,
+      viewingProfileMeta: {
+        nickname: '真实昵称不应泄露',
+        notFound: false,
+        isPrivate: false,
+        restrictedForLoggedOut: true,
+      },
+    });
+    assert.equal(restrictedProfileTitle, `登录查看用户主页 - ${siteName}`);
+    assert.equal(restrictedProfileTitle?.includes('真实昵称'), false);
+
+    const restrictedProfileDescription = resolveCommunitySeoDescription({
+      activeNav: 'profile',
+      siteName,
+      activeTag: '',
+      viewingProfileMeta: {
+        nickname: '真实昵称不应泄露',
+        bio: '真实简介不应泄露',
+        postsCount: 0,
+        followersCount: 0,
+        isPrivate: false,
+        notFound: false,
+        restrictedForLoggedOut: true,
+      },
+    });
+    assert.equal(
+      restrictedProfileDescription,
+      `该用户已设置对未登录访客隐藏主页与动态，请登录 ${siteName} 后查看。`,
+    );
+    assert.equal(restrictedProfileDescription?.includes('真实昵称'), false);
+    assert.equal(restrictedProfileDescription?.includes('0 条动态'), false);
+    assert.equal(restrictedProfileDescription?.includes('0 位关注者'), false);
+
+    const restrictedPackTitle = resolveCommunityPageTitle({
+      activeNav: 'starter_pack',
+      siteName,
+      activeTag: '',
+      sort: 'latest',
+      page: 1,
+      topicsPage: 1,
+      starterPackMeta: {
+        title: '不应泄露的关注包',
+        creatorNickname: '隐藏创建者',
+        notFound: true,
+        restrictedForLoggedOut: true,
+      },
+    });
+    assert.equal(restrictedPackTitle, `登录查看关注包 - ${siteName}`);
+
+    const restrictedPackDescription = resolveCommunitySeoDescription({
+      activeNav: 'starter_pack',
+      siteName,
+      activeTag: '',
+      starterPackMeta: {
+        title: '不应泄露的关注包',
+        description: '不应泄露的简介',
+        creatorNickname: '隐藏创建者',
+        membersCount: 8,
+        notFound: true,
+        restrictedForLoggedOut: true,
+      },
+    });
+    assert.equal(
+      restrictedPackDescription,
+      `该关注包创建者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看。`,
+    );
+
+    const restrictedListTitle = resolveCommunityPageTitle({
+      activeNav: 'curated_list',
+      siteName,
+      activeTag: '',
+      sort: 'latest',
+      page: 1,
+      topicsPage: 1,
+      curatedListMeta: {
+        name: '不应泄露的列表',
+        creatorNickname: '隐藏创建者',
+        notFound: true,
+        restrictedForLoggedOut: true,
+      },
+    });
+    assert.equal(restrictedListTitle, `登录查看列表 - ${siteName}`);
+
+    const restrictedListDescription = resolveCommunitySeoDescription({
+      activeNav: 'curated_list',
+      siteName,
+      activeTag: '',
+      curatedListMeta: {
+        name: '不应泄露的列表',
+        description: '不应泄露的简介',
+        creatorNickname: '隐藏创建者',
+        membersCount: 3,
+        subscribersCount: 5,
+        notFound: true,
+        restrictedForLoggedOut: true,
+      },
+    });
+    assert.equal(
+      restrictedListDescription,
+      `该列表创建者已设置对未登录访客隐藏内容，请登录 ${siteName} 后查看。`,
+    );
+
+    // 5. syncSeoHead strips canonical, OG/Twitter, rel=me, user RSS, and oEmbed on restricted routes
+    const { doc, links, metas } = createMockDocument(
+      [
+        {
+          rel: 'canonical',
+          href: 'https://community.example.com/users/user-hidden-1',
+        },
+        {
+          rel: 'me',
+          href: 'https://github.com/hidden-creator',
+        },
+        {
+          rel: 'alternate',
+          type: 'application/rss+xml',
+          title: '真实昵称的动态 - dev社区 RSS',
+          href: 'https://community.example.com/users/user-hidden-1/rss.xml',
+        },
+        {
+          rel: 'alternate',
+          type: 'application/json+oembed',
+          title: '旧动态标题',
+          href: 'https://community.example.com/api/oembed?url=https%3A%2F%2Fcommunity.example.com%2Fposts%2Fpost-1',
+        },
+      ],
+      [
+        { name: 'robots', content: DEFAULT_INDEX_ROBOTS },
+        {
+          name: 'description',
+          content:
+            '真实昵称在dev社区的个人主页，共发布 0 条动态，拥有 0 位关注者。',
+        },
+        { property: 'og:type', content: 'profile' },
+        { property: 'og:title', content: '真实昵称的主页 - dev社区' },
+        { property: 'og:description', content: '旧描述' },
+        {
+          property: 'og:url',
+          content: 'https://community.example.com/users/user-hidden-1',
+        },
+        { name: 'twitter:card', content: 'summary' },
+        { name: 'twitter:title', content: '真实昵称的主页 - dev社区' },
+        { name: 'twitter:description', content: '旧描述' },
+      ],
+    );
+
+    syncSeoHead(
+      {
+        robots: NOINDEX_ROBOTS,
+        description: restrictedProfileDescription,
+        ogType: null,
+        ogTitle: null,
+        ogDescription: null,
+        ogUrl: null,
+        twitterCard: null,
+        twitterTitle: null,
+        twitterDescription: null,
+        canonicalHref: null,
+        userRss: null,
+        oembed: null,
+        relMeUrls: null,
+      },
+      doc,
+    );
+
+    assert.equal(
+      metas.find((m) => m.name === 'robots')?.content,
+      NOINDEX_ROBOTS,
+    );
+    assert.equal(
+      metas.find((m) => m.name === 'description')?.content,
+      restrictedProfileDescription,
+    );
+    assert.equal(
+      links.some((l) => l.rel === 'canonical'),
+      false,
+    );
+    assert.equal(
+      links.some((l) => l.rel === 'me'),
+      false,
+    );
+    assert.equal(
+      links.some((l) => l.type === 'application/rss+xml'),
+      false,
+    );
+    assert.equal(
+      links.some((l) => l.type === 'application/json+oembed'),
+      false,
+    );
+    assert.equal(
+      metas.some((m) => (m.getAttribute('property') ?? '').startsWith('og:')),
+      false,
+    );
+    assert.equal(
+      metas.some((m) => m.name.startsWith('twitter:')),
+      false,
+    );
+  });
 });
