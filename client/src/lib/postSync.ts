@@ -11,6 +11,7 @@ export type PostSyncPatch = Partial<
     | 'tags'
     | 'mentions'
     | 'contentWarning'
+    | 'selfLabels'
     | 'isSensitive'
     | 'hideLinkPreview'
     | 'poll'

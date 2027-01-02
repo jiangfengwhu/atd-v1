@@ -405,3 +405,42 @@ test('applyPostSyncToList: syncs replyPolicy and composable replyRules updates i
   assert.equal(cleared[0].replyPolicy, 'none');
   assert.deepEqual(cleared[0].replyRules, []);
 });
+
+test('applyPostSyncToList: syncs selfLabels additions, updates, and clearing across views', () => {
+  const target = makePost({
+    id: 'labels-post',
+    selfLabels: [],
+    isSensitive: false,
+  });
+  const untouched = makePost({
+    id: 'other-post',
+    selfLabels: ['spoiler'],
+    isSensitive: false,
+  });
+
+  const addLabelsPatch: PostSyncPatch = {
+    selfLabels: ['spoiler', 'graphic_media'],
+    isSensitive: true,
+  };
+  const withLabels = applyPostSyncToList(
+    [target, untouched],
+    'labels-post',
+    addLabelsPatch,
+  );
+  assert.deepEqual(withLabels[0].selfLabels, ['spoiler', 'graphic_media']);
+  assert.equal(withLabels[0].isSensitive, true);
+  assert.equal(withLabels[1], untouched);
+
+  const clearLabelsPatch: PostSyncPatch = {
+    selfLabels: [],
+    isSensitive: false,
+  };
+  const cleared = applyPostSyncToList(
+    withLabels,
+    'labels-post',
+    clearLabelsPatch,
+  );
+  assert.deepEqual(cleared[0].selfLabels, []);
+  assert.equal(cleared[0].isSensitive, false);
+  assert.equal(cleared[1], untouched);
+});

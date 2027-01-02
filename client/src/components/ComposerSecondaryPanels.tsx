@@ -19,6 +19,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import type * as React from 'react';
 import { Input } from '@/components/ui/input';
 import type {
   PostVisibility,
@@ -379,6 +380,11 @@ export function ComposerContentWarningPanel({
   submitting,
   onChange,
   onToggleSelfLabel,
+  testIdPrefix = 'composer',
+  disabledSelfLabels,
+  helperText,
+  placeholder = '输入内容警告提示（如：电影剧透、长报错截图等，最多 100 字）...',
+  children,
 }: {
   inputId: string;
   contentWarning: string;
@@ -386,11 +392,19 @@ export function ComposerContentWarningPanel({
   submitting: boolean;
   onChange: (value: string) => void;
   onToggleSelfLabel?: (label: PostSelfLabel) => void;
+  testIdPrefix?: string;
+  disabledSelfLabels?: ReadonlyArray<PostSelfLabel>;
+  helperText?: string;
+  placeholder?: string;
+  children?: React.ReactNode;
 }) {
   const hasMediaSensitive = hasMediaSensitiveSelfLabel(selfLabels);
+  const disabledSet = disabledSelfLabels?.length
+    ? new Set(disabledSelfLabels)
+    : null;
   return (
     <div
-      data-testid="composer-cw-panel"
+      data-testid={`${testIdPrefix}-cw-panel`}
       className="space-y-2 rounded-xl border border-warning-border bg-warning-bg px-3 py-2.5"
     >
       <div className="flex items-center justify-between gap-2">
@@ -400,7 +414,7 @@ export function ComposerContentWarningPanel({
         </div>
         {selfLabels.length > 0 && (
           <span
-            data-testid="composer-self-labels-count"
+            data-testid={`${testIdPrefix}-self-labels-count`}
             className="text-[11px] font-medium text-warning-fg tabular-nums"
           >
             已选 {selfLabels.length} 项
@@ -412,18 +426,20 @@ export function ComposerContentWarningPanel({
         <div className="space-y-1.5">
           <fieldset
             aria-label="预设内容标签"
-            data-testid="composer-self-labels-group"
+            data-testid={`${testIdPrefix}-self-labels-group`}
             className="m-0 flex flex-wrap gap-1.5 border-0 p-0"
           >
             {POST_SELF_LABEL_DEFINITIONS.map((def) => {
               const selected = selfLabels.includes(def.key);
+              const isLabelDisabled =
+                submitting || Boolean(disabledSet?.has(def.key) && !selected);
               return (
                 <button
                   key={def.key}
                   type="button"
-                  data-testid={`composer-self-label-${def.key}`}
+                  data-testid={`${testIdPrefix}-self-label-${def.key}`}
                   aria-pressed={selected}
-                  disabled={submitting}
+                  disabled={isLabelDisabled}
                   title={def.description}
                   onClick={() => onToggleSelfLabel(def.key)}
                   className={cn(
@@ -440,9 +456,10 @@ export function ComposerContentWarningPanel({
             })}
           </fieldset>
           <p className="text-[11px] leading-relaxed text-ink-secondary">
-            {hasMediaSensitive
-              ? '已选媒体敏感标签：将为旧客户端自动标记为敏感媒体，其他用户将按各自的标签偏好（显示/警告/隐藏）展示。'
-              : '可多选预设分类标签，读者将按「设置 → 显示偏好」中的分类规则自动显示、折叠警告或隐藏。'}
+            {helperText ??
+              (hasMediaSensitive
+                ? '已选媒体敏感标签：将为旧客户端自动标记为敏感媒体，其他用户将按各自的标签偏好（显示/警告/隐藏）展示。'
+                : '可多选预设分类标签，读者将按「设置 → 显示偏好」中的分类规则自动显示、折叠警告或隐藏。')}
           </p>
         </div>
       )}
@@ -457,7 +474,7 @@ export function ComposerContentWarningPanel({
             <span>自定义警告提示（可选，默认折叠正文）</span>
           </label>
           <span
-            data-testid="composer-cw-counter"
+            data-testid={`${testIdPrefix}-cw-counter`}
             className="text-[11px] text-ink-muted tabular-nums"
           >
             {contentWarning.length}/100
@@ -465,16 +482,18 @@ export function ComposerContentWarningPanel({
         </div>
         <Input
           id={inputId}
-          data-testid="composer-cw-input"
+          data-testid={`${testIdPrefix}-cw-input`}
           type="text"
           maxLength={100}
           value={contentWarning}
           onChange={(e) => onChange(e.target.value.slice(0, 100))}
           disabled={submitting}
-          placeholder="输入内容警告提示（如：电影剧透、长报错截图等，最多 100 字）..."
+          placeholder={placeholder}
           className="h-8 border-warning-border/70 bg-surface text-xs"
         />
       </div>
+
+      {children}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import {
   arePostEditorSnapshotsEqual,
   createPostEditorSnapshot,
   isPostEditorDirty,
+  normalizeEditorSelfLabels,
   type PostEditorDraftState,
   resolvePostEditorSyncAction,
 } from '@/lib/postEditorState';
@@ -41,6 +42,7 @@ function makePost(overrides: Partial<PostItem> = {}): PostItem {
     isPinned: overrides.isPinned ?? false,
     isThreadMuted: overrides.isThreadMuted ?? false,
     contentWarning: overrides.contentWarning ?? '剧透提示',
+    selfLabels: overrides.selfLabels ?? [],
     isSensitive: overrides.isSensitive ?? false,
     author: overrides.author ?? {
       id: 'author-1',
@@ -61,6 +63,7 @@ function makeDraftFromPost(
   return {
     content: snapshot.content,
     contentWarning: snapshot.contentWarning,
+    selfLabels: [...snapshot.selfLabels],
     isSensitive: snapshot.isSensitive,
     hideLinkPreview: snapshot.hideLinkPreview,
     replyPolicy: snapshot.replyPolicy,
@@ -304,4 +307,73 @@ test('isPostEditorDirty detects image focus-only changes and treats centered foc
     ),
   };
   assert.equal(isPostEditorDirty(snapshot, centeredDraft), false);
+});
+
+test('selfLabels snapshot normalizes canonical order, detects dirty edits, and tracks remote changes', () => {
+  const post = makePost({
+    selfLabels: ['graphic_media', 'spoiler', 'graphic_media'],
+    isSensitive: true,
+    editedAt: '2026-12-23T01:00:00.000Z',
+  });
+  const snapshot = createPostEditorSnapshot(post);
+  assert.deepEqual(snapshot.selfLabels, ['spoiler', 'graphic_media']);
+  assert.deepEqual(
+    normalizeEditorSelfLabels(['graphic_media', 'nudity', 'spoiler']),
+    ['spoiler', 'nudity', 'graphic_media'],
+  );
+
+  const cleanDraft = makeDraftFromPost(post);
+  assert.equal(isPostEditorDirty(snapshot, cleanDraft), false);
+
+  // Different input order for the same label set is not dirty
+  assert.equal(
+    isPostEditorDirty(snapshot, {
+      ...cleanDraft,
+      selfLabels: ['graphic_media', 'spoiler'],
+    }),
+    false,
+  );
+
+  // Removing a single label marks form dirty
+  assert.equal(
+    isPostEditorDirty(snapshot, {
+      ...cleanDraft,
+      selfLabels: ['spoiler'],
+    }),
+    true,
+  );
+
+  // Adding a label marks form dirty
+  assert.equal(
+    isPostEditorDirty(snapshot, {
+      ...cleanDraft,
+      selfLabels: ['spoiler', 'nudity', 'graphic_media'],
+    }),
+    true,
+  );
+
+  // Remote selfLabels-only change triggers reset when clean
+  const remoteLabelsChanged = makePost({
+    selfLabels: ['spoiler'],
+    isSensitive: true,
+    editedAt: '2026-12-23T02:00:00.000Z',
+  });
+  assert.equal(
+    resolvePostEditorSyncAction({
+      snapshot,
+      incomingPost: remoteLabelsChanged,
+      isDirty: false,
+    }).action,
+    'reset',
+  );
+
+  // Remote selfLabels change warns when editor is dirty and editedAt changed
+  assert.equal(
+    resolvePostEditorSyncAction({
+      snapshot,
+      incomingPost: remoteLabelsChanged,
+      isDirty: true,
+    }).action,
+    'warn-remote-edit',
+  );
 });
